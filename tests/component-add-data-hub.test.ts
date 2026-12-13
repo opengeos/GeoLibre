@@ -137,26 +137,37 @@ describe("AddDataHubDialog", () => {
     assert.equal(screen.queryByText(en.addDataHub.notice.netcdfClassic), null);
   });
 
-  it("says in the copy toast when the URL carries credentials", async () => {
+  it("hides a URL's credentials in the copy toast and says they were copied, but shows them for a manual copy", async () => {
+    let writeText = async () => {};
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,
-      value: { writeText: async () => {} },
+      value: { writeText: () => writeText() },
     });
     renderHub();
-    const messages: string[] = [];
-    for (const url of [
-      "https://data.example.com/autzen.copc.laz",
-      "https://tile.googleapis.com/v1/3dtiles/root.json?key=abc",
-    ]) {
+    const toasts: { message: string; description?: string }[] = [];
+    const copy = async (url: string) => {
       clearNotifications();
       openHub(url);
       fireEvent.click(openButton());
       await waitFor(() => assert.equal(useNotificationStore.getState().notifications.length, 1));
-      messages.push(useNotificationStore.getState().notifications[0].message);
-    }
-    assert.deepEqual(messages, [
-      en.addDataHub.urlCopiedForPanel,
-      en.addDataHub.urlCopiedWithCredentialsForPanel,
+      const [{ message, description }] = useNotificationStore.getState().notifications;
+      toasts.push({ message, description });
+    };
+    const plain = "https://data.example.com/autzen.copc.laz";
+    const google = "https://tile.googleapis.com/v1/3dtiles/root.json?key=abc";
+    await copy(plain);
+    await copy(google);
+    writeText = async () => {
+      throw new Error("Clipboard write denied");
+    };
+    await copy(google);
+    assert.deepEqual(toasts, [
+      { message: en.addDataHub.urlCopiedForPanel, description: plain },
+      {
+        message: en.addDataHub.urlCopiedWithCredentialsForPanel,
+        description: "https://tile.googleapis.com/v1/3dtiles/root.json",
+      },
+      { message: en.addDataHub.urlManualCopyForPanel, description: google },
     ]);
   });
 

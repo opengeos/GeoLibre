@@ -1,4 +1,4 @@
-import { urlHasCredentials, useAppStore } from "@geolibre/core";
+import { redactUrlCredentials, urlHasCredentials, useAppStore } from "@geolibre/core";
 import {
   Button,
   Dialog,
@@ -91,12 +91,11 @@ export function AddDataHubDialog({
   const sniffedUnsupportedKey =
     sniffed && unsupportedDetectedUrlTitleKey(sniffed, renderer, capabilities.deckOverlay);
 
-  // The URL is copied and shown whole, keys and tokens included, as it always
-  // was for the vector and STAC panels: the panel needs it to load the source,
-  // the manual-copy toast is where it's copied from when the clipboard write
-  // fails, and it's the URL the user just pasted into the hub. When the URL
-  // carries credentials, the copy toast says so, since they stay on the
-  // clipboard.
+  // The URL is copied whole, keys and tokens included, as it always was for the
+  // vector and STAC panels: the panel loads the source from it. The copy toast
+  // shows it without its credentials and says they were copied, since they stay
+  // on the clipboard. The manual-copy toast shows it whole, since it's where the
+  // URL is copied from when the clipboard write fails.
   const copyUrlForManualPanel = useCallback(
     async (url: string) => {
       if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
@@ -108,7 +107,7 @@ export function AddDataHubDialog({
                 ? "addDataHub.urlCopiedWithCredentialsForPanel"
                 : "addDataHub.urlCopiedForPanel",
             ),
-            { description: url, dedupeKey: "add-data-hub-url-copied" },
+            { description: redactUrlCredentials(url), dedupeKey: "add-data-hub-url-copied" },
           );
           return;
         } catch {

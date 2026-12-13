@@ -14150,7 +14150,7 @@
     "openDetected": "Open source",
     "orOpenAs": "Or open as:",
     "urlCopiedForPanel": "URL copied to clipboard for the panel or dialog that opened.",
-    "urlCopiedWithCredentialsForPanel": "URL copied to clipboard for the panel or dialog that opened. It includes the URL's credentials, which stay on the clipboard until you copy something else.",
+    "urlCopiedWithCredentialsForPanel": "URL copied to clipboard for the panel or dialog that opened, with its credentials, which are hidden here and stay on the clipboard until you copy something else.",
     "urlManualCopyForPanel": "Paste this URL into the panel or dialog that opened:",
     "noMatchingSources": "No matching data sources found.",
     "notice": {
