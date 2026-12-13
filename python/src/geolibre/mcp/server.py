@@ -2778,13 +2778,7 @@ def build_server(workspace: Workspace) -> MCPServer:
         Returns:
             Structured diff report matching ``geolibre diff --json``.
         """
-        if (
-            isinstance(tolerance, bool)
-            or not isinstance(tolerance, (int, float))
-            or not math.isfinite(tolerance)
-            or not (0.0 <= float(tolerance) <= 1.0)
-        ):
-            raise ValueError("tolerance must be a finite number between 0 and 1.")
+        tolerance = _cli_diff.validate_tolerance(tolerance)
         before_file = workspace.resolve(before_path, must_exist=True)
         after_file = workspace.resolve(after_path, must_exist=True)
         _require_project(before_file, authoring.load_project(before_file))
@@ -2801,7 +2795,7 @@ def build_server(workspace: Workspace) -> MCPServer:
             after_file,
             image_before=img_before,
             image_after=img_after,
-            tolerance=float(tolerance),
+            tolerance=tolerance,
         )
         return report.to_dict()
 

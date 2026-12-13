@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import struct
 import zlib
 from dataclasses import asdict, dataclass, field
@@ -54,6 +55,18 @@ class DiffReport:
     def to_dict(self) -> dict[str, Any]:
         """Serialize the report to a JSON-compatible dictionary."""
         return asdict(self)
+
+
+def validate_tolerance(tolerance: object) -> float:
+    """Return a visual-diff tolerance after validating its type and range."""
+    if (
+        isinstance(tolerance, bool)
+        or not isinstance(tolerance, (int, float))
+        or not 0.0 <= tolerance <= 1.0
+        or not math.isfinite(tolerance)
+    ):
+        raise ValueError("tolerance must be a finite number between 0 and 1.")
+    return float(tolerance)
 
 
 def _paeth(a: int, b: int, c: int) -> int:
@@ -168,7 +181,8 @@ def compare_png_images(
     tolerance: float = 0.01,
     channel_threshold: int = 2,
 ) -> VisualDiffResult:
-    """Compare two PNG images pixel-by-pixel and optionally emit a highlighted diff PNG."""
+    """Compare PNGs and optionally emit a diff; raise ValueError for invalid tolerance."""
+    tolerance = validate_tolerance(tolerance)
     w1, h1, rgba1 = decode_png(before_path.read_bytes())
     w2, h2, rgba2 = decode_png(after_path.read_bytes())
     if (w1, h1) != (w2, h2):
@@ -240,6 +254,7 @@ def diff_projects(
     changes are still reported in the returned :class:`DiffReport`. When no images
     are supplied, ``passed`` requires zero structural changes.
     """
+    tolerance = validate_tolerance(tolerance)
     before = json.loads(before_path.read_text(encoding="utf-8"))
     after = json.loads(after_path.read_text(encoding="utf-8"))
 
