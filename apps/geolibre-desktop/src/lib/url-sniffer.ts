@@ -162,6 +162,34 @@ function arcgisServiceRootUrl(parsed: URL): string | null {
   return rootUrl.href;
 }
 
+/**
+ * The scene service, layer or sublayer an I3S URL points into, which is what
+ * the 3D Tiles panel draws. A URL under `/rest/services` can point past it at a
+ * node page, node or resource (`…/layers/0/nodepages/0`), which the panel would
+ * take for a layer document. The query stays, since the panel reads a token
+ * from it, and so does a `user:password@` part.
+ *
+ * @param parsed - The pasted URL.
+ * @returns The cut URL, or null when the URL already ends at the service, a
+ *   layer or a sublayer, so it stays as pasted.
+ */
+function i3sLayerRootUrl(parsed: URL): string | null {
+  const segments = parsed.pathname.split("/");
+  let root = arcgisServiceTypeIndex(segments);
+  for (const name of ["layers", "sublayers"]) {
+    if (segments[root + 1]?.toLowerCase() !== name || !/^\d+$/.test(segments[root + 2] ?? "")) {
+      break;
+    }
+    root += 2;
+  }
+  if (!segments.slice(root + 1).some(Boolean)) return null;
+  // A copy, not `origin` plus the path, so a `user:password@` part survives.
+  const rootUrl = new URL(parsed.href);
+  rootUrl.pathname = segments.slice(0, root + 1).join("/");
+  rootUrl.hash = "";
+  return rootUrl.href;
+}
+
 function getParamCaseInsensitive(params: URLSearchParams, name: string): string {
   const lower = name.toLowerCase();
   for (const [key, value] of params.entries()) {
@@ -450,7 +478,9 @@ export function sniffDataUrl(raw: string): SniffedUrlMatch | null {
   // named SceneServer doesn't count. Outside `/rest/services`, as that check
   // does for the other types, only a path that ends at the service or one of
   // its layers counts (`…/SceneServer`, `…/SceneServer/layers/0`), so another
-  // API's `…/SceneServer/items.json` isn't taken for a scene service.
+  // API's `…/SceneServer/items.json` isn't taken for a scene service. A path
+  // under `/rest/services` that goes past the service, a layer or a sublayer,
+  // such as a node page, is cut back to it.
   const pathSegments = pathname.split("/");
   const serviceTypeIndex = arcgisServiceTypeIndex(pathSegments);
   if (
@@ -458,10 +488,12 @@ export function sniffDataUrl(raw: string): SniffedUrlMatch | null {
     (/\/rest\/services(\/|$)/.test(pathname) ||
       /\/sceneserver(\/layers\/\d+(\/sublayers\/\d+)?)?\/?$/.test(pathname))
   ) {
+    const normalizedUrl = i3sLayerRootUrl(parsed) ?? trimmed;
     return {
       kind: "3d-tiles",
       confidence: "high",
-      normalizedUrl: trimmed,
+      normalizedUrl,
+      ...(normalizedUrl !== trimmed ? { pastedUrl: trimmed } : {}),
       reasonKey: "i3s",
       alternatives: [],
     };

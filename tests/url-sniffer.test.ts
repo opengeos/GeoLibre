@@ -294,7 +294,7 @@ describe("url-sniffer", () => {
     }
   });
 
-  it("takes a SceneServer path outside /rest/services only when it ends at the service or a layer", () => {
+  it("takes a SceneServer path outside /rest/services only when it ends at the service or a layer, and cuts a longer one under it back", () => {
     // A self-hosted scene service, which the 3D Tiles panel loads too.
     for (const url of [
       "https://scenes.example.com/City/SceneServer",
@@ -312,10 +312,28 @@ describe("url-sniffer", () => {
       sniffDataUrl("https://example.com/api/SceneServer/v2/scenes")?.kind,
       "3d-tiles",
     );
-    // Under /rest/services, any path whose service type is SceneServer counts.
-    const nodePage =
-      "https://gis.example.gov/server/rest/services/City/SceneServer/layers/0/nodepages/0";
-    assert.equal(sniffDataUrl(nodePage)?.reasonKey, "i3s");
+    // Under /rest/services, any path whose service type is SceneServer counts,
+    // cut back to the service, layer or sublayer it points into, the URL the
+    // 3D Tiles panel draws. The query stays, since the panel reads a token.
+    const service = "https://gis.example.gov/server/rest/services/City/SceneServer";
+    const layer = `${service}/layers/0`;
+    for (const [url, normalizedUrl] of [
+      [`${layer}/nodepages/0`, layer],
+      [`${layer}/nodes/12/geometries/0?token=abc#x`, `${layer}?token=abc`],
+      [`${layer}/sublayers/3/nodepages/1`, `${layer}/sublayers/3`],
+      [`${service}/layers`, service],
+      [
+        "https://u:p@gis.example.gov/server/rest/services/City/SceneServer/layers/0/nodes/1",
+        "https://u:p@gis.example.gov/server/rest/services/City/SceneServer/layers/0",
+      ],
+      [`${layer}/?token=abc`, `${layer}/?token=abc`],
+      [`${layer}/sublayers/3`, `${layer}/sublayers/3`],
+    ]) {
+      const match = sniffDataUrl(url);
+      assert.equal(match?.reasonKey, "i3s", url);
+      assert.equal(match?.normalizedUrl, normalizedUrl, url);
+      assert.equal(match?.pastedUrl, normalizedUrl === url ? undefined : url, url);
+    }
   });
 
   it("sends formats that have a panel of their own to that panel", () => {
