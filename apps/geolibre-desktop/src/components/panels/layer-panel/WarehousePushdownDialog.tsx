@@ -143,6 +143,7 @@ export function WarehousePushdownDialog({
   };
 
   const handleToggleAutoRefresh = (enabled: boolean) => {
+    if (enabled && !lifecycle.endpointValid) return;
     const nextMeta = { ...metadata, autoViewportRefresh: enabled };
     withoutHistory(() => {
       updateLayer(layer.id, {
@@ -259,6 +260,7 @@ export function WarehousePushdownDialog({
               type="checkbox"
               className="h-4 w-4 accent-primary"
               checked={metadata.autoViewportRefresh}
+              disabled={!metadata.autoViewportRefresh && !lifecycle.endpointValid}
               onChange={(event) => handleToggleAutoRefresh(event.target.checked)}
             />
             <span>{t("addData.warehouse.autoViewportRefresh")}</span>

@@ -506,6 +506,12 @@ describe("warehouse-client", () => {
         '{"token":"[redacted]","password":"[redacted]","ok":false}',
       );
       assert.equal(
+        sanitizeWarehouseErrorMessage(
+          '{"client_secret":"cs_123","private_key":"pk_456","x-api-key":"xk_789"}',
+        ),
+        '{"client_secret":"[redacted]","private_key":"[redacted]","x-api-key":"[redacted]"}',
+      );
+      assert.equal(
         sanitizeWarehouseErrorMessage('{"password":"very-long-unterminated-secret'),
         '{"password":"[redacted]"',
       );

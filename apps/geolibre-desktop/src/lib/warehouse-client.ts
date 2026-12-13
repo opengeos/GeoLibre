@@ -670,7 +670,7 @@ export function buildWarehouseSuccessMetadata(
 }
 
 const SENSITIVE_JSON_KEY_RE =
-  /^(?:access_?token|refresh_?token|id_?token|token|api_?key|apikey|password|passwd|secret|authorization|auth|cookie|set-cookie|signature|x-amz-signature)$/i;
+  /^(?:access_?token|refresh_?token|id_?token|token|api_?key|apikey|x-?api-?key|password|passwd|secret|client_?secret|private_?key|authorization|auth|cookie|set-cookie|signature|x-amz-signature)$/i;
 
 function redactSensitiveJsonValue(value: unknown, depth = 0): unknown {
   if (value === null || typeof value !== "object") return value;
@@ -730,7 +730,7 @@ export function sanitizeWarehouseErrorMessage(error: unknown): string {
       "$1[redacted]",
     )
     .replace(
-      /("(?:access_?token|refresh_?token|id_?token|token|api_?key|apikey|password|passwd|secret|authorization)"\s*:\s*")(?:\\.|[^"\\])*(?:"|$)/gi,
+      /("(?:access_?token|refresh_?token|id_?token|token|api_?key|apikey|x-?api-?key|password|passwd|secret|client_?secret|private_?key|authorization)"\s*:\s*")(?:\\.|[^"\\])*(?:"|$)/gi,
       '$1[redacted]"',
     )
     .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{6,}\b/g, "[redacted-jwt]")

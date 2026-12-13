@@ -185,10 +185,11 @@ export function resolveLayoutOptionTokensForPage(
     atlasTokenCtx?: AtlasTokenContext | null;
   },
 ): LayoutOptions {
-  // Pass 1: resolve text with non-empty placeholders for scale/extent so bands
-  // containing only `{{@map_scale}}` or `{{@extent_wgs84}}` stay reserved while
-  // genuinely empty tokens (`{{@project_title}}` on an unnamed project, missing
-  // atlas attributes) collapse before measuring the map body rectangle.
+  // Pass 1: resolve text using the preliminary scale and extent measured on
+  // the raw options so bands containing `{{@map_scale}}` or `{{@extent_wgs84}}`
+  // stay reserved when a capture exists, while genuinely empty tokens
+  // (`{{@project_title}}` on an unnamed project, missing atlas attributes)
+  // collapse before re-measuring the map body rectangle in pass 2.
   const preliminaryScale = computeScaleRatio(options);
   const preliminaryExtent = extractCaptureExtentWgs84({
     captureMode: args.captureMode,
