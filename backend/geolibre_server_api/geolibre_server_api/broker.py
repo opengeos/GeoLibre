@@ -18,6 +18,7 @@ import logging
 import re
 import secrets
 import threading
+import time
 import zlib
 from datetime import UTC, datetime
 from http.cookiejar import CookieJar
@@ -81,6 +82,8 @@ MAX_CREDENTIALS_PER_ACCOUNT = 100
 MAX_PROXY_REQUEST_BODY_BYTES = 1 * 1024 * 1024
 MAX_PROXY_RESPONSE_BODY_BYTES = 25 * 1024 * 1024
 UPSTREAM_TIMEOUT_SECONDS = 30.0
+# Wall-clock budget across all redirect hops and response body chunks.
+UPSTREAM_TOTAL_DEADLINE_SECONDS = 30.0
 
 BROKER_STATUS_HEADER = "X-GeoLibre-Broker-Status"
 BROKER_REMAINING_HEADER = "X-GeoLibre-Broker-Remaining"
@@ -665,8 +668,14 @@ def _connection_nominated_headers(header_values: list[str]) -> set[str]:
     return nominated
 
 
-def _read_bounded_upstream_body(upstream_response: httpx.Response, max_bytes: int) -> bytes | None:
+def _read_bounded_upstream_body(
+    upstream_response: httpx.Response,
+    max_bytes: int,
+    deadline: float | None = None,
+) -> bytes | None:
     """Stream-read an upstream response up to *max_bytes* without unbounded decompression."""
+    if deadline is not None and time.monotonic() > deadline:
+        raise httpx.TimeoutException("upstream response deadline exceeded")
     if upstream_response.is_stream_consumed:
         data = upstream_response.content
         return data if len(data) <= max_bytes else None
@@ -674,6 +683,8 @@ def _read_bounded_upstream_body(upstream_response: httpx.Response, max_bytes: in
     buf = bytearray()
     if encoding in ("", "identity"):
         for chunk in upstream_response.iter_raw():
+            if deadline is not None and time.monotonic() > deadline:
+                raise httpx.TimeoutException("upstream response deadline exceeded")
             if len(buf) + len(chunk) > max_bytes:
                 return None
             buf.extend(chunk)
@@ -683,6 +694,8 @@ def _read_bounded_upstream_body(upstream_response: httpx.Response, max_bytes: in
         raw_bytes = 0
         try:
             for chunk in upstream_response.iter_raw():
+                if deadline is not None and time.monotonic() > deadline:
+                    raise httpx.TimeoutException("upstream response deadline exceeded")
                 if not chunk:
                     continue
                 raw_bytes += len(chunk)
@@ -1258,22 +1271,29 @@ def build_broker_router(base_url: str) -> APIRouter:
         current_method = request.method
         current_body = body_bytes if request.method == "POST" else None
 
+        deadline = time.monotonic() + UPSTREAM_TOTAL_DEADLINE_SECONDS
         token = _in_broker_outbound.set(True)
         try:
             for _hop in range(MAX_REDIRECT_HOPS + 1):
+                remaining_timeout = deadline - time.monotonic()
+                if remaining_timeout <= 0:
+                    raise httpx.TimeoutException("upstream request deadline exceeded")
+                hop_timeout = min(UPSTREAM_TIMEOUT_SECONDS, max(0.1, remaining_timeout))
                 with http_client.stream(
                     current_method,
                     current_url,
                     headers=upstream_headers,
                     content=current_body,
                     follow_redirects=False,
-                    timeout=UPSTREAM_TIMEOUT_SECONDS,
+                    timeout=hop_timeout,
                 ) as upstream_response:
                     if upstream_response.status_code not in REDIRECT_STATUSES:
                         body_out: bytes | None = None
                         if current_method != "HEAD":
                             body_out = _read_bounded_upstream_body(
-                                upstream_response, MAX_PROXY_RESPONSE_BODY_BYTES
+                                upstream_response,
+                                MAX_PROXY_RESPONSE_BODY_BYTES,
+                                deadline=deadline,
                             )
                             if body_out is None:
                                 return _broker_error(
@@ -1354,6 +1374,10 @@ def build_broker_router(base_url: str) -> APIRouter:
                 current_url = next_url
             return _broker_error(
                 502, "too many upstream redirects", "redirect-blocked", origin=cors_origin
+            )
+        except httpx.TimeoutException:
+            return _broker_error(
+                504, "upstream service timed out", "upstream-timeout", origin=cors_origin
             )
         except httpx.HTTPError:
             return _broker_error(

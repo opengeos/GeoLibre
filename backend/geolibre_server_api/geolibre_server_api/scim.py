@@ -663,8 +663,21 @@ def _require_provisioned(session: Session, organization_id: str, account_ids: li
 
 def _add_members(session: Session, group_id: str, account_ids: list[str]) -> None:
     """Add plain members; owner and manager rows are never modified."""
-    for account_id in account_ids:
-        row = session.get(GroupMember, (group_id, account_id))
+    unique_ids = list(dict.fromkeys(account_ids))
+    if not unique_ids:
+        return
+    existing = {
+        row.account_id: row
+        for row in session.scalars(
+            select(GroupMember).where(
+                GroupMember.group_id == group_id,
+                GroupMember.account_id.in_(unique_ids),
+            )
+        )
+    }
+    created_at = auth.now()
+    for account_id in unique_ids:
+        row = existing.get(account_id)
         if row is None:
             session.add(
                 GroupMember(
@@ -672,7 +685,7 @@ def _add_members(session: Session, group_id: str, account_ids: list[str]) -> Non
                     account_id=account_id,
                     role="member",
                     status="accepted",
-                    created_at=auth.now(),
+                    created_at=created_at,
                 )
             )
         elif row.role == "member" and row.status != "accepted":

@@ -753,3 +753,239 @@ def test_env_driven_lifecycle_delivery_webhook_and_smtp(
             json={"identifier": "nodeliv@example.org"},
         )
         assert reset.status_code == 202
+
+
+def test_organization_and_group_invitation_accept_are_atomic(tmp_path, clock) -> None:
+    from geolibre_server_api.org_models import (
+        GroupInvitation,
+        GroupMember,
+        OrganizationInvitation,
+        OrganizationMember,
+    )
+    from sqlalchemy import event, update
+
+    app = create_app(
+        database_url=f"sqlite:///{tmp_path / 'inv_atomic.db'}",
+        clock=clock.now,
+    )
+    try:
+        with TestClient(app) as client:
+            owner = account(client, "owner")
+            invitee = account(client, "invitee")
+            invitee_id = client.get("/api/account", headers=auth(invitee)).json()["account"]["id"]
+
+            org = client.post(
+                "/api/organizations",
+                headers=auth(owner),
+                json={"slug": "atomic-org", "name": "Atomic Org"},
+            ).json()["organization"]
+            org_inv = client.post(
+                f"/api/organizations/{org['id']}/invitations",
+                headers=auth(owner),
+                json={"username": "invitee", "role": "member"},
+            )
+            assert org_inv.status_code == 201
+            org_inv_id = org_inv.json()["invitation"]["id"]
+            org_inv_token = org_inv.json()["invitation"]["token"]
+
+            # Simulate revocation landing right after accept reads the pending invitation.
+            org_revoked = False
+
+            def _revoke_org_mid_accept(_conn, _cursor, statement, _params, _context, _many):
+                nonlocal org_revoked
+                sql = statement.lower()
+                if (
+                    not org_revoked
+                    and sql.lstrip().startswith("select")
+                    and "from organization_invitations" in sql
+                ):
+                    org_revoked = True
+                    with app.state.session_factory() as other:
+                        other.execute(
+                            update(OrganizationInvitation)
+                            .where(OrganizationInvitation.id == org_inv_id)
+                            .values(status="revoked", revoked_at="2026-01-01T00:00:00Z")
+                        )
+                        other.commit()
+
+            event.listen(app.state.engine, "after_cursor_execute", _revoke_org_mid_accept)
+            try:
+                res = client.post(
+                    f"/api/organizations/invitations/{org_inv_token}/accept",
+                    headers=auth(invitee),
+                )
+            finally:
+                event.remove(app.state.engine, "after_cursor_execute", _revoke_org_mid_accept)
+
+            assert org_revoked is True
+            assert res.status_code == 409
+            with app.state.session_factory() as db:
+                assert db.get(OrganizationMember, (org["id"], invitee_id)) is None
+                assert db.get(OrganizationInvitation, org_inv_id).status == "revoked"
+
+            # Now test the same race for group invitations (including a pending join request).
+            group = client.post(
+                "/api/groups",
+                headers=auth(owner),
+                json={"name": "Atomic Group", "joinPolicy": "request"},
+            ).json()["group"]
+            assert (
+                client.post(f"/api/groups/{group['id']}/join", headers=auth(invitee)).status_code
+                == 204
+            )
+            grp_inv = client.post(
+                f"/api/groups/{group['id']}/invitations",
+                headers=auth(owner),
+                json={"username": "invitee", "role": "manager"},
+            )
+            assert grp_inv.status_code == 201
+            grp_inv_id = grp_inv.json()["invitation"]["id"]
+            grp_inv_token = grp_inv.json()["invitation"]["token"]
+
+            grp_revoked = False
+
+            def _revoke_grp_mid_accept(_conn, _cursor, statement, _params, _context, _many):
+                nonlocal grp_revoked
+                sql = statement.lower()
+                if (
+                    not grp_revoked
+                    and sql.lstrip().startswith("select")
+                    and "from group_invitations" in sql
+                ):
+                    grp_revoked = True
+                    with app.state.session_factory() as other:
+                        other.execute(
+                            update(GroupInvitation)
+                            .where(GroupInvitation.id == grp_inv_id)
+                            .values(status="revoked", revoked_at="2026-01-01T00:00:00Z")
+                        )
+                        other.commit()
+
+            event.listen(app.state.engine, "after_cursor_execute", _revoke_grp_mid_accept)
+            try:
+                grp_res = client.post(
+                    f"/api/groups/invitations/{grp_inv_token}/accept",
+                    headers=auth(invitee),
+                )
+            finally:
+                event.remove(app.state.engine, "after_cursor_execute", _revoke_grp_mid_accept)
+
+            assert grp_revoked is True
+            assert grp_res.status_code == 409
+            with app.state.session_factory() as db:
+                member = db.get(GroupMember, (group["id"], invitee_id))
+                assert member is not None
+                assert member.status == "pending"
+                assert member.role == "member"
+                assert db.get(GroupInvitation, grp_inv_id).status == "revoked"
+    finally:
+        app.state.engine.dispose()
+
+
+def test_mfa_totp_enroll_guards_concurrent_confirm_and_duplicate_insert(tmp_path, clock) -> None:
+    import sqlite3
+
+    from geolibre_server_api.account_lifecycle import AccountMfaTotp, totp_code
+    from sqlalchemy import event, update
+
+    app = create_app(
+        database_url=f"sqlite:///{tmp_path / 'mfa_atomic.db'}",
+        clock=clock.now,
+    )
+    try:
+        with TestClient(app) as client:
+            alice = account(client, "alice")
+            alice_id = client.get("/api/account", headers=auth(alice)).json()["account"]["id"]
+            bob = account(client, "bob")
+            bob_id = client.get("/api/account", headers=auth(bob)).json()["account"]["id"]
+
+            # 1) Normal re-enrollment while still pending rotates secret and stays encrypted.
+            first = client.post("/api/account/mfa/totp/enroll", headers=auth(alice))
+            assert first.status_code == 201
+            second = client.post("/api/account/mfa/totp/enroll", headers=auth(alice))
+            assert second.status_code == 201
+            active_secret = second.json()["secret"]
+            assert active_secret != first.json()["secret"]
+            conn = sqlite3.connect(tmp_path / "mfa_atomic.db")
+            raw_secret = conn.execute(
+                "SELECT secret_b32 FROM account_mfa_totp WHERE account_id = ?", (alice_id,)
+            ).fetchone()[0]
+            conn.close()
+            assert raw_secret.startswith("enc:v1:")
+
+            # 2) Concurrent confirmation between read and update must fail enroll with 409
+            #    and leave the confirmed MFA enabled and untouched.
+            confirmed_mid_enroll = False
+
+            def _confirm_mid_enroll(_conn, _cursor, statement, _params, _context, _many):
+                nonlocal confirmed_mid_enroll
+                sql = statement.lower()
+                if (
+                    not confirmed_mid_enroll
+                    and sql.lstrip().startswith("select")
+                    and "from account_mfa_totp" in sql
+                ):
+                    confirmed_mid_enroll = True
+                    with app.state.session_factory() as other:
+                        other.execute(
+                            update(AccountMfaTotp)
+                            .where(AccountMfaTotp.account_id == alice_id)
+                            .values(enabled=True, confirmed_at=clock.now())
+                        )
+                        other.commit()
+
+            event.listen(app.state.engine, "after_cursor_execute", _confirm_mid_enroll)
+            try:
+                raced = client.post("/api/account/mfa/totp/enroll", headers=auth(alice))
+            finally:
+                event.remove(app.state.engine, "after_cursor_execute", _confirm_mid_enroll)
+
+            assert confirmed_mid_enroll is True
+            assert raced.status_code == 409
+            with app.state.session_factory() as db:
+                row = db.get(AccountMfaTotp, alice_id)
+                assert row is not None
+                assert row.enabled is True
+                assert row.secret_b32 == active_secret
+
+            # 3) Concurrent first insert hits IntegrityError -> clean 409 (not 500).
+            inserted_mid_enroll = False
+
+            def _insert_mid_enroll(_conn, _cursor, statement, _params, _context, _many):
+                nonlocal inserted_mid_enroll
+                sql = statement.lower()
+                if (
+                    not inserted_mid_enroll
+                    and sql.lstrip().startswith("select")
+                    and "from account_mfa_totp" in sql
+                ):
+                    inserted_mid_enroll = True
+                    with app.state.session_factory() as other:
+                        other.add(
+                            AccountMfaTotp(
+                                account_id=bob_id,
+                                secret_b32="JBSWY3DPEHPK3PXP",
+                                enabled=False,
+                                backup_code_hashes_json="[]",
+                                created_at=clock.now(),
+                            )
+                        )
+                        other.commit()
+
+            event.listen(app.state.engine, "after_cursor_execute", _insert_mid_enroll)
+            try:
+                dup = client.post("/api/account/mfa/totp/enroll", headers=auth(bob))
+            finally:
+                event.remove(app.state.engine, "after_cursor_execute", _insert_mid_enroll)
+
+            assert inserted_mid_enroll is True
+            assert dup.status_code == 409
+            # Bob can confirm the winning row normally.
+            confirm = client.post(
+                "/api/account/mfa/totp/confirm",
+                headers=auth(bob),
+                json={"code": totp_code("JBSWY3DPEHPK3PXP", clock.now())},
+            )
+            assert confirm.status_code == 200
+    finally:
+        app.state.engine.dispose()

@@ -641,3 +641,112 @@ def test_minute_rate_limiter_isolates_per_credential_scopes():
         assert limiter2.allow(f"k:{i}", 5, now) == (True, 0)
     assert limiter2.allow("k:0", 5, now + 120) == (True, 0)
     assert limiter2._total_keys == sum(len(b) for b in limiter2._hits.values()) == 1
+
+
+def test_broker_proxy_enforces_total_wall_clock_deadline(tmp_path, monkeypatch):
+    import zlib
+
+    from geolibre_server_api import broker as broker_mod
+
+    monotonic_now = [1000.0]
+    monkeypatch.setattr(broker_mod.time, "monotonic", lambda: monotonic_now[0])
+    monkeypatch.setattr(broker_mod, "UPSTREAM_TOTAL_DEADLINE_SECONDS", 10.0)
+    monkeypatch.setattr(broker_mod, "UPSTREAM_TIMEOUT_SECONDS", 10.0)
+
+    slow_chunks_read = 0
+    gzip_chunks_read = 0
+    redirect_timeouts: list[float] = []
+    redirect_hops = 0
+
+    class _SlowStream(httpx.SyncByteStream):
+        def __iter__(self):
+            nonlocal slow_chunks_read
+            for _ in range(10):
+                slow_chunks_read += 1
+                monotonic_now[0] += 4.0
+                yield b"chunk"
+
+    class _SlowGzipStream(httpx.SyncByteStream):
+        def __init__(self) -> None:
+            comp = zlib.compressobj(wbits=16 + zlib.MAX_WBITS)
+            raw = comp.compress(b"a" * 4000) + comp.flush()
+            self._parts = [raw[i : i + 10] for i in range(0, len(raw), 10)]
+
+        def __iter__(self):
+            nonlocal gzip_chunks_read
+            for part in self._parts:
+                gzip_chunks_read += 1
+                monotonic_now[0] += 6.0
+                yield part
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        nonlocal redirect_hops
+        if req.url.path.endswith("/slow-stream"):
+            return httpx.Response(200, stream=_SlowStream())
+        if req.url.path.endswith("/slow-gzip"):
+            return httpx.Response(
+                200,
+                headers={"Content-Encoding": "gzip"},
+                stream=_SlowGzipStream(),
+            )
+        if req.url.path.endswith("/timeout-exc"):
+            raise httpx.ReadTimeout("upstream timed out", request=req)
+        if req.url.path.endswith("/redir-1"):
+            redirect_hops += 1
+            timeout_ext = req.extensions.get("timeout", {})
+            redirect_timeouts.append(timeout_ext.get("read"))
+            monotonic_now[0] += 6.0
+            return httpx.Response(
+                302, headers={"Location": "https://api.mapbox.com/styles/v1/demo/redir-2"}
+            )
+        if req.url.path.endswith("/redir-2"):
+            redirect_hops += 1
+            timeout_ext = req.extensions.get("timeout", {})
+            redirect_timeouts.append(timeout_ext.get("read"))
+            monotonic_now[0] += 6.0
+            return httpx.Response(
+                302, headers={"Location": "https://api.mapbox.com/styles/v1/demo/redir-3"}
+            )
+        if req.url.path.endswith("/redir-3"):
+            redirect_hops += 1
+            return httpx.Response(200, text="should-never-reach")
+        return httpx.Response(200, text="ok")
+
+    clock = TestClock(1_760_000_000)
+    app = _make_broker_app(tmp_path, clock, handler)
+    origin = {"Origin": "https://web.geolibre.app"}
+
+    with TestClient(app, base_url=PUBLIC_URL) as client:
+        token = create_account_and_token(client, "alice")
+        cred = client.post(
+            "/api/broker/credentials",
+            headers=auth_header(token),
+            json=_register_payload(rateLimitPerMinute=50, monthlyCap=50),
+        ).json()
+        cid = cred["id"]
+
+        # 1) Slow streaming response aborts once total deadline is exceeded.
+        slow = client.get(f"/broker/{cid}/slow-stream", headers=origin)
+        assert slow.status_code == 504
+        assert slow.headers["x-geolibre-broker-status"] == "upstream-timeout"
+        assert slow.headers["access-control-allow-origin"] == "https://web.geolibre.app"
+        assert slow_chunks_read < 10
+
+        # 2) Slow gzip streaming response also aborts once total deadline is exceeded.
+        slow_gz = client.get(f"/broker/{cid}/slow-gzip", headers=origin)
+        assert slow_gz.status_code == 504
+        assert slow_gz.headers["x-geolibre-broker-status"] == "upstream-timeout"
+        assert gzip_chunks_read <= 3
+
+        # 3) httpx.TimeoutException maps to 504 upstream-timeout.
+        timed = client.get(f"/broker/{cid}/timeout-exc", headers=origin)
+        assert timed.status_code == 504
+        assert timed.headers["x-geolibre-broker-status"] == "upstream-timeout"
+
+        # 4) Redirect chain clamps per-hop timeout and stops once total deadline expires.
+        redir = client.get(f"/broker/{cid}/redir-1", headers=origin)
+        assert redir.status_code == 504
+        assert redir.headers["x-geolibre-broker-status"] == "upstream-timeout"
+        assert redirect_hops == 2
+        assert redirect_timeouts[0] == pytest.approx(10.0)
+        assert redirect_timeouts[1] == pytest.approx(4.0)

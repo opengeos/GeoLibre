@@ -60,6 +60,8 @@ from geolibre_server_api.auth import (
 )
 from geolibre_server_api.auth_models import OAUTH_INDEXES, Account, Base
 from geolibre_server_api.broker import (
+    BROKER_ID_PREFIX,
+    MAX_PROXY_REQUEST_BODY_BYTES,
     build_broker_http_client,
     build_broker_router,
     build_broker_transport,
@@ -91,6 +93,7 @@ from geolibre_server_api.group_policy_models import (
 from geolibre_server_api.limits import (
     DEFAULT_API_RATE,
     DEFAULT_AUTH_RATE,
+    DEFAULT_MAX_REQUEST_BYTES,
     BodySizeLimitMiddleware,
     BoundedAttemptTracker,
     RateLimitMiddleware,
@@ -252,6 +255,10 @@ SHARE_EXPIRY_DELTAS = {
 # One entity-tag (RFC 9110 §8.8.3): optional weak prefix, then a quoted opaque
 # value. Matching whole tags keeps a comma inside the quotes part of the tag.
 ENTITY_TAG_RE = re.compile(r'(?:W/)?"[^"]*"')
+PROJECT_CREATE_PATH_RE = re.compile(r"^/api/projects$")
+PROJECT_CONTENT_PATH_RE = re.compile(r"^/api/projects/[^/]+/content$")
+THUMBNAIL_UPLOAD_PATH_RE = re.compile(r"^/api/(projects|groups)/[^/]+/thumbnail$")
+BROKER_PROXY_PATH_RE = re.compile(rf"^/broker/{BROKER_ID_PREFIX}[^/]+(?:/.*)?$")
 IMAGE_TYPES = {"image/png", "image/jpeg", "image/webp"}
 OPTIONAL_AUTH_OPENAPI = {"security": [{"HTTPBearer": []}, {}]}
 
@@ -290,6 +297,20 @@ def _positive_int_env(name: str, default: int) -> int:
         pass
     logger.warning("Ignoring invalid %s=%r; using default %d", name, raw, default)
     return default
+
+
+def _optional_positive_int_env(name: str) -> int | None:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return None
+    try:
+        parsed = int(raw)
+        if parsed > 0:
+            return parsed
+    except ValueError:
+        pass
+    logger.warning("Ignoring invalid %s=%r; using path-aware defaults", name, raw)
+    return None
 
 
 def _build_engine_kwargs(database_url: str) -> dict[str, Any]:
@@ -482,24 +503,32 @@ def create_app(
     app.state.oidc_http = build_http_client(idp_transport)
     broker_http_transport = broker_transport or build_broker_transport()
     app.state.broker_http = build_broker_http_client(broker_http_transport)
-    # A declared Content-Length past the largest thing any route accepts is
-    # rejected before the body is read at all. Without this, the JSON `content`
-    # routes let Pydantic materialize the whole payload in memory *before*
-    # parse_content could answer 413 -- the same exposure the thumbnail route
-    # avoids by streaming. The per-route checks stay authoritative; this only
-    # sheds the obviously-too-big requests early, so the factor has to be the
-    # worst case rather than a typical one: parse_content bounds the *decoded*
-    # string, and JSON may encode any ASCII byte as a six-byte \u00XX escape, so
-    # a legitimate document at max_project_bytes can be six times that on the
-    # wire. A tighter bound would 413 valid uploads.
-    body_ceiling = max(max_project_bytes * 6, max_thumbnail_bytes) + 1024
-    # GEOLIBRE_MAX_REQUEST_BYTES overrides the derived ceiling. A body without
-    # Content-Length (chunked, HTTP/2) is counted as it streams and refused once
-    # it crosses the ceiling, so no request is buffered past it.
-    app.add_middleware(
-        BodySizeLimitMiddleware,
-        max_bytes=_positive_int_env("GEOLIBRE_MAX_REQUEST_BYTES", body_ceiling),
-    )
+    # A declared Content-Length past the route's ceiling is rejected before the
+    # body is read. Project upload routes retain the worst-case 6x JSON escape
+    # allowance, thumbnail PUT routes use the thumbnail limit, broker proxy
+    # POST routes allow at least MAX_PROXY_REQUEST_BODY_BYTES, and standard
+    # JSON/auth endpoints use a tight default ceiling. GEOLIBRE_MAX_REQUEST_BYTES
+    # explicitly overrides all routes when configured.
+    explicit_max_request_bytes = _optional_positive_int_env("GEOLIBRE_MAX_REQUEST_BYTES")
+    if explicit_max_request_bytes is not None:
+        app.add_middleware(
+            BodySizeLimitMiddleware,
+            max_bytes=explicit_max_request_bytes,
+        )
+    else:
+        project_body_ceiling = max_project_bytes * 6 + 1024
+        thumbnail_body_ceiling = max_thumbnail_bytes + 1024
+        broker_body_ceiling = max(DEFAULT_MAX_REQUEST_BYTES, MAX_PROXY_REQUEST_BODY_BYTES + 1024)
+        app.add_middleware(
+            BodySizeLimitMiddleware,
+            max_bytes=DEFAULT_MAX_REQUEST_BYTES,
+            path_limits=(
+                (frozenset({"POST"}), PROJECT_CREATE_PATH_RE, project_body_ceiling),
+                (frozenset({"PUT"}), PROJECT_CONTENT_PATH_RE, project_body_ceiling),
+                (frozenset({"PUT"}), THUMBNAIL_UPLOAD_PATH_RE, thumbnail_body_ceiling),
+                (frozenset({"POST"}), BROKER_PROXY_PATH_RE, broker_body_ceiling),
+            ),
+        )
     # Added after the body limit so it wraps it: a throttled client is refused
     # before any body is read.
     auth_rate = parse_rate("GEOLIBRE_RATE_LIMIT_AUTH", DEFAULT_AUTH_RATE)
@@ -1048,17 +1077,26 @@ def create_app(
                 project.created_by_id == account.id and role in {"publisher", "member"}
             ):
                 return True
-        for share in project.group_shares:
-            if not share.group.shared_update:
-                continue
-            is_member = (
-                share.group_id in access_cache[1]
-                if access_cache is not None
-                else group_membership(session, share.group_id, account.id) is not None
+        if access_cache is not None:
+            for share in project.group_shares:
+                if share.group.shared_update and share.group_id in access_cache[1]:
+                    return True
+            return False
+        return (
+            session.scalar(
+                select(ProjectGroup.group_id)
+                .join(Group, Group.id == ProjectGroup.group_id)
+                .join(GroupMember, GroupMember.group_id == ProjectGroup.group_id)
+                .where(
+                    ProjectGroup.project_id == project.id,
+                    Group.shared_update.is_(True),
+                    GroupMember.account_id == account.id,
+                    GroupMember.status == "accepted",
+                )
+                .limit(1)
             )
-            if is_member:
-                return True
-        return False
+            is not None
+        )
 
     def canonical_urls(project: Project) -> tuple[str, str]:
         """The project's own current raw-JSON and page URLs (raw, page)."""
@@ -1180,9 +1218,18 @@ def create_app(
                 project.created_by_id == account.id and role in {"publisher", "member"}
             ):
                 return project
-        if account is not None and any(
-            group_membership(session, group_id, account.id)
-            for group_id in shared_group_ids(session, project.id)
+        if account is not None and (
+            session.scalar(
+                select(ProjectGroup.group_id)
+                .join(GroupMember, GroupMember.group_id == ProjectGroup.group_id)
+                .where(
+                    ProjectGroup.project_id == project.id,
+                    GroupMember.account_id == account.id,
+                    GroupMember.status == "accepted",
+                )
+                .limit(1)
+            )
+            is not None
         ):
             return project
         raise HTTPException(404, "project not found")
@@ -1908,8 +1955,18 @@ def create_app(
             or invitation.status != "pending"
         ):
             raise HTTPException(404, "invitation not found")
-        invitation.status = "revoked"
-        invitation.revoked_at = now()
+        revoked = session.execute(
+            update(OrganizationInvitation)
+            .where(
+                OrganizationInvitation.id == invitation.id,
+                OrganizationInvitation.organization_id == organization_id,
+                OrganizationInvitation.status == "pending",
+            )
+            .values(status="revoked", revoked_at=now())
+        )
+        if revoked.rowcount != 1:
+            session.rollback()
+            raise HTTPException(404, "invitation not found")
         record_audit_event(
             session,
             timestamp=clock_fn(),
@@ -1940,6 +1997,17 @@ def create_app(
             raise HTTPException(403, "invitation belongs to another user")
         if session.get(OrganizationMember, (invitation.organization_id, account.id)):
             raise HTTPException(409, "user is already an organization member")
+        claimed = session.execute(
+            update(OrganizationInvitation)
+            .where(
+                OrganizationInvitation.id == invitation.id,
+                OrganizationInvitation.status == "pending",
+            )
+            .values(status="accepted", accepted_at=now())
+        )
+        if claimed.rowcount != 1:
+            session.rollback()
+            raise HTTPException(409, "invitation is no longer pending")
         session.add(
             OrganizationMember(
                 organization_id=invitation.organization_id,
@@ -1948,8 +2016,6 @@ def create_app(
                 created_at=now(),
             )
         )
-        invitation.status = "accepted"
-        invitation.accepted_at = now()
         try:
             session.commit()
         except IntegrityError:
@@ -2312,8 +2378,18 @@ def create_app(
         invitation = session.get(GroupInvitation, invitation_id)
         if invitation is None or invitation.group_id != group_id or invitation.status != "pending":
             raise HTTPException(404, "invitation not found")
-        invitation.status = "revoked"
-        invitation.revoked_at = now()
+        revoked = session.execute(
+            update(GroupInvitation)
+            .where(
+                GroupInvitation.id == invitation.id,
+                GroupInvitation.group_id == group_id,
+                GroupInvitation.status == "pending",
+            )
+            .values(status="revoked", revoked_at=now())
+        )
+        if revoked.rowcount != 1:
+            session.rollback()
+            raise HTTPException(404, "invitation not found")
         session.commit()
 
     @app.post("/api/groups/invitations/{token}/accept", status_code=204)
@@ -2339,6 +2415,17 @@ def create_app(
         member = session.get(GroupMember, (invitation.group_id, account.id))
         if member is not None and member.status == "accepted":
             raise HTTPException(409, "user is already a group member")
+        claimed = session.execute(
+            update(GroupInvitation)
+            .where(
+                GroupInvitation.id == invitation.id,
+                GroupInvitation.status == "pending",
+            )
+            .values(status="accepted", accepted_at=now())
+        )
+        if claimed.rowcount != 1:
+            session.rollback()
+            raise HTTPException(409, "invitation is no longer pending")
         if member is None:
             session.add(
                 GroupMember(
@@ -2352,8 +2439,6 @@ def create_app(
         else:
             member.role = invitation.role
             member.status = "accepted"
-        invitation.status = "accepted"
-        invitation.accepted_at = now()
         try:
             session.commit()
         except IntegrityError:

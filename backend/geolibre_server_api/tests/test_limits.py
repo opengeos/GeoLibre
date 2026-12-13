@@ -264,3 +264,147 @@ def test_unknown_peer_retains_limit_and_warns_once(tmp_path, monkeypatch, caplog
             == 429
         )
     assert sum("no client address" in record.message for record in caplog.records) == 1
+
+
+def test_path_aware_body_size_limits(tmp_path, monkeypatch):
+    """Standard JSON/auth endpoints use a tight default cap while upload routes keep theirs."""
+    monkeypatch.delenv("GEOLIBRE_MAX_REQUEST_BYTES", raising=False)
+    monkeypatch.delenv("GEOLIBRE_MAX_PROJECT_BYTES", raising=False)
+    monkeypatch.delenv("GEOLIBRE_MAX_THUMBNAIL_BYTES", raising=False)
+    with _client(tmp_path) as client:
+        # 3 MiB declared on auth/JSON endpoints is refused immediately with 413.
+        three_mib = str(3 * 1024 * 1024)
+        for method, path in (
+            ("POST", "/api/auth/token"),
+            ("POST", "/api/accounts"),
+            ("POST", "/api/organizations"),
+            ("PATCH", "/api/projects/proj-1"),
+        ):
+            req = client.build_request(
+                method,
+                path,
+                headers={"content-type": "application/json", "content-length": three_mib},
+                content=b"{}",
+            )
+            resp = client.send(req)
+            assert resp.status_code == 413, (method, path, resp.status_code)
+            assert resp.json() == {"error": "request body too large"}
+
+        # Streamed > 2 MiB body without Content-Length on /api/auth/token is cut off at 413.
+        def big_chunks():
+            for _ in range(40):
+                yield b"a" * (64 * 1024)
+
+        streamed = client.post(
+            "/api/auth/token",
+            headers={"content-type": "application/json"},
+            content=big_chunks(),
+        )
+        assert streamed.status_code == 413
+
+        # Project upload routes still allow large project bodies (e.g. 10 MiB),
+        # while still rejecting bodies past 6x max_project_bytes + 1024.
+        ten_mib = str(10 * 1024 * 1024)
+        huge_project = str(350 * 1024 * 1024)
+        for method, path in (
+            ("POST", "/api/projects"),
+            ("PUT", "/api/projects/proj-1/content"),
+        ):
+            ok_req = client.build_request(
+                method,
+                path,
+                headers={"content-type": "application/json", "content-length": ten_mib},
+                content=b"{}",
+            )
+            # Reaches auth check (401) rather than being blocked by 413.
+            assert client.send(ok_req).status_code == 401
+            too_big_req = client.build_request(
+                method,
+                path,
+                headers={"content-type": "application/json", "content-length": huge_project},
+                content=b"{}",
+            )
+            assert client.send(too_big_req).status_code == 413
+
+        # Thumbnail PUT routes allow up to max_thumbnail_bytes + 1024 (5 MiB default)
+        # and reject larger bodies (e.g. 6 MiB) with 413.
+        four_mib = str(4 * 1024 * 1024)
+        six_mib = str(6 * 1024 * 1024)
+        for path in (
+            "/api/projects/proj-1/thumbnail",
+            "/api/groups/grp-1/thumbnail",
+        ):
+            ok_thumb = client.build_request(
+                "PUT",
+                path,
+                headers={"content-type": "image/png", "content-length": four_mib},
+                content=b"x",
+            )
+            assert client.send(ok_thumb).status_code == 401
+            big_thumb = client.build_request(
+                "PUT",
+                path,
+                headers={"content-type": "image/png", "content-length": six_mib},
+                content=b"x",
+            )
+            assert client.send(big_thumb).status_code == 413
+
+        # Broker proxy POST routes allow MAX_PROXY_REQUEST_BODY_BYTES (1 MiB) through
+        # to the broker handler (404 for unknown credential) and reject 3 MiB with 413.
+        one_mib = str(1 * 1024 * 1024)
+        ok_broker = client.build_request(
+            "POST",
+            "/broker/brk_unknown/tiles",
+            headers={"content-type": "application/json", "content-length": one_mib},
+            content=b"{}",
+        )
+        assert client.send(ok_broker).status_code == 404
+        big_broker = client.build_request(
+            "POST",
+            "/broker/brk_unknown/tiles",
+            headers={"content-type": "application/json", "content-length": three_mib},
+            content=b"{}",
+        )
+        assert client.send(big_broker).status_code == 413
+
+
+@pytest.mark.anyio
+async def test_body_size_limit_middleware_strips_root_path():
+    import re
+
+    from geolibre_server_api.limits import BodySizeLimitMiddleware
+
+    async def _ok_app(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"ok"})
+
+    mw = BodySizeLimitMiddleware(
+        _ok_app,
+        max_bytes=100,
+        path_limits=((frozenset({"POST"}), re.compile(r"^/api/projects$"), 1000),),
+    )
+
+    async def _call(path: str, content_length: int) -> int:
+        status = 0
+
+        async def _receive():
+            return {"type": "http.request", "body": b""}
+
+        async def _send(message):
+            nonlocal status
+            if message["type"] == "http.response.start":
+                status = message["status"]
+
+        scope = {
+            "type": "http",
+            "method": "POST",
+            "root_path": "/geolibre",
+            "path": path,
+            "headers": [(b"content-length", str(content_length).encode())],
+        }
+        await mw(scope, _receive, _send)
+        return status
+
+    assert await _call("/geolibre/api/projects", 500) == 200
+    assert await _call("/geolibre/api/projects", 1500) == 413
+    assert await _call("/geolibre/api/auth/token", 500) == 413
