@@ -264,7 +264,7 @@ def _write_tabular_geojson(fc: dict[str, Any], path: Path, *, delimiter: str) ->
     if "wkt" in seen_lower:
         raise ValueError(
             "Cannot write tabular output: feature properties already contain a 'wkt' "
-            "column, which is reserved for the geometry."
+            "column, which is reserved for the geometry. Rename the 'wkt' property and retry."
         )
     headers = list(prop_keys)
     if "lon" not in seen_lower and "lat" not in seen_lower:

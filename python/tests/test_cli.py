@@ -907,7 +907,7 @@ class TestCliConvert:
             ValueError,
             match=(
                 "Cannot write tabular output: feature properties already contain a 'wkt' "
-                "column, which is reserved for the geometry"
+                "column, which is reserved for the geometry. Rename the 'wkt' property and retry"
             ),
         ):
             convert_dataset(geojson_in, tmp_path / f"point.{suffix}")
@@ -930,7 +930,7 @@ class TestCliConvert:
         assert main(["convert", str(geojson_in), str(tmp_path / "point.csv")]) == 2
         assert capsys.readouterr().err == (
             "Error: Cannot write tabular output: feature properties already contain a 'wkt' "
-            "column, which is reserved for the geometry.\n"
+            "column, which is reserved for the geometry. Rename the 'wkt' property and retry.\n"
         )
 
     @pytest.mark.parametrize(
