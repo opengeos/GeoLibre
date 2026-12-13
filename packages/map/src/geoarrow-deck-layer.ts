@@ -181,6 +181,9 @@ export interface GeoArrowDeckOptions {
    * stop's value is its class's lower bound, as in the native renderer's
    * `step` expression: a feature takes the color of the highest stop at or
    * below its value, and values under the first stop take the first color.
+   * Stops may come in any order; of several with the same value, the first
+   * is kept, as core's `graduatedStops` does. A feature with no numeric value
+   * keeps the flat fill.
    */
   graduated?: {
     readonly field: string;
@@ -511,13 +514,17 @@ function resolveFeatureColors(
     // Stops are class lower bounds, so the classes are discrete: blending
     // between stops would paint shades the legend never lists and change a
     // layer's colors when it moves between this path and MapLibre (#1384).
-    const sorted = [...options.graduated.stops]
-      .sort((a, b) => a.value - b.value)
+    const ascending = [...options.graduated.stops].sort((a, b) => a.value - b.value);
+    const sorted = ascending
+      .filter((stop, index) => index === 0 || stop.value > ascending[index - 1].value)
       .map((stop) => ({ value: stop.value, rgba: parseCssColorRgba(stop.color, opacityFactor) }));
     const field = options.graduated.field;
     for (let i = 0; i < count; i++) {
       const v = readNumericFeatureValue(batch, field, i);
       let rgba = baseRgba;
+      // A missing or non-numeric value keeps the flat fill. The native
+      // expression's `to-number` turns null into 0 and unparsable text into
+      // the first stop instead, so those features differ between the paths.
       if (v !== null) {
         rgba = sorted[0].rgba;
         for (let s = sorted.length - 1; s > 0; s--) {

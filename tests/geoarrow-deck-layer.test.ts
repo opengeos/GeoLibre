@@ -278,6 +278,38 @@ describe("geoarrow-deck-layer", () => {
     assert.equal(buildGeoArrowDeckOptionsFromLayer(layer).graduated, undefined);
   });
 
+  it("keeps the first of repeated graduated breaks and the flat fill for missing values", () => {
+    const batch = featureCollectionToGeoArrow(
+      {
+        type: "FeatureCollection",
+        features: [50, null, 10].map((pop, i) => ({
+          type: "Feature" as const,
+          geometry: { type: "Point" as const, coordinates: [i, i] },
+          properties: { pop },
+        })),
+      },
+      { columnar: true },
+    );
+    assert.ok(batch);
+    // Passed straight to the descriptor, as a caller of the exported option
+    // might, rather than cleaned by core's graduatedStops first.
+    const { data } = buildGeoArrowDeckLayerDescriptor("pop", batch, {
+      graduated: {
+        field: "pop",
+        stops: [
+          { value: 50, color: "#00ff00" },
+          { value: 0, color: "#ff0000" },
+          { value: 50, color: "#ffff00" },
+        ],
+      },
+      style: { fillColor: "#888888", fillOpacity: 1 },
+    });
+    assert.equal(data.kind, "points");
+    const colors = data.attributes.getFillColor.value;
+    const hex = [0, 1, 2].map((i) => rgbHex(colors[i * 4], colors[i * 4 + 1], colors[i * 4 + 2]));
+    assert.deepEqual(hex, ["#00ff00", "#888888", "#ff0000"]);
+  });
+
   it("rejects null, empty-string, and boolean values in numeric range predicates", () => {
     const batch = featureCollectionToGeoArrow(
       {
