@@ -287,12 +287,14 @@ def _start(tool_id: str, script: str, params: dict, uses: str | None = None):
     except BaseException:
         _ARTIFACT_REGISTRY.release_reserved(out_dir, remove=True)
         raise
-    _ARTIFACT_REGISTRY.register_job_dir(job.id, out_dir)
-    with _JOB_DIRS_LOCK:
+
+    def _record_job_metadata() -> None:
         if tool_id == "obia-segment":
             _JOB_SPECS[job.id] = params["segmentation"]
         if uses:
             _JOB_USES[job.id] = uses
+
+    _ARTIFACT_REGISTRY.register_job_dir(job.id, out_dir, on_registered=_record_job_metadata)
     return job
 
 

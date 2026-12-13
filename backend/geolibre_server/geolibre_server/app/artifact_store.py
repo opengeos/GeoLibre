@@ -29,10 +29,12 @@ _TENANTS_SUBDIR = "tenants"
 
 
 def _is_untrusted_shared_dir(folder: Path) -> bool:
-    """Return True on POSIX when *folder* is not privately owned with mode ``0o700``."""
+    """Return True when *folder* is a symlink or not privately owned with mode ``0o700``."""
+    if folder.is_symlink():
+        return True
     if not hasattr(os, "getuid"):
         return False
-    info = folder.stat()
+    info = folder.lstat()
     return info.st_uid != os.getuid() or bool(info.st_mode & 0o077)
 
 
@@ -79,7 +81,8 @@ class PerTenantArtifactStore:
                 return Path(self._ephemeral_base)
 
         folder = Path(gettempdir()) / self._namespace
-        folder.mkdir(mode=0o700, exist_ok=True)
+        if not folder.is_symlink():
+            folder.mkdir(mode=0o700, exist_ok=True)
         if _is_untrusted_shared_dir(folder):
             with self._lock:
                 if (
@@ -102,15 +105,17 @@ class PerTenantArtifactStore:
         base = self._base_dir(gettempdir=gettempdir)
         if not active:
             return base
+        if "/" in active or "\\" in active or active in {".", ".."}:
+            raise ValueError(f"Invalid tenant artifact directory for tenant {active!r}")
         tenants_root = base / _TENANTS_SUBDIR
         scoped = tenants_root / active
-        if create:
-            tenants_root.mkdir(mode=0o700, exist_ok=True)
-            scoped.mkdir(mode=0o700, exist_ok=True)
         resolved_base = base.resolve()
         resolved_scoped = scoped.resolve()
         if not resolved_scoped.is_relative_to(resolved_base):
             raise ValueError(f"Invalid tenant artifact directory for tenant {active!r}")
+        if create:
+            tenants_root.mkdir(mode=0o700, exist_ok=True)
+            scoped.mkdir(mode=0o700, exist_ok=True)
         return scoped
 
     def is_managed_path(
@@ -226,7 +231,17 @@ class JobArtifactRegistry:
             reverse=True,
         )
         cutoff = time.time() - self.max_age_secs
-        keep = max(1, self.max_job_dirs - 1 - len(busy))
+        # Only count busy folders inside this tenant's directory so another
+        # tenant's active jobs never reduce this tenant's retained finished dirs.
+        resolved_base = base.resolve()
+        tenant_busy = 0
+        for busy_path in busy:
+            try:
+                if busy_path.parent.resolve() == resolved_base:
+                    tenant_busy += 1
+            except OSError:
+                continue
+        keep = max(1, self.max_job_dirs - 1 - tenant_busy)
         for index, (modified, folder) in enumerate(folders):
             if index >= keep or modified < cutoff:
                 shutil.rmtree(folder, ignore_errors=True)
@@ -253,12 +268,15 @@ class JobArtifactRegistry:
         folder: str,
         *,
         tenant_id: str | None = None,
+        on_registered: Callable[[], None] | None = None,
     ) -> None:
         active_tenant = tenant_id if tenant_id is not None else get_current_tenant()
         with self.lock:
             self.reserved.discard(folder)
             self.job_dirs[job_id] = folder
             self.job_tenants[job_id] = active_tenant
+            if on_registered is not None:
+                on_registered()
 
     def get_job_dir(self, job_id: str, *, tenant_id: str | None = None) -> str | None:
         active_tenant = tenant_id if tenant_id is not None else get_current_tenant()

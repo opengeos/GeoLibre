@@ -890,3 +890,65 @@ async def test_broker_proxy_streams_natively_on_event_loop_with_async_client(tmp
 
     # Every upstream call executed on the asyncio event-loop thread, never a sync worker thread.
     assert transport_thread_ids == [loop_thread_id, loop_thread_id, loop_thread_id]
+
+
+@pytest.mark.anyio
+async def test_sync_mock_transport_dispatches_and_closes_off_event_loop(tmp_path):
+    """Injected sync MockTransport handlers, streams, and close() stay off the event loop."""
+    import threading
+
+    loop_thread_id = threading.get_ident()
+    threads: dict[str, int] = {}
+    closed = {"sync_close": False}
+
+    class _SyncStream(httpx.SyncByteStream):
+        def __iter__(self):
+            threads["read"] = threading.get_ident()
+            yield b"hello-sync"
+
+        def close(self) -> None:
+            threads["stream_close"] = threading.get_ident()
+
+    class _ClosingMockTransport(httpx.MockTransport):
+        def close(self) -> None:
+            closed["sync_close"] = True
+            threads["transport_close"] = threading.get_ident()
+            super().close()
+
+    def _sync_handler(_req: httpx.Request) -> httpx.Response:
+        threads["handler"] = threading.get_ident()
+        return httpx.Response(200, stream=_SyncStream())
+
+    clock = TestClock(1_760_000_000)
+    transport = _ClosingMockTransport(_sync_handler)
+    app = create_app(
+        f"sqlite:///{tmp_path / 'sync-mock-broker.db'}",
+        public_url=PUBLIC_URL,
+        storage=FileStorage(str(tmp_path / "objects")),
+        clock=clock.now,
+        broker_transport=transport,
+    )
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url=PUBLIC_URL,
+        ) as client:
+            acct = await client.post(
+                "/api/accounts", json={"username": "alice", "password": "Password123!"}
+            )
+            token = acct.json()["token"]
+            cred = await client.post(
+                "/api/broker/credentials",
+                headers=auth_header(token),
+                json=_register_payload(rateLimitPerMinute=50, monthlyCap=50),
+            )
+            cid = cred.json()["id"]
+            resp = await client.get(
+                f"/broker/{cid}/tile", headers={"Origin": "https://web.geolibre.app"}
+            )
+            assert resp.status_code == 200
+            assert resp.content == b"hello-sync"
+
+    assert closed["sync_close"] is True
+    for phase in ("handler", "read", "stream_close", "transport_close"):
+        assert threads[phase] != loop_thread_id, (phase, threads)

@@ -60,6 +60,22 @@ def test_per_tenant_artifact_store_falls_back_from_untrusted_shared_dir(tmp_path
     assert folder != shared
     assert folder.stat().st_mode & 0o077 == 0
 
+    # Pre-created symlink pointing to a 0o700 dir is also rejected as untrusted.
+    target = tmp_path / "real-private"
+    target.mkdir(mode=0o700)
+    link_dir = tmp_path / "geolibre-symlinked"
+    link_dir.symlink_to(target)
+    sym_store = PerTenantArtifactStore("geolibre-symlinked", fallback_prefix="geolibre-sym-")
+    sym_folder = sym_store.tenant_dir(gettempdir=lambda: str(tmp_path), create=True)
+    assert sym_folder != link_dir and sym_folder != target
+    assert sym_folder.stat().st_mode & 0o077 == 0
+
+    # Traversal tenant id raises ValueError BEFORE creating any directory outside base.
+    escape_probe = tmp_path / "escaped-tenant"
+    with pytest.raises(ValueError, match="Invalid tenant artifact directory"):
+        store.tenant_dir(tenant_id="../../escaped-tenant", gettempdir=lambda: str(tmp_path))
+    assert not escape_probe.exists()
+
 
 def test_per_tenant_artifact_store_prunes_stale_files_per_tenant(tmp_path: Path) -> None:
     store = PerTenantArtifactStore("geolibre-payloads")
@@ -132,6 +148,34 @@ def test_job_artifact_registry_enforces_tenant_isolation_and_pruning(tmp_path: P
 
     # Single-user context also cannot access tenant-owned job directories.
     assert registry.get_job_dir("job-2") is None
+
+    # Another tenant's in-flight jobs must not reduce Alice's retained folder count.
+    reg2 = JobArtifactRegistry(
+        PerTenantArtifactStore("geolibre-jobs-2", ephemeral=True, fallback_prefix="geolibre-j2-"),
+        max_job_dirs=3,
+        max_age_secs=3600,
+    )
+    active_jobs = {"bob-1", "bob-2"}
+    tok_b = tenant.set_current_tenant("bob")
+    try:
+        for jid in ("bob-1", "bob-2"):
+            d = reg2.allocate_job_dir(is_in_flight=lambda x: x in active_jobs)
+            reg2.register_job_dir(jid, d)
+    finally:
+        tenant.reset_current_tenant(tok_b)
+
+    tok_a = tenant.set_current_tenant("alice")
+    try:
+        a1 = reg2.allocate_job_dir(is_in_flight=lambda x: x in active_jobs)
+        reg2.register_job_dir("alice-1", a1)
+        a2 = reg2.allocate_job_dir(is_in_flight=lambda x: x in active_jobs)
+        reg2.register_job_dir("alice-2", a2)
+        # With max_job_dirs=3 and 0 busy Alice jobs, keep=2 so both a1 and a2 survive a3 allocation.
+        a3 = reg2.allocate_job_dir(is_in_flight=lambda x: x in active_jobs)
+        reg2.register_job_dir("alice-3", a3)
+        assert Path(a1).exists() and Path(a2).exists() and Path(a3).exists()
+    finally:
+        tenant.reset_current_tenant(tok_a)
 
 
 def test_whitebox_and_pointcloud_partition_artifacts_by_tenant(

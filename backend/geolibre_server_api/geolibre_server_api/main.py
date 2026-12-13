@@ -5,7 +5,7 @@ import logging
 import os
 import re
 from contextlib import asynccontextmanager, suppress
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any, Callable
 from urllib.parse import urlparse
 
@@ -18,7 +18,7 @@ from sqlalchemy import (
     event,
     inspect,
 )
-from sqlalchemy.orm import selectinload, sessionmaker
+from sqlalchemy.orm import sessionmaker
 
 from geolibre_server_api.account_lifecycle import (
     build_env_lifecycle_delivery,
@@ -35,6 +35,7 @@ from geolibre_server_api.auth_models import OAUTH_INDEXES, Base
 from geolibre_server_api.broker import (
     BROKER_ID_PREFIX,
     MAX_PROXY_REQUEST_BODY_BYTES,
+    aclose_broker_transport,
     build_async_broker_http_client,
     build_async_broker_transport,
     build_broker_router,
@@ -98,9 +99,6 @@ from geolibre_server_api.middleware import (
 from geolibre_server_api.oidc import build_http_client, build_transport
 from geolibre_server_api.project_models import (
     PENDING_TRANSFER_INDEX,
-    Project,
-    ProjectGroup,
-    ProjectTransfer,
 )
 from geolibre_server_api.proxy_identity import load_trusted_proxy_config
 from geolibre_server_api.routers import (
@@ -110,6 +108,33 @@ from geolibre_server_api.routers import (
     build_projects_router,
     build_public_pages_router,
     build_transfers_router,
+)
+from geolibre_server_api.routers.context import (
+    ENTITY_TAG_RE as ENTITY_TAG_RE,
+)
+from geolibre_server_api.routers.context import (
+    IMAGE_TYPES as IMAGE_TYPES,
+)
+from geolibre_server_api.routers.context import (
+    LISTING_EAGER_LOADS as LISTING_EAGER_LOADS,
+)
+from geolibre_server_api.routers.context import (
+    OPTIONAL_AUTH_OPENAPI as OPTIONAL_AUTH_OPENAPI,
+)
+from geolibre_server_api.routers.context import (
+    SHARE_ACCESS_MAX_FAILURES as SHARE_ACCESS_MAX_FAILURES,
+)
+from geolibre_server_api.routers.context import (
+    SHARE_ACCESS_MAX_TRACKED_KEYS as SHARE_ACCESS_MAX_TRACKED_KEYS,
+)
+from geolibre_server_api.routers.context import (
+    SHARE_ACCESS_WINDOW_SECONDS as SHARE_ACCESS_WINDOW_SECONDS,
+)
+from geolibre_server_api.routers.context import (
+    SHARE_EXPIRY_DELTAS as SHARE_EXPIRY_DELTAS,
+)
+from geolibre_server_api.routers.context import (
+    TRANSFER_EAGER_LOADS as TRANSFER_EAGER_LOADS,
 )
 from geolibre_server_api.schemas import (
     DELETE_PROTECTED as DELETE_PROTECTED,
@@ -210,45 +235,13 @@ from geolibre_server_api.storage import (
     title_from as title_from,
 )
 
-SHARE_ACCESS_MAX_FAILURES = 10
-SHARE_ACCESS_WINDOW_SECONDS = 300
-SHARE_ACCESS_MAX_TRACKED_KEYS = 4096
-SHARE_EXPIRY_DELTAS = {
-    "24h": timedelta(hours=24),
-    "7d": timedelta(days=7),
-    "30d": timedelta(days=30),
-}
-# One entity-tag (RFC 9110 §8.8.3): optional weak prefix, then a quoted opaque
-# value. Matching whole tags keeps a comma inside the quotes part of the tag.
-ENTITY_TAG_RE = re.compile(r'(?:W/)?"[^"]*"')
 PROJECT_CREATE_PATH_RE = re.compile(r"^/api/projects$")
 PROJECT_CONTENT_PATH_RE = re.compile(r"^/api/projects/[^/]+/content$")
 THUMBNAIL_UPLOAD_PATH_RE = re.compile(r"^/api/(projects|groups)/[^/]+/thumbnail$")
 BROKER_PROXY_PATH_RE = re.compile(rf"^/broker/{BROKER_ID_PREFIX}[^/]+(?:/.*)?$")
-IMAGE_TYPES = {"image/png", "image/jpeg", "image/webp"}
-OPTIONAL_AUTH_OPENAPI = {"security": [{"HTTPBearer": []}, {}]}
 
 OAUTH_CLEANUP_INTERVAL_SECONDS = 300
 logger = logging.getLogger(__name__)
-
-
-# project_json reads project.owner.username and len(project.versions), both lazy.
-# Without these a single listing page (up to 100 rows) fires ~201 queries instead
-# of three.
-LISTING_EAGER_LOADS = (
-    selectinload(Project.owner),
-    selectinload(Project.organization),
-    selectinload(Project.versions),
-    selectinload(Project.group_shares).selectinload(ProjectGroup.group),
-)
-
-# transfer_json reads project, from_account, to_account, and to_organization.
-TRANSFER_EAGER_LOADS = (
-    selectinload(ProjectTransfer.project),
-    selectinload(ProjectTransfer.from_account),
-    selectinload(ProjectTransfer.to_account),
-    selectinload(ProjectTransfer.to_organization),
-)
 
 
 def _positive_int_env(name: str, default: int) -> int:
@@ -410,10 +403,7 @@ def create_app(
             # restarted app (tests re-enter the lifespan) keeps working.
             idp_transport.close()
             if broker_http_transport is not idp_transport:
-                if isinstance(broker_http_transport, httpx.AsyncBaseTransport):
-                    await broker_http_transport.aclose()
-                else:
-                    broker_http_transport.close()
+                await aclose_broker_transport(broker_http_transport)
             if owns_rate_limit_backend and hasattr(resolved_rate_limiter, "close"):
                 resolved_rate_limiter.close()
 
@@ -509,7 +499,10 @@ def create_app(
     if rate_limit_backend is not None:
         resolved_rate_limiter: RateLimitBackend = rate_limit_backend
     elif auth_rate or api_rate or os.getenv(RATE_LIMIT_BACKEND_ENV):
-        resolved_rate_limiter = build_rate_limit_backend(engine=engine)
+        resolved_rate_limiter = build_rate_limit_backend(
+            engine=engine,
+            ensure_schema=not skip_ddl,
+        )
     else:
         resolved_rate_limiter = FixedWindowLimiter()
     app.state.rate_limit_backend = resolved_rate_limiter

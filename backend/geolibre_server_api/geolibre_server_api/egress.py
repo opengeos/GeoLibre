@@ -180,6 +180,7 @@ class GuardedBackend(httpcore.NetworkBackend):
         local_address: str | None = None,
         socket_options: typing.Iterable[httpcore.SOCKET_OPTION] | None = None,
     ) -> httpcore.NetworkStream:
+        # Fail fast before DNS resolution when an outbound deadline has already elapsed.
         _clamp_timeout(timeout, httpcore.ConnectTimeout)
         try:
             resolved = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
@@ -227,9 +228,16 @@ class AsyncGuardedBackend(httpcore.AsyncNetworkBackend):
     every async socket operation to ``_outbound_deadline``.
     """
 
-    def __init__(self, allowed: Networks, inner: httpcore.AsyncNetworkBackend | None = None):
+    def __init__(
+        self,
+        allowed: Networks,
+        inner: httpcore.AsyncNetworkBackend | None = None,
+        *,
+        max_dns_concurrency: int = 64,
+    ):
         self._allowed = allowed
         self._inner = inner or httpcore.AnyIOBackend()
+        self._dns_limiter = anyio.CapacityLimiter(max(1, max_dns_concurrency))
 
     async def connect_tcp(
         self,
@@ -244,11 +252,15 @@ class AsyncGuardedBackend(httpcore.AsyncNetworkBackend):
             if resolve_timeout is not None:
                 with anyio.fail_after(resolve_timeout):
                     resolved = await anyio.to_thread.run_sync(
-                        lambda: socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+                        lambda: socket.getaddrinfo(host, port, type=socket.SOCK_STREAM),
+                        abandon_on_cancel=True,
+                        limiter=self._dns_limiter,
                     )
             else:
                 resolved = await anyio.to_thread.run_sync(
-                    lambda: socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+                    lambda: socket.getaddrinfo(host, port, type=socket.SOCK_STREAM),
+                    abandon_on_cancel=True,
+                    limiter=self._dns_limiter,
                 )
         except TimeoutError as exc:
             raise httpcore.ConnectTimeout("request deadline exceeded") from exc

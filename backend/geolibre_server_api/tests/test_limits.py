@@ -554,6 +554,7 @@ def test_pluggable_rate_limit_backend_wired_into_app_and_env(tmp_path, monkeypat
         build_rate_limit_backend()
 
     # 3) Shared SQL backend across two separate FastAPI apps (simulating 2 workers)
+    monkeypatch.delenv("GEOLIBRE_RATE_LIMIT_POSTGRES_URL", raising=False)
     monkeypatch.setenv("GEOLIBRE_RATE_LIMIT_BACKEND", "postgres")
     monkeypatch.setenv("GEOLIBRE_RATE_LIMIT_API", "2/60")
     db_url = f"sqlite:///{tmp_path / 'multi-worker.db'}"
@@ -576,10 +577,11 @@ def test_pluggable_rate_limit_backend_wired_into_app_and_env(tmp_path, monkeypat
         assert c2.get("/api/projects").status_code == 200
         assert c1.get("/api/projects").status_code == 429
 
-    # 4) Injected Redis backend works end-to-end through RateLimitMiddleware
+    # 4) Injected Redis backend works end-to-end and returns documented 429 on error
     monkeypatch.delenv("GEOLIBRE_RATE_LIMIT_BACKEND", raising=False)
     now = [500.0]
-    redis_backend = RedisRateLimitBackend(_FakeRedisClient(clock=lambda: now[0]))
+    fake_redis = _FakeRedisClient(clock=lambda: now[0])
+    redis_backend = RedisRateLimitBackend(fake_redis)
     app_redis = create_app(
         f"sqlite:///{tmp_path / 'redis-app.db'}",
         public_url=PUBLIC_URL,
@@ -590,3 +592,97 @@ def test_pluggable_rate_limit_backend_wired_into_app_and_env(tmp_path, monkeypat
         assert client.get("/api/projects").status_code == 200
         assert client.get("/api/projects").status_code == 200
         assert client.get("/api/projects").status_code == 429
+        # Backend error with fail_open=False returns 429 JSON with Retry-After.
+        fake_redis.fail_next = True
+        errored = client.get("/api/projects")
+        assert errored.status_code == 429
+        assert errored.json() == {"error": "too many requests; try again later"}
+        assert int(errored.headers["retry-after"]) == 60
+
+    # 5) Private in-memory SQLite URL is rejected for the threaded SQL limiter
+    with pytest.raises(RuntimeError, match="Private in-memory SQLite"):
+        PostgresRateLimitBackend.from_url("sqlite:///:memory:")
+
+    # 6) ensure_schema=False refuses missing table and succeeds once table exists
+    from sqlalchemy import create_engine
+
+    bare_engine = create_engine(
+        f"sqlite:///{tmp_path / 'no-ddl.db'}", connect_args={"check_same_thread": False}
+    )
+    try:
+        with pytest.raises(RuntimeError, match="alembic upgrade head"):
+            PostgresRateLimitBackend(bare_engine, ensure_schema=False)
+        PostgresRateLimitBackend(bare_engine, ensure_schema=True)
+        no_ddl_backend = PostgresRateLimitBackend(bare_engine, ensure_schema=False)
+        assert no_ddl_backend.hit(("api", "198.51.100.88"), Rate(1, 60)) is None
+    finally:
+        bare_engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_falsy_and_unmarked_custom_rate_limit_backend_runs_in_threadpool():
+    """Falsy backends (len == 0) are preserved and unmarked backends default to threadpool."""
+    import threading
+
+    from geolibre_server_api.limits import RateLimitMiddleware
+
+    loop_thread = threading.get_ident()
+    hit_threads: list[int] = []
+
+    class _FalsyCustomBackend:
+        def __len__(self) -> int:
+            return 0
+
+        def hit(self, _key: tuple[str, str], _rate: Rate) -> float | None:
+            hit_threads.append(threading.get_ident())
+            return None
+
+    async def _ok_app(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"ok"})
+
+    backend = _FalsyCustomBackend()
+    assert not bool(backend)
+    mw = RateLimitMiddleware(_ok_app, auth_rate=None, api_rate=Rate(10, 60), limiter=backend)
+    assert mw.limiter is backend
+
+    fake_proxy = type("Proxy", (), {"networks": ()})()
+    fake_app = type("FakeApp", (), {"state": type("State", (), {"trusted_proxy": fake_proxy})()})()
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "path": "/api/projects",
+        "headers": [],
+        "client": ("203.0.113.10", 12345),
+        "app": fake_app,
+    }
+
+    async def _receive():
+        return {"type": "http.request", "body": b""}
+
+    async def _send(_message):
+        pass
+
+    await mw(scope, _receive, _send)
+    assert len(hit_threads) == 1
+    assert hit_threads[0] != loop_thread
+
+
+def test_postgres_rate_limit_backend_retries_when_window_expires_during_wait(tmp_path):
+    """A delayed hit whose window expires mid-query retries instead of returning stale 429."""
+    from geolibre_server_api.limits import PostgresRateLimitBackend
+    from sqlalchemy import create_engine
+
+    ticks = iter([0.0, 0.0, 8.0, 11.0, 11.0])
+    engine = create_engine(
+        f"sqlite:///{tmp_path / 'wait-expiry.db'}", connect_args={"check_same_thread": False}
+    )
+    try:
+        backend = PostgresRateLimitBackend(engine, clock=lambda: next(ticks))
+        rate = Rate(1, 10)
+        # First hit at t=0.0 uses budget (expires at 10.0).
+        assert backend.hit(("api", "c1"), rate) is None
+        # Second hit starts at t=8.0, finishes at t=11.0 (past expiry) -> retries and succeeds.
+        assert backend.hit(("api", "c1"), rate) is None
+    finally:
+        engine.dispose()

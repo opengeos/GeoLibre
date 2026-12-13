@@ -311,3 +311,29 @@ async def test_async_outbound_deadline_bounds_trickling_headers_and_stalled_body
                     thread.join(timeout=2.0)
     finally:
         await transport.aclose()
+
+
+@pytest.mark.anyio
+async def test_async_guarded_backend_aborts_slow_dns_at_deadline(monkeypatch):
+    """Slow DNS resolution does not outlive outbound_deadline."""
+    import time
+
+    import httpcore
+
+    release_dns = threading.Event()
+
+    def _slow_getaddrinfo(host, port, *args, **kwargs):
+        release_dns.wait(timeout=3.0)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.215.14", port))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", _slow_getaddrinfo)
+    backend = egress.AsyncGuardedBackend(allowed=())
+    started = time.monotonic()
+    try:
+        with egress.outbound_deadline(started + 0.15):
+            with pytest.raises(httpcore.ConnectTimeout, match="deadline"):
+                await backend.connect_tcp("slow-dns.example", 443, timeout=5.0)
+        elapsed = time.monotonic() - started
+        assert elapsed < 0.8, elapsed
+    finally:
+        release_dns.set()

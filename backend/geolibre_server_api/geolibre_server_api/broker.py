@@ -12,6 +12,7 @@ client and upstream credentials.
 from __future__ import annotations
 
 import contextvars
+import inspect
 import ipaddress
 import json
 import logging
@@ -189,31 +190,54 @@ def build_async_broker_transport() -> AsyncGuardedTransport:
     return AsyncGuardedTransport(ssl_context, allowed=())
 
 
+_STREAM_END = object()
+
+
+def _is_sync_broker_transport(
+    transport: httpx.AsyncBaseTransport | httpx.BaseTransport,
+) -> bool:
+    """Return True when *transport* should dispatch and close via its sync interface."""
+    if not isinstance(transport, httpx.AsyncBaseTransport):
+        return True
+    if isinstance(transport, httpx.MockTransport):
+        handler = getattr(transport, "handler", None)
+        if inspect.iscoroutinefunction(handler):
+            return False
+        if inspect.iscoroutinefunction(getattr(handler, "__call__", None)):
+            return False
+        return True
+    return False
+
+
 class _SyncToAsyncByteStream(httpx.AsyncByteStream):
-    """Adapt an ``httpx.SyncByteStream`` so mock/sync test transports work with ``AsyncClient``."""
+    """Adapt an ``httpx.SyncByteStream`` so sync reads and closes stay off the event loop."""
 
     def __init__(self, stream: httpx.SyncByteStream) -> None:
         self._stream = stream
 
     async def __aiter__(self):
-        for chunk in self._stream:
+        iterator = iter(self._stream)
+        while True:
+            chunk = await run_in_threadpool(next, iterator, _STREAM_END)
+            if chunk is _STREAM_END:
+                break
             yield chunk
 
     async def aclose(self) -> None:
-        self._stream.close()
+        await run_in_threadpool(self._stream.close)
 
 
 class _CompatAsyncTransport(httpx.AsyncBaseTransport):
-    """Bridge sync transports or ``httpx.MockTransport`` sync streams into ``httpx.AsyncClient``."""
+    """Bridge sync transports or sync ``httpx.MockTransport`` handlers into ``AsyncClient``."""
 
     def __init__(self, inner: httpx.AsyncBaseTransport | httpx.BaseTransport) -> None:
         self._inner = inner
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        if isinstance(self._inner, httpx.AsyncBaseTransport):
-            response = await self._inner.handle_async_request(request)
-        else:
+        if _is_sync_broker_transport(self._inner):
             response = await run_in_threadpool(self._inner.handle_request, request)
+        else:
+            response = await self._inner.handle_async_request(request)
         if isinstance(response.stream, httpx.SyncByteStream) and not isinstance(
             response.stream, httpx.AsyncByteStream
         ):
@@ -221,10 +245,17 @@ class _CompatAsyncTransport(httpx.AsyncBaseTransport):
         return response
 
     async def aclose(self) -> None:
-        if isinstance(self._inner, httpx.AsyncBaseTransport):
-            await self._inner.aclose()
-        else:
-            self._inner.close()
+        await aclose_broker_transport(self._inner)
+
+
+async def aclose_broker_transport(
+    transport: httpx.AsyncBaseTransport | httpx.BaseTransport,
+) -> None:
+    """Close *transport* using the same sync or async lifecycle mode as dispatch."""
+    if _is_sync_broker_transport(transport):
+        await run_in_threadpool(transport.close)
+    else:
+        await transport.aclose()
 
 
 def _ensure_async_broker_transport(

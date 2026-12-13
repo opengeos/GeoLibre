@@ -8,6 +8,7 @@ multi-replica deployments, configure ``GEOLIBRE_RATE_LIMIT_BACKEND`` to
 
 from __future__ import annotations
 
+import hashlib
 import importlib
 import ipaddress
 import logging
@@ -22,7 +23,7 @@ from itertools import islice
 from typing import Any, Protocol, runtime_checkable
 
 from fastapi import HTTPException
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import Engine
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
@@ -373,15 +374,20 @@ class PostgresRateLimitBackend:
         cleanup_interval: float = 60.0,
         fail_open: bool = False,
         owns_engine: bool = False,
+        ensure_schema: bool = True,
+        statement_timeout_ms: int = 2000,
     ) -> None:
         if not _VALID_TABLE_NAME_RE.fullmatch(table_name):
             raise ValueError(f"invalid rate-limit table name: {table_name!r}")
+        if statement_timeout_ms <= 0:
+            raise ValueError("statement_timeout_ms must be positive")
         self._engine = engine
         self._table_name = table_name
         self._clock = clock
         self._cleanup_interval = max(1.0, cleanup_interval)
         self._fail_open = fail_open
         self._owns_engine = owns_engine
+        self._statement_timeout_ms = int(statement_timeout_ms)
         self._last_cleanup = 0.0
         self._cleanup_lock = threading.Lock()
         self._upsert_sql = text(
@@ -400,7 +406,14 @@ class PostgresRateLimitBackend:
             "RETURNING hit_count, window_expires_at"
         )
         self._cleanup_sql = text(f"DELETE FROM {table_name} WHERE window_expires_at <= :now")
-        self._ensure_schema()
+        if ensure_schema:
+            self._ensure_schema()
+        elif not inspect(self._engine).has_table(self._table_name):
+            raise RuntimeError(
+                f"Rate-limit table {self._table_name!r} is missing while startup DDL is "
+                "disabled. Run 'alembic upgrade head' before starting with "
+                "GEOLIBRE_SKIP_DDL_CREATE_ALL."
+            )
 
     @classmethod
     def from_url(
@@ -411,12 +424,27 @@ class PostgresRateLimitBackend:
         clock: Callable[[], float] = time.time,
         cleanup_interval: float = 60.0,
         fail_open: bool = False,
+        ensure_schema: bool = True,
+        statement_timeout_ms: int = 2000,
     ) -> PostgresRateLimitBackend:
         """Create a dedicated SQLAlchemy engine for *database_url*."""
         if not database_url or not database_url.strip():
             raise RuntimeError(f"A database URL is required when {RATE_LIMIT_BACKEND_ENV}=postgres")
         url = database_url.strip()
         is_sqlite = url.startswith("sqlite")
+        if is_sqlite:
+            lower_url = url.lower()
+            is_private_memory = (
+                lower_url in {"sqlite://", "sqlite:///", "sqlite:///:memory:"}
+                or (":memory:" in lower_url and "cache=shared" not in lower_url)
+                or ("mode=memory" in lower_url and "cache=shared" not in lower_url)
+            )
+            if is_private_memory:
+                raise RuntimeError(
+                    "Private in-memory SQLite URLs cannot be used for the threaded SQL "
+                    "rate-limit backend because each worker thread sees an empty database; "
+                    "use a file-backed SQLite URL or PostgreSQL instead."
+                )
         connect_args = {"check_same_thread": False} if is_sqlite else {}
         try:
             engine = create_engine(url, connect_args=connect_args, pool_pre_ping=not is_sqlite)
@@ -432,7 +460,19 @@ class PostgresRateLimitBackend:
             cleanup_interval=cleanup_interval,
             fail_open=fail_open,
             owns_engine=True,
+            ensure_schema=ensure_schema,
+            statement_timeout_ms=statement_timeout_ms,
         )
+
+    def _advisory_lock_key(self) -> int:
+        digest = hashlib.sha256(f"geolibre:ratelimit:{self._table_name}".encode()).digest()
+        return int.from_bytes(digest[:8], "big", signed=True)
+
+    def _apply_pg_timeouts(self, conn: Any) -> None:
+        if conn.dialect.name == "postgresql":
+            ms = self._statement_timeout_ms
+            conn.execute(text(f"SET LOCAL lock_timeout = '{ms}ms'"))
+            conn.execute(text(f"SET LOCAL statement_timeout = '{ms}ms'"))
 
     def _ensure_schema(self) -> None:
         create_table_sql = text(
@@ -449,6 +489,12 @@ class PostgresRateLimitBackend:
             f"ON {self._table_name} (window_expires_at)"
         )
         with self._engine.begin() as conn:
+            if conn.dialect.name == "postgresql":
+                # Serialize concurrent first-time DDL across workers in the same DB.
+                conn.execute(
+                    text("SELECT pg_advisory_xact_lock(:lock_id)"),
+                    {"lock_id": self._advisory_lock_key()},
+                )
             conn.execute(create_table_sql)
             conn.execute(create_index_sql)
 
@@ -462,37 +508,54 @@ class PostgresRateLimitBackend:
                 return
             self._last_cleanup = now
             with self._engine.begin() as conn:
+                self._apply_pg_timeouts(conn)
                 conn.execute(self._cleanup_sql, {"now": now})
         except Exception:
             logger.warning("Failed to prune expired rate-limit rows", exc_info=True)
         finally:
             self._cleanup_lock.release()
 
+    def _execute_upsert(
+        self, bucket: str, client: str, rate: Rate, now: float
+    ) -> tuple[int, float]:
+        with self._engine.begin() as conn:
+            self._apply_pg_timeouts(conn)
+            row = conn.execute(
+                self._upsert_sql,
+                {
+                    "bucket": bucket,
+                    "client": client,
+                    "now": now,
+                    "new_expiry": now + rate.window,
+                    "limit": rate.limit,
+                },
+            ).one()
+        return int(row[0]), float(row[1])
+
     def hit(self, key: tuple[str, str], rate: Rate) -> float | None:
         bucket, client = key
         now = self._clock()
         try:
-            with self._engine.begin() as conn:
-                row = conn.execute(
-                    self._upsert_sql,
-                    {
-                        "bucket": bucket,
-                        "client": client,
-                        "now": now,
-                        "new_expiry": now + rate.window,
-                        "limit": rate.limit,
-                    },
-                ).one()
-            count, expiry = int(row[0]), float(row[1])
+            count, expiry = self._execute_upsert(bucket, client, rate, now)
+            now_after = self._clock()
+            # If waiting for a connection or row lock pushed us past the old
+            # window expiry, retry once with the fresh timestamp so the client
+            # is not rejected with a stale Retry-After for an expired window.
+            if count > rate.limit and now_after >= expiry:
+                count, expiry = self._execute_upsert(bucket, client, rate, now_after)
+                now_after = self._clock()
         except Exception:
             logger.exception("SQL rate-limit backend failed for bucket %s", bucket)
             if self._fail_open:
                 return None
             return float(rate.window)
-        self._maybe_cleanup(now)
+        self._maybe_cleanup(now_after)
         if count <= rate.limit:
             return None
-        return max(0.0, expiry - now)
+        remaining = expiry - now_after
+        if remaining <= 0:
+            return None
+        return remaining
 
     def close(self) -> None:
         if self._owns_engine:
@@ -510,6 +573,7 @@ def build_rate_limit_backend(
     *,
     engine: Engine | None = None,
     clock: Callable[[], float] | None = None,
+    ensure_schema: bool = True,
 ) -> RateLimitBackend:
     """Build the configured ``RateLimitBackend`` from environment settings.
 
@@ -535,6 +599,7 @@ def build_rate_limit_backend(
                 explicit_url,
                 clock=clock or time.time,
                 fail_open=fail_open,
+                ensure_schema=ensure_schema,
             )
         if engine is not None:
             return PostgresRateLimitBackend(
@@ -542,6 +607,7 @@ def build_rate_limit_backend(
                 clock=clock or time.time,
                 fail_open=fail_open,
                 owns_engine=False,
+                ensure_schema=ensure_schema,
             )
         raise RuntimeError(
             f"{RATE_LIMIT_POSTGRES_URL_ENV} or an application database engine is required "
@@ -702,7 +768,7 @@ class RateLimitMiddleware:
         self.app = app
         self.auth_rate = auth_rate
         self.api_rate = api_rate
-        self.limiter: RateLimitBackend = limiter or FixedWindowLimiter()
+        self.limiter: RateLimitBackend = FixedWindowLimiter() if limiter is None else limiter
         self._warned_missing_client = False
 
     async def __call__(self, scope, receive, send):
@@ -731,7 +797,7 @@ class RateLimitMiddleware:
                 "budget. Configure the ASGI server to supply the original peer address."
             )
         key = (bucket, client_rate_limit_key(address))
-        if getattr(self.limiter, "is_blocking", False):
+        if getattr(self.limiter, "is_blocking", True):
             retry_after = await run_in_threadpool(self.limiter.hit, key, rate)
         else:
             retry_after = self.limiter.hit(key, rate)
