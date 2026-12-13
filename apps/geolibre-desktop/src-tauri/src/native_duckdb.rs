@@ -362,8 +362,35 @@ fn count_native_vector_file_features_blocking(
         .map_err(|error| format!("Could not count vector features with native DuckDB: {error}"))
 }
 
+fn estimate_json_value_bytes(value: &serde_json::Value) -> u64 {
+    match value {
+        serde_json::Value::Null | serde_json::Value::Bool(_) => 5,
+        serde_json::Value::Number(_) => 12,
+        serde_json::Value::String(s) => (s.len() as u64).saturating_add(2),
+        serde_json::Value::Array(items) => items.iter().fold(2u64, |acc, item| {
+            acc.saturating_add(estimate_json_value_bytes(item))
+                .saturating_add(1)
+        }),
+        serde_json::Value::Object(map) => map.iter().fold(2u64, |acc, (k, v)| {
+            acc.saturating_add(k.len() as u64)
+                .saturating_add(4)
+                .saturating_add(estimate_json_value_bytes(v))
+        }),
+    }
+}
+
 fn load_native_vector_file_blocking(
     options: NativeVectorOptions,
+) -> Result<serde_json::Value, String> {
+    load_native_vector_file_blocking_bounded(
+        options,
+        crate::local_files::MAX_LOCAL_VECTOR_FILE_BYTES,
+    )
+}
+
+fn load_native_vector_file_blocking_bounded(
+    options: NativeVectorOptions,
+    max_bytes: u64,
 ) -> Result<serde_json::Value, String> {
     let conn = open_native_duckdb()?;
     let prepared = prepare_vector_query(&conn, &options)?;
@@ -393,16 +420,42 @@ fn load_native_vector_file_blocking(
         .query([])
         .map_err(|error| format!("Could not read vector rows with native DuckDB: {error}"))?;
     let mut features = Vec::new();
+    let mut accumulated_bytes: u64 = 0;
     while let Some(row) = rows
         .next()
         .map_err(|error| format!("Could not read vector row with native DuckDB: {error}"))?
     {
-        features.push(row_to_feature(row, &column_names)?);
+        let feature = row_to_feature(row, &column_names)?;
+        let feature_bytes = estimate_json_value_bytes(&feature);
+        accumulated_bytes = accumulated_bytes.saturating_add(feature_bytes);
+        if accumulated_bytes > max_bytes {
+            return Err(format!(
+                "Native DuckDB vector output exceeds the {max_bytes}-byte size limit"
+            ));
+        }
+        features.push(feature);
     }
     Ok(json!({
         "type": "FeatureCollection",
         "features": features,
     }))
+}
+
+fn read_exported_flatgeobuf_bounded(
+    path: &Path,
+    max_bytes: u64,
+    allow_missing: bool,
+    label: &str,
+) -> Result<Vec<u8>, String> {
+    match crate::fs_util::read_file_bounded(path, max_bytes) {
+        Ok(bytes) => Ok(bytes),
+        Err(crate::app_error::AppError::Io { source, .. })
+            if allow_missing && source.kind() == std::io::ErrorKind::NotFound =>
+        {
+            Ok(Vec::new())
+        }
+        Err(error) => Err(format!("Could not read {label} bytes: {error}")),
+    }
 }
 
 struct TempDirGuard(std::path::PathBuf);
@@ -497,13 +550,12 @@ fn load_native_vector_file_binary_blocking(
             conn.execute_batch(&copy_sql).map_err(|error| {
                 format!("Could not export FlatGeobuf stream from native DuckDB: {error}")
             })?;
-            let bytes = match std::fs::read(&temp_path) {
-                Ok(bytes) => bytes,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-                Err(error) => {
-                    return Err(format!("Could not read exported FlatGeobuf bytes: {error}"));
-                }
-            };
+            let bytes = read_exported_flatgeobuf_bounded(
+                &temp_path,
+                crate::local_files::MAX_LOCAL_VECTOR_FILE_BYTES,
+                true,
+                "exported FlatGeobuf",
+            )?;
             if bytes.is_empty() {
                 // GDAL's FlatGeobuf driver writes a 0-byte file for 0-feature exports
                 // when SPATIAL_INDEX=NO. Re-export the 0-row schema without that LCO
@@ -519,9 +571,12 @@ fn load_native_vector_file_binary_blocking(
                 conn.execute_batch(&empty_copy_sql).map_err(|error| {
                     format!("Could not export empty FlatGeobuf stream from native DuckDB: {error}")
                 })?;
-                return std::fs::read(&empty_path).map_err(|error| {
-                    format!("Could not read exported empty FlatGeobuf bytes: {error}")
-                });
+                return read_exported_flatgeobuf_bounded(
+                    &empty_path,
+                    crate::local_files::MAX_LOCAL_VECTOR_FILE_BYTES,
+                    false,
+                    "exported empty FlatGeobuf",
+                );
             }
             Ok(bytes)
         }
@@ -3377,5 +3432,59 @@ mod tests {
         assert!(outside_err.contains("outside the shapefile directory"));
         let wrong_ext_err = result_wrong_ext.expect_err("non-.prj symlink target must return Err");
         assert!(wrong_ext_err.contains("non-.prj target"));
+    }
+
+    #[test]
+    fn exported_flatgeobuf_read_enforces_byte_limit() {
+        let dir = create_private_export_dir().unwrap();
+        let _guard = TempDirGuard(dir.clone());
+        let file = dir.join("export.fgb");
+        std::fs::write(&file, b"fgb1234567890").unwrap();
+
+        assert_eq!(
+            read_exported_flatgeobuf_bounded(&file, 13, true, "exported FlatGeobuf").unwrap(),
+            b"fgb1234567890"
+        );
+        let err = read_exported_flatgeobuf_bounded(&file, 8, true, "exported FlatGeobuf")
+            .expect_err("oversized FlatGeobuf export must be rejected");
+        assert!(err.contains("size limit"), "{err}");
+
+        let missing = dir.join("missing.fgb");
+        assert!(
+            read_exported_flatgeobuf_bounded(&missing, 8, true, "exported FlatGeobuf")
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            read_exported_flatgeobuf_bounded(&missing, 8, false, "exported empty FlatGeobuf")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn native_vector_json_load_enforces_accumulated_byte_limit() {
+        if std::env::var_os("GEOLIBRE_SKIP_DUCKDB_SPATIAL_TESTS").is_some() {
+            return;
+        }
+        let dir = create_private_export_dir().unwrap();
+        let _guard = TempDirGuard(dir.clone());
+        let src_path = dir.join("points.geojson");
+        std::fs::write(
+            &src_path,
+            r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"note":"abcdefghijklmnopqrstuvwxyz0123456789"},"geometry":{"type":"Point","coordinates":[-122.4,37.7]}},{"type":"Feature","properties":{"note":"abcdefghijklmnopqrstuvwxyz0123456789"},"geometry":{"type":"Point","coordinates":[-122.5,37.8]}}]}"#,
+        )
+        .unwrap();
+
+        let options = NativeVectorOptions {
+            path: src_path.to_string_lossy().into_owned(),
+            extension: "geojson".to_string(),
+            layer: None,
+            override_source_crs: None,
+            bbox: None,
+        };
+        assert!(load_native_vector_file_blocking_bounded(options.clone(), 4096).is_ok());
+        let err = load_native_vector_file_blocking_bounded(options, 32)
+            .expect_err("oversized accumulated GeoJSON features must be rejected");
+        assert!(err.contains("size limit"), "{err}");
     }
 }

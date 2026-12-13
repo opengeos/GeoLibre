@@ -15,7 +15,7 @@ use tauri_plugin_fs::FsExt;
 
 /// Maximum bytes `read_local_file` will transfer across the IPC bridge.
 /// Larger vector files should stream through DuckDB or the local-vector tile protocol.
-const MAX_LOCAL_VECTOR_FILE_BYTES: u64 = 512 * 1024 * 1024;
+pub(crate) const MAX_LOCAL_VECTOR_FILE_BYTES: u64 = 512 * 1024 * 1024;
 /// Maximum bytes `write_local_geojson_file` will read or write when replacing a
 /// local GeoJSON layer source.
 const MAX_LOCAL_GEOJSON_WRITE_BYTES: u64 = 256 * 1024 * 1024;
@@ -102,6 +102,118 @@ pub(crate) fn canonical_local_path_string(canonical: &Path) -> Result<String, St
     Ok(raw.to_string())
 }
 
+fn current_user_home_dir() -> Option<PathBuf> {
+    let home = if cfg!(windows) {
+        env::var_os("USERPROFILE").or_else(|| env::var_os("HOME"))
+    } else {
+        env::var_os("HOME").or_else(|| env::var_os("USERPROFILE"))
+    };
+    home.filter(|value| !value.is_empty()).map(PathBuf::from)
+}
+
+fn path_has_component_sequence(path: &Path, sequence: &[&str]) -> bool {
+    let names: Vec<String> = path
+        .components()
+        .filter_map(|component| match component {
+            std::path::Component::Normal(os) => os.to_str().map(|s| s.to_ascii_lowercase()),
+            _ => None,
+        })
+        .collect();
+    names.windows(sequence.len()).any(|window| {
+        window
+            .iter()
+            .zip(sequence.iter())
+            .all(|(actual, expected)| actual == expected)
+    })
+}
+
+/// Whether `canonical` sits inside a sensitive AWS or GeoLibre runtime
+/// directory (`~/.aws/sso/cache` or `~/.geolibre/runtime`).
+fn is_in_sensitive_runtime_dir(canonical: &Path, home_dir: Option<&Path>) -> bool {
+    if let Some(home) = home_dir {
+        let sensitive_dirs = [
+            home.join(".aws").join("sso").join("cache"),
+            home.join(".geolibre").join("runtime"),
+        ];
+        for dir in sensitive_dirs {
+            if let Ok(canonical_dir) = fs::canonicalize(&dir) {
+                if canonical.starts_with(&canonical_dir) {
+                    return true;
+                }
+            }
+            if canonical.starts_with(&dir) {
+                return true;
+            }
+        }
+    }
+    path_has_component_sequence(canonical, &[".aws", "sso", "cache"])
+        || path_has_component_sequence(canonical, &[".geolibre", "runtime"])
+}
+
+struct GeoOrTopoJsonEnvelope {
+    kind: String,
+}
+
+impl<'de> serde::Deserialize<'de> for GeoOrTopoJsonEnvelope {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct MapVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for MapVisitor {
+            type Value = GeoOrTopoJsonEnvelope;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a GeoJSON or TopoJSON object")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut kind: Option<String> = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    if key == "type" {
+                        if kind.is_some() {
+                            return Err(serde::de::Error::duplicate_field("type"));
+                        }
+                        kind = Some(map.next_value()?);
+                    } else {
+                        let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                    }
+                }
+                let kind = kind.ok_or_else(|| serde::de::Error::missing_field("type"))?;
+                Ok(GeoOrTopoJsonEnvelope { kind })
+            }
+        }
+
+        deserializer.deserialize_map(MapVisitor)
+    }
+}
+
+/// Whether `bytes` parse as a JSON object whose top-level `"type"` is a valid
+/// GeoJSON or TopoJSON object type (a leading UTF-8 BOM is allowed).
+fn is_geojson_or_topojson(bytes: &[u8]) -> bool {
+    let bytes = bytes
+        .strip_prefix(b"\xEF\xBB\xBF".as_slice())
+        .unwrap_or(bytes);
+    serde_json::from_slice::<GeoOrTopoJsonEnvelope>(bytes)
+        .ok()
+        .is_some_and(|envelope| {
+            matches!(
+                envelope.kind.as_str(),
+                "FeatureCollection"
+                    | "Feature"
+                    | "Topology"
+                    | "Point"
+                    | "MultiPoint"
+                    | "LineString"
+                    | "MultiLineString"
+                    | "Polygon"
+                    | "MultiPolygon"
+                    | "GeometryCollection"
+            )
+        })
+}
+
 /// Read a local file's raw bytes so a project's file-referenced vector layers
 /// can be re-read when the project is reopened.
 ///
@@ -117,6 +229,15 @@ pub(crate) fn canonical_local_path_string(canonical: &Path) -> Result<String, St
 /// (an `ArrayBuffer` on the JS side) so a large GeoJSON does not pay the cost
 /// of a JSON number array.
 fn read_local_file_bounded(path: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
+    let home_dir = current_user_home_dir();
+    read_local_file_bounded_with_home(path, max_bytes, home_dir.as_deref())
+}
+
+fn read_local_file_bounded_with_home(
+    path: &str,
+    max_bytes: u64,
+    home_dir: Option<&Path>,
+) -> Result<Vec<u8>, String> {
     if !is_allowed_local_vector_path(path) {
         return Err(format!(
             "Refusing to read \"{path}\": not an absolute local vector file path"
@@ -138,8 +259,20 @@ fn read_local_file_bounded(path: &str, max_bytes: u64) -> Result<Vec<u8>, String
     if !canonical.is_file() {
         return Err(format!("Refusing to read \"{path}\": not a file"));
     }
-    fs_util::read_file_bounded(&canonical, max_bytes)
-        .map_err(|error| format!("Could not read local file: {error}"))
+    let is_bare_json = resolved.to_ascii_lowercase().ends_with(".json");
+    if is_bare_json && is_in_sensitive_runtime_dir(&canonical, home_dir) {
+        return Err(format!(
+            "Refusing to read \"{path}\": path is inside a restricted runtime directory"
+        ));
+    }
+    let bytes = fs_util::read_file_bounded(&canonical, max_bytes)
+        .map_err(|error| format!("Could not read local file: {error}"))?;
+    if is_bare_json && !is_geojson_or_topojson(&bytes) {
+        return Err(format!(
+            "Refusing to read \"{path}\": .json file is not valid GeoJSON or TopoJSON"
+        ));
+    }
+    Ok(bytes)
 }
 
 #[tauri::command]
@@ -1113,6 +1246,31 @@ fn raster_authorized_by_import_project(
         .unwrap_or(false)
 }
 
+/// Determine whether `canonical_raster` may be exposed on the asset protocol:
+/// either directly allowed by `fs_scope`, or authorized through an imported
+/// QGIS/ArcGIS project file, provided `canonical_raster` is neither explicitly
+/// forbidden in the live scope nor actively revoked.
+fn raster_authorized_for_asset_protocol(
+    canonical_raster: &Path,
+    import_project_path: Option<&str>,
+    is_allowed: impl Fn(&Path) -> bool,
+    is_forbidden: impl Fn(&Path) -> bool,
+    is_revoked: impl Fn(&Path) -> bool,
+) -> Result<bool, String> {
+    if is_forbidden(canonical_raster) || is_revoked(canonical_raster) {
+        return Ok(false);
+    }
+    if is_allowed(canonical_raster) {
+        return Ok(true);
+    }
+    let Some(project_path) = import_project_path else {
+        return Ok(false);
+    };
+    raster_authorized_by_import_project_checked(canonical_raster, project_path, |p| {
+        is_allowed(p) && !is_forbidden(p) && !is_revoked(p)
+    })
+}
+
 /// Add one GeoTIFF to the asset-protocol scope. The filesystem and asset scopes
 /// are separate in Tauri; dialogs and native drops grant the former, but
 /// maplibre-gl-raster fetches through the latter for range reads. A GeoTIFF
@@ -1158,17 +1316,14 @@ pub(crate) fn allow_raster_asset(
     {
         return Err(denied());
     }
-    let authorized_direct = scope.is_allowed(&canonical);
-    let authorized_by_project = if authorized_direct {
-        false
-    } else if let Some(project_path) = import_project_path.as_deref() {
-        raster_authorized_by_import_project_checked(&canonical, project_path, |p| {
-            scope.is_allowed(p)
-        })?
-    } else {
-        false
-    };
-    if !authorized_direct && !authorized_by_project {
+    let authorized = raster_authorized_for_asset_protocol(
+        &canonical,
+        import_project_path.as_deref(),
+        |p| scope.is_allowed(p),
+        |p| scope.is_forbidden(p),
+        |p| crate::image_scope::is_path_revoked_in_app(&app, p),
+    )?;
+    if !authorized {
         // Distinguish a real GeoTIFF whose canonical target IS inside an
         // authorized folder, has NO active revocation on disk, and is blocked
         // solely by a live session exclusion (until restart) from a missing
@@ -2619,5 +2774,212 @@ mod tests {
             |p| p == canonical_qgs,
         );
         assert_eq!(recovered, Ok(true));
+    }
+
+    #[test]
+    fn read_local_file_bounded_validates_bare_json_shape_and_blocks_runtime_dirs() {
+        let root = crate::test_support::ScratchDir::new("local-json-guard");
+
+        // Legitimate GeoJSON and TopoJSON `.json` files (including UTF-8 BOM)
+        // and `.geojson` files remain readable.
+        for (name, body) in [
+            (
+                "fc.json",
+                r#"{"type":"FeatureCollection","features":[]}"#.as_bytes(),
+            ),
+            (
+                "feature.json",
+                "\u{feff}{\"type\":\"Feature\",\"geometry\":null,\"properties\":{}}".as_bytes(),
+            ),
+            (
+                "topo.json",
+                r#"{"type":"Topology","objects":{},"arcs":[]}"#.as_bytes(),
+            ),
+            (
+                "point.JSON",
+                r#"{"type":"Point","coordinates":[0,0]}"#.as_bytes(),
+            ),
+            (
+                "geom_coll.json",
+                r#"{"type":"GeometryCollection","geometries":[]}"#.as_bytes(),
+            ),
+            (
+                "layer.geojson",
+                r#"{"type":"FeatureCollection","features":[]}"#.as_bytes(),
+            ),
+        ] {
+            let file = root.path().join(name);
+            fs::write(&file, body).unwrap();
+            let got = read_local_file_bounded(&file.to_string_lossy(), 1024 * 1024)
+                .unwrap_or_else(|err| panic!("expected {name} to be readable: {err}"));
+            assert_eq!(got, body);
+        }
+
+        // Arbitrary non-GeoJSON `.json` payloads are rejected.
+        for (name, body) in [
+            ("secret.json", r#"{"accessToken":"tok-123"}"#),
+            ("service.json", r#"{"type":"service_account","key":"abc"}"#),
+            ("array.json", r#"["FeatureCollection"]"#),
+            ("number_type.json", r#"{"type":123}"#),
+            ("invalid.json", r#"not valid json"#),
+            ("project.geolibre.json", r#"{"version":1,"layers":[]}"#),
+        ] {
+            let file = root.path().join(name);
+            fs::write(&file, body).unwrap();
+            let err = read_local_file_bounded(&file.to_string_lossy(), 1024 * 1024)
+                .expect_err(&format!("expected {name} to be rejected"));
+            assert!(
+                err.contains("GeoJSON or TopoJSON"),
+                "unexpected error for {name}: {err}"
+            );
+        }
+
+        // Files inside sensitive AWS SSO cache or GeoLibre runtime directories
+        // are rejected even if their contents look like GeoJSON.
+        let fake_home = root.path().join("home");
+        let aws_cache = fake_home.join(".aws").join("sso").join("cache");
+        let geolibre_runtime = fake_home.join(".geolibre").join("runtime");
+        fs::create_dir_all(&aws_cache).unwrap();
+        fs::create_dir_all(&geolibre_runtime).unwrap();
+
+        let fc = r#"{"type":"FeatureCollection","features":[]}"#;
+        let aws_file = aws_cache.join("abc123.json");
+        let relay_file = geolibre_runtime.join("live-relay.json");
+        fs::write(&aws_file, fc).unwrap();
+        fs::write(&relay_file, fc).unwrap();
+
+        for sensitive in [&aws_file, &relay_file] {
+            let err = super::read_local_file_bounded_with_home(
+                &sensitive.to_string_lossy(),
+                1024 * 1024,
+                Some(&fake_home),
+            )
+            .expect_err(&format!(
+                "expected sensitive runtime path {} to be rejected",
+                sensitive.display()
+            ));
+            assert!(
+                err.contains("restricted runtime directory"),
+                "unexpected error for {}: {err}",
+                sensitive.display()
+            );
+        }
+
+        // Also verify symlinked runtime directories under the user's home dir
+        // are caught via canonical prefix comparison.
+        #[cfg(unix)]
+        {
+            let real_cache = root.path().join("redirected-cache");
+            fs::create_dir_all(&real_cache).unwrap();
+            let sym_home = root.path().join("sym-home");
+            fs::create_dir_all(sym_home.join(".aws").join("sso")).unwrap();
+            std::os::unix::fs::symlink(
+                &real_cache,
+                sym_home.join(".aws").join("sso").join("cache"),
+            )
+            .unwrap();
+            let target_file = real_cache.join("token.json");
+            fs::write(&target_file, fc).unwrap();
+            let err = super::read_local_file_bounded_with_home(
+                &target_file.to_string_lossy(),
+                1024 * 1024,
+                Some(&sym_home),
+            )
+            .expect_err("file in symlinked ~/.aws/sso/cache target must be rejected");
+            assert!(err.contains("restricted runtime directory"), "{err}");
+        }
+    }
+
+    #[test]
+    fn allow_raster_asset_fallback_rejects_forbidden_or_revoked_rasters() {
+        let root = crate::test_support::ScratchDir::new("raster-forbidden-revoked");
+        let project_dir = root.path().join("project");
+        fs::create_dir_all(&project_dir).unwrap();
+
+        let raster = project_dir.join("dem.tif");
+        fs::write(&raster, b"II*\0").unwrap();
+        let canonical_raster = fs::canonicalize(&raster).unwrap();
+
+        let qgs = project_dir.join("map.qgs");
+        fs::write(
+            &qgs,
+            "<qgis><maplayer><datasource>dem.tif</datasource></maplayer></qgis>",
+        )
+        .unwrap();
+        let canonical_qgs = fs::canonicalize(&qgs).unwrap();
+        let qgs_str = qgs.to_string_lossy().into_owned();
+
+        // Allowed project + non-forbidden, non-revoked raster -> authorized.
+        assert_eq!(
+            super::raster_authorized_for_asset_protocol(
+                &canonical_raster,
+                Some(&qgs_str),
+                |p| p == canonical_qgs,
+                |_| false,
+                |_| false,
+            ),
+            Ok(true)
+        );
+
+        // Forbidden raster must be denied even when the import project is allowed
+        // and explicitly references it.
+        assert_eq!(
+            super::raster_authorized_for_asset_protocol(
+                &canonical_raster,
+                Some(&qgs_str),
+                |p| p == canonical_qgs,
+                |p| p == canonical_raster,
+                |_| false,
+            ),
+            Ok(false)
+        );
+
+        // Actively revoked raster must also be denied even when the import
+        // project is allowed and explicitly references it.
+        assert_eq!(
+            super::raster_authorized_for_asset_protocol(
+                &canonical_raster,
+                Some(&qgs_str),
+                |p| p == canonical_qgs,
+                |_| false,
+                |p| p == canonical_raster,
+            ),
+            Ok(false)
+        );
+
+        // Actively revoked project must not authorize a raster either.
+        assert_eq!(
+            super::raster_authorized_for_asset_protocol(
+                &canonical_raster,
+                Some(&qgs_str),
+                |p| p == canonical_qgs,
+                |_| false,
+                |p| p == canonical_qgs,
+            ),
+            Ok(false)
+        );
+
+        // Directly allowed raster that is actively revoked or forbidden must
+        // still be denied (guards against live scope lagging persisted revocations).
+        assert_eq!(
+            super::raster_authorized_for_asset_protocol(
+                &canonical_raster,
+                None,
+                |p| p == canonical_raster,
+                |_| false,
+                |p| p == canonical_raster,
+            ),
+            Ok(false)
+        );
+        assert_eq!(
+            super::raster_authorized_for_asset_protocol(
+                &canonical_raster,
+                None,
+                |p| p == canonical_raster,
+                |p| p == canonical_raster,
+                |_| false,
+            ),
+            Ok(false)
+        );
     }
 }

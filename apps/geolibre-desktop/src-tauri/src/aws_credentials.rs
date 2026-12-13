@@ -33,10 +33,11 @@ use std::collections::HashMap;
 use std::env;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MAX_PROFILE_NAME_BYTES: usize = 128;
 const HTTP_TIMEOUT_SECS: u64 = 20;
+const MAX_AWS_HTTP_BODY_BYTES: u64 = 1024 * 1024;
 /// Tokens this close to expiry are refreshed rather than used.
 const TOKEN_EXPIRY_SKEW_MS: i64 = 60_000;
 const MAX_PENDING_LOGINS: usize = 4;
@@ -321,7 +322,14 @@ impl JsonBody for reqwest::blocking::RequestBuilder {
 fn read_json<T: serde::de::DeserializeOwned>(
     response: reqwest::blocking::Response,
 ) -> Result<T, String> {
-    let bytes = response.bytes().map_err(|error| error.to_string())?;
+    let content_length = response.content_length();
+    let deadline = Instant::now() + Duration::from_secs(HTTP_TIMEOUT_SECS);
+    let bytes = crate::http_body::read_limited_body_with_deadline(
+        response,
+        content_length,
+        MAX_AWS_HTTP_BODY_BYTES,
+        deadline,
+    )?;
     serde_json::from_slice(&bytes).map_err(|error| error.to_string())
 }
 
@@ -1432,12 +1440,18 @@ pub async fn aws_sso_login_poll(
             let token: OidcTokenResponse = read_json(response)?;
             return Ok(Some(token));
         }
-        let error = response
-            .bytes()
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<OidcError>(&bytes).ok())
-            .and_then(|body| body.error)
-            .unwrap_or_default();
+        let content_length = response.content_length();
+        let deadline = Instant::now() + Duration::from_secs(HTTP_TIMEOUT_SECS);
+        let error = crate::http_body::read_limited_body_with_deadline(
+            response,
+            content_length,
+            MAX_AWS_HTTP_BODY_BYTES,
+            deadline,
+        )
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<OidcError>(&bytes).ok())
+        .and_then(|body| body.error)
+        .unwrap_or_default();
         match error.as_str() {
             "authorization_pending" => Ok(None),
             "slow_down" => Err("slow_down".to_string()),
@@ -1780,5 +1794,43 @@ aws_session_token=token-scratch
         ]);
         let err = run_process_with_limits(chatty_cmd, Duration::from_secs(5), 64).unwrap_err();
         assert!(err.contains("output exceeded"), "{err}");
+    }
+
+    #[test]
+    fn read_json_rejects_oversized_http_response_body() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let padding = "a".repeat((MAX_AWS_HTTP_BODY_BYTES as usize) + 64);
+        let oversized_body = format!(r#"{{"padding":"{padding}"}}"#);
+        let small_body = r#"{"ok":true}"#.to_string();
+
+        let server = std::thread::spawn(move || {
+            for body in [oversized_body, small_body] {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut buf = [0u8; 1024];
+                    let _ = stream.read(&mut buf);
+                    let headers = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(headers.as_bytes());
+                    let _ = stream.write_all(body.as_bytes());
+                }
+            }
+        });
+
+        let client = http_client().unwrap();
+        let oversized_resp = client.get(format!("http://{addr}/big")).send().unwrap();
+        let err = read_json::<serde_json::Value>(oversized_resp)
+            .expect_err("oversized JSON response must be rejected");
+        assert!(err.contains("download limit"), "{err}");
+
+        let ok_resp = client.get(format!("http://{addr}/ok")).send().unwrap();
+        let val: serde_json::Value = read_json(ok_resp).unwrap();
+        assert_eq!(val["ok"], serde_json::json!(true));
+        server.join().unwrap();
     }
 }

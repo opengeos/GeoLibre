@@ -9,7 +9,7 @@ use hmac::{Hmac, KeyInit, Mac};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::env;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -296,7 +296,11 @@ pub fn assume_role(
         .send()
         .map_err(|error| format!("Could not reach AWS STS: {error}"))?;
     let status = response.status().as_u16();
-    let text = response.text().map_err(|error| error.to_string())?;
+    let text = read_bounded_text(
+        response,
+        MAX_METADATA_BODY_BYTES,
+        Duration::from_secs(STS_TIMEOUT_SECS),
+    )?;
     parse_sts_response(status, &text)
 }
 
@@ -329,8 +333,28 @@ pub fn assume_role_with_web_identity(
         .send()
         .map_err(|error| format!("Could not reach AWS STS: {error}"))?;
     let status = response.status().as_u16();
-    let text = response.text().map_err(|error| error.to_string())?;
+    let text = read_bounded_text(
+        response,
+        MAX_METADATA_BODY_BYTES,
+        Duration::from_secs(STS_TIMEOUT_SECS),
+    )?;
     parse_sts_response(status, &text)
+}
+
+fn read_bounded_text(
+    response: reqwest::blocking::Response,
+    max_bytes: u64,
+    timeout: Duration,
+) -> Result<String, String> {
+    let content_length = response.content_length();
+    let deadline = Instant::now() + timeout;
+    let bytes = crate::http_body::read_limited_body_with_deadline(
+        response,
+        content_length,
+        max_bytes,
+        deadline,
+    )?;
+    String::from_utf8(bytes).map_err(|error| format!("Response body is not valid UTF-8: {error}"))
 }
 
 // ---------------------------------------------------------------------------
@@ -414,6 +438,27 @@ fn container_credentials_url(
     Some(Ok(full))
 }
 
+fn container_credentials_from(url: &str, token: Option<&str>) -> Result<RoleCredentials, String> {
+    let mut request = http_client(Duration::from_secs(5))?.get(url);
+    if let Some(token) = token {
+        request = request.header("authorization", token);
+    }
+    let response = request
+        .send()
+        .map_err(|error| format!("Could not reach the container credentials endpoint: {error}"))?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "The container credentials endpoint answered {}.",
+            response.status()
+        ));
+    }
+    from_metadata_json(&read_bounded_text(
+        response,
+        MAX_METADATA_BODY_BYTES,
+        Duration::from_secs(5),
+    )?)
+}
+
 fn container_credentials() -> Option<Result<RoleCredentials, String>> {
     let url = match container_credentials_url(
         env_value("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI"),
@@ -427,22 +472,7 @@ fn container_credentials() -> Option<Result<RoleCredentials, String>> {
             .and_then(|path| std::fs::read_to_string(path).ok())
             .map(|value| value.trim().to_string())
     });
-    Some((|| {
-        let mut request = http_client(Duration::from_secs(5))?.get(&url);
-        if let Some(token) = token {
-            request = request.header("authorization", token);
-        }
-        let response = request.send().map_err(|error| {
-            format!("Could not reach the container credentials endpoint: {error}")
-        })?;
-        if !response.status().is_success() {
-            return Err(format!(
-                "The container credentials endpoint answered {}.",
-                response.status()
-            ));
-        }
-        from_metadata_json(&response.text().map_err(|error| error.to_string())?)
-    })())
+    Some(container_credentials_from(&url, token.as_deref()))
 }
 
 /// EC2 instance profile through IMDSv2.
@@ -475,8 +505,12 @@ fn instance_metadata_credentials_from(base: &str) -> Result<RoleCredentials, Str
         ));
     }
     let token_len = token_response.content_length();
-    let token_bytes =
-        crate::http_body::read_limited_body(token_response, token_len, MAX_METADATA_BODY_BYTES)?;
+    let token_bytes = crate::http_body::read_limited_body_with_deadline(
+        token_response,
+        token_len,
+        MAX_METADATA_BODY_BYTES,
+        Instant::now() + Duration::from_millis(METADATA_TIMEOUT_MS),
+    )?;
     let token = String::from_utf8(token_bytes)
         .map_err(|error| format!("IMDSv2 token is not valid UTF-8: {error}"))?;
     let token = token.trim().to_string();
@@ -496,8 +530,12 @@ fn instance_metadata_credentials_from(base: &str) -> Result<RoleCredentials, Str
             ));
         }
         let content_length = response.content_length();
-        let bytes =
-            crate::http_body::read_limited_body(response, content_length, MAX_METADATA_BODY_BYTES)?;
+        let bytes = crate::http_body::read_limited_body_with_deadline(
+            response,
+            content_length,
+            MAX_METADATA_BODY_BYTES,
+            Instant::now() + Duration::from_millis(METADATA_TIMEOUT_MS),
+        )?;
         String::from_utf8(bytes)
             .map_err(|error| format!("Metadata response is not valid UTF-8: {error}"))
     };
@@ -754,5 +792,36 @@ mod tests {
         assert_eq!(creds.access_key_id, "ASIA123");
         assert_eq!(creds.secret_access_key, "SECRET");
         assert_eq!(creds.session_token.as_deref(), Some("TOK"));
+    }
+
+    #[test]
+    fn container_credentials_rejects_oversized_response_body() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let oversize_len = (MAX_METADATA_BODY_BYTES as usize) + 64;
+        let padding = "x".repeat(oversize_len);
+        let body = format!(
+            r#"{{"AccessKeyId":"ASIA123","SecretAccessKey":"SECRET","Padding":"{padding}"}}"#
+        );
+        let server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let headers = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(headers.as_bytes());
+                let _ = stream.write_all(body.as_bytes());
+            }
+        });
+
+        let err = container_credentials_from(&format!("http://{addr}/creds"), None)
+            .expect_err("oversized container credentials body must be rejected");
+        server.join().unwrap();
+        assert!(err.contains("download limit"), "{err}");
     }
 }

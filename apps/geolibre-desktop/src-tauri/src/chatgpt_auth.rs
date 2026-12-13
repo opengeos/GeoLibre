@@ -76,6 +76,8 @@ const AUTH_TIMEOUT: Duration = Duration::from_secs(30);
 const READ_TIMEOUT: Duration = Duration::from_secs(180);
 /// The callback request line and headers are small.
 const MAX_CALLBACK_BYTES: usize = 16 * 1024;
+/// Ceiling for OpenAI OAuth and OpenID discovery/JWKS JSON responses.
+const MAX_AUTH_RESPONSE_BYTES: u64 = 1024 * 1024;
 /// The keychain entry holding the refresh and id tokens.
 const KEYCHAIN_ACCOUNT: &str = "chatgpt.signIn";
 /// The registration, in the app config folder.
@@ -683,11 +685,21 @@ async fn form_post(url: &str, params: &[(&str, &str)]) -> Result<(u16, Vec<u8>),
         .await
         .map_err(|e| format!("Can't reach OpenAI: {}", e.without_url()))?;
     let status = response.status().as_u16();
-    let body = response
-        .bytes()
+    let body = crate::http_body::read_limited_response_body(response, MAX_AUTH_RESPONSE_BYTES)
         .await
-        .map_err(|e| format!("Can't read OpenAI's reply: {}", e.without_url()))?;
-    Ok((status, body.to_vec()))
+        .map_err(|e| format!("Can't read OpenAI's reply: {e}"))?;
+    Ok((status, body))
+}
+
+async fn form_post_status(url: &str, params: &[(&str, &str)]) -> Result<u16, String> {
+    let response = client()?
+        .post(url)
+        .timeout(AUTH_TIMEOUT)
+        .form(params)
+        .send()
+        .await
+        .map_err(|e| format!("Can't reach OpenAI: {}", e.without_url()))?;
+    Ok(response.status().as_u16())
 }
 
 async fn get_json(url: &str) -> Result<Value, String> {
@@ -703,10 +715,9 @@ async fn get_json(url: &str) -> Result<Value, String> {
             response.status().as_u16()
         ));
     }
-    let body = response
-        .bytes()
+    let body = crate::http_body::read_limited_response_body(response, MAX_AUTH_RESPONSE_BYTES)
         .await
-        .map_err(|e| format!("Can't read OpenAI's reply: {}", e.without_url()))?;
+        .map_err(|e| format!("Can't read OpenAI's reply: {e}"))?;
     serde_json::from_slice(&body).map_err(|_| "OpenAI's reply isn't JSON".to_string())
 }
 
@@ -757,7 +768,7 @@ async fn revoke(client_id: &str, refresh_token: &str) -> bool {
         return false;
     };
     for attempt in 0..3 {
-        match form_post(
+        match form_post_status(
             &endpoint,
             &[
                 ("token", refresh_token),
@@ -767,9 +778,9 @@ async fn revoke(client_id: &str, refresh_token: &str) -> bool {
         )
         .await
         {
-            Ok((status, _)) if (200..300).contains(&status) => return true,
+            Ok(status) if (200..300).contains(&status) => return true,
             // Retry server errors only.
-            Ok((status, _)) if status < 500 => return false,
+            Ok(status) if status < 500 => return false,
             _ if attempt < 2 => tokio::time::sleep(Duration::from_millis(500 << attempt)).await,
             _ => {}
         }
@@ -1900,5 +1911,54 @@ mod tests {
         assert_eq!(request_target(&mut post, &cancel, deadline), None);
         let mut cut: &[u8] = b"GET /auth/callback HTTP/1.1\r\n";
         assert_eq!(request_target(&mut cut, &cancel, deadline), None);
+    }
+
+    #[tokio::test]
+    async fn auth_http_helpers_reject_oversized_response_bodies() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let padding = "z".repeat((MAX_AUTH_RESPONSE_BYTES as usize) + 64);
+        let oversized_body = format!(r#"{{"padding":"{padding}"}}"#);
+        let small_body = r#"{"ok":true}"#.to_string();
+
+        let server = std::thread::spawn(move || {
+            for body in [
+                oversized_body.clone(),
+                oversized_body.clone(),
+                oversized_body,
+                small_body,
+            ] {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut buf = [0u8; 2048];
+                    let _ = stream.read(&mut buf);
+                    let headers = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(headers.as_bytes());
+                    let _ = stream.write_all(body.as_bytes());
+                }
+            }
+        });
+
+        let post_err = form_post(&format!("http://{addr}/token"), &[("k", "v")])
+            .await
+            .expect_err("oversized form_post response must be rejected");
+        assert!(post_err.contains("download limit"), "{post_err}");
+
+        let status = form_post_status(&format!("http://{addr}/revoke"), &[("token", "t")])
+            .await
+            .expect("status-only revocation check must succeed without reading oversized body");
+        assert_eq!(status, 200);
+
+        let get_err = get_json(&format!("http://{addr}/jwks"))
+            .await
+            .expect_err("oversized get_json response must be rejected");
+        assert!(get_err.contains("download limit"), "{get_err}");
+
+        let ok_val = get_json(&format!("http://{addr}/ok")).await.unwrap();
+        assert_eq!(ok_val["ok"], json!(true));
+
+        server.join().unwrap();
     }
 }
