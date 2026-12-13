@@ -687,10 +687,16 @@ def _drop_layer_references(project: dict[str, Any], layer_id: str) -> None:
             legend["order"] = [value for value in order if value != layer_id]
         overrides = legend.get("overrides")
         if isinstance(overrides, dict):
+            surviving_ids = {
+                str(layer.get("id"))
+                for layer in layers_of(project)
+                if isinstance(layer, dict) and layer.get("id") is not None
+            }
             legend["overrides"] = {
                 key: value
                 for key, value in overrides.items()
-                if (key.split("::", 1)[0] if isinstance(key, str) and "::" in key else key)
+                if key in surviving_ids
+                or (key.split("::", 1)[0] if isinstance(key, str) and "::" in key else key)
                 != layer_id
             }
         custom_entries = legend.get("customEntries")
@@ -713,12 +719,7 @@ def _drop_layer_references(project: dict[str, Any], layer_id: str) -> None:
         elif isinstance(identify, list):
             remaining = [value for value in identify if value != layer_id]
             if len(remaining) != len(identify):
-                if len(remaining) == 0:
-                    interaction["identify"] = None
-                elif len(remaining) == 1:
-                    interaction["identify"] = remaining[0]
-                else:
-                    interaction["identify"] = remaining
+                interaction["identify"] = remaining if remaining else None
     bookmarks = project.get("bookmarks")
     if isinstance(bookmarks, list):
         for bookmark in bookmarks:

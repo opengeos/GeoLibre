@@ -128,25 +128,35 @@ def _inspect_geometry(geom: Any, stats: dict[str, Any]) -> None:
 def _detect_dag_cycles(edges: dict[str, list[str]]) -> list[list[str]]:
     visited: set[str] = set()
     in_stack: set[str] = set()
-    stack: list[str] = []
+    path: list[str] = []
     cycles: list[list[str]] = []
 
-    def dfs(node: str) -> None:
-        visited.add(node)
-        in_stack.add(node)
-        stack.append(node)
-        for nxt in edges.get(node, ()):
-            if nxt not in visited:
-                dfs(nxt)
-            elif nxt in in_stack:
-                idx = stack.index(nxt)
-                cycles.append(stack[idx:] + [nxt])
-        stack.pop()
-        in_stack.remove(node)
+    for start in edges:
+        if start in visited:
+            continue
+        visited.add(start)
+        in_stack.add(start)
+        path.append(start)
+        frames: list[tuple[str, int]] = [(start, 0)]
 
-    for node in edges:
-        if node not in visited:
-            dfs(node)
+        while frames:
+            node, idx = frames[-1]
+            neighbors = edges.get(node, ())
+            if idx < len(neighbors):
+                frames[-1] = (node, idx + 1)
+                nxt = neighbors[idx]
+                if nxt not in visited:
+                    visited.add(nxt)
+                    in_stack.add(nxt)
+                    path.append(nxt)
+                    frames.append((nxt, 0))
+                elif nxt in in_stack:
+                    cycle_start = path.index(nxt)
+                    cycles.append(path[cycle_start:] + [nxt])
+            else:
+                frames.pop()
+                path.pop()
+                in_stack.remove(node)
     return cycles
 
 
@@ -190,21 +200,23 @@ def _scan_credential_fields(data: dict[str, Any], findings: list[str]) -> None:
             api_keys = geocoding.get("apiKeys")
             if isinstance(api_keys, dict) and any(api_keys.values()):
                 findings.append("Geocoding API key detected in preferences.geocoding.apiKeys.")
-            for field in ("forwardEndpoint", "reverseEndpoint"):
-                endpoint = geocoding.get(field)
+            for field_name in ("forwardEndpoint", "reverseEndpoint"):
+                endpoint = geocoding.get(field_name)
                 if isinstance(endpoint, str) and _redact_url(endpoint) != endpoint:
                     findings.append(
-                        f"Credential parameter detected in preferences.geocoding.{field}."
+                        f"Credential parameter detected in preferences.geocoding.{field_name}."
                     )
             locators = geocoding.get("locators")
             if locators is not None and _redact_config(locators) != locators:
                 findings.append("Credential detected in preferences.geocoding.locators.")
         map_prefs = prefs.get("map")
         if isinstance(map_prefs, dict):
-            for field in ("mapboxStyleUrl", "terrainSource"):
-                val = map_prefs.get(field)
+            for field_name in ("mapboxStyleUrl", "terrainSource"):
+                val = map_prefs.get(field_name)
                 if isinstance(val, str) and _redact_url(val) != val:
-                    findings.append(f"Credential parameter detected in preferences.map.{field}.")
+                    findings.append(
+                        f"Credential parameter detected in preferences.map.{field_name}."
+                    )
 
     layers = data.get("layers")
     if isinstance(layers, list):
@@ -212,12 +224,13 @@ def _scan_credential_fields(data: dict[str, Any], findings: list[str]) -> None:
             if not isinstance(layer, dict):
                 continue
             lid = layer.get("id") or f"index {idx}"
-            for field in _LAYER_CREDENTIAL_FIELDS:
+            for field_name in _LAYER_CREDENTIAL_FIELDS:
                 if (
-                    field in layer
-                    and _redact_layer_config_field(field, layer[field]) != layer[field]
+                    field_name in layer
+                    and _redact_layer_config_field(field_name, layer[field_name])
+                    != layer[field_name]
                 ):
-                    findings.append(f"Credential detected in layer '{lid}' field '{field}'.")
+                    findings.append(f"Credential detected in layer '{lid}' field '{field_name}'.")
 
     plugins = data.get("plugins")
     if isinstance(plugins, dict):

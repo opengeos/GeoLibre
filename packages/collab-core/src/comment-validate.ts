@@ -51,6 +51,38 @@ export interface PreserveStoredCommentsOptions {
   allowClientComments?: boolean;
 }
 
+function extractLayerIds(record: unknown): Set<string> | null {
+  if (!record || typeof record !== "object" || Array.isArray(record)) return null;
+  const layers = (record as Record<string, unknown>).layers;
+  if (!Array.isArray(layers)) return null;
+  const ids = new Set<string>();
+  for (const layer of layers) {
+    if (layer && typeof layer === "object" && !Array.isArray(layer)) {
+      const id = (layer as Record<string, unknown>).id;
+      if (typeof id === "string" && id.length > 0) ids.add(id);
+    }
+  }
+  return ids;
+}
+
+function filterCommentsForRemovedLayers(
+  comments: readonly unknown[],
+  removedLayerIds: ReadonlySet<string>,
+): unknown[] {
+  if (removedLayerIds.size === 0) return [...comments];
+  return comments.filter((comment) => {
+    if (!comment || typeof comment !== "object" || Array.isArray(comment)) return true;
+    const anchor = (comment as Record<string, unknown>).anchor;
+    if (!anchor || typeof anchor !== "object" || Array.isArray(anchor)) return true;
+    const a = anchor as Record<string, unknown>;
+    return !(
+      a.type === "feature" &&
+      typeof a.layerId === "string" &&
+      removedLayerIds.has(a.layerId)
+    );
+  });
+}
+
 export function preserveStoredComments(
   project: unknown,
   stored: unknown,
@@ -66,7 +98,21 @@ export function preserveStoredComments(
 
   if (!allowClientComments) {
     if (hasStoredComments) {
-      return { ...(project as Record<string, unknown>), comments: storedComments };
+      const storedLayerIds = extractLayerIds(stored);
+      const nextLayerIds = extractLayerIds(project);
+      let retained = storedComments;
+      if (storedLayerIds && nextLayerIds) {
+        const removedLayerIds = new Set<string>();
+        for (const id of storedLayerIds) {
+          if (!nextLayerIds.has(id)) removedLayerIds.add(id);
+        }
+        if (removedLayerIds.size > 0) {
+          retained = filterCommentsForRemovedLayers(storedComments, removedLayerIds);
+        }
+      }
+      if (retained.length > 0) {
+        return { ...(project as Record<string, unknown>), comments: retained };
+      }
     }
     if ("comments" in project) {
       const { comments: _ignored, ...rest } = project as Record<string, unknown>;

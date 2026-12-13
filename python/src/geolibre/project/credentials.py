@@ -96,7 +96,12 @@ _HEADER_REFERENCE_ONLY = re.compile(r"(?:[A-Za-z][A-Za-z0-9._-]*\s+)?\$\{[A-Za-z
 
 _HEADER_FIELD_NAMES = {"requestheaders", "headers"}
 
-_EMBEDDED_URL_RE = re.compile(r"\b[a-z][a-z0-9+.-]*://[^\s\"'<>]+", re.IGNORECASE)
+_EMBEDDED_URL_RE = re.compile(
+    r"(?<=')[a-z][a-z0-9+.-]*://[^\s'<>]+"
+    r'|(?<=")[a-z][a-z0-9+.-]*://[^\s"<>]+'
+    r'|(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*://[^\s"<>]+',
+    re.IGNORECASE,
+)
 _STANDALONE_URL_SCHEME_RE = re.compile(r"^[a-z][a-z0-9+.-]*://", re.IGNORECASE)
 _WHITESPACE_OR_ANGLE_RE = re.compile(r"[\s<>]")
 

@@ -459,4 +459,48 @@ describe("RelayDoc", () => {
     );
     assert.equal(observer.read().projectName, "Updated Name");
   });
+
+  it("restores a Y.Map-typed protected field without throwing and keeps authorized edits", () => {
+    const storage = memoryStorage();
+    const emitted: { update: Uint8Array; origin: string }[] = [];
+    const relay = new RelayDoc({
+      storage,
+      onUpdate: (update, origin) => {
+        emitted.push({ update, origin });
+      },
+    });
+    // Host seeds comments as a Y.Map in an empty session.
+    const host = new ProjectDoc();
+    const hostUpdates: Uint8Array[] = [];
+    host.doc.on("update", (u: Uint8Array) => hostUpdates.push(u));
+    host.doc.transact(() => {
+      host.fields.set("projectName", "Initial");
+      const commentMap = new Y.Map<unknown>();
+      commentMap.set("id", "seeded-map");
+      host.fields.set("comments", commentMap);
+    });
+    const [seedFrame] = splitUpdate(hostUpdates[0], () => "seed");
+    assert.deepEqual(relay.receive("host", seedFrame, { ...editor, isHost: true }), {
+      status: "applied",
+    });
+
+    const guest = new ProjectDoc();
+    Y.applyUpdate(guest.doc, Y.encodeStateAsUpdate(relay.project.doc));
+    const guestUpdates: Uint8Array[] = [];
+    guest.doc.on("update", (u: Uint8Array) => guestUpdates.push(u));
+    guest.doc.transact(() => {
+      guest.fields.set("projectName", "Authorized Rename");
+      guest.fields.set("comments", [{ id: "forged" }]);
+    });
+    const [tamperFrame] = splitUpdate(guestUpdates[0], () => "tamper");
+
+    emitted.length = 0;
+    const logBefore = storage.log.length;
+    assert.deepEqual(relay.receive("guest", tamperFrame, editor), { status: "applied" });
+    assert.equal(emitted.length, 1);
+    assert.equal(emitted[0].origin, "relay");
+    assert.equal(storage.log.length, logBefore + 1);
+    assert.equal(relay.materialize().projectName, "Authorized Rename");
+    assert.deepEqual(relay.materialize().comments, { id: "seeded-map" });
+  });
 });

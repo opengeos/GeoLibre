@@ -14,6 +14,7 @@ import {
   UpdateAssembler,
   Y,
   decodeBase64,
+  deepEqual,
   encodeBase64,
   splitUpdate,
   type ProjectRecord,
@@ -388,7 +389,11 @@ export class RelayDoc {
     const seeding = context.isHost && this.project.isEmpty();
     const protectedBefore = seeding
       ? []
-      : PROTECTED_FIELDS.map((key) => [key, this.project.fields.get(key)] as const);
+      : PROTECTED_FIELDS.map((key) => {
+          const raw = this.project.fields.get(key);
+          const snapshot = raw instanceof Y.AbstractType ? raw.toJSON() : raw;
+          return [key, raw, snapshot] as const;
+        });
     const buffered: { update: Uint8Array; origin: string }[] = [];
     this.bufferedUpdates = buffered;
     let result: DocReceiveResult;
@@ -433,15 +438,19 @@ export class RelayDoc {
           undo.destroy();
         }
       }
-      const tampered = protectedBefore.filter(
-        ([key, value]) => this.project.fields.get(key) !== value,
-      );
+      const tampered = protectedBefore.filter(([key, rawBefore, snapBefore]) => {
+        const current = this.project.fields.get(key);
+        if (current === rawBefore) {
+          return current instanceof Y.AbstractType && !deepEqual(current.toJSON(), snapBefore);
+        }
+        return true;
+      });
       if (tampered.length) {
         hadRelayAdjustment = true;
         doc.transact(() => {
-          for (const [key, value] of tampered) {
-            if (value === undefined) this.project.fields.delete(key);
-            else this.project.fields.set(key, value);
+          for (const [key, _rawBefore, snapBefore] of tampered) {
+            if (snapBefore === undefined) this.project.fields.delete(key);
+            else this.project.fields.set(key, snapBefore);
           }
         }, RELAY_DOC_ORIGIN);
       }

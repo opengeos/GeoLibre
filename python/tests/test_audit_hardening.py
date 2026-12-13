@@ -577,7 +577,8 @@ def test_python_credential_redaction_parity_and_inline_urls(tmp_path: Path) -> N
     # Inline URLs inside SQL or error text must have userinfo and sensitive query params scrubbed,
     # while plain text with trailing '?' must remain untouched.
     sql = (
-        "SELECT * FROM read_parquet('https://alice:pw123@data.example.com/a.parquet?token=tok1&v=1') "
+        "SELECT * FROM read_parquet("
+        "'https://alice:pw123@data.example.com/a.parquet?token=tok1&v=1') "
         "JOIN read_parquet('https://data.example.com/b.parquet?api_key=key2&ok=2')"
     )
     redacted_sql = _redact_url(sql)
@@ -591,6 +592,14 @@ def test_python_credential_redaction_parity_and_inline_urls(tmp_path: Path) -> N
         _redact_url("Failed (https://u:p@host.example/x?sig=s1)")
         == "Failed (https://host.example/x)"
     )
+    # Apostrophes in unquoted error text must not truncate URL credential redaction.
+    apostrophe_err = "Failed https://host.example/O'Reilly?token=example-secret"
+    assert _redact_url(apostrophe_err) == "Failed https://host.example/O'Reilly"
+    # Long dotted prefix before an embedded URL must run in linear time.
+    dotted = ("a." * 8000) + " See https://host.example/x?token=secret"
+    redacted_dotted = _redact_url(dotted)
+    assert "secret" not in redacted_dotted
+    assert redacted_dotted.endswith("See https://host.example/x")
 
     project = {
         "version": 1,
@@ -749,6 +758,24 @@ def test_validate_project_derivation_dag_and_max_project_bytes(
     assert big_report.passed is False
     assert any(issue.code == "file_too_large" for issue in big_report.errors)
 
+    # 3. Long acyclic derivation chains (>1000 layers) must not raise RecursionError.
+    monkeypatch.undo()
+    chain_layers = []
+    for i in range(1200):
+        layer: dict[str, object] = {"id": f"l{i}", "name": f"L{i}", "type": "geojson"}
+        if i + 1 < 1200:
+            layer["derivation"] = {
+                "kind": "sql-query",
+                "engine": "duckdb",
+                "sql": f"SELECT * FROM l{i + 1}",
+                "upstreamLayerIds": [f"l{i + 1}"],
+            }
+        chain_layers.append(layer)
+    chain_proj = tmp_path / "long-chain.geolibre.json"
+    chain_proj.write_text(json.dumps({"version": 1, "layers": chain_layers}), encoding="utf-8")
+    chain_report = validate_project(chain_proj)
+    assert chain_report.passed is True
+
 
 def test_diff_and_mcp_enforce_png_suffix_and_size_cap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -872,6 +899,15 @@ def test_native_geolibre_suffix_in_workspace_and_cli_run(tmp_path: Path) -> None
     assert "layers" in saved
     assert any(layer.get("id") == "cli-run-output" for layer in saved["layers"])
 
+    # Output project size cap is enforced before writing to disk.
+    import geolibre.authoring as authoring_mod
+
+    too_big_out = tmp_path / "too-big.geolibre"
+    with patch.object(authoring_mod, "MAX_PROJECT_BYTES", 64):
+        with pytest.raises(ValueError, match="limit"):
+            run_workflow(proj_in, output_path=too_big_out)
+    assert not too_big_out.exists()
+
 
 def test_remove_layer_scrubs_comments_legend_selection_and_identify() -> None:
     from geolibre.authoring import remove_layer
@@ -882,6 +918,8 @@ def test_remove_layer_scrubs_comments_legend_selection_and_identify() -> None:
         "layers": [
             {"id": "l1", "name": "Roads", "type": "geojson"},
             {"id": "l2", "name": "Parcels", "type": "geojson"},
+            {"id": "l1::x", "name": "Namespaced", "type": "geojson"},
+            {"id": "all", "name": "All Layer", "type": "geojson"},
         ],
         "comments": [
             {"id": "c-feat-del", "anchor": {"type": "feature", "layerId": "l1", "featureId": 1}},
@@ -893,6 +931,7 @@ def test_remove_layer_scrubs_comments_legend_selection_and_identify() -> None:
             "overrides": {
                 "l1": {"label": "Removed"},
                 "l1::catA": {"label": "Sub"},
+                "l1::x": {"label": "Surviving exact layer id"},
                 "l2": {"label": "Kept"},
             },
             "customEntries": {
@@ -908,12 +947,16 @@ def test_remove_layer_scrubs_comments_legend_selection_and_identify() -> None:
     assert project["selectedLayerId"] is None
     assert [c["id"] for c in project["comments"]] == ["c-feat-keep", "c-point"]
     assert project["legend"]["order"] == ["l2"]
-    assert list(project["legend"]["overrides"].keys()) == ["l2"]
+    assert sorted(project["legend"]["overrides"].keys()) == ["l1::x", "l2"]
     assert list(project["legend"]["customEntries"].keys()) == ["custom:note"]
-    assert project["interaction"]["identify"] == "l2"
+    assert project["interaction"]["identify"] == ["l2"]
 
-    # Removing the last remaining layer clears customEntries when empty and sets identify to None.
+    # Keep ["all"] as a list so removing another layer does not turn it into the "all" sentinel.
+    project["interaction"]["identify"] = ["l2", "all"]
     project["legend"]["customEntries"] = {"l2": {"label": "Only l2"}}
     remove_layer(project, "l2")
     assert "customEntries" not in project["legend"]
+    assert project["interaction"]["identify"] == ["all"]
+
+    remove_layer(project, "all")
     assert project["interaction"]["identify"] is None

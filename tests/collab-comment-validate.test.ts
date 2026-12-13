@@ -84,6 +84,36 @@ describe("preserveStoredComments", () => {
       layers: [],
     });
   });
+
+  it("allows incoming comments when host seeds an empty session with allowClientComments true", () => {
+    const seed = { layers: [{ id: "l1" }], comments: [{ id: "seeded", body: "Initial" }] };
+    assert.deepEqual(preserveStoredComments(seed, null, { allowClientComments: true }), seed);
+  });
+
+  it("prunes feature-anchored comments for layers removed by an authorized snapshot", () => {
+    const storedWithLayers = {
+      layers: [{ id: "l1" }, { id: "l2" }],
+      comments: [
+        { id: "c-del", anchor: { type: "feature", layerId: "l1", featureId: 1 } },
+        { id: "c-keep", anchor: { type: "feature", layerId: "l2", featureId: 2 } },
+        { id: "c-point", anchor: { type: "point", lngLat: [0, 0] } },
+      ],
+    };
+    const nextSnapshot = {
+      layers: [{ id: "l2" }],
+      comments: [{ id: "forged" }],
+    };
+    assert.deepEqual(
+      preserveStoredComments(nextSnapshot, storedWithLayers, { allowClientComments: false }),
+      {
+        layers: [{ id: "l2" }],
+        comments: [
+          { id: "c-keep", anchor: { type: "feature", layerId: "l2", featureId: 2 } },
+          { id: "c-point", anchor: { type: "point", lngLat: [0, 0] } },
+        ],
+      },
+    );
+  });
 });
 
 // -- validateAnchor -----------------------------------------------------------

@@ -19,8 +19,8 @@ ROOTS_ENV_VAR = "GEOLIBRE_MCP_ROOTS"
 
 #: Extensions the server will write a project to. Anything else is refused, so a
 #: mistaken path cannot overwrite source code or a dotfile. ``.geolibre.json`` is
-#: a subset of ``.json`` and so never widens the check; it is listed alongside
-#: the native ``.geolibre`` extension so clients see all supported suffixes.
+#: listed for clarity alongside ``.json``, and ``.geolibre`` admits the native
+#: GeoLibre project extension.
 PROJECT_SUFFIXES = (".json", ".geolibre.json", ".geolibre")
 
 #: Extensions the server will write an export to.
