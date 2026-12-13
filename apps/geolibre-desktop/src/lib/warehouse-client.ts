@@ -692,16 +692,33 @@ function redactSensitiveJsonValue(value: unknown, depth = 0): unknown {
 }
 
 /**
+ * Authorization schemes that a sanitized error may keep in view. Any other
+ * first word of a header value could be part of the credential.
+ */
+const KNOWN_AUTH_SCHEME_RE = /^(?:Basic|Bearer|Digest|DPoP|Negotiate|NTLM|Token|ApiKey)$/i;
+
+/**
  * Replace every copy of the credential a request sent. A gateway can echo it
  * anywhere in an error body, under any JSON key or with no header name or
  * scheme in front of it, so the patterns in sanitizeWarehouseErrorMessage
- * cannot be relied on to find it. A token typed with its own scheme
- * ("Token …", "ApiKey …") is sent as typed, and only the part after the
- * scheme is secret.
+ * cannot be relied on to find it. A token typed with a space in it is sent as
+ * typed. After a known scheme ("Token …", "ApiKey …") only the rest is secret;
+ * any other first word may be part of the secret, so the whole token is
+ * replaced as well. JSON bodies are re-serialized before this runs, so each
+ * value is also matched the way JSON writes it, with quotes, backslashes and
+ * control characters escaped.
  */
 function redactSentCredential(text: string, token: string | undefined): string {
-  const credential = token?.replace(/^\S+\s+(?=\S)/, "");
-  return credential ? text.split(credential).join("[redacted]") : text;
+  const sent = token?.trim();
+  if (!sent) return text;
+  const credential = sent.replace(/^\S+\s+(?=\S)/, "");
+  const firstWord = sent.slice(0, sent.length - credential.length).trim();
+  const secrets =
+    firstWord && !KNOWN_AUTH_SCHEME_RE.test(firstWord) ? [sent, credential] : [credential];
+  const forms = new Set(secrets.flatMap((secret) => [secret, JSON.stringify(secret).slice(1, -1)]));
+  return [...forms]
+    .sort((a, b) => b.length - a.length)
+    .reduce((out, form) => out.split(form).join("[redacted]"), text);
 }
 
 /**
@@ -749,11 +766,18 @@ function formatSanitizedHttpErrorDetail(
 export function sanitizeWarehouseErrorMessage(error: unknown): string {
   const raw = error instanceof Error ? error.message : String(error);
   // The transport sends a token that contains a space as typed, so an echoed
-  // Authorization header can carry any scheme ("Token", "ApiKey"), or none.
-  // A scheme is taken to be letters and hyphens only, so a credential with any
-  // other character in it is never mistaken for one.
+  // Authorization header can carry any scheme ("Token", "ApiKey"), or none. A
+  // known scheme stays and the word after it is redacted. Any other first word
+  // made of letters could be the credential itself, or an unknown scheme with
+  // the credential after it, so it is redacted together with the next word.
   return raw
-    .replace(/\b(Authorization\s*:\s*(?:[A-Za-z][A-Za-z-]*\s+)?)\S+/gi, "$1[redacted]")
+    .replace(
+      /\b(Authorization\s*:\s*)([A-Za-z][A-Za-z-]*\s+(?=\S))?\S+/gi,
+      (_match, header: string, scheme?: string) =>
+        scheme && KNOWN_AUTH_SCHEME_RE.test(scheme.trim())
+          ? `${header}${scheme}[redacted]`
+          : `${header}[redacted]`,
+    )
     .replace(
       /\b((?:X-Api-Key|Api-Key|X-Auth-Token|Cookie|Set-Cookie)\s*:\s*)[^\r\n]+/gi,
       "$1[redacted]",

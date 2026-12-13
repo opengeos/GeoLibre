@@ -331,6 +331,11 @@ describe("warehouse-client", () => {
       await failedRequestError(secret, (sent) => `Invalid key ${sent.replace("Bearer ", "")}`),
       "Warehouse query failed (HTTP 401): Invalid key [redacted]",
     );
+    // A secret with a space in it has no scheme to strip, so it goes whole.
+    assert.equal(
+      await failedRequestError("open sesame", (sent) => `Received Authorization: ${sent}`),
+      "Warehouse query failed (HTTP 401): Received Authorization: [redacted]",
+    );
     // A JSON field under an ordinary key, plain and with an escape in it.
     const json = await failedRequestError(
       `ApiKey ${secret}`,
@@ -343,7 +348,17 @@ describe("warehouse-client", () => {
       () => `{"detail":"key ${secret.replaceAll("_", "\\u005f")} expired"}`,
       "application/json",
     );
-    assert.equal(escaped.includes("abc123XYZ"), false);
+    assert.equal(escaped, 'Warehouse query failed (HTTP 401): {"detail":"key [redacted] expired"}');
+    // JSON writes a quote or a backslash in the credential escaped.
+    const quoted = 'sk_live_"abc\\XYZ';
+    assert.equal(
+      await failedRequestError(
+        quoted,
+        () => JSON.stringify({ detail: `key ${quoted} expired` }),
+        "application/json",
+      ),
+      'Warehouse query failed (HTTP 401): {"detail":"key [redacted] expired"}',
+    );
     // Past the 240-character cut, no clipped prefix of it is left behind.
     const clipped = await failedRequestError(secret, () => `${"x".repeat(230)} ${secret}`);
     assert.equal(clipped.includes("sk_live"), false);
@@ -361,6 +376,22 @@ describe("warehouse-client", () => {
     assert.equal(
       sanitizeWarehouseErrorMessage("HTTP 401: Authorization: sk_live_abc123 rejected"),
       "HTTP 401: Authorization: [redacted] rejected",
+    );
+    // A first word that is not a known scheme may be the credential, or an
+    // unknown scheme in front of it, so it goes with the word after it.
+    assert.equal(
+      sanitizeWarehouseErrorMessage("HTTP 401: Authorization: abcdef rejected"),
+      "HTTP 401: Authorization: [redacted]",
+    );
+    assert.equal(
+      sanitizeWarehouseErrorMessage("HTTP 401: Authorization: Splunk 3f2a-77 rejected"),
+      "HTTP 401: Authorization: [redacted] rejected",
+    );
+    // Ordinary text after the header name goes the same way, which is the
+    // safe side for a secret filter.
+    assert.equal(
+      sanitizeWarehouseErrorMessage("HTTP 401: Missing Authorization: header required"),
+      "HTTP 401: Missing Authorization: [redacted]",
     );
   });
 
