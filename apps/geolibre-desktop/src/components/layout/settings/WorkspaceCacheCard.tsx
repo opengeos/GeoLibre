@@ -5,6 +5,8 @@ import { useTranslation } from "react-i18next";
 import {
   clearOpfsCache,
   formatStorageBytes,
+  OPFS_CACHE_BUCKETS,
+  pruneOpfsCacheToBudget,
   summarizeOpfsWorkspace,
   type OpfsCacheBucket,
   type OpfsWorkspaceSummary,
@@ -30,12 +32,7 @@ export function WorkspaceCacheCard() {
         supported: false,
         totalEntries: 0,
         totalBytes: 0,
-        buckets: [
-          { bucket: "datasets", count: 0, sizeBytes: 0 },
-          { bucket: "tiles", count: 0, sizeBytes: 0 },
-          { bucket: "duckdb", count: 0, sizeBytes: 0 },
-          { bucket: "processing", count: 0, sizeBytes: 0 },
-        ],
+        buckets: OPFS_CACHE_BUCKETS.map((bucket) => ({ bucket, count: 0, sizeBytes: 0 })),
         quotaBytes: null,
         usageBytes: null,
       });
@@ -63,6 +60,20 @@ export function WorkspaceCacheCard() {
     },
     [t],
   );
+
+  const handlePrune = useCallback(async () => {
+    setLoading(true);
+    try {
+      const targetBudgetBytes = Math.floor((summary?.totalBytes ?? 0) / 2);
+      const evicted = await pruneOpfsCacheToBudget(targetBudgetBytes);
+      setSummary(await summarizeOpfsWorkspace());
+      notify.success(t("settings.opfsCache.prunedToast", { count: evicted }));
+    } catch (err) {
+      notify.error(err instanceof Error ? err.message : t("settings.opfsCache.unsupported"));
+    } finally {
+      setLoading(false);
+    }
+  }, [summary?.totalBytes, t]);
 
   const usagePercent =
     summary?.quotaBytes && summary.quotaBytes > 0 && summary.usageBytes !== null
@@ -93,17 +104,29 @@ export function WorkspaceCacheCard() {
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
           </Button>
           {summary?.supported && summary.totalEntries > 0 ? (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="h-7 gap-1 px-2 text-xs"
-              disabled={loading}
-              onClick={() => void handleClear()}
-            >
-              <Trash2 className="h-3 w-3" />
-              {t("settings.opfsCache.clearAll")}
-            </Button>
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-7 px-2 text-xs"
+                disabled={loading}
+                onClick={() => void handlePrune()}
+              >
+                {t("settings.opfsCache.pruneOldest")}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-7 gap-1 px-2 text-xs"
+                disabled={loading}
+                onClick={() => void handleClear()}
+              >
+                <Trash2 className="h-3 w-3" />
+                {t("settings.opfsCache.clearAll")}
+              </Button>
+            </>
           ) : null}
         </div>
       </div>
@@ -134,7 +157,7 @@ export function WorkspaceCacheCard() {
             </div>
           ) : null}
 
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
             {summary.buckets.map((b) => (
               <div
                 key={b.bucket}

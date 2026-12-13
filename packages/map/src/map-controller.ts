@@ -354,6 +354,12 @@ export class MapController extends MapControllerHighlight implements MapEngine {
 
   destroy(): void {
     this.stopStoryCamera();
+    if (this.geoArrowDeckDescriptors.length > 0) {
+      this.resolveGeoArrowDeckHost()?.syncGeoArrowLayers([]);
+    }
+    this.geoArrowDeckDescriptors = [];
+    this.geoArrowDeckLayerIds.clear();
+    this.geoArrowFilterMasks.clear();
     this.resetLayerSyncCache();
     this.clearStyleSyncListeners();
     this.storyOpacities.clear();

@@ -38,6 +38,14 @@ import {
 import { blendModeSignature, isBlending, syncLayerBlendModes } from "./layer-blend-modes";
 import { pmtilesLineDecorationLayerIds } from "./pmtiles-layer";
 import { getDynamicPaintProperty, setDynamicPaintProperty } from "./dynamic-style-property";
+import {
+  buildGeoArrowDeckLayerDescriptor,
+  buildGeoArrowDeckOptionsFromLayer,
+  canRenderLayerWithGeoArrowDeck,
+  getGeoArrowDeckOverlayHost,
+  type GeoArrowDeckLayerDescriptor,
+  type GeoArrowDeckOverlayHost,
+} from "./geoarrow-deck-layer";
 import { STORY_OPACITY_PAINT_PROPERTIES } from "./map-engine";
 import { MapControllerStyle } from "./map-controller-style";
 
@@ -188,6 +196,73 @@ export class MapControllerLayers extends MapControllerStyle {
   private pendingNativeFilterHandler: (() => void) | null = null;
 
   /**
+   * Attach (or clear with `null`) a per-controller GeoArrow deck.gl overlay host.
+   * When unset, falls back to the process-wide host registered by the shared
+   * deck.gl overlay bridge (`setGeoArrowDeckOverlayHost`).
+   */
+  setGeoArrowDeckHost(host: GeoArrowDeckOverlayHost | null): void {
+    const previousHost = this.resolveGeoArrowDeckHost();
+    if (previousHost && previousHost !== host && this.geoArrowDeckDescriptors.length > 0) {
+      previousHost.syncGeoArrowLayers([]);
+    }
+    this.geoArrowDeckHost = host;
+    this.resetLayerSyncCache();
+    if (this.isStyleReady() && this.map) {
+      this.syncLayers(this.syncedLayers);
+    }
+  }
+
+  /**
+   * Apply or clear a per-feature visibility mask (`Uint8Array`, `1` visible /
+   * `0` filtered out) on a binary GeoArrow layer without rematerializing GeoJSON.
+   */
+  setGeoArrowFilterMask(layerId: string, mask: Uint8Array | null): void {
+    if (mask) {
+      this.geoArrowFilterMasks.set(layerId, mask);
+    } else {
+      this.geoArrowFilterMasks.delete(layerId);
+    }
+    if (this.isStyleReady() && this.map) {
+      this.syncLayers(this.syncedLayers);
+    }
+  }
+
+  /** Return the currently published binary GeoArrow deck.gl layer descriptors. */
+  getGeoArrowDeckDescriptors(): readonly GeoArrowDeckLayerDescriptor[] {
+    return this.geoArrowDeckDescriptors;
+  }
+
+  protected resolveGeoArrowDeckHost(): GeoArrowDeckOverlayHost | null {
+    return this.geoArrowDeckHost ?? getGeoArrowDeckOverlayHost();
+  }
+
+  private refreshGeoArrowDeckDescriptors(): void {
+    const host = this.resolveGeoArrowDeckHost();
+    if (!host || this.geoArrowDeckLayerIds.size === 0) return;
+    const updated: GeoArrowDeckLayerDescriptor[] = [];
+    for (const prevDesc of this.geoArrowDeckDescriptors) {
+      const layer = this.syncedLayers.find((item) => item.id === prevDesc.id);
+      if (!layer) continue;
+      const geoarrow = resolveLayerGeoArrow(layer);
+      if (!geoarrow) continue;
+      const opacity = this.storyOpacities.get(layer.id) ?? layer.opacity;
+      updated.push(
+        buildGeoArrowDeckLayerDescriptor(
+          layer.id,
+          geoarrow,
+          buildGeoArrowDeckOptionsFromLayer(layer, {
+            opacity,
+            beforeId: prevDesc.beforeId,
+            filterMask: this.geoArrowFilterMasks.get(layer.id),
+          }),
+        ),
+      );
+    }
+    this.geoArrowDeckDescriptors = updated;
+    host.syncGeoArrowLayers(updated);
+  }
+
+  /**
    * Resolve a layer's rendered GeoJSON from its live MapLibre source.
    *
    * The store only keeps inline GeoJSON for layers added from in-memory data;
@@ -316,6 +391,10 @@ export class MapControllerLayers extends MapControllerStyle {
     this.storyOpacities.set(layerId, clamped);
     const layer = this.syncedLayers.find((item) => item.id === layerId);
     if (!layer) return undefined;
+    if (this.geoArrowDeckLayerIds.has(layerId)) {
+      this.refreshGeoArrowDeckDescriptors();
+      return layer;
+    }
     for (const nativeId of this.getStoryStyleLayerIds(layer)) {
       const styleLayer = this.map.getLayer(nativeId);
       if (!styleLayer) continue;
@@ -462,12 +541,16 @@ export class MapControllerLayers extends MapControllerStyle {
     for (const id of this.storyOpacities.keys()) {
       if (!nextIdSet.has(id)) this.storyOpacities.delete(id);
     }
+    for (const id of this.geoArrowFilterMasks.keys()) {
+      if (!nextIdSet.has(id)) this.geoArrowFilterMasks.delete(id);
+    }
     const previousLayers = new Map(this.syncedLayers.map((layer) => [layer.id, layer]));
     // Built once for the whole pass: every removal below asks the same question of the same list.
     const survivingSourceIds = externalSourceIdsFor(layers);
     for (const id of this.layerIds) {
       if (!nextIdSet.has(id)) {
         this.syncedLayerSnapshots.delete(id);
+        this.geoArrowDeckLayerIds.delete(id);
         removeLayerFromMap(map, id, previousLayers.get(id), survivingSourceIds);
       }
     }
@@ -559,6 +642,15 @@ export class MapControllerLayers extends MapControllerStyle {
     // converge, but a map-only embed (`?maponly`) has no panels to trigger one,
     // so the wrong stack is what the viewer keeps looking at. See
     // opengeos/GeoLibre#1404.
+    const deckHost = this.resolveGeoArrowDeckHost();
+    const hadGeoArrowDeckLayers = this.geoArrowDeckLayerIds.size > 0;
+    const prevDescriptorsById = new Map(
+      this.geoArrowDeckDescriptors.map((descriptor) => [descriptor.id, descriptor]),
+    );
+    const nextGeoArrowIds = new Set<string>();
+    const topDownGeoArrowDescriptors: GeoArrowDeckLayerDescriptor[] = [];
+    let geoArrowDeckChanged = false;
+
     let beforeStyleLayerId: string | undefined;
     for (let index = layers.length - 1; index >= 0; index -= 1) {
       const layer = layers[index];
@@ -568,10 +660,62 @@ export class MapControllerLayers extends MapControllerStyle {
       const geoarrow = resolveLayerGeoArrow(layer);
       const zoomDependent = hasZoomDependentClusterFilter([layer]) || hasLineGapLabels([layer]);
       const zoom = zoomDependent ? map.getZoom() : undefined;
+      const useGeoArrowDeck =
+        deckHost !== null &&
+        !this.activeCrs &&
+        !external &&
+        canRenderLayerWithGeoArrowDeck(layer, geoarrow);
+      const filterMask = useGeoArrowDeck ? this.geoArrowFilterMasks.get(layer.id) : undefined;
+
+      if (useGeoArrowDeck && geoarrow) {
+        nextGeoArrowIds.add(layer.id);
+        const unchanged =
+          prev &&
+          prev.renderedViaGeoArrowDeck === true &&
+          prev.layer === layer &&
+          prev.beforeId === beforeId &&
+          prev.geoarrow === geoarrow &&
+          prev.filterMask === filterMask &&
+          prevDescriptorsById.has(layer.id);
+        if (unchanged) {
+          topDownGeoArrowDescriptors.push(prevDescriptorsById.get(layer.id)!);
+          continue;
+        }
+        // Drop any MapLibre native layers/sources if this layer transitioned
+        // from native rendering to the zero-copy GeoArrow deck.gl path.
+        if (!prev || prev.renderedViaGeoArrowDeck !== true) {
+          removeLayerFromMap(map, layer.id, layer, survivingSourceIds);
+        }
+        const effectiveOpacity = this.storyOpacities.get(layer.id) ?? layer.opacity;
+        const descriptor = buildGeoArrowDeckLayerDescriptor(
+          layer.id,
+          geoarrow,
+          buildGeoArrowDeckOptionsFromLayer(layer, {
+            opacity: effectiveOpacity,
+            beforeId,
+            filterMask,
+          }),
+        );
+        topDownGeoArrowDescriptors.push(descriptor);
+        geoArrowDeckChanged = true;
+        this.syncedLayerSnapshots.set(layer.id, {
+          layer,
+          beforeId,
+          geoarrow,
+          ellipsoidId,
+          zoom,
+          firstNativeLayerId: undefined,
+          lastNativeLayerId: undefined,
+          renderedViaGeoArrowDeck: true,
+          filterMask,
+        });
+        continue;
+      }
 
       if (
         !external &&
         prev &&
+        prev.renderedViaGeoArrowDeck !== true &&
         prev.layer === layer &&
         prev.beforeId === beforeId &&
         prev.geoarrow === geoarrow &&
@@ -614,8 +758,21 @@ export class MapControllerLayers extends MapControllerStyle {
         zoom,
         firstNativeLayerId,
         lastNativeLayerId,
+        renderedViaGeoArrowDeck: false,
       });
       beforeStyleLayerId = bottommostCandidateId(layer) ?? beforeStyleLayerId;
+    }
+    const nextGeoArrowDescriptors = topDownGeoArrowDescriptors.reverse();
+    const orderOrMembershipChanged =
+      nextGeoArrowDescriptors.length !== this.geoArrowDeckDescriptors.length ||
+      nextGeoArrowDescriptors.some((d, i) => d.id !== this.geoArrowDeckDescriptors[i]?.id);
+    this.geoArrowDeckLayerIds.clear();
+    for (const id of nextGeoArrowIds) this.geoArrowDeckLayerIds.add(id);
+    if (deckHost && (geoArrowDeckChanged || orderOrMembershipChanged)) {
+      this.geoArrowDeckDescriptors = nextGeoArrowDescriptors;
+      deckHost.syncGeoArrowLayers(nextGeoArrowDescriptors);
+    } else if (!deckHost && hadGeoArrowDeckLayers) {
+      this.geoArrowDeckDescriptors = [];
     }
     this.layerIds = nextIds;
     this.syncedLayers = layers;

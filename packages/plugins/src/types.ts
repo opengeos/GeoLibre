@@ -2369,10 +2369,11 @@ export interface GeoLibreExternalPluginManifest {
   description?: string;
   style?: string;
   /**
-   * Execution runtime isolation mode. `"worker"` runs the plugin inside an
-   * isolated Web Worker and `"iframe"` runs it inside a `<iframe sandbox="allow-scripts">`
-   * with strict CSP and declarative UI messaging instead of host-context `blob:`
-   * script execution. Defaults to `"host"` for legacy manifests.
+   * Execution runtime isolation mode. `"worker"` runs the plugin off the main
+   * thread inside an opaque-origin Web Worker bridged via `MessageChannel`
+   * (default when `permissions` are declared), `"iframe"` runs it inside a
+   * `<iframe sandbox="allow-scripts">` with strict CSP and declarative UI
+   * messaging, and `"host"` runs legacy manifests directly in the host context.
    */
   runtime?: GeoLibrePluginRuntimeMode;
   /**

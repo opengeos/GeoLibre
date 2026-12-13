@@ -4,6 +4,7 @@ import "./lib/crypto-random-uuid-polyfill";
 import "./lib/maplibre-worker";
 import { installEarthdataFetchAuth } from "./lib/earthdata-fetch-auth";
 import { installGeocodingTokenProvider } from "./lib/geocoding-auth";
+import { installOpfsRangeCache } from "./lib/opfs-workspace";
 import React from "react";
 import ReactDOM from "react-dom/client";
 /* App typeface — see the --font-sans/--font-mono note in index.css.
@@ -89,6 +90,7 @@ import { configureShareOAuthReadiness, markColdShareCallback } from "./lib/share
 // layers). Before Diagnostics wraps `fetch`, so its restore keeps this wrapper.
 installEarthdataFetchAuth();
 installGeocodingTokenProvider();
+installOpfsRangeCache();
 
 installDiagnosticsCapture();
 

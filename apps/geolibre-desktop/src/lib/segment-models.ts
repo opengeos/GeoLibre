@@ -11,6 +11,13 @@
  * an immutable commit SHA so the files can never change under us. Apache-2.0.
  */
 
+import {
+  getOpfsCacheEntry,
+  putOpfsCacheEntry,
+  type OpfsCacheBucket,
+  type OpfsDirectoryLike,
+} from "./opfs-workspace";
+
 const HF_BASE =
   "https://huggingface.co/Xenova/slimsam-77-uniform/resolve/5850ab45f587c112167512ffef949107115e26a0";
 
@@ -19,43 +26,110 @@ export const SLIMSAM_ENCODER_URL = `${HF_BASE}/onnx/vision_encoder.onnx`;
 /** SlimSAM prompt-encoder + mask-decoder (fp32, single-file ONNX). */
 export const SLIMSAM_DECODER_URL = `${HF_BASE}/onnx/prompt_encoder_mask_decoder.onnx`;
 
-/** Cache bucket holding the downloaded model files so they are fetched once. */
+/** Legacy Cache API bucket kept as a fallback when OPFS is unavailable. */
 const MODEL_CACHE = "geolibre-segment-models";
+const MODEL_OPFS_BUCKET: OpfsCacheBucket = "models";
+
+/** Build a deterministic OPFS cache key for a SlimSAM ONNX model URL. */
+export function segmentModelOpfsKey(url: string): string {
+  const sanitized = url.replace(/[^a-zA-Z0-9._-]+/g, "_").replace(/^_+|_+$/g, "");
+  return `slimsam_${sanitized || "model.onnx"}`;
+}
+
+export interface FetchSegmentModelOptions {
+  /** Optional injected OPFS root handle (primarily for deterministic unit tests). */
+  opfsRoot?: OpfsDirectoryLike;
+  /** Optional custom `fetch` implementation (primarily for unit tests). */
+  fetchImpl?: typeof fetch;
+  /** Optional override for the OPFS bucket (defaults to `"models"`). */
+  bucket?: OpfsCacheBucket;
+}
 
 /**
- * Download a model file's bytes, caching the response so subsequent runs (and
- * offline use) are instant. Mirrors {@link import("./detection-models")}'s
- * fetcher: cache failures are swallowed (proceed uncached), but a failed network
- * fetch surfaces and a successful download is never discarded on a cache-write
- * failure.
+ * Download a model file's bytes, caching the payload in the OPFS workspace
+ * cache (`models` bucket) with Cache API fallback so subsequent runs and
+ * offline use are instant and visible in Settings -> Workspace Cache.
+ *
+ * Cache failures are always swallowed (proceed uncached), while a failed
+ * network fetch surfaces and a successful download is never discarded on a
+ * cache-write failure.
  *
  * @param url The model URL.
+ * @param options Optional OPFS/fetch overrides for testing.
  * @returns The `.onnx` file bytes.
  * @throws If the download fails (non-2xx or network error).
  */
-export async function fetchSegmentModel(url: string): Promise<ArrayBuffer> {
+export async function fetchSegmentModel(
+  url: string,
+  options?: FetchSegmentModelOptions,
+): Promise<ArrayBuffer> {
+  const bucket = options?.bucket ?? MODEL_OPFS_BUCKET;
+  const opfsKey = segmentModelOpfsKey(url);
+
+  // 1. Prefer the OPFS workspace cache so large ONNX weights stay in the
+  //    user-visible workspace cache with LRU tracking and explicit clearing.
+  try {
+    const cachedOpfs = await getOpfsCacheEntry(bucket, opfsKey, {
+      root: options?.opfsRoot,
+    });
+    if (cachedOpfs && cachedOpfs.byteLength > 0) {
+      return cachedOpfs.buffer.slice(
+        cachedOpfs.byteOffset,
+        cachedOpfs.byteOffset + cachedOpfs.byteLength,
+      ) as ArrayBuffer;
+    }
+  } catch (err) {
+    console.debug("segment-models: OPFS cache read failed, continuing", err);
+  }
+
+  // 2. Fall back to legacy Cache API (and backfill OPFS when available).
   let cache: Cache | null = null;
   try {
     if (typeof caches !== "undefined") {
       cache = await caches.open(MODEL_CACHE);
       const cached = await cache.match(url);
-      if (cached) return await cached.arrayBuffer();
+      if (cached) {
+        const buffer = await cached.arrayBuffer();
+        try {
+          await putOpfsCacheEntry(bucket, opfsKey, new Uint8Array(buffer), {
+            mimeType: "application/octet-stream",
+            root: options?.opfsRoot,
+          });
+        } catch {
+          // Non-fatal OPFS backfill error.
+        }
+        return buffer;
+      }
     }
   } catch (err) {
-    console.debug("segment-models: cache unavailable, fetching directly", err);
+    console.debug("segment-models: Cache API unavailable, fetching directly", err);
     cache = null;
   }
 
-  const response = await fetch(url, { mode: "cors" });
+  const fetchFn = options?.fetchImpl ?? fetch;
+  const response = await fetchFn(url, { mode: "cors" });
   if (!response.ok) {
     throw new Error(`Failed to download model (HTTP ${response.status}).`);
   }
-  if (cache) {
+  const cacheClone = cache ? response.clone() : null;
+  const buffer = await response.arrayBuffer();
+
+  try {
+    await putOpfsCacheEntry(bucket, opfsKey, new Uint8Array(buffer), {
+      mimeType: "application/octet-stream",
+      root: options?.opfsRoot,
+    });
+  } catch (err) {
+    console.debug("segment-models: OPFS cache write failed", err);
+  }
+
+  if (cache && cacheClone) {
     try {
-      await cache.put(url, response.clone());
+      await cache.put(url, cacheClone);
     } catch (err) {
-      console.debug("segment-models: cache write failed", err);
+      console.debug("segment-models: Cache API write failed", err);
     }
   }
-  return await response.arrayBuffer();
+
+  return buffer;
 }

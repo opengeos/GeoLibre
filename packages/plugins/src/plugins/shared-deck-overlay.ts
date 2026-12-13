@@ -1,5 +1,10 @@
 import type { ArcgisDeckOverlay } from "./arcgis-deck/overlay";
 import { getActiveMapCrsInfo, MAP_CRS_CHANGE_EVENT } from "@geolibre/core";
+import {
+  setGeoArrowDeckOverlayHost,
+  type GeoArrowDeckLayerDescriptor,
+  type GeoArrowDeckOverlayHost,
+} from "@geolibre/map/geoarrow-deck-layer";
 import type { Layer } from "@deck.gl/core";
 import type { MapboxOverlay } from "@deck.gl/mapbox";
 import type { GeoLibreAppAPI, GeoLibreDeckGL } from "../types";
@@ -45,6 +50,7 @@ const SOURCE_DRAW_ORDER = [
   "stac-search",
   "google-3d-tiles",
   "mapbox-3d-tiles",
+  "geoarrow",
   "deckviz",
   "route-anim",
 ] as const;
@@ -513,4 +519,123 @@ function scheduleMountRetry(): void {
     mountRetryScheduled = false;
     renderSharedDeckOverlay();
   });
+}
+
+/**
+ * Instantiate a live `@deck.gl/layers` layer from a zero-copy
+ * {@link GeoArrowDeckLayerDescriptor}.
+ */
+export function instantiateGeoArrowDeckLayer(
+  deck: Pick<GeoLibreDeckGL, "layers">,
+  descriptor: GeoArrowDeckLayerDescriptor,
+): Layer {
+  const baseProps: Record<string, unknown> = {
+    id: descriptor.id,
+    data: descriptor.data,
+    visible: descriptor.visible,
+    pickable: descriptor.pickable,
+    opacity: descriptor.opacity,
+    positionFormat: descriptor.positionFormat,
+    ...(descriptor.beforeId ? { beforeId: descriptor.beforeId } : {}),
+  };
+
+  if (descriptor.layerType === "ScatterplotLayer") {
+    return new deck.layers.ScatterplotLayer({
+      ...baseProps,
+      stroked: descriptor.stroked,
+      filled: descriptor.filled,
+      ...(descriptor.radiusUnits ? { radiusUnits: descriptor.radiusUnits } : {}),
+    });
+  }
+
+  if (descriptor.layerType === "PathLayer") {
+    return new deck.layers.PathLayer({
+      ...baseProps,
+      ...(descriptor.widthUnits ? { widthUnits: descriptor.widthUnits } : {}),
+      ...(descriptor._pathType ? { _pathType: descriptor._pathType } : {}),
+    });
+  }
+
+  return new deck.layers.GeoJsonLayer({
+    ...baseProps,
+    stroked: descriptor.stroked,
+    filled: descriptor.filled,
+    extruded: descriptor.extruded,
+    ...(descriptor.lineWidthUnits ? { lineWidthUnits: descriptor.lineWidthUnits } : {}),
+  });
+}
+
+let activeGeoArrowBridgeApp: GeoLibreAppAPI | null = null;
+let activeGeoArrowBridgeHost: GeoArrowDeckOverlayHost | null = null;
+let pendingGeoArrowDescriptors: readonly GeoArrowDeckLayerDescriptor[] = [];
+
+/**
+ * Connect `MapController`'s zero-copy GeoArrow deck.gl sync to the shared
+ * interleaved deck.gl overlay (`"geoarrow"` source). Returns a disposer that
+ * unregisters the bridge and clears its layers.
+ */
+export function installGeoArrowDeckOverlayBridge(app: GeoLibreAppAPI): () => void {
+  if (activeGeoArrowBridgeApp === app && activeGeoArrowBridgeHost) {
+    return () => {
+      if (activeGeoArrowBridgeApp !== app) return;
+      activeGeoArrowBridgeApp = null;
+      activeGeoArrowBridgeHost = null;
+      pendingGeoArrowDescriptors = [];
+      setGeoArrowDeckOverlayHost(null);
+      setSharedDeckLayers("geoarrow", []);
+    };
+  }
+
+  const applyDescriptors = (descriptors: readonly GeoArrowDeckLayerDescriptor[]): void => {
+    if (!deckGL) return;
+    if (descriptors.length === 0) {
+      setSharedDeckLayers("geoarrow", []);
+      return;
+    }
+    const layers: Layer[] = [];
+    for (const descriptor of descriptors) {
+      try {
+        layers.push(instantiateGeoArrowDeckLayer(deckGL, descriptor));
+      } catch (error) {
+        console.warn("[GeoLibre] geoarrow-deck-layer: failed to instantiate layer", error);
+      }
+    }
+    setSharedDeckLayers("geoarrow", layers);
+  };
+
+  const host: GeoArrowDeckOverlayHost = {
+    syncGeoArrowLayers(descriptors) {
+      pendingGeoArrowDescriptors = descriptors;
+      if (descriptors.length === 0) {
+        setSharedDeckLayers("geoarrow", []);
+        return;
+      }
+      if (deckGL && overlay && boundMap === currentMap(app)) {
+        applyDescriptors(descriptors);
+        return;
+      }
+      void ensureSharedDeckOverlay(app)
+        .then(() => {
+          if (activeGeoArrowBridgeHost === host) {
+            applyDescriptors(pendingGeoArrowDescriptors);
+          }
+        })
+        .catch((error: unknown) => {
+          console.warn("[GeoLibre] shared-deck-overlay: geoarrow layers", error);
+        });
+    },
+  };
+
+  activeGeoArrowBridgeApp = app;
+  activeGeoArrowBridgeHost = host;
+  setGeoArrowDeckOverlayHost(host);
+
+  return () => {
+    if (activeGeoArrowBridgeHost !== host) return;
+    activeGeoArrowBridgeApp = null;
+    activeGeoArrowBridgeHost = null;
+    pendingGeoArrowDescriptors = [];
+    setGeoArrowDeckOverlayHost(null);
+    setSharedDeckLayers("geoarrow", []);
+  };
 }

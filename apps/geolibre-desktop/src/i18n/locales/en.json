@@ -3740,8 +3740,9 @@
     },
     "opfsCache": {
       "title": "Browser workspace cache (OPFS)",
-      "description": "Persist large datasets, tiles, DuckDB databases, and intermediate outputs in the browser Origin Private File System to keep memory usage low.",
+      "description": "Persist large datasets, COG/PMTiles ranges, ML models, DuckDB databases, and intermediate outputs in the browser Origin Private File System to keep memory usage low.",
       "refresh": "Refresh cache usage",
+      "pruneOldest": "Prune oldest",
       "clearAll": "Clear cache",
       "clearBucket": "Clear",
       "loading": "Checking browser storage…",
@@ -3751,9 +3752,12 @@
       "itemsCount_other": "{{count}} items",
       "clearedToast_one": "Cleared {{count}} cached item.",
       "clearedToast_other": "Cleared {{count}} cached items.",
+      "prunedToast_one": "Pruned {{count}} least-recently-used item.",
+      "prunedToast_other": "Pruned {{count}} least-recently-used items.",
       "bucket": {
         "datasets": "Datasets",
         "tiles": "Tiles",
+        "models": "Models",
         "duckdb": "DuckDB",
         "processing": "Processing"
       }

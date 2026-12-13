@@ -15,9 +15,13 @@ import {
   PluginPermissionEnforcer,
   SandboxedPluginHost,
   buildIframeSandboxSrcdoc,
+  buildOpaqueWorkerHostSrcdoc,
+  buildOpaqueWorkerLauncherScript,
   buildWorkerSandboxBootstrap,
+  createOpaqueWorkerTransport,
   createSandboxedExternalPlugin,
   getSandboxedPluginHost,
+  isValidSandboxGuestMessage,
   resolvePluginRuntimeMode,
   subscribeSandboxedPluginUi,
   validateDeclarativeUiTree,
@@ -108,8 +112,9 @@ describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
       },
     };
     assert.equal(isExternalPluginManifest(validManifest), true);
-    // Untrusted manifests requesting "worker" are coerced to "iframe" isolation
-    assert.equal(resolvePluginRuntimeMode(validManifest), "iframe");
+    // Manifests requesting "worker" run in the off-main-thread opaque-origin Web Worker sandbox
+    assert.equal(resolvePluginRuntimeMode(validManifest), "worker");
+    assert.equal(resolvePluginRuntimeMode({ ...validManifest, runtime: "iframe" }), "iframe");
 
     // Reject unknown capabilities, wildcard hosts, and invalid maxUiNodes
     assert.equal(isPluginPermissionManifest({ capabilities: ["rootAccess"] }), false);
@@ -132,10 +137,10 @@ describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
         }),
       /cannot declare "permissions"/,
     );
-    // Manifest with permissions but omitted runtime defaults to iframe CSP isolation
-    assert.equal(resolvePluginRuntimeMode({ permissions: { capabilities: ["ui"] } }), "iframe");
-    // Untrusted policy forces iframe CSP isolation even on legacy manifests
-    assert.equal(resolvePluginRuntimeMode({}, { requireSandboxForUntrusted: true }), "iframe");
+    // Manifest with permissions but omitted runtime defaults to off-main-thread opaque worker
+    assert.equal(resolvePluginRuntimeMode({ permissions: { capabilities: ["ui"] } }), "worker");
+    // Untrusted policy forces off-main-thread opaque worker even on legacy manifests
+    assert.equal(resolvePluginRuntimeMode({}, { requireSandboxForUntrusted: true }), "worker");
   });
 
   it("enforces capabilities and blocks non-HTTPS, private-IP, and non-allowlisted network hosts", () => {
@@ -816,6 +821,275 @@ describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
 
       host.stop();
       unsubscribeUi();
+    } finally {
+      Object.defineProperty(globalThis, "document", {
+        configurable: true,
+        writable: true,
+        value: prevDocument,
+      });
+      Object.defineProperty(globalThis, "window", {
+        configurable: true,
+        writable: true,
+        value: prevWindow,
+      });
+      URL.createObjectURL = prevCreateObjectURL;
+      URL.revokeObjectURL = prevRevokeObjectURL;
+    }
+  });
+
+  it("runs off-main-thread opaque-origin Web Worker transport over MessageChannel with strict CSP and isolation", async () => {
+    // 1. Validate CSP and MessageChannel bootstrap artifacts
+    const workerSrc = buildWorkerSandboxBootstrap("module.exports = { activate() {} };");
+    assert.ok(workerSrc.includes('msg.kind === "sandbox:init-port"'));
+    assert.ok(workerSrc.includes("__port.postMessage"));
+    assert.ok(workerSrc.includes("__blockedGlobals"));
+
+    const launcherScript = buildOpaqueWorkerLauncherScript();
+    assert.ok(launcherScript.includes('kind: "sandbox:worker-host-ready"'));
+    assert.ok(launcherScript.includes("new Worker(__workerUrl)"));
+    assert.ok(launcherScript.includes('kind: "sandbox:init-port"'));
+    assert.ok(launcherScript.includes("__worker.terminate()"));
+
+    const blobHostDoc = buildOpaqueWorkerHostSrcdoc("blob:https://geolibre.test/launcher-1");
+    assert.ok(blobHostDoc.includes("script-src blob:"));
+    assert.ok(blobHostDoc.includes("worker-src blob:"));
+    assert.ok(blobHostDoc.includes("connect-src 'none'"));
+    assert.ok(!blobHostDoc.includes("unsafe-inline"));
+
+    const inlineHostDoc = buildOpaqueWorkerHostSrcdoc();
+    assert.ok(inlineHostDoc.includes("worker-src blob:"));
+    assert.ok(inlineHostDoc.includes("connect-src 'none'"));
+
+    // Strict guest message validation rejects malformed payloads and unknown RPC methods
+    assert.equal(isValidSandboxGuestMessage({ kind: "lifecycle:ready" }), true);
+    assert.equal(
+      isValidSandboxGuestMessage({ kind: "rpc:request", id: "1", method: "map.getView" }),
+      true,
+    );
+    assert.equal(
+      isValidSandboxGuestMessage({ kind: "rpc:request", id: "1", method: "shell.exec" }),
+      false,
+    );
+    assert.equal(
+      isValidSandboxGuestMessage({ kind: "rpc:request", id: "", method: "map.getView" }),
+      false,
+    );
+    assert.equal(
+      isValidSandboxGuestMessage({ kind: "rpc:request", id: "1", method: "map.getView", params: [] }),
+      false,
+    );
+    assert.equal(isValidSandboxGuestMessage(null), false);
+    assert.equal(isValidSandboxGuestMessage("raw"), false);
+
+    // 2. Drive createOpaqueWorkerTransport end-to-end over a real Node MessageChannel
+    const prevDocument = globalThis.document;
+    const prevWindow = globalThis.window;
+    const prevCreateObjectURL = URL.createObjectURL;
+    const prevRevokeObjectURL = URL.revokeObjectURL;
+
+    const postedToIframe: Array<{
+      msg: unknown;
+      targetOrigin: string;
+      transfer?: Transferable[];
+    }> = [];
+    const fakeContentWindow = {
+      postMessage(msg: unknown, targetOrigin: string, transfer?: Transferable[]) {
+        postedToIframe.push({ msg, targetOrigin, transfer });
+      },
+    };
+    const iframeAttrs = new Map<string, string>();
+    const iframeListeners = new Map<string, Set<() => void>>();
+    const windowListeners = new Map<string, Set<(ev: MessageEvent) => void>>();
+    let removedFromDom = false;
+    let revokedUrl: string | null = null;
+
+    const fakeIframe = {
+      style: { display: "" },
+      srcdoc: "",
+      contentWindow: fakeContentWindow,
+      setAttribute(name: string, value: string) {
+        iframeAttrs.set(name, value);
+      },
+      addEventListener(type: string, fn: () => void) {
+        let set = iframeListeners.get(type);
+        if (!set) {
+          set = new Set();
+          iframeListeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener(type: string, fn: () => void) {
+        iframeListeners.get(type)?.delete(fn);
+      },
+      remove() {
+        removedFromDom = true;
+      },
+    };
+
+    try {
+      Object.defineProperty(globalThis, "document", {
+        configurable: true,
+        writable: true,
+        value: {
+          createElement(tag: string) {
+            assert.equal(tag, "iframe");
+            return fakeIframe;
+          },
+          body: { appendChild() {} },
+        },
+      });
+      Object.defineProperty(globalThis, "window", {
+        configurable: true,
+        writable: true,
+        value: {
+          addEventListener(type: string, fn: (ev: MessageEvent) => void) {
+            let set = windowListeners.get(type);
+            if (!set) {
+              set = new Set();
+              windowListeners.set(type, set);
+            }
+            set.add(fn);
+          },
+          removeEventListener(type: string, fn: (ev: MessageEvent) => void) {
+            windowListeners.get(type)?.delete(fn);
+          },
+        },
+      });
+      URL.createObjectURL = () => "blob:https://geolibre.test/worker-launcher-1";
+      URL.revokeObjectURL = (url: string) => {
+        revokedUrl = url;
+      };
+
+      const emitWindowMessage = (
+        origin: string,
+        data: unknown,
+        source: unknown = fakeContentWindow,
+      ) => {
+        for (const fn of [...(windowListeners.get("message") ?? [])]) {
+          fn({ origin, data, source } as MessageEvent);
+        }
+      };
+
+      const bundle: ExternalPluginBundle = {
+        archiveName: "worker-plugin.zip",
+        manifest: {
+          id: "opaque-worker-plugin",
+          name: "Opaque Worker Plugin",
+          version: "1.0.0",
+          entry: "index.js",
+          runtime: "worker",
+          permissions: {
+            capabilities: ["mapRead", "ui"],
+          },
+        },
+        entrySource: "module.exports = { activate() {} };",
+      };
+
+      const { plugin, host } = createSandboxedExternalPlugin(bundle, "worker");
+      const app = createFakeAppApi();
+      const activationPromise = plugin.activate(app);
+
+      // Opaque iframe sandbox must NEVER grant allow-same-origin
+      assert.equal(iframeAttrs.get("sandbox"), "allow-scripts");
+
+      // Control messages from non-opaque origins are rejected
+      emitWindowMessage("https://evil.example", { kind: "sandbox:worker-host-ready" });
+      assert.equal(postedToIframe.length, 0);
+
+      // Opaque "null" origin handshake transfers MessagePort2 + workerSource
+      emitWindowMessage("null", { kind: "sandbox:worker-host-ready" });
+      assert.equal(postedToIframe.length, 1);
+      const spawnCall = postedToIframe[0]!;
+      assert.equal((spawnCall.msg as { kind: string }).kind, "sandbox:spawn-worker");
+      assert.equal(typeof (spawnCall.msg as { workerSource: string }).workerSource, "string");
+      assert.equal(spawnCall.transfer?.length, 1);
+      const workerPort = spawnCall.transfer![0] as MessagePort;
+      assert.ok(workerPort);
+
+      // Collect messages arriving at the worker's MessagePort
+      const receivedByWorker: SandboxHostMessage[] = [];
+      const nextWorkerMessage = () =>
+        new Promise<SandboxHostMessage>((resolve) => {
+          const onMsg = (ev: MessageEvent) => {
+            workerPort.removeEventListener("message", onMsg);
+            resolve(ev.data as SandboxHostMessage);
+          };
+          workerPort.addEventListener("message", onMsg);
+        });
+      workerPort.addEventListener("message", (ev: MessageEvent) => {
+        receivedByWorker.push(ev.data as SandboxHostMessage);
+      });
+      workerPort.start();
+
+      // Worker sends lifecycle:ready -> host sends lifecycle:activate over MessageChannel
+      const activateMsgPromise = nextWorkerMessage();
+      workerPort.postMessage({ kind: "lifecycle:ready" });
+      const activateMsg = await activateMsgPromise;
+      assert.deepEqual(activateMsg, {
+        kind: "lifecycle:activate",
+        pluginId: "opaque-worker-plugin",
+      });
+
+      // Worker confirms activation
+      workerPort.postMessage({ kind: "lifecycle:activate-result", ok: true });
+      assert.equal(await activationPromise, true);
+
+      // Allowed RPC round-trip over MessageChannel
+      const viewRespPromise = nextWorkerMessage();
+      workerPort.postMessage({ kind: "rpc:request", id: "w-1", method: "map.getView" });
+      const viewResp = await viewRespPromise;
+      assert.equal(viewResp.kind, "rpc:response");
+      if (viewResp.kind === "rpc:response") {
+        assert.equal(viewResp.ok, true);
+        assert.equal((viewResp.result as { zoom: number }).zoom, 10);
+      }
+
+      // Disallowed RPC (mapWrite not granted) is rejected cleanly over MessageChannel
+      const deniedRespPromise = nextWorkerMessage();
+      workerPort.postMessage({
+        kind: "rpc:request",
+        id: "w-2",
+        method: "map.setView",
+        params: { view: { center: [0, 0], zoom: 1 } },
+      });
+      const deniedResp = await deniedRespPromise;
+      assert.equal(deniedResp.kind, "rpc:response");
+      if (deniedResp.kind === "rpc:response") {
+        assert.equal(deniedResp.ok, false);
+        assert.match(deniedResp.error ?? "", /mapWrite/);
+      }
+
+      // Malformed guest message is silently dropped (no crash, no response)
+      workerPort.postMessage({ kind: "rpc:request", id: "bad", method: "exec.arbitrary" });
+
+      // Clean deactivation terminates worker, removes iframe, and revokes launcher blob URL
+      plugin.deactivate(app);
+      workerPort.close();
+      assert.equal(removedFromDom, true);
+      assert.equal(revokedUrl, "blob:https://geolibre.test/worker-launcher-1");
+      assert.equal(
+        postedToIframe.some((p) => (p.msg as { kind?: string }).kind === "sandbox:terminate-worker"),
+        true,
+      );
+      assert.equal(getSandboxedPluginHost("opaque-worker-plugin"), undefined);
+      assert.equal(host.getLatestUiTree(), null);
+
+      // 3. Worker crash surfaces error cleanly and terminates transport
+      removedFromDom = false;
+      postedToIframe.length = 0;
+      const crashTransport = createOpaqueWorkerTransport("throw new Error('worker boom');");
+      let crashTerminated = false;
+      const crashMessages: SandboxGuestMessage[] = [];
+      crashTransport.onMessage((msg) => crashMessages.push(msg));
+      crashTransport.onTerminate?.(() => {
+        crashTerminated = true;
+      });
+      emitWindowMessage("null", { kind: "sandbox:worker-error", error: "worker boom" });
+      assert.equal(crashTerminated, true);
+      assert.equal(removedFromDom, true);
+      assert.deepEqual(crashMessages, [
+        { kind: "lifecycle:activate-result", ok: false, error: "worker boom" },
+      ]);
     } finally {
       Object.defineProperty(globalThis, "document", {
         configurable: true,

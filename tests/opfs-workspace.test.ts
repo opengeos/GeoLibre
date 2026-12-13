@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   clearOpfsCache,
+  createOpfsByteRangeCache,
   deleteOpfsCacheEntry,
+  flushManifest,
   formatStorageBytes,
   getOpfsCacheEntry,
   listOpfsCacheEntries,
@@ -13,12 +15,27 @@ import {
   type OpfsDirectoryLike,
   type OpfsFileHandleLike,
 } from "../apps/geolibre-desktop/src/lib/opfs-workspace";
+import {
+  SLIMSAM_DECODER_URL,
+  fetchSegmentModel,
+  segmentModelOpfsKey,
+} from "../apps/geolibre-desktop/src/lib/segment-models";
+import {
+  createCachedCogRangeClient,
+  setByteRangeCache,
+} from "../packages/map/src/range-cache";
+import { remotePMTilesArchive } from "../packages/map/src/pmtiles-layer";
 
-/** Minimal in-memory OPFS directory mock for deterministic unit tests. */
+/** Minimal in-memory OPFS directory mock with write-count and overlap instrumentation. */
 class MemoryFileHandle implements OpfsFileHandleLike {
   readonly kind = "file" as const;
   private bytes = new Uint8Array(0);
   private modified = Date.now();
+  writeCloseCount = 0;
+  activeWriters = 0;
+  maxConcurrentWriters = 0;
+  writeDelayMs = 0;
+
   constructor(readonly name: string) {}
 
   async getFile() {
@@ -32,9 +49,16 @@ class MemoryFileHandle implements OpfsFileHandleLike {
   }
 
   async createWritable() {
+    this.activeWriters += 1;
+    if (this.activeWriters > this.maxConcurrentWriters) {
+      this.maxConcurrentWriters = this.activeWriters;
+    }
     const chunks: Uint8Array[] = [];
     return {
       write: async (data: Uint8Array | ArrayBuffer | string) => {
+        if (this.writeDelayMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, this.writeDelayMs));
+        }
         if (typeof data === "string") {
           chunks.push(new TextEncoder().encode(data));
         } else if (data instanceof Uint8Array) {
@@ -44,15 +68,20 @@ class MemoryFileHandle implements OpfsFileHandleLike {
         }
       },
       close: async () => {
-        const total = chunks.reduce((sum, c) => sum + c.byteLength, 0);
-        const merged = new Uint8Array(total);
-        let offset = 0;
-        for (const chunk of chunks) {
-          merged.set(chunk, offset);
-          offset += chunk.byteLength;
+        try {
+          const total = chunks.reduce((sum, c) => sum + c.byteLength, 0);
+          const merged = new Uint8Array(total);
+          let offset = 0;
+          for (const chunk of chunks) {
+            merged.set(chunk, offset);
+            offset += chunk.byteLength;
+          }
+          this.bytes = merged;
+          this.modified = Date.now();
+          this.writeCloseCount += 1;
+        } finally {
+          this.activeWriters = Math.max(0, this.activeWriters - 1);
         }
-        this.bytes = merged;
-        this.modified = Date.now();
       },
     };
   }
@@ -60,8 +89,10 @@ class MemoryFileHandle implements OpfsFileHandleLike {
 
 class MemoryDirectory implements OpfsDirectoryLike {
   readonly kind = "directory" as const;
-  private readonly dirs = new Map<string, MemoryDirectory>();
-  private readonly files = new Map<string, MemoryFileHandle>();
+  readonly dirs = new Map<string, MemoryDirectory>();
+  readonly files = new Map<string, MemoryFileHandle>();
+  defaultWriteDelayMs = 0;
+
   constructor(readonly name: string) {}
 
   async getDirectoryHandle(
@@ -72,6 +103,7 @@ class MemoryDirectory implements OpfsDirectoryLike {
     if (!dir) {
       if (!options?.create) throw new Error(`Directory not found: ${name}`);
       dir = new MemoryDirectory(name);
+      dir.defaultWriteDelayMs = this.defaultWriteDelayMs;
       this.dirs.set(name, dir);
     }
     return dir;
@@ -82,6 +114,7 @@ class MemoryDirectory implements OpfsDirectoryLike {
     if (!file) {
       if (!options?.create) throw new Error(`File not found: ${name}`);
       file = new MemoryFileHandle(name);
+      file.writeDelayMs = this.defaultWriteDelayMs;
       this.files.set(name, file);
     }
     return file;
@@ -162,6 +195,236 @@ describe("opfs-workspace", () => {
     const cleared = await clearOpfsCache({ root });
     assert.equal(cleared, 1);
     assert.equal((await listOpfsCacheEntries({ root })).length, 0);
+    await flushManifest({ root });
+  });
+
+  it("debounces LRU manifest writes across rapid puts/gets and persists once via flushManifest()", async () => {
+    const root = new MemoryDirectory("root");
+    // Use a long debounce window so no timer fires before we inspect disk writes.
+    const opts = { root, manifestDebounceMs: 5000 };
+
+    await putOpfsCacheEntry("tiles", "r1.bin", new Uint8Array([1, 2]), { ...opts, now: 100 });
+    await putOpfsCacheEntry("tiles", "r2.bin", new Uint8Array([3, 4, 5]), { ...opts, now: 200 });
+    await putOpfsCacheEntry("tiles", "r3.bin", new Uint8Array([6]), { ...opts, now: 300 });
+    await getOpfsCacheEntry("tiles", "r1.bin", { ...opts, now: 900 });
+    await getOpfsCacheEntry("tiles", "r2.bin", { ...opts, now: 950 });
+
+    const workspaceDir = root.dirs.get("geolibre-workspace-cache");
+    const tilesDir = workspaceDir?.dirs.get("tiles");
+    assert.ok(tilesDir);
+    // Manifest has NOT been written to disk yet because writes are debounced!
+    assert.equal(tilesDir.files.get(".manifest.json"), undefined);
+
+    // Yet in-memory manifest state is already visible to list/summarize/LRU!
+    const listed = await listOpfsCacheEntries({ bucket: "tiles", root });
+    assert.equal(listed.length, 3);
+    assert.equal(listed.find((e) => e.key === "r1.bin")?.lastAccessedAt, 900);
+
+    // Explicit flush persists ALL 5 manifest mutations in a single disk write.
+    await flushManifest({ bucket: "tiles", root });
+    const manifestHandle = tilesDir.files.get(".manifest.json");
+    assert.ok(manifestHandle);
+    assert.equal(manifestHandle.writeCloseCount, 1);
+    const persisted = JSON.parse(await (await manifestHandle.getFile()).text()) as {
+      entries: Record<string, { lastAccessedAt: number }>;
+    };
+    assert.equal(persisted.entries["r1.bin"]?.lastAccessedAt, 900);
+    assert.equal(persisted.entries["r2.bin"]?.lastAccessedAt, 950);
+
+    // A second flush with no dirty mutations is a no-op (still 1 write).
+    await flushManifest({ bucket: "tiles", root });
+    assert.equal(manifestHandle.writeCloseCount, 1);
+
+    // Verify timer-driven auto-flush also works with a short debounce window.
+    await getOpfsCacheEntry("tiles", "r3.bin", { root, manifestDebounceMs: 20, now: 1200 });
+    assert.equal(manifestHandle.writeCloseCount, 1);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.equal(manifestHandle.writeCloseCount, 2);
+  });
+
+  it("serializes concurrent per-key file mutations so writers never overlap or corrupt data", async () => {
+    const root = new MemoryDirectory("root");
+    root.defaultWriteDelayMs = 10;
+
+    // Launch overlapping writes + reads + overwrite on the exact same key.
+    const writes = [
+      putOpfsCacheEntry("datasets", "hot-key.bin", new Uint8Array([1, 1, 1]), {
+        root,
+        manifestDebounceMs: 0,
+      }),
+      putOpfsCacheEntry("datasets", "hot-key.bin", new Uint8Array([2, 2, 2, 2]), {
+        root,
+        manifestDebounceMs: 0,
+      }),
+      putOpfsCacheEntry("datasets", "hot-key.bin", new Uint8Array([3, 3, 3, 3, 3]), {
+        root,
+        manifestDebounceMs: 0,
+      }),
+    ];
+    const readDuringBurst = getOpfsCacheEntry("datasets", "hot-key.bin", {
+      root,
+      manifestDebounceMs: 0,
+    });
+
+    await Promise.all([...writes, readDuringBurst]);
+
+    const fileHandle = root.dirs
+      .get("geolibre-workspace-cache")
+      ?.dirs.get("datasets")
+      ?.files.get("hot-key.bin");
+    assert.ok(fileHandle);
+    assert.equal(
+      fileHandle.maxConcurrentWriters,
+      1,
+      "per-key mutex must prevent concurrent writable streams on the same file",
+    );
+    // Final state matches the last queued write cleanly.
+    const finalBytes = await readDuringBurst;
+    assert.deepEqual(finalBytes, new Uint8Array([3, 3, 3, 3, 3]));
+  });
+
+  it("caches SlimSAM ONNX weights via OPFS models bucket with graceful fallback when OPFS is unavailable", async () => {
+    const root = new MemoryDirectory("root");
+    const payload = new Uint8Array([0x08, 0x09, 0x0a, 0x0b, 0x0c]);
+    let networkCalls = 0;
+
+    const fakeFetch: typeof fetch = (async () => {
+      networkCalls += 1;
+      return new Response(payload, { status: 200 });
+    }) as typeof fetch;
+
+    // First call: OPFS miss -> downloads from network and caches in "models" bucket.
+    const first = new Uint8Array(
+      await fetchSegmentModel(SLIMSAM_DECODER_URL, { opfsRoot: root, fetchImpl: fakeFetch }),
+    );
+    assert.deepEqual(first, payload);
+    assert.equal(networkCalls, 1);
+
+    // WorkspaceCacheCard summary reflects the cached ONNX model under "models".
+    const summary = await summarizeOpfsWorkspace({ root });
+    const modelsBucket = summary.buckets.find((b) => b.bucket === "models");
+    assert.ok(modelsBucket);
+    assert.equal(modelsBucket.count, 1);
+    assert.equal(modelsBucket.sizeBytes, payload.byteLength);
+
+    // Second call: OPFS hit -> ZERO network calls!
+    const second = new Uint8Array(
+      await fetchSegmentModel(SLIMSAM_DECODER_URL, { opfsRoot: root, fetchImpl: fakeFetch }),
+    );
+    assert.deepEqual(second, payload);
+    assert.equal(networkCalls, 1);
+
+    // Verify deterministic key naming
+    assert.ok(segmentModelOpfsKey(SLIMSAM_DECODER_URL).startsWith("slimsam_"));
+
+    // Graceful fallback when OPFS is unavailable (no injected root, Node has no navigator.storage)
+    const fallbackBytes = new Uint8Array(
+      await fetchSegmentModel("https://example.test/fallback.onnx", { fetchImpl: fakeFetch }),
+    );
+    assert.deepEqual(fallbackBytes, payload);
+    assert.equal(networkCalls, 2);
+
+    await flushManifest({ root });
+  });
+
+  it("caches COG and PMTiles HTTP byte ranges in OPFS tiles bucket and skips authenticated ranges", async () => {
+    const root = new MemoryDirectory("root");
+    const rangeCache = createOpfsByteRangeCache({ root, manifestDebounceMs: 0 });
+
+    // --- 1. COG range client integration ---
+    const cogBytes = new Uint8Array([10, 20, 30, 40, 50, 60, 70, 80]);
+    let cogNetworkFetches = 0;
+    const cogFetch: typeof fetch = (async (_url, init) => {
+      cogNetworkFetches += 1;
+      const rangeHeader = (init?.headers as Record<string, string> | undefined)?.Range;
+      assert.equal(rangeHeader, "bytes=0-7");
+      return new Response(cogBytes, {
+        status: 206,
+        headers: {
+          "content-range": "bytes 0-7/1024",
+          "content-type": "image/tiff",
+          etag: '"cog-v1"',
+        },
+      });
+    }) as typeof fetch;
+
+    const cogClient = createCachedCogRangeClient("https://tiles.example.test/dem.tif", {
+      cache: rangeCache,
+      fetchImpl: cogFetch,
+    });
+
+    const firstCogResp = await cogClient.request({ headers: { Range: "bytes=0-7" } });
+    assert.equal(firstCogResp.status, 206);
+    assert.deepEqual(new Uint8Array(await firstCogResp.getData()), cogBytes);
+    assert.equal(cogNetworkFetches, 1);
+
+    // Wait one tick for async best-effort cache.put to settle.
+    await new Promise((resolve) => setTimeout(resolve, 15));
+
+    // Second identical range request hits OPFS with ZERO network calls!
+    const secondCogResp = await cogClient.request({ headers: { Range: "bytes=0-7" } });
+    assert.equal(secondCogResp.status, 206);
+    assert.equal(secondCogResp.getHeader("content-range"), "bytes 0-7/1024");
+    assert.equal(secondCogResp.getHeader("etag"), '"cog-v1"');
+    assert.deepEqual(new Uint8Array(await secondCogResp.getData()), cogBytes);
+    assert.equal(cogNetworkFetches, 1);
+
+    // Authenticated requests must bypass the shared OPFS range cache.
+    const authCogResp = await cogClient.request({
+      headers: { Range: "bytes=0-7", Authorization: "Bearer secret" },
+    });
+    assert.deepEqual(new Uint8Array(await authCogResp.getData()), cogBytes);
+    assert.equal(cogNetworkFetches, 2);
+
+    // --- 2. PMTiles remote source integration ---
+    const prevFetch = globalThis.fetch;
+    let pmtilesNetworkFetches = 0;
+    let serverEtag = '"pm-v1"';
+    const pmtilesSlice = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
+    try {
+      globalThis.fetch = (async () => {
+        pmtilesNetworkFetches += 1;
+        return new Response(pmtilesSlice, {
+          status: 206,
+          headers: {
+            "content-range": "bytes 0-15/4096",
+            etag: serverEtag,
+          },
+        });
+      }) as typeof fetch;
+
+      setByteRangeCache(rangeCache);
+      const archive = remotePMTilesArchive("https://tiles.example.test/basemap.pmtiles");
+      const firstPm = await archive.source.getBytes(0, 16);
+      assert.deepEqual(new Uint8Array(firstPm.data), pmtilesSlice);
+      assert.equal(pmtilesNetworkFetches, 1);
+
+      await new Promise((resolve) => setTimeout(resolve, 15));
+
+      // Second read hits OPFS with ZERO network calls!
+      const secondPm = await archive.source.getBytes(0, 16);
+      assert.deepEqual(new Uint8Array(secondPm.data), pmtilesSlice);
+      assert.equal(secondPm.etag, '"pm-v1"');
+      assert.equal(pmtilesNetworkFetches, 1);
+
+      // ETag mismatch invalidates the cached range and refetches cleanly.
+      serverEtag = '"pm-v2"';
+      const revalidatedPm = await archive.source.getBytes(0, 16, undefined, '"pm-v2"');
+      assert.deepEqual(new Uint8Array(revalidatedPm.data), pmtilesSlice);
+      assert.equal(revalidatedPm.etag, '"pm-v2"');
+      assert.equal(pmtilesNetworkFetches, 2);
+    } finally {
+      setByteRangeCache(null);
+      globalThis.fetch = prevFetch;
+    }
+
+    // WorkspaceCacheCard summary reflects cached COG + PMTiles ranges in "tiles" bucket!
+    const summary = await summarizeOpfsWorkspace({ root });
+    const tilesBucket = summary.buckets.find((b) => b.bucket === "tiles");
+    assert.ok(tilesBucket);
+    assert.equal(tilesBucket.count, 2);
+    assert.ok(tilesBucket.sizeBytes > 0);
+    await flushManifest({ root });
   });
 
   it("formats storage sizes cleanly", () => {

@@ -1,6 +1,7 @@
 import { addProtocol, type RequestParameters } from "maplibre-gl";
 import type { GeoTIFF, GeoTIFFImage, TypedArrayWithDimensions } from "geotiff";
 import { resolveEpsgProjection } from "./epsg-proj4";
+import { createCachedCogRangeClient, getByteRangeCache } from "./range-cache";
 
 const PROTOCOL = "cog-dem";
 const TILE_SIZE = 256;
@@ -1073,10 +1074,17 @@ export async function registerCogDemSource(
   ) {
     throw new CogDemError("empty-source", "Choose a local COG DEM or enter its URL.");
   }
-  const { fromArrayBuffer, fromBlob, fromUrl } = await import("geotiff");
+  const { fromArrayBuffer, fromBlob, fromCustomClient, fromUrl } = await import("geotiff");
+  const rangeCache = getByteRangeCache();
   const tiff =
     typeof normalizedSource === "string"
-      ? await fromUrl(normalizedSource)
+      ? rangeCache && /^https?:\/\//i.test(normalizedSource)
+        ? await fromCustomClient(
+            createCachedCogRangeClient(normalizedSource, { cache: rangeCache }) as Parameters<
+              typeof fromCustomClient
+            >[0],
+          )
+        : await fromUrl(normalizedSource)
       : typeof FileReader === "undefined"
         ? await fromArrayBuffer(await normalizedSource.arrayBuffer())
         : await fromBlob(normalizedSource);

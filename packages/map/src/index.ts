@@ -285,11 +285,32 @@ export {
   type StreamingTransportAdapters,
 } from "./streaming-controller";
 export {
+  createCachedCogRangeClient,
+  getByteRangeCache,
+  hasSensitiveAuthHeaders,
+  MAX_CACHED_BYTE_RANGE_BYTES,
+  parseHttpByteRangeHeader,
+  setByteRangeCache,
+  type ByteRangeCache,
+  type ByteRangeCacheEntry,
+  type ByteRangeCacheMeta,
+  type CogClientResponseLike,
+  type CogRangeClientLike,
+} from "./range-cache";
+export {
   buildGeoArrowBinaryData,
   buildGeoArrowDeckLayerDescriptor,
+  buildGeoArrowDeckOptionsFromLayer,
+  canRenderLayerWithGeoArrowDeck,
   evaluateGeoArrowBrushMask,
+  getGeoArrowDeckOverlayHost,
   parseCssColorRgba,
+  setGeoArrowDeckOverlayHost,
+  triangulatePolygonRingsInto,
   type DeckBinaryAttribute,
+  type DeckBinaryLinesSection,
+  type DeckBinaryPointsSection,
+  type DeckBinaryPolygonsSection,
   type GeoArrowBinaryData,
   type GeoArrowBinaryPaths,
   type GeoArrowBinaryPoints,
@@ -297,6 +318,7 @@ export {
   type GeoArrowBrushPredicate,
   type GeoArrowDeckLayerDescriptor,
   type GeoArrowDeckOptions,
+  type GeoArrowDeckOverlayHost,
   type RgbaTuple,
 } from "./geoarrow-deck-layer";
 export {

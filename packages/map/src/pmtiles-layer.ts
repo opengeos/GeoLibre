@@ -21,6 +21,11 @@ import {
   type Source,
   TileType,
 } from "pmtiles";
+import {
+  getByteRangeCache,
+  hasSensitiveAuthHeaders,
+  MAX_CACHED_BYTE_RANGE_BYTES,
+} from "./range-cache";
 import { tileRequestHeadersFor } from "./tile-request-headers";
 import { encodeVectorTileLayerPart } from "./vector-tile-layer-ids";
 
@@ -488,19 +493,53 @@ class RemoteSource implements Source {
     return this.inner.getKey();
   }
 
-  getBytes(
+  async getBytes(
     offset: number,
     length: number,
     signal?: AbortSignal,
     etag?: string,
   ): Promise<RangeResponse> {
+    const resolvedHeaders =
+      this.options.headers ?? tileRequestHeadersFor(this.inner.getKey(), { preferNewest: true });
+    const cache = getByteRangeCache();
+    const url = this.inner.getKey();
+    const cacheEligible =
+      cache !== null &&
+      length > 0 &&
+      length <= MAX_CACHED_BYTE_RANGE_BYTES &&
+      !hasSensitiveAuthHeaders(resolvedHeaders);
+
+    if (cacheEligible && cache) {
+      try {
+        const hit = await cache.get(url, offset, length);
+        if (hit) {
+          if (!etag || !hit.etag || hit.etag === etag) {
+            return { data: hit.data, etag: hit.etag };
+          }
+          void cache.delete?.(url, offset, length)?.catch(() => undefined);
+        }
+      } catch {
+        // Non-fatal: fall back to live network fetch.
+      }
+    }
+
     // FetchSource copies its headers before it first awaits, so reads in flight keep their own.
-    this.inner.setHeaders(
-      new Headers(
-        this.options.headers ?? tileRequestHeadersFor(this.inner.getKey(), { preferNewest: true }),
-      ),
-    );
-    return this.inner.getBytes(offset, length, signal ?? this.options.signal, etag);
+    this.inner.setHeaders(new Headers(resolvedHeaders));
+    const response = await this.inner.getBytes(offset, length, signal ?? this.options.signal, etag);
+    if (
+      cacheEligible &&
+      cache &&
+      response.data.byteLength > 0 &&
+      response.data.byteLength <= MAX_CACHED_BYTE_RANGE_BYTES
+    ) {
+      void cache
+        .put(url, offset, length, response.data.slice(0), {
+          etag: response.etag,
+          mimeType: "application/vnd.pmtiles",
+        })
+        .catch(() => undefined);
+    }
+    return response;
   }
 }
 

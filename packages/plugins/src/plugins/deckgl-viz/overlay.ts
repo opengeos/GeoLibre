@@ -12,6 +12,7 @@ import type { GeoLibreAppAPI, GeoLibreDeckGL } from "../../types";
 import { ensureMercatorProjection } from "../map-projection-utils";
 import {
   ensureSharedDeckOverlay,
+  installGeoArrowDeckOverlayBridge,
   setSharedDeckLayers,
   pickSharedDeckObject,
 } from "../shared-deck-overlay";
@@ -117,6 +118,7 @@ async function runEnsureDeckVizOverlay(app: GeoLibreAppAPI): Promise<void> {
   // binding (including rebind on a globe/projection toggle); this module only
   // supplies the "deckviz" layer list.
   await ensureSharedDeckOverlay(app);
+  installGeoArrowDeckOverlayBridge(app);
   storeUnsubscribe ??= useAppStore.subscribe((state, previous) => {
     if (storeChangeRedraws(state, previous, !!appRef?.getArcgisView?.())) {
       renderDeckVizLayers();

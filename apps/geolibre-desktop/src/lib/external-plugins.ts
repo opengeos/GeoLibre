@@ -636,8 +636,8 @@ async function importExternalPlugin(bundle: ExternalPluginBundle): Promise<GeoLi
   // plugins execute in isolation with explicit manifest capability enforcement.
   await sealSecureCredentialReads();
   const runtimeMode = resolvePluginRuntimeMode(bundle.manifest);
-  if (runtimeMode === "iframe") {
-    return createSandboxedExternalPlugin(bundle, "iframe").plugin;
+  if (runtimeMode === "worker" || runtimeMode === "iframe") {
+    return createSandboxedExternalPlugin(bundle, runtimeMode).plugin;
   }
 
   const moduleUrl = URL.createObjectURL(
