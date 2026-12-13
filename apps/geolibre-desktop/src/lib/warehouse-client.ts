@@ -673,7 +673,8 @@ const SENSITIVE_JSON_KEY_RE =
   /^(?:access_?token|refresh_?token|id_?token|token|api_?key|apikey|password|passwd|secret|authorization|auth|cookie|set-cookie|signature|x-amz-signature)$/i;
 
 function redactSensitiveJsonValue(value: unknown, depth = 0): unknown {
-  if (depth > 8 || value === null || typeof value !== "object") return value;
+  if (value === null || typeof value !== "object") return value;
+  if (depth > 8) return "[redacted]";
   if (Array.isArray(value)) {
     return value.map((item) => redactSensitiveJsonValue(item, depth + 1));
   }

@@ -624,6 +624,12 @@ export function LayerPanel({
       if (!meta) return;
       const engine = mapControllerRef.current;
       const bounds = engine?.getViewBounds() ?? null;
+      if (!bounds) {
+        notify.warning(t("addData.warehouse.errorNoMapBounds"), {
+          dedupeKey: `warehouse-refresh:${layer.id}`,
+        });
+        return;
+      }
       const storeBefore = useAppStore.getState();
       const zoom = engine?.readView().zoom ?? storeBefore.mapView.zoom;
       const requestProjectGen = storeBefore.projectGeneration;

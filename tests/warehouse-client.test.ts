@@ -551,6 +551,24 @@ describe("warehouse-client", () => {
       assert.equal(brokenJsonFailed.ok, false);
       assert.equal(brokenJsonFailed.nextMetadata.lastError?.includes("unterminated-secret"), false);
       assert.match(brokenJsonFailed.nextMetadata.lastError ?? "", /HTTP 401/);
+
+      // Deeply nested JSON (> depth 8) fails closed with "[redacted]" instead of leaking inner keys
+      let deepPayload: unknown = { cookie: "session-cookie-secret" };
+      for (let d = 0; d < 10; d += 1) deepPayload = [deepPayload];
+      const deepJsonFailed = await executeManualWarehouseRefresh({
+        layerId: layer.id,
+        metadata: reopened.metadata,
+        bounds: [-122.5, 37.7, -122.3, 37.85],
+        zoom: 12,
+        fetchImpl: (async () =>
+          new Response(JSON.stringify(deepPayload), {
+            status: 401,
+            headers: { "Content-Type": "application/json" },
+          })) as unknown as typeof fetch,
+      });
+      assert.equal(deepJsonFailed.ok, false);
+      assert.equal(deepJsonFailed.nextMetadata.lastError?.includes("session-cookie-secret"), false);
+      assert.match(deepJsonFailed.nextMetadata.lastError ?? "", /\[redacted\]/);
     } finally {
       unsubscribe();
     }

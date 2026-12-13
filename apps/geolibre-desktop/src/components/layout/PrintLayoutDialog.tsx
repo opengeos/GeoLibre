@@ -10,7 +10,7 @@ import {
   DialogTitle,
   Separator,
 } from "@geolibre/ui";
-import { computeScaleRatio, type LayoutOptions } from "../../lib/print-layout";
+import { computeScaleRatio, mapBodyAspectRatio, type LayoutOptions } from "../../lib/print-layout";
 import { canGeoreferencePrint } from "../../lib/print-layout-export";
 import { resolveLayoutOptionTokensForPage } from "../../lib/print-layout-token-helpers";
 import { useMapCapabilities } from "../../hooks/useMapCapabilities";
@@ -215,6 +215,10 @@ export function PrintLayoutDialog({
     atlasTokenCtx,
   ]);
   const currentRatio = useMemo(() => computeScaleRatio(resolvedOptions), [resolvedOptions]);
+  const resolvedBodyAspectKey = useMemo(
+    () => Math.round(mapBodyAspectRatio(resolvedOptions) * 1e4),
+    [resolvedOptions],
+  );
   const insetState = useInsetMap(open, layout, resolvedOptions, captured);
   const { inset } = insetState;
   const displayOptions = useMemo<LayoutOptions>(
@@ -253,6 +257,7 @@ export function PrintLayoutDialog({
     atlas,
     atlasIndex: state.atlasIndex,
     isMmPage,
+    resolvedBodyAspectKey,
     goToAtlasPageRef,
     dispatch,
   });
