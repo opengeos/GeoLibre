@@ -4439,6 +4439,17 @@ html
   color-scheme: dark;
 }
 
+/* On hover and drag-over the drop zone turns its label the accent color over
+   a 12% tint of that same accent. Accent text on its own tint misses WCAG
+   AA's 4.5:1 in 9 of the 10 theme and mode pairs (4.36:1 for the default
+   blue in light mode, about 2.1:1 for violet in dark mode), so the label
+   keeps the panel's text color and the accent border and tint carry the
+   state. The vector panel's drop zone below gets the same treatment. */
+.mlr-control-panel.geolibre-raster-panel .mlr-drop-zone:hover,
+.mlr-control-panel.geolibre-raster-panel .mlr-drop-zone.dragover {
+  color: var(--mlr-text);
+}
+
 /* maplibre-gl-vector themes its panel from prefers-color-scheme (the OS
    setting), while GeoLibre themes from the .dark class on <html>. All of
    the panel's colors flow through --vc-* custom properties, so remapping
@@ -4487,6 +4498,14 @@ html:not(.dark) .vector-control-layer-picker,
   --vc-shadow: 0 0 0 2px hsl(0 0% 0% / 0.4);
 
   color-scheme: dark;
+}
+
+/* Keep the drop zone's hover and drag-over label in the panel's text color:
+   accent text on the accent tint fails WCAG AA contrast, as with the raster
+   panel's drop zone above. */
+.vector-control-panel.geolibre-vector-panel .vector-control-dropzone:hover,
+.vector-control-panel.geolibre-vector-panel .vector-control-dropzone.dragover {
+  color: var(--vc-text);
 }
 
 /* The panel content scrolls vertically (overflow-y: auto), which forces
