@@ -390,7 +390,7 @@ describe("warehouse-client", () => {
     // at every overlapping start; past a work budget the detail is omitted.
     // Without the budget the detail would be "[redacted]", not omitted.
     assert.equal(
-      await failedRequestError("a".repeat(4096), () => "a".repeat(250_000)),
+      await failedRequestError("a".repeat(4096), () => "a".repeat(10_000)),
       "Warehouse query failed (HTTP 401).",
     );
     // An encoder may escape more than encodeURIComponent does (`*` as %2A).

@@ -755,16 +755,22 @@ function sentCredentialPatterns(token: string | undefined): CredentialPatterns {
     }
   }
   forms.sort((a, b) => b.length - a.length);
-  return { sources: forms.map((form) => form.source), longest: forms[0].length };
+  return {
+    sources: forms.map((form) => form.source),
+    totalLength: forms.reduce((sum, form) => sum + form.length, 0),
+  };
 }
 
-/** Credential patterns as regular expression sources, and the longest form's length. */
+/**
+ * Credential patterns as regular expression sources, and the forms' total
+ * length (the regex may try every form at each position).
+ */
 interface CredentialPatterns {
   readonly sources: readonly string[];
-  readonly longest: number;
+  readonly totalLength: number;
 }
 
-const NO_CREDENTIAL_PATTERNS: CredentialPatterns = { sources: [], longest: 0 };
+const NO_CREDENTIAL_PATTERNS: CredentialPatterns = { sources: [], totalLength: 0 };
 
 /**
  * A pattern for a secret in which each character may appear as itself or
@@ -808,7 +814,7 @@ const CREDENTIAL_MASK_BUDGET = 2_000_000;
 
 /**
  * The most character comparisons a scan may need (body length times the
- * longest form). A start that matches most of a long token and then fails is
+ * total length of the forms, since each may be tried at every position). A start that matches most of a long token and then fails is
  * not charged to the match budget, so the scan as a whole is bounded too: a
  * 1 MB body against a 4 KB token of near-matches would take seconds. Ordinary
  * tokens leave plenty of room (a 4.8 MB body with a 20-character token is
@@ -828,7 +834,7 @@ function credentialMask(
   patterns: CredentialPatterns,
 ): { mask: boolean[]; matches: number } | null {
   if (!patterns.sources.length) return { mask: [], matches: 0 };
-  if (text.length * patterns.longest > CREDENTIAL_SCAN_BUDGET) return null;
+  if (text.length * patterns.totalLength > CREDENTIAL_SCAN_BUDGET) return null;
   const mask = new Array<boolean>(text.length).fill(false);
   const re = new RegExp(patterns.sources.join("|"), "g");
   let budget = CREDENTIAL_MASK_BUDGET;
@@ -867,7 +873,8 @@ function credentialMask(
  */
 interface TrackedText {
   readonly text: string;
-  readonly origin: readonly number[];
+  /** Null when no caller needs the origins: the rules then only rewrite text. */
+  readonly origin: readonly number[] | null;
 }
 
 /**
@@ -881,6 +888,15 @@ function replaceTracked(
   re: RegExp,
   replacer: (match: string, ...groups: string[]) => string,
 ): TrackedText {
+  if (!tracked.origin) {
+    return {
+      text: tracked.text.replace(re, (matched: string, ...groups: string[]) =>
+        replacer(matched, ...groups),
+      ),
+      origin: null,
+    };
+  }
+  const source = tracked.origin;
   let text = "";
   const origin: number[] = [];
   let last = 0;
@@ -913,14 +929,14 @@ function replaceTracked(
     text += tracked.text.slice(last, start) + replacement;
     // Pushed one by one: spreading a long slice into push() can exceed the
     // engine's argument limit on a large error page.
-    for (let k = last; k < start + prefix; k += 1) origin.push(tracked.origin[k]);
+    for (let k = last; k < start + prefix; k += 1) origin.push(source[k]);
     for (let k = prefix + suffix; k < replacement.length; k += 1) origin.push(-1);
-    for (let k = end - suffix; k < end; k += 1) origin.push(tracked.origin[k]);
+    for (let k = end - suffix; k < end; k += 1) origin.push(source[k]);
     last = end;
   }
   if (last === 0 && !text) return tracked;
   text += tracked.text.slice(last);
-  for (let k = last; k < tracked.origin.length; k += 1) origin.push(tracked.origin[k]);
+  for (let k = last; k < source.length; k += 1) origin.push(source[k]);
   return { text, origin };
 }
 
@@ -940,6 +956,8 @@ function replaceTracked(
 function redactErrorBody(text: string, patterns: CredentialPatterns): string {
   const found = credentialMask(text, patterns);
   if (!found) return "";
+  // No copy of the credential (or no token at all): the rules alone, untracked.
+  if (!found.matches) return sanitizeWarehouseErrorMessage(text);
   const { mask } = found;
   // Cost: a few arrays the length of the body, built once per failed request
   // that echoes the credential (about 1.3 s for a 4.8 MB body with 20,000
@@ -1083,11 +1101,8 @@ const BEARER_CREDENTIAL_RE = new RegExp(
  */
 export function sanitizeWarehouseErrorMessage(error: unknown): string {
   const raw = error instanceof Error ? error.message : String(error);
-  // One rule path for both callers: the tracked one redactErrorBody uses.
-  return sanitizeTrackedText({
-    text: raw,
-    origin: Array.from({ length: raw.length }, (_, i) => i),
-  }).text;
+  // The same rule path redactErrorBody uses, without the origin bookkeeping.
+  return sanitizeTrackedText({ text: raw, origin: null }).text;
 }
 
 /**
