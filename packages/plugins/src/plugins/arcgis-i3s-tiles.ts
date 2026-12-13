@@ -119,9 +119,11 @@ export const I3S_LOADER_OPTIONS = { coordinateSystem: "lnglat-offsets" } as cons
  * The loader asks for the layer document at the URL as given, query included,
  * but builds every later request (node pages, nodes, geometry, textures,
  * attributes) from the URL without its query, and adds a token to those only
- * from `i3s.token`. So a token in the URL is passed on there as well. ArcGIS
- * reads parameter names in any case, so `TOKEN=` counts, as does a
- * percent-encoded key, and the first token with a value is the one passed on.
+ * from `i3s.token`. So a token in the URL is passed on there as well. Each of
+ * those requests is the layer URL with a path appended, so the token goes only
+ * to the layer's own host, whatever the scene's documents name. ArcGIS reads
+ * parameter names in any case, so `TOKEN=` counts, as does a percent-encoded
+ * key, and the first token with a value is the one passed on.
  *
  * @param url - The scene layer URL the loader is given.
  * @returns The shared options, plus the URL's `token` when it has one.
@@ -163,13 +165,42 @@ export function i3sDocumentRequestUrl(url: string): string {
   return parsed.toString();
 }
 
-/** `fetch` for the I3S loader: layer documents as JSON, everything else as asked. */
-function fetchI3sResource(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-  if (typeof input === "string" || input instanceof URL) {
-    return fetch(i3sDocumentRequestUrl(input instanceof URL ? input.href : input), init);
+/**
+ * `fetch` for the I3S loader: layer documents as JSON, everything else as
+ * asked, and each response handed back without a token in its URL.
+ *
+ * loaders.gl builds a legacy (I3S 1.6) node's geometry, texture and attribute
+ * URLs by appending their paths to the URL its document came from, query and
+ * all, so with the token there each path landed inside the token's value
+ * (`.../nodes/root?token=abc/./geometries/0`). It adds the token to those
+ * requests itself, from `i3s.token`.
+ */
+async function fetchI3sResource(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  const response =
+    typeof input === "string" || input instanceof URL
+      ? await fetch(i3sDocumentRequestUrl(input instanceof URL ? input.href : input), init)
+      : // Keep a Request's own method, headers and body; only its URL changes.
+        await fetch(new Request(i3sDocumentRequestUrl(input.url), input), init);
+  return withoutTokenInUrl(response);
+}
+
+/**
+ * The response, or a copy whose `url` has no `token` parameter when it had one.
+ *
+ * A Response's `url` is read-only, and some fetch wrappers (Tauri's HTTP plugin)
+ * pin their own on the response, so the new URL goes on a copy.
+ */
+function withoutTokenInUrl(response: Response): Response {
+  let url: URL;
+  try {
+    url = new URL(response.url);
+  } catch {
+    return response; // No URL to read, as for a response built in code.
   }
-  // Keep a Request's own method, headers and body; only its URL changes.
-  return fetch(new Request(i3sDocumentRequestUrl(input.url), input), init);
+  const keys = [...url.searchParams.keys()].filter((key) => key.toLowerCase() === "token");
+  if (keys.length === 0) return response;
+  for (const key of keys) url.searchParams.delete(key);
+  return Object.defineProperty(new Response(response.body, response), "url", { value: url.href });
 }
 
 // ~1s at 60fps, matching GOOGLE_TILES_MAX_MOUNT_RETRIES so a slow project
@@ -451,7 +482,7 @@ async function runEnsureArcgisI3sTilesOverlay(app: GeoLibreAppAPI): Promise<void
 }
 
 /** Lazily import the I3SLoader from @loaders.gl/i3s. */
-function loadI3sLoader(): Promise<unknown> {
+export function loadI3sLoader(): Promise<unknown> {
   // Clear the cache on failure so a transient chunk-load error (flaky network,
   // stale CDN after a deploy, ad blocker) doesn't permanently break the feature
   // — the next add/restore can retry instead of awaiting a rejected promise.
