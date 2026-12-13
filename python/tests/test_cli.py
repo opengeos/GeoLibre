@@ -805,6 +805,51 @@ class TestCliConvert:
         # Unsupported extension errors cleanly
         assert main(["convert", str(csv_in), str(tmp_path / "out.xyz")]) == 2
 
+    @pytest.mark.parametrize(
+        "invalid_object",
+        [
+            {"type": "Point", "coordinates": [1, 2]},
+            {"type": "FeatureCollection", "features": []},
+        ],
+        ids=["bare-geometry", "feature-collection"],
+    )
+    def test_convert_rejects_non_feature_ndjson_lines(
+        self, tmp_path: Path, invalid_object: dict
+    ) -> None:
+        ndjson_in = tmp_path / "invalid.ndjson"
+        ndjson_in.write_text(json.dumps(invalid_object) + "\n", encoding="utf-8")
+
+        with pytest.raises(
+            ValueError,
+            match="NDJSON lines must each decode to a GeoJSON Feature object",
+        ):
+            convert_dataset(ndjson_in, tmp_path / "out.geojson")
+
+    def test_convert_accepts_feature_ndjson_lines_with_blank_line(self, tmp_path: Path) -> None:
+        features = [
+            {
+                "type": "Feature",
+                "geometry": {"type": "Point", "coordinates": [1, 2]},
+                "properties": {"name": "one"},
+            },
+            {
+                "type": "Feature",
+                "geometry": {"type": "Point", "coordinates": [3, 4]},
+                "properties": {"name": "two"},
+            },
+        ]
+        ndjson_in = tmp_path / "valid.ndjson"
+        ndjson_in.write_text(
+            json.dumps(features[0]) + "\n\n" + json.dumps(features[1]) + "\n",
+            encoding="utf-8",
+        )
+
+        output = tmp_path / "out.geojson"
+        report = convert_dataset(ndjson_in, output)
+
+        assert report.feature_count == 2
+        assert json.loads(output.read_text(encoding="utf-8"))["features"] == features
+
 
 class TestCliSecurityAndEdgeCases:
     def test_validate_clean_preferences_and_third_party_plugin_settings(
