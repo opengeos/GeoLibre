@@ -153,6 +153,7 @@ export function useCollaboration(
   const collaborationActive = useAppStore((state) => state.collaboration.isActive);
   const primaryRenderer = useAppStore((state) => state.primaryRenderer);
   const [lastPeerDiff, setLastPeerDiff] = useState<ProjectPeerDiff | null>(null);
+  const suppressPeerDiffRef = useRef(false);
   const clearPeerDiff = useCallback(() => setLastPeerDiff(null), []);
 
   useEffect(
@@ -359,7 +360,7 @@ export function useCollaboration(
         trustBasemap: true,
       });
     } else {
-      if (baseProjectRef.current) {
+      if (baseProjectRef.current && !suppressPeerDiffRef.current) {
         const peerDiff = computeProjectPeerDiff(baseProjectRef.current, merged);
         if (peerDiff.hasChanges) setLastPeerDiff(peerDiff);
       }
@@ -436,8 +437,22 @@ export function useCollaboration(
           // edits too, so undo/redo go to this participant's CRDT history.
           delegateInstalledRef.current = true;
           setHistoryDelegate({
-            undo: () => docSync.undo(),
-            redo: () => docSync.redo(),
+            undo: () => {
+              suppressPeerDiffRef.current = true;
+              try {
+                return docSync.undo();
+              } finally {
+                suppressPeerDiffRef.current = false;
+              }
+            },
+            redo: () => {
+              suppressPeerDiffRef.current = true;
+              try {
+                return docSync.redo();
+              } finally {
+                suppressPeerDiffRef.current = false;
+              }
+            },
             canUndo: () => docSync.canUndo(),
             canRedo: () => docSync.canRedo(),
           });

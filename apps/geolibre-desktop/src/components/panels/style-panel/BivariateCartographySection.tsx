@@ -168,10 +168,16 @@ export function BivariateCartographySection({
   const availableStackPresets = useMemo(() => {
     let hasPolygon = false;
     let hasLine = false;
+    const scanGeometry = (geom: GeoJSON.Geometry | null | undefined): void => {
+      if (!geom || (hasPolygon && hasLine)) return;
+      if (geom.type === "Polygon" || geom.type === "MultiPolygon") hasPolygon = true;
+      else if (geom.type === "LineString" || geom.type === "MultiLineString") hasLine = true;
+      else if (geom.type === "GeometryCollection") {
+        for (const child of geom.geometries) scanGeometry(child);
+      }
+    };
     for (const f of features) {
-      const geomType = f.geometry?.type;
-      if (geomType === "Polygon" || geomType === "MultiPolygon") hasPolygon = true;
-      else if (geomType === "LineString" || geomType === "MultiLineString") hasLine = true;
+      scanGeometry(f.geometry);
       if (hasPolygon && hasLine) break;
     }
     return SYMBOL_STACK_PRESET_OPTIONS.filter((opt) =>

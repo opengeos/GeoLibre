@@ -587,7 +587,14 @@ const INTERACTIVE_VIEWER_RUNTIME_JS = `(function(){
       lists.forEach(function(list) {
         if (!Array.isArray(list)) return;
         for (var k = 0; k < list.length; k++) {
-          if (list[k] && list[k].id === pid) list[k].value = nextVal;
+          var item = list[k];
+          if (!item || item.id !== pid) continue;
+          // Keep synthetic "All" ("") select filter viewer-only when "" is not
+          // a declared option so exported project JSON remains schema-valid.
+          if (item.type === "select" && nextVal === "" && Array.isArray(item.options) && !item.options.some(function(o) { return o && o.value === ""; })) {
+            continue;
+          }
+          item.value = nextVal;
         }
       });
       scheduleRender();
@@ -700,14 +707,12 @@ function renderParameterControl(p: AppParameter): string {
   return `<div class="gl-param"><span class="gl-param-label">${safeLabel}</span><input class="gl-input-inline" type="text" data-param-id="${safeId}"${valAttr} /><span class="gl-param-type">${safeType}</span></div>`;
 }
 
-/** Return layers in `project` that carry no embedded GeoJSON features for offline SVG rendering. */
+/** Return non-vector layers in `project` that cannot be embedded offline in the SVG viewer. */
 export function listOfflineUnsupportedLayers(
   project: GeoLibreProject,
 ): Array<{ id: string; name: string; type: string }> {
   return project.layers
-    .filter(
-      (l) => !l.geojson || !Array.isArray(l.geojson.features) || l.geojson.features.length === 0,
-    )
+    .filter((l) => l.type !== "geojson" && !l.geojson)
     .map((l, idx) => ({ id: l.id || `layer-${idx}`, name: l.name, type: l.type }));
 }
 

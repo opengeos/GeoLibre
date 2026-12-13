@@ -69,6 +69,7 @@ function parseNumericArray(raw: unknown): Float32Array | null {
       typeof el === "number" ? el : typeof el === "string" && el.trim() !== "" ? Number(el) : NaN;
     if (!Number.isFinite(n)) return null;
     out[i] = n;
+    if (!Number.isFinite(out[i])) return null;
   }
   return out;
 }
@@ -175,6 +176,10 @@ export function extractFeatureEmbeddings(
           break;
         }
         vec[d] = num;
+        if (!Number.isFinite(vec[d])) {
+          ok = false;
+          break;
+        }
       }
       if (ok) vector = vec;
     }

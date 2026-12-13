@@ -299,6 +299,7 @@ function expressionProperty(expression: unknown): string | undefined {
 
 type ExpressionParts = {
   rows: RawRow[];
+  supplementalRows?: RawRow[];
   gradient: AutoLegendGradient | null;
   fieldLabel?: string;
 };
@@ -690,6 +691,7 @@ function vectorParts(
   geometryGeneratorLabels: Partial<GeometryGeneratorLegendLabels> | undefined,
 ): {
   rows: RawRow[];
+  supplementalRows?: RawRow[];
   gradient: AutoLegendGradient | null;
   headerSwatch: { color: string; marker?: LegendMarker } | null;
   fieldLabel?: string;
@@ -806,22 +808,23 @@ function vectorParts(
   if (mode === "expression") {
     const parts = expressionLegendParts(styleValue(style, "vectorStyleExpression"), shape, locale);
     if (parts) {
+      const supplementalRows: RawRow[] = [
+        ...(sizeRange
+          ? proportionalSizeRows(
+              sizeRange,
+              sizeRampColor(parts.rows, style),
+              shape,
+              locale,
+              sizeRange.property === parts.fieldLabel ? undefined : sizeRange.property,
+              sizeMarker,
+            )
+          : []),
+        ...diagrams,
+        ...generatorRows,
+      ];
       return {
-        rows: [
-          ...parts.rows,
-          ...(sizeRange
-            ? proportionalSizeRows(
-                sizeRange,
-                sizeRampColor(parts.rows, style),
-                shape,
-                locale,
-                sizeRange.property === parts.fieldLabel ? undefined : sizeRange.property,
-                sizeMarker,
-              )
-            : []),
-          ...diagrams,
-          ...generatorRows,
-        ],
+        rows: [...parts.rows, ...supplementalRows],
+        supplementalRows,
         gradient: parts.gradient,
         headerSwatch: null,
         fieldLabel: parts.fieldLabel,
@@ -846,8 +849,10 @@ function vectorParts(
     ? { color: marker.color, marker: marker.marker }
     : { color: styleValue(style, "fillColor") || NEUTRAL };
   const fieldLabel = sizeRange ? sizeRange.property : undefined;
+  const supplementalRows = [...sizeRows, ...diagrams, ...generatorRows];
   return {
-    rows: [...sizeRows, ...diagrams, ...generatorRows],
+    rows: supplementalRows,
+    supplementalRows,
     gradient: null,
     headerSwatch,
     fieldLabel,
@@ -960,15 +965,18 @@ export function buildAutoLegend(
       const currentExpr = styleValue(layer.style, "vectorStyleExpression");
       const expressionMatches =
         !rawBiv || typeof rawBiv.expression !== "string" || rawBiv.expression === currentExpr;
+      const isHeatmap =
+        shape === "circle" && styleValue(layer.style, "pointRenderer") === "heatmap";
       const parts = vectorParts(layer, shape, locale, options.geometryGeneratorLabels);
       if (
+        !isHeatmap &&
         styleValue(layer.style, "vectorStyleMode") === "expression" &&
         validMatrix &&
         expressionMatches
       ) {
-        // Replace color-class rows with the bivariate matrix while keeping
-        // supplemental proportional-size, diagram, and generator rows intact.
-        rows = parts.rows.filter((row) => row.size !== undefined || Boolean(row.caption));
+        // Replace only color-class rows with the bivariate matrix while keeping
+        // all proportional-size, diagram, and geometry-generator rows intact.
+        rows = parts.supplementalRows ?? [];
         gradient = null;
         headerSwatch = null;
         const xLabel =

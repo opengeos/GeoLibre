@@ -49,6 +49,7 @@ export function PublishAppTab({
   const [redactedCount, setRedactedCount] = useState<number>(0);
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
+  const previewSeqRef = useRef(0);
 
   useEffect(() => {
     return () => {
@@ -62,9 +63,10 @@ export function PublishAppTab({
     if (initialShareUrl) setShareUrl(initialShareUrl);
   }, [initialShareUrl]);
 
-  // Invalidate stale preview whenever publishing options change so the preview
-  // never disagrees with Download / Copy HTML.
+  // Invalidate stale preview (and cancel any in-flight preview build) whenever
+  // publishing options change so the preview never disagrees with Download/Copy.
   useEffect(() => {
+    previewSeqRef.current += 1;
     setPreviewHtml(null);
   }, [title, subtitle, layout, theme, allowLayerToggle, showLegend, allowExport, shareUrl]);
 
@@ -97,16 +99,22 @@ export function PublishAppTab({
 
   const handleTogglePreview = async () => {
     if (previewHtml) {
+      previewSeqRef.current += 1;
       setPreviewHtml(null);
       return;
     }
+    const seq = ++previewSeqRef.current;
     setBusy(true);
     setError(null);
     try {
       const { html } = await buildHtml();
-      setPreviewHtml(html);
+      if (previewSeqRef.current === seq) {
+        setPreviewHtml(html);
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (previewSeqRef.current === seq) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
     } finally {
       setBusy(false);
     }

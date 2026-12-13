@@ -11778,7 +11778,7 @@
       "heading": "GPU Raster Shader",
       "detectedBackend": "Detected: {{backend}}",
       "detectedCapabilityHint": "Browser GPU capability probe; tiles fall back automatically on runtime errors.",
-      "quantizationNotice": "Shaders evaluate 8-bit unsigned COG tiles and require non-negative band statistics; signed or unscaled COGs fall back to ordinary raster rendering.",
+      "quantizationNotice": "Shaders compute approximate 8-bit quantized results from tile reads and fall back to ordinary raster rendering when band statistics are unavailable, negative, or out of range.",
       "gamma": "Gamma",
       "mode": "Shader mode",
       "modeNone": "Default renderer",

@@ -77,27 +77,53 @@ function isSpectralIndexPreset(value: unknown): value is SpectralIndexPreset {
   return typeof value === "string" && VALID_SPECTRAL_PRESETS.has(value as SpectralIndexPreset);
 }
 
+function isValidBandIndex(b: unknown): b is number {
+  return typeof b === "number" && Number.isInteger(b) && b >= 1 && b <= 16;
+}
+
+function isOrderedRange(lo: unknown, hi: unknown): boolean {
+  return (
+    typeof lo === "number" &&
+    typeof hi === "number" &&
+    Number.isFinite(lo) &&
+    Number.isFinite(hi) &&
+    lo < hi
+  );
+}
+
 export function isValidPersistedShaderSpec(raw: unknown): raw is RasterShaderSpec {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
   const spec = raw as Record<string, unknown>;
   switch (spec.mode) {
     case "singleband":
-      return typeof spec.band === "number" && Number.isInteger(spec.band) && spec.band >= 1;
+      return isValidBandIndex(spec.band) && isOrderedRange(spec.min, spec.max);
     case "rgb":
       return (
         Array.isArray(spec.bands) &&
         spec.bands.length === 3 &&
-        spec.bands.every((b) => typeof b === "number" && Number.isInteger(b) && b >= 1)
+        spec.bands.every(isValidBandIndex) &&
+        Array.isArray(spec.min) &&
+        spec.min.length === 3 &&
+        Array.isArray(spec.max) &&
+        spec.max.length === 3 &&
+        spec.min.every((lo, i) => isOrderedRange(lo, (spec.max as unknown[])[i]))
       );
     case "spectral-index":
       return (
         isSpectralIndexPreset(spec.preset) &&
         Array.isArray(spec.bands) &&
         spec.bands.length >= 2 &&
-        spec.bands.every((b) => typeof b === "number" && Number.isInteger(b) && b >= 1)
+        spec.bands.every(isValidBandIndex) &&
+        (spec.min === undefined || spec.max === undefined || isOrderedRange(spec.min, spec.max))
       );
     case "band-math":
-      if (typeof spec.expression !== "string" || spec.expression.trim().length === 0) return false;
+      if (
+        typeof spec.expression !== "string" ||
+        spec.expression.trim().length === 0 ||
+        !isOrderedRange(spec.min, spec.max)
+      ) {
+        return false;
+      }
       try {
         parseBandMathExpression(spec.expression.trim());
         return true;
@@ -151,11 +177,13 @@ export function resolveCogShaderSpec(layer: GeoLibreLayer): RasterShaderSpec | n
         nodata,
       };
     }
-    if (isSpectralIndexPreset(state.indexPreset)) {
+    const presetKey =
+      (state as { index?: unknown; indexPreset?: unknown }).index ?? state.indexPreset;
+    if (isSpectralIndexPreset(presetKey)) {
       const bands = Array.isArray(state.bands) && state.bands.length >= 2 ? state.bands : [4, 3];
       return {
         mode: "spectral-index",
-        preset: state.indexPreset,
+        preset: presetKey,
         bands,
         min: rescale?.[0] ?? -1,
         max: rescale?.[1] ?? 1,
@@ -262,52 +290,41 @@ export function unpackRgbaTileToBands(
 function commonZeroAnchoredScale(
   bandSlots: readonly number[],
   statistics?: Record<string, BandStats> | null,
-  fallbackRescale?: RenderOptions["rescale"],
 ): number | null {
+  if (!statistics) return null;
   let maxVal = 0;
-  if (statistics) {
-    for (const b of bandSlots) {
-      const stat = statistics[`b${b}`];
-      // Signed bands with negative values would be clipped at 0 by an 8-bit
-      // `[0, max]` rescale; return null so callers keep the untransformed tile.
-      if (typeof stat?.min === "number" && Number.isFinite(stat.min) && stat.min < 0) {
-        return null;
-      }
-      const candidate = stat?.max ?? stat?.percentile_98;
-      if (typeof candidate === "number" && Number.isFinite(candidate) && candidate > maxVal) {
-        maxVal = candidate;
-      }
+  for (const b of bandSlots) {
+    const stat = statistics[`b${b}`];
+    if (!stat) return null;
+    // Signed bands with negative values would be clipped at 0 by an 8-bit
+    // `[0, max]` rescale; return null so callers keep the untransformed tile.
+    if (typeof stat.min === "number" && Number.isFinite(stat.min) && stat.min < 0) {
+      return null;
     }
-  }
-  if (maxVal > 0) return maxVal;
-
-  if (Array.isArray(fallbackRescale)) {
-    if (
-      fallbackRescale.length === 2 &&
-      typeof fallbackRescale[0] === "number" &&
-      typeof fallbackRescale[1] === "number" &&
-      Number.isFinite(fallbackRescale[1]) &&
-      fallbackRescale[1] > 0
-    ) {
-      if (Number.isFinite(fallbackRescale[0]) && fallbackRescale[0] < 0) return null;
-      return fallbackRescale[1];
+    const candidate = stat.max ?? stat.percentile_98;
+    if (typeof candidate !== "number" || !Number.isFinite(candidate) || candidate <= 0) {
+      return null;
     }
-    for (const entry of fallbackRescale) {
-      if (
-        Array.isArray(entry) &&
-        entry.length === 2 &&
-        typeof entry[1] === "number" &&
-        Number.isFinite(entry[1]) &&
-        entry[1] > maxVal
-      ) {
-        if (typeof entry[0] === "number" && Number.isFinite(entry[0]) && entry[0] < 0) {
-          return null;
-        }
-        maxVal = entry[1];
-      }
+    if (candidate > maxVal) {
+      maxVal = candidate;
     }
   }
   return maxVal > 0 ? maxVal : null;
+}
+
+function sourceBandCount(source: CogSource): number | null {
+  if (typeof source.info !== "function") return null;
+  try {
+    const info = source.info() as {
+      count?: unknown;
+      band_count?: unknown;
+      bandCount?: unknown;
+    } | null;
+    const raw = info?.count ?? info?.band_count ?? info?.bandCount;
+    return typeof raw === "number" && Number.isInteger(raw) && raw > 0 ? raw : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -321,9 +338,9 @@ function commonZeroAnchoredScale(
  * channels (256 levels across `[0, commonMax]`), so band inputs are 8-bit
  * quantized rather than full float precision. For dark targets (e.g. water or
  * shadow at low reflectance relative to `commonMax`), quantization step error
- * can noticeably skew ratio indices like NDVI. Returns `null` when neither band
- * statistics nor rescale bounds supply a positive non-negative range so callers
- * can fall back to the untransformed tile.
+ * can noticeably skew ratio indices like NDVI. Returns `null` when verified
+ * non-negative band statistics are unavailable or any required band is absent
+ * so callers fall back to the untransformed tile.
  */
 export async function renderCogTileWithShader(
   source: CogSource,
@@ -337,12 +354,22 @@ export async function renderCogTileWithShader(
   statistics?: Record<string, BandStats> | null,
 ): Promise<RasterShaderRenderResult | null> {
   const requiredBands = referencedBandsForShaderSpec(shaderSpec, render.bidx);
+  const availBands = sourceBandCount(source);
+  if (availBands !== null && requiredBands.some((b) => b > availBands)) {
+    return null;
+  }
   const pixelCount = size * size;
-  const commonScale = commonZeroAnchoredScale(requiredBands, statistics, render.rescale);
+  const commonScale = commonZeroAnchoredScale(requiredBands, statistics);
   if (commonScale === null) return null;
+  const effectiveNodata =
+    "nodata" in shaderSpec &&
+    typeof shaderSpec.nodata === "number" &&
+    Number.isFinite(shaderSpec.nodata)
+      ? shaderSpec.nodata
+      : render.nodata;
   const baseReadOpts: RenderOptions = {
     resampling: render.resampling,
-    ...(render.nodata !== undefined ? { nodata: render.nodata } : {}),
+    ...(effectiveNodata !== undefined ? { nodata: effectiveNodata } : {}),
     // Strip display colormap/stretch/gamma and anchor rescale at 0 across all
     // channels so relative band ratios remain aligned (within 8-bit quantization).
     stretch: "linear",
@@ -351,7 +378,7 @@ export async function renderCogTileWithShader(
   };
 
   let bands: Float32Array[] | undefined;
-  let anyPixels = false;
+  let coverageMask: Uint8Array | null = null;
   for (let offset = 0; offset < requiredBands.length; offset += 3) {
     const chunk = requiredBands.slice(offset, offset + 3);
     // cog-tiler-wasm only enters raw RGB channel packing when `bidx` has >= 3
@@ -372,11 +399,18 @@ export async function renderCogTileWithShader(
       bidx: paddedBidx,
       rescale,
     });
-    if (!rawRgba || rawRgba.length === 0) continue;
-    anyPixels = true;
+    if (!rawRgba || rawRgba.length < pixelCount * 4) return null;
+    if (!coverageMask) {
+      coverageMask = new Uint8Array(pixelCount);
+      for (let i = 0; i < pixelCount; i++) coverageMask[i] = rawRgba[i * 4 + 3] > 0 ? 1 : 0;
+    } else {
+      for (let i = 0; i < pixelCount; i++) {
+        if (rawRgba[i * 4 + 3] === 0) coverageMask[i] = 0;
+      }
+    }
     bands = unpackRgbaTileToBands(rawRgba, pixelCount, chunk, commonScale, bands);
   }
-  if (!anyPixels || !bands) return null;
+  if (!bands || !coverageMask) return null;
   // The tiler's alpha channel already encodes true source NoData pixels (which
   // unpackRgbaTileToBands turns into NaN). Omit raw `nodata` from the shader
   // spec so 8-bit quantized valid samples that round onto the nodata value are
@@ -385,7 +419,19 @@ export async function renderCogTileWithShader(
     "nodata" in shaderSpec && shaderSpec.nodata !== undefined
       ? ({ ...shaderSpec, nodata: undefined } as RasterShaderSpec)
       : shaderSpec;
-  return host.renderTile(bands, size, size, runtimeSpec);
+  const rendered = await host.renderTile(bands, size, size, runtimeSpec);
+  // Preserve source footprint even for constant band-math expressions (e.g. `1`)
+  // that reference no bands and therefore do not trigger per-band NaN masking.
+  for (let i = 0; i < pixelCount; i++) {
+    if (coverageMask[i] === 0) {
+      const o = i * 4;
+      rendered.rgba[o] = 0;
+      rendered.rgba[o + 1] = 0;
+      rendered.rgba[o + 2] = 0;
+      rendered.rgba[o + 3] = 0;
+    }
+  }
+  return rendered;
 }
 
 /** Per-band statistics as `CogSource.statistics()` reports them. */
@@ -507,6 +553,7 @@ export function cogRenderSignature(layer: GeoLibreLayer): string {
     cogSourceUrl(layer),
     state,
     cogRenderBands(state, typeof bandCount === "number" ? bandCount : null),
-    layer.metadata?.rasterShaderSpec ?? null,
+    resolveCogShaderSpec(layer),
+    layer.metadata?.rasterShaderDisabled === true,
   ]);
 }

@@ -115,6 +115,8 @@ export interface WebGpuDeviceLike {
   createBuffer(descriptor: { size: number; usage: number }): WebGpuBufferLike;
   createTexture(descriptor: Record<string, unknown>): WebGpuTextureLike;
   createSampler(descriptor?: Record<string, unknown>): unknown;
+  createBindGroupLayout?(descriptor: Record<string, unknown>): unknown;
+  createPipelineLayout?(descriptor: { bindGroupLayouts: unknown[] }): unknown;
   createBindGroup(descriptor: Record<string, unknown>): unknown;
   createCommandEncoder(): WebGpuCommandEncoderLike;
   pushErrorScope?(filter: "validation" | "out-of-memory" | "internal"): void;
@@ -318,6 +320,8 @@ export class RasterShaderRuntimeHost {
   private gpuDevice: WebGpuDeviceLike | null = null;
   private ownsGpuDevice = false;
   private gpuSampler: unknown = null;
+  private gpuBindGroupLayout: unknown = null;
+  private gpuPipelineLayout: unknown = null;
   private gpuUniformBuffer: WebGpuBufferLike | null = null;
   private readonly gpuPipelines = new Map<string, { getBindGroupLayout(index: number): unknown }>();
   private readonly gpuLuts = new Map<string, WebGpuTextureLike>();
@@ -569,6 +573,8 @@ export class RasterShaderRuntimeHost {
       this.gpuUniformBuffer = null;
     }
     this.gpuSampler = null;
+    this.gpuBindGroupLayout = null;
+    this.gpuPipelineLayout = null;
     if (this.ownsGpuDevice && this.gpuDevice?.destroy) {
       try {
         this.gpuDevice.destroy();
@@ -656,12 +662,62 @@ export class RasterShaderRuntimeHost {
     }
   }
 
+  private ensureGpuLayouts(device: WebGpuDeviceLike): {
+    bindGroupLayout: unknown | null;
+    pipelineLayout: unknown;
+  } {
+    if (
+      typeof device.createBindGroupLayout !== "function" ||
+      typeof device.createPipelineLayout !== "function"
+    ) {
+      return { bindGroupLayout: null, pipelineLayout: "auto" };
+    }
+    if (!this.gpuBindGroupLayout) {
+      // Explicit shared layout: binding 1 uses `unfilterable-float` so rgba32float
+      // works without the optional `float32-filterable` WebGPU feature, and RGB /
+      // hillshade shaders can share the same bind group without layout mismatch.
+      const GPU_SHADER_STAGE_FRAGMENT = 0x2;
+      this.gpuBindGroupLayout = device.createBindGroupLayout({
+        entries: [
+          {
+            binding: 0,
+            visibility: GPU_SHADER_STAGE_FRAGMENT,
+            buffer: { type: "uniform" },
+          },
+          {
+            binding: 1,
+            visibility: GPU_SHADER_STAGE_FRAGMENT,
+            texture: { sampleType: "unfilterable-float", viewDimension: "2d-array" },
+          },
+          {
+            binding: 2,
+            visibility: GPU_SHADER_STAGE_FRAGMENT,
+            texture: { sampleType: "float", viewDimension: "2d" },
+          },
+          {
+            binding: 3,
+            visibility: GPU_SHADER_STAGE_FRAGMENT,
+            sampler: { type: "filtering" },
+          },
+        ],
+      });
+      this.gpuPipelineLayout = device.createPipelineLayout({
+        bindGroupLayouts: [this.gpuBindGroupLayout],
+      });
+    }
+    return {
+      bindGroupLayout: this.gpuBindGroupLayout,
+      pipelineLayout: this.gpuPipelineLayout ?? "auto",
+    };
+  }
+
   private async getOrCreateGpuPipeline(
     device: WebGpuDeviceLike,
     fragmentWgsl: string,
   ): Promise<{ getBindGroupLayout(index: number): unknown }> {
     const cached = this.gpuPipelines.get(fragmentWgsl);
     if (cached) return cached;
+    const { pipelineLayout } = this.ensureGpuLayouts(device);
     const hasErrorScope =
       typeof device.pushErrorScope === "function" && typeof device.popErrorScope === "function";
     if (hasErrorScope) {
@@ -672,7 +728,7 @@ export class RasterShaderRuntimeHost {
       const vertexModule = device.createShaderModule({ code: FULLSCREEN_VERTEX_WGSL });
       const fragmentModule = device.createShaderModule({ code: fragmentWgsl });
       pipeline = device.createRenderPipeline({
-        layout: "auto",
+        layout: pipelineLayout,
         vertex: { module: vertexModule, entryPoint: "vs_main" },
         fragment: {
           module: fragmentModule,
@@ -699,6 +755,9 @@ export class RasterShaderRuntimeHost {
           `WebGPU shader validation failed: ${validationError.message ?? "unknown validation error"}`,
         );
       }
+    }
+    if (this.disposed) {
+      throw new Error("RasterShaderRuntimeHost has been disposed");
     }
     if (this.gpuPipelines.size >= MAX_SHADER_CACHE_ENTRIES) {
       const oldestKey = this.gpuPipelines.keys().next().value;
@@ -804,7 +863,7 @@ export class RasterShaderRuntimeHost {
       );
 
       const bindGroup = device.createBindGroup({
-        layout: pipeline.getBindGroupLayout(0),
+        layout: this.gpuBindGroupLayout ?? pipeline.getBindGroupLayout(0),
         entries: [
           { binding: 0, resource: { buffer: this.gpuUniformBuffer } },
           {

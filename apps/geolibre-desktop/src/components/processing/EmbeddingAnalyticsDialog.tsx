@@ -190,6 +190,17 @@ export function EmbeddingAnalyticsDialog({ mapControllerRef }: EmbeddingAnalytic
     });
   }, [candidates, candidateFilter]);
 
+  // Keep queryIdx synchronized with visible filtered options so the select box
+  // and handleRun always agree when the user filters candidates.
+  useEffect(() => {
+    if (!open || filteredCandidates.length === 0) return;
+    const visible = filteredCandidates.slice(0, 200);
+    if (!visible.some((c) => c.metadata?.featureIndex === queryIdx)) {
+      const firstIdx = visible[0]?.metadata?.featureIndex;
+      if (typeof firstIdx === "number") setQueryIdx(firstIdx);
+    }
+  }, [open, filteredCandidates, queryIdx]);
+
   const toggleSample = (idx: number, bucket: "pos" | "neg") => {
     if (bucket === "pos") {
       setPositiveSet((prev) => {

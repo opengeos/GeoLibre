@@ -590,11 +590,24 @@ function applySymbolStackLayers(ctx: VectorRenderContext): void {
 
   const activeIds = new Set<string>();
   for (const pass of passes) {
-    // Ensure lazy styleimagemissing generation is wired so registered built-in
-    // hatch patterns (e.g. geolibre-pattern-hatch-<color>) resolve on first draw.
+    // Ensure lazy styleimagemissing generation is wired and register the pass's
+    // own hatch factory even after reload when layer.style.fillPattern is none.
     if (pass.type === "fill" && typeof pass.paint["fill-pattern"] === "string") {
       ensureGeneratedImageHandler(map);
-      prepareFillPattern(layer.style);
+      const patId = pass.paint["fill-pattern"];
+      const patMatch =
+        /^geolibre-pattern-(hatch|cross-hatch|horizontal|vertical|dots)-([0-9a-fA-F]{3,8})$/.exec(
+          patId,
+        );
+      if (patMatch) {
+        prepareFillPattern({
+          ...layer.style,
+          fillPattern: patMatch[1] as "hatch" | "cross-hatch" | "horizontal" | "vertical" | "dots",
+          fillPatternColor: `#${patMatch[2]}`,
+        });
+      } else {
+        prepareFillPattern(layer.style);
+      }
     }
     const scaledPaint: Record<string, unknown> = { ...pass.paint };
     const opKey = pass.type === "fill" ? "fill-opacity" : "line-opacity";
@@ -863,7 +876,7 @@ function applySinglePointLayers(
         },
         paint: {
           "icon-opacity": (styleValue(layer.style, "simpleStyleEnabled")
-            ? ["*", ["coalesce", ["to-number", ["get", "marker-opacity"]], 1], opacity]
+            ? ["*", ["to-number", ["coalesce", ["get", "marker-opacity"], 1], 1], opacity]
             : opacity) as DataDrivenPropertyValueSpecification<number>,
         },
       },

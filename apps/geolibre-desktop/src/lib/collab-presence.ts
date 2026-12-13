@@ -132,6 +132,20 @@ function canonicalJson(value: unknown): string {
   return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(obj[k])}`).join(",")}}`;
 }
 
+function geojsonDiffers(
+  a: GeoLibreProject["layers"][number]["geojson"],
+  b: GeoLibreProject["layers"][number]["geojson"],
+): boolean {
+  if (a === b) return false;
+  if (!a || !b) return true;
+  const fa = a.features;
+  const fb = b.features;
+  if (fa.length !== fb.length) return true;
+  // Fast native JSON.stringify comparison avoids JS-level recursive key sorting
+  // across large FeatureCollections on every inbound snapshot.
+  return JSON.stringify(fa) !== JSON.stringify(fb);
+}
+
 /**
  * Compute a concise human-readable diff between two {@link GeoLibreProject}
  * snapshots so collaborators can review incoming peer changes in a diff drawer.
@@ -163,10 +177,7 @@ export function computeProjectPeerDiff(
         changedFields.push(key);
       }
     }
-    if (
-      prevLayer.geojson !== nextLayer.geojson &&
-      canonicalJson(prevLayer.geojson) !== canonicalJson(nextLayer.geojson)
-    ) {
+    if (geojsonDiffers(prevLayer.geojson, nextLayer.geojson)) {
       changedFields.push("features");
     }
     if (changedFields.length > 0) {

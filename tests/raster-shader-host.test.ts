@@ -573,4 +573,43 @@ describe("RasterShaderRuntimeHost", () => {
     assert.match(res.fallbackReason ?? "", /context was lost/i);
     host.dispose();
   });
+
+  it("uses an explicit unfilterable-float WebGPU bind group layout for both NDVI and RGB specs", async () => {
+    const { device } = createMockWebGpuDevice();
+    let capturedEntries: Array<Record<string, unknown>> = [];
+    let bindGroupCalls = 0;
+    const layoutDevice: WebGpuDeviceLike = {
+      ...device,
+      createBindGroupLayout: (desc) => {
+        capturedEntries = (desc.entries as Array<Record<string, unknown>>) ?? [];
+        return { kind: "explicit-bgl" };
+      },
+      createPipelineLayout: (desc) => ({ kind: "explicit-pl", layouts: desc.bindGroupLayouts }),
+      createBindGroup: (desc) => {
+        bindGroupCalls += 1;
+        assert.deepEqual(desc.layout, { kind: "explicit-bgl" });
+        assert.equal((desc.entries as unknown[]).length, 4);
+        return {};
+      },
+    };
+    const host = new RasterShaderRuntimeHost({
+      preferredBackend: "webgpu",
+      gpuDevice: layoutDevice,
+    });
+    const r1 = await host.renderTile(sampleBands, 2, 2, ndviSpec);
+    assert.equal(r1.backend, "webgpu");
+    const r2 = await host.renderTile(sampleBands, 2, 2, {
+      mode: "rgb",
+      bands: [4, 3, 2],
+      min: [0, 0, 0],
+      max: [1000, 1000, 1000],
+    });
+    assert.equal(r2.backend, "webgpu");
+    assert.equal(bindGroupCalls, 2);
+    const rasterEntry = capturedEntries.find((e) => e.binding === 1) as {
+      texture?: { sampleType?: string };
+    };
+    assert.equal(rasterEntry?.texture?.sampleType, "unfilterable-float");
+    host.dispose();
+  });
 });
