@@ -116,34 +116,39 @@ test("Add Data drop zones on hover and drag-over", async ({ page }, testInfo) =>
   await waitForMap(page);
   await waitForStyleLoaded(page);
 
-  for (const [item, panelClass, zoneClass] of [
-    ["Vector layer", "geolibre-vector-panel", "vector-control-dropzone"],
-    ["Raster layer", "geolibre-raster-panel", "mlr-drop-zone"],
-  ] as const) {
-    await openMenuItem(page, "Add data", item);
-    const panel = page.locator(`.${panelClass}`);
-    const dropZone = panel.locator(`.${zoneClass}`);
-    await expect(dropZone).toBeVisible();
+  // Soft, so a scan or step that fails first still reports the page errors
+  // without them replacing its own failure.
+  try {
+    for (const [item, panelClass, zoneClass] of [
+      ["Vector layer", "geolibre-vector-panel", "vector-control-dropzone"],
+      ["Raster layer", "geolibre-raster-panel", "mlr-drop-zone"],
+    ] as const) {
+      await openMenuItem(page, "Add data", item);
+      const panel = page.locator(`.${panelClass}`);
+      const dropZone = panel.locator(`.${zoneClass}`);
+      await expect(dropZone).toBeVisible();
 
-    await dropZone.hover();
-    await expectAccessible(page, `${zoneClass}-hover`, testInfo);
+      await dropZone.hover();
+      await expectAccessible(page, `${zoneClass}-hover`, testInfo);
 
-    // Off the drop zone first, so only the drag-over rule can recolor it. The
-    // drag carries a DataTransfer, as a real one does: the event bubbles to
-    // the shell's own drop handler, which reads it.
-    const box = await panel.boundingBox();
-    if (!box) throw new Error(`.${panelClass} has no layout box`);
-    await page.mouse.move(box.x + 4, box.y + 4);
-    expect(await dropZone.evaluate((el) => el.matches(":hover"))).toBe(false);
-    const dataTransfer = await page.evaluateHandle(() => new DataTransfer());
-    await dropZone.dispatchEvent("dragover", { dataTransfer });
-    await expect(dropZone).toHaveClass(/(^|\s)dragover(\s|$)/);
-    await expectAccessible(page, `${zoneClass}-dragover`, testInfo);
+      // Off the drop zone first, so only the drag-over rule can recolor it. The
+      // drag carries a DataTransfer, as a real one does: the event bubbles to
+      // the shell's own drop handler, which reads it.
+      const box = await panel.boundingBox();
+      if (!box) throw new Error(`.${panelClass} has no layout box`);
+      await page.mouse.move(box.x + 4, box.y + 4);
+      expect(await dropZone.evaluate((el) => el.matches(":hover"))).toBe(false);
+      const dataTransfer = await page.evaluateHandle(() => new DataTransfer());
+      await dropZone.dispatchEvent("dragover", { dataTransfer });
+      await expect(dropZone).toHaveClass(/(^|\s)dragover(\s|$)/);
+      await expectAccessible(page, `${zoneClass}-dragover`, testInfo);
 
-    await panel.getByRole("button", { name: "Close panel" }).click();
-    await expect(panel).toBeHidden();
+      await panel.getByRole("button", { name: "Close panel" }).click();
+      await expect(panel).toBeHidden();
+    }
+  } finally {
+    expect.soft(pageErrors, "uncaught page errors").toEqual([]);
   }
-  expect(pageErrors, "uncaught page errors").toEqual([]);
 });
 
 test("Processing toolbox", async ({ page }, testInfo) => {

@@ -69,7 +69,7 @@ export function readPublishedText(
   options: { workspace?: string; dir?: string; scriptsOnly?: boolean } = {},
 ): string {
   const dir = path.join(packageDir(name, options.workspace), options.dir ?? "dist");
-  const published = options.scriptsOnly ? /\.m?js$/ : /\.(js|mjs|css)$/;
+  const published = options.scriptsOnly ? /\.[mc]?js$/ : /\.(js|mjs|cjs|css)$/;
   return readdirSync(dir)
     .filter((file) => published.test(file) && statSync(path.join(dir, file)).isFile())
     .sort()
