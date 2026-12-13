@@ -14,6 +14,7 @@ import {
   UpdateAssembler,
   Y,
   decodeBase64,
+  deepEqual,
   encodeBase64,
   splitUpdate,
   type ProjectRecord,
@@ -231,6 +232,7 @@ export class RelayDoc {
   private logEntries = 0;
   private compactionCount = 0;
   private checkpoint: DocCheckpoint | null = null;
+  private bufferedUpdates: { update: Uint8Array; origin: string }[] | null = null;
 
   constructor(options: RelayDocOptions) {
     this.storage = options.storage;
@@ -273,11 +275,20 @@ export class RelayDoc {
     }
 
     doc.on("update", (update: Uint8Array, origin: unknown) => {
-      this.storage.append(update);
-      this.logBytes += update.length;
-      this.logEntries += 1;
-      this.onUpdate?.(update, originLabel(origin));
+      const label = originLabel(origin);
+      if (this.bufferedUpdates) {
+        this.bufferedUpdates.push({ update, origin: label });
+        return;
+      }
+      this.commitUpdate(update, label);
     });
+  }
+
+  private commitUpdate(update: Uint8Array, origin: string): void {
+    this.storage.append(update);
+    this.logBytes += update.length;
+    this.logEntries += 1;
+    this.onUpdate?.(update, origin);
   }
 
   /** Approximate persisted size: the base plus the log since. */
@@ -378,52 +389,81 @@ export class RelayDoc {
     const seeding = context.isHost && this.project.isEmpty();
     const protectedBefore = seeding
       ? []
-      : PROTECTED_FIELDS.map((key) => [key, this.project.fields.get(key)] as const);
-    let unreadable = false;
+      : PROTECTED_FIELDS.map((key) => {
+          const raw = this.project.fields.get(key);
+          const snapshot = raw instanceof Y.AbstractType ? raw.toJSON() : raw;
+          return [key, raw, snapshot] as const;
+        });
+    const buffered: { update: Uint8Array; origin: string }[] = [];
+    this.bufferedUpdates = buffered;
+    let result: DocReceiveResult;
+    let hadRelayAdjustment = false;
     try {
-      Y.applyUpdate(doc, update, origin);
-    } catch {
-      // Yjs may have integrated part of the update before decoding failed;
-      // the lock check below still reverts whatever reached a locked layer.
-      unreadable = true;
-    } finally {
-      if (guard) doc.off("afterTransaction", watch);
-    }
-    // Structs whose dependencies never arrived are held by Yjs outside the
-    // document (and outside `byteSize`). A client syncs against our state, so
-    // this only happens to a broken or hostile sender: drop them and resync.
-    const store = doc.store as { pendingStructs: unknown; pendingDs: unknown };
-    if (store.pendingStructs !== null || store.pendingDs !== null) {
-      store.pendingStructs = null;
-      store.pendingDs = null;
-      unreadable = true;
-    }
-    let result: DocReceiveResult = unreadable
-      ? { status: "error", code: "resync", message: "Update could not be read; resyncing." }
-      : { status: "applied" };
-    if (undo) {
-      const locked = context.lockedLayerIds.find((id) => touched.has(id));
-      if (locked) {
-        undo.undo();
-        const layer = this.project.layers.get(locked);
-        const name = layer instanceof Y.Map ? layer.get("name") : undefined;
-        result = { status: "reverted", layerName: typeof name === "string" ? name : locked };
+      let unreadable = false;
+      try {
+        Y.applyUpdate(doc, update, origin);
+      } catch {
+        // Yjs may have integrated part of the update before decoding failed;
+        // the lock check below still reverts whatever reached a locked layer.
+        unreadable = true;
+      } finally {
+        if (guard) doc.off("afterTransaction", watch);
       }
-      // clear() releases the deleted content the manager kept for undo, so
-      // it can be garbage collected; destroy() alone only detaches it.
-      undo.clear();
-      undo.destroy();
-    }
-    const tampered = protectedBefore.filter(
-      ([key, value]) => this.project.fields.get(key) !== value,
-    );
-    if (tampered.length) {
-      doc.transact(() => {
-        for (const [key, value] of tampered) {
-          if (value === undefined) this.project.fields.delete(key);
-          else this.project.fields.set(key, value);
+      // Structs whose dependencies never arrived are held by Yjs outside the
+      // document (and outside `byteSize`). A client syncs against our state, so
+      // this only happens to a broken or hostile sender: drop them and resync.
+      const store = doc.store as { pendingStructs: unknown; pendingDs: unknown };
+      if (store.pendingStructs !== null || store.pendingDs !== null) {
+        store.pendingStructs = null;
+        store.pendingDs = null;
+        unreadable = true;
+      }
+      result = unreadable
+        ? { status: "error", code: "resync", message: "Update could not be read; resyncing." }
+        : { status: "applied" };
+      if (undo) {
+        try {
+          const locked = context.lockedLayerIds.find((id) => touched.has(id));
+          if (locked) {
+            undo.undo();
+            hadRelayAdjustment = true;
+            const layer = this.project.layers.get(locked);
+            const name = layer instanceof Y.Map ? layer.get("name") : undefined;
+            result = { status: "reverted", layerName: typeof name === "string" ? name : locked };
+          }
+        } finally {
+          // clear() releases the deleted content the manager kept for undo, so
+          // it can be garbage collected; destroy() alone only detaches it.
+          undo.clear();
+          undo.destroy();
         }
-      }, RELAY_DOC_ORIGIN);
+      }
+      const tampered = protectedBefore.filter(([key, rawBefore, snapBefore]) => {
+        const current = this.project.fields.get(key);
+        if (current === rawBefore) {
+          return current instanceof Y.AbstractType && !deepEqual(current.toJSON(), snapBefore);
+        }
+        return true;
+      });
+      if (tampered.length) {
+        hadRelayAdjustment = true;
+        doc.transact(() => {
+          for (const [key, _rawBefore, snapBefore] of tampered) {
+            if (snapBefore === undefined) this.project.fields.delete(key);
+            else this.project.fields.set(key, snapBefore);
+          }
+        }, RELAY_DOC_ORIGIN);
+      }
+    } finally {
+      this.bufferedUpdates = null;
+    }
+    if (buffered.length > 0) {
+      const merged =
+        buffered.length === 1
+          ? buffered[0].update
+          : Y.mergeUpdates(buffered.map((entry) => entry.update));
+      const emitOrigin = hadRelayAdjustment ? RELAY_DOC_ORIGIN : buffered[0].origin;
+      this.commitUpdate(merged, emitOrigin);
     }
     this.maybeCompact();
     return result;

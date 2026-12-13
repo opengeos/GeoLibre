@@ -568,3 +568,395 @@ def test_round2_review_regressions(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     )
     bad_report = validate_project(bad_model_proj)
     assert bad_report is not None
+
+
+def test_python_credential_redaction_parity_and_inline_urls(tmp_path: Path) -> None:
+    from geolibre.cli.validate import validate_project
+    from geolibre.project.credentials import _redact_url, redact_credentials
+
+    # Inline URLs inside SQL or error text must have userinfo and sensitive query params scrubbed,
+    # while plain text with trailing '?' must remain untouched.
+    sql = (
+        "SELECT * FROM read_parquet("
+        "'https://alice:pw123@data.example.com/a.parquet?token=tok1&v=1') "
+        "JOIN read_parquet('https://data.example.com/b.parquet?api_key=key2&ok=2')"
+    )
+    redacted_sql = _redact_url(sql)
+    assert "pw123" not in redacted_sql
+    assert "tok1" not in redacted_sql
+    assert "key2" not in redacted_sql
+    assert "v=1" in redacted_sql
+    assert "ok=2" in redacted_sql
+    assert _redact_url("Position locked?") == "Position locked?"
+    assert (
+        _redact_url("Failed (https://u:p@host.example/x?sig=s1)")
+        == "Failed (https://host.example/x)"
+    )
+    # Apostrophes in unquoted error text must not truncate URL credential redaction.
+    apostrophe_err = "Failed https://host.example/O'Reilly?token=example-secret"
+    assert _redact_url(apostrophe_err) == "Failed https://host.example/O'Reilly"
+    # Long dotted prefix before an embedded URL must run in linear time.
+    dotted = ("a." * 8000) + " See https://host.example/x?token=secret"
+    redacted_dotted = _redact_url(dotted)
+    assert "secret" not in redacted_dotted
+    assert redacted_dotted.endswith("See https://host.example/x")
+
+    project = {
+        "version": 1,
+        "preferences": {
+            "environmentVariables": [],
+            "geocoding": {
+                "apiKeys": {},
+                "locators": [
+                    {
+                        "id": "loc1",
+                        "url": "https://user:locpass@geo.example.com/find?apiKey=loc-secret",
+                        "headers": {"Authorization": "Bearer loc-header"},
+                    }
+                ],
+            },
+        },
+        "layers": [
+            {
+                "id": "sql-layer",
+                "name": "SQL Layer",
+                "type": "geojson",
+                "derivation": {
+                    "kind": "sql-query",
+                    "engine": "duckdb",
+                    "sql": "SELECT * FROM read_parquet('https://u:derpass@s3.example.com/d.parquet?token=der-tok')",
+                },
+            }
+        ],
+        "storymap": {
+            "title": "Is this safe?",
+            "chapters": [
+                {
+                    "id": "ch1",
+                    "image": "https://u:storypass@cdn.example.com/img.png?access_token=story-tok",
+                }
+            ],
+        },
+        "processingHistory": [
+            {
+                "id": "run1",
+                "toolId": "fetch",
+                "parameters": {
+                    "apiKey": "hist-secret",
+                    "url": "https://host.example/a?token=hist-tok",
+                },
+            }
+        ],
+        "obia": {
+            "endpoint": "https://u:obiapass@ml.example.com/infer?key=obia-key",
+            "secret": "obia-secret",
+        },
+    }
+
+    safe = redact_credentials(project)
+    dumped = json.dumps(safe)
+    for secret in (
+        "locpass",
+        "loc-secret",
+        "loc-header",
+        "derpass",
+        "der-tok",
+        "storypass",
+        "story-tok",
+        "hist-secret",
+        "hist-tok",
+        "obiapass",
+        "obia-key",
+        "obia-secret",
+    ):
+        assert secret not in dumped, f"secret leaked: {secret}"
+    assert safe["storymap"]["title"] == "Is this safe?"
+
+    proj_path = tmp_path / "parity-creds.geolibre.json"
+    proj_path.write_text(json.dumps(project), encoding="utf-8")
+    report = validate_project(proj_path)
+    joined = "\n".join(issue.message for issue in report.errors)
+    assert "preferences.geocoding.locators" in joined
+    assert "derivation" in joined
+    assert "storymap" in joined
+    assert "processingHistory" in joined
+    assert "obia" in joined
+
+
+def test_validate_project_derivation_dag_and_max_project_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import geolibre.cli.validate as validate_mod
+    from geolibre.cli.validate import validate_project
+
+    # 1. Real layer.derivation (vector-tool, sql-query, model-graph) catches cycles & dangling refs.
+    dag_proj = tmp_path / "deriv-dag.geolibre.json"
+    dag_proj.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "layers": [
+                    {
+                        "id": "a",
+                        "name": "A",
+                        "type": "geojson",
+                        "derivation": {
+                            "kind": "vector-tool",
+                            "toolId": "buffer",
+                            "parameters": {"layer": "b"},
+                        },
+                    },
+                    {
+                        "id": "b",
+                        "name": "B",
+                        "type": "geojson",
+                        "derivation": {
+                            "kind": "sql-query",
+                            "engine": "duckdb",
+                            "sql": "SELECT * FROM a",
+                            "upstreamLayerIds": ["a"],
+                        },
+                    },
+                    {
+                        "id": "c",
+                        "name": "C",
+                        "type": "geojson",
+                        "derivation": {
+                            "kind": "model-graph",
+                            "modelId": "m1",
+                            "outputNodeId": "out1",
+                        },
+                    },
+                ],
+                "models": [
+                    {
+                        "id": "m1",
+                        "name": "M1",
+                        "graph": {
+                            "nodes": [
+                                {"id": "in1", "kind": "input", "layerId": "missing-layer"},
+                                {"id": "out1", "kind": "output"},
+                            ],
+                            "edges": [],
+                        },
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    report = validate_project(dag_proj)
+    codes = {issue.code for issue in report.errors}
+    assert "dag_cycle" in codes
+    assert "missing_dag_dependency" in codes
+
+    # 2. MAX_PROJECT_BYTES enforced before reading full file.
+    oversized = tmp_path / "big.geolibre.json"
+    oversized.write_text('{"version": 1, "layers": []}' + (" " * 200), encoding="utf-8")
+    monkeypatch.setattr(validate_mod, "MAX_PROJECT_BYTES", 64)
+    big_report = validate_project(oversized)
+    assert big_report.passed is False
+    assert any(issue.code == "file_too_large" for issue in big_report.errors)
+
+    # 3. Long acyclic derivation chains (>1000 layers) must not raise RecursionError.
+    monkeypatch.undo()
+    chain_layers = []
+    for i in range(1200):
+        layer: dict[str, object] = {"id": f"l{i}", "name": f"L{i}", "type": "geojson"}
+        if i + 1 < 1200:
+            layer["derivation"] = {
+                "kind": "sql-query",
+                "engine": "duckdb",
+                "sql": f"SELECT * FROM l{i + 1}",
+                "upstreamLayerIds": [f"l{i + 1}"],
+            }
+        chain_layers.append(layer)
+    chain_proj = tmp_path / "long-chain.geolibre.json"
+    chain_proj.write_text(json.dumps({"version": 1, "layers": chain_layers}), encoding="utf-8")
+    chain_report = validate_project(chain_proj)
+    assert chain_report.passed is True
+
+
+def test_diff_and_mcp_enforce_png_suffix_and_size_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    import geolibre.cli.diff as diff_mod
+    from geolibre.cli.diff import compare_png_images
+    from geolibre.cli.render import encode_png
+
+    valid_png = encode_png(2, 2, bytes([255, 0, 0, 255] * 4))
+    not_png = tmp_path / "secret.txt"
+    not_png.write_bytes(valid_png)
+    good_png = tmp_path / "good.png"
+    good_png.write_bytes(valid_png)
+
+    with pytest.raises(ValueError, match=r"\.png"):
+        compare_png_images(not_png, good_png)
+    with pytest.raises(ValueError, match=r"\.png"):
+        compare_png_images(good_png, not_png)
+
+    monkeypatch.setattr(diff_mod, "MAX_PNG_BYTES", 16)
+    with pytest.raises(ValueError, match="limit"):
+        compare_png_images(good_png, good_png)
+
+    # Also verify MCP diff_projects enforces .png suffix and size cap.
+    pytest.importorskip("mcp")
+    from geolibre.mcp.server import build_server
+    from geolibre.mcp.workspace import Workspace
+
+    p1 = tmp_path / "p1.geolibre.json"
+    p2 = tmp_path / "p2.geolibre.json"
+    p1.write_text(
+        json.dumps({"version": 1, "mapView": {"center": [0, 0], "zoom": 2}, "layers": []}),
+        encoding="utf-8",
+    )
+    p2.write_text(
+        json.dumps({"version": 1, "mapView": {"center": [0, 0], "zoom": 2}, "layers": []}),
+        encoding="utf-8",
+    )
+    server = build_server(Workspace([tmp_path]))
+
+    with pytest.raises(Exception, match=r"\.png"):
+        asyncio.run(
+            server.call_tool(
+                "diff_projects",
+                {
+                    "before_path": "p1.geolibre.json",
+                    "after_path": "p2.geolibre.json",
+                    "image_before": "secret.txt",
+                    "image_after": "good.png",
+                },
+            )
+        )
+    with pytest.raises(Exception, match="limit"):
+        asyncio.run(
+            server.call_tool(
+                "diff_projects",
+                {
+                    "before_path": "p1.geolibre.json",
+                    "after_path": "p2.geolibre.json",
+                    "image_before": "good.png",
+                    "image_after": "good.png",
+                },
+            )
+        )
+
+
+def test_native_geolibre_suffix_in_workspace_and_cli_run(tmp_path: Path) -> None:
+    from geolibre.mcp.workspace import PROJECT_SUFFIXES, Workspace
+
+    ws = Workspace([tmp_path])
+    resolved = ws.resolve_output("map.geolibre", suffixes=PROJECT_SUFFIXES)
+    assert resolved == (tmp_path / "map.geolibre").resolve()
+
+    proj_in = tmp_path / "in.geolibre"
+    proj_out = tmp_path / "out.geolibre"
+    proj_in.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "layers": [
+                    {
+                        "id": "pts",
+                        "name": "Points",
+                        "type": "geojson",
+                        "geojson": {
+                            "type": "FeatureCollection",
+                            "features": [
+                                {
+                                    "type": "Feature",
+                                    "properties": {"id": 1},
+                                    "geometry": {"type": "Point", "coordinates": [0.0, 0.0]},
+                                }
+                            ],
+                        },
+                    }
+                ],
+                "models": [
+                    {
+                        "id": "m1",
+                        "steps": [
+                            {
+                                "id": "s1",
+                                "toolId": "buffer",
+                                "parameters": {
+                                    "layer": "pts",
+                                    "distance": 1,
+                                    "units": "kilometers",
+                                },
+                            }
+                        ],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    run_workflow(proj_in, output_path=proj_out)
+    saved = json.loads(proj_out.read_text(encoding="utf-8"))
+    assert "layers" in saved
+    assert any(layer.get("id") == "cli-run-output" for layer in saved["layers"])
+
+    # Output project size cap is enforced before writing to disk.
+    import geolibre.authoring as authoring_mod
+
+    too_big_out = tmp_path / "too-big.geolibre"
+    with patch.object(authoring_mod, "MAX_PROJECT_BYTES", 64):
+        with pytest.raises(ValueError, match="limit"):
+            run_workflow(proj_in, output_path=too_big_out)
+    assert not too_big_out.exists()
+
+
+def test_remove_layer_scrubs_comments_legend_selection_and_identify() -> None:
+    from geolibre.authoring import remove_layer
+
+    project = {
+        "version": 1,
+        "selectedLayerId": "l1",
+        "layers": [
+            {"id": "l1", "name": "Roads", "type": "geojson"},
+            {"id": "l2", "name": "Parcels", "type": "geojson"},
+            {"id": "l1::x", "name": "Namespaced", "type": "geojson"},
+            {"id": "all", "name": "All Layer", "type": "geojson"},
+        ],
+        "comments": [
+            {"id": "c-feat-del", "anchor": {"type": "feature", "layerId": "l1", "featureId": 1}},
+            {"id": "c-feat-keep", "anchor": {"type": "feature", "layerId": "l2", "featureId": 2}},
+            {"id": "c-point", "anchor": {"type": "point", "lngLat": [0, 0]}},
+        ],
+        "legend": {
+            "order": ["l1", "l2"],
+            "overrides": {
+                "l1": {"label": "Removed"},
+                "l1::catA": {"label": "Sub"},
+                "l1::x": {"label": "Surviving exact layer id"},
+                "l2": {"label": "Kept"},
+            },
+            "customEntries": {
+                "l1": {"label": "Custom for l1"},
+                "custom:note": {"label": "Standalone custom"},
+            },
+        },
+        "interaction": {"identify": ["l1", "l2"]},
+    }
+
+    remove_layer(project, "l1")
+
+    assert project["selectedLayerId"] is None
+    assert [c["id"] for c in project["comments"]] == ["c-feat-keep", "c-point"]
+    assert project["legend"]["order"] == ["l2"]
+    assert sorted(project["legend"]["overrides"].keys()) == ["l1::x", "l2"]
+    assert list(project["legend"]["customEntries"].keys()) == ["custom:note"]
+    assert project["interaction"]["identify"] == ["l2"]
+
+    # Keep ["all"] as a list so removing another layer does not turn it into the "all" sentinel.
+    project["interaction"]["identify"] = ["l2", "all"]
+    project["legend"]["customEntries"] = {"l2": {"label": "Only l2"}}
+    remove_layer(project, "l2")
+    assert "customEntries" not in project["legend"]
+    assert project["interaction"]["identify"] == ["all"]
+
+    remove_layer(project, "all")
+    assert project["interaction"]["identify"] is None

@@ -377,5 +377,12 @@ describe("Collab CRDT, AI proxy search, and Embed hardening", () => {
     assert.match(source, /countActiveOrJoiningPeers\(\)/);
     assert.match(source, /authorizeMintInvite/);
     assert.match(source, /checkPeerCapacity\(this\.countActiveOrJoiningPeers\(\)\)/);
+    assert.match(source, /private tablesEnsured = false;/);
+    assert.match(source, /if \(this\.tablesEnsured\) return;/);
+    assert.match(source, /deleteAll\(\);\s*this\.tablesEnsured = false;/);
+    assert.match(
+      source,
+      /allowClientComments:\s*attachment\.role === "host" && storedSnapshot === null/,
+    );
   });
 });

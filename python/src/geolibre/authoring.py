@@ -662,10 +662,64 @@ def duplicate_layer(
 def _drop_layer_references(project: dict[str, Any], layer_id: str) -> None:
     """Scrub a removed layer id from every project part that references it.
 
-    Covers bookmarks, story chapters, split views, dashboard widgets, and
-    Print Layout blocks.
+    Covers bookmarks, story chapters, split views, dashboard widgets, Print
+    Layout blocks, comments, legend config, selection, and identify targets.
     """
     _drop_dashboard_and_print_references(project, layer_id)
+    if project.get("selectedLayerId") == layer_id:
+        project["selectedLayerId"] = None
+    comments = project.get("comments")
+    if isinstance(comments, list):
+        project["comments"] = [
+            comment
+            for comment in comments
+            if not (
+                isinstance(comment, dict)
+                and isinstance(comment.get("anchor"), dict)
+                and comment["anchor"].get("type") == "feature"
+                and comment["anchor"].get("layerId") == layer_id
+            )
+        ]
+    legend = project.get("legend")
+    if isinstance(legend, dict):
+        order = legend.get("order")
+        if isinstance(order, list):
+            legend["order"] = [value for value in order if value != layer_id]
+        overrides = legend.get("overrides")
+        if isinstance(overrides, dict):
+            surviving_ids = {
+                str(layer.get("id"))
+                for layer in layers_of(project)
+                if isinstance(layer, dict) and layer.get("id") is not None
+            }
+            legend["overrides"] = {
+                key: value
+                for key, value in overrides.items()
+                if key in surviving_ids
+                or (key.split("::", 1)[0] if isinstance(key, str) and "::" in key else key)
+                != layer_id
+            }
+        custom_entries = legend.get("customEntries")
+        if isinstance(custom_entries, dict):
+            next_custom = {
+                key: value
+                for key, value in custom_entries.items()
+                if (isinstance(key, str) and key.startswith("custom:")) or key != layer_id
+            }
+            if len(next_custom) != len(custom_entries):
+                if next_custom:
+                    legend["customEntries"] = next_custom
+                else:
+                    legend.pop("customEntries", None)
+    interaction = project.get("interaction")
+    if isinstance(interaction, dict) and "identify" in interaction:
+        identify = interaction["identify"]
+        if isinstance(identify, str) and identify != "all" and identify == layer_id:
+            interaction["identify"] = None
+        elif isinstance(identify, list):
+            remaining = [value for value in identify if value != layer_id]
+            if len(remaining) != len(identify):
+                interaction["identify"] = remaining if remaining else None
     bookmarks = project.get("bookmarks")
     if isinstance(bookmarks, list):
         for bookmark in bookmarks:

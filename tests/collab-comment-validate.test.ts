@@ -60,6 +60,60 @@ describe("preserveStoredComments", () => {
     assert.equal(preserveStoredComments(null, stored), null);
     assert.deepEqual(preserveStoredComments([1, 2], stored), [1, 2]);
   });
+
+  it("ignores client-supplied comments when allowClientComments is false", () => {
+    const overwrite = { layers: [], comments: [{ id: "forged" }] };
+    assert.deepEqual(preserveStoredComments(overwrite, stored, { allowClientComments: false }), {
+      layers: [],
+      comments: stored.comments,
+    });
+
+    const wipe = { layers: [], comments: [] };
+    assert.deepEqual(preserveStoredComments(wipe, stored, { allowClientComments: false }), {
+      layers: [],
+      comments: stored.comments,
+    });
+
+    const seedAttempt = { layers: [], comments: [{ id: "forged" }] };
+    assert.deepEqual(preserveStoredComments(seedAttempt, null, { allowClientComments: false }), {
+      layers: [],
+    });
+
+    const cleanProject = { layers: [] };
+    assert.deepEqual(preserveStoredComments(cleanProject, null, { allowClientComments: false }), {
+      layers: [],
+    });
+  });
+
+  it("allows incoming comments when host seeds an empty session with allowClientComments true", () => {
+    const seed = { layers: [{ id: "l1" }], comments: [{ id: "seeded", body: "Initial" }] };
+    assert.deepEqual(preserveStoredComments(seed, null, { allowClientComments: true }), seed);
+  });
+
+  it("prunes feature-anchored comments for layers removed by an authorized snapshot", () => {
+    const storedWithLayers = {
+      layers: [{ id: "l1" }, { id: "l2" }],
+      comments: [
+        { id: "c-del", anchor: { type: "feature", layerId: "l1", featureId: 1 } },
+        { id: "c-keep", anchor: { type: "feature", layerId: "l2", featureId: 2 } },
+        { id: "c-point", anchor: { type: "point", lngLat: [0, 0] } },
+      ],
+    };
+    const nextSnapshot = {
+      layers: [{ id: "l2" }],
+      comments: [{ id: "forged" }],
+    };
+    assert.deepEqual(
+      preserveStoredComments(nextSnapshot, storedWithLayers, { allowClientComments: false }),
+      {
+        layers: [{ id: "l2" }],
+        comments: [
+          { id: "c-keep", anchor: { type: "feature", layerId: "l2", featureId: 2 } },
+          { id: "c-point", anchor: { type: "point", lngLat: [0, 0] } },
+        ],
+      },
+    );
+  });
 });
 
 // -- validateAnchor -----------------------------------------------------------

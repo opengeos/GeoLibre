@@ -802,6 +802,15 @@ export function redactProjectCredentials(project: GeoLibreProject): CredentialRe
             ) as typeof project.obia,
           }
         : {}),
+      ...(project.appParameters
+        ? {
+            appParameters: redactConfigurationValue(
+              project.appParameters,
+              "appParameters",
+              accumulator,
+            ) as typeof project.appParameters,
+          }
+        : {}),
       ...(project.metadata
         ? {
             metadata: redactConfigurationValue(project.metadata, "metadata", accumulator) as Record<

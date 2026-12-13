@@ -1258,7 +1258,8 @@ def run_workflow(
     result_fc = {"type": "FeatureCollection", "features": current_features}
     if output_path is not None:
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        if output_path.name.endswith(".geolibre.json") and is_project:
+        if output_path.name.endswith((".geolibre.json", ".geolibre")) and is_project:
+            from ..authoring import MAX_PROJECT_BYTES
             from ..project.credentials import redact_credentials
             from ..project.layers import geojson_layer
 
@@ -1294,7 +1295,12 @@ def run_workflow(
                 output_layer = geojson_layer("CLI Output", result_fc)
                 output_layer["id"] = output_layer_id
                 out_project["layers"].append(output_layer)
-            output_path.write_text(json.dumps(out_project, indent=2), encoding="utf-8")
+            encoded = json.dumps(out_project, indent=2).encode("utf-8")
+            if len(encoded) > MAX_PROJECT_BYTES:
+                raise ValueError(
+                    f"Output project exceeds the {MAX_PROJECT_BYTES // (1024 * 1024)} MB limit."
+                )
+            output_path.write_bytes(encoded)
         else:
             output_path.write_text(json.dumps(result_fc, indent=2), encoding="utf-8")
 

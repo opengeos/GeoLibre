@@ -633,6 +633,34 @@ describe("registry-declared publishable plugin settings", () => {
       "https://storage.example/obj?awsaccesskeyid=AKIA&googleaccessid=svc&access_key=ak&secret_key=sk&private_key=pk&layer=roads";
     assert.equal(redactUrlCredentials(cloudUrl), "https://storage.example/obj?layer=roads");
   });
+
+  it("redacts credentials and embedded credentialed URLs inside appParameters", () => {
+    const project = createEmptyProject("Parameterized App");
+    project.appParameters = [
+      {
+        id: "endpoint",
+        label: "Endpoint",
+        type: "select",
+        value: "https://user:secret-pass@api.example.com/tiles?api_key=param-key&style=day",
+        defaultValue: "https://api.example.com/tiles?token=default-tok",
+        options: [
+          {
+            value: "https://api.example.com/tiles?access_token=opt-tok&layer=a",
+            label: "Option A",
+          },
+        ],
+      },
+    ];
+    const { project: safe, redactedPaths, redactedCount } = redactProjectCredentials(project);
+    const serialized = serializeProject(safe);
+    for (const secret of ["secret-pass", "param-key", "default-tok", "opt-tok"]) {
+      assert.ok(!serialized.includes(secret), `redacted ${secret}`);
+    }
+    assert.match(serialized, /style=day/);
+    assert.match(serialized, /layer=a/);
+    assert.ok(redactedPaths.some((p) => p.startsWith("appParameters")));
+    assert.ok(redactedCount >= 3);
+  });
 });
 
 describe("URL token parameters", () => {

@@ -332,4 +332,119 @@ describe("collab-node relay hardening", () => {
     host.close();
     guest.close();
   });
+
+  it("returns 204 with an empty body and no content-type for OPTIONS preflight requests", async () => {
+    const { port } = await start();
+    const rawResp = await sendRawHttp(
+      port,
+      "OPTIONS /sessions HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    );
+    assert.match(rawResp, /^HTTP\/1\.1 204 No Content\r\n/);
+    const [headers = "", body = ""] = rawResp.split("\r\n\r\n");
+    assert.equal(body, "", "204 No Content response must have an empty body");
+    assert.doesNotMatch(
+      headers,
+      /^content-type:/im,
+      "204 OPTIONS preflight must not emit a content-type header",
+    );
+    assert.match(headers, /^access-control-allow-origin:\s*\*/im);
+  });
+
+  it("prevents snapshot messages from overwriting or wiping comments except host initial seed", async () => {
+    const { http } = await start();
+    const res = await fetch(`${http}/sessions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ mode: "co-edit" }),
+    });
+    const { sessionId, hostToken } = (await res.json()) as {
+      sessionId: string;
+      hostToken: string;
+    };
+    const wsUrl = `${http.replace("http://", "ws://")}/sessions/${sessionId}/ws`;
+
+    const joinPeer = async (name: string, token?: string) => {
+      const ws = new WebSocket(wsUrl);
+      const msgs: Record<string, unknown>[] = [];
+      await new Promise<void>((resolve, reject) => {
+        ws.on("message", (d) => {
+          const msg = JSON.parse(d.toString()) as Record<string, unknown>;
+          msgs.push(msg);
+          if (msg.type === "welcome") resolve();
+        });
+        ws.once("open", () => {
+          ws.send(
+            JSON.stringify({
+              type: "join",
+              displayName: name,
+              color: "#123456",
+              ...(token ? { hostToken: token } : {}),
+            }),
+          );
+        });
+        ws.once("error", reject);
+      });
+      return { ws, msgs };
+    };
+
+    const guest = await joinPeer("Guest");
+    const host = await joinPeer("Host", hostToken);
+
+    // Guest attempting to seed an empty session with forged comments must have comments stripped.
+    guest.ws.send(
+      JSON.stringify({
+        type: "snapshot",
+        rev: 0,
+        project: { version: 1, layers: [], comments: [{ id: "forged-seed", body: "nope" }] },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 80));
+
+    // Add a real comment via comment-mutation.
+    host.ws.send(
+      JSON.stringify({
+        type: "comment-mutation",
+        action: {
+          type: "add",
+          comment: {
+            id: "real-1",
+            body: "Verified comment",
+            author: { name: "Host", color: "#123456" },
+            anchor: { type: "point", lngLat: [0, 0] },
+            createdAt: "2026-01-01T00:00:00.000Z",
+            resolved: false,
+            replies: [],
+          },
+        },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 80));
+
+    // Guest snapshot trying to wipe comments with [] or overwrite them must preserve stored comments.
+    guest.ws.send(
+      JSON.stringify({
+        type: "snapshot",
+        rev: 1,
+        project: { version: 1, layers: [], projectName: "Edited", comments: [] },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 80));
+
+    const snapResp = await fetch(`${http}/sessions/${sessionId}/snapshot`, {
+      headers: { authorization: `Bearer ${hostToken}` },
+    });
+    assert.equal(snapResp.status, 200);
+    const snapJson = (await snapResp.json()) as {
+      project: { projectName?: string; comments?: { id: string }[] };
+    };
+    assert.equal(snapJson.project.projectName, "Edited");
+    assert.deepEqual(
+      snapJson.project.comments?.map((c) => c.id),
+      ["real-1"],
+      "snapshot from peer must not wipe or forge relay-owned comments",
+    );
+
+    host.ws.close();
+    guest.ws.close();
+  });
 });
