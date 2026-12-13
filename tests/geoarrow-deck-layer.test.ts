@@ -322,6 +322,37 @@ describe("geoarrow-deck-layer", () => {
     assert.deepEqual(hex, ["#00ff00", "#888888", "#ff0000"]);
   });
 
+  it("keeps the flat fill when direct graduated stops have fewer than two distinct breaks", () => {
+    const batch = featureCollectionToGeoArrow(
+      {
+        type: "FeatureCollection",
+        features: [5, 50].map((pop, i) => ({
+          type: "Feature" as const,
+          geometry: { type: "Point" as const, coordinates: [i, i] },
+          properties: { pop },
+        })),
+      },
+      { columnar: true },
+    );
+    assert.ok(batch);
+    for (const stops of [
+      [{ value: 10, color: "#00ff00" }],
+      [
+        { value: 10, color: "#00ff00" },
+        { value: 10, color: "#ff0000" },
+      ],
+    ]) {
+      const { data } = buildGeoArrowDeckLayerDescriptor("pop", batch, {
+        graduated: { field: "pop", stops },
+        style: { fillColor: "#888888", fillOpacity: 1 },
+      });
+      assert.equal(data.kind, "points");
+      const colors = data.attributes.getFillColor.value;
+      const hex = [0, 1].map((i) => rgbHex(colors[i * 4], colors[i * 4 + 1], colors[i * 4 + 2]));
+      assert.deepEqual(hex, ["#888888", "#888888"]);
+    }
+  });
+
   it("rejects null, empty-string, and boolean values in numeric range predicates", () => {
     const batch = featureCollectionToGeoArrow(
       {

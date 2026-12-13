@@ -182,8 +182,10 @@ export interface GeoArrowDeckOptions {
    * `step` expression: a feature takes the color of the highest stop at or
    * below its value, and values under the first stop take the first color.
    * Stops may come in any order; of several with the same value, the first
-   * is kept, as core's `graduatedStops` does. A feature with no numeric value
-   * keeps the flat fill.
+   * is kept, as core's `graduatedStops` does. Fewer than two distinct stops
+   * is not a classification and leaves every feature on the flat fill, as
+   * the native `step` does. A feature with no numeric value keeps the flat
+   * fill.
    */
   graduated?: {
     readonly field: string;
@@ -510,14 +512,18 @@ function resolveFeatureColors(
   const out = new Uint8Array(count * 4);
   const opacityFactor = baseRgba[3] / 255;
 
-  if (options.graduated && options.graduated.stops.length > 0) {
-    // Stops are class lower bounds, so the classes are discrete: blending
-    // between stops would paint shades the legend never lists and change a
-    // layer's colors when it moves between this path and MapLibre (#1384).
-    const ascending = [...options.graduated.stops].sort((a, b) => a.value - b.value);
-    const sorted = ascending
-      .filter((stop, index) => index === 0 || stop.value > ascending[index - 1].value)
-      .map((stop) => ({ value: stop.value, rgba: parseCssColorRgba(stop.color, opacityFactor) }));
+  // Stops are class lower bounds, so the classes are discrete: blending
+  // between stops would paint shades the legend never lists and change a
+  // layer's colors when it moves between this path and MapLibre (#1384).
+  const ascending = options.graduated
+    ? [...options.graduated.stops].sort((a, b) => a.value - b.value)
+    : [];
+  const sorted = ascending
+    .filter((stop, index) => index === 0 || stop.value > ascending[index - 1].value)
+    .map((stop) => ({ value: stop.value, rgba: parseCssColorRgba(stop.color, opacityFactor) }));
+  // Like the native `step` (and buildGeoArrowDeckOptionsFromLayer), fewer
+  // than two distinct breaks is not a classification: keep the flat fill.
+  if (options.graduated && sorted.length >= 2) {
     const field = options.graduated.field;
     for (let i = 0; i < count; i++) {
       const v = readNumericFeatureValue(batch, field, i);
