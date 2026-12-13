@@ -129,7 +129,30 @@ const ARCGIS_SERVICE_TYPE = /^(MapServer|FeatureServer|ImageServer|VectorTileSer
  * @returns The segment's index, or -1 when no segment is a service type.
  */
 function arcgisServiceTypeIndex(segments: readonly string[]): number {
-  return segments.map((segment) => ARCGIS_SERVICE_TYPE.test(segment)).lastIndexOf(true);
+  for (let index = segments.length - 1; index >= 0; index -= 1) {
+    if (ARCGIS_SERVICE_TYPE.test(segments[index])) return index;
+  }
+  return -1;
+}
+
+/**
+ * A copy of a URL with its path cut after one of its segments and no fragment.
+ * It copies the whole URL, not `origin` plus the path, so a `user:password@`
+ * part survives. The query stays too, for the caller to keep or drop.
+ *
+ * @param parsed - The URL to cut.
+ * @param lastSegment - The index of the last path segment to keep, in
+ *   `parsed.pathname.split("/")`.
+ * @returns The cut copy.
+ */
+function urlCutAfterSegment(parsed: URL, lastSegment: number): URL {
+  const cutUrl = new URL(parsed.href);
+  cutUrl.pathname = parsed.pathname
+    .split("/")
+    .slice(0, lastSegment + 1)
+    .join("/");
+  cutUrl.hash = "";
+  return cutUrl;
 }
 
 /**
@@ -154,11 +177,8 @@ function arcgisServiceRootUrl(parsed: URL): string | null {
   const root = /^\d+$/.test(segments[service + 1] ?? "") ? service + 1 : service;
   const pastRoot = segments.slice(root + 1).some(Boolean);
   if (!pastRoot && !/[?#]/.test(parsed.href)) return null;
-  // A copy, not `origin` plus the path, so a `user:password@` part survives.
-  const rootUrl = new URL(parsed.href);
-  rootUrl.pathname = segments.slice(0, root + 1).join("/");
+  const rootUrl = urlCutAfterSegment(parsed, root);
   rootUrl.search = "";
-  rootUrl.hash = "";
   return rootUrl.href;
 }
 
@@ -183,11 +203,7 @@ function i3sLayerRootUrl(parsed: URL): string | null {
     root += 2;
   }
   if (!segments.slice(root + 1).some(Boolean)) return null;
-  // A copy, not `origin` plus the path, so a `user:password@` part survives.
-  const rootUrl = new URL(parsed.href);
-  rootUrl.pathname = segments.slice(0, root + 1).join("/");
-  rootUrl.hash = "";
-  return rootUrl.href;
+  return urlCutAfterSegment(parsed, root).href;
 }
 
 function getParamCaseInsensitive(params: URLSearchParams, name: string): string {
