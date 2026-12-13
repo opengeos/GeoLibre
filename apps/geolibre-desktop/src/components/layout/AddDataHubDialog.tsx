@@ -91,6 +91,10 @@ export function AddDataHubDialog({
   const sniffedUnsupportedKey =
     sniffed && unsupportedDetectedUrlTitleKey(sniffed, renderer, capabilities.deckOverlay);
 
+  // The URL is copied and shown whole, keys and tokens included, as it always
+  // was for the vector and STAC panels: the panel needs it to load the source,
+  // the manual-copy toast is where it's copied from when the clipboard write
+  // fails, and it's the URL the user just pasted into the hub.
   const copyUrlForManualPanel = useCallback(
     async (url: string) => {
       if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
