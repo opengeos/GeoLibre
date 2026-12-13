@@ -83,8 +83,10 @@ class _MapViewMixin:
     ) -> None:
         """Fit the camera to ``[west, south, east, north]``.
 
-        RFC 7946 antimeridian crossings with ``west > east`` are accepted and
-        sent to the live map as an unwrapped extent with ``east >= west``.
+        Following RFC 7946, ``west > east`` (both in ``[-180, 180]``) is read
+        as a box crossing the antimeridian and sent to the live map as the
+        unwrapped extent ``[west, south, east + 360, north]``, so a box with
+        swapped longitudes frames the long way around instead of raising.
         """
         values = self._validate_bounds(bounds)
         self.request("fitBounds", {"bounds": values}, timeout=timeout)
@@ -103,7 +105,7 @@ class _MapViewMixin:
         if south > north:
             raise ValueError("bounds must satisfy south <= north")
         if west > east:
-            if not -180 <= east < west <= 180:
+            if not -180 <= east < west <= 180 or west - east >= 360:
                 raise ValueError(
                     "bounds with west > east must cross the antimeridian with "
                     "longitudes in [-180, 180]"
