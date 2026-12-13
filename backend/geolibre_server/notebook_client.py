@@ -557,7 +557,12 @@ class HostMap:
         _send("setView", params)
 
     def fit_bounds(self, bounds: Sequence[float]) -> None:
-        """Fit the camera to ``[west, south, east, north]``."""
+        """Fit the camera to ``[west, south, east, north]``.
+
+        ``west > east`` is read as a box crossing the antimeridian and sent as
+        the unwrapped extent. Invalid bounds raise ``ValueError`` before anything
+        is sent to the map.
+        """
         _send("fitBounds", {"bounds": _validate_bounds(bounds)})
 
     def zoom_to_layer(self, layer_id: str) -> None:

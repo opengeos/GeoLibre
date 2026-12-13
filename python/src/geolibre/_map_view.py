@@ -13,6 +13,8 @@ def validate_bounds(
     bounds: list[float] | tuple[float, float, float, float],
 ) -> list[float]:
     """Validate bounds, unwrapping RFC 7946 antimeridian crossings."""
+    # Keep in sync with backend/geolibre_server/notebook_client.py
+    # _validate_bounds, which is copied into standalone kernels.
     values = [float(b) for b in bounds]
     if len(values) != 4:
         raise ValueError("bounds must contain [west, south, east, north]")
