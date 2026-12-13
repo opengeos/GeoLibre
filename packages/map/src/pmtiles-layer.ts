@@ -538,6 +538,9 @@ class RemoteSource implements Source {
         );
       }
       if (hit) {
+        // When the archive supplies an ETag, enforce exact match against the
+        // caller/session ETag; for static validator-less hosts, staleness is
+        // bounded by the OPFS range cache TTL (1 h) and Settings -> Clear cache.
         const expectedEtag = etag ?? this.confirmedEtag;
         if (!expectedEtag || !hit.etag || hit.etag === expectedEtag) {
           return { data: hit.data, etag: hit.etag };

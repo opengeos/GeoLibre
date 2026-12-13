@@ -153,6 +153,7 @@ export class MapControllerHighlight extends MapControllerLayers {
   identifyGeoArrowLayerAtPoint(
     layerId: string,
     point: { x: number; y: number },
+    radius?: number,
   ): {
     featureId: string;
     properties: Record<string, unknown>;
@@ -160,7 +161,7 @@ export class MapControllerHighlight extends MapControllerLayers {
   } | null {
     if (!this.isGeoArrowDeckLayer(layerId)) return null;
     const host = this.resolveGeoArrowDeckHost();
-    const pickedIndex = host?.pickGeoArrowFeature?.(layerId, point) ?? null;
+    const pickedIndex = host?.pickGeoArrowFeature?.(layerId, point, radius) ?? null;
     if (pickedIndex === null) return null;
     const layer = this.syncedLayers.find((item) => item.id === layerId);
     if (!layer) return null;

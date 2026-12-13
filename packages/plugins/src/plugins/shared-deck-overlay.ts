@@ -238,13 +238,32 @@ export function setSharedDeckLayers(source: SharedDeckSource, layers: Layer[]): 
   renderSharedDeckOverlay();
 }
 
+function rootDeckLayerId(layer: unknown): string | undefined {
+  let cursor = layer as { id?: string; parent?: unknown } | null | undefined;
+  while (cursor?.parent && typeof cursor.parent === "object") {
+    cursor = cursor.parent as { id?: string; parent?: unknown };
+  }
+  return typeof cursor?.id === "string" ? cursor.id : undefined;
+}
+
 /**
  * The topmost object of one store layer's deck layers (sublayers included) at a
  * screen point, or null when nothing of it is there or the overlay can't pick.
  */
-export function pickSharedDeckObject(layerId: string, point: { x: number; y: number }) {
+export function pickSharedDeckObject(layerId: string, point: { x: number; y: number }, radius = 5) {
   if (!overlay || !overlayMounted || !("pickObject" in overlay)) return null;
-  return overlay.pickObject({ x: point.x, y: point.y, radius: 5, layerIds: [layerId] });
+  if ("pickMultipleObjects" in overlay && typeof overlay.pickMultipleObjects === "function") {
+    const hits = overlay.pickMultipleObjects({
+      x: point.x,
+      y: point.y,
+      radius,
+      layerIds: [layerId],
+    });
+    return hits.find((hit) => rootDeckLayerId(hit.layer) === layerId) ?? null;
+  }
+  const hit = overlay.pickObject({ x: point.x, y: point.y, radius, layerIds: [layerId] });
+  if (!hit || rootDeckLayerId(hit.layer) !== layerId) return null;
+  return hit;
 }
 
 /**
@@ -511,6 +530,13 @@ function scheduleMountRetry(): void {
     console.warn(
       "[GeoLibre] shared-deck-overlay: gave up mounting after repeated addMapControl failures.",
     );
+    if (activeGeoArrowBridgeHost) {
+      activeGeoArrowBridgeApp = null;
+      activeGeoArrowBridgeHost = null;
+      pendingGeoArrowDescriptors = [];
+      layersBySource.delete("geoarrow");
+      setGeoArrowDeckOverlayHost(null);
+    }
     return;
   }
   mountRetries += 1;
@@ -624,17 +650,10 @@ export function installGeoArrowDeckOverlayBridge(app: GeoLibreAppAPI): () => voi
     getBoundMap() {
       return currentMap(app);
     },
-    pickGeoArrowFeature(layerId, point) {
-      const picked = pickSharedDeckObject(layerId, point);
+    pickGeoArrowFeature(layerId, point, radius) {
+      const picked = pickSharedDeckObject(layerId, point, radius);
       if (!picked || typeof picked.index !== "number" || picked.index < 0) return null;
-      // Validate the picked layer's root ID against the exact requested layerId
-      // so prefix-matched layers (e.g. `roads-copy` when picking `roads`) are
-      // never accepted while genuine sublayers (`roads-polygons-fill`) pass.
-      let rootLayer = picked.layer as { id?: string; parent?: unknown } | null | undefined;
-      while (rootLayer?.parent && typeof rootLayer.parent === "object") {
-        rootLayer = rootLayer.parent as { id?: string; parent?: unknown };
-      }
-      if (rootLayer?.id !== layerId) return null;
+      if (rootDeckLayerId(picked.layer) !== layerId) return null;
       return picked.index;
     },
     syncGeoArrowLayers(descriptors) {
@@ -643,14 +662,14 @@ export function installGeoArrowDeckOverlayBridge(app: GeoLibreAppAPI): () => voi
         setSharedDeckLayers("geoarrow", []);
         return;
       }
-      if (deckGL && overlay && boundMap === currentMap(app)) {
+      if (deckGL && overlay && overlayMounted && boundMap === currentMap(app)) {
         applyDescriptors(descriptors);
         return;
       }
       void ensureSharedDeckOverlay(app)
         .then(() => {
           if (activeGeoArrowBridgeHost !== host) return;
-          if (!deckGL || !overlay || boundMap !== currentMap(app)) {
+          if (!deckGL || !overlay || mountGaveUp || boundMap !== currentMap(app)) {
             // Overlay failed to attach (e.g. plugin scope deactivated or mount
             // retries exhausted): unregister bridge so controllers restore native rendering.
             activeGeoArrowBridgeApp = null;

@@ -3743,6 +3743,7 @@
       "description": "Persist large datasets, COG/PMTiles ranges, ML models, DuckDB databases, and intermediate outputs in the browser Origin Private File System to keep memory usage low.",
       "refresh": "Refresh cache usage",
       "pruneOldest": "Prune tile cache",
+      "pruneOldestTitle": "Remove the oldest half of cached tile ranges",
       "clearAll": "Clear cache",
       "clearBucket": "Clear",
       "loading": "Checking browser storage…",

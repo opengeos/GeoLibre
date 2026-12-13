@@ -116,6 +116,8 @@ interface CachedBucketManifest {
   dirty: boolean;
   timer: ReturnType<typeof setTimeout> | null;
   inFlight: Promise<void> | null;
+  /** Keys deleted in this tab since the last flush, preserved during disk merge. */
+  deletedKeys: Set<string>;
 }
 
 // Stable numeric identity per OPFS workspace root so:
@@ -342,6 +344,7 @@ async function getOrLoadCachedManifest(
     dirty: false,
     timer: null,
     inFlight: null,
+    deletedKeys: new Set(),
   };
   manifestCache.set(cacheKey, record);
   return record;
@@ -353,16 +356,42 @@ async function flushSingleManifestLocked(record: CachedBucketManifest): Promise<
     record.timer = null;
   }
   if (!record.dirty) return;
-  // Snapshot before awaiting so concurrent writes that happen right after a
-  // flush re-mark `dirty = true` cleanly.
-  const snapshot: BucketManifest = { entries: { ...record.manifest.entries } };
+  // Snapshot local entries and tombstones before awaiting disk merge so
+  // concurrent writes in another tab are merged rather than clobbered.
+  const localEntries = { ...record.manifest.entries };
+  const deletedSnapshot = new Set(record.deletedKeys);
   record.dirty = false;
-  const writePromise = writeManifestToDisk(record.dir, snapshot);
+  record.deletedKeys.clear();
+  const writePromise = (async () => {
+    const onDisk = await readManifestFromDisk(record.dir);
+    const merged: BucketManifest = createEmptyManifest();
+    for (const [k, diskEntry] of Object.entries(onDisk.entries)) {
+      if (deletedSnapshot.has(k)) continue;
+      merged.entries[k] = diskEntry;
+    }
+    for (const [k, localEntry] of Object.entries(localEntries)) {
+      const existing = merged.entries[k];
+      if (!existing || localEntry.updatedAt >= existing.updatedAt) {
+        merged.entries[k] = {
+          ...localEntry,
+          lastAccessedAt: Math.max(localEntry.lastAccessedAt, existing?.lastAccessedAt ?? 0),
+        };
+      } else {
+        merged.entries[k] = {
+          ...existing,
+          lastAccessedAt: Math.max(localEntry.lastAccessedAt, existing.lastAccessedAt),
+        };
+      }
+    }
+    record.manifest = merged;
+    await writeManifestToDisk(record.dir, merged);
+  })();
   record.inFlight = writePromise;
   try {
     await writePromise;
   } catch (error) {
     record.dirty = true;
+    for (const k of deletedSnapshot) record.deletedKeys.add(k);
     throw error;
   } finally {
     if (record.inFlight === writePromise) {
@@ -408,7 +437,16 @@ async function mutateManifest(
   const debounceMs = options?.flush ? 0 : (options?.manifestDebounceMs ?? globalManifestDebounceMs);
   await withBucketLock(root, bucket, async () => {
     const record = await getOrLoadCachedManifest(root, bucket, bucketDir);
+    const beforeKeys = new Set(Object.keys(record.manifest.entries));
     mutate(record.manifest);
+    for (const k of beforeKeys) {
+      if (!(k in record.manifest.entries)) {
+        record.deletedKeys.add(k);
+      }
+    }
+    for (const k of Object.keys(record.manifest.entries)) {
+      record.deletedKeys.delete(k);
+    }
     record.dirty = true;
     if (debounceMs <= 0) {
       await flushSingleManifestLocked(record);
@@ -891,6 +929,7 @@ function encodeRangeEnvelope(
   const metaJson = JSON.stringify({
     cachedAt,
     ...(meta?.etag ? { etag: meta.etag } : {}),
+    ...(meta?.lastModified ? { lastModified: meta.lastModified } : {}),
     ...(meta?.contentRange ? { contentRange: meta.contentRange } : {}),
     ...(meta?.contentType ? { contentType: meta.contentType } : {}),
   });
@@ -927,6 +966,7 @@ function decodeRangeEnvelope(
   const parsed = parsedRaw as {
     cachedAt?: unknown;
     etag?: unknown;
+    lastModified?: unknown;
     contentRange?: unknown;
     contentType?: unknown;
   };
@@ -938,6 +978,7 @@ function decodeRangeEnvelope(
       ? { cachedAt: parsed.cachedAt }
       : {}),
     ...(typeof parsed.etag === "string" ? { etag: parsed.etag } : {}),
+    ...(typeof parsed.lastModified === "string" ? { lastModified: parsed.lastModified } : {}),
     ...(typeof parsed.contentRange === "string" ? { contentRange: parsed.contentRange } : {}),
     ...(typeof parsed.contentType === "string" ? { contentType: parsed.contentType } : {}),
   };

@@ -11,6 +11,7 @@
 export interface ByteRangeCacheEntry {
   readonly data: ArrayBuffer;
   readonly etag?: string;
+  readonly lastModified?: string;
   readonly contentRange?: string;
   readonly contentType?: string;
 }
@@ -18,6 +19,7 @@ export interface ByteRangeCacheEntry {
 /** Optional metadata persisted alongside a cached byte range. */
 export interface ByteRangeCacheMeta {
   readonly etag?: string;
+  readonly lastModified?: string;
   readonly contentRange?: string;
   readonly contentType?: string;
   readonly mimeType?: string;
@@ -231,10 +233,28 @@ export function createCachedCogRangeClient(
   const maxCachedBytes = options?.maxCachedBytes ?? MAX_CACHED_BYTE_RANGE_BYTES;
   // Bind all reads for this open COG client to one confirmed server validator
   // (`ETag` or `Last-Modified`). The first request always revalidates with the
-  // server (sending `If-None-Match` when a cached ETag exists) so an open COG
-  // can never mix a stale cached header with newly fetched v2 raster tiles.
+  // server (sending `If-None-Match` for ETags or `If-Modified-Since` for dates)
+  // so an open COG can never mix a stale cached header with v2 raster tiles.
+  type Validator = { readonly kind: "etag" | "last-modified"; readonly value: string };
   let sessionRevalidated = false;
-  let sessionValidator: string | null = null;
+  let sessionValidator: Validator | null = null;
+
+  const validatorsMatch = (a: Validator | null, b: Validator | null): boolean =>
+    a !== null && b !== null && a.kind === b.kind && a.value === b.value;
+
+  const validatorFromEntry = (entry: ByteRangeCacheEntry): Validator | null => {
+    if (entry.etag) return { kind: "etag", value: entry.etag };
+    if (entry.lastModified) return { kind: "last-modified", value: entry.lastModified };
+    return null;
+  };
+
+  const validatorFromResponse = (res: Response): Validator | null => {
+    const etag = res.headers.get("etag");
+    if (etag) return { kind: "etag", value: etag };
+    const lastModified = res.headers.get("last-modified");
+    if (lastModified) return { kind: "last-modified", value: lastModified };
+    return null;
+  };
 
   const buildCachedResponse = (
     parsedRange: { start: number; end: number; length: number },
@@ -260,6 +280,8 @@ export function createCachedCogRangeClient(
             return "bytes";
           case "etag":
             return cached.etag;
+          case "last-modified":
+            return cached.lastModified;
           default:
             return undefined;
         }
@@ -299,7 +321,7 @@ export function createCachedCogRangeClient(
         // Once the open COG's archive version is established, serve cached
         // ranges directly only when their validator matches the session version.
         if (cached && sessionRevalidated && sessionValidator !== null) {
-          if (cached.etag === sessionValidator) {
+          if (validatorsMatch(validatorFromEntry(cached), sessionValidator)) {
             return buildCachedResponse(parsedRange, cached);
           }
           cached = null;
@@ -307,15 +329,21 @@ export function createCachedCogRangeClient(
       }
 
       // First request on this open COG revalidates against the server; when we
-      // already have a cached copy with an ETag, attach `If-None-Match` so an
-      // unchanged archive answers 304 without re-downloading payload bytes.
+      // already have a cached validator, attach the matching conditional header
+      // (`If-None-Match` for ETag, `If-Modified-Since` for Last-Modified).
       const requestHeaders = new Headers(init.headers ?? undefined);
-      const revalidatingEtag =
-        !sessionRevalidated && cached?.etag && !requestHeaders.has("if-none-match")
-          ? cached.etag
+      const cachedValidator = !sessionRevalidated && cached ? validatorFromEntry(cached) : null;
+      const revalidatingValidator =
+        cachedValidator &&
+        ((cachedValidator.kind === "etag" && !requestHeaders.has("if-none-match")) ||
+          (cachedValidator.kind === "last-modified" && !requestHeaders.has("if-modified-since")))
+          ? cachedValidator
           : null;
-      if (revalidatingEtag) {
-        requestHeaders.set("If-None-Match", revalidatingEtag);
+      if (revalidatingValidator) {
+        requestHeaders.set(
+          revalidatingValidator.kind === "etag" ? "If-None-Match" : "If-Modified-Since",
+          revalidatingValidator.value,
+        );
       }
 
       const fetchUnconditional = async (): Promise<Response> => {
@@ -329,15 +357,15 @@ export function createCachedCogRangeClient(
       };
 
       let response: Response;
-      if (revalidatingEtag) {
+      if (revalidatingValidator) {
         try {
           response = await fetchFn(url, {
             headers: requestHeaders,
             signal: init.signal,
             ...(init.credentials !== undefined ? { credentials: init.credentials } : {}),
           });
-          // Some CORS-restricted object stores reject conditional If-None-Match
-          // preflights or return non-304 errors; retry live without our header.
+          // Some CORS-restricted object stores reject conditional preflights
+          // or return non-304 errors; retry live without our conditional header.
           if (response.status !== 304 && !response.ok) {
             response = await fetchUnconditional();
           }
@@ -352,17 +380,27 @@ export function createCachedCogRangeClient(
         response = await fetchUnconditional();
       }
 
-      if (response.status === 304 && revalidatingEtag && cached && parsedRange) {
+      if (response.status === 304 && revalidatingValidator && cached && parsedRange) {
         sessionRevalidated = true;
-        sessionValidator = response.headers.get("etag") ?? revalidatingEtag;
+        sessionValidator = validatorFromResponse(response) ?? revalidatingValidator;
         return buildCachedResponse(parsedRange, cached);
       }
 
-      const responseValidator =
-        response.headers.get("etag") ?? response.headers.get("last-modified") ?? null;
+      const responseValidator = validatorFromResponse(response);
       if (!sessionRevalidated && response.ok) {
         sessionRevalidated = true;
         sessionValidator = responseValidator;
+      } else if (
+        sessionRevalidated &&
+        sessionValidator !== null &&
+        responseValidator !== null &&
+        !validatorsMatch(responseValidator, sessionValidator)
+      ) {
+        // Archive changed upstream while this reader was open: fail fast so
+        // callers never decode v2 bytes using v1 IFD offsets.
+        throw new Error(
+          `COG archive changed while open (expected ${sessionValidator.kind} ${sessionValidator.value}, got ${responseValidator.kind} ${responseValidator.value}).`,
+        );
       }
 
       let cachedPayloadPromise: Promise<ArrayBuffer> | null = null;
@@ -373,7 +411,7 @@ export function createCachedCogRangeClient(
             // validator matching the open COG's established session validator.
             const validatorConsistent =
               responseValidator !== null &&
-              (sessionValidator === null || responseValidator === sessionValidator);
+              (sessionValidator === null || validatorsMatch(responseValidator, sessionValidator));
             if (
               cacheEligible &&
               cache &&
@@ -391,7 +429,9 @@ export function createCachedCogRangeClient(
               ) {
                 void cache
                   .put(url, parsedRange.start, parsedRange.length, buffer.slice(0), {
-                    etag: responseValidator,
+                    ...(responseValidator.kind === "etag"
+                      ? { etag: responseValidator.value }
+                      : { lastModified: responseValidator.value }),
                     contentRange: response.headers.get("content-range") ?? undefined,
                     contentType,
                     mimeType: "image/tiff",

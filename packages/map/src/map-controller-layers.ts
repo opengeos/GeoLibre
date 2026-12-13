@@ -201,6 +201,8 @@ export class MapControllerLayers extends MapControllerStyle {
 
   private geoArrowDeckPublished = true;
 
+  private customHostHasLayers = false;
+
   private geoArrowHostChangeDispose: (() => void) | null = null;
 
   private readonly geoArrowStoryFadeFrames = new Map<string, number>();
@@ -247,9 +249,10 @@ export class MapControllerLayers extends MapControllerStyle {
     if (
       this.geoArrowDeckHost &&
       this.geoArrowDeckHost !== host &&
-      this.geoArrowDeckDescriptors.length > 0
+      (this.customHostHasLayers || this.geoArrowDeckDescriptors.length > 0)
     ) {
       this.geoArrowDeckHost.syncGeoArrowLayers([]);
+      this.customHostHasLayers = false;
     } else if (!this.geoArrowDeckHost && host) {
       releaseSharedGeoArrowDeckLayers(this);
     }
@@ -266,7 +269,13 @@ export class MapControllerLayers extends MapControllerStyle {
   ): void {
     this.geoArrowDeckPublished = false;
     if (this.geoArrowDeckHost) {
-      this.geoArrowDeckHost.syncGeoArrowLayers(descriptors);
+      if (descriptors.length > 0) {
+        this.customHostHasLayers = true;
+        this.geoArrowDeckHost.syncGeoArrowLayers(descriptors);
+      } else {
+        this.geoArrowDeckHost.syncGeoArrowLayers([]);
+        this.customHostHasLayers = false;
+      }
     } else {
       syncSharedGeoArrowDeckLayers(this, descriptors);
     }
@@ -279,8 +288,9 @@ export class MapControllerLayers extends MapControllerStyle {
     this.geoArrowHostChangeDispose = null;
     try {
       if (this.geoArrowDeckHost) {
-        if (this.geoArrowDeckDescriptors.length > 0) {
+        if (this.customHostHasLayers || this.geoArrowDeckDescriptors.length > 0) {
           this.geoArrowDeckHost.syncGeoArrowLayers([]);
+          this.customHostHasLayers = false;
         }
       } else {
         releaseSharedGeoArrowDeckLayers(this);
@@ -515,15 +525,20 @@ export class MapControllerLayers extends MapControllerStyle {
       ) {
         const startTime = typeof performance !== "undefined" ? performance.now() : Date.now();
         const step = () => {
+          this.geoArrowStoryFadeFrames.delete(layerId);
           const now = typeof performance !== "undefined" ? performance.now() : Date.now();
           const progress = Math.min(1, (now - startTime) / effectiveDuration);
           const current = prevOpacity + (clamped - prevOpacity) * progress;
           this.geoArrowLiveStoryOpacities.set(layerId, current);
-          this.refreshGeoArrowDeckDescriptors();
+          try {
+            this.refreshGeoArrowDeckDescriptors();
+          } catch (error) {
+            this.geoArrowLiveStoryOpacities.delete(layerId);
+            throw error;
+          }
           if (progress < 1) {
             this.geoArrowStoryFadeFrames.set(layerId, requestAnimationFrame(step));
           } else {
-            this.geoArrowStoryFadeFrames.delete(layerId);
             this.geoArrowLiveStoryOpacities.delete(layerId);
           }
         };

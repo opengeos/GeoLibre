@@ -120,6 +120,7 @@ export function WorkspaceCacheCard() {
                   size="sm"
                   className="h-7 px-2 text-xs"
                   disabled={loading}
+                  title={t("settings.opfsCache.pruneOldestTitle")}
                   onClick={() => void handlePrune()}
                 >
                   {t("settings.opfsCache.pruneOldest")}

@@ -64,6 +64,7 @@ export interface GeoArrowBinaryPoints {
     readonly getFillColor: DeckBinaryAttribute<Uint8Array>;
     readonly getLineColor: DeckBinaryAttribute<Uint8Array>;
     readonly getRadius: DeckBinaryAttribute<Float32Array>;
+    readonly getLineWidth?: DeckBinaryAttribute<Float32Array>;
     readonly getFilterValue?: DeckBinaryAttribute<Uint8Array>;
   };
 }
@@ -217,7 +218,11 @@ export interface GeoArrowDeckOverlayHost {
   /** Optional map instance that this shared host is bound to, so secondary map panes stay native. */
   getBoundMap?(): unknown;
   /** Optional deck.gl picking hook returning the picked primitive/feature index at `point`. */
-  pickGeoArrowFeature?(layerId: string, point: { x: number; y: number }): number | null;
+  pickGeoArrowFeature?(
+    layerId: string,
+    point: { x: number; y: number },
+    radius?: number,
+  ): number | null;
 }
 
 const DEFAULT_FILL: RgbaTuple = [59, 130, 246, 204];
@@ -701,10 +706,15 @@ export function buildGeoArrowBinaryData(
 
   if (batch.geometryType === "Point" || batch.geometryType === "MultiPoint") {
     const radius = typeof style.circleRadius === "number" ? style.circleRadius : 5;
+    const strokeW = typeof style.strokeWidth === "number" ? style.strokeWidth : 1;
     const radii = new Float32Array(vertexCount);
+    let pointLineWidths: Float32Array | undefined;
     if (vertexFilter) {
+      pointLineWidths = new Float32Array(vertexCount);
       for (let v = 0; v < vertexCount; v++) {
-        radii[v] = vertexFilter[v] === 1 ? radius : 0;
+        const visible = vertexFilter[v] === 1;
+        radii[v] = visible ? radius : 0;
+        pointLineWidths[v] = visible ? strokeW : 0;
       }
     } else {
       radii.fill(radius);
@@ -718,6 +728,7 @@ export function buildGeoArrowBinaryData(
         getFillColor: { value: vertexFillColors, size: 4, normalized: true },
         getLineColor: { value: vertexStrokeColors, size: 4, normalized: true },
         getRadius: { value: radii, size: 1 },
+        ...(pointLineWidths ? { getLineWidth: { value: pointLineWidths, size: 1 } } : {}),
         ...(vertexFilter ? { getFilterValue: { value: vertexFilter, size: 1 } } : {}),
       },
     };
@@ -940,6 +951,25 @@ function earPointsEqual(a: EarNode, b: EarNode): boolean {
   return a.x === b.x && a.y === b.y;
 }
 
+// Self-contained earcut-style triangulator kept dependency-free so headless
+// `@geolibre/map` consumers require no extra triangulation package.
+function pointInCcwTriangleCoords(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  cx: number,
+  cy: number,
+  px: number,
+  py: number,
+): boolean {
+  return (
+    (bx - ax) * (py - ay) - (by - ay) * (px - ax) >= 0 &&
+    (cx - bx) * (py - by) - (cy - by) * (px - bx) >= 0 &&
+    (ax - cx) * (py - cy) - (ay - cy) * (px - cx) >= 0
+  );
+}
+
 function pointInCcwTriangle(a: EarNode, b: EarNode, c: EarNode, p: EarNode): boolean {
   return earCross(a, b, p) >= 0 && earCross(b, c, p) >= 0 && earCross(c, a, p) >= 0;
 }
@@ -1089,21 +1119,14 @@ function findHoleBridge(hole: EarNode, outerNode: EarNode): EarNode | null {
   let tanMin = Infinity;
   p = bridge;
 
+  const ax = hy < my ? hx : qx;
+  const cx = hy < my ? qx : hx;
   do {
     if (
       hx >= p.x &&
       p.x >= mx &&
       hx !== p.x &&
-      pointInCcwTriangle(
-        hy < my
-          ? hole
-          : { i: -1, x: qx, y: hy, prev: hole, next: hole, z: 0, prevZ: null, nextZ: null },
-        bridge,
-        hy < my
-          ? { i: -1, x: qx, y: hy, prev: hole, next: hole, z: 0, prevZ: null, nextZ: null }
-          : hole,
-        p,
-      )
+      pointInCcwTriangleCoords(ax, hy, mx, my, cx, hy, p.x, p.y)
     ) {
       const tan = Math.abs(hy - p.y) / (hx - p.x);
       if (
@@ -1453,7 +1476,6 @@ export function buildGeoArrowDeckOptionsFromLayer(
     categorized = {
       field: style.vectorStyleProperty,
       colors,
-      fallbackColor: style.fillColor,
     };
   }
 
@@ -1492,6 +1514,8 @@ export function canRenderLayerWithGeoArrowDeck(
   const style = layer.style;
   if (typeof style.minZoom === "number" && style.minZoom > 0) return false;
   if (typeof style.maxZoom === "number" && style.maxZoom < 24) return false;
+  if (layer.popup?.hover === true) return false;
+  if (typeof style.strokeBlur === "number" && style.strokeBlur > 0) return false;
   if (
     Array.isArray(style.strokeDash) &&
     style.strokeDash.some(
