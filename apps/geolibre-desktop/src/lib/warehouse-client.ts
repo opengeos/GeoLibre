@@ -980,13 +980,30 @@ function formatSanitizedHttpErrorDetail(
  * The value after an `Authorization:` header name or a `Bearer` scheme: up to
  * whitespace, or to the quote that closes a JSON string. Re-serialized JSON
  * has no space between fields, so a plain `\S+` would run on through
- * `","detail":"…"` and drop the gateway's other fields. A quote inside the
- * value stays part of it: escaped (`\"`) inside JSON, and in plain text unless
- * a `,` `}` `]` `:` or the end of the text follows it.
+ * `","detail":"…"` and drop the gateway's other fields. A quote is taken as
+ * the end of a JSON string only where JSON.stringify output puts one: before
+ * `,"` (the next field or item), before `}` or `]`, or at the end of the text.
+ * Any other quote, escaped (`\"`) inside JSON or bare in plain text (`ab"c,d`),
+ * stays part of the value.
  */
-const CREDENTIAL_VALUE = String.raw`(?:\\.|"(?![,}\]:]|$)|[^\s"\\])+`;
+const CREDENTIAL_VALUE = String.raw`(?:\\.|"(?!,"|[}\]]|$)|[^\s"\\])+`;
+/** An HTTP token (RFC 9110 tchar), the grammar of an auth scheme name. */
+const HTTP_TOKEN = String.raw`[!#$%&'*+.^_\`|~0-9A-Za-z-]+`;
+/**
+ * An Authorization value: an optional scheme, the first value, then any
+ * further `name=value` auth-params after a comma (Digest, and schemes like
+ * `Token token=…, nonce=…`), so a parameter list is redacted whole.
+ */
 const AUTHORIZATION_HEADER_RE = new RegExp(
-  String.raw`\b(Authorization\s*:\s*)([A-Za-z][A-Za-z-]*\s+(?=\S))?` + CREDENTIAL_VALUE,
+  String.raw`\b(Authorization\s*:\s*)(` +
+    HTTP_TOKEN +
+    String.raw`\s+(?=\S))?` +
+    CREDENTIAL_VALUE +
+    String.raw`(?:(?<=,)\s+` +
+    HTTP_TOKEN +
+    "=" +
+    CREDENTIAL_VALUE +
+    ")*",
   "gi",
 );
 const BEARER_CREDENTIAL_RE = new RegExp(String.raw`\b(Bearer\s+)` + CREDENTIAL_VALUE, "gi");

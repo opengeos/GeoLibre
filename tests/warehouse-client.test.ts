@@ -315,7 +315,9 @@ describe("warehouse-client", () => {
           },
         );
       } catch (err) {
-        return sanitizeWarehouseErrorMessage(err);
+        // The transport's own message, not re-sanitized, so a gap in the
+        // transport's redaction cannot be hidden by the sanitizer.
+        return err instanceof Error ? err.message : String(err);
       }
       return assert.fail("the gateway's 401 should reject");
     };
@@ -461,9 +463,31 @@ describe("warehouse-client", () => {
       sanitizeWarehouseErrorMessage("HTTP 401: Proxy-Authorization: ApiKey a1b2== rejected"),
       "HTTP 401: Proxy-Authorization: ApiKey [redacted] rejected",
     );
+    // A first word that is not a known scheme is redacted with the word after
+    // it, since it may be an unknown scheme (any HTTP token, digits included).
     assert.equal(
       sanitizeWarehouseErrorMessage("HTTP 401: Authorization: sk_live_abc123 rejected"),
+      "HTTP 401: Authorization: [redacted]",
+    );
+    assert.equal(
+      sanitizeWarehouseErrorMessage("HTTP 401: Authorization: Custom2 s3cr3t-value rejected"),
       "HTTP 401: Authorization: [redacted] rejected",
+    );
+    // A Digest parameter list goes whole, response included.
+    assert.equal(
+      sanitizeWarehouseErrorMessage(
+        'HTTP 401: Authorization: Digest username="me", realm="r", nonce="n1", response="6629fae4" rejected',
+      ),
+      "HTTP 401: Authorization: Digest [redacted] rejected",
+    );
+    // In plain text a quote followed by a comma does not end the value.
+    assert.equal(
+      sanitizeWarehouseErrorMessage('HTTP 401: Authorization: Bearer ab"c,def rejected'),
+      "HTTP 401: Authorization: Bearer [redacted] rejected",
+    );
+    assert.equal(
+      sanitizeWarehouseErrorMessage('HTTP 401: upstream Bearer ab"c,def rejected'),
+      "HTTP 401: upstream Bearer [redacted] rejected",
     );
     // A first word that is not a known scheme may be the credential, or an
     // unknown scheme in front of it, so it goes with the word after it.
@@ -533,8 +557,8 @@ describe("warehouse-client", () => {
           })) as unknown as typeof fetch,
       });
       let message = "";
-      try {
-        await transport(
+      await assert.rejects(
+        transport(
           {
             dialect: "snowflake",
             sql: "SELECT 1",
@@ -548,10 +572,12 @@ describe("warehouse-client", () => {
             geometryColumn: "geom",
             endpointUrl: "https://gateway.example.com/query",
           },
-        );
-      } catch (err) {
-        message = sanitizeWarehouseErrorMessage(err);
-      }
+        ),
+        (err: unknown) => {
+          message = err instanceof Error ? err.message : String(err);
+          return true;
+        },
+      );
       // No run of 6 characters of any word of the secret survives.
       for (const word of secret.trim().split(/\s+/)) {
         for (let start = 0; start + 6 <= word.length; start += 1) {
