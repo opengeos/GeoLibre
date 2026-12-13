@@ -23,9 +23,7 @@ from __future__ import annotations
 
 import logging
 import os
-import shutil
 import subprocess
-import tempfile
 import threading
 import time
 from pathlib import Path
@@ -37,6 +35,7 @@ from pydantic import BaseModel, Field
 
 from geolibre_server.workers import load_worker_source
 
+from .artifact_store import JobArtifactRegistry, PerTenantArtifactStore
 from .conversion import (
     _JOB_MANAGER,
     _RUNTIME_SETUP_LOCK,
@@ -48,9 +47,7 @@ from .conversion import (
 from .fs_sandbox import validate_input_path
 from .runtime import (
     RuntimeBootstrapError,
-    _clean_env,
-    _subprocess_startup_kwargs,
-    invalidate_import_probe_cache,
+    ensure_runtime_packages,
     probe_python_import,
 )
 
@@ -165,52 +162,42 @@ def _ensure_obia_runtime() -> str:
     Raises:
         RuntimeBootstrapError: When the runtime or the install is unavailable.
     """
-    python = _runtime_python()
-    if _check_obia_import(python):
-        return python
-    # The conversion runtime's own setup lock: this install mutates the same
-    # venv its bootstrap creates and repopulates.
-    with _RUNTIME_SETUP_LOCK:
-        if _check_obia_import(python):
-            return python
-        from .runtime import _uv_executable
-
-        completed = subprocess.run(
-            [_uv_executable(), "pip", "install", "--python", python, *OBIA_PACKAGES],
-            check=False,
-            capture_output=True,
-            text=True,
-            env=_clean_env(),
-            timeout=900,
-            **_subprocess_startup_kwargs(),
-        )
-        invalidate_import_probe_cache(python)
-        if completed.returncode != 0 or not _check_obia_import(python):
-            detail = (completed.stderr or completed.stdout or "").strip()[-500:]
-            raise RuntimeBootstrapError(f"Could not install OBIA support: {detail}")
-    return python
+    return ensure_runtime_packages(
+        _runtime_python(),
+        packages=OBIA_PACKAGES,
+        check_import=_check_obia_import,
+        lock=_RUNTIME_SETUP_LOCK,
+        label="OBIA",
+        timeout=900,
+        run_subprocess=subprocess.run,
+    )
 
 
+_ARTIFACT_STORE = PerTenantArtifactStore(
+    "geolibre-obia",
+    ephemeral=True,
+    fallback_prefix="geolibre-obia-",
+)
+_ARTIFACT_REGISTRY = JobArtifactRegistry(
+    _ARTIFACT_STORE,
+    max_job_dirs=MAX_JOB_DIRS,
+    max_age_secs=JOB_DIR_MAX_AGE_SECS,
+)
 # Job id -> its private output folder. Only jobs started here are listed, so the
 # download endpoint never serves another router's job or a client path.
-_JOB_DIRS: dict[str, str] = {}
+_JOB_DIRS: dict[str, str] = _ARTIFACT_REGISTRY.job_dirs
 # Segment job id -> the segmentation it ran, so a measure job reuses its labels
 # only for the same segmentation.
 _JOB_SPECS: dict[str, dict] = {}
 # Measure job id -> the segmentation folder whose labels it reads.
 _JOB_USES: dict[str, str] = {}
-_JOB_DIRS_LOCK = threading.Lock()
-# Folders created for jobs that are still starting (not yet in _JOB_DIRS).
-_RESERVED: set[str] = set()
-_BASE_DIR: str | None = None
+_JOB_DIRS_LOCK = _ARTIFACT_REGISTRY.lock
+_RESERVED: set[str] = _ARTIFACT_REGISTRY.reserved
 
 
 def _base_dir() -> Path:
     """The private parent folder of the job folders, created on first use."""
-    global _BASE_DIR
-    if _BASE_DIR is None or not Path(_BASE_DIR).is_dir():
-        _BASE_DIR = tempfile.mkdtemp(prefix="geolibre-obia-")
-    return Path(_BASE_DIR)
+    return _ARTIFACT_STORE.tenant_dir(create=True)
 
 
 def _new_job_dir(protect: str | None = None) -> str:
@@ -219,57 +206,20 @@ def _new_job_dir(protect: str | None = None) -> str:
     Keeps the newest ``MAX_JOB_DIRS`` folders and any younger than a day, so a
     measure job can reuse its segmentation's labels without the folders
     growing without bound.
-
-    Args:
-        protect: A folder a job about to start reads from, kept as well.
-
-    Returns:
-        The folder path.
     """
-    base = _base_dir()
-    # Never prune a pending or running job's folder, however old, nor the
-    # folder whose labels such a job (or the one about to start) reads.
-    with _JOB_DIRS_LOCK:
-        jobs = list(_JOB_DIRS.items())
-        uses = dict(_JOB_USES)
-        reserved = set(_RESERVED)
-    busy = {Path(protect)} if protect else set()
-    busy |= {Path(folder) for folder in reserved}
-    for job_id, folder in jobs:
-        if _JOB_MANAGER.is_in_flight(job_id):
-            busy.add(Path(folder))
-            if job_id in uses:
-                busy.add(Path(uses[job_id]))
+    _ARTIFACT_REGISTRY.max_job_dirs = MAX_JOB_DIRS
+    _ARTIFACT_REGISTRY.max_age_secs = JOB_DIR_MAX_AGE_SECS
 
-    # Another request may prune at the same time: a folder that vanished
-    # meanwhile is simply skipped.
-    def mtime(folder: Path) -> float | None:
-        try:
-            return folder.stat().st_mtime
-        except OSError:
-            return None
+    def _on_pruned(job_id: str) -> None:
+        _JOB_SPECS.pop(job_id, None)
+        _JOB_USES.pop(job_id, None)
 
-    candidates = [(mtime(p), p) for p in base.iterdir() if p.is_dir() and p not in busy]
-    folders = sorted(
-        ((t, p) for t, p in candidates if t is not None), key=lambda item: item[0], reverse=True
+    return _ARTIFACT_REGISTRY.allocate_job_dir(
+        protect=protect,
+        is_in_flight=_JOB_MANAGER.is_in_flight,
+        extra_busy_for_job=lambda job_id: _JOB_USES.get(job_id),
+        on_pruned=_on_pruned,
     )
-    cutoff = time.time() - JOB_DIR_MAX_AGE_SECS
-    # Always keep the newest finished folder: a measure job usually follows
-    # its segmentation, and re-segmenting a large scene is slow.
-    keep = max(1, MAX_JOB_DIRS - 1 - len(busy))
-    for index, (modified, folder) in enumerate(folders):
-        if index >= keep or modified < cutoff:
-            shutil.rmtree(folder, ignore_errors=True)
-    with _JOB_DIRS_LOCK:
-        for job_id, folder in list(_JOB_DIRS.items()):
-            if not Path(folder).is_dir():
-                del _JOB_DIRS[job_id]
-                _JOB_SPECS.pop(job_id, None)
-                _JOB_USES.pop(job_id, None)
-        folder = tempfile.mkdtemp(prefix="job-", dir=base)
-        # Reserved until its job is registered, so a concurrent prune spares it.
-        _RESERVED.add(folder)
-    return folder
 
 
 def _validated_segmentation(seg: Segmentation) -> dict:
@@ -335,13 +285,10 @@ def _start(tool_id: str, script: str, params: dict, uses: str | None = None):
             "objects",
         )
     except BaseException:
-        with _JOB_DIRS_LOCK:
-            _RESERVED.discard(out_dir)
-        shutil.rmtree(out_dir, ignore_errors=True)
+        _ARTIFACT_REGISTRY.release_reserved(out_dir, remove=True)
         raise
+    _ARTIFACT_REGISTRY.register_job_dir(job.id, out_dir)
     with _JOB_DIRS_LOCK:
-        _RESERVED.discard(out_dir)
-        _JOB_DIRS[job.id] = out_dir
         if tool_id == "obia-segment":
             _JOB_SPECS[job.id] = params["segmentation"]
         if uses:
@@ -444,11 +391,13 @@ def obia_measure(request: MeasureRequest):
     }
     folder = None
     if request.segment_job_id and _job_state(request.segment_job_id) is not None:
-        with _JOB_DIRS_LOCK:
-            # Reuse the labels only of a job owned by the calling tenant that ran
-            # this very segmentation.
-            if _JOB_SPECS.get(request.segment_job_id) == params["segmentation"]:
-                folder = _JOB_DIRS.get(request.segment_job_id)
+        candidate = _ARTIFACT_REGISTRY.get_job_dir(request.segment_job_id)
+        if candidate is not None:
+            with _JOB_DIRS_LOCK:
+                # Reuse the labels only of a job owned by the calling tenant that ran
+                # this very segmentation.
+                if _JOB_SPECS.get(request.segment_job_id) == params["segmentation"]:
+                    folder = candidate
         if folder:
             params["labels_path"] = str(Path(folder) / "segments.tif")
     return _start("obia-measure", _MEASURE_SCRIPT, params, uses=folder)
@@ -461,8 +410,7 @@ def obia_job_file(job_id: str, name: str):
         raise HTTPException(status_code=404, detail="No such result file")
     if _job_state(job_id) is None:
         raise HTTPException(status_code=404, detail="Result not found")
-    with _JOB_DIRS_LOCK:
-        folder = _JOB_DIRS.get(job_id)
+    folder = _ARTIFACT_REGISTRY.get_job_dir(job_id)
     path = Path(folder) / name if folder else None
     if path is None or not path.is_file():
         raise HTTPException(status_code=404, detail="Result not found")
@@ -477,9 +425,7 @@ def obia_job_file(job_id: str, name: str):
 @router.post("/jobs/{job_id}/cancel")
 def obia_cancel(job_id: str):
     """Stop a running OBIA job."""
-    with _JOB_DIRS_LOCK:
-        known = job_id in _JOB_DIRS
-    if not known or _job_state(job_id) is None:
+    if not _ARTIFACT_REGISTRY.has_job(job_id) or _job_state(job_id) is None:
         raise HTTPException(status_code=404, detail="Job not found")
     _cancel_job(job_id)
     return _job_state(job_id)

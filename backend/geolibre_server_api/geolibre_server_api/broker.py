@@ -20,6 +20,7 @@ import secrets
 import threading
 import time
 import zlib
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from http.cookiejar import CookieJar
 from typing import Literal
@@ -41,7 +42,12 @@ from geolibre_server_api.auth import (
     require_scope,
 )
 from geolibre_server_api.broker_models import BrokerCredential
-from geolibre_server_api.egress import GuardedTransport, _internal, outbound_deadline
+from geolibre_server_api.egress import (
+    AsyncGuardedTransport,
+    GuardedTransport,
+    _internal,
+    outbound_deadline,
+)
 from geolibre_server_api.limits import client_rate_limit_key
 from geolibre_server_api.proxy_identity import client_ip
 
@@ -164,7 +170,7 @@ class _NoOpCookieJar(CookieJar):
 
 
 def build_broker_transport() -> httpx.HTTPTransport:
-    """Public-only egress transport for the credential broker.
+    """Public-only sync egress transport for the credential broker.
 
     Unlike ``oidc.build_transport()``, this never inherits
     ``GEOLIBRE_OIDC_ALLOWED_NETWORKS`` or ``GEOLIBRE_OIDC_CA_BUNDLE``.
@@ -173,11 +179,83 @@ def build_broker_transport() -> httpx.HTTPTransport:
     return GuardedTransport(ssl_context, allowed=())
 
 
+def build_async_broker_transport() -> AsyncGuardedTransport:
+    """Public-only async egress transport for the credential broker.
+
+    Unlike ``oidc.build_transport()``, this never inherits
+    ``GEOLIBRE_OIDC_ALLOWED_NETWORKS`` or ``GEOLIBRE_OIDC_CA_BUNDLE``.
+    """
+    ssl_context = httpx.create_ssl_context(trust_env=False)
+    return AsyncGuardedTransport(ssl_context, allowed=())
+
+
+class _SyncToAsyncByteStream(httpx.AsyncByteStream):
+    """Adapt an ``httpx.SyncByteStream`` so mock/sync test transports work with ``AsyncClient``."""
+
+    def __init__(self, stream: httpx.SyncByteStream) -> None:
+        self._stream = stream
+
+    async def __aiter__(self):
+        for chunk in self._stream:
+            yield chunk
+
+    async def aclose(self) -> None:
+        self._stream.close()
+
+
+class _CompatAsyncTransport(httpx.AsyncBaseTransport):
+    """Bridge sync transports or ``httpx.MockTransport`` sync streams into ``httpx.AsyncClient``."""
+
+    def __init__(self, inner: httpx.AsyncBaseTransport | httpx.BaseTransport) -> None:
+        self._inner = inner
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        if isinstance(self._inner, httpx.AsyncBaseTransport):
+            response = await self._inner.handle_async_request(request)
+        else:
+            response = await run_in_threadpool(self._inner.handle_request, request)
+        if isinstance(response.stream, httpx.SyncByteStream) and not isinstance(
+            response.stream, httpx.AsyncByteStream
+        ):
+            response.stream = _SyncToAsyncByteStream(response.stream)
+        return response
+
+    async def aclose(self) -> None:
+        if isinstance(self._inner, httpx.AsyncBaseTransport):
+            await self._inner.aclose()
+        else:
+            self._inner.close()
+
+
+def _ensure_async_broker_transport(
+    transport: httpx.AsyncBaseTransport | httpx.BaseTransport,
+) -> httpx.AsyncBaseTransport:
+    if isinstance(transport, httpx.MockTransport) or not isinstance(
+        transport, httpx.AsyncBaseTransport
+    ):
+        return _CompatAsyncTransport(transport)
+    return transport
+
+
 def build_broker_http_client(transport: httpx.BaseTransport) -> httpx.Client:
-    """Create the process-wide credential-broker HTTP client over *transport*."""
+    """Create a synchronous credential-broker HTTP client over *transport*."""
     _install_httpx_redacting_filter()
     return httpx.Client(
         transport=transport,
+        timeout=UPSTREAM_TIMEOUT_SECONDS,
+        follow_redirects=False,
+        trust_env=False,
+        cookies=_NoOpCookieJar(),
+    )
+
+
+def build_async_broker_http_client(
+    transport: httpx.AsyncBaseTransport | httpx.BaseTransport,
+) -> httpx.AsyncClient:
+    """Create the process-wide async credential-broker HTTP client over *transport*."""
+    _install_httpx_redacting_filter()
+    return httpx.AsyncClient(
+        transport=_ensure_async_broker_transport(transport),
         timeout=UPSTREAM_TIMEOUT_SECONDS,
         follow_redirects=False,
         trust_env=False,
@@ -724,6 +802,62 @@ def _read_bounded_upstream_body(
     return None
 
 
+async def _aread_bounded_upstream_body(
+    upstream_response: httpx.Response,
+    max_bytes: int,
+    deadline: float | None = None,
+) -> bytes | None:
+    """Asynchronously stream-read an upstream response up to *max_bytes*."""
+    if deadline is not None and time.monotonic() > deadline:
+        raise httpx.TimeoutException("upstream response deadline exceeded")
+    if upstream_response.is_stream_consumed:
+        data = upstream_response.content
+        return data if len(data) <= max_bytes else None
+    encoding = (upstream_response.headers.get("content-encoding") or "").strip().lower()
+    buf = bytearray()
+    if encoding in ("", "identity"):
+        async for chunk in upstream_response.aiter_raw():
+            if deadline is not None and time.monotonic() > deadline:
+                raise httpx.TimeoutException("upstream response deadline exceeded")
+            if len(buf) + len(chunk) > max_bytes:
+                return None
+            buf.extend(chunk)
+        if deadline is not None and time.monotonic() > deadline:
+            raise httpx.TimeoutException("upstream response deadline exceeded")
+        return bytes(buf)
+    if encoding in ("gzip", "x-gzip", "deflate"):
+        decompressor = zlib.decompressobj(zlib.MAX_WBITS | 32)
+        raw_bytes = 0
+        try:
+            async for chunk in upstream_response.aiter_raw():
+                if deadline is not None and time.monotonic() > deadline:
+                    raise httpx.TimeoutException("upstream response deadline exceeded")
+                if not chunk:
+                    continue
+                raw_bytes += len(chunk)
+                if raw_bytes > max_bytes or decompressor.eof:
+                    return None
+                remaining = max_bytes - len(buf)
+                out = decompressor.decompress(chunk, remaining + 1)
+                if (
+                    len(buf) + len(out) > max_bytes
+                    or decompressor.unconsumed_tail
+                    or decompressor.unused_data
+                ):
+                    return None
+                buf.extend(out)
+            if deadline is not None and time.monotonic() > deadline:
+                raise httpx.TimeoutException("upstream response deadline exceeded")
+            tail = decompressor.flush()
+            if len(buf) + len(tail) > max_bytes:
+                return None
+            buf.extend(tail)
+        except zlib.error:
+            return None
+        return bytes(buf)
+    return None
+
+
 async def _read_bounded_request_body(request: Request, max_bytes: int) -> tuple[bytes | None, bool]:
     """Stream-read a POST body up to *max_bytes*, returning ``(bytes, too_large)``."""
     raw_len = request.headers.get("content-length")
@@ -831,6 +965,25 @@ def _atomic_consume_monthly_quota(
         return False, 0
     remaining = max(0, row.monthly_cap - row.month_requests)
     return True, remaining
+
+
+@dataclass(frozen=True)
+class _AdmittedProxyPlan:
+    """Validated broker proxy request ready for async upstream streaming."""
+
+    target_url: str
+    method: str
+    body_bytes: bytes | None
+    upstream_headers: dict[str, str]
+    expected_host: str
+    expected_prefix: str
+    auth_type: str
+    auth_name: str
+    auth_prefix: str
+    secret: str
+    allowed_methods: list[str]
+    cors_origin: str | None
+    remaining: int
 
 
 def build_broker_router(base_url: str) -> APIRouter:
@@ -1063,12 +1216,12 @@ def build_broker_router(base_url: str) -> APIRouter:
             headers={"Cache-Control": "private, no-store"},
         )
 
-    def _handle_proxy(
+    def _admit_proxy_request(
         credential_id: str,
         request: Request,
         body_bytes: bytes | None,
         body_too_large: bool,
-    ) -> Response:
+    ) -> Response | _AdmittedProxyPlan:
         now_epoch = request.app.state.clock()
         with request.app.state.session_factory() as session:
             row = session.get(BrokerCredential, credential_id)
@@ -1270,10 +1423,29 @@ def build_broker_router(base_url: str) -> APIRouter:
         if auth_type == "header":
             upstream_headers[auth_name] = f"{auth_prefix}{secret}"
 
-        http_client: httpx.Client = request.app.state.broker_http
-        current_url = target_url
-        current_method = request.method
-        current_body = body_bytes if request.method == "POST" else None
+        return _AdmittedProxyPlan(
+            target_url=target_url,
+            method=request.method,
+            body_bytes=body_bytes if request.method == "POST" else None,
+            upstream_headers=upstream_headers,
+            expected_host=expected_host,
+            expected_prefix=expected_prefix,
+            auth_type=auth_type,
+            auth_name=auth_name,
+            auth_prefix=auth_prefix,
+            secret=secret,
+            allowed_methods=allowed_methods,
+            cors_origin=cors_origin,
+            remaining=remaining,
+        )
+
+    async def _execute_proxy_async(request: Request, plan: _AdmittedProxyPlan) -> Response:
+        http_client: httpx.AsyncClient = request.app.state.broker_http
+        current_url = plan.target_url
+        current_method = plan.method
+        current_body = plan.body_bytes
+        upstream_headers = dict(plan.upstream_headers)
+        cors_origin = plan.cors_origin
 
         deadline = time.monotonic() + UPSTREAM_TOTAL_DEADLINE_SECONDS
         token = _in_broker_outbound.set(True)
@@ -1284,7 +1456,7 @@ def build_broker_router(base_url: str) -> APIRouter:
                     if remaining_timeout <= 0:
                         raise httpx.TimeoutException("upstream request deadline exceeded")
                     hop_timeout = min(UPSTREAM_TIMEOUT_SECONDS, max(0.1, remaining_timeout))
-                    with http_client.stream(
+                    async with http_client.stream(
                         current_method,
                         current_url,
                         headers=upstream_headers,
@@ -1297,7 +1469,7 @@ def build_broker_router(base_url: str) -> APIRouter:
                         if upstream_response.status_code not in REDIRECT_STATUSES:
                             body_out: bytes | None = None
                             if current_method != "HEAD":
-                                body_out = _read_bounded_upstream_body(
+                                body_out = await _aread_bounded_upstream_body(
                                     upstream_response,
                                     MAX_PROXY_RESPONSE_BODY_BYTES,
                                     deadline=deadline,
@@ -1324,7 +1496,7 @@ def build_broker_router(base_url: str) -> APIRouter:
                             response_headers["Cache-Control"] = "private, no-store"
                             response_headers["X-Content-Type-Options"] = "nosniff"
                             response_headers["Content-Security-Policy"] = "sandbox"
-                            response_headers[BROKER_REMAINING_HEADER] = str(remaining)
+                            response_headers[BROKER_REMAINING_HEADER] = str(plan.remaining)
                             resp = Response(
                                 content=body_out,
                                 status_code=upstream_response.status_code,
@@ -1345,17 +1517,21 @@ def build_broker_router(base_url: str) -> APIRouter:
                             origin=cors_origin,
                         )
                     next_url = urljoin(current_url, location)
-                    if not is_allowed_upstream_url(next_url, expected_host, expected_prefix):
+                    if not is_allowed_upstream_url(
+                        next_url, plan.expected_host, plan.expected_prefix
+                    ):
                         return _broker_error(
                             502,
                             "upstream redirect outside allowlisted host or prefix",
                             "redirect-blocked",
                             origin=cors_origin,
                         )
-                    if auth_type == "query":
+                    if plan.auth_type == "query":
                         parsed_next = urlsplit(next_url)
                         host_netloc = (
-                            f"[{expected_host}]" if ":" in expected_host else expected_host
+                            f"[{plan.expected_host}]"
+                            if ":" in plan.expected_host
+                            else plan.expected_host
                         )
                         next_url = urlunsplit(
                             (
@@ -1363,19 +1539,21 @@ def build_broker_router(base_url: str) -> APIRouter:
                                 host_netloc,
                                 parsed_next.path,
                                 _merge_query_params(
-                                    parsed_next.query, auth_name, f"{auth_prefix}{secret}"
+                                    parsed_next.query,
+                                    plan.auth_name,
+                                    f"{plan.auth_prefix}{plan.secret}",
                                 ),
                                 "",
                             )
                         )
                     if status_code in (301, 302, 303) and current_method == "POST":
-                        if "GET" not in allowed_methods:
+                        if "GET" not in plan.allowed_methods:
                             return _broker_error(
                                 405,
                                 "redirected GET method not allowed by broker policy",
                                 "method-denied",
                                 origin=cors_origin,
-                                extra_headers={"Allow": ", ".join(allowed_methods)},
+                                extra_headers={"Allow": ", ".join(plan.allowed_methods)},
                             )
                         current_method = "GET"
                         current_body = None
@@ -1399,6 +1577,21 @@ def build_broker_router(base_url: str) -> APIRouter:
         finally:
             _in_broker_outbound.reset(token)
 
+    async def _proxy_request(credential_suffix: str, request: Request) -> Response:
+        credential_id = f"{BROKER_ID_PREFIX}{credential_suffix}"
+        if request.method == "POST":
+            body_bytes, body_too_large = await _read_bounded_request_body(
+                request, MAX_PROXY_REQUEST_BODY_BYTES
+            )
+        else:
+            body_bytes, body_too_large = None, False
+        plan_or_response = await run_in_threadpool(
+            _admit_proxy_request, credential_id, request, body_bytes, body_too_large
+        )
+        if isinstance(plan_or_response, Response):
+            return plan_or_response
+        return await _execute_proxy_async(request, plan_or_response)
+
     @router.api_route(
         f"/broker/{BROKER_ID_PREFIX}{{credential_suffix}}",
         methods=["OPTIONS", "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"],
@@ -1408,16 +1601,7 @@ def build_broker_router(base_url: str) -> APIRouter:
         credential_suffix: str,
         request: Request,
     ):
-        credential_id = f"{BROKER_ID_PREFIX}{credential_suffix}"
-        if request.method == "POST":
-            body_bytes, body_too_large = await _read_bounded_request_body(
-                request, MAX_PROXY_REQUEST_BODY_BYTES
-            )
-        else:
-            body_bytes, body_too_large = None, False
-        return await run_in_threadpool(
-            _handle_proxy, credential_id, request, body_bytes, body_too_large
-        )
+        return await _proxy_request(credential_suffix, request)
 
     @router.api_route(
         f"/broker/{BROKER_ID_PREFIX}{{credential_suffix}}/{{rest_path:path}}",
@@ -1429,15 +1613,6 @@ def build_broker_router(base_url: str) -> APIRouter:
         rest_path: str,  # noqa: ARG001
         request: Request,
     ):
-        credential_id = f"{BROKER_ID_PREFIX}{credential_suffix}"
-        if request.method == "POST":
-            body_bytes, body_too_large = await _read_bounded_request_body(
-                request, MAX_PROXY_REQUEST_BODY_BYTES
-            )
-        else:
-            body_bytes, body_too_large = None, False
-        return await run_in_threadpool(
-            _handle_proxy, credential_id, request, body_bytes, body_too_large
-        )
+        return await _proxy_request(credential_suffix, request)
 
     return router

@@ -408,3 +408,185 @@ async def test_body_size_limit_middleware_strips_root_path():
     assert await _call("/geolibre/api/projects", 500) == 200
     assert await _call("/geolibre/api/projects", 1500) == 413
     assert await _call("/geolibre/api/auth/token", 500) == 413
+
+
+class _FakeRedisClient:
+    """In-memory stand-in for redis.Redis supporting the fixed-window Lua eval."""
+
+    def __init__(self, clock):
+        self._clock = clock
+        self._store: dict[str, tuple[int, float]] = {}
+        self.closed = False
+        self.fail_next = False
+
+    def eval(self, _script: str, numkeys: int, key: str, limit: int, window_ms: int) -> int:
+        assert numkeys == 1
+        if self.fail_next:
+            raise ConnectionError("redis unavailable")
+        now_ms = self._clock() * 1000.0
+        entry = self._store.get(key)
+        if entry is None or now_ms >= entry[1]:
+            self._store[key] = (1, now_ms + window_ms)
+            return 0
+        count, expiry_ms = entry
+        if count >= limit:
+            return max(1, int(expiry_ms - now_ms))
+        self._store[key] = (count + 1, expiry_ms)
+        return 0
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_redis_rate_limit_backend_enforces_windows_and_failure_modes(monkeypatch):
+    from geolibre_server_api.limits import (
+        RateLimitBackend,
+        RedisRateLimitBackend,
+    )
+
+    now = [100.0]
+    fake_redis = _FakeRedisClient(clock=lambda: now[0])
+    backend = RedisRateLimitBackend(fake_redis, key_prefix="test:rl", owns_client=True)
+    assert isinstance(backend, RateLimitBackend)
+    rate = Rate(2, 10)
+
+    assert backend.hit(("auth", "198.51.100.1"), rate) is None
+    assert backend.hit(("auth", "198.51.100.1"), rate) is None
+    retry = backend.hit(("auth", "198.51.100.1"), rate)
+    assert retry == pytest.approx(10.0)
+
+    # Different client is unaffected.
+    assert backend.hit(("auth", "198.51.100.2"), rate) is None
+
+    # Advancing time reduces Retry-After and resets after window expiry.
+    now[0] = 104.0
+    assert backend.hit(("auth", "198.51.100.1"), rate) == pytest.approx(6.0)
+    now[0] = 110.0
+    assert backend.hit(("auth", "198.51.100.1"), rate) is None
+
+    # Fail-closed vs fail-open behavior on Redis transport failure.
+    fake_redis.fail_next = True
+    assert backend.hit(("auth", "198.51.100.1"), rate) == pytest.approx(10.0)
+
+    open_backend = RedisRateLimitBackend(fake_redis, fail_open=True)
+    assert open_backend.hit(("auth", "198.51.100.1"), rate) is None
+
+    backend.close()
+    assert fake_redis.closed is True
+
+    # Missing URL or missing redis dependency fails clearly.
+    with pytest.raises(RuntimeError, match="GEOLIBRE_RATE_LIMIT_REDIS_URL"):
+        RedisRateLimitBackend.from_url("")
+
+    import importlib
+
+    real_import = importlib.import_module
+
+    def _no_redis(name: str, *args, **kwargs):
+        if name == "redis":
+            raise ImportError("no redis")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(importlib, "import_module", _no_redis)
+    with pytest.raises(RuntimeError, match="requires the 'redis' package"):
+        RedisRateLimitBackend.from_url("redis://localhost:6379/0")
+
+
+def test_postgres_rate_limit_backend_shares_state_across_workers_and_prunes(tmp_path):
+    from geolibre_server_api.limits import PostgresRateLimitBackend, RateLimitBackend
+    from sqlalchemy import create_engine, text
+
+    now = [1000.0]
+    db_url = f"sqlite:///{tmp_path / 'shared-rl.db'}"
+    engine = create_engine(db_url, connect_args={"check_same_thread": False})
+    try:
+        worker_a = PostgresRateLimitBackend(engine, clock=lambda: now[0], cleanup_interval=10.0)
+        worker_b = PostgresRateLimitBackend(engine, clock=lambda: now[0], cleanup_interval=10.0)
+        assert isinstance(worker_a, RateLimitBackend)
+        rate = Rate(2, 30)
+
+        # Two separate worker instances share one rate budget via the database.
+        assert worker_a.hit(("api", "203.0.113.5"), rate) is None
+        assert worker_b.hit(("api", "203.0.113.5"), rate) is None
+        retry = worker_a.hit(("api", "203.0.113.5"), rate)
+        assert retry == pytest.approx(30.0)
+
+        now[0] = 1012.0
+        assert worker_b.hit(("api", "203.0.113.5"), rate) == pytest.approx(18.0)
+
+        # Window resets cleanly after expiry and expired entries for other keys are pruned.
+        assert worker_a.hit(("api", "203.0.113.6"), rate) is None
+        now[0] = 1045.0
+        assert worker_b.hit(("api", "203.0.113.5"), rate) is None
+        with engine.connect() as conn:
+            remaining = conn.execute(text("SELECT client FROM rate_limit_windows")).scalars().all()
+        assert remaining == ["203.0.113.5"]
+
+        with pytest.raises(ValueError, match="invalid rate-limit table name"):
+            PostgresRateLimitBackend(engine, table_name="bad; DROP TABLE users")
+    finally:
+        engine.dispose()
+
+    # Dedicated URL constructor owns and disposes its engine cleanly.
+    dedicated = PostgresRateLimitBackend.from_url(db_url, clock=lambda: now[0])
+    try:
+        assert dedicated.hit(("auth", "198.51.100.9"), Rate(1, 60)) is None
+        assert dedicated.hit(("auth", "198.51.100.9"), Rate(1, 60)) is not None
+    finally:
+        dedicated.close()
+
+
+def test_pluggable_rate_limit_backend_wired_into_app_and_env(tmp_path, monkeypatch):
+    from geolibre_server_api.limits import (
+        InMemoryRateLimitBackend,
+        PostgresRateLimitBackend,
+        RedisRateLimitBackend,
+        build_rate_limit_backend,
+    )
+
+    # 1) Default memory backend
+    monkeypatch.delenv("GEOLIBRE_RATE_LIMIT_BACKEND", raising=False)
+    assert isinstance(build_rate_limit_backend(), InMemoryRateLimitBackend)
+
+    # 2) Unknown backend fails startup explicitly
+    monkeypatch.setenv("GEOLIBRE_RATE_LIMIT_BACKEND", "memcached")
+    with pytest.raises(RuntimeError, match="GEOLIBRE_RATE_LIMIT_BACKEND"):
+        build_rate_limit_backend()
+
+    # 3) Shared SQL backend across two separate FastAPI apps (simulating 2 workers)
+    monkeypatch.setenv("GEOLIBRE_RATE_LIMIT_BACKEND", "postgres")
+    monkeypatch.setenv("GEOLIBRE_RATE_LIMIT_API", "2/60")
+    db_url = f"sqlite:///{tmp_path / 'multi-worker.db'}"
+    app1 = create_app(
+        db_url,
+        public_url=PUBLIC_URL,
+        storage=FileStorage(str(tmp_path / "objects")),
+    )
+    app2 = create_app(
+        db_url,
+        public_url=PUBLIC_URL,
+        storage=FileStorage(str(tmp_path / "objects")),
+    )
+    assert isinstance(app1.state.rate_limit_backend, PostgresRateLimitBackend)
+    with (
+        TestClient(app1, client=("198.51.100.42", 50000)) as c1,
+        TestClient(app2, client=("198.51.100.42", 50001)) as c2,
+    ):
+        assert c1.get("/api/projects").status_code == 200
+        assert c2.get("/api/projects").status_code == 200
+        assert c1.get("/api/projects").status_code == 429
+
+    # 4) Injected Redis backend works end-to-end through RateLimitMiddleware
+    monkeypatch.delenv("GEOLIBRE_RATE_LIMIT_BACKEND", raising=False)
+    now = [500.0]
+    redis_backend = RedisRateLimitBackend(_FakeRedisClient(clock=lambda: now[0]))
+    app_redis = create_app(
+        f"sqlite:///{tmp_path / 'redis-app.db'}",
+        public_url=PUBLIC_URL,
+        storage=FileStorage(str(tmp_path / "objects")),
+        rate_limit_backend=redis_backend,
+    )
+    with TestClient(app_redis, client=("198.51.100.77", 50000)) as client:
+        assert client.get("/api/projects").status_code == 200
+        assert client.get("/api/projects").status_code == 200
+        assert client.get("/api/projects").status_code == 429

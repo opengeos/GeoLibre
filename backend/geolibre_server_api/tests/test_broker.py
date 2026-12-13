@@ -785,3 +785,108 @@ def test_broker_proxy_enforces_total_wall_clock_deadline(tmp_path, monkeypatch):
         assert redirect_hops == 2
         assert redirect_timeouts[0] == pytest.approx(10.0)
         assert redirect_timeouts[1] == pytest.approx(4.0)
+
+
+@pytest.mark.anyio
+async def test_build_async_broker_transport_ignores_oidc_allowed_networks(monkeypatch):
+    from geolibre_server_api.broker import build_async_broker_transport
+    from geolibre_server_api.egress import AsyncGuardedBackend, AsyncGuardedTransport
+
+    monkeypatch.setenv("GEOLIBRE_OIDC_ALLOWED_NETWORKS", "127.0.0.0/8,10.0.0.0/8")
+    transport = build_async_broker_transport()
+    try:
+        assert isinstance(transport, AsyncGuardedTransport)
+        assert isinstance(transport._pool._network_backend, AsyncGuardedBackend)
+        assert transport._pool._network_backend._allowed == ()
+    finally:
+        await transport.aclose()
+
+
+@pytest.mark.anyio
+async def test_broker_proxy_streams_natively_on_event_loop_with_async_client(tmp_path, monkeypatch):
+    """Broker proxying uses httpx.AsyncClient on the event loop without threadpool workers."""
+    import threading
+    import zlib
+
+    from geolibre_server_api import broker as broker_mod
+
+    loop_thread_id = threading.get_ident()
+    transport_thread_ids: list[int] = []
+    chunks_emitted = 0
+
+    class _AsyncChunkedStream(httpx.AsyncByteStream):
+        def __init__(self, chunks: list[bytes]) -> None:
+            self._chunks = chunks
+
+        async def __aiter__(self):
+            nonlocal chunks_emitted
+            for chunk in self._chunks:
+                chunks_emitted += 1
+                yield chunk
+
+    class _RecordingAsyncTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            transport_thread_ids.append(threading.get_ident())
+            if request.url.path.endswith("/gzip"):
+                compressed = zlib.compress(b"hello-async-gzip")
+                return httpx.Response(
+                    200,
+                    headers={"Content-Encoding": "deflate", "Content-Type": "text/plain"},
+                    stream=_AsyncChunkedStream([compressed[:6], compressed[6:]]),
+                )
+            if request.url.path.endswith("/oversized"):
+                return httpx.Response(
+                    200,
+                    stream=_AsyncChunkedStream([b"x" * 100 for _ in range(10)]),
+                )
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "application/octet-stream"},
+                stream=_AsyncChunkedStream([b"part1-", b"part2"]),
+            )
+
+    clock = TestClock(1_760_000_000)
+    app = create_app(
+        f"sqlite:///{tmp_path / 'async-broker.db'}",
+        public_url=PUBLIC_URL,
+        storage=FileStorage(str(tmp_path / "objects")),
+        clock=clock.now,
+        broker_transport=_RecordingAsyncTransport(),
+    )
+    assert isinstance(app.state.broker_http, httpx.AsyncClient)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url=PUBLIC_URL,
+    ) as client:
+        acct = await client.post(
+            "/api/accounts", json={"username": "alice", "password": "Password123!"}
+        )
+        assert acct.status_code == 201
+        token = acct.json()["token"]
+
+        cred = await client.post(
+            "/api/broker/credentials",
+            headers=auth_header(token),
+            json=_register_payload(rateLimitPerMinute=50, monthlyCap=50),
+        )
+        assert cred.status_code == 201
+        cid = cred.json()["id"]
+        origin = {"Origin": "https://web.geolibre.app"}
+
+        resp = await client.get(f"/broker/{cid}/tile", headers=origin)
+        assert resp.status_code == 200
+        assert resp.content == b"part1-part2"
+
+        gz_resp = await client.get(f"/broker/{cid}/gzip", headers=origin)
+        assert gz_resp.status_code == 200
+        assert gz_resp.content == b"hello-async-gzip"
+
+        chunks_emitted = 0
+        monkeypatch.setattr(broker_mod, "MAX_PROXY_RESPONSE_BODY_BYTES", 250)
+        too_big = await client.get(f"/broker/{cid}/oversized", headers=origin)
+        assert too_big.status_code == 502
+        assert chunks_emitted < 10
+
+    # Every upstream call executed on the asyncio event-loop thread, never a sync worker thread.
+    assert transport_thread_ids == [loop_thread_id, loop_thread_id, loop_thread_id]
