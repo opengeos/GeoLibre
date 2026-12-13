@@ -41,13 +41,43 @@ export function isBoundedId(value: unknown): value is string {
  *
  *  `stored` is the already-parsed stored snapshot, or `null` when absent/corrupt.
  */
-export function preserveStoredComments(project: unknown, stored: unknown): unknown {
+export interface PreserveStoredCommentsOptions {
+  /**
+   * When false, the client snapshot may not introduce, overwrite, or wipe the
+   * relay-owned `comments` field: stored comments are always preserved, and any
+   * client-supplied `comments` key is stripped when none are stored.
+   * Defaults to true for backwards compatibility with direct callers.
+   */
+  allowClientComments?: boolean;
+}
+
+export function preserveStoredComments(
+  project: unknown,
+  stored: unknown,
+  options?: PreserveStoredCommentsOptions,
+): unknown {
   if (!project || typeof project !== "object" || Array.isArray(project)) return project;
+  const allowClientComments = options?.allowClientComments ?? true;
+  const storedComments =
+    stored && typeof stored === "object" && !Array.isArray(stored)
+      ? (stored as Record<string, unknown>).comments
+      : undefined;
+  const hasStoredComments = Array.isArray(storedComments) && storedComments.length > 0;
+
+  if (!allowClientComments) {
+    if (hasStoredComments) {
+      return { ...(project as Record<string, unknown>), comments: storedComments };
+    }
+    if ("comments" in project) {
+      const { comments: _ignored, ...rest } = project as Record<string, unknown>;
+      return rest;
+    }
+    return project;
+  }
+
   if ("comments" in project) return project;
-  if (!stored || typeof stored !== "object" || Array.isArray(stored)) return project;
-  const comments = (stored as Record<string, unknown>).comments;
-  if (!Array.isArray(comments) || comments.length === 0) return project;
-  return { ...(project as Record<string, unknown>), comments };
+  if (!hasStoredComments) return project;
+  return { ...(project as Record<string, unknown>), comments: storedComments };
 }
 
 // -- anchor -------------------------------------------------------------------

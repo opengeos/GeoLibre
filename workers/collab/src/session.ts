@@ -160,6 +160,7 @@ export class CollabSession extends DurableObject<Env> {
   // `appendLog` calls never clobber each other.
   private logQueue: Promise<void> = Promise.resolve();
   private engine: SessionEngine | null = null;
+  private tablesEnsured = false;
 
   private sessionEngine(): SessionEngine {
     if (!this.engine) {
@@ -435,6 +436,7 @@ export class CollabSession extends DurableObject<Env> {
   }
 
   private ensureTables(): void {
+    if (this.tablesEnsured) return;
     this.ctx.storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS collab_snapshot_chunks (seq INTEGER PRIMARY KEY, value TEXT NOT NULL)",
     );
@@ -465,6 +467,7 @@ export class CollabSession extends DurableObject<Env> {
     this.ctx.storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS collab_blocked_keys (participant_key TEXT PRIMARY KEY, blocked_at INTEGER NOT NULL)",
     );
+    this.tablesEnsured = true;
   }
 
   private readDurableOverride(participantKey: string | null): boolean | undefined {
@@ -991,6 +994,7 @@ export class CollabSession extends DurableObject<Env> {
     );
     if (action.kind === "delete-session") {
       await this.ctx.storage.deleteAll();
+      this.tablesEnsured = false;
       this.relayDoc = null;
       this.lastLogged.clear();
       this.rev = 0;
@@ -1206,10 +1210,12 @@ export class CollabSession extends DurableObject<Env> {
       return;
     }
 
-    // `comments` is the one field the relay itself writes (see
-    // `handleCommentMutation`), so keep the stored list when this snapshot
-    // doesn't carry one — see `preserveStoredComments`.
-    const project = preserveStoredComments(message.project ?? null, storedSnapshot);
+    // `comments` is owned by the relay (see `handleCommentMutation`), so only the
+    // host seeding an empty session may supply initial comments; all other
+    // snapshots keep stored comments intact.
+    const project = preserveStoredComments(message.project ?? null, storedSnapshot, {
+      allowClientComments: attachment.role === "host" && storedSnapshot === null,
+    });
     if (!project || typeof project !== "object" || Array.isArray(project)) {
       this.send(ws, {
         type: "error",

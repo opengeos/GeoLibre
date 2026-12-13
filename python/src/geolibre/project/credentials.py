@@ -96,9 +96,28 @@ _HEADER_REFERENCE_ONLY = re.compile(r"(?:[A-Za-z][A-Za-z0-9._-]*\s+)?\$\{[A-Za-z
 
 _HEADER_FIELD_NAMES = {"requestheaders", "headers"}
 
+_EMBEDDED_URL_RE = re.compile(r"\b[a-z][a-z0-9+.-]*://[^\s\"'<>]+", re.IGNORECASE)
+_STANDALONE_URL_SCHEME_RE = re.compile(r"^[a-z][a-z0-9+.-]*://", re.IGNORECASE)
+_WHITESPACE_OR_ANGLE_RE = re.compile(r"[\s<>]")
 
-def _redact_url(value: str) -> str:
-    """Strip URL userinfo and credential parameters without re-encoding it."""
+
+def _split_unbalanced_trailing_parens(url: str) -> tuple[str, str]:
+    """Split unbalanced trailing ')' characters off an embedded URL match."""
+    open_count = 0
+    for ch in url:
+        if ch == "(":
+            open_count += 1
+        elif ch == ")":
+            open_count -= 1
+    end = len(url)
+    while open_count < 0 and end > 0 and url[end - 1] == ")":
+        end -= 1
+        open_count += 1
+    return url[:end], url[end:]
+
+
+def _redact_single_url(value: str) -> str:
+    """Strip userinfo and credential parameters from a single URL-shaped string."""
 
     def keep_params(params: str) -> str:
         kept: list[str] = []
@@ -113,23 +132,54 @@ def _redact_url(value: str) -> str:
         return "&".join(kept)
 
     before_hash, separator, fragment = value.partition("#")
-    base, query_separator, query = before_hash.partition("?")
-    scheme_match = re.match(r"(?i)([a-z][a-z0-9+.-]*://)", base)
-    if scheme_match:
-        authority_start = scheme_match.end()
+    orig_base, query_separator, query = before_hash.partition("?")
+    base = orig_base
+    scheme_index = base.find("://")
+    if scheme_index != -1:
+        authority_start = scheme_index + 3
         authority_end = base.find("/", authority_start)
         if authority_end == -1:
             authority_end = len(base)
         authority = base[authority_start:authority_end]
         if "@" in authority:
             base = base[:authority_start] + authority.rsplit("@", 1)[1] + base[authority_end:]
-    kept_query = keep_params(query) if query_separator else ""
-    kept_fragment = keep_params(fragment) if separator and "=" in fragment else fragment
+    kept_query = keep_params(query) if query_separator else None
+    kept_fragment = (
+        keep_params(fragment)
+        if separator and "=" in fragment
+        else (fragment if separator else None)
+    )
+    if (
+        base == orig_base
+        and (not query_separator or kept_query == query)
+        and (not separator or kept_fragment == fragment)
+    ):
+        return value
     return (
         base
         + (f"?{kept_query}" if kept_query else "")
         + (f"#{kept_fragment}" if kept_fragment else "")
     )
+
+
+def _redact_url(value: str) -> str:
+    """Strip URL userinfo and credential parameters from standalone or inline URLs."""
+    first_scheme = value.find("://")
+    if first_scheme != -1:
+        has_multiple_urls = value.find("://", first_scheme + 3) != -1
+        is_standalone = (
+            bool(_STANDALONE_URL_SCHEME_RE.match(value))
+            and not _WHITESPACE_OR_ANGLE_RE.search(value)
+            and not has_multiple_urls
+        )
+        if not is_standalone:
+
+            def _replace(match: re.Match[str]) -> str:
+                candidate, trailing = _split_unbalanced_trailing_parens(match.group(0))
+                return _redact_single_url(candidate) + trailing
+
+            return _EMBEDDED_URL_RE.sub(_replace, value)
+    return _redact_single_url(value)
 
 
 def _is_coordinate_tree(value: Any, _depth: int = 0) -> bool:
@@ -217,7 +267,14 @@ def redact_url(url: str) -> str:
 #: taken from a caught error, which a future refresh path could easily build
 #: from the request URL. Sweeping it costs nothing and keeps the no-secret
 #: guarantee from depending on how an error message is worded.
-_LAYER_CREDENTIAL_FIELDS = ("source", "metadata", "sourcePath", "connection", "streaming")
+_LAYER_CREDENTIAL_FIELDS = (
+    "source",
+    "metadata",
+    "sourcePath",
+    "connection",
+    "streaming",
+    "derivation",
+)
 
 
 _GEOJSON_PAYLOAD_TYPES = frozenset({"FeatureCollection", "Feature", "GeometryCollection"})
@@ -362,6 +419,8 @@ def redact_credentials(
             for field in ("forwardEndpoint", "reverseEndpoint"):
                 if isinstance(geocoding.get(field), str):
                     geocoding[field] = _redact_url(geocoding[field])
+            if "locators" in geocoding and geocoding["locators"] is not None:
+                geocoding["locators"] = _redact_config(geocoding["locators"])
         map_prefs = preferences.get("map")
         if isinstance(map_prefs, dict):
             for field in ("mapboxStyleUrl", "terrainSource"):
@@ -416,6 +475,9 @@ def redact_credentials(
             redact_app_parameter(param) if isinstance(param, dict) else param
             for param in app_parameters
         ]
+    for section in ("storymap", "processingHistory", "obia"):
+        if section in safe and safe[section] is not None:
+            safe[section] = _redact_config(safe[section])
     if "metadata" in safe:
         safe["metadata"] = _redact_config(safe["metadata"])
     return safe

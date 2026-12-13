@@ -1258,7 +1258,7 @@ def run_workflow(
     result_fc = {"type": "FeatureCollection", "features": current_features}
     if output_path is not None:
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        if output_path.name.endswith(".geolibre.json") and is_project:
+        if output_path.name.endswith((".geolibre.json", ".geolibre")) and is_project:
             from ..project.credentials import redact_credentials
             from ..project.layers import geojson_layer
 

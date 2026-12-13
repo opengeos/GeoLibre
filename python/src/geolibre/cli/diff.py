@@ -12,6 +12,27 @@ from typing import Any
 
 from .render import encode_png
 
+MAX_PNG_BYTES = 64 * 1024 * 1024
+
+
+def _read_png_bytes(path: Path, *, max_bytes: int | None = None) -> bytes:
+    """Validate a ``.png`` image path and read its bytes up to ``max_bytes``."""
+    limit = MAX_PNG_BYTES if max_bytes is None else max_bytes
+    if path.suffix.lower() != ".png":
+        raise ValueError(f"Expected a .png image path, got: {path.name}")
+    size = path.stat().st_size
+    if size > limit:
+        raise ValueError(
+            f"PNG image exceeds the {limit // (1024 * 1024)} MiB size limit: {path.name}"
+        )
+    with path.open("rb") as fh:
+        data = fh.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(
+            f"PNG image exceeds the {limit // (1024 * 1024)} MiB size limit: {path.name}"
+        )
+    return data
+
 
 @dataclass
 class LayerDiffEntry:
@@ -183,8 +204,8 @@ def compare_png_images(
 ) -> VisualDiffResult:
     """Compare PNGs and optionally emit a diff; raise ValueError for invalid tolerance."""
     tolerance = validate_tolerance(tolerance)
-    w1, h1, rgba1 = decode_png(before_path.read_bytes())
-    w2, h2, rgba2 = decode_png(after_path.read_bytes())
+    w1, h1, rgba1 = decode_png(_read_png_bytes(before_path))
+    w2, h2, rgba2 = decode_png(_read_png_bytes(after_path))
     if (w1, h1) != (w2, h2):
         raise ValueError(f"Image dimensions differ: {w1}x{h1} vs {w2}x{h2}.")
 

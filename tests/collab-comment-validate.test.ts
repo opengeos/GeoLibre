@@ -60,6 +60,30 @@ describe("preserveStoredComments", () => {
     assert.equal(preserveStoredComments(null, stored), null);
     assert.deepEqual(preserveStoredComments([1, 2], stored), [1, 2]);
   });
+
+  it("ignores client-supplied comments when allowClientComments is false", () => {
+    const overwrite = { layers: [], comments: [{ id: "forged" }] };
+    assert.deepEqual(preserveStoredComments(overwrite, stored, { allowClientComments: false }), {
+      layers: [],
+      comments: stored.comments,
+    });
+
+    const wipe = { layers: [], comments: [] };
+    assert.deepEqual(preserveStoredComments(wipe, stored, { allowClientComments: false }), {
+      layers: [],
+      comments: stored.comments,
+    });
+
+    const seedAttempt = { layers: [], comments: [{ id: "forged" }] };
+    assert.deepEqual(preserveStoredComments(seedAttempt, null, { allowClientComments: false }), {
+      layers: [],
+    });
+
+    const cleanProject = { layers: [] };
+    assert.deepEqual(preserveStoredComments(cleanProject, null, { allowClientComments: false }), {
+      layers: [],
+    });
+  });
 });
 
 // -- validateAnchor -----------------------------------------------------------

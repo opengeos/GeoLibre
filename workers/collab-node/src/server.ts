@@ -635,7 +635,9 @@ export function createRelay(options: RelayOptions = {}): {
         }
         return;
       }
-      const project = preserveStoredComments(message.project ?? null, stored);
+      const project = preserveStoredComments(message.project ?? null, stored, {
+        allowClientComments: participant.role === "host" && stored === null,
+      });
       if (!project || typeof project !== "object" || Array.isArray(project)) {
         send(peer, { type: "error", code: "bad-message", message: "A project must be an object." });
         return;
@@ -912,7 +914,11 @@ export function createRelay(options: RelayOptions = {}): {
   const server = createServer((request, response) => {
     const url = parseRequestUrl(request.url);
     if (!url) return json(response, 400, { error: "Bad request URL" });
-    if (request.method === "OPTIONS") return json(response, 204, null);
+    if (request.method === "OPTIONS") {
+      response.writeHead(204, CORS_HEADERS);
+      response.end();
+      return;
+    }
     if ((url.pathname === "/" || url.pathname === "/health") && request.method === "GET")
       // `identitySupported` lets the client hide the "require a signed-in
       // account" option before it ever tries to create a session.

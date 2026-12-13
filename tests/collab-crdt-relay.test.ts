@@ -360,4 +360,97 @@ describe("RelayDoc", () => {
     assert.ok(statsAfter.checkpoint);
     assert.equal(storage.loadCheckpoint?.()?.compactionCount, 1);
   });
+
+  it("buffers updates during receive so peers never see unauthorized locked-layer or protected-field state", () => {
+    const storage = memoryStorage();
+    const emitted: { update: Uint8Array; origin: string; materialized: Record<string, unknown> }[] =
+      [];
+    const relay = new RelayDoc({
+      storage,
+      onUpdate: (update, origin) => {
+        emitted.push({ update, origin, materialized: relay.materialize() });
+      },
+    });
+    relay.writeSnapshot(project(), "host");
+    relay.setField("comments", [{ id: "c1", body: "Verified" }]);
+
+    const observer = new ProjectDoc();
+    const guest = new ProjectDoc();
+    for (const frame of relay.framesFor("", () => "id")!) {
+      const bytes = Buffer.from(frame.update, "base64");
+      Y.applyUpdate(observer.doc, bytes);
+      Y.applyUpdate(guest.doc, bytes);
+    }
+
+    // 1. Guest attempts to modify a locked layer: onUpdate must fire only once
+    // after undo completes, and applying it to observer must never expose "Hijacked".
+    emitted.length = 0;
+    const logBeforeLock = storage.log.length;
+    const [lockedFrame] = clientWrite(guest, {
+      ...guest.read(),
+      layers: [
+        { id: "a", name: "Hijacked" },
+        { id: "b", name: "B" },
+      ],
+    });
+    const observedNames: string[] = [];
+    observer.layers.observeDeep(() => {
+      const a = observer.layers.get("a");
+      if (a instanceof Y.Map) observedNames.push(String(a.get("name")));
+    });
+
+    const lockRes = relay.receive("guest", lockedFrame, {
+      canEdit: true,
+      isHost: false,
+      lockedLayerIds: ["a"],
+    });
+    assert.deepEqual(lockRes, { status: "reverted", layerName: "A" });
+    assert.equal(emitted.length, 1, "buffered revert emits a single merged update");
+    assert.equal(storage.log.length, logBeforeLock + 1, "buffered revert persists one merged entry");
+    assert.equal(emitted[0].origin, "relay");
+    assert.equal((emitted[0].materialized.layers as { name: string }[])[0].name, "A");
+
+    Y.applyUpdate(observer.doc, emitted[0].update);
+    assert.ok(!observedNames.includes("Hijacked"), "observer never sees unauthorized layer name");
+    assert.equal((observer.read().layers as { name: string }[])[0].name, "A");
+
+    // Sender applies the relay-origin update and reverts its local doc cleanly.
+    Y.applyUpdate(guest.doc, emitted[0].update);
+    assert.equal((guest.read().layers as { name: string }[])[0].name, "A");
+
+    // 2. Guest attempts to tamper with protected comments while editing projectName:
+    // onUpdate must emit once with the restored comments and authorized name change.
+    emitted.length = 0;
+    const logBeforeComment = storage.log.length;
+    const guestUpdates: Uint8Array[] = [];
+    const listener = (u: Uint8Array) => guestUpdates.push(u);
+    guest.doc.on("update", listener);
+    guest.doc.transact(() => {
+      guest.fields.set("projectName", "Updated Name");
+      guest.fields.set("comments", [{ id: "forged" }]);
+    });
+    guest.doc.off("update", listener);
+    const [tamperFrame] = splitUpdate(guestUpdates[0], () => "id");
+
+    const observedComments: unknown[] = [];
+    observer.fields.observe(() => {
+      observedComments.push(observer.fields.get("comments"));
+    });
+    const tamperRes = relay.receive("guest", tamperFrame, editor);
+    assert.deepEqual(tamperRes, { status: "applied" });
+    assert.equal(emitted.length, 1, "buffered protected-field restore emits a single merged update");
+    assert.equal(storage.log.length, logBeforeComment + 1);
+    assert.equal(emitted[0].origin, "relay");
+    assert.deepEqual(emitted[0].materialized.comments, [{ id: "c1", body: "Verified" }]);
+    assert.equal(emitted[0].materialized.projectName, "Updated Name");
+
+    Y.applyUpdate(observer.doc, emitted[0].update);
+    assert.ok(
+      observedComments.every(
+        (c) => Array.isArray(c) && (c as { id: string }[])[0]?.id === "c1",
+      ),
+      "observer never sees forged comments",
+    );
+    assert.equal(observer.read().projectName, "Updated Name");
+  });
 });

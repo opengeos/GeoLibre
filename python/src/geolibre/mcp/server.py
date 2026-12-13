@@ -63,6 +63,7 @@ from .network import PreviewSessions
 from .workspace import (
     DATASET_SUFFIXES,
     EXPORT_SUFFIXES,
+    IMAGE_SUFFIXES,
     PROJECT_SUFFIXES,
     RENDER_SUFFIXES,
     Workspace,
@@ -2790,6 +2791,16 @@ def build_server(workspace: Workspace) -> MCPServer:
         img_after = (
             workspace.resolve(image_after, must_exist=True) if image_after is not None else None
         )
+        for img in (img_before, img_after):
+            if img is None:
+                continue
+            if img.suffix.lower() not in IMAGE_SUFFIXES:
+                raise ValueError(f"Expected a .png image path, got: {img.name}")
+            if img.stat().st_size > _cli_diff.MAX_PNG_BYTES:
+                raise ValueError(
+                    f"PNG image exceeds the {_cli_diff.MAX_PNG_BYTES // (1024 * 1024)} MiB "
+                    f"size limit: {img.name}"
+                )
         report = _cli_diff.diff_projects(
             before_file,
             after_file,
