@@ -294,6 +294,30 @@ describe("url-sniffer", () => {
     }
   });
 
+  it("takes a SceneServer path outside /rest/services only when it ends at the service or a layer", () => {
+    // A self-hosted scene service, which the 3D Tiles panel loads too.
+    for (const url of [
+      "https://scenes.example.com/City/SceneServer",
+      "https://scenes.example.com/City/SceneServer/layers/0/",
+      "https://scenes.example.com/City/SceneServer/layers/0/sublayers/3",
+      "https://host/SceneServer/?f=json",
+    ]) {
+      const match = sniffDataUrl(url);
+      assert.equal(match?.kind, "3d-tiles", url);
+      assert.equal(match?.reasonKey, "i3s", url);
+    }
+    // Another API's path, which only has a segment named SceneServer.
+    assert.equal(sniffDataUrl("https://example.com/api/SceneServer/items.json")?.kind, "vector");
+    assert.notEqual(
+      sniffDataUrl("https://example.com/api/SceneServer/v2/scenes")?.kind,
+      "3d-tiles",
+    );
+    // Under /rest/services, any path whose service type is SceneServer counts.
+    const nodePage =
+      "https://gis.example.gov/server/rest/services/City/SceneServer/layers/0/nodepages/0";
+    assert.equal(sniffDataUrl(nodePage)?.reasonKey, "i3s");
+  });
+
   it("sends formats that have a panel of their own to that panel", () => {
     const cases: readonly (readonly [url: string, kind: string, reasonKey: string])[] = [
       ["https://data.example.com/autzen.copc.laz", "lidar", "pointCloud"],

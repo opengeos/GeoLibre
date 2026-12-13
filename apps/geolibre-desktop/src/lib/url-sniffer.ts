@@ -489,10 +489,17 @@ export function sniffDataUrl(raw: string): SniffedUrlMatch | null {
   }
   // The ArcGIS form has no scene layer type, so this precedes the ArcGIS REST
   // check below, which reuses the service type found here. A folder or service
-  // named SceneServer doesn't count.
+  // named SceneServer doesn't count. Outside `/rest/services`, as that check
+  // does for the other types, only a path that ends at the service or one of
+  // its layers counts (`…/SceneServer`, `…/SceneServer/layers/0`), so another
+  // API's `…/SceneServer/items.json` isn't taken for a scene service.
   const pathSegments = pathname.split("/");
   const serviceTypeIndex = arcgisServiceTypeIndex(pathSegments);
-  if (pathSegments[serviceTypeIndex] === "sceneserver") {
+  if (
+    pathSegments[serviceTypeIndex] === "sceneserver" &&
+    (/\/rest\/services(\/|$)/.test(pathname) ||
+      /\/sceneserver(\/layers\/\d+(\/sublayers\/\d+)?)?\/?$/.test(pathname))
+  ) {
     return {
       kind: "3d-tiles",
       confidence: "high",
