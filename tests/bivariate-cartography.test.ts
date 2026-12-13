@@ -136,9 +136,7 @@ describe("bivariate-cartography", () => {
             matrix: biv.matrix,
           },
         },
-        quickFilters: [
-          { id: "qf-income", field: "income", kind: "range", min: 20, max: 100 },
-        ],
+        quickFilters: [{ id: "qf-income", field: "income", kind: "range", min: 20, max: 100 }],
         derivation: {
           kind: "sql-query",
           engine: "duckdb",
