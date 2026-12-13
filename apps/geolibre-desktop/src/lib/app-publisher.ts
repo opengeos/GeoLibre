@@ -110,7 +110,7 @@ function safeJsonScript(value: unknown): string {
     .replace(/\u2029/g, "\\u2029");
 }
 
-function sanitizeHttpUrl(raw: string | undefined): string | null {
+export function sanitizePublishedShareUrl(raw: string | undefined): string | null {
   if (!raw) return null;
   try {
     const parsed = new URL(raw);
@@ -126,6 +126,8 @@ function sanitizeHttpUrl(raw: string | undefined): string | null {
   }
   return null;
 }
+
+const sanitizeHttpUrl = sanitizePublishedShareUrl;
 
 /**
  * Self-contained client-side interactive map runtime embedded when `shareUrl`

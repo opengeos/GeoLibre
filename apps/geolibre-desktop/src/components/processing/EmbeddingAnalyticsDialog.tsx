@@ -102,6 +102,7 @@ export function EmbeddingAnalyticsDialog({ mapControllerRef }: EmbeddingAnalytic
   const detected = useMemo(() => detectEmbeddingSources(features), [features]);
 
   useEffect(() => {
+    if (!open || !activeLayer?.id) return;
     if (detected.arrayFields.length > 0) {
       setSourceKind("array-field");
       setArrayField((prev) =>
@@ -117,7 +118,7 @@ export function EmbeddingAnalyticsDialog({ mapControllerRef }: EmbeddingAnalytic
     setSimResult(null);
     setFewShotResult(null);
     setMultiResult(null);
-  }, [activeLayer?.id, detected]);
+  }, [open, activeLayer?.id, detected]);
 
   const embeddingSource: EmbeddingSourceSpec | null = useMemo(() => {
     if (sourceKind === "array-field" && arrayField) {
@@ -137,7 +138,8 @@ export function EmbeddingAnalyticsDialog({ mapControllerRef }: EmbeddingAnalytic
   // Keep queryIdx and initial few-shot training samples aligned with actual valid
   // candidate feature indices, scoped to the active layer and strictly disjoint.
   useEffect(() => {
-    const activeId = activeLayer?.id ?? "";
+    if (!open || !activeLayer) return;
+    const activeId = activeLayer.id;
     const layerChanged = prevLayerIdRef.current !== activeId;
     prevLayerIdRef.current = activeId;
 
@@ -176,8 +178,8 @@ export function EmbeddingAnalyticsDialog({ mapControllerRef }: EmbeddingAnalytic
       a.size === b.size && [...a].every((v) => b.has(v));
     if (!setsEqual(keptPos, positiveSet)) setPositiveSet(keptPos);
     if (!setsEqual(keptNeg, negativeSet)) setNegativeSet(keptNeg);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- reconcile only on layer or candidate list changes
-  }, [activeLayer?.id, candidates]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reconcile only on layer or candidate list changes while open
+  }, [open, activeLayer?.id, candidates]);
 
   const filteredCandidates = useMemo(() => {
     const q = candidateFilter.trim().toLowerCase();
@@ -417,7 +419,7 @@ export function EmbeddingAnalyticsDialog({ mapControllerRef }: EmbeddingAnalytic
 
             {mode === "similarity" && (
               <div className="space-y-2">
-                {candidates.length > 200 && (
+                {(candidates.length > 200 || candidateFilter.length > 0) && (
                   <Input
                     type="search"
                     value={candidateFilter}
@@ -475,7 +477,7 @@ export function EmbeddingAnalyticsDialog({ mapControllerRef }: EmbeddingAnalytic
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <Label>{t("embeddingAnalytics.trainingSamples")}</Label>
-                  {candidates.length > 60 && (
+                  {(candidates.length > 60 || candidateFilter.length > 0) && (
                     <Input
                       type="search"
                       value={candidateFilter}

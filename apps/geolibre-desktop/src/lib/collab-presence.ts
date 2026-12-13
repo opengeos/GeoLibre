@@ -163,7 +163,10 @@ export function computeProjectPeerDiff(
         changedFields.push(key);
       }
     }
-    if (canonicalJson(prevLayer.geojson) !== canonicalJson(nextLayer.geojson)) {
+    if (
+      prevLayer.geojson !== nextLayer.geojson &&
+      canonicalJson(prevLayer.geojson) !== canonicalJson(nextLayer.geojson)
+    ) {
       changedFields.push("features");
     }
     if (changedFields.length > 0) {

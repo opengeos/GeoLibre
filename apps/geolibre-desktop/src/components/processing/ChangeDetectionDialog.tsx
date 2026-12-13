@@ -102,16 +102,18 @@ export function ChangeDetectionDialog({ mapControllerRef }: ChangeDetectionDialo
   );
 
   useEffect(() => {
+    if (!open || !beforeLayer) return;
     setBeforeField((prev) => (beforeFields.includes(prev) ? prev : (beforeFields[0] ?? "")));
-  }, [beforeFields]);
+  }, [open, beforeLayer, beforeFields]);
 
   useEffect(() => {
+    if (!open || !afterLayer) return;
     const preferred =
       sourceMode === "two-fields"
         ? (afterFields[1] ?? afterFields[0] ?? "")
         : (afterFields[0] ?? "");
     setAfterField((prev) => (afterFields.includes(prev) ? prev : preferred));
-  }, [afterFields, sourceMode]);
+  }, [open, afterLayer, afterFields, sourceMode]);
 
   const handleRun = () => {
     setError(null);

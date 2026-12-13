@@ -7,6 +7,7 @@ import {
   buildPublishedAppSpec,
   buildStandaloneAppHtml,
   listOfflineUnsupportedLayers,
+  sanitizePublishedShareUrl,
   type PublishedAppLayout,
   type PublishedAppTheme,
 } from "../../lib/app-publisher";
@@ -45,6 +46,7 @@ export function PublishAppTab({
   const [error, setError] = useState<string | null>(null);
   const [previewHtml, setPreviewHtml] = useState<string | null>(null);
   const [unsupportedNames, setUnsupportedNames] = useState<string[]>([]);
+  const [redactedCount, setRedactedCount] = useState<number>(0);
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
 
@@ -60,11 +62,22 @@ export function PublishAppTab({
     if (initialShareUrl) setShareUrl(initialShareUrl);
   }, [initialShareUrl]);
 
+  // Invalidate stale preview whenever publishing options change so the preview
+  // never disagrees with Download / Copy HTML.
+  useEffect(() => {
+    setPreviewHtml(null);
+  }, [title, subtitle, layout, theme, allowLayerToggle, showLegend, allowExport, shareUrl]);
+
   const buildHtml = async (): Promise<{ html: string; filename: string }> => {
+    const trimmedShareUrl = shareUrl.trim();
+    if (trimmedShareUrl && !sanitizePublishedShareUrl(trimmedShareUrl)) {
+      throw new Error(t("share.publishApp.invalidShareUrl"));
+    }
     const effectiveTitle = title.trim() || "GeoLibre Map App";
-    const { content } = await getProject(effectiveTitle);
+    const { content, redactedCount: stripped = 0 } = await getProject(effectiveTitle);
+    setRedactedCount(stripped);
     const project = parseProject(content);
-    const unsupported = !shareUrl.trim() ? listOfflineUnsupportedLayers(project) : [];
+    const unsupported = !trimmedShareUrl ? listOfflineUnsupportedLayers(project) : [];
     setUnsupportedNames(unsupported.map((l) => l.name));
     const spec = buildPublishedAppSpec(project, {
       title: effectiveTitle,
@@ -74,7 +87,7 @@ export function PublishAppTab({
       allowLayerToggle,
       showLegend,
       allowExport,
-      ...(shareUrl.trim() ? { shareUrl: shareUrl.trim() } : {}),
+      ...(trimmedShareUrl ? { shareUrl: trimmedShareUrl } : {}),
     });
     const html = buildStandaloneAppHtml(spec);
     const safeSlug =
@@ -227,6 +240,18 @@ export function PublishAppTab({
           {t("share.publishApp.allowExport")}
         </label>
       </div>
+
+      {!shareUrl.trim() && (
+        <p className="text-[11px] text-muted-foreground">
+          {t("share.publishApp.offlineDataNotice")}
+        </p>
+      )}
+
+      {redactedCount > 0 && (
+        <p className="text-[11px] text-muted-foreground">
+          {t("share.publishApp.redactedNotice", { count: redactedCount })}
+        </p>
+      )}
 
       {!shareUrl.trim() && unsupportedNames.length > 0 && (
         <p

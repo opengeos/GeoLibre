@@ -319,7 +319,9 @@ function commonZeroAnchoredScale(
  *
  * Note: `cog-tiler-wasm`'s `renderTileRGBA` returns 8-bit quantized RGBA
  * channels (256 levels across `[0, commonMax]`), so band inputs are 8-bit
- * quantized rather than full float precision. Returns `null` when neither band
+ * quantized rather than full float precision. For dark targets (e.g. water or
+ * shadow at low reflectance relative to `commonMax`), quantization step error
+ * can noticeably skew ratio indices like NDVI. Returns `null` when neither band
  * statistics nor rescale bounds supply a positive non-negative range so callers
  * can fall back to the untransformed tile.
  */

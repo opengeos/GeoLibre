@@ -138,10 +138,17 @@ export function BivariateCartographySection({
     const nextMeta = { ...layer.metadata };
     delete nextMeta.bivariateChoropleth;
     updateLayer(layer.id, { metadata: nextMeta });
-    setLayerStyle(layer.id, {
-      vectorStyleMode: "single",
-      vectorStyleExpression: "",
-    });
+    const currentMode = styleValue(layer.style, "vectorStyleMode");
+    const currentExpr = styleValue(layer.style, "vectorStyleExpression");
+    const matchesSavedBivariate =
+      currentMode === "expression" &&
+      (!persisted?.expression || currentExpr === persisted.expression);
+    if (matchesSavedBivariate) {
+      setLayerStyle(layer.id, {
+        vectorStyleMode: "single",
+        vectorStyleExpression: "",
+      });
+    }
     setStatusMessage(null);
   };
 
@@ -158,12 +165,33 @@ export function BivariateCartographySection({
     );
   };
 
+  const availableStackPresets = useMemo(() => {
+    let hasPolygon = false;
+    let hasLine = false;
+    for (const f of features) {
+      const geomType = f.geometry?.type;
+      if (geomType === "Polygon" || geomType === "MultiPolygon") hasPolygon = true;
+      else if (geomType === "LineString" || geomType === "MultiLineString") hasLine = true;
+      if (hasPolygon && hasLine) break;
+    }
+    return SYMBOL_STACK_PRESET_OPTIONS.filter((opt) =>
+      opt.id === "fill-hatch" ? hasPolygon : hasPolygon || hasLine,
+    );
+  }, [features]);
+
+  const effectiveStackPreset: SymbolStackPresetId | null = availableStackPresets.some(
+    (p) => p.id === stackPreset,
+  )
+    ? stackPreset
+    : (availableStackPresets[0]?.id ?? null);
+
   const handleApplySymbolStack = () => {
+    if (!effectiveStackPreset) return;
     const accent = styleValue(layer.style, "fillColor") || "#3b82f6";
     const compiled = compileLayerSymbolStackPreset(
       layer.id,
       mapLibreSourceId(layer.id),
-      stackPreset,
+      effectiveStackPreset,
       accent,
     );
     setLayerStyle(layer.id, compiled.stylePatch);
@@ -378,29 +406,34 @@ export function BivariateCartographySection({
             )}
           </div>
 
-          <div className="space-y-1.5">
-            <Label htmlFor={`stack-preset-${layer.id}`} className="flex items-center gap-1 text-xs">
-              <Layers className="h-3 w-3" />
-              {t("style.bivariate.symbolStack")}
-            </Label>
-            <div className="flex gap-1.5">
-              <Select
-                id={`stack-preset-${layer.id}`}
-                value={stackPreset}
-                onChange={(e) => setStackPreset(e.target.value as SymbolStackPresetId)}
-                className="flex-1"
+          {availableStackPresets.length > 0 && (
+            <div className="space-y-1.5">
+              <Label
+                htmlFor={`stack-preset-${layer.id}`}
+                className="flex items-center gap-1 text-xs"
               >
-                {SYMBOL_STACK_PRESET_OPTIONS.map((opt) => (
-                  <option key={opt.id} value={opt.id}>
-                    {t(opt.labelKey)}
-                  </option>
-                ))}
-              </Select>
-              <Button type="button" size="sm" variant="outline" onClick={handleApplySymbolStack}>
-                {t("style.bivariate.applyAction")}
-              </Button>
+                <Layers className="h-3 w-3" />
+                {t("style.bivariate.symbolStack")}
+              </Label>
+              <div className="flex gap-1.5">
+                <Select
+                  id={`stack-preset-${layer.id}`}
+                  value={effectiveStackPreset ?? ""}
+                  onChange={(e) => setStackPreset(e.target.value as SymbolStackPresetId)}
+                  className="flex-1"
+                >
+                  {availableStackPresets.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {t(opt.labelKey)}
+                    </option>
+                  ))}
+                </Select>
+                <Button type="button" size="sm" variant="outline" onClick={handleApplySymbolStack}>
+                  {t("style.bivariate.applyAction")}
+                </Button>
+              </div>
             </div>
-          </div>
+          )}
 
           {numericPropertyOptions.length >= 4 && (
             <div className="space-y-1.5 border-t pt-2">

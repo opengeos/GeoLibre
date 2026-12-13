@@ -48,6 +48,10 @@ export function RasterStylePanel({
   const { t } = useTranslation();
   const setLayerOpacity = useAppStore((s) => s.setLayerOpacity);
   const setLayerStyle = useAppStore((s) => s.setLayerStyle);
+  // Subscribe to renderer swaps so the capability check below stays reactive.
+  const activeRendererKey = useAppStore((s) => s.primaryRenderer);
+  const supportsNativeCogShaders =
+    Boolean(activeRendererKey) && mapControllerRef.current?.capabilities.styleSpec === false;
   const { style } = layer;
   return (
     <aside aria-label={t("style.panelLabel")} className={STYLE_PANEL_ASIDE_CLASS}>
@@ -160,7 +164,7 @@ export function RasterStylePanel({
           {layer.metadata.sourceKind === RASTER_SOURCE_KIND && (
             <RasterSymbologySection layer={layer} mapControllerRef={mapControllerRef} />
           )}
-          {layer.type === "cog" && mapControllerRef.current?.capabilities.styleSpec === false && (
+          {layer.type === "cog" && supportsNativeCogShaders && (
             <RasterShaderSection layer={layer} />
           )}
           {/* A STAC band combination or index is drawn from its tile URL, not by the raster

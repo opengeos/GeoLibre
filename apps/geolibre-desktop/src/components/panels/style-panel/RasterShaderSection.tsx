@@ -90,6 +90,17 @@ export function RasterShaderSection({ layer }: RasterShaderSectionProps) {
     const rawSpec = layer.metadata?.rasterShaderSpec;
     const spec = isValidPersistedShaderSpec(rawSpec) ? rawSpec : undefined;
     setError(null);
+    if (layerChanged) {
+      // Reset both spectral-index and band-math drafts when switching layers so
+      // inactive-mode edits from the previous layer never leak into this one.
+      setPreset("ndvi");
+      setBandsText("4, 3");
+      setExpression("(b4 - b3) / (b4 + b3)");
+      setMinVal("-1");
+      setMaxVal("1");
+      setStretch("linear");
+      setGammaVal("1.5");
+    }
     if (spec?.mode === "spectral-index") {
       setMode("spectral-index");
       setPreset(spec.preset);
@@ -107,15 +118,6 @@ export function RasterShaderSection({ layer }: RasterShaderSectionProps) {
       setGammaVal(typeof spec.gamma === "number" ? String(spec.gamma) : "1.5");
     } else {
       setMode("none");
-      if (layerChanged) {
-        setPreset("ndvi");
-        setBandsText("4, 3");
-        setExpression("(b4 - b3) / (b4 + b3)");
-        setMinVal("-1");
-        setMaxVal("1");
-        setStretch("linear");
-        setGammaVal("1.5");
-      }
     }
   }, [layer.id, layer.metadata?.rasterShaderSpec]);
 
@@ -156,10 +158,23 @@ export function RasterShaderSection({ layer }: RasterShaderSectionProps) {
 
     let spec: RasterShaderSpec;
     if (mode === "spectral-index") {
-      const bands = bandsText
+      const tokens = bandsText
         .split(/[,\s]+/)
-        .map((s) => Number(s.trim()))
-        .filter((n) => Number.isInteger(n) && n >= 1 && n <= 16);
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0);
+      const bands: number[] = [];
+      for (const token of tokens) {
+        if (!/^\d+$/.test(token)) {
+          setError(t("style.rasterShader.invalidBands"));
+          return;
+        }
+        const n = Number(token);
+        if (!Number.isInteger(n) || n < 1 || n > 16) {
+          setError(t("style.rasterShader.invalidBands"));
+          return;
+        }
+        bands.push(n);
+      }
       const minBands = preset === "evi" ? 3 : 2;
       if (bands.length < minBands) {
         setError(t("style.rasterShader.invalidBands"));
@@ -350,6 +365,9 @@ export function RasterShaderSection({ layer }: RasterShaderSectionProps) {
               />
             </div>
           )}
+          <p className="col-span-3 text-[11px] text-muted-foreground">
+            {t("style.rasterShader.quantizationNotice")}
+          </p>
         </div>
       )}
 

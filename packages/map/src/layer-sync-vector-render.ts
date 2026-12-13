@@ -590,15 +590,11 @@ function applySymbolStackLayers(ctx: VectorRenderContext): void {
 
   const activeIds = new Set<string>();
   for (const pass of passes) {
-    // Skip hatch pattern passes whose sprite image has not been registered.
-    if (
-      pass.type === "fill" &&
-      typeof pass.paint["fill-pattern"] === "string" &&
-      typeof map.hasImage === "function" &&
-      !map.hasImage(pass.paint["fill-pattern"])
-    ) {
-      removeIfExists(map, pass.id);
-      continue;
+    // Ensure lazy styleimagemissing generation is wired so registered built-in
+    // hatch patterns (e.g. geolibre-pattern-hatch-<color>) resolve on first draw.
+    if (pass.type === "fill" && typeof pass.paint["fill-pattern"] === "string") {
+      ensureGeneratedImageHandler(map);
+      prepareFillPattern(layer.style);
     }
     const scaledPaint: Record<string, unknown> = { ...pass.paint };
     const opKey = pass.type === "fill" ? "fill-opacity" : "line-opacity";
@@ -865,7 +861,11 @@ function applySinglePointLayers(
           "icon-ignore-placement": true,
           visibility,
         },
-        paint: { "icon-opacity": opacity },
+        paint: {
+          "icon-opacity": (styleValue(layer.style, "simpleStyleEnabled")
+            ? ["*", ["coalesce", ["to-number", ["get", "marker-opacity"]], 1], opacity]
+            : opacity) as DataDrivenPropertyValueSpecification<number>,
+        },
       },
       beforeId,
     );

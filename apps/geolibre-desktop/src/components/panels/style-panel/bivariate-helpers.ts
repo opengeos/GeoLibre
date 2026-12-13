@@ -317,15 +317,28 @@ export function buildOdFlowArcsFromFeatures(
       !Number.isFinite(oLng) ||
       !Number.isFinite(oLat) ||
       !Number.isFinite(dLng) ||
-      !Number.isFinite(dLat)
+      !Number.isFinite(dLat) ||
+      oLat < -90 ||
+      oLat > 90 ||
+      dLat < -90 ||
+      dLat > 90 ||
+      oLng < -180 ||
+      oLng > 180 ||
+      dLng < -180 ||
+      dLng > 180
     ) {
       continue;
     }
+    // Unwrap shortest antimeridian longitude delta so trans-Pacific arcs cross
+    // the date line instead of looping across longitude 0.
+    let unwrappedDestLng = dLng;
+    if (unwrappedDestLng - oLng > 180) unwrappedDestLng -= 360;
+    else if (unwrappedDestLng - oLng < -180) unwrappedDestLng += 360;
     const rawWeight = fields.weightField ? toFiniteNumber(props[fields.weightField]) : 1;
     records.push({
       id: features[i].id !== undefined ? String(features[i].id) : `flow-${i}`,
       origin: [oLng, oLat],
-      destination: [dLng, dLat],
+      destination: [unwrappedDestLng, dLat],
       weight: Number.isFinite(rawWeight) ? rawWeight : 1,
       properties: { ...props },
     });
