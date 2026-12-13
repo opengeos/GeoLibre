@@ -715,8 +715,10 @@ describe("geoarrow-deck-layer", () => {
     );
     // The stop comes from the recovery budget, which also shows that the
     // count the valid shapes are held to zero on is a real one.
+    // The same budget the triangulator sets: 16 steps per distinct vertex.
+    const budget = Math.max(16, (ring.length - 1) * 16);
     const recovery = recoveryStepsOf(batch);
-    assert.ok(recovery > 16 * 3000, `expected the recovery budget to run out, spent ${recovery}`);
+    assert.ok(recovery > budget, `expected the recovery budget to run out, spent ${recovery}`);
   });
 
   it("carries point outline width, preserves __proto__ category, and rejects filtered or zoom-restricted layers", () => {

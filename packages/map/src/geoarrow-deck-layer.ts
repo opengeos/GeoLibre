@@ -1344,22 +1344,21 @@ export function triangulatePolygonRingsInto(
   let stop = outer;
   let relaxedPass = false;
   // Each removal, and each lap that finds no ear, refills a per-lap step
-  // budget. No lap is longer than the ring, so it only guards against a logic
-  // error looping forever. The walks between clips are not charged to any
-  // total, so valid rings are never cut short. One budget for the whole ring
-  // used to run out on bridged holes, whose long runs of reflex vertices every
-  // later lap walks past, and drop every triangle still unclipped. Those walks
-  // make such rings quadratic, as they are in earcut.
+  // budget. A lap walks at most the ring's length, so a budget of twice that
+  // only trips on a logic error looping forever. The walks between clips are
+  // not charged to any total, so valid rings are never cut short: a bridged
+  // hole leaves a long run of reflex vertices that every later lap walks
+  // past, which makes such rings quadratic, as they are in earcut.
   const lapSteps = 2 * vertexTotal + 16;
   let remainingSteps = lapSteps;
-  // Laps that clip nothing, and the relaxed pass they fall back to, are for
-  // self-intersecting or degenerate rings. A valid ring shouldn't need one,
-  // bridged holes included, and the tests fail if one of theirs does, but
-  // that isn't proven: a bridged ring is only weakly simple. On a badly
-  // tangled ring nearly every removal can cost such a lap, so those laps and
-  // the relaxed walks after them are charged to a total of 16 steps per
-  // vertex (the old whole-ring cap). Past it the rest of the ring is dropped
-  // rather than spending quadratic time on it.
+  // Laps that clip nothing, and every clip in the relaxed pass they fall
+  // back to, are for self-intersecting or degenerate rings. A valid ring
+  // shouldn't need one, bridged holes included, and the tests fail if one of
+  // theirs does, but that isn't proven: a bridged ring is only weakly simple.
+  // On a badly tangled ring nearly every removal can cost such a lap, so
+  // those laps and the relaxed-pass walks are charged to a total of 16 steps
+  // per vertex. Past it the rest of the ring is dropped rather than spending
+  // quadratic time on it.
   const recoveryBudget = Math.max(16, vertexTotal * 16);
   let recoverySteps = recoveryBudget;
   // Charges the steps since the last reset to `recoverySteps`, and says
@@ -1384,7 +1383,7 @@ export function triangulatePolygonRingsInto(
 
     const valid = useZOrder ? isValidEarHashed(ear, minX, minY, invSize) : isValidEar(ear);
     if (valid || (relaxedPass && earCross(prev, ear, next) > 0)) {
-      if (!valid && !chargeRecovery()) break;
+      if (relaxedPass && !chargeRecovery()) break;
       out.push(prev.i, ear.i, next.i);
       removeEarNode(ear);
       ear = next.next;
