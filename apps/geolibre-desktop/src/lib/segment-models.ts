@@ -30,10 +30,35 @@ export const SLIMSAM_DECODER_URL = `${HF_BASE}/onnx/prompt_encoder_mask_decoder.
 const MODEL_CACHE = "geolibre-segment-models";
 const MODEL_OPFS_BUCKET: OpfsCacheBucket = "models";
 
-/** Build a deterministic OPFS cache key for a SlimSAM ONNX model URL. */
+/** Stable 64-bit FNV-1a hex digest so distinct URLs never collide after sanitization. */
+function hashModelUrlHex(input: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < input.length; i++) {
+    const code = input.charCodeAt(i);
+    h1 = Math.imul(h1 ^ code, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (code + i), 0x85ebca6b) >>> 0;
+  }
+  return `${h1.toString(16).padStart(8, "0")}${h2.toString(16).padStart(8, "0")}`;
+}
+
+/** Build a deterministic, collision-free OPFS cache key for a SlimSAM ONNX model URL. */
 export function segmentModelOpfsKey(url: string): string {
-  const sanitized = url.replace(/[^a-zA-Z0-9._-]+/g, "_").replace(/^_+|_+$/g, "");
-  return `slimsam_${sanitized || "model.onnx"}`;
+  const sanitized = url
+    .replace(/[^a-zA-Z0-9._-]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 120);
+  return `slimsam_${sanitized || "model.onnx"}_${hashModelUrlHex(url)}`;
+}
+
+/** Clear legacy Cache API entries for SlimSAM models when the user clears the model cache. */
+export async function clearLegacySegmentModelCache(): Promise<void> {
+  if (typeof caches === "undefined") return;
+  try {
+    await caches.delete(MODEL_CACHE);
+  } catch {
+    // Non-fatal: Cache API may be unavailable or restricted.
+  }
 }
 
 export interface FetchSegmentModelOptions {
@@ -91,10 +116,15 @@ export async function fetchSegmentModel(
       if (cached) {
         const buffer = await cached.arrayBuffer();
         try {
-          await putOpfsCacheEntry(bucket, opfsKey, new Uint8Array(buffer), {
+          const stored = await putOpfsCacheEntry(bucket, opfsKey, new Uint8Array(buffer), {
             mimeType: "application/octet-stream",
             root: options?.opfsRoot,
           });
+          if (stored) {
+            // Migrate off legacy Cache API once OPFS holds the weights so clearing OPFS
+            // does not silently restore stale bytes from Cache API.
+            void cache.delete(url).catch(() => undefined);
+          }
         } catch {
           // Non-fatal OPFS backfill error.
         }
@@ -114,20 +144,27 @@ export async function fetchSegmentModel(
   const cacheClone = cache ? response.clone() : null;
   const buffer = await response.arrayBuffer();
 
+  let persistedToOpfs = false;
   try {
-    await putOpfsCacheEntry(bucket, opfsKey, new Uint8Array(buffer), {
+    const stored = await putOpfsCacheEntry(bucket, opfsKey, new Uint8Array(buffer), {
       mimeType: "application/octet-stream",
       root: options?.opfsRoot,
     });
+    persistedToOpfs = stored !== null;
   } catch (err) {
     console.debug("segment-models: OPFS cache write failed", err);
   }
 
-  if (cache && cacheClone) {
-    try {
-      await cache.put(url, cacheClone);
-    } catch (err) {
-      console.debug("segment-models: Cache API write failed", err);
+  if (cache) {
+    if (persistedToOpfs) {
+      // Remove any legacy Cache API duplicate so clearing OPFS actually deletes the model.
+      void cache.delete(url).catch(() => undefined);
+    } else if (cacheClone) {
+      try {
+        await cache.put(url, cacheClone);
+      } catch (err) {
+        console.debug("segment-models: Cache API write failed", err);
+      }
     }
   }
 

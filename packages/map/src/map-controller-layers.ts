@@ -6,6 +6,7 @@ import {
   isTransparentBasemapOverlay,
   localizeBasemapTextField,
   mapZoomStepOutputs,
+  materializeLayerGeoJson,
   resolveLayerGeoArrow,
   styleValue,
   type GeoLibreLayer,
@@ -43,6 +44,9 @@ import {
   buildGeoArrowDeckOptionsFromLayer,
   canRenderLayerWithGeoArrowDeck,
   getGeoArrowDeckOverlayHost,
+  onGeoArrowDeckOverlayHostChange,
+  releaseSharedGeoArrowDeckLayers,
+  syncSharedGeoArrowDeckLayers,
   type GeoArrowDeckLayerDescriptor,
   type GeoArrowDeckOverlayHost,
 } from "./geoarrow-deck-layer";
@@ -195,20 +199,97 @@ export class MapControllerLayers extends MapControllerStyle {
 
   private pendingNativeFilterHandler: (() => void) | null = null;
 
+  private geoArrowDeckPublished = true;
+
+  private geoArrowHostChangeDispose: (() => void) | null = null;
+
+  private readonly geoArrowStoryFadeFrames = new Map<string, number>();
+
+  private readonly geoArrowLiveStoryOpacities = new Map<string, number>();
+
+  private ensureGeoArrowHostListener(): void {
+    if (this.geoArrowHostChangeDispose) return;
+    this.geoArrowHostChangeDispose = onGeoArrowDeckOverlayHostChange(() => {
+      if (this.geoArrowDeckHost) return;
+      this.geoArrowDeckPublished = false;
+      this.resetLayerSyncCache();
+      if (this.isStyleReady() && this.map) {
+        this.syncLayers(this.syncedLayers);
+      }
+    });
+  }
+
+  protected cancelGeoArrowStoryFades(layerId?: string): void {
+    const cancelFrame =
+      typeof cancelAnimationFrame === "function" ? cancelAnimationFrame : undefined;
+    if (layerId !== undefined) {
+      const frame = this.geoArrowStoryFadeFrames.get(layerId);
+      if (frame !== undefined) {
+        cancelFrame?.(frame);
+        this.geoArrowStoryFadeFrames.delete(layerId);
+      }
+      this.geoArrowLiveStoryOpacities.delete(layerId);
+      return;
+    }
+    for (const frame of this.geoArrowStoryFadeFrames.values()) {
+      cancelFrame?.(frame);
+    }
+    this.geoArrowStoryFadeFrames.clear();
+    this.geoArrowLiveStoryOpacities.clear();
+  }
+
   /**
    * Attach (or clear with `null`) a per-controller GeoArrow deck.gl overlay host.
    * When unset, falls back to the process-wide host registered by the shared
    * deck.gl overlay bridge (`setGeoArrowDeckOverlayHost`).
    */
   setGeoArrowDeckHost(host: GeoArrowDeckOverlayHost | null): void {
-    const previousHost = this.resolveGeoArrowDeckHost();
-    if (previousHost && previousHost !== host && this.geoArrowDeckDescriptors.length > 0) {
-      previousHost.syncGeoArrowLayers([]);
+    if (
+      this.geoArrowDeckHost &&
+      this.geoArrowDeckHost !== host &&
+      this.geoArrowDeckDescriptors.length > 0
+    ) {
+      this.geoArrowDeckHost.syncGeoArrowLayers([]);
+    } else if (!this.geoArrowDeckHost && host) {
+      releaseSharedGeoArrowDeckLayers(this);
     }
     this.geoArrowDeckHost = host;
+    this.geoArrowDeckPublished = false;
     this.resetLayerSyncCache();
     if (this.isStyleReady() && this.map) {
       this.syncLayers(this.syncedLayers);
+    }
+  }
+
+  protected publishGeoArrowDeckDescriptors(
+    descriptors: readonly GeoArrowDeckLayerDescriptor[],
+  ): void {
+    this.geoArrowDeckPublished = false;
+    if (this.geoArrowDeckHost) {
+      this.geoArrowDeckHost.syncGeoArrowLayers(descriptors);
+    } else {
+      syncSharedGeoArrowDeckLayers(this, descriptors);
+    }
+    this.geoArrowDeckPublished = true;
+  }
+
+  protected clearGeoArrowDeckDescriptors(): void {
+    this.cancelGeoArrowStoryFades();
+    this.geoArrowHostChangeDispose?.();
+    this.geoArrowHostChangeDispose = null;
+    try {
+      if (this.geoArrowDeckHost) {
+        if (this.geoArrowDeckDescriptors.length > 0) {
+          this.geoArrowDeckHost.syncGeoArrowLayers([]);
+        }
+      } else {
+        releaseSharedGeoArrowDeckLayers(this);
+      }
+    } finally {
+      this.geoArrowDeckDescriptors = [];
+      this.geoArrowDeckLayerIds.clear();
+      this.geoArrowFilterMasks.clear();
+      this.geoArrowDeckPublished = true;
     }
   }
 
@@ -218,7 +299,9 @@ export class MapControllerLayers extends MapControllerStyle {
    */
   setGeoArrowFilterMask(layerId: string, mask: Uint8Array | null): void {
     if (mask) {
-      this.geoArrowFilterMasks.set(layerId, mask);
+      // Snapshot the mask bytes so callers mutating and resubmitting the same
+      // typed array always produce a distinct reference and rebuild colors.
+      this.geoArrowFilterMasks.set(layerId, mask.slice());
     } else {
       this.geoArrowFilterMasks.delete(layerId);
     }
@@ -232,8 +315,21 @@ export class MapControllerLayers extends MapControllerStyle {
     return this.geoArrowDeckDescriptors;
   }
 
+  /** True when `layerId` is currently rendered through the binary GeoArrow deck.gl host. */
+  isGeoArrowDeckLayer(layerId: string): boolean {
+    return this.geoArrowDeckLayerIds.has(layerId);
+  }
+
   protected resolveGeoArrowDeckHost(): GeoArrowDeckOverlayHost | null {
-    return this.geoArrowDeckHost ?? getGeoArrowDeckOverlayHost();
+    if (this.geoArrowDeckHost) return this.geoArrowDeckHost;
+    const shared = getGeoArrowDeckOverlayHost();
+    if (!shared) return null;
+    if (shared.getBoundMap) {
+      if (!this.map || shared.getBoundMap() !== this.map) {
+        return null;
+      }
+    }
+    return shared;
   }
 
   private refreshGeoArrowDeckDescriptors(): void {
@@ -245,7 +341,10 @@ export class MapControllerLayers extends MapControllerStyle {
       if (!layer) continue;
       const geoarrow = resolveLayerGeoArrow(layer);
       if (!geoarrow) continue;
-      const opacity = this.storyOpacities.get(layer.id) ?? layer.opacity;
+      const opacity =
+        this.geoArrowLiveStoryOpacities.get(layer.id) ??
+        this.storyOpacities.get(layer.id) ??
+        layer.opacity;
       updated.push(
         buildGeoArrowDeckLayerDescriptor(
           layer.id,
@@ -259,7 +358,7 @@ export class MapControllerLayers extends MapControllerStyle {
       );
     }
     this.geoArrowDeckDescriptors = updated;
-    host.syncGeoArrowLayers(updated);
+    this.publishGeoArrowDeckDescriptors(updated);
   }
 
   /**
@@ -301,6 +400,13 @@ export class MapControllerLayers extends MapControllerStyle {
         // A source still loading (or a URL that failed) has no usable data;
         // fall through so the export simply omits this layer's features.
       }
+    }
+    // Layers routed through the zero-copy GeoArrow deck.gl path have no
+    // MapLibre source; materialize on demand so exports (e.g. StoryMapPanel)
+    // still receive their features.
+    const syncedLayer = this.syncedLayers.find((item) => item.id === layerId);
+    if (syncedLayer && this.geoArrowDeckLayerIds.has(layerId)) {
+      return materializeLayerGeoJson(syncedLayer) ?? null;
     }
     return null;
   }
@@ -392,6 +498,35 @@ export class MapControllerLayers extends MapControllerStyle {
     const layer = this.syncedLayers.find((item) => item.id === layerId);
     if (!layer) return undefined;
     if (this.geoArrowDeckLayerIds.has(layerId)) {
+      const prevOpacity =
+        this.geoArrowLiveStoryOpacities.get(layerId) ??
+        this.geoArrowDeckDescriptors.find((d) => d.id === layerId)?.opacity ??
+        layer.opacity;
+      this.cancelGeoArrowStoryFades(layerId);
+      const effectiveDuration = durationMs ?? 0;
+      if (
+        effectiveDuration > 0 &&
+        Math.abs(clamped - prevOpacity) > 1e-4 &&
+        typeof requestAnimationFrame === "function"
+      ) {
+        const startTime = typeof performance !== "undefined" ? performance.now() : Date.now();
+        const step = () => {
+          const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+          const progress = Math.min(1, (now - startTime) / effectiveDuration);
+          const current = prevOpacity + (clamped - prevOpacity) * progress;
+          this.geoArrowLiveStoryOpacities.set(layerId, current);
+          this.refreshGeoArrowDeckDescriptors();
+          if (progress < 1) {
+            this.geoArrowStoryFadeFrames.set(layerId, requestAnimationFrame(step));
+          } else {
+            this.geoArrowStoryFadeFrames.delete(layerId);
+            this.geoArrowLiveStoryOpacities.delete(layerId);
+          }
+        };
+        this.geoArrowLiveStoryOpacities.set(layerId, prevOpacity);
+        this.geoArrowStoryFadeFrames.set(layerId, requestAnimationFrame(step));
+        return layer;
+      }
       this.refreshGeoArrowDeckDescriptors();
       return layer;
     }
@@ -486,6 +621,7 @@ export class MapControllerLayers extends MapControllerStyle {
    */
   restoreLayerStyles(): void {
     this.stopStoryCamera();
+    this.cancelGeoArrowStoryFades();
     this.storyOpacities.clear();
     this.storyPaintBases.clear();
     // Clear any opacity transitions left over from playback first, otherwise the
@@ -642,6 +778,7 @@ export class MapControllerLayers extends MapControllerStyle {
     // converge, but a map-only embed (`?maponly`) has no panels to trigger one,
     // so the wrong stack is what the viewer keeps looking at. See
     // opengeos/GeoLibre#1404.
+    this.ensureGeoArrowHostListener();
     const deckHost = this.resolveGeoArrowDeckHost();
     const hadGeoArrowDeckLayers = this.geoArrowDeckLayerIds.size > 0;
     const prevDescriptorsById = new Map(
@@ -768,11 +905,15 @@ export class MapControllerLayers extends MapControllerStyle {
       nextGeoArrowDescriptors.some((d, i) => d.id !== this.geoArrowDeckDescriptors[i]?.id);
     this.geoArrowDeckLayerIds.clear();
     for (const id of nextGeoArrowIds) this.geoArrowDeckLayerIds.add(id);
-    if (deckHost && (geoArrowDeckChanged || orderOrMembershipChanged)) {
+    if (
+      deckHost &&
+      (geoArrowDeckChanged || orderOrMembershipChanged || !this.geoArrowDeckPublished)
+    ) {
       this.geoArrowDeckDescriptors = nextGeoArrowDescriptors;
-      deckHost.syncGeoArrowLayers(nextGeoArrowDescriptors);
+      this.publishGeoArrowDeckDescriptors(nextGeoArrowDescriptors);
     } else if (!deckHost && hadGeoArrowDeckLayers) {
       this.geoArrowDeckDescriptors = [];
+      this.geoArrowDeckPublished = true;
     }
     this.layerIds = nextIds;
     this.syncedLayers = layers;

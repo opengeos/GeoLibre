@@ -856,9 +856,8 @@ describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
     assert.ok(blobHostDoc.includes("connect-src 'none'"));
     assert.ok(!blobHostDoc.includes("unsafe-inline"));
 
-    const inlineHostDoc = buildOpaqueWorkerHostSrcdoc();
-    assert.ok(inlineHostDoc.includes("worker-src blob:"));
-    assert.ok(inlineHostDoc.includes("connect-src 'none'"));
+    assert.throws(() => buildOpaqueWorkerHostSrcdoc(""), /blob:/);
+    assert.throws(() => buildOpaqueWorkerHostSrcdoc("https://evil.example/a.js"), /blob:/);
 
     // Strict guest message validation rejects malformed payloads and unknown RPC methods
     assert.equal(isValidSandboxGuestMessage({ kind: "lifecycle:ready" }), true);
@@ -1097,6 +1096,64 @@ describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
       assert.deepEqual(crashMessages, [
         { kind: "lifecycle:activate-result", ok: false, error: "worker boom" },
       ]);
+
+      // 4. Launcher stall (never sends sandbox:worker-host-ready) hits activationTimeoutMs and cleans up
+      removedFromDom = false;
+      revokedUrl = null;
+      const stallBundle: ExternalPluginBundle = {
+        archiveName: "stall-worker.zip",
+        manifest: {
+          id: "stalled-worker-plugin",
+          name: "Stalled Worker Plugin",
+          version: "1.0.0",
+          entry: "index.js",
+          runtime: "worker",
+          permissions: { capabilities: ["mapRead"] },
+        },
+        entrySource: "module.exports = { activate() {} };",
+      };
+      const stalled = createSandboxedExternalPlugin(stallBundle, "worker", {
+        activationTimeoutMs: 25,
+      });
+      await assert.rejects(async () => {
+        await stalled.plugin.activate(createFakeAppApi());
+      }, /timed out/i);
+      assert.equal(removedFromDom, true);
+      assert.equal(revokedUrl, "blob:https://geolibre.test/worker-launcher-1");
+      assert.equal(getSandboxedPluginHost("stalled-worker-plugin"), undefined);
+
+      // 5. Post-activation worker crash invokes onUnexpectedStop so PluginManager can deactivate it
+      const unexpectedStops: Array<{ pluginId: string; error?: string }> = [];
+      const activeCrashBundle: ExternalPluginBundle = {
+        archiveName: "active-crash.zip",
+        manifest: {
+          id: "active-crash-plugin",
+          name: "Active Crash Plugin",
+          version: "1.0.0",
+          entry: "index.js",
+          runtime: "worker",
+          permissions: { capabilities: ["mapRead"] },
+        },
+        entrySource: "module.exports = { activate() {} };",
+      };
+      postedToIframe.length = 0;
+      const activeCrash = createSandboxedExternalPlugin(activeCrashBundle, "worker", {
+        onUnexpectedStop(pluginId, _app, error) {
+          unexpectedStops.push({ pluginId, error });
+        },
+      });
+      const activePromise = activeCrash.plugin.activate(createFakeAppApi());
+      emitWindowMessage("null", { kind: "sandbox:worker-host-ready" });
+      const activeWorkerPort = postedToIframe[0]?.transfer?.[0] as MessagePort;
+      activeWorkerPort.start();
+      activeWorkerPort.postMessage({ kind: "lifecycle:ready" });
+      activeWorkerPort.postMessage({ kind: "lifecycle:activate-result", ok: true });
+      assert.equal(await activePromise, true);
+      emitWindowMessage("null", { kind: "sandbox:worker-error", error: "runtime crash" });
+      activeWorkerPort.close();
+      assert.equal(unexpectedStops.length, 1);
+      assert.equal(unexpectedStops[0]?.pluginId, "active-crash-plugin");
+      assert.equal(unexpectedStops[0]?.error, "runtime crash");
     } finally {
       Object.defineProperty(globalThis, "document", {
         configurable: true,

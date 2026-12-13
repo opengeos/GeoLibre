@@ -783,6 +783,22 @@ export const MapCanvas = memo(function MapCanvas({
           });
         }
 
+        // Binary GeoArrow layers rendered via the shared deck.gl overlay also
+        // bypass MapLibre style layers; pick them through the controller bridge.
+        for (const candidate of eligibleLayers) {
+          const result = controller.current?.identifyGeoArrowLayerAtPoint(candidate.id, {
+            x: event.point.x,
+            y: event.point.y,
+          });
+          if (!result) continue;
+          hits.push({
+            layer: candidate,
+            properties: result.properties,
+            feature: result.feature,
+            featureId: result.featureId,
+          });
+        }
+
         const activate = (hit: GlobalIdentifyHit) => {
           selectLayer(hit.layer.id);
           selectFeature(hit.featureId);
@@ -1241,7 +1257,39 @@ export const MapCanvas = memo(function MapCanvas({
         const content = createIdentifyPopupElement(
           layer.name,
           result.properties,
+          result.featureId ?? undefined,
+          {
+            popup: layer.popup,
+            fieldVisibility: layer.fieldVisibility,
+            feature: result.feature,
+            zoom: map.getZoom(),
+          },
+        );
+        const editRow = createIdentifyEditActionsElement(
+          layer,
           result.featureId,
+          identifyEditActionsRef.current,
+          identifyAllLabels,
+          () => removeIdentifyPopup(),
+        );
+        if (editRow) content.firstElementChild?.after(editRow);
+        showResolvedHitPopup(content, result.featureId);
+        return;
+      }
+
+      if (controller.current?.isGeoArrowDeckLayer(layer.id)) {
+        const result = controller.current.identifyGeoArrowLayerAtPoint(layer.id, {
+          x: event.point.x,
+          y: event.point.y,
+        });
+        if (!result) {
+          clearIdentifyResult();
+          return;
+        }
+        const content = createIdentifyPopupElement(
+          layer.name,
+          result.properties,
+          result.featureId ?? undefined,
           {
             popup: layer.popup,
             fieldVisibility: layer.fieldVisibility,

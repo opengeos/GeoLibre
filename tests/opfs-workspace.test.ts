@@ -20,7 +20,11 @@ import {
   fetchSegmentModel,
   segmentModelOpfsKey,
 } from "../apps/geolibre-desktop/src/lib/segment-models";
-import { createCachedCogRangeClient, setByteRangeCache } from "../packages/map/src/range-cache";
+import {
+  createCachedCogRangeClient,
+  parseHttpByteRangeHeader,
+  setByteRangeCache,
+} from "../packages/map/src/range-cache";
 import { remotePMTilesArchive } from "../packages/map/src/pmtiles-layer";
 
 /** Minimal in-memory OPFS directory mock with write-count and overlap instrumentation. */
@@ -311,8 +315,12 @@ describe("opfs-workspace", () => {
     assert.deepEqual(second, payload);
     assert.equal(networkCalls, 1);
 
-    // Verify deterministic key naming
+    // Verify deterministic, collision-free key naming
     assert.ok(segmentModelOpfsKey(SLIMSAM_DECODER_URL).startsWith("slimsam_"));
+    assert.notEqual(
+      segmentModelOpfsKey("https://example.test/a/b.onnx"),
+      segmentModelOpfsKey("https://example.test/a_b.onnx"),
+    );
 
     // Graceful fallback when OPFS is unavailable (no injected root, Node has no navigator.storage)
     const fallbackBytes = new Uint8Array(
@@ -333,8 +341,8 @@ describe("opfs-workspace", () => {
     let cogNetworkFetches = 0;
     const cogFetch: typeof fetch = (async (_url, init) => {
       cogNetworkFetches += 1;
-      const rangeHeader = (init?.headers as Record<string, string> | undefined)?.Range;
-      assert.equal(rangeHeader, "bytes=0-7");
+      const headers = new Headers(init?.headers);
+      assert.equal(headers.get("range"), "bytes=0-7");
       return new Response(cogBytes, {
         status: 206,
         headers: {
@@ -421,6 +429,112 @@ describe("opfs-workspace", () => {
     assert.ok(tilesBucket);
     assert.equal(tilesBucket.count, 2);
     assert.ok(tilesBucket.sizeBytes > 0);
+    await flushManifest({ root });
+  });
+
+  it("enforces shouldCache predicate, Cache-Control directives, abort signals, safe ranges, and TTL expiration", async () => {
+    // Reject inclusive ranges whose length exceeds Number.MAX_SAFE_INTEGER
+    assert.deepEqual(parseHttpByteRangeHeader("bytes=0-0"), { start: 0, end: 0, length: 1 });
+    assert.equal(parseHttpByteRangeHeader(`bytes=0-${Number.MAX_SAFE_INTEGER}`), null);
+
+    const root = new MemoryDirectory("root");
+    let clockMs = 1_000_000;
+    const rangeCache = createOpfsByteRangeCache({
+      root,
+      ttlMs: 60_000,
+      now: () => clockMs,
+      shouldCache: (url) => !url.includes("/earthdata-proxy/"),
+    });
+
+    // 1. shouldCache=false skips OPFS for Earthdata relay URLs in COG
+    let cogFetches = 0;
+    const cogClient = createCachedCogRangeClient(
+      "https://relay.example.test/earthdata-proxy/secure.tif",
+      {
+        cache: rangeCache,
+        fetchImpl: (async () => {
+          cogFetches += 1;
+          return new Response(new Uint8Array([9, 8, 7, 6]), {
+            status: 206,
+            headers: {
+              "content-range": "bytes 0-3/1024",
+              etag: '"sec-1"',
+            },
+          });
+        }) as typeof fetch,
+      },
+    );
+    await (await cogClient.request({ headers: { Range: "bytes=0-3" } })).getData();
+    await (await cogClient.request({ headers: { Range: "bytes=0-3" } })).getData();
+    assert.equal(cogFetches, 2, "Earthdata relay COG URL must bypass OPFS cache");
+
+    // 2. Cache-Control: no-store and private responses are never persisted to OPFS
+    let noStoreFetches = 0;
+    const noStoreClient = createCachedCogRangeClient("https://public.example.test/live.tif", {
+      cache: rangeCache,
+      fetchImpl: (async () => {
+        noStoreFetches += 1;
+        return new Response(new Uint8Array([1, 2, 3, 4]), {
+          status: 206,
+          headers: {
+            "content-range": "bytes 0-3/1024",
+            etag: '"live-v1"',
+            "cache-control": noStoreFetches === 1 ? "no-store" : "private, max-age=60",
+          },
+        });
+      }) as typeof fetch,
+    });
+    await (await noStoreClient.request({ headers: { Range: "bytes=0-3" } })).getData();
+    await (await noStoreClient.request({ headers: { Range: "bytes=0-3" } })).getData();
+    await (await noStoreClient.request({ headers: { Range: "bytes=0-3" } })).getData();
+    assert.equal(noStoreFetches, 3, "no-store and private responses must not be cached");
+
+    // 3. Aborted signal rejects immediately and never returns a cached 206
+    const ac = new AbortController();
+    ac.abort(new Error("user-aborted"));
+    await assert.rejects(
+      () => noStoreClient.request({ headers: { Range: "bytes=0-3" }, signal: ac.signal }),
+      /user-aborted/,
+    );
+
+    // 4. PMTiles respects shouldCache=false, no-store, and AbortSignal
+    const prevFetch = globalThis.fetch;
+    let pmFetches = 0;
+    try {
+      globalThis.fetch = (async () => {
+        pmFetches += 1;
+        return new Response(new Uint8Array([1, 2, 3, 4]), {
+          status: 206,
+          headers: { "content-range": "bytes 0-3/128", etag: '"pm-sec"' },
+        });
+      }) as typeof fetch;
+      setByteRangeCache(rangeCache);
+      const securePm = remotePMTilesArchive(
+        "https://relay.example.test/earthdata-proxy/private.pmtiles",
+      );
+      await securePm.source.getBytes(0, 4);
+      await securePm.source.getBytes(0, 4);
+      assert.equal(pmFetches, 2, "Earthdata relay PMTiles URL must bypass OPFS cache");
+      await assert.rejects(() => securePm.source.getBytes(0, 4, ac.signal), /user-aborted/);
+    } finally {
+      setByteRangeCache(null);
+      globalThis.fetch = prevFetch;
+    }
+
+    // 5. Cached ranges without ETag expire cleanly after ttlMs
+    await rangeCache.put(
+      "https://public.example.test/mutable.tif",
+      0,
+      4,
+      new Uint8Array([5, 6, 7, 8]).buffer,
+    );
+    const beforeExpiry = await rangeCache.get("https://public.example.test/mutable.tif", 0, 4);
+    assert.ok(beforeExpiry);
+    assert.deepEqual(new Uint8Array(beforeExpiry.data), new Uint8Array([5, 6, 7, 8]));
+
+    clockMs += 60_001;
+    const afterExpiry = await rangeCache.get("https://public.example.test/mutable.tif", 0, 4);
+    assert.equal(afterExpiry, null, "expired range entry must be evicted on read");
     await flushManifest({ root });
   });
 

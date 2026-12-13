@@ -2,9 +2,10 @@
 // The MapController layer chain is documented in map-controller.ts.
 
 import { updateGeoJsonSourceData } from "./geojson-source-data";
-import { antimeridianAwareBbox, type GeoLibreLayer } from "@geolibre/core";
+import { antimeridianAwareBbox, resolveLayerGeoArrow, type GeoLibreLayer } from "@geolibre/core";
 import type { Feature, FeatureCollection, Geometry } from "geojson";
 import * as maplibregl from "maplibre-gl";
+import { resolveGeoArrowPickedFeature } from "./geoarrow-deck-layer";
 import {
   highlightCircleLayerId,
   highlightFillLayerId,
@@ -116,6 +117,18 @@ export class MapControllerHighlight extends MapControllerLayers {
       geometry: Geometry | null;
     }> = [];
     for (const layer of targets) {
+      if (this.isGeoArrowDeckLayer(layer.id)) {
+        const hit = this.identifyGeoArrowLayerAtPoint(layer.id, { x: point.x, y: point.y });
+        if (hit) {
+          results.push({
+            layerId: layer.id,
+            featureId: hit.featureId,
+            properties: hit.properties,
+            geometry: hit.feature.geometry ?? null,
+          });
+        }
+        continue;
+      }
       const styleIds = this.getNativeLayerIds(layer);
       if (styleIds.length === 0) continue;
       const features = this.map.queryRenderedFeatures(point, {
@@ -131,6 +144,37 @@ export class MapControllerHighlight extends MapControllerLayers {
       }
     }
     return results;
+  }
+
+  /**
+   * Pick a feature on a binary GeoArrow deck.gl layer at screen `point` and
+   * resolve its properties, feature id, and geometry directly from the batch.
+   */
+  identifyGeoArrowLayerAtPoint(
+    layerId: string,
+    point: { x: number; y: number },
+  ): {
+    featureId: string | null;
+    properties: Record<string, unknown>;
+    feature: Feature;
+  } | null {
+    if (!this.isGeoArrowDeckLayer(layerId)) return null;
+    const host = this.resolveGeoArrowDeckHost();
+    const pickedIndex = host?.pickGeoArrowFeature?.(layerId, point) ?? null;
+    if (pickedIndex === null) return null;
+    const layer = this.syncedLayers.find((item) => item.id === layerId);
+    if (!layer) return null;
+    const batch = resolveLayerGeoArrow(layer);
+    if (!batch) return null;
+    const resolved = resolveGeoArrowPickedFeature(batch, pickedIndex);
+    if (!resolved) return null;
+    const featureId =
+      resolved.feature.id != null ? String(resolved.feature.id) : String(resolved.featureIndex);
+    return {
+      featureId,
+      properties: (resolved.feature.properties ?? {}) as Record<string, unknown>,
+      feature: resolved.feature,
+    };
   }
 
   highlightFeature(

@@ -7,18 +7,22 @@ import {
   registerVectorDataset,
   type GeoLibreLayer,
 } from "@geolibre/core";
-import * as deckLayers from "@deck.gl/layers";
+import { GeoJsonLayer, PathLayer, ScatterplotLayer } from "@deck.gl/layers";
 import {
   buildGeoArrowBinaryData,
   buildGeoArrowDeckLayerDescriptor,
+  buildGeoArrowDeckOptionsFromLayer,
   canRenderLayerWithGeoArrowDeck,
   evaluateGeoArrowBrushMask,
   parseCssColorRgba,
+  setGeoArrowDeckOverlayHost,
   type GeoArrowDeckLayerDescriptor,
   type GeoArrowDeckOverlayHost,
 } from "../packages/map/src/geoarrow-deck-layer";
 import { MapController } from "../packages/map/src/map-controller";
 import { instantiateGeoArrowDeckLayer } from "../packages/plugins/src/plugins/shared-deck-overlay";
+
+const deckLayers = { GeoJsonLayer, PathLayer, ScatterplotLayer };
 
 function triangleAreaSum(coords: Float64Array, dim: 2 | 3, triangles: Uint32Array): number {
   let area = 0;
@@ -321,10 +325,48 @@ describe("geoarrow-deck-layer", () => {
     );
     assert.ok(Math.abs(totalArea - 1.64) < 1e-9, `Expected area ~1.64, got ${totalArea}`);
 
-    // Real @deck.gl/layers GeoJsonLayer accepts the binary descriptor cleanly!
-    const liveLayer = instantiateGeoArrowDeckLayer({ layers: deckLayers }, descriptor);
+    // Real @deck.gl/layers GeoJsonLayer binary update produces SolidPolygonLayer (with triangles)
+    // and PathLayer (with ring startIndices) sublayers!
+    const liveLayer = instantiateGeoArrowDeckLayer(
+      { layers: deckLayers },
+      descriptor,
+    ) as unknown as {
+      id: string;
+      props: Record<string, unknown>;
+      state: Record<string, unknown>;
+      updateState(params: Record<string, unknown>): void;
+      renderLayers(): unknown[];
+    };
     assert.equal(liveLayer.id, "polys");
     assert.equal(liveLayer instanceof deckLayers.GeoJsonLayer, true);
+    liveLayer.state = { layerProps: {}, features: {} };
+    liveLayer.updateState({
+      props: liveLayer.props,
+      oldProps: {},
+      changeFlags: {
+        dataChanged: true,
+        propsChanged: true,
+        updateTriggersChanged: false,
+        somethingChanged: true,
+      },
+    });
+    const sublayers = liveLayer
+      .renderLayers()
+      .flat()
+      .filter(
+        (
+          s,
+        ): s is {
+          id: string;
+          props: { data?: { startIndices?: Uint32Array; attributes?: { indices?: Uint32Array } } };
+        } => Boolean(s),
+      );
+    const fillSub = sublayers.find((s) => s.id.endsWith("-polygons-fill"));
+    const strokeSub = sublayers.find((s) => s.id.endsWith("-polygons-stroke"));
+    assert.ok(fillSub, "expected SolidPolygonLayer fill sublayer");
+    assert.ok(strokeSub, "expected PathLayer outline sublayer");
+    assert.equal(fillSub.props.data?.attributes?.indices, descriptor.data.triangles);
+    assert.deepEqual([...(strokeSub.props.data?.startIndices ?? [])], [0, 5, 10, 15]);
     assert.equal(buildGeoArrowBinaryData(batch).kind, "polygons");
   });
 
@@ -404,7 +446,158 @@ describe("geoarrow-deck-layer", () => {
     assert.equal(liveLayer instanceof deckLayers.GeoJsonLayer, true);
   });
 
-  it("wires binary GeoArrow layers through MapController without GeoJSON materialization", () => {
+  it("caches polygon triangulation per batch and triangulates >=80-vertex concave rings with Z-order indexing", () => {
+    // 100-vertex star-shaped concave polygon (50 outer peaks R=10, 50 inner valleys r=5)
+    const numSpikes = 50;
+    const starRing: Array<[number, number]> = [];
+    for (let i = 0; i < numSpikes * 2; i += 1) {
+      const angle = (i * Math.PI) / numSpikes;
+      const radius = i % 2 === 0 ? 10 : 5;
+      starRing.push([Math.cos(angle) * radius, Math.sin(angle) * radius]);
+    }
+    starRing.push([starRing[0][0], starRing[0][1]]);
+
+    // Compute exact shoelace area of the star polygon
+    let expectedStarArea = 0;
+    for (let i = 0; i < starRing.length - 1; i += 1) {
+      const [x1, y1] = starRing[i];
+      const [x2, y2] = starRing[i + 1];
+      expectedStarArea += x1 * y2 - x2 * y1;
+    }
+    expectedStarArea = Math.abs(expectedStarArea) * 0.5;
+
+    const batch = featureCollectionToGeoArrow(
+      {
+        type: "FeatureCollection",
+        features: [
+          {
+            type: "Feature",
+            geometry: { type: "Polygon", coordinates: [starRing] },
+            properties: { score: 10 },
+          },
+          // Degenerate collinear polygon (area 0) must not emit zero-area fan triangles
+          {
+            type: "Feature",
+            geometry: {
+              type: "Polygon",
+              coordinates: [
+                [
+                  [0, 0],
+                  [1, 0],
+                  [2, 0],
+                  [3, 0],
+                  [0, 0],
+                ],
+              ],
+            },
+            properties: { score: 20 },
+          },
+        ],
+      },
+      { columnar: true },
+    );
+    assert.ok(batch);
+
+    const desc1 = buildGeoArrowDeckLayerDescriptor("star", batch, {
+      opacity: 1,
+      style: { fillColor: "#2563eb" },
+    });
+    const desc2 = buildGeoArrowDeckLayerDescriptor("star", batch, {
+      opacity: 0.4,
+      filterMask: new Uint8Array([1, 0]),
+      style: { fillColor: "#ef4444" },
+    });
+    assert.equal(desc1.data.kind, "polygons");
+    assert.equal(desc2.data.kind, "polygons");
+
+    // WeakMap topology cache reuses the exact same triangles buffer across style/mask updates
+    assert.equal(desc1.data.triangles, desc2.data.triangles);
+    assert.equal(desc1.data.polygons.triangles.value, desc2.data.polygons.triangles.value);
+
+    const totalArea = triangleAreaSum(
+      batch.coordinates,
+      batch.coordDimensions,
+      desc1.data.triangles,
+    );
+    assert.ok(
+      Math.abs(totalArea - expectedStarArea) < 1e-6,
+      `Expected star area ${expectedStarArea}, got ${totalArea}`,
+    );
+  });
+
+  it("carries point outline width, preserves __proto__ category, and rejects filtered or zoom-restricted layers", () => {
+    const batch = featureCollectionToGeoArrow(
+      {
+        type: "FeatureCollection",
+        features: [
+          {
+            type: "Feature",
+            geometry: { type: "Point", coordinates: [0, 0] },
+            properties: { kind: "__proto__" },
+          },
+        ],
+      },
+      { columnar: true },
+    );
+    assert.ok(batch);
+
+    const pointDesc = buildGeoArrowDeckLayerDescriptor("pts", batch, {
+      style: { strokeWidth: 4, strokeOpacity: 1 },
+    });
+    assert.equal(pointDesc.layerType, "ScatterplotLayer");
+    assert.equal(pointDesc.getLineWidth, 4);
+    assert.equal(pointDesc.lineWidthUnits, "pixels");
+
+    const baseLayer: GeoLibreLayer = {
+      id: "pts-layer",
+      name: "Points",
+      type: "geojson",
+      source: {},
+      visible: true,
+      opacity: 1,
+      style: {
+        ...DEFAULT_LAYER_STYLE,
+        vectorStyleMode: "categorized",
+        vectorStyleProperty: "kind",
+        vectorStyleStops: [{ value: "__proto__", color: "#00ff00" }],
+      },
+      metadata: { geoarrowDeck: true },
+      geoarrow: batch,
+    };
+    const protoDesc = buildGeoArrowDeckLayerDescriptor(
+      "pts-layer",
+      batch,
+      buildGeoArrowDeckOptionsFromLayer(baseLayer),
+    );
+    assert.equal(protoDesc.data.kind, "points");
+    assert.equal(protoDesc.data.attributes.getFillColor.value[1], 255);
+
+    // Active filters and restricted zoom range must decline the deck path even with geoarrowDeck: true
+    assert.equal(canRenderLayerWithGeoArrowDeck(baseLayer, batch), true);
+    assert.equal(
+      canRenderLayerWithGeoArrowDeck(
+        { ...baseLayer, filterExpression: ["==", "kind", "a"] },
+        batch,
+      ),
+      false,
+    );
+    assert.equal(
+      canRenderLayerWithGeoArrowDeck(
+        { ...baseLayer, style: { ...baseLayer.style, minZoom: 6 } },
+        batch,
+      ),
+      false,
+    );
+    assert.equal(
+      canRenderLayerWithGeoArrowDeck(
+        { ...baseLayer, style: { ...baseLayer.style, maxZoom: 12 } },
+        batch,
+      ),
+      false,
+    );
+  });
+
+  it("wires binary GeoArrow layers through MapController without GeoJSON materialization", async () => {
     clearVectorDatasets();
     const batch = featureCollectionToGeoArrow(
       {
@@ -485,6 +678,11 @@ describe("geoarrow-deck-layer", () => {
     controller.syncLayers([baseLayer]);
     assert.equal(sources.size, 0, "should not materialize GeoJSON into MapLibre sources");
     assert.equal(controller.getGeoArrowDeckDescriptors().length, 1);
+    // On-demand GeoJSON read (e.g. StoryMapPanel export) still materializes from the GeoArrow batch
+    const exportedFc = await controller.getLayerGeoJson("geoarrow-layer-1");
+    assert.ok(exportedFc);
+    assert.equal(exportedFc.type, "FeatureCollection");
+    assert.equal(exportedFc.features.length, 2);
     const first = controller.getGeoArrowDeckDescriptors()[0];
     assert.equal(first.id, "geoarrow-layer-1");
     assert.equal(first.layerType, "GeoJsonLayer");
@@ -511,6 +709,30 @@ describe("geoarrow-deck-layer", () => {
     // Feature 0 vertices (0..4) filtered out -> alpha 0; Feature 1 vertices (5..9) visible -> alpha > 0
     assert.equal(filteredDesc.data.polygons.attributes.getFillColor.value[3], 0);
     assert.ok(filteredDesc.data.polygons.attributes.getFillColor.value[5 * 4 + 3] > 0);
+    // Mutating and resubmitting the same Uint8Array invalidates the cached descriptor!
+    mask[0] = 1;
+    mask[1] = 0;
+    controller.setGeoArrowFilterMask("geoarrow-layer-1", mask);
+    const updatedMaskDesc = controller.getGeoArrowDeckDescriptors()[0];
+    assert.equal(updatedMaskDesc.data.kind, "polygons");
+    assert.ok(updatedMaskDesc.data.polygons.attributes.getFillColor.value[3] > 0);
+    assert.equal(updatedMaskDesc.data.polygons.attributes.getFillColor.value[5 * 4 + 3], 0);
+    controller.setGeoArrowFilterMask("geoarrow-layer-1", null);
+
+    // 3b. GeoArrow Identify resolves picked deck.gl primitive index back to source feature properties
+    const pickableHost: GeoArrowDeckOverlayHost = {
+      syncGeoArrowLayers(descriptors) {
+        syncedSnapshots.push(descriptors);
+      },
+      pickGeoArrowFeature(layerId) {
+        return layerId === "geoarrow-layer-1" ? 1 : null;
+      },
+    };
+    controller.setGeoArrowDeckHost(pickableHost);
+    const picked = controller.identifyGeoArrowLayerAtPoint("geoarrow-layer-1", { x: 10, y: 10 });
+    assert.ok(picked);
+    assert.equal(picked.properties.score, 90);
+    controller.setGeoArrowDeckHost(deckHost);
 
     // 4. Story opacity fade updates GeoArrow deck descriptor and restores cleanly
     controller.setStoryLayerOpacity("geoarrow-layer-1", 0.25);
@@ -529,6 +751,60 @@ describe("geoarrow-deck-layer", () => {
     controller.destroy();
     assert.equal(controller.getGeoArrowDeckDescriptors().length, 0);
     assert.equal(syncedSnapshots.at(-1)?.length, 0);
+
+    // 7. Bound-map scoping keeps secondary panes native & throwing host does not break destroy()
+    const sharedSnapshots: Array<readonly GeoArrowDeckLayerDescriptor[]> = [];
+    const primaryFake = createFakeMapForController();
+    const secondaryFake = createFakeMapForController();
+    const sharedHost: GeoArrowDeckOverlayHost = {
+      getBoundMap: () => primaryFake.map,
+      syncGeoArrowLayers(descriptors) {
+        sharedSnapshots.push(descriptors);
+      },
+    };
+    setGeoArrowDeckOverlayHost(sharedHost);
+    try {
+      const c1 = new MapController();
+      const c2 = new MapController();
+      (c1 as unknown as { map: unknown; styleReady: boolean }).map = primaryFake.map;
+      (c1 as unknown as { map: unknown; styleReady: boolean }).styleReady = true;
+      (c2 as unknown as { map: unknown; styleReady: boolean }).map = secondaryFake.map;
+      (c2 as unknown as { map: unknown; styleReady: boolean }).styleReady = true;
+
+      c1.syncLayers([visibleLayer]);
+      assert.equal(sharedSnapshots.at(-1)?.length, 1);
+
+      // c2 has a different map instance -> does not bind the primary shared host and
+      // destroying c2 must NOT clear c1's layers from the shared singleton host.
+      c2.destroy();
+      assert.equal(sharedSnapshots.at(-1)?.length, 1);
+
+      // Destroying the active owner (c1) releases and clears the shared singleton host.
+      c1.destroy();
+      assert.equal(sharedSnapshots.at(-1)?.length, 0);
+    } finally {
+      setGeoArrowDeckOverlayHost(null);
+    }
+
+    // 8. Throwing custom host during destroy() still completes map.remove()
+    let mapRemoved = false;
+    const throwingMap = createFakeMapForController();
+    throwingMap.map.remove = () => {
+      mapRemoved = true;
+    };
+    const cThrow = new MapController();
+    (cThrow as unknown as { map: unknown; styleReady: boolean }).map = throwingMap.map;
+    (cThrow as unknown as { map: unknown; styleReady: boolean }).styleReady = true;
+    let shouldThrow = false;
+    cThrow.setGeoArrowDeckHost({
+      syncGeoArrowLayers() {
+        if (shouldThrow) throw new Error("host boom");
+      },
+    });
+    cThrow.syncLayers([visibleLayer]);
+    shouldThrow = true;
+    cThrow.destroy();
+    assert.equal(mapRemoved, true);
     clearVectorDatasets();
   });
 });

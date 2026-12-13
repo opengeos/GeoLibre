@@ -658,14 +658,16 @@ window.parent.postMessage({ kind: "sandbox:worker-host-ready" }, "*");
  * Worker created inside it inherits an opaque origin and cannot access host
  * cookies, localStorage, IndexedDB, or DOM.
  */
-export function buildOpaqueWorkerHostSrcdoc(launcherBlobUrl?: string): string {
-  if (launcherBlobUrl) {
-    const escapedUrl = launcherBlobUrl
-      .replace(/&/g, "&amp;")
-      .replace(/"/g, "&quot;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;");
-    return `<!DOCTYPE html>
+export function buildOpaqueWorkerHostSrcdoc(launcherBlobUrl: string): string {
+  if (typeof launcherBlobUrl !== "string" || !launcherBlobUrl.startsWith("blob:")) {
+    throw new Error("Opaque worker host requires a blob: launcher URL.");
+  }
+  const escapedUrl = launcherBlobUrl
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+  return `<!DOCTYPE html>
 <html>
 <head>
   <meta charset="utf-8" />
@@ -673,18 +675,6 @@ export function buildOpaqueWorkerHostSrcdoc(launcherBlobUrl?: string): string {
 </head>
 <body>
   <script src="${escapedUrl}"></script>
-</body>
-</html>`;
-  }
-  const safeScript = buildOpaqueWorkerLauncherScript().replace(/<\/script/gi, "<\\/script");
-  return `<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="utf-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; worker-src blob:; connect-src 'none'; img-src 'none'; style-src 'none'; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none';" />
-</head>
-<body>
-  <script>${safeScript}</script>
 </body>
 </html>`;
 }
@@ -957,6 +947,12 @@ export interface SandboxedPluginHostOptions {
   ) => SandboxTransport;
   readonly fetchImpl?: typeof fetch;
   readonly onUiRender?: (pluginId: string, tree: DeclarativeUiNode) => void;
+  /**
+   * Invoked when a sandboxed worker/iframe crashes or terminates unexpectedly
+   * AFTER activation already succeeded, so `PluginManager` can deactivate it
+   * and allow a subsequent activation to restart the worker cleanly.
+   */
+  readonly onUnexpectedStop?: (pluginId: string, app: GeoLibreAppAPI, error?: string) => void;
   readonly activationTimeoutMs?: number;
 }
 
@@ -1326,13 +1322,19 @@ export class SandboxedPluginHost {
     }
     transport.onTerminate?.(() => {
       if (this.transport !== transport) return;
+      const wasActive = this.activationOutcome?.ok === true;
+      const activeApp = this.appApi;
+      const errorText = `Sandboxed plugin "${this.manifest.id}" terminated unexpectedly.`;
       if (this.activationOutcome === null) {
         this.activationOutcome = {
           ok: false,
-          error: `Sandboxed plugin "${this.manifest.id}" terminated unexpectedly.`,
+          error: errorText,
         };
       }
       this.stop();
+      if (wasActive && activeApp) {
+        this.options.onUnexpectedStop?.(this.manifest.id, activeApp, errorText);
+      }
     });
     transport.onMessage((msg) => {
       if (this.transport !== transport) return;
@@ -1345,12 +1347,17 @@ export class SandboxedPluginHost {
         return;
       }
       if (msg.kind === "lifecycle:activate-result") {
+        const wasActive = this.activationOutcome?.ok === true;
+        const activeApp = this.appApi;
         this.activationOutcome = {
           ok: msg.ok,
           ...(msg.error ? { error: msg.error } : {}),
         };
         if (!msg.ok) {
           this.stop();
+          if (wasActive && activeApp) {
+            this.options.onUnexpectedStop?.(this.manifest.id, activeApp, msg.error);
+          }
         }
         this.resolveActivationWaiters(msg.ok);
         return;

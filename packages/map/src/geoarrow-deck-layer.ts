@@ -10,6 +10,7 @@
 
 import {
   getGeoArrowColumnValue,
+  getGeoArrowFeature,
   isColumnValueValid,
   styleValue,
   type GeoArrowBatch,
@@ -17,6 +18,7 @@ import {
   type GeoLibreLayer,
   type LayerStyle,
 } from "@geolibre/core";
+import type { Feature } from "geojson";
 
 /** Four-channel `[r, g, b, a]` color tuple in 0..255 range. */
 export type RgbaTuple = readonly [number, number, number, number];
@@ -199,6 +201,7 @@ export interface GeoArrowDeckLayerDescriptor {
   readonly positionFormat: "XY" | "XYZ";
   readonly beforeId?: string;
   readonly radiusUnits?: "pixels";
+  readonly getLineWidth?: number;
   readonly widthUnits?: "pixels" | "meters";
   readonly lineWidthUnits?: "pixels" | "meters";
   readonly _pathType?: "open";
@@ -211,6 +214,10 @@ export interface GeoArrowDeckLayerDescriptor {
  */
 export interface GeoArrowDeckOverlayHost {
   syncGeoArrowLayers(descriptors: readonly GeoArrowDeckLayerDescriptor[]): void;
+  /** Optional map instance that this shared host is bound to, so secondary map panes stay native. */
+  getBoundMap?(): unknown;
+  /** Optional deck.gl picking hook returning the picked primitive/feature index at `point`. */
+  pickGeoArrowFeature?(layerId: string, point: { x: number; y: number }): number | null;
 }
 
 const DEFAULT_FILL: RgbaTuple = [59, 130, 246, 204];
@@ -558,11 +565,16 @@ function resolveFeatureColors(
   return out;
 }
 
+const cachedVertexFeatureIndices = new WeakMap<GeoArrowBatch, Uint32Array>();
+
 function buildVertexFeatureIndices(batch: GeoArrowBatch): Uint32Array {
+  const cached = cachedVertexFeatureIndices.get(batch);
+  if (cached) return cached;
   const vertexCount = Math.floor(batch.coordinates.length / batch.coordDimensions);
   const out = new Uint32Array(vertexCount);
   if (batch.geometryType === "Point") {
     for (let i = 0; i < vertexCount; i++) out[i] = i;
+    cachedVertexFeatureIndices.set(batch, out);
     return out;
   }
   for (let f = 0; f < batch.featureCount; f++) {
@@ -571,7 +583,60 @@ function buildVertexFeatureIndices(batch: GeoArrowBatch): Uint32Array {
       out[v] = f;
     }
   }
+  cachedVertexFeatureIndices.set(batch, out);
   return out;
+}
+
+interface CachedPolygonTopology {
+  readonly polygonCount: number;
+  readonly startIndices: Uint32Array;
+  readonly ringIndices: Uint32Array;
+  readonly triangles: Uint32Array;
+}
+
+const cachedPolygonTopologies = new WeakMap<GeoArrowBatch, CachedPolygonTopology>();
+
+function getOrBuildPolygonTopology(batch: GeoArrowBatch): CachedPolygonTopology {
+  const cached = cachedPolygonTopologies.get(batch);
+  if (cached) return cached;
+
+  const dim = batch.coordDimensions;
+  const vertexCount = Math.floor(batch.coordinates.length / dim);
+  const ringOffsets = batch.ringOffsets ?? new Int32Array([0]);
+  const ringIndices = new Uint32Array(ringOffsets.length);
+  for (let i = 0; i < ringOffsets.length; i++) ringIndices[i] = ringOffsets[i];
+
+  const geomOffsets = batch.geomOffsets ?? new Int32Array([0]);
+  const polygonCount = Math.max(0, geomOffsets.length - 1);
+  const startIndices = new Uint32Array(polygonCount + 1);
+  const triangleList: number[] = [];
+
+  for (let p = 0; p < polygonCount; p++) {
+    const ringStart = geomOffsets[p];
+    const ringEnd = geomOffsets[p + 1];
+    startIndices[p] = ringStart < ringIndices.length ? ringIndices[ringStart] : vertexCount;
+    if (ringEnd > ringStart && ringEnd <= ringIndices.length) {
+      triangulatePolygonRingsInto(
+        batch.coordinates,
+        dim,
+        ringIndices,
+        ringStart,
+        ringEnd,
+        triangleList,
+      );
+    }
+  }
+  const lastRing = geomOffsets[polygonCount] ?? 0;
+  startIndices[polygonCount] = lastRing < ringIndices.length ? ringIndices[lastRing] : vertexCount;
+
+  const topology: CachedPolygonTopology = {
+    polygonCount,
+    startIndices,
+    ringIndices,
+    triangles: new Uint32Array(triangleList),
+  };
+  cachedPolygonTopologies.set(batch, topology);
+  return topology;
 }
 
 function expandFeatureColorsToVertices(
@@ -679,37 +744,10 @@ export function buildGeoArrowBinaryData(
   }
 
   // Polygon / MultiPolygon: build a deck.gl BinaryFeatureCollection with
-  // pre-triangulated indices (handling outer + interior hole rings) so
+  // cached pre-triangulated indices (handling outer + interior hole rings) so
   // GeoJsonLayer renders fills via SolidPolygonLayer and strokes via PathLayer
-  // with zero coordinate copying.
-  const ringOffsets = batch.ringOffsets ?? new Int32Array([0]);
-  const ringIndices = new Uint32Array(ringOffsets.length);
-  for (let i = 0; i < ringOffsets.length; i++) ringIndices[i] = ringOffsets[i];
-
-  const geomOffsets = batch.geomOffsets ?? new Int32Array([0]);
-  const polygonCount = Math.max(0, geomOffsets.length - 1);
-  const startIndices = new Uint32Array(polygonCount + 1);
-  const triangleList: number[] = [];
-
-  for (let p = 0; p < polygonCount; p++) {
-    const ringStart = geomOffsets[p];
-    const ringEnd = geomOffsets[p + 1];
-    startIndices[p] = ringStart < ringIndices.length ? ringIndices[ringStart] : vertexCount;
-    if (ringEnd > ringStart && ringEnd <= ringIndices.length) {
-      triangulatePolygonRingsInto(
-        batch.coordinates,
-        dim,
-        ringIndices,
-        ringStart,
-        ringEnd,
-        triangleList,
-      );
-    }
-  }
-  const lastRing = geomOffsets[polygonCount] ?? 0;
-  startIndices[polygonCount] = lastRing < ringIndices.length ? ringIndices[lastRing] : vertexCount;
-
-  const triangles = new Uint32Array(triangleList);
+  // with zero coordinate copying and without re-triangulating on style/filter updates.
+  const { polygonCount, startIndices, ringIndices, triangles } = getOrBuildPolygonTopology(batch);
   const polygonLineWidth = typeof style.strokeWidth === "number" ? style.strokeWidth : 1;
   const polygonLineWidths = new Float32Array(vertexCount);
   polygonLineWidths.fill(polygonLineWidth);
@@ -770,6 +808,82 @@ interface EarNode {
   y: number;
   prev: EarNode;
   next: EarNode;
+  z: number;
+  prevZ: EarNode | null;
+  nextZ: EarNode | null;
+}
+
+const Z_ORDER_THRESHOLD = 80;
+
+function zOrder(x: number, y: number, minX: number, minY: number, invSize: number): number {
+  let xi = Math.max(0, Math.min(32767, ((x - minX) * invSize) | 0));
+  let yi = Math.max(0, Math.min(32767, ((y - minY) * invSize) | 0));
+  xi = (xi | (xi << 8)) & 0x00ff00ff;
+  xi = (xi | (xi << 4)) & 0x0f0f0f0f;
+  xi = (xi | (xi << 2)) & 0x33333333;
+  xi = (xi | (xi << 1)) & 0x55555555;
+  yi = (yi | (yi << 8)) & 0x00ff00ff;
+  yi = (yi | (yi << 4)) & 0x0f0f0f0f;
+  yi = (yi | (yi << 2)) & 0x33333333;
+  yi = (yi | (yi << 1)) & 0x55555555;
+  return xi | (yi << 1);
+}
+
+function sortLinkedZ(list: EarNode | null): EarNode | null {
+  let head = list;
+  let inSize = 1;
+  while (head) {
+    let p: EarNode | null = head;
+    head = null;
+    let tail: EarNode | null = null;
+    let numMerges = 0;
+
+    while (p) {
+      numMerges += 1;
+      let q: EarNode | null = p;
+      let pSize = 0;
+      for (let i = 0; i < inSize; i++) {
+        pSize += 1;
+        q = q.nextZ;
+        if (!q) break;
+      }
+      let qSize = inSize;
+      while (pSize > 0 || (qSize > 0 && q)) {
+        let e: EarNode;
+        if (pSize !== 0 && (qSize === 0 || !q || p!.z <= q.z)) {
+          e = p!;
+          p = p!.nextZ;
+          pSize -= 1;
+        } else {
+          e = q!;
+          q = q!.nextZ;
+          qSize -= 1;
+        }
+        if (tail) tail.nextZ = e;
+        else head = e;
+        e.prevZ = tail;
+        tail = e;
+      }
+      p = q;
+    }
+    if (tail) tail.nextZ = null;
+    inSize *= 2;
+    if (numMerges <= 1) break;
+  }
+  return head;
+}
+
+function indexCurve(start: EarNode, minX: number, minY: number, invSize: number): void {
+  let p = start;
+  do {
+    if (p.z === 0) p.z = zOrder(p.x, p.y, minX, minY, invSize);
+    p.prevZ = p.prev;
+    p.nextZ = p.next;
+    p = p.next;
+  } while (p !== start);
+  p.prevZ!.nextZ = null;
+  p.prevZ = null;
+  sortLinkedZ(p);
 }
 
 function earCross(a: EarNode, b: EarNode, c: EarNode): number {
@@ -824,7 +938,7 @@ function buildRingLinkedList(
     const y = coords[v * dim + 1];
     if (!Number.isFinite(x) || !Number.isFinite(y)) return;
     if (last && last.x === x && last.y === y) return;
-    const node = { i: v, x, y } as EarNode;
+    const node = { i: v, x, y, z: 0, prevZ: null, nextZ: null } as unknown as EarNode;
     if (!head) {
       node.prev = node;
       node.next = node;
@@ -854,6 +968,10 @@ function buildRingLinkedList(
 function removeEarNode(node: EarNode): void {
   node.prev.next = node.next;
   node.next.prev = node.prev;
+  if (node.prevZ) node.prevZ.nextZ = node.nextZ;
+  if (node.nextZ) node.nextZ.prevZ = node.prevZ;
+  node.prevZ = null;
+  node.nextZ = null;
 }
 
 function filterCollinearNodes(start: EarNode | null): EarNode | null {
@@ -926,9 +1044,13 @@ function findHoleBridge(hole: EarNode, outerNode: EarNode): EarNode | null {
       p.x >= mx &&
       hx !== p.x &&
       pointInCcwTriangle(
-        hy < my ? hole : { i: -1, x: qx, y: hy, prev: hole, next: hole },
+        hy < my
+          ? hole
+          : { i: -1, x: qx, y: hy, prev: hole, next: hole, z: 0, prevZ: null, nextZ: null },
         bridge,
-        hy < my ? { i: -1, x: qx, y: hy, prev: hole, next: hole } : hole,
+        hy < my
+          ? { i: -1, x: qx, y: hy, prev: hole, next: hole, z: 0, prevZ: null, nextZ: null }
+          : hole,
         p,
       )
     ) {
@@ -957,6 +1079,9 @@ function spliceHoleBridge(outer: EarNode, hole: EarNode): EarNode {
     y: outer.y,
     prev: outer,
     next: outer.next,
+    z: 0,
+    prevZ: null,
+    nextZ: null,
   };
   const holeCopy: EarNode = {
     i: hole.i,
@@ -964,6 +1089,9 @@ function spliceHoleBridge(outer: EarNode, hole: EarNode): EarNode {
     y: hole.y,
     prev: hole.prev,
     next: outerCopy,
+    z: 0,
+    prevZ: null,
+    nextZ: null,
   };
   outerCopy.prev = holeCopy;
   outer.next.prev = outerCopy;
@@ -971,6 +1099,78 @@ function spliceHoleBridge(outer: EarNode, hole: EarNode): EarNode {
   outer.next = hole;
   hole.prev = outer;
   return outer;
+}
+
+function isValidEarHashed(ear: EarNode, minX: number, minY: number, invSize: number): boolean {
+  const a = ear.prev;
+  const b = ear;
+  const c = ear.next;
+  if (earCross(a, b, c) <= 0) return false;
+
+  const minTX = Math.min(a.x, b.x, c.x);
+  const minTY = Math.min(a.y, b.y, c.y);
+  const maxTX = Math.max(a.x, b.x, c.x);
+  const maxTY = Math.max(a.y, b.y, c.y);
+  const minZ = zOrder(minTX, minTY, minX, minY, invSize);
+  const maxZ = zOrder(maxTX, maxTY, minX, minY, invSize);
+
+  let p = ear.prevZ;
+  let n = ear.nextZ;
+  while (p && p.z >= minZ && n && n.z <= maxZ) {
+    if (
+      p !== a &&
+      p !== c &&
+      !earPointsEqual(p, a) &&
+      !earPointsEqual(p, b) &&
+      !earPointsEqual(p, c) &&
+      pointInCcwTriangle(a, b, c, p) &&
+      earCross(p.prev, p, p.next) <= 0
+    ) {
+      return false;
+    }
+    p = p.prevZ;
+    if (
+      n !== a &&
+      n !== c &&
+      !earPointsEqual(n, a) &&
+      !earPointsEqual(n, b) &&
+      !earPointsEqual(n, c) &&
+      pointInCcwTriangle(a, b, c, n) &&
+      earCross(n.prev, n, n.next) <= 0
+    ) {
+      return false;
+    }
+    n = n.nextZ;
+  }
+  while (p && p.z >= minZ) {
+    if (
+      p !== a &&
+      p !== c &&
+      !earPointsEqual(p, a) &&
+      !earPointsEqual(p, b) &&
+      !earPointsEqual(p, c) &&
+      pointInCcwTriangle(a, b, c, p) &&
+      earCross(p.prev, p, p.next) <= 0
+    ) {
+      return false;
+    }
+    p = p.prevZ;
+  }
+  while (n && n.z <= maxZ) {
+    if (
+      n !== a &&
+      n !== c &&
+      !earPointsEqual(n, a) &&
+      !earPointsEqual(n, b) &&
+      !earPointsEqual(n, c) &&
+      pointInCcwTriangle(a, b, c, n) &&
+      earCross(n.prev, n, n.next) <= 0
+    ) {
+      return false;
+    }
+    n = n.nextZ;
+  }
+  return true;
 }
 
 function isValidEar(ear: EarNode): boolean {
@@ -1035,17 +1235,34 @@ export function triangulatePolygonRingsInto(
     }
   }
 
-  // Ear-clipping loop with bounded stall recovery for near-degenerate rings.
+  // Measure ring size and compute bounding box for Z-order spatial indexing
+  // on large rings (>= Z_ORDER_THRESHOLD vertices) to keep ear-clipping O(n log n).
+  let vertexTotal = 0;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let countNode = outer;
+  do {
+    vertexTotal += 1;
+    if (countNode.x < minX) minX = countNode.x;
+    if (countNode.y < minY) minY = countNode.y;
+    if (countNode.x > maxX) maxX = countNode.x;
+    if (countNode.y > maxY) maxY = countNode.y;
+    countNode = countNode.next;
+  } while (countNode !== outer);
+
+  const span = Math.max(maxX - minX, maxY - minY);
+  const invSize = span > 0 ? 32767 / span : 0;
+  const useZOrder = vertexTotal >= Z_ORDER_THRESHOLD && invSize > 0;
+  if (useZOrder) {
+    indexCurve(outer, minX, minY, invSize);
+  }
+
   let ear = outer;
   let stop = outer;
   let relaxedPass = false;
-  let safetyLimit = 0;
-  let countNode = outer;
-  do {
-    safetyLimit += 1;
-    countNode = countNode.next;
-  } while (countNode !== outer);
-  let remainingSteps = Math.max(16, safetyLimit * safetyLimit + 16);
+  let remainingSteps = Math.max(16, vertexTotal * 16);
 
   while (ear.prev !== ear.next && remainingSteps > 0) {
     remainingSteps -= 1;
@@ -1059,7 +1276,8 @@ export function triangulatePolygonRingsInto(
       continue;
     }
 
-    if (isValidEar(ear) || (relaxedPass && earCross(prev, ear, next) >= 0)) {
+    const valid = useZOrder ? isValidEarHashed(ear, minX, minY, invSize) : isValidEar(ear);
+    if (valid || (relaxedPass && earCross(prev, ear, next) > 0)) {
       out.push(prev.i, ear.i, next.i);
       removeEarNode(ear);
       ear = next.next;
@@ -1073,8 +1291,10 @@ export function triangulatePolygonRingsInto(
       if (!relaxedPass) {
         relaxedPass = true;
       } else {
-        // Degenerate/self-intersecting fallback: emit fan triangle and advance.
-        out.push(ear.prev.i, ear.i, ear.next.i);
+        // Degenerate/self-intersecting fallback: skip zero-area triangles and advance.
+        if (earCross(ear.prev, ear, ear.next) > 0) {
+          out.push(ear.prev.i, ear.i, ear.next.i);
+        }
         removeEarNode(ear);
         ear = ear.next;
         stop = ear;
@@ -1114,6 +1334,10 @@ export function buildGeoArrowDeckLayerDescriptor(
     data.kind !== "paths" &&
     (strokeWidth === undefined || strokeWidth > 0) &&
     (strokeOpacity === undefined || strokeOpacity > 0);
+  const pointLineWidth =
+    typeof strokeWidth === "number" && Number.isFinite(strokeWidth) && strokeWidth > 0
+      ? strokeWidth
+      : 1;
   return {
     layerType,
     id,
@@ -1126,7 +1350,12 @@ export function buildGeoArrowDeckLayerDescriptor(
     opacity,
     positionFormat,
     ...(options.beforeId ? { beforeId: options.beforeId } : {}),
-    ...(data.kind === "points" ? { radiusUnits: "pixels" as const } : {}),
+    ...(data.kind === "points"
+      ? {
+          radiusUnits: "pixels" as const,
+          ...(stroked ? { getLineWidth: pointLineWidth, lineWidthUnits: "pixels" as const } : {}),
+        }
+      : {}),
     ...(data.kind === "paths" ? { widthUnits, _pathType: "open" as const } : {}),
     ...(data.kind === "polygons" ? { lineWidthUnits: widthUnits } : {}),
   };
@@ -1166,7 +1395,7 @@ export function buildGeoArrowDeckOptionsFromLayer(
     Array.isArray(style.vectorStyleStops) &&
     style.vectorStyleStops.length > 0
   ) {
-    const colors: Record<string, string> = {};
+    const colors: Record<string, string> = Object.create(null) as Record<string, string>;
     for (const stop of style.vectorStyleStops) {
       colors[String(stop.value)] = stop.color;
     }
@@ -1200,12 +1429,23 @@ export function canRenderLayerWithGeoArrowDeck(
   if (layer.type !== "geojson" || !geoarrow || geoarrow.featureCount <= 0) return false;
   if (layer.metadata?.externalNativeLayer === true) return false;
   if (layer.metadata?.geoarrowDeck === false) return false;
+  // Active authored filters and restricted zoom ranges are enforced by MapLibre
+  // expressions/minzoom/maxzoom; keep those layers on the native renderer even
+  // if `metadata.geoarrowDeck === true`.
+  if (Array.isArray(layer.filterExpression) && layer.filterExpression.length > 0) return false;
+  if (Array.isArray(layer.quickFilters) && layer.quickFilters.length > 0) return false;
+  if (layer.levelFilter) return false;
+  if (Array.isArray(layer.timeFilter) && layer.timeFilter.length > 0) return false;
+  if (Array.isArray(layer.embedFilter) && layer.embedFilter.length > 0) return false;
+  if (layer.metadata?.featureFilter || layer.metadata?.quickFilters) return false;
+  const style = layer.style;
+  if (typeof style.minZoom === "number" && style.minZoom > 0) return false;
+  if (typeof style.maxZoom === "number" && style.maxZoom < 24) return false;
   if (layer.metadata?.geoarrowDeck === true) return true;
   // Auto-select the binary deck path only when the layer has no inline GeoJSON
   // (backed purely by `geoarrow` or out-of-store `datasetId`) and uses styles
   // directly supported by the binary GPU renderer.
   if (layer.geojson) return false;
-  const style = layer.style;
   if (style.extrusionEnabled) return false;
   if (styleValue(style, "elevation3dEnabled") === true) return false;
   if (styleValue(style, "invertedFillEnabled") === true) return false;
@@ -1220,18 +1460,98 @@ export function canRenderLayerWithGeoArrowDeck(
   if (style.vectorStyleMode === "rule-based" || style.vectorStyleMode === "expression") {
     return false;
   }
-  if (layer.metadata?.featureFilter || layer.metadata?.quickFilters) return false;
   return true;
 }
 
+/**
+ * Resolve a deck.gl picked primitive/feature index back to the source
+ * GeoJSON {@link Feature} inside a {@link GeoArrowBatch} without materializing
+ * the entire batch.
+ */
+export function resolveGeoArrowPickedFeature(
+  batch: GeoArrowBatch,
+  pickedIndex: number,
+): { readonly featureIndex: number; readonly feature: Feature } | null {
+  if (!Number.isInteger(pickedIndex) || pickedIndex < 0) return null;
+  const vertexFeatureIndices = buildVertexFeatureIndices(batch);
+  let featureIndex = pickedIndex;
+  if (batch.geometryType === "Polygon" || batch.geometryType === "MultiPolygon") {
+    const topology = getOrBuildPolygonTopology(batch);
+    if (pickedIndex >= topology.polygonCount) return null;
+    const startVertex = topology.startIndices[pickedIndex];
+    if (startVertex === undefined || startVertex >= vertexFeatureIndices.length) return null;
+    featureIndex = vertexFeatureIndices[startVertex];
+  } else if (batch.geometryType === "LineString" || batch.geometryType === "MultiLineString") {
+    const geomOffsets = batch.geomOffsets;
+    if (geomOffsets && pickedIndex + 1 < geomOffsets.length) {
+      const startVertex = geomOffsets[pickedIndex];
+      if (startVertex === undefined || startVertex >= vertexFeatureIndices.length) return null;
+      featureIndex = vertexFeatureIndices[startVertex];
+    }
+  } else if (batch.geometryType === "MultiPoint") {
+    if (pickedIndex >= vertexFeatureIndices.length) return null;
+    featureIndex = vertexFeatureIndices[pickedIndex];
+  }
+  if (featureIndex < 0 || featureIndex >= batch.featureCount) return null;
+  const feature = getGeoArrowFeature(batch, featureIndex);
+  if (!feature || !feature.geometry) return null;
+  return { featureIndex, feature: feature as Feature };
+}
+
 let sharedGeoArrowDeckOverlayHost: GeoArrowDeckOverlayHost | null = null;
+let sharedGeoArrowDeckOwner: object | null = null;
+const sharedGeoArrowHostListeners = new Set<() => void>();
 
 /** Register (or clear with `null`) the shared GeoArrow deck.gl overlay host bridge. */
 export function setGeoArrowDeckOverlayHost(host: GeoArrowDeckOverlayHost | null): void {
+  if (sharedGeoArrowDeckOverlayHost === host) return;
   sharedGeoArrowDeckOverlayHost = host;
+  sharedGeoArrowDeckOwner = null;
+  for (const listener of [...sharedGeoArrowHostListeners]) {
+    try {
+      listener();
+    } catch {
+      // Isolate listener errors so host registration/disposal always finishes.
+    }
+  }
+}
+
+/** Subscribe to shared GeoArrow deck.gl host install/disposal transitions. */
+export function onGeoArrowDeckOverlayHostChange(listener: () => void): () => void {
+  sharedGeoArrowHostListeners.add(listener);
+  return () => {
+    sharedGeoArrowHostListeners.delete(listener);
+  };
 }
 
 /** Read the currently registered shared GeoArrow deck.gl overlay host, if any. */
 export function getGeoArrowDeckOverlayHost(): GeoArrowDeckOverlayHost | null {
   return sharedGeoArrowDeckOverlayHost;
+}
+
+/**
+ * Publish GeoArrow deck descriptors to the shared singleton overlay host on
+ * behalf of `owner`, recording ownership so another controller's `destroy()`
+ * cannot clear this controller's active layers.
+ */
+export function syncSharedGeoArrowDeckLayers(
+  owner: object,
+  descriptors: readonly GeoArrowDeckLayerDescriptor[],
+): void {
+  const host = sharedGeoArrowDeckOverlayHost;
+  if (!host) return;
+  if (descriptors.length > 0) {
+    sharedGeoArrowDeckOwner = owner;
+    host.syncGeoArrowLayers(descriptors);
+  } else if (sharedGeoArrowDeckOwner === owner) {
+    sharedGeoArrowDeckOwner = null;
+    host.syncGeoArrowLayers([]);
+  }
+}
+
+/** Clear the shared singleton overlay host only if `owner` currently owns its layers. */
+export function releaseSharedGeoArrowDeckLayers(owner: object): void {
+  if (sharedGeoArrowDeckOwner !== owner) return;
+  sharedGeoArrowDeckOwner = null;
+  sharedGeoArrowDeckOverlayHost?.syncGeoArrowLayers([]);
 }

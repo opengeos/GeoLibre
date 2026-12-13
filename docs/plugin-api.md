@@ -2707,7 +2707,7 @@ Declare `runtime` (`"iframe"` or `"worker"`) and a `permissions` object in
   "name": "Community Weather",
   "version": "1.0.0",
   "entry": "index.js",
-  "runtime": "iframe",
+  "runtime": "worker",
   "permissions": {
     "capabilities": ["mapRead", "layersWrite", "ui", "network", "storage"],
     "allowedHosts": ["api.open-meteo.com"],
@@ -2716,15 +2716,17 @@ Declare `runtime` (`"iframe"` or `"worker"`) and a `permissions` object in
 }
 ```
 
-- `runtime`: `"iframe"` (default whenever `permissions` is declared; executes
-  in a `<iframe sandbox="allow-scripts">` srcdoc loading a `blob:` bootstrap
-  script under `script-src blob:; connect-src 'none'` CSP for strict network
-  and origin isolation). Untrusted manifests declaring `"worker"` are coerced
-  to `"iframe"` isolation rather than spawning same-origin `blob:` Web Workers.
-  Legacy `"host"` cannot be combined with `permissions` (legacy manifests
-  without `runtime` or `permissions` continue to run in `"host"` mode for
-  backward compatibility). Sandboxed plugins use classic `.js` entries and
-  cannot inject host-document CSS.
+- `runtime`: `"worker"` (default whenever `permissions` is declared; executes
+  off the main thread in an opaque-origin `blob:` Web Worker spawned inside a
+  `<iframe sandbox="allow-scripts">` launcher under
+  `script-src blob:; worker-src blob:; connect-src 'none'` CSP and bridged to
+  the host via a transferred `MessageChannel` port) or `"iframe"` (runs the
+  bootstrap script directly inside `<iframe sandbox="allow-scripts">` under
+  `script-src blob:; connect-src 'none'` CSP). Legacy `"host"` cannot be
+  combined with `permissions` (legacy manifests without `runtime` or
+  `permissions` continue to run in `"host"` mode for backward compatibility).
+  Sandboxed plugins use classic `.js` entries and cannot inject host-document
+  CSS.
 - `permissions.capabilities`: explicit allowlist of sandbox RPC capabilities:
   `mapRead`, `mapWrite`, `layersRead`, `layersWrite` (removals are scoped to
   layers created by the plugin), `ui` (declarative JSON UI trees only, no raw

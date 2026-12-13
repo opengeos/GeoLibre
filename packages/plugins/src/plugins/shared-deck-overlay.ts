@@ -521,12 +521,19 @@ function scheduleMountRetry(): void {
   });
 }
 
+/** Minimal deck.gl layer constructors needed to instantiate GeoArrow descriptors. */
+export interface GeoArrowDeckLayerConstructors {
+  readonly ScatterplotLayer: GeoLibreDeckGL["layers"]["ScatterplotLayer"];
+  readonly PathLayer: GeoLibreDeckGL["layers"]["PathLayer"];
+  readonly GeoJsonLayer: GeoLibreDeckGL["layers"]["GeoJsonLayer"];
+}
+
 /**
  * Instantiate a live `@deck.gl/layers` layer from a zero-copy
  * {@link GeoArrowDeckLayerDescriptor}.
  */
 export function instantiateGeoArrowDeckLayer(
-  deck: Pick<GeoLibreDeckGL, "layers">,
+  deck: { readonly layers: GeoArrowDeckLayerConstructors },
   descriptor: GeoArrowDeckLayerDescriptor,
 ): Layer {
   const baseProps: Record<string, unknown> = {
@@ -545,6 +552,8 @@ export function instantiateGeoArrowDeckLayer(
       stroked: descriptor.stroked,
       filled: descriptor.filled,
       ...(descriptor.radiusUnits ? { radiusUnits: descriptor.radiusUnits } : {}),
+      ...(descriptor.getLineWidth !== undefined ? { getLineWidth: descriptor.getLineWidth } : {}),
+      ...(descriptor.lineWidthUnits ? { lineWidthUnits: descriptor.lineWidthUnits } : {}),
     });
   }
 
@@ -604,6 +613,14 @@ export function installGeoArrowDeckOverlayBridge(app: GeoLibreAppAPI): () => voi
   };
 
   const host: GeoArrowDeckOverlayHost = {
+    getBoundMap() {
+      return currentMap(app);
+    },
+    pickGeoArrowFeature(layerId, point) {
+      const picked = pickSharedDeckObject(layerId, point);
+      if (!picked || typeof picked.index !== "number" || picked.index < 0) return null;
+      return picked.index;
+    },
     syncGeoArrowLayers(descriptors) {
       pendingGeoArrowDescriptors = descriptors;
       if (descriptors.length === 0) {

@@ -354,12 +354,14 @@ export class MapController extends MapControllerHighlight implements MapEngine {
 
   destroy(): void {
     this.stopStoryCamera();
-    if (this.geoArrowDeckDescriptors.length > 0) {
-      this.resolveGeoArrowDeckHost()?.syncGeoArrowLayers([]);
+    try {
+      this.clearGeoArrowDeckDescriptors();
+    } catch (error) {
+      console.warn(
+        "[GeoLibre] MapController: failed to clear GeoArrow deck layers on destroy",
+        error,
+      );
     }
-    this.geoArrowDeckDescriptors = [];
-    this.geoArrowDeckLayerIds.clear();
-    this.geoArrowFilterMasks.clear();
     this.resetLayerSyncCache();
     this.clearStyleSyncListeners();
     this.storyOpacities.clear();

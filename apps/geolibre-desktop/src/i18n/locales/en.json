@@ -3747,6 +3747,7 @@
       "clearBucket": "Clear",
       "loading": "Checking browser storage…",
       "unsupported": "Origin Private File System (OPFS) storage is not available in this environment.",
+      "actionFailed": "Failed to update browser workspace cache.",
       "browserStorage": "Origin storage: {{used}} of {{quota}}",
       "itemsCount_one": "{{count}} item",
       "itemsCount_other": "{{count}} items",

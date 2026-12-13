@@ -11,6 +11,7 @@ import {
   type OpfsCacheBucket,
   type OpfsWorkspaceSummary,
 } from "../../../lib/opfs-workspace";
+import { clearLegacySegmentModelCache } from "../../../lib/segment-models";
 import { notify } from "../../../lib/notify";
 
 /**
@@ -50,10 +51,13 @@ export function WorkspaceCacheCard() {
       setLoading(true);
       try {
         const removed = await clearOpfsCache(bucket ? { bucket } : undefined);
+        if (!bucket || bucket === "models") {
+          await clearLegacySegmentModelCache();
+        }
         setSummary(await summarizeOpfsWorkspace());
         notify.success(t("settings.opfsCache.clearedToast", { count: removed }));
       } catch (err) {
-        notify.error(err instanceof Error ? err.message : t("settings.opfsCache.unsupported"));
+        notify.error(err instanceof Error ? err.message : t("settings.opfsCache.actionFailed"));
       } finally {
         setLoading(false);
       }
@@ -69,7 +73,7 @@ export function WorkspaceCacheCard() {
       setSummary(await summarizeOpfsWorkspace());
       notify.success(t("settings.opfsCache.prunedToast", { count: evicted }));
     } catch (err) {
-      notify.error(err instanceof Error ? err.message : t("settings.opfsCache.unsupported"));
+      notify.error(err instanceof Error ? err.message : t("settings.opfsCache.actionFailed"));
     } finally {
       setLoading(false);
     }

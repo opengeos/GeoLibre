@@ -94,6 +94,8 @@ if (typeof window !== "undefined") {
 // hook can both fire before the first getDeckGL() resolves) so two overlays are
 // never created for the same map.
 let ensureInFlight: Promise<void> | null = null;
+let disposeGeoArrowBridge: (() => void) | null = null;
+let activationGeneration = 0;
 
 function ensureDeckVizOverlay(app: GeoLibreAppAPI): Promise<void> {
   if (ensureInFlight) return ensureInFlight;
@@ -104,6 +106,7 @@ function ensureDeckVizOverlay(app: GeoLibreAppAPI): Promise<void> {
 }
 
 async function runEnsureDeckVizOverlay(app: GeoLibreAppAPI): Promise<void> {
+  const gen = activationGeneration;
   appRef = app;
   // CesiumLayerSync renders deckgl-viz and 3D-elevation layers natively on the
   // Cesium globe; skip initializing deck.gl or subscribing to the store there.
@@ -113,12 +116,15 @@ async function runEnsureDeckVizOverlay(app: GeoLibreAppAPI): Promise<void> {
   }
   if (!app.getDeckGL) return;
   deckGL ??= await app.getDeckGL();
+  if (gen !== activationGeneration) return;
 
   // The shared overlay owns the single interleaved MapboxOverlay and its map
   // binding (including rebind on a globe/projection toggle); this module only
   // supplies the "deckviz" layer list.
   await ensureSharedDeckOverlay(app);
-  installGeoArrowDeckOverlayBridge(app);
+  if (gen !== activationGeneration) return;
+  disposeGeoArrowBridge?.();
+  disposeGeoArrowBridge = installGeoArrowDeckOverlayBridge(app);
   storeUnsubscribe ??= useAppStore.subscribe((state, previous) => {
     if (storeChangeRedraws(state, previous, !!appRef?.getArcgisView?.())) {
       renderDeckVizLayers();
@@ -136,6 +142,9 @@ async function runEnsureDeckVizOverlay(app: GeoLibreAppAPI): Promise<void> {
  *   MapboxOverlay lifecycle).
  */
 export function deactivateDeckViz(_app: GeoLibreAppAPI): void {
+  activationGeneration += 1;
+  disposeGeoArrowBridge?.();
+  disposeGeoArrowBridge = null;
   storeUnsubscribe?.();
   storeUnsubscribe = null;
   stopAnimation();

@@ -91,6 +91,8 @@ const MANIFEST_FILE = ".manifest.json";
 const RESERVED_KEYS = new Set([".", "..", MANIFEST_FILE, "__proto__", "constructor", "prototype"]);
 const DEFAULT_MANIFEST_DEBOUNCE_MS = 250;
 const DEFAULT_RANGE_CACHE_BUDGET_BYTES = 256 * 1024 * 1024;
+/** Default staleness ceiling (24 h) for cached HTTP byte ranges without ETag revalidation. */
+export const DEFAULT_RANGE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const RANGE_ENVELOPE_MAGIC = new Uint8Array([0x47, 0x4c, 0x52, 0x43]); // "GLRC"
 const UTF8_ENCODER = new TextEncoder();
 const UTF8_DECODER = new TextDecoder();
@@ -113,12 +115,18 @@ interface CachedBucketManifest {
   manifest: BucketManifest;
   dirty: boolean;
   timer: ReturnType<typeof setTimeout> | null;
+  inFlight: Promise<void> | null;
 }
 
-// Stable numeric identity per OPFS workspace root handle so distinct injected
-// roots with the same `.name` never share locks or manifest state.
+// Stable numeric identity per OPFS workspace root so:
+// - Native browser OPFS always uses rootId 0 (even if navigator.storage.getDirectory()
+//   returns fresh handle wrappers on every call).
+// - Distinct injected roots get distinct positive IDs keyed on the injected root.
+const NATIVE_ROOT_ID = 0;
 let nextRootId = 1;
 const rootHandleIds = new WeakMap<OpfsDirectoryLike, number>();
+let nativeStorageRef: unknown = null;
+let nativeWorkspacePromise: Promise<OpfsDirectoryLike | null> | null = null;
 
 function getRootId(root: OpfsDirectoryLike): number {
   let id = rootHandleIds.get(root);
@@ -249,15 +257,33 @@ async function resolveWorkspaceRoot(
   injectedRoot?: OpfsDirectoryLike,
 ): Promise<OpfsDirectoryLike | null> {
   if (injectedRoot) {
-    return injectedRoot.getDirectoryHandle(WORKSPACE_DIR, { create: true });
+    const id = getRootId(injectedRoot);
+    const workspaceDir = await injectedRoot.getDirectoryHandle(WORKSPACE_DIR, { create: true });
+    rootHandleIds.set(workspaceDir, id);
+    return workspaceDir;
   }
   if (!isOpfsSupported()) return null;
-  try {
-    const root = (await navigator.storage.getDirectory()) as unknown as OpfsDirectoryLike;
-    return await root.getDirectoryHandle(WORKSPACE_DIR, { create: true });
-  } catch {
-    return null;
+  const storage = navigator.storage;
+  if (nativeWorkspacePromise && nativeStorageRef === storage) {
+    return nativeWorkspacePromise;
   }
+  nativeStorageRef = storage;
+  let pending: Promise<OpfsDirectoryLike | null> | null = null;
+  pending = (async (): Promise<OpfsDirectoryLike | null> => {
+    try {
+      const root = (await storage.getDirectory()) as unknown as OpfsDirectoryLike;
+      const workspaceDir = await root.getDirectoryHandle(WORKSPACE_DIR, { create: true });
+      rootHandleIds.set(workspaceDir, NATIVE_ROOT_ID);
+      return workspaceDir;
+    } catch {
+      if (nativeWorkspacePromise === pending) {
+        nativeWorkspacePromise = null;
+      }
+      return null;
+    }
+  })();
+  nativeWorkspacePromise = pending;
+  return pending;
 }
 
 function createEmptyManifest(): BucketManifest {
@@ -315,6 +341,7 @@ async function getOrLoadCachedManifest(
     manifest,
     dirty: false,
     timer: null,
+    inFlight: null,
   };
   manifestCache.set(cacheKey, record);
   return record;
@@ -330,11 +357,17 @@ async function flushSingleManifestLocked(record: CachedBucketManifest): Promise<
   // flush re-mark `dirty = true` cleanly.
   const snapshot: BucketManifest = { entries: { ...record.manifest.entries } };
   record.dirty = false;
+  const writePromise = writeManifestToDisk(record.dir, snapshot);
+  record.inFlight = writePromise;
   try {
-    await writeManifestToDisk(record.dir, snapshot);
+    await writePromise;
   } catch (error) {
     record.dirty = true;
     throw error;
+  } finally {
+    if (record.inFlight === writePromise) {
+      record.inFlight = null;
+    }
   }
 }
 
@@ -400,12 +433,16 @@ export async function flushManifest(options?: {
   for (const record of manifestCache.values()) {
     if (targetRootId !== null && record.rootId !== targetRootId) continue;
     if (options?.bucket && record.bucket !== options.bucket) continue;
-    if (!record.dirty && record.timer === null) continue;
+    if (!record.dirty && record.timer === null && record.inFlight === null) continue;
     pending.push({ root: resolvedRoot, record });
   }
 
   await Promise.all(
     pending.map(async ({ record }) => {
+      if (!record.dirty && record.timer === null && record.inFlight !== null) {
+        await record.inFlight;
+        return;
+      }
       const lockKey = `${record.rootId}:${record.bucket}`;
       await enqueueLock(bucketLocks, lockKey, async () => {
         await flushSingleManifestLocked(record);
@@ -838,8 +875,13 @@ export function opfsByteRangeKey(url: string, offset: number, length: number): s
   return `range_${hashKeyHex(url)}_${offset}_${length}.bin`;
 }
 
-function encodeRangeEnvelope(data: ArrayBuffer, meta?: ByteRangeCacheMeta): Uint8Array {
+function encodeRangeEnvelope(
+  data: ArrayBuffer,
+  cachedAt: number,
+  meta?: ByteRangeCacheMeta,
+): Uint8Array {
   const metaJson = JSON.stringify({
+    cachedAt,
     ...(meta?.etag ? { etag: meta.etag } : {}),
     ...(meta?.contentRange ? { contentRange: meta.contentRange } : {}),
     ...(meta?.contentType ? { contentType: meta.contentType } : {}),
@@ -855,7 +897,9 @@ function encodeRangeEnvelope(data: ArrayBuffer, meta?: ByteRangeCacheMeta): Uint
   return out;
 }
 
-function decodeRangeEnvelope(bytes: Uint8Array): ByteRangeCacheEntry | null {
+function decodeRangeEnvelope(
+  bytes: Uint8Array,
+): (ByteRangeCacheEntry & { readonly cachedAt?: number }) | null {
   if (bytes.byteLength < 8) return null;
   for (let i = 0; i < 4; i++) {
     if (bytes[i] !== RANGE_ENVELOPE_MAGIC[i]) return null;
@@ -863,20 +907,28 @@ function decodeRangeEnvelope(bytes: Uint8Array): ByteRangeCacheEntry | null {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const metaLen = view.getUint32(4, true);
   if (8 + metaLen > bytes.byteLength) return null;
-  let parsed: { etag?: unknown; contentRange?: unknown; contentType?: unknown } = {};
+  let parsedRaw: unknown;
   try {
-    parsed = JSON.parse(UTF8_DECODER.decode(bytes.subarray(8, 8 + metaLen))) as {
-      etag?: unknown;
-      contentRange?: unknown;
-      contentType?: unknown;
-    };
+    parsedRaw = JSON.parse(UTF8_DECODER.decode(bytes.subarray(8, 8 + metaLen)));
   } catch {
     return null;
   }
+  if (!parsedRaw || typeof parsedRaw !== "object" || Array.isArray(parsedRaw)) {
+    return null;
+  }
+  const parsed = parsedRaw as {
+    cachedAt?: unknown;
+    etag?: unknown;
+    contentRange?: unknown;
+    contentType?: unknown;
+  };
   const payload = bytes.subarray(8 + metaLen);
   const data = new Uint8Array(payload).buffer;
   return {
     data,
+    ...(typeof parsed.cachedAt === "number" && Number.isFinite(parsed.cachedAt)
+      ? { cachedAt: parsed.cachedAt }
+      : {}),
     ...(typeof parsed.etag === "string" ? { etag: parsed.etag } : {}),
     ...(typeof parsed.contentRange === "string" ? { contentRange: parsed.contentRange } : {}),
     ...(typeof parsed.contentType === "string" ? { contentType: parsed.contentType } : {}),
@@ -885,8 +937,8 @@ function decodeRangeEnvelope(bytes: Uint8Array): ByteRangeCacheEntry | null {
 
 /**
  * Create an OPFS-backed {@link ByteRangeCache} storing COG and PMTiles HTTP
- * byte ranges inside the `"tiles"` OPFS bucket. Gracefully no-ops when OPFS is
- * unavailable in the runtime.
+ * byte ranges inside the `"tiles"` OPFS bucket with bounded TTL staleness and
+ * optional URL allow/deny filtering. Gracefully no-ops when OPFS is unavailable.
  */
 export function createOpfsByteRangeCache(options?: {
   root?: OpfsDirectoryLike;
@@ -894,10 +946,16 @@ export function createOpfsByteRangeCache(options?: {
   maxEntryBytes?: number;
   maxBudgetBytes?: number;
   manifestDebounceMs?: number;
+  ttlMs?: number;
+  now?: () => number;
+  shouldCache?: (url: string) => boolean;
 }): ByteRangeCache {
   const bucket = options?.bucket ?? "tiles";
   const maxEntryBytes = options?.maxEntryBytes ?? MAX_CACHED_BYTE_RANGE_BYTES;
   const maxBudgetBytes = options?.maxBudgetBytes ?? DEFAULT_RANGE_CACHE_BUDGET_BYTES;
+  const ttlMs = options?.ttlMs ?? DEFAULT_RANGE_CACHE_TTL_MS;
+  const clock = options?.now ?? (() => Date.now());
+  const shouldCache = options?.shouldCache;
   let bytesWrittenSincePrune = 0;
   let pruneInFlight = false;
 
@@ -912,19 +970,35 @@ export function createOpfsByteRangeCache(options?: {
       .catch(() => undefined)
       .finally(() => {
         pruneInFlight = false;
+        if (bytesWrittenSincePrune >= threshold) {
+          maybePrune(0);
+        }
       });
   };
 
   return {
+    ...(shouldCache ? { shouldCache } : {}),
     async get(url: string, offset: number, length: number): Promise<ByteRangeCacheEntry | null> {
       if (!options?.root && !isOpfsSupported()) return null;
+      if (shouldCache && !shouldCache(url)) return null;
       const key = opfsByteRangeKey(url, offset, length);
+      const now = clock();
       const raw = await getOpfsCacheEntry(bucket, key, {
+        now,
         root: options?.root,
         manifestDebounceMs: options?.manifestDebounceMs,
       });
       if (!raw) return null;
-      return decodeRangeEnvelope(raw);
+      const decoded = decodeRangeEnvelope(raw);
+      if (!decoded) return null;
+      if (ttlMs > 0 && typeof decoded.cachedAt === "number" && now - decoded.cachedAt > ttlMs) {
+        void deleteOpfsCacheEntry(bucket, key, {
+          root: options?.root,
+          manifestDebounceMs: options?.manifestDebounceMs,
+        }).catch(() => undefined);
+        return null;
+      }
+      return decoded;
     },
     async put(
       url: string,
@@ -934,10 +1008,13 @@ export function createOpfsByteRangeCache(options?: {
       meta?: ByteRangeCacheMeta,
     ): Promise<void> {
       if (!options?.root && !isOpfsSupported()) return;
+      if (shouldCache && !shouldCache(url)) return;
       if (data.byteLength <= 0 || data.byteLength > maxEntryBytes) return;
       const key = opfsByteRangeKey(url, offset, length);
-      const encoded = encodeRangeEnvelope(data, meta);
+      const now = clock();
+      const encoded = encodeRangeEnvelope(data, now, meta);
       const entry = await putOpfsCacheEntry(bucket, key, encoded, {
+        now,
         mimeType: meta?.mimeType ?? "application/octet-stream",
         root: options?.root,
         manifestDebounceMs: options?.manifestDebounceMs,
@@ -964,6 +1041,8 @@ export function createOpfsByteRangeCache(options?: {
 export function installOpfsRangeCache(options?: {
   root?: OpfsDirectoryLike;
   maxBudgetBytes?: number;
+  ttlMs?: number;
+  shouldCache?: (url: string) => boolean;
 }): boolean {
   if (!options?.root && !isOpfsSupported()) return false;
   setByteRangeCache(createOpfsByteRangeCache(options));
