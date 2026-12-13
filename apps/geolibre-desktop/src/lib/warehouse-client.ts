@@ -1144,6 +1144,13 @@ const REDACTED_VALUE = String.raw`\[redacted(?:-jwt)?\](?=["\s]|$)`;
 /** An HTTP token (RFC 9110 tchar), the grammar of an auth scheme name. */
 const HTTP_TOKEN = String.raw`[!#$%&'*+.^_\`|~0-9A-Za-z-]+`;
 /**
+ * What follows a Bearer or Basic scheme: spaces or tabs, or a line break when
+ * the next line does not start with a header name (`Name:`), which its own
+ * rule must see.
+ */
+const SCHEME_SEPARATOR =
+  String.raw`(?:[ \t]+|[ \t]*\r?\n[ \t]*(?!` + HTTP_TOKEN + String.raw`[ \t]*:))`;
+/**
  * An Authorization value: an optional scheme, the first value, then any
  * further `name=value` auth-params after a comma (Digest, and schemes like
  * `Token token=…, nonce=…`), so a parameter list is redacted whole.
@@ -1172,12 +1179,7 @@ function authorizationHeaderRe(value: string): RegExp {
 // the next line, unless that word is a header name (`Name:`).
 function bearerCredentialRe(value: string): RegExp {
   return new RegExp(
-    String.raw`\b(Bearer(?:[ \t]+|[ \t]*\r?\n[ \t]*(?!` +
-      HTTP_TOKEN +
-      String.raw`[ \t]*:)))(?!` +
-      REDACTED_VALUE +
-      ")" +
-      value,
+    String.raw`\b(Bearer` + SCHEME_SEPARATOR + String.raw`)(?!` + REDACTED_VALUE + ")" + value,
     "gi",
   );
 }
@@ -1243,7 +1245,12 @@ const SANITIZE_RULES: readonly SanitizeRule[] = [
         : `${header}[redacted]`,
     authorizationHeaderRe(JSON_CREDENTIAL_VALUE),
   ],
-  [/\b((?:X-Api-Key|Api-Key|X-Auth-Token|Cookie|Set-Cookie)\s*:\s*)[^\r\n]+/gi, keepFirstGroup],
+  [
+    /\b((?:X-Api-Key|Api-Key|X-Auth-Token|Cookie|Set-Cookie)\s*:\s*)[^\r\n]+/gi,
+    keepFirstGroup,
+    // In JSON text the value ends with its string, so later fields stay.
+    /\b((?:X-Api-Key|Api-Key|X-Auth-Token|Cookie|Set-Cookie)\s*:\s*)(?:\\.|[^\r\n"\\])+/gi,
+  ],
   [
     bearerCredentialRe(PLAIN_CREDENTIAL_VALUE),
     keepFirstGroup,
@@ -1252,7 +1259,12 @@ const SANITIZE_RULES: readonly SanitizeRule[] = [
   [
     // Like Bearer: a bare Basic at the end of a line takes the next line's
     // credential, unless that line starts with a header name.
-    /\b([Bb][Aa][Ss][Ii][Cc](?:[ \t]+|[ \t]*\r?\n[ \t]*(?![!#$%&'*+.^_`|~0-9A-Za-z-]+[ \t]*:)))(?=[A-Za-z0-9+/=]*(?:[0-9+/=]|[a-z][A-Z]))[A-Za-z0-9+/=]+/g,
+    new RegExp(
+      String.raw`\b([Bb][Aa][Ss][Ii][Cc]` +
+        SCHEME_SEPARATOR +
+        String.raw`)(?=[A-Za-z0-9+/=]*(?:[0-9+/=]|[a-z][A-Z]))[A-Za-z0-9+/=]+`,
+      "g",
+    ),
     keepFirstGroup,
   ],
   [

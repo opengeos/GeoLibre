@@ -566,6 +566,10 @@ describe("warehouse-client", () => {
       sanitizeWarehouseErrorMessage("upstream Basic\ndXNlcjpwYXNz rejected"),
       "upstream Basic\n[redacted] rejected",
     );
+    assert.equal(
+      sanitizeWarehouseErrorMessage('{"error":"Cookie: sid=abc","detail":"retry later"}'),
+      '{"error":"Cookie: [redacted]","detail":"retry later"}',
+    );
     // A bare Bearer at the end of a line takes the first word of the next.
     assert.equal(
       sanitizeWarehouseErrorMessage("upstream Bearer\nupstream-secret-99 rejected"),
