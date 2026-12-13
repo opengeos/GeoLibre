@@ -288,6 +288,11 @@ def interpolate_sql_parameters(
         ):
             if not isinstance(value, (list, tuple)) or len(value) != 2:
                 raise ValueError(f"Date-range parameter '{pid}' must be a [start, end] pair.")
+            if subfield is None:
+                raise ValueError(
+                    f"Date-range parameter '{pid}' must be referenced as "
+                    f"'{{{{{pid}.start}}}}' or '{{{{{pid}.end}}}}'."
+                )
             chosen = value[1] if subfield == "end" else value[0]
             return _sql_quote_literal(str(chosen))
         if isinstance(value, bool):
@@ -1486,24 +1491,94 @@ def _clip_features(
         return out
 
 
+def _collect_feature_prop_cols(features: list[dict[str, Any]]) -> list[str]:
+    cols: list[str] = []
+    seen: set[str] = set()
+    for feat in features:
+        props = feat.get("properties") if isinstance(feat, dict) else None
+        if not isinstance(props, dict):
+            continue
+        for key in props:
+            kl = str(key).lower()
+            if kl not in seen:
+                seen.add(kl)
+                cols.append(str(key))
+    return cols
+
+
+def _build_intersection_overlay_key_map(src_cols: list[str], ov_cols: list[str]) -> dict[str, str]:
+    """Map overlay property names matching desktop intersection collision rules.
+
+    Keeps an overlay key unchanged when its lowercased name is not taken by the
+    source layer; otherwise uses ``<key>_right``, ``<key>_right_2``, ... until free.
+    """
+    taken = {c.lower() for c in src_cols}
+    key_map: dict[str, str] = {}
+    for key in ov_cols:
+        if key.lower() not in taken:
+            key_map[key] = key
+            taken.add(key.lower())
+        else:
+            cand = f"{key}_right"
+            suffix = 2
+            while cand.lower() in taken:
+                cand = f"{key}_right_{suffix}"
+                suffix += 1
+            key_map[key] = cand
+            taken.add(cand.lower())
+    return key_map
+
+
+def _shapely_geom_dimension(geom: Any) -> int:
+    gtype = getattr(geom, "geom_type", "")
+    if gtype in ("Point", "MultiPoint"):
+        return 0
+    if gtype in ("LineString", "MultiLineString", "LinearRing"):
+        return 1
+    if gtype in ("Polygon", "MultiPolygon"):
+        return 2
+    if gtype == "GeometryCollection":
+        dims = [_shapely_geom_dimension(sub) for sub in getattr(geom, "geoms", ())]
+        return max(dims) if dims else -1
+    return -1
+
+
+def _filter_intersection_by_dimension(inter: Any, expected_dim: int) -> Any | None:
+    if inter.is_empty:
+        return None
+    if expected_dim < 0:
+        return inter
+    if getattr(inter, "geom_type", "") == "GeometryCollection":
+        from shapely.ops import unary_union  # type: ignore[import-untyped]
+
+        kept = [sub for sub in inter.geoms if _shapely_geom_dimension(sub) == expected_dim]
+        if not kept:
+            return None
+        return kept[0] if len(kept) == 1 else unary_union(kept)
+    return inter if _shapely_geom_dimension(inter) == expected_dim else None
+
+
 def _intersect_features(
     features: list[dict[str, Any]], overlay_features: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
-    """Pairwise geometric intersection merging properties from both layers."""
+    """Pairwise geometric intersection merging properties with desktop ``_right`` naming."""
     if not overlay_features:
         return []
+
+    src_cols = _collect_feature_prop_cols(features)
+    ov_cols = _collect_feature_prop_cols(overlay_features)
+    ov_key_map = _build_intersection_overlay_key_map(src_cols, ov_cols)
 
     def _merge_props(left: Any, right: Any) -> dict[str, Any]:
         merged = copy.deepcopy(left) if isinstance(left, dict) else {}
         if isinstance(right, dict):
             for k, v in right.items():
-                if k not in merged:
-                    merged[k] = copy.deepcopy(v)
-                else:
-                    merged[f"overlay_{k}"] = copy.deepcopy(v)
+                mapped_key = ov_key_map.get(str(k), str(k))
+                merged[mapped_key] = copy.deepcopy(v)
         return merged
 
     try:
+        from shapely import STRtree  # type: ignore[import-untyped]
         from shapely.errors import GEOSException  # type: ignore[import-untyped]
         from shapely.geometry import mapping, shape  # type: ignore[import-untyped]
 
@@ -1512,6 +1587,10 @@ def _intersect_features(
             for f in overlay_features
             if isinstance(f.get("geometry"), dict)
         ]
+        if not ov_pairs:
+            return []
+        ov_geoms = [pair[0] for pair in ov_pairs]
+        tree = STRtree(ov_geoms)
         out: list[dict[str, Any]] = []
         for idx, feat in enumerate(features):
             geom = feat.get("geometry")
@@ -1526,18 +1605,23 @@ def _intersect_features(
                     stacklevel=2,
                 )
                 continue
-            for ov_geom, ov_props in ov_pairs:
+            src_dim = _shapely_geom_dimension(src_geom)
+            cand_indices = tree.query(src_geom, predicate="intersects")
+            for ov_idx in cand_indices:
+                ov_geom, ov_props = ov_pairs[int(ov_idx)]
                 try:
                     inter = src_geom.intersection(ov_geom)
                 except GEOSException:
                     continue
-                if inter.is_empty:
+                expected_dim = min(src_dim, _shapely_geom_dimension(ov_geom))
+                filtered = _filter_intersection_by_dimension(inter, expected_dim)
+                if filtered is None or filtered.is_empty:
                     continue
                 out.append(
                     {
                         "type": "Feature",
                         "id": feat.get("id"),
-                        "geometry": _tuples_to_lists(mapping(inter)),
+                        "geometry": _tuples_to_lists(mapping(filtered)),
                         "properties": _merge_props(feat.get("properties"), ov_props),
                     }
                 )
@@ -2299,6 +2383,8 @@ def execute_reactive_derivations(
                 in_features = copy.deepcopy((src.get("geojson") or {}).get("features") or [])
 
             norm_tool = tool_id.lower().replace("-", "_")
+            overlay_source_id: str | None = None
+            overlay_feats_for_schema: list[dict[str, Any]] = []
             if norm_tool in ("clip", "intersection"):
                 overlay_ref = resolved_params.get("overlay")
                 if overlay_ref is None:
@@ -2321,12 +2407,14 @@ def execute_reactive_derivations(
                                 f"Derived layer '{lid}' references unknown overlay layer "
                                 f"'{overlay_ref}'."
                             )
+                        overlay_source_id = str(ov_layer["id"])
                         ov_feats = (ov_layer.get("geojson") or {}).get("features") or []
                     else:
                         raise ValueError(
                             f"Derived layer '{lid}' {norm_tool} 'overlay' must be a layer id "
                             "or AOI binding."
                         )
+                    overlay_feats_for_schema = ov_feats
                     if norm_tool == "clip":
                         out_features = _clip_features(in_features, ov_feats)
                     else:
@@ -2344,6 +2432,18 @@ def execute_reactive_derivations(
                         if col.lower() not in seen_inh:
                             seen_inh.add(col.lower())
                             inherited.append(col)
+                if norm_tool == "intersection":
+                    ov_cols = (
+                        list(known_columns_by_layer_id.get(overlay_source_id, ()))
+                        if overlay_source_id is not None
+                        else _collect_feature_prop_cols(overlay_feats_for_schema)
+                    )
+                    ov_map = _build_intersection_overlay_key_map(inherited, ov_cols)
+                    for col in ov_cols:
+                        mapped = ov_map[col]
+                        if mapped.lower() not in seen_inh:
+                            seen_inh.add(mapped.lower())
+                            inherited.append(mapped)
                 if inherited:
                     known_columns_by_layer_id[lid] = inherited
             elif out_cols:

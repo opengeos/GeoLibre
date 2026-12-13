@@ -182,22 +182,24 @@ export function classifyBivariateFeatures(
   const rawY = ["get", spec.yField];
   const xValid = [
     "any",
-    ["==", ["typeof", rawX], "number"],
+    ["all", ["==", ["typeof", rawX], "number"], ["==", ["-", rawX, rawX], 0]],
     [
       "all",
       ["==", ["typeof", rawX], "string"],
       ["!=", rawX, ""],
       ["==", ["to-number", rawX, 0], ["to-number", rawX, 1]],
+      ["==", ["-", ["to-number", rawX, 0], ["to-number", rawX, 0]], 0],
     ],
   ];
   const yValid = [
     "any",
-    ["==", ["typeof", rawY], "number"],
+    ["all", ["==", ["typeof", rawY], "number"], ["==", ["-", rawY, rawY], 0]],
     [
       "all",
       ["==", ["typeof", rawY], "string"],
       ["!=", rawY, ""],
       ["==", ["to-number", rawY, 0], ["to-number", rawY, 1]],
+      ["==", ["-", ["to-number", rawY, 0], ["to-number", rawY, 0]], 0],
     ],
   ];
   const xExpr = ["to-number", rawX, 0];

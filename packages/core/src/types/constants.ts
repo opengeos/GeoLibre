@@ -120,6 +120,7 @@ export const LAYER_TYPES: readonly LayerType[] = (() => {
   const expectedKeys = Object.keys(LAYER_TYPE_KEYS);
   if (
     fromJson.length !== expectedKeys.length ||
+    new Set(fromJson).size !== expectedKeys.length ||
     !fromJson.every((t) => Object.hasOwn(LAYER_TYPE_KEYS, t))
   ) {
     throw new Error(

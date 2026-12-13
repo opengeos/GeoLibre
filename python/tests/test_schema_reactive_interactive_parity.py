@@ -2177,7 +2177,7 @@ def test_cycle4_edge_cases_schema_clip_intersection_simplify_and_keys(
     rev_out = _execute_step("simplify", rev_line, {"tolerance": 0.1})
     assert len(rev_out[0]["geometry"]["coordinates"]) == 3
 
-    # No-Shapely intersection fallback merges properties for points and rejects non-points
+    # No-Shapely intersection fallback merges properties with desktop `_right` naming
     from geolibre.cli._reactive import _intersect_features
 
     inter_fb = _intersect_features(
@@ -2186,7 +2186,7 @@ def test_cycle4_edge_cases_schema_clip_intersection_simplify_and_keys(
     )
     assert len(inter_fb) == 1
     assert inter_fb[0]["properties"]["zone"] == "ETN"
-    assert inter_fb[0]["properties"]["overlay_name"] == "ov"
+    assert inter_fb[0]["properties"]["name_right"] == "ov"
     with pytest.raises(RuntimeError, match="geolibre\\[vector\\]"):
         _intersect_features(
             [{"type": "Feature", "geometry": AOI_EAST_TN, "properties": {}}],
@@ -2194,6 +2194,7 @@ def test_cycle4_edge_cases_schema_clip_intersection_simplify_and_keys(
         )
 
     # 11. Preserve literal whitespace-padded property keys in quick_filter & build_bivariate_style
+    #     and include finiteness guard in MapLibre expression (rejecting "Infinity"/"1e400")
     qf_sp = proj.quick_filter(" x ", "categorical", values=[5])
     assert qf_sp["field"] == " x "
     biv_sp = proj.build_bivariate_style(
@@ -2203,3 +2204,58 @@ def test_cycle4_edge_cases_schema_clip_intersection_simplify_and_keys(
     )
     assert biv_sp["bivariate"]["xField"] == " x "
     assert biv_sp["bivariate"]["yField"] == " y "
+    assert '["-", ["to-number", ["get", " x "], 0]' in json.dumps(biv_sp["colorExpression"])
+
+    # 12. Date-range parameter without .start/.end raises ValueError
+    with pytest.raises(ValueError, match="\\.start"):
+        interpolate_sql_parameters(
+            "SELECT {{dr}}",
+            {"dr": ["2024-01-01", "2024-12-31"]},
+            {"dr": {"id": "dr", "type": "date-range"}},
+        )
+
+    # 13. Empty intersection preserves overlay columns (including `_right` collisions) for SQL
+    p_empty_inter = proj.build_empty_project("Empty Intersection SQL")
+    far_mask = proj.geojson_layer(
+        "FarMask",
+        {
+            "type": "FeatureCollection",
+            "features": [
+                {
+                    "type": "Feature",
+                    "geometry": {
+                        "type": "Polygon",
+                        "coordinates": [
+                            [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.0, 0.0]]
+                        ],
+                    },
+                    "properties": {"name": "Far", "zone": "EmptyZone"},
+                }
+            ],
+        },
+    )
+    far_mask["id"] = "far-mask"
+    empty_inter = proj.geojson_layer("EmptyInter", {"type": "FeatureCollection", "features": []})
+    empty_inter["id"] = "empty-inter"
+    empty_inter["derivation"] = {
+        "kind": "vector-tool",
+        "toolId": "intersection",
+        "parameters": {"layer": "cities", "overlay": "far-mask"},
+    }
+    sql_after_inter = proj.geojson_layer(
+        "SqlAfterInter", {"type": "FeatureCollection", "features": []}
+    )
+    sql_after_inter["id"] = "sql-after-inter"
+    sql_after_inter["derivation"] = {
+        "kind": "sql-query",
+        "engine": "duckdb",
+        "sql": "SELECT name, zone, name_right FROM emptyinter",
+    }
+    p_empty_inter["layers"] = [src_e, far_mask, empty_inter, sql_after_inter]
+    pei_path = tmp_path / "empty-inter.geolibre.json"
+    pei_out = tmp_path / "empty-inter-out.geolibre.json"
+    pei_path.write_text(json.dumps(p_empty_inter), encoding="utf-8")
+    run_workflow(pei_path, output_path=pei_out)
+    saved_ei = json.loads(pei_out.read_text(encoding="utf-8"))
+    by_id_ei = {layer["id"]: layer for layer in saved_ei["layers"]}
+    assert by_id_ei["sql-after-inter"]["geojson"]["features"] == []

@@ -474,22 +474,24 @@ def build_bivariate_style(
     raw_y: list[Any] = ["get", yf]
     x_valid: list[Any] = [
         "any",
-        ["==", ["typeof", raw_x], "number"],
+        ["all", ["==", ["typeof", raw_x], "number"], ["==", ["-", raw_x, raw_x], 0]],
         [
             "all",
             ["==", ["typeof", raw_x], "string"],
             ["!=", raw_x, ""],
             ["==", ["to-number", raw_x, 0], ["to-number", raw_x, 1]],
+            ["==", ["-", ["to-number", raw_x, 0], ["to-number", raw_x, 0]], 0],
         ],
     ]
     y_valid: list[Any] = [
         "any",
-        ["==", ["typeof", raw_y], "number"],
+        ["all", ["==", ["typeof", raw_y], "number"], ["==", ["-", raw_y, raw_y], 0]],
         [
             "all",
             ["==", ["typeof", raw_y], "string"],
             ["!=", raw_y, ""],
             ["==", ["to-number", raw_y, 0], ["to-number", raw_y, 1]],
+            ["==", ["-", ["to-number", raw_y, 0], ["to-number", raw_y, 0]], 0],
         ],
     ]
     x_expr: list[Any] = ["to-number", raw_x, 0]
