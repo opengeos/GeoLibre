@@ -257,6 +257,67 @@ export function hasPositions(coordinates: unknown): boolean {
   return coordinates.some(hasPositions);
 }
 
+export interface FeatureProgressReporter {
+  /** Report incremental progress after processing `processed` items out of `total`. */
+  report(processed: number, message?: string): void;
+  /** Report final 100% completion of this tool's running phase if not already emitted. */
+  finish(message?: string): void;
+}
+
+const NOOP_PROGRESS_REPORTER: FeatureProgressReporter = {
+  report: () => {},
+  finish: () => {},
+};
+
+/**
+ * Create a throttled per-feature progress reporter for multi-feature vector tools.
+ * Returns a zero-overhead no-op reporter when `ctx.onProgress` is not set.
+ */
+export function createFeatureProgressReporter(
+  ctx: Pick<ProcessingContext, "onProgress">,
+  total: number,
+  label: string,
+): FeatureProgressReporter {
+  const sink = ctx.onProgress;
+  if (!sink) return NOOP_PROGRESS_REPORTER;
+  const safeTotal = Math.max(0, Math.floor(total));
+  const step = safeTotal <= 20 ? 1 : Math.max(1, Math.floor(safeTotal / 20));
+  let lastReported = 0;
+  sink({
+    phase: "running",
+    processed: 0,
+    total: safeTotal,
+    percent: safeTotal === 0 ? 100 : 0,
+    message: label,
+  });
+  return {
+    report(processed: number, message = label) {
+      const clamped = Math.max(0, Math.min(safeTotal, Math.floor(processed)));
+      if (clamped <= lastReported) return;
+      if (clamped < safeTotal && clamped - lastReported < step) return;
+      lastReported = clamped;
+      sink({
+        phase: "running",
+        processed: clamped,
+        total: safeTotal,
+        percent: safeTotal > 0 ? Math.round((clamped / safeTotal) * 100) : 100,
+        message,
+      });
+    },
+    finish(message = label) {
+      if (lastReported >= safeTotal && safeTotal > 0) return;
+      lastReported = safeTotal;
+      sink({
+        phase: "running",
+        processed: safeTotal,
+        total: safeTotal,
+        percent: 100,
+        message,
+      });
+    },
+  };
+}
+
 /**
  * Shared engine for two-layer polygon overlay operations
  * (clip, difference). Each input feature is combined with the merged overlay
@@ -302,6 +363,7 @@ export function overlay(
       : null;
     const results: Feature[] = [];
     let skipped = 0;
+    const progress = createFeatureProgressReporter(ctx, polyIndex.count, resultName);
     for (let k = 0; k < polyIndex.count; k += 1) {
       if (overlayBox) {
         const base = k * 4;
@@ -316,24 +378,31 @@ export function overlay(
           minY > overlayBox[3] ||
           overlayBox[1] > maxY
         ) {
+          progress.report(k + 1);
           continue;
         }
       }
       const featureIndex = polyIndex.indices[k];
       const feature = getGeoArrowPolygonFeature(batch, featureIndex, false);
-      if (!feature) continue;
+      if (!feature) {
+        progress.report(k + 1);
+        continue;
+      }
       let result: Feature<Polygon | MultiPolygon> | null = null;
       try {
         result = op(feature, overlayGeom);
       } catch {
         skipped += 1;
+        progress.report(k + 1);
         continue;
       }
       if (result?.geometry) {
         result.properties = keepProperties ? getGeoArrowFeatureProperties(batch, featureIndex) : {};
         results.push(result);
       }
+      progress.report(k + 1);
     }
+    progress.finish();
     if (skipped > 0) {
       ctx.log(`${resultName}: skipped ${skipped} feature(s) that could not be processed`);
     }
@@ -349,19 +418,24 @@ export function overlay(
   validateSharedMask(overlayGeom);
   const results: Feature[] = [];
   let skipped = 0;
-  for (const feature of inputPolys) {
+  const progress = createFeatureProgressReporter(ctx, inputPolys.length, resultName);
+  for (let idx = 0; idx < inputPolys.length; idx += 1) {
+    const feature = inputPolys[idx];
     let result: Feature<Polygon | MultiPolygon> | null = null;
     try {
       result = op(feature, overlayGeom);
     } catch {
       skipped += 1;
+      progress.report(idx + 1);
       continue;
     }
     if (result?.geometry) {
       result.properties = keepProperties ? (feature.properties ?? {}) : {};
       results.push(result);
     }
+    progress.report(idx + 1);
   }
+  progress.finish();
   if (skipped > 0) {
     ctx.log(`${resultName}: skipped ${skipped} feature(s) that could not be processed`);
   }

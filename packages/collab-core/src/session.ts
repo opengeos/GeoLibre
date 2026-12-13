@@ -56,6 +56,8 @@ export interface SessionParticipant {
   lastCommentTs?: number;
   /** True when the client joined with the op-level `crdt-v1` protocol. */
   crdt?: boolean;
+  /** True when the client negotiated binary Yjs WebSocket framing (`crdt-bin-v1`). */
+  crdtBinary?: boolean;
   /**
    * Set when a snapshot-protocol client was not sent the project because it
    * outgrew the frame cap; its snapshots are refused from then on, since

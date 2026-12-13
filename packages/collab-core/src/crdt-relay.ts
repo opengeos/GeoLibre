@@ -17,6 +17,8 @@ import {
   deepEqual,
   encodeBase64,
   splitUpdate,
+  splitUpdateBytes,
+  type BinaryUpdateFrame,
   type ProjectRecord,
   type UpdateFrame,
 } from "./crdt";
@@ -296,9 +298,37 @@ export class RelayDoc {
     return this.baseBytes + this.logBytes;
   }
 
+  /** The server state vector, raw bytes, for a binary `doc-synced` reply. */
+  stateVectorBytes(): Uint8Array {
+    return Y.encodeStateVector(this.project.doc);
+  }
+
   /** The server state vector, base64, for a `doc-synced` reply. */
   stateVector(): string {
-    return encodeBase64(Y.encodeStateVector(this.project.doc));
+    return encodeBase64(this.stateVectorBytes());
+  }
+
+  /**
+   * The updates a client with state vector `vector` (raw bytes or base64)
+   * lacks, split into raw byte chunks for binary framing. An empty or missing
+   * vector means "everything". Returns null when the vector is malformed.
+   */
+  binaryFramesFor(vector: unknown, makeId: () => string): BinaryUpdateFrame[] | null {
+    let decoded: Uint8Array | undefined;
+    if (vector instanceof Uint8Array) {
+      if (vector.byteLength > 0) decoded = vector;
+    } else if (vector !== undefined && vector !== null && vector !== "") {
+      const bytes = decodeBase64(vector);
+      if (!bytes) return null;
+      decoded = bytes;
+    }
+    let update: Uint8Array;
+    try {
+      update = Y.encodeStateAsUpdate(this.project.doc, decoded);
+    } catch {
+      return null;
+    }
+    return splitUpdateBytes(update, makeId);
   }
 
   /**
