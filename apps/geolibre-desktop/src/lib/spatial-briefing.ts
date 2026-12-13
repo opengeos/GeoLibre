@@ -196,12 +196,21 @@ function formatBriefingNumber(value: number): string {
   return trimMantissaZeros(value.toPrecision(3));
 }
 
+/** Identifier-like numeric fields whose sums/means are not meaningful measures. */
+const IDENTIFIER_NUMERIC_FIELD_RE =
+  /^(?:id|fid|gid|oid|ogc_fid|objectid|globalid|feature_?id)$|_id$/i;
+
+function isIdentifierNumericField(field: string): boolean {
+  return IDENTIFIER_NUMERIC_FIELD_RE.test(field.trim());
+}
+
 function summarizeNumericFields(
   propsList: ReadonlyArray<Record<string, unknown>>,
 ): readonly AreaNumericSummary[] {
   const buckets = new Map<string, NumericAccumulator>();
   for (const props of propsList) {
     for (const [key, value] of Object.entries(props)) {
+      if (isIdentifierNumericField(key)) continue;
       if (typeof value === "number" && Number.isFinite(value)) {
         const acc = buckets.get(key);
         if (acc) {
@@ -321,6 +330,7 @@ function summarizeGeoArrowNumericFields(
     const { names, columns } = batch.columns;
     const summaries: AreaNumericSummary[] = [];
     for (let c = 0; c < columns.length && summaries.length < MAX_NUMERIC_SUMMARIES_PER_LAYER; c++) {
+      if (isIdentifierNumericField(names[c])) continue;
       const col = columns[c];
       if (col.kind === "int32" || col.kind === "float64") {
         let min = Infinity;

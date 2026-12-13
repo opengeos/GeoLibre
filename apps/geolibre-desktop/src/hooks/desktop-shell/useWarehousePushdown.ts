@@ -6,14 +6,12 @@ import { notify } from "../../lib/notify";
 import {
   abortAllWarehouseLayerRequests,
   abortWarehouseLayerRequest,
+  applyWarehouseRefreshCompletion,
   beginWarehouseLayerRequest,
-  buildWarehouseErrorMetadata,
-  buildWarehouseSuccessMetadata,
   clearAllWarehouseSessionTokens,
   clearWarehouseAutoRefreshApprovals,
   getWarehouseSessionStateVersion,
   getWarehouseSessionToken,
-  isCurrentWarehouseLayerRequest,
   isValidWarehouseEndpointUrl,
   isWarehouseAutoRefreshApproved,
   parseWarehouseMetadata,
@@ -149,59 +147,34 @@ export function useWarehousePushdown(
           },
         )
           .then((result) => {
-            if (!isCurrentWarehouseLayerRequest(layerId, controller)) return;
-            const latestState = useAppStore.getState();
-            if (latestState.projectGeneration !== requestProjectGen) return;
-            const currentLayer = latestState.layers.find((candidate) => candidate.id === layerId);
-            if (!currentLayer) return;
-            const currentMeta = parseWarehouseMetadata(currentLayer.metadata);
-            if (
-              !currentMeta ||
-              warehouseAutoRefreshFingerprint(currentMeta) !== requestQueryFingerprint
-            ) {
-              return;
-            }
-            withoutHistory(() => {
-              useAppStore.getState().updateLayer(layerId, {
-                geojson: result.geojson,
-                geoarrow: result.geoarrow ?? undefined,
-                source: { ...currentLayer.source, type: "geojson", data: result.geojson },
-                metadata: {
-                  ...currentLayer.metadata,
-                  warehousePushdown: buildWarehouseSuccessMetadata(currentMeta, result),
-                },
-              });
+            applyWarehouseRefreshCompletion({
+              layerId,
+              controller,
+              requestProjectGen,
+              requestQueryFingerprint,
+              completion: { ok: true, result },
+              getStoreState: useAppStore.getState,
+              runWithoutHistory: withoutHistory,
             });
           })
           .catch((err) => {
-            if (!isCurrentWarehouseLayerRequest(layerId, controller)) return;
-            const latestState = useAppStore.getState();
-            if (latestState.projectGeneration !== requestProjectGen) return;
             const message = isTimedOut()
               ? t("addData.warehouse.errorTimeout")
               : err instanceof Error
                 ? err.message
                 : String(err);
-            const currentLayer = latestState.layers.find((candidate) => candidate.id === layerId);
-            if (currentLayer) {
-              const currentMeta = parseWarehouseMetadata(currentLayer.metadata);
-              if (
-                !currentMeta ||
-                warehouseAutoRefreshFingerprint(currentMeta) !== requestQueryFingerprint
-              ) {
-                return;
-              }
-              const nextMeta = buildWarehouseErrorMetadata(currentMeta, message);
-              withoutHistory(() => {
-                useAppStore.getState().updateLayer(layerId, {
-                  metadata: {
-                    ...currentLayer.metadata,
-                    warehousePushdown: nextMeta,
-                  },
-                });
-              });
-              notify.warning(t("addData.warehouse.refreshFailed", { name: currentLayer.name }), {
-                description: nextMeta.lastError ?? message,
+            const failure = applyWarehouseRefreshCompletion({
+              layerId,
+              controller,
+              requestProjectGen,
+              requestQueryFingerprint,
+              completion: { ok: false, error: message },
+              getStoreState: useAppStore.getState,
+              runWithoutHistory: withoutHistory,
+            });
+            if (failure) {
+              notify.warning(t("addData.warehouse.refreshFailed", { name: failure.layerName }), {
+                description: failure.errorMessage,
                 dedupeKey: `warehouse-refresh:${layerId}`,
               });
             }

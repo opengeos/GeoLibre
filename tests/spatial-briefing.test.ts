@@ -279,6 +279,35 @@ describe("spatial-briefing", () => {
     const briefing = buildAreaBriefing([-179.99775422206253, 0], 250, [seamLayer]);
     assert.equal(briefing.totalIntersectingFeatures, 1);
     assert.equal(briefing.layers[0].intersectingCount, 1);
+
+    // Identifier-like numeric columns (id, fid, objectid, *_id) are excluded from numeric summaries
+    const idLayer = {
+      id: "ids",
+      name: "IDs",
+      type: "geojson",
+      visible: true,
+      opacity: 1,
+      geojson: {
+        type: "FeatureCollection",
+        features: [
+          {
+            type: "Feature",
+            geometry: { type: "Point", coordinates: [-122.4, 37.78] },
+            properties: { id: 101, parcel_id: 9001, area_m2: 250 },
+          },
+          {
+            type: "Feature",
+            geometry: { type: "Point", coordinates: [-122.4005, 37.7805] },
+            properties: { id: 102, parcel_id: 9002, area_m2: 350 },
+          },
+        ],
+      },
+    } as unknown as GeoLibreLayer;
+    const idBriefing = buildAreaBriefing([-122.4, 37.78], 500, [idLayer]);
+    assert.deepEqual(
+      idBriefing.layers[0].numericSummaries.map((s) => s.field),
+      ["area_m2"],
+    );
   });
 
   it("derives clamped briefing radii from viewport bounds or zoom", () => {

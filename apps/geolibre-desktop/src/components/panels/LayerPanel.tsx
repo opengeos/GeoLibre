@@ -100,14 +100,12 @@ import {
 import { setLayersPanelCollapsed } from "../../lib/layer-panel-collapse";
 import { notify } from "../../lib/notify";
 import {
+  applyWarehouseRefreshCompletion,
   approveWarehouseAutoRefresh,
   beginWarehouseLayerRequest,
-  buildWarehouseErrorMetadata,
-  buildWarehouseSuccessMetadata,
   executeManualWarehouseRefresh,
   getInflightWarehouseLayerIds,
   getWarehouseSessionStateVersion,
-  isCurrentWarehouseLayerRequest,
   parseWarehouseMetadata,
   subscribeWarehouseSessionState,
   warehouseAutoRefreshFingerprint,
@@ -639,54 +637,27 @@ export function LayerPanel({
           zoom,
           signal: controller.signal,
         });
-        // Reject stale or superseded completions (overlapping auto/manual
-        // refresh, a project reload, or a concurrent query-config change such
-        // as a collaboration snapshot replacing table/endpoint).
-        if (!isCurrentWarehouseLayerRequest(layer.id, controller)) return;
-        const latestState = useAppStore.getState();
-        if (latestState.projectGeneration !== requestProjectGen) return;
-        const latest = latestState.layers.find((candidate) => candidate.id === layer.id);
-        if (!latest) return;
-        // Build completion metadata from the latest layer metadata so any
-        // unrelated settings changed while the request was in flight (e.g.
-        // toggling autoViewportRefresh) are preserved, while discarding
-        // completions whose query configuration no longer matches.
-        const latestMeta = parseWarehouseMetadata(latest.metadata);
-        if (
-          !latestMeta ||
-          warehouseAutoRefreshFingerprint(latestMeta) !== requestQueryFingerprint
-        ) {
-          return;
-        }
-        if (outcome.ok) {
-          withoutHistory(() => {
-            useAppStore.getState().updateLayer(layer.id, {
-              geojson: outcome.result.geojson,
-              geoarrow: outcome.result.geoarrow ?? undefined,
-              source: { ...latest.source, type: "geojson", data: outcome.result.geojson },
-              metadata: {
-                ...latest.metadata,
-                warehousePushdown: buildWarehouseSuccessMetadata(
-                  latestMeta,
-                  outcome.result,
-                  outcome.nextMetadata.lastSyncedAt,
-                ),
+        const failure = applyWarehouseRefreshCompletion({
+          layerId: layer.id,
+          controller,
+          requestProjectGen,
+          requestQueryFingerprint,
+          completion: outcome.ok
+            ? { ok: true, result: outcome.result, syncedAt: outcome.nextMetadata.lastSyncedAt }
+            : {
+                ok: false,
+                error: isTimedOut()
+                  ? t("addData.warehouse.errorTimeout")
+                  : outcome.errorCode === "invalid_endpoint"
+                    ? t("addData.warehouse.errorEndpoint")
+                    : outcome.error,
               },
-            });
-          });
-        } else {
-          const errorMessage = isTimedOut() ? t("addData.warehouse.errorTimeout") : outcome.error;
-          const nextMeta = buildWarehouseErrorMetadata(latestMeta, errorMessage);
-          withoutHistory(() => {
-            useAppStore.getState().updateLayer(layer.id, {
-              metadata: {
-                ...latest.metadata,
-                warehousePushdown: nextMeta,
-              },
-            });
-          });
-          notify.warning(t("addData.warehouse.refreshFailed", { name: latest.name }), {
-            description: nextMeta.lastError ?? errorMessage,
+          getStoreState: useAppStore.getState,
+          runWithoutHistory: withoutHistory,
+        });
+        if (failure) {
+          notify.warning(t("addData.warehouse.refreshFailed", { name: failure.layerName }), {
+            description: failure.errorMessage,
             dedupeKey: `warehouse-refresh:${layer.id}`,
           });
         }

@@ -94,8 +94,7 @@ export function useAtlasCapture({
       // collapse their bands identically to the final exported page.
       const preliminaryScale =
         (atlasExtentMode === "scale" && Number(atlasScale) > 0 ? Number(atlasScale) : null) ??
-        computeScaleRatio(options) ??
-        1;
+        (computeScaleRatio(options) || 1);
       const pageOptions: LayoutOptions = resolveLayoutOptionTokens(options, {
         projectName,
         mapScaleDenominator: preliminaryScale,

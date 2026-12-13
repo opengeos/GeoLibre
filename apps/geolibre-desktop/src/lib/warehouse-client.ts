@@ -12,6 +12,7 @@ import {
   executeWarehousePushdown,
   WAREHOUSE_DIALECTS,
   type CompiledWarehouseQuery,
+  type GeoLibreLayer,
   type ViewportBBox,
   type WarehouseAggregationOp,
   type WarehouseConnectionConfig,
@@ -652,21 +653,34 @@ export function buildWarehouseSuccessMetadata(
 }
 
 /**
- * Redact bearer/basic auth headers, JWT-like tokens, and inline token query
- * parameters from gateway error text before storing in layer metadata.
+ * Redact bearer/basic auth headers, API key/cookie headers, JWT-like tokens,
+ * JSON credential fields, and inline token query parameters from gateway error
+ * text before storing in layer metadata.
  */
 export function sanitizeWarehouseErrorMessage(error: unknown): string {
   const raw = error instanceof Error ? error.message : String(error);
   return raw
     .replace(/\b(Authorization\s*:\s*(?:Bearer|Basic)\s+)\S+/gi, "$1[redacted]")
+    .replace(
+      /\b((?:X-Api-Key|Api-Key|X-Auth-Token|Cookie|Set-Cookie)\s*:\s*)[^\r\n]+/gi,
+      "$1[redacted]",
+    )
     .replace(/\b(Bearer\s+)\S+/g, "$1[redacted]")
     .replace(
-      /\b(Basic\s+)(?=[A-Za-z0-9+/=]*(?:[0-9+/=]|[a-z][A-Z]))[A-Za-z0-9+/=]+/g,
+      /\b([Bb][Ee][Aa][Rr][Ee][Rr]\s+)(?=[A-Za-z0-9._~+/=-]*(?:[0-9._~+/=-]|[a-z][A-Z]))[A-Za-z0-9._~+/=-]+/g,
       "$1[redacted]",
+    )
+    .replace(
+      /\b([Bb][Aa][Ss][Ii][Cc]\s+)(?=[A-Za-z0-9+/=]*(?:[0-9+/=]|[a-z][A-Z]))[A-Za-z0-9+/=]+/g,
+      "$1[redacted]",
+    )
+    .replace(
+      /("(?:access_?token|refresh_?token|id_?token|token|api_?key|password|passwd|secret|authorization)"\s*:\s*")[^"]+(")/gi,
+      "$1[redacted]$2",
     )
     .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{6,}\b/g, "[redacted-jwt]")
     .replace(
-      /([?&](?:access_token|token|api_key|apikey|auth|authorization)=)[^&\s]+/gi,
+      /([?&](?:access_token|token|api_key|apikey|auth|authorization|password|secret|key|x-amz-signature|sig)=)[^&\s]+/gi,
       "$1[redacted]",
     );
 }
@@ -679,6 +693,88 @@ export function buildWarehouseErrorMetadata(
   return {
     ...currentMeta,
     lastError: sanitizeWarehouseErrorMessage(error),
+  };
+}
+
+export type WarehouseRefreshCompletion =
+  | {
+      readonly ok: true;
+      readonly result: WarehousePushdownResult;
+      readonly syncedAt?: string;
+    }
+  | {
+      readonly ok: false;
+      readonly error: string;
+    };
+
+/**
+ * Validate and apply a completed manual or automatic warehouse refresh to the
+ * live app store, discarding stale, superseded, or query-mismatched results in
+ * one consistent order across callers. Returns the layer name and sanitized
+ * error message when a failure was applied (for toast notifications), or `null`
+ * when succeeded or discarded.
+ */
+export function applyWarehouseRefreshCompletion(args: {
+  readonly layerId: string;
+  readonly controller: AbortController;
+  readonly requestProjectGen: number;
+  readonly requestQueryFingerprint: string;
+  readonly completion: WarehouseRefreshCompletion;
+  readonly getStoreState: () => {
+    readonly projectGeneration: number;
+    readonly layers: readonly GeoLibreLayer[];
+    readonly updateLayer: (id: string, patch: Partial<GeoLibreLayer>) => void;
+  };
+  readonly runWithoutHistory: (fn: () => void) => void;
+}): { readonly layerName: string; readonly errorMessage: string } | null {
+  const {
+    layerId,
+    controller,
+    requestProjectGen,
+    requestQueryFingerprint,
+    completion,
+    getStoreState,
+    runWithoutHistory,
+  } = args;
+  if (!isCurrentWarehouseLayerRequest(layerId, controller)) return null;
+  const latestState = getStoreState();
+  if (latestState.projectGeneration !== requestProjectGen) return null;
+  const latest = latestState.layers.find((candidate) => candidate.id === layerId);
+  if (!latest) return null;
+  const latestMeta = parseWarehouseMetadata(latest.metadata);
+  if (!latestMeta || warehouseAutoRefreshFingerprint(latestMeta) !== requestQueryFingerprint) {
+    return null;
+  }
+  if (completion.ok) {
+    runWithoutHistory(() => {
+      getStoreState().updateLayer(layerId, {
+        geojson: completion.result.geojson,
+        geoarrow: completion.result.geoarrow ?? undefined,
+        source: { ...latest.source, type: "geojson", data: completion.result.geojson },
+        metadata: {
+          ...latest.metadata,
+          warehousePushdown: buildWarehouseSuccessMetadata(
+            latestMeta,
+            completion.result,
+            completion.syncedAt,
+          ),
+        },
+      });
+    });
+    return null;
+  }
+  const nextMeta = buildWarehouseErrorMetadata(latestMeta, completion.error);
+  runWithoutHistory(() => {
+    getStoreState().updateLayer(layerId, {
+      metadata: {
+        ...latest.metadata,
+        warehousePushdown: nextMeta,
+      },
+    });
+  });
+  return {
+    layerName: latest.name,
+    errorMessage: nextMeta.lastError ?? completion.error,
   };
 }
 
@@ -700,6 +796,7 @@ export async function executeManualWarehouseRefresh(args: {
   | {
       readonly ok: false;
       readonly error: string;
+      readonly errorCode?: "invalid_endpoint";
       readonly nextMetadata: WarehouseLayerMetadata;
     }
 > {
@@ -707,7 +804,12 @@ export async function executeManualWarehouseRefresh(args: {
   const endpointUrl = metadata.config.endpointUrl?.trim() ?? "";
   if (!endpointUrl || !isValidWarehouseEndpointUrl(endpointUrl)) {
     const error = "A valid https:// (or localhost) warehouse endpoint URL is required.";
-    return { ok: false, error, nextMetadata: buildWarehouseErrorMetadata(metadata, error) };
+    return {
+      ok: false,
+      error,
+      errorCode: "invalid_endpoint",
+      nextMetadata: buildWarehouseErrorMetadata(metadata, error),
+    };
   }
   const bbox = viewportBoundsToWarehouseBBox(bounds);
   try {

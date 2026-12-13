@@ -486,6 +486,28 @@ describe("warehouse-client", () => {
         "HTTP 401: Basic [redacted] rejected",
       );
       assert.equal(
+        sanitizeWarehouseErrorMessage("HTTP 401: bearer dummy123456 rejected"),
+        "HTTP 401: bearer [redacted] rejected",
+      );
+      assert.equal(
+        sanitizeWarehouseErrorMessage("HTTP 401: basic dTpw rejected"),
+        "HTTP 401: basic [redacted] rejected",
+      );
+      assert.equal(
+        sanitizeWarehouseErrorMessage("X-Api-Key: secret-key-99\nCookie: sid=abc123; theme=dark"),
+        "X-Api-Key: [redacted]\nCookie: [redacted]",
+      );
+      assert.equal(
+        sanitizeWarehouseErrorMessage('{"token":"tok_abc","password":"pw123","ok":false}'),
+        '{"token":"[redacted]","password":"[redacted]","ok":false}',
+      );
+      assert.equal(
+        sanitizeWarehouseErrorMessage(
+          "GET https://gw.example/q?password=pw1&secret=s2&X-Amz-Signature=deadbeef",
+        ),
+        "GET https://gw.example/q?password=[redacted]&secret=[redacted]&X-Amz-Signature=[redacted]",
+      );
+      assert.equal(
         sanitizeWarehouseErrorMessage("Basic configuration failed"),
         "Basic configuration failed",
       );
