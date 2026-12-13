@@ -753,7 +753,11 @@ function sentCredentialForms(token: string | undefined): CredentialForms {
   }
   const encoder = new TextEncoder();
   return {
-    literals: [...literals].map((form) => Array.from(form, (_, i) => form.charCodeAt(i))),
+    // By UTF-16 code unit: iterating the string itself would go by code point
+    // and cut a form with an astral character (an emoji) short.
+    literals: [...literals].map((form) =>
+      Array.from({ length: form.length }, (_, i) => form.charCodeAt(i)),
+    ),
     secretBytes: secrets.map((secret) => [...encoder.encode(secret)]),
   };
 }
@@ -856,19 +860,23 @@ function percentDecodedBytes(
 
 /**
  * Mark every character of `text` that belongs to an occurrence of one of the
- * credential forms, and count the occurrences. Every search is linear, and
- * the marking covers each character once, so the cost is bounded by the
+ * credential forms, and count the occurrences. Every search is linear and
+ * each occurrence is marked in constant time, so the cost is bounded by the
  * lengths whatever the body holds.
  */
 function credentialMask(
   text: string,
   forms: CredentialForms,
 ): { mask: Uint8Array; matches: number } {
-  const mask = new Uint8Array(forms.literals.length ? text.length : 0);
+  // Occurrences are recorded in a difference array and summed once, so
+  // overlapping ones ("a" repeated, in a run of "a") cost O(1) each rather
+  // than their length.
+  const delta = new Int32Array(forms.literals.length ? text.length + 1 : 0);
   let matches = 0;
   const mark = (start: number, end: number) => {
     matches += 1;
-    mask.fill(1, start, end);
+    delta[start] += 1;
+    delta[end] -= 1;
   };
   const charAt = (i: number) => text.charCodeAt(i);
   for (const literal of forms.literals) findAllOccurrences(text.length, charAt, literal, mark);
@@ -884,6 +892,11 @@ function credentialMask(
         );
       }
     }
+  }
+  const mask = new Uint8Array(forms.literals.length ? text.length : 0);
+  for (let i = 0, depth = 0; i < mask.length; i += 1) {
+    depth += delta[i];
+    mask[i] = depth > 0 ? 1 : 0;
   }
   return { mask, matches };
 }
@@ -1170,7 +1183,9 @@ const SANITIZE_RULES: ReadonlyArray<
   [/\b((?:X-Api-Key|Api-Key|X-Auth-Token|Cookie|Set-Cookie)\s*:\s*)[^\r\n]+/gi, keepFirstGroup],
   [BEARER_CREDENTIAL_RE, keepFirstGroup],
   [
-    /\b([Bb][Aa][Ss][Ii][Cc][ \t]+)(?=[A-Za-z0-9+/=]*(?:[0-9+/=]|[a-z][A-Z]))[A-Za-z0-9+/=]+/g,
+    // Like Bearer: a bare Basic at the end of a line takes the next line's
+    // credential, unless that line starts with a header name.
+    /\b([Bb][Aa][Ss][Ii][Cc](?:[ \t]+|[ \t]*\r?\n[ \t]*(?![!#$%&'*+.^_`|~0-9A-Za-z-]+[ \t]*:)))(?=[A-Za-z0-9+/=]*(?:[0-9+/=]|[a-z][A-Z]))[A-Za-z0-9+/=]+/g,
     keepFirstGroup,
   ],
   [

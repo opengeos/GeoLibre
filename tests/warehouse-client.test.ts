@@ -398,6 +398,20 @@ describe("warehouse-client", () => {
       await failedRequestError(`${"a".repeat(4095)}b`, () => `${"a".repeat(1_000_000)}%61`),
       `Warehouse query failed (HTTP 401): ${"a".repeat(240)}`,
     );
+    // A token with an astral character is matched whole, in plain text and
+    // in JSON.
+    assert.equal(
+      await failedRequestError("ab\u{1F600}cd-secret", () => "Invalid key ab\u{1F600}cd-secret"),
+      "Warehouse query failed (HTTP 401): Invalid key [redacted]",
+    );
+    assert.equal(
+      await failedRequestError(
+        "ab\u{1F600}cd-secret",
+        () => JSON.stringify({ detail: "key ab\u{1F600}cd-secret expired" }),
+        "application/json",
+      ),
+      'Warehouse query failed (HTTP 401): {"detail":"key [redacted] expired"}',
+    );
     // An encoder may escape more than encodeURIComponent does (`*` as %2A).
     assert.equal(
       await failedRequestError("sk_live*abc", () => "Rejected k=sk%5Flive%2Aabc"),
@@ -523,6 +537,10 @@ describe("warehouse-client", () => {
     assert.equal(
       sanitizeWarehouseErrorMessage("upstream Bearer\nX-Api-Key: upstream-secret-99"),
       "upstream Bearer\nX-Api-Key: [redacted]",
+    );
+    assert.equal(
+      sanitizeWarehouseErrorMessage("upstream Basic\ndXNlcjpwYXNz rejected"),
+      "upstream Basic\n[redacted] rejected",
     );
     // A bare Bearer at the end of a line takes the first word of the next.
     assert.equal(
