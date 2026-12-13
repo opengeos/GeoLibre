@@ -3624,6 +3624,30 @@ def set_layer_derivation(
     """
     layer = find_layer(project, ref)
     if kind is None:
+        extra = [
+            name
+            for name, val in (
+                ("tool_id", tool_id),
+                ("parameters", parameters),
+                ("parameter_bindings", parameter_bindings),
+                ("sql", sql),
+                ("upstream_layer_ids", upstream_layer_ids),
+                ("parameter_ids", parameter_ids),
+                ("model_id", model_id),
+                ("output_node_id", output_node_id),
+            )
+            if val is not None
+        ]
+        if engine != "duckdb":
+            extra.append("engine")
+        if auto_update is not True:
+            extra.append("auto_update")
+        if extra:
+            raise ValueError(
+                "set_layer_derivation(..., kind=None) clears the derivation and cannot be "
+                f"combined with {', '.join(extra)}; specify kind='vector-tool', 'sql-query', "
+                "or 'model-graph'."
+            )
         layer.pop("derivation", None)
         return None
 

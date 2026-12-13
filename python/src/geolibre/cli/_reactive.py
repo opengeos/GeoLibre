@@ -10,6 +10,7 @@ import json
 import math
 import re
 import sqlite3
+import threading
 import warnings
 from collections.abc import Callable
 from pathlib import Path
@@ -641,6 +642,56 @@ def _prepare_layer_table(
     return cols, rows, geom_col
 
 
+def _validate_with_query_readonly(tokens: list[tuple[str, str]]) -> None:
+    """Ensure a ``WITH`` query has read-only CTE bodies and a ``SELECT``/``VALUES`` body."""
+    n = len(tokens)
+    i = 1  # skip leading "with"
+    if i < n and tokens[i] == ("word", "recursive"):
+        i += 1
+    while i < n:
+        if tokens[i][0] not in ("word", "quoted"):
+            raise ValueError("SQL derivation only supports read-only SELECT/WITH queries.")
+        i += 1
+        # Optional column list: `cte(col1, col2)`
+        if i < n and tokens[i] == ("punct", "("):
+            depth = 1
+            i += 1
+            while i < n and depth > 0:
+                if tokens[i] == ("punct", "("):
+                    depth += 1
+                elif tokens[i] == ("punct", ")"):
+                    depth -= 1
+                i += 1
+        if i >= n or tokens[i] != ("word", "as"):
+            raise ValueError("SQL derivation only supports read-only SELECT/WITH queries.")
+        i += 1
+        while i < n and tokens[i][0] == "word" and tokens[i][1] in ("not", "materialized"):
+            i += 1
+        if i >= n or tokens[i] != ("punct", "("):
+            raise ValueError("SQL derivation only supports read-only SELECT/WITH queries.")
+        # Validate CTE body begins with SELECT, WITH, or VALUES
+        body_start = i + 1
+        if body_start >= n or not (
+            tokens[body_start][0] == "word"
+            and tokens[body_start][1] in ("select", "with", "values")
+        ):
+            raise ValueError("SQL derivation only supports read-only SELECT/WITH queries.")
+        depth = 1
+        i += 1
+        while i < n and depth > 0:
+            if tokens[i] == ("punct", "("):
+                depth += 1
+            elif tokens[i] == ("punct", ")"):
+                depth -= 1
+            i += 1
+        if i < n and tokens[i] == ("punct", ","):
+            i += 1
+            continue
+        break
+    if i >= n or not (tokens[i][0] == "word" and tokens[i][1] in ("select", "values")):
+        raise ValueError("SQL derivation only supports read-only SELECT/WITH queries.")
+
+
 def _validate_readonly_sql(sql: str) -> str:
     """Ensure SQL is a single read-only SELECT / WITH statement."""
     # Replace comments/literals with whitespace so token boundaries like
@@ -657,6 +708,9 @@ def _validate_readonly_sql(sql: str) -> str:
         raise ValueError("SQL derivation only supports read-only SELECT/WITH queries.")
     if not re.match(r"^(?:select|with)\b", stripped, re.IGNORECASE):
         raise ValueError("SQL derivation must begin with SELECT or WITH.")
+    tokens = _tokenize_sql(sql)
+    if tokens and tokens[0] == ("word", "with"):
+        _validate_with_query_readonly(tokens)
     return sql.strip().rstrip(";")
 
 
@@ -995,34 +1049,36 @@ def _rows_to_features(
     columns: list[str],
     rows: list[tuple[Any, ...]],
     *,
-    geom_cols: set[str] | None = None,
     geom_idx: int | None = None,
-    explicit_geom_idx: bool = False,
 ) -> list[dict[str, Any]]:
-    """Reconstruct GeoJSON features from SQL query result rows."""
-    resolved_geom_idx: int | None = geom_idx
-    if not explicit_geom_idx:
-        candidates = (
-            {c.lower() for c in geom_cols}
-            if geom_cols is not None
-            else {"__geolibre_geom", "geom", "geometry"}
-        )
-        for idx, col in enumerate(columns):
-            if col.lower().startswith("__geolibre_geom") and col.lower() in candidates:
-                resolved_geom_idx = idx
-                break
-        if resolved_geom_idx is None:
-            for idx in range(len(columns) - 1, -1, -1):
-                if columns[idx].lower() in candidates:
-                    resolved_geom_idx = idx
-                    break
+    """Reconstruct GeoJSON features from SQL query result rows.
+
+    De-duplicates colliding non-geometry output column names (for example
+    ``SELECT a.name, b.name`` -> ``name``, ``name_1``) so earlier columns are
+    not silently overwritten.
+    """
+    prop_keys: list[str | None] = []
+    used_keys: set[str] = set()
+    for idx, col in enumerate(columns):
+        if idx == geom_idx:
+            prop_keys.append(None)
+            continue
+        key = col
+        if key in used_keys:
+            suffix = 1
+            while f"{col}_{suffix}" in used_keys:
+                suffix += 1
+            key = f"{col}_{suffix}"
+        used_keys.add(key)
+        prop_keys.append(key)
+
     features: list[dict[str, Any]] = []
     for row in rows:
         geom: dict[str, Any] | None = None
         props: dict[str, Any] = {}
-        for idx, col in enumerate(columns):
+        for idx, prop_key in enumerate(prop_keys):
             raw = row[idx]
-            if idx == resolved_geom_idx:
+            if prop_key is None:
                 if isinstance(raw, dict) and isinstance(raw.get("type"), str):
                     geom = raw
                 elif isinstance(raw, str) and raw.strip():
@@ -1033,18 +1089,38 @@ def _rows_to_features(
                     except json.JSONDecodeError:
                         geom = None
                 continue
-            props[col] = _normalize_sql_scalar(raw)
+            props[prop_key] = _normalize_sql_scalar(raw)
         features.append({"type": "Feature", "geometry": geom, "properties": props})
     return features
 
 
+_DEFAULT_SQL_TIMEOUT_SECONDS = 30.0
+_DEFAULT_SQLITE_PROGRESS_INTERVAL = 10_000
+_DEFAULT_SQLITE_MAX_STEPS = 500
+
+
 def _execute_sql_with_duckdb(
-    sql: str, tables: list[tuple[str, list[dict[str, Any]]]]
+    sql: str,
+    tables: list[tuple[str, list[dict[str, Any]]]],
+    *,
+    timeout_seconds: float = _DEFAULT_SQL_TIMEOUT_SECONDS,
 ) -> list[dict[str, Any]]:
     import duckdb  # type: ignore[import-untyped]
 
     conn = duckdb.connect(":memory:")
+    timer: threading.Timer | None = None
+    timed_out = False
+
+    def _interrupt() -> None:
+        nonlocal timed_out
+        timed_out = True
+        try:
+            conn.interrupt()
+        except Exception:
+            pass
+
     try:
+        conn.execute("SET memory_limit = '256MB'")
         conn.execute("SET enable_external_access = false")
         conn.execute("SET lock_configuration = true")
         table_schemas: dict[str, tuple[list[str], str]] = {}
@@ -1066,19 +1142,42 @@ def _execute_sql_with_duckdb(
             stmts = conn.extract_statements(sql)
             if len(stmts) != 1:
                 raise ValueError("SQL derivation must contain a single SELECT statement.")
-        cursor = conn.execute(sql)
-        columns = [desc[0] for desc in (cursor.description or ())]
-        result_rows = cursor.fetchall()
+        if timeout_seconds > 0:
+            timer = threading.Timer(timeout_seconds, _interrupt)
+            timer.daemon = True
+            timer.start()
+        try:
+            cursor = conn.execute(sql)
+            columns = [desc[0] for desc in (cursor.description or ())]
+            result_rows = cursor.fetchall()
+        except Exception as exc:
+            if timed_out:
+                raise TimeoutError(
+                    f"SQL derivation timed out after {timeout_seconds:.1f}s."
+                ) from exc
+            raise
         geom_idx = _resolve_sql_geometry_column_index(sql, columns, table_schemas)
-        return _rows_to_features(columns, result_rows, geom_idx=geom_idx, explicit_geom_idx=True)
+        return _rows_to_features(columns, result_rows, geom_idx=geom_idx)
     finally:
+        if timer is not None:
+            timer.cancel()
         conn.close()
 
 
 def _execute_sql_with_sqlite(
-    sql: str, tables: list[tuple[str, list[dict[str, Any]]]]
+    sql: str,
+    tables: list[tuple[str, list[dict[str, Any]]]],
+    *,
+    max_steps: int = _DEFAULT_SQLITE_MAX_STEPS,
 ) -> list[dict[str, Any]]:
     conn = sqlite3.connect(":memory:")
+    steps = 0
+
+    def _progress_handler() -> int:
+        nonlocal steps
+        steps += 1
+        return 1 if steps > max_steps else 0
+
     try:
         table_schemas: dict[str, tuple[list[str], str]] = {}
         for table_name, features in tables:
@@ -1095,12 +1194,22 @@ def _execute_sql_with_sqlite(
                     f"INSERT INTO {_sql_quote_ident(table_name)} VALUES ({placeholders})",
                     rows,
                 )
-        cursor = conn.execute(sql)
-        columns = [desc[0] for desc in (cursor.description or ())]
-        result_rows = cursor.fetchall()
+        conn.set_progress_handler(_progress_handler, _DEFAULT_SQLITE_PROGRESS_INTERVAL)
+        try:
+            cursor = conn.execute(sql)
+            columns = [desc[0] for desc in (cursor.description or ())]
+            result_rows = cursor.fetchall()
+        except sqlite3.OperationalError as exc:
+            if steps > max_steps:
+                raise TimeoutError(
+                    "SQL derivation exceeded sqlite3 execution budget "
+                    "(check for unbounded recursion)."
+                ) from exc
+            raise
         geom_idx = _resolve_sql_geometry_column_index(sql, columns, table_schemas)
-        return _rows_to_features(columns, result_rows, geom_idx=geom_idx, explicit_geom_idx=True)
+        return _rows_to_features(columns, result_rows, geom_idx=geom_idx)
     finally:
+        conn.set_progress_handler(None, 0)
         conn.close()
 
 

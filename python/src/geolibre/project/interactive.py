@@ -370,9 +370,12 @@ def _to_strict_finite(raw: Any) -> float | None:
             return None
         lowered = trimmed.lower()
         if lowered.startswith(("0x", "0b", "0o")):
+            digits = lowered[2:]
+            if not digits or digits[0] in "+- \t\n\r\f\v":
+                return None
             base = {"0x": 16, "0b": 2, "0o": 8}[lowered[:2]]
             try:
-                num = float(int(lowered[2:], base))
+                num = float(int(digits, base))
             except (ValueError, OverflowError):
                 return None
             return num if math.isfinite(num) else None

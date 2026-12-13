@@ -514,9 +514,11 @@ def _execute_step(
             raise ValueError(
                 f"simplify requires a non-negative finite tolerance, got {tolerance!r}."
             )
-        preserve_topology = bool(
-            params.get("preserve_topology", params.get("preserveTopology", True))
-        )
+        raw_pt = params.get("preserve_topology", params.get("preserveTopology", True))
+        if isinstance(raw_pt, str):
+            preserve_topology = raw_pt.strip().lower() not in ("false", "0", "no", "off", "")
+        else:
+            preserve_topology = raw_pt is None or bool(raw_pt)
         shapely_helpers = None
         try:
             from shapely.geometry import mapping, shape  # type: ignore[import-untyped]

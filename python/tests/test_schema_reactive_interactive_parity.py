@@ -1585,7 +1585,7 @@ def test_unified_scheduling_edge_precedence_node_override_and_quick_filter_coerc
 
 def test_sql_query_derivation_duckdb_engine() -> None:
     pytest.importorskip("duckdb")
-    from geolibre.cli._reactive import _execute_sql_with_duckdb
+    from geolibre.cli._reactive import _execute_sql_query_derivation, _execute_sql_with_duckdb
 
     feats = [
         {
@@ -1600,3 +1600,356 @@ def test_sql_query_derivation_duckdb_engine() -> None:
     out_alias = _execute_sql_with_duckdb("SELECT geom AS geometry FROM pts", [("pts", feats)])
     assert out_alias[0]["geometry"] == {"type": "Point", "coordinates": [-83.9, 35.9]}
     assert "geometry" not in out_alias[0]["properties"]
+
+    # Single-statement external file read must fail under DuckDB enable_external_access=false
+    with pytest.raises(Exception):
+        _execute_sql_query_derivation(
+            "ext-read",
+            {"kind": "sql-query", "engine": "duckdb", "sql": "SELECT * FROM glob('/*')"},
+            all_layers=[],
+            effective_params={},
+            app_params_by_id={},
+            prefer_duckdb=True,
+        )
+
+
+def test_cycle3_security_limits_dedup_parsing_and_coverage(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import datetime
+    import decimal
+
+    from geolibre.cli._reactive import (
+        _clip_features,
+        _execute_sql_query_derivation,
+        _execute_sql_with_sqlite,
+        _extract_sql_relation_names,
+        _extract_top_level_select_and_from,
+        _normalize_sql_scalar,
+        _resolve_sql_geometry_column_index,
+        _validate_readonly_sql,
+        interpolate_sql_parameters,
+    )
+    from geolibre.cli.run import _execute_step
+
+    # 1. WITH ... DML / modifying CTE statements are rejected
+    for bad_sql in (
+        "WITH x AS (SELECT 1) DELETE FROM cities",
+        "WITH x AS (SELECT 1) INSERT INTO cities VALUES (1)",
+        "WITH x AS (SELECT 1) UPDATE cities SET pop = 0",
+        "WITH x AS (DELETE FROM cities RETURNING *) SELECT * FROM x",
+        "WITH RECURSIVE x(n) AS (SELECT 1) DELETE FROM cities",
+        "WITH 123 AS (SELECT 1) SELECT 1",
+        "WITH x BAD (SELECT 1) SELECT 1",
+        "WITH x AS NOT MATERIALIZED SELECT 1",
+    ):
+        with pytest.raises(ValueError, match="read-only SELECT/WITH"):
+            _validate_readonly_sql(bad_sql)
+
+    # Valid multi-CTE with column list and NOT MATERIALIZED passes
+    assert _validate_readonly_sql(
+        "WITH a(x) AS NOT MATERIALIZED (SELECT 1), b AS (SELECT x FROM a) SELECT * FROM b"
+    ).startswith("WITH")
+
+    # 2. Unbounded recursive CTE aborts cleanly under SQLite operation budget
+    with pytest.raises(TimeoutError, match="execution budget"):
+        _execute_sql_with_sqlite(
+            "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r) SELECT n FROM r",
+            [],
+            max_steps=5,
+        )
+
+    # 3. Duplicate output column names are deduplicated (name, name_1) instead of overwritten
+    fa = [{"type": "Feature", "properties": {"name": "Alpha"}, "geometry": None}]
+    fb = [{"type": "Feature", "properties": {"name": "Beta"}, "geometry": None}]
+    dup_out = _execute_sql_with_sqlite(
+        "SELECT a.name, b.name FROM a CROSS JOIN b",
+        [("a", fa), ("b", fb)],
+    )
+    assert dup_out[0]["properties"] == {"name": "Alpha", "name_1": "Beta"}
+
+    # 4. SQL relation extraction & projection edge cases (quoted idents, subqueries, USING,
+    #    EXTRACT(... FROM ...), table.*, DISTINCT, ST_AsGeoJSON, CTE fallback)
+    assert _extract_sql_relation_names(
+        "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM r), "
+        'c AS NOT MATERIALIZED (SELECT * FROM "my_tbl") '
+        "SELECT DISTINCT EXTRACT(YEAR FROM d), s.* FROM (SELECT * FROM inner_t) sub "
+        "JOIN main.outer_t AS o USING (id), tail_t"
+    ) == {"my_tbl", "inner_t", "outer_t", "tail_t"}
+
+    items, from_tbls, alias_map = _extract_top_level_select_and_from(
+        'SELECT DISTINCT c.*, ST_AsGeoJSON(c.geom) AS geometry FROM (cities AS c JOIN "extra" e '
+        "USING (id)) WHERE c.pop > 1"
+    )
+    assert len(items) == 2
+    assert from_tbls == ["cities", "extra"]
+    assert alias_map["c"] == "cities"
+    assert alias_map["e"] == "extra"
+
+    schemas = {
+        "cities": (["name", "geom"], "geom"),
+        "extra": (["tag", "geom"], "geom"),
+    }
+    assert (
+        _resolve_sql_geometry_column_index("SELECT c.* FROM cities AS c", ["name", "geom"], schemas)
+        == 1
+    )
+    assert (
+        _resolve_sql_geometry_column_index(
+            "SELECT ST_AsGeoJSON(geom) AS geometry FROM cities", ["geometry"], schemas
+        )
+        == 0
+    )
+    assert (
+        _resolve_sql_geometry_column_index(
+            "WITH cte AS (SELECT * FROM cities) SELECT * FROM cte", ["name", "geom"], schemas
+        )
+        == 1
+    )
+
+    # 5. Scalar normalization & SQL parameter interpolation coverage
+    assert _normalize_sql_scalar(decimal.Decimal("1.5")) == 1.5
+    assert _normalize_sql_scalar(datetime.date(2025, 1, 2)) == "2025-01-02"
+    assert _normalize_sql_scalar(b"abc") == "abc"
+    interp = interpolate_sql_parameters(
+        "SELECT '{{keep}}' AS s, {{flag}}, {{neg}}, {{none_v}}, {{dr.start}}, {{dr.end}}, "
+        "{{aoi_v}} -- {{ignored}}",
+        {
+            "flag": True,
+            "neg": -5,
+            "none_v": None,
+            "dr": ["2024-01-01", "2024-12-31"],
+            "aoi_v": None,
+        },
+        {
+            "dr": {"id": "dr", "type": "date-range"},
+            "aoi_v": {"id": "aoi_v", "type": "aoi"},
+        },
+    )
+    assert "'{{keep}}'" in interp
+    assert "TRUE" in interp
+    assert "(-5)" in interp
+    assert "NULL" in interp
+    assert "'2024-01-01'" in interp and "'2024-12-31'" in interp
+
+    # 6. preserveTopology string parsing ("false" -> False, None -> True) + MultiLine/MultiPolygon
+    monkeypatch.setitem(sys.modules, "shapely", None)
+    monkeypatch.setitem(sys.modules, "shapely.geometry", None)
+    monkeypatch.setitem(sys.modules, "shapely.ops", None)
+    monkeypatch.setitem(sys.modules, "shapely.errors", None)
+
+    mpoly = {
+        "type": "MultiPolygon",
+        "coordinates": [[[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0], [0.0, 0.0]]]],
+    }
+    mline = {
+        "type": "MultiLineString",
+        "coordinates": [[[0.0, 0.0], [0.5, 0.005], [1.0, 0.0]]],
+    }
+    assert (
+        _execute_step(
+            "simplify",
+            [{"type": "Feature", "geometry": mpoly, "properties": {}}],
+            {"preserveTopology": "false"},
+        )[0]["geometry"]["type"]
+        == "MultiPolygon"
+    )
+    with pytest.raises(RuntimeError, match="geolibre\\[vector\\]"):
+        _execute_step(
+            "simplify",
+            [{"type": "Feature", "geometry": mpoly, "properties": {}}],
+            {"preserveTopology": None},
+        )
+    assert (
+        len(
+            _execute_step(
+                "simplify", [{"type": "Feature", "geometry": mline, "properties": {}}], {}
+            )[0]["geometry"]["coordinates"][0]
+        )
+        == 2
+    )
+    clipped_mp = _clip_features(
+        [
+            {
+                "type": "Feature",
+                "properties": {},
+                "geometry": {"type": "Point", "coordinates": [5.0, 5.0]},
+            }
+        ],
+        [{"type": "Feature", "properties": {}, "geometry": mpoly}],
+    )
+    assert len(clipped_mp) == 1
+
+    # 7. Multiple independent leaf derived layers emit a UserWarning when no ordinary models exist
+    p_warn = proj.build_empty_project("Two Leaves")
+    base = proj.geojson_layer("Base", CITIES_FC)
+    base["id"] = "base"
+    leaf1 = proj.geojson_layer("Leaf1", {"type": "FeatureCollection", "features": []})
+    leaf1["id"] = "leaf1"
+    leaf1["derivation"] = {
+        "kind": "vector-tool",
+        "toolId": "filter",
+        "parameters": {"layer": "base", "field": "pop", "operator": ">=", "value": 500000},
+    }
+    leaf2 = proj.geojson_layer("Leaf2", {"type": "FeatureCollection", "features": []})
+    leaf2["id"] = "leaf2"
+    leaf2["derivation"] = {
+        "kind": "vector-tool",
+        "toolId": "filter",
+        "parameters": {"layer": "base", "field": "pop", "operator": "<", "value": 500000},
+    }
+    p_warn["layers"] = [base, leaf1, leaf2]
+    pw_path = tmp_path / "two-leaves.geolibre.json"
+    pw_path.write_text(json.dumps(p_warn), encoding="utf-8")
+    with pytest.warns(UserWarning, match="multiple independent derived layers"):
+        run_workflow(pw_path)
+
+    # 8. set_layer_derivation(..., kind=None) rejects extra spec args instead of silently wiping
+    p_auth = proj.build_empty_project("Auth Guard")
+    p_auth["layers"].append(proj.geojson_layer("Pts", CITIES_FC))
+    with pytest.raises(ValueError, match="kind=None"):
+        authoring.set_layer_derivation(p_auth, "Pts", tool_id="buffer")
+    with pytest.raises(ValueError, match="kind=None"):
+        authoring.set_layer_derivation(p_auth, "Pts", engine="sqlite")
+    with pytest.raises(ValueError, match="kind=None"):
+        authoring.set_layer_derivation(p_auth, "Pts", auto_update=False)
+
+    # 9. _to_strict_finite rejects signed/whitespace prefixed numbers matching JS Number()
+    for bad in ("0x-1", "0x+1", "0x 1", "0b-1", "0o+7"):
+        assert proj._to_strict_finite(bad) is None
+
+    # 10. SQL derivation error validation branches
+    with pytest.raises(ValueError, match="unsupported engine"):
+        _execute_sql_query_derivation(
+            "bad-eng",
+            {"kind": "sql-query", "engine": "postgres", "sql": "SELECT 1"},
+            all_layers=[],
+            effective_params={},
+            app_params_by_id={},
+        )
+    with pytest.raises(ValueError, match="sqlite3 fallback"):
+        _execute_sql_query_derivation(
+            "bad-sql",
+            {"kind": "sql-query", "engine": "duckdb", "sql": "SELECT * FROM nonexistent_tbl"},
+            all_layers=[],
+            effective_params={},
+            app_params_by_id={},
+            prefer_duckdb=False,
+        )
+
+
+def test_interactive_and_reactive_validation_coverage(tmp_path: Path) -> None:
+    from geolibre.cli._reactive import _resolve_derivation_model
+
+    # QuickFilter validation branches in interactive.py
+    with pytest.raises(ValueError):
+        proj.quick_filter("x", "range", min_value=True)  # bool bound rejected
+    with pytest.raises(ValueError):
+        proj.quick_filter("x", "range", min_value=float("nan"))
+    with pytest.raises(ValueError):
+        proj.quick_filter("x", "date", start=123)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        proj.quick_filter("x", "date", start="2024-99-99")
+    with pytest.raises(ValueError):
+        proj.quick_filter("x", "categorical", filter_id="   ")
+    with pytest.raises(ValueError):
+        proj.quick_filter("x", "categorical", values="not-a-list")  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        proj.quick_filter("x", "categorical", values=[float("inf")])
+    with pytest.raises(ValueError):
+        proj.quick_filter("x", "categorical", values=[{"bad": 1}])  # type: ignore[list-item]
+    with pytest.raises(ValueError):
+        proj.quick_filter("x", "categorical", include_blank="yes")  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        proj.quick_filter("x", "text", text=42)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        proj.coerce_quick_filter("not-a-dict")  # type: ignore[arg-type]
+    # Categorical bool + finite int values
+    qf_cat = proj.quick_filter("flag", "categorical", values=[True, 1, "a"], include_blank=True)
+    assert qf_cat["values"] == [True, 1, "a"]
+    assert qf_cat["includeBlank"] is True
+
+    # Layer derivation validation branches in interactive.py
+    with pytest.raises(ValueError):
+        proj.layer_derivation("vector-tool", tool_id="   ")
+    with pytest.raises(ValueError):
+        proj.layer_derivation("vector-tool", tool_id="buffer", parameters="bad")  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        proj.layer_derivation("vector-tool", tool_id="buffer", parameter_bindings="bad")  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        proj.layer_derivation("vector-tool", tool_id="buffer", parameter_bindings={"": "p"})
+    with pytest.raises(ValueError):
+        proj.layer_derivation("sql-query", sql="   ")
+    with pytest.raises(ValueError):
+        proj.layer_derivation("sql-query", sql="SELECT 1", upstream_layer_ids="bad")  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        proj.layer_derivation("sql-query", sql="SELECT 1", parameter_ids="bad")  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        proj.layer_derivation("model-graph", model_id="   ")
+    with pytest.raises(ValueError):
+        proj.layer_derivation("model-graph", model_id="m1", output_node_id="   ")
+    with pytest.raises(ValueError):
+        proj.layer_derivation("vector-tool", tool_id="buffer", auto_update="yes")  # type: ignore[arg-type]
+
+    # Bivariate style edge branches in interactive.py
+    assert proj._to_strict_finite(float("nan")) is None
+    assert proj._to_strict_finite({"bad": 1}) is None
+    assert proj._compute_bivariate_breaks([], 3, "quantile") == [1 / 3, 2 / 3]
+    assert proj._compute_bivariate_breaks([5.0, 5.0], 3, "quantile") == [5.0, 5.0]
+    with pytest.raises(ValueError):
+        proj.build_bivariate_style([], "", "y")
+    with pytest.raises(ValueError):
+        proj.build_bivariate_style([], "x", "")
+    with pytest.raises(ValueError):
+        proj.build_bivariate_style([], "x", "y", method="jenks")
+    with pytest.raises(ValueError):
+        proj.build_bivariate_style([], "x", "y", grid_size=4)
+    with pytest.raises(ValueError):
+        proj.build_bivariate_style([], "x", "y", palette="unknown-palette")
+    with pytest.raises(ValueError):
+        proj.build_bivariate_style([], "x", "y", missing_color="  ")
+
+    # Reactive multi-layer merge (`layers` list) + overlay layer ref clip + model error guards
+    p = proj.build_empty_project("MultiAndOverlay")
+    a = proj.geojson_layer("A", CITIES_FC)
+    a["id"] = "a"
+    b = proj.geojson_layer("B", CITIES_FC)
+    b["id"] = "b"
+    mask = proj.geojson_layer(
+        "Mask",
+        {
+            "type": "FeatureCollection",
+            "features": [{"type": "Feature", "geometry": AOI_EAST_TN, "properties": {}}],
+        },
+    )
+    mask["id"] = "mask"
+    merged = proj.geojson_layer("Merged", {"type": "FeatureCollection", "features": []})
+    merged["id"] = "merged"
+    merged["derivation"] = {
+        "kind": "vector-tool",
+        "toolId": "merge",
+        "parameters": {"layers": ["a", "b"]},
+    }
+    clipped = proj.geojson_layer("Clipped", {"type": "FeatureCollection", "features": []})
+    clipped["id"] = "clipped"
+    clipped["derivation"] = {
+        "kind": "vector-tool",
+        "toolId": "clip",
+        "parameters": {"layer": "merged", "overlay": "mask"},
+    }
+    p["layers"] = [clipped, merged, a, b, mask]
+    pp = tmp_path / "multi-overlay.geolibre.json"
+    pp.write_text(json.dumps(p), encoding="utf-8")
+    rep = run_workflow(pp)
+    assert [r["layer_id"] for r in rep.derived_layers_executed] == ["merged", "clipped"]
+    assert rep.derived_layers_executed[0]["output_count"] == 8
+
+    with pytest.raises(ValueError, match="missing 'modelId'"):
+        _resolve_derivation_model("l1", {"kind": "model-graph"}, {})
+    with pytest.raises(ValueError, match="unknown model"):
+        _resolve_derivation_model("l1", {"kind": "model-graph", "modelId": "missing"}, {})
+    with pytest.raises(ValueError, match="no valid graph"):
+        _resolve_derivation_model(
+            "l1", {"kind": "model-graph", "modelId": "m1"}, {"m1": {"id": "m1"}}
+        )
