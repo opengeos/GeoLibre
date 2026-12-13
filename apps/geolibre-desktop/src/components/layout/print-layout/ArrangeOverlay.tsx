@@ -146,6 +146,8 @@ export function ArrangeOverlay({
   const apply = (gesture: Gesture, dxCss: number, dyCss: number, altKey = false) => {
     if (!valid) return;
     const { id, mode, entry, layout: start } = gesture;
+    const isFrame = id === "map" || id === "inset";
+    if (!isFrame && (!entry.natural || !entry.anchor)) return;
     const rawDxPage = dxCss / toCss;
     const rawDyPage = dyCss / toCss;
 
@@ -175,19 +177,18 @@ export function ArrangeOverlay({
       }
     }
 
-    if (id === "map" || id === "inset") {
+    if (isFrame) {
       const field = id === "map" ? "mapFrameBox" : "insetBox";
       const from: FrameBox = start[field] ?? rectToFrameBox(entry.box, pageW, pageH);
       const next = adjustFrameBox(from, mode, dxPage / pageW, dyPage / pageH);
       dispatch({ type: "setLayout", patch: { [field]: next } });
       return;
     }
-    if (!entry.natural || !entry.anchor) return;
     const offset = start.elementOffsets[id];
     const next =
       mode === "move"
         ? movedOffset(offset, dxPage, dyPage, pageW, pageH)
-        : resizedOffset(entry.natural, entry.anchor, offset, dxPage, dyPage, pageW, pageH);
+        : resizedOffset(entry.natural!, entry.anchor!, offset, dxPage, dyPage, pageW, pageH);
     dispatch({
       type: "setLayout",
       patch: { elementOffsets: { ...start.elementOffsets, [id as LayoutMovableElement]: next } },

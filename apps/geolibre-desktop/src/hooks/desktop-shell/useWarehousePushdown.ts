@@ -128,7 +128,7 @@ export function useWarehousePushdown(
         if (!isWarehouseAutoRefreshApproved(layer.id, meta)) continue;
 
         const layerId = layer.id;
-        const { controller, release } = beginWarehouseLayerRequest(layerId);
+        const { controller, isTimedOut, release } = beginWarehouseLayerRequest(layerId);
 
         void runHttpWarehousePushdown(
           meta.config,
@@ -168,20 +168,25 @@ export function useWarehousePushdown(
             if (!isCurrentWarehouseLayerRequest(layerId, controller)) return;
             const latestState = useAppStore.getState();
             if (latestState.projectGeneration !== requestProjectGen) return;
-            const message = err instanceof Error ? err.message : String(err);
+            const message = isTimedOut()
+              ? t("addData.warehouse.errorTimeout")
+              : err instanceof Error
+                ? err.message
+                : String(err);
             const currentLayer = latestState.layers.find((candidate) => candidate.id === layerId);
             if (currentLayer) {
               const currentMeta = parseWarehouseMetadata(currentLayer.metadata) ?? meta;
+              const nextMeta = buildWarehouseErrorMetadata(currentMeta, message);
               withoutHistory(() => {
                 useAppStore.getState().updateLayer(layerId, {
                   metadata: {
                     ...currentLayer.metadata,
-                    warehousePushdown: buildWarehouseErrorMetadata(currentMeta, message),
+                    warehousePushdown: nextMeta,
                   },
                 });
               });
               notify.warning(t("addData.warehouse.refreshFailed", { name: currentLayer.name }), {
-                description: message,
+                description: nextMeta.lastError ?? message,
                 dedupeKey: `warehouse-refresh:${layerId}`,
               });
             }

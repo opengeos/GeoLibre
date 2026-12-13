@@ -73,8 +73,13 @@ interface SessionTokenRecord {
   readonly endpointOrigin: string;
 }
 
+interface InflightRequestRecord {
+  readonly controller: AbortController;
+  timedOut: boolean;
+}
+
 const sessionTokens = new Map<string, SessionTokenRecord>();
-const inflightLayerRequests = new Map<string, AbortController>();
+const inflightLayerRequests = new Map<string, InflightRequestRecord>();
 const sessionStateListeners = new Set<() => void>();
 let sessionStateVersion = 0;
 
@@ -88,37 +93,52 @@ function notifyWarehouseSessionState(): void {
 /**
  * Claim exclusive in-flight refresh ownership for `layerId`, aborting any
  * earlier manual or automatic viewport query for that layer and arming a
- * deadline timer so hung gateways always settle.
+ * deadline timer so hung gateways always settle with an explicit timeout error.
  */
 export function beginWarehouseLayerRequest(
   layerId: string,
   timeoutMs: number = DEFAULT_WAREHOUSE_REQUEST_TIMEOUT_MS,
-): { readonly controller: AbortController; readonly release: () => void } {
-  inflightLayerRequests.get(layerId)?.abort();
+): {
+  readonly controller: AbortController;
+  readonly isTimedOut: () => boolean;
+  readonly release: () => void;
+} {
+  inflightLayerRequests.get(layerId)?.controller.abort();
   const controller = new AbortController();
-  inflightLayerRequests.set(layerId, controller);
+  const record: InflightRequestRecord = { controller, timedOut: false };
+  inflightLayerRequests.set(layerId, record);
+  notifyWarehouseSessionState();
   const timer =
     Number.isFinite(timeoutMs) && timeoutMs > 0
-      ? setTimeout(() => controller.abort(), timeoutMs)
+      ? setTimeout(() => {
+          record.timedOut = true;
+          controller.abort(new Error("Warehouse query timed out."));
+        }, timeoutMs)
       : null;
   let released = false;
   const release = () => {
     if (released) return;
     released = true;
     if (timer !== null) clearTimeout(timer);
-    if (inflightLayerRequests.get(layerId) === controller) {
+    if (inflightLayerRequests.get(layerId) === record) {
       inflightLayerRequests.delete(layerId);
+      notifyWarehouseSessionState();
     }
   };
-  return { controller, release };
+  return { controller, isTimedOut: () => record.timedOut, release };
 }
 
-/** True while `controller` is still the active, non-aborted request for `layerId`. */
+/**
+ * True while `controller` is still the active request for `layerId` (including
+ * when aborted by its own deadline timeout rather than superseded/cancelled).
+ */
 export function isCurrentWarehouseLayerRequest(
   layerId: string,
   controller: AbortController,
 ): boolean {
-  return inflightLayerRequests.get(layerId) === controller && !controller.signal.aborted;
+  const active = inflightLayerRequests.get(layerId);
+  if (!active || active.controller !== controller) return false;
+  return !controller.signal.aborted || active.timedOut;
 }
 
 /** True when any refresh request (manual or automatic) is currently in flight for `layerId`. */
@@ -126,21 +146,30 @@ export function hasInflightWarehouseLayerRequest(layerId: string): boolean {
   return inflightLayerRequests.has(layerId);
 }
 
+/** Snapshot of all layer ids currently running a manual or automatic warehouse refresh. */
+export function getInflightWarehouseLayerIds(): ReadonlySet<string> {
+  return new Set(inflightLayerRequests.keys());
+}
+
 /** Abort and clear any in-flight request for one layer. */
 export function abortWarehouseLayerRequest(layerId: string): void {
-  const controller = inflightLayerRequests.get(layerId);
-  if (!controller) return;
+  const record = inflightLayerRequests.get(layerId);
+  if (!record) return;
   inflightLayerRequests.delete(layerId);
-  controller.abort();
+  record.controller.abort();
+  notifyWarehouseSessionState();
 }
 
 /** Abort all in-flight warehouse requests (optionally keeping IDs in `retainLayerIds`). */
 export function abortAllWarehouseLayerRequests(retainLayerIds?: ReadonlySet<string>): void {
-  for (const [layerId, controller] of [...inflightLayerRequests.entries()]) {
+  let changed = false;
+  for (const [layerId, record] of [...inflightLayerRequests.entries()]) {
     if (retainLayerIds && retainLayerIds.has(layerId)) continue;
     inflightLayerRequests.delete(layerId);
-    controller.abort();
+    record.controller.abort();
+    changed = true;
   }
+  if (changed) notifyWarehouseSessionState();
 }
 
 /** Subscribe to session-local warehouse token and auto-refresh approval updates. */
@@ -620,15 +649,29 @@ export function buildWarehouseSuccessMetadata(
   };
 }
 
+/**
+ * Redact bearer/basic auth headers, JWT-like tokens, and inline token query
+ * parameters from gateway error text before storing in layer metadata.
+ */
+export function sanitizeWarehouseErrorMessage(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error);
+  return raw
+    .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}/gi, "$1 [redacted]")
+    .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{6,}\b/g, "[redacted-jwt]")
+    .replace(
+      /([?&](?:access_token|token|api_key|apikey|auth|authorization)=)[^&\s]+/gi,
+      "$1[redacted]",
+    );
+}
+
 /** Produce updated warehouse layer metadata after a failed pushdown refresh. */
 export function buildWarehouseErrorMetadata(
   currentMeta: WarehouseLayerMetadata,
   error: unknown,
 ): WarehouseLayerMetadata {
-  const message = error instanceof Error ? error.message : String(error);
   return {
     ...currentMeta,
-    lastError: message,
+    lastError: sanitizeWarehouseErrorMessage(error),
   };
 }
 

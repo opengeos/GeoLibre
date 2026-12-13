@@ -105,8 +105,8 @@ import {
   buildWarehouseErrorMetadata,
   buildWarehouseSuccessMetadata,
   executeManualWarehouseRefresh,
+  getInflightWarehouseLayerIds,
   getWarehouseSessionStateVersion,
-  hasInflightWarehouseLayerRequest,
   isCurrentWarehouseLayerRequest,
   parseWarehouseMetadata,
   subscribeWarehouseSessionState,
@@ -340,16 +340,15 @@ export function LayerPanel({
     layerId: string;
     section: WarehouseDialogSection;
   } | null>(null);
-  const [warehouseRefreshingIds, setWarehouseRefreshingIds] = useState<ReadonlySet<string>>(
-    () => new Set(),
-  );
-  // Subscribe to session-local warehouse token & auto-refresh approval updates
-  // so rows, menus, and badges reflect changes immediately.
+  // Subscribe to session-local warehouse token, approval, and in-flight refresh
+  // updates so rows, menus, badges, and spinner state stay synchronized across
+  // both manual and automatic refreshes.
   useSyncExternalStore(
     subscribeWarehouseSessionState,
     getWarehouseSessionStateVersion,
     getWarehouseSessionStateVersion,
   );
+  const warehouseRefreshingIds = getInflightWarehouseLayerIds();
   // A layer becomes temporal when its renderer finishes resolving a time axis
   // (a Zarr cube loads its `time` coordinate asynchronously), which happens
   // outside the store, so the menu subscribes to the adapter registry to offer
@@ -629,12 +628,7 @@ export function LayerPanel({
       const storeBefore = useAppStore.getState();
       const zoom = engine?.readView().zoom ?? storeBefore.mapView.zoom;
       const requestProjectGen = storeBefore.projectGeneration;
-      const { controller, release } = beginWarehouseLayerRequest(layer.id);
-      setWarehouseRefreshingIds((prev) => {
-        const next = new Set(prev);
-        next.add(layer.id);
-        return next;
-      });
+      const { controller, isTimedOut, release } = beginWarehouseLayerRequest(layer.id);
       try {
         const outcome = await executeManualWarehouseRefresh({
           layerId: layer.id,
@@ -671,29 +665,23 @@ export function LayerPanel({
             });
           });
         } else {
+          const errorMessage = isTimedOut() ? t("addData.warehouse.errorTimeout") : outcome.error;
+          const nextMeta = buildWarehouseErrorMetadata(latestMeta, errorMessage);
           withoutHistory(() => {
             useAppStore.getState().updateLayer(layer.id, {
               metadata: {
                 ...latest.metadata,
-                warehousePushdown: buildWarehouseErrorMetadata(latestMeta, outcome.error),
+                warehousePushdown: nextMeta,
               },
             });
           });
           notify.warning(t("addData.warehouse.refreshFailed", { name: latest.name }), {
-            description: outcome.error,
+            description: nextMeta.lastError ?? errorMessage,
             dedupeKey: `warehouse-refresh:${layer.id}`,
           });
         }
       } finally {
         release();
-        if (!hasInflightWarehouseLayerRequest(layer.id)) {
-          setWarehouseRefreshingIds((prev) => {
-            if (!prev.has(layer.id)) return prev;
-            const next = new Set(prev);
-            next.delete(layer.id);
-            return next;
-          });
-        }
       }
     },
     [mapControllerRef, t],

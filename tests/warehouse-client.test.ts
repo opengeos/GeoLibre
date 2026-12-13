@@ -15,6 +15,7 @@ import {
   createHttpWarehouseTransport,
   DEFAULT_WAREHOUSE_ROW_LIMIT,
   executeManualWarehouseRefresh,
+  getInflightWarehouseLayerIds,
   getWarehouseBearerToken,
   getWarehouseLayerLifecycleState,
   getWarehouseSessionStateVersion,
@@ -31,6 +32,7 @@ import {
   pruneWarehouseSessionTokens,
   revokeWarehouseAutoRefresh,
   runHttpWarehousePushdown,
+  sanitizeWarehouseErrorMessage,
   setWarehouseBearerToken,
   setWarehouseSessionToken,
   subscribeWarehouseSessionState,
@@ -451,10 +453,28 @@ describe("warehouse-client", () => {
       assert.equal(hasInflightWarehouseLayerRequest(layer.id), false);
 
       const req3 = beginWarehouseLayerRequest(layer.id, 60_000);
+      assert.equal(getInflightWarehouseLayerIds().has(layer.id), true);
       abortAllWarehouseLayerRequests();
       assert.equal(req3.controller.signal.aborted, true);
       assert.equal(hasInflightWarehouseLayerRequest(layer.id), false);
       req3.release();
+
+      // Deadline timeouts remain owned so callers surface timeout errors instead of ignoring them
+      const timedReq = beginWarehouseLayerRequest(layer.id, 15);
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      assert.equal(timedReq.isTimedOut(), true);
+      assert.equal(isCurrentWarehouseLayerRequest(layer.id, timedReq.controller), true);
+      timedReq.release();
+
+      // Error sanitization strips echoed bearer headers, JWTs, and query-string tokens
+      const redacted = sanitizeWarehouseErrorMessage(
+        "HTTP 401: Authorization Bearer secret123456 failed for eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NSJ9.sig12345?access_token=tok999",
+      );
+      assert.equal(redacted.includes("secret123456"), false);
+      assert.equal(redacted.includes("eyJhbGciOiJIUzI1NiJ9"), false);
+      assert.equal(redacted.includes("tok999"), false);
+      assert.match(redacted, /Bearer \[redacted\]/);
+      assert.match(redacted, /\[redacted-jwt\]/);
     } finally {
       unsubscribe();
     }
