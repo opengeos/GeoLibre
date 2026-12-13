@@ -21,6 +21,12 @@ import {
   type Source,
   TileType,
 } from "pmtiles";
+import {
+  getByteRangeCache,
+  isAnonymousCacheableRequest,
+  isResponseCacheable,
+  MAX_CACHED_BYTE_RANGE_BYTES,
+} from "./range-cache";
 import { tileRequestHeadersFor } from "./tile-request-headers";
 import { encodeVectorTileLayerPart } from "./vector-tile-layer-ids";
 
@@ -476,6 +482,8 @@ class S3ResolvedSource implements Source {
  */
 class RemoteSource implements Source {
   private readonly inner: FetchSource;
+  private bypassHeaderCacheOnce = false;
+  private confirmedEtag: string | undefined;
 
   constructor(
     url: string,
@@ -488,19 +496,102 @@ class RemoteSource implements Source {
     return this.inner.getKey();
   }
 
-  getBytes(
+  async getBytes(
     offset: number,
     length: number,
     signal?: AbortSignal,
     etag?: string,
   ): Promise<RangeResponse> {
+    const effectiveSignal = signal ?? this.options.signal;
+    const resolvedHeaders =
+      this.options.headers ?? tileRequestHeadersFor(this.inner.getKey(), { preferNewest: true });
+    const cache = getByteRangeCache();
+    const url = this.inner.getKey();
+    const cacheEligible =
+      cache !== null &&
+      length > 0 &&
+      length <= MAX_CACHED_BYTE_RANGE_BYTES &&
+      isAnonymousCacheableRequest(url, { headers: resolvedHeaders }) &&
+      (cache.shouldCache ? cache.shouldCache(url) : true);
+
+    const bypassForRecovery = this.bypassHeaderCacheOnce && offset === 0 && !etag;
+    if (bypassForRecovery) {
+      this.bypassHeaderCacheOnce = false;
+    }
+
+    if (cacheEligible && cache && !bypassForRecovery) {
+      if (effectiveSignal?.aborted) {
+        throw (
+          effectiveSignal.reason ?? new DOMException("The operation was aborted.", "AbortError")
+        );
+      }
+      let hit = null;
+      try {
+        hit = await cache.get(url, offset, length);
+      } catch {
+        // Non-fatal: fall back to live network fetch.
+        hit = null;
+      }
+      if (effectiveSignal?.aborted) {
+        throw (
+          effectiveSignal.reason ?? new DOMException("The operation was aborted.", "AbortError")
+        );
+      }
+      if (hit) {
+        // When the archive supplies an ETag, require an exact cached ETag match
+        // (rejecting older validator-less tiles from a prior archive generation);
+        // for static validator-less hosts, staleness is bounded by the OPFS
+        // range cache TTL (1 h) and Settings -> Clear cache.
+        const expectedEtag = etag ?? this.confirmedEtag;
+        if (!expectedEtag || hit.etag === expectedEtag) {
+          return { data: hit.data, etag: hit.etag };
+        }
+        this.bypassHeaderCacheOnce = true;
+        this.confirmedEtag = undefined;
+        void cache.delete?.(url, offset, length)?.catch(() => undefined);
+      }
+    }
+
     // FetchSource copies its headers before it first awaits, so reads in flight keep their own.
-    this.inner.setHeaders(
-      new Headers(
-        this.options.headers ?? tileRequestHeadersFor(this.inner.getKey(), { preferNewest: true }),
-      ),
-    );
-    return this.inner.getBytes(offset, length, signal ?? this.options.signal, etag);
+    this.inner.setHeaders(new Headers(resolvedHeaders));
+    let response: RangeResponse;
+    try {
+      response = await this.inner.getBytes(offset, length, effectiveSignal, etag);
+    } catch (error) {
+      // On ETag mismatch (HTTP 412), force the subsequent header retry to bypass
+      // OPFS so PMTiles reloads the fresh archive header from the network.
+      if (error instanceof Error && error.name === "EtagMismatch") {
+        this.bypassHeaderCacheOnce = true;
+        this.confirmedEtag = undefined;
+        if (cache) {
+          void cache.delete?.(url, offset, length)?.catch(() => undefined);
+          void cache.delete?.(url, 0, 16384)?.catch(() => undefined);
+        }
+      }
+      throw error;
+    }
+
+    if (response.etag) {
+      this.confirmedEtag = response.etag;
+    }
+    const spanMatches =
+      offset === 0 ? response.data.byteLength <= length : response.data.byteLength === length;
+    if (
+      cacheEligible &&
+      cache &&
+      spanMatches &&
+      isResponseCacheable(response.cacheControl) &&
+      response.data.byteLength > 0 &&
+      response.data.byteLength <= MAX_CACHED_BYTE_RANGE_BYTES
+    ) {
+      void cache
+        .put(url, offset, length, response.data.slice(0), {
+          etag: response.etag,
+          mimeType: "application/vnd.pmtiles",
+        })
+        .catch(() => undefined);
+    }
+    return response;
   }
 }
 

@@ -2,8 +2,10 @@ import "./lib/symbol-dispose-polyfill";
 import "./lib/crypto-random-uuid-polyfill";
 // Must precede any Map construction (see the module docs).
 import "./lib/maplibre-worker";
+import { isEarthdataProxyUrl } from "@geolibre/plugins/earthdata-relay";
 import { installEarthdataFetchAuth } from "./lib/earthdata-fetch-auth";
 import { installGeocodingTokenProvider } from "./lib/geocoding-auth";
+import { installOpfsRangeCache } from "./lib/opfs-workspace";
 import React from "react";
 import ReactDOM from "react-dom/client";
 /* App typeface — see the --font-sans/--font-mono note in index.css.
@@ -89,6 +91,11 @@ import { configureShareOAuthReadiness, markColdShareCallback } from "./lib/share
 // layers). Before Diagnostics wraps `fetch`, so its restore keeps this wrapper.
 installEarthdataFetchAuth();
 installGeocodingTokenProvider();
+installOpfsRangeCache({
+  // Earthdata relay tokens are attached inside the global fetch wrapper, so
+  // never persist token-gated Earthdata proxy ranges in the shared OPFS cache.
+  shouldCache: (url) => !isEarthdataProxyUrl(url),
+});
 
 installDiagnosticsCapture();
 

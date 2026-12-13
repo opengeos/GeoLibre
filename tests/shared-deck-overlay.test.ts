@@ -412,4 +412,47 @@ describe("shared-deck-overlay plugin layers", () => {
     assert.equal(rendered[0].internalState, null, "no layer state carried over");
     clearPluginDeckLayers("plugin-real");
   });
+
+  it("pickSharedDeckObject matches explicit companion layer IDs while excluding prefix neighbors", async () => {
+    const { pickSharedDeckObject } =
+      await import("../packages/plugins/src/plugins/shared-deck-overlay");
+    setSharedDeckLayers("deckviz", [layer("elev"), layer("elev-points")] as never);
+    const overlay = FakeMapboxOverlay.instances.at(-1) as unknown as {
+      pickObject?: (opts: {
+        x: number;
+        y: number;
+        radius?: number;
+        layerIds?: string[];
+      }) => unknown;
+      pickMultipleObjects?: (opts: {
+        x: number;
+        y: number;
+        radius?: number;
+        layerIds?: string[];
+      }) => unknown[];
+    };
+    const pointHit = { layer: { id: "elev-points" }, object: { kind: "point-feature" } };
+    const neighborHit = { layer: { id: "elev-2" }, object: { kind: "neighbor-feature" } };
+    overlay.pickObject = () => neighborHit;
+    overlay.pickMultipleObjects = ({ layerIds }) => {
+      const results: unknown[] = [neighborHit];
+      if (layerIds?.includes("elev-points")) results.push(pointHit);
+      return results;
+    };
+
+    assert.equal(
+      pickSharedDeckObject("elev", { x: 10, y: 20 }),
+      null,
+      "prefix neighbor elev-2 must never match elev",
+    );
+    assert.equal(
+      pickSharedDeckObject("elev", { x: 10, y: 20 }, 5, ["elev-points"]),
+      pointHit,
+      "explicit companion root ID elev-points must match",
+    );
+
+    delete overlay.pickObject;
+    delete overlay.pickMultipleObjects;
+    setSharedDeckLayers("deckviz", [] as never);
+  });
 });

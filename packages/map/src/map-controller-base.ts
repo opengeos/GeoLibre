@@ -28,6 +28,7 @@ import { BASEMAP_LABEL_KEY, clearLayerLabels, publishLayerLabels } from "./layer
 import { mbtilesStyleLayerIds, vectorTileStyleLayerIds } from "./layer-sync";
 import { EDGE_LENGTH_LAYER_ID } from "./edge-lengths";
 import type { ResolvedMapCrs } from "./active-map-crs";
+import type { GeoArrowDeckLayerDescriptor, GeoArrowDeckOverlayHost } from "./geoarrow-deck-layer";
 import {
   MAPLIBRE_CAPABILITIES,
   type BuiltInMapControl,
@@ -95,8 +96,22 @@ export class MapControllerBase {
       zoom: number | undefined;
       firstNativeLayerId: string | undefined;
       lastNativeLayerId: string | undefined;
+      renderedViaGeoArrowDeck?: boolean;
+      filterMask?: Uint8Array;
     }
   >();
+
+  /** Optional per-controller deck.gl host override for binary GeoArrow rendering. */
+  protected geoArrowDeckHost: GeoArrowDeckOverlayHost | null = null;
+
+  /** Per-layer linked-brush visibility masks (`Uint8Array`) for binary GeoArrow layers. */
+  protected readonly geoArrowFilterMasks = new Map<string, Uint8Array>();
+
+  /** Store layer IDs currently routed through the binary GeoArrow deck.gl overlay. */
+  protected readonly geoArrowDeckLayerIds = new Set<string>();
+
+  /** Latest bottom-to-top binary GeoArrow deck.gl layer descriptors published to the host. */
+  protected geoArrowDeckDescriptors: GeoArrowDeckLayerDescriptor[] = [];
 
   protected syncedMapInstance: maplibregl.Map | null = null;
 

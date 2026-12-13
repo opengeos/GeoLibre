@@ -783,6 +783,30 @@ export const MapCanvas = memo(function MapCanvas({
           });
         }
 
+        // Binary GeoArrow layers rendered via the shared deck.gl overlay also
+        // bypass MapLibre style layers; only pick eligible layers actually on the deck host.
+        if ((controller.current?.getGeoArrowDeckDescriptors().length ?? 0) > 0) {
+          const deckPickRadius = lastPointerTypeRef.current === "touch" ? 14 : 5;
+          for (const candidate of eligibleLayers) {
+            if (!controller.current?.isGeoArrowDeckLayer(candidate.id)) continue;
+            const result = controller.current.identifyGeoArrowLayerAtPoint(
+              candidate.id,
+              {
+                x: event.point.x,
+                y: event.point.y,
+              },
+              deckPickRadius,
+            );
+            if (!result) continue;
+            hits.push({
+              layer: candidate,
+              properties: result.properties,
+              feature: result.feature,
+              featureId: result.featureId,
+            });
+          }
+        }
+
         const activate = (hit: GlobalIdentifyHit) => {
           selectLayer(hit.layer.id);
           selectFeature(hit.featureId);
@@ -1232,8 +1256,19 @@ export const MapCanvas = memo(function MapCanvas({
         return;
       }
 
-      if (isElevation3dVectorLayer(layer)) {
-        const result = elevation3dBridge()?.identifyLayerAtPoint?.(layer.id, event.point);
+      const isGeoArrowDeck = controller.current?.isGeoArrowDeckLayer(layer.id) === true;
+      if (isElevation3dVectorLayer(layer) || isGeoArrowDeck) {
+        const deckPickRadius = lastPointerTypeRef.current === "touch" ? 14 : 5;
+        const result = isGeoArrowDeck
+          ? controller.current?.identifyGeoArrowLayerAtPoint(
+              layer.id,
+              {
+                x: event.point.x,
+                y: event.point.y,
+              },
+              deckPickRadius,
+            )
+          : elevation3dBridge()?.identifyLayerAtPoint?.(layer.id, event.point);
         if (!result) {
           clearIdentifyResult();
           return;
@@ -1241,7 +1276,7 @@ export const MapCanvas = memo(function MapCanvas({
         const content = createIdentifyPopupElement(
           layer.name,
           result.properties,
-          result.featureId,
+          result.featureId ?? undefined,
           {
             popup: layer.popup,
             fieldVisibility: layer.fieldVisibility,

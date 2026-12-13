@@ -299,7 +299,7 @@ export async function loadExternalPlugins(
         continue;
       }
 
-      const plugin = await importExternalPlugin(bundle);
+      const plugin = await importExternalPlugin(bundle, manager);
       if (options.signal?.aborted) break;
       manager.register(plugin);
       // Deployment defaults may opt permitted external plugins in; manifest
@@ -630,14 +630,23 @@ async function fetchPluginText(url: string, label: string, signal?: AbortSignal)
  * @param bundle - The unpacked external plugin bundle.
  * @returns A promise resolving to the validated {@link GeoLibrePlugin}.
  */
-async function importExternalPlugin(bundle: ExternalPluginBundle): Promise<GeoLibrePlugin> {
+async function importExternalPlugin(
+  bundle: ExternalPluginBundle,
+  manager?: PluginManager,
+): Promise<GeoLibrePlugin> {
   // Plugin code running in the host context can call any Tauri command; saved
   // credentials must be unreadable first (#2858). Sandboxed worker/iframe
   // plugins execute in isolation with explicit manifest capability enforcement.
   await sealSecureCredentialReads();
   const runtimeMode = resolvePluginRuntimeMode(bundle.manifest);
-  if (runtimeMode === "iframe") {
-    return createSandboxedExternalPlugin(bundle, "iframe").plugin;
+  if (runtimeMode === "worker" || runtimeMode === "iframe") {
+    return createSandboxedExternalPlugin(bundle, runtimeMode, {
+      onUnexpectedStop(pluginId, activeApp) {
+        if (manager?.isActive(pluginId)) {
+          manager.deactivate(pluginId, activeApp);
+        }
+      },
+    }).plugin;
   }
 
   const moduleUrl = URL.createObjectURL(
@@ -788,7 +797,7 @@ export async function installWebPluginArchive(
   await assertBundleNotBlocklisted(bundle);
   // importExternalPlugin validates the exported plugin, that it matches the
   // manifest id/name/version, and rejects activeByDefault.
-  const plugin = await importExternalPlugin(bundle);
+  const plugin = await importExternalPlugin(bundle, manager);
 
   const existingSource = externallyLoadedPluginSources.get(plugin.id);
   if (existingSource === undefined) {
