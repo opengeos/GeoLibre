@@ -114,6 +114,8 @@ export type SandboxGuestMessage =
       readonly kind: "lifecycle:activate-result";
       readonly ok: boolean;
       readonly error?: string;
+      /** True only when the worker runtime failed to spawn before guest code ran. */
+      readonly spawnError?: boolean;
     }
   | { readonly kind: "lifecycle:deactivate-result"; readonly ok: boolean };
 
@@ -141,7 +143,9 @@ export function isValidSandboxGuestMessage(raw: unknown): raw is SandboxGuestMes
       return true;
     case "lifecycle:activate-result":
       return (
-        typeof msg.ok === "boolean" && (msg.error === undefined || typeof msg.error === "string")
+        typeof msg.ok === "boolean" &&
+        (msg.error === undefined || typeof msg.error === "string") &&
+        (msg.spawnError === undefined || typeof msg.spawnError === "boolean")
       );
     case "lifecycle:deactivate-result":
       return typeof msg.ok === "boolean";
@@ -718,6 +722,7 @@ export function createOpaqueWorkerTransport(
   let guestHandler: ((message: SandboxGuestMessage) => void) | null = null;
   let terminateListener: (() => void) | null = null;
   let portTransferred = false;
+  let receivedPortMessage = false;
   let booted = false;
   let terminated = false;
 
@@ -780,7 +785,12 @@ export function createOpaqueWorkerTransport(
         typeof msg.error === "string" && msg.error ? msg.error : "Sandboxed plugin worker failed.";
       const handler = guestHandler;
       if (handler) {
-        handler({ kind: "lifecycle:activate-result", ok: false, error: errorText });
+        handler({
+          kind: "lifecycle:activate-result",
+          ok: false,
+          error: errorText,
+          ...(receivedPortMessage ? {} : { spawnError: true }),
+        });
       }
       terminateInternal(true);
     }
@@ -789,6 +799,7 @@ export function createOpaqueWorkerTransport(
   hostPort.onmessage = (ev: MessageEvent) => {
     if (terminated) return;
     if (isValidSandboxGuestMessage(ev.data)) {
+      receivedPortMessage = true;
       guestHandler?.(ev.data);
     }
   };
@@ -1372,7 +1383,9 @@ export class SandboxedPluginHost {
           return;
         }
         if (msg.kind === "lifecycle:activate-result") {
-          if (!msg.ok && tryFallbackToIframe(msg.error)) {
+          // Only fall back to opaque iframe isolation on worker spawn failures,
+          // never when the plugin's own entry module or activate() threw an error.
+          if (!msg.ok && msg.spawnError === true && tryFallbackToIframe(msg.error)) {
             return;
           }
           const wasActive = this.activationOutcome?.ok === true;

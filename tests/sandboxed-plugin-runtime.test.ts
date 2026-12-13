@@ -1094,7 +1094,7 @@ describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
       assert.equal(crashTerminated, true);
       assert.equal(removedFromDom, true);
       assert.deepEqual(crashMessages, [
-        { kind: "lifecycle:activate-result", ok: false, error: "worker boom" },
+        { kind: "lifecycle:activate-result", ok: false, error: "worker boom", spawnError: true },
       ]);
 
       // 4. Launcher stall (never sends sandbox:worker-host-ready) hits activationTimeoutMs and cleans up
@@ -1182,12 +1182,13 @@ describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
             onMessage(handler) {
               onMsg = handler;
               if (mode === "worker") {
-                // Simulate worker spawn failure before lifecycle:ready
+                // Simulate worker spawn failure before guest code runs
                 queueMicrotask(() =>
                   handler({
                     kind: "lifecycle:activate-result",
                     ok: false,
                     error: "SecurityError: nested blob worker blocked",
+                    spawnError: true,
                   }),
                 );
               } else {
@@ -1201,6 +1202,38 @@ describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
       assert.equal(await fallback.plugin.activate(createFakeAppApi()), true);
       assert.deepEqual(seenModes, ["worker", "iframe"]);
       fallback.plugin.deactivate(createFakeAppApi());
+
+      // 7. Plugin entry-script load error inside worker does NOT re-run in iframe fallback
+      const entryErrorModes: string[] = [];
+      const entryErrorPlugin = createSandboxedExternalPlugin(
+        {
+          ...fallbackBundle,
+          manifest: { ...fallbackBundle.manifest, id: "worker-entry-error-plugin" },
+        },
+        "worker",
+        {
+          transportFactory(mode) {
+            entryErrorModes.push(mode);
+            return {
+              postMessage() {},
+              onMessage(handler) {
+                queueMicrotask(() =>
+                  handler({
+                    kind: "lifecycle:activate-result",
+                    ok: false,
+                    error: "ReferenceError: badPluginCode is not defined",
+                  }),
+                );
+              },
+              terminate() {},
+            };
+          },
+        },
+      );
+      await assert.rejects(async () => {
+        await entryErrorPlugin.plugin.activate(createFakeAppApi());
+      }, /badPluginCode/);
+      assert.deepEqual(entryErrorModes, ["worker"]);
     } finally {
       Object.defineProperty(globalThis, "document", {
         configurable: true,

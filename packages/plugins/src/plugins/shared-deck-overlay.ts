@@ -669,9 +669,9 @@ export function installGeoArrowDeckOverlayBridge(app: GeoLibreAppAPI): () => voi
       void ensureSharedDeckOverlay(app)
         .then(() => {
           if (activeGeoArrowBridgeHost !== host) return;
-          if (!deckGL || !overlay || mountGaveUp || boundMap !== currentMap(app)) {
-            // Overlay failed to attach (e.g. plugin scope deactivated or mount
-            // retries exhausted): unregister bridge so controllers restore native rendering.
+          if (!deckGL || !overlay || mountGaveUp) {
+            // Terminal overlay setup failure or exhausted mount retries:
+            // unregister bridge so controllers restore native rendering.
             activeGeoArrowBridgeApp = null;
             activeGeoArrowBridgeHost = null;
             pendingGeoArrowDescriptors = [];
@@ -679,7 +679,9 @@ export function installGeoArrowDeckOverlayBridge(app: GeoLibreAppAPI): () => voi
             setGeoArrowDeckOverlayHost(null);
             return;
           }
-          applyDescriptors(pendingGeoArrowDescriptors);
+          if (boundMap === currentMap(app)) {
+            applyDescriptors(pendingGeoArrowDescriptors);
+          }
         })
         .catch((error: unknown) => {
           console.warn("[GeoLibre] shared-deck-overlay: geoarrow layers", error);

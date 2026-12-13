@@ -922,11 +922,13 @@ export function opfsByteRangeKey(url: string, offset: number, length: number): s
 }
 
 function encodeRangeEnvelope(
+  url: string,
   data: ArrayBuffer,
   cachedAt: number,
   meta?: ByteRangeCacheMeta,
 ): Uint8Array {
   const metaJson = JSON.stringify({
+    url,
     cachedAt,
     ...(meta?.etag ? { etag: meta.etag } : {}),
     ...(meta?.lastModified ? { lastModified: meta.lastModified } : {}),
@@ -946,7 +948,7 @@ function encodeRangeEnvelope(
 
 function decodeRangeEnvelope(
   bytes: Uint8Array,
-): (ByteRangeCacheEntry & { readonly cachedAt?: number }) | null {
+): (ByteRangeCacheEntry & { readonly url?: string; readonly cachedAt?: number }) | null {
   if (bytes.byteLength < 8) return null;
   for (let i = 0; i < 4; i++) {
     if (bytes[i] !== RANGE_ENVELOPE_MAGIC[i]) return null;
@@ -964,6 +966,7 @@ function decodeRangeEnvelope(
     return null;
   }
   const parsed = parsedRaw as {
+    url?: unknown;
     cachedAt?: unknown;
     etag?: unknown;
     lastModified?: unknown;
@@ -974,6 +977,7 @@ function decodeRangeEnvelope(
   const data = new Uint8Array(payload).buffer;
   return {
     data,
+    ...(typeof parsed.url === "string" ? { url: parsed.url } : {}),
     ...(typeof parsed.cachedAt === "number" && Number.isFinite(parsed.cachedAt)
       ? { cachedAt: parsed.cachedAt }
       : {}),
@@ -1040,6 +1044,7 @@ export function createOpfsByteRangeCache(options?: {
       if (!raw) return null;
       const decoded = decodeRangeEnvelope(raw);
       if (!decoded) return null;
+      if (decoded.url && decoded.url !== url) return null;
       if (ttlMs > 0 && typeof decoded.cachedAt === "number" && now - decoded.cachedAt > ttlMs) {
         void deleteOpfsCacheEntry(bucket, key, {
           root: options?.root,
@@ -1061,7 +1066,7 @@ export function createOpfsByteRangeCache(options?: {
       if (data.byteLength <= 0 || data.byteLength > maxEntryBytes) return;
       const key = opfsByteRangeKey(url, offset, length);
       const now = clock();
-      const encoded = encodeRangeEnvelope(data, now, meta);
+      const encoded = encodeRangeEnvelope(url, data, now, meta);
       const entry = await putOpfsCacheEntry(bucket, key, encoded, {
         now,
         mimeType: meta?.mimeType ?? "application/octet-stream",
