@@ -3,6 +3,8 @@
  * `{{@project_title}}`, etc.) and WYSIWYG snap-to-grid + sibling alignment guides.
  */
 
+import { formatQgisDate } from "./qgis-expression";
+
 /** Runtime context supplied when resolving Print Layout dynamic text tokens. */
 export interface PrintLayoutTokenContext {
   readonly projectTitle?: string;
@@ -14,7 +16,10 @@ export interface PrintLayoutTokenContext {
   readonly crsCode?: string;
   /** Geographic extent `[west, south, east, north]` in WGS84 degrees. */
   readonly extentWgs84?: readonly [number, number, number, number];
-  /** Override date for deterministic exports/tests (defaults to current ISO date). */
+  /**
+   * Override date for deterministic exports/tests (defaults to today's local
+   * date as YYYY-MM-DD).
+   */
   readonly currentDate?: string;
   /** Optional custom attribute bag for `{{@attr.field}}` atlas feature fields. */
   readonly atlasFeatureAttributes?: Readonly<Record<string, unknown>>;
@@ -112,7 +117,10 @@ export function resolvePrintLayoutTokens(
         return formatExtent(context.extentWgs84);
       case "current_date":
       case "date":
-        return context.currentDate ?? new Date().toISOString().slice(0, 10);
+        // The local day, as the layout's own date field shows it. The UTC day
+        // from toISOString() is off by one for part of every day outside UTC,
+        // such as from 7 p.m. in New York in winter.
+        return context.currentDate ?? formatQgisDate(new Date());
       default: {
         if (token.startsWith("attr.") && context.atlasFeatureAttributes) {
           const field = token.slice(5);
