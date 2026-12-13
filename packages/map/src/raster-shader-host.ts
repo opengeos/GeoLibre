@@ -323,6 +323,7 @@ export class RasterShaderRuntimeHost {
   private gpuBindGroupLayout: unknown = null;
   private gpuPipelineLayout: unknown = null;
   private gpuUniformBuffer: WebGpuBufferLike | null = null;
+  private gpuQueue: Promise<void> = Promise.resolve();
   private readonly gpuPipelines = new Map<string, { getBindGroupLayout(index: number): unknown }>();
   private readonly gpuLuts = new Map<string, WebGpuTextureLike>();
 
@@ -477,7 +478,15 @@ export class RasterShaderRuntimeHost {
 
     if (this.backend === "webgpu" && this.gpuDevice) {
       try {
-        const rgba = await this.renderWebGpu(this.gpuDevice, bands, width, height, spec);
+        const rgba = await this.runExclusiveWebGpu(() => {
+          if (this.disposed) {
+            throw new Error("RasterShaderRuntimeHost has been disposed");
+          }
+          if (this.backend !== "webgpu" || !this.gpuDevice) {
+            throw new Error("WebGPU backend is no longer active");
+          }
+          return this.renderWebGpu(this.gpuDevice, bands, width, height, spec);
+        });
         return { rgba, width, height, backend: "webgpu" };
       } catch (error) {
         if (this.disposed) {
@@ -797,6 +806,15 @@ export class RasterShaderRuntimeHost {
     }
     this.gpuLuts.set(key, tex);
     return tex;
+  }
+
+  private runExclusiveWebGpu<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.gpuQueue.then(task, task);
+    this.gpuQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
   }
 
   private async renderWebGpu(

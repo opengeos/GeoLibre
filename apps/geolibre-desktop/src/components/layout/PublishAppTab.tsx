@@ -50,6 +50,20 @@ export function PublishAppTab({
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
   const previewSeqRef = useRef(0);
+  const buildsInFlightRef = useRef(0);
+
+  const beginBuild = () => {
+    buildsInFlightRef.current += 1;
+    setBusy(true);
+    setError(null);
+  };
+
+  const endBuild = () => {
+    buildsInFlightRef.current = Math.max(0, buildsInFlightRef.current - 1);
+    if (buildsInFlightRef.current === 0) {
+      setBusy(false);
+    }
+  };
 
   useEffect(() => {
     return () => {
@@ -104,8 +118,7 @@ export function PublishAppTab({
       return;
     }
     const seq = ++previewSeqRef.current;
-    setBusy(true);
-    setError(null);
+    beginBuild();
     try {
       const { html } = await buildHtml();
       if (previewSeqRef.current === seq) {
@@ -116,15 +129,12 @@ export function PublishAppTab({
         setError(err instanceof Error ? err.message : String(err));
       }
     } finally {
-      if (previewSeqRef.current === seq) {
-        setBusy(false);
-      }
+      endBuild();
     }
   };
 
   const handleDownload = async () => {
-    setBusy(true);
-    setError(null);
+    beginBuild();
     try {
       const { html, filename } = await buildHtml();
       const bytes = new TextEncoder().encode(html);
@@ -137,13 +147,12 @@ export function PublishAppTab({
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusy(false);
+      endBuild();
     }
   };
 
   const handleCopyHtml = async () => {
-    setBusy(true);
-    setError(null);
+    beginBuild();
     try {
       const { html } = await buildHtml();
       await navigator.clipboard.writeText(html);
@@ -158,7 +167,7 @@ export function PublishAppTab({
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusy(false);
+      endBuild();
     }
   };
 

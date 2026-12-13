@@ -60,7 +60,12 @@ export function buildPublishedAppSpec(
   project: GeoLibreProject,
   options: BuildPublishedAppOptions = {},
 ): PublishedAppSpec {
-  const sanitizedProject = redactProjectCredentials(project).project;
+  const sanitizedProject: GeoLibreProject = {
+    ...redactProjectCredentials(project).project,
+  };
+  // Strip local-only review comments and plugin configurations before publishing.
+  delete sanitizedProject.comments;
+  delete sanitizedProject.plugins;
   const parameters = sanitizedProject.appParameters ?? [];
   const widgets = sanitizedProject.widgets ?? [];
   const storyChapters = sanitizedProject.storymap?.chapters ?? [];
