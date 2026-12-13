@@ -431,6 +431,15 @@ describe("warehouse-client", () => {
       ),
       "Warehouse query failed (HTTP 401): Retry ?k=[redacted] later",
     );
+    // JSON inside an HTML page may escape `/` as `\/`.
+    assert.equal(
+      await failedRequestError(
+        "sk_live/abc",
+        () => '<html><script>var e={"key":"sk_live\\/abc"}</script></html>',
+        "text/html",
+      ),
+      'Warehouse query failed (HTTP 401): <html><script>var e={"key":"[redacted]"}</script></html>',
+    );
     // An encoder may escape more than encodeURIComponent does (`*` as %2A).
     assert.equal(
       await failedRequestError("sk_live*abc", () => "Rejected k=sk%5Flive%2Aabc"),
@@ -569,6 +578,10 @@ describe("warehouse-client", () => {
     assert.equal(
       sanitizeWarehouseErrorMessage('{"error":"Cookie: sid=abc","detail":"retry later"}'),
       '{"error":"Cookie: [redacted]","detail":"retry later"}',
+    );
+    assert.equal(
+      sanitizeWarehouseErrorMessage("upstream Bearer\n\nupstream-secret-99 rejected"),
+      "upstream Bearer\n\n[redacted] rejected",
     );
     // A bare Bearer at the end of a line takes the first word of the next.
     assert.equal(

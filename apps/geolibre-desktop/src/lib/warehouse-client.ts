@@ -749,7 +749,10 @@ function sentCredentialForms(token: string | undefined): CredentialForms {
   const literals = new Set<string>();
   for (const secret of secrets) {
     literals.add(secret);
-    literals.add(JSON.stringify(secret).slice(1, -1));
+    const jsonEscaped = JSON.stringify(secret).slice(1, -1);
+    literals.add(jsonEscaped);
+    // JSON may also escape `/` (`\/`), as JSON in an HTML page often does.
+    literals.add(jsonEscaped.replaceAll("/", "\\/"));
   }
   const encoder = new TextEncoder();
   return {
@@ -1144,12 +1147,12 @@ const REDACTED_VALUE = String.raw`\[redacted(?:-jwt)?\](?=["\s]|$)`;
 /** An HTTP token (RFC 9110 tchar), the grammar of an auth scheme name. */
 const HTTP_TOKEN = String.raw`[!#$%&'*+.^_\`|~0-9A-Za-z-]+`;
 /**
- * What follows a Bearer or Basic scheme: spaces or tabs, or a line break when
+ * What follows a Bearer or Basic scheme: spaces or tabs, or line breaks when
  * the next line does not start with a header name (`Name:`), which its own
  * rule must see.
  */
 const SCHEME_SEPARATOR =
-  String.raw`(?:[ \t]+|[ \t]*\r?\n[ \t]*(?!` + HTTP_TOKEN + String.raw`[ \t]*:))`;
+  String.raw`(?:[ \t]+|[ \t]*(?:\r?\n[ \t]*)+(?!` + HTTP_TOKEN + String.raw`[ \t]*:))`;
 /**
  * An Authorization value: an optional scheme, the first value, then any
  * further `name=value` auth-params after a comma (Digest, and schemes like
