@@ -12,6 +12,7 @@ import anyio
 
 from .. import authoring
 from .. import project as _project
+from .._map_view import validate_bounds
 from . import live
 from .workspace import IMAGE_SUFFIXES, Workspace
 
@@ -288,17 +289,19 @@ def register_live_tools(
 
     @tool(kind="update")
     def live_fit_bounds(bounds: list[float]) -> dict[str, Any]:
-        """Fit the open map to ``[west, south, east, north]`` in degrees.
+        """Fit the open map to valid ``[west, south, east, north]`` bounds.
+
+        Non-finite values, ``south > north``, and invalid ``west > east``
+        boxes raise an error.
 
         Args:
             bounds: West, south, east, north.
 
         Returns:
-            The bounds that were sent.
+            The bounds that were sent. A box with ``west > east`` is unwrapped,
+            so the returned ``east`` may exceed 180.
         """
-        if len(bounds) != 4:
-            raise ValueError("bounds must be [west, south, east, north].")
-        sent = [float(value) for value in bounds]
+        sent = validate_bounds(bounds)
         live.require().call("fitBounds", {"bounds": sent})
         return {"bounds": sent}
 

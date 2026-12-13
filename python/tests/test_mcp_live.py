@@ -222,6 +222,19 @@ def _live_server(tmp_path):
     return build_server(Workspace([tmp_path]))
 
 
+def _capture_live_calls(monkeypatch):
+    """Replace live relay discovery with an in-process command recorder."""
+    calls = []
+
+    class Relay:
+        def call(self, method, params=None, **_kwargs):
+            calls.append((method, params))
+            return None
+
+    monkeypatch.setattr("geolibre.mcp._live_tools.live.require", lambda: Relay())
+    return calls
+
+
 def test_live_list_algorithms_filters_by_query(relay_server, monkeypatch, tmp_path):
     import asyncio
 
@@ -532,6 +545,69 @@ def test_live_get_and_set_view_and_fly_to_camera_fields(relay_server, monkeypatc
         "pitch": 40.0,
         "duration": 1500.0,
     }
+
+
+def test_live_fit_bounds_validates_and_unwraps_before_sending(monkeypatch, tmp_path):
+    """live_fit_bounds uses the Python live API's bounds contract."""
+    import asyncio
+
+    server = _live_server(tmp_path)
+    calls = _capture_live_calls(monkeypatch)
+
+    result = asyncio.run(server.call_tool("live_fit_bounds", {"bounds": [170, -10, -170, 10]}))
+    # float64 rounds -179.99999999999997 + 360 to 180.00000000000003; exact check, no subtraction.
+    rounded = asyncio.run(
+        server.call_tool("live_fit_bounds", {"bounds": [180, 0, -179.99999999999997, 1]})
+    )
+
+    assert result.structured_content == {"bounds": [170.0, -10.0, 190.0, 10.0]}
+    assert rounded.structured_content == {"bounds": [180.0, 0.0, 180.00000000000003, 1.0]}
+    assert calls == [
+        ("fitBounds", {"bounds": [170.0, -10.0, 190.0, 10.0]}),
+        ("fitBounds", {"bounds": [180.0, 0.0, 180.00000000000003, 1.0]}),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("bounds", "message"),
+    [
+        ([float("nan"), 0, 1, 1], "finite numbers"),
+        ([0, 0, float("inf"), 1], "finite numbers"),
+        ([0, 10, 1, 0], "south <= north"),
+        ([190, -10, -170, 10], "antimeridian"),
+        ([170, -10, -181, 10], "antimeridian"),
+        ([180, -10, -180, 10], "antimeridian"),
+    ],
+)
+def test_live_fit_bounds_rejects_invalid_bounds_before_sending(
+    bounds, message, monkeypatch, tmp_path
+):
+    """Rejected live bounds are reported as anticipated MCP tool errors."""
+    import asyncio
+
+    server = _live_server(tmp_path)
+
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    calls = _capture_live_calls(monkeypatch)
+
+    with pytest.raises(ToolError, match=message):
+        asyncio.run(server.call_tool("live_fit_bounds", {"bounds": bounds}))
+
+    assert calls == []
+
+
+@pytest.mark.parametrize("value", [10**400, "not-a-number"])
+def test_live_fit_bounds_rejects_values_that_are_not_floats(value, tmp_path):
+    """The MCP schema rejects unrepresentable and non-numeric values."""
+    import asyncio
+
+    server = _live_server(tmp_path)
+
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    with pytest.raises(ToolError, match="valid number"):
+        asyncio.run(server.call_tool("live_fit_bounds", {"bounds": [0, 0, value, 1]}))
 
 
 def test_live_add_marker_and_add_markers(relay_server, monkeypatch, tmp_path):

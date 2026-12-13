@@ -9,6 +9,27 @@ from . import authoring as _authoring
 from ._layer import Layer as Layer
 
 
+def validate_bounds(
+    bounds: list[float] | tuple[float, float, float, float],
+) -> list[float]:
+    """Validate bounds, unwrapping RFC 7946 antimeridian crossings."""
+    values = [float(b) for b in bounds]
+    if len(values) != 4:
+        raise ValueError("bounds must contain [west, south, east, north]")
+    if not all(math.isfinite(value) for value in values):
+        raise ValueError("bounds must contain finite numbers")
+    west, south, east, north = values
+    if south > north:
+        raise ValueError("bounds must satisfy south <= north")
+    if west > east:
+        if not -180 <= east < west <= 180 or (west == 180 and east == -180):
+            raise ValueError(
+                "bounds with west > east must cross the antimeridian with longitudes in [-180, 180]"
+            )
+        values[2] = east + 360
+    return values
+
+
 class _MapViewMixin:
     """Map methods for reading and moving the camera."""
 
@@ -96,22 +117,7 @@ class _MapViewMixin:
         bounds: list[float] | tuple[float, float, float, float],
     ) -> list[float]:
         """Validate bounds, unwrapping RFC 7946 antimeridian crossings."""
-        values = [float(b) for b in bounds]
-        if len(values) != 4:
-            raise ValueError("bounds must contain [west, south, east, north]")
-        if not all(math.isfinite(value) for value in values):
-            raise ValueError("bounds must contain finite numbers")
-        west, south, east, north = values
-        if south > north:
-            raise ValueError("bounds must satisfy south <= north")
-        if west > east:
-            if not -180 <= east < west <= 180 or (west == 180 and east == -180):
-                raise ValueError(
-                    "bounds with west > east must cross the antimeridian with "
-                    "longitudes in [-180, 180]"
-                )
-            values[2] = east + 360
-        return values
+        return validate_bounds(bounds)
 
     def zoom_to_bounds(
         self,
