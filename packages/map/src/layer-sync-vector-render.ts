@@ -85,7 +85,9 @@ import {
   removeSourceIfExists,
   textFontForMapStyle,
   ensureLayer,
+  getRegisteredSymbolStackIds,
   removeIfExists,
+  setRegisteredSymbolStackIds,
   rememberGeoJsonSourceClusterState,
   forgetGeoJsonSourceClusterState,
   geojsonSourceClusterState,
@@ -548,8 +550,13 @@ function applyLineRenderLayer(ctx: VectorRenderContext): void {
  */
 function applySymbolStackLayers(ctx: VectorRenderContext): void {
   const { map, layer, sourceSpec, beforeId, visibility, opacity } = ctx;
-  const prefix = `${layer.id}__stack_`;
   const rawStack = layer.metadata?.symbolStack;
+  const previouslyRegistered = getRegisteredSymbolStackIds(map, layer.id);
+  if (!Array.isArray(rawStack) && (!previouslyRegistered || previouslyRegistered.size === 0)) {
+    return;
+  }
+
+  const prefix = `${layer.id}__stack_`;
   const passes = Array.isArray(rawStack)
     ? (
         rawStack as Array<{
@@ -566,19 +573,22 @@ function applySymbolStackLayers(ctx: VectorRenderContext): void {
       )
     : [];
 
-  const desiredIds = new Set(passes.map((p) => p.id));
-  const styleLayers = map.getStyle?.()?.layers ?? [];
-  for (const existing of styleLayers) {
-    if (existing.id.startsWith(prefix) && !desiredIds.has(existing.id)) {
-      removeIfExists(map, existing.id);
-    }
-  }
-
   if (layer.style.extrusionEnabled || passes.length === 0) {
-    for (const id of desiredIds) removeIfExists(map, id);
+    if (previouslyRegistered) {
+      for (const id of previouslyRegistered) removeIfExists(map, id);
+      setRegisteredSymbolStackIds(map, layer.id, new Set());
+    }
     return;
   }
 
+  const desiredIds = new Set(passes.map((p) => p.id));
+  if (previouslyRegistered) {
+    for (const id of previouslyRegistered) {
+      if (!desiredIds.has(id)) removeIfExists(map, id);
+    }
+  }
+
+  const activeIds = new Set<string>();
   for (const pass of passes) {
     // Skip hatch pattern passes whose sprite image has not been registered.
     if (
@@ -633,7 +643,9 @@ function applySymbolStackLayers(ctx: VectorRenderContext): void {
         beforeId,
       );
     }
+    activeIds.add(pass.id);
   }
+  setRegisteredSymbolStackIds(map, layer.id, activeIds);
 }
 
 /**

@@ -110,6 +110,16 @@ describe("Pillar 3 & 4 wiring", () => {
     } as unknown as GeoLibreLayer;
 
     assert.deepEqual(readPersistedBivariate(layer)?.xField, "income");
+    // Inherited Object prototype keys must never pass the palette allowlist
+    const poisonedLayer = {
+      metadata: {
+        bivariateChoropleth: {
+          ...app.metadata,
+          palette: "constructor",
+        },
+      },
+    } as unknown as GeoLibreLayer;
+    assert.equal(readPersistedBivariate(poisonedLayer)?.palette, "stevens-pink-blue");
     const legendEntries = buildAutoLegend([layer], DEFAULT_LEGEND_CONFIG);
     assert.equal(legendEntries.length, 1);
     assert.match(legendEntries[0].bivariateLegendSvg ?? "", /<svg/);
@@ -284,11 +294,21 @@ describe("Pillar 3 & 4 wiring", () => {
     assert.ok(sources.labelFields.includes("landcover"));
 
     const src = { kind: "array-field" as const, field: "emb" };
-    const sim = runSimilaritySearch(features, src, 0, { topK: 2 });
+    const featuresWithNullGeom: Feature<Geometry | null>[] = [
+      ...features,
+      {
+        type: "Feature",
+        id: "null-geom-twin",
+        geometry: null,
+        properties: { name: "Null Geom Twin", emb: [0.95, 0.05, 0.0], landcover: "forest" },
+      },
+    ];
+    const sim = runSimilaritySearch(featuresWithNullGeom, src, 0, { topK: 2 });
     assert.equal(sim.matches.length, 2);
     assert.equal(sim.matches[0].metadata?.displayLabel, "Forest B");
     assert.equal(sim.outputLayer.features.length, 2);
     assert.equal(sim.outputLayer.features[0].properties?.similarity_rank, 1);
+    assert.equal(sim.outputLayer.features[1].properties?.similarity_rank, 2);
 
     const fewShot = runFewShotBinaryWorkflow(features, src, new Set([0, 1]), new Set([2, 3]));
     assert.equal(fewShot.totalScored, 4);

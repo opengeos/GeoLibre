@@ -1,7 +1,7 @@
 import { parseProject } from "@geolibre/core";
 import { Button, Input, Label, Select } from "@geolibre/ui";
 import { Check, Copy, Download, Eye, EyeOff, Loader2 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   buildPublishedAppSpec,
@@ -44,6 +44,15 @@ export function PublishAppTab({
   const [error, setError] = useState<string | null>(null);
   const [previewHtml, setPreviewHtml] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (initialShareUrl) setShareUrl(initialShareUrl);
@@ -112,7 +121,13 @@ export function PublishAppTab({
       const { html } = await buildHtml();
       await navigator.clipboard.writeText(html);
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopied(false);
+      }, 1800);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {

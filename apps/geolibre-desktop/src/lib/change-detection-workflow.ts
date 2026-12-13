@@ -142,8 +142,25 @@ export function computeApproximateCellAreaSqm(
 }
 
 const MAX_RASTERIZE_CELL_CHECKS = 2_000_000;
+const MAX_RASTERIZE_VERTEX_OPS = 40_000_000;
 
-function pointInRing(x: number, y: number, ring: readonly Position[]): boolean {
+interface RasterizeBudget {
+  cellChecks: number;
+  vertexOps: number;
+}
+
+function pointInRing(
+  x: number,
+  y: number,
+  ring: readonly Position[],
+  budget: RasterizeBudget,
+): boolean {
+  budget.vertexOps += ring.length;
+  if (budget.vertexOps > MAX_RASTERIZE_VERTEX_OPS) {
+    throw new Error(
+      "Change detection rasterization exceeded the complexity budget. Try lowering the grid resolution or filtering to fewer features.",
+    );
+  }
   let inside = false;
   for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
     const xi = ring[i][0];
@@ -160,23 +177,29 @@ function pointInPolygonRings(
   x: number,
   y: number,
   rings: readonly (readonly Position[])[],
+  budget: RasterizeBudget,
 ): boolean {
-  if (rings.length === 0 || !pointInRing(x, y, rings[0])) return false;
+  if (rings.length === 0 || !pointInRing(x, y, rings[0], budget)) return false;
   for (let h = 1; h < rings.length; h++) {
-    if (pointInRing(x, y, rings[h])) return false;
+    if (pointInRing(x, y, rings[h], budget)) return false;
   }
   return true;
 }
 
-function cellCenterInGeometry(x: number, y: number, geometry: Geometry | null): boolean {
+function cellCenterInGeometry(
+  x: number,
+  y: number,
+  geometry: Geometry | null,
+  budget: RasterizeBudget,
+): boolean {
   if (!geometry) return false;
   switch (geometry.type) {
     case "Polygon":
-      return pointInPolygonRings(x, y, geometry.coordinates);
+      return pointInPolygonRings(x, y, geometry.coordinates, budget);
     case "MultiPolygon":
-      return geometry.coordinates.some((poly) => pointInPolygonRings(x, y, poly));
+      return geometry.coordinates.some((poly) => pointInPolygonRings(x, y, poly, budget));
     case "GeometryCollection":
-      return geometry.geometries.some((g) => cellCenterInGeometry(x, y, g));
+      return geometry.geometries.some((g) => cellCenterInGeometry(x, y, g, budget));
     default:
       return true;
   }
@@ -222,7 +245,7 @@ export function rasterizeFeatureFieldToGrid(
     }
   };
 
-  let cellChecks = 0;
+  const budget: RasterizeBudget = { cellChecks: 0, vertexOps: 0 };
   for (const feature of features) {
     const raw = feature.properties?.[field];
     const value = typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw) : NaN;
@@ -244,11 +267,15 @@ export function rasterizeFeatureFieldToGrid(
     for (let row = minRow; row <= maxRow; row++) {
       const cellLat = north - (row + 0.5) * cellH;
       for (let col = minCol; col <= maxCol; col++) {
-        cellChecks += 1;
-        if (cellChecks > MAX_RASTERIZE_CELL_CHECKS) return grid;
+        budget.cellChecks += 1;
+        if (budget.cellChecks > MAX_RASTERIZE_CELL_CHECKS) {
+          throw new Error(
+            "Change detection rasterization exceeded the cell budget. Try lowering the grid resolution or filtering to fewer features.",
+          );
+        }
         if (isPolygonal) {
           const cellLng = west + (col + 0.5) * cellW;
-          if (!cellCenterInGeometry(cellLng, cellLat, feature.geometry)) continue;
+          if (!cellCenterInGeometry(cellLng, cellLat, feature.geometry, budget)) continue;
         }
         matchedAny = true;
         writeCell(row * width + col, val);

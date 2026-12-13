@@ -70,7 +70,7 @@ export function createArcgisCogLayer(
       return {
         source,
         render: cogRenderOptions(layer, statistics),
-        shaderSpec: resolveCogShaderSpec(layer, statistics),
+        shaderSpec: resolveCogShaderSpec(layer),
         statistics,
       };
     })().catch((error: unknown) => {

@@ -207,27 +207,32 @@ export function runSimilaritySearch(
     throw new Error("Selected query feature does not have a valid embedding vector.");
   }
 
-  const matches = findSimilarEmbeddings(query.vector, candidates, {
+  const spatialCandidates = candidates.filter((c) => {
+    const idx = c.metadata?.featureIndex;
+    return idx !== undefined && Boolean(features[idx]?.geometry);
+  });
+
+  const matches = findSimilarEmbeddings(query.vector, spatialCandidates, {
     topK: options?.topK ?? 15,
     minSimilarity: options?.minSimilarity ?? -1,
     excludeIds: new Set([query.id]),
   });
 
   const outFeatures: Feature<Geometry>[] = [];
-  for (let rank = 0; rank < matches.length; rank++) {
-    const match = matches[rank];
+  for (const match of matches) {
     const idx = match.metadata?.featureIndex;
     if (idx === undefined) continue;
     const orig = features[idx];
     if (!orig?.geometry) continue;
+    const rank = outFeatures.length + 1;
     outFeatures.push({
       type: "Feature",
-      id: orig.id ?? `similar-${rank}`,
+      id: orig.id ?? `similar-${rank - 1}`,
       geometry: orig.geometry,
       properties: {
         ...(orig.properties ?? {}),
         similarity_score: Number(match.score.toFixed(4)),
-        similarity_rank: rank + 1,
+        similarity_rank: rank,
       },
     });
   }

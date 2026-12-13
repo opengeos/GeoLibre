@@ -173,6 +173,16 @@ describe("app-publisher", () => {
     assert.match(html, /id="geolibre-feature-popup"/);
     assert.match(html, /geolibre-app-spec/);
     assert.match(html, /document\.createElementNS/);
+    assert.match(html, /matchesParams/);
+    assert.match(html, /scheduleRender/);
+
+    // Credentialed shareUrl must be rejected so userinfo never leaks into published HTML
+    const credSpec = buildPublishedAppSpec(stubProject(), {
+      shareUrl: "https://alice:s3cret@share.geolibre.app/p/abc",
+    });
+    const credHtml = buildStandaloneAppHtml(credSpec);
+    assert.doesNotMatch(credHtml, /alice:s3cret/);
+    assert.doesNotMatch(credHtml, /<iframe/);
     assert.match(html, /Math\.hypot/);
     assert.match(html, /data-param-id/);
     // No unescaped XSS payloads anywhere in markup or JSON script

@@ -611,7 +611,7 @@ export function ShareProjectDialog({
                 className={shareTabClassName(tab !== "publish")}
                 onClick={() => setTab("create")}
               >
-                {t("share.createShare", "New share")}
+                {t("share.createShare")}
               </button>
               <button
                 type="button"
@@ -744,7 +744,7 @@ export function ShareProjectDialog({
                 className={shareTabClassName(tab === "create")}
                 onClick={() => setTab("create")}
               >
-                {t("share.createShare", "New share")}
+                {t("share.createShare")}
               </button>
               <button
                 type="button"

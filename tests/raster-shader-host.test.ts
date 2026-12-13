@@ -387,6 +387,21 @@ describe("RasterShaderRuntimeHost", () => {
       },
     } as unknown as CogSource;
     const cpuHost = new RasterShaderRuntimeHost({ preferredBackend: "cpu" });
+    // Without statistics or rescale bounds, shader rendering returns null so callers
+    // fall back to untransformed tiles instead of saturating raw reflectance to [0, 1].
+    const skippedWithoutScale = await renderCogTileWithShader(
+      mockSource,
+      0,
+      0,
+      0,
+      cogRenderOptions(layer, null),
+      ndviSpec,
+      2,
+      cpuHost,
+      null,
+    );
+    assert.equal(skippedWithoutScale, null);
+
     const result = await renderCogTileWithShader(
       mockSource,
       0,
@@ -396,6 +411,7 @@ describe("RasterShaderRuntimeHost", () => {
       ndviSpec,
       2,
       cpuHost,
+      { b3: { min: 0, max: 255 }, b4: { min: 0, max: 255 } },
     );
     assert.ok(result);
     assert.equal(result.backend, "cpu");
@@ -503,5 +519,27 @@ describe("RasterShaderRuntimeHost", () => {
       if (origGpu) Object.defineProperty(globalThis.navigator, "gpu", origGpu);
       else delete (globalThis.navigator as { gpu?: unknown }).gpu;
     }
+  });
+
+  it("catches async WebGPU shader validation errors via error scope, avoids caching broken pipelines, and falls back to CPU", async () => {
+    const { device } = createMockWebGpuDevice();
+    let scopesPushed = 0;
+    const validatingDevice: WebGpuDeviceLike = {
+      ...device,
+      pushErrorScope: () => {
+        scopesPushed += 1;
+      },
+      popErrorScope: async () => ({ message: "Invalid WGSL expression" }),
+    };
+    const host = new RasterShaderRuntimeHost({
+      preferredBackend: "webgpu",
+      gpuDevice: validatingDevice,
+    });
+    const result = await host.renderTile(sampleBands, 2, 2, ndviSpec);
+    assert.equal(scopesPushed, 1);
+    assert.equal(result.backend, "cpu");
+    assert.match(result.fallbackReason ?? "", /WebGPU shader validation failed/);
+    assert.equal(host.cacheStats.pipelines, 0);
+    host.dispose();
   });
 });

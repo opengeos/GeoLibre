@@ -82,7 +82,7 @@ export async function createCogImageryProvider(
     }
   }
   const render = cogRenderOptions(layer, statistics);
-  const shaderSpec = resolveCogShaderSpec(layer, statistics);
+  const shaderSpec = resolveCogShaderSpec(layer);
   const bounds = source.boundsLonLat;
   const rectangle =
     Array.isArray(bounds) && bounds.length === 4 && bounds.every(Number.isFinite)

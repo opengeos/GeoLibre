@@ -70,7 +70,8 @@ export function readPersistedBivariate(
   const method: BivariateClassificationMethod =
     candidate.method === "equal-interval" ? "equal-interval" : "quantile";
   const palette: BivariatePaletteId =
-    typeof candidate.palette === "string" && candidate.palette in BIVARIATE_PALETTES_3X3
+    typeof candidate.palette === "string" &&
+    Object.prototype.hasOwnProperty.call(BIVARIATE_PALETTES_3X3, candidate.palette)
       ? (candidate.palette as BivariatePaletteId)
       : "stevens-pink-blue";
   return {

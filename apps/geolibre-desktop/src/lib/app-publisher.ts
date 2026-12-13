@@ -114,7 +114,11 @@ function sanitizeHttpUrl(raw: string | undefined): string | null {
   if (!raw) return null;
   try {
     const parsed = new URL(raw);
-    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+    if (
+      (parsed.protocol === "https:" || parsed.protocol === "http:") &&
+      !parsed.username &&
+      !parsed.password
+    ) {
       return parsed.toString();
     }
   } catch {
@@ -254,7 +258,51 @@ const INTERACTIVE_VIEWER_RUNTIME_JS = `(function(){
     popupEl.hidden = false;
   };
 
+  var paramDefs = Array.isArray(spec.parameters) ? spec.parameters : [];
+  var paramValues = Object.create(null);
+  for (var pi = 0; pi < paramDefs.length; pi++) {
+    if (paramDefs[pi] && paramDefs[pi].id) {
+      paramValues[paramDefs[pi].id] = paramDefs[pi].value !== undefined ? paramDefs[pi].value : paramDefs[pi].defaultValue;
+    }
+  }
+
+  var findMatchingProp = function(props, pid) {
+    if (Object.prototype.hasOwnProperty.call(props, pid)) return props[pid];
+    var lower = String(pid).toLowerCase();
+    var keys = Object.keys(props);
+    for (var i = 0; i < keys.length; i++) {
+      if (keys[i].toLowerCase() === lower) return props[keys[i]];
+    }
+    return undefined;
+  };
+
+  var matchesParams = function(feature) {
+    if (paramDefs.length === 0) return true;
+    var props = feature && feature.properties;
+    if (!props) return true;
+    for (var i = 0; i < paramDefs.length; i++) {
+      var p = paramDefs[i];
+      if (!p || !p.id) continue;
+      var propVal = findMatchingProp(props, p.id);
+      if (propVal === undefined) continue;
+      var activeVal = paramValues[p.id];
+      if (p.type === "number") {
+        var threshold = Number(activeVal);
+        var numericProp = Number(propVal);
+        if (isFinite(threshold) && isFinite(numericProp) && numericProp < threshold) return false;
+      } else if (p.type === "boolean") {
+        if (Boolean(propVal) !== Boolean(activeVal)) return false;
+      } else if (activeVal !== null && activeVal !== undefined && String(activeVal).trim() !== "") {
+        var target = String(activeVal).trim().toLowerCase();
+        var actual = String(propVal).toLowerCase();
+        if (p.type === "select" ? actual !== target : actual.indexOf(target) === -1) return false;
+      }
+    }
+    return true;
+  };
+
   var matchesFilter = function(feature, query) {
+    if (!matchesParams(feature)) return false;
     if (!query) return true;
     var props = feature && feature.properties;
     if (!props) return false;
@@ -412,6 +460,17 @@ const INTERACTIVE_VIEWER_RUNTIME_JS = `(function(){
     }
   };
 
+  var rafPending = false;
+  var scheduleRender = function() {
+    if (rafPending) return;
+    rafPending = true;
+    var raf = typeof window.requestAnimationFrame === "function" ? window.requestAnimationFrame : function(cb) { return setTimeout(cb, 16); };
+    raf(function() {
+      rafPending = false;
+      render();
+    });
+  };
+
   // Interactive pan & wheel zoom. Capture the pointer only after movement
   // exceeds a small drag threshold so plain clicks on feature paths/circles
   // are never retargeted away from the clicked feature element.
@@ -442,7 +501,7 @@ const INTERACTIVE_VIEWER_RUNTIME_JS = `(function(){
     viewState.centerLng = nextX * 360 - 180;
     var n = Math.PI - 2 * Math.PI * nextY;
     viewState.centerLat = (180 / Math.PI) * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
-    render();
+    scheduleRender();
   });
   var endPointer = function(e) {
     if (dragging && svg.releasePointerCapture && e && typeof e.pointerId === "number") {
@@ -457,12 +516,11 @@ const INTERACTIVE_VIEWER_RUNTIME_JS = `(function(){
     e.preventDefault();
     var step = e.deltaY < 0 ? 0.5 : -0.5;
     viewState.zoom = Math.max(0.5, Math.min(18, viewState.zoom + step));
-    render();
+    scheduleRender();
   }, { passive: false });
 
-  // Live AppParameter controls: keep spec.parameters & project.appParameters
-  // synchronized so user edits update exported state and active parameter filters.
-  var paramValues = Object.create(null);
+  // Live AppParameter controls: keep spec.parameters, project.appParameters,
+  // and matchesParams() synchronized so edits filter matching features live.
   var paramInputs = document.querySelectorAll("[data-param-id]");
   paramInputs.forEach(function(input) {
     var syncParam = function() {
@@ -477,7 +535,7 @@ const INTERACTIVE_VIEWER_RUNTIME_JS = `(function(){
           if (list[k] && list[k].id === pid) list[k].value = nextVal;
         }
       });
-      render();
+      scheduleRender();
     };
     input.addEventListener("input", syncParam);
     input.addEventListener("change", syncParam);
@@ -507,7 +565,7 @@ const INTERACTIVE_VIEWER_RUNTIME_JS = `(function(){
   if (filterInput) {
     filterInput.addEventListener("input", function() {
       viewState.filterText = filterInput.value || "";
-      render();
+      scheduleRender();
     });
   }
 
@@ -542,7 +600,7 @@ const INTERACTIVE_VIEWER_RUNTIME_JS = `(function(){
     });
   }
 
-  window.addEventListener("resize", render);
+  window.addEventListener("resize", scheduleRender);
   if (initialBounds) fitData();
   else render();
 })();`;
@@ -561,6 +619,17 @@ function renderParameterControl(p: AppParameter): string {
     const numVal = Number.isFinite(p.value) ? p.value : 0;
     const valAttr = ` value="${escapeHtml(String(numVal))}"`;
     return `<div class="gl-param"><span class="gl-param-label">${safeLabel}</span><input class="gl-input-inline" type="number" data-param-id="${safeId}"${minAttr}${maxAttr}${valAttr} /><span class="gl-param-type">${safeType}</span></div>`;
+  }
+  if (p.type === "select" && Array.isArray(p.options) && p.options.length > 0) {
+    const current = p.value || p.defaultValue || "";
+    const optsHtml = [
+      `<option value="">All</option>`,
+      ...p.options.map((opt) => {
+        const selected = opt.value === current ? " selected" : "";
+        return `<option value="${escapeHtml(opt.value)}"${selected}>${escapeHtml(opt.label ?? opt.value)}</option>`;
+      }),
+    ].join("");
+    return `<div class="gl-param"><span class="gl-param-label">${safeLabel}</span><select class="gl-input-inline" data-param-id="${safeId}">${optsHtml}</select><span class="gl-param-type">${safeType}</span></div>`;
   }
   const strVal = p.value ?? p.defaultValue ?? "";
   const valAttr = ` value="${escapeHtml(String(strVal))}"`;

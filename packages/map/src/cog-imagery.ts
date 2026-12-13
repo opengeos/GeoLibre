@@ -76,18 +76,45 @@ function isSpectralIndexPreset(value: unknown): value is SpectralIndexPreset {
   return typeof value === "string" && VALID_SPECTRAL_PRESETS.has(value as SpectralIndexPreset);
 }
 
+function isValidPersistedShaderSpec(raw: unknown): raw is RasterShaderSpec {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+  const spec = raw as Record<string, unknown>;
+  switch (spec.mode) {
+    case "singleband":
+      return typeof spec.band === "number" && Number.isInteger(spec.band) && spec.band >= 1;
+    case "rgb":
+      return (
+        Array.isArray(spec.bands) &&
+        spec.bands.length === 3 &&
+        spec.bands.every((b) => typeof b === "number" && Number.isInteger(b) && b >= 1)
+      );
+    case "spectral-index":
+      return (
+        isSpectralIndexPreset(spec.preset) &&
+        Array.isArray(spec.bands) &&
+        spec.bands.length >= 2 &&
+        spec.bands.every((b) => typeof b === "number" && Number.isInteger(b) && b >= 1)
+      );
+    case "band-math":
+      return typeof spec.expression === "string" && spec.expression.trim().length > 0;
+    case "hillshade":
+    case "slope":
+    case "aspect":
+      return true;
+    default:
+      return false;
+  }
+}
+
 /**
  * Resolve a GPU/CPU {@link RasterShaderSpec} for a COG layer when the layer
  * carries an explicit `metadata.rasterShaderSpec` or a spectral-index /
  * band-math configuration in `metadata.rasterState`.
  */
-export function resolveCogShaderSpec(
-  layer: GeoLibreLayer,
-  _statistics?: Record<string, BandStats> | null,
-): RasterShaderSpec | null {
+export function resolveCogShaderSpec(layer: GeoLibreLayer): RasterShaderSpec | null {
   const explicit = layer.metadata?.rasterShaderSpec;
-  if (explicit && typeof explicit === "object" && "mode" in explicit) {
-    return explicit as RasterShaderSpec;
+  if (isValidPersistedShaderSpec(explicit)) {
+    return explicit;
   }
   const state = rasterState(layer);
   if (state.mode === "index") {
@@ -210,21 +237,50 @@ export function unpackRgbaTileToBands(
  * Resolve a common zero-anchored `[0, max]` rescale across all shader bands so
  * ratio indices (NDVI/NDWI/NBR/NDSI/NDBI) are never distorted by a per-band
  * non-zero minimum offset, and absolute expressions receive consistent scale.
+ * Returns `null` when neither band statistics nor explicit rescale bounds
+ * supply a finite positive scale, avoiding silent `[0, 1]` saturation on raw
+ * integer reflectance COGs.
  */
 function commonZeroAnchoredScale(
   bandSlots: readonly number[],
   statistics?: Record<string, BandStats> | null,
-): number {
-  if (!statistics) return 1;
+  fallbackRescale?: RenderOptions["rescale"],
+): number | null {
   let maxVal = 0;
-  for (const b of bandSlots) {
-    const stat = statistics[`b${b}`];
-    const candidate = stat?.max ?? stat?.percentile_98;
-    if (typeof candidate === "number" && Number.isFinite(candidate) && candidate > maxVal) {
-      maxVal = candidate;
+  if (statistics) {
+    for (const b of bandSlots) {
+      const stat = statistics[`b${b}`];
+      const candidate = stat?.max ?? stat?.percentile_98;
+      if (typeof candidate === "number" && Number.isFinite(candidate) && candidate > maxVal) {
+        maxVal = candidate;
+      }
     }
   }
-  return maxVal > 0 ? maxVal : 1;
+  if (maxVal > 0) return maxVal;
+
+  if (Array.isArray(fallbackRescale)) {
+    if (
+      fallbackRescale.length === 2 &&
+      typeof fallbackRescale[0] === "number" &&
+      typeof fallbackRescale[1] === "number" &&
+      Number.isFinite(fallbackRescale[1]) &&
+      fallbackRescale[1] > 0
+    ) {
+      return fallbackRescale[1];
+    }
+    for (const entry of fallbackRescale) {
+      if (
+        Array.isArray(entry) &&
+        entry.length === 2 &&
+        typeof entry[1] === "number" &&
+        Number.isFinite(entry[1]) &&
+        entry[1] > maxVal
+      ) {
+        maxVal = entry[1];
+      }
+    }
+  }
+  return maxVal > 0 ? maxVal : null;
 }
 
 /**
@@ -233,7 +289,9 @@ function commonZeroAnchoredScale(
  * Fetches every referenced band (in 3-channel batches) using a shared
  * zero-anchored linear rescale (`[0, commonMax]`) so band ratios and band-math
  * expressions are not skewed by display min/max stretches, then runs the shader
- * on WebGPU / WebGL2 / CPU.
+ * on WebGPU / WebGL2 / CPU. Returns `null` when neither band statistics nor
+ * rescale bounds are available so callers can fall back to the untransformed
+ * tile instead of saturating raw reflectance against `[0, 1]`.
  */
 export async function renderCogTileWithShader(
   source: CogSource,
@@ -248,7 +306,8 @@ export async function renderCogTileWithShader(
 ): Promise<RasterShaderRenderResult | null> {
   const requiredBands = referencedBandsForShaderSpec(shaderSpec, render.bidx);
   const pixelCount = size * size;
-  const commonScale = commonZeroAnchoredScale(requiredBands, statistics);
+  const commonScale = commonZeroAnchoredScale(requiredBands, statistics, render.rescale);
+  if (commonScale === null) return null;
   const baseReadOpts: RenderOptions = {
     resampling: render.resampling,
     ...(render.nodata !== undefined ? { nodata: render.nodata } : {}),

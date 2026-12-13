@@ -114,6 +114,8 @@ export interface WebGpuDeviceLike {
   createSampler(descriptor?: Record<string, unknown>): unknown;
   createBindGroup(descriptor: Record<string, unknown>): unknown;
   createCommandEncoder(): WebGpuCommandEncoderLike;
+  pushErrorScope?(filter: "validation" | "out-of-memory" | "internal"): void;
+  popErrorScope?(): Promise<{ message?: string } | null>;
   queue: {
     writeBuffer(buffer: WebGpuBufferLike, bufferOffset: number, data: ArrayBufferView): void;
     writeTexture(
@@ -443,8 +445,8 @@ export class RasterShaderRuntimeHost {
     if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) {
       return {
         rgba: new Uint8ClampedArray(0),
-        width: Math.max(0, width),
-        height: Math.max(0, height),
+        width: 0,
+        height: 0,
         backend: this.backend,
       };
     }
@@ -452,12 +454,18 @@ export class RasterShaderRuntimeHost {
     if (!this.initialized) {
       await this.init();
     }
+    if (this.disposed) {
+      throw new Error("RasterShaderRuntimeHost has been disposed");
+    }
 
     if (this.backend === "webgpu" && this.gpuDevice) {
       try {
         const rgba = await this.renderWebGpu(this.gpuDevice, bands, width, height, spec);
         return { rgba, width, height, backend: "webgpu" };
       } catch (error) {
+        if (this.disposed) {
+          throw new Error("RasterShaderRuntimeHost has been disposed");
+        }
         this.lastFallbackReason = `WebGPU render failed: ${errorMessage(error)}`;
         // Try WebGL2 before dropping to CPU.
         if (this.initWebGl2() && this.gl) {
@@ -626,24 +634,54 @@ export class RasterShaderRuntimeHost {
     }
   }
 
-  private getOrCreateGpuPipeline(
+  private async getOrCreateGpuPipeline(
     device: WebGpuDeviceLike,
     fragmentWgsl: string,
-  ): { getBindGroupLayout(index: number): unknown } {
+  ): Promise<{ getBindGroupLayout(index: number): unknown }> {
     const cached = this.gpuPipelines.get(fragmentWgsl);
     if (cached) return cached;
-    const vertexModule = device.createShaderModule({ code: FULLSCREEN_VERTEX_WGSL });
-    const fragmentModule = device.createShaderModule({ code: fragmentWgsl });
-    const pipeline = device.createRenderPipeline({
-      layout: "auto",
-      vertex: { module: vertexModule, entryPoint: "vs_main" },
-      fragment: {
-        module: fragmentModule,
-        entryPoint: "fs_main",
-        targets: [{ format: "rgba8unorm" }],
-      },
-      primitive: { topology: "triangle-list" },
-    });
+    const hasErrorScope =
+      typeof device.pushErrorScope === "function" && typeof device.popErrorScope === "function";
+    if (hasErrorScope) {
+      device.pushErrorScope!("validation");
+    }
+    let pipeline: { getBindGroupLayout(index: number): unknown };
+    try {
+      const vertexModule = device.createShaderModule({ code: FULLSCREEN_VERTEX_WGSL });
+      const fragmentModule = device.createShaderModule({ code: fragmentWgsl });
+      pipeline = device.createRenderPipeline({
+        layout: "auto",
+        vertex: { module: vertexModule, entryPoint: "vs_main" },
+        fragment: {
+          module: fragmentModule,
+          entryPoint: "fs_main",
+          targets: [{ format: "rgba8unorm" }],
+        },
+        primitive: { topology: "triangle-list" },
+      });
+    } catch (error) {
+      if (hasErrorScope) {
+        try {
+          await device.popErrorScope!();
+        } catch {
+          // Ignore secondary scope cleanup failure.
+        }
+      }
+      throw error;
+    }
+    if (hasErrorScope) {
+      const validationError = await device.popErrorScope!();
+      if (validationError) {
+        this.gpuPipelines.delete(fragmentWgsl);
+        throw new Error(
+          `WebGPU shader validation failed: ${validationError.message ?? "unknown validation error"}`,
+        );
+      }
+    }
+    if (this.gpuPipelines.size >= 64) {
+      const oldestKey = this.gpuPipelines.keys().next().value;
+      if (oldestKey !== undefined) this.gpuPipelines.delete(oldestKey);
+    }
     this.gpuPipelines.set(fragmentWgsl, pipeline);
     return pipeline;
   }
@@ -676,7 +714,10 @@ export class RasterShaderRuntimeHost {
     spec: RasterShaderSpec,
   ): Promise<Uint8ClampedArray> {
     const fragmentWgsl = compileRasterWgslShader(spec);
-    const pipeline = this.getOrCreateGpuPipeline(device, fragmentWgsl);
+    const pipeline = await this.getOrCreateGpuPipeline(device, fragmentWgsl);
+    if (this.disposed) {
+      throw new Error("RasterShaderRuntimeHost has been disposed");
+    }
     const lutTex = this.getOrCreateGpuLut(device, spec);
     if (!this.gpuSampler) {
       this.gpuSampler = device.createSampler({
