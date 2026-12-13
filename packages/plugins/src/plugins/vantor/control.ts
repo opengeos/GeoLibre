@@ -385,7 +385,24 @@ export class VantorControl implements IControl {
       return;
     }
 
-    await cogLayer.setRenderEngine(panel.getRenderEngine());
+    // The host can refuse the switch (no raster control, or an engine a custom
+    // map CRS does not support). Say so here: the panel fires this handler and
+    // forgets it, so a rejection would leave the click with no answer.
+    try {
+      await cogLayer.setRenderEngine(panel.getRenderEngine());
+    } catch (err) {
+      if (this.panel !== panel || this.disposed) return;
+      panel.setStatus(
+        this.t(
+          "vantor.status.engineFailed",
+          `Failed to switch the rendering engine: ${(err as Error).message}`,
+          { message: (err as Error).message },
+        ),
+        "error",
+      );
+      return;
+    }
+    if (this.panel !== panel || this.disposed) return;
 
     panel.setStatus(
       this.t("vantor.status.addingLayers", `Adding ${checked.length} COG layer(s)…`, {
