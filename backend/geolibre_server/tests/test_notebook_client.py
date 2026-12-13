@@ -13,6 +13,7 @@ import ast
 import io
 import json
 import math
+import os
 import urllib.error
 from pathlib import Path
 
@@ -302,6 +303,9 @@ def _package_validate_bounds():
         The ``validate_bounds`` function compiled from ``_map_view.py``'s source.
     """
     if not _MAP_VIEW.is_file():
+        # CI always checks out python/, so a missing file there is a real error.
+        if os.environ.get("CI"):
+            pytest.fail(f"{_MAP_VIEW} is missing, so bounds parity is unverified")
         pytest.skip("python/src/geolibre is not in this checkout")
     tree = ast.parse(_MAP_VIEW.read_text(encoding="utf-8"))
     func = next(

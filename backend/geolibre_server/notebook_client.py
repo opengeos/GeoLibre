@@ -126,6 +126,8 @@ def _validate_bounds(bounds: Sequence[float]) -> list[float]:
     if south > north:
         raise ValueError("bounds must satisfy south <= north")
     if west > east:
+        # The chain alone accepts [180, s, -180, n]; the extra clause rejects
+        # that zero-width box, so keep it.
         if not -180 <= east < west <= 180 or (west == 180 and east == -180):
             raise ValueError(
                 "bounds with west > east must cross the antimeridian with longitudes in [-180, 180]"
