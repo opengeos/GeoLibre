@@ -550,7 +550,8 @@ export function createRelay(options: RelayOptions = {}): {
       void action.then(
         (res) => writeControllerResponse(response, res),
         () => {
-          if (!response.headersSent) json(response, 500, { error: "Could not access session log." });
+          if (!response.headersSent)
+            json(response, 500, { error: "Could not access session log." });
         },
       );
       return;
