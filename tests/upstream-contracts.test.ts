@@ -69,6 +69,48 @@ function repoConstant(file: string, name: string): string {
   return match[1];
 }
 
+/** The docs/maintenance.md section for index.css's drop-zone hover overrides. */
+const DROP_ZONE_SECTION = "`maplibre-gl-vector` and `maplibre-gl-raster` — drop-zone hover colors";
+
+/**
+ * Text check that a map-control package's published scripts still name the
+ * panel and drop-zone classes index.css's hover and drag-over override
+ * selects, and still call `classList.add("dragover")`. It reads the scripts
+ * only, since the package's own stylesheet names these classes whether or not
+ * anything renders them. Finding a name in the text does not show that the
+ * drop zone is built with it: the nightly "Add Data drop zones on hover and
+ * drag-over" test in e2e/a11y-screens.spec.ts checks that.
+ *
+ * @param pkg - The upstream package.
+ * @param classes - The panel and drop-zone classes the override selects.
+ * @param workspace - Repo-relative workspace the package is resolved from.
+ */
+function assertDropZoneContract(pkg: string, classes: readonly string[], workspace = "."): void {
+  const css = readRepoFile("apps/geolibre-desktop/src/index.css");
+  const scripts = readPublishedText(pkg, { workspace, scriptsOnly: true });
+  for (const cls of classes) {
+    assert.ok(hasClassToken(css, cls), `index.css no longer selects "${cls}"; update this test`);
+    assert.ok(
+      hasClassToken(scripts, cls),
+      contractMessage(
+        pkg,
+        DROP_ZONE_SECTION,
+        `no published script names the class "${cls}"`,
+        workspace,
+      ),
+    );
+  }
+  assert.ok(
+    /classList\.add\(\s*["'`]dragover["'`]\s*\)/.test(scripts),
+    contractMessage(
+      pkg,
+      DROP_ZONE_SECTION,
+      'no published script calls classList.add("dragover")',
+      workspace,
+    ),
+  );
+}
+
 describe("maplibre-gl", () => {
   const section = "`maplibre-gl`";
 
@@ -457,6 +499,16 @@ describe("maplibre-gl-vector", () => {
       ),
     );
   });
+
+  it("still names the drop-zone classes and drag-over state index.css re-colors", () => {
+    // Text check: the panel and drop zone are built inside the control's
+    // panel code, which touches the DOM.
+    assertDropZoneContract(
+      "maplibre-gl-vector",
+      ["vector-control-panel", "vector-control-dropzone"],
+      "packages/plugins",
+    );
+  });
 });
 
 describe("maplibre-gl-lidar", () => {
@@ -497,6 +549,14 @@ describe("maplibre-gl-raster", () => {
         "`maplibre-gl-raster` — rasters stay out of the depth buffer",
         "the published bundle no longer sets `depthWriteEnabled: false` on raster layers",
       ),
+    );
+  });
+
+  it("still names the drop-zone classes and drag-over state index.css re-colors", () => {
+    assertDropZoneContract(
+      "maplibre-gl-raster",
+      ["mlr-control-panel", "mlr-drop-zone"],
+      "packages/plugins",
     );
   });
 });

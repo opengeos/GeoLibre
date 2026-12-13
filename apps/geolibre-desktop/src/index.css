@@ -4439,6 +4439,12 @@ html
   color-scheme: dark;
 }
 
+/* Drop-zone label contrast: see "drop-zone hover colors" in docs/maintenance.md. */
+.mlr-control-panel.geolibre-raster-panel .mlr-drop-zone:hover,
+.mlr-control-panel.geolibre-raster-panel .mlr-drop-zone.dragover {
+  color: var(--mlr-text);
+}
+
 /* maplibre-gl-vector themes its panel from prefers-color-scheme (the OS
    setting), while GeoLibre themes from the .dark class on <html>. All of
    the panel's colors flow through --vc-* custom properties, so remapping
@@ -4487,6 +4493,12 @@ html:not(.dark) .vector-control-layer-picker,
   --vc-shadow: 0 0 0 2px hsl(0 0% 0% / 0.4);
 
   color-scheme: dark;
+}
+
+/* Drop-zone label contrast: see "drop-zone hover colors" in docs/maintenance.md. */
+.vector-control-panel.geolibre-vector-panel .vector-control-dropzone:hover,
+.vector-control-panel.geolibre-vector-panel .vector-control-dropzone.dragover {
+  color: var(--vc-text);
 }
 
 /* The panel content scrolls vertically (overflow-y: auto), which forces
