@@ -87,12 +87,7 @@ const DROP_ZONE_SECTION = "`maplibre-gl-vector` and `maplibre-gl-raster` — dro
  */
 function assertDropZoneContract(pkg: string, classes: readonly string[], workspace = "."): void {
   const css = readRepoFile("apps/geolibre-desktop/src/index.css");
-  const dist = path.join(packageDir(pkg, workspace), "dist");
-  const scripts = readdirSync(dist)
-    .filter((file) => /\.m?js$/.test(file))
-    .sort()
-    .map((file) => readFileSync(path.join(dist, file), "utf8"))
-    .join("\n");
+  const scripts = readPublishedText(pkg, { workspace, scriptsOnly: true });
   for (const cls of classes) {
     assert.ok(hasClassToken(css, cls), `index.css no longer selects "${cls}"; update this test`);
     assert.ok(

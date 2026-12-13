@@ -107,8 +107,10 @@ test("Add Data drop zones on hover and drag-over", async ({ page }, testInfo) =>
   // the default theme's scans.
   test.setTimeout(240_000);
   // An error thrown by a handler the drag reaches leaves the class and the
-  // scans intact, and no fixture collects uncaught errors, so collect them,
-  // from the first page load on.
+  // scans intact, so collect uncaught page errors, from the first page load
+  // on. collectPageProblems in e2e/helpers.ts would also fail this test on a
+  // console error or a failed request unrelated to the drop zones; the smoke
+  // test checks those.
   const pageErrors: string[] = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
   await waitForMap(page);

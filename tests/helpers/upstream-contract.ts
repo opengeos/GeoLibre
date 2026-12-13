@@ -59,16 +59,19 @@ export function packageVersion(name: string, workspace = "."): string {
  * than naming a file.
  *
  * @param name - The npm package name.
- * @param options - `workspace` to resolve from, `dir` inside the package (default `dist`).
+ * @param options - `workspace` to resolve from, `dir` inside the package
+ *   (default `dist`), and `scriptsOnly` to leave out the CSS, for a check that
+ *   the scripts still use a class the package's own stylesheet also names.
  * @returns The concatenated file contents.
  */
 export function readPublishedText(
   name: string,
-  options: { workspace?: string; dir?: string } = {},
+  options: { workspace?: string; dir?: string; scriptsOnly?: boolean } = {},
 ): string {
   const dir = path.join(packageDir(name, options.workspace), options.dir ?? "dist");
+  const published = options.scriptsOnly ? /\.m?js$/ : /\.(js|mjs|css)$/;
   return readdirSync(dir)
-    .filter((file) => /\.(js|mjs|css)$/.test(file) && statSync(path.join(dir, file)).isFile())
+    .filter((file) => published.test(file) && statSync(path.join(dir, file)).isFile())
     .sort()
     .map((file) => readFileSync(path.join(dir, file), "utf8"))
     .join("\n");
