@@ -1229,10 +1229,12 @@ def test_fit_bounds_normalizes_antimeridian_crossing_bounds(m, monkeypatch):
 
     m.fit_bounds([170, -20, -170, -10])
     m.fit_bounds([-180, -20, 180, -10])
+    m.fit_bounds([180, 0, -179.99999999999997, 1])
 
     assert calls == [
         ("fitBounds", {"bounds": [170.0, -20.0, 190.0, -10.0]}),
         ("fitBounds", {"bounds": [-180.0, -20.0, 180.0, -10.0]}),
+        ("fitBounds", {"bounds": [180.0, 0.0, 180.00000000000003, 1.0]}),
     ]
 
 

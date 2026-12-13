@@ -105,7 +105,7 @@ class _MapViewMixin:
         if south > north:
             raise ValueError("bounds must satisfy south <= north")
         if west > east:
-            if not -180 <= east < west <= 180 or west - east >= 360:
+            if not -180 <= east < west <= 180 or (west == 180 and east == -180):
                 raise ValueError(
                     "bounds with west > east must cross the antimeridian with "
                     "longitudes in [-180, 180]"
