@@ -524,9 +524,12 @@ export function createHttpWarehouseTransport(
     // A gateway can answer 200 with a page that is not JSON and echo the
     // credential in it. JSON.parse quotes part of the body in its error, so
     // that error is replaced with one that quotes nothing.
+    // The body is read outside the try, so a network error or an abort while
+    // reading it keeps its own error (and name, for AbortError checks).
+    const body = await response.text();
     let payload: unknown;
     try {
-      payload = JSON.parse(await response.text());
+      payload = JSON.parse(body);
     } catch {
       throw new Error("Warehouse query failed: the gateway's response is not valid JSON.");
     }
@@ -806,6 +809,18 @@ function credentialMask(text: string, patterns: readonly string[]): boolean[] {
 /**
  * Text after redaction, with the index in the original text of each of its
  * characters, or -1 for a character the redaction wrote (a marker).
+ *
+ * Invariants the redaction relies on:
+ * - `origin.length === text.length` at every step.
+ * - Each rule in SANITIZE_RULES replaces a match with a kept start, at most
+ *   one marker (`[redacted]` or `[redacted-jwt]`), and a kept end; the kept
+ *   parts are copied unchanged from the match, so their origins carry over.
+ *   A new rule must keep that shape, or replaceTracked marks its output as
+ *   written (-1), which is safe but may leave a stray piece of a credential
+ *   unmarked as such.
+ * - Characters of the body as received keep their original index, so a
+ *   character is part of the sent credential exactly when its origin is in
+ *   the credential mask, however many rules cut around it.
  */
 interface TrackedText {
   readonly text: string;
@@ -984,7 +999,12 @@ const BEARER_CREDENTIAL_RE = new RegExp(String.raw`\b(Bearer\s+)` + CREDENTIAL_V
  */
 export function sanitizeWarehouseErrorMessage(error: unknown): string {
   const raw = error instanceof Error ? error.message : String(error);
-  return sanitizeTrackedText({ text: raw, origin: [] }).text;
+  // A plain replace chain: the origin tracking is only needed by
+  // redactErrorBody, which applies the same rules through sanitizeTrackedText.
+  return SANITIZE_RULES.reduce(
+    (text, [re, replacer]) => text.replace(re, (match, ...groups) => replacer(match, ...groups)),
+    raw,
+  );
 }
 
 /**
@@ -992,12 +1012,7 @@ export function sanitizeWarehouseErrorMessage(error: unknown): string {
  * tracked text so redactErrorBody can tell which characters came from where.
  */
 function sanitizeTrackedText(input: TrackedText): TrackedText {
-  // Plain sanitizing has no use for the origins; give each character -2 (not a
-  // marker, not in the original) so the bookkeeping stays aligned.
-  let tracked: TrackedText =
-    input.origin.length === input.text.length
-      ? input
-      : { text: input.text, origin: new Array<number>(input.text.length).fill(-2) };
+  let tracked = input;
   for (const [re, replacer] of SANITIZE_RULES) tracked = replaceTracked(tracked, re, replacer);
   return tracked;
 }

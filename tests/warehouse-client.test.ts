@@ -497,6 +497,75 @@ describe("warehouse-client", () => {
     );
   });
 
+  it("leaves no piece of the sent credential across random echoes", async () => {
+    // A small seeded PRNG keeps the cases the same on every run.
+    let seed = 0x9e3779b9;
+    const random = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 2 ** 32;
+    };
+    const pick = <T>(items: readonly T[]): T => items[Math.floor(random() * items.length)];
+    const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.~+/=?&:";
+    const contexts = [
+      (v: string) => `Received Authorization: ${v} rejected`,
+      (v: string) => `Invalid key ${v}`,
+      (v: string) => `Retry at https://gateway.example.com/login?token=${v}&next=1`,
+      (v: string) => `Upstream said Bearer ${v}, giving up`,
+      (v: string) => `X-Api-Key: ${v}`,
+      (v: string) => `${"x".repeat(Math.floor(random() * 260))} ${v} tail`,
+    ];
+    for (let round = 0; round < 200; round += 1) {
+      const length = 12 + Math.floor(random() * 20);
+      let secret = "";
+      for (let k = 0; k < length; k += 1) secret += pick([...alphabet]);
+      if (random() < 0.3) secret = `${secret.slice(0, 6)} ${secret.slice(6)}`;
+      const scheme = pick(["", "Token ", "ApiKey ", "Splunk "]);
+      const bearerToken = `${scheme}${secret}`.trim();
+      const sent = bearerToken.includes(" ") ? bearerToken : `Bearer ${bearerToken}`;
+      const echoed = pick([sent, bearerToken, secret.trim()]);
+      const body = pick(contexts)(echoed);
+      const transport = createHttpWarehouseTransport({
+        bearerToken,
+        fetchImpl: (async () =>
+          new Response(body, {
+            status: 401,
+            headers: { "Content-Type": "text/plain" },
+          })) as unknown as typeof fetch,
+      });
+      let message = "";
+      try {
+        await transport(
+          {
+            dialect: "snowflake",
+            sql: "SELECT 1",
+            mode: "features",
+            bbox: { west: 0, south: 0, east: 1, north: 1 },
+            limit: 10,
+          },
+          {
+            dialect: "snowflake",
+            table: "db.sch.tbl",
+            geometryColumn: "geom",
+            endpointUrl: "https://gateway.example.com/query",
+          },
+        );
+      } catch (err) {
+        message = sanitizeWarehouseErrorMessage(err);
+      }
+      // No run of 6 characters of any word of the secret survives.
+      for (const word of secret.trim().split(/\s+/)) {
+        for (let start = 0; start + 6 <= word.length; start += 1) {
+          const piece = word.slice(start, start + 6);
+          assert.equal(
+            message.includes(piece),
+            false,
+            `round ${round}: "${piece}" of ${JSON.stringify(bearerToken)} survived in ${message}`,
+          );
+        }
+      }
+    }
+  });
+
   it("does not quote a non-JSON success body in the parse error", async () => {
     const secret = "sk_live_abc123XYZ";
     const transport = createHttpWarehouseTransport({
