@@ -246,7 +246,7 @@ describe("buildArcgisI3sTilesDeckLayer", () => {
     assert.equal(options.i3s?.coordinateSystem, "lnglat-offsets");
   });
 
-  it("draws a service root from its first layer, the one the kind probe reads", () => {
+  it("draws a service root from its layer 0, the one the kind probe reads", () => {
     // The loader reads a scene layer only from a `.../layers/<n>` document with
     // no trailing slash. Given anything else, it parses the reply as tile
     // content and draws nothing.
@@ -274,7 +274,7 @@ describe("buildArcgisI3sTilesDeckLayer", () => {
       coordinateSystem: "lnglat-offsets",
       token: "abc",
     });
-    // A service root's token goes with the first layer, and a Building Scene
+    // A service root's token goes with its layer 0, and a Building Scene
     // Layer's sublayer URLs keep the token of the layer URL they come from.
     assert.equal(
       i3sOptions(build({ url: "https://host/City/SceneServer?token=abc" }))?.token,

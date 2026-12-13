@@ -657,8 +657,8 @@ export function buildArcgisI3sTilesDeckLayer(
   if (!deckGL || !loader) return null;
   const sourceUrl = i3sLayerUrl(layer);
   // The loader reads a scene layer only from its `.../layers/<n>` document,
-  // with no trailing slash, so a service root is drawn from its first layer:
-  // the one the kind probe reads.
+  // with no trailing slash, so a service root is drawn from its layer 0, the one
+  // the kind probe reads.
   const url = sublayer?.url ?? (sourceUrl && (i3sLayerDocumentUrl(sourceUrl) ?? sourceUrl));
   if (!url) return null;
   const offset = i3sVerticalOffset(layer, deps.terrain ?? i3sMapHasTerrain());
