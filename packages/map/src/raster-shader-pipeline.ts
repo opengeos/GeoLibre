@@ -531,9 +531,12 @@ fn safeDiv(a: f32, b: f32) -> f32 {
   return a / b;
 }
 
+fn isNonFinite(v: f32) -> bool {
+  return (bitcast<u32>(v) & 0x7f800000u) == 0x7f800000u;
+}
+
 fn isNoData(v: f32) -> bool {
-  let nonFinite = (bitcast<u32>(v) & 0x7f800000u) == 0x7f800000u;
-  return nonFinite || (u.hasNodata > 0.5 && abs(v - u.nodata) < ${NODATA_EPSILON});
+  return isNonFinite(v) || (u.hasNodata > 0.5 && abs(v - u.nodata) < ${NODATA_EPSILON});
 }
 
 fn sampleBandSlice(sliceIdx: i32, uv: vec2<f32>) -> vec4<f32> {
@@ -599,7 +602,7 @@ fn fs_main(@location(0) px: vec2<f32>) -> @location(0) vec4<f32> {
   let dzdx = ((eR - eL) * u.zFactor) / (2.0 * u.cellSize);
   let dzdy = ((eD - eU) * u.zFactor) / (2.0 * u.cellSize);
   let slopeRad = atan(sqrt(dzdx * dzdx + dzdy * dzdy));
-  let aspectRad = atan2(dzdy, -dzdx);
+  let aspectRad = atan2(-dzdx, dzdy);
   if (u.modeCode < 3.5) {
     let shade = clamp(sin(u.altitudeRad) * cos(slopeRad) + cos(u.altitudeRad) * sin(slopeRad) * cos(u.azimuthRad - aspectRad), 0.0, 1.0);
     return vec4<f32>(vec3<f32>(shade), u.opacity);
@@ -616,12 +619,13 @@ fn fs_main(@location(0) px: vec2<f32>) -> @location(0) vec4<f32> {
     referencedBands.length > 0
       ? referencedBands.map((b) => `isNoData(${emitBandRead(b, "wgsl")})`).join(" || ")
       : "false";
+  const rawMaskCheck = spec.mode === "singleband" ? "isNoData(raw)" : "isNonFinite(raw)";
 
   return `${header}
 @fragment
 fn fs_main(@location(0) px: vec2<f32>) -> @location(0) vec4<f32> {
   let raw = ${valueExpr};
-  let masked = (${sourceNoDataChecks}) || isNoData(raw);
+  let masked = (${sourceNoDataChecks}) || ${rawMaskCheck};
   let t = applyStretch(raw, u.min0, u.max0);
   let c = sampleLut(t);
   return select(vec4<f32>(c.rgb, c.a * u.opacity), vec4<f32>(0.0), masked);
@@ -663,8 +667,12 @@ float safeDiv(float a, float b) {
   return abs(b) < 1e-6 ? 0.0 : a / b;
 }
 
+bool isNonFinite(float v) {
+  return isnan(v) || isinf(v);
+}
+
 bool isNoData(float v) {
-  return isnan(v) || isinf(v) || (u_nodata.y > 0.5 && abs(v - u_nodata.x) < ${NODATA_EPSILON});
+  return isNonFinite(v) || (u_nodata.y > 0.5 && abs(v - u_nodata.x) < ${NODATA_EPSILON});
 }
 
 vec4 sampleBandSlice(int sliceIdx, vec2 uv) {
@@ -728,7 +736,7 @@ void main() {
   float dzdx = ((eR - eL) * u_terrain.x) / (2.0 * u_terrain.y);
   float dzdy = ((eD - eU) * u_terrain.x) / (2.0 * u_terrain.y);
   float slopeRad = atan(sqrt(dzdx * dzdx + dzdy * dzdy));
-  float aspectRad = atan(dzdy, -dzdx);
+  float aspectRad = atan(-dzdx, dzdy);
   if (u_terrain.w < 3.5) {
     float shade = clamp(sin(u_nodata.w) * cos(slopeRad) + cos(u_nodata.w) * sin(slopeRad) * cos(u_nodata.z - aspectRad), 0.0, 1.0);
     fragColor = vec4(vec3(shade), u_range0.w);
@@ -746,11 +754,12 @@ void main() {
     referencedBands.length > 0
       ? referencedBands.map((b) => `isNoData(${emitBandRead(b, "glsl")})`).join(" || ")
       : "false";
+  const rawMaskCheck = spec.mode === "singleband" ? "isNoData(raw)" : "isNonFinite(raw)";
 
   return `${header}
 void main() {
   float raw = ${valueExpr};
-  if (${sourceNoDataChecks} || isNoData(raw)) {
+  if (${sourceNoDataChecks} || ${rawMaskCheck}) {
     fragColor = vec4(0.0);
     return;
   }
@@ -910,7 +919,7 @@ export function evaluateRasterShaderCpu(
         const dzdx = ((eR - eL) * zFactor) / (2 * cellSize);
         const dzdy = ((eD - eU) * zFactor) / (2 * cellSize);
         const slopeRad = Math.atan(Math.sqrt(dzdx * dzdx + dzdy * dzdy));
-        const aspectRad = Math.atan2(dzdy, -dzdx);
+        const aspectRad = Math.atan2(-dzdx, dzdy);
         const o = idx * 4;
         if (spec.mode === "hillshade") {
           const shade = Math.max(
@@ -971,7 +980,9 @@ export function evaluateRasterShaderCpu(
 
     const raw =
       spec.mode === "singleband" ? (bands[spec.band - 1]?.[i] ?? 0) : evalAstCpu(ast!, bands, i);
-    if (isCpuNoData(raw, hasNodata, nodata)) continue;
+    const rawMasked =
+      spec.mode === "singleband" ? isCpuNoData(raw, hasNodata, nodata) : !Number.isFinite(raw);
+    if (rawMasked) continue;
     const t = stretchScalar(raw, lo, hi, spec.stretch, gamma);
     const lutIdx = Math.min(255, Math.round(t * 255)) * 4;
     const o = i * 4;

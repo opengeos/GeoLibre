@@ -216,6 +216,109 @@ describe("matchFeaturesByLocation", () => {
     assert.deepEqual(result.matches, [false]);
     assert.equal(result.unevaluableDropped, 1);
   });
+
+  it("preserves unindexed filter handling for disjoint when using spatial indexing", () => {
+    const weirdFilter = {
+      type: "Feature",
+      properties: {},
+      geometry: { type: "Weird", coordinates: [5, 5] },
+    } as never;
+    const farPoint = point([120, 40], {}, "far");
+    const result = matchFeaturesByLocation([inside, farPoint], [box, weirdFilter], "disjoint");
+    // `inside` matches `box` so disjoint is false (not dropped as unevaluable);
+    // `farPoint` does not match `box` and hits unindexed `weirdFilter` which throws -> dropped!
+    assert.deepEqual(result.matches, [false, false]);
+    assert.equal(result.unevaluableDropped, 1);
+
+    // A filter with a finite bbox that still throws inside Turf (e.g. polygon with an empty hole)
+    // must still be treated as unevaluable under disjoint even when preceded by a safe, disjoint filter.
+    const emptyHolePoly = {
+      type: "Feature",
+      properties: {},
+      geometry: {
+        type: "Polygon",
+        coordinates: [
+          [
+            [0, 0],
+            [1, 0],
+            [1, 1],
+            [0, 1],
+            [0, 0],
+          ],
+          [],
+        ],
+      },
+    } as never;
+    const safeDisjointPoint = point([10, 10], {}, "safe-pt");
+    const finiteBadFilter = matchFeaturesByLocation(
+      [farPoint],
+      [safeDisjointPoint, emptyHolePoly],
+      "disjoint",
+    );
+    assert.deepEqual(finiteBadFilter.matches, [false]);
+    assert.equal(finiteBadFilter.unevaluableDropped, 1);
+
+    // An unsafe MultiPolygon input with a finite bbox must still be scanned against all filters
+    // under disjoint (e.g. safe point first, then safe polygon that throws against the empty part).
+    const emptyPartMultiPoly = {
+      type: "Feature",
+      properties: {},
+      geometry: {
+        type: "MultiPolygon",
+        coordinates: [
+          [],
+          [
+            [
+              [0, 0],
+              [1, 0],
+              [1, 1],
+              [0, 1],
+              [0, 0],
+            ],
+          ],
+        ],
+      },
+    } as never;
+    const farBox = polygon([
+      [20, 20],
+      [21, 20],
+      [21, 21],
+      [20, 21],
+      [20, 20],
+    ]);
+    const unsafeInputResult = matchFeaturesByLocation(
+      [emptyPartMultiPoly],
+      [safeDisjointPoint, farBox],
+      "disjoint",
+    );
+    assert.deepEqual(unsafeInputResult.matches, [false]);
+    assert.equal(unsafeInputResult.unevaluableDropped, 1);
+  });
+
+  it("handles many filter polygons accurately via StaticRTree", () => {
+    const filters = Array.from({ length: 200 }, (_, i) =>
+      polygon([
+        [i * 2, 0],
+        [i * 2 + 1, 0],
+        [i * 2 + 1, 1],
+        [i * 2, 1],
+        [i * 2, 0],
+      ]),
+    );
+    const inputs = [point([0.5, 0.5]), point([1.5, 0.5]), point([398.5, 0.5]), point([-5, -5])];
+    assert.deepEqual(matchFeaturesByLocation(inputs, filters, "intersects").matches, [
+      true,
+      false,
+      true,
+      false,
+    ]);
+    assert.deepEqual(matchFeaturesByLocation(inputs, filters, "disjoint").matches, [
+      false,
+      true,
+      false,
+      true,
+    ]);
+  });
 });
 
 describe("applyMatchedSelection", () => {

@@ -367,6 +367,8 @@ Give it a directory meant for maps, not your home directory.
 | --- | --- |
 | `create_project` | Write a new, empty project with a name, center, zoom, and basemap. |
 | `describe_project` | Summarize the camera, basemap, layers, and map controls. Inlined feature data is reported as a count, never echoed back. |
+| `diff_projects` | Compare two GeoLibre projects structurally (added, removed, and modified layers with feature deltas and top-level field changes) and optionally compare rendered PNGs without exposing credentials. |
+| `inspect_dataset` | Inspect a local vector or raster file inside the workspace and return bounded metadata (schema, geometry types, feature count, CRS, bounds, and sample rows, or raster dimensions, bands, dtypes, nodata, and COG status). |
 | `validate_project` | Validate JSON structure, non-empty layer ids/types, inline GeoJSON finite WGS84 coordinates, `derivedFrom` lineage cycles (not SQL `derivation.upstreamLayerIds`), credentials, and optional workspace-confined local files. |
 | `render_project_image` | Render a project headlessly to PNG, SVG, or GeoPDF (pure Python, returning an inline image block for PNGs; omitting `out_path` uses a temporary file outside the workspace and deletes it after reading). |
 | `get_point_cloud_annotations` | Per point cloud, how many points the app's annotator relabelled into each class and how many points each instance holds, plus the custom classes, 3D vectors and saved 3D boxes (with status and attributes). |
@@ -380,6 +382,7 @@ Give it a directory meant for maps, not your home directory.
 | Tool | For |
 | --- | --- |
 | `add_geojson_layer` | Vector data inlined into the project, from a URL, a workspace file, or literal GeoJSON. Self-contained, and the only kind `classify_layer` can style. |
+| `add_vector_file` | Load a local vector file from the workspace (GeoJSON, NDJSON, CSV/TSV, Shapefile, GeoPackage, GeoParquet, FlatGeobuf, or KML) as an inline GeoJSON layer reprojected to EPSG:4326 (subject to the 50 MB inline cap). |
 | `add_sql_query_layer` | A supplied GeoJSON result snapshot plus its DuckDB SQL definition. Renders on open; Refresh re-executes SQL against the other project layers using SQL Workspace table names. This tool stores results without executing SQL. |
 | `add_vector_layer` | A large remote FlatGeobuf / GeoParquet / GeoJSON read in place. |
 | `add_raster_layer` | A Cloud Optimized GeoTIFF, with band, colormap, and rescale options. |
@@ -545,9 +548,15 @@ its name:
 
 The internal app-only preview tools (`visibility: ["app"]`) follow the same
 convention for the project file: `get_map_preview` opens an in-memory preview
-session without modifying the project (`read`), `approve_map_origin`
-records user-confirmed origin consent for that preview session (`update`), and
-`close_map_preview` tears down an open preview session (`update`).
+session without modifying the project (`read`), `fetch_map_resource` fetches
+bounded resource bytes through an approved origin grant without modifying the
+project (`read`, `open_world`), `approve_map_origin` records user-confirmed
+origin consent for that preview session (`update`), `save_map_preview_state`
+persists explicit user-confirmed camera or layer visibility changes on the
+bound project file (`update`), `apply_map_preview_style` persists explicit
+user-confirmed bounded opacity or vector style changes on one layer of the
+bound project file (`update`), and `close_map_preview` tears down an open
+preview session (`update`).
 
 The idempotent column errs on the side of "no". Several destructive tools take
 a name, a title, or an index, so the same call again can remove the next match.

@@ -1,5 +1,5 @@
 import { Button, cn, Input, Label, Select } from "@geolibre/ui";
-import { useAppStore, useLayersWhen } from "@geolibre/core";
+import { excludeHiddenFieldsFromGeojson, useAppStore, useLayersWhen } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
 import {
   buildEditorSaveCollection,
@@ -328,10 +328,19 @@ export function LoadFeaturesIntoEditorDialog({
       window.setTimeout(() => {
         let features: Feature[];
         try {
-          features = services.queryViewLayerFeatures(
+          const queried = services.queryViewLayerFeatures(
             map as unknown as ViewImportMap,
             selectedLayer.source,
           );
+          const sourceLayer = useAppStore
+            .getState()
+            .layers.find((entry) => entry.id === selectedLayer.id);
+          features = sourceLayer?.fieldVisibility
+            ? excludeHiddenFieldsFromGeojson(
+                { type: "FeatureCollection", features: queried },
+                sourceLayer.fieldVisibility,
+              ).features
+            : queried;
         } catch (error) {
           // e.g. the layer's source was removed between selecting and loading.
           setStatus({

@@ -1,7 +1,10 @@
 // Selection vector tools: select by value, select by location and random extract.
 
+import bbox from "@turf/bbox";
 import { featureCollection } from "@turf/helpers";
-import type { Feature } from "geojson";
+import type { Feature, Geometry } from "geojson";
+import { horizontalBbox } from "@geolibre/core/worker-safe";
+import { StaticRTree } from "./spatial-index";
 import type { ProcessingAlgorithm } from "./types";
 import {
   MAX_CLIENT_PAIRS,
@@ -200,20 +203,140 @@ export function matchFeaturesByLocation(
   // In the false branch TS narrows `predicate` to SpatialPredicate, so this is
   // checked — no cast — and would error if the "disjoint" guard were removed.
   const test: SpatialPredicate = predicate === "disjoint" ? "intersects" : predicate;
+  const safeBounds = (f: Feature): [number, number, number, number] | null => {
+    try {
+      const b = horizontalBbox(bbox(f, { recompute: true }));
+      return b && b.every(Number.isFinite) ? b : null;
+    } catch {
+      return null;
+    }
+  };
+  const isFinitePosition = (pos: unknown): boolean =>
+    Array.isArray(pos) &&
+    pos.length >= 2 &&
+    typeof pos[0] === "number" &&
+    Number.isFinite(pos[0]) &&
+    typeof pos[1] === "number" &&
+    Number.isFinite(pos[1]);
+  const isValidRing = (ring: unknown): boolean =>
+    Array.isArray(ring) && ring.length >= 4 && ring.every(isFinitePosition);
+  const isTurfSafeGeometry = (geom: Geometry | null | undefined): boolean => {
+    if (!geom) return false;
+    switch (geom.type) {
+      case "Point":
+        return isFinitePosition(geom.coordinates);
+      case "MultiPoint":
+        return (
+          Array.isArray(geom.coordinates) &&
+          geom.coordinates.length > 0 &&
+          geom.coordinates.every(isFinitePosition)
+        );
+      case "LineString":
+        return (
+          Array.isArray(geom.coordinates) &&
+          geom.coordinates.length >= 2 &&
+          geom.coordinates.every(isFinitePosition)
+        );
+      case "MultiLineString":
+        return (
+          Array.isArray(geom.coordinates) &&
+          geom.coordinates.length > 0 &&
+          geom.coordinates.every(
+            (line) => Array.isArray(line) && line.length >= 2 && line.every(isFinitePosition),
+          )
+        );
+      case "Polygon":
+        return (
+          Array.isArray(geom.coordinates) &&
+          geom.coordinates.length > 0 &&
+          geom.coordinates.every(isValidRing)
+        );
+      case "MultiPolygon":
+        return (
+          Array.isArray(geom.coordinates) &&
+          geom.coordinates.length > 0 &&
+          geom.coordinates.every(
+            (poly) => Array.isArray(poly) && poly.length > 0 && poly.every(isValidRing),
+          )
+        );
+      default:
+        // GeometryCollection and unknown geometry types can throw inside Turf
+        // even when their bounding boxes are finite.
+        return false;
+    }
+  };
+
+  let filterTree: StaticRTree | null = null;
+  const unindexedFilters: Feature[] = [];
+  if (evaluableFilters.length > 0) {
+    const filterBoxes: Array<[number, number, number, number] | null> = evaluableFilters.map(
+      (g) => {
+        const box = safeBounds(g);
+        if (!box) return null;
+        // Under `disjoint`, a filter whose bbox is finite can still throw
+        // inside Turf (e.g. a GeometryCollection or a polygon with an empty
+        // hole). Keep structurally unsafe filters in `unindexedFilters` so
+        // every input tests them and preserves `unevaluableDropped`.
+        if (predicate === "disjoint" && !isTurfSafeGeometry(g.geometry)) return null;
+        return box;
+      },
+    );
+    let indexedCount = 0;
+    for (let i = 0; i < filterBoxes.length; i += 1) {
+      if (filterBoxes[i]) indexedCount += 1;
+      else unindexedFilters.push(evaluableFilters[i]);
+    }
+    if (indexedCount > 0) {
+      filterTree = new StaticRTree(indexedCount);
+      for (let i = 0; i < filterBoxes.length; i += 1) {
+        const box = filterBoxes[i];
+        if (box) filterTree.add(box[0], box[1], box[2], box[3], i);
+      }
+      filterTree.finish();
+    }
+  }
+
   let unevaluableDropped = 0;
   const matches = inputFeatures.map((f) => {
     if (!f.geometry) return false;
+    if (evaluableFilters.length === 0) return predicate === "disjoint";
+    const inputBox = safeBounds(f);
+    const canPruneInput =
+      inputBox !== null && (predicate !== "disjoint" || isTurfSafeGeometry(f.geometry));
     let matchesAny = false;
     let unevaluable = false;
-    for (const g of evaluableFilters) {
+    const testCandidate = (g: Feature): boolean => {
       try {
         if (rawPredicate(f, g, test)) {
           matchesAny = true;
-          break;
+          return true;
         }
       } catch {
         // Turf can't evaluate this pair (e.g. a GeometryCollection).
         unevaluable = true;
+      }
+      return false;
+    };
+    if (canPruneInput) {
+      if (filterTree) {
+        const candidateIndices = filterTree.search(
+          inputBox[0],
+          inputBox[1],
+          inputBox[2],
+          inputBox[3],
+        );
+        for (const idx of candidateIndices) {
+          if (testCandidate(evaluableFilters[idx])) break;
+        }
+      }
+      if (!matchesAny && unindexedFilters.length > 0) {
+        for (const g of unindexedFilters) {
+          if (testCandidate(g)) break;
+        }
+      }
+    } else {
+      for (const g of evaluableFilters) {
+        if (testCandidate(g)) break;
       }
     }
     // For positive predicates an unevaluable pair is just a non-match. For the

@@ -255,3 +255,66 @@ def test_a_shared_payload_folder_is_not_trusted(
     folder = Path(pointcloud._payload_dir())
     assert folder != shared
     assert folder.stat().st_mode & 0o077 == 0
+
+
+def test_pointcloud_status_is_non_blocking_and_does_not_run_uv_install(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """GET /pointcloud/status must probe cheaply and never trigger a 600s uv pip install."""
+
+    def _boom_ensure():
+        raise AssertionError("_ensure_pointcloud_runtime must not be called from /status")
+
+    def _boom_subprocess(*_args, **_kwargs):
+        raise AssertionError("subprocess.run must not be called from /status")
+
+    monkeypatch.setattr(pointcloud, "_ensure_pointcloud_runtime", _boom_ensure)
+    monkeypatch.setattr(pointcloud.subprocess, "run", _boom_subprocess)
+
+    # 1) Existing runtime with conversion + laspy/lazrs installed -> available=True, installed=True
+    monkeypatch.setenv("GEOLIBRE_CONVERSION_PYTHON", sys.executable)
+    monkeypatch.setattr(pointcloud, "_check_conversion_import", lambda _py: True)
+    monkeypatch.setattr(pointcloud, "_check_pointcloud_import", lambda _py: True)
+    ok = pointcloud.pointcloud_status()
+    assert ok["available"] is True
+    assert ok["installed"] is True
+    assert "laspy" in ok["message"].lower()
+
+    # 2) Configured conversion Python with laspy but missing duckdb/rio_cogeo -> available=False
+    monkeypatch.setattr(pointcloud, "_check_conversion_import", lambda _py: False)
+    missing_conv = pointcloud.pointcloud_status()
+    assert missing_conv["available"] is False
+    assert missing_conv["installed"] is False
+
+    # 3) Fresh supported platform without local uv -> available=True, installed=False
+    monkeypatch.delenv("GEOLIBRE_CONVERSION_PYTHON", raising=False)
+    monkeypatch.delenv("GEOLIBRE_UV", raising=False)
+    monkeypatch.setattr(pointcloud, "_probe_existing_runtime_python", lambda: None)
+    monkeypatch.setattr(pointcloud.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(pointcloud, "_is_valid_managed_uv", lambda _path: False)
+    monkeypatch.setattr(
+        pointcloud,
+        "_uv_release_archive",
+        lambda: "uv-x86_64-unknown-linux-musl.tar.gz",
+    )
+    bootstrap_ready = pointcloud.pointcloud_status()
+    assert bootstrap_ready["available"] is True
+    assert bootstrap_ready["installed"] is False
+
+    # 4) Unsupported platform without local uv -> available=False, installed=False
+    def _no_archive():
+        raise pointcloud.RuntimeBootstrapError("unsupported platform")
+
+    monkeypatch.setattr(pointcloud, "_uv_release_archive", _no_archive)
+    unsupported = pointcloud.pointcloud_status()
+    assert unsupported["available"] is False
+    assert unsupported["installed"] is False
+
+    # 5) Invalid configured python -> available=False cleanly
+    monkeypatch.undo()
+    monkeypatch.setattr(pointcloud, "_ensure_pointcloud_runtime", _boom_ensure)
+    monkeypatch.setattr(pointcloud.subprocess, "run", _boom_subprocess)
+    monkeypatch.setenv("GEOLIBRE_CONVERSION_PYTHON", str(tmp_path / "missing-python"))
+    bad = pointcloud.pointcloud_status()
+    assert bad["available"] is False
+    assert bad["installed"] is False

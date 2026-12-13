@@ -710,3 +710,80 @@ def test_unified_path_lock_registry_is_weakref_reclaimed_and_reentrant(tmp_path)
     del lock_a, lock_b
     gc.collect()
     assert len(registry) == 0
+
+
+@requires_geopandas
+def test_write_shapefile_closes_fd_when_fdopen_fails_and_releases_lock_on_409(
+    tmp_path, monkeypatch
+) -> None:
+    import os
+
+    import geopandas as gpd
+
+    from geolibre_server.app import vector as vector_module
+
+    if vector_module.fcntl is None:
+        pytest.skip("fcntl required")
+
+    # 1) When os.fdopen fails, the raw fd returned by os.open must be closed.
+    shp = tmp_path / "single.shp"
+    gpd.GeoDataFrame.from_features(_points([(1, "a", 0)])["features"], crs="EPSG:4326").to_file(
+        shp, driver="ESRI Shapefile"
+    )
+    opened_fds: list[int] = []
+    closed_fds: list[int] = []
+    real_open = os.open
+    real_close = os.close
+    real_fdopen = os.fdopen
+
+    def _tracking_open(path, flags, mode=0o777, **kwargs):
+        fd = real_open(path, flags, mode, **kwargs)
+        if str(path).endswith(".lock"):
+            opened_fds.append(fd)
+        return fd
+
+    def _tracking_close(fd):
+        closed_fds.append(fd)
+        return real_close(fd)
+
+    def _failing_fdopen(fd, *args, **kwargs):
+        if fd in opened_fds:
+            raise OSError("simulated fdopen failure")
+        return real_fdopen(fd, *args, **kwargs)
+
+    monkeypatch.setattr(vector_module.os, "open", _tracking_open)
+    monkeypatch.setattr(vector_module.os, "close", _tracking_close)
+    monkeypatch.setattr(vector_module.os, "fdopen", _failing_fdopen)
+
+    count = vector_module._write_shapefile(shp, _points([(1, "b", 0)]))
+    assert count == 1
+    assert opened_fds and opened_fds[0] in closed_fds
+
+    # 2) When ambiguous case-variant .shp files trigger 409, the flock file must
+    #    be unlocked and closed instead of leaking open & locked.
+    monkeypatch.undo()
+    ambig_dir = tmp_path / "ambig"
+    ambig_dir.mkdir()
+    shp_lower = ambig_dir / "roads.shp"
+    shp_upper = ambig_dir / "Roads.shp"
+    gpd.GeoDataFrame.from_features(_points([(1, "a", 0)])["features"], crs="EPSG:4326").to_file(
+        shp_lower, driver="ESRI Shapefile"
+    )
+    shp_upper.write_bytes(shp_lower.read_bytes())
+    if shp_lower.samefile(shp_upper):
+        pytest.skip("case-sensitive filesystem required")
+
+    opened_lock_files: list = []
+    real_fdopen = os.fdopen
+
+    def _capture_fdopen(fd, mode="r", *args, **kwargs):
+        handle = real_fdopen(fd, mode, *args, **kwargs)
+        if mode == "a+b":
+            opened_lock_files.append(handle)
+        return handle
+
+    monkeypatch.setattr(vector_module.os, "fdopen", _capture_fdopen)
+    with pytest.raises(HTTPException) as exc_info:
+        vector_module._write_shapefile(shp_lower, _points([(1, "c", 0)]))
+    assert exc_info.value.status_code == 409
+    assert opened_lock_files and opened_lock_files[0].closed

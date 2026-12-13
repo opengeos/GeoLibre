@@ -689,6 +689,7 @@ export async function runRasterTool(
 
 export interface PointCloudStatus {
   available: boolean;
+  installed?: boolean;
   message: string;
 }
 

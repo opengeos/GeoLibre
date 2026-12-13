@@ -164,6 +164,139 @@ describe("raster-shader-pipeline", () => {
     assert.equal(shade[4 * 4 + 3], 255);
   });
 
+  it("computes compass aspect bearings (N=0, E=90, S=180, W=270) and illuminates NW slopes under 315 deg sun", () => {
+    // Check shader formulas in both WGSL and GLSL use atan2(-dzdx, dzdy) / atan(-dzdx, dzdy)
+    const aspectWgsl = compileRasterWgslShader({ mode: "aspect" });
+    assert.match(aspectWgsl, /atan2\(-dzdx,\s*dzdy\)/);
+    const aspectGlsl = compileRasterGlslShader({ mode: "aspect" });
+    assert.match(aspectGlsl, /atan\(-dzdx,\s*dzdy\)/);
+
+    const grayRamp = ["#000000", "#ffffff"];
+    // Helper: 3x3 DEM where elevation(x, y) = gx * x + gy * y (y increases south, x increases east).
+    const makePlane = (gx: number, gy: number) => {
+      const dem = new Float32Array(9);
+      for (let y = 0; y < 3; y++) {
+        for (let x = 0; x < 3; x++) {
+          dem[y * 3 + x] = 100 + gx * x + gy * y;
+        }
+      }
+      return dem;
+    };
+    const centerDeg = (gx: number, gy: number): number => {
+      const out = evaluateRasterShaderCpu([makePlane(gx, gy)], 3, 3, {
+        mode: "aspect",
+        min: 0,
+        max: 360,
+        cellSizeMeters: 30,
+        rampColors: grayRamp,
+      });
+      return (out[4 * 4] / 255) * 360;
+    };
+
+    // North-facing: elevation increases south (gy > 0, gx = 0) -> 0 deg
+    assert.ok(
+      centerDeg(0, 10) < 2 || centerDeg(0, 10) > 358,
+      `expected ~0 deg, got ${centerDeg(0, 10)}`,
+    );
+    // East-facing: elevation decreases east (gx < 0, gy = 0) -> 90 deg
+    assert.ok(Math.abs(centerDeg(-10, 0) - 90) <= 2, `expected ~90 deg, got ${centerDeg(-10, 0)}`);
+    // South-facing: elevation decreases south (gy < 0, gx = 0) -> 180 deg
+    assert.ok(
+      Math.abs(centerDeg(0, -10) - 180) <= 2,
+      `expected ~180 deg, got ${centerDeg(0, -10)}`,
+    );
+    // West-facing: elevation increases east (gx > 0, gy = 0) -> 270 deg
+    assert.ok(Math.abs(centerDeg(10, 0) - 270) <= 2, `expected ~270 deg, got ${centerDeg(10, 0)}`);
+
+    // NW-facing slope (elevation increases toward SE: gx > 0, gy > 0) must be bright under NW (315 deg) sun,
+    // while SE-facing slope (gx < 0, gy < 0) must be dark.
+    const nwShade = evaluateRasterShaderCpu([makePlane(30, 30)], 3, 3, {
+      mode: "hillshade",
+      azimuthDeg: 315,
+      altitudeDeg: 45,
+      cellSizeMeters: 30,
+    });
+    const seShade = evaluateRasterShaderCpu([makePlane(-30, -30)], 3, 3, {
+      mode: "hillshade",
+      azimuthDeg: 315,
+      altitudeDeg: 45,
+      cellSizeMeters: 30,
+    });
+    assert.ok(nwShade[4 * 4] > 230, `expected bright NW slope (>230), got ${nwShade[4 * 4]}`);
+    assert.ok(seShade[4 * 4] < 25, `expected dark SE slope (<25), got ${seShade[4 * 4]}`);
+  });
+
+  it("does not mask computed spectral-index or band-math values matching source nodata sentinel", () => {
+    const ndviSpec = {
+      mode: "spectral-index" as const,
+      preset: "ndvi" as const,
+      bands: [4, 3] as [number, number],
+      min: -1,
+      max: 1,
+      nodata: 0,
+      rampColors: ["#000000", "#ffffff"],
+    };
+    const ndviWgsl = compileRasterWgslShader(ndviSpec);
+    assert.doesNotMatch(ndviWgsl, /isNoData\(raw\)/);
+    assert.match(ndviWgsl, /isNonFinite\(raw\)/);
+    assert.match(ndviWgsl, /isNoData\(sampleBandSlice/);
+
+    const ndviGlsl = compileRasterGlslShader(ndviSpec);
+    assert.doesNotMatch(ndviGlsl, /isNoData\(raw\)/);
+    assert.match(ndviGlsl, /isNonFinite\(raw\)/);
+    assert.match(ndviGlsl, /isNoData\(sampleBandSlice/);
+
+    // Singleband still checks isNoData(raw)
+    const sbWgsl = compileRasterWgslShader({
+      mode: "singleband",
+      band: 1,
+      min: 0,
+      max: 255,
+      nodata: 0,
+    });
+    assert.match(sbWgsl, /isNoData\(raw\)/);
+    const sbGlsl = compileRasterGlslShader({
+      mode: "singleband",
+      band: 1,
+      min: 0,
+      max: 255,
+      nodata: 0,
+    });
+    assert.match(sbGlsl, /isNoData\(raw\)/);
+
+    // CPU spectral-index: pixel 0 has b4=200, b3=200 -> NDVI=0 (matches nodata=0, must NOT be masked!)
+    // pixel 1 has b4=200, b3=0 (source band is nodata=0 -> MUST be masked!)
+    const red = new Float32Array([200, 0]);
+    const nir = new Float32Array([200, 200]);
+    const ndviOut = evaluateRasterShaderCpu(
+      [new Float32Array(2), new Float32Array(2), red, nir],
+      2,
+      1,
+      ndviSpec,
+    );
+    assert.equal(ndviOut[3], 255, "valid NDVI=0 must not be masked when source nodata=0");
+    assert.ok(Math.abs(ndviOut[0] - 128) <= 2);
+    assert.equal(ndviOut[7], 0, "pixel with source band equal to nodata=0 must be masked");
+
+    // CPU band-math: pixel 0 has b1=50, b2=50 -> b1-b2=0 (must NOT be masked when nodata=0)
+    // pixel 1 has b1=0, b2=50 -> source band is nodata=0 (MUST be masked)
+    const mathOut = evaluateRasterShaderCpu(
+      [new Float32Array([50, 0]), new Float32Array([50, 50])],
+      2,
+      1,
+      {
+        mode: "band-math",
+        expression: "b1 - b2",
+        min: -10,
+        max: 10,
+        nodata: 0,
+        rampColors: ["#000000", "#ffffff"],
+      },
+    );
+    assert.equal(mathOut[3], 255, "valid band-math result 0 must not be masked when nodata=0");
+    assert.equal(mathOut[7], 0, "band-math pixel with source nodata must be masked");
+  });
+
   it("reports CPU backend safely in Node headless runtime (sync and async)", async () => {
     assert.equal(detectRasterGpuBackend(), "cpu");
     assert.equal(await detectRasterGpuBackendAsync(), "cpu");

@@ -20,8 +20,14 @@ export function unwrapAntimeridianRing(ring: number[][]): number[][] {
     let lon = ring[i]![0]!;
     const rest = ring[i]!.slice(1);
     const prev = out[i - 1]![0]!;
-    while (lon - prev > 180) lon -= 360;
-    while (lon - prev < -180) lon += 360;
+    if (Number.isFinite(lon) && Number.isFinite(prev)) {
+      const delta = lon - prev;
+      if (delta > 180) {
+        lon -= Math.ceil((delta - 180) / 360) * 360;
+      } else if (delta < -180) {
+        lon += Math.ceil((-delta - 180) / 360) * 360;
+      }
+    }
     out.push([lon, ...rest]);
   }
   if (closed) out.push([...out[0]!]);

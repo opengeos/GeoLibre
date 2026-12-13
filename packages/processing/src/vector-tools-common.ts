@@ -280,6 +280,15 @@ export function overlay(
   const overlaySource = requireVectorSource(ctx, "overlay");
   if (!input || !overlaySource) return;
   const overlayGeom = mergePolygonsFromSource(overlaySource);
+  if (overlayGeom && !hasPositions(overlayGeom.geometry?.coordinates)) {
+    ctx.log("Error: overlay layer contains no valid polygon geometry");
+    return;
+  }
+  const validateSharedMask = (mask: Feature<Polygon | MultiPolygon>): void => {
+    // Validate the shared mask once before the per-feature try/catch loop so a
+    // broken mask fails deterministically even if some inputs are bbox-disjoint.
+    op(mask, mask);
+  };
   if (input.geoarrow) {
     const batch = input.geoarrow;
     const polyIndex = geoArrowPolygonBBoxes(batch);
@@ -287,10 +296,12 @@ export function overlay(
       ctx.log("Error: both layers must contain polygon features");
       return;
     }
+    validateSharedMask(overlayGeom);
     const overlayBox = options?.skipDisjointBBox
       ? horizontalBbox(bbox(overlayGeom, { recompute: true }))
       : null;
     const results: Feature[] = [];
+    let skipped = 0;
     for (let k = 0; k < polyIndex.count; k += 1) {
       if (overlayBox) {
         const base = k * 4;
@@ -311,11 +322,20 @@ export function overlay(
       const featureIndex = polyIndex.indices[k];
       const feature = getGeoArrowPolygonFeature(batch, featureIndex, false);
       if (!feature) continue;
-      const result = op(feature, overlayGeom);
+      let result: Feature<Polygon | MultiPolygon> | null = null;
+      try {
+        result = op(feature, overlayGeom);
+      } catch {
+        skipped += 1;
+        continue;
+      }
       if (result?.geometry) {
         result.properties = keepProperties ? getGeoArrowFeatureProperties(batch, featureIndex) : {};
         results.push(result);
       }
+    }
+    if (skipped > 0) {
+      ctx.log(`${resultName}: skipped ${skipped} feature(s) that could not be processed`);
     }
     ctx.log(`${resultName}: produced ${results.length} feature(s)`);
     ctx.addResultLayer?.(resultName, featureCollection(results));
@@ -326,13 +346,24 @@ export function overlay(
     ctx.log("Error: both layers must contain polygon features");
     return;
   }
+  validateSharedMask(overlayGeom);
   const results: Feature[] = [];
+  let skipped = 0;
   for (const feature of inputPolys) {
-    const result = op(feature, overlayGeom);
+    let result: Feature<Polygon | MultiPolygon> | null = null;
+    try {
+      result = op(feature, overlayGeom);
+    } catch {
+      skipped += 1;
+      continue;
+    }
     if (result?.geometry) {
       result.properties = keepProperties ? (feature.properties ?? {}) : {};
       results.push(result);
     }
+  }
+  if (skipped > 0) {
+    ctx.log(`${resultName}: skipped ${skipped} feature(s) that could not be processed`);
   }
   ctx.log(`${resultName}: produced ${results.length} feature(s)`);
   ctx.addResultLayer?.(resultName, featureCollection(results));

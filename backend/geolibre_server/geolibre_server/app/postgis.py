@@ -102,6 +102,23 @@ def _pg_conn_reset(conn: Any) -> None:
         rollback()
 
 
+def _safe_rollback(conn: Any) -> bool:
+    """Roll back without masking the write error that triggered the rollback.
+
+    A broken connection (lost network, query timeout) raises from rollback()
+    too; swallowing that keeps the original, scrubbed error and status intact.
+    """
+    rollback = getattr(conn, "rollback", None)
+    if rollback is None:
+        return False
+    try:
+        rollback()
+        return True
+    except Exception as exc:  # noqa: BLE001 - never mask the original error
+        logger.warning("PostGIS rollback failed: %s", scrub_secrets(str(exc)))
+        return False
+
+
 _POSTGIS_PROBE_IDLE_AFTER_SECS = 30.0
 
 
@@ -1458,10 +1475,10 @@ def postgis_write(request: PostgisWriteRequest) -> dict[str, Any]:
                         deleted = cur.rowcount
             conn.commit()
         except HTTPException:
-            conn.rollback()
+            _safe_rollback(conn)
             raise
         except Exception as exc:  # noqa: BLE001 - surface a stable, scrubbed error
-            conn.rollback()
+            _safe_rollback(conn)
             # No logger.exception here: a traceback could embed the raw DSN
             # (e.g. a connection failure mid-commit), and this module promises
             # credentials never reach the logs. Log the scrubbed message only.

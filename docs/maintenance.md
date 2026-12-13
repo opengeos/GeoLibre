@@ -1541,8 +1541,9 @@ The semantic pass uses pinned Oxlint and `oxlint-tsgolint` versions through
 `scripts/lint-typed.mjs` and `.oxlintrc.json`. It does not load every workspace's
 TypeScript program into ESLint's process. Native compiler/configuration errors
 fail the command. Source roots deliberately exclude vendored Tauri projects;
-the MCP App is outside the existing typed-rule scope. Full type checking still
-runs separately in CI.
+the MCP App is outside the existing typed-rule scope, while CI type-checks it
+with `npx tsc -p apps/geolibre-mcp-app --noEmit` in the lint job and builds it
+with `npm run build:mcp-app` in the Build and test job.
 
 A local comparison on 2026-11-24 used the original ESLint configuration and
 the new complete command sequentially on the same source snapshot (Linux,

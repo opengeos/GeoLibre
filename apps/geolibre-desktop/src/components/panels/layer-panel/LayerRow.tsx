@@ -190,6 +190,7 @@ export function LayerRow({
   const canIdentify =
     layerCaps.query &&
     (layer.type === "geojson" ||
+      layer.type === "streaming" ||
       isDuckDBQueryLayer(layer) ||
       (layer.type === "wms" &&
         typeof layer.source.layers === "string" &&

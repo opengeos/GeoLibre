@@ -1908,3 +1908,197 @@ describe("summarize within", () => {
     assert.ok(logs.some((line) => line.includes('has a field "cots"')));
   });
 });
+
+describe("geoprocessing robustness regressions", () => {
+  const emptyPoly = {
+    type: "Feature" as const,
+    properties: { name: "empty" },
+    geometry: { type: "Polygon" as const, coordinates: [] as number[][][] },
+  };
+  const nullGeom = {
+    type: "Feature" as const,
+    properties: { name: "missing" },
+    geometry: null as unknown as FeatureCollection["features"][number]["geometry"],
+  };
+  const validPoly = (x: number, props: Record<string, unknown> = {}) => ({
+    type: "Feature" as const,
+    properties: props,
+    geometry: {
+      type: "Polygon" as const,
+      coordinates: [
+        [
+          [x, 0],
+          [x + 1, 0],
+          [x + 1, 1],
+          [x, 1],
+          [x, 0],
+        ],
+      ],
+    },
+  });
+  const makeLayer = (id: string, features: FeatureCollection["features"]): GeoLibreLayer => ({
+    ...layer,
+    id,
+    geojson: { type: "FeatureCollection", features },
+  });
+
+  const runTool = (
+    toolId: string,
+    layers: GeoLibreLayer[],
+    parameters: Record<string, unknown>,
+  ): { result: FeatureCollection | null; logs: string[] } => {
+    let result: FeatureCollection | null = null;
+    const logs: string[] = [];
+    getVectorTool(toolId)!.run({
+      layers,
+      parameters,
+      log: (msg) => logs.push(msg),
+      addResultLayer: (_name, fc) => {
+        result = fc;
+      },
+    });
+    return { result, logs };
+  };
+
+  it("centroidsTool skips empty and null geometries without emitting NaN coordinates", () => {
+    const { result } = runTool(
+      "centroids",
+      [makeLayer("in", [nullGeom, emptyPoly, validPoly(0, { id: 1 })])],
+      { layer: "in" },
+    );
+    assert.ok(result);
+    assert.equal(result.features.length, 1);
+    const coords = (result.features[0].geometry as { coordinates: number[] }).coordinates;
+    assert.ok(Number.isFinite(coords[0]) && Number.isFinite(coords[1]));
+  });
+
+  it("boundingBoxTool rejects layers containing only null or empty geometries", () => {
+    const { result, logs } = runTool(
+      "bounding-box",
+      [makeLayer("empty-only", [nullGeom, emptyPoly])],
+      {
+        layer: "empty-only",
+      },
+    );
+    assert.equal(result, null);
+    assert.ok(logs.some((line) => /error/i.test(line)));
+  });
+
+  it("simplifyTool rejects negative tolerance, parses highQuality with booleanParam, and guards empty geometries", () => {
+    const lineLayer = makeLayer("lines", [
+      nullGeom,
+      emptyPoly,
+      {
+        type: "Feature",
+        properties: { name: "zig" },
+        geometry: {
+          type: "LineString",
+          coordinates: [
+            [0, 0],
+            [1, 0.05],
+            [2, 0],
+          ],
+        },
+      },
+    ]);
+
+    const neg = runTool("simplify", [lineLayer], { layer: "lines", tolerance: -0.1 });
+    assert.equal(neg.result, null);
+    assert.ok(neg.logs.some((line) => /error/i.test(line)));
+
+    const badBool = runTool("simplify", [lineLayer], {
+      layer: "lines",
+      tolerance: 0.1,
+      highQuality: "not-a-bool",
+    });
+    assert.equal(badBool.result, null);
+    assert.ok(badBool.logs.some((line) => /error/i.test(line)));
+
+    const ok = runTool("simplify", [lineLayer], {
+      layer: "lines",
+      tolerance: 0.2,
+      highQuality: "false",
+    });
+    assert.ok(ok.result);
+    assert.equal(ok.result.features.length, 1);
+
+    // Empty string tolerance falls back to the 0.01 default rather than 0.
+    const blankTolerance = runTool("simplify", [lineLayer], {
+      layer: "lines",
+      tolerance: "",
+    });
+    assert.ok(blankTolerance.result);
+    assert.ok(blankTolerance.logs.some((line) => line.includes("(tolerance 0.01)")));
+  });
+
+  it("dissolveTool keys groups with stableStringify and ignores empty polygons", () => {
+    const dissolveLayer = makeLayer("polys", [
+      emptyPoly,
+      validPoly(0, { key: 5, label: "num-5" }),
+      validPoly(2, { key: "5", label: "str-5" }),
+      validPoly(4, { key: { a: 1, b: 2 }, label: "obj-1" }),
+      validPoly(6, { key: { b: 2, a: 1 }, label: "obj-1-same" }),
+      validPoly(8, { key: { a: 1, b: 3 }, label: "obj-2" }),
+      validPoly(10, { key: null, label: "null-key" }),
+      validPoly(12, { label: "missing-key" }),
+    ]);
+    const { result } = runTool("dissolve", [dissolveLayer], { layer: "polys", field: "key" });
+    assert.ok(result);
+    // 6 distinct groups: 5, "5", {a:1,b:2}, {a:1,b:3}, null, and missing (undefined)
+    assert.equal(result.features.length, 6);
+    assert.ok(result.features.some((f) => f.properties?.key === 5));
+    assert.ok(result.features.some((f) => f.properties?.key === "5"));
+    assert.ok(result.features.some((f) => f.properties?.label === "null-key"));
+    assert.ok(result.features.some((f) => f.properties?.label === "missing-key"));
+  });
+
+  it("overlay catches per-feature errors from degenerate polygons, logs skipped count, and rejects invalid masks", () => {
+    const mask = makeLayer("mask", [validPoly(0)]);
+    const throwingPoly = {
+      type: "Feature" as const,
+      properties: { id: "bad" },
+      geometry: {
+        type: "Polygon" as const,
+        coordinates: [
+          [
+            [0, 0],
+            [1, 0],
+            [1, 1],
+            [0, 1],
+            [0, 0],
+          ],
+          [],
+        ],
+      },
+    };
+    const input = makeLayer("in", [throwingPoly, validPoly(0, { id: "good" })]);
+    const { result, logs } = runTool("clip", [input, mask], { layer: "in", overlay: "mask" });
+    assert.ok(result);
+    assert.equal(result.features.length, 1);
+    assert.equal(result.features[0].properties?.id, "good");
+    assert.ok(logs.some((line) => /skipped 1 feature\(s\)/i.test(line)));
+
+    // An invalid shared overlay mask must fail rather than silently returning 0 features.
+    const badMaskEmpty = makeLayer("bad-mask-empty", [
+      {
+        type: "Feature" as const,
+        properties: {},
+        geometry: { type: "Polygon" as const, coordinates: [[[]]] as unknown as number[][][] },
+      },
+    ]);
+    const emptyMaskRun = runTool("clip", [makeLayer("ok", [validPoly(0)]), badMaskEmpty], {
+      layer: "ok",
+      overlay: "bad-mask-empty",
+    });
+    assert.equal(emptyMaskRun.result, null);
+    assert.ok(emptyMaskRun.logs.some((line) => /error/i.test(line)));
+
+    const badMaskThrowing = makeLayer("bad-mask-throwing", [throwingPoly]);
+    assert.throws(() =>
+      runTool("clip", [makeLayer("ok", [validPoly(0)]), badMaskThrowing], {
+        layer: "ok",
+        overlay: "bad-mask-throwing",
+      }),
+    );
+  });
+});

@@ -274,7 +274,7 @@ export class MapControllerBase {
       return candidates;
     }
 
-    if (layer.type === "geojson") {
+    if (layer.type === "geojson" || layer.type === "streaming") {
       return [
         { id: fillExtrusionLayerId(layer.id), suffix: "Extrusions" },
         { id: fillLayerId(layer.id), suffix: "Polygons" },

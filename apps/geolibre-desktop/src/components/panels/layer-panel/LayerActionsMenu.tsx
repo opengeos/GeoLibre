@@ -272,6 +272,7 @@ export function LayerActionsMenuItems({
     layer.metadata.sourceKind !== SKETCHES_SOURCE_KIND &&
     layer.metadata.tileType !== "raster" &&
     (layer.type === "geojson" ||
+      layer.type === "streaming" ||
       layer.type === "vector-tiles" ||
       layer.type === "pmtiles" ||
       layer.type === "mbtiles");
@@ -293,7 +294,8 @@ export function LayerActionsMenuItems({
   const canExportSelection = holdsSelection && layerCaps.export;
   // Export writes the layer's GeoJSON features to disk; only
   // geojson-backed vector layers carry those features.
-  const canExportLayer = layerCaps.export && layer.type === "geojson";
+  const canExportLayer =
+    layerCaps.export && (layer.type === "geojson" || layer.type === "streaming");
   const canExportPolyline = canExportLayer && layerSupportsPolylineExport(layer);
   // A 3D model export needs the extrusion it meshes (discussion #2825). The
   // polygons are checked on export, which scans every feature (a menu-time
@@ -342,7 +344,10 @@ export function LayerActionsMenuItems({
   // property to pick: see handleBindTemporalLayer.
   const temporalAdapter = getTemporalLayerAdapter(layer.id);
   const canBindTimeSlider =
-    layer.type === "geojson" || isTileVectorLayer(layer) || Boolean(temporalAdapter);
+    layer.type === "geojson" ||
+    layer.type === "streaming" ||
+    isTileVectorLayer(layer) ||
+    Boolean(temporalAdapter);
   const timeBinding = getLayerTimeBinding(layer);
   // Raster/COG layers backed by a downloadable file (a retained
   // local-bytes blob URL or a source URL) export to GeoTIFF.

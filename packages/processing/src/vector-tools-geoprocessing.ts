@@ -10,7 +10,14 @@ import difference from "@turf/difference";
 import union from "@turf/union";
 import bbox from "@turf/bbox";
 import { featureCollection } from "@turf/helpers";
-import type { Feature, FeatureCollection, GeoJsonProperties, Polygon, MultiPolygon } from "geojson";
+import type {
+  Feature,
+  FeatureCollection,
+  GeoJsonProperties,
+  Geometry,
+  Polygon,
+  MultiPolygon,
+} from "geojson";
 import { getGeoArrowFeatureProperties, horizontalBbox } from "@geolibre/core/worker-safe";
 import type { ProcessingAlgorithm } from "./types";
 import {
@@ -37,64 +44,79 @@ import {
   overlay,
   overlayFieldOutputNames,
   propertyKeys,
+  stableStringify,
   METERS_PER_LINEAR_UNIT,
   type LinearUnit,
 } from "./vector-tools-common";
 
-/** Split Polygon/MultiPolygon features into single-part Polygon features. */
+/** True when a geometry is non-null and holds at least one coordinate position. */
+function geometryHasPositions(geometry: Geometry | null | undefined): boolean {
+  if (!geometry) return false;
+  if (geometry.type === "GeometryCollection") {
+    return geometry.geometries.some(geometryHasPositions);
+  }
+  if (
+    geometry.type !== "Point" &&
+    geometry.type !== "MultiPoint" &&
+    geometry.type !== "LineString" &&
+    geometry.type !== "MultiLineString" &&
+    geometry.type !== "Polygon" &&
+    geometry.type !== "MultiPolygon"
+  ) {
+    // Let unknown geometry types reach Turf so invalid geometry types still throw.
+    return true;
+  }
+  return hasPositions(geometry.coordinates);
+}
+
+/** Split Polygon/MultiPolygon features into non-empty single-part Polygon features. */
 function explodeToPolygons(features: Feature[]): Feature<Polygon>[] {
   const result: Feature<Polygon>[] = [];
   for (const feature of features) {
     const geometry = feature.geometry;
     if (geometry?.type === "Polygon") {
-      result.push(feature as Feature<Polygon>);
+      if (hasPositions(geometry.coordinates)) {
+        result.push(feature as Feature<Polygon>);
+      }
     } else if (geometry?.type === "MultiPolygon") {
       for (const coordinates of geometry.coordinates) {
-        result.push({
-          type: "Feature",
-          properties: feature.properties ?? {},
-          geometry: { type: "Polygon", coordinates },
-        });
+        if (hasPositions(coordinates)) {
+          result.push({
+            type: "Feature",
+            properties: feature.properties ?? {},
+            geometry: { type: "Polygon", coordinates },
+          });
+        }
       }
     }
   }
   return result;
 }
 
-/** Reassemble Turf dissolve parts into one Polygon/MultiPolygon per group. */
-function collectDissolveParts(
+/** Reassemble Turf dissolve parts for one group into a single Polygon or MultiPolygon. */
+function collectDissolveGroup(
   dissolved: FeatureCollection<Polygon>,
-  field?: string,
-  originalProperties?: ReadonlyMap<string, GeoJsonProperties>,
-): FeatureCollection<Polygon | MultiPolygon> {
-  const groups = new Map<string, Feature<Polygon>[]>();
-  for (const feature of dissolved.features) {
-    const key = field ? String(feature.properties?.[field]) : "";
-    const group = groups.get(key);
-    if (group) group.push(feature);
-    else groups.set(key, [feature]);
+  originalProperties?: GeoJsonProperties,
+): Feature<Polygon | MultiPolygon> | null {
+  const parts = dissolved.features.filter((part) => hasPositions(part.geometry?.coordinates));
+  if (parts.length === 0) return null;
+  // Mirror GeoPandas' `dissolve` (aggfunc="first"): every merged feature keeps
+  // the first source feature's whole attribute set, so the dissolve field keeps
+  // its original type and the other attributes survive the merge, whether or
+  // not the group happened to stay connected.
+  const source = originalProperties ?? parts[0].properties;
+  const properties: GeoJsonProperties = source ? { ...source } : {};
+  if (parts.length === 1) {
+    return { ...parts[0], properties };
   }
-
-  const features: Feature<Polygon | MultiPolygon>[] = [...groups.entries()].map(([key, parts]) => {
-    // Mirror GeoPandas' `dissolve` (aggfunc="first"): every merged feature keeps
-    // the first source feature's whole attribute set, so the dissolve field keeps
-    // its original type and the other attributes survive the merge — whether or
-    // not the group happened to stay connected.
-    const source = originalProperties?.get(key) ?? parts[0].properties;
-    const properties: GeoJsonProperties = source ? { ...source } : {};
-    if (parts.length === 1) {
-      return { ...parts[0], properties };
-    }
-    return {
-      type: "Feature" as const,
-      properties,
-      geometry: {
-        type: "MultiPolygon" as const,
-        coordinates: parts.map((part) => part.geometry.coordinates),
-      },
-    };
-  });
-  return featureCollection(features);
+  return {
+    type: "Feature",
+    properties,
+    geometry: {
+      type: "MultiPolygon",
+      coordinates: parts.map((part) => part.geometry.coordinates),
+    },
+  };
 }
 
 /** Which side of a feature's boundary {@link bufferTool} keeps. */
@@ -407,9 +429,18 @@ export const centroidsTool: ProcessingAlgorithm = {
   run: (ctx) => {
     const fc = requireFeatures(ctx);
     if (!fc) return;
-    const features = fc.features
-      .filter((f) => f.geometry)
-      .map((f) => centroid(f, { properties: f.properties ?? {} }));
+    const features: Feature[] = [];
+    for (const f of fc.features) {
+      if (!geometryHasPositions(f.geometry)) continue;
+      const c = centroid(f, { properties: f.properties ?? {} });
+      if (
+        c.geometry &&
+        Number.isFinite(c.geometry.coordinates[0]) &&
+        Number.isFinite(c.geometry.coordinates[1])
+      ) {
+        features.push(c);
+      }
+    }
     ctx.log(`Computed ${features.length} centroid(s)`);
     ctx.addResultLayer?.("Centroids", featureCollection(features));
   },
@@ -468,17 +499,29 @@ export const dissolveTool: ProcessingAlgorithm = {
       return;
     }
     const field = (ctx.parameters.field as string)?.trim();
-    // Remember the first source feature of each group so the merged output can
-    // carry its attributes through, the way the sidecar's GeoPandas dissolve does.
-    const originalProperties = new Map<string, GeoJsonProperties>();
+    // Group polygons with stableStringify before calling Turf's dissolve so
+    // distinct JSON types/objects (e.g. 5 vs "5", {a:1} vs {a:2}) do not
+    // collide in Turf's plain-object bucket map and original attribute types
+    // are preserved from the first feature of each group.
+    const groups = new Map<string, Feature<Polygon>[]>();
     for (const polygon of polys) {
-      const key = field ? String(polygon.properties?.[field]) : "";
-      if (!originalProperties.has(key)) originalProperties.set(key, polygon.properties);
+      const rawValue = field ? polygon.properties?.[field] : undefined;
+      // Keep missing properties (`undefined`) separate from explicit `null`
+      // (`stableStringify(undefined)` returns `"null"`). Bare `"undefined"`
+      // cannot collide with any `stableStringify` output because strings are
+      // JSON-quoted (`"\"undefined\""`).
+      const key = field ? (rawValue === undefined ? "undefined" : stableStringify(rawValue)) : "";
+      const group = groups.get(key);
+      if (group) group.push(polygon);
+      else groups.set(key, [polygon]);
     }
-    const dissolvedParts = dissolve(featureCollection(polys), {
-      propertyName: field || undefined,
-    });
-    const dissolved = collectDissolveParts(dissolvedParts, field || undefined, originalProperties);
+    const dissolvedFeatures: Feature<Polygon | MultiPolygon>[] = [];
+    for (const groupPolys of groups.values()) {
+      const dissolvedParts = dissolve(featureCollection(groupPolys));
+      const merged = collectDissolveGroup(dissolvedParts, groupPolys[0].properties);
+      if (merged) dissolvedFeatures.push(merged);
+    }
+    const dissolved = featureCollection(dissolvedFeatures);
     ctx.log(`Dissolved ${polys.length} polygon(s) into ${dissolved.features.length} feature(s)`);
     ctx.addResultLayer?.("Dissolve", dissolved);
   },
@@ -494,7 +537,17 @@ export const boundingBoxTool: ProcessingAlgorithm = {
   run: (ctx) => {
     const fc = requireFeatures(ctx);
     if (!fc) return;
-    const box = envelope(fc);
+    const validFeatures = fc.features.filter((f) => geometryHasPositions(f.geometry));
+    if (!validFeatures.length) {
+      ctx.log("Error: input layer contains no valid geometry to compute a bounding box");
+      return;
+    }
+    const box = envelope(featureCollection(validFeatures));
+    const coords = box.geometry?.coordinates?.[0];
+    if (!coords || coords.some((pos) => !Number.isFinite(pos[0]) || !Number.isFinite(pos[1]))) {
+      ctx.log("Error: input layer contains no valid geometry to compute a bounding box");
+      return;
+    }
     ctx.log("Computed bounding box");
     ctx.addResultLayer?.("Bounding box", featureCollection([box]));
   },
@@ -526,9 +579,38 @@ export const simplifyTool: ProcessingAlgorithm = {
   run: (ctx) => {
     const fc = requireFeatures(ctx);
     if (!fc) return;
-    const tolerance = numberParam(ctx, "tolerance", 0.01);
-    const highQuality = Boolean(ctx.parameters.highQuality);
-    const simplified = simplify(fc, { tolerance, highQuality, mutate: false });
+    const rawTolerance = ctx.parameters.tolerance;
+    const toleranceType = typeof rawTolerance;
+    const badToleranceType = toleranceType !== "number" && toleranceType !== "string";
+    const badToleranceString =
+      typeof rawTolerance === "string" && rawTolerance !== "" && !DECIMAL_NUMBER.test(rawTolerance);
+    if (
+      rawTolerance != null &&
+      (badToleranceType || badToleranceString || !Number.isFinite(Number(rawTolerance)))
+    ) {
+      ctx.log("Error: simplify tolerance must be a finite, non-negative number");
+      return;
+    }
+    const tolerance = rawTolerance === "" ? 0.01 : numberParam(ctx, "tolerance", 0.01);
+    if (tolerance < 0) {
+      ctx.log("Error: simplify tolerance must be >= 0");
+      return;
+    }
+    const highQuality = booleanParam(ctx.parameters.highQuality);
+    if (highQuality === null) {
+      ctx.log("Error: simplify highQuality must be true or false");
+      return;
+    }
+    const validFeatures = fc.features.filter((f) => geometryHasPositions(f.geometry));
+    if (!validFeatures.length) {
+      ctx.log("Error: input layer contains no valid geometry to simplify");
+      return;
+    }
+    const simplified = simplify(featureCollection(validFeatures), {
+      tolerance,
+      highQuality,
+      mutate: false,
+    });
     ctx.log(`Simplified ${simplified.features.length} feature(s) (tolerance ${tolerance})`);
     ctx.addResultLayer?.("Simplify", simplified);
   },
