@@ -1338,11 +1338,15 @@ describe("runAlgorithmInBackground streaming worker progress", () => {
     const terminatedBeforeRunningThrow = terminated;
     await assert.rejects(
       () =>
-        runAlgorithmInBackground(getVectorTool("centroids")!, recordingContext({ layer: "polys" }).ctx, {
-          onProgress: (p) => {
-            if (p.phase === "running") throw new Error("running boom");
+        runAlgorithmInBackground(
+          getVectorTool("centroids")!,
+          recordingContext({ layer: "polys" }).ctx,
+          {
+            onProgress: (p) => {
+              if (p.phase === "running") throw new Error("running boom");
+            },
           },
-        }),
+        ),
       /running boom/,
     );
     assert.ok(terminated > terminatedBeforeRunningThrow);
