@@ -42,6 +42,62 @@ function triangleAreaSum(coords: Float64Array, dim: 2 | 3, triangles: Uint32Arra
   return area;
 }
 
+type Ring = Array<[number, number]>;
+
+/**
+ * A closed ring of `n` segments around (cx, cy), counter-clockwise unless
+ * `clockwise`, starting `rotation` radians round.
+ */
+function circle(
+  n: number,
+  r: number,
+  cx: number,
+  cy: number,
+  clockwise: boolean,
+  rotation = 0,
+): Ring {
+  const ring: Ring = [];
+  for (let i = 0; i <= n; i++) {
+    const angle = rotation + ((clockwise ? -i : i) / n) * Math.PI * 2;
+    ring.push([cx + Math.cos(angle) * r, cy + Math.sin(angle) * r]);
+  }
+  return ring;
+}
+
+function ringArea(ring: Ring): number {
+  let twice = 0;
+  for (let i = 0; i < ring.length - 1; i++) {
+    twice += ring[i][0] * ring[i + 1][1] - ring[i + 1][0] * ring[i][1];
+  }
+  return Math.abs(twice) / 2;
+}
+
+/** Asserts that a polygon's triangles cover its outer ring minus its holes. */
+function assertFillsExactArea(label: string, rings: Ring[]): void {
+  const batch = featureCollectionToGeoArrow(
+    {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          geometry: { type: "Polygon", coordinates: rings },
+          properties: {},
+        },
+      ],
+    },
+    { columnar: true },
+  );
+  assert.ok(batch);
+  const descriptor = buildGeoArrowDeckLayerDescriptor(label, batch);
+  assert.equal(descriptor.data.kind, "polygons");
+  const area = triangleAreaSum(batch.coordinates, batch.coordDimensions, descriptor.data.triangles);
+  const expected = ringArea(rings[0]) - rings.slice(1).reduce((sum, r) => sum + ringArea(r), 0);
+  assert.ok(
+    Math.abs(area - expected) / expected < 1e-9,
+    `${label}: expected area ${expected}, got ${area}`,
+  );
+}
+
 function createFakeMapForController() {
   const sources = new Map<string, unknown>();
   const layers = new Map<string, { id: string; type: string; source?: string }>();
@@ -552,22 +608,6 @@ describe("geoarrow-deck-layer", () => {
   });
 
   it("fills polygons whose bridged holes take many ear-clipping laps", () => {
-    type Ring = Array<[number, number]>;
-    const circle = (n: number, r: number, cx: number, cy: number, clockwise: boolean): Ring => {
-      const ring: Ring = [];
-      for (let i = 0; i <= n; i++) {
-        const angle = ((clockwise ? -i : i) / n) * Math.PI * 2;
-        ring.push([cx + Math.cos(angle) * r, cy + Math.sin(angle) * r]);
-      }
-      return ring;
-    };
-    const ringArea = (ring: Ring): number => {
-      let twice = 0;
-      for (let i = 0; i < ring.length - 1; i++) {
-        twice += ring[i][0] * ring[i + 1][1] - ring[i + 1][0] * ring[i][1];
-      }
-      return Math.abs(twice) / 2;
-    };
     // A bridged hole leaves a long run of reflex vertices that every later lap
     // walks past, so these take 22 to 24 steps per vertex: more than the 16
     // per vertex the whole ring used to get, which left over a quarter of
@@ -585,43 +625,44 @@ describe("geoarrow-deck-layer", () => {
         ],
       ],
     ];
-    for (const [label, rings] of shapes) {
-      const batch = featureCollectionToGeoArrow(
-        {
-          type: "FeatureCollection",
-          features: [
-            {
-              type: "Feature",
-              geometry: { type: "Polygon", coordinates: rings },
-              properties: {},
-            },
-          ],
-        },
-        { columnar: true },
-      );
-      assert.ok(batch);
-      const descriptor = buildGeoArrowDeckLayerDescriptor(label, batch);
-      assert.equal(descriptor.data.kind, "polygons");
-      const area = triangleAreaSum(
-        batch.coordinates,
-        batch.coordDimensions,
-        descriptor.data.triangles,
-      );
-      const expected = ringArea(rings[0]) - rings.slice(1).reduce((sum, r) => sum + ringArea(r), 0);
-      assert.ok(
-        Math.abs(area - expected) / expected < 1e-9,
-        `${label}: expected area ${expected}, got ${area}`,
-      );
+    for (const [label, rings] of shapes) assertFillsExactArea(label, rings);
+  });
+
+  it("fills rings with over a hundred holes to their exact area", () => {
+    // A lap that finds no ear is charged to the budget of 16 steps per vertex
+    // that drops the rest of a tangled ring. No valid ring measured runs one,
+    // but a bridged ring is only weakly simple, so that isn't proven. If one
+    // did, enough holes would use the budget up and leave part of the shape
+    // unfilled. A grid lines the holes' bridges up; random lakes don't.
+    const grid: Ring[] = [circle(400, 1000, 0, 0, false)];
+    for (let i = 0; i < 12; i++) {
+      for (let j = 0; j < 12; j++) grid.push(circle(16, 30, (i - 5.5) * 90, (j - 5.5) * 90, true));
     }
+    let seed = 2026;
+    const random = (): number => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    const lakes: Ring[] = [circle(1000, 1000, 0, 0, false)];
+    for (let i = 0; i < 12; i++) {
+      for (let j = 0; j < 12; j++) {
+        // A radius of 6 to 24 and a nudge that keeps each lake inside its
+        // 60-unit cell, 8 to 40 vertices, and a random start angle.
+        const r = 6 + random() * 18;
+        const slack = 60 - 2 * r - 4;
+        const cx = (i - 5.5) * 60 + (random() - 0.5) * slack;
+        const cy = (j - 5.5) * 60 + (random() - 0.5) * slack;
+        lakes.push(circle(8 + Math.floor(random() * 33), r, cx, cy, true, random() * Math.PI * 2));
+      }
+    }
+    assertFillsExactArea("disc with a grid of 144 holes", grid);
+    assertFillsExactArea("disc with 144 random lakes", lakes);
   });
 
   it("keeps a tangled self-intersecting ring within the old cost cap", () => {
-    // Only a self-intersecting or degenerate ring runs laps that find no ear,
-    // and on a ring this tangled nearly every removal would cost one. Those
-    // laps are charged to the old budget of 16 steps per vertex, so this stops
-    // after about two dozen triangles, as before, instead of clipping all
-    // 3,000 vertices in quadratic time (about 1,900 triangles and over half a
-    // second here without the charge).
+    // Laps that find no ear are for self-intersecting or degenerate rings, and
+    // on a ring this tangled nearly every removal would cost one. Those laps
+    // are charged to the old budget of 16 steps per vertex, so this stops
+    // after 24 triangles (23 on main) instead of clipping all 3,000 vertices
+    // in quadratic time (about 1,900 triangles and over half a second here
+    // without the charge).
     let seed = 12345;
     const random = (): number => (seed = (seed * 16807) % 2147483647) / 2147483647;
     const ring: Array<[number, number]> = [];
@@ -640,7 +681,7 @@ describe("geoarrow-deck-layer", () => {
     const descriptor = buildGeoArrowDeckLayerDescriptor("tangled", batch);
     assert.equal(descriptor.data.kind, "polygons");
     assert.ok(
-      descriptor.data.triangles.length / 3 < 100,
+      descriptor.data.triangles.length / 3 < 50,
       `expected an early stop, got ${descriptor.data.triangles.length / 3} triangles`,
     );
   });

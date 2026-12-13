@@ -1346,16 +1346,27 @@ export function triangulatePolygonRingsInto(
   // later laps walk past, so the steps per vertex grow with the ring (about
   // 22 for the 186-vertex annulus in the tests, about 1,250 for one of 20,000
   // vertices), and every triangle still unclipped when it ran out was
-  // dropped. Those walks make such rings quadratic, as they are in earcut.
+  // dropped. Those walks make such rings quadratic, as they are in earcut,
+  // because a strict clip is charged to no total. Rings with many small holes
+  // stay short of that: 500 holes in 20,000 vertices take about 7 steps per
+  // vertex.
   const lapSteps = 2 * vertexTotal + 16;
   let remainingSteps = lapSteps;
-  // Only a self-intersecting or degenerate ring runs laps that clip nothing
-  // and fall back to the relaxed pass; a simple ring always has an ear. On a
-  // badly tangled ring nearly every removal can cost such a lap, so those
-  // laps and the relaxed walks after them are charged to a total of 16 steps
-  // per vertex (the old whole-ring cap). Past it the rest of the ring is
-  // dropped rather than spending quadratic time on it.
+  // Laps that clip nothing, and the relaxed pass they fall back to, are for
+  // self-intersecting or degenerate rings. No valid ring measured ran one,
+  // bridged holes included (up to 2,500 holes, and 500 random lakes in a
+  // 32,000-vertex coastline), but that isn't proven: a bridged ring is only
+  // weakly simple. On a badly tangled ring nearly every removal can cost such
+  // a lap, so those laps and the relaxed walks after them are charged to a
+  // total of 16 steps per vertex (the old whole-ring cap). Past it the rest
+  // of the ring is dropped rather than spending quadratic time on it.
   let recoverySteps = Math.max(16, vertexTotal * 16);
+  // Charges the steps since the last reset to `recoverySteps`, and says
+  // whether any are left.
+  const chargeRecovery = (): boolean => {
+    recoverySteps -= lapSteps - remainingSteps;
+    return recoverySteps >= 0;
+  };
 
   while (ear.prev !== ear.next && remainingSteps > 0) {
     remainingSteps -= 1;
@@ -1372,10 +1383,7 @@ export function triangulatePolygonRingsInto(
 
     const valid = useZOrder ? isValidEarHashed(ear, minX, minY, invSize) : isValidEar(ear);
     if (valid || (relaxedPass && earCross(prev, ear, next) > 0)) {
-      if (!valid) {
-        recoverySteps -= lapSteps - remainingSteps;
-        if (recoverySteps < 0) break;
-      }
+      if (!valid && !chargeRecovery()) break;
       out.push(prev.i, ear.i, next.i);
       removeEarNode(ear);
       ear = next.next;
@@ -1387,8 +1395,7 @@ export function triangulatePolygonRingsInto(
 
     ear = next;
     if (ear === stop) {
-      recoverySteps -= lapSteps - remainingSteps;
-      if (recoverySteps < 0) break;
+      if (!chargeRecovery()) break;
       remainingSteps = lapSteps;
       if (!relaxedPass) {
         relaxedPass = true;
