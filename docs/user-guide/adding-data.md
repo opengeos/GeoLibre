@@ -104,7 +104,9 @@ Many IndoorGML files name no coordinate system. When the file has a `srsName` it
 Pick the **Layer type** that matches the service, then give it a service URL or a
 portal item ID. For a secured service, set **Authentication** to **Sign in with
 ArcGIS** or paste an access token; see
-[Signing in with ArcGIS](../arcgis-editing.md#signing-in-with-arcgis).
+[Signing in with ArcGIS](../arcgis-editing.md#signing-in-with-arcgis). A service
+URL pasted into **Quick add or paste URL…** with a `token` in it opens this
+dialog with the token already entered under **Authentication**.
 
 | Layer type | Service | How it loads |
 | --- | --- | --- |

@@ -126,6 +126,31 @@ describe("ArcGISSource", () => {
     assert.equal((screen.getByLabelText("Sublayers") as HTMLInputElement).value, "2");
   });
 
+  it("starts with Authentication on the access token it's handed, and sends that token", async () => {
+    const requested = arcgisServer({
+      "/arcgis/rest/services/Boundaries/MapServer": { layers: [{ id: 0, name: "States" }] },
+    });
+    renderAddDataSource(
+      createElement(ArcGISSource, {
+        initialUrl: `${BASE}/Boundaries/MapServer`,
+        initialToken: "a+b/=",
+      }),
+    );
+    assert.equal((screen.getByLabelText("Authentication") as HTMLSelectElement).value, "token");
+    assert.equal((screen.getByLabelText("Access token") as HTMLInputElement).value, "a+b/=");
+    fireEvent.click(screen.getByRole("button", { name: "Browse layers" }));
+    await waitFor(() => assert.equal(requested.length, 1));
+    assert.equal(new URLSearchParams(requested[0]!.split("?")[1]).get("token"), "a+b/=");
+  });
+
+  it("starts with no authentication when it's handed no token", () => {
+    renderAddDataSource(
+      createElement(ArcGISSource, { initialUrl: `${BASE}/Boundaries/MapServer` }),
+    );
+    assert.equal((screen.getByLabelText("Authentication") as HTMLSelectElement).value, "none");
+    assert.equal(screen.queryByLabelText("Access token"), null);
+  });
+
   it("explains a map service without sublayers", async () => {
     arcgisServer({ "/arcgis/rest/services/Empty/MapServer": { layers: [] } });
     renderAddDataSource(createElement(ArcGISSource, { initialUrl: `${BASE}/Empty/MapServer` }));

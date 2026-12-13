@@ -14390,7 +14390,7 @@
     "urlManualCopyWithCredentialsForPanel": "This URL includes its credentials, so anyone who can see your screen can read them. Paste it into the panel or dialog that opened:",
     "noMatchingSources": "No matching data sources found.",
     "notice": {
-      "arcgisToken": "The token in this URL isn't carried over. Enter it under Authentication in the Add ArcGIS layer dialog.",
+      "arcgisToken": "The token in this URL moves to Authentication in the Add ArcGIS layer dialog.",
       "netcdfClassic": "The Add NetCDF / HDF dialog reads NetCDF-4 files from a URL, but not classic NetCDF-3 ones. For a classic file, download it and choose Local file (NetCDF / HDF5)."
     },
     "confidence": {

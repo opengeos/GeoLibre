@@ -223,15 +223,19 @@ describe("url-sniffer", () => {
     }
   });
 
-  it("notes a token the ArcGIS form doesn't get from the URL", () => {
+  it("moves a token out of an ArcGIS URL, for the ArcGIS form's Authentication field", () => {
     const base = "https://gis.example.gov/server/rest/services";
     for (const url of [
       `${base}/Roads/FeatureServer/0?token=abc`,
       `${base}/Roads/FeatureServer/0/query?where=1%3D1&TOKEN=abc`,
       `${base}/Parcels/MapServer/export?bbox=0,0,1,1&token=abc`,
     ]) {
-      assert.equal(sniffDataUrl(url)?.noticeKey, "arcgisToken", url);
+      const match = sniffDataUrl(url);
+      assert.equal(match?.noticeKey, "arcgisToken", url);
+      assert.equal(match?.token, "abc", url);
     }
+    // Decoded, as ArcGIS reads it.
+    assert.equal(sniffDataUrl(`${base}/Roads/FeatureServer/0?token=a%2Bb%2F%3D`)?.token, "a+b/=");
     // With no service root to cut back to, only the token is dropped.
     for (const [url, normalizedUrl] of [
       [`${base}?token=abc`, base],
@@ -246,14 +250,19 @@ describe("url-sniffer", () => {
       const match = sniffDataUrl(url);
       assert.equal(match?.normalizedUrl, normalizedUrl, url);
       assert.equal(match?.noticeKey, "arcgisToken", url);
+      assert.equal(match?.token, "abc", url);
     }
     for (const url of [
       `${base}/Roads/FeatureServer/0`,
       `${base}/Roads/FeatureServer/0?f=pjson`,
       `${base}/Roads/FeatureServer/0?token=`,
       `${base}/Hydro?token=`,
+      // The 3D Tiles panel reads an I3S layer's token from its URL.
+      `${base}/City/SceneServer/layers/0?token=abc`,
     ]) {
-      assert.equal(sniffDataUrl(url)?.noticeKey, undefined, url);
+      const match = sniffDataUrl(url);
+      assert.equal(match?.noticeKey, undefined, url);
+      assert.equal(match?.token, undefined, url);
     }
     assert.ok(en.addDataHub.notice.arcgisToken);
   });

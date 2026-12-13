@@ -75,7 +75,21 @@ function simpleRenderingRuleFunctionName(renderingRule: string): string | null {
   }
 }
 
-export function ArcGISSource({ initialUrl = "" }: { initialUrl?: string }) {
+/**
+ * The Add ArcGIS layer form.
+ *
+ * @param props.initialUrl - The service URL to start with.
+ * @param props.initialToken - An access token to start with, such as one the
+ *   Add Data hub took out of a pasted URL. It fills in the access token field
+ *   and sets Authentication to use it, as if the user had typed it there.
+ */
+export function ArcGISSource({
+  initialUrl = "",
+  initialToken = "",
+}: {
+  initialUrl?: string;
+  initialToken?: string;
+}) {
   const { t } = useTranslation();
   const source = useAddDataSource(t("addData.arcgis.defaultName"));
   const [arcgisLayerType, setArcgisLayerType] = useState<ArcGISLayerType>(
@@ -85,8 +99,8 @@ export function ArcGISSource({ initialUrl = "" }: { initialUrl?: string }) {
   const [arcgisUrl, setArcgisUrl] = useState(initialUrl);
   const [arcgisItemId, setArcgisItemId] = useState("");
   const [arcgisPortalUrl, setArcgisPortalUrl] = useState("");
-  const [arcgisAccessToken, setArcgisAccessToken] = useState("");
-  const [authMode, setAuthMode] = useState<ArcGISAuthMode>("none");
+  const [arcgisAccessToken, setArcgisAccessToken] = useState(initialToken);
+  const [authMode, setAuthMode] = useState<ArcGISAuthMode>(initialToken ? "token" : "none");
   const [arcgisPageSize, setArcgisPageSize] = useState("");
   const [arcgisMaxFeatures, setArcgisMaxFeatures] = useState("");
   const [arcgisSublayers, setArcgisSublayers] = useState("");
