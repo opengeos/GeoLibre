@@ -1068,6 +1068,24 @@ describe("warehouse-client", () => {
         jsonFieldsFailed.nextMetadata.lastError,
         'Warehouse query failed (HTTP 401): {"error":"Authorization: Bearer [redacted]","detail":"retry later"}',
       );
+      // The same for an API key or cookie header, whose plain-text value is
+      // the rest of the line.
+      const cookieFieldsFailed = await executeManualWarehouseRefresh({
+        layerId: layer.id,
+        metadata: reopened.metadata,
+        bounds: [-122.5, 37.7, -122.3, 37.85],
+        zoom: 12,
+        fetchImpl: (async () =>
+          new Response(JSON.stringify({ error: "Cookie: sid=abc", detail: "retry later" }), {
+            status: 401,
+            headers: { "Content-Type": "application/json" },
+          })) as unknown as typeof fetch,
+      });
+      assert.equal(cookieFieldsFailed.ok, false);
+      assert.equal(
+        cookieFieldsFailed.nextMetadata.lastError,
+        'Warehouse query failed (HTTP 401): {"error":"Cookie: [redacted]","detail":"retry later"}',
+      );
     } finally {
       unsubscribe();
     }

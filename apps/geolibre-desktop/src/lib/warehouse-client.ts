@@ -731,8 +731,9 @@ function authorizationValueFor(token: string): string {
  * of its UTF-8 bytes, hex digits in either case, and a space also as `+`.
  *
  * Out of scope: an echo the gateway re-cases, HTML-escapes, percent-encodes
- * twice (`%252F`), or writes with `\uXXXX` escapes in a body that is not JSON. Those are not the credential as
- * sent, and matching them loosely would redact unrelated text.
+ * twice (`%252F`), or writes with `\uXXXX` escapes in a body that is not
+ * JSON. Those are not the credential as sent, and matching them loosely would
+ * redact unrelated text.
  *
  * There is no minimum length: a one-character test token is replaced wherever
  * that character appears, which garbles the message but cannot leak the token.
@@ -1249,7 +1250,16 @@ const SANITIZE_RULES: readonly SanitizeRule[] = [
     authorizationHeaderRe(JSON_CREDENTIAL_VALUE),
   ],
   [
-    /\b((?:X-Api-Key|Api-Key|X-Auth-Token|Cookie|Set-Cookie)\s*:\s*)[^\r\n]+/gi,
+    // A value that is already a marker filling the rest of its line or JSON
+    // string, as this rule leaves it, is left alone, so lastError, a second
+    // pass over the transport's message, keeps the JSON fields after it. Text
+    // after a marker on the same line is still redacted. The value starts at a
+    // non-space, so the check cannot be passed by matching fewer spaces.
+    new RegExp(
+      String.raw`\b((?:X-Api-Key|Api-Key|X-Auth-Token|Cookie|Set-Cookie)\s*:\s*)` +
+        String.raw`(?!\[redacted\](?=["\r\n]|$))\S[^\r\n]*`,
+      "gi",
+    ),
     keepFirstGroup,
     // In JSON text the value ends with its string, so later fields stay.
     /\b((?:X-Api-Key|Api-Key|X-Auth-Token|Cookie|Set-Cookie)\s*:\s*)(?:\\.|[^\r\n"\\])+/gi,
