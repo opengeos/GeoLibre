@@ -81,7 +81,11 @@ class _MapViewMixin:
         *,
         timeout: float = 10.0,
     ) -> None:
-        """Fit the camera to ``[west, south, east, north]``."""
+        """Fit the camera to ``[west, south, east, north]``.
+
+        RFC 7946 antimeridian crossings with ``west > east`` are accepted and
+        sent to the live map as an unwrapped extent with ``east >= west``.
+        """
         values = self._validate_bounds(bounds)
         self.request("fitBounds", {"bounds": values}, timeout=timeout)
 
@@ -89,15 +93,22 @@ class _MapViewMixin:
     def _validate_bounds(
         bounds: list[float] | tuple[float, float, float, float],
     ) -> list[float]:
-        """Validate ``[west, south, east, north]`` bounds and return them as floats."""
+        """Validate bounds, unwrapping RFC 7946 antimeridian crossings."""
         values = [float(b) for b in bounds]
         if len(values) != 4:
             raise ValueError("bounds must contain [west, south, east, north]")
         if not all(math.isfinite(value) for value in values):
             raise ValueError("bounds must contain finite numbers")
         west, south, east, north = values
-        if west > east or south > north:
-            raise ValueError("bounds must satisfy west <= east and south <= north")
+        if south > north:
+            raise ValueError("bounds must satisfy south <= north")
+        if west > east:
+            if not -180 <= east < west <= 180:
+                raise ValueError(
+                    "bounds with west > east must cross the antimeridian with "
+                    "longitudes in [-180, 180]"
+                )
+            values[2] = east + 360
         return values
 
     def zoom_to_bounds(

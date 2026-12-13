@@ -1219,13 +1219,28 @@ def test_zoom_aliases_send_commands(m, monkeypatch):
     ]
 
 
+def test_fit_bounds_normalizes_antimeridian_crossing_bounds(m, monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        m,
+        "request",
+        lambda method, params=None, **_k: calls.append((method, params)),
+    )
+
+    m.fit_bounds([170, -20, -170, -10])
+
+    assert calls == [
+        ("fitBounds", {"bounds": [170.0, -20.0, 190.0, -10.0]}),
+    ]
+
+
 def test_fit_bounds_validates_shape_and_order(m):
     with pytest.raises(ValueError, match="contain"):
         m.fit_bounds([0, 1])
-    with pytest.raises(ValueError, match="west <= east"):
-        m.fit_bounds([10, 0, -10, 1])
     with pytest.raises(ValueError, match="south <= north"):
         m.fit_bounds([-10, 5, 10, -5])
+    with pytest.raises(ValueError, match="antimeridian"):
+        m.fit_bounds([190, -20, -170, -10])
     with pytest.raises(ValueError, match="finite"):
         m.fit_bounds([-10, -5, float("nan"), 5])
 
