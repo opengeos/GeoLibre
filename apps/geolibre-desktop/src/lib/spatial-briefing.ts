@@ -19,6 +19,7 @@ import {
   type GeoLibreLayer,
   type ProcessingModel,
 } from "@geolibre/core";
+import type { TFunction } from "i18next";
 import type { MapExtent } from "@geolibre/map";
 import { bboxIntersectsExtent, computeGeometryBBox } from "./dashboard-brush";
 
@@ -161,11 +162,14 @@ export function radiusToBounds(
   radiusMeters: number,
 ): readonly [number, number, number, number] {
   const [lng, lat] = center;
+  const clampedLat = Math.max(-90, Math.min(90, lat));
   const r = Math.max(10, radiusMeters);
   const dLat = r / METERS_PER_DEGREE_LAT;
-  const cosLat = Math.max(0.05, Math.cos((lat * Math.PI) / 180));
+  const cosLat = Math.max(0.05, Math.cos((clampedLat * Math.PI) / 180));
   const dLng = Math.min(180, r / (METERS_PER_DEGREE_LAT * cosLat));
-  return [lng - dLng, Math.max(-89.9, lat - dLat), lng + dLng, Math.min(89.9, lat + dLat)];
+  const south = Math.max(-90, clampedLat - dLat);
+  const north = Math.min(90, clampedLat + dLat);
+  return [lng - dLng, south, lng + dLng, north];
 }
 
 interface NumericAccumulator {
@@ -381,8 +385,14 @@ function scanGeoArrowLayer(
   extentTuple: MapExtent,
 ): AreaLayerSummary | null {
   if (batch.featureCount === 0) return null;
-  if (batch.bbox && !bboxIntersectsExtent(batch.bbox, extentTuple)) {
-    return null;
+  if (batch.bbox) {
+    // Bypass aggregate rejection when the batch bbox touches +/-180 so
+    // per-feature seam matching (e.g. a feature at +180 matching a query whose
+    // west edge is -180) is never dropped prematurely.
+    const touchesAntimeridian = batch.bbox[0] <= -180 || batch.bbox[2] >= 180;
+    if (!touchesAntimeridian && !bboxIntersectsExtent(batch.bbox, extentTuple)) {
+      return null;
+    }
   }
 
   const hitIndices: number[] = [];
@@ -410,6 +420,27 @@ function scanGeoArrowLayer(
     totalCount: batch.featureCount,
     sampleProperties,
     numericSummaries: summarizeGeoArrowNumericFields(batch, hitIndices),
+  };
+}
+
+/** Build localized {@link AreaBriefingPreviewLabels} from an i18next `t` function. */
+export function buildSpatialBriefingLabels(t: TFunction): AreaBriefingPreviewLabels {
+  return {
+    areaOverview: t("assistant.briefing.preview.areaOverview"),
+    location: t("assistant.briefing.preview.location"),
+    searchRadius: t("assistant.briefing.preview.searchRadius"),
+    visibleLayers: t("assistant.briefing.preview.visibleLayers"),
+    matchedFeatures: t("assistant.briefing.preview.matchedFeatures"),
+    nearbySampleTitle: (layerName) =>
+      t("assistant.briefing.preview.nearbySampleTitle", { layer: layerName }),
+    numericSummaries: t("assistant.briefing.preview.numericSummaries"),
+    columnLayer: t("assistant.briefing.preview.columnLayer"),
+    columnField: t("assistant.briefing.preview.columnField"),
+    columnCount: t("assistant.briefing.preview.columnCount"),
+    columnMin: t("assistant.briefing.preview.columnMin"),
+    columnMean: t("assistant.briefing.preview.columnMean"),
+    columnMax: t("assistant.briefing.preview.columnMax"),
+    columnSum: t("assistant.briefing.preview.columnSum"),
   };
 }
 

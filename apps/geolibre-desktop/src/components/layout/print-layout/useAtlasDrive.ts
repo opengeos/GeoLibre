@@ -19,11 +19,11 @@ import {
   atlasViewportFrame,
   expandBounds,
   geometryBounds,
-  substituteAtlasTokens,
   type AtlasBounds,
   type AtlasPage,
   type AtlasTokenContext,
 } from "../../../lib/print-atlas";
+import { resolveLayoutOptionTokens } from "../../../lib/print-layout-token-helpers";
 import { atlasCamera } from "../../../lib/print-atlas-camera";
 import type { PrintLayoutAction } from "./state";
 import type { AtlasSeries } from "./useAtlasSeries";
@@ -31,6 +31,7 @@ import type { AtlasSeries } from "./useAtlasSeries";
 interface UseAtlasCaptureArgs {
   mapControllerRef: React.RefObject<MapEngine | null>;
   layout: PrintLayoutConfig;
+  projectName?: string | null;
   atlas: AtlasSeries;
   atlasBusy: boolean;
   options: LayoutOptions;
@@ -50,6 +51,7 @@ interface UseAtlasCaptureArgs {
 export function useAtlasCapture({
   mapControllerRef,
   layout,
+  projectName,
   atlas,
   atlasBusy,
   options,
@@ -86,12 +88,20 @@ export function useAtlasCapture({
         total: atlasPageCount,
         properties: page.properties,
       };
-      const pageOptions: LayoutOptions = {
-        ...options,
-        title: substituteAtlasTokens(options.title, ctx),
-        subtitle: substituteAtlasTokens(options.subtitle, ctx),
-        footerText: substituteAtlasTokens(options.footerText, ctx),
-      };
+      // Resolve both legacy `{atlas.*}` and dynamic `{{@...}}` text tokens
+      // before measuring map body aspect or fixed-scale corrections so tokens
+      // that resolve empty (e.g. `{{@attr.missing}}` or `{{@project_title}}`)
+      // collapse their bands identically to the final exported page.
+      const preliminaryScale =
+        (atlasExtentMode === "scale" && Number(atlasScale) > 0 ? Number(atlasScale) : null) ??
+        computeScaleRatio(options) ??
+        1;
+      const pageOptions: LayoutOptions = resolveLayoutOptionTokens(options, {
+        projectName,
+        mapScaleDenominator: preliminaryScale,
+        extentWgs84: page.bounds,
+        atlasTokenCtx: ctx,
+      });
       const { containMap, canvas, pixelRatio: cssPixelRatio } = camera;
       const viewportWidth = canvas.clientWidth || canvas.width / cssPixelRatio;
       const viewportHeight = canvas.clientHeight || canvas.height / cssPixelRatio;
@@ -222,6 +232,7 @@ export function useAtlasCapture({
       atlasLayer,
       atlasMaskEnabled,
       options,
+      projectName,
       t,
       dispatch,
       wasOpenRef,

@@ -114,7 +114,7 @@ it("snaps dragged elements to sibling edges, renders active snap guides, and cle
       assert.ok(screen.getAllByTestId("print-snap-guide").length >= 1);
       const esc = new KeyboardEvent("keydown", { key: "Escape", cancelable: true, bubbles: true });
       await act(async () => {
-        window.dispatchEvent(esc);
+        insetHandle.dispatchEvent(esc);
       });
       assert.equal(esc.defaultPrevented, true);
       assert.equal(docEscapeSeen, false);

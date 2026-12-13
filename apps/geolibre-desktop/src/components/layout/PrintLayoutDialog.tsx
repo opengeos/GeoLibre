@@ -10,7 +10,7 @@ import {
   DialogTitle,
   Separator,
 } from "@geolibre/ui";
-import type { LayoutOptions } from "../../lib/print-layout";
+import { computeScaleRatio, type LayoutOptions } from "../../lib/print-layout";
 import { canGeoreferencePrint } from "../../lib/print-layout-export";
 import { resolveLayoutOptionTokensForPage } from "../../lib/print-layout-token-helpers";
 import { useMapCapabilities } from "../../hooks/useMapCapabilities";
@@ -149,11 +149,7 @@ export function PrintLayoutDialog({
     setPrintLayout(layout);
   }, [layout, setPrintLayout]);
 
-  const {
-    options: baseOptions,
-    isMmPage,
-    currentRatio,
-  } = useLayoutOptions({
+  const { options: baseOptions, isMmPage } = useLayoutOptions({
     layout,
     projectName,
     scaleUnit,
@@ -194,12 +190,16 @@ export function PrintLayoutDialog({
   // `{{@project_title}}`) is resolved before measuring the map scale & extent.
   const resolvedOptions = useMemo<LayoutOptions>(() => {
     const withBlocks = { ...baseOptions, ...displayDataBlocks };
+    const matchedAtlasBounds =
+      atlasActive && state.atlasViewBounds?.index === clampedAtlasIndex
+        ? state.atlasViewBounds.bounds
+        : null;
     return resolveLayoutOptionTokensForPage(withBlocks, {
       projectName,
       captureMode,
       extentBbox,
       captured,
-      atlasViewBounds: atlasActive ? (state.atlasViewBounds?.bounds ?? null) : null,
+      atlasViewBounds: matchedAtlasBounds,
       atlasTokenCtx,
     });
   }, [
@@ -210,9 +210,11 @@ export function PrintLayoutDialog({
     extentBbox,
     captured,
     atlasActive,
+    clampedAtlasIndex,
     state.atlasViewBounds,
     atlasTokenCtx,
   ]);
+  const currentRatio = useMemo(() => computeScaleRatio(resolvedOptions), [resolvedOptions]);
   const insetState = useInsetMap(open, layout, resolvedOptions, captured);
   const { inset } = insetState;
   const displayOptions = useMemo<LayoutOptions>(
@@ -228,6 +230,7 @@ export function PrintLayoutDialog({
   const { captureAtlasPage, goToAtlasPage, goToAtlasPageRef } = useAtlasCapture({
     mapControllerRef,
     layout,
+    projectName,
     atlas,
     atlasBusy,
     options,

@@ -13,7 +13,10 @@ import {
 } from "../apps/geolibre-desktop/src/lib/print-layout-token-helpers";
 import { stripAtlasTokens } from "../apps/geolibre-desktop/src/lib/print-atlas";
 import { WEB_MERCATOR } from "../apps/geolibre-desktop/src/lib/geopdf";
-import type { LayoutOptions } from "../apps/geolibre-desktop/src/lib/print-layout";
+import type {
+  LayoutElementBoxes,
+  LayoutOptions,
+} from "../apps/geolibre-desktop/src/lib/print-layout";
 
 describe("print-layout-tokens", () => {
   it("resolves built-in atlas, scale, CRS, extent, and safe feature attribute tokens", () => {
@@ -232,6 +235,51 @@ describe("print-layout-tokens", () => {
     });
     assert.equal(
       clampedDrag.guides.some((g) => g.orientation === "vertical" && g.source === "page-center"),
+      false,
+    );
+
+    // Narrow saved frames (w = 0.02 < MIN_FRAME_SIZE 0.05) normalize to 0.05 before snapping/guides
+    const narrowBoxes: LayoutElementBoxes = {
+      inset: { box: { x: 480, y: 100, w: 20, h: 100 } },
+    };
+    const narrowDrag = snapArrangeDragBox({
+      id: "inset",
+      boxes: narrowBoxes,
+      pageW: 1000,
+      pageH: 707,
+      dxPage: -5, // x = 475, normalized w = 50 => center = 500 (page center)
+      dyPage: 0,
+      layout,
+      snapEnabled: true,
+    });
+    assert.equal(
+      narrowDrag.guides.some((g) => g.orientation === "vertical" && g.source === "page-center"),
+      true,
+    );
+
+    // Oversized scaled furniture whose snapped offset would exceed movedOffset's [-1, 1]
+    // limit drops guides that do not match the clamped applied position.
+    const scaledFooterBoxes: LayoutElementBoxes = {
+      footer: {
+        box: { x: 35.35, y: 650, w: 3717.2, h: 40 },
+        natural: { x: 35.35, y: 650, w: 929.3, h: 10 },
+        anchor: { x: 35.35, y: 650 },
+      },
+    };
+    const clampedFurniture = snapArrangeDragBox({
+      id: "footer",
+      boxes: scaledFooterBoxes,
+      pageW: 1000,
+      pageH: 707,
+      dxPage: -1393.95,
+      dyPage: 0,
+      layout: { ...layout, elementOffsets: { footer: { dx: 0, dy: 0, scale: 4 } } },
+      snapEnabled: true,
+    });
+    assert.equal(
+      clampedFurniture.guides.some(
+        (g) => g.orientation === "vertical" && g.source === "page-center",
+      ),
       false,
     );
   });

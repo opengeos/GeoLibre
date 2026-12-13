@@ -185,7 +185,7 @@ export function getWarehouseSessionStateVersion(): number {
   return sessionStateVersion;
 }
 
-function normalizeEndpointOrigin(endpointUrl: string | undefined): string {
+export function normalizeWarehouseEndpointOrigin(endpointUrl: string | undefined): string {
   if (!endpointUrl) return "";
   try {
     return new URL(endpointUrl.trim()).origin;
@@ -193,6 +193,8 @@ function normalizeEndpointOrigin(endpointUrl: string | undefined): string {
     return "";
   }
 }
+
+const normalizeEndpointOrigin = normalizeWarehouseEndpointOrigin;
 
 /**
  * Store an in-memory bearer token bound to a specific layer and gateway origin
@@ -656,7 +658,12 @@ export function buildWarehouseSuccessMetadata(
 export function sanitizeWarehouseErrorMessage(error: unknown): string {
   const raw = error instanceof Error ? error.message : String(error);
   return raw
-    .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}/gi, "$1 [redacted]")
+    .replace(/\b(Authorization\s*:\s*(?:Bearer|Basic)\s+)\S+/gi, "$1[redacted]")
+    .replace(/\b(Bearer\s+)\S+/g, "$1[redacted]")
+    .replace(
+      /\b(Basic\s+)(?=[A-Za-z0-9+/=]*(?:[0-9+/=]|[a-z][A-Z]))[A-Za-z0-9+/=]+/g,
+      "$1[redacted]",
+    )
     .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{6,}\b/g, "[redacted-jwt]")
     .replace(
       /([?&](?:access_token|token|api_key|apikey|auth|authorization)=)[^&\s]+/gi,

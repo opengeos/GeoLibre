@@ -22,6 +22,7 @@ import {
   runHttpWarehousePushdown,
   subscribeWarehouseSessionState,
   viewportBoundsToWarehouseBBox,
+  warehouseAutoRefreshFingerprint,
 } from "../../lib/warehouse-client";
 
 const VIEWPORT_DEBOUNCE_MS = 350;
@@ -78,6 +79,7 @@ export function useWarehousePushdown(
   );
   const activeAutoRefreshKey = useAppStore(selectActiveAutoRefreshKey);
   const prevActiveKeyRef = useRef(activeAutoRefreshKey);
+  const pendingActiveIdsRef = useRef<Set<string>>(new Set());
 
   const layerIdsKey = useAppStore((s) => s.layers.map((layer) => layer.id).join("\0"));
 
@@ -106,11 +108,11 @@ export function useWarehousePushdown(
   }, [projectGeneration]);
 
   const refreshLayers = useCallback(
-    (onlyLayerIds?: ReadonlySet<string>) => {
+    (onlyLayerIds?: ReadonlySet<string>): boolean => {
       const engine = mapControllerRef.current;
-      if (!engine) return;
+      if (!engine) return false;
       const bounds = engine.getViewBounds();
-      if (!bounds) return;
+      if (!bounds) return false;
       const bbox = viewportBoundsToWarehouseBBox(bounds);
       const zoom = engine.readView().zoom;
       const storeState = useAppStore.getState();
@@ -128,6 +130,7 @@ export function useWarehousePushdown(
         if (!isWarehouseAutoRefreshApproved(layer.id, meta)) continue;
 
         const layerId = layer.id;
+        const requestQueryFingerprint = warehouseAutoRefreshFingerprint(meta);
         const { controller, isTimedOut, release } = beginWarehouseLayerRequest(layerId);
 
         void runHttpWarehousePushdown(
@@ -151,11 +154,17 @@ export function useWarehousePushdown(
             if (latestState.projectGeneration !== requestProjectGen) return;
             const currentLayer = latestState.layers.find((candidate) => candidate.id === layerId);
             if (!currentLayer) return;
-            const currentMeta = parseWarehouseMetadata(currentLayer.metadata) ?? meta;
+            const currentMeta = parseWarehouseMetadata(currentLayer.metadata);
+            if (
+              !currentMeta ||
+              warehouseAutoRefreshFingerprint(currentMeta) !== requestQueryFingerprint
+            ) {
+              return;
+            }
             withoutHistory(() => {
               useAppStore.getState().updateLayer(layerId, {
                 geojson: result.geojson,
-                ...(result.geoarrow ? { geoarrow: result.geoarrow } : {}),
+                geoarrow: result.geoarrow ?? undefined,
                 source: { ...currentLayer.source, type: "geojson", data: result.geojson },
                 metadata: {
                   ...currentLayer.metadata,
@@ -175,7 +184,13 @@ export function useWarehousePushdown(
                 : String(err);
             const currentLayer = latestState.layers.find((candidate) => candidate.id === layerId);
             if (currentLayer) {
-              const currentMeta = parseWarehouseMetadata(currentLayer.metadata) ?? meta;
+              const currentMeta = parseWarehouseMetadata(currentLayer.metadata);
+              if (
+                !currentMeta ||
+                warehouseAutoRefreshFingerprint(currentMeta) !== requestQueryFingerprint
+              ) {
+                return;
+              }
               const nextMeta = buildWarehouseErrorMetadata(currentMeta, message);
               withoutHistory(() => {
                 useAppStore.getState().updateLayer(layerId, {
@@ -195,22 +210,31 @@ export function useWarehousePushdown(
             release();
           });
       }
+      return true;
     },
     [mapControllerRef, t],
   );
 
   // Refresh any warehouse layer that just transitioned into active auto-refresh
   // (either hidden -> visible for an approved layer, or unapproved -> approved
-  // for a visible layer).
+  // for a visible layer). If the map engine or view bounds are not ready yet,
+  // retain those layer ids in `pendingActiveIdsRef` and flush once ready.
   useEffect(() => {
     const prevIds = new Set(prevActiveKeyRef.current ? prevActiveKeyRef.current.split("\0") : []);
+    const currentIds = new Set(activeAutoRefreshKey ? activeAutoRefreshKey.split("\0") : []);
     prevActiveKeyRef.current = activeAutoRefreshKey;
-    if (!activeAutoRefreshKey) return;
-    const newlyActive = new Set(
-      activeAutoRefreshKey.split("\0").filter((id) => id && !prevIds.has(id)),
-    );
-    if (newlyActive.size > 0) {
-      refreshLayers(newlyActive);
+    for (const id of [...pendingActiveIdsRef.current]) {
+      if (!currentIds.has(id)) pendingActiveIdsRef.current.delete(id);
+    }
+    const toRefresh = new Set<string>(pendingActiveIdsRef.current);
+    for (const id of currentIds) {
+      if (id && !prevIds.has(id)) toRefresh.add(id);
+    }
+    if (toRefresh.size === 0) return;
+    if (refreshLayers(toRefresh)) {
+      pendingActiveIdsRef.current.clear();
+    } else {
+      for (const id of toRefresh) pendingActiveIdsRef.current.add(id);
     }
   }, [activeAutoRefreshKey, refreshLayers]);
 
@@ -218,11 +242,19 @@ export function useWarehousePushdown(
     const engine = mapControllerRef.current;
     if (!engine) return;
 
+    if (pendingActiveIdsRef.current.size > 0) {
+      if (refreshLayers(new Set(pendingActiveIdsRef.current))) {
+        pendingActiveIdsRef.current.clear();
+      }
+    }
+
     const scheduleRefresh = () => {
       if (timerRef.current !== null) clearTimeout(timerRef.current);
       timerRef.current = setTimeout(() => {
         timerRef.current = null;
-        refreshLayers();
+        if (refreshLayers()) {
+          pendingActiveIdsRef.current.clear();
+        }
       }, VIEWPORT_DEBOUNCE_MS);
     };
 

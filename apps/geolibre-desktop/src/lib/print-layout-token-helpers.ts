@@ -23,8 +23,10 @@ import {
   resolvePageSize,
   type LayoutElementBoxes,
   type LayoutElementId,
+  type LayoutMovableElement,
   type LayoutOptions,
 } from "./print-layout";
+import { MIN_FRAME_SIZE, movedOffset, offsetBox } from "./print-layout-cartography";
 import type { CapturedMap } from "./print-layout-export";
 
 export type Wgs84Extent = readonly [west: number, south: number, east: number, north: number];
@@ -290,7 +292,8 @@ export function snapArrangeDragBox(args: {
   layout: Pick<
     PrintLayoutConfig,
     "paperSize" | "orientation" | "customWidth" | "customHeight" | "customUnit" | "pageMargin"
-  >;
+  > &
+    Partial<Pick<PrintLayoutConfig, "elementOffsets">>;
   snapEnabled: boolean;
   toleranceMm?: number;
   gridMm?: number;
@@ -305,13 +308,26 @@ export function snapArrangeDragBox(args: {
 
   const pxToMmX = pageWidthMm / pageW;
   const pxToMmY = pageHeightMm / pageH;
+  const isFrame = id === "map" || id === "inset";
+
+  // Mirror adjustFrameBox's minimum/maximum frame-size normalization before
+  // snapping and validating guides so narrow saved frames (e.g. w = 0.02)
+  // snap against the exact dimensions committed on drop.
+  const rawWidthMm = movingEntry.box.w * pxToMmX;
+  const rawHeightMm = movingEntry.box.h * pxToMmY;
+  const movingWidthMm = isFrame
+    ? Math.min(pageWidthMm, Math.max(MIN_FRAME_SIZE * pageWidthMm, rawWidthMm))
+    : rawWidthMm;
+  const movingHeightMm = isFrame
+    ? Math.min(pageHeightMm, Math.max(MIN_FRAME_SIZE * pageHeightMm, rawHeightMm))
+    : rawHeightMm;
 
   const movingBox: LayoutItemBox = {
     id,
     x: (movingEntry.box.x + dxPage) * pxToMmX,
     y: (movingEntry.box.y + dyPage) * pxToMmY,
-    width: movingEntry.box.w * pxToMmX,
-    height: movingEntry.box.h * pxToMmY,
+    width: movingWidthMm,
+    height: movingHeightMm,
   };
 
   const siblings: LayoutItemBox[] = [];
@@ -340,7 +356,7 @@ export function snapArrangeDragBox(args: {
   let finalX = snap.x;
   let finalY = snap.y;
   let guides = snap.guides;
-  if (id === "map" || id === "inset") {
+  if (isFrame) {
     // Mirror adjustFrameBox's page-boundary clamp so guides invalidated by
     // clamping against page edges are never shown.
     const clampedX = Math.min(Math.max(0, pageWidthMm - movingBox.width), Math.max(0, finalX));
@@ -357,6 +373,28 @@ export function snapArrangeDragBox(args: {
 
   const snappedDxPage = finalX / pxToMmX - movingEntry.box.x;
   const snappedDyPage = finalY / pxToMmY - movingEntry.box.y;
+
+  if (!isFrame && movingEntry.natural && movingEntry.anchor && guides.length > 0) {
+    // Mirror movedOffset's [-1, 1] offset clamp so guides invalidated by the
+    // furniture offset limit are never shown.
+    const startOffset = layout.elementOffsets?.[id as LayoutMovableElement];
+    const appliedOffset = movedOffset(startOffset, snappedDxPage, snappedDyPage, pageW, pageH);
+    const appliedRect = offsetBox(
+      movingEntry.natural,
+      movingEntry.anchor,
+      appliedOffset,
+      pageW,
+      pageH,
+    );
+    const appliedBoxMm: LayoutItemBox = {
+      id,
+      x: appliedRect.x * pxToMmX,
+      y: appliedRect.y * pxToMmY,
+      width: appliedRect.w * pxToMmX,
+      height: appliedRect.h * pxToMmY,
+    };
+    guides = guides.filter((guide) => boxMatchesGuide(appliedBoxMm, guide));
+  }
 
   return {
     dxPage: snappedDxPage,

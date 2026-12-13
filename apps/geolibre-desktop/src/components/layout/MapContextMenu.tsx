@@ -64,7 +64,11 @@ import { hasRoutingConsent, recordRoutingConsent } from "../../lib/routing-conse
 import { runViewshed } from "../../lib/run-viewshed";
 import { useTerrainVisibility } from "../../lib/terrain-visibility-settings";
 import { requestAssistantBriefing } from "../../lib/assistant-prompt-request";
-import { briefingRadiusForViewport, buildAreaBriefing } from "../../lib/spatial-briefing";
+import {
+  briefingRadiusForViewport,
+  buildAreaBriefing,
+  buildSpatialBriefingLabels,
+} from "../../lib/spatial-briefing";
 import { RoutingConsentDialog } from "./RoutingConsentDialog";
 
 interface ContextMenuState {
@@ -241,23 +245,7 @@ export function MapContextMenu({
     );
     const store = useAppStore.getState();
     const briefing = buildAreaBriefing([menu.lng, menu.lat], radiusMeters, store.layers, {
-      labels: {
-        areaOverview: t("assistant.briefing.preview.areaOverview"),
-        location: t("assistant.briefing.preview.location"),
-        searchRadius: t("assistant.briefing.preview.searchRadius"),
-        visibleLayers: t("assistant.briefing.preview.visibleLayers"),
-        matchedFeatures: t("assistant.briefing.preview.matchedFeatures"),
-        nearbySampleTitle: (layerName) =>
-          t("assistant.briefing.preview.nearbySampleTitle", { layer: layerName }),
-        numericSummaries: t("assistant.briefing.preview.numericSummaries"),
-        columnLayer: t("assistant.briefing.preview.columnLayer"),
-        columnField: t("assistant.briefing.preview.columnField"),
-        columnCount: t("assistant.briefing.preview.columnCount"),
-        columnMin: t("assistant.briefing.preview.columnMin"),
-        columnMean: t("assistant.briefing.preview.columnMean"),
-        columnMax: t("assistant.briefing.preview.columnMax"),
-        columnSum: t("assistant.briefing.preview.columnSum"),
-      },
+      labels: buildSpatialBriefingLabels(t),
     });
     requestAssistantBriefing(briefing);
     store.setAssistantOpen(true);

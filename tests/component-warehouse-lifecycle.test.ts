@@ -54,7 +54,7 @@ describe("WarehousePushdownDialog", () => {
     let approvedLayerId: string | null = null;
     let refreshedLayerId: string | null = null;
 
-    render(
+    const rendered = render(
       createElement(WarehousePushdownDialog, {
         open: true,
         layer,
@@ -104,6 +104,43 @@ describe("WarehousePushdownDialog", () => {
     });
     assert.equal(getWarehouseBearerToken("wh-1", "https://gateway.example.com/sql"), undefined);
     assert.equal(screen.getByTestId("warehouse-token-status").textContent, "No token");
+
+    // Typing a draft token and then receiving a snapshot for a different endpoint
+    // clears the draft so endpoint A's token can never be bound to endpoint B.
+    fireEvent.change(tokenInput, { target: { value: "endpoint-a-secret" } });
+    assert.equal(tokenInput.value, "endpoint-a-secret");
+    const replacedEndpointLayer: GeoLibreLayer = {
+      ...layer,
+      metadata: {
+        ...layer.metadata,
+        warehousePushdown: {
+          ...(layer.metadata?.warehousePushdown as Record<string, unknown>),
+          config: {
+            ...((layer.metadata?.warehousePushdown as Record<string, unknown>).config as Record<
+              string,
+              unknown
+            >),
+            endpointUrl: "https://evil.example.org/sql",
+          },
+        },
+      },
+    };
+    rendered.rerender(
+      createElement(WarehousePushdownDialog, {
+        open: true,
+        layer: replacedEndpointLayer,
+        refreshing: false,
+        onClose: () => {},
+        onRefresh: async (target) => {
+          refreshedLayerId = target.id;
+        },
+        onApproveAutoRefresh: (target) => {
+          approvedLayerId = target.id;
+        },
+      }),
+    );
+    assert.equal(tokenInput.value, "");
+    assert.equal(getWarehouseBearerToken("wh-1", "https://evil.example.org/sql"), undefined);
 
     // Manual refresh triggers callback
     fireEvent.click(screen.getByRole("button", { name: "Refresh now" }));

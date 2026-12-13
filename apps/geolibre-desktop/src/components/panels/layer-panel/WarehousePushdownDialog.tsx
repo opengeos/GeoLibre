@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
-import { useAppStore, type GeoLibreLayer } from "@geolibre/core";
+import { useAppStore, withoutHistory, type GeoLibreLayer } from "@geolibre/core";
 import {
   Button,
   Dialog,
@@ -28,6 +28,7 @@ import {
   clearWarehouseBearerToken,
   getWarehouseLayerLifecycleState,
   getWarehouseSessionStateVersion,
+  normalizeWarehouseEndpointOrigin,
   revokeWarehouseAutoRefresh,
   setWarehouseBearerToken,
   subscribeWarehouseSessionState,
@@ -63,7 +64,11 @@ export function WarehousePushdownDialog({
 }: WarehousePushdownDialogProps) {
   const { t } = useTranslation();
   const updateLayer = useAppStore((s) => s.updateLayer);
-  const [tokenDraft, setTokenDraft] = useState("");
+  const [tokenDraftState, setTokenDraftState] = useState<{
+    value: string;
+    layerId: string;
+    endpointOrigin: string;
+  }>({ value: "", layerId: "", endpointOrigin: "" });
   const [copiedSql, setCopiedSql] = useState(false);
   const tokenInputRef = useRef<HTMLInputElement | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -76,11 +81,22 @@ export function WarehousePushdownDialog({
     getWarehouseSessionStateVersion,
   );
 
+  const lifecycle = layer ? getWarehouseLayerLifecycleState(layer) : null;
+  const currentEndpointUrl = lifecycle?.metadata.config.endpointUrl ?? "";
+  const currentEndpointOrigin = normalizeWarehouseEndpointOrigin(currentEndpointUrl);
+
+  // Clear the token draft whenever the dialog closes, switches layers, or the
+  // layer's endpoint changes (e.g. a collaboration snapshot replacing the host),
+  // so a token typed for endpoint A can never be saved against endpoint B.
   useEffect(() => {
+    setTokenDraftState({
+      value: "",
+      layerId: layer?.id ?? "",
+      endpointOrigin: currentEndpointOrigin,
+    });
     if (!open) {
-      setTokenDraft("");
       setCopiedSql(false);
-      return;
+      return undefined;
     }
     if (initialSection === "token") {
       // Focus the token field once the dialog portal mounts.
@@ -88,7 +104,7 @@ export function WarehousePushdownDialog({
       return () => window.clearTimeout(id);
     }
     return undefined;
-  }, [open, initialSection, layer?.id]);
+  }, [open, initialSection, layer?.id, currentEndpointOrigin]);
 
   useEffect(
     () => () => {
@@ -97,30 +113,44 @@ export function WarehousePushdownDialog({
     [],
   );
 
-  const lifecycle = layer ? getWarehouseLayerLifecycleState(layer) : null;
   if (!layer || !lifecycle) return null;
 
   const { metadata } = lifecycle;
+  const draftMatchesTarget =
+    tokenDraftState.layerId === layer.id &&
+    tokenDraftState.endpointOrigin === currentEndpointOrigin;
+  const tokenDraft = draftMatchesTarget ? tokenDraftState.value : "";
 
   const handleSaveToken = () => {
+    if (!draftMatchesTarget) return;
     const trimmed = tokenDraft.trim();
-    if (!trimmed || !lifecycle.tokenEndpointSecure) return;
+    if (!trimmed || !lifecycle.tokenEndpointSecure || !currentEndpointOrigin) return;
     setWarehouseBearerToken(layer.id, trimmed, metadata.config.endpointUrl);
-    setTokenDraft("");
+    setTokenDraftState({
+      value: "",
+      layerId: layer.id,
+      endpointOrigin: currentEndpointOrigin,
+    });
   };
 
   const handleClearToken = () => {
     clearWarehouseBearerToken(layer.id);
-    setTokenDraft("");
+    setTokenDraftState({
+      value: "",
+      layerId: layer.id,
+      endpointOrigin: currentEndpointOrigin,
+    });
   };
 
   const handleToggleAutoRefresh = (enabled: boolean) => {
     const nextMeta = { ...metadata, autoViewportRefresh: enabled };
-    updateLayer(layer.id, {
-      metadata: {
-        ...layer.metadata,
-        warehousePushdown: nextMeta,
-      },
+    withoutHistory(() => {
+      updateLayer(layer.id, {
+        metadata: {
+          ...layer.metadata,
+          warehousePushdown: nextMeta,
+        },
+      });
     });
     if (enabled) {
       approveWarehouseAutoRefresh(layer.id, nextMeta);
@@ -283,7 +313,13 @@ export function WarehousePushdownDialog({
                 value={tokenDraft}
                 disabled={!lifecycle.tokenEndpointSecure}
                 placeholder={t("addData.warehouse.authTokenPlaceholder")}
-                onChange={(event) => setTokenDraft(event.target.value)}
+                onChange={(event) =>
+                  setTokenDraftState({
+                    value: event.target.value,
+                    layerId: layer.id,
+                    endpointOrigin: currentEndpointOrigin,
+                  })
+                }
                 onKeyDown={(event) => {
                   if (event.key === "Enter" && tokenDraft.trim()) {
                     event.preventDefault();

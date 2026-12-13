@@ -37,6 +37,7 @@ import {
 import {
   briefingRadiusForViewport,
   buildAreaBriefing,
+  buildSpatialBriefingLabels,
   type AreaBriefing,
 } from "../../lib/spatial-briefing";
 import { renderAssistantMarkdown } from "../../lib/assistant/markdown";
@@ -175,6 +176,7 @@ export function AssistantPanel({ mapControllerRef }: AssistantPanelProps) {
 
   const [turns, setTurns] = useState<Turn[]>([]);
   const [activeBriefing, setActiveBriefing] = useState<AreaBriefing | null>(null);
+  const [briefingRevealSeq, setBriefingRevealSeq] = useState(0);
   const [input, setInput] = useState("");
   const [running, setRunning] = useState(false);
   // Loads the ChatGPT sign-in once; a change fires the runtime-env event the
@@ -411,6 +413,20 @@ export function AssistantPanel({ mapControllerRef }: AssistantPanelProps) {
     lastMaxScrollTopRef.current = maxScrollTop(el);
   }, [turns]);
 
+  // Scroll the transcript to the top once per explicit briefing activation so
+  // the newly staged SpatialBriefingCard and its "Ask assistant" action are
+  // immediately visible even at the bottom of a long conversation, without
+  // interfering with subsequent streaming replies.
+  useEffect(() => {
+    if (briefingRevealSeq === 0) return;
+    const el = outputRef.current;
+    if (!el) return;
+    followOutputRef.current = false;
+    el.scrollTop = 0;
+    lastScrollTopRef.current = 0;
+    lastMaxScrollTopRef.current = maxScrollTop(el);
+  }, [briefingRevealSeq]);
+
   // Making the panel taller can bring the bottom into view without a scroll
   // event (when nothing needed clamping), so a resize that reaches the bottom
   // starts following again. A resize never stops it: one that shrinks the
@@ -502,6 +518,7 @@ export function AssistantPanel({ mapControllerRef }: AssistantPanelProps) {
       const pending = consumePendingAssistantBriefing();
       if (pending === null) return;
       setActiveBriefing(pending);
+      setBriefingRevealSeq((seq) => seq + 1);
       stageDraftPrompt(pending.promptMarkdown);
     };
     applyPendingPrompt();
@@ -522,25 +539,10 @@ export function AssistantPanel({ mapControllerRef }: AssistantPanelProps) {
     const zoom = view?.zoom ?? store.mapView.zoom;
     const radiusMeters = briefingRadiusForViewport(engine?.getViewBounds(), zoom);
     const briefing = buildAreaBriefing(center, radiusMeters, store.layers, {
-      labels: {
-        areaOverview: t("assistant.briefing.preview.areaOverview"),
-        location: t("assistant.briefing.preview.location"),
-        searchRadius: t("assistant.briefing.preview.searchRadius"),
-        visibleLayers: t("assistant.briefing.preview.visibleLayers"),
-        matchedFeatures: t("assistant.briefing.preview.matchedFeatures"),
-        nearbySampleTitle: (layerName) =>
-          t("assistant.briefing.preview.nearbySampleTitle", { layer: layerName }),
-        numericSummaries: t("assistant.briefing.preview.numericSummaries"),
-        columnLayer: t("assistant.briefing.preview.columnLayer"),
-        columnField: t("assistant.briefing.preview.columnField"),
-        columnCount: t("assistant.briefing.preview.columnCount"),
-        columnMin: t("assistant.briefing.preview.columnMin"),
-        columnMean: t("assistant.briefing.preview.columnMean"),
-        columnMax: t("assistant.briefing.preview.columnMax"),
-        columnSum: t("assistant.briefing.preview.columnSum"),
-      },
+      labels: buildSpatialBriefingLabels(t),
     });
     setActiveBriefing(briefing);
+    setBriefingRevealSeq((seq) => seq + 1);
     stageDraftPrompt(briefing.promptMarkdown);
   }, [mapControllerRef, stageDraftPrompt, t]);
 

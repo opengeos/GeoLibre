@@ -110,6 +110,7 @@ import {
   isCurrentWarehouseLayerRequest,
   parseWarehouseMetadata,
   subscribeWarehouseSessionState,
+  warehouseAutoRefreshFingerprint,
 } from "../../lib/warehouse-client";
 
 interface LayerPanelProps {
@@ -628,6 +629,7 @@ export function LayerPanel({
       const storeBefore = useAppStore.getState();
       const zoom = engine?.readView().zoom ?? storeBefore.mapView.zoom;
       const requestProjectGen = storeBefore.projectGeneration;
+      const requestQueryFingerprint = warehouseAutoRefreshFingerprint(meta);
       const { controller, isTimedOut, release } = beginWarehouseLayerRequest(layer.id);
       try {
         const outcome = await executeManualWarehouseRefresh({
@@ -638,21 +640,29 @@ export function LayerPanel({
           signal: controller.signal,
         });
         // Reject stale or superseded completions (overlapping auto/manual
-        // refresh or a project reload that incremented projectGeneration).
+        // refresh, a project reload, or a concurrent query-config change such
+        // as a collaboration snapshot replacing table/endpoint).
         if (!isCurrentWarehouseLayerRequest(layer.id, controller)) return;
         const latestState = useAppStore.getState();
         if (latestState.projectGeneration !== requestProjectGen) return;
         const latest = latestState.layers.find((candidate) => candidate.id === layer.id);
         if (!latest) return;
         // Build completion metadata from the latest layer metadata so any
-        // settings changed while the request was in flight (e.g. toggling
-        // autoViewportRefresh) are preserved.
-        const latestMeta = parseWarehouseMetadata(latest.metadata) ?? meta;
+        // unrelated settings changed while the request was in flight (e.g.
+        // toggling autoViewportRefresh) are preserved, while discarding
+        // completions whose query configuration no longer matches.
+        const latestMeta = parseWarehouseMetadata(latest.metadata);
+        if (
+          !latestMeta ||
+          warehouseAutoRefreshFingerprint(latestMeta) !== requestQueryFingerprint
+        ) {
+          return;
+        }
         if (outcome.ok) {
           withoutHistory(() => {
             useAppStore.getState().updateLayer(layer.id, {
               geojson: outcome.result.geojson,
-              ...(outcome.result.geoarrow ? { geoarrow: outcome.result.geoarrow } : {}),
+              geoarrow: outcome.result.geoarrow ?? undefined,
               source: { ...latest.source, type: "geojson", data: outcome.result.geojson },
               metadata: {
                 ...latest.metadata,

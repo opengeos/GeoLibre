@@ -243,6 +243,44 @@ describe("spatial-briefing", () => {
     ]);
   });
 
+  it("preserves polar latitude bounds and antimeridian GeoArrow seam matches", () => {
+    const [, south, , north] = radiusToBounds([0, 89.95], 250);
+    assert.ok(south <= 89.95 && 89.95 <= north);
+    assert.ok(south >= -90 && north <= 90);
+
+    const seamBatch = featureCollectionToGeoArrow(
+      {
+        type: "FeatureCollection",
+        features: [
+          {
+            type: "Feature",
+            geometry: { type: "Point", coordinates: [179, 0] },
+            properties: { n: 1 },
+          },
+          {
+            type: "Feature",
+            geometry: { type: "Point", coordinates: [180, 0] },
+            properties: { n: 2 },
+          },
+        ],
+      },
+      { columnar: true },
+    );
+    assert.ok(seamBatch);
+    const seamLayer = {
+      id: "seam",
+      name: "Seam Points",
+      type: "geojson",
+      visible: true,
+      opacity: 1,
+      geoarrow: seamBatch as GeoArrowBatch,
+    } as unknown as GeoLibreLayer;
+
+    const briefing = buildAreaBriefing([-179.99775422206253, 0], 250, [seamLayer]);
+    assert.equal(briefing.totalIntersectingFeatures, 1);
+    assert.equal(briefing.layers[0].intersectingCount, 1);
+  });
+
   it("derives clamped briefing radii from viewport bounds or zoom", () => {
     assert.equal(briefingRadiusForViewport(null), 1500);
     const cityRadius = briefingRadiusForViewport([-122.5, 37.7, -122.3, 37.85]);

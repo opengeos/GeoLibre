@@ -466,15 +466,29 @@ describe("warehouse-client", () => {
       assert.equal(isCurrentWarehouseLayerRequest(layer.id, timedReq.controller), true);
       timedReq.release();
 
-      // Error sanitization strips echoed bearer headers, JWTs, and query-string tokens
+      // Error sanitization strips echoed bearer/basic headers (including short credentials),
+      // JWTs, and query-string tokens without over-redacting ordinary prose.
       const redacted = sanitizeWarehouseErrorMessage(
-        "HTTP 401: Authorization Bearer secret123456 failed for eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NSJ9.sig12345?access_token=tok999",
+        "HTTP 401: Authorization: Bearer secret123456 failed for eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NSJ9.sig12345?access_token=tok999",
       );
       assert.equal(redacted.includes("secret123456"), false);
       assert.equal(redacted.includes("eyJhbGciOiJIUzI1NiJ9"), false);
       assert.equal(redacted.includes("tok999"), false);
       assert.match(redacted, /Bearer \[redacted\]/);
       assert.match(redacted, /\[redacted-jwt\]/);
+
+      assert.equal(
+        sanitizeWarehouseErrorMessage("HTTP 401: Authorization: Basic dTpw rejected"),
+        "HTTP 401: Authorization: Basic [redacted] rejected",
+      );
+      assert.equal(
+        sanitizeWarehouseErrorMessage("HTTP 401: Basic dXNlcjpwYXNz rejected"),
+        "HTTP 401: Basic [redacted] rejected",
+      );
+      assert.equal(
+        sanitizeWarehouseErrorMessage("Basic configuration failed"),
+        "Basic configuration failed",
+      );
     } finally {
       unsubscribe();
     }
