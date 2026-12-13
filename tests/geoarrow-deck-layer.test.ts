@@ -116,7 +116,14 @@ function assertFillsExactArea(label: string, rings: Ring[]): void {
   );
   // Recovery steps come out of the budget that drops the rest of a tangled
   // ring, so a valid ring that spends any is on its way to losing fill.
-  assert.equal(recoveryStepsOf(batch), 0, `${label}: ear clipping fell back to recovery laps`);
+  // This is an early warning, stricter than the fill check above: the ring
+  // still filled, but steps spent here bring it closer to losing fill.
+  const recovery = recoveryStepsOf(batch);
+  assert.equal(
+    recovery,
+    0,
+    `${label}: spent ${recovery} recovery steps meant for tangled rings; the fill is correct but at risk on larger rings`,
+  );
 }
 
 function createFakeMapForController() {
