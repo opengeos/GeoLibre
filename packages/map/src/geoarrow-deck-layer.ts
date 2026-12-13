@@ -185,7 +185,14 @@ export interface GeoArrowDeckOptions {
    * is kept, as core's `graduatedStops` does. Fewer than two distinct stops
    * is not a classification and leaves every feature on the flat fill, as
    * the native `step` does. A feature with no numeric value keeps the flat
-   * fill.
+   * fill, unlike the native `step`, whose `to-number` reads a missing or null
+   * value as 0 and unparsable text as the first stop's value.
+   *
+   * Colors are read by `parseCssColorRgba`: `#rgb`, `#rrggbb`, `#rrggbbaa`,
+   * `rgb()` or `rgba()`. Anything else, a named color included, draws in its
+   * default blue, `#3b82f6`. `buildGeoArrowDeckOptionsFromLayer` passes only
+   * the 6-digit hex colors core's `graduatedStops` keeps, as the native `step`
+   * does.
    */
   graduated?: {
     readonly field: string;
