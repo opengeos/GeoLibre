@@ -2,7 +2,7 @@ import { useAppStore } from "@geolibre/core";
 import { Button, Input } from "@geolibre/ui";
 import type { MapEngine } from "@geolibre/map";
 import { ChevronUp, MapPin, Send, Settings2, Users, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { RefObject } from "react";
 import type { CollaborationApi } from "../../hooks/useCollaboration";
@@ -61,7 +61,8 @@ export function CollaborationStatusBadge({ api, mapControllerRef }: Collaboratio
   // Default to [] defensively: a relay that predates the chat protocol can send
   // a `welcome` without `chat`, and an undefined slice would crash this badge
   // (and, since it renders inside the map's error boundary, the whole map).
-  const chat = useAppStore((s) => s.collaboration.chat) ?? [];
+  const rawChat = useAppStore((s) => s.collaboration.chat);
+  const chat = useMemo(() => rawChat ?? [], [rawChat]);
   const isHost = role === "host";
   const setCollaborateDialogOpen = useAppStore((s) => s.setCollaborateDialogOpen);
   // Shares the bottom-left corner with the MapLibre scale control and the

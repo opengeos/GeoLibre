@@ -203,6 +203,7 @@ export function useWarehousePushdown(
   useEffect(() => {
     const engine = mapControllerRef.current;
     if (!engine) return;
+    const inflight = inflightRef.current;
 
     const scheduleRefresh = () => {
       if (timerRef.current !== null) clearTimeout(timerRef.current);
@@ -219,10 +220,10 @@ export function useWarehousePushdown(
         clearTimeout(timerRef.current);
         timerRef.current = null;
       }
-      for (const controller of inflightRef.current.values()) {
+      for (const controller of inflight.values()) {
         controller.abort();
       }
-      inflightRef.current.clear();
+      inflight.clear();
     };
   }, [mapControllerRef, mapReadyGeneration, projectGeneration, refreshLayers]);
 }

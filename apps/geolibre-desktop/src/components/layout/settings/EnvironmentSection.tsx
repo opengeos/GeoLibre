@@ -34,6 +34,7 @@ const SettingsTrans = Trans as ComponentType<SettingsTransProps>;
 
 const mapboxTokenComponents: TransComponents = {
   tokenLink: (
+    // eslint-disable-next-line jsx-a11y/control-has-associated-label -- react-i18next Trans injects localized link text
     <a
       className="underline"
       href="https://account.mapbox.com/access-tokens/"
@@ -45,6 +46,7 @@ const mapboxTokenComponents: TransComponents = {
 
 const arcgisKeyComponents: TransComponents = {
   keyLink: (
+    // eslint-disable-next-line jsx-a11y/control-has-associated-label -- react-i18next Trans injects localized link text
     <a
       className="underline"
       href="https://developers.arcgis.com/documentation/security-and-authentication/api-key-authentication/"
@@ -56,6 +58,7 @@ const arcgisKeyComponents: TransComponents = {
 
 const cesiumTokenComponents: TransComponents = {
   tokenLink: (
+    // eslint-disable-next-line jsx-a11y/control-has-associated-label -- react-i18next Trans injects localized link text
     <a
       className="underline"
       href="https://ion.cesium.com/tokens"
@@ -115,6 +118,7 @@ export function EnvironmentSection({
   const projectLocalWritable = projectCredentialsStoredLocally();
   const shareTokenComponents: TransComponents = {
     tokenLink: (
+      // eslint-disable-next-line jsx-a11y/control-has-associated-label -- react-i18next Trans injects localized link text
       <a
         className="underline"
         href={shareSettingsUrl ?? undefined}

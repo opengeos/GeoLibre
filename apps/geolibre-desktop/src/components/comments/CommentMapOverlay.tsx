@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef } from "react";
 import { useAppStore, type ProjectComment } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
+import type { Geometry } from "geojson";
 import type { Map as MapLibreMap } from "maplibre-gl";
 import { useShallow } from "zustand/react/shallow";
 import { mountProjectedElement } from "../../lib/projected-map-overlay";
@@ -12,29 +13,28 @@ interface CommentMapOverlayProps {
   showResolved?: boolean;
 }
 
-function extractGeometryCoords(geometry: any): [number, number] | null {
+function extractGeometryCoords(geometry: Geometry | null | undefined): [number, number] | null {
   if (!geometry) return null;
-  const { type, coordinates, geometries } = geometry;
-  if (type === "Point" && Array.isArray(coordinates)) {
-    return coordinates as [number, number];
+  if (geometry.type === "Point" && Array.isArray(geometry.coordinates)) {
+    return geometry.coordinates as [number, number];
   }
-  if (type === "MultiPoint" && Array.isArray(coordinates?.[0])) {
-    return coordinates[0] as [number, number];
+  if (geometry.type === "MultiPoint" && Array.isArray(geometry.coordinates?.[0])) {
+    return geometry.coordinates[0] as [number, number];
   }
-  if (type === "LineString" && Array.isArray(coordinates?.[0])) {
-    return coordinates[0] as [number, number];
+  if (geometry.type === "LineString" && Array.isArray(geometry.coordinates?.[0])) {
+    return geometry.coordinates[0] as [number, number];
   }
-  if (type === "MultiLineString" && Array.isArray(coordinates?.[0]?.[0])) {
-    return coordinates[0][0] as [number, number];
+  if (geometry.type === "MultiLineString" && Array.isArray(geometry.coordinates?.[0]?.[0])) {
+    return geometry.coordinates[0][0] as [number, number];
   }
-  if (type === "Polygon" && Array.isArray(coordinates?.[0]?.[0])) {
-    return coordinates[0][0] as [number, number];
+  if (geometry.type === "Polygon" && Array.isArray(geometry.coordinates?.[0]?.[0])) {
+    return geometry.coordinates[0][0] as [number, number];
   }
-  if (type === "MultiPolygon" && Array.isArray(coordinates?.[0]?.[0]?.[0])) {
-    return coordinates[0][0][0] as [number, number];
+  if (geometry.type === "MultiPolygon" && Array.isArray(geometry.coordinates?.[0]?.[0]?.[0])) {
+    return geometry.coordinates[0][0][0] as [number, number];
   }
-  if (type === "GeometryCollection" && Array.isArray(geometries)) {
-    for (const g of geometries) {
+  if (geometry.type === "GeometryCollection" && Array.isArray(geometry.geometries)) {
+    for (const g of geometry.geometries) {
       const coords = extractGeometryCoords(g);
       if (coords) return coords;
     }

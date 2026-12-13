@@ -166,6 +166,7 @@ export function useBrowserTree(): BrowserTreeState {
       favoriteIds: new Set(favorites.map((fav) => fav.id)),
       libraryLayerById: (id: string) => layerLibraryById.get(id),
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- revision counters invalidate this memo when localStorage-backed browser registries change
   }, [
     recentProjects,
     layerLibrary,

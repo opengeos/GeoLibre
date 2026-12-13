@@ -485,6 +485,7 @@ export function DesktopShell({
   });
 
   return (
+    // eslint-disable-next-line jsx-a11y/no-static-element-interactions -- app-wide file drop zone; Add Data menu provides the keyboard path
     <div
       ref={shellRef}
       data-testid="desktop-shell"

@@ -8,9 +8,18 @@ import {
 } from "../packages/plugins/src/plugins/mapbox-3d-tiles";
 
 it("restores Mapbox tiles, applies store changes, reports load errors and disposes on map removal", async () => {
+  interface TileProps {
+    id?: string;
+    altitudeOffset?: number;
+    opacity?: number;
+    visible?: boolean;
+    onTilesetLoad: (tileset: { cartographicCenter: number[]; zoom: number }) => void;
+    onError: (err: Error) => void;
+    [key: string]: unknown;
+  }
   class Tile {
-    props: Record<string, any>;
-    constructor(props: Record<string, any>) {
+    props: TileProps;
+    constructor(props: TileProps) {
       this.props = props;
     }
     get id() {

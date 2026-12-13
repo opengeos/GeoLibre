@@ -166,8 +166,9 @@ export function ArcgisCanvas({
     const element = document.createElement("div");
     element.className = "absolute inset-0";
     container.current?.prepend(element);
+    const retiringViews = retiring.current;
     const retire = () => {
-      for (const old of retiring.current.splice(0)) {
+      for (const old of retiringViews.splice(0)) {
         old.engine.destroy();
         old.element.remove();
       }
@@ -993,9 +994,9 @@ export function ArcgisCanvas({
         // view has drawn (or the canvas unmounts).
         // Newer frames above older ones when switches overlap, all below the
         // error banner (z-10).
-        element.style.zIndex = String(Math.min(9, retiring.current.length + 1));
+        element.style.zIndex = String(Math.min(9, retiringViews.length + 1));
         element.style.pointerEvents = "none";
-        retiring.current.push({ element, engine });
+        retiringViews.push({ element, engine });
       } else element.remove();
     };
   }, [apiKey, viewId, engineRef, sceneMode, wkid]);

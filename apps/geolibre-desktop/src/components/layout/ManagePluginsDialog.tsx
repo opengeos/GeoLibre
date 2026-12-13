@@ -170,6 +170,9 @@ export function ManagePluginsDialog({
     void refreshWebPlugins();
   }, [open, refreshWebPlugins]);
 
+  const tRef = useRef(t);
+  tRef.current = t;
+
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
@@ -200,7 +203,7 @@ export function ManagePluginsDialog({
             ? "Plugin registry request timed out. Check your connection and try again."
             : error instanceof Error
               ? error.message
-              : t("managePlugins.errorLoadRegistry"),
+              : tRef.current("managePlugins.errorLoadRegistry"),
         });
       });
     return () => {
@@ -225,6 +228,7 @@ export function ManagePluginsDialog({
       versions.set(plugin.id, plugin.version);
     }
     return versions;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- managerVersion invalidates this memo when the external plugin manager changes
   }, [managerVersion]);
   const externalLoadIssues = useSyncExternalStore(
     subscribeToExternalPluginLoads,
@@ -350,7 +354,7 @@ export function ManagePluginsDialog({
         setBusyId(null);
       }
     },
-    [isHeldBackUpdate, mapControllerRef],
+    [isHeldBackUpdate, mapControllerRef, t],
   );
 
   const addDirectory = useCallback(
@@ -476,7 +480,7 @@ export function ManagePluginsDialog({
     } finally {
       setInstalling(false);
     }
-  }, [mapControllerRef, refreshWebPlugins]);
+  }, [mapControllerRef, refreshWebPlugins, t]);
 
   const removeWebPlugin = useCallback(
     async (id: string) => {
@@ -492,7 +496,7 @@ export function ManagePluginsDialog({
         });
       }
     },
-    [mapControllerRef, refreshWebPlugins],
+    [mapControllerRef, refreshWebPlugins, t],
   );
 
   const reloadArchivePlugin = useCallback(
@@ -611,6 +615,7 @@ export function ManagePluginsDialog({
               i18nKey="managePlugins.description"
               components={{
                 registryLink: (
+                  // eslint-disable-next-line jsx-a11y/control-has-associated-label -- react-i18next Trans injects localized link text
                   <a
                     href="https://plugins.geolibre.app"
                     target="_blank"

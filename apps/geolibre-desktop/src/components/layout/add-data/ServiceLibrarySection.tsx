@@ -374,7 +374,9 @@ export function ServiceLibrarySection({
               />
               <datalist id={categoryListId}>
                 {categories.map((category) => (
-                  <option key={category} value={category} />
+                  <option key={category} value={category}>
+                    {category}
+                  </option>
                 ))}
               </datalist>
             </div>

@@ -196,6 +196,15 @@ interface AttributeTableProps {
   mobileShell?: boolean;
 }
 
+const EMPTY_DUCKDB_ROWS: ReturnType<typeof getDuckDBLayerRows> = [];
+
+function readDuckDBLayerRows(
+  layer: GeoLibreLayer | undefined,
+  isDuckDBLayer: boolean,
+): ReturnType<typeof getDuckDBLayerRows> {
+  return layer && isDuckDBLayer ? getDuckDBLayerRows(layer.id) : EMPTY_DUCKDB_ROWS;
+}
+
 export function AttributeTable({
   mapControllerRef,
   refresh,
@@ -348,7 +357,7 @@ export function AttributeTable({
   );
   const features = useMemo(() => layer?.geojson?.features ?? [], [layer?.geojson]);
   const isDuckDBLayer = isDuckDBQueryLayer(layer);
-  const duckdbRows = layer && isDuckDBLayer ? getDuckDBLayerRows(layer.id) : [];
+  const duckdbRows = readDuckDBLayerRows(layer, isDuckDBLayer);
   // Memoized so the analysis adapters below (and everything else keyed on these
   // rows) only rebuild when the layer's features actually change, not on every
   // render caused by scrolling, filtering or selection. For out-of-store

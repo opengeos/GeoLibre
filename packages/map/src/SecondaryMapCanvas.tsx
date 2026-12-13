@@ -185,32 +185,22 @@ export const SecondaryMapCanvas = memo(function SecondaryMapCanvas({
 
   // Synced: follow the global (shared) camera. Depend on primitives so an
   // equal-valued mapView object does not re-apply.
+  const globalLng = globalView.center[0];
+  const globalLat = globalView.center[1];
   useEffect(() => {
     if (!syncView) return;
     controller.current?.applyView(globalView);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    syncView,
-    globalView.center[0],
-    globalView.center[1],
-    globalView.zoom,
-    globalView.bearing,
-    globalView.pitch,
-  ]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- depend on camera primitives so equal-valued objects do not re-apply
+  }, [syncView, globalLng, globalLat, globalView.zoom, globalView.bearing, globalView.pitch]);
 
   // Not synced: follow this pane's own saved camera (e.g. external edits).
+  const entryLng = entryView?.center[0];
+  const entryLat = entryView?.center[1];
   useEffect(() => {
     if (syncView || !entryView) return;
     controller.current?.applyView(entryView);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    syncView,
-    entryView?.center[0],
-    entryView?.center[1],
-    entryView?.zoom,
-    entryView?.bearing,
-    entryView?.pitch,
-  ]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- depend on camera primitives so equal-valued objects do not re-apply
+  }, [syncView, entryLng, entryLat, entryView?.zoom, entryView?.bearing, entryView?.pitch]);
 
   return (
     <div
