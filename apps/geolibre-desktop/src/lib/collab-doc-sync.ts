@@ -206,12 +206,25 @@ export class CollabDocSync {
     return this.host.canEdit() && this.undoManager.redoStack.length > 0;
   }
 
+  private flushPendingRemoteApply(): void {
+    if (!this.pendingRemoteApply || this.destroyed) return;
+    if (this.applyTimer) {
+      clearTimeout(this.applyTimer);
+      this.applyTimer = null;
+    }
+    this.applyNow();
+  }
+
   undo(): void {
-    if (this.canUndo()) this.undoManager.undo();
+    if (!this.canUndo()) return;
+    this.flushPendingRemoteApply();
+    this.undoManager.undo();
   }
 
   redo(): void {
-    if (this.canRedo()) this.undoManager.redo();
+    if (!this.canRedo()) return;
+    this.flushPendingRemoteApply();
+    this.undoManager.redo();
   }
 
   /** Stop syncing and release the document. */
@@ -321,6 +334,11 @@ export class CollabDocSync {
   }): void {
     const result = this.assembler.push(REMOTE_ORIGIN, frame);
     if (result.status === "complete") {
+      if (this.synced && this.applyTimer && !this.pendingRemoteApply) {
+        clearTimeout(this.applyTimer);
+        this.applyTimer = null;
+        this.applyNow();
+      }
       try {
         this.crdt.Y.applyUpdate(this.project.doc, result.update, REMOTE_ORIGIN);
       } catch {

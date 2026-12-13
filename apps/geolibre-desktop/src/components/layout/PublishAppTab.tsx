@@ -116,7 +116,9 @@ export function PublishAppTab({
         setError(err instanceof Error ? err.message : String(err));
       }
     } finally {
-      setBusy(false);
+      if (previewSeqRef.current === seq) {
+        setBusy(false);
+      }
     }
   };
 

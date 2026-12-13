@@ -32,7 +32,11 @@ function memoryStorage(): DocStorage {
 interface Peer {
   id: string;
   sync: CollabDocSync;
-  store: { project: GeoLibreProject | null; applies: { initial: boolean }[] };
+  store: {
+    project: GeoLibreProject | null;
+    applies: { initial: boolean }[];
+    events: { initial: boolean; localHistoryOnly: boolean; names: string[] }[];
+  };
   canEdit: boolean;
   /** What the relay allows, which can briefly disagree with the client. */
   relayCanEdit: boolean;
@@ -93,27 +97,32 @@ class FakeRelay {
     });
   }
 
-  join(id: string, localProject: GeoLibreProject | null, canEdit = true): Peer {
+  join(id: string, localProject: GeoLibreProject | null, canEdit = true, applyDelayMs = 0): Peer {
     const peer = {
       id,
       canEdit,
       relayCanEdit: canEdit,
       online: true,
-      store: { project: localProject, applies: [] as { initial: boolean }[] },
+      store: {
+        project: localProject,
+        applies: [] as { initial: boolean }[],
+        events: [] as { initial: boolean; localHistoryOnly: boolean; names: string[] }[],
+      },
     } as Peer;
     peer.sync = new CollabDocSync(crdt, {
       send: (message) => {
         this.receive(peer, message);
         return peer.online;
       },
-      applyProject: (project, initial) => {
+      applyProject: (project, initial, localHistoryOnly = false) => {
         peer.store.project = project;
         peer.store.applies.push({ initial });
+        peer.store.events.push({ initial, localHistoryOnly, names: names(project) });
       },
       seedProject: async () => peer.store.project,
       canEdit: () => peer.canEdit,
       isHost: () => id === "host",
-      applyDelayMs: 0,
+      applyDelayMs,
     });
     this.peers.set(id, peer);
     peer.sync.start();
@@ -298,6 +307,36 @@ describe("CollabDocSync", () => {
     await settle();
     assert.deepEqual(names(guest.store.project), ["Roads", "Parcels"]);
     assert.deepEqual(names(host.store.project ?? host.sync.read()), ["Roads", "Parcels"]);
+  });
+
+  it("flushes pending peer updates before local undo so local undo is not reported as a peer diff", async () => {
+    const relay = new FakeRelay();
+    const host = relay.join("host", project(), true, 40);
+    await settle();
+    const guest = relay.join("guest", null);
+    await settle();
+
+    edit(host, (p) => rename(p, "roads", "Streets"));
+    await settle();
+    host.store.events.length = 0;
+
+    // Guest sends an update while host has a 40ms apply debounce window.
+    edit(guest, (p) => rename(p, "parcels", "Parcels (peer)"));
+    for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setImmediate(resolve));
+
+    // Host invokes undo before the remote apply timer fires.
+    assert.ok(host.sync.canUndo());
+    host.sync.undo();
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    await settle();
+
+    // Expect two distinct applies: first the peer change only (localHistoryOnly: false),
+    // then the local undo (localHistoryOnly: true).
+    assert.equal(host.store.events.length, 2);
+    assert.equal(host.store.events[0].localHistoryOnly, false);
+    assert.deepEqual(host.store.events[0].names, ["Streets", "Parcels (peer)"]);
+    assert.equal(host.store.events[1].localHistoryOnly, true);
+    assert.deepEqual(host.store.events[1].names, ["Roads", "Parcels (peer)"]);
   });
 });
 

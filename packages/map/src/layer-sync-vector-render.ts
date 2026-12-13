@@ -590,11 +590,12 @@ function applySymbolStackLayers(ctx: VectorRenderContext): void {
 
   const activeIds = new Set<string>();
   for (const pass of passes) {
+    const scaledPaint: Record<string, unknown> = { ...pass.paint };
     // Ensure lazy styleimagemissing generation is wired and register the pass's
     // own hatch factory even after reload when layer.style.fillPattern is none.
-    if (pass.type === "fill" && typeof pass.paint["fill-pattern"] === "string") {
+    if (pass.type === "fill" && typeof scaledPaint["fill-pattern"] === "string") {
       ensureGeneratedImageHandler(map);
-      const patId = pass.paint["fill-pattern"];
+      const patId = scaledPaint["fill-pattern"];
       const patMatch =
         /^geolibre-pattern-(hatch|cross-hatch|horizontal|vertical|dots)-([0-9a-fA-F]{3,8})$/.exec(
           patId,
@@ -606,12 +607,11 @@ function applySymbolStackLayers(ctx: VectorRenderContext): void {
           fillPattern: patMatch[1] as "hatch" | "cross-hatch" | "horizontal" | "vertical" | "dots",
           fillPatternColor: `#${lowerHex}`,
         });
-        pass.paint["fill-pattern"] = `geolibre-pattern-${patMatch[1]}-${lowerHex}`;
+        scaledPaint["fill-pattern"] = `geolibre-pattern-${patMatch[1]}-${lowerHex}`;
       } else {
         prepareFillPattern(layer.style);
       }
     }
-    const scaledPaint: Record<string, unknown> = { ...pass.paint };
     const opKey = pass.type === "fill" ? "fill-opacity" : "line-opacity";
     if (typeof scaledPaint[opKey] === "number") {
       scaledPaint[opKey] = Math.max(0, Math.min(1, scaledPaint[opKey] * opacity));

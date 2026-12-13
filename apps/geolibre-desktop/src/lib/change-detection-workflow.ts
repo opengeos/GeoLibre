@@ -323,11 +323,18 @@ export function rasterizeFeatureFieldToGrid(
       }
     }
     // Fallback for sub-cell or thin concave polygon parts whose interior misses
-    // all cell centers: stamp the cell containing an actual exterior vertex so
-    // the fallback cell is guaranteed to intersect the polygon part.
+    // all cell centers: stamp the cell containing the lexicographically smallest
+    // finite exterior vertex so the fallback is invariant to ring rotation and
+    // guaranteed to intersect the polygon part.
     if (!matchedAny) {
-      const anchor = rings[0]?.[0];
-      if (anchor && Number.isFinite(anchor[0]) && Number.isFinite(anchor[1])) {
+      let anchor: Position | undefined;
+      for (const pt of rings[0] ?? []) {
+        if (!Number.isFinite(pt[0]) || !Number.isFinite(pt[1])) continue;
+        if (!anchor || pt[0] < anchor[0] || (pt[0] === anchor[0] && pt[1] < anchor[1])) {
+          anchor = pt;
+        }
+      }
+      if (anchor) {
         writeCell(clampRow(anchor[1]) * width + clampCol(anchor[0]), val, seenByFeature);
       }
     }

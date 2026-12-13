@@ -191,6 +191,7 @@ const INTERACTIVE_VIEWER_RUNTIME_JS = `(function(){
       else if (t === "GeometryCollection") (geom.geometries || []).forEach(walk);
     };
     layers.forEach(function(l) {
+      if (l.visible === false) return;
       var fc = l.geojson;
       if (fc && Array.isArray(fc.features)) fc.features.forEach(function(f){ walk(f && f.geometry); });
     });
@@ -707,7 +708,7 @@ function renderParameterControl(p: AppParameter): string {
   return `<div class="gl-param"><span class="gl-param-label">${safeLabel}</span><input class="gl-input-inline" type="text" data-param-id="${safeId}"${valAttr} /><span class="gl-param-type">${safeType}</span></div>`;
 }
 
-/** Return non-vector layers in `project` that cannot be embedded offline in the SVG viewer. */
+/** Return layers in `project` without embedded GeoJSON vector data for the offline SVG viewer. */
 export function listOfflineUnsupportedLayers(
   project: GeoLibreProject,
 ): Array<{ id: string; name: string; type: string }> {
@@ -793,20 +794,22 @@ function renderStaticVectorSvgContent(project: GeoLibreProject): string {
       if (f?.geometry && "coordinates" in f.geometry) scanCoords(f.geometry.coordinates);
     }
   }
-  let centerLng = project.mapView.center[0] ?? 0;
-  let centerLat = project.mapView.center[1] ?? 20;
+  let cx = mercX(project.mapView.center[0] ?? 0);
+  let cy = mercY(project.mapView.center[1] ?? 20);
   let zoom = project.mapView.zoom ?? 2;
   if (Number.isFinite(minLng) && Number.isFinite(maxLng)) {
-    centerLng = (minLng + maxLng) / 2;
-    centerLat = (minLat + maxLat) / 2;
-    const dx = Math.max(0.0005, mercX(maxLng) - mercX(minLng));
-    const dy = Math.max(0.0005, mercY(minLat) - mercY(maxLat));
+    const minMx = mercX(minLng);
+    const maxMx = mercX(maxLng);
+    const minMy = mercY(maxLat);
+    const maxMy = mercY(minLat);
+    cx = (minMx + maxMx) / 2;
+    cy = (minMy + maxMy) / 2;
+    const dx = Math.max(0.0005, maxMx - minMx);
+    const dy = Math.max(0.0005, maxMy - minMy);
     const fitScale = Math.min(1.6 / dx, 1.6 / dy);
     zoom = Math.max(1, Math.min(16, Math.log2(fitScale)));
   }
   const scale = Math.pow(2, zoom) * Math.min(w, h) * 0.5;
-  const cx = mercX(centerLng);
-  const cy = mercY(centerLat);
   const proj = (pos: readonly number[]): [number, number] => [
     (mercX(pos[0]) - cx) * scale + w / 2,
     (mercY(pos[1]) - cy) * scale + h / 2,
@@ -947,7 +950,7 @@ export function buildStandaloneAppHtml(spec: PublishedAppSpec): string {
     (spec.showLegend || spec.allowLayerToggle) && spec.projectSnapshot.layers.length > 0;
   const unsupportedNoticeHtml =
     !safeShareUrl && unsupportedOfflineLayers.length > 0
-      ? `<p class="gl-offline-note">${escapeHtml(`${unsupportedOfflineLayers.length} non-vector layer(s) (${unsupportedOfflineLayers.map((l) => l.name).join(", ")}) require a hosted share URL and are not rendered offline.`)}</p>`
+      ? `<p class="gl-offline-note">${escapeHtml(`${unsupportedOfflineLayers.length} layer(s) without embedded vector data (${unsupportedOfflineLayers.map((l) => l.name).join(", ")}) require a hosted share URL and are not rendered offline.`)}</p>`
       : "";
   const legendHtml = showLayerPanel
     ? `<div class="${spec.showLegend ? "gl-legend" : "gl-layers"}" aria-label="${spec.showLegend ? "Map legend" : "Map layers"}"><div class="gl-section-label">${spec.showLegend ? "Legend" : "Layers"}</div><ul class="gl-layer-list">${layerControlsHtml}</ul>${unsupportedNoticeHtml}</div>`
