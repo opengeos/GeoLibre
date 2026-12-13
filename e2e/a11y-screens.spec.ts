@@ -137,7 +137,7 @@ test("Add Data drop zones on hover and drag-over", async ({ page }, testInfo) =>
       const box = await panel.boundingBox();
       if (!box) throw new Error(`.${panelClass} has no layout box`);
       await page.mouse.move(box.x + 4, box.y + 4);
-      expect(await dropZone.evaluate((el) => el.matches(":hover"))).toBe(false);
+      await expect.poll(() => dropZone.evaluate((el) => el.matches(":hover"))).toBe(false);
       const dataTransfer = await page.evaluateHandle(() => new DataTransfer());
       await dropZone.dispatchEvent("dragover", { dataTransfer });
       await expect(dropZone).toHaveClass(/(^|\s)dragover(\s|$)/);
