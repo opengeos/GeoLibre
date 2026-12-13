@@ -101,14 +101,18 @@ test("Add Data drop zones on hover and drag-over", async ({ page }, testInfo) =>
   // accent over a tint of that accent, which misses 4.5:1 in most themes, so
   // index.css keeps the label in the panel's text color. A maplibre-gl-vector
   // or maplibre-gl-raster bump that renames what it selects fails here (see
-  // "drop-zone hover colors" in docs/maintenance.md).
+  // "drop-zone hover colors" in docs/maintenance.md). It scans the default
+  // theme only, on purpose: the rules use the panel's text color in every
+  // theme, and losing either rule, or its drag-over selector, already fails
+  // the default theme's scans.
   test.setTimeout(240_000);
-  await waitForMap(page);
-  await waitForStyleLoaded(page);
   // An error thrown by a handler the drag reaches leaves the class and the
-  // scans intact, and no fixture collects uncaught errors, so collect them.
+  // scans intact, and no fixture collects uncaught errors, so collect them,
+  // from the first page load on.
   const pageErrors: string[] = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
+  await waitForMap(page);
+  await waitForStyleLoaded(page);
 
   for (const [item, panelClass, zoneClass] of [
     ["Vector layer", "geolibre-vector-panel", "vector-control-dropzone"],

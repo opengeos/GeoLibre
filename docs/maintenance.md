@@ -568,9 +568,11 @@ their icons. Re-check all three on a bump (the contract test compares
 
 On hover and drag-over, both packages color the drop zone's label with the
 accent over a 12% tint of that same accent, which misses WCAG AA's 4.5:1 in 8
-of GeoLibre's 10 theme and mode pairs. Two scoped rules in
+of GeoLibre's 10 theme and mode pairs (axe measures 4.36:1 for the default
+blue in light mode; violet in dark mode is about 2.1:1). Two scoped rules in
 `apps/geolibre-desktop/src/index.css` keep the label in the panel's text color
-(`--vc-text`, `--mlr-text`) instead. They select the panel
+(`--vc-text`, `--mlr-text`) instead, and the accent border and tint still show
+the state. They select the panel
 (`.vector-control-panel`, `.mlr-control-panel`, which GeoLibre also tags with
 `geolibre-vector-panel` and `geolibre-raster-panel`), the drop zone
 (`.vector-control-dropzone`, `.mlr-drop-zone`) and the `dragover` class each

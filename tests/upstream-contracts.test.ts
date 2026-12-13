@@ -558,7 +558,11 @@ describe("maplibre-gl-raster", () => {
   });
 
   it("still names the drop-zone classes and drag-over state index.css re-colors", () => {
-    assertDropZoneContract("maplibre-gl-raster", ["mlr-control-panel", "mlr-drop-zone"]);
+    assertDropZoneContract(
+      "maplibre-gl-raster",
+      ["mlr-control-panel", "mlr-drop-zone"],
+      "packages/plugins",
+    );
   });
 });
 
