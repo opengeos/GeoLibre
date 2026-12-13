@@ -9,9 +9,13 @@ it used and whether it warned.
 
 from __future__ import annotations
 
+import ast
 import io
 import json
+import math
+import os
 import urllib.error
+from pathlib import Path
 
 import pytest
 
@@ -254,6 +258,93 @@ def test_is_connected_without_a_relay_follows_the_kernel_kind(monkeypatch):
 
 
 # -- payloads ----------------------------------------------------------------
+
+
+def test_fit_bounds_unwraps_antimeridian_crossings(relay, displays):
+    host = notebook_client.HostMap()
+
+    host.fit_bounds([170, -10, -170, 10])
+    # Compare endpoints directly: float64 addition rounds this just above 180.
+    host.fit_bounds([180, 0, -179.99999999999997, 1])
+
+    messages = [json.loads(call.data) for call in relay.calls]
+    assert [message["params"]["bounds"] for message in messages] == [
+        [170.0, -10.0, 190.0, 10.0],
+        [180.0, 0.0, 180.00000000000003, 1.0],
+    ]
+
+
+@pytest.mark.parametrize(
+    ("bounds", "message"),
+    [
+        ([0, 1, 2], "contain"),
+        ([float("nan"), 0, 1, 1], "finite numbers"),
+        ([0, 0, float("inf"), 1], "finite numbers"),
+        ([0, 10, 1, 0], "south <= north"),
+        ([190, -10, -170, 10], "antimeridian"),
+        ([170, -10, -181, 10], "antimeridian"),
+        ([180, -10, -180, 10], "antimeridian"),
+    ],
+)
+def test_fit_bounds_rejects_invalid_bounds_before_sending(bounds, message, relay, displays):
+    with pytest.raises(ValueError, match=message):
+        notebook_client.HostMap().fit_bounds(bounds)
+
+    assert relay.calls == []
+
+
+_MAP_VIEW = Path(__file__).resolve().parents[3] / "python" / "src" / "geolibre" / "_map_view.py"
+
+
+def _package_validate_bounds():
+    """Load the ``geolibre`` package's ``validate_bounds`` without importing the package.
+
+    Returns:
+        The ``validate_bounds`` function compiled from ``_map_view.py``'s source.
+    """
+    if not _MAP_VIEW.is_file():
+        # CI always checks out python/, so a missing file there is a real error.
+        if os.environ.get("CI"):
+            pytest.fail(f"{_MAP_VIEW} is missing, so bounds parity is unverified")
+        pytest.skip("python/src/geolibre is not in this checkout")
+    tree = ast.parse(_MAP_VIEW.read_text(encoding="utf-8"))
+    func = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name == "validate_bounds"
+    )
+    module = ast.Module(body=[func], type_ignores=[])
+    namespace: dict[str, object] = {"math": math}
+    exec(compile(module, str(_MAP_VIEW), "exec"), namespace)  # noqa: S102 - repo source
+    return namespace["validate_bounds"]
+
+
+@pytest.mark.parametrize(
+    "bounds",
+    [
+        [0, 0, 1, 1],
+        [170, -10, -170, 10],
+        [180, 0, -179.99999999999997, 1],
+        [-180, -90, 180, 90],
+        [0, 1, 2],
+        [float("nan"), 0, 1, 1],
+        [0, 10, 1, 0],
+        [190, -10, -170, 10],
+        [170, -10, -181, 10],
+        [180, -10, -180, 10],
+    ],
+)
+def test_validate_bounds_matches_the_python_package(bounds):
+    """The standalone copy must agree with ``geolibre._map_view.validate_bounds``."""
+    package_validate = _package_validate_bounds()
+
+    def outcome(validate):
+        try:
+            return validate(bounds)
+        except ValueError as exc:
+            return ("ValueError", str(exc))
+
+    assert outcome(notebook_client._validate_bounds) == outcome(package_validate)
 
 
 def test_add_geojson_wraps_a_bare_geometry(relay, displays):
