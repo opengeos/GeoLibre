@@ -64,6 +64,7 @@ function missingData(layer: GeoLibreLayer): string | undefined {
   const source = layer.source as Record<string, unknown> | undefined;
   switch (layer.type) {
     case "geojson":
+    case "streaming":
       // Remote public and credentialed URLs are classified before this check.
       // Let desktop-local and plugin-owned layers keep their specific reasons.
       return layer.geojson ||
@@ -101,7 +102,7 @@ function isDesktopOnly(layer: GeoLibreLayer): boolean {
   if (layer.type === "mbtiles") return true;
   // An in-memory extract or local archive has no URL the preview can reach.
   if (layer.type === "pmtiles" && pmtilesArchiveUrl(layer) === null) return true;
-  if (layer.type === "geojson" && layer.geojson) return false;
+  if ((layer.type === "geojson" || layer.type === "streaming") && layer.geojson) return false;
   const source = layer.source as Record<string, unknown> | undefined;
   const urls = [
     layer.sourcePath,
@@ -117,7 +118,7 @@ function isDesktopOnly(layer: GeoLibreLayer): boolean {
 
 function isDeckOnlyGeoJson(layer: GeoLibreLayer): boolean {
   return (
-    layer.type === "geojson" &&
+    (layer.type === "geojson" || layer.type === "streaming") &&
     layer.style.elevation3dEnabled === true &&
     geojsonHasZCoordinates(layer.geojson)
   );

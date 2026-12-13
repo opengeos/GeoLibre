@@ -2123,3 +2123,38 @@ def test_safe_gdal_env_logs_warning_when_pyogrio_unavailable(
         with _datasets.safe_gdal_env():
             pass
     assert any("pyogrio" in rec.message for rec in caplog.records)
+
+
+def test_preview_style_mode_supports_streaming_layers() -> None:
+    from geolibre.mcp._helpers import _preview_style_mode
+
+    assert _preview_style_mode({"type": "streaming", "source": {}, "metadata": {}}) == "vector"
+
+
+@pytest.mark.skipif(not MCP_DOCS.is_file(), reason="the docs ship in the repo, not the package")
+def test_mcp_docs_document_all_file_and_preview_tools() -> None:
+    text = MCP_DOCS.read_text(encoding="utf-8")
+    for tool_name in (
+        "add_vector_file",
+        "diff_projects",
+        "inspect_dataset",
+        "fetch_map_resource",
+        "save_map_preview_state",
+        "apply_map_preview_style",
+    ):
+        assert f"`{tool_name}`" in text, f"docs/mcp.md missing tool `{tool_name}`"
+
+    # Tool annotations section must mention every app-only preview tool.
+    match = re.search(r"^## Tool annotations\n(.*?)(?=^### )", text, re.M | re.S)
+    assert match, "no '## Tool annotations' section in docs/mcp.md"
+    for preview_tool in (
+        "get_map_preview",
+        "approve_map_origin",
+        "fetch_map_resource",
+        "save_map_preview_state",
+        "apply_map_preview_style",
+        "close_map_preview",
+    ):
+        assert f"`{preview_tool}`" in match.group(1), (
+            f"docs/mcp.md Tool annotations section missing `{preview_tool}`"
+        )

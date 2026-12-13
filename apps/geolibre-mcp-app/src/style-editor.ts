@@ -31,6 +31,7 @@ const RASTER_ONLY_TYPES = new Set<GeoLibreLayer["type"]>([
 
 const VECTOR_STYLE_TYPES = new Set<GeoLibreLayer["type"]>([
   "geojson",
+  "streaming",
   "vector-tiles",
   "flatgeobuf",
   "geoparquet",

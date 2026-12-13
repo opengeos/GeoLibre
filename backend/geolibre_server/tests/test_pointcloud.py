@@ -255,3 +255,38 @@ def test_a_shared_payload_folder_is_not_trusted(
     folder = Path(pointcloud._payload_dir())
     assert folder != shared
     assert folder.stat().st_mode & 0o077 == 0
+
+
+def test_pointcloud_status_is_non_blocking_and_does_not_run_uv_install(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """GET /pointcloud/status must probe cheaply and never trigger a 600s uv pip install."""
+
+    def _boom_ensure():
+        raise AssertionError("_ensure_pointcloud_runtime must not be called from /status")
+
+    def _boom_subprocess(*_args, **_kwargs):
+        raise AssertionError("subprocess.run must not be called from /status")
+
+    monkeypatch.setattr(pointcloud, "_ensure_pointcloud_runtime", _boom_ensure)
+    monkeypatch.setattr(pointcloud.subprocess, "run", _boom_subprocess)
+
+    # 1) Existing runtime with laspy + lazrs installed -> available=True
+    monkeypatch.setenv("GEOLIBRE_CONVERSION_PYTHON", sys.executable)
+    monkeypatch.setattr(pointcloud, "_check_pointcloud_import", lambda _py: True)
+    ok = pointcloud.pointcloud_status()
+    assert ok["available"] is True
+    assert "laspy" in ok["message"].lower()
+
+    # 2) Existing runtime without laspy + lazrs -> must NOT invoke uv pip install
+    monkeypatch.setattr(pointcloud, "_check_pointcloud_import", lambda _py: False)
+    monkeypatch.delenv("GEOLIBRE_UV", raising=False)
+    monkeypatch.setattr("shutil.which", lambda _name: None)
+    monkeypatch.setattr(pointcloud, "_has_local_uv", lambda: False)
+    missing = pointcloud.pointcloud_status()
+    assert missing["available"] is False
+
+    # 3) Missing runtime / invalid configured python -> available=False cleanly
+    monkeypatch.setenv("GEOLIBRE_CONVERSION_PYTHON", str(tmp_path / "missing-python"))
+    bad = pointcloud.pointcloud_status()
+    assert bad["available"] is False

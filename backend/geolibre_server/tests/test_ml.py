@@ -442,3 +442,28 @@ def test_ml_reuses_pooled_async_and_sync_http_clients(monkeypatch):
     assert ("GET", ml._GET_TIMEOUT_SECS) in recorded_timeouts
     assert ("SYNC_GET", 2.5) in recorded_timeouts
     assert ("SYNC_GET", 4.0) in recorded_timeouts
+
+
+def test_forward_get_and_segment_map_missing_httpx_to_503(monkeypatch):
+    """Missing httpx raises HTTP 503 (not 500) in _forward_get and _forward_segment."""
+    from fastapi import HTTPException
+
+    def _no_httpx():
+        raise RuntimeBootstrapError("httpx is not installed")
+
+    monkeypatch.setattr(ml, "_require_httpx", _no_httpx)
+
+    with pytest.raises(HTTPException) as get_exc:
+        asyncio.run(ml._forward_get("/models"))
+    assert get_exc.value.status_code == 503
+    assert "httpx" in str(get_exc.value.detail)
+
+    class _FakeRequest:
+        headers: dict[str, str] = {}
+
+    before_in_flight = ml._segment_in_flight
+    with pytest.raises(HTTPException) as seg_exc:
+        asyncio.run(ml._forward_segment(_FakeRequest(), "/segment/text"))
+    assert seg_exc.value.status_code == 503
+    assert "httpx" in str(seg_exc.value.detail)
+    assert ml._segment_in_flight == before_in_flight

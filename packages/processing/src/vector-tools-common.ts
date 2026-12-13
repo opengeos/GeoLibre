@@ -311,7 +311,12 @@ export function overlay(
       const featureIndex = polyIndex.indices[k];
       const feature = getGeoArrowPolygonFeature(batch, featureIndex, false);
       if (!feature) continue;
-      const result = op(feature, overlayGeom);
+      let result: Feature<Polygon | MultiPolygon> | null = null;
+      try {
+        result = op(feature, overlayGeom);
+      } catch {
+        continue;
+      }
       if (result?.geometry) {
         result.properties = keepProperties ? getGeoArrowFeatureProperties(batch, featureIndex) : {};
         results.push(result);
@@ -328,7 +333,12 @@ export function overlay(
   }
   const results: Feature[] = [];
   for (const feature of inputPolys) {
-    const result = op(feature, overlayGeom);
+    let result: Feature<Polygon | MultiPolygon> | null = null;
+    try {
+      result = op(feature, overlayGeom);
+    } catch {
+      continue;
+    }
     if (result?.geometry) {
       result.properties = keepProperties ? (feature.properties ?? {}) : {};
       results.push(result);

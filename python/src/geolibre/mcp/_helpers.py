@@ -37,7 +37,7 @@ def _require_previewable(file: Path, project: dict[str, Any]) -> None:
 
 _PREVIEW_MAP_VIEW_KEYS = frozenset({"center", "zoom", "bearing", "pitch"})
 _PREVIEW_VECTOR_STYLE_TYPES = frozenset(
-    {"geojson", "vector-tiles", "flatgeobuf", "geoparquet", "duckdb-query"}
+    {"geojson", "streaming", "vector-tiles", "flatgeobuf", "geoparquet", "duckdb-query"}
 )
 _PREVIEW_RASTER_STYLE_TYPES = frozenset({"raster", "xyz", "wms", "wmts", "cog", "image"})
 _PREVIEW_VECTOR_ONLY_STYLE_KEYS = frozenset(

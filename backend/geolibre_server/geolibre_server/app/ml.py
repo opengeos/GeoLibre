@@ -478,7 +478,10 @@ async def ml_models():
 
 async def _forward_get(path: str):
     """Forward a GET request to the segmentation backend."""
-    httpx = _require_httpx()
+    try:
+        httpx = _require_httpx()
+    except RuntimeBootstrapError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     base = await _resolve_base()
     try:
         client = _get_async_client(httpx)
@@ -542,7 +545,10 @@ async def _forward_segment(request: Request, path: str) -> Response:
             )
         _segment_in_flight += 1
     try:
-        httpx = _require_httpx()
+        try:
+            httpx = _require_httpx()
+        except RuntimeBootstrapError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
         base = await _resolve_base()
         headers = {}
         content_type = request.headers.get("content-type")

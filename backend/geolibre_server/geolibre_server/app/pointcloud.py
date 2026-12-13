@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
 import subprocess
 import tempfile
 import time
@@ -30,6 +31,7 @@ from geolibre_server.workers import load_worker_source
 
 from .conversion import (
     _RUNTIME_SETUP_LOCK,
+    _managed_runtime_dir,
     _runtime_python,
     _start_job,
 )
@@ -37,7 +39,10 @@ from .fs_sandbox import validate_paths
 from .runtime import (
     RuntimeBootstrapError,
     _clean_env,
+    _is_valid_managed_uv,
+    _managed_uv_executable,
     _subprocess_startup_kwargs,
+    _venv_python,
     invalidate_import_probe_cache,
     probe_python_import,
 )
@@ -155,21 +160,74 @@ def _payload_dir() -> str:
     return str(folder)
 
 
+def _probe_existing_runtime_python() -> str | None:
+    """Return an already-present conversion runtime Python without bootstrapping one."""
+    configured = os.environ.get("GEOLIBRE_CONVERSION_PYTHON")
+    if configured:
+        resolved = str(Path(configured).expanduser())
+        if os.path.isfile(resolved) and os.access(resolved, os.X_OK):
+            return resolved
+        raise RuntimeBootstrapError(
+            f"Configured conversion Python is not executable: {configured}"
+        )
+    python = _venv_python(_managed_runtime_dir())
+    if python.is_file() and (os.name == "nt" or os.access(str(python), os.X_OK)):
+        return str(python)
+    return None
+
+
+def _has_local_uv() -> bool:
+    """Return whether a local uv executable exists without downloading one."""
+    configured = os.environ.get("GEOLIBRE_UV")
+    if configured:
+        resolved = str(Path(configured).expanduser())
+        if os.path.isfile(resolved) and os.access(resolved, os.X_OK):
+            return True
+        raise RuntimeBootstrapError(f"Configured uv executable is not valid: {configured}")
+    if shutil.which("uv"):
+        return True
+    return _is_valid_managed_uv(_managed_uv_executable())
+
+
 @router.get("/status")
 def pointcloud_status():
-    """Report whether labelled point cloud rewrites are available."""
+    """Report whether labelled point cloud rewrites are available without blocking on installs."""
     try:
-        _ensure_pointcloud_runtime()
-        return {"available": True, "message": "Point cloud runtime (laspy + lazrs) is available."}
+        python = _probe_existing_runtime_python()
+        if python is not None and _check_pointcloud_import(python):
+            return {
+                "available": True,
+                "installed": True,
+                "message": "Point cloud runtime (laspy + lazrs) is available.",
+            }
+        if _has_local_uv():
+            return {
+                "available": True,
+                "installed": False,
+                "message": (
+                    "Point cloud runtime (laspy + lazrs) is not installed yet and will be "
+                    "installed on first use."
+                ),
+            }
+        return {
+            "available": False,
+            "installed": False,
+            "message": "Point cloud runtime (laspy + lazrs) is not installed.",
+        }
     except RuntimeBootstrapError as exc:
         logger.warning("Point cloud runtime unavailable: %s", exc)
         return {
             "available": False,
+            "installed": False,
             "message": "Point cloud runtime is unavailable. Check the sidecar logs.",
         }
     except Exception:
         logger.exception("Unexpected error while checking the point cloud runtime")
-        return {"available": False, "message": "Point cloud runtime status check failed."}
+        return {
+            "available": False,
+            "installed": False,
+            "message": "Point cloud runtime status check failed.",
+        }
 
 
 @router.post("/apply-labels")

@@ -51,7 +51,12 @@ export function supportsExtrusionControls(layer: {
   source: Record<string, unknown>;
   metadata: Record<string, unknown>;
 }): boolean {
-  if (layer.type === "geojson" || layer.type === "vector-tiles" || layer.type === "mbtiles") {
+  if (
+    layer.type === "geojson" ||
+    layer.type === "streaming" ||
+    layer.type === "vector-tiles" ||
+    layer.type === "mbtiles"
+  ) {
     return true;
   }
 
@@ -94,7 +99,7 @@ export function isPointOnlyGeoJsonLayer(layer: {
   type: LayerType;
   geojson?: { features?: Array<{ geometry?: { type?: string } | null }> };
 }): boolean {
-  if (layer.type !== "geojson") return false;
+  if (layer.type !== "geojson" && layer.type !== "streaming") return false;
   const features = layer.geojson?.features ?? [];
   if (features.length === 0) return false;
   return features.every((feature) => {
@@ -116,7 +121,7 @@ export function supportsPointRendererFor(layer: GeoLibreLayer, pointOnly: boolea
   if (hasExternalDeckLayer(layer)) return false;
   if (!hasExternalNativeLayers(layer)) return pointOnly;
   return (
-    layer.type === "geojson" &&
+    (layer.type === "geojson" || layer.type === "streaming") &&
     layer.metadata.sourceKind === "maplibre-gl-vector" &&
     layer.metadata.geometryType === "point"
   );

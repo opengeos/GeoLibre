@@ -279,6 +279,7 @@ export function StylePanel({
     !isPluginPaintedLayer &&
     !isServiceStyledLayer &&
     (layer.type === "geojson" ||
+      layer.type === "streaming" ||
       layer.type === "vector-tiles" ||
       layer.type === "mbtiles" ||
       hasExternalNativeLayers(layer) ||
@@ -293,7 +294,8 @@ export function StylePanel({
   const hasRasterPaintControls =
     !isPluginPaintedLayer &&
     (isRasterPaintLayer(layer.type) || isRasterTileLayer || isDeckRasterLayer);
-  const hasTextMarkerControls = layer.type === "geojson" && hasTextMarkerFeatures(layer);
+  const hasTextMarkerControls =
+    (layer.type === "geojson" || layer.type === "streaming") && hasTextMarkerFeatures(layer);
   // Quick filters compile to the per-feature MapLibre filter layer sync already
   // applies, so they are offered exactly where that filter reaches: the layer
   // types `withFeatureFilters` covers, plus any layer whose control registered
@@ -312,6 +314,7 @@ export function StylePanel({
     !hasExternalDeckLayer(layer) &&
     !isNativeDocumentScene &&
     (layer.type === "geojson" ||
+      layer.type === "streaming" ||
       layer.type === "vector-tiles" ||
       layer.type === "mbtiles" ||
       hasExternalNativeLayers(layer));

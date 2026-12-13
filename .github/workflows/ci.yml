@@ -153,10 +153,12 @@ jobs:
 
       - name: Type check (tsc -b, no Vite build)
         # The app imports @geolibre/embed through its built dist/ types, which
-        # the desktop workspace's prebuild normally produces.
+        # the desktop workspace's prebuild normally produces. Also type-check
+        # the standalone MCP App workspace.
         run: |
           npm run build -w @geolibre/embed
           npx tsc -b apps/geolibre-desktop --noEmit
+          npx tsc -p apps/geolibre-mcp-app --noEmit
 
       # tsx runs the tests without checking their types; this does, against a
       # committed error-count baseline (`--max-errors` in the root package.json)
@@ -318,6 +320,9 @@ jobs:
         run: npm run ci:frontend
         env:
           VITE_GEE_OAUTH_CLIENT_ID: ${{ secrets.VITE_GEE_OAUTH_CLIENT_ID }}
+
+      - name: Build MCP App bundle
+        run: npm run build:mcp-app
 
       # Per-asset raw/gzip sizes and the boot set against its budgets (see
       # "Boot bundle budget" in docs/maintenance.md). Runs whenever the build

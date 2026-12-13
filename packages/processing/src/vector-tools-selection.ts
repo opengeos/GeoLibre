@@ -1,7 +1,10 @@
 // Selection vector tools: select by value, select by location and random extract.
 
+import bbox from "@turf/bbox";
 import { featureCollection } from "@turf/helpers";
 import type { Feature } from "geojson";
+import { horizontalBbox } from "@geolibre/core/worker-safe";
+import { StaticRTree } from "./spatial-index";
 import type { ProcessingAlgorithm } from "./types";
 import {
   MAX_CLIENT_PAIRS,
@@ -200,20 +203,73 @@ export function matchFeaturesByLocation(
   // In the false branch TS narrows `predicate` to SpatialPredicate, so this is
   // checked — no cast — and would error if the "disjoint" guard were removed.
   const test: SpatialPredicate = predicate === "disjoint" ? "intersects" : predicate;
+  const safeBounds = (f: Feature): [number, number, number, number] | null => {
+    try {
+      const b = horizontalBbox(bbox(f, { recompute: true }));
+      return b && b.every(Number.isFinite) ? b : null;
+    } catch {
+      return null;
+    }
+  };
+
+  let filterTree: StaticRTree | null = null;
+  const unindexedFilters: Feature[] = [];
+  if (evaluableFilters.length > 0) {
+    const filterBoxes = evaluableFilters.map(safeBounds);
+    let indexedCount = 0;
+    for (let i = 0; i < filterBoxes.length; i += 1) {
+      if (filterBoxes[i]) indexedCount += 1;
+      else unindexedFilters.push(evaluableFilters[i]);
+    }
+    if (indexedCount > 0) {
+      filterTree = new StaticRTree(indexedCount);
+      for (let i = 0; i < filterBoxes.length; i += 1) {
+        const box = filterBoxes[i];
+        if (box) filterTree.add(box[0], box[1], box[2], box[3], i);
+      }
+      filterTree.finish();
+    }
+  }
+
   let unevaluableDropped = 0;
   const matches = inputFeatures.map((f) => {
     if (!f.geometry) return false;
+    if (evaluableFilters.length === 0) return predicate === "disjoint";
+    const inputBox = safeBounds(f);
     let matchesAny = false;
     let unevaluable = false;
-    for (const g of evaluableFilters) {
+    const testCandidate = (g: Feature): boolean => {
       try {
         if (rawPredicate(f, g, test)) {
           matchesAny = true;
-          break;
+          return true;
         }
       } catch {
         // Turf can't evaluate this pair (e.g. a GeometryCollection).
         unevaluable = true;
+      }
+      return false;
+    };
+    if (inputBox) {
+      if (filterTree) {
+        const candidateIndices = filterTree.search(
+          inputBox[0],
+          inputBox[1],
+          inputBox[2],
+          inputBox[3],
+        );
+        for (const idx of candidateIndices) {
+          if (testCandidate(evaluableFilters[idx])) break;
+        }
+      }
+      if (!matchesAny && unindexedFilters.length > 0) {
+        for (const g of unindexedFilters) {
+          if (testCandidate(g)) break;
+        }
+      }
+    } else {
+      for (const g of evaluableFilters) {
+        if (testCandidate(g)) break;
       }
     }
     // For positive predicates an unevaluable pair is just a non-match. For the

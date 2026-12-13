@@ -9,6 +9,7 @@ import {
   type GeoLibreLayer,
 } from "@geolibre/core";
 import { getLayerBounds } from "../packages/map/src/geojson-loader";
+import { unwrapAntimeridianRing } from "../packages/processing/src/antimeridian";
 
 // GeoLibre#3469: zoom to layer on a layer with parts on both sides of the
 // antimeridian framed the whole globe, because the extent was a plain min/max.
@@ -206,5 +207,27 @@ describe("toRfc7946Bbox", () => {
 describe("getLayerBounds across the antimeridian (#3469)", () => {
   it("frames the layer rather than the whole globe", () => {
     assert.deepEqual(getLayerBounds(layerWith(US_LIKE)), [172, 44, 291, 70]);
+  });
+});
+
+describe("unwrapAntimeridianRing O(1) and non-finite guards", () => {
+  it("unwraps huge longitudes in O(1) and guards non-finite coordinates without hanging", () => {
+    const huge = unwrapAntimeridianRing([
+      [179, 10],
+      [-179 + 360 * 1_000_000_000, 10],
+      [179, 10],
+    ]);
+    assert.equal(huge.length, 3);
+    assert.ok(Math.abs(huge[1][0] - 181) < 1e-6);
+
+    const nonFinite = unwrapAntimeridianRing([
+      [0, 0],
+      [Number.POSITIVE_INFINITY, 1],
+      [Number.NaN, 2],
+      [10, 3],
+    ]);
+    assert.equal(nonFinite.length, 4);
+    assert.equal(nonFinite[1][0], Number.POSITIVE_INFINITY);
+    assert.ok(Number.isNaN(nonFinite[2][0]));
   });
 });
