@@ -989,6 +989,10 @@ pub(crate) struct TempExportRegistry {
     ttl: Duration,
     entries: Arc<Mutex<HashMap<String, Arc<TempExportEntry>>>>,
     reaper_running: Arc<AtomicBool>,
+    /// Serializes reaper startup so concurrent registrations wait for thread
+    /// creation to succeed (or retry if it fails) rather than returning early.
+    #[cfg_attr(not(feature = "native-duckdb"), allow(dead_code))]
+    reaper_start_lock: Mutex<()>,
 }
 
 impl Default for TempExportRegistry {
@@ -1004,6 +1008,7 @@ impl TempExportRegistry {
             ttl,
             entries: Arc::new(Mutex::new(HashMap::new())),
             reaper_running: Arc::new(AtomicBool::new(false)),
+            reaper_start_lock: Mutex::new(()),
         }
     }
 
@@ -1024,13 +1029,14 @@ impl TempExportRegistry {
 
     #[cfg_attr(not(feature = "native-duckdb"), allow(dead_code))]
     fn ensure_reaper_running(&self) -> Result<(), String> {
-        if self
-            .reaper_running
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_err()
-        {
+        let _start_guard = self
+            .reaper_start_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if self.reaper_running.load(Ordering::SeqCst) {
             return Ok(());
         }
+        self.reaper_running.store(true, Ordering::SeqCst);
         let entries_weak = Arc::downgrade(&self.entries);
         let running_weak = Arc::downgrade(&self.reaper_running);
         let sleep_step = self

@@ -447,27 +447,55 @@ export function DesktopShell({
   useMapControlLabels(mapControllerRef, mapReadyGeneration, t);
 
   // Actively interrupt stale in-flight Rust `local-vector://` SQLite/DuckDB
-  // tile queries on `movestart` and throttled `move` events while any native
-  // local vector tile layer is loaded.
+  // tile queries on `movestart`/`zoomstart` while any native local vector tile
+  // layer is loaded, and repair any still-visible source that received an HTTP
+  // 408 cancellation once movement settles (`moveend`).
   useEffect(() => {
     if (!isTauri()) return;
     const map = mapControllerRef.current?.getMap();
     if (!map) return;
-    let lastCancelledAt = 0;
-    const triggerCancel = (throttled: boolean) => {
+    const cancelledSources = new Set<string>();
+    const onCancelMove = () => {
       if (!hasNativeLocalVectorLayers(useAppStore.getState().layers)) return;
-      const now = performance.now();
-      if (throttled && now - lastCancelledAt < 120) return;
-      lastCancelledAt = now;
       void cancelLocalVectorTiles().catch(() => {});
     };
-    const onMoveStart = () => triggerCancel(false);
-    const onMove = () => triggerCancel(true);
-    map.on("movestart", onMoveStart);
-    map.on("move", onMove);
+    const onError = (event: { sourceId?: string; error?: { status?: number } }) => {
+      if (event.sourceId && event.error?.status === 408) {
+        cancelledSources.add(event.sourceId);
+      }
+    };
+    const onMoveEnd = () => {
+      if (cancelledSources.size === 0) return;
+      const toRecover = [...cancelledSources];
+      cancelledSources.clear();
+      for (const sourceId of toRecover) {
+        const source = map.getSource(sourceId) as
+          | { tiles?: string[]; setTiles?: (tiles: string[]) => void }
+          | undefined;
+        if (
+          source &&
+          typeof source.setTiles === "function" &&
+          Array.isArray(source.tiles) &&
+          source.tiles.some(
+            (url) =>
+              typeof url === "string" &&
+              (url.startsWith("local-vector://") ||
+                url.startsWith("http://local-vector.localhost/")),
+          )
+        ) {
+          source.setTiles([...source.tiles]);
+        }
+      }
+    };
+    map.on("movestart", onCancelMove);
+    map.on("zoomstart", onCancelMove);
+    map.on("error", onError);
+    map.on("moveend", onMoveEnd);
     return () => {
-      map.off("movestart", onMoveStart);
-      map.off("move", onMove);
+      map.off("movestart", onCancelMove);
+      map.off("zoomstart", onCancelMove);
+      map.off("error", onError);
+      map.off("moveend", onMoveEnd);
     };
   }, [mapReadyGeneration]);
 
