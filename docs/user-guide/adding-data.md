@@ -2,7 +2,7 @@
 
 The **Add Data** menu is the main way to bring layers into GeoLibre. It groups sources into Files, Web services, Cloud formats, 3D layers, and Databases. You can also drag files straight onto the map.
 
-**Add Data → Quick add or paste URL…** searches every data source by name, or detects a pasted URL's format and offers the dialog or panel that loads it. A dialog or panel it can't fill in, such as LiDAR, 3D Tiles, glTF, or OSM PBF, opens empty with the URL copied to the clipboard to paste there. The copy is the whole URL, so an API key or token in it is copied too, and it stays on the clipboard after the dialog closes.
+**Add Data → Quick add or paste URL…** searches every data source by name, or detects a pasted URL's format and offers the dialog or panel that loads it. A dialog or panel it can't fill in, such as LiDAR, 3D Tiles, glTF, or OSM PBF, opens empty with the URL copied to the clipboard to paste there. The copy is the whole URL, so an API key or token in it, such as a Google Maps `key=`, is copied too, and it stays on the clipboard after the dialog closes. The clipboard is outside the [credential redaction](../project-format.md#credential-redaction) that keeps such keys out of shared and exported projects.
 
 For a consolidated list of file formats, service protocols, and platform limitations, see [Supported Data Formats](../data-formats.md).
 
