@@ -165,7 +165,7 @@ export interface NativeVectorStreamDescriptor {
   urlPath: string;
   byteLength: number;
   contentType: string;
-  format: "flatgeobuf" | "geojson";
+  format: "flatgeobuf";
   expiresInMs: number;
 }
 
@@ -256,7 +256,7 @@ export async function exportNativeVectorFileStream(
     layer?: string;
     overrideSourceCrs?: string;
     bbox?: [number, number, number, number];
-    format?: "flatgeobuf" | "geojson";
+    format?: "flatgeobuf";
     platform?: NativeMediaPlatform;
   },
 ): Promise<NativeVectorStreamHandle> {
@@ -271,8 +271,7 @@ export async function exportNativeVectorFileStream(
       ...(options?.format ? { format: options.format } : {}),
     },
   );
-  const filename = descriptor.format === "geojson" ? "export.geojson" : "export.fgb";
-  const url = nativeLocalMediaExportUrl(descriptor.token, filename, options?.platform);
+  const url = nativeLocalMediaExportUrl(descriptor.token, "export.fgb", options?.platform);
   let released = false;
   return {
     ...descriptor,

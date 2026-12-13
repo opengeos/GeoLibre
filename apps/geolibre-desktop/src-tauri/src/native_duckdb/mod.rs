@@ -13,9 +13,8 @@ mod tiles;
 use std::path::Path;
 
 use export::{
-    count_native_vector_file_features_blocking, create_private_export_dir,
-    export_native_flatgeobuf_to_private_temp_file, load_native_vector_file_binary_blocking,
-    load_native_vector_file_blocking,
+    count_native_vector_file_features_blocking, export_native_flatgeobuf_to_private_temp_file,
+    load_native_vector_file_binary_blocking, load_native_vector_file_blocking,
 };
 use schema::is_parquet_extension;
 use tauri::Manager;
@@ -177,59 +176,30 @@ pub async fn export_native_vector_file_stream(
     format: Option<String>,
 ) -> Result<NativeVectorStreamDescriptor, String> {
     let binary_format = NativeBinaryFormat::parse(format.as_deref())?;
+    if binary_format != NativeBinaryFormat::FlatGeobuf {
+        return Err(
+            "Streaming export over local-media:// supports FlatGeobuf only; use load_native_vector_file_binary for GeoJSON."
+                .to_string(),
+        );
+    }
     tauri::async_runtime::spawn_blocking(move || {
         let options = native_options_with_bbox(path, layer, override_source_crs, bbox)?;
         let pools = app.state::<crate::local_media_protocol::LocalMediaPools>();
-        match binary_format {
-            NativeBinaryFormat::FlatGeobuf => {
-                let exported = export_native_flatgeobuf_to_private_temp_file(options)?;
-                let registered = pools.temp_exports.register_temp_export(
-                    exported.temp_dir,
-                    &exported.file_path,
-                    "application/flatgeobuf",
-                    true,
-                )?;
-                Ok(NativeVectorStreamDescriptor {
-                    url_path: format!("/export/{}/export.fgb", registered.token),
-                    token: registered.token,
-                    byte_length: registered.byte_length,
-                    content_type: registered.content_type.to_string(),
-                    format: "flatgeobuf".to_string(),
-                    expires_in_ms: registered.expires_in_ms,
-                })
-            }
-            NativeBinaryFormat::GeoJson => {
-                let fc = load_native_vector_file_blocking(options)?;
-                let bytes = serde_json::to_vec(&fc)
-                    .map_err(|error| format!("Could not serialize GeoJSON bytes: {error}"))?;
-                if bytes.len() as u64 > crate::local_files::MAX_LOCAL_VECTOR_FILE_BYTES {
-                    return Err(format!(
-                        "Exported GeoJSON output exceeds the {}-byte size limit",
-                        crate::local_files::MAX_LOCAL_VECTOR_FILE_BYTES
-                    ));
-                }
-                let temp_dir = create_private_export_dir()?;
-                let file_path = temp_dir.join("export.geojson");
-                if let Err(error) = std::fs::write(&file_path, &bytes) {
-                    let _ = std::fs::remove_dir_all(&temp_dir);
-                    return Err(format!("Could not write temporary GeoJSON export: {error}"));
-                }
-                let registered = pools.temp_exports.register_temp_export(
-                    temp_dir,
-                    &file_path,
-                    "application/geo+json",
-                    true,
-                )?;
-                Ok(NativeVectorStreamDescriptor {
-                    url_path: format!("/export/{}/export.geojson", registered.token),
-                    token: registered.token,
-                    byte_length: registered.byte_length,
-                    content_type: registered.content_type.to_string(),
-                    format: "geojson".to_string(),
-                    expires_in_ms: registered.expires_in_ms,
-                })
-            }
-        }
+        let exported = export_native_flatgeobuf_to_private_temp_file(options)?;
+        let registered = pools.temp_exports.register_temp_export(
+            exported.temp_dir,
+            &exported.file_path,
+            "application/flatgeobuf",
+            true,
+        )?;
+        Ok(NativeVectorStreamDescriptor {
+            url_path: format!("/export/{}/export.fgb", registered.token),
+            token: registered.token,
+            byte_length: registered.byte_length,
+            content_type: registered.content_type.to_string(),
+            format: "flatgeobuf".to_string(),
+            expires_in_ms: registered.expires_in_ms,
+        })
     })
     .await
     .map_err(|error| format!("Native DuckDB stream export task failed: {error}"))?

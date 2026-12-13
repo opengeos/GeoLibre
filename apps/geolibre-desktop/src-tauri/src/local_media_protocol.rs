@@ -2776,27 +2776,27 @@ mod tests {
         // 5. Active Range reads renew the idle TTL past the initial deadline,
         //    and the background reaper deletes abandoned dirs without any further call.
         let short_registry =
-            TempExportRegistry::with_capacity_and_ttl(4, Duration::from_millis(60));
+            TempExportRegistry::with_capacity_and_ttl(4, Duration::from_millis(300));
         let (dir_ttl, file_ttl) = make_temp_file("ttl", b"expiring-fgb");
         let reg_ttl = short_registry
             .register_temp_export(dir_ttl.clone(), &file_ttl, "application/flatgeobuf", true)
             .unwrap();
         assert!(dir_ttl.exists());
-        // Renew twice across >60ms total elapsed time to verify active range progress stays alive.
-        std::thread::sleep(Duration::from_millis(35));
-        assert!(short_registry
-            .read_range(&reg_ttl.token, Some("bytes=0-3"))
-            .is_ok());
-        std::thread::sleep(Duration::from_millis(35));
-        assert!(short_registry
-            .read_range(&reg_ttl.token, Some("bytes=4-7"))
-            .is_ok());
+        // Renew three times across >300ms total elapsed time (with generous
+        // 100ms/300ms margins against loaded CI runners) to prove active range
+        // progress keeps the token alive past the initial TTL.
+        for _ in 0..3 {
+            std::thread::sleep(Duration::from_millis(120));
+            assert!(short_registry
+                .read_range(&reg_ttl.token, Some("bytes=0-3"))
+                .is_ok());
+        }
 
         // Now go idle and verify the background reaper itself deletes `dir_ttl`
         // BEFORE making any further registry call.
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + Duration::from_secs(3);
         while dir_ttl.exists() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(15));
+            std::thread::sleep(Duration::from_millis(20));
         }
         assert!(
             !dir_ttl.exists(),

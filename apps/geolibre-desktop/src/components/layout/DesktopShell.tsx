@@ -447,20 +447,27 @@ export function DesktopShell({
   useMapControlLabels(mapControllerRef, mapReadyGeneration, t);
 
   // Actively interrupt stale in-flight Rust `local-vector://` SQLite/DuckDB
-  // tile queries whenever the map viewport begins moving while any native
+  // tile queries on `movestart` and throttled `move` events while any native
   // local vector tile layer is loaded.
   useEffect(() => {
     if (!isTauri()) return;
     const map = mapControllerRef.current?.getMap();
     if (!map) return;
-    const onMoveStart = () => {
-      if (hasNativeLocalVectorLayers(useAppStore.getState().layers)) {
-        void cancelLocalVectorTiles().catch(() => {});
-      }
+    let lastCancelledAt = 0;
+    const triggerCancel = (throttled: boolean) => {
+      if (!hasNativeLocalVectorLayers(useAppStore.getState().layers)) return;
+      const now = performance.now();
+      if (throttled && now - lastCancelledAt < 120) return;
+      lastCancelledAt = now;
+      void cancelLocalVectorTiles().catch(() => {});
     };
+    const onMoveStart = () => triggerCancel(false);
+    const onMove = () => triggerCancel(true);
     map.on("movestart", onMoveStart);
+    map.on("move", onMove);
     return () => {
       map.off("movestart", onMoveStart);
+      map.off("move", onMove);
     };
   }, [mapReadyGeneration]);
 

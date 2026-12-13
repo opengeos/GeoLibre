@@ -179,9 +179,16 @@ impl PooledGpkg {
             }
         }
 
-        let info = resolve_gpkg_layer(conn, requested)?;
+        let mut info = resolve_gpkg_layer(conn, requested)?;
         let (prop_cols, pk_col) = list_gpkg_schema(conn, &info.table_name, &info.geom_column)?;
         let rtree_table = gpkg_rtree_table(conn, &info.table_name, &info.geom_column);
+        if info.bounds.is_none() {
+            // Cache derived R-tree bounds once per opened file identity so
+            // repeated metadata requests never rescan the R-tree.
+            info.bounds = rtree_table
+                .as_deref()
+                .and_then(|rtree| read_gpkg_rtree_bounds(conn, rtree));
+        }
         let tile_query_sql =
             build_gpkg_tile_sql(&info, &prop_cols, pk_col.as_deref(), rtree_table.as_deref());
         let cached = CachedGpkgLayer {
@@ -281,52 +288,16 @@ impl GpkgConnectionPool {
         let feature_count = pooled
             .cached_feature_count(conn, &layer.info.table_name)
             .map_err(GpkgFastPathError::Failed)?;
-        let bounds = match layer.info.bounds {
-            Some(b) => Some(b),
-            None if feature_count > 0 => {
-                // If `gpkg_contents` omitted the layer extent, derive bounds from
-                // the R-tree index in SQLite when present; otherwise fall back to
-                // DuckDB metadata under `native-duckdb` so non-empty layers do not
-                // lose computed bounds.
-                let rtree_bounds = layer.rtree_table.as_deref().and_then(|rtree| {
-                    let sql = format!(
-                        "SELECT MIN(minx), MIN(miny), MAX(maxx), MAX(maxy) FROM {}",
-                        quote_sqlite_ident(rtree)
-                    );
-                    conn.query_row(&sql, [], |row| {
-                        let min_x: Option<f64> = row.get(0)?;
-                        let min_y: Option<f64> = row.get(1)?;
-                        let max_x: Option<f64> = row.get(2)?;
-                        let max_y: Option<f64> = row.get(3)?;
-                        Ok(match (min_x, min_y, max_x, max_y) {
-                            (Some(w), Some(s), Some(e), Some(n))
-                                if w.is_finite()
-                                    && s.is_finite()
-                                    && e.is_finite()
-                                    && n.is_finite() =>
-                            {
-                                Some([w, s, e, n])
-                            }
-                            _ => None,
-                        })
-                    })
-                    .ok()
-                    .flatten()
-                });
-                #[cfg(feature = "native-duckdb")]
-                if rtree_bounds.is_none() {
-                    return Err(GpkgFastPathError::FallbackToDuckDb(format!(
-                        "GeoPackage layer \"{}\" has no gpkg_contents extent or R-tree bounds; computing bounds via DuckDB.",
-                        layer.info.table_name
-                    )));
-                }
-                rtree_bounds
-            }
-            None => None,
-        };
+        #[cfg(feature = "native-duckdb")]
+        if feature_count > 0 && layer.info.bounds.is_none() {
+            return Err(GpkgFastPathError::FallbackToDuckDb(format!(
+                "GeoPackage layer \"{}\" has no gpkg_contents extent or R-tree bounds; computing bounds via DuckDB.",
+                layer.info.table_name
+            )));
+        }
         Ok(NativeVectorTileMetadata {
             layer_name: layer.info.table_name,
-            bounds,
+            bounds: layer.info.bounds,
             feature_count,
             geometry_type: layer.info.geometry_type,
             fields: layer.prop_cols,
@@ -748,6 +719,29 @@ pub(super) fn gpkg_rtree_table(
     )
     .ok()
     .map(|_| rtree_name)
+}
+
+pub(super) fn read_gpkg_rtree_bounds(conn: &Connection, rtree_table: &str) -> Option<[f64; 4]> {
+    let sql = format!(
+        "SELECT MIN(minx), MIN(miny), MAX(maxx), MAX(maxy) FROM {}",
+        quote_sqlite_ident(rtree_table)
+    );
+    conn.query_row(&sql, [], |row| {
+        let min_x: Option<f64> = row.get(0)?;
+        let min_y: Option<f64> = row.get(1)?;
+        let max_x: Option<f64> = row.get(2)?;
+        let max_y: Option<f64> = row.get(3)?;
+        Ok(match (min_x, min_y, max_x, max_y) {
+            (Some(w), Some(s), Some(e), Some(n))
+                if w.is_finite() && s.is_finite() && e.is_finite() && n.is_finite() =>
+            {
+                Some([w, s, e, n])
+            }
+            _ => None,
+        })
+    })
+    .ok()
+    .flatten()
 }
 
 pub(super) fn build_gpkg_tile_sql(
