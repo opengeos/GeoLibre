@@ -71,6 +71,11 @@ export function RemoteCursorsOverlay({
       if (!participantIds.has(id)) {
         removeParticipantOverlay(overlays);
         overlaysRef.current.delete(id);
+        if (Object.prototype.hasOwnProperty.call(trailsRef.current, id)) {
+          const nextTrails: Record<string, CursorTrailMap[string]> = { ...trailsRef.current };
+          delete nextTrails[id];
+          trailsRef.current = nextTrails;
+        }
       }
     }
 
@@ -78,10 +83,24 @@ export function RemoteCursorsOverlay({
       const overlays = overlaysRef.current.get(id) ?? {};
       overlays.color = participant.color;
       if (participant.cursor) {
-        trailsRef.current = appendCursorTrailPoint(trailsRef.current, id, participant.cursor, now, {
-          maxPoints: TRAIL_MAX_POINTS,
-          maxAgeMs: TRAIL_MAX_AGE_MS,
-        });
+        const existingTrail = trailsRef.current[id];
+        const lastPoint = existingTrail?.[existingTrail.length - 1];
+        const cursorMoved =
+          !lastPoint ||
+          lastPoint.lng !== participant.cursor.lng ||
+          lastPoint.lat !== participant.cursor.lat;
+        if (cursorMoved) {
+          trailsRef.current = appendCursorTrailPoint(
+            trailsRef.current,
+            id,
+            participant.cursor,
+            now,
+            {
+              maxPoints: TRAIL_MAX_POINTS,
+              maxAgeMs: TRAIL_MAX_AGE_MS,
+            },
+          );
+        }
         if (overlays.cursor) {
           if (overlays.cursorElement) updateCursorElement(overlays.cursorElement, participant);
           overlays.cursor.setCoordinate([participant.cursor.lng, participant.cursor.lat]);
@@ -154,8 +173,13 @@ function syncTrailDots(
   now: number,
 ): void {
   const rendered = renderCursorTrail(trails, clientId, now, { maxAgeMs: TRAIL_MAX_AGE_MS });
-  // Drop the newest point when a live cursor head already sits on top of it.
-  const trailPoints = rendered.length > 1 ? rendered.slice(0, -1) : [];
+  // Drop the newest point only when a live cursor head already sits on top of it;
+  // when the peer cursor leaves the map, keep all unexpired trail points visible.
+  const trailPoints = overlays.cursor
+    ? rendered.length > 1
+      ? rendered.slice(0, -1)
+      : []
+    : rendered;
   const existing = overlays.trailDots ?? [];
 
   while (existing.length > trailPoints.length) {

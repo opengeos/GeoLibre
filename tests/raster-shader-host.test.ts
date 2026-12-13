@@ -17,6 +17,7 @@ import {
 import {
   cogRenderOptions,
   cogRenderSignature,
+  isValidPersistedShaderSpec,
   referencedBandsForShaderSpec,
   renderCogTileWithShader,
   resolveCogShaderSpec,
@@ -477,14 +478,29 @@ describe("RasterShaderRuntimeHost", () => {
     );
     assert.ok(res);
     assert.equal(seenCalls.length, 1);
-    assert.deepEqual(seenCalls[0].bidx, [3, 4]);
+    // 2-band batches are padded to 3 entries so cog-tiler-wasm selects RGB mode
+    assert.deepEqual(seenCalls[0].bidx, [3, 4, 4]);
     // Zero-anchored rescale [0, 4000] prevents non-zero min offset from distorting NDVI
     assert.deepEqual(seenCalls[0].rescale, [
+      [0, 4000],
       [0, 4000],
       [0, 4000],
     ]);
     // True NDVI = +0.5 mapped onto [-1, 1] -> t = 0.75 -> ~191 on [#000000, #ffffff]
     assert.ok(Math.abs(res.rgba[0] - 191) <= 3, `Expected ~191 for NDVI=0.5, got ${res.rgba[0]}`);
+    // EVI with 2 explicit bands still fetches implicit blue band 3 from the AST
+    assert.deepEqual(
+      referencedBandsForShaderSpec({
+        mode: "spectral-index",
+        preset: "evi",
+        bands: [4, 5],
+        min: -1,
+        max: 1,
+      }),
+      [3, 4, 5],
+    );
+    // Unparseable band-math persisted specs are rejected at load time
+    assert.equal(isValidPersistedShaderSpec({ mode: "band-math", expression: "eval(b1)" }), false);
     cpuHost.dispose();
   });
 
@@ -540,6 +556,21 @@ describe("RasterShaderRuntimeHost", () => {
     assert.equal(result.backend, "cpu");
     assert.match(result.fallbackReason ?? "", /WebGPU shader validation failed/);
     assert.equal(host.cacheStats.pipelines, 0);
+    // Shader-specific validation failure must not permanently disable WebGPU on the host
+    assert.equal(host.activeBackend, "webgpu");
+    host.dispose();
+  });
+
+  it("falls back to CPU when WebGL2 context is lost during readPixels", async () => {
+    const { gl } = createMockWebGl2Context();
+    const lostGl: WebGl2ContextLike = {
+      ...gl,
+      isContextLost: () => true,
+    };
+    const host = new RasterShaderRuntimeHost({ preferredBackend: "webgl2", webgl2Context: lostGl });
+    const res = await host.renderTile(sampleBands, 2, 2, ndviSpec);
+    assert.equal(res.backend, "cpu");
+    assert.match(res.fallbackReason ?? "", /context was lost/i);
     host.dispose();
   });
 });

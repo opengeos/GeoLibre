@@ -107,21 +107,20 @@ export async function createCogImageryProvider(
       // 0.3.5 takes no signal), so a tile the provider has already abandoned
       // is skipped before the render rather than rendered and discarded.
       if (signal?.aborted) return null;
-      const rgba = shaderSpec
-        ? (
-            await renderCogTileWithShader(
-              source,
-              z,
-              x,
-              y,
-              render,
-              shaderSpec,
-              size,
-              undefined,
-              statistics,
-            )
-          )?.rgba
-        : await source.renderTileRGBA(z, x, y, render);
+      const shaded = shaderSpec
+        ? await renderCogTileWithShader(
+            source,
+            z,
+            x,
+            y,
+            render,
+            shaderSpec,
+            size,
+            undefined,
+            statistics,
+          )
+        : null;
+      const rgba = shaded ? shaded.rgba : await source.renderTileRGBA(z, x, y, render);
       if (signal?.aborted || !rgba || rgba.length === 0) return null;
       return tileRenderer(rgba, size);
     },

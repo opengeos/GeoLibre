@@ -64,7 +64,9 @@ function parseNumericArray(raw: unknown): Float32Array | null {
   if (!Array.isArray(arr) || arr.length < 2) return null;
   const out = new Float32Array(arr.length);
   for (let i = 0; i < arr.length; i++) {
-    const n = Number(arr[i]);
+    const el = arr[i];
+    const n =
+      typeof el === "number" ? el : typeof el === "string" && el.trim() !== "" ? Number(el) : NaN;
     if (!Number.isFinite(n)) return null;
     out[i] = n;
   }
@@ -125,6 +127,7 @@ export function detectEmbeddingSources(
       }
       if (typeof value === "number" && Number.isFinite(value)) {
         numericFields.add(key);
+        labelFields.add(key);
         continue;
       }
       if (typeof value === "string" && value.trim() !== "") {
@@ -161,7 +164,12 @@ export function extractFeatureEmbeddings(
       let ok = true;
       for (let d = 0; d < source.fields.length; d++) {
         const raw = props[source.fields[d]];
-        const num = typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw) : NaN;
+        const num =
+          typeof raw === "number"
+            ? raw
+            : typeof raw === "string" && raw.trim() !== ""
+              ? Number(raw)
+              : NaN;
         if (!Number.isFinite(num)) {
           ok = false;
           break;

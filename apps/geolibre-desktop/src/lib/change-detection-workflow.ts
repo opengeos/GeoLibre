@@ -246,48 +246,110 @@ export function rasterizeFeatureFieldToGrid(
   };
 
   const budget: RasterizeBudget = { cellChecks: 0, vertexOps: 0 };
-  for (const feature of features) {
-    const raw = feature.properties?.[field];
-    const value = typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw) : NaN;
-    if (!Number.isFinite(value)) continue;
-    const b = featureBounds(feature);
-    if (!b) continue;
 
-    const minCol = Math.max(0, Math.min(width - 1, Math.floor(((b[0] - west) / spanX) * width)));
-    const maxCol = Math.max(0, Math.min(width - 1, Math.floor(((b[2] - west) / spanX) * width)));
-    // Row 0 sits at north edge (matches extractChangePolygons convention).
-    const minRow = Math.max(0, Math.min(height - 1, Math.floor(((north - b[3]) / spanY) * height)));
-    const maxRow = Math.max(0, Math.min(height - 1, Math.floor(((north - b[1]) / spanY) * height)));
+  const clampCol = (lng: number): number =>
+    Math.max(0, Math.min(width - 1, Math.floor(((lng - west) / spanX) * width)));
+  const clampRow = (lat: number): number =>
+    Math.max(0, Math.min(height - 1, Math.floor(((north - lat) / spanY) * height)));
 
-    const val = mode === "discrete" ? Math.round(value) : value;
-    const isPolygonal =
-      feature.geometry?.type === "Polygon" || feature.geometry?.type === "MultiPolygon";
-
-    let matchedAny = false;
-    for (let row = minRow; row <= maxRow; row++) {
-      const cellLat = north - (row + 0.5) * cellH;
-      for (let col = minCol; col <= maxCol; col++) {
+  const rasterizeLine = (coords: readonly Position[], val: number): void => {
+    for (let i = 0; i < coords.length - 1; i++) {
+      const a = coords[i];
+      const b = coords[i + 1];
+      if (!a || !b) continue;
+      const c0 = clampCol(a[0]);
+      const r0 = clampRow(a[1]);
+      const c1 = clampCol(b[0]);
+      const r1 = clampRow(b[1]);
+      const steps = Math.max(1, Math.abs(c1 - c0), Math.abs(r1 - r0));
+      for (let s = 0; s <= steps; s++) {
         budget.cellChecks += 1;
         if (budget.cellChecks > MAX_RASTERIZE_CELL_CHECKS) {
           throw new Error(
             "Change detection rasterization exceeded the cell budget. Try lowering the grid resolution or filtering to fewer features.",
           );
         }
-        if (isPolygonal) {
-          const cellLng = west + (col + 0.5) * cellW;
-          if (!cellCenterInGeometry(cellLng, cellLat, feature.geometry, budget)) continue;
-        }
-        matchedAny = true;
+        const t = s / steps;
+        const col = Math.round(c0 + (c1 - c0) * t);
+        const row = Math.round(r0 + (r1 - r0) * t);
         writeCell(row * width + col, val);
       }
     }
+  };
 
-    // Fallback for sub-cell polygons smaller than one grid pixel: stamp bbox center cell.
-    if (isPolygonal && !matchedAny) {
-      const midCol = Math.floor((minCol + maxCol) / 2);
-      const midRow = Math.floor((minRow + maxRow) / 2);
-      writeCell(midRow * width + midCol, val);
+  const rasterizeGeometry = (geometry: Geometry | null, val: number): void => {
+    if (!geometry) return;
+    switch (geometry.type) {
+      case "Point": {
+        const [lng, lat] = geometry.coordinates;
+        if (Number.isFinite(lng) && Number.isFinite(lat)) {
+          writeCell(clampRow(lat) * width + clampCol(lng), val);
+        }
+        return;
+      }
+      case "MultiPoint": {
+        for (const pt of geometry.coordinates) {
+          if (Number.isFinite(pt[0]) && Number.isFinite(pt[1])) {
+            writeCell(clampRow(pt[1]) * width + clampCol(pt[0]), val);
+          }
+        }
+        return;
+      }
+      case "LineString":
+        rasterizeLine(geometry.coordinates, val);
+        return;
+      case "MultiLineString":
+        for (const line of geometry.coordinates) rasterizeLine(line, val);
+        return;
+      case "GeometryCollection":
+        for (const child of geometry.geometries) rasterizeGeometry(child, val);
+        return;
+      case "Polygon":
+      case "MultiPolygon": {
+        const b = featureBounds({ type: "Feature", geometry, properties: null });
+        if (!b) return;
+        const minCol = clampCol(b[0]);
+        const maxCol = clampCol(b[2]);
+        const minRow = clampRow(b[3]);
+        const maxRow = clampRow(b[1]);
+        let matchedAny = false;
+        for (let row = minRow; row <= maxRow; row++) {
+          const cellLat = north - (row + 0.5) * cellH;
+          for (let col = minCol; col <= maxCol; col++) {
+            budget.cellChecks += 1;
+            if (budget.cellChecks > MAX_RASTERIZE_CELL_CHECKS) {
+              throw new Error(
+                "Change detection rasterization exceeded the cell budget. Try lowering the grid resolution or filtering to fewer features.",
+              );
+            }
+            const cellLng = west + (col + 0.5) * cellW;
+            if (!cellCenterInGeometry(cellLng, cellLat, geometry, budget)) continue;
+            matchedAny = true;
+            writeCell(row * width + col, val);
+          }
+        }
+        // Fallback for sub-cell polygons smaller than one grid pixel: stamp bbox center cell.
+        if (!matchedAny) {
+          const midCol = Math.floor((minCol + maxCol) / 2);
+          const midRow = Math.floor((minRow + maxRow) / 2);
+          writeCell(midRow * width + midCol, val);
+        }
+        return;
+      }
     }
+  };
+
+  for (const feature of features) {
+    const raw = feature.properties?.[field];
+    const value =
+      typeof raw === "number"
+        ? raw
+        : typeof raw === "string" && raw.trim() !== ""
+          ? Number(raw)
+          : NaN;
+    if (!Number.isFinite(value)) continue;
+    const val = mode === "discrete" ? Math.round(value) : value;
+    rasterizeGeometry(feature.geometry, val);
   }
   return grid;
 }

@@ -331,6 +331,7 @@ export {
   type WebGpuTextureLike,
 } from "./raster-shader-host";
 export {
+  isValidPersistedShaderSpec,
   referencedBandsForShaderSpec,
   renderCogTileWithShader,
   resolveCogShaderSpec,

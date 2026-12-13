@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next";
 import {
   buildPublishedAppSpec,
   buildStandaloneAppHtml,
+  listOfflineUnsupportedLayers,
   type PublishedAppLayout,
   type PublishedAppTheme,
 } from "../../lib/app-publisher";
@@ -43,6 +44,7 @@ export function PublishAppTab({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [previewHtml, setPreviewHtml] = useState<string | null>(null);
+  const [unsupportedNames, setUnsupportedNames] = useState<string[]>([]);
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
 
@@ -62,6 +64,8 @@ export function PublishAppTab({
     const effectiveTitle = title.trim() || "GeoLibre Map App";
     const { content } = await getProject(effectiveTitle);
     const project = parseProject(content);
+    const unsupported = !shareUrl.trim() ? listOfflineUnsupportedLayers(project) : [];
+    setUnsupportedNames(unsupported.map((l) => l.name));
     const spec = buildPublishedAppSpec(project, {
       title: effectiveTitle,
       subtitle,
@@ -224,14 +228,33 @@ export function PublishAppTab({
         </label>
       </div>
 
+      {!shareUrl.trim() && unsupportedNames.length > 0 && (
+        <p
+          role="status"
+          className="rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-xs text-amber-800 dark:text-amber-200"
+        >
+          {t("share.publishApp.unsupportedLayersWarning", {
+            count: unsupportedNames.length,
+            names: unsupportedNames.slice(0, 3).join(", "),
+          })}
+        </p>
+      )}
+
       {previewHtml && (
-        <div className="overflow-hidden rounded-md border">
-          <iframe
-            title={t("share.publishApp.previewTitle")}
-            srcDoc={previewHtml}
-            sandbox="allow-scripts"
-            className="h-64 w-full border-0"
-          />
+        <div className="space-y-1">
+          <div className="overflow-hidden rounded-md border">
+            <iframe
+              title={t("share.publishApp.previewTitle")}
+              srcDoc={previewHtml}
+              sandbox="allow-scripts"
+              className="h-64 w-full border-0"
+            />
+          </div>
+          {!shareUrl.trim() && (
+            <p className="text-[11px] text-muted-foreground">
+              {t("share.publishApp.previewStaticHint")}
+            </p>
+          )}
         </div>
       )}
 

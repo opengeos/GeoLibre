@@ -70,6 +70,7 @@ export function EmbeddingAnalyticsDialog({ mapControllerRef }: EmbeddingAnalytic
   const [minSim, setMinSim] = useState<string>("0");
   const [positiveSet, setPositiveSet] = useState<Set<number>>(() => new Set([0]));
   const [negativeSet, setNegativeSet] = useState<Set<number>>(() => new Set());
+  const [candidateFilter, setCandidateFilter] = useState<string>("");
   const [labelField, setLabelField] = useState<string>("");
   const [temperature, setTemperature] = useState<string>("0.2");
   const [error, setError] = useState<string | null>(null);
@@ -79,6 +80,7 @@ export function EmbeddingAnalyticsDialog({ mapControllerRef }: EmbeddingAnalytic
   const [fewShotResult, setFewShotResult] = useState<FewShotBinaryWorkflowResult | null>(null);
   const [multiResult, setMultiResult] = useState<MultiClassWorkflowResult | null>(null);
   const wasOpenRef = useRef(false);
+  const prevLayerIdRef = useRef<string>("");
 
   // Clear transient notices only when the dialog transitions from closed to open,
   // not when adding a result layer changes the store's layer array.
@@ -133,29 +135,58 @@ export function EmbeddingAnalyticsDialog({ mapControllerRef }: EmbeddingAnalytic
   );
 
   // Keep queryIdx and initial few-shot training samples aligned with actual valid
-  // candidate feature indices (avoiding stale index 0 when feature 0 lacks embeddings).
+  // candidate feature indices, scoped to the active layer and strictly disjoint.
   useEffect(() => {
-    const validIndices = new Set(
-      candidates
-        .map((c) => c.metadata?.featureIndex)
-        .filter((idx): idx is number => typeof idx === "number"),
+    const activeId = activeLayer?.id ?? "";
+    const layerChanged = prevLayerIdRef.current !== activeId;
+    prevLayerIdRef.current = activeId;
+
+    const validOrder = candidates
+      .map((c) => c.metadata?.featureIndex)
+      .filter((idx): idx is number => typeof idx === "number");
+    const validIndices = new Set(validOrder);
+    const firstValid = validOrder[0] ?? 0;
+
+    setQueryIdx((prev) => (!layerChanged && validIndices.has(prev) ? prev : firstValid));
+    if (layerChanged) {
+      setCandidateFilter("");
+      const nextPos = new Set<number>();
+      const nextNeg = new Set<number>();
+      if (validOrder.length > 0) nextPos.add(validOrder[0]);
+      if (validOrder.length > 1) nextNeg.add(validOrder[1]);
+      setPositiveSet(nextPos);
+      setNegativeSet(nextNeg);
+      return;
+    }
+
+    // Reconcile both buckets together so positiveSet and negativeSet stay strictly disjoint.
+    const keptPos = new Set([...positiveSet].filter((idx) => validIndices.has(idx)));
+    const keptNeg = new Set(
+      [...negativeSet].filter((idx) => validIndices.has(idx) && !keptPos.has(idx)),
     );
-    const firstValid = candidates[0]?.metadata?.featureIndex ?? 0;
-    const secondValid = candidates[1]?.metadata?.featureIndex;
-    setQueryIdx((prev) => (validIndices.has(prev) ? prev : firstValid));
-    setPositiveSet((prev) => {
-      const kept = new Set([...prev].filter((idx) => validIndices.has(idx)));
-      if (kept.size === 0 && candidates.length > 0) kept.add(firstValid);
-      return kept;
+    if (keptPos.size === 0) {
+      const seedPos = validOrder.find((idx) => !keptNeg.has(idx));
+      if (seedPos !== undefined) keptPos.add(seedPos);
+    }
+    if (keptNeg.size === 0) {
+      const seedNeg = validOrder.find((idx) => !keptPos.has(idx));
+      if (seedNeg !== undefined) keptNeg.add(seedNeg);
+    }
+    const setsEqual = (a: Set<number>, b: Set<number>) =>
+      a.size === b.size && [...a].every((v) => b.has(v));
+    if (!setsEqual(keptPos, positiveSet)) setPositiveSet(keptPos);
+    if (!setsEqual(keptNeg, negativeSet)) setNegativeSet(keptNeg);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reconcile only on layer or candidate list changes
+  }, [activeLayer?.id, candidates]);
+
+  const filteredCandidates = useMemo(() => {
+    const q = candidateFilter.trim().toLowerCase();
+    if (!q) return candidates;
+    return candidates.filter((c) => {
+      const label = (c.metadata?.displayLabel ?? c.id).toLowerCase();
+      return label.includes(q) || String(c.metadata?.featureIndex ?? "").includes(q);
     });
-    setNegativeSet((prev) => {
-      const kept = new Set([...prev].filter((idx) => validIndices.has(idx)));
-      if (kept.size === 0 && secondValid !== undefined && secondValid !== firstValid) {
-        kept.add(secondValid);
-      }
-      return kept;
-    });
-  }, [candidates]);
+  }, [candidates, candidateFilter]);
 
   const toggleSample = (idx: number, bucket: "pos" | "neg") => {
     if (bucket === "pos") {
@@ -385,52 +416,78 @@ export function EmbeddingAnalyticsDialog({ mapControllerRef }: EmbeddingAnalytic
             </p>
 
             {mode === "similarity" && (
-              <div className="grid grid-cols-3 gap-3">
-                <div className="space-y-1.5">
-                  <Label htmlFor="emb-query-feature">{t("embeddingAnalytics.queryFeature")}</Label>
-                  <Select
-                    id="emb-query-feature"
-                    value={String(queryIdx)}
-                    onChange={(e) => setQueryIdx(Number(e.target.value))}
-                  >
-                    {candidates.slice(0, 200).map((c) => (
-                      <option key={c.id} value={c.metadata?.featureIndex ?? 0}>
-                        {c.metadata?.displayLabel ?? c.id}
-                      </option>
-                    ))}
-                  </Select>
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="emb-topk">{t("embeddingAnalytics.topK")}</Label>
+              <div className="space-y-2">
+                {candidates.length > 200 && (
                   <Input
-                    id="emb-topk"
-                    type="number"
-                    min="1"
-                    max="200"
-                    value={topK}
-                    onChange={(e) => setTopK(e.target.value)}
+                    type="search"
+                    value={candidateFilter}
+                    onChange={(e) => setCandidateFilter(e.target.value)}
+                    placeholder={t("embeddingAnalytics.filterCandidates")}
+                    aria-label={t("embeddingAnalytics.filterCandidates")}
+                    className="h-8 text-xs"
                   />
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="emb-min-sim">{t("embeddingAnalytics.minSimilarity")}</Label>
-                  <Input
-                    id="emb-min-sim"
-                    type="number"
-                    step="0.05"
-                    min="-1"
-                    max="1"
-                    value={minSim}
-                    onChange={(e) => setMinSim(e.target.value)}
-                  />
+                )}
+                <div className="grid grid-cols-3 gap-3">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="emb-query-feature">
+                      {t("embeddingAnalytics.queryFeature")}
+                    </Label>
+                    <Select
+                      id="emb-query-feature"
+                      value={String(queryIdx)}
+                      onChange={(e) => setQueryIdx(Number(e.target.value))}
+                    >
+                      {filteredCandidates.slice(0, 200).map((c) => (
+                        <option key={c.id} value={c.metadata?.featureIndex ?? 0}>
+                          {c.metadata?.displayLabel ?? c.id}
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="emb-topk">{t("embeddingAnalytics.topK")}</Label>
+                    <Input
+                      id="emb-topk"
+                      type="number"
+                      min="1"
+                      max="200"
+                      value={topK}
+                      onChange={(e) => setTopK(e.target.value)}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="emb-min-sim">{t("embeddingAnalytics.minSimilarity")}</Label>
+                    <Input
+                      id="emb-min-sim"
+                      type="number"
+                      step="0.05"
+                      min="-1"
+                      max="1"
+                      value={minSim}
+                      onChange={(e) => setMinSim(e.target.value)}
+                    />
+                  </div>
                 </div>
               </div>
             )}
 
             {mode === "few-shot" && (
               <div className="space-y-2">
-                <Label>{t("embeddingAnalytics.trainingSamples")}</Label>
+                <div className="flex items-center justify-between gap-2">
+                  <Label>{t("embeddingAnalytics.trainingSamples")}</Label>
+                  {candidates.length > 60 && (
+                    <Input
+                      type="search"
+                      value={candidateFilter}
+                      onChange={(e) => setCandidateFilter(e.target.value)}
+                      placeholder={t("embeddingAnalytics.filterCandidates")}
+                      aria-label={t("embeddingAnalytics.filterCandidates")}
+                      className="h-7 w-44 text-xs"
+                    />
+                  )}
+                </div>
                 <div className="max-h-40 space-y-1 overflow-y-auto rounded-md border p-2 text-xs">
-                  {candidates.slice(0, 60).map((cand) => {
+                  {filteredCandidates.slice(0, 60).map((cand) => {
                     const idx = cand.metadata?.featureIndex ?? 0;
                     const isPos = positiveSet.has(idx);
                     const isNeg = negativeSet.has(idx);

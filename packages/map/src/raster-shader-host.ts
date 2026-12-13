@@ -48,7 +48,10 @@ void main() {
     gl_VertexID == 2 ? 3.0 : -1.0
   );
   gl_Position = vec4(p, 0.0, 1.0);
-  // Render into FBO with row 0 at bottom so gl.readPixels reads top-to-bottom.
+  // Map NDC [-1, 1] -> UV [0, 1] with y=0 at the bottom of the offscreen FBO.
+  // Because gl.readPixels reads rows from y=0 upward and the fragment shader
+  // fetches texture row 0 at v=0, row 0 of the output buffer matches top row 0
+  // of the source raster without an extra vertical flip.
   px = (p + 1.0) * 0.5;
 }
 `.trim();
@@ -224,6 +227,16 @@ export interface WebGl2ContextLike {
     type: number,
     pixels: ArrayBufferView,
   ): void;
+  isContextLost?: () => boolean;
+}
+
+const MAX_SHADER_CACHE_ENTRIES = 64;
+
+class ShaderSpecificError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ShaderSpecificError";
+  }
 }
 
 /** Configuration options for {@link RasterShaderRuntimeHost}. */
@@ -466,10 +479,14 @@ export class RasterShaderRuntimeHost {
         if (this.disposed) {
           throw new Error("RasterShaderRuntimeHost has been disposed");
         }
+        const shaderOnlyFailure = error instanceof ShaderSpecificError;
         this.lastFallbackReason = `WebGPU render failed: ${errorMessage(error)}`;
-        // Try WebGL2 before dropping to CPU.
+        // Try WebGL2 before dropping to CPU. Only permanently downgrade the
+        // host backend on device/runtime errors, not shader-specific errors.
         if (this.initWebGl2() && this.gl) {
-          this.backend = "webgl2";
+          if (!shaderOnlyFailure) {
+            this.backend = "webgl2";
+          }
           try {
             const rgba = this.renderWebGl2(this.gl, bands, width, height, spec);
             return {
@@ -483,7 +500,9 @@ export class RasterShaderRuntimeHost {
             this.lastFallbackReason = `${this.lastFallbackReason}; WebGL2 render failed: ${errorMessage(glError)}`;
           }
         }
-        this.backend = "cpu";
+        if (!shaderOnlyFailure) {
+          this.backend = "cpu";
+        }
         const rgba = evaluateRasterShaderCpu(bands, width, height, spec);
         return {
           rgba,
@@ -500,8 +519,11 @@ export class RasterShaderRuntimeHost {
         const rgba = this.renderWebGl2(this.gl, bands, width, height, spec);
         return { rgba, width, height, backend: "webgl2" };
       } catch (error) {
+        const shaderOnlyFailure = error instanceof ShaderSpecificError;
         this.lastFallbackReason = `WebGL2 render failed: ${errorMessage(error)}`;
-        this.backend = "cpu";
+        if (!shaderOnlyFailure) {
+          this.backend = "cpu";
+        }
         const rgba = evaluateRasterShaderCpu(bands, width, height, spec);
         return {
           rgba,
@@ -673,12 +695,12 @@ export class RasterShaderRuntimeHost {
       const validationError = await device.popErrorScope!();
       if (validationError) {
         this.gpuPipelines.delete(fragmentWgsl);
-        throw new Error(
+        throw new ShaderSpecificError(
           `WebGPU shader validation failed: ${validationError.message ?? "unknown validation error"}`,
         );
       }
     }
-    if (this.gpuPipelines.size >= 64) {
+    if (this.gpuPipelines.size >= MAX_SHADER_CACHE_ENTRIES) {
       const oldestKey = this.gpuPipelines.keys().next().value;
       if (oldestKey !== undefined) this.gpuPipelines.delete(oldestKey);
     }
@@ -702,6 +724,18 @@ export class RasterShaderRuntimeHost {
       { bytesPerRow: 256 * 4, rowsPerImage: 1 },
       { width: 256, height: 1, depthOrArrayLayers: 1 },
     );
+    if (this.gpuLuts.size >= MAX_SHADER_CACHE_ENTRIES) {
+      const oldestKey = this.gpuLuts.keys().next().value;
+      if (oldestKey !== undefined) {
+        const evicted = this.gpuLuts.get(oldestKey);
+        this.gpuLuts.delete(oldestKey);
+        try {
+          evicted?.destroy();
+        } catch {
+          // Ignore cleanup errors on lost devices.
+        }
+      }
+    }
     this.gpuLuts.set(key, tex);
     return tex;
   }
@@ -754,7 +788,14 @@ export class RasterShaderRuntimeHost {
       usage: GPU_BUFFER_USAGE_COPY_DST | GPU_BUFFER_USAGE_MAP_READ,
     });
 
+    const hasErrorScope =
+      typeof device.pushErrorScope === "function" && typeof device.popErrorScope === "function";
+    let scopeOpen = false;
     try {
+      if (hasErrorScope) {
+        device.pushErrorScope!("validation");
+        scopeOpen = true;
+      }
       device.queue.writeTexture(
         { texture: rasterTex },
         sliceData,
@@ -801,6 +842,16 @@ export class RasterShaderRuntimeHost {
       );
       device.queue.submit([encoder.finish()]);
 
+      if (scopeOpen) {
+        scopeOpen = false;
+        const validationError = await device.popErrorScope!();
+        if (validationError) {
+          throw new Error(
+            `WebGPU render validation failed: ${validationError.message ?? "unknown validation error"}`,
+          );
+        }
+      }
+
       await readbackBuffer.mapAsync(GPU_MAP_MODE_READ);
       const mapped = new Uint8Array(readbackBuffer.getMappedRange());
       const out = new Uint8ClampedArray(width * height * 4);
@@ -812,6 +863,13 @@ export class RasterShaderRuntimeHost {
       readbackBuffer.unmap();
       return out;
     } finally {
+      if (scopeOpen && hasErrorScope) {
+        try {
+          await device.popErrorScope!();
+        } catch {
+          // Ignore secondary scope cleanup failure.
+        }
+      }
       rasterTex.destroy();
       outputTex.destroy();
       readbackBuffer.destroy();
@@ -836,20 +894,34 @@ export class RasterShaderRuntimeHost {
       gl.shaderSource(vs, FULLSCREEN_VERTEX_GLSL);
       gl.compileShader(vs);
       if (!gl.getShaderParameter(vs, gl.COMPILE_STATUS)) {
-        throw new Error(`Vertex shader error: ${gl.getShaderInfoLog(vs) ?? "unknown"}`);
+        throw new ShaderSpecificError(
+          `Vertex shader error: ${gl.getShaderInfoLog(vs) ?? "unknown"}`,
+        );
       }
 
       gl.shaderSource(fs, fragmentGlsl);
       gl.compileShader(fs);
       if (!gl.getShaderParameter(fs, gl.COMPILE_STATUS)) {
-        throw new Error(`Fragment shader error: ${gl.getShaderInfoLog(fs) ?? "unknown"}`);
+        throw new ShaderSpecificError(
+          `Fragment shader error: ${gl.getShaderInfoLog(fs) ?? "unknown"}`,
+        );
       }
 
       gl.attachShader(program, vs);
       gl.attachShader(program, fs);
       gl.linkProgram(program);
       if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-        throw new Error(`Program link error: ${gl.getProgramInfoLog(program) ?? "unknown"}`);
+        throw new ShaderSpecificError(
+          `Program link error: ${gl.getProgramInfoLog(program) ?? "unknown"}`,
+        );
+      }
+      if (this.glPrograms.size >= MAX_SHADER_CACHE_ENTRIES) {
+        const oldestKey = this.glPrograms.keys().next().value;
+        if (oldestKey !== undefined) {
+          const evicted = this.glPrograms.get(oldestKey);
+          this.glPrograms.delete(oldestKey);
+          if (evicted) gl.deleteProgram(evicted);
+        }
       }
       this.glPrograms.set(fragmentGlsl, program);
       return program;
@@ -876,6 +948,14 @@ export class RasterShaderRuntimeHost {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 256, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, lutBytes);
+    if (this.glLuts.size >= MAX_SHADER_CACHE_ENTRIES) {
+      const oldestKey = this.glLuts.keys().next().value;
+      if (oldestKey !== undefined) {
+        const evicted = this.glLuts.get(oldestKey);
+        this.glLuts.delete(oldestKey);
+        if (evicted) gl.deleteTexture(evicted);
+      }
+    }
     this.glLuts.set(key, tex);
     return tex;
   }
@@ -964,6 +1044,9 @@ export class RasterShaderRuntimeHost {
 
       const pixels = new Uint8Array(width * height * 4);
       gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+      if (typeof gl.isContextLost === "function" && gl.isContextLost()) {
+        throw new Error("WebGL2 context was lost during raster shader readback");
+      }
       return new Uint8ClampedArray(pixels.buffer, pixels.byteOffset, pixels.byteLength);
     } finally {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);

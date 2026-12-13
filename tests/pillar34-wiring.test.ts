@@ -16,7 +16,7 @@ import {
   compileLayerSymbolStackPreset,
   readPersistedBivariate,
 } from "../apps/geolibre-desktop/src/components/panels/style-panel/bivariate-helpers";
-import { buildAutoLegend } from "../apps/geolibre-desktop/src/lib/auto-legend";
+import { buildAutoLegend, serializeLegend } from "../apps/geolibre-desktop/src/lib/auto-legend";
 import {
   extractNumericFields,
   rasterizeFeatureFieldToGrid,
@@ -123,6 +123,7 @@ describe("Pillar 3 & 4 wiring", () => {
     const legendEntries = buildAutoLegend([layer], DEFAULT_LEGEND_CONFIG);
     assert.equal(legendEntries.length, 1);
     assert.match(legendEntries[0].bivariateLegendSvg ?? "", /<svg/);
+    assert.match(serializeLegend(legendEntries, "Legend"), /bivariateLegendSvg/);
 
     const vba = buildValueByAlphaSummary(features, "income", "density");
     assert.equal(vba.validCount, 3);
@@ -133,19 +134,35 @@ describe("Pillar 3 & 4 wiring", () => {
     const op0 = Number(perFeatureVba.geojson.features[0].properties?.["fill-opacity"]);
     const op2 = Number(perFeatureVba.geojson.features[2].properties?.["fill-opacity"]);
     assert.ok(op2 > op0, `Expected feature 2 opacity (${op2}) > feature 0 opacity (${op0})`);
+    assert.equal(
+      perFeatureVba.geojson.features[0].properties?.["marker-opacity"],
+      perFeatureVba.geojson.features[0].properties?.["fill-opacity"],
+    );
 
     const stack = compileLayerSymbolStackPreset("l-biv", "src", "glow-stroke", "#2563eb");
     assert.equal(stack.layers.length, 2);
 
-    const od = buildOdFlowArcsFromFeatures(features, {
-      originLng: "oLng",
-      originLat: "oLat",
-      destLng: "dLng",
-      destLat: "dLat",
-      weightField: "vol",
-    });
+    const od = buildOdFlowArcsFromFeatures(
+      [
+        ...features,
+        {
+          type: "Feature",
+          id: "null-island",
+          geometry: { type: "Point", coordinates: [0, 0] },
+          properties: { oLng: null, oLat: "", dLng: -74, dLat: 40, vol: 10 },
+        },
+      ],
+      {
+        originLng: "oLng",
+        originLat: "oLat",
+        destLng: "dLng",
+        destLat: "dLat",
+        weightField: "vol",
+      },
+    );
     assert.equal(od.features.length, 3);
     assert.equal(od.features[0].geometry.type, "LineString");
+    assert.equal(typeof od.features[0].properties?.["stroke-width"], "number");
   });
 
   it("wires continuous change detection stats, change polygons, class transitions, and polygon-accurate rasterization", () => {

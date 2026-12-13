@@ -1,6 +1,7 @@
 import { useAppStore, type GeoLibreLayer } from "@geolibre/core";
 import {
   detectRasterGpuBackendAsync,
+  isValidPersistedShaderSpec,
   parseBandMathExpression,
   spectralIndexFormula,
   type ContrastStretchMode,
@@ -10,7 +11,7 @@ import {
 } from "@geolibre/map";
 import { Button, Input, Label, Select, Separator } from "@geolibre/ui";
 import { Cpu } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 const SPECTRAL_PRESETS = [
@@ -40,7 +41,8 @@ interface RasterShaderSectionProps {
 export function RasterShaderSection({ layer }: RasterShaderSectionProps) {
   const { t } = useTranslation();
   const updateLayer = useAppStore((s) => s.updateLayer);
-  const existing = layer.metadata?.rasterShaderSpec as RasterShaderSpec | undefined;
+  const rawExisting = layer.metadata?.rasterShaderSpec;
+  const existing = isValidPersistedShaderSpec(rawExisting) ? rawExisting : undefined;
 
   const [mode, setMode] = useState<"none" | "spectral-index" | "band-math">(() =>
     existing?.mode === "spectral-index" || existing?.mode === "band-math" ? existing.mode : "none",
@@ -63,8 +65,14 @@ export function RasterShaderSection({ layer }: RasterShaderSectionProps) {
   const [stretch, setStretch] = useState<ContrastStretchMode>(() =>
     existing && "stretch" in existing && existing.stretch ? existing.stretch : "linear",
   );
+  const [gammaVal, setGammaVal] = useState<string>(() =>
+    existing && "gamma" in existing && typeof existing.gamma === "number"
+      ? String(existing.gamma)
+      : "1.5",
+  );
   const [backend, setBackend] = useState<RasterGpuBackend>("cpu");
   const [error, setError] = useState<string | null>(null);
+  const prevLayerIdRef = useRef<string>(layer.id);
 
   useEffect(() => {
     let active = true;
@@ -77,7 +85,10 @@ export function RasterShaderSection({ layer }: RasterShaderSectionProps) {
   }, []);
 
   useEffect(() => {
-    const spec = layer.metadata?.rasterShaderSpec as RasterShaderSpec | undefined;
+    const layerChanged = prevLayerIdRef.current !== layer.id;
+    prevLayerIdRef.current = layer.id;
+    const rawSpec = layer.metadata?.rasterShaderSpec;
+    const spec = isValidPersistedShaderSpec(rawSpec) ? rawSpec : undefined;
     setError(null);
     if (spec?.mode === "spectral-index") {
       setMode("spectral-index");
@@ -86,31 +97,61 @@ export function RasterShaderSection({ layer }: RasterShaderSectionProps) {
       setMinVal(String(spec.min ?? -1));
       setMaxVal(String(spec.max ?? 1));
       setStretch(spec.stretch ?? "linear");
+      setGammaVal(typeof spec.gamma === "number" ? String(spec.gamma) : "1.5");
     } else if (spec?.mode === "band-math") {
       setMode("band-math");
       setExpression(spec.expression);
       setMinVal(String(spec.min));
       setMaxVal(String(spec.max));
       setStretch(spec.stretch ?? "linear");
+      setGammaVal(typeof spec.gamma === "number" ? String(spec.gamma) : "1.5");
     } else {
       setMode("none");
+      if (layerChanged) {
+        setPreset("ndvi");
+        setBandsText("4, 3");
+        setExpression("(b4 - b3) / (b4 + b3)");
+        setMinVal("-1");
+        setMaxVal("1");
+        setStretch("linear");
+        setGammaVal("1.5");
+      }
     }
   }, [layer.id, layer.metadata?.rasterShaderSpec]);
 
   const handleApply = () => {
     setError(null);
     if (mode === "none") {
-      const nextMeta = { ...layer.metadata };
+      const nextMeta: Record<string, unknown> = { ...layer.metadata };
       delete nextMeta.rasterShaderSpec;
+      nextMeta.rasterShaderDisabled = true;
       updateLayer(layer.id, { metadata: nextMeta });
       return;
     }
 
+    if (minVal.trim() === "" || maxVal.trim() === "") {
+      setError(t("style.rasterShader.invalidRange"));
+      return;
+    }
     const min = Number(minVal);
     const max = Number(maxVal);
     if (!Number.isFinite(min) || !Number.isFinite(max) || min >= max) {
       setError(t("style.rasterShader.invalidRange"));
       return;
+    }
+
+    let gamma: number | undefined;
+    if (stretch === "gamma") {
+      if (gammaVal.trim() === "") {
+        setError(t("style.rasterShader.invalidRange"));
+        return;
+      }
+      const parsedGamma = Number(gammaVal);
+      if (!Number.isFinite(parsedGamma) || parsedGamma <= 0) {
+        setError(t("style.rasterShader.invalidRange"));
+        return;
+      }
+      gamma = parsedGamma;
     }
 
     let spec: RasterShaderSpec;
@@ -119,7 +160,8 @@ export function RasterShaderSection({ layer }: RasterShaderSectionProps) {
         .split(/[,\s]+/)
         .map((s) => Number(s.trim()))
         .filter((n) => Number.isInteger(n) && n >= 1 && n <= 16);
-      if (bands.length < 2) {
+      const minBands = preset === "evi" ? 3 : 2;
+      if (bands.length < minBands) {
         setError(t("style.rasterShader.invalidBands"));
         return;
       }
@@ -136,7 +178,7 @@ export function RasterShaderSection({ layer }: RasterShaderSectionProps) {
         min,
         max,
         stretch,
-        opacity: layer.opacity,
+        ...(gamma !== undefined ? { gamma } : {}),
       };
     } else {
       const trimmed = expression.trim();
@@ -152,16 +194,13 @@ export function RasterShaderSection({ layer }: RasterShaderSectionProps) {
         min,
         max,
         stretch,
-        opacity: layer.opacity,
+        ...(gamma !== undefined ? { gamma } : {}),
       };
     }
 
-    updateLayer(layer.id, {
-      metadata: {
-        ...layer.metadata,
-        rasterShaderSpec: spec,
-      },
-    });
+    const nextMeta: Record<string, unknown> = { ...layer.metadata, rasterShaderSpec: spec };
+    delete nextMeta.rasterShaderDisabled;
+    updateLayer(layer.id, { metadata: nextMeta });
   };
 
   return (
@@ -172,8 +211,11 @@ export function RasterShaderSection({ layer }: RasterShaderSectionProps) {
           <Cpu className="h-3.5 w-3.5 text-muted-foreground" />
           {t("style.rasterShader.heading")}
         </span>
-        <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] uppercase text-muted-foreground">
-          {backend}
+        <span
+          className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] uppercase text-muted-foreground"
+          title={t("style.rasterShader.detectedCapabilityHint")}
+        >
+          {t("style.rasterShader.detectedBackend", { backend })}
         </span>
       </div>
 
@@ -291,6 +333,23 @@ export function RasterShaderSection({ layer }: RasterShaderSectionProps) {
               <option value="sigmoidal">{t("style.rasterShader.stretchSigmoidal")}</option>
             </Select>
           </div>
+          {stretch === "gamma" && (
+            <div className="col-span-3 space-y-1">
+              <Label htmlFor={`raster-shader-gamma-${layer.id}`} className="text-[11px]">
+                {t("style.rasterShader.gamma")}
+              </Label>
+              <Input
+                id={`raster-shader-gamma-${layer.id}`}
+                type="number"
+                step="0.1"
+                min="0.1"
+                max="10"
+                value={gammaVal}
+                onChange={(e) => setGammaVal(e.target.value)}
+                className="h-8 text-xs"
+              />
+            </div>
+          )}
         </div>
       )}
 

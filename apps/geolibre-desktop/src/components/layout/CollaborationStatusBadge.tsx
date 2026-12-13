@@ -365,8 +365,15 @@ export function CollaborationStatusBadge({ api, mapControllerRef }: Collaboratio
                       <span className="truncate">{entry.layerName}</span>
                       <span className="shrink-0 rounded bg-muted px-1 font-mono text-[10px] text-muted-foreground">
                         {entry.change === "modified" && entry.changedFields.length > 0
-                          ? entry.changedFields.slice(0, 2).join(", ")
-                          : entry.change}
+                          ? entry.changedFields
+                              .slice(0, 2)
+                              .map((field) =>
+                                t(`collaborate.peerDiffField.${field}`, { defaultValue: field }),
+                              )
+                              .join(", ")
+                          : t(`collaborate.peerDiffChange.${entry.change}`, {
+                              defaultValue: entry.change,
+                            })}
                       </span>
                     </li>
                   ))}

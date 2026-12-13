@@ -160,7 +160,9 @@ export function RasterStylePanel({
           {layer.metadata.sourceKind === RASTER_SOURCE_KIND && (
             <RasterSymbologySection layer={layer} mapControllerRef={mapControllerRef} />
           )}
-          <RasterShaderSection layer={layer} />
+          {layer.type === "cog" && mapControllerRef.current?.capabilities.styleSpec === false && (
+            <RasterShaderSection layer={layer} />
+          )}
           {/* A STAC band combination or index is drawn from its tile URL, not by the raster
               control, so its own style (stretch, or ramp and window) is edited here. */}
           {typeof layer.metadata.stacRendering === "string" && (

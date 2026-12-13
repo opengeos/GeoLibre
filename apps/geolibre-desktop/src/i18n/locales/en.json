@@ -2616,7 +2616,23 @@
     "peerDiffDismiss": "Dismiss",
     "peerDiffOrderChanged": "Layer order",
     "peerDiffBasemapChanged": "Basemap",
-    "peerDiffViewChanged": "View"
+    "peerDiffViewChanged": "View",
+    "peerDiffChange": {
+      "added": "Added",
+      "removed": "Removed",
+      "modified": "Modified"
+    },
+    "peerDiffField": {
+      "name": "name",
+      "visible": "visibility",
+      "opacity": "opacity",
+      "style": "style",
+      "rasterStyle": "raster style",
+      "filterExpression": "filter",
+      "blendMode": "blend mode",
+      "order": "order",
+      "features": "features"
+    }
   },
   "share": {
     "title": "Share project",
@@ -2760,6 +2776,8 @@
       "showLegend": "Show legend",
       "allowExport": "Allow JSON export",
       "previewTitle": "Published app preview",
+      "previewStaticHint": "Preview shows static vector geometry under app security policy; download or copy the HTML for full pan, zoom, and filter interactivity.",
+      "unsupportedLayersWarning": "{{count}} non-vector layer(s) ({{names}}) cannot be embedded offline and require a hosted Share URL.",
       "preview": "Preview",
       "hidePreview": "Hide preview",
       "copyHtml": "Copy HTML",
@@ -11755,6 +11773,9 @@
     },
     "rasterShader": {
       "heading": "GPU Raster Shader",
+      "detectedBackend": "Detected: {{backend}}",
+      "detectedCapabilityHint": "Browser GPU capability probe; tiles fall back automatically on runtime errors.",
+      "gamma": "Gamma",
       "mode": "Shader mode",
       "modeNone": "Default renderer",
       "modeSpectralIndex": "Spectral index preset",
@@ -14432,6 +14453,7 @@
     "sourceNumericFields": "Numeric columns ({{count}} dims)",
     "embeddingField": "Embedding field",
     "vectorSummary": "{{count}} features with {{dims}}-dimensional vectors",
+    "filterCandidates": "Filter features...",
     "queryFeature": "Query feature",
     "topK": "Top K",
     "minSimilarity": "Min cosine",

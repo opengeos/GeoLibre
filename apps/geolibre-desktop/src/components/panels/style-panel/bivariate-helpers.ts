@@ -34,6 +34,7 @@ export interface PersistedBivariateMetadata {
   readonly xLabel: string;
   readonly yLabel: string;
   readonly matrix: readonly (readonly string[])[];
+  readonly expression?: string;
 }
 
 export const BIVARIATE_PALETTE_OPTIONS = [
@@ -83,6 +84,7 @@ export function readPersistedBivariate(
     xLabel: typeof candidate.xLabel === "string" ? candidate.xLabel : candidate.xField,
     yLabel: typeof candidate.yLabel === "string" ? candidate.yLabel : candidate.yField,
     matrix: candidate.matrix as readonly (readonly string[])[],
+    ...(typeof candidate.expression === "string" ? { expression: candidate.expression } : {}),
   };
 }
 
@@ -126,11 +128,12 @@ export function buildBivariateStyleApplication(
     cellSize: gridSize === 4 ? 18 : 22,
   });
   const validCount = result.features.reduce((acc, f) => acc + (f.valid ? 1 : 0), 0);
+  const expressionJson = JSON.stringify(result.colorExpression);
   return {
     result,
     stylePatch: {
       vectorStyleMode: "expression",
-      vectorStyleExpression: JSON.stringify(result.colorExpression),
+      vectorStyleExpression: expressionJson,
     },
     metadata: {
       xField: spec.xField,
@@ -141,6 +144,7 @@ export function buildBivariateStyleApplication(
       xLabel,
       yLabel,
       matrix: result.matrix,
+      expression: expressionJson,
     },
     legendSvg,
     validCount,
@@ -220,6 +224,7 @@ export function applyValueByAlphaToFeatures<G extends Geometry | null = Geometry
       properties: {
         ...(feature.properties ?? {}),
         "fill-opacity": op,
+        "marker-opacity": op,
         "stroke-opacity": Math.min(1, Number((op + 0.15).toFixed(3))),
       },
     };
@@ -262,7 +267,11 @@ export function compileLayerSymbolStackPreset(
     case "fill-hatch":
       passes = [
         { kind: "fill", color: accentColor, opacity: 0.55 },
-        { kind: "hatch", patternId: "diagonal-hatch", opacity: 0.65 },
+        {
+          kind: "hatch",
+          patternId: `geolibre-pattern-hatch-${accentColor.replace("#", "")}`,
+          opacity: 0.65,
+        },
       ];
       stylePatch = {
         fillColor: accentColor,
@@ -276,6 +285,12 @@ export function compileLayerSymbolStackPreset(
     layers: compileSymbolStack(layerId, sourceId, passes),
     stylePatch,
   };
+}
+
+function toFiniteNumber(raw: unknown): number {
+  if (typeof raw === "number") return raw;
+  if (typeof raw === "string" && raw.trim() !== "") return Number(raw);
+  return Number.NaN;
 }
 
 /** Build curved OD flow arcs from a feature collection carrying origin/destination numeric fields. */
@@ -294,10 +309,10 @@ export function buildOdFlowArcsFromFeatures(
   for (let i = 0; i < features.length; i++) {
     const props = features[i].properties;
     if (!props) continue;
-    const oLng = Number(props[fields.originLng]);
-    const oLat = Number(props[fields.originLat]);
-    const dLng = Number(props[fields.destLng]);
-    const dLat = Number(props[fields.destLat]);
+    const oLng = toFiniteNumber(props[fields.originLng]);
+    const oLat = toFiniteNumber(props[fields.originLat]);
+    const dLng = toFiniteNumber(props[fields.destLng]);
+    const dLat = toFiniteNumber(props[fields.destLat]);
     if (
       !Number.isFinite(oLng) ||
       !Number.isFinite(oLat) ||
@@ -306,7 +321,7 @@ export function buildOdFlowArcsFromFeatures(
     ) {
       continue;
     }
-    const rawWeight = fields.weightField ? Number(props[fields.weightField]) : 1;
+    const rawWeight = fields.weightField ? toFiniteNumber(props[fields.weightField]) : 1;
     records.push({
       id: features[i].id !== undefined ? String(features[i].id) : `flow-${i}`,
       origin: [oLng, oLat],
@@ -315,5 +330,20 @@ export function buildOdFlowArcsFromFeatures(
       properties: { ...props },
     });
   }
-  return buildOdFlowArcs(records, options);
+  const arcs = buildOdFlowArcs(records, options);
+  return {
+    type: "FeatureCollection",
+    features: arcs.features.map((feat) => {
+      const sw = feat.properties?.strokeWidth;
+      return typeof sw === "number" && Number.isFinite(sw)
+        ? {
+            ...feat,
+            properties: {
+              ...feat.properties,
+              "stroke-width": sw,
+            },
+          }
+        : feat;
+    }),
+  };
 }

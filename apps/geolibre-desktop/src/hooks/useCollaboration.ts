@@ -255,6 +255,7 @@ export function useCollaboration(
       return;
     }
     lastContentRef.current = content;
+    baseProjectRef.current = project;
     revRef.current += 1;
     connRef.current?.send({ type: "snapshot", project, rev: revRef.current });
   };

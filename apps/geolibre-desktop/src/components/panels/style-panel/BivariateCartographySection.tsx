@@ -193,7 +193,8 @@ export function BivariateCartographySection({
       setStatusMessage(t("style.bivariate.odNoValidFlows"));
       return;
     }
-    addGeoJsonLayer(`${layer.name} (OD Flows)`, fc);
+    const odLayerId = addGeoJsonLayer(`${layer.name} (OD Flows)`, fc);
+    setLayerStyle(odLayerId, { simpleStyleEnabled: true });
     setStatusMessage(
       t("style.bivariate.odFlowsCreated", {
         count: fc.features.length,

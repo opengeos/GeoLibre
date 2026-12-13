@@ -55,9 +55,12 @@ export function ChangeDetectionDialog({ mapControllerRef }: ChangeDetectionDialo
   const [threshold, setThreshold] = useState<string>("0.15");
   const [minClusterPixels, setMinClusterPixels] = useState<string>("1");
   const [error, setError] = useState<string | null>(null);
-  const [spectralResult, setSpectralResult] = useState<ContinuousChangeDetectionResult | null>(
-    null,
-  );
+  const [spectralResult, setSpectralResult] = useState<{
+    result: ContinuousChangeDetectionResult;
+    sourceLabel: string;
+    beforeField: string;
+    afterField: string;
+  } | null>(null);
   const [transitionResult, setTransitionResult] = useState<ClassTransitionWorkflowResult | null>(
     null,
   );
@@ -138,7 +141,15 @@ export function ChangeDetectionDialog({ mapControllerRef }: ChangeDetectionDialo
           threshold: parsedThreshold,
           minClusterPixels: parsedMinCluster,
         });
-        setSpectralResult(res);
+        setSpectralResult({
+          result: res,
+          sourceLabel:
+            sourceMode === "two-layers" && afterLayer && afterLayer.id !== beforeLayer.id
+              ? `${beforeLayer.name} → ${afterLayer.name}`
+              : beforeLayer.name,
+          beforeField,
+          afterField,
+        });
         setTransitionResult(null);
       } else {
         const res = runClassTransitionAnalysis({
@@ -157,9 +168,15 @@ export function ChangeDetectionDialog({ mapControllerRef }: ChangeDetectionDialo
   };
 
   const handleAddPolygonsLayer = () => {
-    if (!spectralResult || spectralResult.polygons.features.length === 0) return;
-    const name = `${beforeLayer?.name ?? "Change"} (${beforeField} → ${afterField})`;
-    const layerId = addGeoJsonLayer(name, spectralResult.polygons);
+    if (!spectralResult || spectralResult.result.polygons.features.length === 0) return;
+    const {
+      result,
+      sourceLabel,
+      beforeField: resBeforeField,
+      afterField: resAfterField,
+    } = spectralResult;
+    const name = `${sourceLabel} (${resBeforeField} → ${resAfterField})`;
+    const layerId = addGeoJsonLayer(name, result.polygons);
     setLayerStyle(layerId, {
       vectorStyleMode: "expression",
       vectorStyleExpression: JSON.stringify([
@@ -176,11 +193,11 @@ export function ChangeDetectionDialog({ mapControllerRef }: ChangeDetectionDialo
       strokeWidth: 1.2,
     });
     markLayerAsProcessingOutput(layerId);
-    const [w, s, e, n] = spectralResult.bounds;
+    const [w, s, e, n] = result.bounds;
     mapControllerRef.current?.fitBounds([w, s, e, n]);
     setAddedLayerNotice(
       t("changeDetection.layerAdded", {
-        count: spectralResult.polygons.features.length,
+        count: result.polygons.features.length,
       }),
     );
   };
@@ -374,45 +391,48 @@ export function ChangeDetectionDialog({ mapControllerRef }: ChangeDetectionDialo
                       {t("changeDetection.percentChanged")}
                     </div>
                     <div className="text-sm font-semibold">
-                      {spectralResult.stats.percentChanged.toFixed(1)}%
+                      {spectralResult.result.stats.percentChanged.toFixed(1)}%
                     </div>
                   </div>
                   <div className="rounded bg-emerald-500/10 p-2">
                     <div className="text-muted-foreground">{t("changeDetection.gainPixels")}</div>
                     <div className="text-sm font-semibold text-emerald-600 dark:text-emerald-400">
-                      {spectralResult.stats.gainPixels}
+                      {spectralResult.result.stats.gainPixels}
                     </div>
                   </div>
                   <div className="rounded bg-red-500/10 p-2">
                     <div className="text-muted-foreground">{t("changeDetection.lossPixels")}</div>
                     <div className="text-sm font-semibold text-red-600 dark:text-red-400">
-                      {spectralResult.stats.lossPixels}
+                      {spectralResult.result.stats.lossPixels}
                     </div>
                   </div>
                 </div>
                 <div className="flex flex-wrap gap-3 text-muted-foreground">
                   <span>
-                    {t("changeDetection.meanDelta")}: {spectralResult.stats.meanDelta.toFixed(3)}
+                    {t("changeDetection.meanDelta")}:{" "}
+                    {spectralResult.result.stats.meanDelta.toFixed(3)}
                   </span>
                   <span>
-                    {t("changeDetection.stdDelta")}: {spectralResult.stats.stdDelta.toFixed(3)}
+                    {t("changeDetection.stdDelta")}:{" "}
+                    {spectralResult.result.stats.stdDelta.toFixed(3)}
                   </span>
                   <span>
-                    {t("changeDetection.rangeDelta")}: [{spectralResult.stats.minDelta.toFixed(2)},{" "}
-                    {spectralResult.stats.maxDelta.toFixed(2)}]
+                    {t("changeDetection.rangeDelta")}: [
+                    {spectralResult.result.stats.minDelta.toFixed(2)},{" "}
+                    {spectralResult.result.stats.maxDelta.toFixed(2)}]
                   </span>
                 </div>
                 <div className="flex items-center justify-between gap-2 border-t pt-2">
                   <span className="text-muted-foreground">
                     {t("changeDetection.polygonCount", {
-                      count: spectralResult.polygons.features.length,
+                      count: spectralResult.result.polygons.features.length,
                     })}
                   </span>
                   <Button
                     type="button"
                     size="sm"
                     variant="secondary"
-                    disabled={spectralResult.polygons.features.length === 0}
+                    disabled={spectralResult.result.polygons.features.length === 0}
                     onClick={handleAddPolygonsLayer}
                   >
                     <Layers className="me-1.5 h-3.5 w-3.5" />

@@ -175,6 +175,18 @@ describe("app-publisher", () => {
     assert.match(html, /document\.createElementNS/);
     assert.match(html, /matchesParams/);
     assert.match(html, /scheduleRender/);
+    // Static SVG geometry is pre-rendered inside #geolibre-map-svg for CSP-safe iframe preview
+    assert.match(html, /data-static-layer="layer-xss"/);
+
+    // Layer toggles remain rendered when allowLayerToggle=true and showLegend=false
+    const togglesOnlyHtml = buildStandaloneAppHtml(
+      buildPublishedAppSpec(spec.projectSnapshot, {
+        allowLayerToggle: true,
+        showLegend: false,
+      }),
+    );
+    assert.match(togglesOnlyHtml, /data-gl-layer-toggle="layer-xss"/);
+    assert.doesNotMatch(togglesOnlyHtml, /class="gl-legend"/);
 
     // Credentialed shareUrl must be rejected so userinfo never leaks into published HTML
     const credSpec = buildPublishedAppSpec(stubProject(), {

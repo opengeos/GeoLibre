@@ -276,6 +276,44 @@ const INTERACTIVE_VIEWER_RUNTIME_JS = `(function(){
     return undefined;
   };
 
+  var evalFilterExpr = function(expr, props) {
+    if (!Array.isArray(expr) || expr.length === 0) return true;
+    var op = expr[0];
+    var resolveArg = function(arg) {
+      if (Array.isArray(arg)) {
+        if (arg[0] === "get" && typeof arg[1] === "string") return props ? props[arg[1]] : undefined;
+        if (arg[0] === "literal") return arg[1];
+        return evalFilterExpr(arg, props);
+      }
+      return arg;
+    };
+    if (op === "all") {
+      for (var i = 1; i < expr.length; i++) if (!evalFilterExpr(expr[i], props)) return false;
+      return true;
+    }
+    if (op === "any") {
+      for (var j = 1; j < expr.length; j++) if (evalFilterExpr(expr[j], props)) return true;
+      return false;
+    }
+    if (op === "!") return !evalFilterExpr(expr[1], props);
+    if (op === "has") return Boolean(props && Object.prototype.hasOwnProperty.call(props, String(expr[1])) && props[String(expr[1])] !== undefined && props[String(expr[1])] !== null);
+    if (op === "!has") return !(props && Object.prototype.hasOwnProperty.call(props, String(expr[1])) && props[String(expr[1])] !== undefined && props[String(expr[1])] !== null);
+    var lhs = resolveArg(expr[1]);
+    var rhs = resolveArg(expr[2]);
+    if (op === "==") return lhs === rhs;
+    if (op === "!=") return lhs !== rhs;
+    if (op === "<") return Number(lhs) < Number(rhs);
+    if (op === "<=") return Number(lhs) <= Number(rhs);
+    if (op === ">") return Number(lhs) > Number(rhs);
+    if (op === ">=") return Number(lhs) >= Number(rhs);
+    if (op === "in") {
+      if (Array.isArray(rhs)) return rhs.indexOf(lhs) !== -1;
+      if (typeof rhs === "string") return rhs.indexOf(String(lhs)) !== -1;
+      return expr.slice(2).indexOf(lhs) !== -1;
+    }
+    return true;
+  };
+
   var matchesParams = function(feature) {
     if (paramDefs.length === 0) return true;
     var props = feature && feature.properties;
@@ -292,7 +330,11 @@ const INTERACTIVE_VIEWER_RUNTIME_JS = `(function(){
         if (isFinite(threshold) && isFinite(numericProp) && numericProp < threshold) return false;
       } else if (p.type === "boolean") {
         if (Boolean(propVal) !== Boolean(activeVal)) return false;
-      } else if (activeVal !== null && activeVal !== undefined && String(activeVal).trim() !== "") {
+      } else if (p.type === "date-range" && Array.isArray(activeVal)) {
+        var s = String(propVal).slice(0, 10);
+        if (activeVal[0] && s < String(activeVal[0])) return false;
+        if (activeVal[1] && s > String(activeVal[1])) return false;
+      } else if (p.type !== "aoi" && activeVal !== null && activeVal !== undefined && String(activeVal).trim() !== "") {
         var target = String(activeVal).trim().toLowerCase();
         var actual = String(propVal).toLowerCase();
         if (p.type === "select" ? actual !== target : actual.indexOf(target) === -1) return false;
@@ -301,7 +343,8 @@ const INTERACTIVE_VIEWER_RUNTIME_JS = `(function(){
     return true;
   };
 
-  var matchesFilter = function(feature, query) {
+  var matchesFilter = function(feature, query, layerFilter) {
+    if (layerFilter && !evalFilterExpr(layerFilter, feature && feature.properties)) return false;
     if (!matchesParams(feature)) return false;
     if (!query) return true;
     var props = feature && feature.properties;
@@ -371,10 +414,14 @@ const INTERACTIVE_VIEWER_RUNTIME_JS = `(function(){
       var group = document.createElementNS(SVG_NS, "g");
       group.setAttribute("data-layer-id", id);
       var style = layer.style || {};
-      var fill = safeColor(style.fillColor, palette[idx % palette.length]);
-      var stroke = safeColor(style.strokeColor, "#0f172a");
-      var opacity = isFinite(layer.opacity) ? Math.max(0.05, Math.min(1, layer.opacity)) : 0.85;
-      var fillOpacity = isFinite(style.fillOpacity) ? style.fillOpacity * opacity : 0.55 * opacity;
+      var fallbackColor = palette[idx % palette.length];
+      var fill = safeColor(style.fillColor, fallbackColor);
+      var lineStroke = safeColor(style.strokeColor, fallbackColor);
+      var polyStroke = safeColor(style.strokeColor, "#0f172a");
+      var opacity = isFinite(layer.opacity) ? Math.max(0, Math.min(1, layer.opacity)) : 0.85;
+      var fillOpacity = isFinite(style.fillOpacity) ? Math.max(0, Math.min(1, style.fillOpacity)) : 0.55;
+      group.setAttribute("opacity", String(opacity));
+      var layerFilter = Array.isArray(layer.filterExpression) ? layer.filterExpression : null;
 
       var ringPath = function(ring) {
         return ring.map(function(p, k) {
@@ -384,7 +431,7 @@ const INTERACTIVE_VIEWER_RUNTIME_JS = `(function(){
       };
 
       fc.features.forEach(function(feature) {
-        if (!feature || !feature.geometry || !matchesFilter(feature, query)) return;
+        if (!feature || !feature.geometry || !matchesFilter(feature, query, layerFilter)) return;
         renderedFeatures++;
         var g = feature.geometry;
         var el = null;
@@ -393,9 +440,8 @@ const INTERACTIVE_VIEWER_RUNTIME_JS = `(function(){
           el = document.createElementNS(SVG_NS, "circle");
           el.setAttribute("cx", pt[0].toFixed(1));
           el.setAttribute("cy", pt[1].toFixed(1));
-          el.setAttribute("r", String(isFinite(style.pointRadius) ? Math.max(3, Math.min(14, style.pointRadius)) : 5));
+          el.setAttribute("r", String(isFinite(style.circleRadius) ? Math.max(3, Math.min(14, style.circleRadius)) : (isFinite(style.pointRadius) ? Math.max(3, Math.min(14, style.pointRadius)) : 5)));
           el.setAttribute("fill", fill);
-          el.setAttribute("fill-opacity", String(opacity));
           el.setAttribute("stroke", "#ffffff");
           el.setAttribute("stroke-width", "1.2");
         } else if (g.type === "MultiPoint") {
@@ -413,21 +459,20 @@ const INTERACTIVE_VIEWER_RUNTIME_JS = `(function(){
           el = document.createElementNS(SVG_NS, "path");
           el.setAttribute("d", ringPath(g.coordinates || []));
           el.setAttribute("fill", "none");
-          el.setAttribute("stroke", fill);
+          el.setAttribute("stroke", lineStroke);
           el.setAttribute("stroke-width", String(isFinite(style.strokeWidth) ? style.strokeWidth : 2));
-          el.setAttribute("stroke-opacity", String(opacity));
         } else if (g.type === "MultiLineString") {
           el = document.createElementNS(SVG_NS, "path");
           el.setAttribute("d", (g.coordinates || []).map(ringPath).join(" "));
           el.setAttribute("fill", "none");
-          el.setAttribute("stroke", fill);
+          el.setAttribute("stroke", lineStroke);
           el.setAttribute("stroke-width", String(isFinite(style.strokeWidth) ? style.strokeWidth : 2));
         } else if (g.type === "Polygon") {
           el = document.createElementNS(SVG_NS, "path");
           el.setAttribute("d", (g.coordinates || []).map(function(r){ return ringPath(r) + " Z"; }).join(" "));
           el.setAttribute("fill", fill);
           el.setAttribute("fill-opacity", String(fillOpacity));
-          el.setAttribute("stroke", stroke);
+          el.setAttribute("stroke", polyStroke);
           el.setAttribute("stroke-width", "1");
         } else if (g.type === "MultiPolygon") {
           el = document.createElementNS(SVG_NS, "path");
@@ -438,7 +483,7 @@ const INTERACTIVE_VIEWER_RUNTIME_JS = `(function(){
           el.setAttribute("d", d.join(" "));
           el.setAttribute("fill", fill);
           el.setAttribute("fill-opacity", String(fillOpacity));
-          el.setAttribute("stroke", stroke);
+          el.setAttribute("stroke", polyStroke);
           el.setAttribute("stroke-width", "1");
         }
         if (el) {
@@ -526,7 +571,15 @@ const INTERACTIVE_VIEWER_RUNTIME_JS = `(function(){
     var syncParam = function() {
       var pid = input.getAttribute("data-param-id");
       if (!pid) return;
-      var nextVal = input.type === "checkbox" ? !!input.checked : (input.type === "number" ? Number(input.value) : input.value);
+      var part = input.getAttribute("data-param-part");
+      var nextVal;
+      if (part === "start" || part === "end") {
+        var pair = Array.isArray(paramValues[pid]) ? paramValues[pid].slice(0, 2) : ["", ""];
+        pair[part === "start" ? 0 : 1] = input.value || "";
+        nextVal = pair;
+      } else {
+        nextVal = input.type === "checkbox" ? !!input.checked : (input.type === "number" ? Number(input.value) : input.value);
+      }
       paramValues[pid] = nextVal;
       var lists = [spec.parameters, project.appParameters];
       lists.forEach(function(list) {
@@ -631,9 +684,203 @@ function renderParameterControl(p: AppParameter): string {
     ].join("");
     return `<div class="gl-param"><span class="gl-param-label">${safeLabel}</span><select class="gl-input-inline" data-param-id="${safeId}">${optsHtml}</select><span class="gl-param-type">${safeType}</span></div>`;
   }
-  const strVal = p.value ?? p.defaultValue ?? "";
+  if (p.type === "date-range") {
+    const startVal = escapeHtml(String(p.value?.[0] ?? p.defaultValue?.[0] ?? ""));
+    const endVal = escapeHtml(String(p.value?.[1] ?? p.defaultValue?.[1] ?? ""));
+    return `<div class="gl-param"><span class="gl-param-label">${safeLabel}</span><span class="gl-param-dates"><input class="gl-input-inline" type="date" data-param-id="${safeId}" data-param-part="start" value="${startVal}" aria-label="${safeLabel} start" /><input class="gl-input-inline" type="date" data-param-id="${safeId}" data-param-part="end" value="${endVal}" aria-label="${safeLabel} end" /></span></div>`;
+  }
+  if (p.type === "aoi") {
+    const aoiSummary = p.value ? "AOI active" : "Whole extent";
+    return `<div class="gl-param"><span class="gl-param-label">${safeLabel}</span><span class="gl-param-type">${aoiSummary}</span></div>`;
+  }
+  const strVal = p.value || p.defaultValue || "";
   const valAttr = ` value="${escapeHtml(String(strVal))}"`;
   return `<div class="gl-param"><span class="gl-param-label">${safeLabel}</span><input class="gl-input-inline" type="text" data-param-id="${safeId}"${valAttr} /><span class="gl-param-type">${safeType}</span></div>`;
+}
+
+/** Return layers in `project` that carry no embedded GeoJSON features for offline SVG rendering. */
+export function listOfflineUnsupportedLayers(
+  project: GeoLibreProject,
+): Array<{ id: string; name: string; type: string }> {
+  return project.layers
+    .filter(
+      (l) => !l.geojson || !Array.isArray(l.geojson.features) || l.geojson.features.length === 0,
+    )
+    .map((l, idx) => ({ id: l.id || `layer-${idx}`, name: l.name, type: l.type }));
+}
+
+function evalStaticFilterExpr(
+  expr: unknown,
+  props: Record<string, unknown> | null | undefined,
+): boolean {
+  if (!Array.isArray(expr) || expr.length === 0) return true;
+  const op = expr[0];
+  const resolveArg = (arg: unknown): unknown => {
+    if (Array.isArray(arg)) {
+      if (arg[0] === "get" && typeof arg[1] === "string") return props?.[arg[1]];
+      if (arg[0] === "literal") return arg[1];
+      return evalStaticFilterExpr(arg, props);
+    }
+    return arg;
+  };
+  if (op === "all") return expr.slice(1).every((sub) => evalStaticFilterExpr(sub, props));
+  if (op === "any") return expr.slice(1).some((sub) => evalStaticFilterExpr(sub, props));
+  if (op === "!") return !evalStaticFilterExpr(expr[1], props);
+  if (op === "has") {
+    const k = String(expr[1]);
+    return Boolean(props && Object.prototype.hasOwnProperty.call(props, k) && props[k] != null);
+  }
+  if (op === "!has") {
+    const k = String(expr[1]);
+    return !(props && Object.prototype.hasOwnProperty.call(props, k) && props[k] != null);
+  }
+  const lhs = resolveArg(expr[1]);
+  const rhs = resolveArg(expr[2]);
+  if (op === "==") return lhs === rhs;
+  if (op === "!=") return lhs !== rhs;
+  if (op === "<") return Number(lhs) < Number(rhs);
+  if (op === "<=") return Number(lhs) <= Number(rhs);
+  if (op === ">") return Number(lhs) > Number(rhs);
+  if (op === ">=") return Number(lhs) >= Number(rhs);
+  if (op === "in") {
+    if (Array.isArray(rhs)) return rhs.includes(lhs);
+    if (typeof rhs === "string") return rhs.includes(String(lhs));
+    return expr.slice(2).includes(lhs);
+  }
+  return true;
+}
+
+/**
+ * Pre-render visible vector geometry as static SVG markup inside
+ * `<svg id="geolibre-map-svg">` so sandboxed previews under strict CSP (where
+ * inline `<script>` is blocked) still display the map cleanly while downloaded
+ * standalone files hydrate full interactive pan/zoom/filter behavior.
+ */
+function renderStaticVectorSvgContent(project: GeoLibreProject): string {
+  const w = 800;
+  const h = 500;
+  const mercX = (lng: number) => (lng + 180) / 360;
+  const mercY = (lat: number) => {
+    const clamped = Math.max(-85, Math.min(85, lat));
+    const rad = (clamped * Math.PI) / 180;
+    return (1 - Math.log(Math.tan(rad) + 1 / Math.cos(rad)) / Math.PI) / 2;
+  };
+  let minLng = Infinity;
+  let minLat = Infinity;
+  let maxLng = -Infinity;
+  let maxLat = -Infinity;
+  const scanCoords = (coords: unknown): void => {
+    if (!Array.isArray(coords) || coords.length === 0) return;
+    if (typeof coords[0] === "number" && typeof coords[1] === "number") {
+      if (coords[0] < minLng) minLng = coords[0];
+      if (coords[0] > maxLng) maxLng = coords[0];
+      if (coords[1] < minLat) minLat = coords[1];
+      if (coords[1] > maxLat) maxLat = coords[1];
+      return;
+    }
+    for (const c of coords) scanCoords(c);
+  };
+  for (const layer of project.layers) {
+    if (layer.visible === false || !layer.geojson?.features) continue;
+    for (const f of layer.geojson.features) {
+      if (f?.geometry && "coordinates" in f.geometry) scanCoords(f.geometry.coordinates);
+    }
+  }
+  let centerLng = project.mapView.center[0] ?? 0;
+  let centerLat = project.mapView.center[1] ?? 20;
+  let zoom = project.mapView.zoom ?? 2;
+  if (Number.isFinite(minLng) && Number.isFinite(maxLng)) {
+    centerLng = (minLng + maxLng) / 2;
+    centerLat = (minLat + maxLat) / 2;
+    const dx = Math.max(0.0005, mercX(maxLng) - mercX(minLng));
+    const dy = Math.max(0.0005, mercY(minLat) - mercY(maxLat));
+    const fitScale = Math.min(0.8 / dx, 0.8 / dy);
+    zoom = Math.max(1, Math.min(16, Math.log2(fitScale)));
+  }
+  const scale = Math.pow(2, zoom) * Math.min(w, h) * 0.5;
+  const cx = mercX(centerLng);
+  const cy = mercY(centerLat);
+  const proj = (pos: readonly number[]): [number, number] => [
+    (mercX(pos[0]) - cx) * scale + w / 2,
+    (mercY(pos[1]) - cy) * scale + h / 2,
+  ];
+  const safeHex = (c: unknown, fb: string) =>
+    typeof c === "string" && /^#[0-9a-fA-F]{3,8}$/.test(c.trim()) ? c.trim() : fb;
+  const palette = ["#2563eb", "#10b981", "#f59e0b", "#ef4444", "#8b5cf6", "#06b6d4"];
+  const parts: string[] = [];
+  const ringD = (ring: readonly (readonly number[])[]) =>
+    ring
+      .map((p, k) => {
+        const pt = proj(p);
+        return `${k === 0 ? "M" : "L"}${pt[0].toFixed(1)},${pt[1].toFixed(1)}`;
+      })
+      .join(" ");
+
+  project.layers.forEach((layer, idx) => {
+    if (layer.visible === false || !layer.geojson?.features?.length) return;
+    const fb = palette[idx % palette.length];
+    const fill = escapeHtml(safeHex(layer.style?.fillColor, fb));
+    const lineStroke = escapeHtml(safeHex(layer.style?.strokeColor, fb));
+    const polyStroke = escapeHtml(safeHex(layer.style?.strokeColor, "#0f172a"));
+    const opacity = Number.isFinite(layer.opacity) ? Math.max(0, Math.min(1, layer.opacity)) : 0.85;
+    const fillOp = Number.isFinite(layer.style?.fillOpacity)
+      ? Math.max(0, Math.min(1, layer.style.fillOpacity!))
+      : 0.55;
+    const sw = Number.isFinite(layer.style?.strokeWidth) ? layer.style.strokeWidth! : 2;
+    const pr = Number.isFinite(layer.style?.circleRadius)
+      ? Math.max(3, Math.min(14, layer.style.circleRadius!))
+      : 5;
+    const shapes: string[] = [];
+    for (const feat of layer.geojson.features) {
+      if (!feat?.geometry) continue;
+      if (
+        Array.isArray(layer.filterExpression) &&
+        !evalStaticFilterExpr(
+          layer.filterExpression,
+          feat.properties as Record<string, unknown> | null,
+        )
+      ) {
+        continue;
+      }
+      const g = feat.geometry;
+      if (g.type === "Point") {
+        const [px, py] = proj(g.coordinates);
+        shapes.push(
+          `<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="${pr}" fill="${fill}" stroke="#ffffff" stroke-width="1.2" />`,
+        );
+      } else if (g.type === "MultiPoint") {
+        for (const c of g.coordinates) {
+          const [px, py] = proj(c);
+          shapes.push(
+            `<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="4" fill="${fill}" />`,
+          );
+        }
+      } else if (g.type === "LineString") {
+        shapes.push(
+          `<path d="${ringD(g.coordinates)}" fill="none" stroke="${lineStroke}" stroke-width="${sw}" />`,
+        );
+      } else if (g.type === "MultiLineString") {
+        const d = g.coordinates.map(ringD).join(" ");
+        shapes.push(`<path d="${d}" fill="none" stroke="${lineStroke}" stroke-width="${sw}" />`);
+      } else if (g.type === "Polygon") {
+        const d = g.coordinates.map((r) => `${ringD(r)} Z`).join(" ");
+        shapes.push(
+          `<path d="${d}" fill="${fill}" fill-opacity="${fillOp}" stroke="${polyStroke}" stroke-width="1" />`,
+        );
+      } else if (g.type === "MultiPolygon") {
+        const d = g.coordinates.flatMap((poly) => poly.map((r) => `${ringD(r)} Z`)).join(" ");
+        shapes.push(
+          `<path d="${d}" fill="${fill}" fill-opacity="${fillOp}" stroke="${polyStroke}" stroke-width="1" />`,
+        );
+      }
+    }
+    if (shapes.length > 0) {
+      parts.push(
+        `<g data-static-layer="${escapeHtml(layer.id || `layer-${idx}`)}" opacity="${opacity}">${shapes.join("")}</g>`,
+      );
+    }
+  });
+  return parts.join("");
 }
 
 /**
@@ -656,7 +903,7 @@ export function buildStandaloneAppHtml(spec: PublishedAppSpec): string {
   const chapterItems = spec.storyChapters
     .map(
       (ch, idx) =>
-        `<article class="gl-chapter" data-gl-chapter-idx="${idx}" tabindex="0"><h3>${idx + 1}. ${escapeHtml(ch.title || `Chapter ${idx + 1}`)}</h3>${ch.description ? `<p>${escapeHtml(ch.description)}</p>` : ""}</article>`,
+        `<button type="button" class="gl-chapter" data-gl-chapter-idx="${idx}"><h3>${idx + 1}. ${escapeHtml(ch.title || `Chapter ${idx + 1}`)}</h3>${ch.description ? `<p>${escapeHtml(ch.description)}</p>` : ""}</button>`,
     )
     .join("");
   const widgetItems = spec.widgets
@@ -667,29 +914,39 @@ export function buildStandaloneAppHtml(spec: PublishedAppSpec): string {
     .join("");
 
   const paletteFallback = ["#2563eb", "#10b981", "#f59e0b", "#ef4444", "#8b5cf6", "#06b6d4"];
+  const unsupportedOfflineLayers = listOfflineUnsupportedLayers(spec.projectSnapshot);
   const layerControlsHtml = spec.projectSnapshot.layers
     .map((l, idx) => {
       const layerId = escapeHtml(l.id || `layer-${idx}`);
       const layerName = escapeHtml(l.name);
       const layerType = escapeHtml(l.type);
-      const rawColor = l.style?.fillColor;
+      const rawColor = l.style?.fillColor ?? l.style?.strokeColor;
       const swatchColor =
         typeof rawColor === "string" && /^#[0-9a-fA-F]{3,8}$/.test(rawColor.trim())
           ? escapeHtml(rawColor.trim())
           : paletteFallback[idx % paletteFallback.length];
+      const swatchHtml = spec.showLegend
+        ? `<span class="gl-swatch" style="background:${swatchColor}"></span>`
+        : "";
       const checkedAttr = l.visible !== false ? " checked" : "";
       if (spec.allowLayerToggle) {
-        return `<li class="gl-layer-item"><label class="gl-layer-toggle"><input type="checkbox" data-gl-layer-toggle="${layerId}"${checkedAttr} /><span class="gl-swatch" style="background:${swatchColor}"></span><span>${layerName}</span></label><span class="gl-widget-meta">${layerType}</span></li>`;
+        return `<li class="gl-layer-item"><label class="gl-layer-toggle"><input type="checkbox" data-gl-layer-toggle="${layerId}"${checkedAttr} />${swatchHtml}<span>${layerName}</span></label><span class="gl-widget-meta">${layerType}</span></li>`;
       }
-      return `<li class="gl-layer-item"><span class="gl-layer-toggle"><span class="gl-swatch" style="background:${swatchColor}"></span><span>${layerName}</span></span><span class="gl-widget-meta">${layerType}</span></li>`;
+      return `<li class="gl-layer-item"><span class="gl-layer-toggle">${swatchHtml}<span>${layerName}</span></span><span class="gl-widget-meta">${layerType}</span></li>`;
     })
     .join("");
 
-  const legendHtml =
-    spec.showLegend && spec.projectSnapshot.layers.length > 0
-      ? `<div class="gl-legend" aria-label="Map legend"><div class="gl-section-label">Legend</div><ul class="gl-layer-list">${layerControlsHtml}</ul></div>`
+  const showLayerPanel =
+    (spec.showLegend || spec.allowLayerToggle) && spec.projectSnapshot.layers.length > 0;
+  const unsupportedNoticeHtml =
+    !safeShareUrl && unsupportedOfflineLayers.length > 0
+      ? `<p class="gl-offline-note">${escapeHtml(`${unsupportedOfflineLayers.length} non-vector layer(s) (${unsupportedOfflineLayers.map((l) => l.name).join(", ")}) require a hosted share URL and are not rendered offline.`)}</p>`
       : "";
+  const legendHtml = showLayerPanel
+    ? `<div class="${spec.showLegend ? "gl-legend" : "gl-layers"}" aria-label="${spec.showLegend ? "Map legend" : "Map layers"}"><div class="gl-section-label">${spec.showLegend ? "Legend" : "Layers"}</div><ul class="gl-layer-list">${layerControlsHtml}</ul>${unsupportedNoticeHtml}</div>`
+    : unsupportedNoticeHtml;
 
+  const staticSvgMarkup = safeShareUrl ? "" : renderStaticVectorSvgContent(spec.projectSnapshot);
   const mapSurface = safeShareUrl
     ? `<iframe class="gl-map-frame" src="${escapeHtml(safeShareUrl)}" title="${safeTitle}" loading="lazy" allowfullscreen></iframe>`
     : `<div class="gl-map-stage" id="geolibre-map-stage" data-center="${escapeHtml(spec.projectSnapshot.mapView.center.join(","))}" data-zoom="${escapeHtml(String(spec.projectSnapshot.mapView.zoom))}">
@@ -702,7 +959,7 @@ export function buildStandaloneAppHtml(spec: PublishedAppSpec): string {
           </div>
           <input type="search" id="gl-quick-filter" class="gl-filter-input" placeholder="Filter features..." aria-label="Filter features" />
         </div>
-        <svg id="geolibre-map-svg" class="gl-map-svg" role="img" aria-label="${safeTitle} interactive map"></svg>
+        <svg id="geolibre-map-svg" class="gl-map-svg" viewBox="0 0 800 500" role="img" aria-label="${safeTitle} interactive map">${staticSvgMarkup}</svg>
         <div id="geolibre-feature-popup" class="gl-popup" hidden></div>
         <div id="geolibre-map-status" class="gl-status-bar">Center: ${escapeHtml(spec.projectSnapshot.mapView.center.map((n) => n.toFixed(3)).join(", "))} | Zoom ${escapeHtml(String(spec.projectSnapshot.mapView.zoom))}</div>
       </div>`;
@@ -770,7 +1027,9 @@ export function buildStandaloneAppHtml(spec: PublishedAppSpec): string {
   .gl-widgets { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; padding: 12px; border-top: 1px solid var(--border); background: var(--card); }
   .gl-widget, .gl-param, .gl-chapter { border: 1px solid var(--border); border-radius: 8px; padding: 10px; background: var(--bg); }
   .gl-param { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 13px; }
-  .gl-chapter { cursor: pointer; }
+  .gl-param-dates { display: inline-flex; gap: 4px; }
+  .gl-chapter { cursor: pointer; text-align: start; width: 100%; font: inherit; color: inherit; }
+  .gl-offline-note { margin: 8px 0 0; font-size: 11px; color: var(--muted); }
   .gl-chapter h3 { margin: 0 0 4px; font-size: 13px; font-weight: 600; }
   .gl-chapter p { margin: 0; font-size: 12px; color: var(--muted); }
   .gl-param-type, .gl-widget-meta { font-size: 11px; color: var(--muted); }

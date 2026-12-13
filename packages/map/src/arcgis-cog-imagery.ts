@@ -99,9 +99,13 @@ export function createArcgisCogLayer(
                 undefined,
                 statistics,
               );
-              return shaded
-                ? new Uint8Array(shaded.rgba.buffer, shaded.rgba.byteOffset, shaded.rgba.byteLength)
-                : new Uint8Array(0);
+              if (shaded) {
+                return new Uint8Array(
+                  shaded.rgba.buffer,
+                  shaded.rgba.byteOffset,
+                  shaded.rgba.byteLength,
+                );
+              }
             }
             return source.renderTileRGBA(z, x, y, render);
           },
@@ -142,21 +146,20 @@ export function createArcgisCogLayer(
       const { source, render, shaderSpec, statistics } = await prepare();
       options?.signal?.throwIfAborted();
       if (this.destroyed) throw new DOMException("Layer removed", "AbortError");
-      const rgba = shaderSpec
-        ? (
-            await renderCogTileWithShader(
-              source,
-              level,
-              column,
-              row,
-              render,
-              shaderSpec,
-              256,
-              undefined,
-              statistics,
-            )
-          )?.rgba
-        : await source.renderTileRGBA(level, column, row, render);
+      const shaded = shaderSpec
+        ? await renderCogTileWithShader(
+            source,
+            level,
+            column,
+            row,
+            render,
+            shaderSpec,
+            256,
+            undefined,
+            statistics,
+          )
+        : null;
+      const rgba = shaded ? shaded.rgba : await source.renderTileRGBA(level, column, row, render);
       options?.signal?.throwIfAborted();
       if (this.destroyed) throw new DOMException("Layer removed", "AbortError");
       const canvas = document.createElement("canvas");
