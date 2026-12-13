@@ -517,8 +517,9 @@ export_html(path, out_path, title="GeoLibre Map", width="100%", height="800px",
 
 - `validate_project` checks JSON object structure, non-empty layer ids and types
   (not full project schema validation), inline GeoJSON FeatureCollection
-  structure and finite WGS84 coordinate values (not polygon closure or
-  topology), `derivedFrom` lineage edges and cycles (it does not inspect SQL
+  structure, coordinate nesting by geometry type, at least two positions per
+  line and four per ring, and finite WGS84 coordinate values (not polygon
+  closure or topology), `derivedFrom` lineage edges and cycles (it does not inspect SQL
   layers' `derivation.upstreamLayerIds`, so a passing result does not guarantee
   the full reactive graph is cycle-free), credential leaks, and (with
   `check_files=True`) local source files within the allowed workspace.
