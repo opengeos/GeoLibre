@@ -1973,9 +1973,13 @@ describe("geoprocessing robustness regressions", () => {
   });
 
   it("boundingBoxTool rejects layers containing only null or empty geometries", () => {
-    const { result, logs } = runTool("bounding-box", [makeLayer("empty-only", [nullGeom, emptyPoly])], {
-      layer: "empty-only",
-    });
+    const { result, logs } = runTool(
+      "bounding-box",
+      [makeLayer("empty-only", [nullGeom, emptyPoly])],
+      {
+        layer: "empty-only",
+      },
+    );
     assert.equal(result, null);
     assert.ok(logs.some((line) => /error/i.test(line)));
   });

@@ -242,14 +242,18 @@ describe("matchFeaturesByLocation", () => {
       ]),
     );
     const inputs = [point([0.5, 0.5]), point([1.5, 0.5]), point([398.5, 0.5]), point([-5, -5])];
-    assert.deepEqual(
-      matchFeaturesByLocation(inputs, filters, "intersects").matches,
-      [true, false, true, false],
-    );
-    assert.deepEqual(
-      matchFeaturesByLocation(inputs, filters, "disjoint").matches,
-      [false, true, false, true],
-    );
+    assert.deepEqual(matchFeaturesByLocation(inputs, filters, "intersects").matches, [
+      true,
+      false,
+      true,
+      false,
+    ]);
+    assert.deepEqual(matchFeaturesByLocation(inputs, filters, "disjoint").matches, [
+      false,
+      true,
+      false,
+      true,
+    ]);
   });
 });
 

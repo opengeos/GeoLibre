@@ -167,9 +167,7 @@ def _probe_existing_runtime_python() -> str | None:
         resolved = str(Path(configured).expanduser())
         if os.path.isfile(resolved) and os.access(resolved, os.X_OK):
             return resolved
-        raise RuntimeBootstrapError(
-            f"Configured conversion Python is not executable: {configured}"
-        )
+        raise RuntimeBootstrapError(f"Configured conversion Python is not executable: {configured}")
     python = _venv_python(_managed_runtime_dir())
     if python.is_file() and (os.name == "nt" or os.access(str(python), os.X_OK)):
         return str(python)

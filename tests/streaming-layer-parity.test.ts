@@ -7,9 +7,7 @@ import { DEFAULT_LAYER_STYLE, type GeoLibreLayer } from "@geolibre/core";
 
 const { MapControllerBase } = await import("../packages/map/src/map-controller-base");
 const { isPointOnlyGeoJsonLayer, supportsExtrusionControls, supportsPointRendererFor } =
-  await import(
-    "../apps/geolibre-desktop/src/components/panels/style-panel/layer-capabilities"
-  );
+  await import("../apps/geolibre-desktop/src/components/panels/style-panel/layer-capabilities");
 const { getLayerStyleEditMode } = await import("../apps/geolibre-mcp-app/src/style-editor");
 const { classifyPreviewLayer } = await import("../apps/geolibre-mcp-app/src/unsupported-content");
 const { StylePanel } = await import("../apps/geolibre-desktop/src/components/panels/StylePanel");

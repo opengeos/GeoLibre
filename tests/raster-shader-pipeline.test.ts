@@ -194,11 +194,17 @@ describe("raster-shader-pipeline", () => {
     };
 
     // North-facing: elevation increases south (gy > 0, gx = 0) -> 0 deg
-    assert.ok(centerDeg(0, 10) < 2 || centerDeg(0, 10) > 358, `expected ~0 deg, got ${centerDeg(0, 10)}`);
+    assert.ok(
+      centerDeg(0, 10) < 2 || centerDeg(0, 10) > 358,
+      `expected ~0 deg, got ${centerDeg(0, 10)}`,
+    );
     // East-facing: elevation decreases east (gx < 0, gy = 0) -> 90 deg
     assert.ok(Math.abs(centerDeg(-10, 0) - 90) <= 2, `expected ~90 deg, got ${centerDeg(-10, 0)}`);
     // South-facing: elevation decreases south (gy < 0, gx = 0) -> 180 deg
-    assert.ok(Math.abs(centerDeg(0, -10) - 180) <= 2, `expected ~180 deg, got ${centerDeg(0, -10)}`);
+    assert.ok(
+      Math.abs(centerDeg(0, -10) - 180) <= 2,
+      `expected ~180 deg, got ${centerDeg(0, -10)}`,
+    );
     // West-facing: elevation increases east (gx > 0, gy = 0) -> 270 deg
     assert.ok(Math.abs(centerDeg(10, 0) - 270) <= 2, `expected ~270 deg, got ${centerDeg(10, 0)}`);
 
@@ -241,9 +247,21 @@ describe("raster-shader-pipeline", () => {
     assert.match(ndviGlsl, /isNoData\(sampleBandSlice/);
 
     // Singleband still checks isNoData(raw)
-    const sbWgsl = compileRasterWgslShader({ mode: "singleband", band: 1, min: 0, max: 255, nodata: 0 });
+    const sbWgsl = compileRasterWgslShader({
+      mode: "singleband",
+      band: 1,
+      min: 0,
+      max: 255,
+      nodata: 0,
+    });
     assert.match(sbWgsl, /isNoData\(raw\)/);
-    const sbGlsl = compileRasterGlslShader({ mode: "singleband", band: 1, min: 0, max: 255, nodata: 0 });
+    const sbGlsl = compileRasterGlslShader({
+      mode: "singleband",
+      band: 1,
+      min: 0,
+      max: 255,
+      nodata: 0,
+    });
     assert.match(sbGlsl, /isNoData\(raw\)/);
 
     // CPU spectral-index: pixel 0 has b4=200, b3=200 -> NDVI=0 (matches nodata=0, must NOT be masked!)
