@@ -120,11 +120,25 @@ def test_fly_to_async_builds_params(m):
     }
 
 
+def test_fit_bounds_async_normalizes_antimeridian_crossing_bounds(m):
+    sent = _capture_send(m, reply={})
+
+    asyncio.run(m.fit_bounds_async([170, -20, -170, -10]))
+    asyncio.run(m.zoom_to_bounds_async([-10, -5, 10, 5]))
+
+    assert [(message["method"], message["params"]) for message in sent] == [
+        ("fitBounds", {"bounds": [170.0, -20.0, 190.0, -10.0]}),
+        ("fitBounds", {"bounds": [-10.0, -5.0, 10.0, 5.0]}),
+    ]
+
+
 def test_fit_bounds_async_validates_before_sending(m):
     sent = _capture_send(m)
 
-    with pytest.raises(ValueError, match="west <= east"):
-        asyncio.run(m.fit_bounds_async([10, 0, -10, 5]))
+    with pytest.raises(ValueError, match="south <= north"):
+        asyncio.run(m.fit_bounds_async([-10, 5, 10, -5]))
+    with pytest.raises(ValueError, match="antimeridian"):
+        asyncio.run(m.fit_bounds_async([190, -20, -170, -10]))
     assert sent == []
 
 
