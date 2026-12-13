@@ -383,6 +383,14 @@ export class SessionStore {
     };
   }
 
+  /** Check whether a session already has persisted CRDT document chunks. */
+  hasDoc(sessionId: string): boolean {
+    const row = this.db
+      .prepare("SELECT 1 FROM collab_doc_chunks WHERE session_id = ? LIMIT 1")
+      .get(sessionId);
+    return row !== undefined;
+  }
+
   /**
    * Read persisted document size and checkpoint telemetry from SQLite metadata
    * without hydrating the Yjs document or loading chunk BLOBs into memory.

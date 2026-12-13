@@ -26,8 +26,15 @@
 // to plain ES2022 (no DOM).
 
 import * as Y from "yjs";
+import {
+  MAX_UPDATE_CHUNK_BYTES,
+  splitUpdateBytes,
+  type BinaryUpdateFrame,
+  type UpdateChunk,
+} from "./crdt-binary";
 
-export { CRDT_FEATURE } from "./protocol";
+export { CRDT_BINARY_FEATURE, CRDT_FEATURE } from "./protocol";
+export * from "./crdt-binary";
 
 export const ROOT_FIELDS = "fields";
 export const ROOT_LAYERS = "layers";
@@ -1164,22 +1171,7 @@ export function createLocalUndoManager(
 
 // -- Update framing -------------------------------------------------------------
 
-/**
- * Largest update payload (bytes, before base64) carried by one frame. A large
- * update (a whole layer of features) is split into numbered chunks so no
- * WebSocket message gets near a platform limit (Cloudflare refuses received
- * messages over 32 MiB), and the receiver reassembles it before applying.
- */
-export const MAX_UPDATE_CHUNK_BYTES = 512 * 1024;
-
-/** Chunk header of an update that spans several frames. */
-export interface UpdateChunk {
-  id: string;
-  index: number;
-  count: number;
-}
-
-/** One frame's worth of a document update. */
+/** One frame's worth of a document update (base64 JSON transport). */
 export interface UpdateFrame {
   update: string;
   chunk?: UpdateChunk;
@@ -1242,21 +1234,9 @@ export function decodeBase64(text: unknown): Uint8Array | null {
  * each. A small update is a single frame with no chunk header.
  */
 export function splitUpdate(update: Uint8Array, makeId: () => string): UpdateFrame[] {
-  const maxBytes = MAX_UPDATE_CHUNK_BYTES;
-  if (update.length <= maxBytes) return [{ update: encodeBase64(update) }];
-  const count = Math.ceil(update.length / maxBytes);
-  const id = makeId();
-  if (typeof id !== "string" || !id || id.length > 64) {
-    throw new RangeError("splitUpdate needs a chunk id of 1 to 64 characters.");
-  }
-  const frames: UpdateFrame[] = [];
-  for (let index = 0; index < count; index += 1) {
-    frames.push({
-      update: encodeBase64(update.subarray(index * maxBytes, (index + 1) * maxBytes)),
-      chunk: { id, index, count },
-    });
-  }
-  return frames;
+  return splitUpdateBytes(update, makeId).map(({ update: part, chunk }) =>
+    chunk ? { update: encodeBase64(part), chunk } : { update: encodeBase64(part) },
+  );
 }
 
 export type AssembleResult =
@@ -1285,15 +1265,24 @@ export class UpdateAssembler {
   constructor(private readonly maxBytes: number) {}
 
   push(sender: string, frame: { update?: unknown; chunk?: unknown }): AssembleResult {
-    // Refuse an oversized frame by its text length, before decoding allocates it.
-    if (
-      typeof frame.update === "string" &&
-      frame.update.length > Math.ceil(this.maxBytes / 3) * 4
-    ) {
-      this.pending.delete(sender);
-      return { status: "error", reason: "too-large" };
+    let bytes: Uint8Array | null;
+    if (frame.update instanceof Uint8Array) {
+      if (frame.update.byteLength > this.maxBytes) {
+        this.pending.delete(sender);
+        return { status: "error", reason: "too-large" };
+      }
+      bytes = frame.update;
+    } else {
+      // Refuse an oversized frame by its text length, before decoding allocates it.
+      if (
+        typeof frame.update === "string" &&
+        frame.update.length > Math.ceil(this.maxBytes / 3) * 4
+      ) {
+        this.pending.delete(sender);
+        return { status: "error", reason: "too-large" };
+      }
+      bytes = decodeBase64(frame.update);
     }
-    const bytes = decodeBase64(frame.update);
     if (!bytes) {
       this.pending.delete(sender);
       return { status: "error", reason: "malformed" };

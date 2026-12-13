@@ -180,6 +180,8 @@ export async function createSession(
 export interface CollabConnectionHandlers {
   onOpen: () => void;
   onMessage: (message: ServerMessage) => void;
+  /** Optional handler for binary WebSocket frames (`crdt-bin-v1`). */
+  onBinaryMessage?: (data: Uint8Array) => void;
   /** Fired on each disconnect; `reconnecting` is false once we give up/close. */
   onClose: (reconnecting: boolean) => void;
 }
@@ -214,20 +216,34 @@ export class CollabConnection {
 
   private open(): void {
     const ws = new this.WebSocketImpl(this.url);
+    ws.binaryType = "arraybuffer";
     this.ws = ws;
     ws.addEventListener("open", () => {
       this.attempt = 0;
       this.handlers.onOpen();
     });
     ws.addEventListener("message", (event) => {
-      if (typeof event.data !== "string") return;
-      let message: ServerMessage;
-      try {
-        message = JSON.parse(event.data) as ServerMessage;
-      } catch {
+      if (typeof event.data === "string") {
+        let message: ServerMessage;
+        try {
+          message = JSON.parse(event.data) as ServerMessage;
+        } catch {
+          return;
+        }
+        this.handlers.onMessage(message);
         return;
       }
-      this.handlers.onMessage(message);
+      if (!this.handlers.onBinaryMessage) return;
+      if (event.data instanceof ArrayBuffer) {
+        this.handlers.onBinaryMessage(new Uint8Array(event.data));
+      } else if (ArrayBuffer.isView(event.data)) {
+        this.handlers.onBinaryMessage(
+          new Uint8Array(event.data.buffer, event.data.byteOffset, event.data.byteLength),
+        );
+      }
+      // Ignore Blob frames: `ws.binaryType = "arraybuffer"` is set on open(),
+      // and resolving a Blob asynchronously could reorder binary frames behind
+      // subsequent JSON frames.
     });
     ws.addEventListener("close", () => {
       if (this.closedByUs) {
@@ -267,6 +283,21 @@ export class CollabConnection {
   send(message: ClientMessage): boolean {
     if (this.ws && this.ws.readyState === this.WebSocketImpl.OPEN) {
       this.ws.send(JSON.stringify(message));
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Send a binary WebSocket frame (`crdt-bin-v1`) if the socket is open.
+   */
+  sendBinary(data: Uint8Array): boolean {
+    if (this.ws && this.ws.readyState === this.WebSocketImpl.OPEN) {
+      const payload: Uint8Array<ArrayBuffer> =
+        data.buffer instanceof ArrayBuffer
+          ? (data as Uint8Array<ArrayBuffer>)
+          : new Uint8Array(data);
+      this.ws.send(payload);
       return true;
     }
     return false;

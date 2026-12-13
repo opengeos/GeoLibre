@@ -87,29 +87,48 @@ update touched. `createLocalUndoManager` gives each participant a
 `Y.UndoManager` that records only that participant's own transactions, so
 undoing never reverts a collaborator's edit.
 
-Updates travel as base64 in JSON frames. `splitUpdate` cuts an update larger
-than `MAX_UPDATE_CHUNK_BYTES` (512 KiB) into numbered chunks and
-`UpdateAssembler` rebuilds it on the far side, so a project well beyond the
-snapshot cap syncs without any single WebSocket message nearing a platform
-limit.
+Updates travel either as base64 in JSON frames (`crdt-v1`) or as raw binary
+WebSocket frames (`crdt-bin-v1`, defined in `packages/collab-core/src/crdt-binary.ts`),
+saving ~25% wire bandwidth by avoiding base64 expansion. `splitUpdate` /
+`splitUpdateBytes` cut an update larger than `MAX_UPDATE_CHUNK_BYTES` (512 KiB)
+into numbered chunks and `UpdateAssembler` rebuilds it on the far side, so a
+project well beyond the snapshot cap syncs without any single WebSocket message
+nearing a platform limit.
 
 ### Op-level sync over the relays
 
-Both relays keep each session's authoritative document in a `RelayDoc`
-(`packages/collab-core/src/crdt-relay.ts`, `@geolibre/collab-core/crdt-relay`):
+Both relays share one runtime-agnostic `CollabSessionController`
+(`packages/collab-core/src/session-controller.ts`) and keep each session's
+authoritative document in a `RelayDoc` (`packages/collab-core/src/crdt-relay.ts`,
+`@geolibre/collab-core/crdt-relay`):
 
-1. A client that speaks the protocol joins with `features: ["crdt-v1"]`. The
-   relay answers every join with `features: ["crdt-v1"]` in `welcome`, and for
-   such a client leaves `welcome.snapshot` null.
-2. The client sends `doc-sync { stateVector }` (its Yjs state vector, base64,
-   `""` when empty). The relay replies with the updates the client lacks as
-   `doc-update` frames, then `doc-synced { stateVector, rev }` with its own
-   vector, from which the client computes and sends whatever the relay lacks.
-   A reconnecting client keeps its document, so edits made while offline
-   reach the session on the next sync.
-3. Each local change is one `doc-update { update, chunk? }`. The relay applies
-   it to its document, stores it, and fans it out to the other op-level
-   clients as `doc-update { update, chunk?, origin, rev }`.
+1. A client that speaks op-level sync joins with `features: ["crdt-v1"]`, or
+   `features: ["crdt-v1", "crdt-bin-v1"]` to opt into binary Yjs framing. The
+   relay answers with `features: ["crdt-v1"]` (or `["crdt-v1", "crdt-bin-v1"]`
+   when binary framing was negotiated) in `welcome`, and leaves `welcome.snapshot`
+   null.
+2. The client sends `doc-sync` (as a JSON `{ type: "doc-sync", stateVector }`
+   frame or a `crdt-bin-v1` binary type `3` frame carrying the raw state vector).
+   The relay replies with the updates the client lacks followed by `doc-synced`
+   (matching the request's framing), from which the client computes and sends
+   whatever the relay lacks. A reconnecting client keeps its document, so edits
+   made while offline reach the session on the next sync.
+3. Each local change is one `doc-update` (JSON `{ update, chunk? }` or binary
+   `crdt-bin-v1` type `1`). The relay applies it to its document, stores it, and
+   fans it out to each peer in that peer's negotiated format: binary `crdt-bin-v1`
+   type `2` frames to binary peers, JSON `doc-update` frames to JSON CRDT peers,
+   and whole `snapshot` frames to legacy snapshot peers.
+
+**Binary frame layout (`crdt-bin-v1`).** Every binary WebSocket frame starts
+with an 8-byte header: 4-byte ASCII magic `"GLCB"` (`0x47 0x4c 0x43 0x42`),
+version `0x01`, frame type (`1` = client `doc-update`, `2` = server
+`doc-update`, `3` = client `doc-sync`, `4` = server `doc-synced`), flags bitmask
+(`0x01` = chunk header present), and a reserved zero byte. Multi-byte integers
+are big-endian; server frames carry `rev` (`u32`) and (for `doc-update`) a
+length-prefixed UTF-8 `origin` before the optional chunk header and raw Yjs
+payload bytes. All binary frames pass through the same `SessionEngine` size
+caps, join/negotiation checks, permissions, locked-layer reverts, and protected
+field guards as JSON frames.
 
 The relay enforces the same rules as for snapshots. An update from a
 participant who cannot edit is refused with `error: forbidden`. An update from
@@ -157,7 +176,7 @@ Client → server:
 
 | type | payload | notes |
 | --- | --- | --- |
-| `join` | `displayName, color, hostToken?, inviteToken?, identityToken?, features?` | first frame after connect; the relay assigns the `clientId` (returned in `welcome`); `features: ["crdt-v1"]` opts into op-level sync |
+| `join` | `displayName, color, hostToken?, inviteToken?, identityToken?, features?` | first frame after connect; the relay assigns the `clientId` (returned in `welcome`); `features: ["crdt-v1", "crdt-bin-v1"]` opts into op-level sync and binary Yjs framing |
 | `doc-sync` | `stateVector` | op-level clients: ask for the document updates this client lacks |
 | `doc-update` | `update, chunk?` | op-level clients: one Yjs update (or one chunk of it); co-editors only |
 | `snapshot` | `project, rev` | a debounced project push; co-editors only |
