@@ -186,7 +186,10 @@ describe("geoarrow-deck-layer", () => {
     );
     assert.ok(batch);
     // Stops as they can arrive from a hand-edited project or a style import:
-    // unsorted, a numeric string, a repeated break, and an invalid color.
+    // unsorted, a numeric string, a repeated break, and colors that aren't
+    // 6-digit hex. The native `step` drops those, CSS colors such as `#f0f`,
+    // `red` and `rgb()` included, so this path must too: kept, they would
+    // recolor 25, 49.9 and 99.99.
     const style = {
       ...DEFAULT_LAYER_STYLE,
       fillColor: "#888888",
@@ -199,6 +202,9 @@ describe("geoarrow-deck-layer", () => {
         { value: 0, color: "#ff0000" },
         { value: 50, color: "#ffff00" },
         { value: 75, color: "not-a-color" },
+        { value: 25, color: "rgb(0, 255, 255)" },
+        { value: 80, color: "#f0f" },
+        { value: 90, color: "red" },
       ],
     };
     const layer: GeoLibreLayer = {
@@ -229,11 +235,13 @@ describe("geoarrow-deck-layer", () => {
       return rgbHex(color.r * 255, color.g * 255, color.b * 255);
     });
 
-    const { data } = buildGeoArrowDeckLayerDescriptor(
-      layer.id,
-      batch,
-      buildGeoArrowDeckOptionsFromLayer(layer),
-    );
+    const options = buildGeoArrowDeckOptionsFromLayer(layer);
+    assert.deepEqual(options.graduated?.stops, [
+      { value: 0, color: "#ff0000" },
+      { value: 50, color: "#00ff00" },
+      { value: 100, color: "#0000ff" },
+    ]);
+    const { data } = buildGeoArrowDeckLayerDescriptor(layer.id, batch, options);
     assert.equal(data.kind, "points");
     const colors = data.attributes.getFillColor.value;
     const deckHex = values.map((_, i) =>
@@ -255,27 +263,31 @@ describe("geoarrow-deck-layer", () => {
   });
 
   it("leaves a graduated layer with fewer than two usable stops on its flat fill", () => {
-    const layer: GeoLibreLayer = {
-      id: "one-class",
-      name: "One class",
-      type: "geojson",
-      source: { type: "geojson" },
-      visible: true,
-      opacity: 1,
-      metadata: {},
-      style: {
-        ...DEFAULT_LAYER_STYLE,
-        vectorStyleMode: "graduated",
-        vectorStyleProperty: "pop",
-        vectorStyleStops: [
-          { value: 10, color: "#0000ff" },
-          { value: 20, color: "not-a-color" },
-        ],
-      },
-    };
-    // The native renderer falls back to the flat fill color here too.
-    assert.equal(vectorCircleColorValue(layer.style), layer.style.fillColor);
-    assert.equal(buildGeoArrowDeckOptionsFromLayer(layer).graduated, undefined);
+    // Only 6-digit hex colors count, as in the native `step`, so a second
+    // stop in another CSS color form leaves one usable stop as well.
+    for (const color of ["not-a-color", "#00f", "blue", "rgb(0, 0, 255)"]) {
+      const layer: GeoLibreLayer = {
+        id: "one-class",
+        name: "One class",
+        type: "geojson",
+        source: { type: "geojson" },
+        visible: true,
+        opacity: 1,
+        metadata: {},
+        style: {
+          ...DEFAULT_LAYER_STYLE,
+          vectorStyleMode: "graduated",
+          vectorStyleProperty: "pop",
+          vectorStyleStops: [
+            { value: 10, color: "#0000ff" },
+            { value: 20, color },
+          ],
+        },
+      };
+      // The native renderer falls back to the flat fill color here too.
+      assert.equal(vectorCircleColorValue(layer.style), layer.style.fillColor, color);
+      assert.equal(buildGeoArrowDeckOptionsFromLayer(layer).graduated, undefined, color);
+    }
   });
 
   it("keeps the first of repeated graduated breaks and the flat fill for missing values", () => {
