@@ -97,7 +97,7 @@ import {
   type RenderBand,
   type StacRenderSpec,
 } from "./stac-render";
-import { pointCloudsOf } from "./stac-pointclouds";
+import { planPointClouds, pointCloudsOf } from "./stac-pointclouds";
 import { RASTER_MOSAIC_METADATA_KEY, rasterMosaicFile } from "./raster-mosaic-manifest";
 import {
   virtualMosaicKeys,
@@ -117,7 +117,7 @@ import {
 } from "./stac-downloads";
 import { el, setDisabled } from "../panel-dom";
 import { addVectorLayersFromUrl } from "./maplibre-vector";
-import { addLidarLayerFromUrl } from "./components/lidar";
+import { addLidarLayerFromUrl, addLidarTileSetLayer } from "./components/lidar";
 import { addZarrRasterLayer } from "./components/zarr";
 import {
   icechunkLayerUrl,
@@ -303,6 +303,7 @@ export interface StacLabels {
   pointCloudsFailed: (names: string) => string;
   pointCloudsSkipped: (count: number) => string;
   pointCloudsGroup: (count: number) => string;
+  pointCloudsTileSet: (count: number) => string;
   selectAll: string;
   selectResult: (title: string) => string;
   selectedCount: (count: number) => string;
@@ -473,13 +474,15 @@ let labels: StacLabels = {
     `${count} ${count === 1 ? "result" : "results"} without these bands, a usable file, or a footprint ${count === 1 ? "was" : "were"} left out.`,
   mosaicFiles: "Files as they are",
   pointClouds: "Load point clouds",
-  pointCloudsHint: "Stream the point clouds of the selected results as one group",
+  pointCloudsHint: "Stream the point clouds of the selected results together",
   pointCloudsNone: "None of the results has a point cloud that can be loaded.",
   pointCloudsLoaded: (count) => `Loaded ${count} point ${count === 1 ? "cloud" : "clouds"}.`,
   pointCloudsFailed: (names) => `Could not load: ${names}.`,
   pointCloudsSkipped: (count) =>
     `${count} more ${count === 1 ? "was" : "were"} left out to keep the set small.`,
   pointCloudsGroup: (count) => `STAC point clouds (${count})`,
+  pointCloudsTileSet: (count) =>
+    `Added ${count} point cloud tiles as one layer. Zoom in to see the points.`,
   selectAll: "Select all",
   selectResult: (title) => `Select ${title}`,
   selectedCount: (count) => `${count} selected`,
@@ -1476,13 +1479,14 @@ export interface StacPointCloudSetResult {
   failed: string[];
   /** Results with a cloud that were left out by the limit. */
   skipped: number;
+  /** Clouds drawn together in one tile set layer. */
+  tiles: number;
 }
 
 /**
- * Streams the point cloud of each result into the LiDAR control, one layer per cloud, and groups
- * the layers so the set can be shown, faded or removed as one. The control draws one cloud per
- * load, so this is a set of layers and not a single merged one. A cloud that fails does not stop
- * the rest.
+ * Streams the point clouds of the results into the LiDAR control. COPC and EPT clouds load as one
+ * tile set layer; any other loads on its own, and more than one layer is grouped so the set can be
+ * shown, faded or removed as one. A cloud that fails does not stop the rest.
  *
  * @param connection - The catalog the items came from, for how their private assets are signed.
  * @param items - The results, best first.
@@ -1497,12 +1501,39 @@ async function addPointCloudSet(
 ): Promise<StacPointCloudSetResult> {
   const app = appRef;
   if (!app) throw new Error(labels.addFailed);
-  const { clouds, skipped } = pointCloudsOf(items);
-  if (!clouds.length) throw new Error(labels.pointCloudsNone);
+  const { tiles, singles, skipped } = planPointClouds(items, itemBbox);
+  if (!tiles.length && !singles.length) throw new Error(labels.pointCloudsNone);
   const layerIds: string[] = [];
   const failed: string[] = [];
   const loaded: StacItem[] = [];
-  for (const cloud of clouds) {
+  let tileCount = 0;
+  if (tiles.length) {
+    signal?.throwIfAborted();
+    try {
+      // Signed for a private container; the unsigned address is what the project keeps.
+      const list = await Promise.all(
+        tiles.map(async (tile) => ({
+          href: tile.asset.href,
+          readHref: await readableHref(connection, tile.item, tile.asset.href, signal),
+          bbox: tile.bbox,
+        })),
+      );
+      signal?.throwIfAborted();
+      const id = await addLidarTileSetLayer(app, list, {
+        name: labels.pointCloudsGroup(tiles.length),
+        fit: false,
+        signal,
+      });
+      if (!id) throw new Error(labels.addFailed);
+      layerIds.push(id);
+      loaded.push(...tiles.map((tile) => tile.item));
+      tileCount = tiles.length;
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      failed.push(...tiles.map((tile) => itemTitle(tile.item)));
+    }
+  }
+  for (const cloud of singles) {
     // Closing the panel stops the set; it is not a cloud that failed to load.
     signal?.throwIfAborted();
     try {
@@ -1533,7 +1564,7 @@ async function addPointCloudSet(
   if (boxes.length) {
     app.fitBounds?.(mosaicFitBounds(boxes));
   }
-  return { layerIds, ...(groupId ? { groupId } : {}), failed, skipped };
+  return { layerIds, ...(groupId ? { groupId } : {}), failed, skipped, tiles: tileCount };
 }
 
 /** Whether a tile can be listed in a saved mosaic: a signed address would expire. */
@@ -2961,7 +2992,12 @@ function buildPanel(container: HTMLElement): () => void {
         made.skipped ? labels.pointCloudsSkipped(made.skipped) : "",
       ].filter(Boolean);
       if (!made.layerIds.length) throw new Error(notes.join(" ") || labels.addFailed);
-      setStatus([labels.pointCloudsLoaded(made.layerIds.length), ...notes].join(" "));
+      const singles = made.layerIds.length - (made.tiles ? 1 : 0);
+      const done = [
+        made.tiles ? labels.pointCloudsTileSet(made.tiles) : "",
+        singles || !made.tiles ? labels.pointCloudsLoaded(singles) : "",
+      ].filter(Boolean);
+      setStatus([...done, ...notes].join(" "));
     } catch (error) {
       if (controller.signal.aborted) return;
       setStatus(error instanceof Error ? error.message : labels.addFailed, true);

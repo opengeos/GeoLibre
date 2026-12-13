@@ -26,6 +26,7 @@
     "./floating-panel-registry": "./src/floating-panel-registry.ts",
     "./geo-editor-geometry": "./src/plugins/geo-editor-geometry.ts",
     "./lidar": "./src/plugins/components/lidar.ts",
+    "./lidar-tiles": "./src/plugins/lidar-tiles.ts",
     "./local-netcdf": "./src/plugins/local-netcdf.ts",
     "./localized-error": "./src/localized-error.ts",
     "./maplibre-graticule": "./src/plugins/maplibre-graticule.ts",

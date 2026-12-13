@@ -88,6 +88,7 @@ export function buildStacLabels(t: TFunction, i18n: Pick<I18n, "t">): Partial<St
     pointCloudsLoaded: (count) => t("stacPlugin.pointCloudsLoaded", { count }),
     pointCloudsFailed: (names) => t("stacPlugin.pointCloudsFailed", { names }),
     pointCloudsSkipped: (count) => t("stacPlugin.pointCloudsSkipped", { count }),
+    pointCloudsTileSet: (count) => t("stacPlugin.pointCloudsTileSet", { count }),
     pointCloudsGroup: (count) => t("stacPlugin.pointCloudsGroup", { count }),
     mosaicTruncated: (count) => t("stacPlugin.mosaicTruncated", { count }),
     selectAll: t("stacPlugin.selectAll"),

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "./test";
-import { bindMapLibreMap, waitForMap } from "./helpers";
+import { bindMapLibreMap, waitForMap, waitForMapLoaded } from "./helpers";
 
 // `maplibre-stac.ts` builds its panel by hand and exports nothing to call, so the wiring between
 // the catalog tree, the collection list and the search only exists here. An API is the half that
@@ -460,9 +460,9 @@ test("Load point clouds is offered for results with a cloud, and reports the one
   page,
 }) => {
   const cloud = (id: string) => ({
-    copc: {
-      href: `https://data.test/${id}.copc.laz`,
-      type: "application/vnd.laszip+copc",
+    laz: {
+      href: `https://data.test/${id}.laz`,
+      type: "application/vnd.laszip",
       title: id,
     },
   });
@@ -519,6 +519,78 @@ test("Load point clouds is offered for results with a cloud, and reports the one
   await load.click();
   await expect(page.getByText(/Could not load: cloud-a, cloud-c/)).toBeVisible();
   await expect(load).toBeEnabled();
+});
+
+test("COPC results load as one tile set layer", async ({ page }) => {
+  const cloud = (id: string) => ({
+    copc: {
+      href: `https://data.test/${id}.copc.laz`,
+      type: "application/vnd.laszip+copc",
+      title: id,
+    },
+  });
+  await page.route("https://api.stac.test/**", async (route) => {
+    const url = route.request().url();
+    const json = (body: unknown) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
+    if (url.endsWith("/collections")) return json({ collections: COLLECTIONS });
+    if (url.includes("/search")) {
+      return json({
+        type: "FeatureCollection",
+        features: [
+          item("cloud-a", "sentinel-2", cloud("a")),
+          item("cloud-b", "sentinel-2", cloud("b")),
+          item("cloud-c", "sentinel-2", cloud("c")),
+        ],
+        numberMatched: 3,
+        links: [],
+      });
+    }
+    return json({
+      type: "Catalog",
+      id: "api",
+      title: "E2E STAC API",
+      conformsTo: [
+        "https://api.stacspec.org/v1.0.0/core",
+        "https://api.stacspec.org/v1.0.0/item-search",
+      ],
+      links: [
+        { rel: "data", href: `${API}/collections` },
+        { rel: "search", href: `${API}/search`, method: "POST" },
+      ],
+    });
+  });
+  await page.route("https://data.test/**", (route) =>
+    route.fulfill({ status: 404, body: "fixture only" }),
+  );
+  await waitForMap(page);
+  await connect(page, API);
+  const load = page.getByRole("button", { name: "Load point clouds" });
+  await expect(load).toBeHidden();
+
+  await page.getByLabel("Limit search to the current map extent").uncheck();
+  await page.getByRole("button", { name: "Search items" }).click();
+  await expect(page.getByRole("checkbox", { name: "Select cloud-a" })).toBeVisible();
+  await expect(load).toBeHidden();
+
+  await page.getByRole("checkbox", { name: "Select cloud-a" }).check();
+  await page.getByRole("checkbox", { name: "Select cloud-c" }).check();
+  await load.click();
+  await expect(page.getByText(/Added 2 point cloud tiles as one layer/)).toBeVisible();
+  const layers = page.getByRole("complementary", { name: "Layers" });
+  await expect(layers.getByText("STAC point clouds (2)")).toBeVisible();
+
+  // The control paints the points, so the Style panel leads to its panel.
+  await layers.getByRole("button", { name: /style/i }).first().click();
+  await page.getByRole("button", { name: "Open LiDAR panel" }).click();
+  await expect(page.getByText("Color By", { exact: true })).toBeVisible();
+
+  // Tiles open only up close, long after the layer was added, so a failure is reported then.
+  await waitForMapLoaded(page);
+  await page.evaluate(() => window.__geolibreTestMap!.jumpTo({ center: [5, 51], zoom: 13 }));
+  await expect(
+    page.getByText("2 of 2 point cloud tiles in STAC point clouds (2) could not be opened."),
+  ).toBeVisible();
 });
 
 test("the buffer and cloud cover limits are checkboxes that unlock a number", async ({ page }) => {

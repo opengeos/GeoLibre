@@ -1,9 +1,12 @@
 import { isCesiumKmlLayer, type GeoLibreLayer } from "@geolibre/core";
+import { LIDAR_SOURCE_KIND } from "@geolibre/plugins/component-helpers";
+import { openLidarLayerPanel } from "@geolibre/plugins/lidar";
 import { Button, ScrollArea, Separator } from "@geolibre/ui";
 import type { MapEngine } from "@geolibre/map";
 import { PanelRightClose } from "lucide-react";
 import type { ReactNode, RefObject } from "react";
 import { useTranslation } from "react-i18next";
+import { createAppAPI } from "../../../hooks/usePlugins";
 import { getNetcdfLayerState, NETCDF_IMAGE_SOURCE_KIND } from "../../../lib/netcdf-image-symbology";
 import { NetcdfProfilePanel } from "../NetcdfProfilePanel";
 import { NetcdfSymbologySection } from "../NetcdfSymbologySection";
@@ -113,6 +116,18 @@ export function NoPaintControlsStylePanel({
               <Separator />
               <p className="text-xs text-muted-foreground">{t("style.tilesetSymbology")}</p>
               {vectorSymbologyControls}
+            </>
+          ) : layer.type === "lidar" && layer.metadata.sourceKind === LIDAR_SOURCE_KIND ? (
+            // The LiDAR control paints its own point clouds, so its panel holds their styling.
+            <>
+              <p className="text-xs text-muted-foreground">{t("style.pointCloudControlsHint")}</p>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => openLidarLayerPanel(createAppAPI(mapControllerRef))}
+              >
+                {t("style.openPointCloudControls")}
+              </Button>
             </>
           ) : (
             <p className="text-xs text-muted-foreground">{t("style.noControls")}</p>

@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { StacItem } from "../packages/plugins/src/plugins/stac-api";
+import { lidarTilesOf } from "../packages/plugins/src/plugins/lidar-tiles";
 import {
   MAX_POINT_CLOUDS,
   pointCloudOf,
+  planPointClouds,
   pointCloudsOf,
 } from "../packages/plugins/src/plugins/stac-pointclouds";
 
@@ -53,4 +55,36 @@ test("a set skips results without a cloud, keeps their order, and stops at the l
   );
   assert.equal(skipped, 3);
   assert.equal(pointCloudsOf(items, 2).clouds.length, 2);
+});
+
+test("streamable clouds with a footprint load as one tile set, the rest alone", () => {
+  const box = (): [number, number, number, number] => [0, 0, 1, 1];
+  const of = (id: string, href: string) =>
+    ({ id, properties: {}, assets: { data: { href } } }) as unknown as StacItem;
+  const items = [
+    of("a", "https://x.test/a.copc.laz"),
+    of("b", "https://x.test/b/ept.json"),
+    of("c", "https://x.test/c.laz"),
+  ];
+  const plan = planPointClouds(items, box);
+  assert.deepEqual(
+    plan.tiles.map((tile) => tile.item.id),
+    ["a", "b"],
+  );
+  assert.deepEqual(
+    plan.singles.map((cloud) => cloud.item.id),
+    ["c"],
+  );
+  // One streamable cloud, or none with a footprint, is not a set.
+  assert.equal(planPointClouds(items.slice(0, 1), box).tiles.length, 0);
+  assert.equal(planPointClouds(items, () => null).tiles.length, 0);
+  assert.equal(planPointClouds(items, () => null).singles.length, 3);
+});
+
+test("a saved tile list is rebuilt from checked fields only", () => {
+  const tile = { href: "https://x.test/a.copc.laz", bbox: [0, 0, 1, 1], extra: "x" };
+  assert.deepEqual(lidarTilesOf({ lidarTiles: [tile] }), [{ href: tile.href, bbox: tile.bbox }]);
+  assert.equal(lidarTilesOf({ lidarTiles: [{ ...tile, href: "file:///etc/passwd" }] }), null);
+  assert.equal(lidarTilesOf({ lidarTiles: [{ ...tile, bbox: [0, 0, 1] }] }), null);
+  assert.equal(lidarTilesOf({}), null);
 });

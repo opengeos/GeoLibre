@@ -1,5 +1,6 @@
 import { useAppStore } from "@geolibre/core";
 import type { MapDiagnosticEvent } from "@geolibre/map";
+import { onLidarTileFailure } from "@geolibre/plugins/lidar-tiles";
 import type { TFunction } from "i18next";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { appendDiagnostic, observeNetworkResponses } from "../../lib/diagnostics";
@@ -10,6 +11,7 @@ import {
   isOfflineNetworkMapEvent,
   markOfflineMapUnavailable,
 } from "../../lib/offline-map-status";
+import { notify } from "../../lib/notify";
 
 /**
  * Route map-engine diagnostic events and tile responses to Diagnostics and to
@@ -41,6 +43,23 @@ export function useMapDiagnosticEvents(t: TFunction): (event: MapDiagnosticEvent
     () =>
       observeNetworkResponses((response) => layerFailureNotifier.handleNetworkResponse(response)),
     [layerFailureNotifier],
+  );
+  // A point cloud tile set opens its tiles as the map reaches them. One notice per layer, kept up
+  // to date with how many have failed; the library logs each tile's address to Diagnostics.
+  useEffect(
+    () =>
+      onLidarTileFailure(({ layerId, layerName, failed, total }) => {
+        const translate = translateRef.current;
+        notify.warning(
+          translate("notifications.lidarTilesFailed", { name: layerName, count: failed, total }),
+          {
+            description: translate("notifications.lidarTilesFailedHint"),
+            dedupeKey: `lidar-tiles:${layerId}`,
+            durationMs: null,
+          },
+        );
+      }),
+    [],
   );
   return useCallback(
     (event: MapDiagnosticEvent) => {

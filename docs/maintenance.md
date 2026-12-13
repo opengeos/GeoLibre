@@ -608,6 +608,13 @@ it after a bump with
 
 ### `maplibre-gl-lidar` (`packages/plugins/package.json`) — half checked by the compiler
 
+`watchLidarTileOpens` (`packages/plugins/src/plugins/lidar-tiles.ts`) wraps the
+control's private `_openTile(setId, tileId, tile, pointBudget)` to report tiles
+of a tile set that fail to open, because the `loaderror` event names neither the
+set nor the tile. A rename or a new argument order costs the warning, silently.
+`tests/upstream-contracts.test.ts` checks the method still exists; check its
+arguments on a bump.
+
 The space-effects engine raises the MapLibre canvas to `z-index: 4` so its
 starfield canvases can sit underneath. That package renders point clouds into an
 **overlaid** deck.gl canvas which it parks in the canvas container, directly
