@@ -256,6 +256,39 @@ def test_is_connected_without_a_relay_follows_the_kernel_kind(monkeypatch):
 # -- payloads ----------------------------------------------------------------
 
 
+def test_fit_bounds_unwraps_antimeridian_crossings(relay, displays):
+    host = notebook_client.HostMap()
+
+    host.fit_bounds([170, -10, -170, 10])
+    # Compare endpoints directly: float64 addition rounds this just above 180.
+    host.fit_bounds([180, 0, -179.99999999999997, 1])
+
+    messages = [json.loads(call.data) for call in relay.calls]
+    assert [message["params"]["bounds"] for message in messages] == [
+        [170.0, -10.0, 190.0, 10.0],
+        [180.0, 0.0, 180.00000000000003, 1.0],
+    ]
+
+
+@pytest.mark.parametrize(
+    ("bounds", "message"),
+    [
+        ([0, 1, 2], "contain"),
+        ([float("nan"), 0, 1, 1], "finite numbers"),
+        ([0, 0, float("inf"), 1], "finite numbers"),
+        ([0, 10, 1, 0], "south <= north"),
+        ([190, -10, -170, 10], "antimeridian"),
+        ([170, -10, -181, 10], "antimeridian"),
+        ([180, -10, -180, 10], "antimeridian"),
+    ],
+)
+def test_fit_bounds_rejects_invalid_bounds_before_sending(bounds, message, relay, displays):
+    with pytest.raises(ValueError, match=message):
+        notebook_client.HostMap().fit_bounds(bounds)
+
+    assert relay.calls == []
+
+
 def test_add_geojson_wraps_a_bare_geometry(relay, displays):
     layer_id = notebook_client.HostMap().add_geojson(
         {"type": "Point", "coordinates": [1, 2]}, name="Pin"

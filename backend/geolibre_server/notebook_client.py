@@ -58,6 +58,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import os
 import sys
 import urllib.error
@@ -108,6 +109,29 @@ _NOT_CONNECTED_HINT = (
     "its Notebook panel (Processing -> Jupyter Notebook) so the app is running "
     "and connected to this Jupyter server, then run the cell again."
 )
+
+
+def _validate_bounds(bounds: Sequence[float]) -> list[float]:
+    """Validate bounds, unwrapping RFC 7946 antimeridian crossings.
+
+    Mirrors ``python/src/geolibre/_map_view.py`` ``validate_bounds`` because
+    this client is copied into standalone kernels without the Python package.
+    """
+    values = [float(b) for b in bounds]
+    if len(values) != 4:
+        raise ValueError("bounds must contain [west, south, east, north]")
+    if not all(math.isfinite(value) for value in values):
+        raise ValueError("bounds must contain finite numbers")
+    west, south, east, north = values
+    if south > north:
+        raise ValueError("bounds must satisfy south <= north")
+    if west > east:
+        if not -180 <= east < west <= 180 or (west == 180 and east == -180):
+            raise ValueError(
+                "bounds with west > east must cross the antimeridian with longitudes in [-180, 180]"
+            )
+        values[2] = east + 360
+    return values
 
 
 class GeoLibreNotConnectedWarning(UserWarning):
@@ -534,7 +558,7 @@ class HostMap:
 
     def fit_bounds(self, bounds: Sequence[float]) -> None:
         """Fit the camera to ``[west, south, east, north]``."""
-        _send("fitBounds", {"bounds": [float(b) for b in bounds]})
+        _send("fitBounds", {"bounds": _validate_bounds(bounds)})
 
     def zoom_to_layer(self, layer_id: str) -> None:
         """Fit the camera to a layer's extent."""
