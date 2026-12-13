@@ -11,6 +11,7 @@ import { StaticRTree } from "./spatial-index";
 import type { ProcessingAlgorithm } from "./types";
 import {
   MAX_CLIENT_PAIRS,
+  createFeatureProgressReporter,
   getLayer,
   requireFeatures,
   numberParam,
@@ -209,7 +210,9 @@ export const spatialJoinTool: ProcessingAlgorithm = {
     joinTree.finish();
 
     const results: Feature[] = [];
-    for (const feature of inputFeatures) {
+    const progress = createFeatureProgressReporter(ctx, inputFeatures.length, "Spatial join");
+    for (let idx = 0; idx < inputFeatures.length; idx += 1) {
+      const feature = inputFeatures[idx];
       const inputBox = safeBounds(feature);
       let candidateIndices: number[];
       if (inputBox) {
@@ -227,8 +230,8 @@ export const spatialJoinTool: ProcessingAlgorithm = {
         candidateIndices = joinFeatures.map((_, i) => i);
       }
       const matches: Feature[] = [];
-      for (const idx of candidateIndices) {
-        const j = joinFeatures[idx];
+      for (const candIdx of candidateIndices) {
+        const j = joinFeatures[candIdx];
         if (matchesPredicate(feature, j, predicate as SpatialPredicate)) {
           matches.push(j);
         }
@@ -244,6 +247,7 @@ export const spatialJoinTool: ProcessingAlgorithm = {
             properties: { ...nullJoinProps, ...(feature.properties ?? {}) },
           });
         }
+        progress.report(idx + 1);
         continue;
       }
       // One output feature per match, like GeoPandas sjoin. Input attributes win
@@ -261,7 +265,9 @@ export const spatialJoinTool: ProcessingAlgorithm = {
           },
         });
       }
+      progress.report(idx + 1);
     }
+    progress.finish();
     ctx.log(`Spatial join: produced ${results.length} feature(s)`);
     ctx.addResultLayer?.("Spatial join", featureCollection(results));
   },

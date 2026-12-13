@@ -25,6 +25,7 @@ import {
   runModel,
   type ProcessingAlgorithm,
   type ProcessingContext,
+  type VectorToolProgress,
 } from "@geolibre/processing";
 import {
   VECTOR_TOOL_CHUNK_FEATURES,
@@ -1173,6 +1174,120 @@ describe("WORKER_VECTOR_TOOL_IDS", () => {
     }
     assert.deepEqual([minX, minY, maxX, maxY], [0, 0, 2, 1]);
     assert.ok(Math.abs(Math.abs(signedTwiceArea) / 2 - 2) < 1e-9);
+  });
+});
+
+describe("runAlgorithmInBackground streaming worker progress", () => {
+  it("streams incremental running progress events and final complete phase from the worker", async () => {
+    installFakeWorker();
+    const events: VectorToolProgress[] = [];
+    const sample = layer(
+      "pts-progress",
+      Array.from({ length: 12 }, (_, i) => point(i * 0.1, i * 0.1, { idx: i })),
+    );
+    const { ctx } = recordingContext(
+      { layer: "pts-progress", distance: 1, units: "kilometers" },
+      [sample],
+    );
+    await runAlgorithmInBackground(getVectorTool("buffer")!, ctx, {
+      onProgress: (p) => events.push(p),
+    });
+
+    const running = events.filter((e) => e.phase === "running");
+    assert.ok(
+      running.length >= 3,
+      `expected incremental running progress events, got ${running.length}`,
+    );
+    assert.equal(running[0].processed, 0);
+    assert.equal(running[0].total, 12);
+    assert.equal(running.at(-1)?.processed, 12);
+    assert.equal(running.at(-1)?.percent, 100);
+    for (let i = 1; i < running.length; i += 1) {
+      assert.ok(running[i].processed >= running[i - 1].processed);
+      assert.ok(running[i].percent >= running[i - 1].percent);
+      assert.ok(running[i].percent >= 0 && running[i].percent <= 100);
+    }
+    assert.equal(events.at(-1)?.phase, "complete");
+    assert.equal(events.at(-1)?.percent, 100);
+  });
+
+  it("emits transfer-in and transfer-out chunk progress for large multi-chunk layers", async () => {
+    installFakeWorker();
+    const count = VECTOR_TOOL_CHUNK_FEATURES + 25;
+    const big = layer(
+      "big-progress",
+      Array.from({ length: count }, (_, i) => point((i % 100) * 0.01, Math.floor(i / 100) * 0.01, { i })),
+    );
+    const events: VectorToolProgress[] = [];
+    const { ctx } = recordingContext({ layer: "big-progress" }, [big]);
+    ctx.onProgress = (p) => events.push(p);
+    await runAlgorithmInBackground(getVectorTool("centroids")!, ctx);
+
+    const transferIn = events.filter((e) => e.phase === "transfer-in");
+    const running = events.filter((e) => e.phase === "running");
+    const transferOut = events.filter((e) => e.phase === "transfer-out");
+    assert.equal(transferIn.length, 2);
+    assert.equal(transferIn.at(-1)?.processed, count);
+    assert.equal(transferIn.at(-1)?.percent, 100);
+    assert.ok(running.length >= 3);
+    assert.equal(transferOut.length, 2);
+    assert.equal(transferOut.at(-1)?.processed, count);
+    assert.equal(transferOut.at(-1)?.percent, 100);
+    assert.equal(events.at(-1)?.phase, "complete");
+  });
+
+  it("delivers streaming progress live before done and stops after abort", async () => {
+    globalThis.Worker = StallingWorker as unknown as typeof Worker;
+    const arrived = new Promise<void>((resolve) => {
+      StallingWorker.resultsArrived = resolve;
+    });
+    const controller = new AbortController();
+    const events: VectorToolProgress[] = [];
+    const { ctx } = recordingContext({ layer: "polys", overlay: "clip" });
+    ctx.signal = controller.signal;
+    const run = runAlgorithmInBackground(getVectorTool("clip")!, ctx, {
+      onProgress: (p) => events.push(p),
+    });
+    await arrived;
+    // Progress arrived live even though `done` has not been delivered yet!
+    assert.ok(events.some((e) => e.phase === "running"));
+    assert.equal(events.some((e) => e.phase === "complete"), false);
+    const countBeforeAbort = events.length;
+    controller.abort();
+    await assert.rejects(run, { name: "AbortError" });
+    await new Promise((r) => setImmediate(r));
+    assert.equal(events.length, countBeforeAbort);
+  });
+
+  it("forwards onProgress for inline fallback runs and runAlgorithmCapture, and omits reportProgress when unused", async () => {
+    // Inline fallback when Workers are unavailable
+    delete (globalThis as { Worker?: typeof Worker }).Worker;
+    const inlineEvents: VectorToolProgress[] = [];
+    const { ctx } = recordingContext({ layer: "pts", overlay: "polys", predicate: "within", how: "left" });
+    await runAlgorithmInBackground(getVectorTool("spatial-join")!, ctx, {
+      onProgress: (p) => inlineEvents.push(p),
+    });
+    assert.ok(inlineEvents.some((e) => e.phase === "running" && e.total === 4));
+    assert.equal(inlineEvents.at(-1)?.phase, "complete");
+
+    // runAlgorithmCapture with FakeWorker
+    installFakeWorker();
+    const captureEvents: VectorToolProgress[] = [];
+    const output = await runAlgorithmCapture(
+      getVectorTool("dissolve")!,
+      { layer: "polys", field: "zone" },
+      { layers: LAYERS, log: () => {}, onProgress: (p) => captureEvents.push(p) },
+    );
+    assert.ok(output && output.features.length > 0);
+    assert.ok(captureEvents.some((e) => e.phase === "running"));
+    assert.equal(captureEvents.at(-1)?.phase, "complete");
+
+    // Without onProgress, `reportProgress` is omitted from the worker run request
+    toWorker = [];
+    await runAlgorithmInBackground(getVectorTool("centroids")!, recordingContext({ layer: "polys" }).ctx);
+    const runReq = toWorker.find((m) => m.type === "run");
+    assert.ok(runReq && runReq.type === "run");
+    assert.equal("reportProgress" in runReq, false);
   });
 });
 

@@ -1,4 +1,4 @@
-import { CRDT_FEATURE } from "./protocol";
+import { CRDT_BINARY_FEATURE, CRDT_FEATURE } from "./protocol";
 import type {
   ClientMessage,
   CollabChatMessage,
@@ -252,6 +252,9 @@ export async function resolveJoin(options: ResolveJoinOptions): Promise<ResolveJ
     initialOverride = matchedInvite.role === "co-edit";
   }
 
+  const features = Array.isArray(message.features) ? message.features : [];
+  const wantsBinary = features.includes(CRDT_BINARY_FEATURE);
+  const wantsCrdt = wantsBinary || features.includes(CRDT_FEATURE);
   const participant: SessionParticipant = {
     clientId: socketClientId,
     displayName,
@@ -261,9 +264,8 @@ export async function resolveJoin(options: ResolveJoinOptions): Promise<ResolveJ
     identity,
     inviteToken,
     ...(finalInviteShared ? { inviteShared: true } : {}),
-    ...(Array.isArray(message.features) && message.features.includes(CRDT_FEATURE)
-      ? { crdt: true }
-      : {}),
+    ...(wantsCrdt ? { crdt: true } : {}),
+    ...(wantsBinary ? { crdtBinary: true } : {}),
   };
 
   return { status: "ok", participant, identity, role };

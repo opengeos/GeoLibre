@@ -361,27 +361,33 @@ describe("Collab CRDT, AI proxy search, and Embed hardening", () => {
     );
   });
 
-  it("Cloudflare Durable Object session tracks unjoined sockets, pre-join alarms, caps, and serialized appendLog", () => {
-    const source = readFileSync(
+  it("Cloudflare Durable Object session and shared CollabSessionController preserve unjoined alarms, caps, serialized appendLog, and comment guards", () => {
+    const sessionSource = readFileSync(
       new URL("../workers/collab/src/session.ts", import.meta.url),
       "utf8",
     );
-    assert.match(source, /unjoinedAt:\s*Date\.now\(\)/);
-    assert.match(source, /reconcileAlarm/);
-    assert.match(source, /computeSyncAlarm/);
-    assert.match(source, /countOpenSockets/);
-    assert.match(source, /WS_READY_STATE_OPEN/);
-    assert.match(source, /socket\.close\(4008,\s*"Join timeout"\)/);
-    assert.match(source, /private logQueue:\s*Promise<void>\s*=\s*Promise\.resolve\(\)/);
-    assert.match(source, /private joiningSockets = new Set<WebSocket>\(\)/);
-    assert.match(source, /countActiveOrJoiningPeers\(\)/);
-    assert.match(source, /authorizeMintInvite/);
-    assert.match(source, /checkPeerCapacity\(this\.countActiveOrJoiningPeers\(\)\)/);
-    assert.match(source, /private tablesEnsured = false;/);
-    assert.match(source, /if \(this\.tablesEnsured\) return;/);
-    assert.match(source, /deleteAll\(\);\s*this\.tablesEnsured = false;/);
+    const controllerSource = readFileSync(
+      new URL("../packages/collab-core/src/session-controller.ts", import.meta.url),
+      "utf8",
+    );
+    assert.match(sessionSource, /unjoinedAt:\s*Date\.now\(\)/);
+    assert.match(sessionSource, /reconcileAlarm/);
+    assert.match(sessionSource, /computeSyncAlarm/);
+    assert.match(sessionSource, /countOpenSockets/);
+    assert.match(sessionSource, /WS_READY_STATE_OPEN/);
+    assert.match(sessionSource, /socket\.close\(4008,\s*"Join timeout"\)/);
+    assert.match(sessionSource, /private logQueue:\s*Promise<void>\s*=\s*Promise\.resolve\(\)/);
+    assert.match(sessionSource, /countPeersForJoinCapacity/);
+    assert.match(sessionSource, /private tablesEnsured = false;/);
+    assert.match(sessionSource, /if \(this\.tablesEnsured\) return;/);
+    assert.match(sessionSource, /deleteAll\(\);\s*this\.tablesEnsured = false;/);
+    assert.match(sessionSource, /CollabSessionController/);
+
+    assert.match(controllerSource, /private readonly joiningPeers = new Set<TPeer>\(\)/);
+    assert.match(controllerSource, /authorizeMintInvite/);
+    assert.match(controllerSource, /checkPeerCapacity\(/);
     assert.match(
-      source,
+      controllerSource,
       /allowClientComments:\s*attachment\.role === "host" && storedSnapshot === null/,
     );
   });

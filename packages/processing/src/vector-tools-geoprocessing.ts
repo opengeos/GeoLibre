@@ -34,6 +34,7 @@ import {
 } from "./geoarrow-input";
 import {
   MAX_CLIENT_PAIRS,
+  createFeatureProgressReporter,
   requireFeatures,
   requireVectorSource,
   numberParam,
@@ -359,12 +360,15 @@ export const bufferTool: ProcessingAlgorithm = {
     const features: Feature[] = [];
     let dropped = 0;
     let failed = 0;
-    for (const feature of fc.features) {
+    const progress = createFeatureProgressReporter(ctx, fc.features.length, "Buffer");
+    for (let idx = 0; idx < fc.features.length; idx += 1) {
+      const feature = fc.features[idx];
       // A null-geometry feature counts as dropped, not skipped in silence: the
       // Python engine loads it into the GeoDataFrame and its `isna()` filter
       // reports it, so counting it here keeps the two engines' totals equal.
       if (!feature?.geometry) {
         dropped += 1;
+        progress.report(idx + 1);
         continue;
       }
       let buffered: Feature | null = null;
@@ -377,11 +381,14 @@ export const bufferTool: ProcessingAlgorithm = {
         // away, it could not be buffered at all) rather than let it abort the
         // whole batch and discard every feature already buffered.
         failed += 1;
+        progress.report(idx + 1);
         continue;
       }
       if (buffered) features.push(buffered);
       else dropped += 1;
+      progress.report(idx + 1);
     }
+    progress.finish();
     // Dissolve before logging anything: the Python engine returns its messages
     // only on success, so a failed dissolve must not leave a "Buffered N" line
     // behind on the client either.
@@ -430,8 +437,13 @@ export const centroidsTool: ProcessingAlgorithm = {
     const fc = requireFeatures(ctx);
     if (!fc) return;
     const features: Feature[] = [];
-    for (const f of fc.features) {
-      if (!geometryHasPositions(f.geometry)) continue;
+    const progress = createFeatureProgressReporter(ctx, fc.features.length, "Centroids");
+    for (let idx = 0; idx < fc.features.length; idx += 1) {
+      const f = fc.features[idx];
+      if (!geometryHasPositions(f.geometry)) {
+        progress.report(idx + 1);
+        continue;
+      }
       const c = centroid(f, { properties: f.properties ?? {} });
       if (
         c.geometry &&
@@ -440,7 +452,9 @@ export const centroidsTool: ProcessingAlgorithm = {
       ) {
         features.push(c);
       }
+      progress.report(idx + 1);
     }
+    progress.finish();
     ctx.log(`Computed ${features.length} centroid(s)`);
     ctx.addResultLayer?.("Centroids", featureCollection(features));
   },
@@ -516,11 +530,16 @@ export const dissolveTool: ProcessingAlgorithm = {
       else groups.set(key, [polygon]);
     }
     const dissolvedFeatures: Feature<Polygon | MultiPolygon>[] = [];
+    const progress = createFeatureProgressReporter(ctx, groups.size, "Dissolve");
+    let groupIdx = 0;
     for (const groupPolys of groups.values()) {
       const dissolvedParts = dissolve(featureCollection(groupPolys));
       const merged = collectDissolveGroup(dissolvedParts, groupPolys[0].properties);
       if (merged) dissolvedFeatures.push(merged);
+      groupIdx += 1;
+      progress.report(groupIdx);
     }
+    progress.finish();
     const dissolved = featureCollection(dissolvedFeatures);
     ctx.log(`Dissolved ${polys.length} polygon(s) into ${dissolved.features.length} feature(s)`);
     ctx.addResultLayer?.("Dissolve", dissolved);
@@ -755,13 +774,17 @@ export const intersectionTool: ProcessingAlgorithm = {
     const inputBoxes = inputAdapter.bboxes;
     const overlayBoxes = overlayAdapter.bboxes;
     const results: Feature[] = [];
+    const progress = createFeatureProgressReporter(ctx, inputAdapter.count, "Intersection");
     for (let i = 0; i < inputAdapter.count; i += 1) {
       const aBase = i * 4;
       const aMinX = inputBoxes[aBase];
       const aMinY = inputBoxes[aBase + 1];
       const aMaxX = inputBoxes[aBase + 2];
       const aMaxY = inputBoxes[aBase + 3];
-      if (!Number.isFinite(aMinX)) continue;
+      if (!Number.isFinite(aMinX)) {
+        progress.report(i + 1);
+        continue;
+      }
       for (let j = 0; j < overlayAdapter.count; j += 1) {
         const bBase = j * 4;
         const bMinX = overlayBoxes[bBase];
@@ -801,7 +824,9 @@ export const intersectionTool: ProcessingAlgorithm = {
           results.push(piece);
         }
       }
+      progress.report(i + 1);
     }
+    progress.finish();
     ctx.log(`Intersection: produced ${results.length} feature(s)`);
     ctx.addResultLayer?.("Intersection", featureCollection(results));
   },

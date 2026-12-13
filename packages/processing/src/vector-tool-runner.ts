@@ -20,7 +20,12 @@ import {
   materializeLayerGeoJson,
   resolveLayerGeoArrow,
 } from "@geolibre/core/worker-safe";
-import type { ProcessingAlgorithm, ProcessingContext, ResultLayerOptions } from "./types";
+import type {
+  ProcessingAlgorithm,
+  ProcessingContext,
+  ResultLayerOptions,
+  VectorToolProgress,
+} from "./types";
 import {
   chunkFeatureCollection,
   type VectorToolRunRequest,
@@ -35,6 +40,24 @@ import {
 } from "./vector-tool-worker-tools";
 
 export { WORKER_VECTOR_TOOL_IDS };
+
+/** Optional callbacks and controls for {@link runAlgorithmInBackground}. */
+export interface RunAlgorithmOptions {
+  /** Incremental progress sink receiving live worker and transfer updates. */
+  onProgress?: (progress: VectorToolProgress) => void;
+}
+
+function combineProgressCallbacks(
+  a?: (progress: VectorToolProgress) => void,
+  b?: (progress: VectorToolProgress) => void,
+): ((progress: VectorToolProgress) => void) | undefined {
+  if (!a) return b;
+  if (!b || a === b) return a;
+  return (progress) => {
+    a(progress);
+    b(progress);
+  };
+}
 
 /**
  * Whether `tool` would run on a worker here: Workers exist, and the tool is the
@@ -239,6 +262,7 @@ async function runOnWorker(
   run: VectorToolRunRequest,
   ctx: ProcessingContext,
   toolName: string,
+  onProgress?: (progress: VectorToolProgress) => void,
 ): Promise<"done" | "post-failed"> {
   let worker = takeParkedWorker();
   // A parked worker already reported `ready` for an earlier run.
@@ -306,7 +330,16 @@ async function runOnWorker(
       return;
     }
     if (toolError) settle({ error: toolError, reusable: true });
-    else settle({ value: "done", reusable: true });
+    else {
+      onProgress?.({
+        phase: "complete",
+        processed: 1,
+        total: 1,
+        percent: 100,
+        message: toolName,
+      });
+      settle({ value: "done", reusable: true });
+    }
   };
 
   const onMessage = (event: MessageEvent<VectorToolWorkerMessage>) => {
@@ -315,6 +348,11 @@ async function runOnWorker(
       case "ready":
         workerReady = true;
         resolveReady(true);
+        return;
+      case "progress":
+        // Stream progress immediately while the run is live; unlike host
+        // mutations (`addResultLayer`, `log`), progress is ephemeral UI state.
+        if (!settled) onProgress?.(message.progress);
         return;
       case "log": {
         const line = message.message;
@@ -376,10 +414,24 @@ async function runOnWorker(
 
   if (!(await ready)) return outcome;
   try {
+    const totalInputFeatures = onProgress
+      ? layers.reduce((sum, layer) => sum + (layer.geojson?.features.length ?? 0), 0)
+      : 0;
+    let sentInputFeatures = 0;
     for (const layer of layers) {
       for (const message of layerMessages(layer)) {
         if (settled) return outcome;
         activeWorker.postMessage(message);
+        if (onProgress && message.type === "layer-features" && totalInputFeatures > 0) {
+          sentInputFeatures += message.features.length;
+          onProgress({
+            phase: "transfer-in",
+            processed: sentInputFeatures,
+            total: totalInputFeatures,
+            percent: Math.round((sentInputFeatures / totalInputFeatures) * 100),
+            message: toolName,
+          });
+        }
         // Each post serializes its chunk on this thread; yield so the copy is
         // many short tasks rather than one long one.
         await yieldToEventLoop();
@@ -415,9 +467,24 @@ async function runOnWorker(
 export async function runAlgorithmInBackground(
   tool: ProcessingAlgorithm,
   ctx: ProcessingContext,
+  options?: RunAlgorithmOptions,
 ): Promise<void> {
+  const onProgress = combineProgressCallbacks(ctx.onProgress, options?.onProgress);
+  const runInline = async (): Promise<void> => {
+    const prepared = prepareInlineContext(tool, ctx);
+    const inlineCtx = onProgress ? { ...prepared, onProgress } : prepared;
+    await tool.run(inlineCtx);
+    onProgress?.({
+      phase: "complete",
+      processed: 1,
+      total: 1,
+      percent: 100,
+      message: tool.name,
+    });
+  };
+
   if (!canRunVectorToolOnWorker(tool)) {
-    await tool.run(prepareInlineContext(tool, ctx));
+    await runInline();
     return;
   }
   if (ctx.signal?.aborted) throw abortError();
@@ -426,7 +493,14 @@ export async function runAlgorithmInBackground(
     parameters: ctx.parameters,
     viewportBounds: ctx.viewportBounds?.() ?? null,
     ellipsoidId: getActiveEllipsoid().id,
+    ...(onProgress ? { reportProgress: true } : {}),
   };
-  const outcome = await runOnWorker(referencedLayers(ctx, tool.id), run, ctx, tool.name);
-  if (outcome === "post-failed") await tool.run(prepareInlineContext(tool, ctx));
+  const outcome = await runOnWorker(
+    referencedLayers(ctx, tool.id),
+    run,
+    ctx,
+    tool.name,
+    onProgress,
+  );
+  if (outcome === "post-failed") await runInline();
 }

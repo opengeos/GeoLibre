@@ -48,6 +48,10 @@ export const LOCAL_ONLY_KEYS: ReadonlySet<string> = new Set([
 export interface DocSyncHost {
   /** Send a frame to the relay; false when the socket is not open. */
   send: (message: ClientMessage) => boolean;
+  /** Optional binary frame sender used when `crdt-bin-v1` is negotiated. */
+  sendBinary?: (data: Uint8Array) => boolean;
+  /** Whether the current connection negotiated `crdt-bin-v1` binary framing. */
+  useBinary?: () => boolean;
   /**
    * Put the document's project into the store. `initial` is true for the
    * first apply after joining, when the store holds the participant's own
@@ -108,8 +112,42 @@ export class CollabDocSync {
    */
   start(): void {
     this.assembler.forget(REMOTE_ORIGIN);
-    const vector = this.crdt.encodeBase64(this.crdt.Y.encodeStateVector(this.project.doc));
+    const stateVector = this.crdt.Y.encodeStateVector(this.project.doc);
+    if (this.host.useBinary?.() && this.host.sendBinary) {
+      this.host.sendBinary(this.crdt.encodeClientBinaryDocSync(stateVector));
+      return;
+    }
+    const vector = this.crdt.encodeBase64(stateVector);
     this.host.send({ type: "doc-sync", stateVector: vector });
+  }
+
+  /**
+   * Handle a binary `crdt-bin-v1` relay frame. Returns true when consumed.
+   */
+  handleBinary(data: Uint8Array): boolean {
+    if (this.destroyed) return false;
+    const decoded = this.crdt.decodeBinaryServerFrame(data);
+    if (!decoded.ok) {
+      this.resync();
+      return true;
+    }
+    if (decoded.frame.type === "doc-update") {
+      const result = this.assembler.push(REMOTE_ORIGIN, decoded.frame);
+      if (result.status === "complete") {
+        try {
+          this.crdt.Y.applyUpdate(this.project.doc, result.update, REMOTE_ORIGIN);
+        } catch {
+          this.resync();
+          return true;
+        }
+        if (this.synced) this.scheduleApply();
+      } else if (result.status === "error") {
+        this.resync();
+      }
+      return true;
+    }
+    void this.finishSync(decoded.frame.stateVector);
+    return true;
   }
 
   /**
@@ -231,13 +269,23 @@ export class CollabDocSync {
 
   private sendUpdate(update: Uint8Array): void {
     this.lastSentAt = Date.now();
+    if (this.host.useBinary?.() && this.host.sendBinary) {
+      for (const frame of this.crdt.clientBinaryDocUpdateFrames(
+        update,
+        () => `u${++this.chunkCounter}`,
+      )) {
+        this.host.sendBinary(frame);
+      }
+      return;
+    }
     for (const frame of this.crdt.splitUpdate(update, () => `u${++this.chunkCounter}`)) {
       this.host.send({ type: "doc-update", ...frame });
     }
   }
 
-  private async finishSync(relayVector: string): Promise<void> {
-    const vector = this.crdt.decodeBase64(relayVector);
+  private async finishSync(relayVector: string | Uint8Array): Promise<void> {
+    const vector =
+      relayVector instanceof Uint8Array ? relayVector : this.crdt.decodeBase64(relayVector);
     const firstSync = !this.synced;
     this.synced = true;
     if (vector && this.host.canEdit() && !this.paused) {

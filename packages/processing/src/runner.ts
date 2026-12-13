@@ -5,7 +5,12 @@ import {
   type ProcessingModel,
   type ProcessingModelStep,
 } from "@geolibre/core";
-import type { DuckDbCapability, ProcessingAlgorithm, ProcessingContext } from "./types";
+import type {
+  DuckDbCapability,
+  ProcessingAlgorithm,
+  ProcessingContext,
+  VectorToolProgress,
+} from "./types";
 import { getVectorTool } from "./vector-tool-registry";
 import { runAlgorithmInBackground } from "./vector-tool-runner";
 
@@ -29,6 +34,8 @@ export interface RunnerHost {
   viewportBounds?: () => [number, number, number, number] | null;
   /** Abort signal; checked between steps and forwarded to each tool. */
   signal?: AbortSignal;
+  /** Optional incremental progress sink forwarded to worker/inline tools. */
+  onProgress?: (progress: VectorToolProgress) => void;
 }
 
 /**
@@ -59,6 +66,7 @@ export async function runAlgorithmCapture(
     duckdb: host.duckdb,
     viewportBounds: host.viewportBounds,
     signal: host.signal,
+    ...(host.onProgress ? { onProgress: host.onProgress } : {}),
   };
   // Off the main thread when the tool is a worker-safe vector tool (#2858);
   // inline otherwise, with the same callbacks either way.

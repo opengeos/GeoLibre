@@ -21,6 +21,8 @@ export type { CollaborationMode, CollaborationRole, CollabInvite };
 
 /** Capability a client and relay exchange to sync op by op (#3530). */
 export const CRDT_FEATURE = "crdt-v1";
+/** Capability a client and relay exchange to use binary Yjs WebSocket frames. */
+export const CRDT_BINARY_FEATURE = "crdt-bin-v1";
 
 export interface CollabCursor {
   lng: number;
