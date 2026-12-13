@@ -1275,6 +1275,10 @@ function isValidEar(ear: EarNode): boolean {
 /**
  * Triangulate one polygon (outer ring + optional interior hole rings) directly
  * over a contiguous coordinate buffer, appending vertex indices into `out`.
+ *
+ * @returns The steps charged to recovery: laps that clipped nothing, and the
+ *   relaxed clips after them. A valid ring should spend none. Once a ring has
+ *   spent 16 per vertex, the rest of it is dropped.
  */
 export function triangulatePolygonRingsInto(
   coords: Float64Array,
@@ -1283,8 +1287,8 @@ export function triangulatePolygonRingsInto(
   ringStart: number,
   ringEnd: number,
   out: number[],
-): void {
-  if (ringEnd <= ringStart) return;
+): number {
+  if (ringEnd <= ringStart) return 0;
   let outer = buildRingLinkedList(
     coords,
     dim,
@@ -1292,7 +1296,7 @@ export function triangulatePolygonRingsInto(
     ringIndices[ringStart + 1],
     true,
   );
-  if (!outer) return;
+  if (!outer) return 0;
 
   // Bridge interior hole rings into the outer ring in leftmost-first order.
   if (ringEnd - ringStart > 1) {
@@ -1339,7 +1343,30 @@ export function triangulatePolygonRingsInto(
   let ear = outer;
   let stop = outer;
   let relaxedPass = false;
-  let remainingSteps = Math.max(16, vertexTotal * 16);
+  // Each removal, and each lap that finds no ear, refills a per-lap step
+  // budget. A lap walks at most the ring's length, so a budget of twice that
+  // only trips on a logic error looping forever. The walks between clips are
+  // not charged to any total, so valid rings are never cut short: a bridged
+  // hole leaves a long run of reflex vertices that every later lap walks
+  // past, which makes such rings quadratic, as they are in earcut.
+  const lapSteps = 2 * vertexTotal + 16;
+  let remainingSteps = lapSteps;
+  // Laps that clip nothing, and every clip in the relaxed pass they fall
+  // back to, are for self-intersecting or degenerate rings. A valid ring
+  // shouldn't need one, bridged holes included, and the tests fail if one of
+  // theirs does, but that isn't proven: a bridged ring is only weakly simple.
+  // On a badly tangled ring nearly every removal can cost such a lap, so
+  // those laps and the relaxed-pass walks are charged to a total of 16 steps
+  // per vertex. Past it the rest of the ring is dropped rather than spending
+  // quadratic time on it.
+  const recoveryBudget = Math.max(16, vertexTotal * 16);
+  let recoverySteps = recoveryBudget;
+  // Charges the steps since the last reset to `recoverySteps`, and says
+  // whether any are left.
+  const chargeRecovery = (): boolean => {
+    recoverySteps -= lapSteps - remainingSteps;
+    return recoverySteps >= 0;
+  };
 
   while (ear.prev !== ear.next && remainingSteps > 0) {
     remainingSteps -= 1;
@@ -1350,21 +1377,26 @@ export function triangulatePolygonRingsInto(
       removeEarNode(ear);
       ear = next;
       stop = next;
+      remainingSteps = lapSteps;
       continue;
     }
 
     const valid = useZOrder ? isValidEarHashed(ear, minX, minY, invSize) : isValidEar(ear);
     if (valid || (relaxedPass && earCross(prev, ear, next) > 0)) {
+      if (relaxedPass && !chargeRecovery()) break;
       out.push(prev.i, ear.i, next.i);
       removeEarNode(ear);
       ear = next.next;
       stop = next.next;
       relaxedPass = false;
+      remainingSteps = lapSteps;
       continue;
     }
 
     ear = next;
     if (ear === stop) {
+      if (!chargeRecovery()) break;
+      remainingSteps = lapSteps;
       if (!relaxedPass) {
         relaxedPass = true;
       } else {
@@ -1378,6 +1410,7 @@ export function triangulatePolygonRingsInto(
       }
     }
   }
+  return recoveryBudget - recoverySteps;
 }
 
 /**
