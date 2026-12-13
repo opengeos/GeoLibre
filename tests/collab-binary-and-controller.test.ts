@@ -226,7 +226,7 @@ function createHarness(
     return peer;
   };
 
-  return { controller, meta, peersSet, addPeer };
+  return { controller, meta, peersSet, storage, addPeer };
 }
 
 describe("crdt-bin-v1 binary WebSocket codec", () => {
@@ -817,5 +817,78 @@ describe("CollabSessionController parity & binary/JSON interop", () => {
     assert.equal(receivedBinary.length, 1);
     assert.deepEqual(receivedBinary[0], inFrame);
     conn.close();
+  });
+
+  it("reuses live relayDoc when a join opens it during ephemeral handleGetSnapshot and requires crdt-v1 for binary opt-in", async () => {
+    const { controller, storage, addPeer } = createHarness();
+
+    // Joining with only crdt-bin-v1 (without crdt-v1) does not negotiate binary CRDT.
+    const binOnlyPeer = addPeer("bin-only");
+    await controller.handleTextMessage(
+      binOnlyPeer,
+      JSON.stringify({
+        type: "join",
+        clientId: "bin-only",
+        displayName: "Legacy",
+        color: "#444444",
+        features: [CRDT_BINARY_FEATURE],
+      }),
+    );
+    const binOnlyWelcome = binOnlyPeer.textOut.find((m) => m.type === "welcome");
+    assert.ok(binOnlyWelcome && binOnlyWelcome.type === "welcome");
+    assert.equal(binOnlyWelcome.features?.includes(CRDT_BINARY_FEATURE) ?? false, false);
+    assert.equal(binOnlyPeer.participant?.crdt, undefined);
+    assert.equal(binOnlyPeer.participant?.crdtBinary, undefined);
+
+    // Reset controller so relayDoc is cold before starting ephemeral /snapshot.
+    controller.reset(true);
+    let releaseLegacy!: () => void;
+    let legacyStarted!: () => void;
+    const legacyStartedPromise = new Promise<void>((r) => {
+      legacyStarted = r;
+    });
+    const origLoadLegacy = storage.loadLegacySnapshot;
+    storage.loadLegacySnapshot = () => {
+      legacyStarted();
+      return new Promise((resolve) => {
+        releaseLegacy = () => resolve(null);
+      });
+    };
+
+    const snapshotPromise = controller.handleGetSnapshot("Bearer host-secret", {
+      wantsBinary: false,
+      shouldCompact: true,
+      ephemeral: true,
+    });
+    await legacyStartedPromise;
+
+    // While ephemeral /snapshot is suspended on loadLegacySnapshot, a host joins
+    // and writes an update that opens the live relayDoc and advances rev to 1.
+    storage.loadLegacySnapshot = origLoadLegacy;
+    const host = addPeer("host-live");
+    await controller.handleTextMessage(
+      host,
+      JSON.stringify({
+        type: "join",
+        clientId: "host-live",
+        displayName: "Host",
+        color: "#111111",
+        hostToken: "host-secret",
+        features: [CRDT_FEATURE, CRDT_BINARY_FEATURE],
+      }),
+    );
+    const hostDoc = new ProjectDoc(new Y.Doc());
+    hostDoc.write({ version: 1, projectName: "Concurrent Live Doc", layers: [] }, "host");
+    const update = Y.encodeStateAsUpdate(hostDoc.doc);
+    await controller.handleBinaryMessage(host, encodeClientBinaryDocUpdate(update));
+
+    releaseLegacy();
+    const res = await snapshotPromise;
+    assert.equal(res.status, 200);
+    assert.ok("json" in res);
+    const payload = res.json as { rev: number; project: { projectName: string } };
+    assert.equal(payload.rev, 1);
+    assert.equal(payload.project.projectName, "Concurrent Live Doc");
+    hostDoc.destroy();
   });
 });

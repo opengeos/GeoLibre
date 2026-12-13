@@ -282,25 +282,34 @@ async function runOnWorker(
     : new Promise<boolean>((resolve) => {
         resolveReady = resolve;
       });
-  let settle: (outcome: {
-    value?: "done" | "post-failed";
-    error?: unknown;
-    /** The worker finished its run cleanly and can serve the next one. */
-    reusable?: boolean;
-  }) => void = () => {};
+  let settle: (
+    outcome:
+      | {
+          ok: true;
+          value: "done" | "post-failed";
+          /** The worker finished its run cleanly and can serve the next one. */
+          reusable?: boolean;
+        }
+      | {
+          ok: false;
+          error: unknown;
+          /** The worker finished its run cleanly and can serve the next one. */
+          reusable?: boolean;
+        },
+  ) => void = () => {};
   const outcome = new Promise<"done" | "post-failed">((resolve, reject) => {
-    settle = ({ value, error, reusable }) => {
+    settle = (result) => {
       if (settled) return;
       settled = true;
       activeWorker.removeEventListener("message", onMessage);
       activeWorker.removeEventListener("error", onError);
       activeWorker.removeEventListener("messageerror", onMessageError);
       ctx.signal?.removeEventListener("abort", onAbort);
-      if (reusable) parkWorker(activeWorker);
+      if (result.reusable) parkWorker(activeWorker);
       else activeWorker.terminate();
       resolveReady(false);
-      if (error !== undefined) reject(error);
-      else resolve(value ?? "done");
+      if (!result.ok) reject(result.error);
+      else resolve(result.value);
     };
   });
   // An abort or worker failure can settle the run while chunks are still being
@@ -326,10 +335,10 @@ async function runOnWorker(
     try {
       for (const call of replay) call();
     } catch (callbackError) {
-      settle({ error: callbackError, reusable: true });
+      settle({ ok: false, error: callbackError, reusable: true });
       return;
     }
-    if (toolError) settle({ error: toolError, reusable: true });
+    if (toolError) settle({ ok: false, error: toolError, reusable: true });
     else {
       try {
         if (!ctx.signal?.aborted) {
@@ -342,10 +351,10 @@ async function runOnWorker(
           });
         }
       } catch (callbackError) {
-        settle({ error: callbackError, reusable: true });
+        settle({ ok: false, error: callbackError, reusable: true });
         return;
       }
-      settle({ value: "done", reusable: true });
+      settle({ ok: true, value: "done", reusable: true });
     }
   };
 
@@ -363,7 +372,7 @@ async function runOnWorker(
           try {
             if (!ctx.signal?.aborted) onProgress?.(message.progress);
           } catch (callbackError) {
-            settle({ error: callbackError });
+            settle({ ok: false, error: callbackError });
           }
         }
         return;
@@ -410,15 +419,18 @@ async function runOnWorker(
   const onError = (event: ErrorEvent) => {
     // Before `ready` the worker never received the run: its module failed to
     // load (a missing chunk, a CSP refusal), so run inline instead.
-    if (!workerReady) settle({ value: "post-failed" });
-    else settle({ error: new Error(event.message || `The ${toolName} worker failed.`) });
+    if (!workerReady) settle({ ok: true, value: "post-failed" });
+    else settle({ ok: false, error: new Error(event.message || `The ${toolName} worker failed.`) });
   };
   // `error` does not fire for a message that cannot be deserialized, which
   // would otherwise leave the run pending forever.
   const onMessageError = () => {
-    settle({ error: new Error(`The ${toolName} worker posted an undeserializable message.`) });
+    settle({
+      ok: false,
+      error: new Error(`The ${toolName} worker posted an undeserializable message.`),
+    });
   };
-  const onAbort = () => settle({ error: abortError() });
+  const onAbort = () => settle({ ok: false, error: abortError() });
 
   activeWorker.addEventListener("message", onMessage);
   activeWorker.addEventListener("error", onError);
@@ -439,7 +451,7 @@ async function runOnWorker(
         // DataCloneError: the tool has not run (`run` was never posted), so the
         // caller runs it inline instead. The worker may hold some of this run's
         // layers, so it is terminated rather than parked.
-        settle({ value: "post-failed" });
+        settle({ ok: true, value: "post-failed" });
         return outcome;
       }
       if (onProgress && message.type === "layer-features" && totalInputFeatures > 0) {
@@ -455,7 +467,7 @@ async function runOnWorker(
             });
           }
         } catch (callbackError) {
-          settle({ error: callbackError });
+          settle({ ok: false, error: callbackError });
           return outcome;
         }
       }
@@ -468,7 +480,7 @@ async function runOnWorker(
     try {
       activeWorker.postMessage({ type: "run", ...run } satisfies VectorToolWorkerRequest);
     } catch {
-      settle({ value: "post-failed" });
+      settle({ ok: true, value: "post-failed" });
     }
   }
   return outcome;

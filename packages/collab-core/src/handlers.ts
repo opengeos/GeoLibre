@@ -253,8 +253,9 @@ export async function resolveJoin(options: ResolveJoinOptions): Promise<ResolveJ
   }
 
   const features = Array.isArray(message.features) ? message.features : [];
-  const wantsBinary = features.includes(CRDT_BINARY_FEATURE);
-  const wantsCrdt = wantsBinary || features.includes(CRDT_FEATURE);
+  const wantsCrdt = features.includes(CRDT_FEATURE);
+  // Binary framing is an opt-in transport on top of `crdt-v1`.
+  const wantsBinary = wantsCrdt && features.includes(CRDT_BINARY_FEATURE);
   const participant: SessionParticipant = {
     clientId: socketClientId,
     displayName,

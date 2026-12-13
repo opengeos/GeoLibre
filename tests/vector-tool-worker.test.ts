@@ -1351,6 +1351,26 @@ describe("runAlgorithmInBackground streaming worker progress", () => {
     );
     assert.ok(terminated > terminatedBeforeRunningThrow);
 
+    // Throwing `undefined` from a live onProgress callback still rejects rather
+    // than resolving as success.
+    const terminatedBeforeUndefinedThrow = terminated;
+    let rejectedValue: unknown = Symbol("not-rejected");
+    try {
+      await runAlgorithmInBackground(
+        getVectorTool("centroids")!,
+        recordingContext({ layer: "polys" }).ctx,
+        {
+          onProgress: (p) => {
+            if (p.phase === "running") throw undefined;
+          },
+        },
+      );
+    } catch (err) {
+      rejectedValue = err;
+    }
+    assert.equal(rejectedValue, undefined);
+    assert.ok(terminated > terminatedBeforeUndefinedThrow);
+
     // Inline async tool resolving after abort does not emit stale running or complete events.
     delete (globalThis as { Worker?: typeof Worker }).Worker;
     const abortCtrl = new AbortController();

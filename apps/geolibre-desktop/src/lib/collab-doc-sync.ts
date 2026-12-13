@@ -132,18 +132,7 @@ export class CollabDocSync {
       return true;
     }
     if (decoded.frame.type === "doc-update") {
-      const result = this.assembler.push(REMOTE_ORIGIN, decoded.frame);
-      if (result.status === "complete") {
-        try {
-          this.crdt.Y.applyUpdate(this.project.doc, result.update, REMOTE_ORIGIN);
-        } catch {
-          this.resync();
-          return true;
-        }
-        if (this.synced) this.scheduleApply();
-      } else if (result.status === "error") {
-        this.resync();
-      }
+      this.applyRemoteUpdate(decoded.frame);
       return true;
     }
     void this.finishSync(decoded.frame.stateVector);
@@ -159,18 +148,7 @@ export class CollabDocSync {
     if (message.type === "doc-update") {
       // Frames from different origins never interleave mid-update (the relay
       // sends each update's chunks back to back), so one stream suffices.
-      const result = this.assembler.push(REMOTE_ORIGIN, message);
-      if (result.status === "complete") {
-        try {
-          this.crdt.Y.applyUpdate(this.project.doc, result.update, REMOTE_ORIGIN);
-        } catch {
-          this.resync();
-          return true;
-        }
-        if (this.synced) this.scheduleApply();
-      } else if (result.status === "error") {
-        this.resync();
-      }
+      this.applyRemoteUpdate(message);
       return true;
     }
     if (message.type === "doc-synced") {
@@ -330,6 +308,24 @@ export class CollabDocSync {
     }
     this.initialApplied = true;
     this.host.applyProject(this.read(), initial);
+  }
+
+  private applyRemoteUpdate(frame: {
+    update: string | Uint8Array;
+    chunk?: { id: string; index: number; count: number };
+  }): void {
+    const result = this.assembler.push(REMOTE_ORIGIN, frame);
+    if (result.status === "complete") {
+      try {
+        this.crdt.Y.applyUpdate(this.project.doc, result.update, REMOTE_ORIGIN);
+      } catch {
+        this.resync();
+        return;
+      }
+      if (this.synced) this.scheduleApply();
+    } else if (result.status === "error") {
+      this.resync();
+    }
   }
 
   private resync(): void {

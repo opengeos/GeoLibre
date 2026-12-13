@@ -216,11 +216,7 @@ export class CollabConnection {
 
   private open(): void {
     const ws = new this.WebSocketImpl(this.url);
-    try {
-      ws.binaryType = "arraybuffer";
-    } catch {
-      // Some test fakes expose a read-only or omitted binaryType.
-    }
+    ws.binaryType = "arraybuffer";
     this.ws = ws;
     ws.addEventListener("open", () => {
       this.attempt = 0;

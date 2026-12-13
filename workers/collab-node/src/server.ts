@@ -427,7 +427,7 @@ export function createRelay(options: RelayOptions = {}): {
       peer.joinTimer = undefined;
     }
     if (!session.peers.delete(peer)) return;
-    void session.controller.handlePeerDisconnect(peer);
+    void session.controller.handlePeerDisconnect(peer).catch(() => {});
     if (session.peers.size === 0) {
       session.controller.reset(true);
       session.meta = undefined;
@@ -687,7 +687,8 @@ export function createRelay(options: RelayOptions = {}): {
       websocket.on("message", (raw: WebSocket.RawData, isBinary: boolean) => {
         const frameBytes = rawDataByteLength(raw);
         // Capture joined state at receive time so a client cannot bypass the
-        // pre-join byte cap by pipelining an oversized frame behind `join`.
+        // pre-join byte cap by pipelining an oversized frame behind `join`
+        // before `join` resolves.
         const joinedAtReceive = peer.participant !== undefined;
         const sizeCheck = engine.checkFrameSize(frameBytes, joinedAtReceive);
         if (!sizeCheck.ok) {
@@ -713,6 +714,9 @@ export function createRelay(options: RelayOptions = {}): {
         }
         peer.pendingFrames += 1;
         peer.pendingBytes += frameBytes;
+        // Defence in depth: a throw (or rejection) here would otherwise be an
+        // uncaught exception that stops the whole relay. No single session's
+        // frame should be able to do that to the others.
         peer.queue = (peer.queue ?? Promise.resolve())
           .then(() => {
             if (peer.overflowClosed || !session.peers.has(peer)) return;
@@ -765,6 +769,9 @@ export function createRelay(options: RelayOptions = {}): {
           open.push(peer.socket);
         }
       }
+      // close() only *starts* the closing handshake. server.close() waits for
+      // every connection to end, so a client that never answers would hang
+      // shutdown indefinitely.
       const grace = setTimeout(() => {
         for (const socket of open) socket.terminate();
       }, 1000);

@@ -320,6 +320,8 @@ export class CollabSession extends DurableObject<Env> {
       },
       append: (update) => {
         this.ensureTables();
+        // One transaction, so a failure cannot leave a partial entry that
+        // would break every later load.
         this.ctx.storage.transactionSync(() => {
           const next =
             sql
@@ -436,6 +438,8 @@ export class CollabSession extends DurableObject<Env> {
     const logBytes = Number(logRow?.bytes) || 0;
     const logEntries = Number(logRow?.entries) || 0;
     const totalBytes = baseBytes + logBytes;
+    // Pre-chunking legacy KV snapshots always advanced rev >= 1 when persisted,
+    // so checking storedRev avoids loading the full KV value on /stats.
     return {
       baseBytes,
       logBytes,

@@ -485,22 +485,39 @@ export class CollabSessionController<TPeer> {
 
     let doc: RelayDoc | null = this.relayDoc;
     let ephemeral = false;
-    const rev = doc ? this.rev : meta.rev;
+    let rev = doc ? this.rev : meta.rev;
     try {
       if (!doc) {
         if (options.ephemeral) {
           const hasDoc = this.storage.hasStoredDoc?.() ?? false;
           const legacy = hasDoc ? null : await this.storage.loadLegacySnapshot();
-          doc = new RelayDoc({
-            storage: this.storage.docStorage(),
-            maxDocBytes: this.maxDocBytes,
-            legacySnapshot: () => legacy,
-            onMigrated: () => this.storage.onLegacySnapshotMigrated(),
-            getRev: () => rev,
-          });
-          ephemeral = true;
+          // Re-check `this.relayDoc` after the await: a concurrent join may
+          // have opened the live document while we were loading the legacy
+          // snapshot. Building a second RelayDoc over the same storage would
+          // race with live writes (and compact over them when checkpoint=1).
+          if (this.relayDoc) {
+            doc = this.relayDoc;
+            rev = this.rev;
+          } else {
+            const freshMeta = await this.storage.loadMetadata();
+            if (this.relayDoc) {
+              doc = this.relayDoc;
+              rev = this.rev;
+            } else {
+              rev = freshMeta?.rev ?? meta.rev;
+              doc = new RelayDoc({
+                storage: this.storage.docStorage(),
+                maxDocBytes: this.maxDocBytes,
+                legacySnapshot: () => legacy,
+                onMigrated: () => this.storage.onLegacySnapshotMigrated(),
+                getRev: () => rev,
+              });
+              ephemeral = true;
+            }
+          }
         } else {
           doc = await this.relayDocument(meta.rev);
+          rev = this.rev;
         }
       }
       const effectiveRev = ephemeral ? rev : this.rev;
