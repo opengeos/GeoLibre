@@ -113,28 +113,46 @@ fn validate_postgres_config_hosts_literals(
     Ok(hostnames)
 }
 
+/// Validate every resolved address for `bare`, rejecting the host if DNS
+/// returned zero addresses or if any resolved IP is disallowed.
+fn validate_resolved_postgres_addrs(
+    bare: &str,
+    addrs: impl IntoIterator<Item = std::net::SocketAddr>,
+) -> Result<(), String> {
+    let mut resolved_any = false;
+    for addr in addrs {
+        resolved_any = true;
+        if crate::guarded_http::is_disallowed_ip(addr.ip()) {
+            return Err(crate::guarded_http::SSRF_BLOCKED_MESSAGE.to_string());
+        }
+    }
+    if resolved_any {
+        Ok(())
+    } else {
+        Err(format!("Could not resolve PostgreSQL host \"{bare}\"."))
+    }
+}
+
 /// Async pre-connect host validation for a parsed PostgreSQL config, resolving
 /// hostnames via `tokio::net::lookup_host` so Tokio async workers are never
 /// blocked on DNS I/O.
 ///
 /// Threat model: defends against webview-supplied connection strings targeting
 /// literal or DNS-resolved link-local/cloud-metadata/unspecified/multicast IPs
-/// or unopted Unix-domain sockets. Because `tokio_postgres` performs its own
-/// connect-time DNS resolution, this check does not prevent short-TTL DNS
-/// rebinding between validation and socket connect.
+/// or unopted Unix-domain sockets. Fails closed when DNS lookup fails or yields
+/// zero addresses. Because `tokio_postgres` performs its own connect-time DNS
+/// resolution, this check does not prevent short-TTL DNS rebinding between
+/// validation and socket connect.
 pub(crate) async fn validate_postgres_config_hosts_async(
     config: &tokio_postgres::Config,
     allow_unix_socket: bool,
 ) -> Result<(), String> {
     let hostnames = validate_postgres_config_hosts_literals(config, allow_unix_socket)?;
     for (bare, port) in hostnames {
-        if let Ok(addrs) = tokio::net::lookup_host((bare.as_str(), port)).await {
-            for addr in addrs {
-                if crate::guarded_http::is_disallowed_ip(addr.ip()) {
-                    return Err(crate::guarded_http::SSRF_BLOCKED_MESSAGE.to_string());
-                }
-            }
-        }
+        let addrs = tokio::net::lookup_host((bare.as_str(), port))
+            .await
+            .map_err(|error| format!("Could not resolve PostgreSQL host \"{bare}\": {error}"))?;
+        validate_resolved_postgres_addrs(&bare, addrs)?;
     }
     Ok(())
 }
@@ -144,9 +162,10 @@ pub(crate) async fn validate_postgres_config_hosts_async(
 ///
 /// Threat model: pre-connect validation for webview-supplied connection strings
 /// (rejecting non-PostgreSQL schemes, disallowed IP literals, hostnames
-/// resolving to disallowed IPs, and unopted Unix-domain sockets). Because the
-/// external `martin` binary performs its own connect-time DNS resolution, this
-/// check does not prevent short-TTL DNS rebinding after validation.
+/// resolving to disallowed IPs, unresolvable hostnames, and unopted Unix-domain
+/// sockets). Because the external `martin` binary performs its own connect-time
+/// DNS resolution, this check does not prevent short-TTL DNS rebinding after
+/// validation.
 pub(crate) fn validate_postgres_config_hosts(
     config: &tokio_postgres::Config,
     allow_unix_socket: bool,
@@ -155,13 +174,10 @@ pub(crate) fn validate_postgres_config_hosts(
 
     let hostnames = validate_postgres_config_hosts_literals(config, allow_unix_socket)?;
     for (bare, port) in hostnames {
-        if let Ok(addrs) = (bare.as_str(), port).to_socket_addrs() {
-            for addr in addrs {
-                if crate::guarded_http::is_disallowed_ip(addr.ip()) {
-                    return Err(crate::guarded_http::SSRF_BLOCKED_MESSAGE.to_string());
-                }
-            }
-        }
+        let addrs = (bare.as_str(), port)
+            .to_socket_addrs()
+            .map_err(|error| format!("Could not resolve PostgreSQL host \"{bare}\": {error}"))?;
+        validate_resolved_postgres_addrs(&bare, addrs)?;
     }
     Ok(())
 }
@@ -1887,5 +1903,40 @@ mod tests {
                 crate::guarded_http::SSRF_BLOCKED_MESSAGE
             );
         });
+    }
+
+    #[test]
+    fn postgres_host_validation_fails_closed_on_dns_failure_or_empty_resolution() {
+        let unresolvable_cfg =
+            tokio_postgres::Config::from_str("postgresql://nonexistent-host.invalid:5432/gis")
+                .unwrap();
+
+        let sync_err = super::validate_postgres_config_hosts(&unresolvable_cfg, false)
+            .expect_err("blocking validator must fail closed when DNS lookup fails");
+        assert!(sync_err.contains("Could not resolve"), "{sync_err}");
+
+        tauri::async_runtime::block_on(async {
+            let async_err = super::validate_postgres_config_hosts_async(&unresolvable_cfg, false)
+                .await
+                .expect_err("async validator must fail closed when DNS lookup fails");
+            assert!(async_err.contains("Could not resolve"), "{async_err}");
+        });
+
+        // Zero resolved addresses must also fail closed.
+        let empty_err = super::validate_resolved_postgres_addrs(
+            "db.example",
+            std::iter::empty::<std::net::SocketAddr>(),
+        )
+        .expect_err("zero resolved addresses must be rejected");
+        assert!(empty_err.contains("Could not resolve"), "{empty_err}");
+
+        // Disallowed resolved address is blocked; allowed loopback succeeds.
+        let blocked_addr: std::net::SocketAddr = "169.254.169.254:5432".parse().unwrap();
+        assert_eq!(
+            super::validate_resolved_postgres_addrs("db.example", [blocked_addr]).unwrap_err(),
+            crate::guarded_http::SSRF_BLOCKED_MESSAGE
+        );
+        let ok_addr: std::net::SocketAddr = "127.0.0.1:5432".parse().unwrap();
+        assert!(super::validate_resolved_postgres_addrs("db.example", [ok_addr]).is_ok());
     }
 }
