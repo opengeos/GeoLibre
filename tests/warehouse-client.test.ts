@@ -490,6 +490,10 @@ describe("warehouse-client", () => {
         "HTTP 401: bearer [redacted] rejected",
       );
       assert.equal(
+        sanitizeWarehouseErrorMessage("HTTP 401: bearer abcdef rejected"),
+        "HTTP 401: bearer [redacted] rejected",
+      );
+      assert.equal(
         sanitizeWarehouseErrorMessage("HTTP 401: basic dTpw rejected"),
         "HTTP 401: basic [redacted] rejected",
       );
@@ -498,8 +502,12 @@ describe("warehouse-client", () => {
         "X-Api-Key: [redacted]\nCookie: [redacted]",
       );
       assert.equal(
-        sanitizeWarehouseErrorMessage('{"token":"tok_abc","password":"pw123","ok":false}'),
+        sanitizeWarehouseErrorMessage('{"token":"tok_abc","password":"pw\\"123","ok":false}'),
         '{"token":"[redacted]","password":"[redacted]","ok":false}',
+      );
+      assert.equal(
+        sanitizeWarehouseErrorMessage('{"password":"very-long-unterminated-secret'),
+        '{"password":"[redacted]"',
       );
       assert.equal(
         sanitizeWarehouseErrorMessage(
@@ -511,6 +519,38 @@ describe("warehouse-client", () => {
         sanitizeWarehouseErrorMessage("Basic configuration failed"),
         "Basic configuration failed",
       );
+
+      // Long JSON credential bodies (>240 chars) and unparseable JSON bodies never leak secrets
+      const longSecret = "s".repeat(260);
+      const longJsonFailed = await executeManualWarehouseRefresh({
+        layerId: layer.id,
+        metadata: reopened.metadata,
+        bounds: [-122.5, 37.7, -122.3, 37.85],
+        zoom: 12,
+        fetchImpl: (async () =>
+          new Response(JSON.stringify({ password: longSecret, message: "denied" }), {
+            status: 401,
+            headers: { "Content-Type": "application/json" },
+          })) as unknown as typeof fetch,
+      });
+      assert.equal(longJsonFailed.ok, false);
+      assert.equal(longJsonFailed.nextMetadata.lastError?.includes("ssssss"), false);
+      assert.match(longJsonFailed.nextMetadata.lastError ?? "", /\[redacted\]/);
+
+      const brokenJsonFailed = await executeManualWarehouseRefresh({
+        layerId: layer.id,
+        metadata: reopened.metadata,
+        bounds: [-122.5, 37.7, -122.3, 37.85],
+        zoom: 12,
+        fetchImpl: (async () =>
+          new Response('{"password":"unterminated-secret-value', {
+            status: 401,
+            headers: { "Content-Type": "application/json" },
+          })) as unknown as typeof fetch,
+      });
+      assert.equal(brokenJsonFailed.ok, false);
+      assert.equal(brokenJsonFailed.nextMetadata.lastError?.includes("unterminated-secret"), false);
+      assert.match(brokenJsonFailed.nextMetadata.lastError ?? "", /HTTP 401/);
     } finally {
       unsubscribe();
     }

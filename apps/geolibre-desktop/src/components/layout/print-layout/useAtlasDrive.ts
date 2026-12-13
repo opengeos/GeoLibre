@@ -6,6 +6,7 @@ import { GRATICULE_LABEL_LAYER_ID } from "@geolibre/plugins/plugin-ids";
 import {
   computeScaleRatio,
   mapBodyAspectRatio,
+  resolvePageSize,
   type LayoutOptions,
 } from "../../../lib/print-layout";
 import { setPrintExtentVisible, type PrintExtent } from "../../../lib/print-extent";
@@ -92,9 +93,11 @@ export function useAtlasCapture({
       // before measuring map body aspect or fixed-scale corrections so tokens
       // that resolve empty (e.g. `{{@attr.missing}}` or `{{@project_title}}`)
       // collapse their bands identically to the final exported page.
-      const preliminaryScale =
-        (atlasExtentMode === "scale" && Number(atlasScale) > 0 ? Number(atlasScale) : null) ??
-        (computeScaleRatio(options) || 1);
+      const isMmPage = resolvePageSize(options).unit === "mm";
+      const preliminaryScale = isMmPage
+        ? ((atlasExtentMode === "scale" && Number(atlasScale) > 0 ? Number(atlasScale) : null) ??
+          (computeScaleRatio(options) || 1))
+        : null;
       const pageOptions: LayoutOptions = resolveLayoutOptionTokens(options, {
         projectName,
         mapScaleDenominator: preliminaryScale,

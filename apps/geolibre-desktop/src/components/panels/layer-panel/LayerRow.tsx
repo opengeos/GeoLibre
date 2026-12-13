@@ -68,6 +68,51 @@ import { LayerActionsTouchSheet } from "./LayerActionsTouchSheet";
 import { LayerOpacitySlider } from "./LayerOpacitySlider";
 import { useCompactLayerList } from "./useCompactLayerList";
 
+function WarehouseStatusBadge({
+  layer,
+  onOpenDialog,
+}: {
+  layer: GeoLibreLayer;
+  onOpenDialog?: (layerId: string, section?: "inspect" | "token") => void;
+}) {
+  const { t } = useTranslation();
+  const warehouseLifecycle = getWarehouseLayerLifecycleState(layer);
+  if (!warehouseLifecycle) return null;
+  if (warehouseLifecycle.autoRefreshPendingApproval) {
+    return (
+      <button
+        type="button"
+        data-testid="warehouse-reapproval-badge"
+        title={t("layers.warehouse.approvalRequiredDescription")}
+        className="shrink-0 rounded-sm border border-amber-500/40 bg-amber-500/15 px-1 text-[10px] font-medium text-amber-800 hover:bg-amber-500/25 dark:text-amber-300"
+        onClick={(event) => {
+          event.stopPropagation();
+          onOpenDialog?.(layer.id, "inspect");
+        }}
+      >
+        {t("layers.warehouse.approvalBadge")}
+      </button>
+    );
+  }
+  if (warehouseLifecycle.metadata.lastError) {
+    return (
+      <button
+        type="button"
+        data-testid="warehouse-error-badge"
+        title={warehouseLifecycle.metadata.lastError}
+        className="shrink-0 rounded-sm border border-destructive/40 bg-destructive/15 px-1 text-[10px] font-medium text-destructive hover:bg-destructive/25"
+        onClick={(event) => {
+          event.stopPropagation();
+          onOpenDialog?.(layer.id, "inspect");
+        }}
+      >
+        {t("layers.warehouse.errorBadge")}
+      </button>
+    );
+  }
+  return null;
+}
+
 interface LayerRowProps {
   layer: GeoLibreLayer;
   /** The row's index in panel (top-to-bottom) order. */
@@ -524,43 +569,7 @@ export function LayerRow({
             {t("layers.unsavedProcessingOutputBadge")}
           </span>
         )}
-        {(() => {
-          const warehouseLifecycle = getWarehouseLayerLifecycleState(layer);
-          if (!warehouseLifecycle) return null;
-          if (warehouseLifecycle.autoRefreshPendingApproval) {
-            return (
-              <button
-                type="button"
-                data-testid="warehouse-reapproval-badge"
-                title={t("layers.warehouse.approvalRequiredDescription")}
-                className="shrink-0 rounded-sm border border-amber-500/40 bg-amber-500/15 px-1 text-[10px] font-medium text-amber-800 hover:bg-amber-500/25 dark:text-amber-300"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  menu.onOpenWarehouseDialog?.(layer.id, "inspect");
-                }}
-              >
-                {t("layers.warehouse.approvalBadge")}
-              </button>
-            );
-          }
-          if (warehouseLifecycle.metadata.lastError) {
-            return (
-              <button
-                type="button"
-                data-testid="warehouse-error-badge"
-                title={warehouseLifecycle.metadata.lastError}
-                className="shrink-0 rounded-sm border border-destructive/40 bg-destructive/15 px-1 text-[10px] font-medium text-destructive hover:bg-destructive/25"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  menu.onOpenWarehouseDialog?.(layer.id, "inspect");
-                }}
-              >
-                {t("layers.warehouse.errorBadge")}
-              </button>
-            );
-          }
-          return null;
-        })()}
+        <WarehouseStatusBadge layer={layer} onOpenDialog={menu.onOpenWarehouseDialog} />
         {/* The 3D globe renders a subset of the layer kinds the
             2D map does (#2217). An unsupported layer stays in the
             project and comes back when MapLibre does, so flag the

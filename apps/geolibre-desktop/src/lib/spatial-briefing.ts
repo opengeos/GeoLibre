@@ -248,16 +248,22 @@ function summarizeNumericFields(
 function computeGeoArrowFeatureBBox(
   batch: GeoArrowBatch,
   index: number,
-): readonly [number, number, number, number] | null {
+  out: [number, number, number, number],
+): boolean {
   const coords = batch.coordinates;
   const dim = batch.coordDimensions;
 
   if (batch.geometryType === "Point") {
     const off = index * dim;
-    if (off + 1 >= coords.length) return null;
+    if (off + 1 >= coords.length) return false;
     const x = coords[off];
     const y = coords[off + 1];
-    return Number.isFinite(x) && Number.isFinite(y) ? [x, y, x, y] : null;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
+    out[0] = x;
+    out[1] = y;
+    out[2] = x;
+    out[3] = y;
+    return true;
   }
 
   let vStart = 0;
@@ -265,16 +271,16 @@ function computeGeoArrowFeatureBBox(
 
   if (batch.geometryType === "MultiPoint" || batch.geometryType === "LineString") {
     const geomOffsets = batch.geomOffsets;
-    if (!geomOffsets || index + 1 >= geomOffsets.length) return null;
+    if (!geomOffsets || index + 1 >= geomOffsets.length) return false;
     vStart = geomOffsets[index];
     vEnd = geomOffsets[index + 1];
   } else if (batch.geometryType === "Polygon" || batch.geometryType === "MultiLineString") {
     const geomOffsets = batch.geomOffsets;
     const ringOffsets = batch.ringOffsets;
-    if (!geomOffsets || !ringOffsets || index + 1 >= geomOffsets.length) return null;
+    if (!geomOffsets || !ringOffsets || index + 1 >= geomOffsets.length) return false;
     const rStart = geomOffsets[index];
     const rEnd = geomOffsets[index + 1];
-    if (rStart >= rEnd || rEnd >= ringOffsets.length) return null;
+    if (rStart >= rEnd || rEnd >= ringOffsets.length) return false;
     vStart = ringOffsets[rStart];
     vEnd = ringOffsets[rEnd];
   } else if (batch.geometryType === "MultiPolygon") {
@@ -282,19 +288,19 @@ function computeGeoArrowFeatureBBox(
     const geomOffsets = batch.geomOffsets;
     const ringOffsets = batch.ringOffsets;
     if (!polyOffsets || !geomOffsets || !ringOffsets || index + 1 >= polyOffsets.length) {
-      return null;
+      return false;
     }
     const pStart = polyOffsets[index];
     const pEnd = polyOffsets[index + 1];
-    if (pStart >= pEnd || pEnd >= geomOffsets.length) return null;
+    if (pStart >= pEnd || pEnd >= geomOffsets.length) return false;
     const rStart = geomOffsets[pStart];
     const rEnd = geomOffsets[pEnd];
-    if (rStart >= rEnd || rEnd >= ringOffsets.length) return null;
+    if (rStart >= rEnd || rEnd >= ringOffsets.length) return false;
     vStart = ringOffsets[rStart];
     vEnd = ringOffsets[rEnd];
   }
 
-  if (vStart >= vEnd) return null;
+  if (vStart >= vEnd) return false;
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
@@ -312,7 +318,12 @@ function computeGeoArrowFeatureBBox(
       if (y > maxY) maxY = y;
     }
   }
-  return minX <= maxX && minY <= maxY ? [minX, minY, maxX, maxY] : null;
+  if (minX > maxX || minY > maxY) return false;
+  out[0] = minX;
+  out[1] = minY;
+  out[2] = maxX;
+  out[3] = maxY;
+  return true;
 }
 
 /**
@@ -406,10 +417,10 @@ function scanGeoArrowLayer(
   }
 
   const hitIndices: number[] = [];
+  const featureBBox: [number, number, number, number] = [0, 0, 0, 0];
   for (let i = 0; i < batch.featureCount; i++) {
-    const bbox = computeGeoArrowFeatureBBox(batch, i);
-    if (!bbox) continue;
-    if (bboxIntersectsExtent(bbox, extentTuple)) {
+    if (!computeGeoArrowFeatureBBox(batch, i, featureBBox)) continue;
+    if (bboxIntersectsExtent(featureBBox, extentTuple)) {
       hitIndices.push(i);
     }
   }

@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next";
 import { notify } from "../../lib/notify";
 import {
   abortAllWarehouseLayerRequests,
-  abortWarehouseLayerRequest,
+  abortWarehouseLayerRequestIfOwned,
   applyWarehouseRefreshCompletion,
   beginWarehouseLayerRequest,
   clearAllWarehouseSessionTokens,
@@ -46,7 +46,10 @@ export function useWarehousePushdown(
   mapReadyGeneration: number,
 ): void {
   const { t } = useTranslation();
+  const tRef = useRef(t);
+  tRef.current = t;
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const autoControllersRef = useRef<Map<string, AbortController>>(new Map());
   const projectGeneration = useAppStore((s) => s.projectGeneration);
   const prevProjectGenRef = useRef(projectGeneration);
   const sessionStateVersion = useSyncExternalStore(
@@ -130,6 +133,7 @@ export function useWarehousePushdown(
         const layerId = layer.id;
         const requestQueryFingerprint = warehouseAutoRefreshFingerprint(meta);
         const { controller, isTimedOut, release } = beginWarehouseLayerRequest(layerId);
+        autoControllersRef.current.set(layerId, controller);
 
         void runHttpWarehousePushdown(
           meta.config,
@@ -159,7 +163,7 @@ export function useWarehousePushdown(
           })
           .catch((err) => {
             const message = isTimedOut()
-              ? t("addData.warehouse.errorTimeout")
+              ? tRef.current("addData.warehouse.errorTimeout")
               : err instanceof Error
                 ? err.message
                 : String(err);
@@ -173,19 +177,25 @@ export function useWarehousePushdown(
               runWithoutHistory: withoutHistory,
             });
             if (failure) {
-              notify.warning(t("addData.warehouse.refreshFailed", { name: failure.layerName }), {
-                description: failure.errorMessage,
-                dedupeKey: `warehouse-refresh:${layerId}`,
-              });
+              notify.warning(
+                tRef.current("addData.warehouse.refreshFailed", { name: failure.layerName }),
+                {
+                  description: failure.errorMessage,
+                  dedupeKey: `warehouse-refresh:${layerId}`,
+                },
+              );
             }
           })
           .finally(() => {
+            if (autoControllersRef.current.get(layerId) === controller) {
+              autoControllersRef.current.delete(layerId);
+            }
             release();
           });
       }
       return true;
     },
-    [mapControllerRef, t],
+    [mapControllerRef],
   );
 
   // Refresh any warehouse layer that just transitioned into active auto-refresh
@@ -214,6 +224,7 @@ export function useWarehousePushdown(
   useEffect(() => {
     const engine = mapControllerRef.current;
     if (!engine) return;
+    const autoControllers = autoControllersRef.current;
 
     if (pendingActiveIdsRef.current.size > 0) {
       if (refreshLayers(new Set(pendingActiveIdsRef.current))) {
@@ -238,11 +249,10 @@ export function useWarehousePushdown(
         clearTimeout(timerRef.current);
         timerRef.current = null;
       }
-      for (const layer of useAppStore.getState().layers) {
-        if (layer.metadata?.warehousePushdown) {
-          abortWarehouseLayerRequest(layer.id);
-        }
+      for (const [layerId, controller] of autoControllers.entries()) {
+        abortWarehouseLayerRequestIfOwned(layerId, controller);
       }
+      autoControllers.clear();
     };
   }, [mapControllerRef, mapReadyGeneration, projectGeneration, refreshLayers]);
 }

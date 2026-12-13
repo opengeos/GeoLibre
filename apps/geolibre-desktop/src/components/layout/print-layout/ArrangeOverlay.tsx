@@ -259,13 +259,9 @@ export function ArrangeOverlay({
     const d = delta[e.key];
     if (!d) return;
     e.preventDefault();
-    // Alt+arrows resize instead of moving.
-    apply(
-      { id, mode: e.altKey ? "resize" : "move", x: 0, y: 0, entry, boxes, layout },
-      d[0],
-      d[1],
-      true,
-    );
+    // Alt+arrows resize instead of moving. Keyboard nudges are never snapped
+    // (their gesture is not registered on gestureRef.current).
+    apply({ id, mode: e.altKey ? "resize" : "move", x: 0, y: 0, entry, boxes, layout }, d[0], d[1]);
   };
 
   return (

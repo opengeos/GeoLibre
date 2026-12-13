@@ -37,7 +37,7 @@ export const WAREHOUSE_AGGREGATION_OPS: readonly WarehouseAggregationOp[] = [
 ];
 export const DEFAULT_WAREHOUSE_ROW_LIMIT = 5000;
 export const MAX_WAREHOUSE_ROW_LIMIT = 100_000;
-export const DEFAULT_WAREHOUSE_REQUEST_TIMEOUT_MS = 30_000;
+export const DEFAULT_WAREHOUSE_REQUEST_TIMEOUT_MS = 120_000;
 
 /**
  * Project-persisted metadata attached at `layer.metadata.warehousePushdown`.
@@ -156,6 +156,22 @@ export function getInflightWarehouseLayerIds(): ReadonlySet<string> {
 export function abortWarehouseLayerRequest(layerId: string): void {
   const record = inflightLayerRequests.get(layerId);
   if (!record) return;
+  inflightLayerRequests.delete(layerId);
+  record.controller.abort();
+  notifyWarehouseSessionState();
+}
+
+/**
+ * Abort and clear the in-flight request for `layerId` only when `controller`
+ * still owns it, preventing automatic cleanup from cancelling a newer manual
+ * refresh.
+ */
+export function abortWarehouseLayerRequestIfOwned(
+  layerId: string,
+  controller: AbortController,
+): void {
+  const record = inflightLayerRequests.get(layerId);
+  if (!record || record.controller !== controller) return;
   inflightLayerRequests.delete(layerId);
   record.controller.abort();
   notifyWarehouseSessionState();
@@ -490,7 +506,8 @@ export function createHttpWarehouseTransport(
     if (!response.ok) {
       let detail = "";
       try {
-        detail = (await response.text()).slice(0, 240).trim();
+        const rawBody = await response.text();
+        detail = formatSanitizedHttpErrorDetail(rawBody, response.headers.get("content-type"));
       } catch {
         detail = "";
       }
@@ -652,6 +669,47 @@ export function buildWarehouseSuccessMetadata(
   };
 }
 
+const SENSITIVE_JSON_KEY_RE =
+  /^(?:access_?token|refresh_?token|id_?token|token|api_?key|apikey|password|passwd|secret|authorization|auth|cookie|set-cookie|signature|x-amz-signature)$/i;
+
+function redactSensitiveJsonValue(value: unknown, depth = 0): unknown {
+  if (depth > 8 || value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) {
+    return value.map((item) => redactSensitiveJsonValue(item, depth + 1));
+  }
+  const out: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    out[key] = SENSITIVE_JSON_KEY_RE.test(key)
+      ? "[redacted]"
+      : redactSensitiveJsonValue(entry, depth + 1);
+  }
+  return out;
+}
+
+/**
+ * Sanitize an HTTP error response body before truncating to 240 characters.
+ * Complete JSON payloads are parsed and redacted recursively; unparseable JSON
+ * bodies are omitted entirely so clipped secrets cannot leak.
+ */
+function formatSanitizedHttpErrorDetail(rawBody: string, contentType: string | null): string {
+  const trimmed = rawBody.trim();
+  if (!trimmed) return "";
+  const looksJson =
+    Boolean(contentType?.toLowerCase().includes("json")) ||
+    trimmed.startsWith("{") ||
+    trimmed.startsWith("[");
+  if (looksJson) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      const redactedJson = JSON.stringify(redactSensitiveJsonValue(parsed));
+      return sanitizeWarehouseErrorMessage(redactedJson).slice(0, 240).trim();
+    } catch {
+      return "";
+    }
+  }
+  return sanitizeWarehouseErrorMessage(trimmed).slice(0, 240).trim();
+}
+
 /**
  * Redact bearer/basic auth headers, API key/cookie headers, JWT-like tokens,
  * JSON credential fields, and inline token query parameters from gateway error
@@ -665,18 +723,14 @@ export function sanitizeWarehouseErrorMessage(error: unknown): string {
       /\b((?:X-Api-Key|Api-Key|X-Auth-Token|Cookie|Set-Cookie)\s*:\s*)[^\r\n]+/gi,
       "$1[redacted]",
     )
-    .replace(/\b(Bearer\s+)\S+/g, "$1[redacted]")
-    .replace(
-      /\b([Bb][Ee][Aa][Rr][Ee][Rr]\s+)(?=[A-Za-z0-9._~+/=-]*(?:[0-9._~+/=-]|[a-z][A-Z]))[A-Za-z0-9._~+/=-]+/g,
-      "$1[redacted]",
-    )
+    .replace(/\b(Bearer\s+)\S+/gi, "$1[redacted]")
     .replace(
       /\b([Bb][Aa][Ss][Ii][Cc]\s+)(?=[A-Za-z0-9+/=]*(?:[0-9+/=]|[a-z][A-Z]))[A-Za-z0-9+/=]+/g,
       "$1[redacted]",
     )
     .replace(
-      /("(?:access_?token|refresh_?token|id_?token|token|api_?key|password|passwd|secret|authorization)"\s*:\s*")[^"]+(")/gi,
-      "$1[redacted]$2",
+      /("(?:access_?token|refresh_?token|id_?token|token|api_?key|apikey|password|passwd|secret|authorization)"\s*:\s*")(?:\\.|[^"\\])*(?:"|$)/gi,
+      '$1[redacted]"',
     )
     .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{6,}\b/g, "[redacted-jwt]")
     .replace(
