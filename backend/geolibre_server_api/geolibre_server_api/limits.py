@@ -1,13 +1,15 @@
 """Built-in request-body size limit and per-client rate limiting.
 
-Both are plain ASGI middleware with no extra dependencies. They are a baseline
-for small deployments, not a replacement for an ingress limiter: rate-limit
-counters live in each worker process, so N workers (or N replicas) admit up to
-N times the configured rate.
+Both are plain ASGI middleware. By default, rate-limit counters live in-process
+(``FixedWindowLimiter`` / ``InMemoryRateLimitBackend``); for multi-worker or
+multi-replica deployments, configure ``GEOLIBRE_RATE_LIMIT_BACKEND`` to
+``redis`` or ``postgres`` to share fixed-window counters across processes.
 """
 
 from __future__ import annotations
 
+import hashlib
+import importlib
 import ipaddress
 import logging
 import math
@@ -18,8 +20,12 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from itertools import islice
+from typing import Any, Protocol, runtime_checkable
 
 from fastapi import HTTPException
+from sqlalchemy import create_engine, inspect, text
+from sqlalchemy.engine import Engine
+from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
@@ -34,6 +40,12 @@ DEFAULT_AUTH_RATE = "30/60"
 DEFAULT_API_RATE = "600/60"
 DEFAULT_MAX_REQUEST_BYTES = 2 * 1024 * 1024
 MAX_TRACKED_CLIENTS = 100_000
+RATE_LIMIT_BACKEND_ENV = "GEOLIBRE_RATE_LIMIT_BACKEND"
+RATE_LIMIT_REDIS_URL_ENV = "GEOLIBRE_RATE_LIMIT_REDIS_URL"
+RATE_LIMIT_POSTGRES_URL_ENV = "GEOLIBRE_RATE_LIMIT_POSTGRES_URL"
+RATE_LIMIT_KEY_PREFIX_ENV = "GEOLIBRE_RATE_LIMIT_KEY_PREFIX"
+RATE_LIMIT_FAIL_OPEN_ENV = "GEOLIBRE_RATE_LIMIT_FAIL_OPEN"
+_VALID_TABLE_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
 logger = logging.getLogger(__name__)
 
 
@@ -162,13 +174,27 @@ def parse_rate(name: str, default: str) -> Rate | None:
     return Rate(int(match.group(1)), int(match.group(2)))
 
 
+@runtime_checkable
+class RateLimitBackend(Protocol):
+    """Protocol implemented by pluggable fixed-window rate-limit backends."""
+
+    def hit(self, key: tuple[str, str], rate: Rate) -> float | None:
+        """Count one request for ``key = (bucket, client)`` under ``rate``.
+
+        Returns ``None`` when allowed, otherwise seconds until the window resets.
+        """
+        ...
+
+
 class FixedWindowLimiter:
-    """Thread-safe fixed-window counters keyed by client and route class.
+    """Thread-safe in-memory fixed-window counters keyed by client and route class.
 
     Memory is bounded: once ``max_keys`` clients are tracked, expired windows
     are dropped, and if that is not enough the oldest windows go first.
     Eviction frees at least a tenth of capacity to amortize cleanup under churn.
     """
+
+    is_blocking: bool = False
 
     def __init__(
         self,
@@ -222,6 +248,374 @@ class FixedWindowLimiter:
             # configured duration, without sorting on the request-path lock.
             for k in list(islice(self._windows, overflow)):
                 del self._windows[k]
+
+    def close(self) -> None:
+        """Release any backend resources (no-op for the in-memory backend)."""
+
+
+InMemoryRateLimitBackend = FixedWindowLimiter
+
+
+# Atomic fixed-window counter in Redis: once a key reaches ``limit`` it stops
+# incrementing and returns the remaining TTL in milliseconds; if TTL vanished
+# between calls it starts a fresh window.
+_REDIS_FIXED_WINDOW_LUA = """
+local current = tonumber(redis.call('GET', KEYS[1]) or '0')
+local limit = tonumber(ARGV[1])
+local window_ms = tonumber(ARGV[2])
+if current >= limit then
+    local pttl = redis.call('PTTL', KEYS[1])
+    if pttl <= 0 then
+        redis.call('SET', KEYS[1], 1, 'PX', window_ms)
+        return 0
+    end
+    return pttl
+end
+local count = redis.call('INCR', KEYS[1])
+if count == 1 then
+    redis.call('PEXPIRE', KEYS[1], window_ms)
+end
+return 0
+""".strip()
+
+
+class RedisRateLimitBackend:
+    """Shared fixed-window rate-limit backend backed by Redis.
+
+    Accepts an injectable Redis-compatible client (exposing ``eval`` and
+    optional ``close``) for tests or custom connection pools, or constructs one
+    from a Redis URL via :meth:`from_url`.
+    """
+
+    is_blocking: bool = True
+
+    def __init__(
+        self,
+        client: Any,
+        *,
+        key_prefix: str = "geolibre:ratelimit",
+        fail_open: bool = False,
+        owns_client: bool = False,
+    ) -> None:
+        self._client = client
+        self._key_prefix = key_prefix.rstrip(":")
+        self._fail_open = fail_open
+        self._owns_client = owns_client
+
+    @classmethod
+    def from_url(
+        cls,
+        url: str,
+        *,
+        key_prefix: str = "geolibre:ratelimit",
+        fail_open: bool = False,
+        socket_timeout: float = 2.0,
+    ) -> RedisRateLimitBackend:
+        """Build a backend connected to *url* using the optional ``redis`` package."""
+        if not url or not url.strip():
+            raise RuntimeError(
+                f"{RATE_LIMIT_REDIS_URL_ENV} is required when {RATE_LIMIT_BACKEND_ENV}=redis"
+            )
+        try:
+            redis_mod = importlib.import_module("redis")
+        except ImportError as exc:
+            raise RuntimeError(
+                "Redis rate-limit backend requires the 'redis' package to be installed"
+            ) from exc
+        client = redis_mod.Redis.from_url(
+            url.strip(),
+            socket_timeout=socket_timeout,
+            socket_connect_timeout=socket_timeout,
+        )
+        return cls(client, key_prefix=key_prefix, fail_open=fail_open, owns_client=True)
+
+    def _redis_key(self, key: tuple[str, str]) -> str:
+        bucket, client = key
+        return f"{self._key_prefix}:{bucket}:{client}"
+
+    def hit(self, key: tuple[str, str], rate: Rate) -> float | None:
+        full_key = self._redis_key(key)
+        window_ms = max(1, int(rate.window * 1000))
+        try:
+            pttl_ms = int(
+                self._client.eval(_REDIS_FIXED_WINDOW_LUA, 1, full_key, rate.limit, window_ms)
+            )
+        except Exception:
+            logger.exception("Redis rate-limit backend failed for bucket %s", key[0])
+            if self._fail_open:
+                return None
+            return float(rate.window)
+        if pttl_ms <= 0:
+            return None
+        return max(0.001, pttl_ms / 1000.0)
+
+    def close(self) -> None:
+        if self._owns_client and hasattr(self._client, "close"):
+            self._client.close()
+
+
+class PostgresRateLimitBackend:
+    """Shared fixed-window rate-limit backend backed by PostgreSQL (or SQLite).
+
+    Uses a single atomic ``INSERT ... ON CONFLICT DO UPDATE ... RETURNING``
+    statement so multi-worker deployments share exact rate-limit windows
+    without extra round trips. Accepts an injectable SQLAlchemy ``Engine``
+    (including SQLite engines in CI) or constructs one via :meth:`from_url`.
+    """
+
+    is_blocking: bool = True
+
+    def __init__(
+        self,
+        engine: Engine,
+        *,
+        table_name: str = "rate_limit_windows",
+        clock: Callable[[], float] = time.time,
+        cleanup_interval: float = 60.0,
+        fail_open: bool = False,
+        owns_engine: bool = False,
+        ensure_schema: bool = True,
+        statement_timeout_ms: int = 2000,
+    ) -> None:
+        if not _VALID_TABLE_NAME_RE.fullmatch(table_name):
+            raise ValueError(f"invalid rate-limit table name: {table_name!r}")
+        if statement_timeout_ms <= 0:
+            raise ValueError("statement_timeout_ms must be positive")
+        self._engine = engine
+        self._table_name = table_name
+        self._clock = clock
+        self._cleanup_interval = max(1.0, cleanup_interval)
+        self._fail_open = fail_open
+        self._owns_engine = owns_engine
+        self._statement_timeout_ms = int(statement_timeout_ms)
+        self._last_cleanup = 0.0
+        self._cleanup_lock = threading.Lock()
+        self._upsert_sql = text(
+            f"INSERT INTO {table_name} (bucket, client, window_expires_at, hit_count) "
+            "VALUES (:bucket, :client, :new_expiry, 1) "
+            "ON CONFLICT (bucket, client) DO UPDATE SET "
+            "hit_count = CASE "
+            f"  WHEN {table_name}.window_expires_at <= :now THEN 1 "
+            f"  WHEN {table_name}.hit_count <= :limit THEN {table_name}.hit_count + 1 "
+            f"  ELSE {table_name}.hit_count "
+            "END, "
+            "window_expires_at = CASE "
+            f"  WHEN {table_name}.window_expires_at <= :now THEN :new_expiry "
+            f"  ELSE {table_name}.window_expires_at "
+            "END "
+            "RETURNING hit_count, window_expires_at"
+        )
+        self._cleanup_sql = text(f"DELETE FROM {table_name} WHERE window_expires_at <= :now")
+        if ensure_schema:
+            self._ensure_schema()
+        elif not inspect(self._engine).has_table(self._table_name):
+            raise RuntimeError(
+                f"Rate-limit table {self._table_name!r} is missing while startup DDL is "
+                "disabled. Run 'alembic upgrade head' before starting with "
+                "GEOLIBRE_SKIP_DDL_CREATE_ALL."
+            )
+
+    @classmethod
+    def from_url(
+        cls,
+        database_url: str,
+        *,
+        table_name: str = "rate_limit_windows",
+        clock: Callable[[], float] = time.time,
+        cleanup_interval: float = 60.0,
+        fail_open: bool = False,
+        ensure_schema: bool = True,
+        statement_timeout_ms: int = 2000,
+    ) -> PostgresRateLimitBackend:
+        """Create a dedicated SQLAlchemy engine for *database_url*."""
+        if not database_url or not database_url.strip():
+            raise RuntimeError(f"A database URL is required when {RATE_LIMIT_BACKEND_ENV}=postgres")
+        url = database_url.strip()
+        is_sqlite = url.startswith("sqlite")
+        if is_sqlite:
+            lower_url = url.lower()
+            is_private_memory = (
+                lower_url in {"sqlite://", "sqlite:///", "sqlite:///:memory:"}
+                or (":memory:" in lower_url and "cache=shared" not in lower_url)
+                or ("mode=memory" in lower_url and "cache=shared" not in lower_url)
+            )
+            if is_private_memory:
+                raise RuntimeError(
+                    "Private in-memory SQLite URLs cannot be used for the threaded SQL "
+                    "rate-limit backend because each worker thread sees an empty database; "
+                    "use a file-backed SQLite URL or PostgreSQL instead."
+                )
+        connect_args = {"check_same_thread": False} if is_sqlite else {}
+        try:
+            engine = create_engine(url, connect_args=connect_args, pool_pre_ping=not is_sqlite)
+        except ModuleNotFoundError as exc:
+            raise RuntimeError(
+                "PostgreSQL rate-limit backend requires a PostgreSQL driver "
+                "(e.g. 'psycopg' or 'psycopg2') to be installed"
+            ) from exc
+        return cls(
+            engine,
+            table_name=table_name,
+            clock=clock,
+            cleanup_interval=cleanup_interval,
+            fail_open=fail_open,
+            owns_engine=True,
+            ensure_schema=ensure_schema,
+            statement_timeout_ms=statement_timeout_ms,
+        )
+
+    def _advisory_lock_key(self) -> int:
+        digest = hashlib.sha256(f"geolibre:ratelimit:{self._table_name}".encode()).digest()
+        return int.from_bytes(digest[:8], "big", signed=True)
+
+    def _apply_pg_timeouts(self, conn: Any) -> None:
+        if conn.dialect.name == "postgresql":
+            ms = self._statement_timeout_ms
+            conn.execute(text(f"SET LOCAL lock_timeout = '{ms}ms'"))
+            conn.execute(text(f"SET LOCAL statement_timeout = '{ms}ms'"))
+
+    def _ensure_schema(self) -> None:
+        create_table_sql = text(
+            f"CREATE TABLE IF NOT EXISTS {self._table_name} ("
+            "bucket TEXT NOT NULL, "
+            "client TEXT NOT NULL, "
+            "window_expires_at DOUBLE PRECISION NOT NULL, "
+            "hit_count INTEGER NOT NULL, "
+            "PRIMARY KEY (bucket, client)"
+            ")"
+        )
+        create_index_sql = text(
+            f"CREATE INDEX IF NOT EXISTS ix_{self._table_name}_expires "
+            f"ON {self._table_name} (window_expires_at)"
+        )
+        with self._engine.begin() as conn:
+            if conn.dialect.name == "postgresql":
+                # Serialize concurrent first-time DDL across workers in the same DB.
+                conn.execute(
+                    text("SELECT pg_advisory_xact_lock(:lock_id)"),
+                    {"lock_id": self._advisory_lock_key()},
+                )
+            conn.execute(create_table_sql)
+            conn.execute(create_index_sql)
+
+    def _maybe_cleanup(self, now: float) -> None:
+        if now - self._last_cleanup < self._cleanup_interval:
+            return
+        if not self._cleanup_lock.acquire(blocking=False):
+            return
+        try:
+            if now - self._last_cleanup < self._cleanup_interval:
+                return
+            self._last_cleanup = now
+            with self._engine.begin() as conn:
+                self._apply_pg_timeouts(conn)
+                conn.execute(self._cleanup_sql, {"now": now})
+        except Exception:
+            logger.warning("Failed to prune expired rate-limit rows", exc_info=True)
+        finally:
+            self._cleanup_lock.release()
+
+    def _execute_upsert(
+        self, bucket: str, client: str, rate: Rate, now: float
+    ) -> tuple[int, float]:
+        with self._engine.begin() as conn:
+            self._apply_pg_timeouts(conn)
+            row = conn.execute(
+                self._upsert_sql,
+                {
+                    "bucket": bucket,
+                    "client": client,
+                    "now": now,
+                    "new_expiry": now + rate.window,
+                    "limit": rate.limit,
+                },
+            ).one()
+        return int(row[0]), float(row[1])
+
+    def hit(self, key: tuple[str, str], rate: Rate) -> float | None:
+        bucket, client = key
+        now = self._clock()
+        try:
+            count, expiry = self._execute_upsert(bucket, client, rate, now)
+            now_after = self._clock()
+            # If waiting for a connection or row lock pushed us past the old
+            # window expiry, retry once with the fresh timestamp so the client
+            # is not rejected with a stale Retry-After for an expired window.
+            if count > rate.limit and now_after >= expiry:
+                count, expiry = self._execute_upsert(bucket, client, rate, now_after)
+                now_after = self._clock()
+        except Exception:
+            logger.exception("SQL rate-limit backend failed for bucket %s", bucket)
+            if self._fail_open:
+                return None
+            return float(rate.window)
+        self._maybe_cleanup(now_after)
+        if count <= rate.limit:
+            return None
+        remaining = expiry - now_after
+        if remaining <= 0:
+            return None
+        return remaining
+
+    def close(self) -> None:
+        if self._owns_engine:
+            self._engine.dispose()
+
+
+def _parse_bool_env(name: str, default: bool = False) -> bool:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def build_rate_limit_backend(
+    *,
+    engine: Engine | None = None,
+    clock: Callable[[], float] | None = None,
+    ensure_schema: bool = True,
+) -> RateLimitBackend:
+    """Build the configured ``RateLimitBackend`` from environment settings.
+
+    Reads ``GEOLIBRE_RATE_LIMIT_BACKEND`` (``memory`` [default], ``redis``, or
+    ``postgres``/``postgresql``/``database``). Unknown values fail startup.
+    """
+    backend = os.getenv(RATE_LIMIT_BACKEND_ENV, "memory").strip().lower() or "memory"
+    fail_open = _parse_bool_env(RATE_LIMIT_FAIL_OPEN_ENV, False)
+    if backend == "memory":
+        return FixedWindowLimiter(clock=clock or time.monotonic)
+    if backend == "redis":
+        url = os.getenv(RATE_LIMIT_REDIS_URL_ENV, "").strip()
+        key_prefix = os.getenv(RATE_LIMIT_KEY_PREFIX_ENV, "geolibre:ratelimit").strip()
+        return RedisRateLimitBackend.from_url(
+            url,
+            key_prefix=key_prefix or "geolibre:ratelimit",
+            fail_open=fail_open,
+        )
+    if backend in {"postgres", "postgresql", "database", "sql"}:
+        explicit_url = os.getenv(RATE_LIMIT_POSTGRES_URL_ENV, "").strip()
+        if explicit_url:
+            return PostgresRateLimitBackend.from_url(
+                explicit_url,
+                clock=clock or time.time,
+                fail_open=fail_open,
+                ensure_schema=ensure_schema,
+            )
+        if engine is not None:
+            return PostgresRateLimitBackend(
+                engine,
+                clock=clock or time.time,
+                fail_open=fail_open,
+                owns_engine=False,
+                ensure_schema=ensure_schema,
+            )
+        raise RuntimeError(
+            f"{RATE_LIMIT_POSTGRES_URL_ENV} or an application database engine is required "
+            f"when {RATE_LIMIT_BACKEND_ENV}={backend!r}"
+        )
+    raise RuntimeError(
+        f"{RATE_LIMIT_BACKEND_ENV} must be 'memory', 'redis', or 'postgres': {backend!r}"
+    )
 
 
 def client_rate_limit_key(
@@ -369,12 +763,12 @@ class RateLimitMiddleware:
         app,
         auth_rate: Rate | None,
         api_rate: Rate | None,
-        limiter: FixedWindowLimiter | None = None,
+        limiter: RateLimitBackend | None = None,
     ):
         self.app = app
         self.auth_rate = auth_rate
         self.api_rate = api_rate
-        self.limiter = limiter or FixedWindowLimiter()
+        self.limiter: RateLimitBackend = FixedWindowLimiter() if limiter is None else limiter
         self._warned_missing_client = False
 
     async def __call__(self, scope, receive, send):
@@ -402,7 +796,11 @@ class RateLimitMiddleware:
                 "Rate limiting has no client address; requests share the unknown-client "
                 "budget. Configure the ASGI server to supply the original peer address."
             )
-        retry_after = self.limiter.hit((bucket, client_rate_limit_key(address)), rate)
+        key = (bucket, client_rate_limit_key(address))
+        if getattr(self.limiter, "is_blocking", True):
+            retry_after = await run_in_threadpool(self.limiter.hit, key, rate)
+        else:
+            retry_after = self.limiter.hit(key, rate)
         if retry_after is None:
             await self.app(scope, receive, send)
             return

@@ -23,6 +23,7 @@ from geolibre_server.vector_ops import MAX_FEATURES as MAX_LAYER_FEATURES
 from geolibre_server.workers import load_worker_source, worker_path
 
 from . import conversion
+from .artifact_store import PerTenantArtifactStore
 from .fs_sandbox import is_sandbox_confined, is_within_roots, pinned_working_directory
 from .job_manager import JobManager
 from .runtime import (
@@ -35,9 +36,10 @@ from .runtime import (
     _runtime_setup_env,
     _subprocess_startup_kwargs,
     _uv_executable,
-    _venv_python,
     check_python_import,
-    invalidate_import_probe_cache,
+    ensure_managed_venv,
+    resolve_configured_python,
+    run_runtime_setup_command,
 )
 from .runtime import (
     _utc_now as _utc_now,
@@ -113,6 +115,7 @@ _JOB_MANAGER = JobManager(
 _JOBS: dict[str, JobState] = _JOB_MANAGER.jobs
 _JOBS_LOCK = _JOB_MANAGER.lock
 _RUNTIME_SETUP_LOCK = threading.Lock()
+_ARTIFACT_STORE = PerTenantArtifactStore("geolibre-whitebox")
 
 
 def _check_python_import(python_executable: str) -> None:
@@ -126,13 +129,7 @@ def _check_python_import(python_executable: str) -> None:
 
 def _explicit_runtime_python() -> str | None:
     """Return an explicitly configured Whitebox Python executable."""
-    path = os.environ.get("WBW_EXTERNAL_PYTHON") or os.environ.get("WBW_PYTHON")
-    if not path:
-        return None
-    resolved = str(Path(path).expanduser())
-    if os.path.isfile(resolved) and os.access(resolved, os.X_OK):
-        return resolved
-    raise RuntimeBootstrapError(f"Configured Whitebox Python is not executable: {path}")
+    return resolve_configured_python(("WBW_EXTERNAL_PYTHON", "WBW_PYTHON"), label="Whitebox")
 
 
 def _managed_runtime_dir() -> Path:
@@ -145,54 +142,26 @@ def _managed_runtime_dir() -> Path:
 
 def _run_runtime_setup_command(command: list[str]) -> None:
     """Run a uv command used to create or update the managed runtime."""
-    completed = subprocess.run(
+    run_runtime_setup_command(
         command,
-        check=False,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
+        label="Whitebox",
         env=_runtime_setup_env(),
         timeout=RUNTIME_SETUP_TIMEOUT_SECS,
-        **_subprocess_startup_kwargs(),
     )
-    if completed.returncode != 0:
-        detail = completed.stderr.strip() or completed.stdout.strip()
-        raise RuntimeBootstrapError(
-            f"Whitebox runtime setup failed while running {' '.join(command)}. {detail}"
-        )
 
 
 def _ensure_managed_runtime() -> str:
     """Create or update the managed Whitebox runtime and return its Python."""
-    env_dir = _managed_runtime_dir()
-    python = _venv_python(env_dir)
-    with _RUNTIME_SETUP_LOCK:
-        if python.exists():
-            try:
-                _check_python_import(str(python))
-                return str(python)
-            except RuntimeBootstrapError:
-                pass
-
-        uv = _uv_executable()
-        env_dir.parent.mkdir(parents=True, exist_ok=True)
-        if not python.exists():
-            _run_runtime_setup_command(
-                [
-                    uv,
-                    "venv",
-                    "--python",
-                    WHITEBOX_PYTHON_VERSION,
-                    str(env_dir),
-                ]
-            )
-        _run_runtime_setup_command(
-            [uv, "pip", "install", "--python", str(python), WHITEBOX_RUNTIME_PACKAGE]
-        )
-        invalidate_import_probe_cache(str(python))
-        _check_python_import(str(python))
-        return str(python)
+    return ensure_managed_venv(
+        _managed_runtime_dir(),
+        python_version=WHITEBOX_PYTHON_VERSION,
+        packages=(WHITEBOX_RUNTIME_PACKAGE,),
+        check_import=_check_python_import,
+        lock=_RUNTIME_SETUP_LOCK,
+        label="Whitebox",
+        uv_executable_fn=lambda: _uv_executable(),
+        run_setup_fn=_run_runtime_setup_command,
+    )
 
 
 def _runtime_python() -> tuple[str, bool]:
@@ -574,8 +543,7 @@ def _safe_output_stem(tool_id: str, parameter_name: str) -> str:
 def _default_output_path(tool_id: str, parameter_name: str, kind: str) -> str:
     """Return a temporary output path for a Whitebox output parameter."""
     ext = _output_extension(kind)
-    folder = Path(tempfile.gettempdir()) / "geolibre-whitebox"
-    folder.mkdir(parents=True, exist_ok=True)
+    folder = _ARTIFACT_STORE.tenant_dir(gettempdir=tempfile.gettempdir, create=True)
     unique = uuid.uuid4().hex[:8]
     stem = _safe_output_stem(tool_id, parameter_name)
     return str(folder / f"{stem}_{unique}{ext}")
@@ -1282,13 +1250,11 @@ def whitebox_output(path: str):
     if output_path not in _known_output_paths():
         raise HTTPException(status_code=403, detail="Path is not a known Whitebox output")
     if is_sandbox_confined():
-        # Allow server-generated default outputs under the Whitebox temp dir as
-        # well as paths confined within the active sandbox roots.
-        default_temp_dir = Path(tempfile.gettempdir()) / "geolibre-whitebox"
+        # Allow server-generated default outputs under the calling tenant's
+        # Whitebox artifact dir as well as paths confined within active sandbox roots.
         resolved_output = Path(output_path).resolve()
-        in_default_tmp = (
-            resolved_output == default_temp_dir.resolve()
-            or resolved_output.is_relative_to(default_temp_dir.resolve())
+        in_default_tmp = _ARTIFACT_STORE.is_managed_path(
+            resolved_output, gettempdir=tempfile.gettempdir
         )
         if not in_default_tmp and not is_within_roots(resolved_output):
             raise HTTPException(

@@ -255,3 +255,35 @@ def test_sqlite_lock_exhaustion_is_a_controlled_oauth_error(tmp_path, monkeypatc
         assert "location" not in response.headers
     assert revoke_response.status_code == 503
     assert revoke_response.json() == {"error": "temporarily_unavailable"}
+
+
+@pytest.mark.parametrize(
+    "first_module",
+    [
+        "geolibre_server_api.auth_oauth",
+        "geolibre_server_api.auth_identity",
+        "geolibre_server_api.auth",
+    ],
+)
+def test_auth_submodules_import_cleanly_in_any_order(first_module: str):
+    """Importing split auth submodules first in a fresh interpreter has no circular import."""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    pkg_root = str(Path(__file__).resolve().parents[1])
+    env = {**os.environ, "PYTHONPATH": pkg_root}
+    script = (
+        f"import {first_module}; "
+        "import geolibre_server_api.auth as a; "
+        "assert callable(a.build_oauth_router) and callable(a.build_identity_router)"
+    )
+    completed = subprocess.run(
+        [sys.executable, "-c", script],
+        check=False,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    assert completed.returncode == 0, completed.stderr

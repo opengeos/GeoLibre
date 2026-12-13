@@ -48,11 +48,13 @@ from .saved_views import (
     SavedViewDefinition,
     compile_tsql_view_predicate,
     geojson_filter_to_wkt,
-    is_caller_authorized_for_view,
+    get_saved_view_detail_payload,
     keyed_row_state_hash,
-    load_saved_view_store,
+    list_saved_views_payload,
+    require_view_query_allowed,
     resolve_effective_capabilities,
     resolve_saved_view,
+    resolve_view_table_info,
     serialize_view_summary,
     validate_features_against_view,
 )
@@ -1084,26 +1086,13 @@ def _resolve_view_table_info(
     view: Optional[SavedViewDefinition],
 ) -> dict[str, Any]:
     """Resolve table catalog metadata while binding spatial views to one geometry column."""
-    if view is not None and view.spatial_filter is not None and view.geometry_column is None:
-        info = _table_info(cur, schema_name, table, None)
-        if (
-            request_geometry_column is not None
-            and request_geometry_column != info["geometry_column"]
-        ):
-            raise HTTPException(
-                403,
-                (
-                    f"Saved view '{view.name}' enforces its spatial filter on geometry column "
-                    f"'{info['geometry_column']}', not '{request_geometry_column}'."
-                ),
-            )
-        return info
-    effective_geometry_column = (
-        view.geometry_column
-        if (view is not None and view.geometry_column is not None)
-        else request_geometry_column
+    return resolve_view_table_info(
+        lambda s, t, geom_col: _table_info(cur, s, t, geom_col),
+        schema_name,
+        table,
+        request_geometry_column,
+        view,
     )
-    return _table_info(cur, schema_name, table, effective_geometry_column)
 
 
 @router.get("/views")
@@ -1112,40 +1101,18 @@ def mssql_views(
     table: Optional[str] = None,
 ) -> dict[str, Any]:
     """List server-configured saved view metadata summaries for SQL Server layers."""
-    store = load_saved_view_store()
-    caller = get_current_caller()
-    items = []
-    for view in store.views.values():
-        if schema_name is not None and view.schema_name != schema_name:
-            continue
-        if table is not None and view.table != table:
-            continue
-        if not is_caller_authorized_for_view(view, caller):
-            continue
-        is_exempt = bool(
-            view.own_features_only and caller is not None and caller.has_any_role(view.exempt_roles)
-        )
-        items.append(serialize_view_summary(view, is_exempt=is_exempt))
-    items.sort(key=lambda entry: entry["name"])
-    return {
-        "views": items,
-        "require_view": store.effective_require_view_for(MSSQL_REQUIRE_VIEW_ENV),
-        "require_view_for_tables": sorted(store.require_view_for_tables),
-    }
+    return list_saved_views_payload(
+        schema_name=schema_name,
+        table=table,
+        caller=get_current_caller(),
+        require_view_env=MSSQL_REQUIRE_VIEW_ENV,
+    )
 
 
 @router.get("/views/{view_name}")
 def mssql_view_detail(view_name: str) -> dict[str, Any]:
     """Return metadata for a single server-configured saved view."""
-    store = load_saved_view_store()
-    view = store.views.get(view_name.strip())
-    caller = get_current_caller()
-    if view is None or not is_caller_authorized_for_view(view, caller):
-        raise HTTPException(404, f"Saved view not found: {view_name}")
-    is_exempt = bool(
-        view.own_features_only and caller is not None and caller.has_any_role(view.exempt_roles)
-    )
-    return {"view": serialize_view_summary(view, is_exempt=is_exempt)}
+    return get_saved_view_detail_payload(view_name, caller=get_current_caller())
 
 
 @router.post("/read")
@@ -1162,11 +1129,7 @@ def mssql_read(request: MssqlReadRequest) -> dict[str, Any]:
         caller=caller,
         require_view_env=MSSQL_REQUIRE_VIEW_ENV,
     )
-    if view is not None and view.capabilities and view.capabilities.get("query") is False:
-        raise HTTPException(
-            403,
-            f"Saved view '{view.name}' does not allow querying features.",
-        )
+    require_view_query_allowed(view)
     compiled_view: Optional[CompiledViewPredicate] = None
     try:
         with _connection(session) as conn:
