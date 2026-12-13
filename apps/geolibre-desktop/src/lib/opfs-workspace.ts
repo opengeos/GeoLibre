@@ -372,9 +372,7 @@ async function mutateManifest(
   mutate: (manifest: BucketManifest) => void,
   options?: { flush?: boolean; manifestDebounceMs?: number },
 ): Promise<void> {
-  const debounceMs = options?.flush
-    ? 0
-    : (options?.manifestDebounceMs ?? globalManifestDebounceMs);
+  const debounceMs = options?.flush ? 0 : (options?.manifestDebounceMs ?? globalManifestDebounceMs);
   await withBucketLock(root, bucket, async () => {
     const record = await getOrLoadCachedManifest(root, bucket, bucketDir);
     mutate(record.manifest);

@@ -780,18 +780,14 @@ export function createOpaqueWorkerTransport(
     if (!msg || typeof msg !== "object") return;
     if (msg.kind === "sandbox:worker-host-ready" && !portTransferred) {
       portTransferred = true;
-      iframe.contentWindow.postMessage(
-        { kind: "sandbox:spawn-worker", workerSource },
-        "*",
-        [workerPort],
-      );
+      iframe.contentWindow.postMessage({ kind: "sandbox:spawn-worker", workerSource }, "*", [
+        workerPort,
+      ]);
       return;
     }
     if (msg.kind === "sandbox:worker-error") {
       const errorText =
-        typeof msg.error === "string" && msg.error
-          ? msg.error
-          : "Sandboxed plugin worker failed.";
+        typeof msg.error === "string" && msg.error ? msg.error : "Sandboxed plugin worker failed.";
       const handler = guestHandler;
       if (handler) {
         handler({ kind: "lifecycle:activate-result", ok: false, error: errorText });
@@ -1305,9 +1301,7 @@ export class SandboxedPluginHost {
     const factory =
       this.options.transportFactory ??
       ((mode: SandboxedPluginRuntimeMode, src: string) =>
-        mode === "worker"
-          ? createOpaqueWorkerTransport(src)
-          : createBrowserIframeTransport(src));
+        mode === "worker" ? createOpaqueWorkerTransport(src) : createBrowserIframeTransport(src));
     const transport = factory(this.runtimeMode, this.entrySource);
     this.transport = transport;
     activeSandboxedHosts.set(this.manifest.id, this);

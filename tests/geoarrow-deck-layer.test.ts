@@ -502,7 +502,9 @@ describe("geoarrow-deck-layer", () => {
     // 3. Linked-brush filter mask updates vertex alpha & filter value without touching store
     const visibleLayer: GeoLibreLayer = { ...baseLayer, visible: true, opacity: 1 };
     controller.syncLayers([visibleLayer]);
-    const mask = evaluateGeoArrowBrushMask(batch, [{ kind: "range", field: "score", min: 50, max: 100 }]);
+    const mask = evaluateGeoArrowBrushMask(batch, [
+      { kind: "range", field: "score", min: 50, max: 100 },
+    ]);
     controller.setGeoArrowFilterMask("geoarrow-layer-1", mask);
     const filteredDesc = controller.getGeoArrowDeckDescriptors()[0];
     assert.equal(filteredDesc.data.kind, "polygons");

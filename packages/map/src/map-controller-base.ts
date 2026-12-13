@@ -28,10 +28,7 @@ import { BASEMAP_LABEL_KEY, clearLayerLabels, publishLayerLabels } from "./layer
 import { mbtilesStyleLayerIds, vectorTileStyleLayerIds } from "./layer-sync";
 import { EDGE_LENGTH_LAYER_ID } from "./edge-lengths";
 import type { ResolvedMapCrs } from "./active-map-crs";
-import type {
-  GeoArrowDeckLayerDescriptor,
-  GeoArrowDeckOverlayHost,
-} from "./geoarrow-deck-layer";
+import type { GeoArrowDeckLayerDescriptor, GeoArrowDeckOverlayHost } from "./geoarrow-deck-layer";
 import {
   MAPLIBRE_CAPABILITIES,
   type BuiltInMapControl,

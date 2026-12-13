@@ -784,12 +784,7 @@ function pointInCcwTriangle(a: EarNode, b: EarNode, c: EarNode, p: EarNode): boo
   return earCross(a, b, p) >= 0 && earCross(b, c, p) >= 0 && earCross(c, a, p) >= 0;
 }
 
-function ringSignedArea2(
-  coords: Float64Array,
-  dim: 2 | 3,
-  vStart: number,
-  vEnd: number,
-): number {
+function ringSignedArea2(coords: Float64Array, dim: 2 | 3, vStart: number, vEnd: number): number {
   let sum = 0;
   for (let i = vStart, j = vEnd - 1; i < vEnd; j = i++) {
     const xi = coords[i * dim];

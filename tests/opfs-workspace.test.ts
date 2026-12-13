@@ -20,10 +20,7 @@ import {
   fetchSegmentModel,
   segmentModelOpfsKey,
 } from "../apps/geolibre-desktop/src/lib/segment-models";
-import {
-  createCachedCogRangeClient,
-  setByteRangeCache,
-} from "../packages/map/src/range-cache";
+import { createCachedCogRangeClient, setByteRangeCache } from "../packages/map/src/range-cache";
 import { remotePMTilesArchive } from "../packages/map/src/pmtiles-layer";
 
 /** Minimal in-memory OPFS directory mock with write-count and overlap instrumentation. */

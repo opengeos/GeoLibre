@@ -875,7 +875,12 @@ describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
       false,
     );
     assert.equal(
-      isValidSandboxGuestMessage({ kind: "rpc:request", id: "1", method: "map.getView", params: [] }),
+      isValidSandboxGuestMessage({
+        kind: "rpc:request",
+        id: "1",
+        method: "map.getView",
+        params: [],
+      }),
       false,
     );
     assert.equal(isValidSandboxGuestMessage(null), false);
@@ -1068,7 +1073,9 @@ describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
       assert.equal(removedFromDom, true);
       assert.equal(revokedUrl, "blob:https://geolibre.test/worker-launcher-1");
       assert.equal(
-        postedToIframe.some((p) => (p.msg as { kind?: string }).kind === "sandbox:terminate-worker"),
+        postedToIframe.some(
+          (p) => (p.msg as { kind?: string }).kind === "sandbox:terminate-worker",
+        ),
         true,
       );
       assert.equal(getSandboxedPluginHost("opaque-worker-plugin"), undefined);
