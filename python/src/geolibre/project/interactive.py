@@ -43,7 +43,10 @@ def _finite_bound(value: Any, name: str) -> float | None:
         return None
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"{name} must be a finite number or None, got {value!r}")
-    num = float(value)
+    try:
+        num = float(value)
+    except OverflowError as exc:
+        raise ValueError(f"{name} must be a finite number, got {value!r}") from exc
     if not math.isfinite(num):
         raise ValueError(f"{name} must be a finite number, got {value!r}")
     return num
@@ -472,13 +475,17 @@ def build_bivariate_style(
 
     raw_x: list[Any] = ["get", xf]
     raw_y: list[Any] = ["get", yf]
+
+    def _has_digit_expr(raw: list[Any]) -> list[Any]:
+        return ["any", *(["in", str(d), raw] for d in range(10))]
+
     x_valid: list[Any] = [
         "any",
         ["all", ["==", ["typeof", raw_x], "number"], ["==", ["-", raw_x, raw_x], 0]],
         [
             "all",
             ["==", ["typeof", raw_x], "string"],
-            ["!=", raw_x, ""],
+            _has_digit_expr(raw_x),
             ["==", ["to-number", raw_x, 0], ["to-number", raw_x, 1]],
             ["==", ["-", ["to-number", raw_x, 0], ["to-number", raw_x, 0]], 0],
         ],
@@ -489,7 +496,7 @@ def build_bivariate_style(
         [
             "all",
             ["==", ["typeof", raw_y], "string"],
-            ["!=", raw_y, ""],
+            _has_digit_expr(raw_y),
             ["==", ["to-number", raw_y, 0], ["to-number", raw_y, 1]],
             ["==", ["-", ["to-number", raw_y, 0], ["to-number", raw_y, 0]], 0],
         ],

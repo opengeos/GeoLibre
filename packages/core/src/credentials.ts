@@ -401,6 +401,12 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+/**
+ * Standard GeoJSON payload keys preserved verbatim on layer GeoJSON payloads
+ * (`layer.source`, `layer.source.data`, `layer.metadata.embeddedGeoJSON`) so
+ * feature attributes and geometries are not mutated; non-standard extra keys
+ * attached to the GeoJSON payload object are still swept for credentials.
+ */
 const GEOJSON_DATA_KEYS = new Set([
   "type",
   "features",

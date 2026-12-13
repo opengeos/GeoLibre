@@ -11,6 +11,7 @@ import math
 import re
 import sqlite3
 import threading
+import time
 import warnings
 from collections.abc import Callable
 from pathlib import Path
@@ -936,10 +937,41 @@ def _strip_select_alias(item: list[tuple[str, str]]) -> list[tuple[str, str]]:
     return item
 
 
+_GEOJSON_GEOMETRY_TYPES = frozenset(
+    {
+        "Point",
+        "MultiPoint",
+        "LineString",
+        "MultiLineString",
+        "Polygon",
+        "MultiPolygon",
+        "GeometryCollection",
+    }
+)
+
+
+def _is_geojson_geometry_cell(raw: Any) -> bool:
+    if raw is None:
+        return True
+    if isinstance(raw, dict):
+        return raw.get("type") in _GEOJSON_GEOMETRY_TYPES
+    if isinstance(raw, str):
+        s = raw.strip()
+        if not s:
+            return False
+        try:
+            parsed = json.loads(s)
+        except json.JSONDecodeError:
+            return False
+        return isinstance(parsed, dict) and parsed.get("type") in _GEOJSON_GEOMETRY_TYPES
+    return False
+
+
 def _resolve_sql_geometry_column_index(
     sql: str,
     columns: list[str],
     table_schemas: dict[str, tuple[list[str], str]],
+    rows: list[tuple[Any, ...]] | None = None,
 ) -> int | None:
     """Resolve the exact result column index carrying GeoLibre geometry, if any.
 
@@ -1044,15 +1076,35 @@ def _resolve_sql_geometry_column_index(
             return geom_indices[-1]
 
     # Fallback (e.g. CTE / subquery `SELECT * FROM cte`): only match generated
-    # geometry column names that are NOT also user property columns on any table.
+    # geometry column names that are NOT also user property columns on any table,
+    # and verify that non-null values in the candidate column actually look like
+    # GeoJSON geometries (so `WITH c AS (SELECT 'label' AS geom ...) SELECT * FROM c`
+    # preserves the literal property instead of discarding it).
     all_prop_cols = set().union(*table_prop_cols.values()) if table_prop_cols else set()
     safe_geom_cols = {gcol for gcol in table_geom_col.values() if gcol not in all_prop_cols}
+
+    def _column_looks_like_geometry(col_i: int) -> bool:
+        if rows is None:
+            return True
+        has_non_null = False
+        for row in rows:
+            val = row[col_i]
+            if val is not None:
+                has_non_null = True
+                if not _is_geojson_geometry_cell(val):
+                    return False
+        return has_non_null or True
+
     for idx in range(len(columns) - 1, -1, -1):
         col_lower = columns[idx].lower()
-        if col_lower in safe_geom_cols and col_lower.startswith("__geolibre_geom"):
+        if (
+            col_lower in safe_geom_cols
+            and col_lower.startswith("__geolibre_geom")
+            and _column_looks_like_geometry(idx)
+        ):
             return idx
     for idx in range(len(columns) - 1, -1, -1):
-        if columns[idx].lower() in safe_geom_cols:
+        if columns[idx].lower() in safe_geom_cols and _column_looks_like_geometry(idx):
             return idx
     return None
 
@@ -1062,6 +1114,7 @@ def _rows_to_features(
     rows: list[tuple[Any, ...]],
     *,
     geom_idx: int | None = None,
+    out_prop_cols: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Reconstruct GeoJSON features from SQL query result rows.
 
@@ -1083,6 +1136,10 @@ def _rows_to_features(
             key = f"{col}_{suffix}"
         used_keys.add(key)
         prop_keys.append(key)
+
+    if out_prop_cols is not None:
+        out_prop_cols.clear()
+        out_prop_cols.extend(k for k in prop_keys if k is not None)
 
     features: list[dict[str, Any]] = []
     for row in rows:
@@ -1108,7 +1165,20 @@ def _rows_to_features(
 
 _DEFAULT_SQL_TIMEOUT_SECONDS = 30.0
 _DEFAULT_SQLITE_PROGRESS_INTERVAL = 10_000
-_DEFAULT_SQLITE_MAX_STEPS = 500
+_DEFAULT_SQLITE_MAX_STEPS: int | None = None
+
+
+def _get_layer_features(layer: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return layer features from top-level ``geojson`` or ``metadata.embeddedGeoJSON``."""
+    fc = layer.get("geojson")
+    if isinstance(fc, dict) and isinstance(fc.get("features"), list):
+        return fc["features"]
+    meta = layer.get("metadata")
+    if isinstance(meta, dict):
+        emb = meta.get("embeddedGeoJSON")
+        if isinstance(emb, dict) and isinstance(emb.get("features"), list):
+            return emb["features"]
+    return []
 
 
 def _execute_sql_with_duckdb(
@@ -1117,20 +1187,26 @@ def _execute_sql_with_duckdb(
     *,
     timeout_seconds: float = _DEFAULT_SQL_TIMEOUT_SECONDS,
     extra_cols_by_table: dict[str, list[str]] | None = None,
+    out_prop_cols: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     import duckdb  # type: ignore[import-untyped]
 
     conn = duckdb.connect(":memory:")
+    conn_lock = threading.Lock()
+    closed = False
     timer: threading.Timer | None = None
     timed_out = False
 
     def _interrupt() -> None:
         nonlocal timed_out
-        timed_out = True
-        try:
-            conn.interrupt()
-        except Exception:
-            pass
+        with conn_lock:
+            if closed:
+                return
+            timed_out = True
+            try:
+                conn.interrupt()
+            except Exception:
+                pass
 
     try:
         # Load an already-installed local DuckDB spatial extension (never download)
@@ -1190,28 +1266,48 @@ def _execute_sql_with_duckdb(
                     f"installed locally: {exc}"
                 ) from exc
             raise
-        geom_idx = _resolve_sql_geometry_column_index(sql, columns, table_schemas)
-        return _rows_to_features(columns, result_rows, geom_idx=geom_idx)
+        geom_idx = _resolve_sql_geometry_column_index(sql, columns, table_schemas, rows=result_rows)
+        return _rows_to_features(
+            columns, result_rows, geom_idx=geom_idx, out_prop_cols=out_prop_cols
+        )
     finally:
         if timer is not None:
             timer.cancel()
-        conn.close()
+        with conn_lock:
+            closed = True
+            conn.close()
 
 
 def _execute_sql_with_sqlite(
     sql: str,
     tables: list[tuple[str, list[dict[str, Any]]]],
     *,
-    max_steps: int = _DEFAULT_SQLITE_MAX_STEPS,
+    timeout_seconds: float = _DEFAULT_SQL_TIMEOUT_SECONDS,
+    max_steps: int | None = _DEFAULT_SQLITE_MAX_STEPS,
     extra_cols_by_table: dict[str, list[str]] | None = None,
+    out_prop_cols: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     conn = sqlite3.connect(":memory:")
     steps = 0
+    deadline = time.monotonic() + timeout_seconds if timeout_seconds > 0 else float("inf")
+    aborted_reason: str | None = None
 
     def _progress_handler() -> int:
-        nonlocal steps
+        nonlocal steps, aborted_reason
         steps += 1
-        return 1 if steps > max_steps else 0
+        if max_steps is not None and steps > max_steps:
+            aborted_reason = (
+                f"SQL derivation exceeded sqlite3 fallback operation budget ({max_steps} ticks); "
+                "install duckdb (`pip install duckdb`) for larger queries."
+            )
+            return 1
+        if time.monotonic() > deadline:
+            aborted_reason = (
+                f"SQL derivation timed out after {timeout_seconds:.1f}s in sqlite3 fallback; "
+                "install duckdb (`pip install duckdb`) or bound recursive queries."
+            )
+            return 1
+        return 0
 
     try:
         table_schemas: dict[str, tuple[list[str], str]] = {}
@@ -1238,14 +1334,13 @@ def _execute_sql_with_sqlite(
             columns = [desc[0] for desc in (cursor.description or ())]
             result_rows = cursor.fetchall()
         except sqlite3.OperationalError as exc:
-            if steps > max_steps:
-                raise TimeoutError(
-                    "SQL derivation exceeded sqlite3 execution budget "
-                    "(check for unbounded recursion)."
-                ) from exc
+            if aborted_reason is not None:
+                raise TimeoutError(aborted_reason) from exc
             raise
-        geom_idx = _resolve_sql_geometry_column_index(sql, columns, table_schemas)
-        return _rows_to_features(columns, result_rows, geom_idx=geom_idx)
+        geom_idx = _resolve_sql_geometry_column_index(sql, columns, table_schemas, rows=result_rows)
+        return _rows_to_features(
+            columns, result_rows, geom_idx=geom_idx, out_prop_cols=out_prop_cols
+        )
     finally:
         conn.set_progress_handler(None, 0)
         conn.close()
@@ -1261,6 +1356,7 @@ def _execute_sql_query_derivation(
     prefer_duckdb: bool = True,
     planned_tables: list[tuple[dict[str, Any], str]] | None = None,
     known_columns_by_layer_id: dict[str, list[str]] | None = None,
+    out_prop_cols: list[str] | None = None,
 ) -> tuple[int, list[dict[str, Any]]]:
     raw_sql = derivation.get("sql")
     if not isinstance(raw_sql, str) or not raw_sql.strip():
@@ -1285,7 +1381,7 @@ def _execute_sql_query_derivation(
     for src_layer, table_name in assigned:
         if table_name.lower() not in referenced_rels:
             continue
-        feats = (src_layer.get("geojson") or {}).get("features") or []
+        feats = _get_layer_features(src_layer)
         tables.append((table_name, feats))
         src_id = str(src_layer.get("id") or "")
         if known_columns_by_layer_id and src_id in known_columns_by_layer_id:
@@ -1307,12 +1403,18 @@ def _execute_sql_query_derivation(
 
     if use_duckdb:
         out_features = _execute_sql_with_duckdb(
-            validated_sql, tables, extra_cols_by_table=extra_cols_by_table
+            validated_sql,
+            tables,
+            extra_cols_by_table=extra_cols_by_table,
+            out_prop_cols=out_prop_cols,
         )
     else:
         try:
             out_features = _execute_sql_with_sqlite(
-                validated_sql, tables, extra_cols_by_table=extra_cols_by_table
+                validated_sql,
+                tables,
+                extra_cols_by_table=extra_cols_by_table,
+                out_prop_cols=out_prop_cols,
             )
         except sqlite3.Error as exc:
             raise ValueError(
@@ -1451,13 +1553,14 @@ def _clip_features(
                     stacklevel=2,
                 )
                 continue
-            if clipped.is_empty:
+            filtered = _filter_intersection_by_dimension(clipped, _shapely_geom_dimension(src_geom))
+            if filtered is None or filtered.is_empty:
                 continue
             out.append(
                 {
                     "type": "Feature",
                     "id": feat.get("id"),
-                    "geometry": _tuples_to_lists(mapping(clipped)),
+                    "geometry": _tuples_to_lists(mapping(filtered)),
                     "properties": copy.deepcopy(feat.get("properties") or {}),
                 }
             )
@@ -1640,7 +1743,15 @@ def _intersect_features(
                 px, py = float(coords[0]), float(coords[1])
                 for ov in overlay_features:
                     og = ov.get("geometry")
-                    if isinstance(og, dict) and _point_in_polygon_geom(px, py, og):
+                    if not isinstance(og, dict):
+                        continue
+                    ov_type = og.get("type")
+                    if ov_type not in ("Polygon", "MultiPolygon"):
+                        raise RuntimeError(
+                            f"Intersecting with '{ov_type}' overlay geometries requires shapely: "
+                            "pip install 'geolibre[vector]'"
+                        )
+                    if _point_in_polygon_geom(px, py, og):
                         out.append(
                             {
                                 "type": "Feature",
@@ -1979,6 +2090,7 @@ def execute_reactive_derivations(
     ordinary_models: list[dict[str, Any]] | None = None,
     default_input_layer_id: str | None = None,
     run_ordinary_model: Callable[[dict[str, Any]], list[Any] | None] | None = None,
+    per_model_parameters: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[list[Any], list[dict[str, Any]], list[dict[str, Any]] | None]:
     """Schedule and execute reactive ``layer.derivation`` specs and ordinary models.
 
@@ -2188,6 +2300,22 @@ def execute_reactive_derivations(
                 dep_units.append(("derivation", uid))
         unit_deps[unit] = list(dict.fromkeys(dep_units))
 
+    def _reactive_depends_on_model_ge(start_unit: tuple[str, Any], min_model_idx: int) -> bool:
+        """Return True if ``start_unit`` transitively depends on model >= ``min_model_idx``."""
+        seen: set[tuple[str, Any]] = set()
+        stack: list[tuple[str, Any]] = [start_unit]
+        while stack:
+            cur = stack.pop()
+            if cur in seen:
+                continue
+            seen.add(cur)
+            for dep in unit_deps.get(cur, ()):
+                if dep[0] == "model" and int(dep[1]) >= min_model_idx:
+                    return True
+                if dep[0] == "derivation" and dep not in seen:
+                    stack.append(dep)
+        return False
+
     prev_ordinary_unit: tuple[str, Any] | None = None
     for ord_pos, item in enumerate(ordinary_list):
         m_idx = int(item["index"])
@@ -2215,9 +2343,12 @@ def execute_reactive_derivations(
                 if uid in derived_by_id:
                     m_deps.append(("derivation", uid))
             for prod in g_producers:
-                # Ordinary models only wait on earlier ordinary models or reactive derivations,
-                # never on later ordinary models (which would invert declared order into a cycle).
-                if prod[0] == "derivation" or (prod[0] == "model" and int(prod[1]) < m_idx):
+                # Ordinary models only wait on earlier ordinary models or reactive derivations
+                # that do not themselves depend on this or a later ordinary model.
+                if prod[0] == "model":
+                    if int(prod[1]) < m_idx:
+                        m_deps.append(prod)
+                elif prod[0] == "derivation" and not _reactive_depends_on_model_ge(prod, m_idx):
                     m_deps.append(prod)
         elif item.get("steps"):
             first_step = item["steps"][0]
@@ -2240,7 +2371,12 @@ def execute_reactive_derivations(
                     m_deps.append(("derivation", str(target["id"])))
                 elif cleaned in external_producers:
                     for prod in external_producers[cleaned]:
-                        if prod[0] == "derivation" or (prod[0] == "model" and int(prod[1]) < m_idx):
+                        if prod[0] == "model":
+                            if int(prod[1]) < m_idx:
+                                m_deps.append(prod)
+                        elif prod[0] == "derivation" and not _reactive_depends_on_model_ge(
+                            prod, m_idx
+                        ):
                             m_deps.append(prod)
             elif default_input_layer_id and default_input_layer_id in derived_by_id:
                 m_deps.append(("derivation", default_input_layer_id))
@@ -2283,29 +2419,15 @@ def execute_reactive_derivations(
             + ", ".join(cycle_nodes)
         )
 
-    # 4. Track known property column schemas per layer so an empty attribute-preserving
-    #    derivation (e.g. a filter excluding all rows) still exposes its columns to SQL.
-    def _feature_prop_cols(feats: list[dict[str, Any]]) -> list[str]:
-        cols: list[str] = []
-        seen: set[str] = set()
-        for f in feats:
-            props = f.get("properties") if isinstance(f, dict) else None
-            if not isinstance(props, dict):
-                continue
-            for k in props:
-                kl = str(k).lower()
-                if kl not in seen:
-                    seen.add(kl)
-                    cols.append(str(k))
-        return cols
-
+    # 4. Track known property column schemas per layer so empty derivations
+    #    still expose their columns to downstream SQL queries.
     known_columns_by_layer_id: dict[str, list[str]] = {}
     for layer in layers:
         l_id = str(layer.get("id") or "")
         if l_id:
-            initial_feats = (layer.get("geojson") or {}).get("features") or []
-            if isinstance(initial_feats, list):
-                known_columns_by_layer_id[l_id] = _feature_prop_cols(initial_feats)
+            initial_feats = _get_layer_features(layer)
+            if initial_feats:
+                known_columns_by_layer_id[l_id] = _collect_feature_prop_cols(initial_feats)
 
     _ATTR_PRESERVING_TOOLS = frozenset(
         {
@@ -2362,7 +2484,7 @@ def execute_reactive_derivations(
                         f"'{resolved_params['layer']}'."
                     )
                 primary_source_ids.append(str(src["id"]))
-                in_features = copy.deepcopy((src.get("geojson") or {}).get("features") or [])
+                in_features = list(_get_layer_features(src))
             elif isinstance(resolved_params.get("layers"), list):
                 for ref in resolved_params["layers"]:
                     if isinstance(ref, str):
@@ -2374,13 +2496,11 @@ def execute_reactive_derivations(
                                 f"Derived layer '{lid}' references unknown layer '{ref}'."
                             )
                         primary_source_ids.append(str(src["id"]))
-                        in_features.extend(
-                            copy.deepcopy((src.get("geojson") or {}).get("features") or [])
-                        )
+                        in_features.extend(_get_layer_features(src))
             elif upstream_ids:
                 src = layers_by_id[upstream_ids[0]]
                 primary_source_ids.append(str(src["id"]))
-                in_features = copy.deepcopy((src.get("geojson") or {}).get("features") or [])
+                in_features = list(_get_layer_features(src))
 
             norm_tool = tool_id.lower().replace("-", "_")
             overlay_source_id: str | None = None
@@ -2408,7 +2528,7 @@ def execute_reactive_derivations(
                                 f"'{overlay_ref}'."
                             )
                         overlay_source_id = str(ov_layer["id"])
-                        ov_feats = (ov_layer.get("geojson") or {}).get("features") or []
+                        ov_feats = _get_layer_features(ov_layer)
                     else:
                         raise ValueError(
                             f"Derived layer '{lid}' {norm_tool} 'overlay' must be a layer id "
@@ -2422,9 +2542,11 @@ def execute_reactive_derivations(
             else:
                 out_features = execute_step(tool_id, in_features, resolved_params, allow_merge=True)
 
-            # Propagate known column schema for attribute-preserving vector tools even when empty.
-            out_cols = _feature_prop_cols(out_features)
-            if not out_cols and norm_tool in _ATTR_PRESERVING_TOOLS:
+            # Propagate known column schema for attribute-preserving vector tools.
+            # For intersection, always union source + mapped overlay schemas regardless
+            # of match count so partially matched overlays never drop disjoint columns.
+            out_cols = _collect_feature_prop_cols(out_features)
+            if norm_tool == "intersection":
                 inherited: list[str] = []
                 seen_inh: set[str] = set()
                 for sid in primary_source_ids:
@@ -2432,18 +2554,30 @@ def execute_reactive_derivations(
                         if col.lower() not in seen_inh:
                             seen_inh.add(col.lower())
                             inherited.append(col)
-                if norm_tool == "intersection":
-                    ov_cols = (
-                        list(known_columns_by_layer_id.get(overlay_source_id, ()))
-                        if overlay_source_id is not None
-                        else _collect_feature_prop_cols(overlay_feats_for_schema)
-                    )
-                    ov_map = _build_intersection_overlay_key_map(inherited, ov_cols)
-                    for col in ov_cols:
-                        mapped = ov_map[col]
-                        if mapped.lower() not in seen_inh:
-                            seen_inh.add(mapped.lower())
-                            inherited.append(mapped)
+                ov_cols = (
+                    list(known_columns_by_layer_id.get(overlay_source_id, ()))
+                    if overlay_source_id is not None
+                    else _collect_feature_prop_cols(overlay_feats_for_schema)
+                )
+                ov_map = _build_intersection_overlay_key_map(inherited, ov_cols)
+                for col in ov_cols:
+                    mapped = ov_map[col]
+                    if mapped.lower() not in seen_inh:
+                        seen_inh.add(mapped.lower())
+                        inherited.append(mapped)
+                for col in out_cols:
+                    if col.lower() not in seen_inh:
+                        seen_inh.add(col.lower())
+                        inherited.append(col)
+                known_columns_by_layer_id[lid] = inherited
+            elif not out_cols and norm_tool in _ATTR_PRESERVING_TOOLS:
+                inherited = []
+                seen_inh = set()
+                for sid in primary_source_ids:
+                    for col in known_columns_by_layer_id.get(sid, ()):
+                        if col.lower() not in seen_inh:
+                            seen_inh.add(col.lower())
+                            inherited.append(col)
                 if inherited:
                     known_columns_by_layer_id[lid] = inherited
             elif out_cols:
@@ -2451,8 +2585,10 @@ def execute_reactive_derivations(
 
             in_count = len(in_features)
             summary_tool = f"derivation:{tool_id}"
+            applied_derivation_params: dict[str, Any] | None = None
 
         elif kind == "sql-query":
+            sql_prop_cols: list[str] = []
             in_count, out_features = _execute_sql_query_derivation(
                 lid,
                 derivation,
@@ -2462,11 +2598,12 @@ def execute_reactive_derivations(
                 prefer_duckdb=prefer_duckdb,
                 planned_tables=planned_sql_tables[lid],
                 known_columns_by_layer_id=known_columns_by_layer_id,
+                out_prop_cols=sql_prop_cols,
             )
-            out_cols = _feature_prop_cols(out_features)
-            if out_cols:
-                known_columns_by_layer_id[lid] = out_cols
+            if sql_prop_cols:
+                known_columns_by_layer_id[lid] = sql_prop_cols
             summary_tool = "derivation:sql-query"
+            applied_derivation_params = None
 
         else:  # model-graph
             _model_rec, graph, graph_params, model_declared = planned_model_graphs[lid]
@@ -2485,6 +2622,10 @@ def execute_reactive_derivations(
                 base_dir=base_dir,
                 outputs_by_node_id=outputs_by_node_id,
             )
+            if per_model_parameters is not None:
+                model_key = f"derivation:{lid}"
+                per_model_parameters[model_key] = dict(graph_params)
+            applied_derivation_params = dict(graph_params)
             # Register named graph outputs in memory so downstream models can
             # resolve them, preserving duplicate output names for ambiguity checks
             # without duplicating the derived layer's own entry.
@@ -2524,6 +2665,9 @@ def execute_reactive_derivations(
                 selected_features = []
 
             out_features = selected_features
+            out_cols = _collect_feature_prop_cols(out_features)
+            if out_cols:
+                known_columns_by_layer_id[lid] = out_cols
             in_count = g_summaries[0].input_count if g_summaries else 0
             summary_tool = f"derivation:model-graph:{derivation.get('modelId') or 'inline'}"
 
@@ -2538,15 +2682,16 @@ def execute_reactive_derivations(
                 output_count=len(out_features),
             )
         )
-        derivation_records.append(
-            {
-                "layer_id": lid,
-                "kind": kind,
-                "upstream_layer_ids": upstream_ids,
-                "input_count": in_count,
-                "output_count": len(out_features),
-            }
-        )
+        record: dict[str, Any] = {
+            "layer_id": lid,
+            "kind": kind,
+            "upstream_layer_ids": upstream_ids,
+            "input_count": in_count,
+            "output_count": len(out_features),
+        }
+        if applied_derivation_params is not None:
+            record["parameters"] = applied_derivation_params
+        derivation_records.append(record)
 
     # Warn if multiple independent leaf derived layers exist with no ordinary models,
     # since only one derived layer's features are echoed in RunReport.output_feature_count.

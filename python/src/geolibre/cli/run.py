@@ -233,6 +233,29 @@ _BUFFER_UNIT_TO_KM: dict[str, float] = {
 }
 
 
+def _tuples_to_lists(obj: Any) -> Any:
+    if isinstance(obj, tuple):
+        return [_tuples_to_lists(item) for item in obj]
+    if isinstance(obj, list):
+        return [_tuples_to_lists(item) for item in obj]
+    if isinstance(obj, dict):
+        return {k: _tuples_to_lists(v) for k, v in obj.items()}
+    return obj
+
+
+def _layer_features(layer: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return layer features from top-level ``geojson`` or ``metadata.embeddedGeoJSON``."""
+    fc = layer.get("geojson")
+    if isinstance(fc, dict) and isinstance(fc.get("features"), list):
+        return fc["features"]
+    meta = layer.get("metadata")
+    if isinstance(meta, dict):
+        emb = meta.get("embeddedGeoJSON")
+        if isinstance(emb, dict) and isinstance(emb.get("features"), list):
+            return emb["features"]
+    return []
+
+
 def _execute_step(
     tool_id: str,
     features: list[dict[str, Any]],
@@ -400,7 +423,7 @@ def _execute_step(
                 buffered = affinity_mod.scale(
                     buffered_scaled, xfact=1.0 / cos_lat, yfact=1.0, origin=(shp.centroid.x, cy)
                 )
-                out_geom = mapping_fn(buffered)
+                out_geom = _tuples_to_lists(mapping_fn(buffered))
             elif side == "inside":
                 raise RuntimeError(
                     "Inward buffering (side='inside') requires shapely: "
@@ -467,7 +490,7 @@ def _execute_step(
                 out.append(
                     {
                         "type": "Feature",
-                        "geometry": mapping_fn(dissolved),
+                        "geometry": _tuples_to_lists(mapping_fn(dissolved)),
                         "properties": props,
                     }
                 )
@@ -531,15 +554,6 @@ def _execute_step(
         except ImportError:
             shapely_helpers = None
 
-        def _tuples_to_lists(obj: Any) -> Any:
-            if isinstance(obj, tuple):
-                return [_tuples_to_lists(item) for item in obj]
-            if isinstance(obj, list):
-                return [_tuples_to_lists(item) for item in obj]
-            if isinstance(obj, dict):
-                return {k: _tuples_to_lists(v) for k, v in obj.items()}
-            return obj
-
         def _dp_simplify(pts: list[Any], tol: float) -> list[Any]:
             n = len(pts)
             if n <= 2 or tol <= 0:
@@ -580,6 +594,16 @@ def _execute_step(
         def _simplify_geom_fallback(geom: dict[str, Any], tol: float) -> dict[str, Any]:
             gtype = geom.get("type")
             coords = geom.get("coordinates")
+            if (
+                gtype in ("LineString", "MultiLineString", "Polygon", "MultiPolygon")
+                and isinstance(coords, list)
+                and preserve_topology
+                and tol > 0
+            ):
+                raise RuntimeError(
+                    f"Simplifying '{gtype}' geometries with preserve_topology=True requires "
+                    "shapely: pip install 'geolibre[vector]' (or pass preserveTopology=false)."
+                )
             if gtype == "LineString" and isinstance(coords, list):
                 return {"type": "LineString", "coordinates": _dp_simplify(coords, tol)}
             if gtype == "MultiLineString" and isinstance(coords, list):
@@ -588,11 +612,6 @@ def _execute_step(
                     "coordinates": [_dp_simplify(line, tol) for line in coords],
                 }
             if gtype in ("Polygon", "MultiPolygon") and isinstance(coords, list):
-                if preserve_topology and tol > 0:
-                    raise RuntimeError(
-                        f"Simplifying '{gtype}' geometries with preserve_topology=True requires "
-                        "shapely: pip install 'geolibre[vector]' (or pass preserveTopology=false)."
-                    )
                 if gtype == "Polygon":
                     rings = []
                     for ring in coords:
@@ -885,8 +904,7 @@ def _resolve_input_override(
             ref, layers_by_id, layers_by_name, f"Input node '{node_id}'"
         )
         if target_layer is not None:
-            feats = (target_layer.get("geojson") or {}).get("features")
-            return copy.deepcopy(feats) if isinstance(feats, list) else []
+            return list(_layer_features(target_layer))
         return _load_geojson_input(override_val, base_dir=base_dir, allow_external_paths=True)
     raise ValueError(
         f"Input node '{node_id}' override must be a layer reference, path, or FeatureCollection."
@@ -957,9 +975,7 @@ def _resolve_input_node_features(
                 ref, layers_by_id, layers_by_name, f"Input node '{node_id}'"
             )
             if target_layer is not None:
-                fc = target_layer.get("geojson")
-                feats = fc.get("features") if isinstance(fc, dict) else None
-                return copy.deepcopy(feats) if isinstance(feats, list) else []
+                return list(_layer_features(target_layer))
             # If not in project layers, allow a relative GeoJSON path for standalone models.
             if not is_project:
                 return _load_geojson_input(ref, base_dir=base_dir)
@@ -1092,9 +1108,7 @@ def _execute_model_graph(
                 )
                 if target_layer is None:
                     raise ValueError(f"Tool node '{node_id}' references unknown layer '{ref}'.")
-                fc = target_layer.get("geojson")
-                feats = fc.get("features") if isinstance(fc, dict) else None
-                in_features = copy.deepcopy(feats) if isinstance(feats, list) else []
+                in_features = list(_layer_features(target_layer))
             else:
                 if is_project:
                     raise ValueError(
@@ -1219,19 +1233,17 @@ def run_workflow(
                 lname = layer.get("name")
                 if isinstance(lname, str) and lname:
                     layers_by_name.setdefault(lname, []).append(layer)
-                if default_input_layer_id is None and isinstance(layer.get("geojson"), dict):
-                    feats = layer["geojson"].get("features")
-                    if isinstance(feats, list) and feats:
+                if default_input_layer_id is None:
+                    feats = _layer_features(layer)
+                    if feats:
                         default_input_layer_id = layer["id"]
-                        current_features = copy.deepcopy(feats)
+                        current_features = list(feats)
 
         def _get_default_input_features() -> list[dict[str, Any]]:
             if default_input_layer_id is not None:
                 layer_obj = layers_by_id.get(default_input_layer_id)
-                if isinstance(layer_obj, dict) and isinstance(layer_obj.get("geojson"), dict):
-                    feats = layer_obj["geojson"].get("features")
-                    if isinstance(feats, list):
-                        return copy.deepcopy(feats)
+                if isinstance(layer_obj, dict):
+                    return list(_layer_features(layer_obj))
             return []
 
         derived_model_ids = collect_derived_model_ids(payload["layers"])
@@ -1352,13 +1364,7 @@ def run_workflow(
                                 raise ValueError(
                                     f"Step '{step_id}' references unknown layer '{layer_ref}'."
                                 )
-                            if isinstance(target_layer.get("geojson"), dict):
-                                feats = target_layer["geojson"].get("features")
-                                current_features = (
-                                    copy.deepcopy(feats) if isinstance(feats, list) else []
-                                )
-                            else:
-                                current_features = []
+                            current_features = list(_layer_features(target_layer))
                         else:
                             current_features = _get_default_input_features()
                     in_count = len(current_features)
@@ -1399,6 +1405,7 @@ def run_workflow(
             ordinary_models=ordinary_models,
             default_input_layer_id=default_input_layer_id,
             run_ordinary_model=_run_ordinary_model,
+            per_model_parameters=per_model_parameters,
         )
         summaries.extend(d_summaries)
         derived_layers_executed.extend(d_records)

@@ -1089,7 +1089,7 @@ def test_reactive_review_regressions_simplify_defaults_node_id_and_ordering(
     simplified["derivation"] = {
         "kind": "vector-tool",
         "toolId": "simplify",
-        "parameters": {"layer": "filtered-roads", "tolerance": 0.01},
+        "parameters": {"layer": "filtered-roads", "tolerance": 0.01, "preserveTopology": False},
     }
     # Model-graph with model-level parameter defaults and ambiguous output name/id
     mg_layer = proj.geojson_layer("ModelOut", {"type": "FeatureCollection", "features": []})
@@ -1365,7 +1365,17 @@ def test_clip_boundary_simplify_iterative_and_topology_regressions(
             },
         }
     ]
-    assert len(_execute_step("simplify", mid_line, {})[0]["geometry"]["coordinates"]) == 2
+    # Without shapely, positive-tolerance line simplify with preserveTopology=True raises
+    with pytest.raises(RuntimeError, match="geolibre\\[vector\\]"):
+        _execute_step("simplify", mid_line, {})
+    assert (
+        len(
+            _execute_step("simplify", mid_line, {"preserveTopology": False})[0]["geometry"][
+                "coordinates"
+            ]
+        )
+        == 2
+    )
     assert (
         len(_execute_step("simplify", mid_line, {"tolerance": 0})[0]["geometry"]["coordinates"])
         == 3
@@ -1382,7 +1392,9 @@ def test_clip_boundary_simplify_iterative_and_topology_regressions(
             },
         }
     ]
-    simplified_long = _execute_step("simplify", long_line, {"tolerance": 0.0002})
+    simplified_long = _execute_step(
+        "simplify", long_line, {"tolerance": 0.0002, "preserveTopology": False}
+    )
     assert len(simplified_long[0]["geometry"]["coordinates"]) == 1500
 
     # 4. Polygon simplify without shapely requires shapely when preserveTopology=True
@@ -1666,7 +1678,7 @@ def test_cycle3_security_limits_dedup_parsing_and_coverage(
     ).startswith("WITH")
 
     # 2. Unbounded recursive CTE aborts cleanly under SQLite operation budget
-    with pytest.raises(TimeoutError, match="execution budget"):
+    with pytest.raises(TimeoutError, match="operation budget"):
         _execute_sql_with_sqlite(
             "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r) SELECT n FROM r",
             [],
@@ -1777,7 +1789,9 @@ def test_cycle3_security_limits_dedup_parsing_and_coverage(
     assert (
         len(
             _execute_step(
-                "simplify", [{"type": "Feature", "geometry": mline, "properties": {}}], {}
+                "simplify",
+                [{"type": "Feature", "geometry": mline, "properties": {}}],
+                {"preserveTopology": False},
             )[0]["geometry"]["coordinates"][0]
         )
         == 2
@@ -2159,9 +2173,14 @@ def test_cycle4_edge_cases_schema_clip_intersection_simplify_and_keys(
             "geometry": {"type": "LineString", "coordinates": [[0.0, 0.0], [0.5, 0.0], [1.0, 0.0]]},
         }
     ]
-    simp = _execute_step("simplify", line_feats, {"tolerance": 0.1})
+    simp = _execute_step("simplify", line_feats, {"tolerance": 0.1, "preserveTopology": False})
     bbox = _execute_step("bounding-box", simp, {})
     assert len(bbox) == 1
+
+    # Buffer -> bounding-box chaining normalizes Shapely tuple coordinates to lists
+    buf = _execute_step("buffer", CITIES_FC["features"][:1], {"distance": 1000, "units": "meters"})
+    buf_bbox = _execute_step("bounding-box", buf, {})
+    assert len(buf_bbox) == 1
 
     # Reversing collinear line keeps vertex beyond replacement segment (no-Shapely path)
     monkeypatch.setitem(sys.modules, "shapely", None)
@@ -2174,7 +2193,7 @@ def test_cycle4_edge_cases_schema_clip_intersection_simplify_and_keys(
             "geometry": {"type": "LineString", "coordinates": [[0.0, 0.0], [2.0, 0.0], [1.0, 0.0]]},
         }
     ]
-    rev_out = _execute_step("simplify", rev_line, {"tolerance": 0.1})
+    rev_out = _execute_step("simplify", rev_line, {"tolerance": 0.1, "preserveTopology": False})
     assert len(rev_out[0]["geometry"]["coordinates"]) == 3
 
     # No-Shapely intersection fallback merges properties with desktop `_right` naming
@@ -2259,3 +2278,138 @@ def test_cycle4_edge_cases_schema_clip_intersection_simplify_and_keys(
     saved_ei = json.loads(pei_out.read_text(encoding="utf-8"))
     by_id_ei = {layer["id"]: layer for layer in saved_ei["layers"]}
     assert by_id_ei["sql-after-inter"]["geojson"]["features"] == []
+
+    # 14. Cycle 6 regressions:
+    # (a) Overflowing integer range bound raises ValueError
+    with pytest.raises(ValueError, match="finite number"):
+        proj.quick_filter("x", "range", min_value=10**309)
+
+    # (b) Bivariate expression includes digit check rejecting whitespace-only strings (" ")
+    assert '["in", "0", ["get", " x "]]' in json.dumps(biv_sp["colorExpression"])
+
+    # (c) CTE projecting literal 'label' AS geom preserves it as a property
+    lit_geom = _execute_sql_with_sqlite(
+        "WITH c AS (SELECT 'label' AS geom FROM pts) SELECT * FROM c",
+        [("pts", CITIES_FC["features"][:1])],
+    )
+    assert lit_geom[0]["properties"]["geom"] == "label"
+    assert lit_geom[0]["geometry"] is None
+
+    # (d) No-Shapely intersection rejects non-polygon overlay geometries (e.g. Point)
+    with pytest.raises(RuntimeError, match="geolibre\\[vector\\]"):
+        _intersect_features(CITIES_FC["features"][:1], CITIES_FC["features"][:1])
+
+    # (e) Partial intersection preserves disjoint overlay columns + empty SQL preserves columns
+    #     + source layer with only metadata.embeddedGeoJSON feeds derivations
+    #     + claimed model-graph reports applied parameters in RunReport.model_parameters
+    p_c6 = proj.build_empty_project("Cycle 6")
+    emb_src = {
+        "id": "emb-src",
+        "name": "EmbCities",
+        "type": "geojson",
+        "visible": True,
+        "opacity": 1.0,
+        "style": dict(proj.DEFAULT_LAYER_STYLE),
+        "metadata": {"embeddedGeoJSON": json.loads(json.dumps(CITIES_FC))},
+    }
+    ov_partial = proj.geojson_layer(
+        "OvPartial",
+        {
+            "type": "FeatureCollection",
+            "features": [
+                {"type": "Feature", "geometry": AOI_EAST_TN, "properties": {"klass": "match"}},
+                {
+                    "type": "Feature",
+                    "geometry": {
+                        "type": "Polygon",
+                        "coordinates": [
+                            [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.0, 0.0]]
+                        ],
+                    },
+                    "properties": {"disjoint_col": "far"},
+                },
+            ],
+        },
+    )
+    ov_partial["id"] = "ov-partial"
+    inter_p = proj.geojson_layer("InterP", {"type": "FeatureCollection", "features": []})
+    inter_p["id"] = "inter-p"
+    inter_p["derivation"] = {
+        "kind": "vector-tool",
+        "toolId": "intersection",
+        "parameters": {"layer": "emb-src", "overlay": "ov-partial"},
+    }
+    sql_empty1 = proj.geojson_layer("SqlEmpty1", {"type": "FeatureCollection", "features": []})
+    sql_empty1["id"] = "sql-empty-1"
+    sql_empty1["derivation"] = {
+        "kind": "sql-query",
+        "engine": "duckdb",
+        "sql": "SELECT name, disjoint_col FROM interp WHERE 1 = 0",
+    }
+    sql_empty2 = proj.geojson_layer("SqlEmpty2", {"type": "FeatureCollection", "features": []})
+    sql_empty2["id"] = "sql-empty-2"
+    sql_empty2["derivation"] = {
+        "kind": "sql-query",
+        "engine": "duckdb",
+        "sql": "SELECT name, disjoint_col FROM sqlempty1",
+    }
+    claimed_g = proj.geojson_layer("ClaimedG", {"type": "FeatureCollection", "features": []})
+    claimed_g["id"] = "claimed-g"
+    claimed_g["derivation"] = {"kind": "model-graph", "modelId": "m-claimed-p"}
+    p_c6["layers"] = [emb_src, ov_partial, inter_p, sql_empty1, sql_empty2, claimed_g]
+    p_c6["models"] = [
+        {
+            "id": "m-ord-a",
+            "graph": {
+                "nodes": [
+                    {"id": "ia", "kind": "input", "layerId": "emb-src"},
+                    {"id": "oa", "kind": "output", "name": "InterMed"},
+                ],
+                "edges": [{"id": "ea", "from": "ia", "to": "oa"}],
+            },
+        },
+        {
+            "id": "m-ord-b",
+            "graph": {
+                "nodes": [
+                    {"id": "ib", "kind": "input", "layerId": "InterMed"},
+                    {"id": "ob", "kind": "output", "name": "Ready"},
+                ],
+                "edges": [{"id": "eb", "from": "ib", "to": "ob"}],
+            },
+        },
+        {
+            "id": "m-claimed-p",
+            "parameters": {"min_pop": 500000},
+            "graph": {
+                "nodes": [
+                    {"id": "ic", "kind": "input", "layerId": "Ready"},
+                    {
+                        "id": "fc",
+                        "kind": "tool",
+                        "toolId": "filter",
+                        "parameters": {
+                            "field": "pop",
+                            "operator": ">=",
+                            "value": "$param:min_pop",
+                        },
+                    },
+                    {"id": "oc", "kind": "output", "name": "InterMed"},
+                ],
+                "edges": [
+                    {"id": "ec1", "from": "ic", "to": "fc"},
+                    {"id": "ec2", "from": "fc", "to": "oc"},
+                ],
+            },
+        },
+    ]
+    pc6_path = tmp_path / "cycle6.geolibre.json"
+    pc6_out = tmp_path / "cycle6-out.geolibre.json"
+    pc6_path.write_text(json.dumps(p_c6), encoding="utf-8")
+    rep_c6 = run_workflow(pc6_path, output_path=pc6_out)
+    assert rep_c6.model_parameters["derivation:claimed-g"]["min_pop"] == 500000
+    saved_c6 = json.loads(pc6_out.read_text(encoding="utf-8"))
+    by_id_c6 = {layer["id"]: layer for layer in saved_c6["layers"]}
+    assert len(by_id_c6["inter-p"]["geojson"]["features"]) == 1
+    assert by_id_c6["sql-empty-2"]["geojson"]["features"] == []
+    assert len(by_id_c6["claimed-g"]["geojson"]["features"]) == 1
