@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import struct
 import zlib
 from pathlib import Path
@@ -344,6 +345,80 @@ class TestCliRun:
 
 
 class TestCliRenderAndDiff:
+    @pytest.mark.parametrize(
+        ("project", "message"),
+        [
+            ([], "Project root must be a JSON object"),
+            ("project", "Project root must be a JSON object"),
+            (None, "Project root must be a JSON object"),
+            (3, "Project root must be a JSON object"),
+            ({}, "Project must contain a layers array"),
+            ({"layers": None}, "Project must contain a layers array"),
+            ({"layers": {"id": "x"}}, "Project must contain a layers array"),
+            ({"layers": ["x"]}, "Layer at index 0 is not an object"),
+            ({"layers": [None]}, "Layer at index 0 is not an object"),
+            ({"layers": [{}]}, "Layer at index 0 lacks a valid id"),
+            ({"layers": [{"id": ""}]}, "Layer at index 0 lacks a valid id"),
+            ({"layers": [{"id": "   "}]}, "Layer at index 0 lacks a valid id"),
+            ({"layers": [{"id": 1}]}, "Layer at index 0 lacks a valid id"),
+            ({"layers": [{"id": True}]}, "Layer at index 0 lacks a valid id"),
+            (
+                {"layers": [{"id": "duplicate"}, {"id": "duplicate"}]},
+                "Duplicate layer id: duplicate",
+            ),
+        ],
+    )
+    def test_diff_rejects_malformed_projects(
+        self, tmp_path: Path, project: object, message: str
+    ) -> None:
+        before = tmp_path / "before.geolibre.json"
+        after = tmp_path / "after.geolibre.json"
+        valid_project = {"layers": []}
+        before.write_text(json.dumps(project), encoding="utf-8")
+        after.write_text(json.dumps(valid_project), encoding="utf-8")
+
+        with pytest.raises(ValueError, match=rf"{re.escape(str(before))}: {re.escape(message)}"):
+            diff_projects(before, after)
+
+        before.write_text(json.dumps(valid_project), encoding="utf-8")
+        after.write_text(json.dumps(project), encoding="utf-8")
+        with pytest.raises(ValueError, match=rf"{re.escape(str(after))}: {re.escape(message)}"):
+            diff_projects(before, after)
+
+    def test_diff_preserves_layer_ids_with_surrounding_spaces(self, tmp_path: Path) -> None:
+        before = tmp_path / "before.geolibre.json"
+        after = tmp_path / "after.geolibre.json"
+        before_layer = {"id": " a ", "name": "Before", "type": "geojson"}
+        after_layer = {"id": " a ", "name": "After", "type": "geojson"}
+        before.write_text(
+            json.dumps({"version": 1, "layers": [before_layer]}),
+            encoding="utf-8",
+        )
+        after.write_text(
+            json.dumps({"version": 1, "layers": [after_layer]}),
+            encoding="utf-8",
+        )
+
+        report = diff_projects(before, after)
+
+        assert validate_project(before).passed is True
+        assert validate_project(after).passed is True
+        assert [entry.layer_id for entry in report.modified_layers] == [" a "]
+        assert report.modified_layers[0].changed_fields == ["name"]
+
+    def test_cli_diff_rejects_malformed_layer_containers(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        (tmp_path / "old").mkdir()
+        (tmp_path / "new").mkdir()
+        before = tmp_path / "old" / "project.geolibre.json"
+        after = tmp_path / "new" / "project.geolibre.json"
+        before.write_text(json.dumps({"layers": []}), encoding="utf-8")
+        after.write_text(json.dumps({"layers": {"id": "after"}}), encoding="utf-8")
+
+        assert main(["diff", str(before), str(after), "--json"]) == 2
+        assert f"{after}: Project must contain a layers array." in capsys.readouterr().err
+
     def test_render_png_svg_geopdf_and_atlas(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
