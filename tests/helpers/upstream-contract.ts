@@ -53,10 +53,11 @@ export function packageVersion(name: string, workspace = "."): string {
 
 /**
  * Every published ESM JavaScript and CSS file directly inside a package's
- * build directory, concatenated. CommonJS twins (`.cjs`) and source maps are
- * skipped so a symbol is counted once. Chunk file names carry a content hash
- * that changes every release, which is why this reads the directory rather
- * than naming a file.
+ * build directory, concatenated. CommonJS files (`.cjs`) are read only when
+ * the package ships no ESM build: a dual build's CommonJS twins are skipped so
+ * a symbol is counted once, and a CommonJS-only build is still read. Source
+ * maps are skipped. Chunk file names carry a content hash that changes every
+ * release, which is why this reads the directory rather than naming a file.
  *
  * @param name - The npm package name.
  * @param options - `workspace` to resolve from, `dir` inside the package
@@ -69,9 +70,12 @@ export function readPublishedText(
   options: { workspace?: string; dir?: string; scriptsOnly?: boolean } = {},
 ): string {
   const dir = path.join(packageDir(name, options.workspace), options.dir ?? "dist");
-  const published = options.scriptsOnly ? /\.[mc]?js$/ : /\.(js|mjs|cjs|css)$/;
-  return readdirSync(dir)
-    .filter((file) => published.test(file) && statSync(path.join(dir, file)).isFile())
+  const entries = readdirSync(dir);
+  const pick = (extension: RegExp) =>
+    entries.filter((file) => extension.test(file) && statSync(path.join(dir, file)).isFile());
+  const esm = pick(/\.m?js$/);
+  const scripts = esm.length > 0 ? esm : pick(/\.cjs$/);
+  return [...scripts, ...(options.scriptsOnly ? [] : pick(/\.css$/))]
     .sort()
     .map((file) => readFileSync(path.join(dir, file), "utf8"))
     .join("\n");
