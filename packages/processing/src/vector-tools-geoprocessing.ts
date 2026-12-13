@@ -510,11 +510,7 @@ export const dissolveTool: ProcessingAlgorithm = {
       // (`stableStringify(undefined)` returns `"null"`). Bare `"undefined"`
       // cannot collide with any `stableStringify` output because strings are
       // JSON-quoted (`"\"undefined\""`).
-      const key = field
-        ? rawValue === undefined
-          ? "undefined"
-          : stableStringify(rawValue)
-        : "";
+      const key = field ? (rawValue === undefined ? "undefined" : stableStringify(rawValue)) : "";
       const group = groups.get(key);
       if (group) group.push(polygon);
       else groups.set(key, [polygon]);

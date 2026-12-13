@@ -228,16 +228,18 @@ export function matchFeaturesByLocation(
   let filterTree: StaticRTree | null = null;
   const unindexedFilters: Feature[] = [];
   if (evaluableFilters.length > 0) {
-    const filterBoxes: Array<[number, number, number, number] | null> = evaluableFilters.map((g) => {
-      const box = safeBounds(g);
-      if (!box) return null;
-      // Under `disjoint`, a filter whose bbox is finite can still throw inside
-      // Turf (e.g. a GeometryCollection or a polygon with an empty hole). Keep
-      // predicate-unsafe filters in `unindexedFilters` so every input tests
-      // them and preserves the conservative `unevaluableDropped` exclusion.
-      if (predicate === "disjoint" && !isFilterPredicateSafe(g)) return null;
-      return box;
-    });
+    const filterBoxes: Array<[number, number, number, number] | null> = evaluableFilters.map(
+      (g) => {
+        const box = safeBounds(g);
+        if (!box) return null;
+        // Under `disjoint`, a filter whose bbox is finite can still throw inside
+        // Turf (e.g. a GeometryCollection or a polygon with an empty hole). Keep
+        // predicate-unsafe filters in `unindexedFilters` so every input tests
+        // them and preserves the conservative `unevaluableDropped` exclusion.
+        if (predicate === "disjoint" && !isFilterPredicateSafe(g)) return null;
+        return box;
+      },
+    );
     let indexedCount = 0;
     for (let i = 0; i < filterBoxes.length; i += 1) {
       if (filterBoxes[i]) indexedCount += 1;
