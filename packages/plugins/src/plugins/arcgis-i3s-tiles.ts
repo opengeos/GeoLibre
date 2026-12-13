@@ -188,7 +188,8 @@ async function fetchI3sResource(input: RequestInfo | URL, init?: RequestInit): P
  * read as `withoutUrlTokenParams` reads it.
  *
  * A Response's `url` is read-only, and some fetch wrappers (Tauri's HTTP plugin)
- * pin their own on the response, so the new URL goes on a copy.
+ * pin their own on the response, so the new URL goes on a copy. The copy keeps
+ * the response's `redirected` and `type` too, which a new Response can't take.
  */
 function withoutTokenInUrl(response: Response): Response {
   let url: string | null;
@@ -198,7 +199,11 @@ function withoutTokenInUrl(response: Response): Response {
     return response; // No URL to read, as for a response built in code.
   }
   if (url === null) return response;
-  return Object.defineProperty(new Response(response.body, response), "url", { value: url });
+  return Object.defineProperties(new Response(response.body, response), {
+    url: { value: url },
+    redirected: { value: response.redirected },
+    type: { value: response.type },
+  });
 }
 
 // ~1s at 60fps, matching GOOGLE_TILES_MAX_MOUNT_RETRIES so a slow project

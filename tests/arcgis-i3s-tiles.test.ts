@@ -371,8 +371,13 @@ describe("buildArcgisI3sTilesDeckLayer", () => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       seen.push(url);
       const response = new Response("{}", { headers: { "content-type": "application/json" } });
-      // Pinned the way Tauri's HTTP plugin pins it, so it can't be redefined.
-      return Object.defineProperty(response, "url", { value: url });
+      // The URL pinned the way Tauri's HTTP plugin pins it, so it can't be
+      // redefined, and the flags of a redirected cross-origin response.
+      return Object.defineProperties(response, {
+        url: { value: url },
+        redirected: { value: true },
+        type: { value: "cors" },
+      });
     }) as typeof fetch;
     const layer = "https://example.com/B/SceneServer/layers/0";
     const node = `${layer}/nodes/root`;
@@ -386,8 +391,10 @@ describe("buildArcgisI3sTilesDeckLayer", () => {
       ]) {
         const response = await fetchImpl(asked);
         assert.equal(response.url, reported, asked);
-        // A copy keeps the status, headers and body.
+        // A copy keeps the status, headers and body, and `redirected` and `type`.
         assert.equal(response.status, 200, asked);
+        assert.equal(response.redirected, true, asked);
+        assert.equal(response.type, "cors", asked);
         assert.equal(response.headers.get("content-type"), "application/json", asked);
         assert.deepEqual(await response.json(), {}, asked);
       }
