@@ -726,12 +726,12 @@ function authorizationValueFor(token: string): string {
  * any other first word may be part of the secret, so the whole token is a
  * secret as well. Each secret is searched for as written, the way JSON writes
  * it (quotes, backslashes and control characters escaped; JSON bodies are
- * re-serialized before they are searched), and percent-encoded in any way: a
- * character may appear as itself or as `%HH` escapes of its UTF-8 bytes, hex
- * digits in either case, and a space also as `+`.
+ * re-serialized before they are searched), and with one level of percent
+ * encoding in any form: a character may appear as itself or as `%HH` escapes
+ * of its UTF-8 bytes, hex digits in either case, and a space also as `+`.
  *
- * Out of scope: an echo the gateway re-cases, HTML-escapes, or writes with
- * `\uXXXX` escapes in a body that is not JSON. Those are not the credential as
+ * Out of scope: an echo the gateway re-cases, HTML-escapes, percent-encodes
+ * twice (`%252F`), or writes with `\uXXXX` escapes in a body that is not JSON. Those are not the credential as
  * sent, and matching them loosely would redact unrelated text.
  *
  * There is no minimum length: a one-character test token is replaced wherever
@@ -1054,6 +1054,13 @@ function redactErrorBody(text: string, forms: CredentialForms): string {
   return out;
 }
 
+/**
+ * The largest error body searched for the sent credential (about 2 million
+ * characters, roughly 0.6 s to search and track); a larger one loses its
+ * detail.
+ */
+const MAX_CREDENTIAL_SEARCH_CHARS = 1 << 21;
+
 /** A marker the redaction writes, and nothing else. */
 const REDACTION_MARKER_RE = /^\[redacted(?:-jwt)?\]$/;
 
@@ -1072,6 +1079,9 @@ function formatSanitizedHttpErrorDetail(
   const trimmed = rawBody.trim();
   if (!trimmed) return "";
   const forms = sentCredentialForms(sentToken);
+  // Searching and tracking a huge page for the credential costs several
+  // arrays its size; omitting the detail is always safe.
+  if (forms.literals.length && trimmed.length > MAX_CREDENTIAL_SEARCH_CHARS) return "";
   const looksJson =
     Boolean(contentType?.toLowerCase().includes("json")) ||
     trimmed.startsWith("{") ||
@@ -1165,6 +1175,7 @@ function sanitizeTrackedText(input: TrackedText): TrackedText {
 /** Keep group 1, then write a marker. */
 const keepFirstGroup = (_match: string, kept: string) => `${kept}[redacted]`;
 
+/** Every rule must be global (`g`): replaceTracked iterates with matchAll. */
 const SANITIZE_RULES: ReadonlyArray<
   readonly [RegExp, (match: string, ...groups: string[]) => string]
 > = [

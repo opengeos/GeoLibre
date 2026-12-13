@@ -412,6 +412,11 @@ describe("warehouse-client", () => {
       ),
       'Warehouse query failed (HTTP 401): {"detail":"key [redacted] expired"}',
     );
+    // A body too large to search for the credential loses its detail.
+    assert.equal(
+      await failedRequestError(secret, () => "x".repeat(3_000_000)),
+      "Warehouse query failed (HTTP 401).",
+    );
     // An encoder may escape more than encodeURIComponent does (`*` as %2A).
     assert.equal(
       await failedRequestError("sk_live*abc", () => "Rejected k=sk%5Flive%2Aabc"),
