@@ -34,6 +34,12 @@ import {
 import type { AddDataKind } from "./add-data/types";
 import type { AddLayerHandlers } from "./toolbar/constants";
 
+/**
+ * Catalog entries the URL sniffer never returns, which the hub still opens from
+ * its list of sources.
+ */
+type CatalogOnlyTarget = "geoparquet" | "flatgeobuf" | "spaceborne-lidar" | "duckdb";
+
 /** Add Data dialog forms that open empty, with no way to hand them a URL. */
 const FORMS_OPEN_EMPTY: readonly AddDataKind[] = [
   "gpx",
@@ -143,7 +149,9 @@ export function AddDataHubDialog({
       // itself, and the Add Data dialog forms that take no URL. A detected URL
       // goes on the clipboard instead, for pasting there. The table is built
       // per click, not memoized: the toolbar passes new openers on every render.
-      const openEmpty = new Map<string, () => void>([
+      // Its keys are typed, so a misspelled one doesn't compile; `target` stays
+      // a string, as the catalog's ids are.
+      const openers: [SniffedTargetKind | CatalogOnlyTarget, () => void][] = [
         ["vector", addLayer.vector],
         ["geoparquet", addLayer.vector],
         ["stac", addLayer.stac],
@@ -157,11 +165,12 @@ export function AddDataHubDialog({
         ["gltf-model", onAddGltfModel],
         ["osm-pbf", onOpenOsmPbfDialog],
         ["vtpk", onOpenTilePackageDialog],
-        ...FORMS_OPEN_EMPTY.map((kind): [string, () => void] => [
+        ...FORMS_OPEN_EMPTY.map((kind): [AddDataKind, () => void] => [
           kind,
           () => onSelectAddDataKind(kind),
         ]),
-      ]).get(target);
+      ];
+      const openEmpty = new Map<string, () => void>(openers).get(target);
       if (openEmpty) {
         if (url) void copyUrlForManualPanel(url);
         openEmpty();
