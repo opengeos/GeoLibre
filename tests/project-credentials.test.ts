@@ -647,7 +647,7 @@ describe("URL token parameters", () => {
     assert.equal(token("https://host/x#token=abc"), undefined);
   });
 
-  it("drops every token, an empty one too, and keeps the rest of the URL as written", () => {
+  it("drops every token, an empty one too, and empty pairs, and keeps the rest of the URL as written", () => {
     const strip = (url: string) => withoutUrlTokenParams(new URL(url));
     assert.equal(strip("https://host/x?token=abc"), "https://host/x");
     assert.equal(
@@ -655,6 +655,10 @@ describe("URL token parameters", () => {
       "https://host/x?a=b%2Fc&d=e+f#part",
     );
     assert.equal(strip("https://host/x?%zz=1&token=abc"), "https://host/x?%zz=1");
+    // An empty pair carries nothing, so it goes with the token. A URL with no
+    // token comes back as null, empty pairs and all.
+    assert.equal(strip("https://host/x?a=1&&token=abc&"), "https://host/x?a=1");
+    assert.equal(strip("https://host/x?a=1&&b=2"), null);
     assert.equal(strip("https://host/x?a=1&tokens=2"), null);
     assert.equal(strip("https://host/x"), null);
   });

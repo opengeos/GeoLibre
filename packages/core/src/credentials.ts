@@ -293,6 +293,7 @@ export function urlTokenParam(url: URL): string | undefined {
 /**
  * The URL without its `token` parameters, each read as {@link urlTokenParam}
  * reads one, empty ones included, and with the rest of its query as written.
+ * An empty pair (`&&`) carries nothing, so it goes too.
  *
  * @param url - The URL.
  * @returns The URL without them, or `null` when it has none.
