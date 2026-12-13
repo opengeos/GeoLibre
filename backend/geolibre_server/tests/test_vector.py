@@ -734,6 +734,7 @@ def test_write_shapefile_closes_fd_when_fdopen_fails_and_releases_lock_on_409(
     closed_fds: list[int] = []
     real_open = os.open
     real_close = os.close
+    real_fdopen = os.fdopen
 
     def _tracking_open(path, flags, mode=0o777, **kwargs):
         fd = real_open(path, flags, mode, **kwargs)
@@ -748,7 +749,7 @@ def test_write_shapefile_closes_fd_when_fdopen_fails_and_releases_lock_on_409(
     def _failing_fdopen(fd, *args, **kwargs):
         if fd in opened_fds:
             raise OSError("simulated fdopen failure")
-        return os.fdopen(fd, *args, **kwargs)
+        return real_fdopen(fd, *args, **kwargs)
 
     monkeypatch.setattr(vector_module.os, "open", _tracking_open)
     monkeypatch.setattr(vector_module.os, "close", _tracking_close)
