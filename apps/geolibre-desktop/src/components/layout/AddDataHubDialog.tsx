@@ -284,7 +284,10 @@ export function AddDataHubDialog({
                     {t("addDataHub.orOpenAs")}
                   </span>
                   {sniffed.alternatives.map((alt) => {
-                    // The same renderer check as the main button.
+                    // Whether the engine renders the source this choice opens.
+                    // The main button also refuses some URLs by the reason they
+                    // matched (Google and I3S tiles in the ArcGIS view), which
+                    // belongs to the detected source, not to the other choices.
                     const supported = supportsAddDataRenderer(
                       alt,
                       renderer,
