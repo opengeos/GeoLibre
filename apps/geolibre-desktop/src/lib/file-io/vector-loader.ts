@@ -178,6 +178,8 @@ export interface NativeVectorStreamHandle extends NativeVectorStreamDescriptor {
 }
 
 const LOCAL_MEDIA_STREAM_RANGE_CHUNK_BYTES = 16 * 1024 * 1024;
+/** Maximum single unranged GET size accepted by `local-media://` (64 MiB). */
+const MAX_UNRANGED_LOCAL_MEDIA_BYTES = 64 * 1024 * 1024;
 /** Maximum export size (512 MiB) assembled into a single in-memory `ArrayBuffer`. */
 export const MAX_NATIVE_VECTOR_ARRAYBUFFER_BYTES = 512 * 1024 * 1024;
 
@@ -203,7 +205,9 @@ export async function readLocalMediaStreamToArrayBuffer(
   if (byteLength === 0) {
     return new ArrayBuffer(0);
   }
-  const safeChunk = Math.max(1, Math.floor(chunkBytes));
+  const safeChunk = Number.isFinite(chunkBytes)
+    ? Math.max(1, Math.min(Math.floor(chunkBytes), MAX_UNRANGED_LOCAL_MEDIA_BYTES))
+    : LOCAL_MEDIA_STREAM_RANGE_CHUNK_BYTES;
   if (byteLength <= safeChunk) {
     const response = await fetchImpl(url);
     if (!response.ok) {

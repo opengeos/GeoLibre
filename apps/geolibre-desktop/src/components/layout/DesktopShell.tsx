@@ -459,9 +459,17 @@ export function DesktopShell({
       if (!hasNativeLocalVectorLayers(useAppStore.getState().layers)) return;
       void cancelLocalVectorTiles().catch(() => {});
     };
-    const onError = (event: { sourceId?: string; error?: { status?: number } }) => {
-      if (event.sourceId && event.error?.status === 408) {
-        cancelledSources.add(event.sourceId);
+    const onError = (event: unknown) => {
+      if (!event || typeof event !== "object") return;
+      const sourceId =
+        "sourceId" in event && typeof event.sourceId === "string" ? event.sourceId : undefined;
+      const error = "error" in event ? event.error : undefined;
+      const status =
+        error && typeof error === "object" && "status" in error && typeof error.status === "number"
+          ? error.status
+          : undefined;
+      if (sourceId && status === 408) {
+        cancelledSources.add(sourceId);
       }
     };
     const onMoveEnd = () => {
