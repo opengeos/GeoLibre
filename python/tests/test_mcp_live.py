@@ -555,6 +555,7 @@ def test_live_fit_bounds_validates_and_unwraps_before_sending(monkeypatch, tmp_p
     calls = _capture_live_calls(monkeypatch)
 
     result = asyncio.run(server.call_tool("live_fit_bounds", {"bounds": [170, -10, -170, 10]}))
+    # float64 rounds -179.99999999999997 + 360 to 180.00000000000003; exact check, no subtraction.
     rounded = asyncio.run(
         server.call_tool("live_fit_bounds", {"bounds": [180, 0, -179.99999999999997, 1]})
     )
@@ -584,9 +585,10 @@ def test_live_fit_bounds_rejects_invalid_bounds_before_sending(
     """Rejected live bounds are reported as anticipated MCP tool errors."""
     import asyncio
 
+    server = _live_server(tmp_path)
+
     from mcp.server.mcpserver.exceptions import ToolError
 
-    server = _live_server(tmp_path)
     calls = _capture_live_calls(monkeypatch)
 
     with pytest.raises(ToolError, match=message):
@@ -600,9 +602,10 @@ def test_live_fit_bounds_rejects_values_that_are_not_floats(value, tmp_path):
     """The MCP schema rejects unrepresentable and non-numeric values."""
     import asyncio
 
+    server = _live_server(tmp_path)
+
     from mcp.server.mcpserver.exceptions import ToolError
 
-    server = _live_server(tmp_path)
     with pytest.raises(ToolError, match="valid number"):
         asyncio.run(server.call_tool("live_fit_bounds", {"bounds": [0, 0, value, 1]}))
 
