@@ -15,12 +15,12 @@ import {
   i3sTilesetLngLat,
   i3sVerticalOffset,
   isArcgisI3sTilesLayer,
-  __loadI3sLoaderForTests,
   persistI3sTilesetCenter,
   probeI3sLayerKind,
   ARCGIS_I3S_SOURCE_KIND,
   THREE_D_TILES_DECK_LOAD_OPTIONS,
 } from "../packages/plugins/src/plugins/arcgis-i3s-tiles";
+import { loadI3sLoader } from "../packages/plugins/src/plugins/i3s-loader";
 import type { GeoLibreDeckGL } from "../packages/plugins/src/types";
 import { useAppStore } from "../packages/core/src/store";
 import {
@@ -168,8 +168,8 @@ describe("THREE_D_TILES_DECK_LOAD_OPTIONS", () => {
 describe("loaders.gl copies", () => {
   // The overlay draws through deck.gl's Tile3DLayer, which loads a scene with
   // the `load` and Tileset3D its own @deck.gl/geo-layers resolves, and the
-  // loader from `loadI3sLoader`, this package's own, which the tests get from
-  // `__loadI3sLoaderForTests`. The drift guards in this file import `load` and
+  // loader from `loadI3sLoader` (i3s-loader.ts), this package's own, which the
+  // tests load scenes with too. The drift guards in this file import `load` and
   // Tileset3D from the repo root, so this checks that those are still deck.gl's
   // copies, not the ones this package nests.
   it("loads scenes with the loaders.gl copies deck.gl's Tile3DLayer uses", () => {
@@ -541,7 +541,7 @@ describe("buildArcgisI3sTilesDeckLayer", () => {
       return Object.defineProperty(response, "url", { value: url });
     }) as typeof fetch;
     try {
-      const loader = (await __loadI3sLoaderForTests()) as Parameters<typeof load>[1];
+      const loader = (await loadI3sLoader()) as Parameters<typeof load>[1];
       const loadOptions = props?.loadOptions as Parameters<typeof load>[2];
       const tileset = (await load(props?.data as string, loader, loadOptions)) as {
         root: SceneTile;

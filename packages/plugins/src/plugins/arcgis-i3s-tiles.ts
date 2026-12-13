@@ -26,6 +26,7 @@ import {
   visibleI3sBuildingSublayers,
   type I3sBuildingState,
 } from "./i3s-building";
+import { loadI3sLoader } from "./i3s-loader";
 import { createI3sMeshLayerClass, type I3sMeshLayerLuma } from "./i3s-mesh-layer";
 import { applyTilesetAltitudeOffset, type PositionedTileset } from "./tiles-altitude-offset";
 import type { Layer } from "@deck.gl/core";
@@ -296,9 +297,7 @@ let i3sMountRetries = 0;
 let i3sMountGaveUp = false;
 /** Ref-counted mercator lock key for this overlay (see map-projection-utils). */
 const I3S_PROJECTION_LOCK_KEY = ARCGIS_I3S_SOURCE_KIND;
-// I3SLoader is loaded lazily (it pulls in a fair amount of parsing code) the
-// first time an I3S layer is rendered, and cached here.
-let i3sLoaderPromise: Promise<unknown> | null = null;
+// The I3SLoader, once `loadI3sLoader` (i3s-loader.ts) has loaded it.
 let i3sLoader: unknown = null;
 
 /**
@@ -495,29 +494,6 @@ async function runEnsureArcgisI3sTilesOverlay(app: GeoLibreAppAPI): Promise<void
     }
   });
   renderArcgisI3sTilesLayers();
-}
-
-/** Lazily import the I3SLoader from @loaders.gl/i3s. */
-function loadI3sLoader(): Promise<unknown> {
-  // Clear the cache on failure so a transient chunk-load error (flaky network,
-  // stale CDN after a deploy, ad blocker) doesn't permanently break the feature
-  // — the next add/restore can retry instead of awaiting a rejected promise.
-  i3sLoaderPromise ??= import("@loaders.gl/i3s")
-    .then((m) => m.I3SLoader)
-    .catch((error) => {
-      i3sLoaderPromise = null;
-      throw error;
-    });
-  return i3sLoaderPromise;
-}
-
-/**
- * Test-only: the overlay's own I3SLoader, so the tests load scenes with it.
- * `@loaders.gl/i3s` is installed under this package, not at the repo root the
- * tests resolve from. Not part of the public plugin API.
- */
-export function __loadI3sLoaderForTests(): Promise<unknown> {
-  return loadI3sLoader();
 }
 
 /**
