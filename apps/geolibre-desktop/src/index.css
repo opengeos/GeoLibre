@@ -4441,7 +4441,7 @@ html
 
 /* On hover and drag-over the drop zone turns its label the accent color over
    a 12% tint of that same accent. Accent text on its own tint misses WCAG
-   AA's 4.5:1 in 9 of the 10 theme and mode pairs (4.36:1 for the default
+   AA's 4.5:1 in 8 of the 10 theme and mode pairs (4.36:1 for the default
    blue in light mode, about 2.1:1 for violet in dark mode), so the label
    keeps the panel's text color and the accent border and tint carry the
    state. The vector panel's drop zone below gets the same treatment. */
