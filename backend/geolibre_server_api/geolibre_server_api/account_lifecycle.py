@@ -1142,22 +1142,50 @@ def build_lifecycle_router() -> APIRouter:
                     last_used_totp_step=None,
                 )
             )
+            record_audit_event(
+                session,
+                timestamp=now_ts,
+                actor_account_id=account.id,
+                action="account.mfa_totp.enroll",
+                resource_type="account",
+                resource_id=account.id,
+            )
+            try:
+                session.commit()
+            except IntegrityError:
+                session.rollback()
+                raise HTTPException(
+                    409, "TOTP MFA enrollment already in progress or enabled; retry"
+                ) from None
         else:
-            existing.secret_b32 = secret_b32
-            existing.enabled = False
-            existing.backup_code_hashes_json = hashes_json
-            existing.created_at = now_ts
-            existing.confirmed_at = None
-            existing.last_used_totp_step = None
-        record_audit_event(
-            session,
-            timestamp=now_ts,
-            actor_account_id=account.id,
-            action="account.mfa_totp.enroll",
-            resource_type="account",
-            resource_id=account.id,
-        )
-        session.commit()
+            updated = session.execute(
+                update(AccountMfaTotp)
+                .where(
+                    AccountMfaTotp.account_id == account.id,
+                    AccountMfaTotp.enabled.is_(False),
+                )
+                .values(
+                    secret_b32=secret_b32,
+                    enabled=False,
+                    backup_code_hashes_json=hashes_json,
+                    created_at=now_ts,
+                    confirmed_at=None,
+                    last_used_totp_step=None,
+                )
+            )
+            if updated.rowcount != 1:
+                session.rollback()
+                raise HTTPException(409, "TOTP MFA changed during enrollment; retry")
+            session.expire(existing)
+            record_audit_event(
+                session,
+                timestamp=now_ts,
+                actor_account_id=account.id,
+                action="account.mfa_totp.enroll",
+                resource_type="account",
+                resource_id=account.id,
+            )
+            session.commit()
         label = quote(account.username or account.email or account.id)
         otpauth_uri = (
             f"otpauth://totp/GeoLibre:{label}?secret={secret_b32}&issuer=GeoLibre"

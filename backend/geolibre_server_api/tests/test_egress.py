@@ -112,3 +112,77 @@ def test_invalid_allowed_network_fails_startup(monkeypatch):
     monkeypatch.setenv("GEOLIBRE_OIDC_ALLOWED_NETWORKS", "127.0.0.1/32, nope")
     with pytest.raises(RuntimeError, match="GEOLIBRE_OIDC_ALLOWED_NETWORKS entry 'nope'"):
         oidc.build_transport()
+
+
+def test_outbound_deadline_bounds_trickling_headers_and_stalled_body():
+    """Per-socket deadline clamping aborts trickling headers and stalled bodies on time."""
+    import time
+
+    import httpx
+
+    stop_event = threading.Event()
+
+    def _run_raw_server(mode: str):
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(2)
+        port = listener.getsockname()[1]
+
+        def _serve():
+            try:
+                conn, _ = listener.accept()
+            except OSError:
+                return
+            with conn:
+                conn.settimeout(2.0)
+                try:
+                    conn.recv(4096)
+                except OSError:
+                    return
+                if mode == "trickle_headers":
+                    conn.sendall(b"HTTP/1.1 200 OK\r\n")
+                    stop_event.wait(0.12)
+                    try:
+                        conn.sendall(b"X-Slow: 1\r\n")
+                    except OSError:
+                        return
+                    stop_event.wait(3.0)
+                else:
+                    conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n")
+                    stop_event.wait(0.12)
+                    try:
+                        conn.sendall(b"hello")
+                    except OSError:
+                        return
+                    stop_event.wait(3.0)
+
+        thread = threading.Thread(target=_serve, daemon=True)
+        thread.start()
+        return listener, thread, port
+
+    ssl_context = httpx.create_ssl_context(trust_env=False)
+    transport = egress.GuardedTransport(ssl_context, (ipaddress.ip_network("127.0.0.0/8"),))
+    try:
+        with httpx.Client(transport=transport, timeout=5.0, trust_env=False) as client:
+            for mode in ("trickle_headers", "stalled_body"):
+                stop_event.clear()
+                listener, thread, port = _run_raw_server(mode)
+                try:
+                    started = time.monotonic()
+                    with egress.outbound_deadline(started + 0.35):
+                        with pytest.raises(httpx.TimeoutException):
+                            with client.stream(
+                                "GET", f"http://127.0.0.1:{port}/", timeout=5.0
+                            ) as resp:
+                                for _chunk in resp.iter_raw():
+                                    pass
+                    elapsed = time.monotonic() - started
+                    # Must abort near the 0.35s wall-clock deadline, far below the 5.0s hop timeout.
+                    assert elapsed < 1.5, (mode, elapsed)
+                finally:
+                    stop_event.set()
+                    listener.close()
+                    thread.join(timeout=2.0)
+    finally:
+        transport.close()

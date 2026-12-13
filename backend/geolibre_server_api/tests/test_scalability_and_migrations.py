@@ -413,3 +413,183 @@ def test_schema_upgrade_helpers_run_on_active_connection(tmp_path: Path) -> None
             assert fks and fks[0]["referred_table"] == "projects"
     finally:
         fk_engine.dispose()
+
+
+def test_scim_add_members_batches_group_member_lookups(client) -> None:
+    ada = account(client, "ada")
+    org_id = create_org(client, ada, slug="scim-add-batch", name="SCIM Add Batch")
+    assert configure_idp(client, ada, org_id).status_code == 200
+    minted = client.post(
+        f"/api/organizations/{org_id}/scim-tokens",
+        json={"label": "Okta"},
+        headers=auth(ada),
+    )
+    assert minted.status_code == 201, minted.text
+    scim_token = minted.json()["token"]
+    headers = {
+        "Authorization": f"Bearer {scim_token}",
+        "Content-Type": "application/scim+json",
+    }
+
+    user_ids: list[str] = []
+    for i in range(8):
+        user_res = client.post(
+            f"/scim/v2/{org_id}/Users",
+            headers=headers,
+            content=json.dumps({"userName": f"u{i}@scim.example"}),
+        )
+        assert user_res.status_code == 201, user_res.text
+        user_ids.append(user_res.json()["id"])
+
+    engine = client.app.state.engine
+
+    with count_queries(engine) as q_one:
+        r1 = client.post(
+            f"/scim/v2/{org_id}/Groups",
+            headers=headers,
+            content=json.dumps({"displayName": "Small Team", "members": [{"value": user_ids[0]}]}),
+        )
+        assert r1.status_code == 201, r1.text
+        assert len(r1.json()["members"]) == 1
+
+    with count_queries(engine) as q_eight:
+        r8 = client.post(
+            f"/scim/v2/{org_id}/Groups",
+            headers=headers,
+            content=json.dumps(
+                {
+                    "displayName": "Large Team",
+                    "members": [{"value": uid} for uid in user_ids],
+                }
+            ),
+        )
+        assert r8.status_code == 201, r8.text
+        assert len(r8.json()["members"]) == 8
+
+    selects_one = [q for q in q_one if q.lstrip().upper().startswith("SELECT")]
+    selects_eight = [q for q in q_eight if q.lstrip().upper().startswith("SELECT")]
+    assert len(selects_eight) == len(selects_one)
+
+
+def test_scim_add_members_chunks_large_lookups(client, monkeypatch) -> None:
+    from geolibre_server_api import scim
+
+    monkeypatch.setattr(scim, "_MEMBER_LOOKUP_BATCH_SIZE", 3)
+    ada = account(client, "ada")
+    org_id = create_org(client, ada, slug="scim-chunk", name="SCIM Chunk")
+    assert configure_idp(client, ada, org_id).status_code == 200
+    minted = client.post(
+        f"/api/organizations/{org_id}/scim-tokens",
+        json={"label": "Okta"},
+        headers=auth(ada),
+    )
+    assert minted.status_code == 201, minted.text
+    headers = {
+        "Authorization": f"Bearer {minted.json()['token']}",
+        "Content-Type": "application/scim+json",
+    }
+    user_ids = [
+        client.post(
+            f"/scim/v2/{org_id}/Users",
+            headers=headers,
+            content=json.dumps({"userName": f"c{i}@scim.example"}),
+        ).json()["id"]
+        for i in range(7)
+    ]
+    lookup_batch_sizes: list[int] = []
+
+    def _capture_member_lookups(_conn, _cursor, statement, params, _context, _executemany):
+        sql = statement.lower()
+        if (
+            sql.lstrip().startswith("select")
+            and "from group_members" in sql
+            and "group_members.account_id in (" in sql
+        ):
+            # Parameters include group_id followed by the account_id batch.
+            lookup_batch_sizes.append(len(params) - 1)
+
+    engine = client.app.state.engine
+    event.listen(engine, "before_cursor_execute", _capture_member_lookups)
+    try:
+        res = client.post(
+            f"/scim/v2/{org_id}/Groups",
+            headers=headers,
+            content=json.dumps(
+                {
+                    "displayName": "Chunked Team",
+                    "members": [{"value": uid} for uid in user_ids],
+                }
+            ),
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", _capture_member_lookups)
+    assert res.status_code == 201, res.text
+    assert len(res.json()["members"]) == 7
+    assert lookup_batch_sizes == [3, 3, 1]
+
+
+def test_visible_group_share_check_avoids_n_plus_one(client) -> None:
+    ada = account(client, "ada")
+    bob = account(client, "bob")
+    outsider = account(client, "outsider")
+
+    group_ids: list[str] = []
+    for i in range(8):
+        grp = client.post(
+            "/api/groups",
+            headers=auth(ada),
+            json={"name": f"Share Group {i}", "joinPolicy": "open"},
+        )
+        assert grp.status_code == 201, grp.text
+        group_ids.append(grp.json()["group"]["id"])
+
+    # Bob is only a member of the first group initially, then moved to the 8th group.
+    assert client.post(f"/api/groups/{group_ids[0]}/join", headers=auth(bob)).status_code == 204
+    assert client.post(f"/api/groups/{group_ids[-1]}/join", headers=auth(bob)).status_code == 204
+
+    proj_one = client.post(
+        "/api/projects",
+        headers=auth(ada),
+        json={
+            "filename": "one-group.geolibre.json",
+            "content": json.dumps({"version": "1.0", "title": "One Group", "layers": []}),
+            "visibility": "private",
+            "groupIds": [group_ids[0]],
+        },
+    )
+    assert proj_one.status_code == 201, proj_one.text
+    p1_id = proj_one.json()["project"]["id"]
+
+    proj_many = client.post(
+        "/api/projects",
+        headers=auth(ada),
+        json={
+            "filename": "eight-groups.geolibre.json",
+            "content": json.dumps({"version": "1.0", "title": "Eight Groups", "layers": []}),
+            "visibility": "private",
+            "groupIds": group_ids,
+        },
+    )
+    assert proj_many.status_code == 201, proj_many.text
+    p8_id = proj_many.json()["project"]["id"]
+
+    engine = client.app.state.engine
+
+    with count_queries(engine) as q1_out:
+        assert client.get(f"/api/projects/{p1_id}", headers=auth(outsider)).status_code == 404
+    with count_queries(engine) as q8_out:
+        assert client.get(f"/api/projects/{p8_id}", headers=auth(outsider)).status_code == 404
+    assert len(q8_out) == len(q1_out)
+
+    # Remove bob from group 0 so bob is only in group_ids[-1] when checking p8_id.
+    assert (
+        client.delete(f"/api/groups/{group_ids[0]}/members/bob", headers=auth(ada)).status_code
+        == 204
+    )
+    with count_queries(engine) as q8_member:
+        assert client.get(f"/api/projects/{p8_id}", headers=auth(bob)).status_code == 200
+    # Re-add bob to group 0 to compare with p1_id.
+    assert client.post(f"/api/groups/{group_ids[0]}/join", headers=auth(bob)).status_code == 204
+    with count_queries(engine) as q1_member:
+        assert client.get(f"/api/projects/{p1_id}", headers=auth(bob)).status_code == 200
+    assert len(q8_member) == len(q1_member)

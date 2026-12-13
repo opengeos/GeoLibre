@@ -10,10 +10,13 @@ and connect. TLS still verifies the certificate against the URL's hostname.
 
 from __future__ import annotations
 
+import contextvars
 import ipaddress
 import socket
 import ssl
+import time
 import typing
+from contextlib import contextmanager
 from ipaddress import IPv4Address, IPv4Network, IPv6Address, IPv6Network
 
 import httpcore
@@ -24,6 +27,65 @@ _NAT64 = ipaddress.ip_network("64:ff9b::/96")
 
 Address = IPv4Address | IPv6Address
 Networks = tuple[IPv4Network | IPv6Network, ...]
+
+_outbound_deadline: contextvars.ContextVar[float | None] = contextvars.ContextVar(
+    "_outbound_deadline", default=None
+)
+
+
+@contextmanager
+def outbound_deadline(deadline: float | None):
+    """Scope a monotonic wall-clock deadline to ``GuardedBackend`` socket I/O."""
+    token = _outbound_deadline.set(deadline)
+    try:
+        yield
+    finally:
+        _outbound_deadline.reset(token)
+
+
+def _clamp_timeout(
+    timeout: float | None,
+    timeout_error: type[httpcore.TimeoutException],
+) -> float | None:
+    deadline = _outbound_deadline.get()
+    if deadline is None:
+        return timeout
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise timeout_error("request deadline exceeded")
+    return remaining if timeout is None else min(timeout, remaining)
+
+
+class _DeadlineNetworkStream(httpcore.NetworkStream):
+    """Wrap an ``httpcore.NetworkStream`` so every socket I/O respects ``_outbound_deadline``."""
+
+    def __init__(self, inner: httpcore.NetworkStream):
+        self._inner = inner
+
+    def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+        return self._inner.read(max_bytes, timeout=_clamp_timeout(timeout, httpcore.ReadTimeout))
+
+    def write(self, buffer: bytes, timeout: float | None = None) -> None:
+        self._inner.write(buffer, timeout=_clamp_timeout(timeout, httpcore.WriteTimeout))
+
+    def close(self) -> None:
+        self._inner.close()
+
+    def start_tls(
+        self,
+        ssl_context: ssl.SSLContext,
+        server_hostname: str | None = None,
+        timeout: float | None = None,
+    ) -> httpcore.NetworkStream:
+        tls_stream = self._inner.start_tls(
+            ssl_context,
+            server_hostname=server_hostname,
+            timeout=_clamp_timeout(timeout, httpcore.ConnectTimeout),
+        )
+        return _DeadlineNetworkStream(tls_stream)
+
+    def get_extra_info(self, info: str) -> typing.Any:
+        return self._inner.get_extra_info(info)
 
 
 def _internal(address: Address) -> bool:
@@ -81,15 +143,20 @@ class GuardedBackend(httpcore.NetworkBackend):
         error: httpcore.ConnectError | httpcore.ConnectTimeout | None = None
         for address in permitted:
             try:
-                return self._inner.connect_tcp(
+                effective_timeout = _clamp_timeout(timeout, httpcore.ConnectTimeout)
+                stream = self._inner.connect_tcp(
                     str(address),
                     port,
-                    timeout=timeout,
+                    timeout=effective_timeout,
                     local_address=local_address,
                     socket_options=socket_options,
                 )
+                return _DeadlineNetworkStream(stream)
             except (httpcore.ConnectError, httpcore.ConnectTimeout) as exc:
                 error = exc
+                deadline = _outbound_deadline.get()
+                if deadline is not None and time.monotonic() >= deadline:
+                    raise httpcore.ConnectTimeout("request deadline exceeded") from exc
         assert error is not None
         raise error
 

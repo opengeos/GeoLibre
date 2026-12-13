@@ -32,6 +32,7 @@ AUTH_PATH_RE = re.compile(
 )
 DEFAULT_AUTH_RATE = "30/60"
 DEFAULT_API_RATE = "600/60"
+DEFAULT_MAX_REQUEST_BYTES = 2 * 1024 * 1024
 MAX_TRACKED_CLIENTS = 100_000
 logger = logging.getLogger(__name__)
 
@@ -48,30 +49,53 @@ class RequestBodyTooLarge(HTTPException):
 
 
 class BodySizeLimitMiddleware:
-    """Reject request bodies larger than ``max_bytes``.
+    """Reject request bodies larger than the applicable byte ceiling.
 
     A declared ``Content-Length`` past the limit is refused before any byte is
     read. A body without one (chunked, HTTP/2) is counted as it streams and
     refused as soon as it crosses the limit, so it is never buffered in full.
+
+    When ``path_limits`` is provided, each ``(methods, pattern, limit_bytes)``
+    entry overrides ``max_bytes`` for matching requests after stripping any
+    ASGI ``root_path``.
     """
 
-    def __init__(self, app, max_bytes: int):
+    def __init__(
+        self,
+        app,
+        max_bytes: int,
+        path_limits: tuple[tuple[frozenset[str] | None, re.Pattern[str], int], ...] = (),
+    ):
         self.app = app
         self.max_bytes = max_bytes
+        self.path_limits = path_limits
+
+    def _limit_for(self, scope) -> int:
+        if not self.path_limits:
+            return self.max_bytes
+        method = (scope.get("method") or "").upper()
+        path = scope.get("path", "")
+        root_path = (scope.get("root_path") or "").rstrip("/")
+        if root_path and (path == root_path or path.startswith(root_path + "/")):
+            path = path[len(root_path) :] or "/"
+        for methods, pattern, limit in self.path_limits:
+            if (methods is None or method in methods) and pattern.fullmatch(path):
+                return limit
+        return self.max_bytes
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
+        limit = self._limit_for(scope)
         for name, value in scope.get("headers", ()):
             if name == b"content-length":
-                if value.isdigit() and int(value) > self.max_bytes:
+                if value.isdigit() and int(value) > limit:
                     await _too_large(scope, receive, send)
                     return
                 break
 
         received = 0
-        limit = self.max_bytes
 
         async def limited_receive():
             nonlocal received
