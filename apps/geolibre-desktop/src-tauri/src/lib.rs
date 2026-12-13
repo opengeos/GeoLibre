@@ -74,7 +74,7 @@ mod live_relay {
         const UNAVAILABLE: &str = "Live MCP is only available in GeoLibre Desktop.";
 
         #[tauri::command]
-        pub(crate) fn live_relay_set_access(enabled: bool) -> Result<(), String> {
+        pub(crate) async fn live_relay_set_access(enabled: bool) -> Result<(), String> {
             // Turning it off is a no-op here; the app syncs the (default off)
             // setting at every launch and must not see an error for that.
             if enabled {
@@ -253,6 +253,7 @@ mod postgis_tiles;
 // Android (issue #1667, #3570).
 mod secure_store;
 mod sidecar;
+mod sigv4;
 
 #[cfg(not(any(feature = "mas", target_os = "ios")))]
 use earth_engine_oauth::EarthEngineOAuthState;

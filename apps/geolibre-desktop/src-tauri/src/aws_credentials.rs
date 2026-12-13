@@ -1503,7 +1503,10 @@ pub async fn aws_sso_login_poll(
             .map(format_timestamp),
         refresh_token: token.refresh_token,
     };
-    write_sso_cache(&login.cache_path, &cache)?;
+    let cache_path = login.cache_path;
+    tauri::async_runtime::spawn_blocking(move || write_sso_cache(&cache_path, &cache))
+        .await
+        .map_err(|error| error.to_string())??;
     Ok("complete".to_string())
 }
 

@@ -64,7 +64,7 @@
     "tauri:build:mas": "node scripts/tauri-build.mjs --mas",
     "msix:build": "pwsh -NoProfile -ExecutionPolicy Bypass -File packaging/msix/build-msix.ps1",
     "portable:build": "pwsh -NoProfile -ExecutionPolicy Bypass -File packaging/portable/build-portable.ps1",
-    "lint:syntax": "eslint apps packages workers tests --max-warnings 79",
+    "lint:syntax": "eslint apps packages workers tests --max-warnings 0",
     "lint:typed": "node scripts/lint-typed.mjs --max-warnings 0"
   },
   "dependencies": {

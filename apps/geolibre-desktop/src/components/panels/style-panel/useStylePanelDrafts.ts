@@ -233,6 +233,7 @@ export function useStylePanelDrafts(
     setDraftAdvancedExtrusionEnabled(styleValue(layer.style, "extrusionAdvancedStyleEnabled"));
     setVectorStyleError(null);
     setExtrusionError(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on layer identity and synced style fields so unrelated layer patches do not reset drafts
   }, [
     layer?.beforeId,
     layer?.id,
@@ -393,6 +394,7 @@ export function useStylePanelDrafts(
     return () => {
       cancelled = true;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the specific layer fields that affect vector property value loading
   }, [
     draftLayerId,
     draftVectorStyleMode,
@@ -403,6 +405,7 @@ export function useStylePanelDrafts(
     layer?.style.proportionalSizeEnabled,
     layer?.style.proportionalSizeProperty,
     layer?.type,
+    mapControllerRef,
   ]);
 
   useEffect(() => {
@@ -430,6 +433,7 @@ export function useStylePanelDrafts(
         values,
       ),
     );
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on layer.id, layer.geojson, and layer.metadata.sourceKind rather than the whole layer object
   }, [
     draftVectorStyleClassCount,
     draftVectorStyleClassificationScheme,
