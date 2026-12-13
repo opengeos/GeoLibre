@@ -19,6 +19,7 @@ from geolibre.cli.diff import compare_png_images, encode_png
         math.nextafter(1.0, math.inf),
         -0.01,
         1.01,
+        10**400,
         float("nan"),
         float("inf"),
         float("-inf"),

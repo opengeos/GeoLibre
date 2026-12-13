@@ -57,6 +57,18 @@ class DiffReport:
         return asdict(self)
 
 
+def validate_tolerance(tolerance: object) -> float:
+    """Return a visual-diff tolerance after validating its type and range."""
+    if (
+        isinstance(tolerance, bool)
+        or not isinstance(tolerance, (int, float))
+        or not 0.0 <= tolerance <= 1.0
+        or not math.isfinite(tolerance)
+    ):
+        raise ValueError("tolerance must be a finite number between 0 and 1.")
+    return float(tolerance)
+
+
 def _paeth(a: int, b: int, c: int) -> int:
     p = a + b - c
     pa = abs(p - a)
@@ -169,14 +181,8 @@ def compare_png_images(
     tolerance: float = 0.01,
     channel_threshold: int = 2,
 ) -> VisualDiffResult:
-    """Compare two PNG images pixel-by-pixel and optionally emit a highlighted diff PNG."""
-    if (
-        isinstance(tolerance, bool)
-        or not isinstance(tolerance, (int, float))
-        or not math.isfinite(tolerance)
-        or not 0.0 <= float(tolerance) <= 1.0
-    ):
-        raise ValueError("tolerance must be a finite number between 0 and 1.")
+    """Compare PNGs and optionally emit a diff; raise ValueError for invalid tolerance."""
+    tolerance = validate_tolerance(tolerance)
     w1, h1, rgba1 = decode_png(before_path.read_bytes())
     w2, h2, rgba2 = decode_png(after_path.read_bytes())
     if (w1, h1) != (w2, h2):
