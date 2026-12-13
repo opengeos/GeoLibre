@@ -55,9 +55,10 @@ export interface DocSyncHost {
   /**
    * Put the document's project into the store. `initial` is true for the
    * first apply after joining, when the store holds the participant's own
-   * project rather than the session's.
+   * project rather than the session's. `localHistoryOnly` is true when the
+   * apply reflects only local undo/redo steps with no intervening remote edits.
    */
-  applyProject: (project: GeoLibreProject, initial: boolean) => void;
+  applyProject: (project: GeoLibreProject, initial: boolean, localHistoryOnly?: boolean) => void;
   /** The participant's current project, to seed an empty session document. */
   seedProject: () => Promise<GeoLibreProject | null>;
   canEdit: () => boolean;
@@ -82,6 +83,7 @@ export class CollabDocSync {
   private paused = false;
   private destroyed = false;
   private applyTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingRemoteApply = false;
   private chunkCounter = 0;
   /** When the last update went out; a refusal right after it may concern it. */
   private lastSentAt = -Infinity;
@@ -287,6 +289,7 @@ export class CollabDocSync {
       this.host.onHistoryChange?.();
       return;
     }
+    this.pendingRemoteApply = true;
     this.applyNow();
     this.host.onHistoryChange?.();
   }
@@ -307,7 +310,9 @@ export class CollabDocSync {
       return;
     }
     this.initialApplied = true;
-    this.host.applyProject(this.read(), initial);
+    const localHistoryOnly = !initial && !this.pendingRemoteApply;
+    this.pendingRemoteApply = false;
+    this.host.applyProject(this.read(), initial, localHistoryOnly);
   }
 
   private applyRemoteUpdate(frame: {
@@ -322,7 +327,10 @@ export class CollabDocSync {
         this.resync();
         return;
       }
-      if (this.synced) this.scheduleApply();
+      if (this.synced) {
+        this.pendingRemoteApply = true;
+        this.scheduleApply();
+      }
     } else if (result.status === "error") {
       this.resync();
     }

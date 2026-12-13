@@ -600,11 +600,13 @@ function applySymbolStackLayers(ctx: VectorRenderContext): void {
           patId,
         );
       if (patMatch) {
+        const lowerHex = patMatch[2].toLowerCase();
         prepareFillPattern({
           ...layer.style,
           fillPattern: patMatch[1] as "hatch" | "cross-hatch" | "horizontal" | "vertical" | "dots",
-          fillPatternColor: `#${patMatch[2]}`,
+          fillPatternColor: `#${lowerHex}`,
         });
+        pass.paint["fill-pattern"] = `geolibre-pattern-${patMatch[1]}-${lowerHex}`;
       } else {
         prepareFillPattern(layer.style);
       }
@@ -629,30 +631,36 @@ function applySymbolStackLayers(ctx: VectorRenderContext): void {
       ]),
       layout: { visibility },
     };
-    if (pass.type === "fill") {
-      ensureLayer(
-        map,
-        pass.id,
-        {
-          ...common,
-          type: "fill",
-          paint: scaledPaint as maplibregl.FillLayerSpecification["paint"],
-        },
-        beforeId,
-      );
-    } else {
-      ensureLayer(
-        map,
-        pass.id,
-        {
-          ...common,
-          type: "line",
-          paint: scaledPaint as maplibregl.LineLayerSpecification["paint"],
-        },
-        beforeId,
-      );
+    try {
+      if (pass.type === "fill") {
+        ensureLayer(
+          map,
+          pass.id,
+          {
+            ...common,
+            type: "fill",
+            paint: scaledPaint as maplibregl.FillLayerSpecification["paint"],
+          },
+          beforeId,
+        );
+      } else {
+        ensureLayer(
+          map,
+          pass.id,
+          {
+            ...common,
+            type: "line",
+            paint: scaledPaint as maplibregl.LineLayerSpecification["paint"],
+          },
+          beforeId,
+        );
+      }
+      activeIds.add(pass.id);
+    } catch {
+      // Skip malformed symbol-stack pass from a hand-edited project so sync
+      // continues cleanly for the rest of the map.
+      removeIfExists(map, pass.id);
     }
-    activeIds.add(pass.id);
   }
   setRegisteredSymbolStackIds(map, layer.id, activeIds);
 }

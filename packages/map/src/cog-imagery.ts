@@ -302,7 +302,7 @@ function commonZeroAnchoredScale(
       return null;
     }
     const candidate = stat.max ?? stat.percentile_98;
-    if (typeof candidate !== "number" || !Number.isFinite(candidate) || candidate <= 0) {
+    if (typeof candidate !== "number" || !Number.isFinite(candidate) || candidate < 0) {
       return null;
     }
     if (candidate > maxVal) {

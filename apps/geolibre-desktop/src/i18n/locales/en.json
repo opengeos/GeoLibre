@@ -11837,6 +11837,7 @@
       "generateOdArcs": "Generate OD flow arcs layer",
       "odNoValidFlows": "No valid origin-destination coordinate pairs found.",
       "odFlowsCreated": "Added OD flow layer with {{count}} arcs.",
+      "odFlowsLayerName": "{{name}} (OD Flows)",
       "applyAction": "Apply",
       "palettes": {
         "stevensPinkBlue": "Stevens Pink / Blue",
@@ -14473,6 +14474,9 @@
     "flyToMatch": "Fly to matched feature",
     "fewShotSummary": "Classified: {{pos}} positive, {{neg}} negative",
     "multiClassSummary": "Classified {{count}} features (avg confidence {{confidence}}%)",
-    "layerAdded": "Added {{count}} features to the map."
+    "layerAdded": "Added {{count}} features to the map.",
+    "similarLayerName": "{{name}} (Similar)",
+    "fewShotLayerName": "{{name}} (Few-Shot)",
+    "classifiedLayerName": "{{name}} (Classified)"
   }
 }

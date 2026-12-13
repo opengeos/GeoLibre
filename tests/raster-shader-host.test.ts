@@ -501,6 +501,19 @@ describe("RasterShaderRuntimeHost", () => {
     );
     // Unparseable band-math persisted specs are rejected at load time
     assert.equal(isValidPersistedShaderSpec({ mode: "band-math", expression: "eval(b1)" }), false);
+    // Zero-valued band alongside a positive band uses the positive aggregate scale
+    const zeroBandRes = await renderCogTileWithShader(
+      mockSource,
+      0,
+      0,
+      0,
+      { bidx: [1, 2, 3] },
+      { mode: "band-math", expression: "b4 - b3", min: -1000, max: 1000 },
+      1,
+      cpuHost,
+      { b3: { min: 0, max: 0 }, b4: { min: 0, max: 1000 } },
+    );
+    assert.ok(zeroBandRes);
     cpuHost.dispose();
   });
 

@@ -213,7 +213,7 @@ const INTERACTIVE_VIEWER_RUNTIME_JS = `(function(){
     var n = Math.PI - 2 * Math.PI * cy;
     viewState.centerLat = (180 / Math.PI) * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
     var span = Math.max(initialBounds.maxX - initialBounds.minX, initialBounds.maxY - initialBounds.minY, 1e-4);
-    viewState.zoom = Math.max(1, Math.min(16, Math.log2(0.75 / span)));
+    viewState.zoom = Math.max(1, Math.min(16, Math.log2(1.5 / span)));
     render();
   };
 
@@ -712,7 +712,7 @@ export function listOfflineUnsupportedLayers(
   project: GeoLibreProject,
 ): Array<{ id: string; name: string; type: string }> {
   return project.layers
-    .filter((l) => l.type !== "geojson" && !l.geojson)
+    .filter((l) => !l.geojson || !Array.isArray(l.geojson.features))
     .map((l, idx) => ({ id: l.id || `layer-${idx}`, name: l.name, type: l.type }));
 }
 
@@ -801,7 +801,7 @@ function renderStaticVectorSvgContent(project: GeoLibreProject): string {
     centerLat = (minLat + maxLat) / 2;
     const dx = Math.max(0.0005, mercX(maxLng) - mercX(minLng));
     const dy = Math.max(0.0005, mercY(minLat) - mercY(maxLat));
-    const fitScale = Math.min(0.8 / dx, 0.8 / dy);
+    const fitScale = Math.min(1.6 / dx, 1.6 / dy);
     zoom = Math.max(1, Math.min(16, Math.log2(fitScale)));
   }
   const scale = Math.pow(2, zoom) * Math.min(w, h) * 0.5;

@@ -273,7 +273,10 @@ export function EmbeddingAnalyticsDialog({ mapControllerRef }: EmbeddingAnalytic
   const addOutputToMap = () => {
     if (!activeLayer) return;
     if (simResult && simResult.outputLayer.features.length > 0) {
-      const id = addGeoJsonLayer(`${activeLayer.name} (Similar)`, simResult.outputLayer);
+      const id = addGeoJsonLayer(
+        t("embeddingAnalytics.similarLayerName", { name: activeLayer.name }),
+        simResult.outputLayer,
+      );
       setLayerStyle(id, {
         vectorStyleMode: "expression",
         vectorStyleExpression: JSON.stringify([
@@ -293,7 +296,10 @@ export function EmbeddingAnalyticsDialog({ mapControllerRef }: EmbeddingAnalytic
         t("embeddingAnalytics.layerAdded", { count: simResult.outputLayer.features.length }),
       );
     } else if (fewShotResult && fewShotResult.outputLayer.features.length > 0) {
-      const id = addGeoJsonLayer(`${activeLayer.name} (Few-Shot)`, fewShotResult.outputLayer);
+      const id = addGeoJsonLayer(
+        t("embeddingAnalytics.fewShotLayerName", { name: activeLayer.name }),
+        fewShotResult.outputLayer,
+      );
       setLayerStyle(id, {
         vectorStyleMode: "expression",
         vectorStyleExpression: JSON.stringify([
@@ -311,7 +317,10 @@ export function EmbeddingAnalyticsDialog({ mapControllerRef }: EmbeddingAnalytic
         t("embeddingAnalytics.layerAdded", { count: fewShotResult.outputLayer.features.length }),
       );
     } else if (multiResult && multiResult.outputLayer.features.length > 0) {
-      const id = addGeoJsonLayer(`${activeLayer.name} (Classified)`, multiResult.outputLayer);
+      const id = addGeoJsonLayer(
+        t("embeddingAnalytics.classifiedLayerName", { name: activeLayer.name }),
+        multiResult.outputLayer,
+      );
       const labels = Object.keys(multiResult.classCounts);
       const matchExpr: unknown[] = ["match", ["get", "predicted_class"]];
       labels.forEach((lbl, idx) => {

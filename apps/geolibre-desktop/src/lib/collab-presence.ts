@@ -141,9 +141,11 @@ function geojsonDiffers(
   const fa = a.features;
   const fb = b.features;
   if (fa.length !== fb.length) return true;
-  // Fast native JSON.stringify comparison avoids JS-level recursive key sorting
-  // across large FeatureCollections on every inbound snapshot.
-  return JSON.stringify(fa) !== JSON.stringify(fb);
+  // Fast native JSON.stringify short-circuit avoids JS-level recursive key
+  // sorting when unchanged features share identical key order; fall back to
+  // canonicalJson only when strings differ so reordered keys still compare equal.
+  if (JSON.stringify(fa) === JSON.stringify(fb)) return false;
+  return canonicalJson(fa) !== canonicalJson(fb);
 }
 
 /**

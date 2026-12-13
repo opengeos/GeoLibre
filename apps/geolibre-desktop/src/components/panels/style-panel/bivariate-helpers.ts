@@ -269,7 +269,7 @@ export function compileLayerSymbolStackPreset(
         { kind: "fill", color: accentColor, opacity: 0.55 },
         {
           kind: "hatch",
-          patternId: `geolibre-pattern-hatch-${accentColor.replace("#", "")}`,
+          patternId: `geolibre-pattern-hatch-${accentColor.replace("#", "").toLowerCase()}`,
           opacity: 0.65,
         },
       ];

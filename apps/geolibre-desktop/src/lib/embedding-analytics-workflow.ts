@@ -115,8 +115,9 @@ export function detectEmbeddingSources(
 ): DetectedEmbeddingSources {
   const arrayFields = new Set<string>();
   const numericFields = new Set<string>();
-  const labelFields = new Set<string>();
+  const labelDistinctValues = new Map<string, Set<string>>();
   const limit = Math.min(features.length, 300);
+  const MAX_LABEL_CARDINALITY = 32;
 
   for (let i = 0; i < limit; i++) {
     const props = features[i].properties;
@@ -128,19 +129,38 @@ export function detectEmbeddingSources(
       }
       if (typeof value === "number" && Number.isFinite(value)) {
         numericFields.add(key);
-        labelFields.add(key);
+        // Allow low-cardinality integer class codes (e.g. landcover 1, 2, 3)
+        // as categorical labels while excluding continuous floating-point fields.
+        if (Number.isInteger(value)) {
+          let vals = labelDistinctValues.get(key);
+          if (!vals) {
+            vals = new Set<string>();
+            labelDistinctValues.set(key, vals);
+          }
+          if (vals.size <= MAX_LABEL_CARDINALITY) vals.add(String(value));
+        }
         continue;
       }
       if (typeof value === "string" && value.trim() !== "") {
-        labelFields.add(key);
+        let vals = labelDistinctValues.get(key);
+        if (!vals) {
+          vals = new Set<string>();
+          labelDistinctValues.set(key, vals);
+        }
+        if (vals.size <= MAX_LABEL_CARDINALITY) vals.add(value.trim());
       }
     }
   }
 
+  const labelFields = [...labelDistinctValues.entries()]
+    .filter(([, vals]) => vals.size >= 1 && vals.size <= MAX_LABEL_CARDINALITY)
+    .map(([key]) => key)
+    .sort();
+
   return {
     arrayFields: [...arrayFields].sort(),
     numericFields: [...numericFields].sort(),
-    labelFields: [...labelFields].sort(),
+    labelFields,
   };
 }
 

@@ -153,7 +153,6 @@ export function useCollaboration(
   const collaborationActive = useAppStore((state) => state.collaboration.isActive);
   const primaryRenderer = useAppStore((state) => state.primaryRenderer);
   const [lastPeerDiff, setLastPeerDiff] = useState<ProjectPeerDiff | null>(null);
-  const suppressPeerDiffRef = useRef(false);
   const clearPeerDiff = useCallback(() => setLastPeerDiff(null), []);
 
   useEffect(
@@ -290,14 +289,14 @@ export function useCollaboration(
       send: (message) => connRef.current?.send(message) ?? false,
       sendBinary: (data) => connRef.current?.sendBinary(data) ?? false,
       useBinary: () => crdtBinaryActiveRef.current,
-      applyProject: (project, initial) => {
+      applyProject: (project, initial, localHistoryOnly) => {
         if (docSyncRef.current !== docSync) return;
         try {
           assertImportedDocumentCopiesAvailable(
             project.layers,
             useAppStore.getState().nativeDocumentCopyError,
           );
-          applyRemoteSnapshot(project, initial);
+          applyRemoteSnapshot(project, initial, localHistoryOnly);
         } catch (error) {
           failSession(error);
         }
@@ -335,16 +334,24 @@ export function useCollaboration(
     }, 200);
   };
 
-  const applyRemoteSnapshot = (project: GeoLibreProject, initial: boolean): void => {
+  const applyRemoteSnapshot = (
+    project: GeoLibreProject,
+    initial: boolean,
+    localHistoryOnly = false,
+  ): void => {
     applyingRemoteRef.current = true;
     try {
-      writeRemoteSnapshot(project, initial);
+      writeRemoteSnapshot(project, initial, localHistoryOnly);
     } finally {
       applyingRemoteRef.current = false;
     }
   };
 
-  const writeRemoteSnapshot = (project: GeoLibreProject, initial: boolean): void => {
+  const writeRemoteSnapshot = (
+    project: GeoLibreProject,
+    initial: boolean,
+    localHistoryOnly = false,
+  ): void => {
     const state = useAppStore.getState();
     const localView = mapControllerRef.current?.readView() ?? state.mapView;
     const merged = mergeInboundCollaborationProject(project, localView, state.projectPlugins);
@@ -360,7 +367,7 @@ export function useCollaboration(
         trustBasemap: true,
       });
     } else {
-      if (baseProjectRef.current && !suppressPeerDiffRef.current) {
+      if (baseProjectRef.current && !localHistoryOnly) {
         const peerDiff = computeProjectPeerDiff(baseProjectRef.current, merged);
         if (peerDiff.hasChanges) setLastPeerDiff(peerDiff);
       }
@@ -437,22 +444,8 @@ export function useCollaboration(
           // edits too, so undo/redo go to this participant's CRDT history.
           delegateInstalledRef.current = true;
           setHistoryDelegate({
-            undo: () => {
-              suppressPeerDiffRef.current = true;
-              try {
-                return docSync.undo();
-              } finally {
-                suppressPeerDiffRef.current = false;
-              }
-            },
-            redo: () => {
-              suppressPeerDiffRef.current = true;
-              try {
-                return docSync.redo();
-              } finally {
-                suppressPeerDiffRef.current = false;
-              }
-            },
+            undo: () => docSync.undo(),
+            redo: () => docSync.redo(),
             canUndo: () => docSync.canUndo(),
             canRedo: () => docSync.canRedo(),
           });

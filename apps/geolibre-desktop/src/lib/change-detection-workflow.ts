@@ -322,11 +322,14 @@ export function rasterizeFeatureFieldToGrid(
         writeCell(row * width + col, val, seenByFeature);
       }
     }
-    // Fallback for sub-cell polygon parts smaller than one grid pixel: stamp part bbox center cell.
+    // Fallback for sub-cell or thin concave polygon parts whose interior misses
+    // all cell centers: stamp the cell containing an actual exterior vertex so
+    // the fallback cell is guaranteed to intersect the polygon part.
     if (!matchedAny) {
-      const midCol = Math.floor((minCol + maxCol) / 2);
-      const midRow = Math.floor((minRow + maxRow) / 2);
-      writeCell(midRow * width + midCol, val, seenByFeature);
+      const anchor = rings[0]?.[0];
+      if (anchor && Number.isFinite(anchor[0]) && Number.isFinite(anchor[1])) {
+        writeCell(clampRow(anchor[1]) * width + clampCol(anchor[0]), val, seenByFeature);
+      }
     }
   };
 
