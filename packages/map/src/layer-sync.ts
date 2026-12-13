@@ -43,6 +43,8 @@ import {
   forgetSourceReloadRevision,
   getExternalNativeLayerIds,
   getExternalSourceIds,
+  getRegisteredSymbolStackIds,
+  setRegisteredSymbolStackIds,
 } from "./layer-sync-common";
 import {
   isVectorControlLayer,
@@ -187,6 +189,13 @@ export function removeLayerFromMap(
   forgetSourceReloadRevision(map, layerId);
   // Ownership is recorded per map, so this is safe (and needed) even when the caller has no layer.
   removeStalePMTilesLineDecorations(map, layerId);
+  const trackedStackIds = getRegisteredSymbolStackIds(map, layerId);
+  if (trackedStackIds) {
+    for (const id of trackedStackIds) {
+      if (map.getLayer(id)) map.removeLayer(id);
+    }
+    setRegisteredSymbolStackIds(map, layerId, new Set());
+  }
   for (const id of [
     ...getExternalNativeLayerIds(layer),
     ...getExternalNativeLayerIds(layer).map(externalExtrusionLayerId),

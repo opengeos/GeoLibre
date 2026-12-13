@@ -18,6 +18,7 @@ import {
   heatmapRampColors,
   isHexColor,
   proportionalSizeRange,
+  renderBivariateLegendSvg,
   styleValue,
   type GeoLibreLayer,
   type LayerStyle,
@@ -108,6 +109,8 @@ export interface AutoLegendEntry {
   classification?: AutoLegendClassification;
   rows: AutoLegendRow[];
   gradient: AutoLegendGradient | null;
+  /** Rendered 2D bivariate SVG legend markup when the layer uses bivariate choropleth styling. */
+  bivariateLegendSvg?: string;
   /** Compound opacity applied to this entry's swatches. */
   opacity: number;
   /** Entry comes from {@link LegendConfig.customEntries}. */
@@ -296,6 +299,7 @@ function expressionProperty(expression: unknown): string | undefined {
 
 type ExpressionParts = {
   rows: RawRow[];
+  supplementalRows?: RawRow[];
   gradient: AutoLegendGradient | null;
   fieldLabel?: string;
 };
@@ -687,6 +691,7 @@ function vectorParts(
   geometryGeneratorLabels: Partial<GeometryGeneratorLegendLabels> | undefined,
 ): {
   rows: RawRow[];
+  supplementalRows?: RawRow[];
   gradient: AutoLegendGradient | null;
   headerSwatch: { color: string; marker?: LegendMarker } | null;
   fieldLabel?: string;
@@ -803,22 +808,23 @@ function vectorParts(
   if (mode === "expression") {
     const parts = expressionLegendParts(styleValue(style, "vectorStyleExpression"), shape, locale);
     if (parts) {
+      const supplementalRows: RawRow[] = [
+        ...(sizeRange
+          ? proportionalSizeRows(
+              sizeRange,
+              sizeRampColor(parts.rows, style),
+              shape,
+              locale,
+              sizeRange.property === parts.fieldLabel ? undefined : sizeRange.property,
+              sizeMarker,
+            )
+          : []),
+        ...diagrams,
+        ...generatorRows,
+      ];
       return {
-        rows: [
-          ...parts.rows,
-          ...(sizeRange
-            ? proportionalSizeRows(
-                sizeRange,
-                sizeRampColor(parts.rows, style),
-                shape,
-                locale,
-                sizeRange.property === parts.fieldLabel ? undefined : sizeRange.property,
-                sizeMarker,
-              )
-            : []),
-          ...diagrams,
-          ...generatorRows,
-        ],
+        rows: [...parts.rows, ...supplementalRows],
+        supplementalRows,
         gradient: parts.gradient,
         headerSwatch: null,
         fieldLabel: parts.fieldLabel,
@@ -843,8 +849,10 @@ function vectorParts(
     ? { color: marker.color, marker: marker.marker }
     : { color: styleValue(style, "fillColor") || NEUTRAL };
   const fieldLabel = sizeRange ? sizeRange.property : undefined;
+  const supplementalRows = [...sizeRows, ...diagrams, ...generatorRows];
   return {
-    rows: [...sizeRows, ...diagrams, ...generatorRows],
+    rows: supplementalRows,
+    supplementalRows,
     gradient: null,
     headerSwatch,
     fieldLabel,
@@ -920,6 +928,7 @@ export function buildAutoLegend(
     let headerSwatch: { color: string; marker?: LegendMarker } | null = null;
     let fieldLabel: string | undefined;
     let classification: AutoLegendClassification | undefined;
+    let bivariateLegendSvg: string | undefined;
     let defaultName = layer.name;
 
     if (custom) {
@@ -931,12 +940,66 @@ export function buildAutoLegend(
       gradient = parts.gradient;
       fieldLabel = parts.fieldLabel;
     } else {
+      const rawBiv = layer.metadata?.bivariateChoropleth as
+        | {
+            matrix?: unknown;
+            xLabel?: unknown;
+            yLabel?: unknown;
+            xField?: unknown;
+            yField?: unknown;
+            expression?: unknown;
+          }
+        | undefined;
+      const validMatrix =
+        rawBiv &&
+        Array.isArray(rawBiv.matrix) &&
+        (rawBiv.matrix.length === 3 || rawBiv.matrix.length === 4) &&
+        rawBiv.matrix.every(
+          (row): row is readonly string[] =>
+            Array.isArray(row) &&
+            row.length === (rawBiv.matrix as unknown[]).length &&
+            row.every((cell) => typeof cell === "string" && cell.trim().length > 0),
+        )
+          ? (rawBiv.matrix as readonly (readonly string[])[])
+          : null;
+      const currentExpr = styleValue(layer.style, "vectorStyleExpression");
+      const expressionMatches =
+        !rawBiv || typeof rawBiv.expression !== "string" || rawBiv.expression === currentExpr;
+      const isHeatmap =
+        shape === "circle" && styleValue(layer.style, "pointRenderer") === "heatmap";
       const parts = vectorParts(layer, shape, locale, options.geometryGeneratorLabels);
-      rows = parts.rows;
-      gradient = parts.gradient;
-      headerSwatch = parts.headerSwatch;
-      fieldLabel = parts.fieldLabel;
-      classification = parts.classification;
+      if (
+        !isHeatmap &&
+        styleValue(layer.style, "vectorStyleMode") === "expression" &&
+        validMatrix &&
+        expressionMatches
+      ) {
+        // Replace only color-class rows with the bivariate matrix while keeping
+        // all proportional-size, diagram, and geometry-generator rows intact.
+        rows = parts.supplementalRows ?? [];
+        gradient = null;
+        headerSwatch = null;
+        const xLabel =
+          (typeof rawBiv?.xLabel === "string" && rawBiv.xLabel) ||
+          (typeof rawBiv?.xField === "string" && rawBiv.xField) ||
+          "X";
+        const yLabel =
+          (typeof rawBiv?.yLabel === "string" && rawBiv.yLabel) ||
+          (typeof rawBiv?.yField === "string" && rawBiv.yField) ||
+          "Y";
+        fieldLabel = `${xLabel} × ${yLabel}`;
+        bivariateLegendSvg = renderBivariateLegendSvg(validMatrix, {
+          xLabel,
+          yLabel,
+          cellSize: validMatrix.length >= 4 ? 18 : 22,
+        });
+      } else {
+        rows = parts.rows;
+        gradient = parts.gradient;
+        headerSwatch = parts.headerSwatch;
+        fieldLabel = parts.fieldLabel;
+        classification = parts.classification;
+      }
     }
 
     entries.push(
@@ -946,6 +1009,7 @@ export function buildAutoLegend(
         standalone: false,
         opacity: custom ? 1 : entryOpacity(layer),
         classification,
+        bivariateLegendSvg,
       }),
     );
   }
@@ -991,6 +1055,7 @@ function finishEntry(
     standalone: boolean;
     opacity: number;
     classification?: AutoLegendClassification;
+    bivariateLegendSvg?: string;
   },
 ): AutoLegendEntry {
   const { config } = context;
@@ -1003,6 +1068,7 @@ function finishEntry(
     headerSwatch,
     ...(fieldLabel ? { fieldLabel } : {}),
     ...(context.classification ? { classification: context.classification } : {}),
+    ...(context.bivariateLegendSvg ? { bivariateLegendSvg: context.bivariateLegendSvg } : {}),
     rows: rows.map((row, index) => {
       const key = legendRowKey(id, index);
       const override = config.overrides[key];
@@ -1095,6 +1161,7 @@ export function serializeLegend(entries: AutoLegendEntry[], title: string): stri
               },
             }
           : {}),
+        ...(entry.bivariateLegendSvg ? { bivariateLegendSvg: entry.bivariateLegendSvg } : {}),
       })),
   };
   return JSON.stringify(payload, null, 2);

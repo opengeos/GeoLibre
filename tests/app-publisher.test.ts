@@ -123,4 +123,96 @@ describe("app-publisher", () => {
     assert.doesNotMatch(html, /super-secret-custom-pelias-key/);
     assert.doesNotMatch(html, /top-secret-token/);
   });
+
+  it("emits a real interactive offline HTML map viewer with pan/zoom, layer toggles, quick filter, legend, and XSS escaping when shareUrl is omitted", () => {
+    const spec = buildPublishedAppSpec(
+      stubProject({
+        layers: [
+          {
+            id: "layer-xss",
+            name: "Parks </script><img src=x onerror=alert(1)>",
+            type: "geojson",
+            visible: true,
+            opacity: 0.8,
+            order: 0,
+            style: { fillColor: "#10b981", strokeColor: "#064e3b" },
+            metadata: {},
+            source: {},
+            geojson: {
+              type: "FeatureCollection",
+              features: [
+                {
+                  type: "Feature",
+                  id: "f1",
+                  geometry: { type: "Point", coordinates: [-122.4, 37.8] },
+                  properties: { name: "<script>evil()</script>", area: 42 },
+                },
+              ],
+            },
+          } as unknown as GeoLibreProject["layers"][number],
+        ],
+      }),
+      {
+        title: "Offline Parks Explorer",
+        subtitle: "Works without CDN or network",
+        layout: "sidebar",
+        allowLayerToggle: true,
+        showLegend: true,
+        allowExport: true,
+      },
+    );
+
+    const html = buildStandaloneAppHtml(spec);
+    assert.match(html, /<svg id="geolibre-map-svg"/);
+    assert.match(html, /id="gl-zoom-in"/);
+    assert.match(html, /id="gl-zoom-out"/);
+    assert.match(html, /id="gl-zoom-reset"/);
+    assert.match(html, /id="gl-quick-filter"/);
+    assert.match(html, /id="gl-export-json"/);
+    assert.match(html, /data-gl-layer-toggle="layer-xss"/);
+    assert.match(html, /id="geolibre-feature-popup"/);
+    assert.match(html, /geolibre-app-spec/);
+    assert.match(html, /document\.createElementNS/);
+    assert.match(html, /matchesParams/);
+    assert.match(html, /scheduleRender/);
+    // Static SVG geometry is pre-rendered inside #geolibre-map-svg for CSP-safe iframe preview
+    assert.match(html, /data-static-layer="layer-xss"/);
+
+    // Layer toggles remain rendered when allowLayerToggle=true and showLegend=false
+    const togglesOnlyHtml = buildStandaloneAppHtml(
+      buildPublishedAppSpec(spec.projectSnapshot, {
+        allowLayerToggle: true,
+        showLegend: false,
+      }),
+    );
+    assert.match(togglesOnlyHtml, /data-gl-layer-toggle="layer-xss"/);
+    assert.doesNotMatch(togglesOnlyHtml, /class="gl-legend"/);
+
+    // Credentialed shareUrl must be rejected so userinfo never leaks into published HTML
+    const credSpec = buildPublishedAppSpec(stubProject(), {
+      shareUrl: "https://alice:s3cret@share.geolibre.app/p/abc",
+    });
+    const credHtml = buildStandaloneAppHtml(credSpec);
+    assert.doesNotMatch(credHtml, /alice:s3cret/);
+    assert.doesNotMatch(credHtml, /<iframe/);
+    assert.match(html, /Math\.hypot/);
+    assert.match(html, /data-param-id/);
+    // No unescaped XSS payloads anywhere in markup or JSON script
+    assert.doesNotMatch(html, /<img src=x onerror=alert\(1\)>/);
+    assert.doesNotMatch(html, /<script>evil\(\)<\/script>/);
+    assert.doesNotMatch(html, /innerHTML/);
+  });
+
+  it("embeds iframe and omits offline viewer script when a valid https shareUrl is provided", () => {
+    const spec = buildPublishedAppSpec(stubProject(), {
+      title: "Hosted Map",
+      shareUrl: "https://share.geolibre.app/alice/wildfire",
+    });
+    const html = buildStandaloneAppHtml(spec);
+    assert.match(
+      html,
+      /<iframe class="gl-map-frame" src="https:\/\/share\.geolibre\.app\/alice\/wildfire"/,
+    );
+    assert.doesNotMatch(html, /id="geolibre-map-svg"/);
+  });
 });

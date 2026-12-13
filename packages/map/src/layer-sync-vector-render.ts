@@ -85,7 +85,9 @@ import {
   removeSourceIfExists,
   textFontForMapStyle,
   ensureLayer,
+  getRegisteredSymbolStackIds,
   removeIfExists,
+  setRegisteredSymbolStackIds,
   rememberGeoJsonSourceClusterState,
   forgetGeoJsonSourceClusterState,
   geojsonSourceClusterState,
@@ -313,6 +315,7 @@ function applyVectorDataRenderLayers(
 
   applyPolygonRenderLayers(ctx, fillPatternId);
   applyLineRenderLayer(ctx);
+  applySymbolStackLayers(ctx);
   applyLineDecorationLayer(ctx);
   applyPointRenderLayers(ctx, markerImage, kmlIconImage);
   applyTextMarkerLayer(ctx);
@@ -540,6 +543,129 @@ function applyLineRenderLayer(ctx: VectorRenderContext): void {
 }
 
 /**
+ * Render compiled multi-pass cartographic symbol stacks persisted on
+ * `layer.metadata.symbolStack` (e.g. outer glow, casing, stroke, fill passes
+ * produced by `@geolibre/core`'s `compileSymbolStack`), and remove stale pass
+ * layers when cleared or changed.
+ */
+function applySymbolStackLayers(ctx: VectorRenderContext): void {
+  const { map, layer, sourceSpec, beforeId, visibility, opacity } = ctx;
+  const rawStack = layer.metadata?.symbolStack;
+  const previouslyRegistered = getRegisteredSymbolStackIds(map, layer.id);
+  if (!Array.isArray(rawStack) && (!previouslyRegistered || previouslyRegistered.size === 0)) {
+    return;
+  }
+
+  const prefix = `${layer.id}__stack_`;
+  const passes = Array.isArray(rawStack)
+    ? (
+        rawStack as Array<{
+          id?: unknown;
+          type?: unknown;
+          paint?: Record<string, unknown>;
+        }>
+      ).filter(
+        (p): p is { id: string; type: "fill" | "line"; paint: Record<string, unknown> } =>
+          typeof p?.id === "string" &&
+          p.id.startsWith(prefix) &&
+          (p.type === "fill" || p.type === "line") &&
+          Boolean(p.paint && typeof p.paint === "object"),
+      )
+    : [];
+
+  if (layer.style.extrusionEnabled || passes.length === 0) {
+    if (previouslyRegistered) {
+      for (const id of previouslyRegistered) removeIfExists(map, id);
+      setRegisteredSymbolStackIds(map, layer.id, new Set());
+    }
+    return;
+  }
+
+  const desiredIds = new Set(passes.map((p) => p.id));
+  if (previouslyRegistered) {
+    for (const id of previouslyRegistered) {
+      if (!desiredIds.has(id)) removeIfExists(map, id);
+    }
+  }
+
+  const activeIds = new Set<string>();
+  for (const pass of passes) {
+    const scaledPaint: Record<string, unknown> = { ...pass.paint };
+    // Ensure lazy styleimagemissing generation is wired and register the pass's
+    // own hatch factory even after reload when layer.style.fillPattern is none.
+    if (pass.type === "fill" && typeof scaledPaint["fill-pattern"] === "string") {
+      ensureGeneratedImageHandler(map);
+      const patId = scaledPaint["fill-pattern"];
+      const patMatch =
+        /^geolibre-pattern-(hatch|cross-hatch|horizontal|vertical|dots)-([0-9a-fA-F]{3,8})$/.exec(
+          patId,
+        );
+      if (patMatch) {
+        const lowerHex = patMatch[2].toLowerCase();
+        prepareFillPattern({
+          ...layer.style,
+          fillPattern: patMatch[1] as "hatch" | "cross-hatch" | "horizontal" | "vertical" | "dots",
+          fillPatternColor: `#${lowerHex}`,
+        });
+        scaledPaint["fill-pattern"] = `geolibre-pattern-${patMatch[1]}-${lowerHex}`;
+      } else {
+        prepareFillPattern(layer.style);
+      }
+    }
+    const opKey = pass.type === "fill" ? "fill-opacity" : "line-opacity";
+    if (typeof scaledPaint[opKey] === "number") {
+      scaledPaint[opKey] = Math.max(0, Math.min(1, scaledPaint[opKey] * opacity));
+    }
+    const common = {
+      id: pass.id,
+      ...sourceSpec,
+      ...styleLayerZoomRange(layer.style),
+      filter: withFeatureFilters(layer, [
+        "match",
+        ["geometry-type"],
+        pass.type === "fill"
+          ? ["Polygon", "MultiPolygon"]
+          : ["LineString", "MultiLineString", "Polygon", "MultiPolygon"],
+        true,
+        false,
+      ]),
+      layout: { visibility },
+    };
+    try {
+      if (pass.type === "fill") {
+        ensureLayer(
+          map,
+          pass.id,
+          {
+            ...common,
+            type: "fill",
+            paint: scaledPaint as maplibregl.FillLayerSpecification["paint"],
+          },
+          beforeId,
+        );
+      } else {
+        ensureLayer(
+          map,
+          pass.id,
+          {
+            ...common,
+            type: "line",
+            paint: scaledPaint as maplibregl.LineLayerSpecification["paint"],
+          },
+          beforeId,
+        );
+      }
+      activeIds.add(pass.id);
+    } catch {
+      // Skip malformed symbol-stack pass from a hand-edited project so sync
+      // continues cleanly for the rest of the map.
+      removeIfExists(map, pass.id);
+    }
+  }
+  setRegisteredSymbolStackIds(map, layer.id, activeIds);
+}
+
+/**
  * Line decorations (QGIS marker-line / arrow lines): a symbol layer that
  * repeats the generated decoration icon along line features and polygon
  * outlines. With line placement MapLibre rotates the icon to follow the
@@ -756,7 +882,11 @@ function applySinglePointLayers(
           "icon-ignore-placement": true,
           visibility,
         },
-        paint: { "icon-opacity": opacity },
+        paint: {
+          "icon-opacity": (styleValue(layer.style, "simpleStyleEnabled")
+            ? ["*", ["to-number", ["coalesce", ["get", "marker-opacity"], 1], 1], opacity]
+            : opacity) as DataDrivenPropertyValueSpecification<number>,
+        },
       },
       beforeId,
     );

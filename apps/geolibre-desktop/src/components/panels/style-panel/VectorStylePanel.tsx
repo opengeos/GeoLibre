@@ -30,6 +30,7 @@ import { QuickFiltersSection } from "../QuickFiltersSection";
 import { SavedViewSection } from "../SavedViewSection";
 import { VirtualFieldsSection } from "../VirtualFieldsSection";
 import { STYLE_PANEL_ASIDE_CLASS, STYLE_PANEL_SCROLL_CLASS } from "./constants";
+import { BivariateCartographySection } from "./BivariateCartographySection";
 import { DiagramSection } from "./DiagramSection";
 import { Elevation3dControls } from "./Elevation3dControls";
 import { ExtrusionControls } from "./ExtrusionControls";
@@ -480,6 +481,15 @@ export function VectorStylePanel({
                   <Separator />
                   <p className="text-sm font-semibold">{t("style.diagrams.heading")}</p>
                   {diagramControls}
+                </>
+              )}
+              {hasVectorPaintControls && layer.geojson && numericPropertyOptions.length >= 2 && (
+                <>
+                  <Separator />
+                  <BivariateCartographySection
+                    layer={layer}
+                    numericPropertyOptions={numericPropertyOptions}
+                  />
                 </>
               )}
               {showGeneratorControls && (

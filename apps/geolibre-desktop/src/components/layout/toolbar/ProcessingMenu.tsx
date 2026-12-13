@@ -94,6 +94,8 @@ export function ProcessingMenu({
   const setOgcProcessesOpen = useAppStore((s) => s.setOgcProcessesOpen);
   const setModelBuilderOpen = useAppStore((s) => s.setModelBuilderOpen);
   const setRasterToolOpen = useAppStore((s) => s.setRasterToolOpen);
+  const setChangeDetectionOpen = useAppStore((s) => s.setChangeDetectionOpen);
+  const setEmbeddingAnalyticsOpen = useAppStore((s) => s.setEmbeddingAnalyticsOpen);
   const setSegmentationOpen = useAppStore((s) => s.setSegmentationOpen);
   const setObjectDetectionOpen = useAppStore((s) => s.setObjectDetectionOpen);
   const setSegmentEverythingOpen = useAppStore((s) => s.setSegmentEverythingOpen);
@@ -768,6 +770,9 @@ export function ProcessingMenu({
                     <DropdownMenuLabel className="text-xs text-muted-foreground">
                       {t("toolbar.item.subGroupChangeDetection")}
                     </DropdownMenuLabel>
+                    <DropdownMenuItem onSelect={() => setChangeDetectionOpen(true)}>
+                      {t("changeDetection.menuItem")}
+                    </DropdownMenuItem>
                     {RASTER_CHANGE_TOOLS.map(({ kind, titleKey }) => (
                       <DropdownMenuItem key={kind} onSelect={() => setRasterToolOpen(kind)}>
                         {t(titleKey)}
@@ -852,6 +857,9 @@ export function ProcessingMenu({
                   {t("toolbar.command.segmentEverything")}
                 </DropdownMenuItem>
               )}
+              <DropdownMenuItem onSelect={() => setEmbeddingAnalyticsOpen(true)}>
+                {t("embeddingAnalytics.menuItem")}
+              </DropdownMenuItem>
               {!mobile && <CapabilityNotice id={SIDECAR_DENIED_ID} capability={sidecarDeniedCap} />}
             </DropdownMenuSubContent>
           </DropdownMenuSub>

@@ -229,4 +229,17 @@ describe("ShareProjectDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Active shares" }));
     await waitFor(() => assert.match(document.body.textContent ?? "", /does not list share links/));
   });
+
+  it("exposes the Publish App tab without a share token and renders a live interactive HTML preview", async () => {
+    shareServer();
+    renderShare({ currentTitle: "Wildfire Dashboard" });
+    fireEvent.click(screen.getByRole("button", { name: "Publish App" }));
+    assert.ok(screen.getByTestId("publish-app-tab"));
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+    await waitFor(() => {
+      const iframe = document.querySelector("iframe[title='Published app preview']");
+      assert.ok(iframe, "Expected sandboxed preview iframe");
+      assert.match(iframe.getAttribute("srcdoc") ?? "", /geolibre-map-svg/);
+    });
+  });
 });

@@ -540,7 +540,10 @@ fn isNoData(v: f32) -> bool {
 }
 
 fn sampleBandSlice(sliceIdx: i32, uv: vec2<f32>) -> vec4<f32> {
-  return textureSampleLevel(rasterTex, texSampler, uv, sliceIdx, 0.0);
+  let dims = vec2<i32>(textureDimensions(rasterTex));
+  let maxCoord = max(dims - vec2<i32>(1), vec2<i32>(0));
+  let coord = clamp(vec2<i32>(floor(uv * vec2<f32>(dims))), vec2<i32>(0), maxCoord);
+  return textureLoad(rasterTex, coord, sliceIdx, 0);
 }
 
 fn sampleLut(t: f32) -> vec4<f32> {

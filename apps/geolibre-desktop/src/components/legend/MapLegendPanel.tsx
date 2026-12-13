@@ -967,6 +967,16 @@ function LegendEntryRow({
           />
         </div>
       )}
+
+      {!bodyCollapsed && entry.bivariateLegendSvg && !editingCustom && (
+        <div className="ms-6 mt-1.5">
+          <img
+            src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(entry.bivariateLegendSvg)}`}
+            alt={entry.fieldLabel ?? entry.name}
+            className="h-24 w-24 object-contain"
+          />
+        </div>
+      )}
     </li>
   );
 }

@@ -1,11 +1,12 @@
 import { useAppStore } from "@geolibre/core";
 import { Button, Input } from "@geolibre/ui";
 import type { MapEngine } from "@geolibre/map";
-import { ChevronUp, MapPin, Send, Settings2, Users, X } from "lucide-react";
+import { ChevronUp, Eye, GitCompare, MapPin, Send, Settings2, Users, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { RefObject } from "react";
 import type { CollaborationApi } from "../../hooks/useCollaboration";
+import { resolvePresenterCameraSync } from "../../lib/collab-presence";
 import { CollaborationParticipantRow } from "./CollaborationParticipantRow";
 
 interface Announcement {
@@ -64,6 +65,16 @@ export function CollaborationStatusBadge({ api, mapControllerRef }: Collaboratio
   const rawChat = useAppStore((s) => s.collaboration.chat);
   const chat = useMemo(() => rawChat ?? [], [rawChat]);
   const isHost = role === "host";
+  const followingPresenterName = useAppStore((s) => {
+    if (!s.collaboration.followHost) return null;
+    const host = s.collaboration.participants.find((p) => p.role === "host");
+    const sync = resolvePresenterCameraSync(
+      host?.clientId ?? null,
+      s.collaboration.presence,
+      s.collaboration.clientId ?? "",
+    );
+    return sync ? sync.presenterName : null;
+  });
   const setCollaborateDialogOpen = useAppStore((s) => s.setCollaborateDialogOpen);
   // Shares the bottom-left corner with the MapLibre scale control and the
   // bounds-restriction badge, so lift the badge above whichever of those is
@@ -319,6 +330,74 @@ export function CollaborationStatusBadge({ api, mapControllerRef }: Collaboratio
               />
             ))}
           </ul>
+
+          {followingPresenterName && (
+            <div
+              className="flex items-center gap-1.5 border-t bg-primary/5 px-2.5 py-1 text-[11px] text-primary"
+              data-testid="collab-following-presenter"
+            >
+              <Eye className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span className="truncate">
+                {t("collaborate.followingPresenter", { name: followingPresenterName })}
+              </span>
+            </div>
+          )}
+
+          {api.lastPeerDiff?.hasChanges && (
+            <div className="space-y-1 border-t p-2 text-[11px]" data-testid="collab-peer-diff">
+              <div className="flex items-center justify-between gap-1 font-medium">
+                <span className="flex items-center gap-1">
+                  <GitCompare className="h-3 w-3 text-muted-foreground" aria-hidden="true" />
+                  {t("collaborate.peerDiffHeading")}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => api.clearPeerDiff?.()}
+                  className="rounded px-1 text-[10px] text-muted-foreground hover:bg-accent hover:text-foreground"
+                >
+                  {t("collaborate.peerDiffDismiss")}
+                </button>
+              </div>
+              {api.lastPeerDiff.layers.length > 0 && (
+                <ul className="max-h-24 space-y-0.5 overflow-y-auto">
+                  {api.lastPeerDiff.layers.map((entry) => (
+                    <li key={entry.layerId} className="flex items-center justify-between gap-1">
+                      <span className="truncate">{entry.layerName}</span>
+                      <span className="shrink-0 rounded bg-muted px-1 font-mono text-[10px] text-muted-foreground">
+                        {entry.change === "modified" && entry.changedFields.length > 0
+                          ? entry.changedFields
+                              .slice(0, 2)
+                              .map((field) =>
+                                t(`collaborate.peerDiffField.${field}`, { defaultValue: field }),
+                              )
+                              .join(", ")
+                          : t(`collaborate.peerDiffChange.${entry.change}`, {
+                              defaultValue: entry.change,
+                            })}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <div className="flex flex-wrap gap-1 text-[10px] text-muted-foreground">
+                {api.lastPeerDiff.layerOrderChanged && (
+                  <span className="rounded bg-muted px-1">
+                    {t("collaborate.peerDiffOrderChanged")}
+                  </span>
+                )}
+                {api.lastPeerDiff.basemapChanged && (
+                  <span className="rounded bg-muted px-1">
+                    {t("collaborate.peerDiffBasemapChanged")}
+                  </span>
+                )}
+                {api.lastPeerDiff.viewChanged && (
+                  <span className="rounded bg-muted px-1">
+                    {t("collaborate.peerDiffViewChanged")}
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
 
           {/* Chat drawer (#754, Part 4): a lightweight text channel with an
               optional attached map coordinate that recenters on click. */}

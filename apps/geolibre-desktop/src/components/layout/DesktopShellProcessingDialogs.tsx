@@ -8,7 +8,9 @@ import { lidarOutputForMap } from "../../lib/lidar-export";
 import { markLayerAsProcessingOutput } from "../../lib/processing-output";
 import {
   BatchToolsDialog,
+  ChangeDetectionDialog,
   ConversionDialog,
+  EmbeddingAnalyticsDialog,
   GeocodeDialog,
   NetworkToolsDialog,
   OgcProcessesDialog,
@@ -125,6 +127,16 @@ export function DesktopShellProcessingDialogs({
       <MountWhenOpened isOpen={(ui) => ui.rasterToolOpen}>
         <Suspense fallback={null}>
           <RasterToolsDialog mapControllerRef={mapControllerRef} />
+        </Suspense>
+      </MountWhenOpened>
+      <MountWhenOpened isOpen={(ui) => ui.changeDetectionOpen}>
+        <Suspense fallback={null}>
+          <ChangeDetectionDialog mapControllerRef={mapControllerRef} />
+        </Suspense>
+      </MountWhenOpened>
+      <MountWhenOpened isOpen={(ui) => ui.embeddingAnalyticsOpen}>
+        <Suspense fallback={null}>
+          <EmbeddingAnalyticsDialog mapControllerRef={mapControllerRef} />
         </Suspense>
       </MountWhenOpened>
       <MountWhenOpened isOpen={(ui) => ui.segmentationOpen}>

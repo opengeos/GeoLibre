@@ -151,6 +151,8 @@ export interface UiSlice {
     networkToolOpen: NetworkToolKind | null;
     statisticsToolOpen: StatisticsToolKind | null;
     rasterToolOpen: RasterToolKind | null;
+    changeDetectionOpen: boolean;
+    embeddingAnalyticsOpen: boolean;
     segmentationOpen: boolean;
     objectDetectionOpen: boolean;
     segmentEverythingOpen: boolean;
@@ -246,6 +248,8 @@ export interface UiSlice {
   setNetworkToolOpen: (kind: NetworkToolKind | null) => void;
   setStatisticsToolOpen: (kind: StatisticsToolKind | null) => void;
   setRasterToolOpen: (kind: RasterToolKind | null) => void;
+  setChangeDetectionOpen: (open: boolean) => void;
+  setEmbeddingAnalyticsOpen: (open: boolean) => void;
   setSegmentationOpen: (open: boolean) => void;
   setObjectDetectionOpen: (open: boolean) => void;
   setSegmentEverythingOpen: (open: boolean) => void;
@@ -308,6 +312,8 @@ export const createUiSlice: SliceCreator<UiSlice> = (set) => ({
     networkToolOpen: null,
     statisticsToolOpen: null,
     rasterToolOpen: null,
+    changeDetectionOpen: false,
+    embeddingAnalyticsOpen: false,
     segmentationOpen: false,
     objectDetectionOpen: false,
     segmentEverythingOpen: false,
@@ -366,6 +372,9 @@ export const createUiSlice: SliceCreator<UiSlice> = (set) => ({
   setNetworkToolOpen: (kind) => set((s) => ({ ui: { ...s.ui, networkToolOpen: kind } })),
   setStatisticsToolOpen: (kind) => set((s) => ({ ui: { ...s.ui, statisticsToolOpen: kind } })),
   setRasterToolOpen: (kind) => set((s) => ({ ui: { ...s.ui, rasterToolOpen: kind } })),
+  setChangeDetectionOpen: (open) => set((s) => ({ ui: { ...s.ui, changeDetectionOpen: open } })),
+  setEmbeddingAnalyticsOpen: (open) =>
+    set((s) => ({ ui: { ...s.ui, embeddingAnalyticsOpen: open } })),
   setSegmentationOpen: (open) => set((s) => ({ ui: { ...s.ui, segmentationOpen: open } })),
   setObjectDetectionOpen: (open) => set((s) => ({ ui: { ...s.ui, objectDetectionOpen: open } })),
   setSegmentEverythingOpen: (open) =>

@@ -55,9 +55,10 @@ export interface DocSyncHost {
   /**
    * Put the document's project into the store. `initial` is true for the
    * first apply after joining, when the store holds the participant's own
-   * project rather than the session's.
+   * project rather than the session's. `localHistoryOnly` is true when the
+   * apply reflects only local undo/redo steps with no intervening remote edits.
    */
-  applyProject: (project: GeoLibreProject, initial: boolean) => void;
+  applyProject: (project: GeoLibreProject, initial: boolean, localHistoryOnly?: boolean) => void;
   /** The participant's current project, to seed an empty session document. */
   seedProject: () => Promise<GeoLibreProject | null>;
   canEdit: () => boolean;
@@ -82,6 +83,7 @@ export class CollabDocSync {
   private paused = false;
   private destroyed = false;
   private applyTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingRemoteApply = false;
   private chunkCounter = 0;
   /** When the last update went out; a refusal right after it may concern it. */
   private lastSentAt = -Infinity;
@@ -204,12 +206,25 @@ export class CollabDocSync {
     return this.host.canEdit() && this.undoManager.redoStack.length > 0;
   }
 
+  private flushPendingRemoteApply(): void {
+    if (!this.pendingRemoteApply || this.destroyed) return;
+    if (this.applyTimer) {
+      clearTimeout(this.applyTimer);
+      this.applyTimer = null;
+    }
+    this.applyNow();
+  }
+
   undo(): void {
-    if (this.canUndo()) this.undoManager.undo();
+    if (!this.canUndo()) return;
+    this.flushPendingRemoteApply();
+    this.undoManager.undo();
   }
 
   redo(): void {
-    if (this.canRedo()) this.undoManager.redo();
+    if (!this.canRedo()) return;
+    this.flushPendingRemoteApply();
+    this.undoManager.redo();
   }
 
   /** Stop syncing and release the document. */
@@ -287,6 +302,7 @@ export class CollabDocSync {
       this.host.onHistoryChange?.();
       return;
     }
+    this.pendingRemoteApply = true;
     this.applyNow();
     this.host.onHistoryChange?.();
   }
@@ -307,7 +323,9 @@ export class CollabDocSync {
       return;
     }
     this.initialApplied = true;
-    this.host.applyProject(this.read(), initial);
+    const localHistoryOnly = !initial && !this.pendingRemoteApply;
+    this.pendingRemoteApply = false;
+    this.host.applyProject(this.read(), initial, localHistoryOnly);
   }
 
   private applyRemoteUpdate(frame: {
@@ -316,13 +334,21 @@ export class CollabDocSync {
   }): void {
     const result = this.assembler.push(REMOTE_ORIGIN, frame);
     if (result.status === "complete") {
+      if (this.synced && this.applyTimer && !this.pendingRemoteApply) {
+        clearTimeout(this.applyTimer);
+        this.applyTimer = null;
+        this.applyNow();
+      }
       try {
         this.crdt.Y.applyUpdate(this.project.doc, result.update, REMOTE_ORIGIN);
       } catch {
         this.resync();
         return;
       }
-      if (this.synced) this.scheduleApply();
+      if (this.synced) {
+        this.pendingRemoteApply = true;
+        this.scheduleApply();
+      }
     } else if (result.status === "error") {
       this.resync();
     }

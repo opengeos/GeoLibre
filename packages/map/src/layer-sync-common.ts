@@ -505,6 +505,32 @@ export function geojsonSourceClusterState(
   return state;
 }
 
+const registeredSymbolStackIds = new WeakMap<maplibregl.Map, Map<string, Set<string>>>();
+
+export function getRegisteredSymbolStackIds(
+  map: maplibregl.Map,
+  layerId: string,
+): ReadonlySet<string> | undefined {
+  return registeredSymbolStackIds.get(map)?.get(layerId);
+}
+
+export function setRegisteredSymbolStackIds(
+  map: maplibregl.Map,
+  layerId: string,
+  ids: ReadonlySet<string>,
+): void {
+  let byLayer = registeredSymbolStackIds.get(map);
+  if (ids.size === 0) {
+    byLayer?.delete(layerId);
+    return;
+  }
+  if (!byLayer) {
+    byLayer = new Map();
+    registeredSymbolStackIds.set(map, byLayer);
+  }
+  byLayer.set(layerId, new Set(ids));
+}
+
 /** Remove every style layer a GeoJSON layer can own (all renderer variants). */
 export function removeGeoJsonRenderLayers(map: maplibregl.Map, layerId: string): void {
   for (const id of [
@@ -521,6 +547,13 @@ export function removeGeoJsonRenderLayers(map: maplibregl.Map, layerId: string):
     labelLayerId(layerId),
   ]) {
     removeIfExists(map, id);
+  }
+  const trackedStackIds = getRegisteredSymbolStackIds(map, layerId);
+  if (trackedStackIds) {
+    for (const id of trackedStackIds) {
+      removeIfExists(map, id);
+    }
+    setRegisteredSymbolStackIds(map, layerId, new Set());
   }
 }
 
