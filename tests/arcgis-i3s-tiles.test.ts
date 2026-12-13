@@ -510,7 +510,12 @@ describe("buildArcgisI3sTilesDeckLayer", () => {
             height: 600,
           }),
         ]);
-        for (let wait = 0; wait < 200 && !tileset3d.roots.check?.children.length; wait += 1) {
+        // Every request the tests check has gone out by now, since selecting
+        // the tiles requests the root's child. Loading the child takes a few
+        // milliseconds more; wait up to 5 s for it, so even a slow runner
+        // finishes it while the stub fetch is in place.
+        const deadline = Date.now() + 5000;
+        while (!tileset3d.roots.check?.children.length && Date.now() < deadline) {
           await new Promise((resolve) => setTimeout(resolve, 5));
         }
       }
