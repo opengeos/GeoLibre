@@ -269,8 +269,7 @@ def _write_tabular_geojson(fc: dict[str, Any], path: Path, *, delimiter: str) ->
     headers = list(prop_keys)
     if "lon" not in seen_lower and "lat" not in seen_lower:
         headers.extend(["lon", "lat"])
-    if "wkt" not in seen_lower:
-        headers.append("wkt")
+    headers.append("wkt")
 
     with path.open("w", encoding="utf-8", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=headers, delimiter=delimiter)
@@ -283,8 +282,7 @@ def _write_tabular_geojson(fc: dict[str, Any], path: Path, *, delimiter: str) ->
                 if len(coords) >= 2 and "lon" not in seen_lower and "lat" not in seen_lower:
                     row["lon"] = coords[0]
                     row["lat"] = coords[1]
-            if "wkt" not in seen_lower:
-                row["wkt"] = _geometry_to_wkt(geom) if geom is not None else ""
+            row["wkt"] = _geometry_to_wkt(geom) if geom is not None else ""
             writer.writerow(row)
 
 
