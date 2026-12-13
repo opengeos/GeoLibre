@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { load } from "@loaders.gl/core";
 import { Tileset3D } from "@loaders.gl/tiles";
+import { WebMercatorViewport } from "@deck.gl/core";
 import {
   applyThreeDTilesTilesetMemoryLimit,
   arcgisI3sSceneLayerName,
@@ -419,8 +420,12 @@ describe("buildArcgisI3sTilesDeckLayer", () => {
     attributeUrls: string[];
   };
 
-  /** Load the scene at `sceneLayer?token=abc` as the overlay does, recording each request. */
-  async function loadScene(documents: Record<string, unknown>) {
+  /**
+   * Load the scene at `sceneLayer?token=abc` as the overlay does, recording each
+   * request. With `draw`, then draw it from right above, as the layer would, so
+   * the root's child loads too.
+   */
+  async function loadScene(documents: Record<string, unknown>, { draw = false } = {}) {
     const props = build({ url: `${sceneLayer}?token=abc` });
     const seen: string[] = [];
     const realFetch = globalThis.fetch;
@@ -442,8 +447,25 @@ describe("buildArcgisI3sTilesDeckLayer", () => {
       };
       const tileset3d = new Tileset3D(tileset as ConstructorParameters<typeof Tileset3D>[0], {
         loadOptions,
+        // Issue no tile content requests, since none is stubbed.
+        maxRequests: 0,
       });
       await tileset3d.tilesetInitializationPromise;
+      if (draw) {
+        await tileset3d.selectTiles([
+          new WebMercatorViewport({
+            id: "check",
+            longitude: -122.4,
+            latitude: 37.8,
+            zoom: 17,
+            width: 800,
+            height: 600,
+          }),
+        ]);
+        for (let wait = 0; wait < 200 && !tileset3d.roots.check?.children.length; wait += 1) {
+          await new Promise((resolve) => setTimeout(resolve, 5));
+        }
+      }
       return { seen, root: tileset.root, tileset3d };
     } finally {
       globalThis.fetch = realFetch;
@@ -455,9 +477,16 @@ describe("buildArcgisI3sTilesDeckLayer", () => {
     // and Tileset3D adds it to each node and tile content URL. Those are the
     // layer URL with a path appended, so the names, keys, hrefs and child ids
     // in a scene's documents can't send the token anywhere else, not even
-    // ones that are another host's URLs.
+    // ones that are another host's URLs. Drawing the scene loads the root's
+    // child too: by its node page, or a legacy node by its id, not its href.
     const elsewhere = "https://elsewhere.example/x";
     const obb = { center: [-122.4, 37.8, 10], halfSize: [10, 10, 10], quaternion: [0, 0, 0, 1] };
+    const legacyChild = {
+      id: elsewhere,
+      mbs: [-122.4, 37.8, 10, 50],
+      lodSelection: [{ metricType: "maxScreenThreshold", maxError: 1 }],
+      children: [],
+    };
     const scenes: Record<string, Record<string, unknown>> = {
       "node pages (I3S 1.7 and later)": {
         [sceneLayer]: {
@@ -475,16 +504,19 @@ describe("buildArcgisI3sTilesDeckLayer", () => {
             {
               index: 0,
               obb,
-              lodThreshold: 1000,
-              children: [1],
+              lodThreshold: 1,
+              children: [64],
               mesh: {
                 geometry: { definition: 0, resource: 0 },
                 material: { definition: 0, resource: 0 },
                 attribute: { resource: 0 },
               },
             },
-            { index: 1, obb, lodThreshold: 1000, children: [] },
           ],
+        },
+        // The root's child is on the next page, so loading it is a request.
+        [`${sceneLayer}/nodepages/1`]: {
+          nodes: [{ index: 64, obb, lodThreshold: 1, children: [] }],
         },
       },
       "legacy (I3S 1.6)": {
@@ -492,22 +524,31 @@ describe("buildArcgisI3sTilesDeckLayer", () => {
         [`${sceneLayer}/nodes/root`]: {
           id: "root",
           mbs: [-122.4, 37.8, 10, 100],
-          lodSelection: [{ metricType: "maxScreenThreshold", maxError: 1000 }],
+          lodSelection: [{ metricType: "maxScreenThreshold", maxError: 1 }],
           children: [{ id: elsewhere, href: elsewhere, mbs: [-122.4, 37.8, 10, 50] }],
           geometryData: [{ href: elsewhere }],
           textureData: [{ href: elsewhere }],
           attributeData: [{ href: elsewhere }],
         },
+        [`${sceneLayer}/nodes/${elsewhere}`]: legacyChild,
+        // The other host serves the node too, so a request there would load.
+        [elsewhere]: legacyChild,
       },
     };
+    const childRequests: Record<string, string> = {
+      "node pages (I3S 1.7 and later)": `${sceneLayer}/nodepages/1?token=abc`,
+      "legacy (I3S 1.6)": `${sceneLayer}/nodes/${elsewhere}?token=abc`,
+    };
     for (const [name, documents] of Object.entries(scenes)) {
-      const { seen, root, tileset3d } = await loadScene(documents);
-      // So far: the layer document, then its first node page or root node.
-      assert.equal(seen.length, 2, name);
+      const { seen, root, tileset3d } = await loadScene(documents, { draw: true });
+      // The layer document, its first node page or root node, then the root's
+      // child.
+      assert.equal(seen.length, 3, name);
+      assert.equal(seen[2], childRequests[name], name);
       for (const url of seen) {
         assert.equal(new URL(url).searchParams.get("token"), "abc", `${name}: ${url}`);
       }
-      // To come: the root's content, texture and attributes, and the child
+      // To come: the root's content, texture and attributes, and the next
       // nodes, which Tileset3D loads from its own URL.
       const toCome = [
         tileset3d.getTileUrl(root.contentUrl),
