@@ -843,6 +843,7 @@ export function useWhiteboxToolboxController({
     detachJob();
     setJob(null);
     importedJobIdRef.current = null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reset form state only when the selected tool id changes, not on catalog refreshes or callback identity changes
   }, [selectedTool?.id]);
 
   // Pre-fill from a pending History re-run (#1292). If the requested tool is
@@ -1284,7 +1285,7 @@ export function useWhiteboxToolboxController({
     void importGeoJsonOutputs(job).catch((err) => {
       setError(err instanceof Error ? err.message : t("processing.whitebox.importOutputFailed"));
     });
-  }, [importGeoJsonOutputs, job]);
+  }, [importGeoJsonOutputs, job, t]);
 
   const runSelectedTool = async () => {
     if (!selectedTool || selectedTool.locked) return;

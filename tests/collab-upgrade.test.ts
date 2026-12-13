@@ -133,7 +133,12 @@ describe("Collaboration Upgrade Proposals", () => {
 
     // Host connects
     hostWs = new WebSocket(`${wsBaseUrl}/sessions/${sessionInfo.sessionId}/ws`);
-    let hostWelcome: any = null;
+    interface WelcomeMessage {
+      role?: string;
+      clientId?: string;
+      participants?: Array<{ displayName?: string; editOverride?: boolean }>;
+    }
+    let hostWelcome = null as WelcomeMessage | null;
     await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error("Host connect timeout")), 5000);
       const cleanup = () => {
@@ -166,7 +171,7 @@ describe("Collaboration Upgrade Proposals", () => {
       });
       hostWs!.on("message", onMessage);
     });
-    assert.equal(hostWelcome.role, "host");
+    assert.equal(hostWelcome?.role, "host");
 
     // Mint invite token
     let inviteToken = "";
@@ -197,7 +202,7 @@ describe("Collaboration Upgrade Proposals", () => {
 
     // Guest joins using invite token
     guestWs = new WebSocket(`${wsBaseUrl}/sessions/${sessionInfo.sessionId}/ws`);
-    let guestWelcome: any = null;
+    let guestWelcome = null as WelcomeMessage | null;
     await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error("Guest join timeout")), 5000);
       const cleanup = () => {
@@ -225,12 +230,10 @@ describe("Collaboration Upgrade Proposals", () => {
       });
       guestWs!.on("message", onMessage);
     });
-    assert.equal(guestWelcome.role, "guest");
+    assert.equal(guestWelcome?.role, "guest");
 
     // Verify the invited guest's editOverride is false (view-only invite)
-    const guestParticipant = guestWelcome.participants.find(
-      (p: any) => p.displayName === "GuestUser",
-    );
+    const guestParticipant = guestWelcome?.participants?.find((p) => p.displayName === "GuestUser");
     assert.ok(guestParticipant, "Invited guest should appear in welcome.participants");
     assert.equal(
       guestParticipant.editOverride,
@@ -268,7 +271,7 @@ describe("Collaboration Upgrade Proposals", () => {
       hostWs!.send(
         JSON.stringify({
           type: "kick-participant",
-          clientId: guestWelcome.clientId,
+          clientId: guestWelcome?.clientId,
           reason: "Testing kick",
         }),
       );

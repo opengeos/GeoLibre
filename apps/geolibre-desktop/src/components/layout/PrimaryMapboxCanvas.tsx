@@ -68,6 +68,7 @@ export function PrimaryMapboxCanvas({
               i18nKey="renderer.mapboxTokenHint"
               components={{
                 settingsLink: (
+                  // eslint-disable-next-line jsx-a11y/control-has-associated-label -- react-i18next Trans injects localized button text
                   <button
                     type="button"
                     className="underline underline-offset-2 hover:text-foreground"

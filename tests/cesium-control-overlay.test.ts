@@ -207,9 +207,30 @@ describe("CesiumControlHost recording facade", () => {
     } as never);
   });
 
+  interface ControlOverlayMap {
+    addSource(id: string, spec: Record<string, unknown>): void;
+    addLayer(spec: Record<string, unknown>): void;
+    getSource(id: string): {
+      serialize(): { data: unknown };
+      setData(data: unknown): void;
+    };
+    setPaintProperty(layerId: string, name: string, value: unknown): void;
+    querySourceFeatures(
+      sourceId: string,
+      options?: Record<string, unknown>,
+    ): Array<{ id?: string | number; properties: Record<string, unknown> }>;
+    dragPan: {
+      disable(): void;
+      enable(): void;
+      isEnabled(): boolean;
+    };
+    fitBounds(bounds: unknown, options?: Record<string, unknown>): void;
+    setTerrain(spec: Record<string, unknown> | null): void;
+  }
+
   function mount(viewer: ReturnType<typeof makeViewer>, hooks?: object) {
     const host = new CesiumControlHost(viewer as never, parent, Cesium, hooks as never);
-    return { host, map: host.getControlMap() as any };
+    return { host, map: host.getControlMap() as unknown as ControlOverlayMap };
   }
 
   it("draws a control's unmirrored GeoJSON layer and drops it once a store layer mirrors it", async () => {
