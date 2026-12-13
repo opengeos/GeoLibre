@@ -7,6 +7,7 @@ import {
   type GeoLibreProject,
 } from "@geolibre/core";
 import { invoke } from "@tauri-apps/api/core";
+import i18next from "i18next";
 import { addProtocol, type RequestParameters } from "maplibre-gl";
 import { fetchUrlBytes, resolveUrlRedirect } from "./native-http";
 import {
@@ -83,16 +84,14 @@ export function hasXyzTilePlaceholders(url: string): boolean {
  */
 function assertQuadkeyOnce(tiles: readonly string[]): void {
   if (tiles.some((tile) => tile.split("{quadkey}").length > 2)) {
-    throw new Error("A tile template can use {quadkey} only once.");
+    throw new Error(i18next.t("addData.xyz.errorQuadkeyOnce"));
   }
 }
 
 export function createXyzTileUrlTemplate(url: string): ResolvedXyzTileUrl {
   const originalUrl = normalizeTileUrlTemplate(url.trim());
   if (!hasXyzTilePlaceholders(originalUrl)) {
-    throw new Error(
-      "Enter an XYZ tile URL template with {z}, {x}, and {y} or {-y} placeholders, or {quadkey}.",
-    );
+    throw new Error(i18next.t("addData.xyz.errorTemplatePlaceholders"));
   }
   // {-y} is a row flip, validated here and applied when the layer is drawn.
   resolveTileAddress([originalUrl]);
@@ -475,9 +474,7 @@ export function parseXyzTileJson(value: unknown): XyzTileJsonSource {
     if (typeof tile !== "string") throw new Error("Invalid TileJSON tile URL.");
     const url = normalizeTileUrlTemplate(tile.trim());
     if (!isHttpUrl(url) || !hasXyzTilePlaceholders(url)) {
-      throw new Error(
-        "TileJSON tile URLs must use HTTP(S) and contain {z}, {x}, and {y} or {-y}, or {quadkey}.",
-      );
+      throw new Error(i18next.t("addData.xyz.errorTileJsonTileUrl"));
     }
     // Check syntax as well as the protocol prefix.
     try {

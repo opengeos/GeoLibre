@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
-import { afterEach, describe, it } from "node:test";
+import { afterEach, before, describe, it } from "node:test";
+import i18next from "i18next";
 import type * as maplibregl from "maplibre-gl";
 import { DEFAULT_LAYER_STYLE, type GeoLibreLayer } from "@geolibre/core";
 import {
+  createXyzTileUrlTemplate,
   parseXyzTileJson,
   resolveXyzTileUrlTemplate,
 } from "../apps/geolibre-desktop/src/lib/xyz-url";
@@ -14,6 +16,7 @@ import { syncLayer } from "../packages/map/src/layer-sync";
 // import first: see `maplibre-gl` in docs/maintenance.md.
 import { CanonicalTileID } from "../node_modules/maplibre-gl/src/tile/tile_id.ts";
 import { geojsonLayer } from "./helpers/layer-fixtures";
+import en from "../apps/geolibre-desktop/src/i18n/locales/en.json";
 
 // A Bing-style template: one {quadkey} placeholder in place of {z}/{x}/{y}.
 const BING = "https://ecn.t0.tiles.example.com/tiles/a{quadkey}.jpeg?g=1";
@@ -21,6 +24,9 @@ const BING = "https://ecn.t0.tiles.example.com/tiles/a{quadkey}.jpeg?g=1";
 const realFetch = globalThis.fetch;
 
 describe("{quadkey} tile templates", () => {
+  // The template errors are read from the catalog.
+  before(() => i18next.init({ lng: "en", resources: { en: { translation: en } } }));
+
   afterEach(() => {
     globalThis.fetch = realFetch;
   });
@@ -56,6 +62,18 @@ describe("{quadkey} tile templates", () => {
       () => parseXyzTileJson({ tilejson: "3.0.0", tiles: [BING, twice] }),
       /\{quadkey\} only once/,
     );
+  });
+
+  it("are among the placeholders the errors for a template with none ask for", () => {
+    const none = "https://tiles.example.com/a.png";
+    assert.throws(() => createXyzTileUrlTemplate(none), {
+      message: en.addData.xyz.errorTemplatePlaceholders,
+    });
+    assert.throws(() => parseXyzTileJson({ tilejson: "3.0.0", tiles: [none] }), {
+      message: en.addData.xyz.errorTileJsonTileUrl,
+    });
+    assert.match(en.addData.xyz.errorTemplatePlaceholders, /\{quadkey\}/);
+    assert.match(en.addData.xyz.errorTileJsonTileUrl, /\{quadkey\}/);
   });
 
   it("reach MapLibre, Mapbox and the ArcGIS view as written, for each to fill in", () => {
