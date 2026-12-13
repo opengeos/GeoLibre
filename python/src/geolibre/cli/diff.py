@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import struct
 import zlib
 from dataclasses import asdict, dataclass, field
@@ -169,6 +170,13 @@ def compare_png_images(
     channel_threshold: int = 2,
 ) -> VisualDiffResult:
     """Compare two PNG images pixel-by-pixel and optionally emit a highlighted diff PNG."""
+    if (
+        isinstance(tolerance, bool)
+        or not isinstance(tolerance, (int, float))
+        or not math.isfinite(tolerance)
+        or not 0.0 <= float(tolerance) <= 1.0
+    ):
+        raise ValueError("tolerance must be a finite number between 0 and 1.")
     w1, h1, rgba1 = decode_png(before_path.read_bytes())
     w2, h2, rgba2 = decode_png(after_path.read_bytes())
     if (w1, h1) != (w2, h2):
