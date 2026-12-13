@@ -1343,9 +1343,10 @@ export function triangulatePolygonRingsInto(
   // budget. No lap is longer than the ring, so it only guards against a logic
   // error looping forever. One budget for the whole ring used to cut valid
   // rings short: a bridged hole leaves a long run of reflex vertices that
-  // later laps walk past (an annulus takes about 22 steps per vertex, a
-  // spiral about 94), and every triangle still unclipped when it ran out was
-  // dropped.
+  // later laps walk past, so the steps per vertex grow with the ring (about
+  // 22 for the 186-vertex annulus in the tests, about 1,250 for one of 20,000
+  // vertices), and every triangle still unclipped when it ran out was
+  // dropped. Those walks make such rings quadratic, as they are in earcut.
   const lapSteps = 2 * vertexTotal + 16;
   let remainingSteps = lapSteps;
   // Only a self-intersecting or degenerate ring runs laps that clip nothing

@@ -640,7 +640,7 @@ describe("geoarrow-deck-layer", () => {
     const descriptor = buildGeoArrowDeckLayerDescriptor("tangled", batch);
     assert.equal(descriptor.data.kind, "polygons");
     assert.ok(
-      descriptor.data.triangles.length / 3 < 300,
+      descriptor.data.triangles.length / 3 < 100,
       `expected an early stop, got ${descriptor.data.triangles.length / 3} triangles`,
     );
   });
