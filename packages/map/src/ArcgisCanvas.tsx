@@ -471,7 +471,7 @@ export function ArcgisCanvas({
               targetPane?.view !== previousPane?.view ||
               next.mapLayout.syncView !== previous.mapLayout.syncView
             ) {
-              current.applyView(
+              void current.applyView(
                 viewId && !next.mapLayout.syncView
                   ? (targetPane?.view ?? next.mapView)
                   : next.mapView,

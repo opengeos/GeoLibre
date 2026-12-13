@@ -408,7 +408,7 @@ export function StoryMapHandoutDialog({
       // Undo the replayed opacity effects (like the presenter does on exit) and
       // return the map to where the user left it, even on failure.
       if (effectsApplied) controller.restoreLayerStyles();
-      if (original) controller.applyView(original);
+      if (original) void controller.applyView(original);
       setGenerating(false);
       setProgress(null);
     }

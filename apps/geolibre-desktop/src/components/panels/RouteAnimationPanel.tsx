@@ -180,7 +180,7 @@ function RouteAnimationCard({ mapControllerRef }: RouteAnimationPanelProps) {
     let cancelled = false;
     const map = mapControllerRef.current?.getMap() ?? undefined;
     const candidates = useAppStore.getState().layers.filter((layer) => layer.type === "geojson");
-    (async () => {
+    void (async () => {
       const resolved = await Promise.all(
         candidates.map(async (layer) => {
           const fc = await resolveLayerGeojson(layer, map).catch(() => null);
@@ -218,7 +218,7 @@ function RouteAnimationCard({ mapControllerRef }: RouteAnimationPanelProps) {
       return;
     }
     const map = mapControllerRef.current?.getMap() ?? undefined;
-    (async () => {
+    void (async () => {
       const fc = await resolveLayerGeojson(layer, map).catch(() => null);
       if (cancelled) return;
       const { coords, elevations } = flattenToRoute(fc);

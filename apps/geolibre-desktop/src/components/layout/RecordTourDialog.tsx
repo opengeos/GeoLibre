@@ -890,7 +890,7 @@ export function RecordTourDialog({ open, onOpenChange, mapControllerRef }: Recor
                   onChange={(event) => setFileName(event.target.value)}
                   onKeyDown={(event) => {
                     // Ignore key-repeat so holding Enter doesn't re-fire save.
-                    if (event.key === "Enter" && !event.repeat) handleSave();
+                    if (event.key === "Enter" && !event.repeat) void handleSave();
                   }}
                 />
                 <span className="shrink-0 text-sm text-muted-foreground">.webm</span>

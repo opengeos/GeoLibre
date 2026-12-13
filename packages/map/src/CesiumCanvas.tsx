@@ -331,7 +331,7 @@ export const CesiumCanvas = memo(function CesiumCanvas({
   // Push a store view into the camera. The engine remembers it as the expected
   // echo and re-applies it if terrain settles at a different height.
   function applyView(view: MapViewState): void {
-    engineInstanceRef.current?.applyView(view);
+    void engineInstanceRef.current?.applyView(view);
   }
 
   /**

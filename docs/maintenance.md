@@ -1509,8 +1509,9 @@ not a count of untested code.
 
 `npm run lint` runs two sequential passes, each with its own warning ratchet
 in the root `package.json`: `lint:syntax` allows 79 ESLint warnings and
-`lint:typed` allows 35 floating-promise warnings. Their combined budget remains
-114; fixing one kind cannot make room for a new warning of the other kind.
+`lint:typed` allows no floating-promise warnings, so a new one fails lint.
+The budgets are kept apart; fixing one kind cannot make room for a new
+warning of the other kind.
 The warnings come from `react-hooks/exhaustive-deps`,
 `@typescript-eslint/no-explicit-any`, the type-aware
 `typescript/no-floating-promises` (desktop app, package and worker `src/`

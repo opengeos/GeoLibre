@@ -468,7 +468,7 @@ export function PrintLayoutDialog({
             previewBoxRef={previewBoxRef}
             onRecapture={() => {
               if (atlasActive) void goToAtlasPage(clampedAtlasIndex);
-              else recapture();
+              else void recapture();
             }}
             onGoToAtlasPage={goToAtlasPage}
             arranging={state.arranging}

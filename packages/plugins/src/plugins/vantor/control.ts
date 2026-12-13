@@ -53,7 +53,7 @@ export class VantorControl implements IControl {
       this.options.translate,
     );
     this.bindEvents();
-    this.loadCatalog();
+    void this.loadCatalog();
     this.cogLayer = new CogLayer(
       map,
       this.options.rasterLoader,
@@ -143,13 +143,13 @@ export class VantorControl implements IControl {
 
       switch (detail.type) {
         case "search":
-          this.handleSearch();
+          void this.handleSearch();
           break;
         case "refresh":
-          this.loadCatalog();
+          void this.loadCatalog();
           break;
         case "draw-bbox":
-          this.handleDrawBBox();
+          void this.handleDrawBBox();
           break;
         case "clear-bbox":
           this.handleClearBBox();
@@ -158,10 +158,10 @@ export class VantorControl implements IControl {
           if (detail.itemId) this.handleTableRowClick(detail.itemId);
           break;
         case "visualize":
-          this.handleVisualize();
+          void this.handleVisualize();
           break;
         case "download":
-          this.handleDownload();
+          void this.handleDownload();
           break;
         case "cancel-download":
           this.downloader.cancel();

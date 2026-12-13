@@ -1272,7 +1272,7 @@ export function activateTimeSliderForBinding(mapControllerRef?: RefObject<MapEng
   if (manager.isActive(TIME_SLIDER_PLUGIN_ID)) return;
   const before = JSON.stringify(projectPluginStateSnapshot());
   try {
-    manager.activate(TIME_SLIDER_PLUGIN_ID, createAppAPI(mapControllerRef));
+    void manager.activate(TIME_SLIDER_PLUGIN_ID, createAppAPI(mapControllerRef));
   } catch (error) {
     // Plugin controls are imperative MapLibre code, so a throw here would escape
     // React's error boundaries. Contain it, exactly as usePluginRegistry.toggle

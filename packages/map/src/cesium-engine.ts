@@ -1905,7 +1905,7 @@ export class CesiumEngine implements MapEngine {
       if (this.placementSuperseded) return;
       const height = groundHeightAt(this.Cesium, live, view.center[0], view.center[1]);
       if (Math.abs(height - this.lastGroundHeight) < 1) return;
-      this.applyView(view);
+      void this.applyView(view);
     };
     viewer.scene.globe.tileLoadProgressEvent.addEventListener(onTileLoad);
     this.disposers.push(() => {

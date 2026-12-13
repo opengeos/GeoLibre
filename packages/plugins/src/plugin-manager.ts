@@ -508,7 +508,7 @@ export class PluginManager {
     this.notifyBeforeActivate(id);
     const displaced = this.deactivateExclusiveSiblings(id, plugin, app);
     const restoreDisplaced = () => {
-      for (const displacedId of displaced) this.activate(displacedId, app);
+      for (const displacedId of displaced) void this.activate(displacedId, app);
     };
     const generation = this.nextActivationGeneration(id);
     const scopedApp = this.scopeAppToPlugin(app, id, { assistantTools: true });
@@ -665,7 +665,7 @@ export class PluginManager {
 
   toggle(id: string, app: GeoLibreAppAPI): void {
     if (this.active.has(id)) this.deactivate(id, app);
-    else this.activate(id, app);
+    else void this.activate(id, app);
   }
 
   /**
