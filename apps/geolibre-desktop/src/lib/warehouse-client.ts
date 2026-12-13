@@ -737,9 +737,9 @@ function authorizationValueFor(token: string): string {
  * There is no minimum length: a one-character test token is replaced wherever
  * that character appears, which garbles the message but cannot leak the token.
  */
-function sentCredentialPatterns(token: string | undefined): string[] {
+function sentCredentialPatterns(token: string | undefined): CredentialPatterns {
   const sent = token?.trim();
-  if (!sent) return [];
+  if (!sent) return NO_CREDENTIAL_PATTERNS;
   // Only a token sent as typed can carry its own scheme as the first word.
   const typed = authorizationValueFor(sent) === sent;
   const credential = typed ? sent.replace(/^\S+\s+(?=\S)/, "") : sent;
@@ -754,8 +754,17 @@ function sentCredentialPatterns(token: string | undefined): string[] {
       forms.push({ length: jsonEscaped.length, source: escapeRegExp(jsonEscaped) });
     }
   }
-  return forms.sort((a, b) => b.length - a.length).map((form) => form.source);
+  forms.sort((a, b) => b.length - a.length);
+  return { sources: forms.map((form) => form.source), longest: forms[0].length };
 }
+
+/** Credential patterns as regular expression sources, and the longest form's length. */
+interface CredentialPatterns {
+  readonly sources: readonly string[];
+  readonly longest: number;
+}
+
+const NO_CREDENTIAL_PATTERNS: CredentialPatterns = { sources: [], longest: 0 };
 
 /**
  * A pattern for a secret in which each character may appear as itself or
@@ -798,6 +807,16 @@ function hexDigitClass(digit: string): string {
 const CREDENTIAL_MASK_BUDGET = 2_000_000;
 
 /**
+ * The most character comparisons a scan may need (body length times the
+ * longest form). A start that matches most of a long token and then fails is
+ * not charged to the match budget, so the scan as a whole is bounded too: a
+ * 1 MB body against a 4 KB token of near-matches would take seconds. Ordinary
+ * tokens leave plenty of room (a 4.8 MB body with a 20-character token is
+ * under half of it).
+ */
+const CREDENTIAL_SCAN_BUDGET = 200_000_000;
+
+/**
  * Mark every character of `text` that belongs to an occurrence of one of the
  * credential patterns. Occurrences may overlap ("aa" in "aaa"), so the search
  * resumes one character after the start of each match. Returns null when the
@@ -806,11 +825,12 @@ const CREDENTIAL_MASK_BUDGET = 2_000_000;
  */
 function credentialMask(
   text: string,
-  patterns: readonly string[],
+  patterns: CredentialPatterns,
 ): { mask: boolean[]; matches: number } | null {
-  if (!patterns.length) return { mask: [], matches: 0 };
+  if (!patterns.sources.length) return { mask: [], matches: 0 };
+  if (text.length * patterns.longest > CREDENTIAL_SCAN_BUDGET) return null;
   const mask = new Array<boolean>(text.length).fill(false);
-  const re = new RegExp(patterns.join("|"), "g");
+  const re = new RegExp(patterns.sources.join("|"), "g");
   let budget = CREDENTIAL_MASK_BUDGET;
   let covered = 0;
   let matches = 0;
@@ -917,11 +937,10 @@ function replaceTracked(
  * A piece of the credential next to a marker is dropped; a copy with no marker
  * next to it becomes one.
  */
-function redactErrorBody(text: string, sentToken: string | undefined): string {
-  const found = credentialMask(text, sentCredentialPatterns(sentToken));
+function redactErrorBody(text: string, patterns: CredentialPatterns): string {
+  const found = credentialMask(text, patterns);
   if (!found) return "";
   const { mask } = found;
-  if (!found.matches) return sanitizeWarehouseErrorMessage(text);
   // Cost: a few arrays the length of the body, built once per failed request
   // that echoes the credential (about 1.3 s for a 4.8 MB body with 20,000
   // echoes). The body is not cut first: a cut can split a credential, and
@@ -987,6 +1006,7 @@ function formatSanitizedHttpErrorDetail(
 ): string {
   const trimmed = rawBody.trim();
   if (!trimmed) return "";
+  const patterns = sentCredentialPatterns(sentToken);
   const looksJson =
     Boolean(contentType?.toLowerCase().includes("json")) ||
     trimmed.startsWith("{") ||
@@ -998,19 +1018,18 @@ function formatSanitizedHttpErrorDetail(
       // credential is matched after it rather than in the raw body. Parsing
       // can also lose a copy (a long all-digit token echoed as a number is
       // rounded, a duplicate key is dropped); then the detail is omitted.
-      const patterns = sentCredentialPatterns(sentToken);
-      if (patterns.length) {
+      if (patterns.sources.length) {
         const raw = credentialMask(trimmed, patterns);
         const reparsed = credentialMask(JSON.stringify(parsed), patterns);
         if (!raw || !reparsed || reparsed.matches < raw.matches) return "";
       }
       const redactedJson = JSON.stringify(redactSensitiveJsonValue(parsed));
-      return redactErrorBody(redactedJson, sentToken).slice(0, 240).trim();
+      return redactErrorBody(redactedJson, patterns).slice(0, 240).trim();
     } catch {
       return "";
     }
   }
-  return redactErrorBody(trimmed, sentToken).slice(0, 240).trim();
+  return redactErrorBody(trimmed, patterns).slice(0, 240).trim();
 }
 
 /**
@@ -1044,9 +1063,17 @@ const AUTHORIZATION_HEADER_RE = new RegExp(
     ")*",
   "gi",
 );
-// Separators are spaces or tabs only, so a match cannot cross a line break
-// and swallow the next header's name before that header's own rule sees it.
-const BEARER_CREDENTIAL_RE = new RegExp(String.raw`\b(Bearer[ \t]+)` + CREDENTIAL_VALUE, "gi");
+// The header rules' separators are spaces or tabs, so a match cannot cross a
+// line break and swallow the next header's name before that header's own rule
+// sees it. A bare "Bearer" at the end of a line still takes the first word of
+// the next line, unless that word is a header name (`Name:`).
+const BEARER_CREDENTIAL_RE = new RegExp(
+  String.raw`\b(Bearer(?:[ \t]+|[ \t]*\r?\n[ \t]*(?!` +
+    HTTP_TOKEN +
+    String.raw`[ \t]*:)))` +
+    CREDENTIAL_VALUE,
+  "gi",
+);
 
 /**
  * Redact authorization headers under any scheme, API key/cookie headers,
@@ -1056,12 +1083,11 @@ const BEARER_CREDENTIAL_RE = new RegExp(String.raw`\b(Bearer[ \t]+)` + CREDENTIA
  */
 export function sanitizeWarehouseErrorMessage(error: unknown): string {
   const raw = error instanceof Error ? error.message : String(error);
-  // A plain replace chain: the origin tracking is only needed by
-  // redactErrorBody, which applies the same rules through sanitizeTrackedText.
-  return SANITIZE_RULES.reduce(
-    (text, [re, replacer]) => text.replace(re, (match, ...groups) => replacer(match, ...groups)),
-    raw,
-  );
+  // One rule path for both callers: the tracked one redactErrorBody uses.
+  return sanitizeTrackedText({
+    text: raw,
+    origin: Array.from({ length: raw.length }, (_, i) => i),
+  }).text;
 }
 
 /**

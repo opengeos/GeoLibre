@@ -408,6 +408,12 @@ describe("warehouse-client", () => {
       ),
       "Warehouse query failed (HTTP 401).",
     );
+    // Near-matches that fail at the last character cost as much to scan, so
+    // the scan as a whole is bounded as well.
+    assert.equal(
+      await failedRequestError(`${"a".repeat(4095)}b`, () => "a".repeat(1_000_000)),
+      "Warehouse query failed (HTTP 401).",
+    );
     // Percent escapes with lowercase or mixed-case hex digits.
     assert.equal(
       await failedRequestError(
@@ -518,6 +524,11 @@ describe("warehouse-client", () => {
     assert.equal(
       sanitizeWarehouseErrorMessage("upstream Bearer\nX-Api-Key: upstream-secret-99"),
       "upstream Bearer\nX-Api-Key: [redacted]",
+    );
+    // A bare Bearer at the end of a line takes the first word of the next.
+    assert.equal(
+      sanitizeWarehouseErrorMessage("upstream Bearer\nupstream-secret-99 rejected"),
+      "upstream Bearer\n[redacted] rejected",
     );
     // In plain text a quote followed by a comma does not end the value.
     assert.equal(
