@@ -503,10 +503,6 @@ class RemoteSource implements Source {
     etag?: string,
   ): Promise<RangeResponse> {
     const effectiveSignal = signal ?? this.options.signal;
-    if (effectiveSignal?.aborted) {
-      throw effectiveSignal.reason ?? new DOMException("The operation was aborted.", "AbortError");
-    }
-
     const resolvedHeaders =
       this.options.headers ?? tileRequestHeadersFor(this.inner.getKey(), { preferNewest: true });
     const cache = getByteRangeCache();
@@ -524,6 +520,11 @@ class RemoteSource implements Source {
     }
 
     if (cacheEligible && cache && !bypassForRecovery) {
+      if (effectiveSignal?.aborted) {
+        throw (
+          effectiveSignal.reason ?? new DOMException("The operation was aborted.", "AbortError")
+        );
+      }
       let hit = null;
       try {
         hit = await cache.get(url, offset, length);

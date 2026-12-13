@@ -15,6 +15,7 @@ import {
   canRenderLayerWithGeoArrowDeck,
   evaluateGeoArrowBrushMask,
   parseCssColorRgba,
+  resolveGeoArrowPickedFeature,
   setGeoArrowDeckOverlayHost,
   type GeoArrowDeckLayerDescriptor,
   type GeoArrowDeckOverlayHost,
@@ -595,6 +596,59 @@ describe("geoarrow-deck-layer", () => {
       ),
       false,
     );
+
+    // resolveGeoArrowPickedFeature maps MultiLineString part indices via ringOffsets
+    const multiLineBatch = featureCollectionToGeoArrow(
+      {
+        type: "FeatureCollection",
+        features: [
+          {
+            type: "Feature",
+            id: "river-a",
+            geometry: {
+              type: "MultiLineString",
+              coordinates: [
+                [
+                  [0, 0],
+                  [1, 1],
+                ],
+                [
+                  [2, 2],
+                  [3, 3],
+                ],
+              ],
+            },
+            properties: { name: "River A" },
+          },
+          {
+            type: "Feature",
+            id: "river-b",
+            geometry: {
+              type: "MultiLineString",
+              coordinates: [
+                [
+                  [10, 10],
+                  [11, 11],
+                ],
+              ],
+            },
+            properties: { name: "River B" },
+          },
+        ],
+      },
+      { columnar: true },
+    );
+    assert.ok(multiLineBatch);
+    const pickPart0 = resolveGeoArrowPickedFeature(multiLineBatch, 0);
+    const pickPart1 = resolveGeoArrowPickedFeature(multiLineBatch, 1);
+    const pickPart2 = resolveGeoArrowPickedFeature(multiLineBatch, 2);
+    assert.equal(pickPart0?.featureIndex, 0);
+    assert.equal(pickPart0?.feature.properties?.name, "River A");
+    assert.equal(pickPart1?.featureIndex, 0);
+    assert.equal(pickPart1?.feature.properties?.name, "River A");
+    assert.equal(pickPart2?.featureIndex, 1);
+    assert.equal(pickPart2?.feature.properties?.name, "River B");
+    assert.equal(resolveGeoArrowPickedFeature(multiLineBatch, 3), null);
   });
 
   it("wires binary GeoArrow layers through MapController without GeoJSON materialization", async () => {

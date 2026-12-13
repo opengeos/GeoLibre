@@ -91,8 +91,8 @@ const MANIFEST_FILE = ".manifest.json";
 const RESERVED_KEYS = new Set([".", "..", MANIFEST_FILE, "__proto__", "constructor", "prototype"]);
 const DEFAULT_MANIFEST_DEBOUNCE_MS = 250;
 const DEFAULT_RANGE_CACHE_BUDGET_BYTES = 256 * 1024 * 1024;
-/** Default staleness ceiling (24 h) for cached HTTP byte ranges without ETag revalidation. */
-export const DEFAULT_RANGE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+/** Default staleness ceiling (1 h) for cached HTTP byte ranges without ETag revalidation. */
+export const DEFAULT_RANGE_CACHE_TTL_MS = 60 * 60 * 1000;
 const RANGE_ENVELOPE_MAGIC = new Uint8Array([0x47, 0x4c, 0x52, 0x43]); // "GLRC"
 const UTF8_ENCODER = new TextEncoder();
 const UTF8_DECODER = new TextDecoder();
@@ -465,12 +465,20 @@ export async function putOpfsCacheEntry(
     root?: OpfsDirectoryLike;
     flush?: boolean;
     manifestDebounceMs?: number;
+    /** Set `false` when caller transfers an immutable/owned buffer to avoid an extra copy. */
+    copy?: boolean;
   },
 ): Promise<OpfsCacheEntry | null> {
   const root = await resolveWorkspaceRoot(options?.root);
   if (!root) return null;
   const key = sanitizeOpfsKey(rawKey);
-  const bytes = data instanceof Uint8Array ? data.slice() : new Uint8Array(data.slice(0));
+  const shouldCopy = options?.copy !== false;
+  const bytes =
+    data instanceof Uint8Array
+      ? shouldCopy
+        ? data.slice()
+        : data
+      : new Uint8Array(shouldCopy ? data.slice(0) : data);
 
   return withKeyLock(root, bucket, key, async () => {
     const bucketDir = await root.getDirectoryHandle(bucket, { create: true });
@@ -1018,6 +1026,7 @@ export function createOpfsByteRangeCache(options?: {
         mimeType: meta?.mimeType ?? "application/octet-stream",
         root: options?.root,
         manifestDebounceMs: options?.manifestDebounceMs,
+        copy: false,
       });
       if (entry) {
         maybePrune(entry.sizeBytes);

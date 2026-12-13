@@ -154,7 +154,7 @@ export class MapControllerHighlight extends MapControllerLayers {
     layerId: string,
     point: { x: number; y: number },
   ): {
-    featureId: string | null;
+    featureId: string;
     properties: Record<string, unknown>;
     feature: Feature;
   } | null {

@@ -1154,6 +1154,53 @@ describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
       assert.equal(unexpectedStops.length, 1);
       assert.equal(unexpectedStops[0]?.pluginId, "active-crash-plugin");
       assert.equal(unexpectedStops[0]?.error, "runtime crash");
+
+      // 6. Pre-ready worker spawn failure falls back once to opaque iframe transport
+      const seenModes: string[] = [];
+      const fallbackBundle: ExternalPluginBundle = {
+        archiveName: "fallback-worker.zip",
+        manifest: {
+          id: "worker-fallback-plugin",
+          name: "Worker Fallback Plugin",
+          version: "1.0.0",
+          entry: "index.js",
+          runtime: "worker",
+          permissions: { capabilities: ["mapRead"] },
+        },
+        entrySource: "module.exports = { activate() {} };",
+      };
+      const fallback = createSandboxedExternalPlugin(fallbackBundle, "worker", {
+        transportFactory(mode) {
+          seenModes.push(mode);
+          let onMsg: ((msg: SandboxGuestMessage) => void) | null = null;
+          return {
+            postMessage(msg) {
+              if (mode === "iframe" && msg.kind === "lifecycle:activate") {
+                queueMicrotask(() => onMsg?.({ kind: "lifecycle:activate-result", ok: true }));
+              }
+            },
+            onMessage(handler) {
+              onMsg = handler;
+              if (mode === "worker") {
+                // Simulate worker spawn failure before lifecycle:ready
+                queueMicrotask(() =>
+                  handler({
+                    kind: "lifecycle:activate-result",
+                    ok: false,
+                    error: "SecurityError: nested blob worker blocked",
+                  }),
+                );
+              } else {
+                queueMicrotask(() => handler({ kind: "lifecycle:ready" }));
+              }
+            },
+            terminate() {},
+          };
+        },
+      });
+      assert.equal(await fallback.plugin.activate(createFakeAppApi()), true);
+      assert.deepEqual(seenModes, ["worker", "iframe"]);
+      fallback.plugin.deactivate(createFakeAppApi());
     } finally {
       Object.defineProperty(globalThis, "document", {
         configurable: true,

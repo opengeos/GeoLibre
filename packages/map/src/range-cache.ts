@@ -76,10 +76,29 @@ export function parseHttpByteRangeHeader(
   return { start, end, length };
 }
 
+const CREDENTIAL_QUERY_PARAMS = new Set([
+  "token",
+  "access_token",
+  "id_token",
+  "api_key",
+  "apikey",
+  "auth",
+  "jwt",
+  "sig",
+  "signature",
+  "sas",
+  "x-amz-signature",
+  "x-amz-security-token",
+  "x-amz-credential",
+  "x-goog-signature",
+  "x-goog-credential",
+]);
+
 /**
  * True when a request is known to be anonymous (no auth headers, no explicit
- * `credentials: "include"`, and not a same-origin browser request that would
- * implicitly attach cookies under `fetch`'s default `"same-origin"` policy).
+ * `credentials: "include"`, no presigned/tokenized query parameters, and not a
+ * same-origin browser request that would implicitly attach cookies under
+ * `fetch`'s default `"same-origin"` policy).
  */
 export function isAnonymousCacheableRequest(
   url: string,
@@ -87,6 +106,24 @@ export function isAnonymousCacheableRequest(
 ): boolean {
   if (hasSensitiveAuthHeaders(init?.headers)) return false;
   if (init?.credentials === "include") return false;
+  let parsedUrl: URL | null = null;
+  try {
+    const baseHref =
+      typeof globalThis !== "undefined" &&
+      "location" in globalThis &&
+      globalThis.location &&
+      typeof globalThis.location.href === "string"
+        ? globalThis.location.href
+        : "https://geolibre.invalid/";
+    parsedUrl = new URL(url, baseHref);
+  } catch {
+    return false;
+  }
+  for (const key of parsedUrl.searchParams.keys()) {
+    if (CREDENTIAL_QUERY_PARAMS.has(key.toLowerCase())) {
+      return false;
+    }
+  }
   if (init?.credentials !== "omit") {
     const locationLike =
       typeof globalThis !== "undefined" &&
@@ -95,15 +132,12 @@ export function isAnonymousCacheableRequest(
       typeof globalThis.location.origin === "string"
         ? globalThis.location
         : null;
-    if (locationLike && locationLike.origin !== "null") {
-      try {
-        const parsed = new URL(url, locationLike.href);
-        if (parsed.origin === locationLike.origin) {
-          return false;
-        }
-      } catch {
-        return false;
-      }
+    if (
+      locationLike &&
+      locationLike.origin !== "null" &&
+      parsedUrl.origin === locationLike.origin
+    ) {
+      return false;
     }
   }
   return true;

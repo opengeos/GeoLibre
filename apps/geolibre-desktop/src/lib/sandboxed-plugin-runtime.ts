@@ -954,6 +954,12 @@ export interface SandboxedPluginHostOptions {
    */
   readonly onUnexpectedStop?: (pluginId: string, app: GeoLibreAppAPI, error?: string) => void;
   readonly activationTimeoutMs?: number;
+  /**
+   * When `true` (default for `"worker"` mode), fall back once to opaque
+   * `"iframe"` isolation if nested `blob:` worker creation fails before the
+   * guest reports `lifecycle:ready`.
+   */
+  readonly fallbackToIframeOnWorkerError?: boolean;
 }
 
 const DEFAULT_ACTIVATION_TIMEOUT_MS = 60_000;
@@ -1298,13 +1304,97 @@ export class SandboxedPluginHost {
       this.options.transportFactory ??
       ((mode: SandboxedPluginRuntimeMode, src: string) =>
         mode === "worker" ? createOpaqueWorkerTransport(src) : createBrowserIframeTransport(src));
-    const transport = factory(this.runtimeMode, this.entrySource);
-    this.transport = transport;
+    const allowIframeFallback =
+      this.runtimeMode === "worker" && this.options.fallbackToIframeOnWorkerError !== false;
+    let fellBackToIframe = false;
+
+    const attachTransport = (mode: SandboxedPluginRuntimeMode): void => {
+      const transport = factory(mode, this.entrySource);
+      this.transport = transport;
+      let guestReady = false;
+
+      const tryFallbackToIframe = (reason?: string): boolean => {
+        if (!allowIframeFallback || fellBackToIframe || mode !== "worker" || guestReady) {
+          return false;
+        }
+        fellBackToIframe = true;
+        console.warn(
+          `[GeoLibre] Sandboxed plugin "${this.manifest.id}" worker failed to start (${reason ?? "unknown error"}); falling back to opaque iframe sandbox.`,
+        );
+        this.transport = null;
+        try {
+          transport.terminate();
+        } catch {
+          // Ignore teardown errors from failed worker launcher.
+        }
+        attachTransport("iframe");
+        return true;
+      };
+
+      transport.onTerminate?.(() => {
+        if (this.transport !== transport) return;
+        const wasActive = this.activationOutcome?.ok === true;
+        const activeApp = this.appApi;
+        const errorText = `Sandboxed plugin "${this.manifest.id}" terminated unexpectedly.`;
+        if (!wasActive && tryFallbackToIframe(errorText)) {
+          return;
+        }
+        if (this.activationOutcome === null) {
+          this.activationOutcome = {
+            ok: false,
+            error: errorText,
+          };
+        }
+        this.stop();
+        if (wasActive && activeApp) {
+          this.options.onUnexpectedStop?.(this.manifest.id, activeApp, errorText);
+        }
+      });
+      transport.onMessage((msg) => {
+        if (this.transport !== transport) return;
+        if (!isValidSandboxGuestMessage(msg)) return;
+        if (msg.kind === "lifecycle:ready") {
+          guestReady = true;
+          transport.postMessage({
+            kind: "lifecycle:activate",
+            pluginId: this.manifest.id,
+          });
+          return;
+        }
+        if (msg.kind === "lifecycle:activate-result") {
+          if (!msg.ok && tryFallbackToIframe(msg.error)) {
+            return;
+          }
+          const wasActive = this.activationOutcome?.ok === true;
+          const activeApp = this.appApi;
+          this.activationOutcome = {
+            ok: msg.ok,
+            ...(msg.error ? { error: msg.error } : {}),
+          };
+          if (!msg.ok) {
+            this.stop();
+            if (wasActive && activeApp) {
+              this.options.onUnexpectedStop?.(this.manifest.id, activeApp, msg.error);
+            }
+          }
+          this.resolveActivationWaiters(msg.ok);
+          return;
+        }
+        if (msg.kind === "rpc:request") {
+          void this.handleRpc(msg).then((response) => {
+            if (this.transport === transport) {
+              transport.postMessage(response);
+            }
+          });
+        }
+      });
+    };
+
     activeSandboxedHosts.set(this.manifest.id, this);
     const timeoutMs = this.options.activationTimeoutMs ?? DEFAULT_ACTIVATION_TIMEOUT_MS;
     if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
       this.activationTimer = setTimeout(() => {
-        if (this.transport !== transport || this.activationOutcome !== null) return;
+        if (this.activationOutcome !== null) return;
         this.activationOutcome = {
           ok: false,
           error: `Sandboxed plugin "${this.manifest.id}" activation timed out after ${timeoutMs}ms.`,
@@ -1320,56 +1410,8 @@ export class SandboxedPluginHost {
         this.activationTimer.unref();
       }
     }
-    transport.onTerminate?.(() => {
-      if (this.transport !== transport) return;
-      const wasActive = this.activationOutcome?.ok === true;
-      const activeApp = this.appApi;
-      const errorText = `Sandboxed plugin "${this.manifest.id}" terminated unexpectedly.`;
-      if (this.activationOutcome === null) {
-        this.activationOutcome = {
-          ok: false,
-          error: errorText,
-        };
-      }
-      this.stop();
-      if (wasActive && activeApp) {
-        this.options.onUnexpectedStop?.(this.manifest.id, activeApp, errorText);
-      }
-    });
-    transport.onMessage((msg) => {
-      if (this.transport !== transport) return;
-      if (!isValidSandboxGuestMessage(msg)) return;
-      if (msg.kind === "lifecycle:ready") {
-        transport.postMessage({
-          kind: "lifecycle:activate",
-          pluginId: this.manifest.id,
-        });
-        return;
-      }
-      if (msg.kind === "lifecycle:activate-result") {
-        const wasActive = this.activationOutcome?.ok === true;
-        const activeApp = this.appApi;
-        this.activationOutcome = {
-          ok: msg.ok,
-          ...(msg.error ? { error: msg.error } : {}),
-        };
-        if (!msg.ok) {
-          this.stop();
-          if (wasActive && activeApp) {
-            this.options.onUnexpectedStop?.(this.manifest.id, activeApp, msg.error);
-          }
-        }
-        this.resolveActivationWaiters(msg.ok);
-        return;
-      }
-      if (msg.kind === "rpc:request") {
-        void this.handleRpc(msg).then((response) => {
-          if (this.transport === transport) {
-            transport.postMessage(response);
-          }
-        });
-      }
-    });
+
+    attachTransport(this.runtimeMode);
   }
 
   /** Wait for the guest sandbox to report its `activate()` outcome. */

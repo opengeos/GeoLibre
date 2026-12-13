@@ -1482,9 +1482,11 @@ export function resolveGeoArrowPickedFeature(
     if (startVertex === undefined || startVertex >= vertexFeatureIndices.length) return null;
     featureIndex = vertexFeatureIndices[startVertex];
   } else if (batch.geometryType === "LineString" || batch.geometryType === "MultiLineString") {
-    const geomOffsets = batch.geomOffsets;
-    if (geomOffsets && pickedIndex + 1 < geomOffsets.length) {
-      const startVertex = geomOffsets[pickedIndex];
+    // Mirror buildGeoArrowBinaryData's path parts: LineString parts are features
+    // (geomOffsets); MultiLineString parts are individual line parts (ringOffsets).
+    const partOffsets = batch.geometryType === "LineString" ? batch.geomOffsets : batch.ringOffsets;
+    if (partOffsets && pickedIndex + 1 < partOffsets.length) {
+      const startVertex = partOffsets[pickedIndex];
       if (startVertex === undefined || startVertex >= vertexFeatureIndices.length) return null;
       featureIndex = vertexFeatureIndices[startVertex];
     }

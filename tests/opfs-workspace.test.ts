@@ -515,13 +515,37 @@ describe("opfs-workspace", () => {
       await securePm.source.getBytes(0, 4);
       await securePm.source.getBytes(0, 4);
       assert.equal(pmFetches, 2, "Earthdata relay PMTiles URL must bypass OPFS cache");
-      await assert.rejects(() => securePm.source.getBytes(0, 4, ac.signal), /user-aborted/);
+
+      // Aborted signal on a cache-eligible PMTiles archive rejects before serving cached bytes
+      const publicPm = remotePMTilesArchive("https://public.example.test/cached.pmtiles");
+      await publicPm.source.getBytes(0, 4);
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      await assert.rejects(() => publicPm.source.getBytes(0, 4, ac.signal), /user-aborted/);
     } finally {
       setByteRangeCache(null);
       globalThis.fetch = prevFetch;
     }
 
-    // 5. Cached ranges without ETag expire cleanly after ttlMs
+    // 5. Presigned / tokenized query URLs bypass persistent OPFS caching
+    let signedFetches = 0;
+    const signedClient = createCachedCogRangeClient(
+      "https://bucket.example.test/scene.tif?X-Amz-Signature=deadbeef&token=secret",
+      {
+        cache: rangeCache,
+        fetchImpl: (async () => {
+          signedFetches += 1;
+          return new Response(new Uint8Array([3, 4, 5, 6]), {
+            status: 206,
+            headers: { "content-range": "bytes 0-3/1024", etag: '"signed-1"' },
+          });
+        }) as typeof fetch,
+      },
+    );
+    await (await signedClient.request({ headers: { Range: "bytes=0-3" } })).getData();
+    await (await signedClient.request({ headers: { Range: "bytes=0-3" } })).getData();
+    assert.equal(signedFetches, 2, "presigned/tokenized URLs must not be persisted in OPFS");
+
+    // 6. Cached ranges without ETag expire cleanly after ttlMs
     await rangeCache.put(
       "https://public.example.test/mutable.tif",
       0,

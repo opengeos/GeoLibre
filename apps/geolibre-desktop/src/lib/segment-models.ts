@@ -119,6 +119,7 @@ export async function fetchSegmentModel(
           const stored = await putOpfsCacheEntry(bucket, opfsKey, new Uint8Array(buffer), {
             mimeType: "application/octet-stream",
             root: options?.opfsRoot,
+            copy: false,
           });
           if (stored) {
             // Migrate off legacy Cache API once OPFS holds the weights so clearing OPFS
@@ -149,6 +150,7 @@ export async function fetchSegmentModel(
     const stored = await putOpfsCacheEntry(bucket, opfsKey, new Uint8Array(buffer), {
       mimeType: "application/octet-stream",
       root: options?.opfsRoot,
+      copy: false,
     });
     persistedToOpfs = stored !== null;
   } catch (err) {

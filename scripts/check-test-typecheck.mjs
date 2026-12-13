@@ -140,10 +140,19 @@ export function judge(count, max) {
  */
 function runTsc(project) {
   const tsc = require.resolve("typescript/bin/tsc");
+  // tests/tsconfig.json loads ~9,500 files across the monorepo, which can hit
+  // Node 22's default 4 GB V8 heap ceiling on CI runners. Raise the old-space
+  // limit for the child tsc process unless the caller already configured one.
+  const hasHeapFlag = /--max-old-space-size\b/.test(process.env.NODE_OPTIONS ?? "");
+  const nodeArgs = hasHeapFlag ? [] : ["--max-old-space-size=6144"];
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [tsc, "--noEmit", "--pretty", "false", "-p", project], {
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    const child = spawn(
+      process.execPath,
+      [...nodeArgs, tsc, "--noEmit", "--pretty", "false", "-p", project],
+      {
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
     let output = "";
     child.stdout.on("data", (chunk) => (output += chunk));
     child.stderr.on("data", (chunk) => (output += chunk));

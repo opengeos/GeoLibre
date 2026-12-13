@@ -521,11 +521,14 @@ function scheduleMountRetry(): void {
   });
 }
 
+/** Structural constructor type for deck.gl layer classes without expanding full namespace generics. */
+export type GeoArrowDeckLayerCtor = new (...args: never[]) => Layer;
+
 /** Minimal deck.gl layer constructors needed to instantiate GeoArrow descriptors. */
 export interface GeoArrowDeckLayerConstructors {
-  readonly ScatterplotLayer: GeoLibreDeckGL["layers"]["ScatterplotLayer"];
-  readonly PathLayer: GeoLibreDeckGL["layers"]["PathLayer"];
-  readonly GeoJsonLayer: GeoLibreDeckGL["layers"]["GeoJsonLayer"];
+  readonly ScatterplotLayer: GeoArrowDeckLayerCtor;
+  readonly PathLayer: GeoArrowDeckLayerCtor;
+  readonly GeoJsonLayer: GeoArrowDeckLayerCtor;
 }
 
 /**
@@ -547,7 +550,10 @@ export function instantiateGeoArrowDeckLayer(
   };
 
   if (descriptor.layerType === "ScatterplotLayer") {
-    return new deck.layers.ScatterplotLayer({
+    const ScatterplotCtor = deck.layers.ScatterplotLayer as new (
+      props: Record<string, unknown>,
+    ) => Layer;
+    return new ScatterplotCtor({
       ...baseProps,
       stroked: descriptor.stroked,
       filled: descriptor.filled,
@@ -558,14 +564,16 @@ export function instantiateGeoArrowDeckLayer(
   }
 
   if (descriptor.layerType === "PathLayer") {
-    return new deck.layers.PathLayer({
+    const PathCtor = deck.layers.PathLayer as new (props: Record<string, unknown>) => Layer;
+    return new PathCtor({
       ...baseProps,
       ...(descriptor.widthUnits ? { widthUnits: descriptor.widthUnits } : {}),
       ...(descriptor._pathType ? { _pathType: descriptor._pathType } : {}),
     });
   }
 
-  return new deck.layers.GeoJsonLayer({
+  const GeoJsonCtor = deck.layers.GeoJsonLayer as new (props: Record<string, unknown>) => Layer;
+  return new GeoJsonCtor({
     ...baseProps,
     stroked: descriptor.stroked,
     filled: descriptor.filled,
