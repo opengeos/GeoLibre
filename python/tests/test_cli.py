@@ -881,6 +881,58 @@ class TestCliConvert:
         # Unsupported extension errors cleanly
         assert main(["convert", str(csv_in), str(tmp_path / "out.xyz")]) == 2
 
+    @pytest.mark.parametrize("suffix", ["csv", "tsv"])
+    @pytest.mark.parametrize("property_name", ["wkt", "WKT"])
+    def test_convert_rejects_point_wkt_property_collision(
+        self, tmp_path: Path, suffix: str, property_name: str
+    ) -> None:
+        geojson_in = tmp_path / "point.geojson"
+        geojson_in.write_text(
+            json.dumps(
+                {
+                    "type": "FeatureCollection",
+                    "features": [
+                        {
+                            "type": "Feature",
+                            "geometry": {"type": "Point", "coordinates": [10, 20]},
+                            "properties": {property_name: "POINT (99 88)"},
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        with pytest.raises(
+            ValueError,
+            match=(
+                "Cannot write tabular output: feature properties already contain a 'wkt' "
+                "column, which is reserved for the geometry"
+            ),
+        ):
+            convert_dataset(geojson_in, tmp_path / f"point.{suffix}")
+
+    def test_convert_reports_point_wkt_property_collision(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        geojson_in = tmp_path / "point.geojson"
+        geojson_in.write_text(
+            json.dumps(
+                {
+                    "type": "Feature",
+                    "geometry": {"type": "Point", "coordinates": [10, 20]},
+                    "properties": {"wkt": "POINT (99 88)"},
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        assert main(["convert", str(geojson_in), str(tmp_path / "point.csv")]) == 2
+        assert capsys.readouterr().err == (
+            "Error: Cannot write tabular output: feature properties already contain a 'wkt' "
+            "column, which is reserved for the geometry.\n"
+        )
+
     @pytest.mark.parametrize(
         "invalid_member",
         [
