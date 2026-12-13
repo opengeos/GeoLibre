@@ -507,7 +507,11 @@ export function createHttpWarehouseTransport(
       let detail = "";
       try {
         const rawBody = await response.text();
-        detail = formatSanitizedHttpErrorDetail(rawBody, response.headers.get("content-type"));
+        detail = formatSanitizedHttpErrorDetail(
+          rawBody,
+          response.headers.get("content-type"),
+          token,
+        );
       } catch {
         detail = "";
       }
@@ -688,11 +692,30 @@ function redactSensitiveJsonValue(value: unknown, depth = 0): unknown {
 }
 
 /**
+ * Replace every copy of the credential a request sent. A gateway can echo it
+ * anywhere in an error body, under any JSON key or with no header name or
+ * scheme in front of it, so the patterns in sanitizeWarehouseErrorMessage
+ * cannot be relied on to find it. A token typed with its own scheme
+ * ("Token …", "ApiKey …") is sent as typed, and only the part after the
+ * scheme is secret.
+ */
+function redactSentCredential(text: string, token: string | undefined): string {
+  const credential = token?.replace(/^\S+\s+(?=\S)/, "");
+  return credential ? text.split(credential).join("[redacted]") : text;
+}
+
+/**
  * Sanitize an HTTP error response body before truncating to 240 characters.
  * Complete JSON payloads are parsed and redacted recursively; unparseable JSON
- * bodies are omitted entirely so clipped secrets cannot leak.
+ * bodies are omitted entirely so clipped secrets cannot leak. The credential
+ * the request sent is removed before truncation, so no clipped prefix of it
+ * survives either.
  */
-function formatSanitizedHttpErrorDetail(rawBody: string, contentType: string | null): string {
+function formatSanitizedHttpErrorDetail(
+  rawBody: string,
+  contentType: string | null,
+  sentToken?: string,
+): string {
   const trimmed = rawBody.trim();
   if (!trimmed) return "";
   const looksJson =
@@ -702,24 +725,35 @@ function formatSanitizedHttpErrorDetail(rawBody: string, contentType: string | n
   if (looksJson) {
     try {
       const parsed: unknown = JSON.parse(trimmed);
+      // Re-serializing undoes JSON escapes such as \/ and \u005f, so the
+      // credential is matched after it rather than in the raw body.
       const redactedJson = JSON.stringify(redactSensitiveJsonValue(parsed));
-      return sanitizeWarehouseErrorMessage(redactedJson).slice(0, 240).trim();
+      return sanitizeWarehouseErrorMessage(redactSentCredential(redactedJson, sentToken))
+        .slice(0, 240)
+        .trim();
     } catch {
       return "";
     }
   }
-  return sanitizeWarehouseErrorMessage(trimmed).slice(0, 240).trim();
+  return sanitizeWarehouseErrorMessage(redactSentCredential(trimmed, sentToken))
+    .slice(0, 240)
+    .trim();
 }
 
 /**
- * Redact bearer/basic auth headers, API key/cookie headers, JWT-like tokens,
- * JSON credential fields, and inline token query parameters from gateway error
- * text before storing in layer metadata.
+ * Redact authorization headers under any scheme, API key/cookie headers,
+ * bearer/basic credentials, JWT-like tokens, JSON credential fields, and inline
+ * token query parameters from gateway error text before storing in layer
+ * metadata.
  */
 export function sanitizeWarehouseErrorMessage(error: unknown): string {
   const raw = error instanceof Error ? error.message : String(error);
+  // The transport sends a token that contains a space as typed, so an echoed
+  // Authorization header can carry any scheme ("Token", "ApiKey"), or none.
+  // A scheme is taken to be letters and hyphens only, so a credential with any
+  // other character in it is never mistaken for one.
   return raw
-    .replace(/\b(Authorization\s*:\s*(?:Bearer|Basic)\s+)\S+/gi, "$1[redacted]")
+    .replace(/\b(Authorization\s*:\s*(?:[A-Za-z][A-Za-z-]*\s+)?)\S+/gi, "$1[redacted]")
     .replace(
       /\b((?:X-Api-Key|Api-Key|X-Auth-Token|Cookie|Set-Cookie)\s*:\s*)[^\r\n]+/gi,
       "$1[redacted]",

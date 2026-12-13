@@ -281,6 +281,89 @@ describe("warehouse-client", () => {
     );
   });
 
+  it("redacts the credential it sent wherever the gateway echoes it", async () => {
+    const secret = "sk_live_abc123XYZ";
+    const failedRequestError = async (
+      bearerToken: string,
+      respond: (sentAuthorization: string) => string,
+      contentType = "text/plain",
+    ): Promise<string> => {
+      const transport = createHttpWarehouseTransport({
+        bearerToken,
+        fetchImpl: (async (_url: string | URL | Request, init?: RequestInit) => {
+          const sent = (init?.headers as Record<string, string> | undefined)?.Authorization ?? "";
+          return new Response(respond(sent), {
+            status: 401,
+            headers: { "Content-Type": contentType },
+          });
+        }) as unknown as typeof fetch,
+      });
+      try {
+        await transport(
+          {
+            dialect: "snowflake",
+            sql: "SELECT 1",
+            mode: "features",
+            bbox: { west: 0, south: 0, east: 1, north: 1 },
+            limit: 10,
+          },
+          {
+            dialect: "snowflake",
+            table: "db.sch.tbl",
+            geometryColumn: "geom",
+            endpointUrl: "https://gateway.example.com/query",
+          },
+        );
+      } catch (err) {
+        return sanitizeWarehouseErrorMessage(err);
+      }
+      return assert.fail("the gateway's 401 should reject");
+    };
+
+    // A token typed with its own scheme is sent as typed; the echoed header
+    // keeps the scheme and loses the credential.
+    assert.equal(
+      await failedRequestError(`Token ${secret}`, (sent) => `Received Authorization: ${sent}`),
+      "Warehouse query failed (HTTP 401): Received Authorization: Token [redacted]",
+    );
+    // An echo with no header name or scheme in front of it.
+    assert.equal(
+      await failedRequestError(secret, (sent) => `Invalid key ${sent.replace("Bearer ", "")}`),
+      "Warehouse query failed (HTTP 401): Invalid key [redacted]",
+    );
+    // A JSON field under an ordinary key, plain and with an escape in it.
+    const json = await failedRequestError(
+      `ApiKey ${secret}`,
+      () => JSON.stringify({ detail: `key ${secret} expired` }),
+      "application/json",
+    );
+    assert.equal(json, 'Warehouse query failed (HTTP 401): {"detail":"key [redacted] expired"}');
+    const escaped = await failedRequestError(
+      secret,
+      () => `{"detail":"key ${secret.replaceAll("_", "\\u005f")} expired"}`,
+      "application/json",
+    );
+    assert.equal(escaped.includes("abc123XYZ"), false);
+    // Past the 240-character cut, no clipped prefix of it is left behind.
+    const clipped = await failedRequestError(secret, () => `${"x".repeat(230)} ${secret}`);
+    assert.equal(clipped.includes("sk_live"), false);
+
+    // Echoed headers under other schemes, or none, are redacted even when the
+    // credential is not one this client sent.
+    assert.equal(
+      sanitizeWarehouseErrorMessage("HTTP 401: Authorization: Token abc123 rejected"),
+      "HTTP 401: Authorization: Token [redacted] rejected",
+    );
+    assert.equal(
+      sanitizeWarehouseErrorMessage("HTTP 401: Proxy-Authorization: ApiKey a1b2== rejected"),
+      "HTTP 401: Proxy-Authorization: ApiKey [redacted] rejected",
+    );
+    assert.equal(
+      sanitizeWarehouseErrorMessage("HTTP 401: Authorization: sk_live_abc123 rejected"),
+      "HTTP 401: Authorization: [redacted] rejected",
+    );
+  });
+
   it("safely parses persisted warehouse layer metadata", () => {
     assert.equal(parseWarehouseMetadata(undefined), null);
     assert.equal(
