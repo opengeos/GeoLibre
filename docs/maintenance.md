@@ -564,6 +564,27 @@ stays with the control, so a rename upstream would adopt KML layers and drop
 their icons. Re-check all three on a bump (the contract test compares
 `KML_ICON_PROPERTY` with the export).
 
+### `maplibre-gl-vector` and `maplibre-gl-raster` — drop-zone hover colors
+
+On hover and drag-over, both packages color the drop zone's label with the
+accent over a 12% tint of that same accent, which misses WCAG AA's 4.5:1 in 8
+of GeoLibre's 10 theme and mode pairs. Two scoped rules in
+`apps/geolibre-desktop/src/index.css` keep the label in the panel's text color
+(`--vc-text`, `--mlr-text`) instead. They select the panel
+(`.vector-control-panel`, `.mlr-control-panel`, which GeoLibre also tags with
+`geolibre-vector-panel` and `geolibre-raster-panel`), the drop zone
+(`.vector-control-dropzone`, `.mlr-drop-zone`) and the `dragover` class each
+package adds to the drop zone during a drag. They also rely on the label taking
+its color from the drop zone itself: the raster label is the drop zone's own
+text, and the vector label a plain `span` that inherits it. At runtime a rename
+fails nothing; the label just goes back to accent on tint.
+`tests/upstream-contracts.test.ts` checks the published scripts for the class
+names and the `dragover` toggle. The nightly "Add Data drop zones on hover and
+drag-over" test in `e2e/a11y-screens.spec.ts` hovers and drags over both drop
+zones and runs axe, which also catches a label colored on a child element. Run
+it after a bump with
+`npm run test:e2e:features -- e2e/a11y-screens.spec.ts -g "drop zones"`.
+
 ### `maplibre-gl-lidar` (`packages/plugins/package.json`) — half checked by the compiler
 
 The space-effects engine raises the MapLibre canvas to `z-index: 4` so its

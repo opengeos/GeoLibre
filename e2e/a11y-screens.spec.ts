@@ -4,11 +4,12 @@ import { bindMapLibreMap, dropGeoJson, layerRow, readFixture, waitForMap } from 
 
 /**
  * The axe sweep past the five screens `a11y.spec.ts` gates every pull request
- * on: the Add Data dialogs, the Processing toolbox, the Style panel for a
- * vector and a raster layer, the Settings sections, the Project dialogs,
- * Manage Plugins, and an error toast (#2858). It runs nightly in `features`,
- * because each screen is a full-document scan over a WebGL app and together
- * they would more than double the per-commit a11y cost.
+ * on: the Add Data dialogs, the Vector and Raster panels' drop zones on hover
+ * and drag-over, the Processing toolbox, the Style panel for a vector and a
+ * raster layer, the Settings sections, the Project dialogs, Manage Plugins,
+ * and an error toast (#2858). It runs nightly in `features`, because each
+ * screen is a full-document scan over a WebGL app and together they would
+ * more than double the per-commit a11y cost.
  *
  * Every network dependency is served by `page.route`, so a failure here is the
  * app's markup and not a flaky remote.
@@ -92,6 +93,41 @@ test("Add Data dialogs", async ({ page }, testInfo) => {
     await expect(page.getByRole("dialog", { name: title })).toBeVisible();
     await expectAccessible(page, `add-data-${item.toLowerCase().replace(/\W+/g, "-")}`, testInfo);
     await closeDialog(page, title);
+  }
+});
+
+test("Add Data drop zones on hover and drag-over", async ({ page }, testInfo) => {
+  // On hover and drag-over both panels color the drop zone's label with the
+  // accent over a tint of that accent, which misses 4.5:1 in most themes, so
+  // index.css keeps the label in the panel's text color. A maplibre-gl-vector
+  // or maplibre-gl-raster bump that renames what it selects fails here (see
+  // "drop-zone hover colors" in docs/maintenance.md).
+  test.setTimeout(240_000);
+  await waitForMap(page);
+  await waitForStyleLoaded(page);
+
+  for (const [item, panelClass, zoneClass] of [
+    ["Vector layer", "geolibre-vector-panel", "vector-control-dropzone"],
+    ["Raster layer", "geolibre-raster-panel", "mlr-drop-zone"],
+  ] as const) {
+    await openMenuItem(page, "Add data", item);
+    const panel = page.locator(`.${panelClass}`);
+    const dropZone = panel.locator(`.${zoneClass}`);
+    await expect(dropZone).toBeVisible();
+
+    await dropZone.hover();
+    await expectAccessible(page, `${zoneClass}-hover`, testInfo);
+
+    // Off the drop zone first, so only the drag-over rule can recolor it.
+    const box = await panel.boundingBox();
+    if (!box) throw new Error(`.${panelClass} has no layout box`);
+    await page.mouse.move(box.x + 4, box.y + 4);
+    await dropZone.dispatchEvent("dragover");
+    await expect(dropZone).toHaveClass(/(^|\s)dragover(\s|$)/);
+    await expectAccessible(page, `${zoneClass}-dragover`, testInfo);
+
+    await panel.getByRole("button", { name: "Close panel" }).click();
+    await expect(panel).toBeHidden();
   }
 });
 
