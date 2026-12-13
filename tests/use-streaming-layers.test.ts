@@ -4,9 +4,8 @@ import { afterEach, describe, it } from "node:test";
 import { createElement } from "react";
 import { DEFAULT_LAYER_STYLE, type GeoLibreLayer, type StreamingLayerConfig } from "@geolibre/core";
 
-const { useStreamingLayers } = await import(
-  "../apps/geolibre-desktop/src/hooks/desktop-shell/useStreamingLayers"
-);
+const { useStreamingLayers } =
+  await import("../apps/geolibre-desktop/src/hooks/desktop-shell/useStreamingLayers");
 const { approveStreamAutoConnect, clearStreamAutoConnectApprovals, useStreamingRuntimeStore } =
   await import("../apps/geolibre-desktop/src/lib/streaming-runtime");
 
