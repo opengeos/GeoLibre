@@ -280,6 +280,10 @@ export function overlay(
   const overlaySource = requireVectorSource(ctx, "overlay");
   if (!input || !overlaySource) return;
   const overlayGeom = mergePolygonsFromSource(overlaySource);
+  if (overlayGeom && !hasPositions(overlayGeom.geometry?.coordinates)) {
+    ctx.log("Error: overlay layer contains no valid polygon geometry");
+    return;
+  }
   if (input.geoarrow) {
     const batch = input.geoarrow;
     const polyIndex = geoArrowPolygonBBoxes(batch);
@@ -291,6 +295,7 @@ export function overlay(
       ? horizontalBbox(bbox(overlayGeom, { recompute: true }))
       : null;
     const results: Feature[] = [];
+    let skipped = 0;
     for (let k = 0; k < polyIndex.count; k += 1) {
       if (overlayBox) {
         const base = k * 4;
@@ -315,12 +320,21 @@ export function overlay(
       try {
         result = op(feature, overlayGeom);
       } catch {
+        skipped += 1;
         continue;
       }
       if (result?.geometry) {
         result.properties = keepProperties ? getGeoArrowFeatureProperties(batch, featureIndex) : {};
         results.push(result);
       }
+    }
+    if (results.length === 0 && skipped > 0) {
+      // Probe the shared mask when every input threw so an invalid mask
+      // propagates as an error instead of publishing an empty result layer.
+      op(overlayGeom, overlayGeom);
+    }
+    if (skipped > 0) {
+      ctx.log(`${resultName}: skipped ${skipped} feature(s) that could not be processed`);
     }
     ctx.log(`${resultName}: produced ${results.length} feature(s)`);
     ctx.addResultLayer?.(resultName, featureCollection(results));
@@ -332,17 +346,27 @@ export function overlay(
     return;
   }
   const results: Feature[] = [];
+  let skipped = 0;
   for (const feature of inputPolys) {
     let result: Feature<Polygon | MultiPolygon> | null = null;
     try {
       result = op(feature, overlayGeom);
     } catch {
+      skipped += 1;
       continue;
     }
     if (result?.geometry) {
       result.properties = keepProperties ? (feature.properties ?? {}) : {};
       results.push(result);
     }
+  }
+  if (results.length === 0 && skipped > 0) {
+    // Probe the shared mask when every input threw so an invalid mask
+    // propagates as an error instead of publishing an empty result layer.
+    op(overlayGeom, overlayGeom);
+  }
+  if (skipped > 0) {
+    ctx.log(`${resultName}: skipped ${skipped} feature(s) that could not be processed`);
   }
   ctx.log(`${resultName}: produced ${results.length} feature(s)`);
   ctx.addResultLayer?.(resultName, featureCollection(results));

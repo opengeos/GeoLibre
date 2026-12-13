@@ -2031,29 +2031,66 @@ describe("geoprocessing robustness regressions", () => {
       validPoly(4, { key: { a: 1, b: 2 }, label: "obj-1" }),
       validPoly(6, { key: { b: 2, a: 1 }, label: "obj-1-same" }),
       validPoly(8, { key: { a: 1, b: 3 }, label: "obj-2" }),
+      validPoly(10, { key: null, label: "null-key" }),
+      validPoly(12, { label: "missing-key" }),
     ]);
     const { result } = runTool("dissolve", [dissolveLayer], { layer: "polys", field: "key" });
     assert.ok(result);
-    // 4 distinct groups: 5, "5", {a:1,b:2}, {a:1,b:3}
-    assert.equal(result.features.length, 4);
+    // 6 distinct groups: 5, "5", {a:1,b:2}, {a:1,b:3}, null, and missing (undefined)
+    assert.equal(result.features.length, 6);
     assert.ok(result.features.some((f) => f.properties?.key === 5));
     assert.ok(result.features.some((f) => f.properties?.key === "5"));
+    assert.ok(result.features.some((f) => f.properties?.label === "null-key"));
+    assert.ok(result.features.some((f) => f.properties?.label === "missing-key"));
   });
 
-  it("overlay catches per-feature errors from degenerate polygons and keeps valid results", () => {
+  it("overlay catches per-feature errors from degenerate polygons, logs skipped count, and rejects invalid masks", () => {
     const mask = makeLayer("mask", [validPoly(0)]);
-    const degenerate = {
+    const throwingPoly = {
       type: "Feature" as const,
       properties: { id: "bad" },
       geometry: {
         type: "Polygon" as const,
-        coordinates: [[[0, 0]]],
+        coordinates: [
+          [
+            [0, 0],
+            [1, 0],
+            [1, 1],
+            [0, 1],
+            [0, 0],
+          ],
+          [],
+        ],
       },
     };
-    const input = makeLayer("in", [degenerate, validPoly(0, { id: "good" })]);
-    const { result } = runTool("clip", [input, mask], { layer: "in", overlay: "mask" });
+    const input = makeLayer("in", [throwingPoly, validPoly(0, { id: "good" })]);
+    const { result, logs } = runTool("clip", [input, mask], { layer: "in", overlay: "mask" });
     assert.ok(result);
     assert.equal(result.features.length, 1);
     assert.equal(result.features[0].properties?.id, "good");
+    assert.ok(logs.some((line) => /skipped 1 feature\(s\)/i.test(line)));
+
+    // An invalid shared overlay mask must fail rather than silently returning 0 features.
+    const badMaskEmpty = makeLayer("bad-mask-empty", [
+      {
+        type: "Feature" as const,
+        properties: {},
+        geometry: { type: "Polygon" as const, coordinates: [[[]]] as unknown as number[][][] },
+      },
+    ]);
+    const emptyMaskRun = runTool("clip", [makeLayer("ok", [validPoly(0)]), badMaskEmpty], {
+      layer: "ok",
+      overlay: "bad-mask-empty",
+    });
+    assert.equal(emptyMaskRun.result, null);
+    assert.ok(emptyMaskRun.logs.some((line) => /error/i.test(line)));
+
+    const badMaskThrowing = makeLayer("bad-mask-throwing", [throwingPoly]);
+    assert.throws(() =>
+      runTool("clip", [makeLayer("ok", [validPoly(0)]), badMaskThrowing], {
+        layer: "ok",
+        overlay: "bad-mask-throwing",
+      }),
+    );
   });
 });

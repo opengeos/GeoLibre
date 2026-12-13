@@ -211,11 +211,33 @@ export function matchFeaturesByLocation(
       return null;
     }
   };
+  const probePoint: Feature = {
+    type: "Feature",
+    properties: {},
+    geometry: { type: "Point", coordinates: [0, 0] },
+  };
+  const isFilterPredicateSafe = (g: Feature): boolean => {
+    try {
+      rawPredicate(probePoint, g, test);
+      return true;
+    } catch {
+      return false;
+    }
+  };
 
   let filterTree: StaticRTree | null = null;
   const unindexedFilters: Feature[] = [];
   if (evaluableFilters.length > 0) {
-    const filterBoxes = evaluableFilters.map(safeBounds);
+    const filterBoxes: Array<[number, number, number, number] | null> = evaluableFilters.map((g) => {
+      const box = safeBounds(g);
+      if (!box) return null;
+      // Under `disjoint`, a filter whose bbox is finite can still throw inside
+      // Turf (e.g. a GeometryCollection or a polygon with an empty hole). Keep
+      // predicate-unsafe filters in `unindexedFilters` so every input tests
+      // them and preserves the conservative `unevaluableDropped` exclusion.
+      if (predicate === "disjoint" && !isFilterPredicateSafe(g)) return null;
+      return box;
+    });
     let indexedCount = 0;
     for (let i = 0; i < filterBoxes.length; i += 1) {
       if (filterBoxes[i]) indexedCount += 1;
@@ -238,7 +260,9 @@ export function matchFeaturesByLocation(
     const inputBox = safeBounds(f);
     let matchesAny = false;
     let unevaluable = false;
+    let testedAny = false;
     const testCandidate = (g: Feature): boolean => {
+      testedAny = true;
       try {
         if (rawPredicate(f, g, test)) {
           matchesAny = true;
@@ -266,6 +290,12 @@ export function matchFeaturesByLocation(
         for (const g of unindexedFilters) {
           if (testCandidate(g)) break;
         }
+      }
+      // Under `disjoint`, if `f`'s bbox overlapped no indexed filter and there
+      // were no unindexed filters, probe `f` against one filter so a malformed
+      // input geometry with a finite bbox is still flagged as unevaluable.
+      if (!matchesAny && !unevaluable && !testedAny && predicate === "disjoint") {
+        testCandidate(evaluableFilters[0]);
       }
     } else {
       for (const g of evaluableFilters) {

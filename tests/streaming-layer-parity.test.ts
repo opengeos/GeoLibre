@@ -10,6 +10,8 @@ const { isPointOnlyGeoJsonLayer, supportsExtrusionControls, supportsPointRendere
   await import("../apps/geolibre-desktop/src/components/panels/style-panel/layer-capabilities");
 const { getLayerStyleEditMode } = await import("../apps/geolibre-mcp-app/src/style-editor");
 const { classifyPreviewLayer } = await import("../apps/geolibre-mcp-app/src/unsupported-content");
+const { resolveStoreLayerViewSource } =
+  await import("../packages/plugins/src/plugins/geo-editor-view-import");
 const { StylePanel } = await import("../apps/geolibre-desktop/src/components/panels/StylePanel");
 const { LayerPanel } = await import("../apps/geolibre-desktop/src/components/panels/LayerPanel");
 const { useLayerRefresh } =
@@ -126,5 +128,15 @@ describe("first-class streaming layer parity", () => {
     const classified = classifyPreviewLayer(withoutData);
     assert.equal(classified.kind, null);
     assert.equal(classified.unsupportedReason, "missing inline GeoJSON data");
+  });
+
+  it("resolves marker-rendered streaming layers in geo-editor view import", () => {
+    const layer = makeStreamingLayer();
+    const resolved = resolveStoreLayerViewSource(layer, {
+      sources: { "layer-stream-1-source": { type: "geojson" } },
+      layers: [{ id: "layer-stream-1-marker", type: "symbol", source: "layer-stream-1-source" }],
+    });
+    assert.ok(resolved);
+    assert.equal(resolved.sourceId, "layer-stream-1-source");
   });
 });

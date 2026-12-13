@@ -1036,6 +1036,7 @@ def test_postgis_pooled_connection_isolates_tenants_on_same_dsn(monkeypatch) -> 
             created.append(conn)
             return conn
 
+    monkeypatch.setattr(postgis_module, "psycopg_import_error", lambda: None)
     monkeypatch.setattr(postgis_module, "_import_psycopg", lambda: _FakePsycopg)
     dsn = "postgresql://gis:secret@db.example.com:5432/gis"
 
@@ -1121,6 +1122,7 @@ def test_postgis_write_safe_rollback_preserves_original_error_and_scrubs_secrets
     class _FakePsycopg:
         sql = _FakeSql
 
+    monkeypatch.setattr(postgis_module, "psycopg_import_error", lambda: None)
     monkeypatch.setattr(postgis_module, "_import_psycopg", lambda: _FakePsycopg)
     monkeypatch.setattr(postgis_module, "_pooled_connection", _fake_pooled)
     monkeypatch.setattr(

@@ -1,5 +1,7 @@
 import { useAppStore, withoutHistory } from "@geolibre/core";
 import { StreamingLayerController } from "@geolibre/map";
+import { parseTimeValue } from "@geolibre/plugins/time-slider-binding";
+import { getLayerTimeBinding } from "@geolibre/plugins/time-slider-state";
 import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { notify } from "../../lib/notify";
@@ -169,10 +171,39 @@ export function useStreamingLayers(): void {
                   nowMs,
                 });
               }
+              const existingBinding = getLayerTimeBinding(current);
+              let nextMetadata: Record<string, unknown> | undefined;
+              if (existingBinding && "property" in existingBinding) {
+                let snapMin = Number.POSITIVE_INFINITY;
+                let snapMax = Number.NEGATIVE_INFINITY;
+                for (const feature of fc.features) {
+                  const raw = feature.properties?.[existingBinding.property];
+                  if (raw === null || raw === undefined || raw === "") continue;
+                  const ms = parseTimeValue(raw);
+                  if (ms === null) continue;
+                  if (ms < snapMin) snapMin = ms;
+                  if (ms > snapMax) snapMax = ms;
+                }
+                if (Number.isFinite(snapMin) && Number.isFinite(snapMax)) {
+                  const nextMin = Math.min(existingBinding.min, snapMin);
+                  const nextMax = Math.max(existingBinding.max, snapMax);
+                  if (nextMin !== existingBinding.min || nextMax !== existingBinding.max) {
+                    nextMetadata = {
+                      ...current.metadata,
+                      timeBinding: {
+                        ...existingBinding,
+                        min: nextMin,
+                        max: nextMax,
+                      },
+                    };
+                  }
+                }
+              }
               withoutHistory(() => {
                 useAppStore.getState().updateLayer(layerId, {
                   geojson: fc,
                   source: { ...current.source, type: "geojson", data: fc },
+                  ...(nextMetadata ? { metadata: nextMetadata } : {}),
                 });
               });
             },

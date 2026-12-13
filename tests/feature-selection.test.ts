@@ -229,6 +229,29 @@ describe("matchFeaturesByLocation", () => {
     // `farPoint` does not match `box` and hits unindexed `weirdFilter` which throws -> dropped!
     assert.deepEqual(result.matches, [false, false]);
     assert.equal(result.unevaluableDropped, 1);
+
+    // A filter with a finite bbox that still throws inside Turf (e.g. polygon with an empty hole)
+    // must still be treated as unevaluable under disjoint even for a far-away point.
+    const emptyHolePoly = {
+      type: "Feature",
+      properties: {},
+      geometry: {
+        type: "Polygon",
+        coordinates: [
+          [
+            [0, 0],
+            [1, 0],
+            [1, 1],
+            [0, 1],
+            [0, 0],
+          ],
+          [],
+        ],
+      },
+    } as never;
+    const finiteBadFilter = matchFeaturesByLocation([farPoint], [emptyHolePoly], "disjoint");
+    assert.deepEqual(finiteBadFilter.matches, [false]);
+    assert.equal(finiteBadFilter.unevaluableDropped, 1);
   });
 
   it("handles many filter polygons accurately via StaticRTree", () => {

@@ -42,6 +42,7 @@ from .runtime import (
     _is_valid_managed_uv,
     _managed_uv_executable,
     _subprocess_startup_kwargs,
+    _uv_release_archive,
     _venv_python,
     invalidate_import_probe_cache,
     probe_python_import,
@@ -160,6 +161,18 @@ def _payload_dir() -> str:
     return str(folder)
 
 
+def _check_conversion_import(python: str) -> bool:
+    """Whether the runtime can import the core conversion stack (duckdb + rio_cogeo)."""
+    return (
+        probe_python_import(
+            python,
+            "import duckdb, rio_cogeo",
+            fallback_error="duckdb / rio-cogeo import failed",
+        )
+        is None
+    )
+
+
 def _probe_existing_runtime_python() -> str | None:
     """Return an already-present conversion runtime Python without bootstrapping one."""
     configured = os.environ.get("GEOLIBRE_CONVERSION_PYTHON")
@@ -174,31 +187,42 @@ def _probe_existing_runtime_python() -> str | None:
     return None
 
 
-def _has_local_uv() -> bool:
-    """Return whether a local uv executable exists without downloading one."""
+def _can_bootstrap_uv() -> bool:
+    """Return whether uv is available locally or can be auto-bootstrapped on this platform."""
     configured = os.environ.get("GEOLIBRE_UV")
     if configured:
         resolved = str(Path(configured).expanduser())
         if os.path.isfile(resolved) and os.access(resolved, os.X_OK):
             return True
         raise RuntimeBootstrapError(f"Configured uv executable is not valid: {configured}")
-    if shutil.which("uv"):
+    if shutil.which("uv") or _is_valid_managed_uv(_managed_uv_executable()):
         return True
-    return _is_valid_managed_uv(_managed_uv_executable())
+    try:
+        _uv_release_archive()
+        return True
+    except RuntimeBootstrapError:
+        return False
 
 
 @router.get("/status")
 def pointcloud_status():
     """Report whether labelled point cloud rewrites are available without blocking on installs."""
     try:
+        configured_python = bool(os.environ.get("GEOLIBRE_CONVERSION_PYTHON"))
         python = _probe_existing_runtime_python()
-        if python is not None and _check_pointcloud_import(python):
-            return {
-                "available": True,
-                "installed": True,
-                "message": "Point cloud runtime (laspy + lazrs) is available.",
-            }
-        if _has_local_uv():
+        if python is not None:
+            conversion_ready = _check_conversion_import(python)
+            if conversion_ready and _check_pointcloud_import(python):
+                return {
+                    "available": True,
+                    "installed": True,
+                    "message": "Point cloud runtime (laspy + lazrs) is available.",
+                }
+            if configured_python and not conversion_ready:
+                raise RuntimeBootstrapError(
+                    "Configured conversion Python is missing duckdb / rio-cogeo."
+                )
+        if _can_bootstrap_uv():
             return {
                 "available": True,
                 "installed": False,

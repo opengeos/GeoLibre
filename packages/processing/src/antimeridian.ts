@@ -21,7 +21,12 @@ export function unwrapAntimeridianRing(ring: number[][]): number[][] {
     const rest = ring[i]!.slice(1);
     const prev = out[i - 1]![0]!;
     if (Number.isFinite(lon) && Number.isFinite(prev)) {
-      lon -= Math.round((lon - prev) / 360) * 360;
+      const delta = lon - prev;
+      if (delta > 180) {
+        lon -= Math.ceil((delta - 180) / 360) * 360;
+      } else if (delta < -180) {
+        lon += Math.ceil((-delta - 180) / 360) * 360;
+      }
     }
     out.push([lon, ...rest]);
   }

@@ -505,7 +505,16 @@ export const dissolveTool: ProcessingAlgorithm = {
     // are preserved from the first feature of each group.
     const groups = new Map<string, Feature<Polygon>[]>();
     for (const polygon of polys) {
-      const key = field ? stableStringify(polygon.properties?.[field]) : "";
+      const rawValue = field ? polygon.properties?.[field] : undefined;
+      // Keep missing properties (`undefined`) separate from explicit `null`
+      // (`stableStringify(undefined)` returns `"null"`). Bare `"undefined"`
+      // cannot collide with any `stableStringify` output because strings are
+      // JSON-quoted (`"\"undefined\""`).
+      const key = field
+        ? rawValue === undefined
+          ? "undefined"
+          : stableStringify(rawValue)
+        : "";
       const group = groups.get(key);
       if (group) group.push(polygon);
       else groups.set(key, [polygon]);

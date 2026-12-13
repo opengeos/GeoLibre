@@ -207,6 +207,7 @@ function conventionalMapLayerIds(layerId: string): string[] {
     `layer-${layerId}-extrusion`,
     `layer-${layerId}-line`,
     `layer-${layerId}-circle`,
+    `layer-${layerId}-marker`,
     `layer-${layerId}-symbol`,
     `layer-${layerId}-text`,
   ];

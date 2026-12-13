@@ -229,5 +229,39 @@ describe("unwrapAntimeridianRing O(1) and non-finite guards", () => {
     assert.equal(nonFinite.length, 4);
     assert.equal(nonFinite[1][0], Number.POSITIVE_INFINITY);
     assert.ok(Number.isNaN(nonFinite[2][0]));
+
+    // Exact +/-180 deg steps must remain untouched rather than flipping sign.
+    assert.deepEqual(
+      unwrapAntimeridianRing([
+        [0, 0],
+        [180, 0],
+        [180, 1],
+        [0, 1],
+        [0, 0],
+      ]),
+      [
+        [0, 0],
+        [180, 0],
+        [180, 1],
+        [0, 1],
+        [0, 0],
+      ],
+    );
+    assert.deepEqual(
+      unwrapAntimeridianRing([
+        [0, 0],
+        [-180, 0],
+        [-180, 1],
+        [0, 1],
+        [0, 0],
+      ]),
+      [
+        [0, 0],
+        [-180, 0],
+        [-180, 1],
+        [0, 1],
+        [0, 0],
+      ],
+    );
   });
 });
