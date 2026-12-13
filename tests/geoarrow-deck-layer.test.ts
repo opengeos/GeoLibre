@@ -51,7 +51,13 @@ function createFakeMapForController() {
     getLayer: (id: string) => layers.get(id),
     getSource: (id: string) => sources.get(id),
     addSource: (id: string, spec: unknown) => {
-      sources.set(id, spec);
+      const entry: Record<string, unknown> & { setData(next: unknown): void } = {
+        ...(spec as Record<string, unknown>),
+        setData(next: unknown) {
+          entry.data = next;
+        },
+      };
+      sources.set(id, entry);
     },
     removeSource: (id: string) => {
       sources.delete(id);
@@ -63,6 +69,13 @@ function createFakeMapForController() {
       layers.delete(id);
     },
     moveLayer: () => {},
+    setPaintProperty: () => {},
+    setLayoutProperty: () => {},
+    setFilter: () => {},
+    setLayerZoomRange: () => {},
+    getPaintProperty: () => undefined,
+    getLayoutProperty: () => undefined,
+    getFilter: () => undefined,
     getZoom: () => 5,
     getTerrain: () => null,
     setTerrain: () => {},
@@ -791,6 +804,30 @@ describe("geoarrow-deck-layer", () => {
     assert.ok(updatedMaskDesc.data.polygons.attributes.getFillColor.value[3] > 0);
     assert.equal(updatedMaskDesc.data.polygons.attributes.getFillColor.value[5 * 4 + 3], 0);
     controller.setGeoArrowFilterMask("geoarrow-layer-1", null);
+
+    // 3c. Falling back to the native renderer preserves an active filter mask and restores all features when cleared
+    controller.setGeoArrowFilterMask("geoarrow-layer-1", new Uint8Array([0, 1]));
+    const nativeFallbackLayer: GeoLibreLayer = {
+      ...visibleLayer,
+      style: { ...visibleLayer.style, strokeBlur: 2 },
+    };
+    controller.syncLayers([nativeFallbackLayer]);
+    assert.equal(controller.getGeoArrowDeckDescriptors().length, 0);
+    const nativeSource = [...sources.values()][0] as
+      | { data?: { features?: Array<{ properties?: { score?: number } }> } }
+      | undefined;
+    assert.ok(nativeSource?.data?.features);
+    assert.equal(nativeSource.data.features.length, 1);
+    assert.equal(nativeSource.data.features[0]?.properties?.score, 90);
+    // Clearing the mask restores all features on the native fallback
+    controller.setGeoArrowFilterMask("geoarrow-layer-1", null);
+    const restoredSource = [...sources.values()][0] as
+      | { data?: { features?: unknown[] } }
+      | undefined;
+    assert.equal(restoredSource?.data?.features?.length, 2);
+    // Transition back to GeoArrow deck path cleanly
+    controller.syncLayers([visibleLayer]);
+    assert.equal(controller.getGeoArrowDeckDescriptors().length, 1);
 
     // 3b. GeoArrow Identify resolves picked deck.gl primitive index back to source feature properties
     const pickableHost: GeoArrowDeckOverlayHost = {

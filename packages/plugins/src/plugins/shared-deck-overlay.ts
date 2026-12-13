@@ -249,20 +249,36 @@ function rootDeckLayerId(layer: unknown): string | undefined {
 /**
  * The topmost object of one store layer's deck layers (sublayers included) at a
  * screen point, or null when nothing of it is there or the overlay can't pick.
+ * Pass `extraLayerIds` when a store layer mounts companion top-level deck layers
+ * (e.g. `${layerId}-points` for 3D elevation IconLayer) while still excluding
+ * unrelated prefix-neighbor store layers.
  */
-export function pickSharedDeckObject(layerId: string, point: { x: number; y: number }, radius = 5) {
+export function pickSharedDeckObject(
+  layerId: string,
+  point: { x: number; y: number },
+  radius = 5,
+  extraLayerIds?: readonly string[],
+) {
   if (!overlay || !overlayMounted || !("pickObject" in overlay)) return null;
+  const allowedRootIds =
+    extraLayerIds && extraLayerIds.length > 0 ? new Set([layerId, ...extraLayerIds]) : null;
+  const queryLayerIds = allowedRootIds ? [...allowedRootIds] : [layerId];
+  const matchesOwnedRoot = (layer: unknown): boolean => {
+    const rootId = rootDeckLayerId(layer);
+    if (!rootId) return false;
+    return allowedRootIds ? allowedRootIds.has(rootId) : rootId === layerId;
+  };
   if ("pickMultipleObjects" in overlay && typeof overlay.pickMultipleObjects === "function") {
     const hits = overlay.pickMultipleObjects({
       x: point.x,
       y: point.y,
       radius,
-      layerIds: [layerId],
+      layerIds: queryLayerIds,
     });
-    return hits.find((hit) => rootDeckLayerId(hit.layer) === layerId) ?? null;
+    return hits.find((hit) => matchesOwnedRoot(hit.layer)) ?? null;
   }
-  const hit = overlay.pickObject({ x: point.x, y: point.y, radius, layerIds: [layerId] });
-  if (!hit || rootDeckLayerId(hit.layer) !== layerId) return null;
+  const hit = overlay.pickObject({ x: point.x, y: point.y, radius, layerIds: queryLayerIds });
+  if (!hit || !matchesOwnedRoot(hit.layer)) return null;
   return hit;
 }
 

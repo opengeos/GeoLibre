@@ -110,13 +110,7 @@ export type SandboxHostMessage = SandboxRpcResponse | SandboxLifecycleMessage;
 export type SandboxGuestMessage =
   | SandboxRpcRequest
   | { readonly kind: "lifecycle:ready" }
-  | {
-      readonly kind: "lifecycle:activate-result";
-      readonly ok: boolean;
-      readonly error?: string;
-      /** True only when the worker runtime failed to spawn before guest code ran. */
-      readonly spawnError?: boolean;
-    }
+  | { readonly kind: "lifecycle:activate-result"; readonly ok: boolean; readonly error?: string }
   | { readonly kind: "lifecycle:deactivate-result"; readonly ok: boolean };
 
 /** Runtime modes that execute inside the capability sandbox. */
@@ -143,9 +137,7 @@ export function isValidSandboxGuestMessage(raw: unknown): raw is SandboxGuestMes
       return true;
     case "lifecycle:activate-result":
       return (
-        typeof msg.ok === "boolean" &&
-        (msg.error === undefined || typeof msg.error === "string") &&
-        (msg.spawnError === undefined || typeof msg.spawnError === "boolean")
+        typeof msg.ok === "boolean" && (msg.error === undefined || typeof msg.error === "string")
       );
     case "lifecycle:deactivate-result":
       return typeof msg.ok === "boolean";
@@ -168,6 +160,8 @@ export function isValidSandboxGuestMessage(raw: unknown): raw is SandboxGuestMes
 export interface SandboxTransport {
   postMessage(message: SandboxHostMessage): void;
   onMessage(handler: (message: SandboxGuestMessage) => void): void;
+  /** Host-only callback invoked when a worker transport fails to spawn before guest code runs. */
+  onSpawnError?(handler: (error: string) => void): void;
   onTerminate?(handler: () => void): void;
   terminate(): void;
 }
@@ -720,6 +714,7 @@ export function createOpaqueWorkerTransport(
   iframe.style.display = "none";
 
   let guestHandler: ((message: SandboxGuestMessage) => void) | null = null;
+  let spawnErrorListener: ((error: string) => void) | null = null;
   let terminateListener: (() => void) | null = null;
   let portTransferred = false;
   let receivedPortMessage = false;
@@ -752,6 +747,7 @@ export function createOpaqueWorkerTransport(
     iframe.remove();
     URL.revokeObjectURL(launcherBlobUrl);
     guestHandler = null;
+    spawnErrorListener = null;
     const onTerm = terminateListener;
     terminateListener = null;
     if (notifyListener) {
@@ -783,13 +779,18 @@ export function createOpaqueWorkerTransport(
     if (msg.kind === "sandbox:worker-error") {
       const errorText =
         typeof msg.error === "string" && msg.error ? msg.error : "Sandboxed plugin worker failed.";
+      if (!receivedPortMessage && spawnErrorListener) {
+        const onSpawnErr = spawnErrorListener;
+        onSpawnErr(errorText);
+        terminateInternal(false);
+        return;
+      }
       const handler = guestHandler;
       if (handler) {
         handler({
           kind: "lifecycle:activate-result",
           ok: false,
           error: errorText,
-          ...(receivedPortMessage ? {} : { spawnError: true }),
         });
       }
       terminateInternal(true);
@@ -820,6 +821,10 @@ export function createOpaqueWorkerTransport(
     onMessage(handler) {
       if (terminated) return;
       guestHandler = handler;
+    },
+    onSpawnError(handler) {
+      if (terminated) return;
+      spawnErrorListener = handler;
     },
     onTerminate(handler) {
       if (terminated) return;
@@ -1318,6 +1323,36 @@ export class SandboxedPluginHost {
     const allowIframeFallback =
       this.runtimeMode === "worker" && this.options.fallbackToIframeOnWorkerError !== false;
     let fellBackToIframe = false;
+    let currentTryFallbackToIframe: ((reason?: string) => boolean) | null = null;
+    const timeoutMs = this.options.activationTimeoutMs ?? DEFAULT_ACTIVATION_TIMEOUT_MS;
+
+    const scheduleActivationTimer = (): void => {
+      if (this.activationTimer !== null) {
+        clearTimeout(this.activationTimer);
+        this.activationTimer = null;
+      }
+      if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return;
+      this.activationTimer = setTimeout(() => {
+        if (this.activationOutcome !== null) return;
+        const timeoutError = `Sandboxed plugin "${this.manifest.id}" activation timed out after ${timeoutMs}ms.`;
+        if (currentTryFallbackToIframe?.(timeoutError)) {
+          return;
+        }
+        this.activationOutcome = {
+          ok: false,
+          error: timeoutError,
+        };
+        this.stop();
+      }, timeoutMs);
+      if (
+        typeof this.activationTimer === "object" &&
+        this.activationTimer !== null &&
+        "unref" in this.activationTimer &&
+        typeof this.activationTimer.unref === "function"
+      ) {
+        this.activationTimer.unref();
+      }
+    };
 
     const attachTransport = (mode: SandboxedPluginRuntimeMode): void => {
       const transport = factory(mode, this.entrySource);
@@ -1340,6 +1375,7 @@ export class SandboxedPluginHost {
         }
         try {
           attachTransport("iframe");
+          scheduleActivationTimer();
         } catch (fallbackError) {
           const message =
             fallbackError instanceof Error ? fallbackError.message : String(fallbackError);
@@ -1351,6 +1387,19 @@ export class SandboxedPluginHost {
         }
         return true;
       };
+      currentTryFallbackToIframe = tryFallbackToIframe;
+
+      transport.onSpawnError?.((errorText) => {
+        if (this.transport !== transport) return;
+        if (tryFallbackToIframe(errorText)) {
+          return;
+        }
+        this.activationOutcome = {
+          ok: false,
+          error: errorText,
+        };
+        this.stop();
+      });
 
       transport.onTerminate?.(() => {
         if (this.transport !== transport) return;
@@ -1383,11 +1432,8 @@ export class SandboxedPluginHost {
           return;
         }
         if (msg.kind === "lifecycle:activate-result") {
-          // Only fall back to opaque iframe isolation on worker spawn failures,
-          // never when the plugin's own entry module or activate() threw an error.
-          if (!msg.ok && msg.spawnError === true && tryFallbackToIframe(msg.error)) {
-            return;
-          }
+          // Guest-originated activation failures never trigger iframe fallback;
+          // only host-detected worker spawn/timeout failures can fall back.
           const wasActive = this.activationOutcome?.ok === true;
           const activeApp = this.appApi;
           this.activationOutcome = {
@@ -1414,26 +1460,7 @@ export class SandboxedPluginHost {
     };
 
     activeSandboxedHosts.set(this.manifest.id, this);
-    const timeoutMs = this.options.activationTimeoutMs ?? DEFAULT_ACTIVATION_TIMEOUT_MS;
-    if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
-      this.activationTimer = setTimeout(() => {
-        if (this.activationOutcome !== null) return;
-        this.activationOutcome = {
-          ok: false,
-          error: `Sandboxed plugin "${this.manifest.id}" activation timed out after ${timeoutMs}ms.`,
-        };
-        this.stop();
-      }, timeoutMs);
-      if (
-        typeof this.activationTimer === "object" &&
-        this.activationTimer !== null &&
-        "unref" in this.activationTimer &&
-        typeof this.activationTimer.unref === "function"
-      ) {
-        this.activationTimer.unref();
-      }
-    }
-
+    scheduleActivationTimer();
     attachTransport(this.runtimeMode);
   }
 

@@ -781,22 +781,25 @@ export function buildGeoArrowBinaryData(
   // polygons during GPU picking. Unmasked layers reuse cachedTriangles zero-copy.
   let triangles = cachedTriangles;
   if (vertexFilter) {
-    let anyHidden = false;
+    let visibleTriCount = 0;
+    const totalTriCount = cachedTriangles.length / 3;
     for (let i = 0; i < cachedTriangles.length; i += 3) {
-      if (vertexFilter[cachedTriangles[i]] !== 1) {
-        anyHidden = true;
-        break;
+      if (vertexFilter[cachedTriangles[i]] === 1) {
+        visibleTriCount += 1;
       }
     }
-    if (anyHidden) {
-      const visibleTris: number[] = [];
+    if (visibleTriCount < totalTriCount) {
+      const filtered = new Uint32Array(visibleTriCount * 3);
+      let out = 0;
       for (let i = 0; i < cachedTriangles.length; i += 3) {
         const t0 = cachedTriangles[i];
         if (vertexFilter[t0] === 1) {
-          visibleTris.push(t0, cachedTriangles[i + 1], cachedTriangles[i + 2]);
+          filtered[out++] = t0;
+          filtered[out++] = cachedTriangles[i + 1];
+          filtered[out++] = cachedTriangles[i + 2];
         }
       }
-      triangles = new Uint32Array(visibleTris);
+      triangles = filtered;
     }
   }
   const polygonLineWidth = typeof style.strokeWidth === "number" ? style.strokeWidth : 1;
@@ -971,7 +974,7 @@ function pointInCcwTriangleCoords(
 }
 
 function pointInCcwTriangle(a: EarNode, b: EarNode, c: EarNode, p: EarNode): boolean {
-  return earCross(a, b, p) >= 0 && earCross(b, c, p) >= 0 && earCross(c, a, p) >= 0;
+  return pointInCcwTriangleCoords(a.x, a.y, b.x, b.y, c.x, c.y, p.x, p.y);
 }
 
 function ringSignedArea2(coords: Float64Array, dim: 2 | 3, vStart: number, vEnd: number): number {

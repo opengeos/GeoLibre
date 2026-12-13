@@ -118,6 +118,8 @@ interface CachedBucketManifest {
   inFlight: Promise<void> | null;
   /** Keys deleted in this tab since the last flush, preserved during disk merge. */
   deletedKeys: Set<string>;
+  /** Keys whose payload bytes were locally replaced since the last flush. */
+  replacedKeys: Set<string>;
 }
 
 // Stable numeric identity per OPFS workspace root so:
@@ -345,6 +347,7 @@ async function getOrLoadCachedManifest(
     timer: null,
     inFlight: null,
     deletedKeys: new Set(),
+    replacedKeys: new Set(),
   };
   manifestCache.set(cacheKey, record);
   return record;
@@ -356,12 +359,15 @@ async function flushSingleManifestLocked(record: CachedBucketManifest): Promise<
     record.timer = null;
   }
   if (!record.dirty) return;
-  // Snapshot local entries and tombstones before awaiting disk merge so
-  // concurrent writes in another tab are merged rather than clobbered.
+  // Snapshot local entries, tombstones, and locally replaced keys before
+  // awaiting disk merge so concurrent writes in another tab merge cleanly
+  // while local payload replacements always win even if the clock moved back.
   const localEntries = { ...record.manifest.entries };
   const deletedSnapshot = new Set(record.deletedKeys);
+  const replacedSnapshot = new Set(record.replacedKeys);
   record.dirty = false;
   record.deletedKeys.clear();
+  record.replacedKeys.clear();
   const writePromise = (async () => {
     const onDisk = await readManifestFromDisk(record.dir);
     const merged: BucketManifest = createEmptyManifest();
@@ -371,7 +377,7 @@ async function flushSingleManifestLocked(record: CachedBucketManifest): Promise<
     }
     for (const [k, localEntry] of Object.entries(localEntries)) {
       const existing = merged.entries[k];
-      if (!existing || localEntry.updatedAt >= existing.updatedAt) {
+      if (!existing || replacedSnapshot.has(k) || localEntry.updatedAt >= existing.updatedAt) {
         merged.entries[k] = {
           ...localEntry,
           lastAccessedAt: Math.max(localEntry.lastAccessedAt, existing?.lastAccessedAt ?? 0),
@@ -392,6 +398,7 @@ async function flushSingleManifestLocked(record: CachedBucketManifest): Promise<
   } catch (error) {
     record.dirty = true;
     for (const k of deletedSnapshot) record.deletedKeys.add(k);
+    for (const k of replacedSnapshot) record.replacedKeys.add(k);
     throw error;
   } finally {
     if (record.inFlight === writePromise) {
@@ -427,25 +434,40 @@ function scheduleManifestFlush(
   record.timer = timer;
 }
 
+interface ManifestMutationDelta {
+  readonly writtenKeys?: readonly string[];
+  readonly touchedKeys?: readonly string[];
+  readonly deletedKeys?: readonly string[];
+}
+
 async function mutateManifest(
   root: OpfsDirectoryLike,
   bucket: OpfsCacheBucket,
   bucketDir: OpfsDirectoryLike,
+  delta: ManifestMutationDelta,
   mutate: (manifest: BucketManifest) => void,
   options?: { flush?: boolean; manifestDebounceMs?: number },
 ): Promise<void> {
   const debounceMs = options?.flush ? 0 : (options?.manifestDebounceMs ?? globalManifestDebounceMs);
   await withBucketLock(root, bucket, async () => {
     const record = await getOrLoadCachedManifest(root, bucket, bucketDir);
-    const beforeKeys = new Set(Object.keys(record.manifest.entries));
     mutate(record.manifest);
-    for (const k of beforeKeys) {
-      if (!(k in record.manifest.entries)) {
-        record.deletedKeys.add(k);
+    if (delta.writtenKeys) {
+      for (const k of delta.writtenKeys) {
+        record.deletedKeys.delete(k);
+        record.replacedKeys.add(k);
       }
     }
-    for (const k of Object.keys(record.manifest.entries)) {
-      record.deletedKeys.delete(k);
+    if (delta.touchedKeys) {
+      for (const k of delta.touchedKeys) {
+        record.deletedKeys.delete(k);
+      }
+    }
+    if (delta.deletedKeys) {
+      for (const k of delta.deletedKeys) {
+        record.deletedKeys.add(k);
+        record.replacedKeys.delete(k);
+      }
     }
     record.dirty = true;
     if (debounceMs <= 0) {
@@ -533,6 +555,7 @@ export async function putOpfsCacheEntry(
       root,
       bucket,
       bucketDir,
+      { writtenKeys: [key] },
       (manifest) => {
         manifest.entries[key] = {
           sizeBytes: bytes.byteLength,
@@ -596,6 +619,7 @@ export async function getOpfsCacheEntry(
         root,
         bucket,
         bucketDir,
+        { touchedKeys: [key] },
         (manifest) => {
           const existing = Object.prototype.hasOwnProperty.call(manifest.entries, key)
             ? manifest.entries[key]
@@ -641,6 +665,7 @@ export async function deleteOpfsCacheEntry(
         root,
         bucket,
         bucketDir,
+        { deletedKeys: [key] },
         (manifest) => {
           delete manifest.entries[key];
         },
@@ -734,6 +759,7 @@ async function removeBucketKeysBatch(
         root,
         bucket,
         bucketDir,
+        { deletedKeys: removedKeys },
         (manifest) => {
           for (const key of removedKeys) {
             delete manifest.entries[key];
@@ -808,6 +834,7 @@ export async function pruneOpfsCacheToBudget(
         root,
         bucket,
         bucketDir,
+        { deletedKeys: keys },
         (manifest) => {
           for (const key of keys) {
             delete manifest.entries[key];

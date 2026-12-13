@@ -1086,16 +1086,17 @@ describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
       const crashTransport = createOpaqueWorkerTransport("throw new Error('worker boom');");
       let crashTerminated = false;
       const crashMessages: SandboxGuestMessage[] = [];
+      const spawnErrors: string[] = [];
       crashTransport.onMessage((msg) => crashMessages.push(msg));
+      crashTransport.onSpawnError?.((error) => spawnErrors.push(error));
       crashTransport.onTerminate?.(() => {
         crashTerminated = true;
       });
       emitWindowMessage("null", { kind: "sandbox:worker-error", error: "worker boom" });
-      assert.equal(crashTerminated, true);
+      assert.equal(crashTerminated, false);
       assert.equal(removedFromDom, true);
-      assert.deepEqual(crashMessages, [
-        { kind: "lifecycle:activate-result", ok: false, error: "worker boom", spawnError: true },
-      ]);
+      assert.deepEqual(spawnErrors, ["worker boom"]);
+      assert.deepEqual(crashMessages, []);
 
       // 4. Launcher stall (never sends sandbox:worker-host-ready) hits activationTimeoutMs and cleans up
       removedFromDom = false;
@@ -1155,7 +1156,7 @@ describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
       assert.equal(unexpectedStops[0]?.pluginId, "active-crash-plugin");
       assert.equal(unexpectedStops[0]?.error, "runtime crash");
 
-      // 6. Pre-ready worker spawn failure falls back once to opaque iframe transport
+      // 6. Pre-ready worker spawn failure (via host-only onSpawnError) falls back once to opaque iframe transport
       const seenModes: string[] = [];
       const fallbackBundle: ExternalPluginBundle = {
         archiveName: "fallback-worker.zip",
@@ -1181,18 +1182,13 @@ describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
             },
             onMessage(handler) {
               onMsg = handler;
-              if (mode === "worker") {
-                // Simulate worker spawn failure before guest code runs
-                queueMicrotask(() =>
-                  handler({
-                    kind: "lifecycle:activate-result",
-                    ok: false,
-                    error: "SecurityError: nested blob worker blocked",
-                    spawnError: true,
-                  }),
-                );
-              } else {
+              if (mode === "iframe") {
                 queueMicrotask(() => handler({ kind: "lifecycle:ready" }));
+              }
+            },
+            onSpawnError(handler) {
+              if (mode === "worker") {
+                queueMicrotask(() => handler("SecurityError: nested blob worker blocked"));
               }
             },
             terminate() {},
@@ -1203,7 +1199,7 @@ describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
       assert.deepEqual(seenModes, ["worker", "iframe"]);
       fallback.plugin.deactivate(createFakeAppApi());
 
-      // 7. Plugin entry-script load error inside worker does NOT re-run in iframe fallback
+      // 7. Guest-originated activation failure (even with a forged spawnError property) NEVER re-runs in iframe
       const entryErrorModes: string[] = [];
       const entryErrorPlugin = createSandboxedExternalPlugin(
         {
@@ -1222,7 +1218,8 @@ describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
                     kind: "lifecycle:activate-result",
                     ok: false,
                     error: "ReferenceError: badPluginCode is not defined",
-                  }),
+                    spawnError: true,
+                  } as SandboxGuestMessage),
                 );
               },
               terminate() {},
@@ -1234,6 +1231,40 @@ describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
         await entryErrorPlugin.plugin.activate(createFakeAppApi());
       }, /badPluginCode/);
       assert.deepEqual(entryErrorModes, ["worker"]);
+
+      // 8. Silent worker stall before lifecycle:ready falls back to iframe on activation timeout
+      const timeoutFallbackModes: string[] = [];
+      const timeoutFallback = createSandboxedExternalPlugin(
+        {
+          ...fallbackBundle,
+          manifest: { ...fallbackBundle.manifest, id: "worker-timeout-fallback-plugin" },
+        },
+        "worker",
+        {
+          activationTimeoutMs: 25,
+          transportFactory(mode) {
+            timeoutFallbackModes.push(mode);
+            let onMsg: ((msg: SandboxGuestMessage) => void) | null = null;
+            return {
+              postMessage(msg) {
+                if (mode === "iframe" && msg.kind === "lifecycle:activate") {
+                  queueMicrotask(() => onMsg?.({ kind: "lifecycle:activate-result", ok: true }));
+                }
+              },
+              onMessage(handler) {
+                onMsg = handler;
+                if (mode === "iframe") {
+                  queueMicrotask(() => handler({ kind: "lifecycle:ready" }));
+                }
+              },
+              terminate() {},
+            };
+          },
+        },
+      );
+      assert.equal(await timeoutFallback.plugin.activate(createFakeAppApi()), true);
+      assert.deepEqual(timeoutFallbackModes, ["worker", "iframe"]);
+      timeoutFallback.plugin.deactivate(createFakeAppApi());
     } finally {
       Object.defineProperty(globalThis, "document", {
         configurable: true,

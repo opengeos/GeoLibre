@@ -7,6 +7,7 @@ import {
   isTransparentBasemapOverlay,
   localizeBasemapTextField,
   mapZoomStepOutputs,
+  materializeLayerGeoJson,
   resolveLayerGeoArrow,
   styleValue,
   type GeoLibreLayer,
@@ -821,7 +822,8 @@ export class MapControllerLayers extends MapControllerStyle {
         !this.activeCrs &&
         !external &&
         canRenderLayerWithGeoArrowDeck(layer, geoarrow);
-      const filterMask = useGeoArrowDeck ? this.geoArrowFilterMasks.get(layer.id) : undefined;
+      const activeMask = this.geoArrowFilterMasks.get(layer.id);
+      const filterMask = useGeoArrowDeck ? activeMask : undefined;
 
       if (useGeoArrowDeck && geoarrow) {
         nextGeoArrowIds.add(layer.id);
@@ -878,6 +880,7 @@ export class MapControllerLayers extends MapControllerStyle {
         prev.layer === layer &&
         prev.beforeId === beforeId &&
         prev.geoarrow === geoarrow &&
+        prev.filterMask === activeMask &&
         prev.ellipsoidId === ellipsoidId &&
         prev.zoom === zoom &&
         (prev.firstNativeLayerId === undefined || Boolean(map.getLayer(prev.firstNativeLayerId)))
@@ -898,7 +901,24 @@ export class MapControllerLayers extends MapControllerStyle {
         }
       }
 
-      syncLayer(map, layer, beforeId);
+      let layerToSync = layer;
+      if (activeMask && !external && layer.type === "geojson") {
+        const sourceFc = layer.geojson ?? materializeLayerGeoJson(layer, { cache: true });
+        if (sourceFc) {
+          const filteredFc: FeatureCollection = {
+            ...sourceFc,
+            features: sourceFc.features.filter((_, featureIndex) => activeMask[featureIndex] === 1),
+          };
+          layerToSync = {
+            ...layer,
+            geojson: filteredFc,
+            geoarrow: undefined,
+            datasetId: undefined,
+          };
+        }
+      }
+
+      syncLayer(map, layerToSync, beforeId);
       refreshStyleOrder();
       const { firstNativeLayerId, lastNativeLayerId } = nativeSpanFor(layer, liveOrder);
       if (
@@ -918,6 +938,7 @@ export class MapControllerLayers extends MapControllerStyle {
         firstNativeLayerId,
         lastNativeLayerId,
         renderedViaGeoArrowDeck: false,
+        filterMask: activeMask,
       });
       beforeStyleLayerId = bottommostCandidateId(layer) ?? beforeStyleLayerId;
     }

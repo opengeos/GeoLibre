@@ -560,6 +560,63 @@ describe("opfs-workspace", () => {
     const afterExpiry = await rangeCache.get("https://public.example.test/mutable.tif", 0, 4);
     assert.equal(afterExpiry, null, "expired range entry must be evicted on read");
     await flushManifest({ root });
+
+    // 7. PMTiles rejects cached validator-less v1 tile once a v2 header establishes an ETag
+    const etagUrl = "https://public.example.test/upgrade-etag.pmtiles";
+    await rangeCache.put(etagUrl, 100, 4, new Uint8Array([9, 9, 9, 9]).buffer);
+    const prevFetch2 = globalThis.fetch;
+    let etagFetches = 0;
+    try {
+      globalThis.fetch = (async (_input, init) => {
+        etagFetches += 1;
+        const headers = new Headers(init?.headers);
+        const range = headers.get("range") ?? "";
+        if (range.startsWith("bytes=0-")) {
+          return new Response(new Uint8Array([1, 2, 3, 4]), {
+            status: 206,
+            headers: { "content-range": "bytes 0-3/256", etag: '"v2-etag"' },
+          });
+        }
+        return new Response(new Uint8Array([7, 7, 7, 7]), {
+          status: 206,
+          headers: { "content-range": "bytes 100-103/256", etag: '"v2-etag"' },
+        });
+      }) as typeof fetch;
+      setByteRangeCache(rangeCache);
+      const pm = remotePMTilesArchive(etagUrl);
+      await pm.source.getBytes(0, 4); // establishes confirmedEtag = '"v2-etag"'
+      const tile = await pm.source.getBytes(100, 4);
+      assert.deepEqual(
+        new Uint8Array(tile.data),
+        new Uint8Array([7, 7, 7, 7]),
+        "validator-less cached tile must not satisfy an ETag-confirmed archive",
+      );
+      assert.equal(etagFetches, 2);
+    } finally {
+      setByteRangeCache(null);
+      globalThis.fetch = prevFetch2;
+    }
+
+    // 8. Local payload replacement keeps updated sizeBytes even if wall clock moves backward
+    const clockRoot = new MemoryDirectory("clock-root");
+    await putOpfsCacheEntry("tiles", "clock-key", new Uint8Array(10), {
+      root: clockRoot,
+      now: 200,
+      flush: true,
+    });
+    await putOpfsCacheEntry("tiles", "clock-key", new Uint8Array(100), {
+      root: clockRoot,
+      now: 100,
+      flush: true,
+    });
+    const listedAfterClockSkew = await listOpfsCacheEntries({ bucket: "tiles", root: clockRoot });
+    assert.equal(listedAfterClockSkew.length, 1);
+    assert.equal(listedAfterClockSkew[0]?.sizeBytes, 100);
+    const evictedAfterClockSkew = await pruneOpfsCacheToBudget(20, {
+      bucket: "tiles",
+      root: clockRoot,
+    });
+    assert.equal(evictedAfterClockSkew, 1);
   });
 
   it("formats storage sizes cleanly", () => {

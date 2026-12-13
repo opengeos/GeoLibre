@@ -85,7 +85,10 @@ if (typeof window !== "undefined") {
       identifyLayerAtPoint: (layerId: string, point: { x: number; y: number }) => {
         const layer = useAppStore.getState().layers.find((item) => item.id === layerId);
         if (!layer || !isElevation3dLayer(layer)) return null;
-        return identifyElevation3dObject(layer, pickSharedDeckObject(layerId, point)?.object);
+        return identifyElevation3dObject(
+          layer,
+          pickSharedDeckObject(layerId, point, 5, [`${layerId}-points`])?.object,
+        );
       },
     });
 }
