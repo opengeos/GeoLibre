@@ -417,6 +417,20 @@ describe("warehouse-client", () => {
       await failedRequestError(secret, () => "x".repeat(3_000_000)),
       "Warehouse query failed (HTTP 401).",
     );
+    // Non-ASCII characters of a percent-encoded copy are matched by their
+    // UTF-8 bytes, whether escaped or left as they are around the escapes.
+    const accented = "p\u00e9\u4e2d\u{1F600}-secret+x";
+    assert.equal(
+      await failedRequestError(accented, () => `Retry ?k=${encodeURIComponent(accented)} later`),
+      "Warehouse query failed (HTTP 401): Retry ?k=[redacted] later",
+    );
+    assert.equal(
+      await failedRequestError(
+        accented,
+        () => "Retry ?k=p\u00e9%E4%B8%AD\u{1F600}%2Dsecret%2Bx later",
+      ),
+      "Warehouse query failed (HTTP 401): Retry ?k=[redacted] later",
+    );
     // An encoder may escape more than encodeURIComponent does (`*` as %2A).
     assert.equal(
       await failedRequestError("sk_live*abc", () => "Rejected k=sk%5Flive%2Aabc"),

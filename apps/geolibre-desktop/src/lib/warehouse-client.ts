@@ -775,34 +775,27 @@ interface CredentialForms {
 const NO_CREDENTIAL_FORMS: CredentialForms = { literals: [], secretBytes: [] };
 
 /**
- * Call `onMatch` with the start and end (exclusive) of every occurrence of
- * `needle` in the sequence `at(0) … at(length - 1)`, overlapping ones
- * included. Knuth-Morris-Pratt, so the work is linear in both lengths
- * whatever the input; a backtracking search could take seconds on a long
- * token against a body of near-copies.
+ * A Knuth-Morris-Pratt matcher for `needle`, fed one unit at a time. `feed`
+ * returns true when the units fed so far end with an occurrence, overlapping
+ * ones included. The work is linear in the input whatever it holds; a
+ * backtracking search could take seconds on a long token against a body of
+ * near-copies.
  */
-function findAllOccurrences(
-  length: number,
-  at: (i: number) => number,
-  needle: readonly number[],
-  onMatch: (start: number, end: number) => void,
-): void {
-  if (!needle.length) return;
+function kmpMatcher(needle: readonly number[]): (unit: number) => boolean {
   const failure = new Int32Array(needle.length);
   for (let i = 1, k = 0; i < needle.length; i += 1) {
     while (k > 0 && needle[i] !== needle[k]) k = failure[k - 1];
     if (needle[i] === needle[k]) k += 1;
     failure[i] = k;
   }
-  for (let i = 0, k = 0; i < length; i += 1) {
-    const unit = at(i);
+  let k = 0;
+  return (unit) => {
     while (k > 0 && unit !== needle[k]) k = failure[k - 1];
     if (unit === needle[k]) k += 1;
-    if (k === needle.length) {
-      onMatch(i + 1 - needle.length, i + 1);
-      k = failure[k - 1];
-    }
-  }
+    if (k < needle.length) return false;
+    k = failure[k - 1];
+    return true;
+  };
 }
 
 /** The value of a hex digit's character code, or -1. */
@@ -813,19 +806,17 @@ function hexValue(code: number): number {
 }
 
 /**
- * The body as bytes with percent escapes decoded, each byte with the range
- * of the body it came from: a `%HH` escape is one byte from three characters,
- * any other character its UTF-8 bytes. With `plusIsSpace`, `+` decodes to a
- * space, as in a form body.
+ * Call `onByte` for each byte of the body with percent escapes decoded, with
+ * the range of the body it came from: a `%HH` escape is one byte from three
+ * characters, any other character its UTF-8 bytes (a lone surrogate as
+ * U+FFFD, as TextEncoder writes it). With `plusIsSpace`, `+` decodes to a
+ * space, as in a form body. Streamed, so no array the size of the body.
  */
-function percentDecodedBytes(
+function forEachDecodedByte(
   text: string,
   plusIsSpace: boolean,
-): { bytes: number[]; starts: number[]; ends: number[] } {
-  const encoder = new TextEncoder();
-  const bytes: number[] = [];
-  const starts: number[] = [];
-  const ends: number[] = [];
+  onByte: (byte: number, start: number, end: number) => void,
+): void {
   let i = 0;
   while (i < text.length) {
     const code = text.charCodeAt(i);
@@ -833,29 +824,34 @@ function percentDecodedBytes(
       const high = hexValue(text.charCodeAt(i + 1));
       const low = hexValue(text.charCodeAt(i + 2));
       if (high >= 0 && low >= 0) {
-        bytes.push(high * 16 + low);
-        starts.push(i);
-        ends.push(i + 3);
+        onByte(high * 16 + low, i, i + 3);
         i += 3;
         continue;
       }
     }
     if (code < 0x80) {
-      bytes.push(plusIsSpace && code === 43 ? 32 : code);
-      starts.push(i);
-      ends.push(i + 1);
+      onByte(plusIsSpace && code === 43 ? 32 : code, i, i + 1);
       i += 1;
       continue;
     }
-    const pair = code >= 0xd800 && code <= 0xdbff && i + 1 < text.length ? 2 : 1;
-    for (const byte of encoder.encode(text.slice(i, i + pair))) {
-      bytes.push(byte);
-      starts.push(i);
-      ends.push(i + pair);
+    const next = i + 1 < text.length ? text.charCodeAt(i + 1) : 0;
+    const pair = code >= 0xd800 && code <= 0xdbff && next >= 0xdc00 && next <= 0xdfff;
+    let point = pair ? 0x10000 + ((code - 0xd800) << 10) + (next - 0xdc00) : code;
+    if (!pair && code >= 0xd800 && code <= 0xdfff) point = 0xfffd;
+    const end = i + (pair ? 2 : 1);
+    if (point < 0x800) {
+      onByte(0xc0 | (point >> 6), i, end);
+    } else if (point < 0x10000) {
+      onByte(0xe0 | (point >> 12), i, end);
+      onByte(0x80 | ((point >> 6) & 0x3f), i, end);
+    } else {
+      onByte(0xf0 | (point >> 18), i, end);
+      onByte(0x80 | ((point >> 12) & 0x3f), i, end);
+      onByte(0x80 | ((point >> 6) & 0x3f), i, end);
     }
-    i += pair;
+    onByte(0x80 | (point & 0x3f), i, end);
+    i = end;
   }
-  return { bytes, starts, ends };
 }
 
 /**
@@ -878,19 +874,35 @@ function credentialMask(
     delta[start] += 1;
     delta[end] -= 1;
   };
-  const charAt = (i: number) => text.charCodeAt(i);
-  for (const literal of forms.literals) findAllOccurrences(text.length, charAt, literal, mark);
+  for (const literal of forms.literals) {
+    if (!literal.length) continue;
+    const feed = kmpMatcher(literal);
+    for (let i = 0; i < text.length; i += 1) {
+      if (feed(text.charCodeAt(i))) mark(i + 1 - literal.length, i + 1);
+    }
+  }
   // A body with no `%` or `+` decodes to its own bytes, which the literal
   // search has already covered.
   if (forms.secretBytes.length && /[%+]/.test(text)) {
     for (const plusIsSpace of [false, true]) {
-      const decoded = percentDecodedBytes(text, plusIsSpace);
-      const byteAt = (i: number) => decoded.bytes[i];
-      for (const secret of forms.secretBytes) {
-        findAllOccurrences(decoded.bytes.length, byteAt, secret, (start, end) =>
-          mark(decoded.starts[start], decoded.ends[end - 1]),
-        );
-      }
+      const searches = forms.secretBytes
+        .filter((secret) => secret.length)
+        .map((secret) => ({
+          length: secret.length,
+          feed: kmpMatcher(secret),
+          // Where each of the last `length` bytes started, to find a match's start.
+          starts: new Int32Array(secret.length),
+        }));
+      let count = 0;
+      forEachDecodedByte(text, plusIsSpace, (byte, start, end) => {
+        for (const search of searches) {
+          search.starts[count % search.length] = start;
+          if (search.feed(byte)) {
+            mark(search.starts[(count + 1) % search.length], end);
+          }
+        }
+        count += 1;
+      });
     }
   }
   const mask = new Uint8Array(forms.literals.length ? text.length : 0);
