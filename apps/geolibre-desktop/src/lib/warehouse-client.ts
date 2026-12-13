@@ -698,27 +698,113 @@ function redactSensitiveJsonValue(value: unknown, depth = 0): unknown {
 const KNOWN_AUTH_SCHEME_RE = /^(?:Basic|Bearer|Digest|DPoP|Negotiate|NTLM|Token|ApiKey)$/i;
 
 /**
- * Replace every copy of the credential a request sent. A gateway can echo it
- * anywhere in an error body, under any JSON key or with no header name or
- * scheme in front of it, so the patterns in sanitizeWarehouseErrorMessage
- * cannot be relied on to find it. A token typed with a space in it is sent as
- * typed. After a known scheme ("Token …", "ApiKey …") only the rest is secret;
- * any other first word may be part of the secret, so the whole token is
- * replaced as well. JSON bodies are re-serialized before this runs, so each
- * value is also matched the way JSON writes it, with quotes, backslashes and
- * control characters escaped.
+ * Every form of the credential a request sent that an error body may echo,
+ * longest first. A gateway can echo it anywhere, under any JSON key or with no
+ * header name or scheme in front of it, so the patterns in
+ * sanitizeWarehouseErrorMessage cannot be relied on to find it. A token typed
+ * with a space in it is sent as typed. After a known scheme ("Token …",
+ * "ApiKey …") only the rest is secret; any other first word may be part of the
+ * secret, so the whole token is a form as well. Each secret is also written the
+ * way JSON writes it, with quotes, backslashes and control characters escaped
+ * (JSON bodies are re-serialized before they are searched), and percent-encoded,
+ * as a redirect URL or a form body carries it.
+ *
+ * There is no minimum length: a one-character test token is replaced wherever
+ * that character appears, which garbles the message but cannot leak the token.
  */
-function redactSentCredential(text: string, token: string | undefined): string {
+function sentCredentialForms(token: string | undefined): string[] {
   const sent = token?.trim();
-  if (!sent) return text;
+  if (!sent) return [];
   const credential = sent.replace(/^\S+\s+(?=\S)/, "");
   const firstWord = sent.slice(0, sent.length - credential.length).trim();
   const secrets =
     firstWord && !KNOWN_AUTH_SCHEME_RE.test(firstWord) ? [sent, credential] : [credential];
-  const forms = new Set(secrets.flatMap((secret) => [secret, JSON.stringify(secret).slice(1, -1)]));
-  return [...forms]
-    .sort((a, b) => b.length - a.length)
-    .reduce((out, form) => out.split(form).join("[redacted]"), text);
+  const forms = new Set(
+    secrets.flatMap((secret) => [
+      secret,
+      JSON.stringify(secret).slice(1, -1),
+      ...percentEncodings(secret),
+    ]),
+  );
+  return [...forms].sort((a, b) => b.length - a.length);
+}
+
+/**
+ * A secret as encodeURIComponent writes it, and as a form body does, with `+`
+ * for a space. None for a string that encodeURIComponent throws on, one with a
+ * lone surrogate in it.
+ */
+function percentEncodings(secret: string): string[] {
+  try {
+    const encoded = encodeURIComponent(secret);
+    return [encoded, encoded.replace(/%20/g, "+")];
+  } catch {
+    return [];
+  }
+}
+
+/** A marker the redaction leaves, captured so `split` keeps it. */
+const REDACTION_MARKER_RE = /(\[redacted(?:-jwt)?\])/;
+
+/**
+ * Redact an error body: what sanitizeWarehouseErrorMessage finds, then every
+ * form of the credential the request sent.
+ *
+ * The patterns run first, on the body as received. Replacing the credential
+ * first could cut into the name a pattern keys on (a one-word token "Key"
+ * inside "X-Api-Key:") and leave the value after that name in view.
+ *
+ * A pattern stops at a space, a hyphen or a closing quote, so it can also end
+ * inside a credential that has one, which then is no longer whole to be found.
+ * What is left of it against a marker, its start before one or its end after
+ * one, goes as well. The markers themselves are kept whole, so a short token
+ * that is part of "[redacted]" can't cut into them.
+ */
+function redactErrorBody(text: string, sentToken: string | undefined): string {
+  const sanitized = sanitizeWarehouseErrorMessage(text);
+  const forms = sentCredentialForms(sentToken);
+  if (!forms.length) return sanitized;
+  const parts = sanitized
+    .split(REDACTION_MARKER_RE)
+    .map((part, i) =>
+      i % 2 ? part : forms.reduce((out, form) => out.split(form).join("[redacted]"), part),
+    )
+    .join("")
+    .split(REDACTION_MARKER_RE);
+  for (let i = 0; i < parts.length; i += 2) {
+    let part = parts[i];
+    if (i > 0) part = part.slice(credentialPieceLength(part, forms, "end"));
+    if (i < parts.length - 1) {
+      part = part.slice(0, part.length - credentialPieceLength(part, forms, "start"));
+    }
+    parts[i] = part;
+  }
+  return parts.join("");
+}
+
+/**
+ * The length of the longest piece of a form, short of the whole form, that
+ * `text` begins with as the form's end, or finishes with as the form's start.
+ */
+function credentialPieceLength(
+  text: string,
+  forms: readonly string[],
+  piece: "start" | "end",
+): number {
+  let longest = 0;
+  for (const form of forms) {
+    for (let length = form.length - 1; length > longest; length -= 1) {
+      const found =
+        piece === "end"
+          ? text.startsWith(form.slice(form.length - length))
+          : text.endsWith(form.slice(0, length));
+      if (found) {
+        longest = length;
+        break;
+      }
+    }
+  }
+  return longest;
 }
 
 /**
@@ -745,17 +831,28 @@ function formatSanitizedHttpErrorDetail(
       // Re-serializing undoes JSON escapes such as \/ and \u005f, so the
       // credential is matched after it rather than in the raw body.
       const redactedJson = JSON.stringify(redactSensitiveJsonValue(parsed));
-      return sanitizeWarehouseErrorMessage(redactSentCredential(redactedJson, sentToken))
-        .slice(0, 240)
-        .trim();
+      return redactErrorBody(redactedJson, sentToken).slice(0, 240).trim();
     } catch {
       return "";
     }
   }
-  return sanitizeWarehouseErrorMessage(redactSentCredential(trimmed, sentToken))
-    .slice(0, 240)
-    .trim();
+  return redactErrorBody(trimmed, sentToken).slice(0, 240).trim();
 }
+
+/**
+ * The value after an `Authorization:` header name or a `Bearer` scheme: up to
+ * whitespace, or to the quote that closes a JSON string. Re-serialized JSON
+ * has no space between fields, so a plain `\S+` would run on through
+ * `","detail":"…"` and drop the gateway's other fields. A quote inside the
+ * value stays part of it: escaped (`\"`) inside JSON, and in plain text unless
+ * a `,` `}` `]` `:` or the end of the text follows it.
+ */
+const CREDENTIAL_VALUE = String.raw`(?:\\.|"(?![,}\]:]|$)|[^\s"\\])+`;
+const AUTHORIZATION_HEADER_RE = new RegExp(
+  String.raw`\b(Authorization\s*:\s*)([A-Za-z][A-Za-z-]*\s+(?=\S))?` + CREDENTIAL_VALUE,
+  "gi",
+);
+const BEARER_CREDENTIAL_RE = new RegExp(String.raw`\b(Bearer\s+)` + CREDENTIAL_VALUE, "gi");
 
 /**
  * Redact authorization headers under any scheme, API key/cookie headers,
@@ -771,18 +868,16 @@ export function sanitizeWarehouseErrorMessage(error: unknown): string {
   // made of letters could be the credential itself, or an unknown scheme with
   // the credential after it, so it is redacted together with the next word.
   return raw
-    .replace(
-      /\b(Authorization\s*:\s*)([A-Za-z][A-Za-z-]*\s+(?=\S))?\S+/gi,
-      (_match, header: string, scheme?: string) =>
-        scheme && KNOWN_AUTH_SCHEME_RE.test(scheme.trim())
-          ? `${header}${scheme}[redacted]`
-          : `${header}[redacted]`,
+    .replace(AUTHORIZATION_HEADER_RE, (_match, header: string, scheme?: string) =>
+      scheme && KNOWN_AUTH_SCHEME_RE.test(scheme.trim())
+        ? `${header}${scheme}[redacted]`
+        : `${header}[redacted]`,
     )
     .replace(
       /\b((?:X-Api-Key|Api-Key|X-Auth-Token|Cookie|Set-Cookie)\s*:\s*)[^\r\n]+/gi,
       "$1[redacted]",
     )
-    .replace(/\b(Bearer\s+)\S+/gi, "$1[redacted]")
+    .replace(BEARER_CREDENTIAL_RE, "$1[redacted]")
     .replace(
       /\b([Bb][Aa][Ss][Ii][Cc]\s+)(?=[A-Za-z0-9+/=]*(?:[0-9+/=]|[a-z][A-Z]))[A-Za-z0-9+/=]+/g,
       "$1[redacted]",

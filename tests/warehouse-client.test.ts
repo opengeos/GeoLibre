@@ -362,6 +362,55 @@ describe("warehouse-client", () => {
     // Past the 240-character cut, no clipped prefix of it is left behind.
     const clipped = await failedRequestError(secret, () => `${"x".repeat(230)} ${secret}`);
     assert.equal(clipped.includes("sk_live"), false);
+    // Percent-encoded, as a redirect URL or a form body carries it.
+    const encodable = "sk_live/abc+XYZ=";
+    assert.equal(
+      await failedRequestError(
+        encodable,
+        () => `Retry at https://gateway.example.com/login?next=${encodeURIComponent(encodable)}`,
+      ),
+      "Warehouse query failed (HTTP 401): Retry at https://gateway.example.com/login?next=[redacted]",
+    );
+    assert.equal(
+      await failedRequestError("ApiKey open sesame", () => "Rejected form: user=me&k=open+sesame"),
+      "Warehouse query failed (HTTP 401): Rejected form: user=me&k=[redacted]",
+    );
+    // The patterns run before the sent credential is replaced. Replaced first,
+    // a one-word token inside a header name would hide the value after it.
+    assert.equal(
+      await failedRequestError("Key", () => "Upstream rejected X-Api-Key: upstream-secret-99"),
+      "Warehouse query failed (HTTP 401): Upstream rejected X-Api-[redacted]: [redacted]",
+    );
+    // A pattern that stops at a space can end inside a spaced credential, and
+    // the rest of the credential goes with it...
+    assert.equal(
+      await failedRequestError(
+        `Token token=${secret}, nonce=n0nce`,
+        (sent) => `Received Authorization: ${sent}`,
+      ),
+      "Warehouse query failed (HTTP 401): Received Authorization: Token [redacted]",
+    );
+    // ...or start inside one, here at the JWT after a first word that is not a
+    // scheme, and the start of the credential goes with it.
+    const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJl";
+    assert.equal(
+      await failedRequestError(`Splunk ${jwt}`, (sent) => `Rejected ${sent}`),
+      "Warehouse query failed (HTTP 401): Rejected [redacted-jwt]",
+    );
+    // The markers stay whole, though this token is part of one.
+    assert.equal(
+      await failedRequestError("act", () => `Upstream rejected ${jwt}`),
+      "Warehouse query failed (HTTP 401): Upstream rejected [redacted-jwt]",
+    );
+    // A header echoed inside a JSON field keeps the fields after it.
+    assert.equal(
+      await failedRequestError(
+        secret,
+        () => JSON.stringify({ error: "Authorization: Token upstream-1", detail: "retry later" }),
+        "application/json",
+      ),
+      'Warehouse query failed (HTTP 401): {"error":"Authorization: Token [redacted]","detail":"retry later"}',
+    );
 
     // Echoed headers under other schemes, or none, are redacted even when the
     // credential is not one this client sent.
@@ -392,6 +441,20 @@ describe("warehouse-client", () => {
     assert.equal(
       sanitizeWarehouseErrorMessage("HTTP 401: Missing Authorization: header required"),
       "HTTP 401: Missing Authorization: [redacted]",
+    );
+    // Inside JSON the value ends at the quote that closes its string, after
+    // the Bearer rule too, and a quote inside the credential stays part of it.
+    assert.equal(
+      sanitizeWarehouseErrorMessage('{"error":"Authorization: Bearer abc123","detail":"x"}'),
+      '{"error":"Authorization: Bearer [redacted]","detail":"x"}',
+    );
+    assert.equal(
+      sanitizeWarehouseErrorMessage('{"error":"Authorization: Token ab\\"c1","detail":"x"}'),
+      '{"error":"Authorization: Token [redacted]","detail":"x"}',
+    );
+    assert.equal(
+      sanitizeWarehouseErrorMessage('HTTP 401: Authorization: Token ab"c1 rejected'),
+      "HTTP 401: Authorization: Token [redacted] rejected",
     );
   });
 
