@@ -121,6 +121,7 @@ export type SandboxGuestMessage =
 export interface SandboxTransport {
   postMessage(message: SandboxHostMessage): void;
   onMessage(handler: (message: SandboxGuestMessage) => void): void;
+  onTerminate?(handler: () => void): void;
   terminate(): void;
 }
 
@@ -564,10 +565,11 @@ function createBrowserIframeTransport(entrySource: string): SandboxTransport {
   iframe.style.display = "none";
 
   let listener: ((ev: MessageEvent) => void) | null = null;
+  let terminateListener: (() => void) | null = null;
   let booted = false;
   let terminated = false;
 
-  const terminate = () => {
+  const terminateInternal = (notifyListener: boolean) => {
     if (terminated) return;
     terminated = true;
     iframe.removeEventListener("load", onLoad);
@@ -577,6 +579,11 @@ function createBrowserIframeTransport(entrySource: string): SandboxTransport {
     }
     iframe.remove();
     URL.revokeObjectURL(scriptBlobUrl);
+    const onTerm = terminateListener;
+    terminateListener = null;
+    if (notifyListener) {
+      onTerm?.();
+    }
   };
 
   const onLoad = () => {
@@ -584,7 +591,7 @@ function createBrowserIframeTransport(entrySource: string): SandboxTransport {
       booted = true;
       return;
     }
-    terminate();
+    terminateInternal(true);
   };
 
   iframe.addEventListener("load", onLoad);
@@ -612,7 +619,13 @@ function createBrowserIframeTransport(entrySource: string): SandboxTransport {
       };
       window.addEventListener("message", listener);
     },
-    terminate,
+    onTerminate(handler) {
+      if (terminated) return;
+      terminateListener = handler;
+    },
+    terminate() {
+      terminateInternal(false);
+    },
   };
 }
 
@@ -986,6 +999,16 @@ export class SandboxedPluginHost {
         this.activationTimer.unref();
       }
     }
+    transport.onTerminate?.(() => {
+      if (this.transport !== transport) return;
+      if (this.activationOutcome === null) {
+        this.activationOutcome = {
+          ok: false,
+          error: `Sandboxed plugin "${this.manifest.id}" terminated unexpectedly.`,
+        };
+      }
+      this.stop();
+    });
     transport.onMessage((msg) => {
       if (this.transport !== transport) return;
       if (msg.kind === "lifecycle:ready") {

@@ -119,13 +119,14 @@ describe("useStreamingLayers", () => {
       assert.equal(wsMock.sockets.length, 1);
       assert.equal(useStreamingRuntimeStore.getState().layers["stream-1"]?.paused, true);
 
-      // Explicitly resuming and approving a new config signature permits connecting to it.
+      // Manually resuming the paused layer connects to its current config.
       act(() => {
         useStreamingRuntimeStore.getState().setLayerPaused("stream-1", false);
       });
       assert.equal(wsMock.sockets.length, 2);
       assert.equal(wsMock.sockets[1]?.url, configB.url);
 
+      // Approving a new config signature before updating allows immediate reconnection.
       act(() => {
         approveStreamAutoConnect("stream-1", configC);
         useAppStore.getState().updateLayer("stream-1", { streaming: configC });
@@ -173,6 +174,22 @@ describe("useStreamingLayers", () => {
       const projectRt = useStreamingRuntimeStore.getState().layers["bad-project-stream"];
       assert.equal(projectRt?.status, "error");
       assert.ok(projectRt?.error && projectRt.error.length > 0);
+
+      // Imported projects with a non-string URL (e.g. null) record error status cleanly without throwing.
+      const nullUrlConfig = {
+        protocol: "websocket",
+        url: null,
+      } as unknown as StreamingLayerConfig;
+      act(() => {
+        useAppStore.getState().addLayer(makeStreamingLayer("null-url-stream", nullUrlConfig));
+      });
+      act(() => {
+        useStreamingRuntimeStore.getState().setLayerPaused("null-url-stream", false);
+      });
+      assert.equal(wsMock.sockets.length, 0);
+      const nullRt = useStreamingRuntimeStore.getState().layers["null-url-stream"];
+      assert.equal(nullRt?.status, "error");
+      assert.ok(nullRt?.error && nullRt.error.length > 0);
     } finally {
       wsMock.restore();
     }

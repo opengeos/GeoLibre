@@ -669,7 +669,7 @@ describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
     );
   });
 
-  it("enforces opaque null origin and terminates iframe transport on post-boot navigation", () => {
+  it("enforces opaque null origin and terminates iframe transport on post-boot navigation", async () => {
     const prevDocument = globalThis.document;
     const prevWindow = globalThis.window;
     const prevCreateObjectURL = URL.createObjectURL;
@@ -751,10 +751,15 @@ describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
           version: "1.0.0",
           entry: "index.js",
           runtime: "iframe",
-          permissions: { capabilities: ["mapRead"] },
+          permissions: { capabilities: ["mapRead", "ui"] },
         },
         entrySource: "module.exports = { activate() {} };",
       };
+
+      const uiUpdates: Array<[string, DeclarativeUiNode | null]> = [];
+      const unsubscribeUi = subscribeSandboxedPluginUi((pluginId, tree) => {
+        uiUpdates.push([pluginId, tree]);
+      });
 
       const host = new SandboxedPluginHost(bundle, "iframe");
       host.start(createFakeAppApi());
@@ -785,19 +790,32 @@ describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
         kind: "lifecycle:activate",
         pluginId: "iframe-nav-guard",
       });
+      emitMessage("null", { kind: "lifecycle:activate-result", ok: true });
+      await host.handleRpc({
+        kind: "rpc:request",
+        id: "ui-1",
+        method: "ui.render",
+        params: { tree: { kind: "text", text: "Active" } },
+      });
+      assert.equal(getSandboxedPluginHost("iframe-nav-guard"), host);
+      assert.ok(host.getLatestUiTree() !== null);
 
-      // A subsequent load event indicates navigation away from srcdoc -> immediate teardown
+      // A subsequent load event indicates navigation away from srcdoc -> immediate teardown + host cleanup
       emitIframeLoad();
       assert.equal(removedFromDom, true);
       assert.equal(revokedUrl, "blob:https://geolibre.test/bootstrap-1");
       assert.equal(iframeListeners.get("load")?.size ?? 0, 0);
       assert.equal(windowListeners.get("message")?.size ?? 0, 0);
+      assert.equal(getSandboxedPluginHost("iframe-nav-guard"), undefined);
+      assert.equal(host.getLatestUiTree(), null);
+      assert.deepEqual(uiUpdates.at(-1), ["iframe-nav-guard", null]);
 
-      // Subsequent messages have no effect after navigation termination
+      // Subsequent messages and explicit stop() have no effect after navigation termination
       emitMessage("null", { kind: "lifecycle:ready" });
       assert.equal(postedToIframe.length, 1);
 
       host.stop();
+      unsubscribeUi();
     } finally {
       Object.defineProperty(globalThis, "document", {
         configurable: true,

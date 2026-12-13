@@ -31,6 +31,8 @@ describe("streaming-runtime", () => {
     assert.equal(validateStreamingUrl("mqtt", "ws://broker.example.com:8083/mqtt").ok, true);
     assert.equal(validateStreamingUrl("sse", "https://stream.example.com/events").ok, true);
     assert.equal(validateStreamingUrl("sensorthings", "wss://frost.example.com").ok, false);
+    assert.deepEqual(validateStreamingUrl("websocket", null), { ok: false, code: "emptyUrl" });
+    assert.deepEqual(validateStreamingUrl("websocket", 12345), { ok: false, code: "invalidUrl" });
   });
 
   it("builds valid streaming configs and rejects invalid MQTT/SensorThings inputs", () => {
@@ -337,6 +339,49 @@ describe("streaming-runtime", () => {
       assert.equal(errors.length, 1);
       assert.match(errors[0]!, /exceeded maximum size/);
       sub.close();
+
+      // A single complete PUBLISH packet larger than MAX_PENDING when pending is empty
+      // requires no combined allocation and should still parse and deliver normally.
+      const delivered: Array<{ payload: unknown; topic: string }> = [];
+      const largeErrors: string[] = [];
+      const largeSub = subscribeMqttOverWebSocket(
+        "wss://broker.example.com/mqtt",
+        "fleet/#",
+        (payload, topic) => delivered.push({ payload, topic }),
+        (err) => largeErrors.push(err instanceof Error ? err.message : String(err)),
+      );
+      const largeSocket = sockets[1];
+      assert.ok(largeSocket);
+
+      const topicBytes = new TextEncoder().encode("fleet/batch");
+      const payloadLen = MAX_PENDING + 1024;
+      const remLen = 2 + topicBytes.length + payloadLen;
+      const remBytes: number[] = [];
+      let rem = remLen;
+      do {
+        let encoded = rem % 128;
+        rem = Math.floor(rem / 128);
+        if (rem > 0) encoded |= 128;
+        remBytes.push(encoded);
+      } while (rem > 0);
+      const packet = new Uint8Array(1 + remBytes.length + remLen);
+      let off = 0;
+      packet[off++] = 0x30;
+      packet.set(remBytes, off);
+      off += remBytes.length;
+      packet[off++] = (topicBytes.length >> 8) & 0xff;
+      packet[off++] = topicBytes.length & 0xff;
+      packet.set(topicBytes, off);
+      off += topicBytes.length;
+      packet.fill(0x61, off); // 'a'
+
+      largeSocket.onmessage?.({ data: packet.buffer });
+      assert.equal(largeSocket.closed, false);
+      assert.equal(largeErrors.length, 0);
+      assert.equal(delivered.length, 1);
+      assert.equal(delivered[0]?.topic, "fleet/batch");
+      assert.equal(String(delivered[0]?.payload).length, payloadLen);
+      largeSub.close();
     } finally {
       Object.defineProperty(globalThis, "Uint8Array", {
         configurable: true,

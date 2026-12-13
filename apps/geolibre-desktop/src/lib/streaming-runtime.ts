@@ -161,10 +161,13 @@ export type StreamingValidationErrorCode =
 /** Validate that a streaming endpoint URL uses a protocol scheme matching `protocol`. */
 export function validateStreamingUrl(
   protocol: StreamingProtocol,
-  rawUrl: string,
+  rawUrl: unknown,
 ): { ok: true; url: string } | { ok: false; code: StreamingValidationErrorCode } {
   if (!STREAMING_PROTOCOLS.includes(protocol)) {
     return { ok: false, code: "unsupportedProtocol" };
+  }
+  if (typeof rawUrl !== "string") {
+    return { ok: false, code: rawUrl == null ? "emptyUrl" : "invalidUrl" };
   }
   const trimmed = rawUrl.trim();
   if (!trimmed) {
@@ -546,16 +549,16 @@ export function subscribeMqttOverWebSocket(
     if (closed) return;
     if (!(event.data instanceof ArrayBuffer)) return;
     const chunk = new Uint8Array(event.data);
-    if (pending.length + chunk.length > MAX_MQTT_PENDING_BYTES) {
-      closed = true;
-      stopPing();
-      pending = new Uint8Array(0);
-      onError(new Error("MQTT incomplete frame buffer exceeded maximum size."));
-      ws.close();
-      return;
-    }
     let combined: Uint8Array;
     if (pending.length > 0) {
+      if (pending.length + chunk.length > MAX_MQTT_PENDING_BYTES) {
+        closed = true;
+        stopPing();
+        pending = new Uint8Array(0);
+        onError(new Error("MQTT incomplete frame buffer exceeded maximum size."));
+        ws.close();
+        return;
+      }
       combined = new Uint8Array(pending.length + chunk.length);
       combined.set(pending, 0);
       combined.set(chunk, pending.length);

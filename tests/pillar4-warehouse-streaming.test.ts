@@ -457,6 +457,8 @@ describe("Pillar 4.2: Universal Streaming Layer Primitive", () => {
       assert.match(statuses.at(-1)?.[1] ?? "", /malformed payload getter/);
       wsState.onMessage?.({ data: { id: "v1", lon: -122.4, lat: 37.8, timestamp: 1000 } });
       assert.equal(snapshots.at(-1), 1);
+      assert.equal(controller.getStatus(), "connected");
+      assert.deepEqual(statuses.at(-1), ["connected", undefined]);
       controller.stop();
     }
 
@@ -494,6 +496,8 @@ describe("Pillar 4.2: Universal Streaming Layer Primitive", () => {
       assert.match(statuses.at(-1)?.[1] ?? "", /malformed payload getter/);
       esState.onMessage?.({ data: { id: "v2", lon: -122.4, lat: 37.8, timestamp: 1000 } });
       assert.equal(snapshots.at(-1), 1);
+      assert.equal(controller.getStatus(), "connected");
+      assert.deepEqual(statuses.at(-1), ["connected", undefined]);
       controller.stop();
     }
 
@@ -527,6 +531,8 @@ describe("Pillar 4.2: Universal Streaming Layer Primitive", () => {
       assert.match(statuses.at(-1)?.[1] ?? "", /malformed payload getter/);
       mqttState.onMessage?.({ id: "v3", lon: -122.4, lat: 37.8, timestamp: 1000 }, "fleet/1");
       assert.equal(snapshots.at(-1), 1);
+      assert.equal(controller.getStatus(), "connected");
+      assert.deepEqual(statuses.at(-1), ["connected", undefined]);
       controller.stop();
     }
   });

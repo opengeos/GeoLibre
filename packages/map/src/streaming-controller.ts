@@ -148,7 +148,10 @@ export class StreamingLayerController {
     runId: number,
   ): void {
     try {
-      this.ingestRawPayload(payload, topic, Date.now(), { runId });
+      const ingested = this.ingestRawPayload(payload, topic, Date.now(), { runId });
+      if (ingested > 0 && runId === this.sessionId && this.status === "error") {
+        this.setStatus("connected");
+      }
     } catch (err) {
       if (runId !== this.sessionId) return;
       this.setStatus("error", err instanceof Error ? err.message : String(err));
