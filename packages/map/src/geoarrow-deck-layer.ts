@@ -515,8 +515,13 @@ function resolveFeatureColors(
   // Stops are class lower bounds, so the classes are discrete: blending
   // between stops would paint shades the legend never lists and change a
   // layer's colors when it moves between this path and MapLibre (#1384).
+  // The builder already passes core's cleaned `graduatedStops`; this
+  // cleaning is for direct callers of the exported option: drop non-finite
+  // breaks, sort, and keep the first of any repeated break.
   const ascending = options.graduated
-    ? [...options.graduated.stops].sort((a, b) => a.value - b.value)
+    ? options.graduated.stops
+        .filter((stop) => Number.isFinite(stop.value))
+        .sort((a, b) => a.value - b.value)
     : [];
   const sorted = ascending
     .filter((stop, index) => index === 0 || stop.value > ascending[index - 1].value)

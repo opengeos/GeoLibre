@@ -341,6 +341,10 @@ describe("geoarrow-deck-layer", () => {
         { value: 10, color: "#00ff00" },
         { value: 10, color: "#ff0000" },
       ],
+      [
+        { value: Number.NaN, color: "#ff0000" },
+        { value: 10, color: "#00ff00" },
+      ],
     ]) {
       const { data } = buildGeoArrowDeckLayerDescriptor("pop", batch, {
         graduated: { field: "pop", stops },
