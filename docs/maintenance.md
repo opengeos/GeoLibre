@@ -153,6 +153,13 @@ together.
   upgrades. A pole projected inside the viewport can still be occluded;
   capture metadata requires an unprojection round trip and records image pixels
   so layout crops can exclude the pole correctly.
+- **`{quadkey}` tile templates** (`apps/geolibre-desktop/src/lib/xyz-url.ts`)
+  keep the placeholder for each engine to fill in. `tests/xyz-quadkey.test.ts`
+  checks MapLibre's part against the installed package's private
+  `src/tile/tile_id.ts`, which the published package ships: it builds a tile
+  URL with `CanonicalTileID.url`, which MapLibre doesn't export. If a bump moves
+  that file, the test fails at its import. Point the import at the new path, and
+  check that the raster source still builds its tile URLs with that method.
 
 - **`GLOBE_CONTROL_TOGGLE_SELECTOR`** (`packages/map/src/globe-control-toggle.ts`)
   mirrors the class names MapLibre's own `GlobeControl` puts on its toggle button

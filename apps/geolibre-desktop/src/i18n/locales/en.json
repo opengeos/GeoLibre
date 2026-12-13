@@ -1023,6 +1023,9 @@
       "defaultName": "XYZ layer",
       "sampleLabel": "USGS imagery",
       "errorUrl": "Enter an XYZ tile URL template or a raster TileJSON URL.",
+      "errorTemplatePlaceholders": "Enter an XYZ tile URL template with {z}, {x}, and {y} or {-y} placeholders, or {quadkey}.",
+      "errorTileJsonTileUrl": "TileJSON tile URLs must use HTTP(S) and contain {z}, {x}, and {y} or {-y}, or {quadkey}.",
+      "errorQuadkeyOnce": "A tile template can use {quadkey} only once.",
       "urlLabel": "XYZ template or TileJSON URL",
       "urlPlaceholder": "https://example.com/tilejson.json or https://example.com/{z}/{x}/{y}.png",
       "shortUrlPlaceholder": "https://go.example.com/layer",
@@ -14171,9 +14174,15 @@
     "searchOrPastePlaceholder": "Paste a COG, PMTiles, WMS, ArcGIS, STAC, or WebSocket URL, or search sources…",
     "openDetected": "Open source",
     "orOpenAs": "Or open as:",
-    "urlCopiedForPanel": "URL copied to clipboard for the Add Layer panel.",
-    "urlManualCopyForPanel": "Paste this URL into the opened Add Layer panel:",
+    "urlCopiedForPanel": "URL copied to clipboard for the panel or dialog that opened.",
+    "urlCopiedWithCredentialsForPanel": "URL copied to clipboard for the panel or dialog that opened, with its credentials, which are hidden here and stay on the clipboard until you copy something else.",
+    "urlManualCopyForPanel": "Paste this URL into the panel or dialog that opened:",
+    "urlManualCopyWithCredentialsForPanel": "This URL includes its credentials, so anyone who can see your screen can read them. Paste it into the panel or dialog that opened:",
     "noMatchingSources": "No matching data sources found.",
+    "notice": {
+      "arcgisToken": "The token in this URL isn't carried over. Enter it under Authentication in the Add ArcGIS layer dialog.",
+      "netcdfClassic": "The Add NetCDF / HDF dialog reads NetCDF-4 files from a URL, but not classic NetCDF-3 ones. For a classic file, download it and choose Local file (NetCDF / HDF5)."
+    },
     "confidence": {
       "high": "Auto-detected",
       "medium": "Suggested"
@@ -14203,7 +14212,17 @@
       "vectorFile": "Vector dataset",
       "delimitedText": "CSV / TSV table",
       "gpx": "GPX track",
-      "video": "Georeferenced video"
+      "video": "Georeferenced video",
+      "pointCloud": "Point cloud (LAS / LAZ / COPC / EPT)",
+      "threeDTiles": "3D Tiles tileset",
+      "googlePhotorealistic": "Google Photorealistic 3D Tiles",
+      "i3s": "ArcGIS I3S scene layer",
+      "gaussianSplats": "Gaussian splat scene",
+      "gltfModel": "glTF 3D model",
+      "netcdf": "NetCDF dataset",
+      "osmPbf": "OpenStreetMap PBF extract",
+      "tilePackage": "ArcGIS tile package (VTPK / TPKX)",
+      "cityjson": "CityJSON city model"
     }
   },
   "mapRecipes": {

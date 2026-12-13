@@ -1,4 +1,4 @@
-import { useAppStore } from "@geolibre/core";
+import { redactUrlCredentials, urlHasCredentials, useAppStore } from "@geolibre/core";
 import {
   Button,
   Dialog,
@@ -13,7 +13,11 @@ import { ArrowRight, Database, Globe2, Link2, Search, Sparkles } from "lucide-re
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useMapCapabilities } from "../../hooks/useMapCapabilities";
-import { supportsAddDataRenderer, unsupportedAddDataTitleKey } from "../../lib/add-data-renderer";
+import {
+  supportsAddDataRenderer,
+  unsupportedAddDataTitleKey,
+  unsupportedDetectedUrlTitleKey,
+} from "../../lib/add-data-renderer";
 import { masHidesDataSource } from "../../lib/mas-build";
 import { notify } from "../../lib/notify";
 import {
@@ -29,6 +33,21 @@ import {
 } from "./add-data/open-add-data";
 import type { AddDataKind } from "./add-data/types";
 import type { AddLayerHandlers } from "./toolbar/constants";
+
+/**
+ * Catalog entries the URL sniffer never returns, which the hub still opens from
+ * its list of sources.
+ */
+type CatalogOnlyTarget = "geoparquet" | "flatgeobuf" | "spaceborne-lidar" | "duckdb";
+
+/** Add Data dialog forms that open empty, with no way to hand them a URL. */
+const FORMS_OPEN_EMPTY: readonly AddDataKind[] = [
+  "gpx",
+  "georss",
+  "delimited-text",
+  "video",
+  "cityjson",
+];
 
 interface AddDataHubDialogProps {
   addLayer: AddLayerHandlers;
@@ -74,25 +93,42 @@ export function AddDataHubDialog({
   }, [effectivelyDisabled]);
 
   const sniffed = useMemo(() => sniffDataUrl(query), [query]);
+  // Why the active engine can't open the detected source, or null when it can.
+  const sniffedUnsupportedKey =
+    sniffed && unsupportedDetectedUrlTitleKey(sniffed, renderer, capabilities.deckOverlay);
 
+  // The URL is copied whole, keys and tokens included, as it always was for the
+  // vector and STAC panels: the panel loads the source from it. The copy toast
+  // shows it without its credentials and says they were copied, since they stay
+  // on the clipboard. The manual-copy toast shows it whole, since it's where the
+  // URL is copied from when the clipboard write fails, and says when that puts
+  // credentials on screen.
   const copyUrlForManualPanel = useCallback(
     async (url: string) => {
       if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
         try {
           await navigator.clipboard.writeText(url);
-          notify.info(t("addDataHub.urlCopiedForPanel"), {
-            description: url,
-            dedupeKey: "add-data-hub-url-copied",
-          });
+          notify.info(
+            t(
+              urlHasCredentials(url)
+                ? "addDataHub.urlCopiedWithCredentialsForPanel"
+                : "addDataHub.urlCopiedForPanel",
+            ),
+            { description: redactUrlCredentials(url), dedupeKey: "add-data-hub-url-copied" },
+          );
           return;
         } catch {
           // Fall through to manual-copy notice below when clipboard write fails.
         }
       }
-      notify.warning(t("addDataHub.urlManualCopyForPanel"), {
-        description: url,
-        dedupeKey: "add-data-hub-url-copied",
-      });
+      notify.warning(
+        t(
+          urlHasCredentials(url)
+            ? "addDataHub.urlManualCopyWithCredentialsForPanel"
+            : "addDataHub.urlManualCopyForPanel",
+        ),
+        { description: url, dedupeKey: "add-data-hub-url-copied" },
+      );
     },
     [t],
   );
@@ -109,66 +145,35 @@ export function AddDataHubDialog({
     (target: SniffedTargetKind | string, url?: string) => {
       if (effectivelyDisabled) return;
       setOpen(false);
-      if (target === "vector" || target === "geoparquet") {
+      // Everything that opens empty: the panels and dialogs the hub opens
+      // itself, and the Add Data dialog forms that take no URL. A detected URL
+      // goes on the clipboard instead, for pasting there. The table is built
+      // per click, not memoized: the toolbar passes new openers on every render.
+      // Its keys are typed, so a misspelled one doesn't compile; `target` stays
+      // a string, as the catalog's ids are.
+      const openers: [SniffedTargetKind | CatalogOnlyTarget, () => void][] = [
+        ["vector", addLayer.vector],
+        ["geoparquet", addLayer.vector],
+        ["stac", addLayer.stac],
+        ["flatgeobuf", addLayer.flatGeobuf],
+        ["lidar", addLayer.lidar],
+        ["splatting", addLayer.splatting],
+        ["3d-tiles", addLayer.threeDTiles],
+        ["netcdf", addLayer.netcdf],
+        ["spaceborne-lidar", addLayer.spaceborneLidar],
+        ["duckdb", addLayer.duckdb],
+        ["gltf-model", onAddGltfModel],
+        ["osm-pbf", onOpenOsmPbfDialog],
+        ["vtpk", onOpenTilePackageDialog],
+        ...FORMS_OPEN_EMPTY.map((kind): [AddDataKind, () => void] => [
+          kind,
+          () => onSelectAddDataKind(kind),
+        ]),
+      ];
+      const openEmpty = new Map<string, () => void>(openers).get(target);
+      if (openEmpty) {
         if (url) void copyUrlForManualPanel(url);
-        addLayer.vector();
-        return;
-      }
-      if (target === "stac") {
-        if (url) void copyUrlForManualPanel(url);
-        addLayer.stac();
-        return;
-      }
-      if (target === "flatgeobuf") {
-        if (url) void copyUrlForManualPanel(url);
-        addLayer.flatGeobuf();
-        return;
-      }
-      if (
-        url &&
-        (target === "gpx" ||
-          target === "georss" ||
-          target === "delimited-text" ||
-          target === "video")
-      ) {
-        void copyUrlForManualPanel(url);
-        onSelectAddDataKind(target as AddDataKind);
-        return;
-      }
-      if (target === "lidar") {
-        addLayer.lidar();
-        return;
-      }
-      if (target === "splatting" || target === "gaussian-splats") {
-        addLayer.splatting();
-        return;
-      }
-      if (target === "3d-tiles") {
-        addLayer.threeDTiles();
-        return;
-      }
-      if (target === "netcdf") {
-        addLayer.netcdf();
-        return;
-      }
-      if (target === "spaceborne-lidar") {
-        addLayer.spaceborneLidar();
-        return;
-      }
-      if (target === "duckdb") {
-        addLayer.duckdb();
-        return;
-      }
-      if (target === "gltf-model") {
-        onAddGltfModel();
-        return;
-      }
-      if (target === "osm-pbf") {
-        onOpenOsmPbfDialog();
-        return;
-      }
-      if (target === "vtpk") {
-        onOpenTilePackageDialog();
+        openEmpty();
         return;
       }
       if (target === "cog" || target === "raster") {
@@ -239,7 +244,7 @@ export function AddDataHubDialog({
                   !event.nativeEvent.isComposing &&
                   event.keyCode !== 229 &&
                   sniffed &&
-                  supportsAddDataRenderer(sniffed.kind, renderer, capabilities.deckOverlay)
+                  !sniffedUnsupportedKey
                 ) {
                   event.preventDefault();
                   dispatchTarget(sniffed.kind, sniffed.normalizedUrl);
@@ -272,37 +277,54 @@ export function AddDataHubDialog({
                   type="button"
                   size="sm"
                   className="gap-1.5"
-                  disabled={
-                    !supportsAddDataRenderer(sniffed.kind, renderer, capabilities.deckOverlay)
-                  }
-                  title={
-                    supportsAddDataRenderer(sniffed.kind, renderer, capabilities.deckOverlay)
-                      ? undefined
-                      : t(unsupportedAddDataTitleKey(renderer, sniffed.kind))
-                  }
+                  disabled={Boolean(sniffedUnsupportedKey)}
+                  title={sniffedUnsupportedKey ? t(sniffedUnsupportedKey) : undefined}
                   onClick={() => dispatchTarget(sniffed.kind, sniffed.normalizedUrl)}
                 >
                   <span>{t("addDataHub.openDetected")}</span>
                   <ArrowRight className="h-3.5 w-3.5 rtl:rotate-180" />
                 </Button>
               </div>
+              {sniffed.noticeKey && (
+                // Lined up with the text beside the icon (h-4 plus gap-2).
+                <p className="mt-1 ps-6 text-[11px] text-muted-foreground">
+                  {t(`addDataHub.notice.${sniffed.noticeKey}`)}
+                </p>
+              )}
               {sniffed.alternatives.length > 0 && (
                 <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-border/60 pt-2">
                   <span className="text-[11px] text-muted-foreground">
                     {t("addDataHub.orOpenAs")}
                   </span>
-                  {sniffed.alternatives.map((alt) => (
-                    <Button
-                      key={alt}
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className="h-6 px-2 text-[11px]"
-                      onClick={() => dispatchTarget(alt, sniffed.normalizedUrl)}
-                    >
-                      {labelForAlternative(alt)}
-                    </Button>
-                  ))}
+                  {sniffed.alternatives.map((alt) => {
+                    // Whether the engine renders the source this choice opens.
+                    // The main button also refuses some URLs by the reason they
+                    // matched (Google and I3S tiles in the ArcGIS view), which
+                    // belongs to the detected source, not to the other choices.
+                    const supported = supportsAddDataRenderer(
+                      alt,
+                      renderer,
+                      capabilities.deckOverlay,
+                    );
+                    return (
+                      <Button
+                        key={alt}
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-6 px-2 text-[11px]"
+                        disabled={!supported}
+                        title={supported ? undefined : t(unsupportedAddDataTitleKey(renderer, alt))}
+                        // `normalizedUrl` may be cut to fit the main target's
+                        // form, so the other forms get the URL as pasted.
+                        onClick={() =>
+                          dispatchTarget(alt, sniffed.pastedUrl ?? sniffed.normalizedUrl)
+                        }
+                      >
+                        {labelForAlternative(alt)}
+                      </Button>
+                    );
+                  })}
                 </div>
               )}
             </div>

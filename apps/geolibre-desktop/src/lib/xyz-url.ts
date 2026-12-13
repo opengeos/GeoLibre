@@ -7,6 +7,7 @@ import {
   type GeoLibreProject,
 } from "@geolibre/core";
 import { invoke } from "@tauri-apps/api/core";
+import i18next from "i18next";
 import { addProtocol, type RequestParameters } from "maplibre-gl";
 import { fetchUrlBytes, resolveUrlRedirect } from "./native-http";
 import {
@@ -49,6 +50,8 @@ export function normalizeTileUrlTemplate(url: string): string {
   return url
     .replace(/%7B-y%7D/gi, "{-y}")
     .replace(/\{-y\}/gi, "{-y}")
+    .replace(/%7Bquadkey%7D/gi, "{quadkey}")
+    .replace(/\{quadkey\}/gi, "{quadkey}")
     .replace(/%7B([xyz])%7D/gi, (_, placeholder: string) => {
       return `{${placeholder.toLowerCase()}}`;
     })
@@ -57,19 +60,42 @@ export function normalizeTileUrlTemplate(url: string): string {
     });
 }
 
+/**
+ * Whether a URL is a tile template the XYZ form can draw: `{z}`, `{x}` and
+ * `{y}` (or `{-y}` for a TMS row), or a Bing-style `{quadkey}`, which MapLibre,
+ * Mapbox, the Cesium globe and the ArcGIS view all fill in.
+ *
+ * @param url - A URL already passed through {@link normalizeTileUrlTemplate}.
+ * @returns Whether the URL is a tile template rather than a link to resolve.
+ */
 export function hasXyzTilePlaceholders(url: string): boolean {
   return (
-    url.includes("{z}") && url.includes("{x}") && (url.includes("{y}") || url.includes("{-y}"))
+    url.includes("{quadkey}") ||
+    (url.includes("{z}") && url.includes("{x}") && (url.includes("{y}") || url.includes("{-y}")))
   );
+}
+
+/**
+ * Throws for a template that names `{quadkey}` more than once. MapLibre, the
+ * Cesium globe and the ArcGIS view fill in every one, but Mapbox fills in only
+ * the first, and a layer can move to Mapbox at any time.
+ *
+ * @param tiles - Templates already passed through {@link normalizeTileUrlTemplate}.
+ */
+function assertQuadkeyOnce(tiles: readonly string[]): void {
+  if (tiles.some((tile) => tile.split("{quadkey}").length > 2)) {
+    throw new Error(i18next.t("addData.xyz.errorQuadkeyOnce"));
+  }
 }
 
 export function createXyzTileUrlTemplate(url: string): ResolvedXyzTileUrl {
   const originalUrl = normalizeTileUrlTemplate(url.trim());
   if (!hasXyzTilePlaceholders(originalUrl)) {
-    throw new Error("Enter an XYZ tile URL template with {z}, {x}, and {y} or {-y} placeholders.");
+    throw new Error(i18next.t("addData.xyz.errorTemplatePlaceholders"));
   }
   // {-y} is a row flip, validated here and applied when the layer is drawn.
   resolveTileAddress([originalUrl]);
+  assertQuadkeyOnce([originalUrl]);
 
   return {
     originalUrl,
@@ -448,7 +474,7 @@ export function parseXyzTileJson(value: unknown): XyzTileJsonSource {
     if (typeof tile !== "string") throw new Error("Invalid TileJSON tile URL.");
     const url = normalizeTileUrlTemplate(tile.trim());
     if (!isHttpUrl(url) || !hasXyzTilePlaceholders(url)) {
-      throw new Error("TileJSON tile URLs must use HTTP(S) and contain {z}, {x}, and {y} or {-y}.");
+      throw new Error(i18next.t("addData.xyz.errorTileJsonTileUrl"));
     }
     // Check syntax as well as the protocol prefix.
     try {
@@ -462,6 +488,7 @@ export function parseXyzTileJson(value: unknown): XyzTileJsonSource {
   // The stored tiles and scheme stay as written. "tms" and {-y} are two flips
   // and cancel to an XYZ row when the layer is drawn.
   resolveTileAddress(tiles, record.scheme === "tms" ? "tms" : "xyz");
+  assertQuadkeyOnce(tiles);
   const source: XyzTileJsonSource = { tiles };
   const bounds = record.bounds;
   if (

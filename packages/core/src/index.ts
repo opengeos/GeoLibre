@@ -315,7 +315,9 @@ export {
   redactProjectCredentials,
   redactUrlCredentials,
   urlHasCredentials,
+  urlTokenParam,
   setRegistryPublishableSettings,
+  withoutUrlTokenParams,
   type CredentialRedactionResult,
 } from "./credentials";
 export { excludeHiddenFieldsFromGeojson, excludeHiddenFieldsFromProject } from "./visibility";

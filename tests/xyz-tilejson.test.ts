@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { after, afterEach, before, describe, it, mock } from "node:test";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import i18next from "i18next";
 import {
   captureLayerLibraryEntry,
   createEmptyProject,
@@ -20,6 +21,7 @@ import {
   applyServiceEntry,
 } from "../apps/geolibre-desktop/src/components/layout/add-data/apply-service";
 import { MapController } from "../packages/map/src/map-controller";
+import en from "../apps/geolibre-desktop/src/i18n/locales/en.json";
 
 const bounds = [16.1308, 48.7926, 16.1349, 48.7945];
 let baseUrl: string;
@@ -62,6 +64,8 @@ const server = createServer((request, response) => {
 before(async () => {
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  // Some of the errors are read from the catalog.
+  await i18next.init({ lng: "en", resources: { en: { translation: en } } });
 });
 after(async () => {
   server.closeAllConnections();
