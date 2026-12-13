@@ -20,7 +20,12 @@ import {
   materializeLayerGeoJson,
   resolveLayerGeoArrow,
 } from "@geolibre/core/worker-safe";
-import type { ProcessingAlgorithm, ProcessingContext, ResultLayerOptions } from "./types";
+import type {
+  ProcessingAlgorithm,
+  ProcessingContext,
+  ResultLayerOptions,
+  VectorToolProgress,
+} from "./types";
 import {
   chunkFeatureCollection,
   type VectorToolRunRequest,
@@ -35,6 +40,24 @@ import {
 } from "./vector-tool-worker-tools";
 
 export { WORKER_VECTOR_TOOL_IDS };
+
+/** Optional callbacks and controls for {@link runAlgorithmInBackground}. */
+export interface RunAlgorithmOptions {
+  /** Incremental progress sink receiving live worker and transfer updates. */
+  onProgress?: (progress: VectorToolProgress) => void;
+}
+
+function combineProgressCallbacks(
+  a?: (progress: VectorToolProgress) => void,
+  b?: (progress: VectorToolProgress) => void,
+): ((progress: VectorToolProgress) => void) | undefined {
+  if (!a) return b;
+  if (!b || a === b) return a;
+  return (progress) => {
+    a(progress);
+    b(progress);
+  };
+}
 
 /**
  * Whether `tool` would run on a worker here: Workers exist, and the tool is the
@@ -239,6 +262,7 @@ async function runOnWorker(
   run: VectorToolRunRequest,
   ctx: ProcessingContext,
   toolName: string,
+  onProgress?: (progress: VectorToolProgress) => void,
 ): Promise<"done" | "post-failed"> {
   let worker = takeParkedWorker();
   // A parked worker already reported `ready` for an earlier run.
@@ -258,25 +282,34 @@ async function runOnWorker(
     : new Promise<boolean>((resolve) => {
         resolveReady = resolve;
       });
-  let settle: (outcome: {
-    value?: "done" | "post-failed";
-    error?: unknown;
-    /** The worker finished its run cleanly and can serve the next one. */
-    reusable?: boolean;
-  }) => void = () => {};
+  let settle: (
+    outcome:
+      | {
+          ok: true;
+          value: "done" | "post-failed";
+          /** The worker finished its run cleanly and can serve the next one. */
+          reusable?: boolean;
+        }
+      | {
+          ok: false;
+          error: unknown;
+          /** The worker finished its run cleanly and can serve the next one. */
+          reusable?: boolean;
+        },
+  ) => void = () => {};
   const outcome = new Promise<"done" | "post-failed">((resolve, reject) => {
-    settle = ({ value, error, reusable }) => {
+    settle = (result) => {
       if (settled) return;
       settled = true;
       activeWorker.removeEventListener("message", onMessage);
       activeWorker.removeEventListener("error", onError);
       activeWorker.removeEventListener("messageerror", onMessageError);
       ctx.signal?.removeEventListener("abort", onAbort);
-      if (reusable) parkWorker(activeWorker);
+      if (result.reusable) parkWorker(activeWorker);
       else activeWorker.terminate();
       resolveReady(false);
-      if (error !== undefined) reject(error);
-      else resolve(value ?? "done");
+      if (!result.ok) reject(result.error);
+      else resolve(result.value);
     };
   });
   // An abort or worker failure can settle the run while chunks are still being
@@ -302,11 +335,27 @@ async function runOnWorker(
     try {
       for (const call of replay) call();
     } catch (callbackError) {
-      settle({ error: callbackError, reusable: true });
+      settle({ ok: false, error: callbackError, reusable: true });
       return;
     }
-    if (toolError) settle({ error: toolError, reusable: true });
-    else settle({ value: "done", reusable: true });
+    if (toolError) settle({ ok: false, error: toolError, reusable: true });
+    else {
+      try {
+        if (!ctx.signal?.aborted) {
+          onProgress?.({
+            phase: "complete",
+            processed: 1,
+            total: 1,
+            percent: 100,
+            message: toolName,
+          });
+        }
+      } catch (callbackError) {
+        settle({ ok: false, error: callbackError, reusable: true });
+        return;
+      }
+      settle({ ok: true, value: "done", reusable: true });
+    }
   };
 
   const onMessage = (event: MessageEvent<VectorToolWorkerMessage>) => {
@@ -315,6 +364,17 @@ async function runOnWorker(
       case "ready":
         workerReady = true;
         resolveReady(true);
+        return;
+      case "progress":
+        // Stream progress immediately while the run is live; unlike host
+        // mutations (`addResultLayer`, `log`), progress is ephemeral UI state.
+        if (!settled) {
+          try {
+            if (!ctx.signal?.aborted) onProgress?.(message.progress);
+          } catch (callbackError) {
+            settle({ ok: false, error: callbackError });
+          }
+        }
         return;
       case "log": {
         const line = message.message;
@@ -359,15 +419,18 @@ async function runOnWorker(
   const onError = (event: ErrorEvent) => {
     // Before `ready` the worker never received the run: its module failed to
     // load (a missing chunk, a CSP refusal), so run inline instead.
-    if (!workerReady) settle({ value: "post-failed" });
-    else settle({ error: new Error(event.message || `The ${toolName} worker failed.`) });
+    if (!workerReady) settle({ ok: true, value: "post-failed" });
+    else settle({ ok: false, error: new Error(event.message || `The ${toolName} worker failed.`) });
   };
   // `error` does not fire for a message that cannot be deserialized, which
   // would otherwise leave the run pending forever.
   const onMessageError = () => {
-    settle({ error: new Error(`The ${toolName} worker posted an undeserializable message.`) });
+    settle({
+      ok: false,
+      error: new Error(`The ${toolName} worker posted an undeserializable message.`),
+    });
   };
-  const onAbort = () => settle({ error: abortError() });
+  const onAbort = () => settle({ ok: false, error: abortError() });
 
   activeWorker.addEventListener("message", onMessage);
   activeWorker.addEventListener("error", onError);
@@ -375,24 +438,50 @@ async function runOnWorker(
   ctx.signal?.addEventListener("abort", onAbort, { once: true });
 
   if (!(await ready)) return outcome;
-  try {
-    for (const layer of layers) {
-      for (const message of layerMessages(layer)) {
-        if (settled) return outcome;
+  const totalInputFeatures = onProgress
+    ? layers.reduce((sum, layer) => sum + (layer.geojson?.features.length ?? 0), 0)
+    : 0;
+  let sentInputFeatures = 0;
+  for (const layer of layers) {
+    for (const message of layerMessages(layer)) {
+      if (settled) return outcome;
+      try {
         activeWorker.postMessage(message);
-        // Each post serializes its chunk on this thread; yield so the copy is
-        // many short tasks rather than one long one.
-        await yieldToEventLoop();
+      } catch {
+        // DataCloneError: the tool has not run (`run` was never posted), so the
+        // caller runs it inline instead. The worker may hold some of this run's
+        // layers, so it is terminated rather than parked.
+        settle({ ok: true, value: "post-failed" });
+        return outcome;
       }
+      if (onProgress && message.type === "layer-features" && totalInputFeatures > 0) {
+        sentInputFeatures += message.features.length;
+        try {
+          if (!ctx.signal?.aborted) {
+            onProgress({
+              phase: "transfer-in",
+              processed: sentInputFeatures,
+              total: totalInputFeatures,
+              percent: Math.round((sentInputFeatures / totalInputFeatures) * 100),
+              message: toolName,
+            });
+          }
+        } catch (callbackError) {
+          settle({ ok: false, error: callbackError });
+          return outcome;
+        }
+      }
+      // Each post serializes its chunk on this thread; yield so the copy is
+      // many short tasks rather than one long one.
+      await yieldToEventLoop();
     }
-    if (!settled) {
+  }
+  if (!settled) {
+    try {
       activeWorker.postMessage({ type: "run", ...run } satisfies VectorToolWorkerRequest);
+    } catch {
+      settle({ ok: true, value: "post-failed" });
     }
-  } catch {
-    // DataCloneError: the tool has not run (`run` was never posted), so the
-    // caller runs it inline instead. The worker may hold some of this run's
-    // layers, so it is terminated rather than parked.
-    settle({ value: "post-failed" });
   }
   return outcome;
 }
@@ -415,9 +504,31 @@ async function runOnWorker(
 export async function runAlgorithmInBackground(
   tool: ProcessingAlgorithm,
   ctx: ProcessingContext,
+  options?: RunAlgorithmOptions,
 ): Promise<void> {
+  const onProgress = combineProgressCallbacks(ctx.onProgress, options?.onProgress);
+  const guardedInlineProgress = onProgress
+    ? (progress: VectorToolProgress) => {
+        if (!ctx.signal?.aborted) onProgress(progress);
+      }
+    : undefined;
+  const runInline = async (): Promise<void> => {
+    const prepared = prepareInlineContext(tool, ctx);
+    const inlineCtx = guardedInlineProgress
+      ? { ...prepared, onProgress: guardedInlineProgress }
+      : prepared;
+    await tool.run(inlineCtx);
+    guardedInlineProgress?.({
+      phase: "complete",
+      processed: 1,
+      total: 1,
+      percent: 100,
+      message: tool.name,
+    });
+  };
+
   if (!canRunVectorToolOnWorker(tool)) {
-    await tool.run(prepareInlineContext(tool, ctx));
+    await runInline();
     return;
   }
   if (ctx.signal?.aborted) throw abortError();
@@ -426,7 +537,14 @@ export async function runAlgorithmInBackground(
     parameters: ctx.parameters,
     viewportBounds: ctx.viewportBounds?.() ?? null,
     ellipsoidId: getActiveEllipsoid().id,
+    ...(onProgress ? { reportProgress: true } : {}),
   };
-  const outcome = await runOnWorker(referencedLayers(ctx, tool.id), run, ctx, tool.name);
-  if (outcome === "post-failed") await tool.run(prepareInlineContext(tool, ctx));
+  const outcome = await runOnWorker(
+    referencedLayers(ctx, tool.id),
+    run,
+    ctx,
+    tool.name,
+    onProgress,
+  );
+  if (outcome === "post-failed") await runInline();
 }

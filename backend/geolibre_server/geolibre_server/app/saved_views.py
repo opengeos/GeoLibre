@@ -1399,3 +1399,97 @@ def compile_tsql_view_predicate(
         allowed_fields=allowed_fields,
         filter_summary=summary,
     )
+
+
+def resolve_view_table_info(
+    table_info_fn: Callable[[str, str, Optional[str]], dict[str, Any]],
+    schema_name: str,
+    table: str,
+    request_geometry_column: Optional[str],
+    view: Optional[SavedViewDefinition],
+) -> dict[str, Any]:
+    """Resolve table catalog metadata while binding spatial views to one geometry column.
+
+    Shared by PostGIS and SQL Server routers: for spatial saved views that omit
+    ``geometry_column``, the server binds the predicate to the catalog's default
+    geometry column and rejects client overrides targeting another column.
+    """
+    if view is not None and view.spatial_filter is not None and view.geometry_column is None:
+        info = table_info_fn(schema_name, table, None)
+        if (
+            request_geometry_column is not None
+            and request_geometry_column != info["geometry_column"]
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    f"Saved view '{view.name}' enforces its spatial filter on geometry column "
+                    f"'{info['geometry_column']}', not '{request_geometry_column}'."
+                ),
+            )
+        return info
+    effective_geometry_column = (
+        view.geometry_column
+        if (view is not None and view.geometry_column is not None)
+        else request_geometry_column
+    )
+    return table_info_fn(schema_name, table, effective_geometry_column)
+
+
+def require_view_query_allowed(view: Optional[SavedViewDefinition]) -> None:
+    """Reject reads against a saved view whose capabilities disallow querying."""
+    if view is not None and view.capabilities and view.capabilities.get("query") is False:
+        raise HTTPException(
+            status_code=403,
+            detail=f"Saved view '{view.name}' does not allow querying features.",
+        )
+
+
+def list_saved_views_payload(
+    *,
+    schema_name: Optional[str] = None,
+    table: Optional[str] = None,
+    caller: Optional[CallerIdentity] = None,
+    require_view_env: Optional[str] = None,
+) -> dict[str, Any]:
+    """Build the ``GET /views`` metadata payload for PostGIS or SQL Server routers."""
+    store = load_saved_view_store()
+    items = []
+    for view in store.views.values():
+        if schema_name is not None and view.schema_name != schema_name:
+            continue
+        if table is not None and view.table != table:
+            continue
+        if not is_caller_authorized_for_view(view, caller):
+            continue
+        is_exempt = bool(
+            view.own_features_only and caller is not None and caller.has_any_role(view.exempt_roles)
+        )
+        items.append(serialize_view_summary(view, is_exempt=is_exempt))
+    items.sort(key=lambda entry: entry["name"])
+    require_view = (
+        store.effective_require_view_for(require_view_env)
+        if require_view_env is not None
+        else store.effective_require_view
+    )
+    return {
+        "views": items,
+        "require_view": require_view,
+        "require_view_for_tables": sorted(store.require_view_for_tables),
+    }
+
+
+def get_saved_view_detail_payload(
+    view_name: str,
+    *,
+    caller: Optional[CallerIdentity] = None,
+) -> dict[str, Any]:
+    """Build the ``GET /views/{view_name}`` metadata payload or raise 404."""
+    store = load_saved_view_store()
+    view = store.views.get(view_name.strip())
+    if view is None or not is_caller_authorized_for_view(view, caller):
+        raise HTTPException(status_code=404, detail=f"Saved view not found: {view_name}")
+    is_exempt = bool(
+        view.own_features_only and caller is not None and caller.has_any_role(view.exempt_roles)
+    )
+    return {"view": serialize_view_summary(view, is_exempt=is_exempt)}

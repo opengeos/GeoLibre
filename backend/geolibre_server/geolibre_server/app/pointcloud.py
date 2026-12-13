@@ -21,7 +21,6 @@ import os
 import shutil
 import subprocess
 import tempfile
-import time
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
@@ -29,6 +28,7 @@ from pydantic import BaseModel
 
 from geolibre_server.workers import load_worker_source
 
+from .artifact_store import PerTenantArtifactStore
 from .conversion import (
     _RUNTIME_SETUP_LOCK,
     _managed_runtime_dir,
@@ -38,14 +38,13 @@ from .conversion import (
 from .fs_sandbox import validate_paths
 from .runtime import (
     RuntimeBootstrapError,
-    _clean_env,
     _is_valid_managed_uv,
-    _managed_uv_executable,
-    _subprocess_startup_kwargs,
     _uv_release_archive,
     _venv_python,
-    invalidate_import_probe_cache,
+    can_bootstrap_uv,
+    ensure_runtime_packages,
     probe_python_import,
+    resolve_configured_python,
 )
 
 router = APIRouter(prefix="/pointcloud", tags=["pointcloud"])
@@ -99,35 +98,23 @@ def _ensure_pointcloud_runtime() -> str:
     Raises:
         RuntimeBootstrapError: When the runtime or the install is unavailable.
     """
-    python = _runtime_python()
-    if _check_pointcloud_import(python):
-        return python
-    # The conversion runtime's own setup lock: this install mutates the same
-    # venv its bootstrap creates and repopulates.
-    with _RUNTIME_SETUP_LOCK:
-        if _check_pointcloud_import(python):
-            return python
-        # Local import: runtime.py owns uv discovery for every router.
-        from .runtime import _uv_executable
-
-        completed = subprocess.run(
-            [_uv_executable(), "pip", "install", "--python", python, *POINTCLOUD_PACKAGES],
-            check=False,
-            capture_output=True,
-            text=True,
-            env=_clean_env(),
-            timeout=600,
-            **_subprocess_startup_kwargs(),
-        )
-        invalidate_import_probe_cache(python)
-        if completed.returncode != 0 or not _check_pointcloud_import(python):
-            detail = (completed.stderr or completed.stdout or "").strip()[-500:]
-            raise RuntimeBootstrapError(f"Could not install point cloud support: {detail}")
-    return python
+    return ensure_runtime_packages(
+        _runtime_python(),
+        packages=POINTCLOUD_PACKAGES,
+        check_import=_check_pointcloud_import,
+        lock=_RUNTIME_SETUP_LOCK,
+        label="point cloud",
+        timeout=600,
+        run_subprocess=subprocess.run,
+    )
 
 
 PAYLOAD_MAX_AGE_SECS = 3600
 _PRIVATE_PAYLOAD_DIR: str | None = None
+_PAYLOAD_STORE = PerTenantArtifactStore(
+    "geolibre-pointcloud-payloads",
+    fallback_prefix="geolibre-pointcloud-",
+)
 
 
 def _payload_dir() -> str:
@@ -141,23 +128,13 @@ def _payload_dir() -> str:
         The folder path.
     """
     global _PRIVATE_PAYLOAD_DIR
-    folder = Path(tempfile.gettempdir()) / "geolibre-pointcloud-payloads"
-    folder.mkdir(mode=0o700, exist_ok=True)
-    # A folder another user pre-created (or can write to) in a shared temp
-    # directory could have a payload swapped before the job reads it; use a
-    # fresh private folder instead.
-    info = folder.stat()
-    if hasattr(os, "getuid") and (info.st_uid != os.getuid() or info.st_mode & 0o077):
-        if _PRIVATE_PAYLOAD_DIR is None or not Path(_PRIVATE_PAYLOAD_DIR).is_dir():
-            _PRIVATE_PAYLOAD_DIR = tempfile.mkdtemp(prefix="geolibre-pointcloud-")
-        folder = Path(_PRIVATE_PAYLOAD_DIR)
-    cutoff = time.time() - PAYLOAD_MAX_AGE_SECS
-    for stale in folder.glob("labels-*.json"):
-        try:
-            if stale.stat().st_mtime < cutoff:
-                stale.unlink()
-        except OSError:
-            pass
+    _PAYLOAD_STORE.private_fallback_dir = _PRIVATE_PAYLOAD_DIR
+    folder = _PAYLOAD_STORE.prune_stale_files(
+        "labels-*.json",
+        max_age_secs=PAYLOAD_MAX_AGE_SECS,
+        gettempdir=tempfile.gettempdir,
+    )
+    _PRIVATE_PAYLOAD_DIR = _PAYLOAD_STORE.private_fallback_dir
     return str(folder)
 
 
@@ -175,12 +152,9 @@ def _check_conversion_import(python: str) -> bool:
 
 def _probe_existing_runtime_python() -> str | None:
     """Return an already-present conversion runtime Python without bootstrapping one."""
-    configured = os.environ.get("GEOLIBRE_CONVERSION_PYTHON")
+    configured = resolve_configured_python("GEOLIBRE_CONVERSION_PYTHON", label="conversion")
     if configured:
-        resolved = str(Path(configured).expanduser())
-        if os.path.isfile(resolved) and os.access(resolved, os.X_OK):
-            return resolved
-        raise RuntimeBootstrapError(f"Configured conversion Python is not executable: {configured}")
+        return configured
     python = _venv_python(_managed_runtime_dir())
     if python.is_file() and (os.name == "nt" or os.access(str(python), os.X_OK)):
         return str(python)
@@ -189,19 +163,11 @@ def _probe_existing_runtime_python() -> str | None:
 
 def _can_bootstrap_uv() -> bool:
     """Return whether uv is available locally or can be auto-bootstrapped on this platform."""
-    configured = os.environ.get("GEOLIBRE_UV")
-    if configured:
-        resolved = str(Path(configured).expanduser())
-        if os.path.isfile(resolved) and os.access(resolved, os.X_OK):
-            return True
-        raise RuntimeBootstrapError(f"Configured uv executable is not valid: {configured}")
-    if shutil.which("uv") or _is_valid_managed_uv(_managed_uv_executable()):
-        return True
-    try:
-        _uv_release_archive()
-        return True
-    except RuntimeBootstrapError:
-        return False
+    return can_bootstrap_uv(
+        which_fn=shutil.which,
+        is_valid_managed_fn=_is_valid_managed_uv,
+        archive_fn=_uv_release_archive,
+    )
 
 
 @router.get("/status")

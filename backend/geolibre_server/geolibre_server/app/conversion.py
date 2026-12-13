@@ -36,9 +36,10 @@ from .runtime import (
     _runtime_setup_env,
     _subprocess_startup_kwargs,
     _uv_executable,
-    _venv_python,
     check_python_import,
-    invalidate_import_probe_cache,
+    ensure_managed_venv,
+    resolve_configured_python,
+    run_runtime_setup_command,
 )
 from .runtime import (
     _utc_now as _utc_now,
@@ -282,55 +283,26 @@ def _check_runtime_import(python_executable: str) -> None:
 
 def _run_runtime_setup_command(command: list[str]) -> None:
     """Run a uv command used to create or update the conversion runtime."""
-    completed = subprocess.run(
+    run_runtime_setup_command(
         command,
-        check=False,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
+        label="Conversion",
         env=_runtime_setup_env(),
         timeout=RUNTIME_SETUP_TIMEOUT_SECS,
-        **_subprocess_startup_kwargs(),
     )
-    if completed.returncode != 0:
-        detail = completed.stderr.strip() or completed.stdout.strip()
-        raise RuntimeBootstrapError(
-            f"Conversion runtime setup failed while running {' '.join(command)}. {detail}"
-        )
 
 
 def _ensure_managed_runtime() -> str:
     """Create or update the managed conversion runtime and return its Python."""
-    env_dir = _managed_runtime_dir()
-    python = _venv_python(env_dir)
-    with _RUNTIME_SETUP_LOCK:
-        if python.exists():
-            try:
-                _check_runtime_import(str(python))
-                return str(python)
-            except RuntimeBootstrapError:
-                pass
-
-        uv = _uv_executable()
-        env_dir.parent.mkdir(parents=True, exist_ok=True)
-        if not python.exists():
-            _run_runtime_setup_command(
-                [uv, "venv", "--python", CONVERSION_PYTHON_VERSION, str(env_dir)]
-            )
-        _run_runtime_setup_command(
-            [
-                uv,
-                "pip",
-                "install",
-                "--python",
-                str(python),
-                *CONVERSION_RUNTIME_PACKAGES,
-            ]
-        )
-        invalidate_import_probe_cache(str(python))
-        _check_runtime_import(str(python))
-        return str(python)
+    return ensure_managed_venv(
+        _managed_runtime_dir(),
+        python_version=CONVERSION_PYTHON_VERSION,
+        packages=CONVERSION_RUNTIME_PACKAGES,
+        check_import=_check_runtime_import,
+        lock=_RUNTIME_SETUP_LOCK,
+        label="Conversion",
+        uv_executable_fn=lambda: _uv_executable(),
+        run_setup_fn=_run_runtime_setup_command,
+    )
 
 
 _CHECKED_RUNTIME_PYTHON: str | None = None
@@ -356,16 +328,11 @@ def _runtime_python() -> str:
         if cached is not None and os.path.isfile(cached):
             return cached
         _CHECKED_RUNTIME_PYTHON = None
-        configured = os.environ.get("GEOLIBRE_CONVERSION_PYTHON")
+        configured = resolve_configured_python("GEOLIBRE_CONVERSION_PYTHON", label="conversion")
         if configured:
-            resolved = str(Path(configured).expanduser())
-            if os.path.isfile(resolved) and os.access(resolved, os.X_OK):
-                _check_runtime_import(resolved)
-                _CHECKED_RUNTIME_PYTHON = resolved
-                return resolved
-            raise RuntimeBootstrapError(
-                f"Configured conversion Python is not executable: {configured}"
-            )
+            _check_runtime_import(configured)
+            _CHECKED_RUNTIME_PYTHON = configured
+            return configured
         resolved = _ensure_managed_runtime()
         _CHECKED_RUNTIME_PYTHON = resolved
         return resolved

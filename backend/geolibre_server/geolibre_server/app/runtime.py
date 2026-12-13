@@ -23,7 +23,7 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from time import monotonic
-from typing import Any
+from typing import Any, Callable, Sequence
 
 from pydantic import BaseModel
 
@@ -534,3 +534,139 @@ def clear_import_probe_caches() -> None:
     invalidate_import_probe_cache(None)
     with _MODULE_IMPORT_CACHE_LOCK:
         _MODULE_IMPORT_CACHE.clear()
+
+
+def resolve_configured_python(
+    env_vars: str | Sequence[str],
+    *,
+    label: str,
+) -> str | None:
+    """Return an explicitly configured Python executable from *env_vars*, if set.
+
+    Raises:
+        RuntimeBootstrapError: If the variable is set to a non-executable path.
+    """
+    names = (env_vars,) if isinstance(env_vars, str) else tuple(env_vars)
+    configured = next((os.environ.get(name) for name in names if os.environ.get(name)), None)
+    if not configured:
+        return None
+    resolved = str(Path(configured).expanduser())
+    if os.path.isfile(resolved) and os.access(resolved, os.X_OK):
+        return resolved
+    raise RuntimeBootstrapError(f"Configured {label} Python is not executable: {configured}")
+
+
+def run_runtime_setup_command(
+    command: Sequence[str],
+    *,
+    label: str,
+    env: dict[str, str] | None = None,
+    timeout: int = RUNTIME_SETUP_TIMEOUT_SECS,
+) -> None:
+    """Run a uv command used to create or update a managed Python runtime."""
+    completed = subprocess.run(
+        list(command),
+        check=False,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=_runtime_setup_env() if env is None else env,
+        timeout=timeout,
+        **_subprocess_startup_kwargs(),
+    )
+    if completed.returncode != 0:
+        detail = completed.stderr.strip() or completed.stdout.strip()
+        raise RuntimeBootstrapError(
+            f"{label} runtime setup failed while running {' '.join(command)}. {detail}"
+        )
+
+
+def ensure_managed_venv(
+    env_dir: Path,
+    *,
+    python_version: str,
+    packages: Sequence[str],
+    check_import: Callable[[str], None],
+    lock: threading.Lock,
+    label: str,
+    uv_executable_fn: Callable[[], str] | None = None,
+    run_setup_fn: Callable[[list[str]], None] | None = None,
+) -> str:
+    """Create or repair a uv-managed virtual environment and return its Python path."""
+    python = _venv_python(env_dir)
+    runner = run_setup_fn or (lambda cmd: run_runtime_setup_command(cmd, label=label))
+    resolve_uv = uv_executable_fn or _uv_executable
+    with lock:
+        if python.exists():
+            try:
+                check_import(str(python))
+                return str(python)
+            except RuntimeBootstrapError:
+                pass
+
+        uv = resolve_uv()
+        env_dir.parent.mkdir(parents=True, exist_ok=True)
+        if not python.exists():
+            runner([uv, "venv", "--python", python_version, str(env_dir)])
+        runner([uv, "pip", "install", "--python", str(python), *packages])
+        invalidate_import_probe_cache(str(python))
+        check_import(str(python))
+        return str(python)
+
+
+def ensure_runtime_packages(
+    python: str,
+    *,
+    packages: Sequence[str],
+    check_import: Callable[[str], bool],
+    lock: threading.Lock,
+    label: str,
+    timeout: int = RUNTIME_SETUP_TIMEOUT_SECS,
+    uv_executable_fn: Callable[[], str] | None = None,
+    run_subprocess: Callable[..., subprocess.CompletedProcess[str]] | None = None,
+) -> str:
+    """Ensure optional *packages* are installed into an existing managed runtime *python*."""
+    if check_import(python):
+        return python
+    resolve_uv = uv_executable_fn or _uv_executable
+    exec_fn = run_subprocess or subprocess.run
+    with lock:
+        if check_import(python):
+            return python
+        completed = exec_fn(
+            [resolve_uv(), "pip", "install", "--python", python, *packages],
+            check=False,
+            capture_output=True,
+            text=True,
+            env=_clean_env(),
+            timeout=timeout,
+            **_subprocess_startup_kwargs(),
+        )
+        invalidate_import_probe_cache(python)
+        if completed.returncode != 0 or not check_import(python):
+            detail = (completed.stderr or completed.stdout or "").strip()[-500:]
+            raise RuntimeBootstrapError(f"Could not install {label} support: {detail}")
+    return python
+
+
+def can_bootstrap_uv(
+    *,
+    which_fn: Callable[[str], str | None] = shutil.which,
+    is_valid_managed_fn: Callable[[Path], bool] = _is_valid_managed_uv,
+    archive_fn: Callable[[], str] = _uv_release_archive,
+) -> bool:
+    """Return whether uv is available locally or can be auto-bootstrapped on this platform."""
+    configured = os.environ.get("GEOLIBRE_UV")
+    if configured:
+        resolved = str(Path(configured).expanduser())
+        if os.path.isfile(resolved) and os.access(resolved, os.X_OK):
+            return True
+        raise RuntimeBootstrapError(f"Configured uv executable is not valid: {configured}")
+    if which_fn("uv") or is_valid_managed_fn(_managed_uv_executable()):
+        return True
+    try:
+        archive_fn()
+        return True
+    except RuntimeBootstrapError:
+        return False
