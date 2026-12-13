@@ -11,12 +11,25 @@ import {
 import { compileArcgisLayer } from "../packages/map/src/arcgis-layers";
 import { compileMapboxLayer } from "../packages/map/src/gl-style-compiler";
 import { syncLayer } from "../packages/map/src/layer-sync";
-// MapLibre doesn't export `CanonicalTileID`, so this reads the installed
-// package's source, checked against maplibre-gl 6.21.0. On a bump, check this
-// import first: see `maplibre-gl` in docs/maintenance.md.
-import { CanonicalTileID } from "../node_modules/maplibre-gl/src/tile/tile_id.ts";
 import { geojsonLayer } from "./helpers/layer-fixtures";
 import en from "../apps/geolibre-desktop/src/i18n/locales/en.json";
+
+/**
+ * MapLibre's `CanonicalTileID`, which it doesn't export, from the installed
+ * package's source, checked against maplibre-gl 6.21.0. Only the test that uses
+ * it imports it, so if a bump moves the file, that test fails and says where to
+ * look, and the file's other tests still run.
+ */
+async function importCanonicalTileId() {
+  try {
+    return (await import("../node_modules/maplibre-gl/src/tile/tile_id.ts")).CanonicalTileID;
+  } catch (cause) {
+    throw new Error(
+      "Couldn't import CanonicalTileID from maplibre-gl's src/tile/tile_id.ts. If a maplibre-gl bump moved it, point this import at the new path: see `maplibre-gl` in docs/maintenance.md.",
+      { cause },
+    );
+  }
+}
 
 // A Bing-style template: one {quadkey} placeholder in place of {z}/{x}/{y}.
 const BING = "https://ecn.t0.tiles.example.com/tiles/a{quadkey}.jpeg?g=1";
@@ -98,10 +111,11 @@ describe("{quadkey} tile templates", () => {
     if (arcgis.kind === "template-tile") assert.deepEqual(arcgis.templates, [BING]);
   });
 
-  it("are filled in by the pinned MapLibre", () => {
+  it("are filled in by the pinned MapLibre", async () => {
     // MapLibre's raster source asks each tile's `CanonicalTileID.url` for its URL
     // (`loadTile` in `src/source/raster_tile_source.ts`). Bing's quadkey for
     // (x 5, y 2) at zoom 3 is 1 (x bit), 2 (y bit), 1 (x bit).
+    const CanonicalTileID = await importCanonicalTileId();
     assert.equal(
       new CanonicalTileID(3, 5, 2).url([BING], 1),
       "https://ecn.t0.tiles.example.com/tiles/a121.jpeg?g=1",
