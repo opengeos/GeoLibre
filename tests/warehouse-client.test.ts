@@ -375,6 +375,15 @@ describe("warehouse-client", () => {
       await failedRequestError("ApiKey open sesame", () => "Rejected form: user=me&k=open+sesame"),
       "Warehouse query failed (HTTP 401): Rejected form: user=me&k=[redacted]",
     );
+    // A token with a tab and no space is sent after "Bearer", so its first
+    // word is part of the secret, not a scheme.
+    assert.equal(
+      await failedRequestError("Token\tabc123", () => "Invalid key Token\tabc123"),
+      "Warehouse query failed (HTTP 401): Invalid key [redacted]",
+    );
+    // A large error page keeps its detail.
+    const large = await failedRequestError(secret, () => `${secret} ${"x".repeat(300_000)}`);
+    assert.match(large, /HTTP 401\): \[redacted\] x/);
     // Percent escapes with lowercase or mixed-case hex digits.
     assert.equal(
       await failedRequestError(

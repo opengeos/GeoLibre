@@ -728,8 +728,11 @@ const KNOWN_AUTH_SCHEME_RE = /^(?:Basic|Bearer|Digest|DPoP|Negotiate|NTLM|Token|
 function sentCredentialPatterns(token: string | undefined): string[] {
   const sent = token?.trim();
   if (!sent) return [];
-  const credential = sent.replace(/^\S+\s+(?=\S)/, "");
-  const firstWord = sent.slice(0, sent.length - credential.length).trim();
+  // The transport sends a token as typed only when it contains a space, so
+  // only then can its first word be a scheme.
+  const typed = sent.includes(" ");
+  const credential = typed ? sent.replace(/^\S+\s+(?=\S)/, "") : sent;
+  const firstWord = typed ? sent.slice(0, sent.length - credential.length).trim() : "";
   const secrets =
     firstWord && !KNOWN_AUTH_SCHEME_RE.test(firstWord) ? [sent, credential] : [credential];
   const literal = new Set<string>();
@@ -850,16 +853,16 @@ function replaceTracked(
       suffix += 1;
     }
     text += tracked.text.slice(last, start) + replacement;
-    origin.push(
-      ...tracked.origin.slice(last, start + prefix),
-      ...new Array<number>(replacement.length - prefix - suffix).fill(-1),
-      ...tracked.origin.slice(end - suffix, end),
-    );
+    // Pushed one by one: spreading a long slice into push() can exceed the
+    // engine's argument limit on a large error page.
+    for (let k = last; k < start + prefix; k += 1) origin.push(tracked.origin[k]);
+    for (let k = prefix + suffix; k < replacement.length; k += 1) origin.push(-1);
+    for (let k = end - suffix; k < end; k += 1) origin.push(tracked.origin[k]);
     last = end;
   }
   if (last === 0 && !text) return tracked;
   text += tracked.text.slice(last);
-  origin.push(...tracked.origin.slice(last));
+  for (let k = last; k < tracked.origin.length; k += 1) origin.push(tracked.origin[k]);
   return { text, origin };
 }
 
@@ -877,12 +880,12 @@ function replaceTracked(
  * next to it becomes one.
  */
 function redactErrorBody(text: string, sentToken: string | undefined): string {
+  const mask = credentialMask(text, sentCredentialPatterns(sentToken));
+  if (!mask.includes(true)) return sanitizeWarehouseErrorMessage(text);
   const tracked = sanitizeTrackedText({
     text,
     origin: Array.from({ length: text.length }, (_, i) => i),
   });
-  const mask = credentialMask(text, sentCredentialPatterns(sentToken));
-  if (!mask.includes(true)) return tracked.text;
   const { text: sanitized, origin } = tracked;
   const isCredential = (i: number) => origin[i] >= 0 && mask[origin[i]];
   let out = "";
