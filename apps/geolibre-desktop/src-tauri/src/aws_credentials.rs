@@ -33,7 +33,7 @@ use std::collections::HashMap;
 use std::env;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MAX_PROFILE_NAME_BYTES: usize = 128;
 const HTTP_TIMEOUT_SECS: u64 = 20;
@@ -323,8 +323,13 @@ fn read_json<T: serde::de::DeserializeOwned>(
     response: reqwest::blocking::Response,
 ) -> Result<T, String> {
     let content_length = response.content_length();
-    let bytes =
-        crate::http_body::read_limited_body(response, content_length, MAX_AWS_HTTP_BODY_BYTES)?;
+    let deadline = Instant::now() + Duration::from_secs(HTTP_TIMEOUT_SECS);
+    let bytes = crate::http_body::read_limited_body_with_deadline(
+        response,
+        content_length,
+        MAX_AWS_HTTP_BODY_BYTES,
+        deadline,
+    )?;
     serde_json::from_slice(&bytes).map_err(|error| error.to_string())
 }
 
@@ -1436,12 +1441,17 @@ pub async fn aws_sso_login_poll(
             return Ok(Some(token));
         }
         let content_length = response.content_length();
-        let error =
-            crate::http_body::read_limited_body(response, content_length, MAX_AWS_HTTP_BODY_BYTES)
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<OidcError>(&bytes).ok())
-                .and_then(|body| body.error)
-                .unwrap_or_default();
+        let deadline = Instant::now() + Duration::from_secs(HTTP_TIMEOUT_SECS);
+        let error = crate::http_body::read_limited_body_with_deadline(
+            response,
+            content_length,
+            MAX_AWS_HTTP_BODY_BYTES,
+            deadline,
+        )
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<OidcError>(&bytes).ok())
+        .and_then(|body| body.error)
+        .unwrap_or_default();
         match error.as_str() {
             "authorization_pending" => Ok(None),
             "slow_down" => Err("slow_down".to_string()),

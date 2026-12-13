@@ -102,20 +102,6 @@ pub(crate) fn canonical_local_path_string(canonical: &Path) -> Result<String, St
     Ok(raw.to_string())
 }
 
-/// Read a local file's raw bytes so a project's file-referenced vector layers
-/// can be re-read when the project is reopened.
-///
-/// On reopen, a layer saved as a file reference carries only its absolute
-/// `sourcePath` (stored in the `.geolibre.json`); that path was never picked or
-/// dropped this session, so it sits outside the `fs` plugin's runtime scope and
-/// the JS `readFile`/`readTextFile` reject it. This reads the file directly,
-/// mirroring `read_project_file` (which bypasses the same scope to read the
-/// project file itself). The path is validated here by
-/// `is_allowed_local_vector_path` (absolute, no `..` traversal, known vector
-/// extension) and canonicalized so symlinks cannot redirect the read to
-/// arbitrary files or network shares. Bytes are returned as a raw IPC response
-/// (an `ArrayBuffer` on the JS side) so a large GeoJSON does not pay the cost
-/// of a JSON number array.
 fn current_user_home_dir() -> Option<PathBuf> {
     let home = if cfg!(windows) {
         env::var_os("USERPROFILE").or_else(|| env::var_os("HOME"))
@@ -228,6 +214,20 @@ fn is_geojson_or_topojson(bytes: &[u8]) -> bool {
         })
 }
 
+/// Read a local file's raw bytes so a project's file-referenced vector layers
+/// can be re-read when the project is reopened.
+///
+/// On reopen, a layer saved as a file reference carries only its absolute
+/// `sourcePath` (stored in the `.geolibre.json`); that path was never picked or
+/// dropped this session, so it sits outside the `fs` plugin's runtime scope and
+/// the JS `readFile`/`readTextFile` reject it. This reads the file directly,
+/// mirroring `read_project_file` (which bypasses the same scope to read the
+/// project file itself). The path is validated here by
+/// `is_allowed_local_vector_path` (absolute, no `..` traversal, known vector
+/// extension) and canonicalized so symlinks cannot redirect the read to
+/// arbitrary files or network shares. Bytes are returned as a raw IPC response
+/// (an `ArrayBuffer` on the JS side) so a large GeoJSON does not pay the cost
+/// of a JSON number array.
 fn read_local_file_bounded(path: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
     let home_dir = current_user_home_dir();
     read_local_file_bounded_with_home(path, max_bytes, home_dir.as_deref())
@@ -1257,11 +1257,11 @@ fn raster_authorized_for_asset_protocol(
     is_forbidden: impl Fn(&Path) -> bool,
     is_revoked: impl Fn(&Path) -> bool,
 ) -> Result<bool, String> {
-    if is_allowed(canonical_raster) {
-        return Ok(true);
-    }
     if is_forbidden(canonical_raster) || is_revoked(canonical_raster) {
         return Ok(false);
+    }
+    if is_allowed(canonical_raster) {
+        return Ok(true);
     }
     let Some(project_path) = import_project_path else {
         return Ok(false);
@@ -2955,6 +2955,29 @@ mod tests {
                 |p| p == canonical_qgs,
                 |_| false,
                 |p| p == canonical_qgs,
+            ),
+            Ok(false)
+        );
+
+        // Directly allowed raster that is actively revoked or forbidden must
+        // still be denied (guards against live scope lagging persisted revocations).
+        assert_eq!(
+            super::raster_authorized_for_asset_protocol(
+                &canonical_raster,
+                None,
+                |p| p == canonical_raster,
+                |_| false,
+                |p| p == canonical_raster,
+            ),
+            Ok(false)
+        );
+        assert_eq!(
+            super::raster_authorized_for_asset_protocol(
+                &canonical_raster,
+                None,
+                |p| p == canonical_raster,
+                |p| p == canonical_raster,
+                |_| false,
             ),
             Ok(false)
         );

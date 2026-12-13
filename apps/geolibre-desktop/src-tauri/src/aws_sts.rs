@@ -9,7 +9,7 @@ use hmac::{Hmac, KeyInit, Mac};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::env;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -296,7 +296,11 @@ pub fn assume_role(
         .send()
         .map_err(|error| format!("Could not reach AWS STS: {error}"))?;
     let status = response.status().as_u16();
-    let text = read_bounded_text(response, MAX_METADATA_BODY_BYTES)?;
+    let text = read_bounded_text(
+        response,
+        MAX_METADATA_BODY_BYTES,
+        Duration::from_secs(STS_TIMEOUT_SECS),
+    )?;
     parse_sts_response(status, &text)
 }
 
@@ -329,16 +333,27 @@ pub fn assume_role_with_web_identity(
         .send()
         .map_err(|error| format!("Could not reach AWS STS: {error}"))?;
     let status = response.status().as_u16();
-    let text = read_bounded_text(response, MAX_METADATA_BODY_BYTES)?;
+    let text = read_bounded_text(
+        response,
+        MAX_METADATA_BODY_BYTES,
+        Duration::from_secs(STS_TIMEOUT_SECS),
+    )?;
     parse_sts_response(status, &text)
 }
 
 fn read_bounded_text(
     response: reqwest::blocking::Response,
     max_bytes: u64,
+    timeout: Duration,
 ) -> Result<String, String> {
     let content_length = response.content_length();
-    let bytes = crate::http_body::read_limited_body(response, content_length, max_bytes)?;
+    let deadline = Instant::now() + timeout;
+    let bytes = crate::http_body::read_limited_body_with_deadline(
+        response,
+        content_length,
+        max_bytes,
+        deadline,
+    )?;
     String::from_utf8(bytes).map_err(|error| format!("Response body is not valid UTF-8: {error}"))
 }
 
@@ -437,7 +452,11 @@ fn container_credentials_from(url: &str, token: Option<&str>) -> Result<RoleCred
             response.status()
         ));
     }
-    from_metadata_json(&read_bounded_text(response, MAX_METADATA_BODY_BYTES)?)
+    from_metadata_json(&read_bounded_text(
+        response,
+        MAX_METADATA_BODY_BYTES,
+        Duration::from_secs(5),
+    )?)
 }
 
 fn container_credentials() -> Option<Result<RoleCredentials, String>> {
@@ -486,8 +505,12 @@ fn instance_metadata_credentials_from(base: &str) -> Result<RoleCredentials, Str
         ));
     }
     let token_len = token_response.content_length();
-    let token_bytes =
-        crate::http_body::read_limited_body(token_response, token_len, MAX_METADATA_BODY_BYTES)?;
+    let token_bytes = crate::http_body::read_limited_body_with_deadline(
+        token_response,
+        token_len,
+        MAX_METADATA_BODY_BYTES,
+        Instant::now() + Duration::from_millis(METADATA_TIMEOUT_MS),
+    )?;
     let token = String::from_utf8(token_bytes)
         .map_err(|error| format!("IMDSv2 token is not valid UTF-8: {error}"))?;
     let token = token.trim().to_string();
@@ -507,8 +530,12 @@ fn instance_metadata_credentials_from(base: &str) -> Result<RoleCredentials, Str
             ));
         }
         let content_length = response.content_length();
-        let bytes =
-            crate::http_body::read_limited_body(response, content_length, MAX_METADATA_BODY_BYTES)?;
+        let bytes = crate::http_body::read_limited_body_with_deadline(
+            response,
+            content_length,
+            MAX_METADATA_BODY_BYTES,
+            Instant::now() + Duration::from_millis(METADATA_TIMEOUT_MS),
+        )?;
         String::from_utf8(bytes)
             .map_err(|error| format!("Metadata response is not valid UTF-8: {error}"))
     };

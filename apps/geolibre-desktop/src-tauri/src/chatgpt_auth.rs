@@ -691,6 +691,17 @@ async fn form_post(url: &str, params: &[(&str, &str)]) -> Result<(u16, Vec<u8>),
     Ok((status, body))
 }
 
+async fn form_post_status(url: &str, params: &[(&str, &str)]) -> Result<u16, String> {
+    let response = client()?
+        .post(url)
+        .timeout(AUTH_TIMEOUT)
+        .form(params)
+        .send()
+        .await
+        .map_err(|e| format!("Can't reach OpenAI: {}", e.without_url()))?;
+    Ok(response.status().as_u16())
+}
+
 async fn get_json(url: &str) -> Result<Value, String> {
     let response = client()?
         .get(url)
@@ -757,7 +768,7 @@ async fn revoke(client_id: &str, refresh_token: &str) -> bool {
         return false;
     };
     for attempt in 0..3 {
-        match form_post(
+        match form_post_status(
             &endpoint,
             &[
                 ("token", refresh_token),
@@ -767,9 +778,9 @@ async fn revoke(client_id: &str, refresh_token: &str) -> bool {
         )
         .await
         {
-            Ok((status, _)) if (200..300).contains(&status) => return true,
+            Ok(status) if (200..300).contains(&status) => return true,
             // Retry server errors only.
-            Ok((status, _)) if status < 500 => return false,
+            Ok(status) if status < 500 => return false,
             _ if attempt < 2 => tokio::time::sleep(Duration::from_millis(500 << attempt)).await,
             _ => {}
         }
@@ -1911,7 +1922,12 @@ mod tests {
         let small_body = r#"{"ok":true}"#.to_string();
 
         let server = std::thread::spawn(move || {
-            for body in [oversized_body.clone(), oversized_body, small_body] {
+            for body in [
+                oversized_body.clone(),
+                oversized_body.clone(),
+                oversized_body,
+                small_body,
+            ] {
                 if let Ok((mut stream, _)) = listener.accept() {
                     let mut buf = [0u8; 2048];
                     let _ = stream.read(&mut buf);
@@ -1929,6 +1945,11 @@ mod tests {
             .await
             .expect_err("oversized form_post response must be rejected");
         assert!(post_err.contains("download limit"), "{post_err}");
+
+        let status = form_post_status(&format!("http://{addr}/revoke"), &[("token", "t")])
+            .await
+            .expect("status-only revocation check must succeed without reading oversized body");
+        assert_eq!(status, 200);
 
         let get_err = get_json(&format!("http://{addr}/jwks"))
             .await
