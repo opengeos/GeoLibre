@@ -1339,7 +1339,22 @@ export function triangulatePolygonRingsInto(
   let ear = outer;
   let stop = outer;
   let relaxedPass = false;
-  let remainingSteps = Math.max(16, vertexTotal * 16);
+  // Each removal, and each lap that finds no ear, refills a per-lap step
+  // budget. No lap is longer than the ring, so it only guards against a logic
+  // error looping forever. One budget for the whole ring used to cut valid
+  // rings short: a bridged hole leaves a long run of reflex vertices that
+  // later laps walk past (an annulus takes about 22 steps per vertex, a
+  // spiral about 94), and every triangle still unclipped when it ran out was
+  // dropped.
+  const lapSteps = 2 * vertexTotal + 16;
+  let remainingSteps = lapSteps;
+  // Only a self-intersecting or degenerate ring runs laps that clip nothing
+  // and fall back to the relaxed pass; a simple ring always has an ear. On a
+  // badly tangled ring nearly every removal can cost such a lap, so those
+  // laps and the relaxed walks after them are charged to a total of 16 steps
+  // per vertex (the old whole-ring cap). Past it the rest of the ring is
+  // dropped rather than spending quadratic time on it.
+  let recoverySteps = Math.max(16, vertexTotal * 16);
 
   while (ear.prev !== ear.next && remainingSteps > 0) {
     remainingSteps -= 1;
@@ -1350,21 +1365,30 @@ export function triangulatePolygonRingsInto(
       removeEarNode(ear);
       ear = next;
       stop = next;
+      remainingSteps = lapSteps;
       continue;
     }
 
     const valid = useZOrder ? isValidEarHashed(ear, minX, minY, invSize) : isValidEar(ear);
     if (valid || (relaxedPass && earCross(prev, ear, next) > 0)) {
+      if (!valid) {
+        recoverySteps -= lapSteps - remainingSteps;
+        if (recoverySteps < 0) break;
+      }
       out.push(prev.i, ear.i, next.i);
       removeEarNode(ear);
       ear = next.next;
       stop = next.next;
       relaxedPass = false;
+      remainingSteps = lapSteps;
       continue;
     }
 
     ear = next;
     if (ear === stop) {
+      recoverySteps -= lapSteps - remainingSteps;
+      if (recoverySteps < 0) break;
+      remainingSteps = lapSteps;
       if (!relaxedPass) {
         relaxedPass = true;
       } else {

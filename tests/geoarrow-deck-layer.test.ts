@@ -551,6 +551,100 @@ describe("geoarrow-deck-layer", () => {
     );
   });
 
+  it("fills polygons whose bridged holes take many ear-clipping laps", () => {
+    type Ring = Array<[number, number]>;
+    const circle = (n: number, r: number, cx: number, cy: number, clockwise: boolean): Ring => {
+      const ring: Ring = [];
+      for (let i = 0; i <= n; i++) {
+        const angle = ((clockwise ? -i : i) / n) * Math.PI * 2;
+        ring.push([cx + Math.cos(angle) * r, cy + Math.sin(angle) * r]);
+      }
+      return ring;
+    };
+    const ringArea = (ring: Ring): number => {
+      let twice = 0;
+      for (let i = 0; i < ring.length - 1; i++) {
+        twice += ring[i][0] * ring[i + 1][1] - ring[i + 1][0] * ring[i][1];
+      }
+      return Math.abs(twice) / 2;
+    };
+    // A bridged hole leaves a long run of reflex vertices that every later lap
+    // walks past, so these take 22 to 24 steps per vertex: more than the 16
+    // per vertex the whole ring used to get, which left over a quarter of
+    // each shape unfilled.
+    const shapes: Array<[string, Ring[]]> = [
+      ["annulus", [circle(64, 100, 0, 0, false), circle(120, 50, 0, 0, true)]],
+      [
+        "disc with four holes",
+        [
+          circle(400, 100, 0, 0, false),
+          circle(120, 20, -40, 0, true),
+          circle(120, 20, 40, 0, true),
+          circle(120, 15, 0, 50, true),
+          circle(120, 15, 0, -50, true),
+        ],
+      ],
+    ];
+    for (const [label, rings] of shapes) {
+      const batch = featureCollectionToGeoArrow(
+        {
+          type: "FeatureCollection",
+          features: [
+            {
+              type: "Feature",
+              geometry: { type: "Polygon", coordinates: rings },
+              properties: {},
+            },
+          ],
+        },
+        { columnar: true },
+      );
+      assert.ok(batch);
+      const descriptor = buildGeoArrowDeckLayerDescriptor(label, batch);
+      assert.equal(descriptor.data.kind, "polygons");
+      const area = triangleAreaSum(
+        batch.coordinates,
+        batch.coordDimensions,
+        descriptor.data.triangles,
+      );
+      const expected = ringArea(rings[0]) - rings.slice(1).reduce((sum, r) => sum + ringArea(r), 0);
+      assert.ok(
+        Math.abs(area - expected) / expected < 1e-9,
+        `${label}: expected area ${expected}, got ${area}`,
+      );
+    }
+  });
+
+  it("keeps a tangled self-intersecting ring within the old cost cap", () => {
+    // Only a self-intersecting or degenerate ring runs laps that find no ear,
+    // and on a ring this tangled nearly every removal would cost one. Those
+    // laps are charged to the old budget of 16 steps per vertex, so this stops
+    // after about two dozen triangles, as before, instead of clipping all
+    // 3,000 vertices in quadratic time (about 1,900 triangles and over half a
+    // second here without the charge).
+    let seed = 12345;
+    const random = (): number => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    const ring: Array<[number, number]> = [];
+    for (let i = 0; i < 3000; i++) ring.push([random() * 100, random() * 100]);
+    ring.push([ring[0][0], ring[0][1]]);
+    const batch = featureCollectionToGeoArrow(
+      {
+        type: "FeatureCollection",
+        features: [
+          { type: "Feature", geometry: { type: "Polygon", coordinates: [ring] }, properties: {} },
+        ],
+      },
+      { columnar: true },
+    );
+    assert.ok(batch);
+    const descriptor = buildGeoArrowDeckLayerDescriptor("tangled", batch);
+    assert.equal(descriptor.data.kind, "polygons");
+    assert.ok(
+      descriptor.data.triangles.length / 3 < 300,
+      `expected an early stop, got ${descriptor.data.triangles.length / 3} triangles`,
+    );
+  });
+
   it("carries point outline width, preserves __proto__ category, and rejects filtered or zoom-restricted layers", () => {
     const batch = featureCollectionToGeoArrow(
       {
