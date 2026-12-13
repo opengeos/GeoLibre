@@ -1242,7 +1242,7 @@ def _execute_sql_with_duckdb(
                 "single-statement verification; upgrade duckdb."
             )
         stmts = conn.extract_statements(sql)
-        if len(stmts) != 1:
+        if len(stmts) != 1 or stmts[0].type != duckdb.StatementType.SELECT:
             raise ValueError("SQL derivation must contain a single SELECT statement.")
         if timeout_seconds > 0:
             timer = threading.Timer(timeout_seconds, _interrupt)

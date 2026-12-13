@@ -1658,6 +1658,13 @@ def test_sql_query_derivation_duckdb_engine() -> None:
             prefer_duckdb=True,
         )
 
+    # Authoritative DuckDB statement-type check rejects DML hidden behind nested block comments
+    with pytest.raises(ValueError, match="single SELECT statement"):
+        _execute_sql_with_duckdb(
+            "WITH a AS (SELECT 1) /* /* */ ' */ DELETE FROM pts WHERE 1=1 OR ' SELECT 1 '",
+            [("pts", feats)],
+        )
+
 
 def test_cycle3_security_limits_dedup_parsing_and_coverage(
     tmp_path: Path,
