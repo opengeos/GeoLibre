@@ -13,7 +13,14 @@ from typing import Any
 
 from ..authoring import feature_bbox as _feature_bbox
 from ..authoring import flatten_positions
-from ._reactive import collect_derived_model_ids, execute_reactive_derivations
+from ._reactive import (
+    _get_layer_features as _layer_features,
+)
+from ._reactive import (
+    _tuples_to_lists,
+    collect_derived_model_ids,
+    execute_reactive_derivations,
+)
 
 
 @dataclass
@@ -233,29 +240,6 @@ _BUFFER_UNIT_TO_KM: dict[str, float] = {
 }
 
 
-def _tuples_to_lists(obj: Any) -> Any:
-    if isinstance(obj, tuple):
-        return [_tuples_to_lists(item) for item in obj]
-    if isinstance(obj, list):
-        return [_tuples_to_lists(item) for item in obj]
-    if isinstance(obj, dict):
-        return {k: _tuples_to_lists(v) for k, v in obj.items()}
-    return obj
-
-
-def _layer_features(layer: dict[str, Any]) -> list[dict[str, Any]]:
-    """Return layer features from top-level ``geojson`` or ``metadata.embeddedGeoJSON``."""
-    fc = layer.get("geojson")
-    if isinstance(fc, dict) and isinstance(fc.get("features"), list):
-        return fc["features"]
-    meta = layer.get("metadata")
-    if isinstance(meta, dict):
-        emb = meta.get("embeddedGeoJSON")
-        if isinstance(emb, dict) and isinstance(emb.get("features"), list):
-            return emb["features"]
-    return []
-
-
 def _execute_step(
     tool_id: str,
     features: list[dict[str, Any]],
@@ -263,6 +247,13 @@ def _execute_step(
     *,
     allow_merge: bool = False,
 ) -> list[dict[str, Any]]:
+    """Execute one vector processing step on *features*.
+
+    Non-mutation invariant: callers may pass shallow list views of a project
+    layer's feature list (such as ``list(_layer_features(layer))``). Every tool
+    branch constructs new feature dicts or deep-copies inputs rather than
+    mutating elements of *features* in place.
+    """
     normalized = tool_id.strip().lower().replace("-", "_")
 
     if normalized in ("filter", "select_by_value"):

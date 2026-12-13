@@ -2478,3 +2478,9 @@ def test_cycle4_edge_cases_schema_clip_intersection_simplify_and_keys(
     )
     assert g_unbound["nodes"][0]["parameters"]["overlay"] is None
     assert isinstance(gp, dict)
+
+    # 16. Bivariate _to_strict_finite parity with MapLibre style-spec evaluation
+    assert proj._to_strict_finite(" 0 ") == 0.0
+    assert proj._to_strict_finite("0x10") == 16.0
+    for bad in ("", "   ", "abc", "Infinity", "1e400", "1_000", True, None):
+        assert proj._to_strict_finite(bad) is None

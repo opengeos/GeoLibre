@@ -436,11 +436,23 @@ function redactGeoJsonPayload(
   const result: Record<string, unknown> = {};
   for (const [key, nested] of Object.entries(value)) {
     if (key === "__proto__") continue;
+    const nestedPath = path ? `${path}.${key}` : key;
+    if (key === "features" && Array.isArray(nested)) {
+      if (depth >= MAX_REDACT_DEPTH) {
+        result[key] = [];
+      } else {
+        result[key] = nested.map((item, idx) =>
+          isPlainObject(item)
+            ? redactGeoJsonPayload(item, `${nestedPath}[${idx}]`, accumulator, depth + 1)
+            : structuredClone(item),
+        );
+      }
+      continue;
+    }
     if (GEOJSON_DATA_KEYS.has(key)) {
       result[key] = structuredClone(nested);
       continue;
     }
-    const nestedPath = path ? `${path}.${key}` : key;
     if (isCredentialFieldName(key)) {
       recordRedaction(accumulator, nestedPath, nested);
       continue;
