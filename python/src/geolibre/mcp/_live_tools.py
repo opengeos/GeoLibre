@@ -12,6 +12,7 @@ import anyio
 
 from .. import authoring
 from .. import project as _project
+from .._map_view import _MapViewMixin
 from . import live
 from .workspace import IMAGE_SUFFIXES, Workspace
 
@@ -296,9 +297,7 @@ def register_live_tools(
         Returns:
             The bounds that were sent.
         """
-        if len(bounds) != 4:
-            raise ValueError("bounds must be [west, south, east, north].")
-        sent = [float(value) for value in bounds]
+        sent = _MapViewMixin._validate_bounds(bounds)
         live.require().call("fitBounds", {"bounds": sent})
         return {"bounds": sent}
 
