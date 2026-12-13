@@ -1157,3 +1157,160 @@ fn native_vector_json_load_enforces_accumulated_byte_limit() {
         .expect_err("oversized accumulated GeoJSON features must be rejected");
     assert!(err.contains("size limit"), "{err}");
 }
+
+#[test]
+fn duckdb_tile_query_sql_omits_order_by_and_pushes_down_geoparquet_covering() {
+    use super::tiles::{build_duckdb_tile_query_sql, CachedTileQuery, GeoParquetCoveringPaths};
+
+    let prepared = CachedTileQuery {
+        sql: "SELECT * FROM read_parquet('/data/buildings.parquet')".to_string(),
+        geometry_wgs84_sql: "\"geometry\"".to_string(),
+        property_columns: vec!["id".to_string(), "height".to_string()],
+        resolved_layer_name: "buildings".to_string(),
+        parquet_covering: Some(GeoParquetCoveringPaths {
+            xmin: vec!["bbox".to_string(), "xmin".to_string()],
+            ymin: vec!["bbox".to_string(), "ymin".to_string()],
+            xmax: vec!["bbox".to_string(), "xmax".to_string()],
+            ymax: vec!["bbox".to_string(), "ymax".to_string()],
+        }),
+        source_is_wgs84: true,
+    };
+
+    let sql = build_duckdb_tile_query_sql(&prepared, [-122.5, 37.6, -122.3, 37.8], 50_000);
+    assert!(
+        !sql.to_ascii_uppercase().contains("ORDER BY"),
+        "DuckDB tile SQL must not sort all matching rows before LIMIT: {sql}"
+    );
+    assert!(sql.contains("ST_Intersects("), "{sql}");
+    assert!(sql.contains("LIMIT 50000"), "{sql}");
+    assert!(sql.contains("\"bbox\".\"xmax\" >= -122.5"), "{sql}");
+    assert!(sql.contains("ST_AsWKB("), "{sql}");
+}
+
+#[test]
+fn duckdb_interrupt_handle_cancels_inflight_query_when_generation_advances() {
+    use super::tiles::is_duckdb_interrupted_error;
+    use crate::local_vector_tiles::TileCancelContext;
+    use std::sync::Arc;
+
+    // Ordinary errors whose message contains "interrupt" (e.g. a filename)
+    // must NOT be classified as a DuckDB query interruption.
+    assert!(!is_duckdb_interrupted_error(&duckdb::Error::InvalidPath(
+        std::path::PathBuf::from("/tmp/interrupt_test.parquet")
+    )));
+
+    let registry = Arc::new(crate::local_vector_tiles::VectorTileCancelRegistry::new());
+    let conn = open_configured_duckdb_instance(1, "128MB", false)
+        .expect("open in-memory duckdb for interrupt test");
+    let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<()>(1);
+    let (done_tx, done_rx) = std::sync::mpsc::sync_channel::<(Result<i64, duckdb::Error>, bool)>(1);
+
+    let reg_worker = Arc::clone(&registry);
+    let worker = std::thread::spawn(move || {
+        let ctx = TileCancelContext {
+            registry: &reg_worker,
+            generation: 0,
+        };
+        let interrupt_handle = conn.interrupt_handle();
+        let guard = ctx
+            .register_interrupt_with_state(move |finished| {
+                interrupt_handle.interrupt();
+                let finished_bg = Arc::clone(finished);
+                let handle_bg = Arc::clone(&interrupt_handle);
+                let _ = std::thread::spawn(move || {
+                    for _ in 0..20 {
+                        std::thread::sleep(std::time::Duration::from_millis(15));
+                        let done = finished_bg
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        if *done {
+                            break;
+                        }
+                        handle_bg.interrupt();
+                    }
+                });
+            })
+            .expect("register duckdb interrupt");
+        // Filter a large cross-product so DuckDB cannot constant-fold count(*)
+        // and must scan rows until interrupted by `advance_generation`.
+        let mut stmt = conn
+            .prepare(
+                "SELECT count(*) FROM range(10000000) a, range(1000) b WHERE (a.range + b.range) % 7 = 0",
+            )
+            .expect("prepare long-running DuckDB query");
+        let _ = ready_tx.send(());
+        let res = stmt.query_row([], |row| row.get::<_, i64>(0));
+        let cancelled = guard.is_cancelled();
+        drop(stmt);
+        drop(guard);
+        let _ = done_tx.send((res, cancelled));
+    });
+
+    // Wait with a bounded timeout so a worker panic during setup surfaces cleanly.
+    ready_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("worker failed before entering DuckDB query");
+    let new_gen = registry.advance_generation(None);
+    assert_eq!(new_gen, 1);
+
+    let (res, cancelled) = done_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("DuckDB query never observed generation interrupt");
+    worker.join().expect("duckdb interrupt worker panicked");
+    assert!(cancelled, "cancel guard must observe generation advance");
+    let err = res.expect_err("long-running DuckDB query must be interrupted");
+    assert!(
+        is_duckdb_interrupted_error(&err),
+        "expected DuckDB interrupt error, got: {err}"
+    );
+}
+
+#[test]
+fn flatgeobuf_private_temp_export_streams_over_local_media_range_registry() {
+    if std::env::var_os("GEOLIBRE_SKIP_DUCKDB_SPATIAL_TESTS").is_some() {
+        return;
+    }
+    let src_dir = create_private_export_dir().unwrap();
+    let _src_guard = TempDirGuard(src_dir.clone());
+    let src_path = src_dir.join("stream_points.geojson");
+    std::fs::write(
+        &src_path,
+        r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"name":"sf"},"geometry":{"type":"Point","coordinates":[-122.4,37.7]}},{"type":"Feature","properties":{"name":"nyc"},"geometry":{"type":"Point","coordinates":[-73.9,40.7]}}]}"#,
+    )
+    .unwrap();
+
+    let options = NativeVectorOptions {
+        path: src_path.to_string_lossy().into_owned(),
+        extension: "geojson".to_string(),
+        layer: None,
+        override_source_crs: None,
+        bbox: None,
+    };
+    let exported = export_native_flatgeobuf_to_private_temp_file(options)
+        .expect("export FlatGeobuf to private temp file");
+    let exported_dir = exported.temp_dir.clone();
+    assert!(exported_dir.exists());
+
+    let registry = crate::local_media_protocol::TempExportRegistry::default();
+    let reg = registry
+        .register_temp_export(
+            exported.temp_dir,
+            &exported.file_path,
+            "application/flatgeobuf",
+            true,
+        )
+        .expect("register temp FlatGeobuf export");
+    assert!(reg.byte_length > 8);
+
+    // First Range read verifies FlatGeobuf magic header bytes (`fgb`).
+    let (head_chunk, content_type) = registry
+        .read_range(&reg.token, Some("bytes=0-3"))
+        .expect("read FGB header range");
+    assert_eq!(content_type, "application/flatgeobuf");
+    assert_eq!(head_chunk.status, tauri::http::StatusCode::PARTIAL_CONTENT);
+    assert!(head_chunk.bytes.starts_with(b"fgb"));
+
+    // Release cleans up token and backing private temp directory immediately.
+    assert!(registry.release(&reg.token));
+    assert!(!exported_dir.exists());
+}

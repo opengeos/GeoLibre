@@ -205,6 +205,31 @@ impl Drop for TempDirGuard {
     }
 }
 
+struct DisarmableTempDir(Option<std::path::PathBuf>);
+
+impl DisarmableTempDir {
+    fn disarm(&mut self) -> std::path::PathBuf {
+        self.0
+            .take()
+            .expect("temporary export directory already disarmed")
+    }
+}
+
+impl Drop for DisarmableTempDir {
+    fn drop(&mut self) {
+        if let Some(dir) = self.0.take() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+/// Private temporary FlatGeobuf file exported directly by DuckDB `COPY TO`
+/// without buffering the exported bytes in Rust memory.
+pub(super) struct ExportedTempFlatGeobuf {
+    pub(super) temp_dir: std::path::PathBuf,
+    pub(super) file_path: std::path::PathBuf,
+}
+
 /// Create a private per-export temporary directory with owner-only (`0700`)
 /// permissions on Unix and a cryptographically random suffix so other local
 /// users cannot pre-create symlinks or read exported FlatGeobuf data.
@@ -242,6 +267,100 @@ pub(super) fn create_private_export_dir() -> Result<std::path::PathBuf, String> 
     Err("Could not allocate a unique temporary export directory".to_string())
 }
 
+/// Export a native DuckDB vector query directly to a private (`0700`) temporary
+/// FlatGeobuf file on disk without buffering the file contents in Rust memory.
+///
+/// Ownership of `temp_dir` is transferred to the caller on success; any error
+/// path removes `temp_dir` automatically.
+pub(super) fn export_native_flatgeobuf_to_private_temp_file(
+    options: NativeVectorOptions,
+) -> Result<ExportedTempFlatGeobuf, String> {
+    let conn = open_native_duckdb()?;
+    let prepared = prepare_vector_query(&conn, &options)?;
+    let mut select_columns: Vec<String> = prepared
+        .property_columns
+        .iter()
+        .map(|column| quote_identifier(column))
+        .collect();
+    let geom_alias = export_geometry_alias(&prepared.property_columns);
+    select_columns.push(format!(
+        "{} AS {}",
+        prepared.geometry_wgs84_sql,
+        quote_identifier(&geom_alias)
+    ));
+    let select_sql = format!(
+        "SELECT {} FROM ({}) AS data{}",
+        select_columns.join(", "),
+        prepared.sql,
+        prepared.bbox_where_clause
+    );
+
+    let temp_dir = create_private_export_dir()?;
+    let mut dir_guard = DisarmableTempDir(Some(temp_dir.clone()));
+    let temp_path = temp_dir.join("export.fgb");
+    let temp_path_str = temp_path
+        .to_str()
+        .ok_or_else(|| "Temporary FlatGeobuf path is not valid UTF-8".to_string())?;
+    // Disable FlatGeobuf's spatial index so features with NULL geometry
+    // export cleanly (GDAL rejects NULL geometries when SPATIAL_INDEX=YES),
+    // and opt into [lon, lat] axis order as required by DuckDB >= 2.0.
+    let copy_sql = format!(
+        "SET geometry_always_xy = true; COPY ({select_sql}) TO {} WITH (FORMAT GDAL, DRIVER 'FlatGeobuf', SRS 'EPSG:4326', LAYER_CREATION_OPTIONS 'SPATIAL_INDEX=NO')",
+        quote_sql_string(&sql_source_path(temp_path_str))
+    );
+    conn.execute_batch(&copy_sql).map_err(|error| {
+        format!("Could not export FlatGeobuf stream from native DuckDB: {error}")
+    })?;
+
+    let export_len = match std::fs::metadata(&temp_path) {
+        Ok(meta) => meta.len(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(error) => {
+            return Err(format!(
+                "Could not inspect exported FlatGeobuf file: {error}"
+            ));
+        }
+    };
+
+    let final_path = if export_len == 0 {
+        // GDAL's FlatGeobuf driver writes a 0-byte file for 0-feature exports
+        // when SPATIAL_INDEX=NO. Re-export the 0-row schema without that LCO
+        // so callers always receive a valid FlatGeobuf header with 0 features.
+        let empty_path = temp_dir.join("empty.fgb");
+        let empty_path_str = empty_path
+            .to_str()
+            .ok_or_else(|| "Temporary FlatGeobuf path is not valid UTF-8".to_string())?;
+        let empty_copy_sql = format!(
+            "SET geometry_always_xy = true; COPY (SELECT * FROM ({select_sql}) AS _empty LIMIT 0) TO {} WITH (FORMAT GDAL, DRIVER 'FlatGeobuf', SRS 'EPSG:4326')",
+            quote_sql_string(&sql_source_path(empty_path_str))
+        );
+        conn.execute_batch(&empty_copy_sql).map_err(|error| {
+            format!("Could not export empty FlatGeobuf stream from native DuckDB: {error}")
+        })?;
+        empty_path
+    } else {
+        temp_path
+    };
+
+    let final_meta = std::fs::metadata(&final_path)
+        .map_err(|error| format!("Could not inspect exported FlatGeobuf file: {error}"))?;
+    if !final_meta.is_file() || final_meta.len() == 0 {
+        return Err("Exported FlatGeobuf file is missing or empty".to_string());
+    }
+    if final_meta.len() > crate::local_files::MAX_LOCAL_VECTOR_FILE_BYTES {
+        return Err(format!(
+            "Exported FlatGeobuf output exceeds the {}-byte size limit",
+            crate::local_files::MAX_LOCAL_VECTOR_FILE_BYTES
+        ));
+    }
+
+    let owned_dir = dir_guard.disarm();
+    Ok(ExportedTempFlatGeobuf {
+        temp_dir: owned_dir,
+        file_path: final_path,
+    })
+}
+
 pub(super) fn load_native_vector_file_binary_blocking(
     options: NativeVectorOptions,
     format: NativeBinaryFormat,
@@ -253,71 +372,14 @@ pub(super) fn load_native_vector_file_binary_blocking(
                 .map_err(|error| format!("Could not serialize GeoJSON bytes: {error}"))
         }
         NativeBinaryFormat::FlatGeobuf => {
-            let conn = open_native_duckdb()?;
-            let prepared = prepare_vector_query(&conn, &options)?;
-            let mut select_columns: Vec<String> = prepared
-                .property_columns
-                .iter()
-                .map(|column| quote_identifier(column))
-                .collect();
-            let geom_alias = export_geometry_alias(&prepared.property_columns);
-            select_columns.push(format!(
-                "{} AS {}",
-                prepared.geometry_wgs84_sql,
-                quote_identifier(&geom_alias)
-            ));
-            let select_sql = format!(
-                "SELECT {} FROM ({}) AS data{}",
-                select_columns.join(", "),
-                prepared.sql,
-                prepared.bbox_where_clause
-            );
-
-            let temp_dir = create_private_export_dir()?;
-            let _guard = TempDirGuard(temp_dir.clone());
-            let temp_path = temp_dir.join("export.fgb");
-            let temp_path_str = temp_path
-                .to_str()
-                .ok_or_else(|| "Temporary FlatGeobuf path is not valid UTF-8".to_string())?;
-            // Disable FlatGeobuf's spatial index so features with NULL geometry
-            // export cleanly (GDAL rejects NULL geometries when SPATIAL_INDEX=YES),
-            // and opt into [lon, lat] axis order as required by DuckDB >= 2.0.
-            let copy_sql = format!(
-                "SET geometry_always_xy = true; COPY ({select_sql}) TO {} WITH (FORMAT GDAL, DRIVER 'FlatGeobuf', SRS 'EPSG:4326', LAYER_CREATION_OPTIONS 'SPATIAL_INDEX=NO')",
-                quote_sql_string(&sql_source_path(temp_path_str))
-            );
-            conn.execute_batch(&copy_sql).map_err(|error| {
-                format!("Could not export FlatGeobuf stream from native DuckDB: {error}")
-            })?;
-            let bytes = read_exported_flatgeobuf_bounded(
-                &temp_path,
+            let exported = export_native_flatgeobuf_to_private_temp_file(options)?;
+            let _guard = TempDirGuard(exported.temp_dir);
+            read_exported_flatgeobuf_bounded(
+                &exported.file_path,
                 crate::local_files::MAX_LOCAL_VECTOR_FILE_BYTES,
-                true,
+                false,
                 "exported FlatGeobuf",
-            )?;
-            if bytes.is_empty() {
-                // GDAL's FlatGeobuf driver writes a 0-byte file for 0-feature exports
-                // when SPATIAL_INDEX=NO. Re-export the 0-row schema without that LCO
-                // so callers always receive a valid FlatGeobuf header with 0 features.
-                let empty_path = temp_dir.join("empty.fgb");
-                let empty_path_str = empty_path
-                    .to_str()
-                    .ok_or_else(|| "Temporary FlatGeobuf path is not valid UTF-8".to_string())?;
-                let empty_copy_sql = format!(
-                    "SET geometry_always_xy = true; COPY (SELECT * FROM ({select_sql}) AS _empty LIMIT 0) TO {} WITH (FORMAT GDAL, DRIVER 'FlatGeobuf', SRS 'EPSG:4326')",
-                    quote_sql_string(&sql_source_path(empty_path_str))
-                );
-                conn.execute_batch(&empty_copy_sql).map_err(|error| {
-                    format!("Could not export empty FlatGeobuf stream from native DuckDB: {error}")
-                })?;
-                return read_exported_flatgeobuf_bounded(
-                    &empty_path,
-                    crate::local_files::MAX_LOCAL_VECTOR_FILE_BYTES,
-                    false,
-                    "exported empty FlatGeobuf",
-                );
-            }
-            Ok(bytes)
+            )
         }
     }
 }

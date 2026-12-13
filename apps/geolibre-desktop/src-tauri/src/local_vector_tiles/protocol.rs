@@ -1,10 +1,12 @@
-//! Unified `local-vector://` query dispatch (native DuckDB or GeoPackage SQLite)
-//! and Tauri custom URI scheme handler.
+//! Unified `local-vector://` query dispatch (GeoPackage SQLite R-tree fast path
+//! first, with DuckDB Spatial fallback), bounded LRU gzip tile cache,
+//! generation-based cancellation, and Tauri custom URI scheme handler.
 
-#[cfg(not(feature = "native-duckdb"))]
-use super::gpkg::{global_gpkg_pool, read_gpkg_metadata};
-#[cfg(feature = "native-duckdb")]
-use super::mvt::encode_mvt_v2_tile;
+use super::cache::{
+    global_cancel_registry, global_tile_cache, CachedVectorTile, TileCancelContext,
+    TileFileIdentity, TileQueryError, VectorTileCacheKey,
+};
+use super::gpkg::{global_gpkg_pool, GpkgFastPathError};
 use super::uri::{parse_local_vector_uri, tile_bounds_wgs84, LocalVectorRoute};
 use super::{
     NativeVectorTileMetadata, LOCAL_VECTOR_EXTENSIONS, MAX_FEATURES_PER_TILE, MVT_BUFFER,
@@ -18,8 +20,15 @@ use std::path::Path;
 use tauri::http::{header, Request, Response, StatusCode};
 use tauri::AppHandle;
 
+pub(super) fn is_gpkg_path(canonical: &Path) -> bool {
+    canonical
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("gpkg"))
+}
+
 // ---------------------------------------------------------------------------
-// Unified query dispatch (native-duckdb -> GeoPackage SQLite fallback)
+// Unified query dispatch (GeoPackage SQLite R-tree fast path -> DuckDB fallback)
 // ---------------------------------------------------------------------------
 
 pub(super) fn read_tile_metadata_for_path(
@@ -27,25 +36,40 @@ pub(super) fn read_tile_metadata_for_path(
     layer: Option<&str>,
     override_crs: Option<&str>,
 ) -> Result<NativeVectorTileMetadata, String> {
+    if is_gpkg_path(canonical) {
+        match global_gpkg_pool().read_metadata_fast_path(canonical, layer, override_crs) {
+            Ok(meta) => return Ok(meta),
+            Err(GpkgFastPathError::FallbackToDuckDb(msg)) => {
+                #[cfg(feature = "native-duckdb")]
+                {
+                    let _ = msg;
+                    let path_str = crate::local_files::canonical_local_path_string(canonical)?;
+                    return crate::native_duckdb::read_native_vector_tile_metadata(
+                        path_str,
+                        layer.map(str::to_string),
+                        override_crs.map(str::to_string),
+                    );
+                }
+                #[cfg(not(feature = "native-duckdb"))]
+                {
+                    return Err(msg);
+                }
+            }
+            Err(other) => return Err(other.into_message()),
+        }
+    }
+
     #[cfg(feature = "native-duckdb")]
     {
         let path_str = crate::local_files::canonical_local_path_string(canonical)?;
-        return crate::native_duckdb::read_native_vector_tile_metadata(
+        crate::native_duckdb::read_native_vector_tile_metadata(
             path_str,
             layer.map(str::to_string),
             override_crs.map(str::to_string),
-        );
+        )
     }
     #[cfg(not(feature = "native-duckdb"))]
     {
-        let is_gpkg = canonical
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| e.eq_ignore_ascii_case("gpkg"))
-            .unwrap_or(false);
-        if is_gpkg {
-            return read_gpkg_metadata(canonical, layer, override_crs);
-        }
         Err(
             "Streaming non-GeoPackage local vector files over local-vector:// requires a build with the native-duckdb feature."
                 .to_string(),
@@ -53,6 +77,107 @@ pub(super) fn read_tile_metadata_for_path(
     }
 }
 
+pub(super) fn render_tile_uncached(
+    canonical: &Path,
+    layer: Option<&str>,
+    override_crs: Option<&str>,
+    z: u32,
+    x: u32,
+    y: u32,
+    cancel_ctx: Option<TileCancelContext<'_>>,
+) -> Result<Option<Vec<u8>>, TileQueryError> {
+    if cancel_ctx.is_some_and(|ctx| ctx.is_stale()) {
+        return Err(TileQueryError::Cancelled);
+    }
+
+    let buffer_fraction = MVT_BUFFER as f64 / MVT_EXTENT as f64;
+    let bbox = tile_bounds_wgs84(z, x, y, buffer_fraction);
+
+    if is_gpkg_path(canonical) {
+        match global_gpkg_pool().render_tile_pbf_fast_path(
+            canonical,
+            layer,
+            override_crs,
+            bbox,
+            (z, x, y),
+            MAX_FEATURES_PER_TILE,
+            cancel_ctx,
+        ) {
+            Ok(pbf) => return Ok(pbf),
+            Err(GpkgFastPathError::Cancelled) => return Err(TileQueryError::Cancelled),
+            Err(GpkgFastPathError::FallbackToDuckDb(msg)) => {
+                #[cfg(feature = "native-duckdb")]
+                {
+                    let _ = msg;
+                    let path_str = crate::local_files::canonical_local_path_string(canonical)
+                        .map_err(TileQueryError::Failed)?;
+                    return crate::native_duckdb::render_native_vector_tile_pbf(
+                        path_str,
+                        layer.map(str::to_string),
+                        override_crs.map(str::to_string),
+                        bbox,
+                        (z, x, y),
+                        MAX_FEATURES_PER_TILE,
+                        cancel_ctx,
+                    );
+                }
+                #[cfg(not(feature = "native-duckdb"))]
+                {
+                    return Err(TileQueryError::Failed(msg));
+                }
+            }
+            Err(other) => return Err(other.into_tile_error()),
+        }
+    }
+
+    #[cfg(feature = "native-duckdb")]
+    {
+        let path_str = crate::local_files::canonical_local_path_string(canonical)
+            .map_err(TileQueryError::Failed)?;
+        crate::native_duckdb::render_native_vector_tile_pbf(
+            path_str,
+            layer.map(str::to_string),
+            override_crs.map(str::to_string),
+            bbox,
+            (z, x, y),
+            MAX_FEATURES_PER_TILE,
+            cancel_ctx,
+        )
+    }
+    #[cfg(not(feature = "native-duckdb"))]
+    {
+        Err(TileQueryError::Failed(
+            "Streaming non-GeoPackage local vector files over local-vector:// requires a build with the native-duckdb feature."
+                .to_string(),
+        ))
+    }
+}
+
+pub(super) fn read_cached_tile_for_path(
+    canonical: &Path,
+    layer: Option<&str>,
+    override_crs: Option<&str>,
+    z: u32,
+    x: u32,
+    y: u32,
+    cancel_ctx: Option<TileCancelContext<'_>>,
+) -> Result<CachedVectorTile, TileQueryError> {
+    let file_identity = TileFileIdentity::from_path(canonical).map_err(TileQueryError::Failed)?;
+    let key = VectorTileCacheKey {
+        canonical_path: canonical.to_path_buf(),
+        file_identity,
+        layer: layer.map(str::to_string),
+        override_crs: override_crs.map(str::to_string),
+        z,
+        x,
+        y,
+    };
+    global_tile_cache().get_or_render(key, cancel_ctx, || {
+        render_tile_uncached(canonical, layer, override_crs, z, x, y, cancel_ctx)
+    })
+}
+
+#[cfg(test)]
 pub(super) fn read_tile_pbf_for_path(
     canonical: &Path,
     layer: Option<&str>,
@@ -61,42 +186,135 @@ pub(super) fn read_tile_pbf_for_path(
     x: u32,
     y: u32,
 ) -> Result<Option<Vec<u8>>, String> {
-    let buffer_fraction = MVT_BUFFER as f64 / MVT_EXTENT as f64;
-    let bbox = tile_bounds_wgs84(z, x, y, buffer_fraction);
+    let cached = read_cached_tile_for_path(canonical, layer, override_crs, z, x, y, None)
+        .map_err(TileQueryError::into_message)?;
+    cached.decompress()
+}
 
-    #[cfg(feature = "native-duckdb")]
-    {
-        let path_str = crate::local_files::canonical_local_path_string(canonical)?;
-        let (layer_name, features) = crate::native_duckdb::query_native_vector_tile_features(
-            path_str,
-            layer.map(str::to_string),
-            override_crs.map(str::to_string),
-            bbox,
-            MAX_FEATURES_PER_TILE,
-        )?;
-        return encode_mvt_v2_tile(&layer_name, z, x, y, MVT_EXTENT, &features);
-    }
-    #[cfg(not(feature = "native-duckdb"))]
-    {
-        let is_gpkg = canonical
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| e.eq_ignore_ascii_case("gpkg"))
-            .unwrap_or(false);
-        if is_gpkg {
-            return global_gpkg_pool().render_tile_pbf(
-                canonical,
-                layer,
-                override_crs,
-                bbox,
-                (z, x, y),
-                MAX_FEATURES_PER_TILE,
-            );
+/// Parse an HTTP `Accept-Encoding` header to determine whether `gzip` is accepted
+/// with a positive q-value.
+pub(super) fn header_accepts_gzip(header_value: Option<&str>) -> bool {
+    let Some(raw) = header_value else {
+        return false;
+    };
+    for part in raw.split(',') {
+        let mut tokens = part.split(';');
+        let Some(encoding) = tokens.next().map(str::trim) else {
+            continue;
+        };
+        if !encoding.eq_ignore_ascii_case("gzip") && !encoding.eq_ignore_ascii_case("x-gzip") {
+            continue;
         }
-        Err(
-            "Streaming non-GeoPackage local vector files over local-vector:// requires a build with the native-duckdb feature."
-                .to_string(),
+        let mut q = 1.0f32;
+        for param in tokens {
+            if let Some((k, v)) = param.split_once('=') {
+                if k.trim().eq_ignore_ascii_case("q") {
+                    if let Ok(parsed) = v.trim().parse::<f32>() {
+                        q = parsed;
+                    }
+                }
+            }
+        }
+        if q > 0.0 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Determine whether the WebView transport can transparently decode a
+/// `Content-Encoding: gzip` response.
+///
+/// Tauri serves custom schemes over `http://local-vector.localhost` on Windows
+/// and Android (where the browser HTTP stack auto-decompresses gzip), whereas
+/// macOS/Linux/iOS use custom `local-vector://` URI handlers where WebKit does
+/// not reliably auto-decompress `Content-Encoding: gzip`. On those transports
+/// we decompress from the gzip cache before responding.
+pub(super) fn request_accepts_gzip(request: &Request<Vec<u8>>) -> bool {
+    let is_http_transport = matches!(request.uri().scheme_str(), Some("http" | "https"));
+    if !is_http_transport {
+        return false;
+    }
+    header_accepts_gzip(
+        request
+            .headers()
+            .get(header::ACCEPT_ENCODING)
+            .and_then(|v| v.to_str().ok()),
+    )
+}
+
+/// Build the HTTP response for a rendered/cached MVT tile.
+///
+/// Note on memory/CPU trade-off: Tauri's `UriSchemeResponder::respond` takes an
+/// owned `http::Response<Vec<u8>>`, so responses always materialize a `Vec<u8>`.
+/// Storing cached tiles gzip-compressed in RAM cuts cache memory ~4-6x across
+/// all platforms; HTTP transports (`http://local-vector.localhost`) serve the
+/// compressed payload directly with `Content-Encoding: gzip` while custom-scheme
+/// WebKit transports decompress on hit.
+pub(super) fn build_tile_http_response(
+    tile: &CachedVectorTile,
+    serve_gzip: bool,
+    is_http_transport: bool,
+    origin_ref: Option<&str>,
+) -> Response<Vec<u8>> {
+    let apply_tile_headers = |mut builder: tauri::http::response::Builder,
+                              vary_accept_encoding: bool| {
+        if let Some(origin) = origin_ref {
+            builder = builder.header(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
+            if vary_accept_encoding {
+                builder = builder.header(header::VARY, "Origin, Accept-Encoding");
+            } else {
+                builder = builder.header(header::VARY, "Origin");
+            }
+        } else if vary_accept_encoding {
+            builder = builder.header(header::VARY, "Accept-Encoding");
+        }
+        builder
+    };
+
+    match tile {
+        CachedVectorTile::Empty => apply_cors_headers(
+            Response::builder().status(StatusCode::NO_CONTENT),
+            origin_ref,
         )
+        .body(Vec::new())
+        .unwrap_or_else(|_| Response::new(Vec::new())),
+        CachedVectorTile::Gzipped(_) if serve_gzip => {
+            let gz_bytes = tile.gzip_bytes().unwrap_or(&[]).to_vec();
+            let builder = apply_tile_headers(
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header(header::CONTENT_TYPE, "application/vnd.mapbox-vector-tile")
+                    .header(header::CONTENT_ENCODING, "gzip")
+                    .header(header::CONTENT_LENGTH, gz_bytes.len().to_string()),
+                true,
+            );
+            builder
+                .body(gz_bytes)
+                .unwrap_or_else(|_| Response::new(Vec::new()))
+        }
+        CachedVectorTile::Gzipped(_) | CachedVectorTile::RawUncached(_) => {
+            match tile.decompress() {
+                Ok(Some(pbf)) => apply_tile_headers(
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_TYPE, "application/vnd.mapbox-vector-tile")
+                        .header(header::CONTENT_LENGTH, pbf.len().to_string()),
+                    // Negotiable HTTP 200 responses must emit the same Vary header
+                    // whether gzip or identity was chosen (RFC 9110).
+                    is_http_transport,
+                )
+                .body(pbf)
+                .unwrap_or_else(|_| Response::new(Vec::new())),
+                Ok(None) => apply_cors_headers(
+                    Response::builder().status(StatusCode::NO_CONTENT),
+                    origin_ref,
+                )
+                .body(Vec::new())
+                .unwrap_or_else(|_| Response::new(Vec::new())),
+                Err(error) => error_response(StatusCode::INTERNAL_SERVER_ERROR, &error, origin_ref),
+            }
+        }
     }
 }
 
@@ -117,6 +335,8 @@ pub(crate) fn handle_local_vector_protocol(
         responder.respond(cors_preflight_response(allowed_origin.as_deref()));
         return;
     }
+    let is_http_transport = matches!(request.uri().scheme_str(), Some("http" | "https"));
+    let serve_gzip = request_accepts_gzip(&request);
     let uri = request.uri().to_string();
 
     tauri::async_runtime::spawn_blocking(move || {
@@ -181,45 +401,93 @@ pub(crate) fn handle_local_vector_protocol(
             LocalVectorRoute::Tile {
                 layer,
                 override_crs,
+                generation,
                 z,
                 x,
                 y,
                 ..
-            } => match read_tile_pbf_for_path(
-                &canonical,
-                layer.as_deref(),
-                override_crs.as_deref(),
-                z,
-                x,
-                y,
-            ) {
-                Ok(Some(pbf)) => {
-                    let resp = apply_cors_headers(
-                        Response::builder()
-                            .status(StatusCode::OK)
-                            .header(header::CONTENT_TYPE, "application/vnd.mapbox-vector-tile")
-                            .header(header::CONTENT_LENGTH, pbf.len().to_string()),
+            } => {
+                let registry = global_cancel_registry();
+                let bound_generation = match registry.bind_request_generation(generation) {
+                    Ok(gen) => gen,
+                    Err(TileQueryError::Cancelled) => {
+                        let resp = apply_cors_headers(
+                            Response::builder()
+                                .status(StatusCode::REQUEST_TIMEOUT)
+                                .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+                                .header(header::CACHE_CONTROL, "no-store"),
+                            origin_ref,
+                        )
+                        .body(b"Local vector tile request superseded".to_vec())
+                        .unwrap_or_else(|_| Response::new(Vec::new()));
+                        responder.respond(resp);
+                        return;
+                    }
+                    Err(TileQueryError::Failed(error)) => {
+                        responder.respond(error_response(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            &error,
+                            origin_ref,
+                        ));
+                        return;
+                    }
+                };
+                let cancel_ctx = TileCancelContext {
+                    registry,
+                    generation: bound_generation,
+                };
+                match read_cached_tile_for_path(
+                    &canonical,
+                    layer.as_deref(),
+                    override_crs.as_deref(),
+                    z,
+                    x,
+                    y,
+                    Some(cancel_ctx),
+                ) {
+                    Ok(tile) => {
+                        // Recheck generation after caching/compression finishes:
+                        // keep the rendered tile in cache for newer generations,
+                        // while signalling cancellation to the superseded request.
+                        if cancel_ctx.is_stale() {
+                            let resp = apply_cors_headers(
+                                Response::builder()
+                                    .status(StatusCode::REQUEST_TIMEOUT)
+                                    .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+                                    .header(header::CACHE_CONTROL, "no-store"),
+                                origin_ref,
+                            )
+                            .body(b"Local vector tile request superseded".to_vec())
+                            .unwrap_or_else(|_| Response::new(Vec::new()));
+                            responder.respond(resp);
+                        } else {
+                            responder.respond(build_tile_http_response(
+                                &tile,
+                                serve_gzip,
+                                is_http_transport,
+                                origin_ref,
+                            ));
+                        }
+                    }
+                    Err(TileQueryError::Cancelled) => {
+                        let resp = apply_cors_headers(
+                            Response::builder()
+                                .status(StatusCode::REQUEST_TIMEOUT)
+                                .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+                                .header(header::CACHE_CONTROL, "no-store"),
+                            origin_ref,
+                        )
+                        .body(b"Local vector tile query was cancelled".to_vec())
+                        .unwrap_or_else(|_| Response::new(Vec::new()));
+                        responder.respond(resp);
+                    }
+                    Err(TileQueryError::Failed(error)) => responder.respond(error_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        &error,
                         origin_ref,
-                    )
-                    .body(pbf)
-                    .unwrap_or_else(|_| Response::new(Vec::new()));
-                    responder.respond(resp);
+                    )),
                 }
-                Ok(None) => {
-                    let resp = apply_cors_headers(
-                        Response::builder().status(StatusCode::NO_CONTENT),
-                        origin_ref,
-                    )
-                    .body(Vec::new())
-                    .unwrap_or_else(|_| Response::new(Vec::new()));
-                    responder.respond(resp);
-                }
-                Err(error) => responder.respond(error_response(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    &error,
-                    origin_ref,
-                )),
-            },
+            }
         }
     });
 }

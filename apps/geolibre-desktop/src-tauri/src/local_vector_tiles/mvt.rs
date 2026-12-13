@@ -3,7 +3,7 @@
 #[cfg(any(feature = "native-duckdb", test))]
 use super::wkb::decode_wkb_geometry;
 use super::wkb::DecodedGeometry;
-#[cfg(any(feature = "native-duckdb", test))]
+#[cfg(test)]
 use super::NativeTileFeature;
 use super::{NativeTileValue, MVT_BUFFER};
 use std::collections::HashMap;
@@ -34,15 +34,21 @@ pub(super) fn write_bytes_field(buf: &mut Vec<u8>, field_number: u32, data: &[u8
     buf.extend_from_slice(data);
 }
 
-pub(super) fn write_packed_u32_field(buf: &mut Vec<u8>, field_number: u32, values: &[u32]) {
+pub(super) fn write_packed_u32_field_with_scratch(
+    buf: &mut Vec<u8>,
+    scratch: &mut Vec<u8>,
+    field_number: u32,
+    values: &[u32],
+) {
     if values.is_empty() {
         return;
     }
-    let mut inner = Vec::with_capacity(values.len() * 2);
+    scratch.clear();
+    scratch.reserve(values.len() * 2);
     for &v in values {
-        write_varint(&mut inner, v as u64);
+        write_varint(scratch, v as u64);
     }
-    write_bytes_field(buf, field_number, &inner);
+    write_bytes_field(buf, field_number, scratch);
 }
 
 pub(super) fn zigzag_i32(n: i32) -> u32 {
@@ -755,12 +761,49 @@ pub(super) fn decoded_geometry_is_renderable(
     })
 }
 
-/// Single-pass MVT v2 layer encoder.
+/// Streaming tag writer bound to an [`MvtLayerEncoder`] so database rows can
+/// push `(pre_interned_key_idx, value)` pairs directly without allocating an
+/// intermediate `Vec<(String, NativeTileValue)>` or cloning column names.
+pub(crate) struct MvtTagWriter<'a> {
+    encoder: &'a mut MvtLayerEncoder,
+    tags: &'a mut Vec<u32>,
+}
+
+impl MvtTagWriter<'_> {
+    pub(crate) fn push_str(&mut self, key_idx: u32, value: &str) {
+        let val_idx = self.encoder.intern_str(value);
+        self.tags.push(key_idx);
+        self.tags.push(val_idx);
+    }
+
+    pub(crate) fn push_int(&mut self, key_idx: u32, value: i64) {
+        let val_idx = self.encoder.intern_int(value);
+        self.tags.push(key_idx);
+        self.tags.push(val_idx);
+    }
+
+    pub(crate) fn push_double(&mut self, key_idx: u32, value: f64) {
+        let val_idx = self.encoder.intern_double(value);
+        self.tags.push(key_idx);
+        self.tags.push(val_idx);
+    }
+
+    #[cfg(any(feature = "native-duckdb", test))]
+    pub(crate) fn push_bool(&mut self, key_idx: u32, value: bool) {
+        let val_idx = self.encoder.intern_bool(value);
+        self.tags.push(key_idx);
+        self.tags.push(val_idx);
+    }
+}
+
+/// Single-pass streaming MVT v2 layer encoder.
 ///
 /// Decodes, projects, clips, and encodes each feature's geometry commands once
-/// while interning attribute keys and values into shared layer tables, then
-/// writes the MVT Tile/Layer protobuf once in [`Self::finish`].
-pub(super) struct MvtLayerEncoder {
+/// while interning attribute keys (optionally pre-interned once per tile) and
+/// values into shared layer tables, streaming encoded feature protobuf bytes
+/// directly into a single contiguous buffer before writing the Tile/Layer frame
+/// in [`Self::finish`].
+pub(crate) struct MvtLayerEncoder {
     z: u32,
     x: u32,
     y: u32,
@@ -773,13 +816,17 @@ pub(super) struct MvtLayerEncoder {
     string_values: HashMap<String, u32>,
     int_values: HashMap<i64, u32>,
     double_values: HashMap<u64, u32>,
+    #[cfg_attr(not(any(feature = "native-duckdb", test)), allow(dead_code))]
     bool_values: [Option<u32>; 2],
-    encoded_features: Vec<Vec<u8>>,
+    features_buf: Vec<u8>,
+    scratch_tags: Vec<u32>,
+    scratch_feature_buf: Vec<u8>,
+    scratch_packed_buf: Vec<u8>,
     accepted_source_features: usize,
 }
 
 impl MvtLayerEncoder {
-    pub(super) fn new(z: u32, x: u32, y: u32, extent: i32) -> Self {
+    pub(crate) fn new(z: u32, x: u32, y: u32, extent: i32) -> Self {
         Self {
             z,
             x,
@@ -794,14 +841,26 @@ impl MvtLayerEncoder {
             int_values: HashMap::new(),
             double_values: HashMap::new(),
             bool_values: [None, None],
-            encoded_features: Vec::new(),
+            features_buf: Vec::new(),
+            scratch_tags: Vec::new(),
+            scratch_feature_buf: Vec::new(),
+            scratch_packed_buf: Vec::new(),
             accepted_source_features: 0,
         }
     }
 
-    #[cfg_attr(feature = "native-duckdb", allow(dead_code))]
-    pub(super) fn accepted_source_features(&self) -> usize {
+    pub(crate) fn accepted_source_features(&self) -> usize {
         self.accepted_source_features
+    }
+
+    /// Pre-intern a query's property column names once per tile so per-row tag
+    /// emission indexes directly by `u32` without hashing or cloning column names.
+    pub(crate) fn pre_intern_keys(&mut self, columns: &[String]) -> Vec<u32> {
+        let mut ids = Vec::with_capacity(columns.len());
+        for col in columns {
+            ids.push(self.intern_key(col));
+        }
+        ids
     }
 
     pub(super) fn intern_key(&mut self, key: &str) -> u32 {
@@ -815,66 +874,71 @@ impl MvtLayerEncoder {
         idx
     }
 
+    pub(crate) fn intern_str(&mut self, s: &str) -> u32 {
+        if let Some(&idx) = self.string_values.get(s) {
+            return idx;
+        }
+        let idx = self.values.len() as u32;
+        let owned = s.to_owned();
+        self.values.push(NativeTileValue::String(owned.clone()));
+        self.string_values.insert(owned, idx);
+        idx
+    }
+
+    pub(crate) fn intern_int(&mut self, i: i64) -> u32 {
+        if let Some(&idx) = self.int_values.get(&i) {
+            return idx;
+        }
+        let idx = self.values.len() as u32;
+        self.values.push(NativeTileValue::Int(i));
+        self.int_values.insert(i, idx);
+        idx
+    }
+
+    pub(crate) fn intern_double(&mut self, d: f64) -> u32 {
+        let bits = d.to_bits();
+        if let Some(&idx) = self.double_values.get(&bits) {
+            return idx;
+        }
+        let idx = self.values.len() as u32;
+        self.values.push(NativeTileValue::Double(d));
+        self.double_values.insert(bits, idx);
+        idx
+    }
+
+    #[cfg(any(feature = "native-duckdb", test))]
+    pub(crate) fn intern_bool(&mut self, b: bool) -> u32 {
+        let slot = usize::from(b);
+        if let Some(idx) = self.bool_values[slot] {
+            return idx;
+        }
+        let idx = self.values.len() as u32;
+        self.values.push(NativeTileValue::Bool(b));
+        self.bool_values[slot] = Some(idx);
+        idx
+    }
+
+    #[cfg(test)]
     pub(super) fn intern_value(&mut self, value: &NativeTileValue) -> u32 {
         match value {
-            NativeTileValue::String(s) => {
-                if let Some(&idx) = self.string_values.get(s.as_str()) {
-                    return idx;
-                }
-                let idx = self.values.len() as u32;
-                self.values.push(NativeTileValue::String(s.clone()));
-                self.string_values.insert(s.clone(), idx);
-                idx
-            }
-            NativeTileValue::Int(i) => {
-                if let Some(&idx) = self.int_values.get(i) {
-                    return idx;
-                }
-                let idx = self.values.len() as u32;
-                self.values.push(NativeTileValue::Int(*i));
-                self.int_values.insert(*i, idx);
-                idx
-            }
-            NativeTileValue::Double(d) => {
-                let bits = d.to_bits();
-                if let Some(&idx) = self.double_values.get(&bits) {
-                    return idx;
-                }
-                let idx = self.values.len() as u32;
-                self.values.push(NativeTileValue::Double(*d));
-                self.double_values.insert(bits, idx);
-                idx
-            }
-            NativeTileValue::Bool(b) => {
-                let slot = usize::from(*b);
-                if let Some(idx) = self.bool_values[slot] {
-                    return idx;
-                }
-                let idx = self.values.len() as u32;
-                self.values.push(NativeTileValue::Bool(*b));
-                self.bool_values[slot] = Some(idx);
-                idx
-            }
+            NativeTileValue::String(s) => self.intern_str(s),
+            NativeTileValue::Int(i) => self.intern_int(*i),
+            NativeTileValue::Double(d) => self.intern_double(*d),
+            NativeTileValue::Bool(b) => self.intern_bool(*b),
         }
     }
 
-    pub(super) fn encode_tags(&mut self, properties: &[(String, NativeTileValue)]) -> Vec<u32> {
-        let mut tags = Vec::with_capacity(properties.len() * 2);
-        for (k, v) in properties {
-            tags.push(self.intern_key(k));
-            tags.push(self.intern_value(v));
-        }
-        tags
-    }
-
-    pub(super) fn push_decoded_with_props<'a, F>(
+    /// Project, clip, and stream a decoded geometry directly into the tile
+    /// buffer, invoking `write_tags` ONLY when at least one atomic geometry
+    /// survives clipping inside the tile.
+    pub(crate) fn push_decoded_with_tag_writer<F>(
         &mut self,
         id: Option<u64>,
         decoded: DecodedGeometry,
-        read_properties: F,
+        write_tags: F,
     ) -> bool
     where
-        F: FnOnce() -> std::borrow::Cow<'a, [(String, NativeTileValue)]>,
+        F: FnOnce(&mut MvtTagWriter<'_>),
     {
         let mut atomic_geoms = Vec::new();
         flatten_geometry(decoded, &mut atomic_geoms);
@@ -898,27 +962,80 @@ impl MvtLayerEncoder {
             return false;
         }
 
-        let props = read_properties();
-        let tags = self.encode_tags(props.as_ref());
+        let mut tags = std::mem::take(&mut self.scratch_tags);
+        tags.clear();
+        {
+            let mut writer = MvtTagWriter {
+                encoder: self,
+                tags: &mut tags,
+            };
+            write_tags(&mut writer);
+        }
+
+        let mut f_buf = std::mem::take(&mut self.scratch_feature_buf);
+        let mut packed_buf = std::mem::take(&mut self.scratch_packed_buf);
         for (mvt_geom_type, geom_cmds) in encoded_geoms {
-            let mut f_buf = Vec::new();
+            f_buf.clear();
             if keep_feature_id {
                 if let Some(feature_id) = id {
                     write_tag(&mut f_buf, 1, 0);
                     write_varint(&mut f_buf, feature_id);
                 }
             }
-            write_packed_u32_field(&mut f_buf, 2, &tags);
+            write_packed_u32_field_with_scratch(&mut f_buf, &mut packed_buf, 2, &tags);
             write_tag(&mut f_buf, 3, 0);
             write_varint(&mut f_buf, mvt_geom_type as u64);
-            write_packed_u32_field(&mut f_buf, 4, &geom_cmds);
-            self.encoded_features.push(f_buf);
+            write_packed_u32_field_with_scratch(&mut f_buf, &mut packed_buf, 4, &geom_cmds);
+            write_bytes_field(&mut self.features_buf, 2, &f_buf);
         }
+        self.scratch_tags = tags;
+        self.scratch_feature_buf = f_buf;
+        self.scratch_packed_buf = packed_buf;
         self.accepted_source_features += 1;
         true
     }
 
+    /// Decode a borrowed WKB/GeoPackage-WKB slice and stream it directly into
+    /// the tile without copying the WKB bytes.
     #[cfg(any(feature = "native-duckdb", test))]
+    pub(crate) fn push_wkb_with_tag_writer<F>(
+        &mut self,
+        id: Option<u64>,
+        wkb: &[u8],
+        write_tags: F,
+    ) -> bool
+    where
+        F: FnOnce(&mut MvtTagWriter<'_>),
+    {
+        let decoded = match decode_wkb_geometry(wkb) {
+            Ok(Some(geom)) => geom,
+            Ok(None) | Err(_) => return false,
+        };
+        self.push_decoded_with_tag_writer(id, decoded, write_tags)
+    }
+
+    #[cfg(test)]
+    pub(super) fn push_decoded_with_props<'a, F>(
+        &mut self,
+        id: Option<u64>,
+        decoded: DecodedGeometry,
+        read_properties: F,
+    ) -> bool
+    where
+        F: FnOnce() -> std::borrow::Cow<'a, [(String, NativeTileValue)]>,
+    {
+        self.push_decoded_with_tag_writer(id, decoded, |writer| {
+            let props = read_properties();
+            for (k, v) in props.as_ref() {
+                let key_idx = writer.encoder.intern_key(k);
+                let val_idx = writer.encoder.intern_value(v);
+                writer.tags.push(key_idx);
+                writer.tags.push(val_idx);
+            }
+        })
+    }
+
+    #[cfg(test)]
     pub(super) fn push_feature_ref(&mut self, feat: &NativeTileFeature) -> bool {
         let decoded = match decode_wkb_geometry(&feat.wkb) {
             Ok(Some(geom)) => geom,
@@ -929,21 +1046,19 @@ impl MvtLayerEncoder {
         })
     }
 
-    pub(super) fn finish(self, layer_name: &str) -> Option<Vec<u8>> {
-        if self.encoded_features.is_empty() {
+    pub(crate) fn finish(self, layer_name: &str) -> Option<Vec<u8>> {
+        if self.features_buf.is_empty() {
             return None;
         }
 
-        let mut layer_buf = Vec::new();
+        let mut layer_buf = Vec::with_capacity(self.features_buf.len() + 256);
         // version = 2 (field 15, varint)
         write_tag(&mut layer_buf, 15, 0);
         write_varint(&mut layer_buf, 2);
         // name (field 1, string)
         write_bytes_field(&mut layer_buf, 1, layer_name.as_bytes());
-        // features (field 2, repeated message)
-        for f_buf in &self.encoded_features {
-            write_bytes_field(&mut layer_buf, 2, f_buf);
-        }
+        // features (field 2, repeated message) — already framed as field 2 bytes
+        layer_buf.extend_from_slice(&self.features_buf);
         // keys (field 3, repeated string)
         for k in &self.keys {
             write_bytes_field(&mut layer_buf, 3, k.as_bytes());
@@ -966,7 +1081,7 @@ impl MvtLayerEncoder {
 
 /// Encode decoded native features into a binary MVT v2 PBF tile.
 /// Returns `Ok(None)` when no features intersect or project into the tile.
-#[cfg(any(feature = "native-duckdb", test))]
+#[cfg(test)]
 pub(crate) fn encode_mvt_v2_tile(
     layer_name: &str,
     z: u32,

@@ -4,14 +4,21 @@ import {
   classifyNativeLocalStreamKind,
   nativeLocalCogProtocolUrl,
   nativeLocalLidarProtocolUrl,
+  nativeLocalMediaExportUrl,
   nativeLocalVectorMetadataUrl,
   nativeLocalVectorTileUrl,
 } from "../apps/geolibre-desktop/src/lib/local-media-url";
 import {
   buildNativeLocalVectorTileLayer,
+  cancelLocalVectorTiles,
   fetchNativeLocalVectorMetadata,
+  hasNativeLocalVectorLayers,
   resolveNativeLocalStream,
 } from "../apps/geolibre-desktop/src/lib/native-local-engine";
+import {
+  MAX_NATIVE_VECTOR_ARRAYBUFFER_BYTES,
+  readLocalMediaStreamToArrayBuffer,
+} from "../apps/geolibre-desktop/src/lib/file-io/vector-loader";
 
 describe("Native Rust local data engine protocol URLs & layer builders", () => {
   it("builds platform-aware local-vector:// and local-lidar:// protocol URLs", () => {
@@ -144,5 +151,101 @@ describe("Native Rust local data engine protocol URLs & layer builders", () => {
     assert.deepEqual(layer.metadata.sourceLayers, ["parcels"]);
     assert.equal(layer.metadata.geometryType, "polygon");
     assert.equal(layer.metadata.featureCount, 250_000);
+  });
+
+  it("builds local-media:// export URLs, optional vector tile gen params, and streams Range chunks", async () => {
+    const token = "a".repeat(64);
+    assert.equal(
+      nativeLocalMediaExportUrl(token, "export.fgb", "linux"),
+      `local-media://localhost/export/${token}/export.fgb`,
+    );
+    assert.equal(
+      nativeLocalMediaExportUrl(token, "export.fgb", "windows"),
+      `http://local-media.localhost/export/${token}/export.fgb`,
+    );
+    assert.equal(
+      nativeLocalMediaExportUrl(token, undefined, "macos"),
+      `local-media://localhost/export/${token}`,
+    );
+
+    const genTileUrl = nativeLocalVectorTileUrl("/data/roads.gpkg", {
+      gen: 7,
+      platform: "linux",
+    });
+    assert.equal(
+      genTileUrl,
+      "local-vector://localhost/tile/{z}/{x}/{y}.pbf?path=%2Fdata%2Froads.gpkg&gen=7",
+    );
+
+    // Safe no-op outside Tauri webview, and rejects invalid supplied generations.
+    assert.equal(await cancelLocalVectorTiles(7), 0);
+    assert.equal(await cancelLocalVectorTiles(), 0);
+    await assert.rejects(() => cancelLocalVectorTiles(-1), RangeError);
+    await assert.rejects(() => cancelLocalVectorTiles(2 ** 53), RangeError);
+    await assert.rejects(() => cancelLocalVectorTiles(1.5), RangeError);
+
+    assert.equal(hasNativeLocalVectorLayers([]), false);
+    const localLayer = buildNativeLocalVectorTileLayer(
+      "Roads",
+      "/data/roads.gpkg",
+      {
+        layerName: "roads",
+        bounds: null,
+        featureCount: 10,
+        geometryType: "LINESTRING",
+        fields: [],
+        minzoom: 0,
+        maxzoom: 16,
+        backend: "rust-gpkg-sqlite",
+      },
+      { platform: "linux" },
+    );
+    assert.equal(hasNativeLocalVectorLayers([localLayer]), true);
+
+    // Oversized exports are rejected before allocating or issuing fetch calls.
+    let fetchCalled = false;
+    await assert.rejects(
+      () =>
+        readLocalMediaStreamToArrayBuffer(
+          `local-media://localhost/export/${token}/export.fgb`,
+          MAX_NATIVE_VECTOR_ARRAYBUFFER_BYTES + 1,
+          (async () => {
+            fetchCalled = true;
+            return new Response();
+          }) as typeof fetch,
+        ),
+      /ArrayBuffer limit/,
+    );
+    assert.equal(fetchCalled, false);
+
+    // Multi-chunk Range assembly over local-media://.
+    const fullBytes = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    const requestedRanges: string[] = [];
+    const rangeFetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      const range = headers.get("Range") ?? "";
+      requestedRanges.push(range);
+      const match = /^bytes=(\d+)-(\d+)$/.exec(range);
+      assert.ok(match, `expected Range header, got "${range}"`);
+      const start = Number(match[1]);
+      const end = Number(match[2]);
+      const slice = fullBytes.slice(start, end + 1);
+      return new Response(slice, {
+        status: 206,
+        headers: {
+          "Content-Range": `bytes ${start}-${end}/${fullBytes.byteLength}`,
+          "Content-Length": String(slice.byteLength),
+        },
+      });
+    }) as typeof fetch;
+
+    const assembled = await readLocalMediaStreamToArrayBuffer(
+      `local-media://localhost/export/${token}/export.fgb`,
+      fullBytes.byteLength,
+      rangeFetch,
+      4,
+    );
+    assert.deepEqual(requestedRanges, ["bytes=0-3", "bytes=4-7", "bytes=8-9"]);
+    assert.deepEqual(new Uint8Array(assembled), fullBytes);
   });
 });
