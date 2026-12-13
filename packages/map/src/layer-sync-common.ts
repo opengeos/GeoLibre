@@ -522,6 +522,13 @@ export function removeGeoJsonRenderLayers(map: maplibregl.Map, layerId: string):
   ]) {
     removeIfExists(map, id);
   }
+  const stackPrefix = `${layerId}__stack_`;
+  const styleLayers = map.getStyle?.()?.layers ?? [];
+  for (const existing of styleLayers) {
+    if (existing.id.startsWith(stackPrefix)) {
+      removeIfExists(map, existing.id);
+    }
+  }
 }
 
 export function moveLayer(map: maplibregl.Map, id: string, beforeId?: string): void {

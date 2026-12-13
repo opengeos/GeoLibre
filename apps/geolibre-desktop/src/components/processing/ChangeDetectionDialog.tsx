@@ -12,7 +12,7 @@ import {
   Select,
 } from "@geolibre/ui";
 import { ArrowLeftRight, Layers, Play } from "lucide-react";
-import { useEffect, useMemo, useState, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import {
   extractNumericFields,
@@ -62,17 +62,24 @@ export function ChangeDetectionDialog({ mapControllerRef }: ChangeDetectionDialo
     null,
   );
   const [addedLayerNotice, setAddedLayerNotice] = useState<string | null>(null);
+  const wasOpenRef = useRef(false);
 
+  // Reset transient feedback and default source mode ONLY when opening the dialog,
+  // not whenever adding an output layer mutates the store's layer list.
   useEffect(() => {
+    const justOpened = open && !wasOpenRef.current;
+    wasOpenRef.current = open;
     if (!open) return;
-    setError(null);
-    setAddedLayerNotice(null);
+    if (justOpened) {
+      setError(null);
+      setAddedLayerNotice(null);
+      setSourceMode(vectorLayers.length >= 2 ? "two-layers" : "two-fields");
+    }
     if (vectorLayers.length > 0) {
       const firstId = vectorLayers[0].id;
       const secondId = vectorLayers[1]?.id ?? firstId;
       setBeforeLayerId((prev) => (vectorLayers.some((l) => l.id === prev) ? prev : firstId));
       setAfterLayerId((prev) => (vectorLayers.some((l) => l.id === prev) ? prev : secondId));
-      setSourceMode(vectorLayers.length >= 2 ? "two-layers" : "two-fields");
     }
   }, [open, vectorLayers]);
 

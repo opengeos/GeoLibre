@@ -313,6 +313,7 @@ function applyVectorDataRenderLayers(
 
   applyPolygonRenderLayers(ctx, fillPatternId);
   applyLineRenderLayer(ctx);
+  applySymbolStackLayers(ctx);
   applyLineDecorationLayer(ctx);
   applyPointRenderLayers(ctx, markerImage, kmlIconImage);
   applyTextMarkerLayer(ctx);
@@ -536,6 +537,102 @@ function applyLineRenderLayer(ctx: VectorRenderContext): void {
     );
   } else {
     removeIfExists(map, lineLayerId(layer.id));
+  }
+}
+
+/**
+ * Render compiled multi-pass cartographic symbol stacks persisted on
+ * `layer.metadata.symbolStack` (e.g. outer glow, casing, stroke, fill passes
+ * produced by `@geolibre/core`'s `compileSymbolStack`), and remove stale pass
+ * layers when cleared or changed.
+ */
+function applySymbolStackLayers(ctx: VectorRenderContext): void {
+  const { map, layer, sourceSpec, beforeId, visibility, opacity } = ctx;
+  const prefix = `${layer.id}__stack_`;
+  const rawStack = layer.metadata?.symbolStack;
+  const passes = Array.isArray(rawStack)
+    ? (
+        rawStack as Array<{
+          id?: unknown;
+          type?: unknown;
+          paint?: Record<string, unknown>;
+        }>
+      ).filter(
+        (p): p is { id: string; type: "fill" | "line"; paint: Record<string, unknown> } =>
+          typeof p?.id === "string" &&
+          p.id.startsWith(prefix) &&
+          (p.type === "fill" || p.type === "line") &&
+          Boolean(p.paint && typeof p.paint === "object"),
+      )
+    : [];
+
+  const desiredIds = new Set(passes.map((p) => p.id));
+  const styleLayers = map.getStyle?.()?.layers ?? [];
+  for (const existing of styleLayers) {
+    if (existing.id.startsWith(prefix) && !desiredIds.has(existing.id)) {
+      removeIfExists(map, existing.id);
+    }
+  }
+
+  if (layer.style.extrusionEnabled || passes.length === 0) {
+    for (const id of desiredIds) removeIfExists(map, id);
+    return;
+  }
+
+  for (const pass of passes) {
+    // Skip hatch pattern passes whose sprite image has not been registered.
+    if (
+      pass.type === "fill" &&
+      typeof pass.paint["fill-pattern"] === "string" &&
+      typeof map.hasImage === "function" &&
+      !map.hasImage(pass.paint["fill-pattern"])
+    ) {
+      removeIfExists(map, pass.id);
+      continue;
+    }
+    const scaledPaint: Record<string, unknown> = { ...pass.paint };
+    const opKey = pass.type === "fill" ? "fill-opacity" : "line-opacity";
+    if (typeof scaledPaint[opKey] === "number") {
+      scaledPaint[opKey] = Math.max(0, Math.min(1, scaledPaint[opKey] * opacity));
+    }
+    const common = {
+      id: pass.id,
+      ...sourceSpec,
+      ...styleLayerZoomRange(layer.style),
+      filter: withFeatureFilters(layer, [
+        "match",
+        ["geometry-type"],
+        pass.type === "fill"
+          ? ["Polygon", "MultiPolygon"]
+          : ["LineString", "MultiLineString", "Polygon", "MultiPolygon"],
+        true,
+        false,
+      ]),
+      layout: { visibility },
+    };
+    if (pass.type === "fill") {
+      ensureLayer(
+        map,
+        pass.id,
+        {
+          ...common,
+          type: "fill",
+          paint: scaledPaint as maplibregl.FillLayerSpecification["paint"],
+        },
+        beforeId,
+      );
+    } else {
+      ensureLayer(
+        map,
+        pass.id,
+        {
+          ...common,
+          type: "line",
+          paint: scaledPaint as maplibregl.LineLayerSpecification["paint"],
+        },
+        beforeId,
+      );
+    }
   }
 }
 

@@ -17,6 +17,7 @@ import {
 import {
   cogRenderOptions,
   cogRenderSignature,
+  referencedBandsForShaderSpec,
   renderCogTileWithShader,
   resolveCogShaderSpec,
   unpackRgbaTileToBands,
@@ -125,6 +126,8 @@ function createMockWebGl2Context(options?: { failLink?: boolean; incompleteFbo?:
     texturesDeleted: number;
     drawCalls: number;
     uniform4fCalls: number;
+    lutBoundAtDraw: boolean;
+    outTexBoundToUnit1AtDraw: boolean;
   };
 } {
   const counts = {
@@ -133,7 +136,14 @@ function createMockWebGl2Context(options?: { failLink?: boolean; incompleteFbo?:
     texturesDeleted: 0,
     drawCalls: 0,
     uniform4fCalls: 0,
+    lutBoundAtDraw: false,
+    outTexBoundToUnit1AtDraw: false,
   };
+  let nextTexId = 1;
+  let activeUnit = 0x84c0;
+  const bound2d = new Map<number, unknown>();
+  const bound2dArray = new Map<number, unknown>();
+  let fboColorAttachment: unknown = null;
 
   const gl: WebGl2ContextLike = {
     VERTEX_SHADER: 0x8b31,
@@ -183,9 +193,14 @@ function createMockWebGl2Context(options?: { failLink?: boolean; incompleteFbo?:
     uniform4f: () => {
       counts.uniform4fCalls += 1;
     },
-    createTexture: () => ({}),
-    activeTexture: () => {},
-    bindTexture: () => {},
+    createTexture: () => ({ id: nextTexId++ }),
+    activeTexture: (unit) => {
+      activeUnit = unit;
+    },
+    bindTexture: (target, tex) => {
+      if (target === 0x0de1) bound2d.set(activeUnit, tex);
+      if (target === 0x8c1a) bound2dArray.set(activeUnit, tex);
+    },
     texParameteri: () => {},
     texImage2D: () => {},
     texImage3D: () => {},
@@ -194,7 +209,9 @@ function createMockWebGl2Context(options?: { failLink?: boolean; incompleteFbo?:
     },
     createFramebuffer: () => ({}),
     bindFramebuffer: () => {},
-    framebufferTexture2D: () => {},
+    framebufferTexture2D: (_target, _attachment, _textarget, texture) => {
+      fboColorAttachment = texture;
+    },
     checkFramebufferStatus: () => (options?.incompleteFbo ? 0x8cd6 : 0x8cd5),
     deleteFramebuffer: () => {},
     createVertexArray: () => ({}),
@@ -203,6 +220,9 @@ function createMockWebGl2Context(options?: { failLink?: boolean; incompleteFbo?:
     viewport: () => {},
     drawArrays: () => {
       counts.drawCalls += 1;
+      const unit1Tex = bound2d.get(0x84c1);
+      counts.lutBoundAtDraw = Boolean(unit1Tex) && unit1Tex !== fboColorAttachment;
+      counts.outTexBoundToUnit1AtDraw = unit1Tex === fboColorAttachment;
     },
     readPixels: (_x, _y, width, height, _fmt, _type, pixels) => {
       const out = new Uint8Array(pixels.buffer, pixels.byteOffset, width * height * 4);
@@ -273,6 +293,8 @@ describe("RasterShaderRuntimeHost", () => {
     assert.deepEqual([...first.rgba.slice(0, 4)], [44, 55, 66, 255]);
     assert.equal(counts.programsCreated, 1);
     assert.equal(counts.uniform4fCalls, 4);
+    assert.equal(counts.lutBoundAtDraw, true);
+    assert.equal(counts.outTexBoundToUnit1AtDraw, false);
 
     // Second render reuses compiled program
     await host.renderTile(sampleBands, 2, 2, ndviSpec);
@@ -339,7 +361,11 @@ describe("RasterShaderRuntimeHost", () => {
     assert.deepEqual(resolved, ndviSpec);
     assert.match(cogRenderSignature(layer), /spectral-index/);
 
-    // Mock CogSource returning 2x2 RGBA tile where ch0 (band 4 NIR)=200, ch1 (band 3 Red)=50
+    // Mock CogSource: Band 4 (NIR) = [200, 50, 100, 0], Band 3 (Red) = [50, 200, 100, 0]
+    const mockByBand: Record<number, number[]> = {
+      3: [50, 200, 100, 0],
+      4: [200, 50, 100, 0],
+    };
     const mockRgba = new Uint8Array([
       200, 50, 0, 255, 50, 200, 0, 255, 100, 100, 0, 255, 0, 0, 0, 0,
     ]);
@@ -348,7 +374,17 @@ describe("RasterShaderRuntimeHost", () => {
     assert.ok(Number.isNaN(unpacked[3][3]));
 
     const mockSource = {
-      renderTileRGBA: async () => mockRgba,
+      renderTileRGBA: async (_z: number, _x: number, _y: number, opts?: { bidx?: number[] }) => {
+        const slots = opts?.bidx ?? [1, 2, 3];
+        const out = new Uint8Array(4 * 4);
+        for (let px = 0; px < 4; px++) {
+          for (let ch = 0; ch < Math.min(3, slots.length); ch++) {
+            out[px * 4 + ch] = mockByBand[slots[ch]]?.[px] ?? 0;
+          }
+          out[px * 4 + 3] = px === 3 ? 0 : 255;
+        }
+        return out;
+      },
     } as unknown as CogSource;
     const cpuHost = new RasterShaderRuntimeHost({ preferredBackend: "cpu" });
     const result = await renderCogTileWithShader(
@@ -367,5 +403,105 @@ describe("RasterShaderRuntimeHost", () => {
     assert.ok(result.rgba[0] > result.rgba[4]);
     assert.equal(result.rgba[15], 0);
     cpuHost.dispose();
+  });
+
+  it("extracts exact referenced bands for band-math shaders and uses zero-anchored rescale with non-zero statistics min", async () => {
+    const bandMathSpec: RasterShaderSpec = {
+      mode: "band-math",
+      expression: "(b4 - b3) / (b4 + b3)",
+      min: -1,
+      max: 1,
+      rampColors: ["#000000", "#ffffff"],
+    };
+    assert.deepEqual(referencedBandsForShaderSpec(bandMathSpec), [3, 4]);
+
+    const seenCalls: Array<{ bidx?: number[]; rescale?: unknown }> = [];
+    // Simulate a COG whose raw band statistics have min=500, max=4000 (well above 0).
+    // Pixel 0 has Red (b3)=1000, NIR (b4)=3000 -> true NDVI = (3000-1000)/(3000+1000) = +0.5.
+    const stats = {
+      b3: { min: 500, max: 4000 },
+      b4: { min: 500, max: 4000 },
+    };
+    const mockSource = {
+      renderTileRGBA: async (
+        _z: number,
+        _x: number,
+        _y: number,
+        opts?: { bidx?: number[]; rescale?: unknown },
+      ) => {
+        seenCalls.push({ bidx: opts?.bidx, rescale: opts?.rescale });
+        const rescale = opts?.rescale as [number, number][] | undefined;
+        const lo = rescale?.[0]?.[0] ?? 0;
+        const hi = rescale?.[0]?.[1] ?? 1;
+        const encode = (v: number) =>
+          Math.max(0, Math.min(255, Math.round(((v - lo) / (hi - lo)) * 255)));
+        // bidx is [3, 4] -> ch0=b3=1000, ch1=b4=3000
+        return new Uint8Array([encode(1000), encode(3000), 0, 255]);
+      },
+    } as unknown as CogSource;
+
+    const cpuHost = new RasterShaderRuntimeHost({ preferredBackend: "cpu" });
+    const res = await renderCogTileWithShader(
+      mockSource,
+      0,
+      0,
+      0,
+      {
+        bidx: [1, 2, 3],
+        rescale: [
+          [500, 4000],
+          [500, 4000],
+          [500, 4000],
+        ],
+      },
+      bandMathSpec,
+      1,
+      cpuHost,
+      stats,
+    );
+    assert.ok(res);
+    assert.equal(seenCalls.length, 1);
+    assert.deepEqual(seenCalls[0].bidx, [3, 4]);
+    // Zero-anchored rescale [0, 4000] prevents non-zero min offset from distorting NDVI
+    assert.deepEqual(seenCalls[0].rescale, [
+      [0, 4000],
+      [0, 4000],
+    ]);
+    // True NDVI = +0.5 mapped onto [-1, 1] -> t = 0.75 -> ~191 on [#000000, #ffffff]
+    assert.ok(Math.abs(res.rgba[0] - 191) <= 3, `Expected ~191 for NDVI=0.5, got ${res.rgba[0]}`);
+    cpuHost.dispose();
+  });
+
+  it("deduplicates concurrent cold-start init() calls across parallel tile renders", async () => {
+    const { device } = createMockWebGpuDevice();
+    let adapterCalls = 0;
+    const origGpu = Object.getOwnPropertyDescriptor(globalThis.navigator, "gpu");
+    Object.defineProperty(globalThis.navigator, "gpu", {
+      configurable: true,
+      value: {
+        requestAdapter: async () => {
+          adapterCalls += 1;
+          await new Promise((r) => setTimeout(r, 15));
+          return { requestDevice: async () => device };
+        },
+      },
+    });
+    try {
+      const host = new RasterShaderRuntimeHost({ preferredBackend: "webgpu" });
+      const results = await Promise.all([
+        host.renderTile(sampleBands, 2, 2, ndviSpec),
+        host.renderTile(sampleBands, 2, 2, ndviSpec),
+        host.renderTile(sampleBands, 2, 2, ndviSpec),
+      ]);
+      assert.equal(adapterCalls, 1);
+      assert.deepEqual(
+        results.map((r) => r.backend),
+        ["webgpu", "webgpu", "webgpu"],
+      );
+      host.dispose();
+    } finally {
+      if (origGpu) Object.defineProperty(globalThis.navigator, "gpu", origGpu);
+      else delete (globalThis.navigator as { gpu?: unknown }).gpu;
+    }
   });
 });

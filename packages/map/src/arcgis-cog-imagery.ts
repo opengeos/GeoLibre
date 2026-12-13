@@ -50,13 +50,15 @@ export function createArcgisCogLayer(
         source: Awaited<ReturnType<CogTilerModule["openCog"]>>;
         render: ReturnType<typeof cogRenderOptions>;
         shaderSpec: ReturnType<typeof resolveCogShaderSpec>;
+        statistics: Record<string, import("./cog-imagery").BandStats> | null;
       }>
     | undefined;
   const prepare = () =>
     (ready ??= (async () => {
       const source = await (await loadTiler()).openCog(url);
       let statistics = null;
-      if (!rasterState(layer).rescale) {
+      const needsStats = !rasterState(layer).rescale || Boolean(resolveCogShaderSpec(layer));
+      if (needsStats) {
         let pending = sourceStatistics.get(source);
         if (!pending) {
           pending = source.statistics();
@@ -69,6 +71,7 @@ export function createArcgisCogLayer(
         source,
         render: cogRenderOptions(layer, statistics),
         shaderSpec: resolveCogShaderSpec(layer, statistics),
+        statistics,
       };
     })().catch((error: unknown) => {
       ready = undefined;
@@ -80,7 +83,7 @@ export function createArcgisCogLayer(
       reproject.operator,
       reproject.spatialReference,
       async () => {
-        const { source, render, shaderSpec } = await prepare();
+        const { source, render, shaderSpec, statistics } = await prepare();
         const maxZoom = (source.info() as { maxzoom?: unknown }).maxzoom;
         return {
           render: async (z, x, y) => {
@@ -93,6 +96,8 @@ export function createArcgisCogLayer(
                 render,
                 shaderSpec,
                 256,
+                undefined,
+                statistics,
               );
               return shaded
                 ? new Uint8Array(shaded.rgba.buffer, shaded.rgba.byteOffset, shaded.rgba.byteLength)
@@ -134,11 +139,23 @@ export function createArcgisCogLayer(
       options?: { signal?: AbortSignal },
     ) {
       options?.signal?.throwIfAborted();
-      const { source, render, shaderSpec } = await prepare();
+      const { source, render, shaderSpec, statistics } = await prepare();
       options?.signal?.throwIfAborted();
       if (this.destroyed) throw new DOMException("Layer removed", "AbortError");
       const rgba = shaderSpec
-        ? (await renderCogTileWithShader(source, level, column, row, render, shaderSpec, 256))?.rgba
+        ? (
+            await renderCogTileWithShader(
+              source,
+              level,
+              column,
+              row,
+              render,
+              shaderSpec,
+              256,
+              undefined,
+              statistics,
+            )
+          )?.rgba
         : await source.renderTileRGBA(level, column, row, render);
       options?.signal?.throwIfAborted();
       if (this.destroyed) throw new DOMException("Layer removed", "AbortError");

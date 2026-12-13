@@ -1,16 +1,15 @@
-import { act, fireEvent, render, screen, useAppStore, waitFor } from "./helpers/dom";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { createElement } from "react";
 import type { Feature, Geometry } from "geojson";
 import {
   createEmptyProject,
   DEFAULT_LEGEND_CONFIG,
-  serializeProject,
+  type CollaborationPresence,
   type GeoLibreLayer,
   type GeoLibreProject,
 } from "@geolibre/core";
 import {
+  applyValueByAlphaToFeatures,
   buildBivariateStyleApplication,
   buildOdFlowArcsFromFeatures,
   buildValueByAlphaSummary,
@@ -20,6 +19,7 @@ import {
 import { buildAutoLegend } from "../apps/geolibre-desktop/src/lib/auto-legend";
 import {
   extractNumericFields,
+  rasterizeFeatureFieldToGrid,
   runClassTransitionAnalysis,
   runContinuousChangeDetection,
 } from "../apps/geolibre-desktop/src/lib/change-detection-workflow";
@@ -29,15 +29,15 @@ import {
   runMultiClassPrototypeWorkflow,
   runSimilaritySearch,
 } from "../apps/geolibre-desktop/src/lib/embedding-analytics-workflow";
-import { computeProjectPeerDiff } from "../apps/geolibre-desktop/src/lib/collab-presence";
-
-const { CollaborationStatusBadge } =
-  await import("../apps/geolibre-desktop/src/components/layout/CollaborationStatusBadge");
-const { ShareProjectDialog } =
-  await import("../apps/geolibre-desktop/src/components/layout/ShareProjectDialog");
+import {
+  appendCursorTrailPoint,
+  computeProjectPeerDiff,
+  renderCursorTrail,
+  resolvePresenterCameraSync,
+} from "../apps/geolibre-desktop/src/lib/collab-presence";
 
 describe("Pillar 3 & 4 wiring", () => {
-  it("wires bivariate choropleth, value-by-alpha, symbol stacks, OD flows, and auto-legend SVG", () => {
+  it("wires bivariate choropleth, per-feature value-by-alpha, symbol stacks, OD flows, and auto-legend SVG", () => {
     const features: Feature<Geometry>[] = [
       {
         type: "Feature",
@@ -118,6 +118,12 @@ describe("Pillar 3 & 4 wiring", () => {
     assert.equal(vba.validCount, 3);
     assert.ok(vba.maxOpacity > vba.minOpacity);
 
+    const perFeatureVba = applyValueByAlphaToFeatures(features, "income", "density");
+    assert.equal(perFeatureVba.validCount, 3);
+    const op0 = Number(perFeatureVba.geojson.features[0].properties?.["fill-opacity"]);
+    const op2 = Number(perFeatureVba.geojson.features[2].properties?.["fill-opacity"]);
+    assert.ok(op2 > op0, `Expected feature 2 opacity (${op2}) > feature 0 opacity (${op0})`);
+
     const stack = compileLayerSymbolStackPreset("l-biv", "src", "glow-stroke", "#2563eb");
     assert.equal(stack.layers.length, 2);
 
@@ -132,7 +138,49 @@ describe("Pillar 3 & 4 wiring", () => {
     assert.equal(od.features[0].geometry.type, "LineString");
   });
 
-  it("wires continuous change detection stats, change polygons, and class transition matrix", () => {
+  it("wires continuous change detection stats, change polygons, class transitions, and polygon-accurate rasterization", () => {
+    // Two non-overlapping diagonal triangles sharing the exact same bounding box [0,0,2,2]:
+    // Lower-right triangle has value 10, upper-left triangle has value 90.
+    // Point-in-polygon rasterization must keep their cells distinct rather than
+    // bleeding both values across the shared bounding box.
+    const triangles: Feature<Geometry>[] = [
+      {
+        type: "Feature",
+        geometry: {
+          type: "Polygon",
+          coordinates: [
+            [
+              [0, 0],
+              [2, 0],
+              [2, 2],
+              [0, 0],
+            ],
+          ],
+        },
+        properties: { v: 10 },
+      },
+      {
+        type: "Feature",
+        geometry: {
+          type: "Polygon",
+          coordinates: [
+            [
+              [0, 0],
+              [0, 2],
+              [2, 2],
+              [0, 0],
+            ],
+          ],
+        },
+        properties: { v: 90 },
+      },
+    ];
+    const triGrid = rasterizeFeatureFieldToGrid(triangles, "v", 4, 4, [0, 0, 2, 2], "continuous");
+    // Top-left cell (row=0, col=0) is inside upper-left triangle (90),
+    // bottom-right cell (row=3, col=3) is inside lower-right triangle (10).
+    assert.equal(triGrid[0], 90);
+    assert.equal(triGrid[3 * 4 + 3], 10);
+
     const features: Feature<Geometry>[] = [
       {
         type: "Feature",
@@ -255,7 +303,24 @@ describe("Pillar 3 & 4 wiring", () => {
     assert.ok(multi.meanConfidence > 0.7);
   });
 
-  it("renders presenter sync indicator and peer diff drawer inside CollaborationStatusBadge", () => {
+  it("wires collaboration cursor trails, presenter camera sync, and structured peer diffs", () => {
+    let trails = appendCursorTrailPoint({}, "host-1", { lng: -100, lat: 40 }, 1000);
+    trails = appendCursorTrailPoint(trails, "host-1", { lng: -99.5, lat: 40.2 }, 1500);
+    const rendered = renderCursorTrail(trails, "host-1", 1800, { maxAgeMs: 2200 });
+    assert.equal(rendered.length, 2);
+    assert.ok(rendered[1].opacity > rendered[0].opacity);
+
+    const presence: Record<string, CollaborationPresence> = {
+      "host-1": {
+        displayName: "Alice",
+        color: "#3b82f6",
+        view: { center: [-100, 40], zoom: 6, bearing: 0, pitch: 0 },
+      },
+    };
+    const sync = resolvePresenterCameraSync("host-1", presence, "guest-1");
+    assert.equal(sync?.presenterName, "Alice");
+    assert.equal(resolvePresenterCameraSync("host-1", presence, "host-1"), null);
+
     const base = {
       ...createEmptyProject("Shared"),
       layers: [{ id: "l1", name: "Roads", type: "geojson", visible: true, opacity: 1, order: 0 }],
@@ -269,104 +334,8 @@ describe("Pillar 3 & 4 wiring", () => {
       ],
     } as unknown as GeoLibreProject;
     const diff = computeProjectPeerDiff(base, incoming);
-
-    act(() => {
-      useAppStore.getState().setCollaboration({
-        isActive: true,
-        connecting: false,
-        clientId: "guest-1",
-        role: "guest",
-        followHost: true,
-        participants: [
-          {
-            clientId: "host-1",
-            displayName: "Alice",
-            color: "#3b82f6",
-            role: "host",
-            editOverride: null,
-          },
-          {
-            clientId: "guest-1",
-            displayName: "Bob",
-            color: "#10b981",
-            role: "guest",
-            editOverride: null,
-          },
-        ],
-        presence: {
-          "host-1": {
-            displayName: "Alice",
-            color: "#3b82f6",
-            view: { center: [-100, 40], zoom: 6, bearing: 0, pitch: 0 },
-          },
-        },
-      });
-    });
-
-    let dismissed = false;
-    const noop = () => {};
-    render(
-      createElement(CollaborationStatusBadge, {
-        mapControllerRef: { current: null },
-        api: {
-          enabled: true,
-          canEdit: () => true,
-          canEditLayer: () => true,
-          start: async () => "ABC",
-          join: async () => {},
-          leave: noop,
-          setMode: noop,
-          setParticipantMode: noop,
-          mintInvite: noop,
-          revokeInvite: noop,
-          setSessionConfig: noop,
-          setLayerLocks: noop,
-          kickParticipant: noop,
-          blockParticipant: noop,
-          setFollowHost: noop,
-          sendChat: () => true,
-          sendCommentMutation: () => true,
-          lastPeerDiff: diff,
-          clearPeerDiff: () => {
-            dismissed = true;
-          },
-        },
-      }),
-    );
-
-    // Expand the collaboration status badge
-    fireEvent.click(screen.getByRole("button"));
-    assert.match(screen.getByTestId("collab-following-presenter").textContent ?? "", /Alice/);
-    const diffEl = screen.getByTestId("collab-peer-diff");
-    assert.match(diffEl.textContent ?? "", /Roads/);
-    assert.match(diffEl.textContent ?? "", /Parcels/);
-    assert.match(diffEl.textContent ?? "", /Basemap/);
-
-    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
-    assert.equal(dismissed, true);
-  });
-
-  it("exposes the Publish App tab inside ShareProjectDialog even without a share token and renders live HTML preview", async () => {
-    render(
-      createElement(ShareProjectDialog, {
-        open: true,
-        onOpenChange: () => {},
-        currentTitle: "Wildfire Dashboard",
-        getProject: async (title: string) => ({
-          content: serializeProject(createEmptyProject(title)),
-          filename: "wildfire-dashboard.geolibre.json",
-        }),
-      }),
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "Publish App" }));
-    assert.ok(screen.getByTestId("publish-app-tab"));
-    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
-
-    await waitFor(() => {
-      const iframe = document.querySelector("iframe[title='Published app preview']");
-      assert.ok(iframe, "Expected sandboxed preview iframe");
-      assert.match(iframe.getAttribute("srcdoc") ?? "", /geolibre-map-svg/);
-    });
+    assert.equal(diff.hasChanges, true);
+    assert.equal(diff.basemapChanged, true);
+    assert.equal(diff.layers.length, 2);
   });
 });

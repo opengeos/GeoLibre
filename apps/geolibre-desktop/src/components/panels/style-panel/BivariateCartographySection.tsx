@@ -6,11 +6,13 @@ import {
   type BivariatePaletteId,
   type GeoLibreLayer,
 } from "@geolibre/core";
+import { sourceId as mapLibreSourceId } from "@geolibre/map";
 import { Button, Label, Select } from "@geolibre/ui";
 import { Grid2x2, Layers, Route, Sparkles } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  applyValueByAlphaToFeatures,
   BIVARIATE_PALETTE_OPTIONS,
   buildBivariateStyleApplication,
   buildOdFlowArcsFromFeatures,
@@ -69,21 +71,32 @@ export function BivariateCartographySection({
   const [flowWeight, setFlowWeight] = useState<string>(() => numericPropertyOptions[4] ?? "");
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
+  const prevLayerIdRef = useRef<string>(layer.id);
+  const latestLayerRef = useRef(layer);
+  latestLayerRef.current = layer;
+  const latestNumericOptionsRef = useRef(numericPropertyOptions);
+  latestNumericOptionsRef.current = numericPropertyOptions;
+
+  // Reset drafts and status notice ONLY when switching to a different layer,
+  // never when applying a style/metadata update to the current layer.
   useEffect(() => {
-    const next = readPersistedBivariate(layer);
-    setXField(next?.xField ?? numericPropertyOptions[0] ?? "");
-    setYField(next?.yField ?? numericPropertyOptions[1] ?? numericPropertyOptions[0] ?? "");
+    if (prevLayerIdRef.current === layer.id) return;
+    prevLayerIdRef.current = layer.id;
+    const opts = latestNumericOptionsRef.current;
+    const next = readPersistedBivariate(latestLayerRef.current);
+    setXField(next?.xField ?? opts[0] ?? "");
+    setYField(next?.yField ?? opts[1] ?? opts[0] ?? "");
     setGridSize(next?.gridSize ?? 3);
     setPalette(next?.palette ?? "stevens-pink-blue");
     setMethod(next?.method ?? "quantile");
-    setAlphaField(numericPropertyOptions[1] ?? numericPropertyOptions[0] ?? "");
-    setOriginLng(numericPropertyOptions[0] ?? "");
-    setOriginLat(numericPropertyOptions[1] ?? "");
-    setDestLng(numericPropertyOptions[2] ?? "");
-    setDestLat(numericPropertyOptions[3] ?? "");
-    setFlowWeight(numericPropertyOptions[4] ?? "");
+    setAlphaField(opts[1] ?? opts[0] ?? "");
+    setOriginLng(opts[0] ?? "");
+    setOriginLat(opts[1] ?? "");
+    setDestLng(opts[2] ?? "");
+    setDestLat(opts[3] ?? "");
+    setFlowWeight(opts[4] ?? "");
     setStatusMessage(null);
-  }, [layer.id, layer, numericPropertyOptions]);
+  }, [layer.id]);
 
   const features = useMemo(() => layer.geojson?.features ?? [], [layer.geojson]);
 
@@ -133,12 +146,14 @@ export function BivariateCartographySection({
   };
 
   const handleApplyValueByAlpha = () => {
-    if (!valueByAlphaSummary || valueByAlphaSummary.validCount === 0) return;
-    const clampedOpacity = Math.max(0.1, Math.min(1, valueByAlphaSummary.meanOpacity));
-    setLayerStyle(layer.id, { fillOpacity: Number(clampedOpacity.toFixed(2)) });
+    if (!xField || !alphaField || features.length === 0) return;
+    const applied = applyValueByAlphaToFeatures(features, xField, alphaField);
+    if (applied.validCount === 0) return;
+    updateLayer(layer.id, { geojson: applied.geojson });
+    setLayerStyle(layer.id, { simpleStyleEnabled: true });
     setStatusMessage(
       t("style.bivariate.valueByAlphaApplied", {
-        opacity: Math.round(clampedOpacity * 100),
+        count: applied.validCount,
       }),
     );
   };
@@ -147,7 +162,7 @@ export function BivariateCartographySection({
     const accent = styleValue(layer.style, "fillColor") || "#3b82f6";
     const compiled = compileLayerSymbolStackPreset(
       layer.id,
-      `${layer.id}-source`,
+      mapLibreSourceId(layer.id),
       stackPreset,
       accent,
     );
@@ -284,7 +299,7 @@ export function BivariateCartographySection({
           >
             {BIVARIATE_PALETTE_OPTIONS.map((opt) => (
               <option key={opt.id} value={opt.id}>
-                {opt.label}
+                {t(opt.labelKey)}
               </option>
             ))}
           </Select>
@@ -376,7 +391,7 @@ export function BivariateCartographySection({
               >
                 {SYMBOL_STACK_PRESET_OPTIONS.map((opt) => (
                   <option key={opt.id} value={opt.id}>
-                    {opt.label}
+                    {t(opt.labelKey)}
                   </option>
                 ))}
               </Select>

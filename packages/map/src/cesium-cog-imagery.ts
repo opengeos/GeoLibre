@@ -74,7 +74,7 @@ export async function createCogImageryProvider(
   const source = await tiler.openCog(url);
   const state = rasterState(layer);
   let statistics: Record<string, BandStats> | null = null;
-  if (!state.rescale && typeof source.statistics === "function") {
+  if ((!state.rescale || resolveCogShaderSpec(layer)) && typeof source.statistics === "function") {
     try {
       statistics = (await source.statistics()) as Record<string, BandStats>;
     } catch {
@@ -108,7 +108,19 @@ export async function createCogImageryProvider(
       // is skipped before the render rather than rendered and discarded.
       if (signal?.aborted) return null;
       const rgba = shaderSpec
-        ? (await renderCogTileWithShader(source, z, x, y, render, shaderSpec, size))?.rgba
+        ? (
+            await renderCogTileWithShader(
+              source,
+              z,
+              x,
+              y,
+              render,
+              shaderSpec,
+              size,
+              undefined,
+              statistics,
+            )
+          )?.rgba
         : await source.renderTileRGBA(z, x, y, render);
       if (signal?.aborted || !rgba || rgba.length === 0) return null;
       return tileRenderer(rgba, size);

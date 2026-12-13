@@ -314,6 +314,7 @@ export class RasterShaderRuntimeHost {
 
   private backend: RasterGpuBackend = "cpu";
   private initialized = false;
+  private initPromise: Promise<RasterGpuBackend> | null = null;
   private disposed = false;
   private lastFallbackReason: string | undefined;
 
@@ -361,7 +362,20 @@ export class RasterShaderRuntimeHost {
       throw new Error("RasterShaderRuntimeHost has been disposed");
     }
     if (this.initialized) return this.backend;
+    if (this.initPromise) return this.initPromise;
 
+    const pending = this.initializeOnce();
+    this.initPromise = pending;
+    try {
+      return await pending;
+    } finally {
+      if (this.initPromise === pending) {
+        this.initPromise = null;
+      }
+    }
+  }
+
+  private async initializeOnce(): Promise<RasterGpuBackend> {
     const want = this.preferredBackend;
     if (want === "cpu") {
       this.backend = "cpu";
@@ -371,6 +385,17 @@ export class RasterShaderRuntimeHost {
 
     if (want === undefined || want === "webgpu") {
       const ok = await this.initWebGpu();
+      if (this.disposed) {
+        if (this.ownsGpuDevice && this.gpuDevice?.destroy) {
+          try {
+            this.gpuDevice.destroy();
+          } catch {
+            // Ignore cleanup errors on lost devices.
+          }
+        }
+        this.gpuDevice = null;
+        throw new Error("RasterShaderRuntimeHost has been disposed");
+      }
       if (ok) {
         this.backend = "webgpu";
         this.initialized = true;
@@ -494,6 +519,7 @@ export class RasterShaderRuntimeHost {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.initPromise = null;
 
     for (const tex of this.gpuLuts.values()) {
       try {
@@ -839,6 +865,24 @@ export class RasterShaderRuntimeHost {
     }
 
     try {
+      // Configure and attach the offscreen color target BEFORE binding the
+      // sampled shader textures so TEXTURE1 (u_lutTex) is never clobbered by
+      // outTex (which would otherwise cause a WebGL2 framebuffer feedback loop).
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, outTex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, outTex, 0);
+      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+        throw new Error("WebGL2 offscreen framebuffer is incomplete");
+      }
+
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D_ARRAY, rasterTex);
       gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
@@ -860,19 +904,6 @@ export class RasterShaderRuntimeHost {
 
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_2D, lutTex);
-
-      gl.bindTexture(gl.TEXTURE_2D, outTex);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-
-      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
-      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, outTex, 0);
-      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
-        throw new Error("WebGL2 offscreen framebuffer is incomplete");
-      }
 
       gl.viewport(0, 0, width, height);
       gl.useProgram(program);

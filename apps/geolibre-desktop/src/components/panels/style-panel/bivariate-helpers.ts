@@ -36,28 +36,20 @@ export interface PersistedBivariateMetadata {
   readonly matrix: readonly (readonly string[])[];
 }
 
-export const BIVARIATE_PALETTE_OPTIONS: readonly {
-  readonly id: BivariatePaletteId;
-  readonly label: string;
-}[] = [
-  { id: "stevens-pink-blue", label: "Stevens Pink / Blue" },
-  { id: "joshua-purple-teal", label: "Purple / Teal" },
-  { id: "brown-blue", label: "Sage / Blue" },
-  { id: "viridian-gold", label: "Viridian / Gold" },
-];
+export const BIVARIATE_PALETTE_OPTIONS = [
+  { id: "stevens-pink-blue", labelKey: "style.bivariate.palettes.stevensPinkBlue" },
+  { id: "joshua-purple-teal", labelKey: "style.bivariate.palettes.purpleTeal" },
+  { id: "brown-blue", labelKey: "style.bivariate.palettes.sageBlue" },
+  { id: "viridian-gold", labelKey: "style.bivariate.palettes.viridianGold" },
+] as const satisfies readonly { readonly id: BivariatePaletteId; readonly labelKey: string }[];
 
 export type SymbolStackPresetId = "casing-stroke" | "glow-stroke" | "fill-hatch";
 
-export interface SymbolStackPresetOption {
-  readonly id: SymbolStackPresetId;
-  readonly label: string;
-}
-
-export const SYMBOL_STACK_PRESET_OPTIONS: readonly SymbolStackPresetOption[] = [
-  { id: "casing-stroke", label: "Casing + Stroke" },
-  { id: "glow-stroke", label: "Outer Glow + Stroke" },
-  { id: "fill-hatch", label: "Fill + Hatch Overlay" },
-];
+export const SYMBOL_STACK_PRESET_OPTIONS = [
+  { id: "casing-stroke", labelKey: "style.bivariate.stackPresets.casingStroke" },
+  { id: "glow-stroke", labelKey: "style.bivariate.stackPresets.glowStroke" },
+  { id: "fill-hatch", labelKey: "style.bivariate.stackPresets.fillHatch" },
+] as const satisfies readonly { readonly id: SymbolStackPresetId; readonly labelKey: string }[];
 
 /** Read persisted bivariate choropleth metadata from a store layer, if valid. */
 export function readPersistedBivariate(
@@ -192,6 +184,50 @@ export function buildValueByAlphaSummary(
     minOpacity,
     maxOpacity,
     meanOpacity: sum / entries.length,
+  };
+}
+
+/**
+ * Apply per-feature value-by-alpha opacities onto a cloned GeoJSON
+ * `FeatureCollection` using simplestyle `fill-opacity` and `stroke-opacity`
+ * properties so each feature renders with its own data-driven transparency
+ * once `simpleStyleEnabled: true` is active on the layer.
+ */
+export function applyValueByAlphaToFeatures<G extends Geometry | null = Geometry>(
+  features: ReadonlyArray<Feature<G>>,
+  valueField: string,
+  alphaField: string,
+  options?: { minOpacity?: number; maxOpacity?: number },
+): {
+  readonly geojson: FeatureCollection<G>;
+  readonly validCount: number;
+  readonly minOpacity: number;
+  readonly maxOpacity: number;
+} {
+  const entries = computeValueByAlpha(features, valueField, alphaField, options);
+  let validCount = 0;
+  let minOpacity = Infinity;
+  let maxOpacity = -Infinity;
+  const nextFeatures: Feature<G>[] = features.map((feature, idx) => {
+    const entry = entries[idx];
+    const op = Number((entry?.opacity ?? 0.5).toFixed(3));
+    if (entry?.alphaWeight !== null) validCount += 1;
+    if (op < minOpacity) minOpacity = op;
+    if (op > maxOpacity) maxOpacity = op;
+    return {
+      ...feature,
+      properties: {
+        ...(feature.properties ?? {}),
+        "fill-opacity": op,
+        "stroke-opacity": Math.min(1, Number((op + 0.15).toFixed(3))),
+      },
+    };
+  });
+  return {
+    geojson: { type: "FeatureCollection", features: nextFeatures },
+    validCount,
+    minOpacity: Number.isFinite(minOpacity) ? minOpacity : 0,
+    maxOpacity: Number.isFinite(maxOpacity) ? maxOpacity : 0,
   };
 }
 

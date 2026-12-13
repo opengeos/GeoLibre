@@ -5,7 +5,12 @@ import {
   type RasterShaderRenderResult,
   type RasterShaderRuntimeHost,
 } from "./raster-shader-host";
-import type { RasterShaderSpec, SpectralIndexPreset } from "./raster-shader-pipeline";
+import {
+  parseBandMathExpression,
+  type BandMathNode,
+  type RasterShaderSpec,
+  type SpectralIndexPreset,
+} from "./raster-shader-pipeline";
 
 /** The tiler surface this module drives; the real module, or a test fake. */
 export interface CogTilerModule {
@@ -122,32 +127,113 @@ export function resolveCogShaderSpec(
   return null;
 }
 
+function collectAstBandIndices(node: BandMathNode, out: Set<number>): void {
+  switch (node.type) {
+    case "band":
+      out.add(node.index);
+      break;
+    case "unary":
+      collectAstBandIndices(node.arg, out);
+      break;
+    case "binary":
+      collectAstBandIndices(node.left, out);
+      collectAstBandIndices(node.right, out);
+      break;
+    case "call":
+      for (const arg of node.args) collectAstBandIndices(arg, out);
+      break;
+    case "number":
+      break;
+  }
+}
+
+/** Return the sorted unique 1-based band indices required to evaluate `spec`. */
+export function referencedBandsForShaderSpec(
+  spec: RasterShaderSpec,
+  fallbackBands?: readonly number[],
+): number[] {
+  switch (spec.mode) {
+    case "singleband":
+      return [spec.band];
+    case "rgb":
+      return [...new Set(spec.bands)].sort((a, b) => a - b);
+    case "spectral-index": {
+      const needed = spec.preset === "evi" ? 3 : 2;
+      const slots = spec.bands.slice(0, needed);
+      return [...new Set(slots.length > 0 ? slots : [1, 2])].sort((a, b) => a - b);
+    }
+    case "band-math": {
+      const refs = new Set<number>();
+      collectAstBandIndices(parseBandMathExpression(spec.expression), refs);
+      if (refs.size > 0) return [...refs].sort((a, b) => a - b);
+      return fallbackBands && fallbackBands.length > 0 ? [...fallbackBands] : [1];
+    }
+    case "hillshade":
+    case "slope":
+    case "aspect":
+      return [1];
+  }
+}
+
 /**
  * Unpack an interleaved RGBA tile buffer into per-channel `Float32Array` bands
  * suitable for {@link RasterShaderRuntimeHost.renderTile}. Transparent pixels
  * (`alpha === 0`) are marked as `NaN` so shader NoData masking preserves them.
+ * `valueScale` restores raw band magnitude when the tile was read with a
+ * zero-anchored `[0, valueScale]` linear rescale.
  */
 export function unpackRgbaTileToBands(
   rgba: Uint8Array | Uint8ClampedArray,
   pixelCount: number,
   bandSlots: readonly number[],
+  valueScale = 1,
+  targetBands?: Float32Array[],
 ): Float32Array[] {
-  const maxBand = Math.max(3, ...bandSlots);
-  const bands: Float32Array[] = Array.from({ length: maxBand }, () => new Float32Array(pixelCount));
+  const maxBand = Math.max(targetBands?.length ?? 0, 3, ...bandSlots);
+  const bands: Float32Array[] = targetBands ? [...targetBands] : [];
+  while (bands.length < maxBand) {
+    bands.push(new Float32Array(pixelCount));
+  }
+  const scale = Number.isFinite(valueScale) && valueScale > 0 ? valueScale : 1;
   for (let ch = 0; ch < Math.min(3, bandSlots.length); ch++) {
-    const target = bands[Math.max(0, (bandSlots[ch] ?? ch + 1) - 1)];
+    const slot = Math.max(0, (bandSlots[ch] ?? ch + 1) - 1);
+    const target = bands[slot];
     for (let i = 0; i < pixelCount; i++) {
       const o = i * 4;
-      target[i] = rgba[o + 3] === 0 ? Number.NaN : rgba[o + ch] / 255;
+      target[i] = rgba[o + 3] === 0 ? Number.NaN : (rgba[o + ch] / 255) * scale;
     }
   }
   return bands;
 }
 
 /**
+ * Resolve a common zero-anchored `[0, max]` rescale across all shader bands so
+ * ratio indices (NDVI/NDWI/NBR/NDSI/NDBI) are never distorted by a per-band
+ * non-zero minimum offset, and absolute expressions receive consistent scale.
+ */
+function commonZeroAnchoredScale(
+  bandSlots: readonly number[],
+  statistics?: Record<string, BandStats> | null,
+): number {
+  if (!statistics) return 1;
+  let maxVal = 0;
+  for (const b of bandSlots) {
+    const stat = statistics[`b${b}`];
+    const candidate = stat?.max ?? stat?.percentile_98;
+    if (typeof candidate === "number" && Number.isFinite(candidate) && candidate > maxVal) {
+      maxVal = candidate;
+    }
+  }
+  return maxVal > 0 ? maxVal : 1;
+}
+
+/**
  * Render a COG tile through {@link RasterShaderRuntimeHost} when a custom
  * spectral-index or band-math {@link RasterShaderSpec} is active on the layer.
- * Falls back transparently from WebGPU to WebGL2 to CPU inside the host.
+ * Fetches every referenced band (in 3-channel batches) using a shared
+ * zero-anchored linear rescale (`[0, commonMax]`) so band ratios and band-math
+ * expressions are not skewed by display min/max stretches, then runs the shader
+ * on WebGPU / WebGL2 / CPU.
  */
 export async function renderCogTileWithShader(
   source: CogSource,
@@ -158,24 +244,36 @@ export async function renderCogTileWithShader(
   shaderSpec: RasterShaderSpec,
   size = 256,
   host: RasterShaderRuntimeHost = getSharedRasterShaderHost(),
+  statistics?: Record<string, BandStats> | null,
 ): Promise<RasterShaderRenderResult | null> {
-  const bandSlots =
-    shaderSpec.mode === "spectral-index"
-      ? shaderSpec.bands.slice(0, 3)
-      : shaderSpec.mode === "rgb"
-        ? [...shaderSpec.bands]
-        : shaderSpec.mode === "singleband"
-          ? [shaderSpec.band]
-          : render.bidx && render.bidx.length > 0
-            ? render.bidx.slice(0, 3)
-            : [1, 2, 3];
-  const rawRgba = await source.renderTileRGBA(z, x, y, {
-    ...render,
-    bidx: bandSlots.length === 1 ? [bandSlots[0]] : bandSlots,
+  const requiredBands = referencedBandsForShaderSpec(shaderSpec, render.bidx);
+  const pixelCount = size * size;
+  const commonScale = commonZeroAnchoredScale(requiredBands, statistics);
+  const baseReadOpts: RenderOptions = {
+    resampling: render.resampling,
+    ...(render.nodata !== undefined ? { nodata: render.nodata } : {}),
+    // Strip display colormap/stretch/gamma and anchor rescale at 0 so band
+    // ratios stay exact across all channels.
+    stretch: "linear",
+    gamma: 1,
     colormap: undefined,
-  });
-  if (!rawRgba || rawRgba.length === 0) return null;
-  const bands = unpackRgbaTileToBands(rawRgba, size * size, bandSlots);
+  };
+
+  let bands: Float32Array[] | undefined;
+  let anyPixels = false;
+  for (let offset = 0; offset < requiredBands.length; offset += 3) {
+    const chunk = requiredBands.slice(offset, offset + 3);
+    const rescale: [number, number][] = chunk.map(() => [0, commonScale]);
+    const rawRgba = await source.renderTileRGBA(z, x, y, {
+      ...baseReadOpts,
+      bidx: chunk,
+      rescale: chunk.length === 1 ? [0, commonScale] : rescale,
+    });
+    if (!rawRgba || rawRgba.length === 0) continue;
+    anyPixels = true;
+    bands = unpackRgbaTileToBands(rawRgba, pixelCount, chunk, commonScale, bands);
+  }
+  if (!anyPixels || !bands) return null;
   return host.renderTile(bands, size, size, shaderSpec);
 }
 

@@ -396,6 +396,7 @@ const INTERACTIVE_VIEWER_RUNTIME_JS = `(function(){
         if (el) {
           el.style.cursor = "pointer";
           el.addEventListener("click", function(ev) {
+            if (didDrag) return;
             ev.stopPropagation();
             showFeaturePopup(layer.name || "Feature", feature.properties || {});
           });
@@ -411,16 +412,25 @@ const INTERACTIVE_VIEWER_RUNTIME_JS = `(function(){
     }
   };
 
-  // Interactive pan & wheel zoom
-  var dragging = false, lastX = 0, lastY = 0;
+  // Interactive pan & wheel zoom. Capture the pointer only after movement
+  // exceeds a small drag threshold so plain clicks on feature paths/circles
+  // are never retargeted away from the clicked feature element.
+  var pointerDown = false, dragging = false, didDrag = false, downX = 0, downY = 0, lastX = 0, lastY = 0;
   svg.addEventListener("pointerdown", function(e) {
-    dragging = true;
-    lastX = e.clientX;
-    lastY = e.clientY;
-    if (svg.setPointerCapture) svg.setPointerCapture(e.pointerId);
+    pointerDown = true;
+    dragging = false;
+    didDrag = false;
+    downX = lastX = e.clientX;
+    downY = lastY = e.clientY;
   });
   svg.addEventListener("pointermove", function(e) {
-    if (!dragging) return;
+    if (!pointerDown) return;
+    if (!dragging) {
+      if (Math.hypot(e.clientX - downX, e.clientY - downY) < 4) return;
+      dragging = true;
+      didDrag = true;
+      if (svg.setPointerCapture) svg.setPointerCapture(e.pointerId);
+    }
     var rect = svg.getBoundingClientRect();
     var scale = Math.pow(2, viewState.zoom) * Math.min(Math.max(320, rect.width), Math.max(240, rect.height)) * 0.5;
     var dx = (e.clientX - lastX) / scale;
@@ -434,14 +444,44 @@ const INTERACTIVE_VIEWER_RUNTIME_JS = `(function(){
     viewState.centerLat = (180 / Math.PI) * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
     render();
   });
-  svg.addEventListener("pointerup", function() { dragging = false; });
-  svg.addEventListener("pointercancel", function() { dragging = false; });
+  var endPointer = function(e) {
+    if (dragging && svg.releasePointerCapture && e && typeof e.pointerId === "number") {
+      try { svg.releasePointerCapture(e.pointerId); } catch (_) {}
+    }
+    pointerDown = false;
+    dragging = false;
+  };
+  svg.addEventListener("pointerup", endPointer);
+  svg.addEventListener("pointercancel", endPointer);
   svg.addEventListener("wheel", function(e) {
     e.preventDefault();
     var step = e.deltaY < 0 ? 0.5 : -0.5;
     viewState.zoom = Math.max(0.5, Math.min(18, viewState.zoom + step));
     render();
   }, { passive: false });
+
+  // Live AppParameter controls: keep spec.parameters & project.appParameters
+  // synchronized so user edits update exported state and active parameter filters.
+  var paramValues = Object.create(null);
+  var paramInputs = document.querySelectorAll("[data-param-id]");
+  paramInputs.forEach(function(input) {
+    var syncParam = function() {
+      var pid = input.getAttribute("data-param-id");
+      if (!pid) return;
+      var nextVal = input.type === "checkbox" ? !!input.checked : (input.type === "number" ? Number(input.value) : input.value);
+      paramValues[pid] = nextVal;
+      var lists = [spec.parameters, project.appParameters];
+      lists.forEach(function(list) {
+        if (!Array.isArray(list)) return;
+        for (var k = 0; k < list.length; k++) {
+          if (list[k] && list[k].id === pid) list[k].value = nextVal;
+        }
+      });
+      render();
+    };
+    input.addEventListener("input", syncParam);
+    input.addEventListener("change", syncParam);
+  });
 
   var zoomInBtn = document.getElementById("gl-zoom-in");
   var zoomOutBtn = document.getElementById("gl-zoom-out");

@@ -173,6 +173,8 @@ describe("app-publisher", () => {
     assert.match(html, /id="geolibre-feature-popup"/);
     assert.match(html, /geolibre-app-spec/);
     assert.match(html, /document\.createElementNS/);
+    assert.match(html, /Math\.hypot/);
+    assert.match(html, /data-param-id/);
     // No unescaped XSS payloads anywhere in markup or JSON script
     assert.doesNotMatch(html, /<img src=x onerror=alert\(1\)>/);
     assert.doesNotMatch(html, /<script>evil\(\)<\/script>/);

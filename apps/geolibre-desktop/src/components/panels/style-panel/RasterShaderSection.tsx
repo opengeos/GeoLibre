@@ -13,16 +13,19 @@ import { Cpu } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-const SPECTRAL_PRESETS: readonly { value: SpectralIndexPreset; label: string; bands: number[] }[] =
-  [
-    { value: "ndvi", label: "NDVI (NIR / Red)", bands: [4, 3] },
-    { value: "ndwi", label: "NDWI (Green / NIR)", bands: [2, 4] },
-    { value: "nbr", label: "NBR (NIR / SWIR)", bands: [4, 7] },
-    { value: "evi", label: "EVI (NIR / Red / Blue)", bands: [4, 3, 1] },
-    { value: "savi", label: "SAVI (NIR / Red)", bands: [4, 3] },
-    { value: "ndsi", label: "NDSI (Green / SWIR)", bands: [2, 6] },
-    { value: "ndbi", label: "NDBI (SWIR / NIR)", bands: [6, 4] },
-  ];
+const SPECTRAL_PRESETS = [
+  { value: "ndvi", labelKey: "style.rasterShader.presets.ndvi", bands: [4, 3] },
+  { value: "ndwi", labelKey: "style.rasterShader.presets.ndwi", bands: [2, 4] },
+  { value: "nbr", labelKey: "style.rasterShader.presets.nbr", bands: [4, 7] },
+  { value: "evi", labelKey: "style.rasterShader.presets.evi", bands: [4, 3, 1] },
+  { value: "savi", labelKey: "style.rasterShader.presets.savi", bands: [4, 3] },
+  { value: "ndsi", labelKey: "style.rasterShader.presets.ndsi", bands: [2, 6] },
+  { value: "ndbi", labelKey: "style.rasterShader.presets.ndbi", bands: [6, 4] },
+] as const satisfies readonly {
+  readonly value: SpectralIndexPreset;
+  readonly labelKey: string;
+  readonly bands: readonly number[];
+}[];
 
 interface RasterShaderSectionProps {
   layer: GeoLibreLayer;
@@ -210,7 +213,7 @@ export function RasterShaderSection({ layer }: RasterShaderSectionProps) {
             >
               {SPECTRAL_PRESETS.map((item) => (
                 <option key={item.value} value={item.value}>
-                  {item.label}
+                  {t(item.labelKey)}
                 </option>
               ))}
             </Select>

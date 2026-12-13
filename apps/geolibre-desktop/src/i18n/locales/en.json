@@ -11771,7 +11771,16 @@
       "apply": "Apply GPU shader",
       "clear": "Clear GPU shader",
       "invalidRange": "Min value must be strictly less than max value.",
-      "invalidBands": "Provide at least two valid 1-based band indices (1..16)."
+      "invalidBands": "Provide at least two valid 1-based band indices (1..16).",
+      "presets": {
+        "ndvi": "NDVI (NIR / Red)",
+        "ndwi": "NDWI (Green / NIR)",
+        "nbr": "NBR (NIR / SWIR)",
+        "evi": "EVI (NIR / Red / Blue)",
+        "savi": "SAVI (NIR / Red)",
+        "ndsi": "NDSI (Green / SWIR)",
+        "ndbi": "NDBI (SWIR / NIR)"
+      }
     },
     "bivariate": {
       "heading": "Bivariate Choropleth",
@@ -11790,7 +11799,7 @@
       "moreCartography": "Value-by-Alpha, Symbol Stack & OD Flows",
       "valueByAlphaField": "Value-by-alpha weight field",
       "valueByAlphaRange": "Computed opacity range: {{min}}% – {{max}}%",
-      "valueByAlphaApplied": "Applied value-by-alpha opacity ({{opacity}}%).",
+      "valueByAlphaApplied": "Applied per-feature value-by-alpha opacity ({{count}} features).",
       "symbolStack": "Symbol stack preset",
       "symbolStackApplied": "Compiled {{count}}-pass symbol stack.",
       "odFlowsHeading": "Origin-Destination flow arcs",
@@ -11803,7 +11812,18 @@
       "generateOdArcs": "Generate OD flow arcs layer",
       "odNoValidFlows": "No valid origin-destination coordinate pairs found.",
       "odFlowsCreated": "Added OD flow layer with {{count}} arcs.",
-      "applyAction": "Apply"
+      "applyAction": "Apply",
+      "palettes": {
+        "stevensPinkBlue": "Stevens Pink / Blue",
+        "purpleTeal": "Purple / Teal",
+        "sageBlue": "Sage / Blue",
+        "viridianGold": "Viridian / Gold"
+      },
+      "stackPresets": {
+        "casingStroke": "Casing + Stroke",
+        "glowStroke": "Outer Glow + Stroke",
+        "fillHatch": "Fill + Hatch Overlay"
+      }
     }
   },
   "quickFilters": {

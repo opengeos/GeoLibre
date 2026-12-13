@@ -12,7 +12,7 @@ import {
   Select,
 } from "@geolibre/ui";
 import { Layers, MapPin, Play, Sparkles } from "lucide-react";
-import { useEffect, useMemo, useState, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import {
   detectEmbeddingSources,
@@ -78,11 +78,18 @@ export function EmbeddingAnalyticsDialog({ mapControllerRef }: EmbeddingAnalytic
   const [simResult, setSimResult] = useState<SimilarityWorkflowResult | null>(null);
   const [fewShotResult, setFewShotResult] = useState<FewShotBinaryWorkflowResult | null>(null);
   const [multiResult, setMultiResult] = useState<MultiClassWorkflowResult | null>(null);
+  const wasOpenRef = useRef(false);
 
+  // Clear transient notices only when the dialog transitions from closed to open,
+  // not when adding a result layer changes the store's layer array.
   useEffect(() => {
+    const justOpened = open && !wasOpenRef.current;
+    wasOpenRef.current = open;
     if (!open) return;
-    setError(null);
-    setStatusNotice(null);
+    if (justOpened) {
+      setError(null);
+      setStatusNotice(null);
+    }
     if (vectorLayers.length > 0) {
       setLayerId((prev) => (vectorLayers.some((l) => l.id === prev) ? prev : vectorLayers[0].id));
     }
@@ -105,13 +112,10 @@ export function EmbeddingAnalyticsDialog({ mapControllerRef }: EmbeddingAnalytic
     setLabelField((prev) =>
       detected.labelFields.includes(prev) ? prev : (detected.labelFields[0] ?? ""),
     );
-    setQueryIdx(0);
-    setPositiveSet(new Set(features.length > 0 ? [0] : []));
-    setNegativeSet(new Set(features.length > 1 ? [1] : []));
     setSimResult(null);
     setFewShotResult(null);
     setMultiResult(null);
-  }, [activeLayer?.id, detected, features.length]);
+  }, [activeLayer?.id, detected]);
 
   const embeddingSource: EmbeddingSourceSpec | null = useMemo(() => {
     if (sourceKind === "array-field" && arrayField) {
@@ -127,6 +131,31 @@ export function EmbeddingAnalyticsDialog({ mapControllerRef }: EmbeddingAnalytic
     () => (embeddingSource ? extractFeatureEmbeddings(features, embeddingSource) : []),
     [features, embeddingSource],
   );
+
+  // Keep queryIdx and initial few-shot training samples aligned with actual valid
+  // candidate feature indices (avoiding stale index 0 when feature 0 lacks embeddings).
+  useEffect(() => {
+    const validIndices = new Set(
+      candidates
+        .map((c) => c.metadata?.featureIndex)
+        .filter((idx): idx is number => typeof idx === "number"),
+    );
+    const firstValid = candidates[0]?.metadata?.featureIndex ?? 0;
+    const secondValid = candidates[1]?.metadata?.featureIndex;
+    setQueryIdx((prev) => (validIndices.has(prev) ? prev : firstValid));
+    setPositiveSet((prev) => {
+      const kept = new Set([...prev].filter((idx) => validIndices.has(idx)));
+      if (kept.size === 0 && candidates.length > 0) kept.add(firstValid);
+      return kept;
+    });
+    setNegativeSet((prev) => {
+      const kept = new Set([...prev].filter((idx) => validIndices.has(idx)));
+      if (kept.size === 0 && secondValid !== undefined && secondValid !== firstValid) {
+        kept.add(secondValid);
+      }
+      return kept;
+    });
+  }, [candidates]);
 
   const toggleSample = (idx: number, bucket: "pos" | "neg") => {
     if (bucket === "pos") {

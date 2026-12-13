@@ -141,10 +141,53 @@ export function computeApproximateCellAreaSqm(
   return Math.max(1, cellW * cellH);
 }
 
+const MAX_RASTERIZE_CELL_CHECKS = 2_000_000;
+
+function pointInRing(x: number, y: number, ring: readonly Position[]): boolean {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const xi = ring[i][0];
+    const yi = ring[i][1];
+    const xj = ring[j][0];
+    const yj = ring[j][1];
+    const intersects = yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi + 1e-15) + xi;
+    if (intersects) inside = !inside;
+  }
+  return inside;
+}
+
+function pointInPolygonRings(
+  x: number,
+  y: number,
+  rings: readonly (readonly Position[])[],
+): boolean {
+  if (rings.length === 0 || !pointInRing(x, y, rings[0])) return false;
+  for (let h = 1; h < rings.length; h++) {
+    if (pointInRing(x, y, rings[h])) return false;
+  }
+  return true;
+}
+
+function cellCenterInGeometry(x: number, y: number, geometry: Geometry | null): boolean {
+  if (!geometry) return false;
+  switch (geometry.type) {
+    case "Polygon":
+      return pointInPolygonRings(x, y, geometry.coordinates);
+    case "MultiPolygon":
+      return geometry.coordinates.some((poly) => pointInPolygonRings(x, y, poly));
+    case "GeometryCollection":
+      return geometry.geometries.some((g) => cellCenterInGeometry(x, y, g));
+    default:
+      return true;
+  }
+}
+
 /**
  * Rasterize a feature array's numeric attribute onto a regular `width x height`
- * grid over `bounds`. Features cover the grid cells spanned by their bounding
- * box (averaging overlapping continuous values or keeping discrete class ids).
+ * grid over `bounds`. For `Polygon` and `MultiPolygon` features, grid cells are
+ * tested by cell-center point-in-polygon (respecting holes) so adjacent
+ * non-rectangular shapes do not bleed across their bounding boxes; tiny polygons
+ * that fall strictly between cell centers still populate their centroid cell.
  */
 export function rasterizeFeatureFieldToGrid(
   features: ReadonlyArray<Feature<Geometry | null>>,
@@ -161,7 +204,25 @@ export function rasterizeFeatureFieldToGrid(
   const [west, south, east, north] = bounds;
   const spanX = Math.max(1e-9, east - west);
   const spanY = Math.max(1e-9, north - south);
+  const cellW = spanX / width;
+  const cellH = spanY / height;
 
+  const writeCell = (idx: number, val: number): void => {
+    if (mode === "continuous" && counts) {
+      if (counts[idx] === 0) {
+        grid[idx] = val;
+        counts[idx] = 1;
+      } else {
+        const c = counts[idx] + 1;
+        grid[idx] = grid[idx] + (val - grid[idx]) / c;
+        counts[idx] = c;
+      }
+    } else {
+      grid[idx] = val;
+    }
+  };
+
+  let cellChecks = 0;
   for (const feature of features) {
     const raw = feature.properties?.[field];
     const value = typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw) : NaN;
@@ -176,22 +237,29 @@ export function rasterizeFeatureFieldToGrid(
     const maxRow = Math.max(0, Math.min(height - 1, Math.floor(((north - b[1]) / spanY) * height)));
 
     const val = mode === "discrete" ? Math.round(value) : value;
+    const isPolygonal =
+      feature.geometry?.type === "Polygon" || feature.geometry?.type === "MultiPolygon";
+
+    let matchedAny = false;
     for (let row = minRow; row <= maxRow; row++) {
+      const cellLat = north - (row + 0.5) * cellH;
       for (let col = minCol; col <= maxCol; col++) {
-        const idx = row * width + col;
-        if (mode === "continuous" && counts) {
-          if (counts[idx] === 0) {
-            grid[idx] = val;
-            counts[idx] = 1;
-          } else {
-            const c = counts[idx] + 1;
-            grid[idx] = grid[idx] + (val - grid[idx]) / c;
-            counts[idx] = c;
-          }
-        } else {
-          grid[idx] = val;
+        cellChecks += 1;
+        if (cellChecks > MAX_RASTERIZE_CELL_CHECKS) return grid;
+        if (isPolygonal) {
+          const cellLng = west + (col + 0.5) * cellW;
+          if (!cellCenterInGeometry(cellLng, cellLat, feature.geometry)) continue;
         }
+        matchedAny = true;
+        writeCell(row * width + col, val);
       }
+    }
+
+    // Fallback for sub-cell polygons smaller than one grid pixel: stamp bbox center cell.
+    if (isPolygonal && !matchedAny) {
+      const midCol = Math.floor((minCol + maxCol) / 2);
+      const midRow = Math.floor((minRow + maxRow) / 2);
+      writeCell(midRow * width + midCol, val);
     }
   }
   return grid;
