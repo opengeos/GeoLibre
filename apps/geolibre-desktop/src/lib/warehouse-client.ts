@@ -521,7 +521,15 @@ export function createHttpWarehouseTransport(
           : `Warehouse query failed (HTTP ${response.status}).`,
       );
     }
-    const payload: unknown = await response.json();
+    // A gateway can answer 200 with a page that is not JSON and echo the
+    // credential in it. JSON.parse quotes part of the body in its error, so
+    // that error is replaced with one that quotes nothing.
+    let payload: unknown;
+    try {
+      payload = JSON.parse(await response.text());
+    } catch {
+      throw new Error("Warehouse query failed: the gateway's response is not valid JSON.");
+    }
     return parseWarehouseResponseRows(payload);
   };
 }
@@ -699,113 +707,224 @@ const KNOWN_AUTH_SCHEME_RE = /^(?:Basic|Bearer|Digest|DPoP|Negotiate|NTLM|Token|
 
 /**
  * Every form of the credential a request sent that an error body may echo,
- * longest first. A gateway can echo it anywhere, under any JSON key or with no
- * header name or scheme in front of it, so the patterns in
- * sanitizeWarehouseErrorMessage cannot be relied on to find it. A token typed
- * with a space in it is sent as typed. After a known scheme ("Token …",
- * "ApiKey …") only the rest is secret; any other first word may be part of the
- * secret, so the whole token is a form as well. Each secret is also written the
- * way JSON writes it, with quotes, backslashes and control characters escaped
- * (JSON bodies are re-serialized before they are searched), and percent-encoded,
- * as a redirect URL or a form body carries it.
+ * as regular expression sources, longest first. A gateway can echo it
+ * anywhere, under any JSON key or with no header name or scheme in front of
+ * it, so the patterns in sanitizeWarehouseErrorMessage cannot be relied on to
+ * find it. A token typed with a space in it is sent as typed. After a known
+ * scheme ("Token …", "ApiKey …") only the rest is secret; any other first word
+ * may be part of the secret, so the whole token is a form as well. Each secret
+ * is also written the way JSON writes it, with quotes, backslashes and control
+ * characters escaped (JSON bodies are re-serialized before they are searched),
+ * and percent-encoded, as a redirect URL or a form body carries it, with the
+ * hex digits of each escape in either case.
+ *
+ * Out of scope: an echo the gateway re-cases, HTML-escapes, or writes with
+ * `\uXXXX` escapes in a body that is not JSON. Those are not the credential as
+ * sent, and matching them loosely would redact unrelated text.
  *
  * There is no minimum length: a one-character test token is replaced wherever
  * that character appears, which garbles the message but cannot leak the token.
  */
-function sentCredentialForms(token: string | undefined): string[] {
+function sentCredentialPatterns(token: string | undefined): string[] {
   const sent = token?.trim();
   if (!sent) return [];
   const credential = sent.replace(/^\S+\s+(?=\S)/, "");
   const firstWord = sent.slice(0, sent.length - credential.length).trim();
   const secrets =
     firstWord && !KNOWN_AUTH_SCHEME_RE.test(firstWord) ? [sent, credential] : [credential];
-  const forms = new Set(
-    secrets.flatMap((secret) => [
-      secret,
-      JSON.stringify(secret).slice(1, -1),
-      ...percentEncodings(secret),
-    ]),
-  );
-  return [...forms].sort((a, b) => b.length - a.length);
+  const literal = new Set<string>();
+  const encoded = new Set<string>();
+  for (const secret of secrets) {
+    literal.add(secret);
+    literal.add(JSON.stringify(secret).slice(1, -1));
+    for (const form of percentEncodings(secret)) encoded.add(form);
+  }
+  const forms = [
+    ...[...literal].map((form) => ({ length: form.length, source: escapeRegExp(form) })),
+    ...[...encoded].map((form) => ({
+      length: form.length,
+      source: escapeRegExp(form).replace(
+        /%([0-9A-F])([0-9A-F])/g,
+        (_escape, high: string, low: string) => `%${hexDigitClass(high)}${hexDigitClass(low)}`,
+      ),
+    })),
+  ];
+  return forms.sort((a, b) => b.length - a.length).map((form) => form.source);
 }
 
 /**
- * A secret as encodeURIComponent writes it, and as a form body does, with `+`
- * for a space. None for a string that encodeURIComponent throws on, one with a
- * lone surrogate in it.
+ * A secret as encodeURIComponent writes it, with `+` for a space as some form
+ * bodies do, and as URLSearchParams writes it (which also escapes `!'()~`).
+ * None for a string that encodeURIComponent throws on, one with a lone
+ * surrogate in it.
  */
 function percentEncodings(secret: string): string[] {
   try {
     const encoded = encodeURIComponent(secret);
-    return [encoded, encoded.replace(/%20/g, "+")];
+    const form = new URLSearchParams([["k", secret]]).toString().slice(2);
+    return [encoded, encoded.replace(/%20/g, "+"), form];
   } catch {
     return [];
   }
 }
 
-/** A marker the redaction leaves, captured so `split` keeps it. */
-const REDACTION_MARKER_RE = /(\[redacted(?:-jwt)?\])/;
+/** Escape a string for use as a literal in a regular expression. */
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\/-]/g, "\\$&");
+}
+
+/** A character class matching a hex digit in either case. */
+function hexDigitClass(digit: string): string {
+  const lower = digit.toLowerCase();
+  return lower === digit ? digit : `[${digit}${lower}]`;
+}
+
+/**
+ * Mark every character of `text` that belongs to an occurrence of one of the
+ * credential patterns. Occurrences may overlap ("aa" in "aaa"), so the search
+ * resumes one character after the start of each match.
+ */
+function credentialMask(text: string, patterns: readonly string[]): boolean[] {
+  const mask = new Array<boolean>(text.length).fill(false);
+  if (!patterns.length) return mask;
+  const re = new RegExp(patterns.join("|"), "g");
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(text)) !== null) {
+    if (!match[0]) {
+      re.lastIndex = match.index + 1;
+      continue;
+    }
+    mask.fill(true, match.index, match.index + match[0].length);
+    re.lastIndex = match.index + 1;
+  }
+  return mask;
+}
+
+/**
+ * Text after redaction, with the index in the original text of each of its
+ * characters, or -1 for a character the redaction wrote (a marker).
+ */
+interface TrackedText {
+  readonly text: string;
+  readonly origin: readonly number[];
+}
+
+/**
+ * Apply one redaction rule to tracked text. A replacement keeps the start and
+ * the end it shares with the match (the header name in front of a marker, the
+ * quote after one), and those keep their place in the original text; what the
+ * rule wrote in between is marked as written.
+ */
+function replaceTracked(
+  tracked: TrackedText,
+  re: RegExp,
+  replacer: (match: string, ...groups: string[]) => string,
+): TrackedText {
+  let text = "";
+  const origin: number[] = [];
+  let last = 0;
+  for (const match of tracked.text.matchAll(re)) {
+    const start = match.index ?? 0;
+    const matched = match[0];
+    const end = start + matched.length;
+    const replacement = replacer(matched, ...(match.slice(1) as string[]));
+    // The shared start and end stop at the marker, so it is always written.
+    const markerStart = replacement.indexOf("[redacted");
+    const markerEnd = markerStart < 0 ? -1 : replacement.indexOf("]", markerStart) + 1;
+    const maxPrefix = markerStart < 0 ? replacement.length : markerStart;
+    const maxSuffix = markerStart < 0 ? replacement.length : replacement.length - markerEnd;
+    let prefix = 0;
+    while (
+      prefix < matched.length &&
+      prefix < maxPrefix &&
+      matched[prefix] === replacement[prefix]
+    ) {
+      prefix += 1;
+    }
+    let suffix = 0;
+    while (
+      suffix < matched.length - prefix &&
+      suffix < Math.min(maxSuffix, replacement.length - prefix) &&
+      matched[matched.length - 1 - suffix] === replacement[replacement.length - 1 - suffix]
+    ) {
+      suffix += 1;
+    }
+    text += tracked.text.slice(last, start) + replacement;
+    origin.push(
+      ...tracked.origin.slice(last, start + prefix),
+      ...new Array<number>(replacement.length - prefix - suffix).fill(-1),
+      ...tracked.origin.slice(end - suffix, end),
+    );
+    last = end;
+  }
+  if (last === 0 && !text) return tracked;
+  text += tracked.text.slice(last);
+  origin.push(...tracked.origin.slice(last));
+  return { text, origin };
+}
 
 /**
  * Redact an error body: what sanitizeWarehouseErrorMessage finds, then every
- * form of the credential the request sent.
+ * character that belongs to a copy of the credential the request sent.
  *
- * The patterns run first, on the body as received. Replacing the credential
- * first could cut into the name a pattern keys on (a one-word token "Key"
- * inside "X-Api-Key:") and leave the value after that name in view.
- *
- * A pattern stops at a space, a hyphen or a closing quote, so it can also end
- * inside a credential that has one, which then is no longer whole to be found.
- * What is left of it against a marker, its start before one or its end after
- * one, goes as well. The markers themselves are kept whole, so a short token
- * that is part of "[redacted]" can't cut into them.
+ * The copies are found in the body as received, and the patterns run on it
+ * too, so neither can hide anything from the other: a one-word token "Key"
+ * inside "X-Api-Key:" does not stop the header rule, and a pattern that stops
+ * inside a spaced credential, or several that cut it into pieces, leave no
+ * piece of it behind. The redaction keeps track of where each character came
+ * from, so only characters of a real copy go, and the markers stay whole.
+ * A piece of the credential next to a marker is dropped; a copy with no marker
+ * next to it becomes one.
  */
 function redactErrorBody(text: string, sentToken: string | undefined): string {
-  const sanitized = sanitizeWarehouseErrorMessage(text);
-  const forms = sentCredentialForms(sentToken);
-  if (!forms.length) return sanitized;
-  const parts = sanitized
-    .split(REDACTION_MARKER_RE)
-    .map((part, i) =>
-      i % 2 ? part : forms.reduce((out, form) => out.split(form).join("[redacted]"), part),
-    )
-    .join("")
-    .split(REDACTION_MARKER_RE);
-  for (let i = 0; i < parts.length; i += 2) {
-    let part = parts[i];
-    if (i > 0) part = part.slice(credentialPieceLength(part, forms, "end"));
-    if (i < parts.length - 1) {
-      part = part.slice(0, part.length - credentialPieceLength(part, forms, "start"));
+  const tracked = sanitizeTrackedText({
+    text,
+    origin: Array.from({ length: text.length }, (_, i) => i),
+  });
+  const mask = credentialMask(text, sentCredentialPatterns(sentToken));
+  if (!mask.includes(true)) return tracked.text;
+  const { text: sanitized, origin } = tracked;
+  const isCredential = (i: number) => origin[i] >= 0 && mask[origin[i]];
+  let out = "";
+  let afterMarker = false;
+  let droppedSinceMarker = false;
+  let i = 0;
+  while (i < sanitized.length) {
+    if (isCredential(i)) {
+      let end = i;
+      while (end < sanitized.length && isCredential(end)) end += 1;
+      const beforeMarker = end < sanitized.length && origin[end] < 0;
+      if (afterMarker || beforeMarker) {
+        droppedSinceMarker = afterMarker;
+      } else {
+        out += "[redacted]";
+        afterMarker = true;
+        droppedSinceMarker = false;
+      }
+      i = end;
+      continue;
     }
-    parts[i] = part;
+    if (origin[i] < 0) {
+      let end = i;
+      while (end < sanitized.length && origin[end] < 0) end += 1;
+      const written = sanitized.slice(i, end);
+      // Two markers with only the credential between them read as one.
+      if (!(droppedSinceMarker && REDACTION_MARKER_RE.test(written))) out += written;
+      afterMarker = true;
+      droppedSinceMarker = false;
+      i = end;
+      continue;
+    }
+    out += sanitized[i];
+    afterMarker = false;
+    droppedSinceMarker = false;
+    i += 1;
   }
-  return parts.join("");
+  return out;
 }
 
-/**
- * The length of the longest piece of a form, short of the whole form, that
- * `text` begins with as the form's end, or finishes with as the form's start.
- */
-function credentialPieceLength(
-  text: string,
-  forms: readonly string[],
-  piece: "start" | "end",
-): number {
-  let longest = 0;
-  for (const form of forms) {
-    for (let length = form.length - 1; length > longest; length -= 1) {
-      const found =
-        piece === "end"
-          ? text.startsWith(form.slice(form.length - length))
-          : text.endsWith(form.slice(0, length));
-      if (found) {
-        longest = length;
-        break;
-      }
-    }
-  }
-  return longest;
-}
+/** A marker the redaction writes, and nothing else. */
+const REDACTION_MARKER_RE = /^\[redacted(?:-jwt)?\]$/;
 
 /**
  * Sanitize an HTTP error response body before truncating to 240 characters.
@@ -862,36 +981,58 @@ const BEARER_CREDENTIAL_RE = new RegExp(String.raw`\b(Bearer\s+)` + CREDENTIAL_V
  */
 export function sanitizeWarehouseErrorMessage(error: unknown): string {
   const raw = error instanceof Error ? error.message : String(error);
+  return sanitizeTrackedText({ text: raw, origin: [] }).text;
+}
+
+/**
+ * The redaction rules of sanitizeWarehouseErrorMessage, in order, applied to
+ * tracked text so redactErrorBody can tell which characters came from where.
+ */
+function sanitizeTrackedText(input: TrackedText): TrackedText {
+  // Plain sanitizing has no use for the origins; give each character -2 (not a
+  // marker, not in the original) so the bookkeeping stays aligned.
+  let tracked: TrackedText =
+    input.origin.length === input.text.length
+      ? input
+      : { text: input.text, origin: new Array<number>(input.text.length).fill(-2) };
+  for (const [re, replacer] of SANITIZE_RULES) tracked = replaceTracked(tracked, re, replacer);
+  return tracked;
+}
+
+/** Keep group 1, then write a marker. */
+const keepFirstGroup = (_match: string, kept: string) => `${kept}[redacted]`;
+
+const SANITIZE_RULES: ReadonlyArray<
+  readonly [RegExp, (match: string, ...groups: string[]) => string]
+> = [
   // The transport sends a token that contains a space as typed, so an echoed
   // Authorization header can carry any scheme ("Token", "ApiKey"), or none. A
   // known scheme stays and the word after it is redacted. Any other first word
   // made of letters could be the credential itself, or an unknown scheme with
   // the credential after it, so it is redacted together with the next word.
-  return raw
-    .replace(AUTHORIZATION_HEADER_RE, (_match, header: string, scheme?: string) =>
+  [
+    AUTHORIZATION_HEADER_RE,
+    (_match, header: string, scheme?: string) =>
       scheme && KNOWN_AUTH_SCHEME_RE.test(scheme.trim())
         ? `${header}${scheme}[redacted]`
         : `${header}[redacted]`,
-    )
-    .replace(
-      /\b((?:X-Api-Key|Api-Key|X-Auth-Token|Cookie|Set-Cookie)\s*:\s*)[^\r\n]+/gi,
-      "$1[redacted]",
-    )
-    .replace(BEARER_CREDENTIAL_RE, "$1[redacted]")
-    .replace(
-      /\b([Bb][Aa][Ss][Ii][Cc]\s+)(?=[A-Za-z0-9+/=]*(?:[0-9+/=]|[a-z][A-Z]))[A-Za-z0-9+/=]+/g,
-      "$1[redacted]",
-    )
-    .replace(
-      /("(?:access_?token|refresh_?token|id_?token|token|api_?key|apikey|x-?api-?key|password|passwd|secret|client_?secret|private_?key|authorization)"\s*:\s*")(?:\\.|[^"\\])*(?:"|$)/gi,
-      '$1[redacted]"',
-    )
-    .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{6,}\b/g, "[redacted-jwt]")
-    .replace(
-      /([?&](?:access_token|token|api_key|apikey|auth|authorization|password|secret|key|x-amz-signature|sig)=)[^&\s]+/gi,
-      "$1[redacted]",
-    );
-}
+  ],
+  [/\b((?:X-Api-Key|Api-Key|X-Auth-Token|Cookie|Set-Cookie)\s*:\s*)[^\r\n]+/gi, keepFirstGroup],
+  [BEARER_CREDENTIAL_RE, keepFirstGroup],
+  [
+    /\b([Bb][Aa][Ss][Ii][Cc]\s+)(?=[A-Za-z0-9+/=]*(?:[0-9+/=]|[a-z][A-Z]))[A-Za-z0-9+/=]+/g,
+    keepFirstGroup,
+  ],
+  [
+    /("(?:access_?token|refresh_?token|id_?token|token|api_?key|apikey|x-?api-?key|password|passwd|secret|client_?secret|private_?key|authorization)"\s*:\s*")(?:\\.|[^"\\])*(?:"|$)/gi,
+    (_match, kept: string) => `${kept}[redacted]"`,
+  ],
+  [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{6,}\b/g, () => "[redacted-jwt]"],
+  [
+    /([?&](?:access_token|token|api_key|apikey|auth|authorization|password|secret|key|x-amz-signature|sig)=)[^&\s]+/gi,
+    keepFirstGroup,
+  ],
+];
 
 /** Produce updated warehouse layer metadata after a failed pushdown refresh. */
 export function buildWarehouseErrorMetadata(

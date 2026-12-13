@@ -375,6 +375,36 @@ describe("warehouse-client", () => {
       await failedRequestError("ApiKey open sesame", () => "Rejected form: user=me&k=open+sesame"),
       "Warehouse query failed (HTTP 401): Rejected form: user=me&k=[redacted]",
     );
+    // Percent escapes with lowercase or mixed-case hex digits.
+    assert.equal(
+      await failedRequestError(
+        encodable,
+        () => "Retry at https://gateway.example.com/login?next=sk_live%2fabc%2BXYZ%3d",
+      ),
+      "Warehouse query failed (HTTP 401): Retry at https://gateway.example.com/login?next=[redacted]",
+    );
+    // URLSearchParams also escapes !'()~, which encodeURIComponent leaves.
+    const formSecret = "sk_live!abc~XYZ'()";
+    assert.equal(
+      await failedRequestError(
+        formSecret,
+        () => `Rejected form: ${new URLSearchParams([["k", formSecret]]).toString()}`,
+      ),
+      "Warehouse query failed (HTTP 401): Rejected form: k=[redacted]",
+    );
+    // Several patterns that cut one credential into pieces leave no piece of
+    // it between their markers.
+    const pieces = await failedRequestError(
+      "Token pre?token=one&nonce=secret-middle&token=two&tail=end",
+      (sent) => `Rejected ${sent}`,
+    );
+    assert.equal(pieces, "Warehouse query failed (HTTP 401): Rejected Token [redacted]");
+    // Only characters of a real copy of the credential go: text next to a
+    // marker that merely looks like a piece of the token stays.
+    assert.equal(
+      await failedRequestError("Token hello world", () => "Rejected Bearer abc world peace"),
+      "Warehouse query failed (HTTP 401): Rejected Bearer [redacted] world peace",
+    );
     // The patterns run before the sent credential is replaced. Replaced first,
     // a one-word token inside a header name would hide the value after it.
     assert.equal(
@@ -455,6 +485,41 @@ describe("warehouse-client", () => {
     assert.equal(
       sanitizeWarehouseErrorMessage('HTTP 401: Authorization: Token ab"c1 rejected'),
       "HTTP 401: Authorization: Token [redacted] rejected",
+    );
+  });
+
+  it("does not quote a non-JSON success body in the parse error", async () => {
+    const secret = "sk_live_abc123XYZ";
+    const transport = createHttpWarehouseTransport({
+      bearerToken: secret,
+      fetchImpl: (async () =>
+        new Response(`${secret} is not a valid session`, {
+          status: 200,
+          headers: { "Content-Type": "text/html" },
+        })) as unknown as typeof fetch,
+    });
+    await assert.rejects(
+      transport(
+        {
+          dialect: "snowflake",
+          sql: "SELECT 1",
+          mode: "features",
+          bbox: { west: 0, south: 0, east: 1, north: 1 },
+          limit: 10,
+        },
+        {
+          dialect: "snowflake",
+          table: "db.sch.tbl",
+          geometryColumn: "geom",
+          endpointUrl: "https://gateway.example.com/query",
+        },
+      ),
+      (err: unknown) => {
+        const message = sanitizeWarehouseErrorMessage(err);
+        assert.equal(message.includes("sk_live"), false);
+        assert.match(message, /not valid JSON/);
+        return true;
+      },
     );
   });
 
