@@ -19,6 +19,11 @@ test("Reverse Geocode results remain readable in both themes", async ({ page }) 
   );
 
   await waitForMap(page, "/?theme=dark");
+  // The empty-map launcher card covers the bottom-center of the canvas, where
+  // the second lookup below clicks, so close it before entering the mode.
+  const launcher = page.getByTestId("empty-canvas-launcher");
+  await launcher.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(launcher).toBeHidden();
   await page.getByRole("button", { name: "Controls", exact: true }).click();
   await page.getByRole("menuitem", { name: "Reverse geocode", exact: true }).click();
   await page.getByRole("button", { name: "Continue", exact: true }).click();

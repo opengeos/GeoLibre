@@ -521,9 +521,10 @@ export function vectorColorExpression(style: LayerStyle, fallbackColor: string):
  * invalid colors dropped, sorted ascending, and de-duplicated. MapLibre rejects
  * a `step` expression whose inputs are not strictly ascending, and stops reach
  * here from hand-edited projects and style imports as well as the Style panel,
- * so repeats are dropped rather than trusted away.
+ * so repeats are dropped rather than trusted away. Exported so the GeoArrow
+ * deck.gl path in `@geolibre/map` draws the same classes as this `step`.
  */
-function graduatedStops(style: LayerStyle): { color: string; value: number }[] {
+export function graduatedStops(style: LayerStyle): { color: string; value: number }[] {
   const sorted = styleValue(style, "vectorStyleStops")
     .map((stop) => ({
       color: stop.color,
