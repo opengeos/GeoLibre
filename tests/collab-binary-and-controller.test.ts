@@ -254,7 +254,9 @@ describe("crdt-bin-v1 binary WebSocket codec", () => {
     const viewSlice = padded.subarray(5, 5 + chunkedClient.byteLength);
     const decodedChunked = decodeBinaryClientFrame(viewSlice);
     if (!decodedChunked.ok || decodedChunked.frame.type !== "doc-update") {
-      assert.fail(`Expected chunked client doc-update frame, got ${JSON.stringify(decodedChunked)}`);
+      assert.fail(
+        `Expected chunked client doc-update frame, got ${JSON.stringify(decodedChunked)}`,
+      );
     }
     assert.deepEqual(decodedChunked.frame.chunk, { id: "chunk-42", index: 1, count: 3 });
     assert.deepEqual(decodedChunked.frame.update, payload);

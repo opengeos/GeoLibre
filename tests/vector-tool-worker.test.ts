@@ -1307,22 +1307,30 @@ describe("runAlgorithmInBackground streaming worker progress", () => {
     // Throwing on `complete` rejects cleanly rather than hanging.
     await assert.rejects(
       () =>
-        runAlgorithmInBackground(getVectorTool("centroids")!, recordingContext({ layer: "polys" }).ctx, {
-          onProgress: (p) => {
-            if (p.phase === "complete") throw new Error("complete callback boom");
+        runAlgorithmInBackground(
+          getVectorTool("centroids")!,
+          recordingContext({ layer: "polys" }).ctx,
+          {
+            onProgress: (p) => {
+              if (p.phase === "complete") throw new Error("complete callback boom");
+            },
           },
-        }),
+        ),
       /complete callback boom/,
     );
 
     // Throwing on `transfer-in` rejects instead of falling back inline.
     await assert.rejects(
       () =>
-        runAlgorithmInBackground(getVectorTool("centroids")!, recordingContext({ layer: "polys" }).ctx, {
-          onProgress: (p) => {
-            if (p.phase === "transfer-in") throw new Error("transfer-in boom");
+        runAlgorithmInBackground(
+          getVectorTool("centroids")!,
+          recordingContext({ layer: "polys" }).ctx,
+          {
+            onProgress: (p) => {
+              if (p.phase === "transfer-in") throw new Error("transfer-in boom");
+            },
           },
-        }),
+        ),
       /transfer-in boom/,
     );
 
