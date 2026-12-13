@@ -27,7 +27,11 @@ import {
 } from "../packages/collab-core/src/index";
 import * as crdt from "../packages/collab-core/src/crdt";
 import { ProjectDoc, UpdateAssembler, Y, deepEqual } from "../packages/collab-core/src/crdt";
-import { docUpdateMessages, type DocCheckpoint, type DocStorage } from "../packages/collab-core/src/crdt-relay";
+import {
+  docUpdateMessages,
+  type DocCheckpoint,
+  type DocStorage,
+} from "../packages/collab-core/src/crdt-relay";
 import { CollabDocSync } from "../apps/geolibre-desktop/src/lib/collab-doc-sync";
 import { CollabConnection } from "../apps/geolibre-desktop/src/lib/collab-client";
 import type { GeoLibreProject } from "@geolibre/core";
@@ -41,13 +45,15 @@ interface FakePeer {
   closed?: { code?: number; reason?: string };
 }
 
-function createHarness(options: {
-  mode?: "co-edit" | "view-only";
-  hostToken?: string;
-  maxSnapshotBytes?: number;
-  maxDocBytes?: number;
-  maxPreJoinFrameBytes?: number;
-} = {}) {
+function createHarness(
+  options: {
+    mode?: "co-edit" | "view-only";
+    hostToken?: string;
+    maxSnapshotBytes?: number;
+    maxDocBytes?: number;
+    maxPreJoinFrameBytes?: number;
+  } = {},
+) {
   const meta: CollabSessionMetadata = {
     sessionId: "TEST1234",
     hostToken: options.hostToken ?? "host-secret",
@@ -531,10 +537,7 @@ describe("CollabSessionController parity & binary/JSON interop", () => {
     );
 
     // Non-binary peer sending binary frame gets rejected
-    await controller.handleBinaryMessage(
-      legacyGuest,
-      encodeClientBinaryDocSync(new Uint8Array(0)),
-    );
+    await controller.handleBinaryMessage(legacyGuest, encodeClientBinaryDocSync(new Uint8Array(0)));
     const legacyErr = legacyGuest.textOut.at(-1);
     assert.equal(legacyErr?.type, "error");
     assert.equal(legacyErr?.type === "error" && legacyErr.code, "bad-message");
@@ -668,7 +671,9 @@ describe("CollabSessionController parity & binary/JSON interop", () => {
     const delRes = await controller.handleDeleteLog("Bearer host-secret");
     assert.equal(delRes.status, 204);
     const clearedLog = await controller.handleGetLog("Bearer host-secret");
-    assert.ok("json" in clearedLog && Array.isArray(clearedLog.json) && clearedLog.json.length === 0);
+    assert.ok(
+      "json" in clearedLog && Array.isArray(clearedLog.json) && clearedLog.json.length === 0,
+    );
   });
 
   it("wires CollabDocSync and CollabConnection cleanly for crdt-bin-v1 with automatic JSON fallback", async () => {
@@ -707,7 +712,11 @@ describe("CollabSessionController parity & binary/JSON interop", () => {
       }
     };
 
-    const seed = { version: 1, projectName: "Binary Client Seed", layers: [] } as unknown as GeoLibreProject;
+    const seed = {
+      version: 1,
+      projectName: "Binary Client Seed",
+      layers: [],
+    } as unknown as GeoLibreProject;
 
     const syncA = new CollabDocSync(crdt, {
       send: () => false,
@@ -756,7 +765,10 @@ describe("CollabSessionController parity & binary/JSON interop", () => {
     await drain();
 
     assert.equal(appliedB.length >= 1, true);
-    assert.equal((appliedB.at(-1) as unknown as { projectName: string }).projectName, "Binary Client Seed");
+    assert.equal(
+      (appliedB.at(-1) as unknown as { projectName: string }).projectName,
+      "Binary Client Seed",
+    );
 
     syncA.destroy();
     syncB.destroy();
@@ -797,7 +809,9 @@ describe("CollabSessionController parity & binary/JSON interop", () => {
     assert.equal(conn.sendBinary(outFrame), true);
     assert.deepEqual(sentPayloads[0], outFrame);
     const inFrame = encodeServerBinaryDocSynced(new Uint8Array([3, 4]), 5);
-    msgCb?.({ data: inFrame.buffer.slice(inFrame.byteOffset, inFrame.byteOffset + inFrame.byteLength) });
+    msgCb?.({
+      data: inFrame.buffer.slice(inFrame.byteOffset, inFrame.byteOffset + inFrame.byteLength),
+    });
     assert.equal(receivedBinary.length, 1);
     assert.deepEqual(receivedBinary[0], inFrame);
     conn.close();

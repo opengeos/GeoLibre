@@ -1185,10 +1185,9 @@ describe("runAlgorithmInBackground streaming worker progress", () => {
       "pts-progress",
       Array.from({ length: 12 }, (_, i) => point(i * 0.1, i * 0.1, { idx: i })),
     );
-    const { ctx } = recordingContext(
-      { layer: "pts-progress", distance: 1, units: "kilometers" },
-      [sample],
-    );
+    const { ctx } = recordingContext({ layer: "pts-progress", distance: 1, units: "kilometers" }, [
+      sample,
+    ]);
     await runAlgorithmInBackground(getVectorTool("buffer")!, ctx, {
       onProgress: (p) => events.push(p),
     });
@@ -1216,7 +1215,9 @@ describe("runAlgorithmInBackground streaming worker progress", () => {
     const count = VECTOR_TOOL_CHUNK_FEATURES + 25;
     const big = layer(
       "big-progress",
-      Array.from({ length: count }, (_, i) => point((i % 100) * 0.01, Math.floor(i / 100) * 0.01, { i })),
+      Array.from({ length: count }, (_, i) =>
+        point((i % 100) * 0.01, Math.floor(i / 100) * 0.01, { i }),
+      ),
     );
     const events: VectorToolProgress[] = [];
     const { ctx } = recordingContext({ layer: "big-progress" }, [big]);
@@ -1251,7 +1252,10 @@ describe("runAlgorithmInBackground streaming worker progress", () => {
     await arrived;
     // Progress arrived live even though `done` has not been delivered yet!
     assert.ok(events.some((e) => e.phase === "running"));
-    assert.equal(events.some((e) => e.phase === "complete"), false);
+    assert.equal(
+      events.some((e) => e.phase === "complete"),
+      false,
+    );
     const countBeforeAbort = events.length;
     controller.abort();
     await assert.rejects(run, { name: "AbortError" });
@@ -1263,7 +1267,12 @@ describe("runAlgorithmInBackground streaming worker progress", () => {
     // Inline fallback when Workers are unavailable
     delete (globalThis as { Worker?: typeof Worker }).Worker;
     const inlineEvents: VectorToolProgress[] = [];
-    const { ctx } = recordingContext({ layer: "pts", overlay: "polys", predicate: "within", how: "left" });
+    const { ctx } = recordingContext({
+      layer: "pts",
+      overlay: "polys",
+      predicate: "within",
+      how: "left",
+    });
     await runAlgorithmInBackground(getVectorTool("spatial-join")!, ctx, {
       onProgress: (p) => inlineEvents.push(p),
     });
@@ -1284,7 +1293,10 @@ describe("runAlgorithmInBackground streaming worker progress", () => {
 
     // Without onProgress, `reportProgress` is omitted from the worker run request
     toWorker = [];
-    await runAlgorithmInBackground(getVectorTool("centroids")!, recordingContext({ layer: "polys" }).ctx);
+    await runAlgorithmInBackground(
+      getVectorTool("centroids")!,
+      recordingContext({ layer: "polys" }).ctx,
+    );
     const runReq = toWorker.find((m) => m.type === "run");
     assert.ok(runReq && runReq.type === "run");
     assert.equal("reportProgress" in runReq, false);

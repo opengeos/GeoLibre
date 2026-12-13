@@ -16,12 +16,7 @@ import {
   encodeServerBinaryDocUpdate,
   serverBinaryDocUpdateFrames,
 } from "./crdt-binary";
-import {
-  docUpdateMessages,
-  MAX_DOC_BYTES,
-  RelayDoc,
-  type DocStorage,
-} from "./crdt-relay";
+import { docUpdateMessages, MAX_DOC_BYTES, RelayDoc, type DocStorage } from "./crdt-relay";
 import {
   appendBoundedChatHistory,
   applyCommentMutation,
@@ -96,11 +91,7 @@ export interface CollabSessionStorage {
   saveSessionConfig(requireIdentity: boolean, updatedAt: number): MaybePromise<void>;
   saveLayerLocks(lockedLayerIds: string[], updatedAt: number): MaybePromise<void>;
   loadChat(): MaybePromise<CollabChatMessage[]>;
-  saveChat(
-    history: CollabChatMessage[],
-    serialized: string,
-    updatedAt: number,
-  ): MaybePromise<void>;
+  saveChat(history: CollabChatMessage[], serialized: string, updatedAt: number): MaybePromise<void>;
   saveCreatedAt?(createdAt: number): MaybePromise<void>;
   getInvites(): CollabInvite[];
   saveInvite(invite: CollabInvite): void;
@@ -265,9 +256,7 @@ export class CollabSessionController<TPeer> {
       }
       const upperBoundBytes = raw.length * 3;
       checkedBytes =
-        upperBoundBytes <= maxBytes
-          ? upperBoundBytes
-          : (exactByteLength = utf8ByteLength(raw));
+        upperBoundBytes <= maxBytes ? upperBoundBytes : (exactByteLength = utf8ByteLength(raw));
     }
 
     const parsedFrame = this.engine.parseIncomingFrame(raw, checkedBytes, joined);
@@ -578,9 +567,7 @@ export class CollabSessionController<TPeer> {
     }
     const effectiveUpdatedAt = meta.updatedAt ?? effectiveCreatedAt;
     const activeParticipants = this.attachedPeers().map((entry) => entry.participant);
-    const expiresAt = options.resolveExpiresAt
-      ? options.resolveExpiresAt(meta)
-      : options.expiresAt;
+    const expiresAt = options.resolveExpiresAt ? options.resolveExpiresAt(meta) : options.expiresAt;
 
     return {
       status: 200,
@@ -665,8 +652,7 @@ export class CollabSessionController<TPeer> {
           origin,
           rev,
         } satisfies ServerMessage);
-        snapshotPayload =
-          utf8ByteLength(payload) > this.engine.maxSnapshotBytes ? null : payload;
+        snapshotPayload = utf8ByteLength(payload) > this.engine.maxSnapshotBytes ? null : payload;
       }
       if (snapshotPayload) {
         this.peers.sendText(peer, snapshotPayload);
@@ -864,12 +850,7 @@ export class CollabSessionController<TPeer> {
       for (const frame of frames) {
         this.peers.sendBinary(
           peer,
-          encodeServerBinaryDocUpdate(
-            frame.update,
-            RELAY_SNAPSHOT_ORIGIN,
-            this.rev,
-            frame.chunk,
-          ),
+          encodeServerBinaryDocUpdate(frame.update, RELAY_SNAPSHOT_ORIGIN, this.rev, frame.chunk),
         );
       }
       this.peers.sendBinary(

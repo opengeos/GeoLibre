@@ -1,10 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import type {
-  CollabInvite,
-  CollaborationMode,
-  ServerMessage,
-  SessionLogEntry,
-} from "./protocol";
+import type { CollabInvite, CollaborationMode, ServerMessage, SessionLogEntry } from "./protocol";
 import {
   appendBoundedSessionLog,
   CollabSessionController,
