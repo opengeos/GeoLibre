@@ -307,9 +307,12 @@ def _read_feature_collection(
         if loaded.get("type") == "FeatureCollection":
             raw_features = loaded.get("features")
             if not isinstance(raw_features, list) or not all(
-                isinstance(feat, dict) for feat in raw_features
+                isinstance(feat, dict) and feat.get("type") == "Feature" for feat in raw_features
             ):
-                raise ValueError("GeoJSON FeatureCollection 'features' must be a list of objects.")
+                raise ValueError(
+                    "GeoJSON FeatureCollection 'features' must be a list of "
+                    "GeoJSON Feature objects."
+                )
             return loaded
         if loaded.get("type") == "Feature":
             return {"type": "FeatureCollection", "features": [loaded]}
