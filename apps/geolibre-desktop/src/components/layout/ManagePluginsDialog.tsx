@@ -170,6 +170,9 @@ export function ManagePluginsDialog({
     void refreshWebPlugins();
   }, [open, refreshWebPlugins]);
 
+  const tRef = useRef(t);
+  tRef.current = t;
+
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
@@ -200,7 +203,7 @@ export function ManagePluginsDialog({
             ? "Plugin registry request timed out. Check your connection and try again."
             : error instanceof Error
               ? error.message
-              : t("managePlugins.errorLoadRegistry"),
+              : tRef.current("managePlugins.errorLoadRegistry"),
         });
       });
     return () => {
@@ -209,7 +212,7 @@ export function ManagePluginsDialog({
       // leave it running to completion on a slow connection.
       abortController.abort();
     };
-  }, [open, reloadToken, policyRegistryUrl, t]);
+  }, [open, reloadToken, policyRegistryUrl]);
 
   // Re-render when the plugin manager changes so installed/version state stays
   // live as plugins register, unregister, or upgrade. The version drives the
@@ -220,12 +223,12 @@ export function ManagePluginsDialog({
     getPluginManagerVersion,
   );
   const loadedVersions = useMemo(() => {
-    void managerVersion;
     const versions = new Map<string, string>();
     for (const plugin of getPluginManager().list()) {
       versions.set(plugin.id, plugin.version);
     }
     return versions;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- managerVersion invalidates this memo when the external plugin manager changes
   }, [managerVersion]);
   const externalLoadIssues = useSyncExternalStore(
     subscribeToExternalPluginLoads,

@@ -329,19 +329,50 @@ describe("CesiumControlHost", () => {
     assert.equal(host.getContainer().parentElement, null, "container must be detached from parent");
   });
 
+  interface CesiumFacadeMap {
+    getCanvas(): HTMLCanvasElement;
+    getContainer(): HTMLElement;
+    isStyleLoaded(): boolean;
+    getZoom(): number;
+    getBearing(): number;
+    getPitch(): number;
+    getCenter(): { lng: number; lat: number };
+    addSource(id: string, spec: Record<string, unknown>): void;
+    addLayer(spec: Record<string, unknown>): void;
+    getLayer(id: string): { type?: string } | undefined;
+    setPaintProperty(layerId: string, name: string, value: unknown): void;
+    getPaintProperty(layerId: string, name: string): unknown;
+    setLayoutProperty(layerId: string, name: string, value: unknown): void;
+    getLayoutProperty(layerId: string, name: string): unknown;
+    getStyle(): { layers: Array<{ id: string }> };
+    getSource(id: string): { type?: string } | undefined;
+    removeLayer(id: string): void;
+    removeSource(id: string): void;
+    on(event: string, listener: (event: unknown) => void): void;
+    getProjection(): { type: string };
+    project(lngLat: [number, number]): { x: number; y: number };
+    unproject(point: [number, number]): { lng: number; lat: number };
+    getBounds(): {
+      getWest(): number;
+      getSouth(): number;
+      getEast(): number;
+      getNorth(): number;
+    };
+  }
+
   it("provides active camera view getters on CesiumMapFacade", () => {
     const host = new CesiumControlHost(viewer as never, parent);
-    let facade: MapLibreMap | null = null;
+    let facade = null as CesiumFacadeMap | null;
     const control: IControl = {
       onAdd: (map) => {
-        facade = map;
+        facade = map as unknown as CesiumFacadeMap;
         return doc.createElement("div");
       },
       onRemove: () => {},
     };
 
     host.addControl(control);
-    const activeFacade = facade as MapLibreMap | null;
+    const activeFacade = facade;
     assert.ok(activeFacade);
     assert.equal(activeFacade.getCanvas(), viewer.canvas);
     assert.equal(activeFacade.isStyleLoaded(), true);
@@ -383,11 +414,11 @@ describe("CesiumControlHost", () => {
   });
 
   /** Mount a throwaway control just to capture the facade `onAdd` receives. */
-  function facadeOf(host: CesiumControlHost): MapLibreMap {
-    let facade: MapLibreMap | null = null;
+  function facadeOf(host: CesiumControlHost): CesiumFacadeMap {
+    let facade = null as CesiumFacadeMap | null;
     host.addControl({
       onAdd: (map) => {
-        facade = map;
+        facade = map as unknown as CesiumFacadeMap;
         return doc.createElement("div");
       },
       onRemove: () => {},
@@ -430,7 +461,15 @@ describe("CesiumControlHost", () => {
       lngLat: { lng: number; lat: number };
       originalEvent: Event;
     }> = [];
-    facade.on("click", (event) => clicks.push(event));
+    facade.on("click", (event) =>
+      clicks.push(
+        event as {
+          point: { x: number; y: number };
+          lngLat: { lng: number; lat: number };
+          originalEvent: Event;
+        },
+      ),
+    );
     const event = new doc.defaultView!.Event("click");
     Object.assign(event, { clientX: 110, clientY: 220 });
     sceneViewer.canvas.dispatchEvent(event);
@@ -507,7 +546,7 @@ describe("CesiumControlHost", () => {
     const host = new CesiumControlHost(sceneViewer as never, parent, Cesium as never);
     const facade = facadeOf(host);
     const clicks: Array<{ lngLat: { lng: number; lat: number } }> = [];
-    facade.on("click", (event) => clicks.push(event));
+    facade.on("click", (event) => clicks.push(event as { lngLat: { lng: number; lat: number } }));
     const event = new doc.defaultView!.Event("click");
     Object.assign(event, { clientX: 5, clientY: 6 });
     canvas.dispatchEvent(event);

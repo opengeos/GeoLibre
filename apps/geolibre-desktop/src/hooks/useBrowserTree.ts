@@ -101,11 +101,6 @@ export function useBrowserTree(): BrowserTreeState {
   }, []);
 
   return useMemo(() => {
-    void connectionsRevision;
-    void foldersRevision;
-    void favoritesRevision;
-    void mssqlRevision;
-    void servicesRevision;
     const services = listAllServices(readUserServices());
     const byId = new Map(services.map((entry) => [entry.id, entry]));
     // Keep both engine groups visible on supported builds, including when a
@@ -171,6 +166,7 @@ export function useBrowserTree(): BrowserTreeState {
       favoriteIds: new Set(favorites.map((fav) => fav.id)),
       libraryLayerById: (id: string) => layerLibraryById.get(id),
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- revision counters invalidate this memo when localStorage-backed browser registries change
   }, [
     recentProjects,
     layerLibrary,

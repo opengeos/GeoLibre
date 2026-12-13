@@ -332,12 +332,12 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
     setProcessingRerun(null);
   }, [open, rerun, tool, setProcessingRerun, t]);
 
-  // Probe the runtime only when the dialog opens, not on every tool switch
-  // (each probe spawns a sidecar subprocess import check).
+  // Probe the runtime only when the dialog opens or capability grants change,
+  // not on every tool switch (each probe spawns a sidecar subprocess import check).
   useEffect(() => {
     if (!open) return;
     void checkRuntime();
-  }, [open, checkRuntime]);
+  }, [open, checkRuntime, processingCap.granted, sidecarCap.granted]);
 
   // Poll the sidecar job until it settles (shared conversion job store).
   useEffect(() => {

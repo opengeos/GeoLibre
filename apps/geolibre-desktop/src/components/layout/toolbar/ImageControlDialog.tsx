@@ -23,7 +23,7 @@ import {
   Select,
 } from "@geolibre/ui";
 import { Pencil, Trash2 } from "lucide-react";
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import type { ToolbarPanels } from "../../../hooks/useToolbarPanels";
 import {
@@ -79,10 +79,14 @@ export function ImageControlDialog({ panel }: { panel: ToolbarPanels["image"] })
     [t],
   );
 
+  const loadFormRef = useRef(loadForm);
+  loadFormRef.current = loadForm;
+
   // Each time the dialog opens, start with an empty form for a new image.
+  // Read loadForm via ref so translation updates do not wipe an open draft.
   useEffect(() => {
-    if (open) loadForm(null);
-  }, [open, loadForm]);
+    if (open) loadFormRef.current(null);
+  }, [open]);
 
   const parseSize = (text: string): number | null => {
     const value = Number(text);
