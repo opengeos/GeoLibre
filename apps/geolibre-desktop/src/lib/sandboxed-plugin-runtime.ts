@@ -121,6 +121,7 @@ export type SandboxGuestMessage =
 export interface SandboxTransport {
   postMessage(message: SandboxHostMessage): void;
   onMessage(handler: (message: SandboxGuestMessage) => void): void;
+  onTerminate?(handler: () => void): void;
   terminate(): void;
 }
 
@@ -132,9 +133,12 @@ function normalizeAllowedHost(host: string): string {
   const trimmed = host.trim().toLowerCase();
   if (!trimmed) return "";
   try {
-    const normalized = new URL(`https://${trimmed}`).hostname.toLowerCase();
-    if (isPrivateHostname(normalized)) return "";
-    return normalized;
+    const parsed = new URL(`https://${trimmed}`);
+    if (parsed.username || parsed.password) return "";
+    if (parsed.pathname !== "/" || parsed.search || parsed.hash) return "";
+    const hostname = parsed.hostname.toLowerCase();
+    if (isPrivateHostname(hostname)) return "";
+    return parsed.host.toLowerCase();
   } catch {
     return "";
   }
@@ -180,13 +184,25 @@ export class PluginPermissionEnforcer {
         `Permission denied for plugin "${this.pluginId}": only HTTPS URLs are permitted in sandboxed network requests.`,
       );
     }
+    if (parsed.username || parsed.password) {
+      throw new Error(
+        `Permission denied for plugin "${this.pluginId}": embedded credentials are not permitted in sandboxed network requests.`,
+      );
+    }
     const hostname = parsed.hostname.toLowerCase();
     if (isPrivateHostname(hostname)) {
       throw new Error(
         `Permission denied for plugin "${this.pluginId}": access to private/local host "${hostname}" is blocked.`,
       );
     }
-    if (this.allowedHosts.size === 0 || !this.allowedHosts.has(hostname)) {
+    const isDefaultPort = parsed.port === "" || parsed.port === "443";
+    const hostKey = parsed.host.toLowerCase();
+    if (this.allowedHosts.size === 0 || !this.allowedHosts.has(hostKey)) {
+      if (!isDefaultPort && this.allowedHosts.has(hostname)) {
+        throw new Error(
+          `Permission denied for plugin "${this.pluginId}": non-default port "${parsed.port}" on host "${hostname}" is not explicitly permitted in manifest permissions.allowedHosts.`,
+        );
+      }
       throw new Error(
         `Permission denied for plugin "${this.pluginId}": host "${hostname}" is not in manifest permissions.allowedHosts.`,
       );
@@ -547,30 +563,68 @@ function createBrowserIframeTransport(entrySource: string): SandboxTransport {
   const iframe = document.createElement("iframe");
   iframe.setAttribute("sandbox", "allow-scripts");
   iframe.style.display = "none";
+
+  let listener: ((ev: MessageEvent) => void) | null = null;
+  let terminateListener: (() => void) | null = null;
+  let booted = false;
+  let terminated = false;
+
+  const terminateInternal = (notifyListener: boolean) => {
+    if (terminated) return;
+    terminated = true;
+    iframe.removeEventListener("load", onLoad);
+    if (listener) {
+      window.removeEventListener("message", listener);
+      listener = null;
+    }
+    iframe.remove();
+    URL.revokeObjectURL(scriptBlobUrl);
+    const onTerm = terminateListener;
+    terminateListener = null;
+    if (notifyListener) {
+      onTerm?.();
+    }
+  };
+
+  const onLoad = () => {
+    if (!booted) {
+      booted = true;
+      return;
+    }
+    terminateInternal(true);
+  };
+
+  iframe.addEventListener("load", onLoad);
   iframe.srcdoc = buildIframeSandboxSrcdoc(entrySource, scriptBlobUrl);
   document.body.appendChild(iframe);
 
-  let listener: ((ev: MessageEvent) => void) | null = null;
   return {
     postMessage(msg) {
+      if (terminated) return;
       iframe.contentWindow?.postMessage(msg, "*");
     },
     onMessage(handler) {
+      if (listener) {
+        window.removeEventListener("message", listener);
+        listener = null;
+      }
+      if (terminated) return;
       listener = (ev: MessageEvent) => {
-        if (ev.source !== iframe.contentWindow) return;
+        if (terminated) return;
+        if (!iframe.contentWindow || ev.source !== iframe.contentWindow) return;
+        if (ev.origin !== "null") return;
         if (ev.data && typeof ev.data === "object") {
           handler(ev.data as SandboxGuestMessage);
         }
       };
       window.addEventListener("message", listener);
     },
+    onTerminate(handler) {
+      if (terminated) return;
+      terminateListener = handler;
+    },
     terminate() {
-      if (listener) {
-        window.removeEventListener("message", listener);
-        listener = null;
-      }
-      iframe.remove();
-      URL.revokeObjectURL(scriptBlobUrl);
+      terminateInternal(false);
     },
   };
 }
@@ -945,6 +999,16 @@ export class SandboxedPluginHost {
         this.activationTimer.unref();
       }
     }
+    transport.onTerminate?.(() => {
+      if (this.transport !== transport) return;
+      if (this.activationOutcome === null) {
+        this.activationOutcome = {
+          ok: false,
+          error: `Sandboxed plugin "${this.manifest.id}" terminated unexpectedly.`,
+        };
+      }
+      this.stop();
+    });
     transport.onMessage((msg) => {
       if (this.transport !== transport) return;
       if (msg.kind === "lifecycle:ready") {

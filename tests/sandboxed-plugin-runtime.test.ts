@@ -611,4 +611,224 @@ describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
     assert.equal(cancelErrors.length, 0);
     assert.equal(cancelManager.getLastActivationError("sandbox-cancel"), undefined);
   });
+
+  it("rejects embedded credentials and non-default ports unless explicitly allowlisted", () => {
+    const enforcer = new PluginPermissionEnforcer("port-cred-plugin", {
+      capabilities: ["network"],
+      allowedHosts: ["api.open-meteo.com", "user:pass@evil.example.com"],
+    });
+
+    // Explicit default HTTPS port 443 is permitted
+    assert.equal(
+      enforcer.assertNetworkUrlAllowed("https://api.open-meteo.com:443/v1/forecast").hostname,
+      "api.open-meteo.com",
+    );
+
+    // Embedded credentials are always rejected
+    assert.throws(
+      () => enforcer.assertNetworkUrlAllowed("https://user:pass@api.open-meteo.com/v1"),
+      /embedded credentials/,
+    );
+    assert.throws(
+      () => enforcer.assertNetworkUrlAllowed("https://user@api.open-meteo.com/v1"),
+      /embedded credentials/,
+    );
+    assert.throws(
+      () => enforcer.assertNetworkUrlAllowed("https://:pass@api.open-meteo.com/v1"),
+      /embedded credentials/,
+    );
+
+    // Non-default port is rejected when allowedHosts only lists the bare hostname
+    assert.throws(
+      () => enforcer.assertNetworkUrlAllowed("https://api.open-meteo.com:8443/v1"),
+      /non-default port/,
+    );
+
+    // allowedHosts entry containing credentials is ignored during normalization
+    assert.throws(
+      () => enforcer.assertNetworkUrlAllowed("https://evil.example.com/v1"),
+      /allowedHosts/,
+    );
+
+    // Explicit host:port allowlist permits only that exact port
+    const customPortEnforcer = new PluginPermissionEnforcer("custom-port-plugin", {
+      capabilities: ["network"],
+      allowedHosts: ["api.open-meteo.com:8443"],
+    });
+    const allowedCustom = customPortEnforcer.assertNetworkUrlAllowed(
+      "https://api.open-meteo.com:8443/v1",
+    );
+    assert.equal(allowedCustom.host, "api.open-meteo.com:8443");
+    assert.throws(
+      () => customPortEnforcer.assertNetworkUrlAllowed("https://api.open-meteo.com:9443/v1"),
+      /allowedHosts/,
+    );
+    assert.throws(
+      () => customPortEnforcer.assertNetworkUrlAllowed("https://api.open-meteo.com/v1"),
+      /allowedHosts/,
+    );
+  });
+
+  it("enforces opaque null origin and terminates iframe transport on post-boot navigation", async () => {
+    const prevDocument = globalThis.document;
+    const prevWindow = globalThis.window;
+    const prevCreateObjectURL = URL.createObjectURL;
+    const prevRevokeObjectURL = URL.revokeObjectURL;
+
+    const postedToIframe: Array<{ msg: unknown; targetOrigin: string }> = [];
+    const fakeContentWindow = {
+      postMessage(msg: unknown, targetOrigin: string) {
+        postedToIframe.push({ msg, targetOrigin });
+      },
+    };
+    const iframeListeners = new Map<string, Set<() => void>>();
+    const windowListeners = new Map<string, Set<(ev: MessageEvent) => void>>();
+    let removedFromDom = false;
+    let revokedUrl: string | null = null;
+
+    const fakeIframe = {
+      style: { display: "" },
+      srcdoc: "",
+      contentWindow: fakeContentWindow,
+      setAttribute() {},
+      addEventListener(type: string, fn: () => void) {
+        let set = iframeListeners.get(type);
+        if (!set) {
+          set = new Set();
+          iframeListeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener(type: string, fn: () => void) {
+        iframeListeners.get(type)?.delete(fn);
+      },
+      remove() {
+        removedFromDom = true;
+      },
+    };
+
+    try {
+      Object.defineProperty(globalThis, "document", {
+        configurable: true,
+        writable: true,
+        value: {
+          createElement(tag: string) {
+            assert.equal(tag, "iframe");
+            return fakeIframe;
+          },
+          body: {
+            appendChild() {},
+          },
+        },
+      });
+      Object.defineProperty(globalThis, "window", {
+        configurable: true,
+        writable: true,
+        value: {
+          addEventListener(type: string, fn: (ev: MessageEvent) => void) {
+            let set = windowListeners.get(type);
+            if (!set) {
+              set = new Set();
+              windowListeners.set(type, set);
+            }
+            set.add(fn);
+          },
+          removeEventListener(type: string, fn: (ev: MessageEvent) => void) {
+            windowListeners.get(type)?.delete(fn);
+          },
+        },
+      });
+      URL.createObjectURL = () => "blob:https://geolibre.test/bootstrap-1";
+      URL.revokeObjectURL = (url: string) => {
+        revokedUrl = url;
+      };
+
+      const bundle: ExternalPluginBundle = {
+        archiveName: "nav.zip",
+        manifest: {
+          id: "iframe-nav-guard",
+          name: "Nav Guard",
+          version: "1.0.0",
+          entry: "index.js",
+          runtime: "iframe",
+          permissions: { capabilities: ["mapRead", "ui"] },
+        },
+        entrySource: "module.exports = { activate() {} };",
+      };
+
+      const uiUpdates: Array<[string, DeclarativeUiNode | null]> = [];
+      const unsubscribeUi = subscribeSandboxedPluginUi((pluginId, tree) => {
+        uiUpdates.push([pluginId, tree]);
+      });
+
+      const host = new SandboxedPluginHost(bundle, "iframe");
+      host.start(createFakeAppApi());
+
+      const emitMessage = (origin: string, data: unknown, source: unknown = fakeContentWindow) => {
+        for (const fn of [...(windowListeners.get("message") ?? [])]) {
+          fn({ origin, data, source } as MessageEvent);
+        }
+      };
+      const emitIframeLoad = () => {
+        for (const fn of [...(iframeListeners.get("load") ?? [])]) {
+          fn();
+        }
+      };
+
+      // Initial load completes boot without terminating the transport
+      emitIframeLoad();
+      assert.equal(removedFromDom, false);
+
+      // Messages from non-opaque origins (even from the iframe window) must be ignored
+      emitMessage("https://evil.example", { kind: "lifecycle:ready" });
+      assert.equal(postedToIframe.length, 0);
+
+      // Messages from the sandboxed opaque "null" origin are accepted
+      emitMessage("null", { kind: "lifecycle:ready" });
+      assert.equal(postedToIframe.length, 1);
+      assert.deepEqual(postedToIframe[0]?.msg, {
+        kind: "lifecycle:activate",
+        pluginId: "iframe-nav-guard",
+      });
+      emitMessage("null", { kind: "lifecycle:activate-result", ok: true });
+      await host.handleRpc({
+        kind: "rpc:request",
+        id: "ui-1",
+        method: "ui.render",
+        params: { tree: { kind: "text", text: "Active" } },
+      });
+      assert.equal(getSandboxedPluginHost("iframe-nav-guard"), host);
+      assert.ok(host.getLatestUiTree() !== null);
+
+      // A subsequent load event indicates navigation away from srcdoc -> immediate teardown + host cleanup
+      emitIframeLoad();
+      assert.equal(removedFromDom, true);
+      assert.equal(revokedUrl, "blob:https://geolibre.test/bootstrap-1");
+      assert.equal(iframeListeners.get("load")?.size ?? 0, 0);
+      assert.equal(windowListeners.get("message")?.size ?? 0, 0);
+      assert.equal(getSandboxedPluginHost("iframe-nav-guard"), undefined);
+      assert.equal(host.getLatestUiTree(), null);
+      assert.deepEqual(uiUpdates.at(-1), ["iframe-nav-guard", null]);
+
+      // Subsequent messages and explicit stop() have no effect after navigation termination
+      emitMessage("null", { kind: "lifecycle:ready" });
+      assert.equal(postedToIframe.length, 1);
+
+      host.stop();
+      unsubscribeUi();
+    } finally {
+      Object.defineProperty(globalThis, "document", {
+        configurable: true,
+        writable: true,
+        value: prevDocument,
+      });
+      Object.defineProperty(globalThis, "window", {
+        configurable: true,
+        writable: true,
+        value: prevWindow,
+      });
+      URL.createObjectURL = prevCreateObjectURL;
+      URL.revokeObjectURL = prevRevokeObjectURL;
+    }
+  });
 });

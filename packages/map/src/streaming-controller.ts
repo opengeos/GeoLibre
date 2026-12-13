@@ -142,6 +142,22 @@ export class StreamingLayerController {
     this.callbacks.onStatusChange?.(status, error);
   }
 
+  private safeIngestFromTransport(
+    payload: unknown,
+    topic: string | undefined,
+    runId: number,
+  ): void {
+    try {
+      const ingested = this.ingestRawPayload(payload, topic, Date.now(), { runId });
+      if (ingested > 0 && runId === this.sessionId && this.status === "error") {
+        this.setStatus("connected");
+      }
+    } catch (err) {
+      if (runId !== this.sessionId) return;
+      this.setStatus("error", err instanceof Error ? err.message : String(err));
+    }
+  }
+
   /** Directly ingest a raw protocol payload (useful for testing or external bridges). */
   ingestRawPayload(
     payload: unknown,
@@ -246,7 +262,7 @@ export class StreamingLayerController {
           };
           ws.onmessage = (ev: { data: unknown }) => {
             if (runId !== this.sessionId) return;
-            this.ingestRawPayload(ev.data, undefined, Date.now(), { runId });
+            this.safeIngestFromTransport(ev.data, undefined, runId);
           };
           ws.onerror = () => {
             if (runId !== this.sessionId) return;
@@ -285,7 +301,7 @@ export class StreamingLayerController {
           };
           es.onmessage = (ev: { data: unknown }) => {
             if (runId !== this.sessionId) return;
-            this.ingestRawPayload(ev.data, undefined, Date.now(), { runId });
+            this.safeIngestFromTransport(ev.data, undefined, runId);
           };
           es.onerror = () => {
             if (runId !== this.sessionId) return;
@@ -318,7 +334,7 @@ export class StreamingLayerController {
                 this.setStatus("connected");
                 if (runId !== this.sessionId) return;
               }
-              this.ingestRawPayload(payload, msgTopic, Date.now(), { runId });
+              this.safeIngestFromTransport(payload, msgTopic, runId);
             },
             (err) => {
               if (runId !== this.sessionId) return;

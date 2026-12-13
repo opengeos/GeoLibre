@@ -2,21 +2,26 @@ import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import { StreamingLayerController } from "../packages/map/src/streaming-controller";
 import {
+  approveStreamAutoConnect,
   buildCircleGeofence,
   buildMqttConnectPacket,
   buildMqttSubscribePacket,
   buildStreamingLayerConfig,
+  clearStreamAutoConnectApprovals,
   decodeMqttPublishPackets,
+  isStreamAutoConnectApproved,
   MAX_RECENT_GEOFENCE_ALERTS,
   parseMqttFrames,
   streamingConfigSignature,
   StreamingRateTracker,
+  subscribeMqttOverWebSocket,
   useStreamingRuntimeStore,
   validateStreamingUrl,
 } from "../apps/geolibre-desktop/src/lib/streaming-runtime";
 
 afterEach(() => {
   useStreamingRuntimeStore.getState().reset();
+  clearStreamAutoConnectApprovals();
 });
 
 describe("streaming-runtime", () => {
@@ -26,6 +31,8 @@ describe("streaming-runtime", () => {
     assert.equal(validateStreamingUrl("mqtt", "ws://broker.example.com:8083/mqtt").ok, true);
     assert.equal(validateStreamingUrl("sse", "https://stream.example.com/events").ok, true);
     assert.equal(validateStreamingUrl("sensorthings", "wss://frost.example.com").ok, false);
+    assert.deepEqual(validateStreamingUrl("websocket", null), { ok: false, code: "emptyUrl" });
+    assert.deepEqual(validateStreamingUrl("websocket", 12345), { ok: false, code: "invalidUrl" });
   });
 
   it("builds valid streaming configs and rejects invalid MQTT/SensorThings inputs", () => {
@@ -220,5 +227,172 @@ describe("streaming-runtime", () => {
     ]);
     assert.deepEqual(counts, [3]);
     controller.stop();
+  });
+
+  it("binds stream auto-connect approvals to the exact config signature", () => {
+    const config = {
+      protocol: "websocket" as const,
+      url: "wss://stream.example.com/live",
+      topic: "fleet/#",
+    };
+    approveStreamAutoConnect("layer-1", config);
+    assert.equal(isStreamAutoConnectApproved("layer-1", config), true);
+    assert.equal(
+      isStreamAutoConnectApproved("layer-1", {
+        ...config,
+        url: "wss://other.example.com/live",
+      }),
+      false,
+    );
+    assert.equal(
+      isStreamAutoConnectApproved("layer-1", {
+        ...config,
+        protocol: "mqtt",
+      }),
+      false,
+    );
+    assert.equal(
+      isStreamAutoConnectApproved("layer-1", {
+        ...config,
+        topic: "other/#",
+      }),
+      false,
+    );
+    clearStreamAutoConnectApprovals();
+    assert.equal(isStreamAutoConnectApproved("layer-1", config), false);
+  });
+
+  it("rejects oversized MQTT chunks before allocating a combined buffer", () => {
+    const MAX_PENDING = 2 * 1024 * 1024;
+    const prevWebSocket = globalThis.WebSocket;
+    const prevUint8Array = globalThis.Uint8Array;
+
+    const sockets: FakeWebSocket[] = [];
+
+    class FakeWebSocket {
+      static readonly OPEN = 1;
+      binaryType = "";
+      readyState = 1;
+      onopen: (() => void) | null = null;
+      onmessage: ((event: { data: unknown }) => void) | null = null;
+      onerror: (() => void) | null = null;
+      onclose: (() => void) | null = null;
+      closed = false;
+      constructor() {
+        sockets.push(this);
+      }
+      send() {}
+      close() {
+        this.closed = true;
+      }
+    }
+
+    const errors: string[] = [];
+    let maxAllocatedLength = 0;
+    const TrackedUint8Array = new Proxy(prevUint8Array, {
+      construct(target, args, newTarget) {
+        if (typeof args[0] === "number" && args[0] > maxAllocatedLength) {
+          maxAllocatedLength = args[0];
+        }
+        return Reflect.construct(target, args, newTarget);
+      },
+    });
+
+    try {
+      Object.defineProperty(globalThis, "WebSocket", {
+        configurable: true,
+        writable: true,
+        value: FakeWebSocket,
+      });
+
+      const sub = subscribeMqttOverWebSocket(
+        "wss://broker.example.com/mqtt",
+        "fleet/#",
+        () => {},
+        (err) => errors.push(err instanceof Error ? err.message : String(err)),
+      );
+      const activeSocket = sockets[0];
+      assert.ok(activeSocket);
+
+      // Seed an incomplete MQTT PUBLISH header (declares 200-byte remaining length, only 4 bytes supplied).
+      const partialBuf = new Uint8Array([0x30, 0xc8, 0x01, 0x00]).buffer;
+      activeSocket.onmessage?.({ data: partialBuf });
+      assert.equal(errors.length, 0);
+      assert.equal(activeSocket.closed, false);
+
+      // Deliver a chunk whose combined size exceeds MAX_MQTT_PENDING_BYTES and verify no oversized copy is allocated.
+      const largeBuf = new ArrayBuffer(MAX_PENDING);
+      Object.defineProperty(globalThis, "Uint8Array", {
+        configurable: true,
+        writable: true,
+        value: TrackedUint8Array,
+      });
+      activeSocket.onmessage?.({ data: largeBuf });
+      Object.defineProperty(globalThis, "Uint8Array", {
+        configurable: true,
+        writable: true,
+        value: prevUint8Array,
+      });
+
+      assert.equal(maxAllocatedLength, 0);
+      assert.equal(activeSocket.closed, true);
+      assert.equal(errors.length, 1);
+      assert.match(errors[0]!, /exceeded maximum size/);
+      sub.close();
+
+      // A single complete PUBLISH packet larger than MAX_PENDING when pending is empty
+      // requires no combined allocation and should still parse and deliver normally.
+      const delivered: Array<{ payload: unknown; topic: string }> = [];
+      const largeErrors: string[] = [];
+      const largeSub = subscribeMqttOverWebSocket(
+        "wss://broker.example.com/mqtt",
+        "fleet/#",
+        (payload, topic) => delivered.push({ payload, topic }),
+        (err) => largeErrors.push(err instanceof Error ? err.message : String(err)),
+      );
+      const largeSocket = sockets[1];
+      assert.ok(largeSocket);
+
+      const topicBytes = new TextEncoder().encode("fleet/batch");
+      const payloadLen = MAX_PENDING + 1024;
+      const remLen = 2 + topicBytes.length + payloadLen;
+      const remBytes: number[] = [];
+      let rem = remLen;
+      do {
+        let encoded = rem % 128;
+        rem = Math.floor(rem / 128);
+        if (rem > 0) encoded |= 128;
+        remBytes.push(encoded);
+      } while (rem > 0);
+      const packet = new Uint8Array(1 + remBytes.length + remLen);
+      let off = 0;
+      packet[off++] = 0x30;
+      packet.set(remBytes, off);
+      off += remBytes.length;
+      packet[off++] = (topicBytes.length >> 8) & 0xff;
+      packet[off++] = topicBytes.length & 0xff;
+      packet.set(topicBytes, off);
+      off += topicBytes.length;
+      packet.fill(0x61, off); // 'a'
+
+      largeSocket.onmessage?.({ data: packet.buffer });
+      assert.equal(largeSocket.closed, false);
+      assert.equal(largeErrors.length, 0);
+      assert.equal(delivered.length, 1);
+      assert.equal(delivered[0]?.topic, "fleet/batch");
+      assert.equal(String(delivered[0]?.payload).length, payloadLen);
+      largeSub.close();
+    } finally {
+      Object.defineProperty(globalThis, "Uint8Array", {
+        configurable: true,
+        writable: true,
+        value: prevUint8Array,
+      });
+      Object.defineProperty(globalThis, "WebSocket", {
+        configurable: true,
+        writable: true,
+        value: prevWebSocket,
+      });
+    }
   });
 });

@@ -117,7 +117,7 @@ export function StreamingSource({ initialUrl }: StreamingSourceProps) {
         protocol: built.config.protocol,
       },
     };
-    approveStreamAutoConnect(layerId);
+    approveStreamAutoConnect(layerId, built.config);
     source.addAndClose(layer);
   });
 

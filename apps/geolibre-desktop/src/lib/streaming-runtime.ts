@@ -161,8 +161,14 @@ export type StreamingValidationErrorCode =
 /** Validate that a streaming endpoint URL uses a protocol scheme matching `protocol`. */
 export function validateStreamingUrl(
   protocol: StreamingProtocol,
-  rawUrl: string,
+  rawUrl: unknown,
 ): { ok: true; url: string } | { ok: false; code: StreamingValidationErrorCode } {
+  if (!STREAMING_PROTOCOLS.includes(protocol)) {
+    return { ok: false, code: "unsupportedProtocol" };
+  }
+  if (typeof rawUrl !== "string") {
+    return { ok: false, code: rawUrl == null ? "emptyUrl" : "invalidUrl" };
+  }
   const trimmed = rawUrl.trim();
   if (!trimmed) {
     return { ok: false, code: "emptyUrl" };
@@ -336,21 +342,38 @@ export class StreamingRateTracker {
   }
 }
 
-const approvedStreamLayerIds = new Set<string>();
+const approvedStreamSignatures = new Map<string, string>();
 
-/** Mark a streaming layer as user-created/approved to connect immediately in this session. */
-export function approveStreamAutoConnect(layerId: string): void {
-  approvedStreamLayerIds.add(layerId);
+/**
+ * Mark a streaming layer as user-created/approved to connect immediately in
+ * this session, bound to the exact config signature so modifying `url`,
+ * `protocol`, `topic`, or other settings invalidates approval.
+ */
+export function approveStreamAutoConnect(layerId: string, config: StreamingLayerConfig): void {
+  approvedStreamSignatures.set(layerId, streamingConfigSignature(config));
 }
 
-/** Whether a streaming layer is approved to auto-connect (false for newly opened project files). */
-export function isStreamAutoConnectApproved(layerId: string): boolean {
-  return approvedStreamLayerIds.has(layerId);
+/**
+ * Whether a streaming layer is approved to auto-connect for the exact `config`
+ * (false for newly opened project files or when the config has changed).
+ */
+export function isStreamAutoConnectApproved(
+  layerId: string,
+  config: StreamingLayerConfig,
+): boolean {
+  const approved = approvedStreamSignatures.get(layerId);
+  if (approved === undefined) return false;
+  return approved === streamingConfigSignature(config);
+}
+
+/** Revoke a streaming layer's auto-connect approval (e.g. when the layer is removed). */
+export function revokeStreamAutoConnect(layerId: string): void {
+  approvedStreamSignatures.delete(layerId);
 }
 
 /** Clear session stream auto-connect approvals on project switch or reset. */
 export function clearStreamAutoConnectApprovals(): void {
-  approvedStreamLayerIds.clear();
+  approvedStreamSignatures.clear();
 }
 
 function encodeMqttRemainingLength(length: number): number[] {
@@ -415,7 +438,7 @@ export function buildMqttSubscribePacket(packetId: number, topic: string): Uint8
   return packet;
 }
 
-const MAX_MQTT_PENDING_BYTES = 2 * 1024 * 1024;
+export const MAX_MQTT_PENDING_BYTES = 2 * 1024 * 1024;
 
 /** Decode complete MQTT 3.1.1 packets from `bytes`, returning any trailing incomplete bytes. */
 export function parseMqttFrames(bytes: Uint8Array): {
@@ -528,6 +551,14 @@ export function subscribeMqttOverWebSocket(
     const chunk = new Uint8Array(event.data);
     let combined: Uint8Array;
     if (pending.length > 0) {
+      if (pending.length + chunk.length > MAX_MQTT_PENDING_BYTES) {
+        closed = true;
+        stopPing();
+        pending = new Uint8Array(0);
+        onError(new Error("MQTT incomplete frame buffer exceeded maximum size."));
+        ws.close();
+        return;
+      }
       combined = new Uint8Array(pending.length + chunk.length);
       combined.set(pending, 0);
       combined.set(chunk, pending.length);
