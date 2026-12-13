@@ -521,10 +521,28 @@ export function AssistantPanel({ mapControllerRef }: AssistantPanelProps) {
     const center = view?.center ?? store.mapView.center;
     const zoom = view?.zoom ?? store.mapView.zoom;
     const radiusMeters = briefingRadiusForViewport(engine?.getViewBounds(), zoom);
-    const briefing = buildAreaBriefing(center, radiusMeters, store.layers);
+    const briefing = buildAreaBriefing(center, radiusMeters, store.layers, {
+      labels: {
+        areaOverview: t("assistant.briefing.preview.areaOverview"),
+        location: t("assistant.briefing.preview.location"),
+        searchRadius: t("assistant.briefing.preview.searchRadius"),
+        visibleLayers: t("assistant.briefing.preview.visibleLayers"),
+        matchedFeatures: t("assistant.briefing.preview.matchedFeatures"),
+        nearbySampleTitle: (layerName) =>
+          t("assistant.briefing.preview.nearbySampleTitle", { layer: layerName }),
+        numericSummaries: t("assistant.briefing.preview.numericSummaries"),
+        columnLayer: t("assistant.briefing.preview.columnLayer"),
+        columnField: t("assistant.briefing.preview.columnField"),
+        columnCount: t("assistant.briefing.preview.columnCount"),
+        columnMin: t("assistant.briefing.preview.columnMin"),
+        columnMean: t("assistant.briefing.preview.columnMean"),
+        columnMax: t("assistant.briefing.preview.columnMax"),
+        columnSum: t("assistant.briefing.preview.columnSum"),
+      },
+    });
     setActiveBriefing(briefing);
     stageDraftPrompt(briefing.promptMarkdown);
-  }, [mapControllerRef, stageDraftPrompt]);
+  }, [mapControllerRef, stageDraftPrompt, t]);
 
   /**
    * Runs one prompt through the agent and streams it into the transcript.
@@ -1020,7 +1038,20 @@ export function AssistantPanel({ mapControllerRef }: AssistantPanelProps) {
           <SpatialBriefingCard
             briefing={activeBriefing}
             canSend={hasKey && !running}
-            onSend={(promptMarkdown) => void runPrompt(promptMarkdown)}
+            onSend={(promptMarkdown) => {
+              // Preserve any unsent composer edits in prompt history before
+              // running the briefing card's prompt so Arrow Up can recall them.
+              const editedDraft = inputValueRef.current.trim();
+              const history = promptHistoryRef.current;
+              if (
+                editedDraft &&
+                editedDraft !== promptMarkdown.trim() &&
+                history.at(-1) !== editedDraft
+              ) {
+                history.push(editedDraft);
+              }
+              void runPrompt(promptMarkdown);
+            }}
             onDismiss={() => setActiveBriefing(null)}
           />
         ) : null}

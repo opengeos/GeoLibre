@@ -65,6 +65,41 @@ export type AssistantPreviewCard =
       readonly unit?: string;
     };
 
+/** Localized labels for user-visible {@link AssistantPreviewCard} titles and columns. */
+export interface AreaBriefingPreviewLabels {
+  readonly areaOverview: string;
+  readonly location: string;
+  readonly searchRadius: string;
+  readonly visibleLayers: string;
+  readonly matchedFeatures: string;
+  readonly nearbySampleTitle: (layerName: string) => string;
+  readonly numericSummaries: string;
+  readonly columnLayer: string;
+  readonly columnField: string;
+  readonly columnCount: string;
+  readonly columnMin: string;
+  readonly columnMean: string;
+  readonly columnMax: string;
+  readonly columnSum: string;
+}
+
+const DEFAULT_PREVIEW_LABELS: AreaBriefingPreviewLabels = {
+  areaOverview: "Area Overview",
+  location: "Location",
+  searchRadius: "Search Radius",
+  visibleLayers: "Visible Layers",
+  matchedFeatures: "Matched Features",
+  nearbySampleTitle: (layerName) => `${layerName} (nearby sample)`,
+  numericSummaries: "Numeric Summaries",
+  columnLayer: "Layer",
+  columnField: "Field",
+  columnCount: "Count",
+  columnMin: "Min",
+  columnMean: "Mean",
+  columnMax: "Max",
+  columnSum: "Sum",
+};
+
 /** Structured result of "Explain This Area". */
 export interface AreaBriefing {
   readonly center: readonly [lng: number, lat: number];
@@ -140,13 +175,21 @@ interface NumericAccumulator {
   count: number;
 }
 
+function trimMantissaZeros(formatted: string): string {
+  const expIndex = formatted.search(/[eE]/);
+  const mantissa = expIndex >= 0 ? formatted.slice(0, expIndex) : formatted;
+  const exponent = expIndex >= 0 ? formatted.slice(expIndex) : "";
+  const trimmed = mantissa.includes(".") ? mantissa.replace(/\.?0+$/, "") : mantissa;
+  return `${trimmed}${exponent}`;
+}
+
 function formatBriefingNumber(value: number): string {
   if (!Number.isFinite(value)) return "0";
   if (Number.isInteger(value)) return String(value);
   const abs = Math.abs(value);
-  if (abs >= 1000) return value.toFixed(1).replace(/\.0$/, "");
-  if (abs >= 1) return value.toFixed(2).replace(/\.?0+$/, "");
-  return value.toPrecision(3).replace(/\.?0+$/, "");
+  if (abs >= 1000) return trimMantissaZeros(value.toFixed(1));
+  if (abs >= 1) return trimMantissaZeros(value.toFixed(2));
+  return trimMantissaZeros(value.toPrecision(3));
 }
 
 function summarizeNumericFields(
@@ -380,7 +423,12 @@ export function buildAreaBriefing(
   center: readonly [number, number],
   radiusMeters: number,
   layers: readonly GeoLibreLayer[],
+  options?: { readonly labels?: Partial<AreaBriefingPreviewLabels> },
 ): AreaBriefing {
+  const labels: AreaBriefingPreviewLabels = {
+    ...DEFAULT_PREVIEW_LABELS,
+    ...options?.labels,
+  };
   const queryBounds = radiusToBounds(center, radiusMeters);
   const extentTuple: MapExtent = [queryBounds[0], queryBounds[1], queryBounds[2], queryBounds[3]];
   const summaries: AreaLayerSummary[] = [];
@@ -447,18 +495,18 @@ export function buildAreaBriefing(
   const previewCards: AssistantPreviewCard[] = [
     {
       kind: "kpi-row",
-      title: "Area Overview",
+      title: labels.areaOverview,
       items: [
-        { label: "Location", value: `${center[1].toFixed(4)}, ${center[0].toFixed(4)}` },
+        { label: labels.location, value: `${center[1].toFixed(4)}, ${center[0].toFixed(4)}` },
         {
-          label: "Search Radius",
+          label: labels.searchRadius,
           value:
             radiusMeters >= 1000
               ? `${(radiusMeters / 1000).toFixed(1)} km`
               : `${Math.round(radiusMeters)} m`,
         },
-        { label: "Visible Layers", value: String(visibleLayerCount) },
-        { label: "Matched Features", value: String(totalIntersectingFeatures) },
+        { label: labels.visibleLayers, value: String(visibleLayerCount) },
+        { label: labels.matchedFeatures, value: String(totalIntersectingFeatures) },
       ],
     },
   ];
@@ -469,7 +517,7 @@ export function buildAreaBriefing(
     if (cols.length > 0) {
       previewCards.push({
         kind: "feature-table",
-        title: `${firstVector.layerName} (nearby sample)`,
+        title: labels.nearbySampleTitle(firstVector.layerName),
         columns: cols,
         rows: firstVector.sampleProperties.map((row) =>
           cols.map((c) => {
@@ -498,8 +546,16 @@ export function buildAreaBriefing(
   if (numericRows.length > 0) {
     previewCards.push({
       kind: "feature-table",
-      title: "Numeric Summaries",
-      columns: ["Layer", "Field", "Count", "Min", "Mean", "Max", "Sum"],
+      title: labels.numericSummaries,
+      columns: [
+        labels.columnLayer,
+        labels.columnField,
+        labels.columnCount,
+        labels.columnMin,
+        labels.columnMean,
+        labels.columnMax,
+        labels.columnSum,
+      ],
       rows: numericRows,
     });
   }

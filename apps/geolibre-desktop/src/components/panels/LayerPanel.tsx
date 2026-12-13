@@ -101,8 +101,13 @@ import { setLayersPanelCollapsed } from "../../lib/layer-panel-collapse";
 import { notify } from "../../lib/notify";
 import {
   approveWarehouseAutoRefresh,
+  beginWarehouseLayerRequest,
+  buildWarehouseErrorMetadata,
+  buildWarehouseSuccessMetadata,
   executeManualWarehouseRefresh,
   getWarehouseSessionStateVersion,
+  hasInflightWarehouseLayerRequest,
+  isCurrentWarehouseLayerRequest,
   parseWarehouseMetadata,
   subscribeWarehouseSessionState,
 } from "../../lib/warehouse-client";
@@ -621,7 +626,10 @@ export function LayerPanel({
       if (!meta) return;
       const engine = mapControllerRef.current;
       const bounds = engine?.getViewBounds() ?? null;
-      const zoom = engine?.readView().zoom ?? useAppStore.getState().mapView.zoom;
+      const storeBefore = useAppStore.getState();
+      const zoom = engine?.readView().zoom ?? storeBefore.mapView.zoom;
+      const requestProjectGen = storeBefore.projectGeneration;
+      const { controller, release } = beginWarehouseLayerRequest(layer.id);
       setWarehouseRefreshingIds((prev) => {
         const next = new Set(prev);
         next.add(layer.id);
@@ -633,9 +641,19 @@ export function LayerPanel({
           metadata: meta,
           bounds,
           zoom,
+          signal: controller.signal,
         });
-        const latest = useAppStore.getState().layers.find((candidate) => candidate.id === layer.id);
+        // Reject stale or superseded completions (overlapping auto/manual
+        // refresh or a project reload that incremented projectGeneration).
+        if (!isCurrentWarehouseLayerRequest(layer.id, controller)) return;
+        const latestState = useAppStore.getState();
+        if (latestState.projectGeneration !== requestProjectGen) return;
+        const latest = latestState.layers.find((candidate) => candidate.id === layer.id);
         if (!latest) return;
+        // Build completion metadata from the latest layer metadata so any
+        // settings changed while the request was in flight (e.g. toggling
+        // autoViewportRefresh) are preserved.
+        const latestMeta = parseWarehouseMetadata(latest.metadata) ?? meta;
         if (outcome.ok) {
           withoutHistory(() => {
             useAppStore.getState().updateLayer(layer.id, {
@@ -644,7 +662,11 @@ export function LayerPanel({
               source: { ...latest.source, type: "geojson", data: outcome.result.geojson },
               metadata: {
                 ...latest.metadata,
-                warehousePushdown: outcome.nextMetadata,
+                warehousePushdown: buildWarehouseSuccessMetadata(
+                  latestMeta,
+                  outcome.result,
+                  outcome.nextMetadata.lastSyncedAt,
+                ),
               },
             });
           });
@@ -653,7 +675,7 @@ export function LayerPanel({
             useAppStore.getState().updateLayer(layer.id, {
               metadata: {
                 ...latest.metadata,
-                warehousePushdown: outcome.nextMetadata,
+                warehousePushdown: buildWarehouseErrorMetadata(latestMeta, outcome.error),
               },
             });
           });
@@ -663,26 +685,28 @@ export function LayerPanel({
           });
         }
       } finally {
-        setWarehouseRefreshingIds((prev) => {
-          if (!prev.has(layer.id)) return prev;
-          const next = new Set(prev);
-          next.delete(layer.id);
-          return next;
-        });
+        release();
+        if (!hasInflightWarehouseLayerRequest(layer.id)) {
+          setWarehouseRefreshingIds((prev) => {
+            if (!prev.has(layer.id)) return prev;
+            const next = new Set(prev);
+            next.delete(layer.id);
+            return next;
+          });
+        }
       }
     },
     [mapControllerRef, t],
   );
 
-  const handleApproveWarehouseAutoRefresh = useCallback(
-    (layer: GeoLibreLayer) => {
-      const meta = parseWarehouseMetadata(layer.metadata);
-      if (!meta) return;
-      approveWarehouseAutoRefresh(layer.id, meta);
-      void handleRefreshWarehouseLayer(layer);
-    },
-    [handleRefreshWarehouseLayer],
-  );
+  const handleApproveWarehouseAutoRefresh = useCallback((layer: GeoLibreLayer) => {
+    const meta = parseWarehouseMetadata(layer.metadata);
+    if (!meta) return;
+    // Approving transitions the session store; useWarehousePushdown observes
+    // the newly-approved visible layer and triggers a single shared-ownership
+    // viewport sync automatically (avoiding duplicate manual + auto queries).
+    approveWarehouseAutoRefresh(layer.id, meta);
+  }, []);
 
   const handleOpenWarehouseDialog = useCallback(
     (layerId: string, section: WarehouseDialogSection = "inspect") => {

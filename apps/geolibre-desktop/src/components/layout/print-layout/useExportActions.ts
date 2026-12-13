@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, type Dispatch } from "react";
 import type { TFunction } from "i18next";
 import type { PrintLayoutConfig } from "@geolibre/core";
-import { computeScaleRatio, type LayoutOptions } from "../../../lib/print-layout";
+import type { LayoutOptions } from "../../../lib/print-layout";
 import { rowForAtlasFeature } from "../../../lib/print-data-blocks";
 import {
   copyLayoutToClipboard,
@@ -14,8 +14,7 @@ import {
 } from "../../../lib/print-layout-export";
 import { atlasEntryName, stripAtlasTokens, type AtlasTokenContext } from "../../../lib/print-atlas";
 import {
-  extractCaptureExtentWgs84,
-  resolveLayoutOptionTokens,
+  resolveLayoutOptionTokensForPage,
   stripDynamicLayoutTokens,
 } from "../../../lib/print-layout-token-helpers";
 import type { PrintLayoutAction } from "./state";
@@ -233,24 +232,21 @@ export function useExportActions({
             mapGeoref: cap.georef,
             mapLngLatGrid: cap.lngLatGrid ?? null,
           };
-          const pageScale = computeScaleRatio(pageBaseOptions);
-          const pageExtent = extractCaptureExtentWgs84({
+          return resolveLayoutOptionTokensForPage(pageBaseOptions, {
+            projectName,
             captureMode: layout.captureMode,
             extentBbox: layout.extentBbox,
             captured: cap,
             atlasViewBounds: viewBounds,
-          });
-          return resolveLayoutOptionTokens(pageBaseOptions, {
-            projectName,
-            mapScaleDenominator: pageScale,
-            extentWgs84: pageExtent,
             atlasTokenCtx: ctx,
           });
         },
       };
-      // The combined file's name cannot carry any single page's tokens.
+      // The combined file's name cannot carry any single page's tokens. Strip
+      // double-brace dynamic tokens before legacy `{atlas.*}` tokens so
+      // `{{atlas.name}}` does not leave stray `{}` behind.
       const base = sanitizeFilename(
-        stripDynamicLayoutTokens(stripAtlasTokens(title)) || projectName || "atlas",
+        stripAtlasTokens(stripDynamicLayoutTokens(title)) || projectName || "atlas",
       );
       if (kind === "pdf") {
         await exportAtlasPdf(source, `${base}-atlas.pdf`, layout.exportDpi);

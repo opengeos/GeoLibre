@@ -240,10 +240,28 @@ export function MapContextMenu({
       liveContextZoom(engine),
     );
     const store = useAppStore.getState();
-    const briefing = buildAreaBriefing([menu.lng, menu.lat], radiusMeters, store.layers);
+    const briefing = buildAreaBriefing([menu.lng, menu.lat], radiusMeters, store.layers, {
+      labels: {
+        areaOverview: t("assistant.briefing.preview.areaOverview"),
+        location: t("assistant.briefing.preview.location"),
+        searchRadius: t("assistant.briefing.preview.searchRadius"),
+        visibleLayers: t("assistant.briefing.preview.visibleLayers"),
+        matchedFeatures: t("assistant.briefing.preview.matchedFeatures"),
+        nearbySampleTitle: (layerName) =>
+          t("assistant.briefing.preview.nearbySampleTitle", { layer: layerName }),
+        numericSummaries: t("assistant.briefing.preview.numericSummaries"),
+        columnLayer: t("assistant.briefing.preview.columnLayer"),
+        columnField: t("assistant.briefing.preview.columnField"),
+        columnCount: t("assistant.briefing.preview.columnCount"),
+        columnMin: t("assistant.briefing.preview.columnMin"),
+        columnMean: t("assistant.briefing.preview.columnMean"),
+        columnMax: t("assistant.briefing.preview.columnMax"),
+        columnSum: t("assistant.briefing.preview.columnSum"),
+      },
+    });
     requestAssistantBriefing(briefing);
     store.setAssistantOpen(true);
-  }, [menu, mapControllerRef]);
+  }, [menu, mapControllerRef, t]);
 
   // Read the live zoom so the external site opens at the on-screen scale; if
   // the map was torn down between right-click and selection, fall back to a

@@ -108,12 +108,16 @@ export function ArrangeOverlay({
   );
 
   // Pressing Escape while dragging cancels active guide display and resets the
-  // element back to its drag-start layout.
+  // element back to its drag-start layout. Capture phase runs before Radix
+  // Dialog's document-level Escape listener so cancelling a drag does not also
+  // dismiss the enclosing Print Layout dialog.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       const gesture = gestureRef.current;
       if (!gesture) return;
+      event.preventDefault();
+      event.stopPropagation();
       if (rafRef.current !== null) {
         cancelAnimationFrame(rafRef.current);
         rafRef.current = null;
@@ -130,8 +134,8 @@ export function ArrangeOverlay({
         },
       });
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [dispatch]);
 
   const { boxes, pageW, pageH, cssW, cssH } = frame;

@@ -108,6 +108,6 @@ describe("spatial briefing assistant hand-off", () => {
 
     const card = screen.getByTestId("spatial-briefing-card");
     assert.ok(card.textContent?.includes("Weather Stations"));
-    assert.ok(card.textContent?.includes("Numeric Summaries"));
+    assert.ok(card.textContent?.includes("Numeric summaries"));
   });
 });

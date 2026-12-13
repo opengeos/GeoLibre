@@ -36,6 +36,7 @@ export const WAREHOUSE_AGGREGATION_OPS: readonly WarehouseAggregationOp[] = [
 ];
 export const DEFAULT_WAREHOUSE_ROW_LIMIT = 5000;
 export const MAX_WAREHOUSE_ROW_LIMIT = 100_000;
+export const DEFAULT_WAREHOUSE_REQUEST_TIMEOUT_MS = 30_000;
 
 /**
  * Project-persisted metadata attached at `layer.metadata.warehousePushdown`.
@@ -73,6 +74,7 @@ interface SessionTokenRecord {
 }
 
 const sessionTokens = new Map<string, SessionTokenRecord>();
+const inflightLayerRequests = new Map<string, AbortController>();
 const sessionStateListeners = new Set<() => void>();
 let sessionStateVersion = 0;
 
@@ -80,6 +82,64 @@ function notifyWarehouseSessionState(): void {
   sessionStateVersion += 1;
   for (const listener of sessionStateListeners) {
     listener();
+  }
+}
+
+/**
+ * Claim exclusive in-flight refresh ownership for `layerId`, aborting any
+ * earlier manual or automatic viewport query for that layer and arming a
+ * deadline timer so hung gateways always settle.
+ */
+export function beginWarehouseLayerRequest(
+  layerId: string,
+  timeoutMs: number = DEFAULT_WAREHOUSE_REQUEST_TIMEOUT_MS,
+): { readonly controller: AbortController; readonly release: () => void } {
+  inflightLayerRequests.get(layerId)?.abort();
+  const controller = new AbortController();
+  inflightLayerRequests.set(layerId, controller);
+  const timer =
+    Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? setTimeout(() => controller.abort(), timeoutMs)
+      : null;
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    if (timer !== null) clearTimeout(timer);
+    if (inflightLayerRequests.get(layerId) === controller) {
+      inflightLayerRequests.delete(layerId);
+    }
+  };
+  return { controller, release };
+}
+
+/** True while `controller` is still the active, non-aborted request for `layerId`. */
+export function isCurrentWarehouseLayerRequest(
+  layerId: string,
+  controller: AbortController,
+): boolean {
+  return inflightLayerRequests.get(layerId) === controller && !controller.signal.aborted;
+}
+
+/** True when any refresh request (manual or automatic) is currently in flight for `layerId`. */
+export function hasInflightWarehouseLayerRequest(layerId: string): boolean {
+  return inflightLayerRequests.has(layerId);
+}
+
+/** Abort and clear any in-flight request for one layer. */
+export function abortWarehouseLayerRequest(layerId: string): void {
+  const controller = inflightLayerRequests.get(layerId);
+  if (!controller) return;
+  inflightLayerRequests.delete(layerId);
+  controller.abort();
+}
+
+/** Abort all in-flight warehouse requests (optionally keeping IDs in `retainLayerIds`). */
+export function abortAllWarehouseLayerRequests(retainLayerIds?: ReadonlySet<string>): void {
+  for (const [layerId, controller] of [...inflightLayerRequests.entries()]) {
+    if (retainLayerIds && retainLayerIds.has(layerId)) continue;
+    inflightLayerRequests.delete(layerId);
+    controller.abort();
   }
 }
 

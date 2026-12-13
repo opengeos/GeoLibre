@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import {
+  abortAllWarehouseLayerRequests,
   approveWarehouseAutoRefresh,
+  beginWarehouseLayerRequest,
   buildWarehouseErrorMetadata,
   buildWarehouseSuccessMetadata,
   clampWarehouseRowLimit,
@@ -17,6 +19,8 @@ import {
   getWarehouseLayerLifecycleState,
   getWarehouseSessionStateVersion,
   getWarehouseSessionToken,
+  hasInflightWarehouseLayerRequest,
+  isCurrentWarehouseLayerRequest,
   isSecureWarehouseTokenEndpoint,
   isValidWarehouseEndpointUrl,
   isWarehouseAutoRefreshApproved,
@@ -430,6 +434,27 @@ describe("warehouse-client", () => {
 
       clearWarehouseBearerToken(layer.id);
       assert.equal(getWarehouseLayerLifecycleState(layer)?.hasSessionToken, false);
+
+      // Shared request ownership aborts superseded refreshes and tracks inflight status
+      const req1 = beginWarehouseLayerRequest(layer.id, 60_000);
+      assert.equal(hasInflightWarehouseLayerRequest(layer.id), true);
+      assert.equal(isCurrentWarehouseLayerRequest(layer.id, req1.controller), true);
+
+      const req2 = beginWarehouseLayerRequest(layer.id, 60_000);
+      assert.equal(req1.controller.signal.aborted, true);
+      assert.equal(isCurrentWarehouseLayerRequest(layer.id, req1.controller), false);
+      assert.equal(isCurrentWarehouseLayerRequest(layer.id, req2.controller), true);
+
+      req1.release();
+      assert.equal(isCurrentWarehouseLayerRequest(layer.id, req2.controller), true);
+      req2.release();
+      assert.equal(hasInflightWarehouseLayerRequest(layer.id), false);
+
+      const req3 = beginWarehouseLayerRequest(layer.id, 60_000);
+      abortAllWarehouseLayerRequests();
+      assert.equal(req3.controller.signal.aborted, true);
+      assert.equal(hasInflightWarehouseLayerRequest(layer.id), false);
+      req3.release();
     } finally {
       unsubscribe();
     }

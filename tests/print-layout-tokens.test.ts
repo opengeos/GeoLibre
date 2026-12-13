@@ -11,6 +11,8 @@ import {
   snapArrangeDragBox,
   stripDynamicLayoutTokens,
 } from "../apps/geolibre-desktop/src/lib/print-layout-token-helpers";
+import { stripAtlasTokens } from "../apps/geolibre-desktop/src/lib/print-atlas";
+import { WEB_MERCATOR } from "../apps/geolibre-desktop/src/lib/geopdf";
 import type { LayoutOptions } from "../apps/geolibre-desktop/src/lib/print-layout";
 
 describe("print-layout-tokens", () => {
@@ -93,6 +95,24 @@ describe("print-layout-tokens", () => {
     assert.equal(resolved.projectNumber, "P-2/8");
     assert.equal(resolved.revision, "Rev 03");
     assert.equal(stripDynamicLayoutTokens("Atlas {{@atlas_pagename}} {{date}}"), "Atlas");
+    assert.equal(stripAtlasTokens(stripDynamicLayoutTokens("{{atlas.name}}")), "");
+
+    // Double-brace atlas aliases must not be partially consumed by legacy {atlas.*} matching,
+    // and blank info-block CRS should fall back to the capture's georef EPSG (e.g. EPSG:3857).
+    const doubleBraceResolved = resolveLayoutOptionTokens(
+      {
+        title: "{{atlas.name}} (#{{atlas.pagenumber}}) | {atlas.name}",
+        subtitle: "{{@crs}}",
+        footerText: "",
+        crs: "",
+        mapGeoref: { transform: [0, 1, 0, 0, 0, -1] as const, projection: WEB_MERCATOR },
+      } as unknown as LayoutOptions,
+      {
+        atlasTokenCtx: { name: "Sheet A", pageNumber: 2, total: 5, properties: {} },
+      },
+    );
+    assert.equal(doubleBraceResolved.title, "Sheet A (#2) | Sheet A");
+    assert.equal(doubleBraceResolved.subtitle, "EPSG:3857");
   });
 
   it("extracts WGS84 capture extent from custom extent, atlas bounds, or lngLatGrid", () => {
@@ -105,26 +125,28 @@ describe("print-layout-tokens", () => {
       [-10, 20, -5, 25],
     );
 
-    assert.deepEqual(
-      extractCaptureExtentWgs84({
-        captureMode: "viewport",
-        extentBbox: null,
-        captured: {
+    const gridExtent = extractCaptureExtentWgs84({
+      captureMode: "viewport",
+      extentBbox: null,
+      captured: {
+        width: 100,
+        height: 100,
+        georef: null,
+        lngLatGrid: {
+          cols: 1,
+          rows: 1,
           width: 100,
           height: 100,
-          georef: null,
-          lngLatGrid: {
-            cols: 1,
-            rows: 1,
-            width: 100,
-            height: 100,
-            lngs: [-122.5, -122.3, -122.5, -122.3],
-            lats: [37.8, 37.8, 37.7, 37.7],
-          },
+          lngs: [-122.5, -122.3, -122.5, -122.3],
+          lats: [37.8, 37.8, 37.7, 37.7],
         },
-      }),
-      [-122.5, 37.7, -122.3, 37.8],
-    );
+      },
+    });
+    assert.ok(gridExtent);
+    const expectedGridExtent = [-122.5, 37.7, -122.3, 37.8];
+    for (let i = 0; i < 4; i++) {
+      assert.ok(Math.abs(gridExtent[i] - expectedGridExtent[i]) < 1e-9);
+    }
   });
 
   it("computes page-center, sibling-edge, and grid snap guides in millimetres", () => {
@@ -175,5 +197,42 @@ describe("print-layout-tokens", () => {
     });
     assert.equal(unsnapped.dyPage, -8);
     assert.equal(unsnapped.guides.length, 0);
+
+    // Dragging the map frame ignores map-dependent furniture (legend) as a snap target
+    const mapDrag = snapArrangeDragBox({
+      id: "map",
+      boxes: {
+        map: { box: { x: 100, y: 200, w: 400, h: 300 } },
+        legend: { box: { x: 104, y: 200, w: 120, h: 80 } },
+      },
+      pageW: 1000,
+      pageH: 707,
+      dxPage: 2,
+      dyPage: 0,
+      layout,
+      snapEnabled: true,
+    });
+    assert.equal(
+      mapDrag.guides.some((g) => g.targetId === "legend"),
+      false,
+    );
+
+    // Clamping a wide map frame against x=0 drops center guides no longer met after clamping
+    const clampedDrag = snapArrangeDragBox({
+      id: "map",
+      boxes: {
+        map: { box: { x: 100, y: 100, w: 800, h: 400 } },
+      },
+      pageW: 1000,
+      pageH: 707,
+      dxPage: -400,
+      dyPage: 0,
+      layout,
+      snapEnabled: true,
+    });
+    assert.equal(
+      clampedDrag.guides.some((g) => g.orientation === "vertical" && g.source === "page-center"),
+      false,
+    );
   });
 });

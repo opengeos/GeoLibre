@@ -80,6 +80,43 @@ describe("spatial-briefing", () => {
     assert.deepEqual(numericCard.rows, [["Earthquakes", "mag", "2", "3.5", "4", "4.5", "8"]]);
     assert.match(briefing.promptMarkdown, /Earthquakes.*2 of 3/);
     assert.match(briefing.promptMarkdown, /mag: count=2, min=3\.5, mean=4, max=4\.5, sum=8/);
+
+    // Scientific-notation values keep their exponent intact, and localized labels apply to previewCards
+    const tinyBriefing = buildAreaBriefing(
+      [-122.4, 37.78],
+      1500,
+      [
+        {
+          id: "trace",
+          name: "Trace",
+          type: "geojson",
+          visible: true,
+          opacity: 1,
+          geojson: {
+            type: "FeatureCollection",
+            features: [
+              {
+                type: "Feature",
+                geometry: { type: "Point", coordinates: [-122.4, 37.78] },
+                properties: { conc: 1e-10 },
+              },
+            ],
+          },
+        } as unknown as GeoLibreLayer,
+      ],
+      {
+        labels: {
+          numericSummaries: "Résumés numériques",
+          columnLayer: "Couche",
+        },
+      },
+    );
+    const localizedNumericCard = tinyBriefing.previewCards[2];
+    assert.equal(localizedNumericCard.kind, "feature-table");
+    assert.equal(localizedNumericCard.title, "Résumés numériques");
+    assert.equal(localizedNumericCard.columns[0], "Couche");
+    assert.equal(localizedNumericCard.rows[0][3], "1e-10");
+    assert.match(tinyBriefing.promptMarkdown, /conc: count=1, min=1e-10/);
   });
 
   it("scans GeoArrow coordinate & columnar attribute buffers directly without GeoJSON materialization", () => {

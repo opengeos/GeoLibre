@@ -68,12 +68,13 @@ export function WarehousePushdownDialog({
   const tokenInputRef = useRef<HTMLInputElement | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const sessionVersion = useSyncExternalStore(
+  // Keep the dialog reactive to session-token and approval updates even when
+  // rendered standalone outside LayerPanel.
+  useSyncExternalStore(
     subscribeWarehouseSessionState,
     getWarehouseSessionStateVersion,
     getWarehouseSessionStateVersion,
   );
-  void sessionVersion;
 
   useEffect(() => {
     if (!open) {

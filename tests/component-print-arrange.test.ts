@@ -98,6 +98,30 @@ it("snaps dragged elements to sibling edges, renders active snap guides, and cle
 
     fireEvent.pointerUp(insetHandle, { pointerId: 3 });
     assert.equal(screen.queryByTestId("print-snap-guide"), null);
+
+    // Pressing Escape mid-drag cancels the drag and stops propagation before document handlers
+    let docEscapeSeen = false;
+    const onDocEscape = (e: KeyboardEvent) => {
+      if (e.key === "Escape") docEscapeSeen = true;
+    };
+    document.addEventListener("keydown", onDocEscape, true);
+    try {
+      fireEvent.pointerDown(insetHandle, { button: 0, pointerId: 4, clientX: 600, clientY: 210 });
+      fireEvent.pointerMove(insetHandle, { pointerId: 4, clientX: 600, clientY: 202 });
+      await act(async () => {
+        rafCallback?.(32);
+      });
+      assert.ok(screen.getAllByTestId("print-snap-guide").length >= 1);
+      const esc = new KeyboardEvent("keydown", { key: "Escape", cancelable: true, bubbles: true });
+      await act(async () => {
+        window.dispatchEvent(esc);
+      });
+      assert.equal(esc.defaultPrevented, true);
+      assert.equal(docEscapeSeen, false);
+      assert.equal(screen.queryByTestId("print-snap-guide"), null);
+    } finally {
+      document.removeEventListener("keydown", onDocEscape, true);
+    }
   } finally {
     globalThis.requestAnimationFrame = origRaf;
     globalThis.cancelAnimationFrame = origCancelRaf;

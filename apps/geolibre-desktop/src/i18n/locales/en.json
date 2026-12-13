@@ -7092,7 +7092,23 @@
       "askAssistant": "Ask assistant",
       "sendHint": "Send this spatial briefing prompt to the assistant",
       "configureProviderHint": "Configure an AI provider in Settings to ask the assistant",
-      "dismiss": "Dismiss area briefing"
+      "dismiss": "Dismiss area briefing",
+      "preview": {
+        "areaOverview": "Area overview",
+        "location": "Location",
+        "searchRadius": "Search radius",
+        "visibleLayers": "Visible layers",
+        "matchedFeatures": "Matched features",
+        "nearbySampleTitle": "{{layer}} (nearby sample)",
+        "numericSummaries": "Numeric summaries",
+        "columnLayer": "Layer",
+        "columnField": "Field",
+        "columnCount": "Count",
+        "columnMin": "Min",
+        "columnMean": "Mean",
+        "columnMax": "Max",
+        "columnSum": "Sum"
+      }
     },
     "voice": {
       "start": "Start voice commands · or hold Space to talk",
