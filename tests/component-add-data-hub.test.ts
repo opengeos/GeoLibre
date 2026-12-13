@@ -123,10 +123,15 @@ describe("AddDataHubDialog", () => {
     }
   });
 
-  it("says a classic NetCDF-3 file has to be opened from a local copy", () => {
+  it("says a classic NetCDF-3 file has to be opened from a local copy, and offers WMS", () => {
     renderHub();
     openHub("https://data.example.com/sst.nc");
     assert.ok(screen.getByText(en.addDataHub.notice.netcdfClassic));
+    // A THREDDS server's WMS endpoint ends in the file's name too.
+    const alternatives = screen.getByText(en.addDataHub.orOpenAs).parentElement;
+    assert.ok(alternatives);
+    const wms = within(alternatives).getByRole("button", { name: en.toolbar.layerType.wms });
+    assert.equal((wms as HTMLButtonElement).disabled, false);
     openHub("https://data.example.com/merra2.nc4");
     assert.equal(screen.queryByText(en.addDataHub.notice.netcdfClassic), null);
   });

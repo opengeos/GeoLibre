@@ -379,6 +379,22 @@ describe("url-sniffer", () => {
     assert.ok(en.addDataHub.notice.netcdfClassic);
   });
 
+  it("offers WMS for a NetCDF URL, since a THREDDS WMS endpoint ends in the file's name", () => {
+    for (const url of [
+      "https://data.example.com/sst.nc",
+      "https://data.example.com/merra2.nc4",
+      "https://thredds.example.org/thredds/wms/ocean/sst.nc",
+    ]) {
+      const match = sniffDataUrl(url);
+      assert.equal(match?.kind, "netcdf", url);
+      assert.deepEqual(match?.alternatives, ["wms"], url);
+    }
+    // With its WMS query, the endpoint is WMS outright.
+    const capabilities =
+      "https://thredds.example.org/thredds/wms/ocean/sst.nc?service=WMS&request=GetCapabilities";
+    assert.equal(sniffDataUrl(capabilities)?.kind, "wms");
+  });
+
   it("greys out Google and I3S tiles in the ArcGIS view, whose 3D Tiles panel refuses them", () => {
     const detect = (url: string) => {
       const match = sniffDataUrl(url);

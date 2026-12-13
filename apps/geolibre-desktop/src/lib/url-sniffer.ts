@@ -531,14 +531,16 @@ export function sniffDataUrl(raw: string): SniffedUrlMatch | null {
   // The NetCDF panel reads a URL only if the file is NetCDF-4, which is HDF5
   // inside. `.nc4` names one by convention, but a `.nc` file can also be classic
   // NetCDF-3, which the panel reads only from a local file, so that match is
-  // medium confidence and says so.
+  // medium confidence and says so. A THREDDS server's WMS endpoint for a dataset
+  // ends in its file name too (`…/thredds/wms/…/sst.nc`), so both offer WMS,
+  // the guess such a URL got before.
   if (hasExtension(pathname, [".nc4"])) {
     return {
       kind: "netcdf",
       confidence: "high",
       normalizedUrl: trimmed,
       reasonKey: "netcdf",
-      alternatives: [],
+      alternatives: ["wms"],
     };
   }
   if (hasExtension(pathname, [".nc"])) {
@@ -547,7 +549,7 @@ export function sniffDataUrl(raw: string): SniffedUrlMatch | null {
       confidence: "medium",
       normalizedUrl: trimmed,
       reasonKey: "netcdf",
-      alternatives: [],
+      alternatives: ["wms"],
       noticeKey: "netcdfClassic",
     };
   }
