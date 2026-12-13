@@ -10,6 +10,12 @@ use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex as StdMutex, OnceLock};
+use std::time::Duration;
+
+/// Maximum time a GeoJSON save waits on `fs::canonicalize` while holding the
+/// FIFO resolution gate, so a stalled/disconnected mount cannot block saves to
+/// unrelated local files indefinitely.
+const GEOJSON_PATH_RESOLVE_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(super) struct GeoOrTopoJsonEnvelope {
     kind: String,
@@ -265,7 +271,7 @@ pub(super) fn write_local_geojson_file_bounded_resolved(
 }
 
 pub(super) struct GeoJsonWriteQueueGuard {
-    key: String,
+    pub(super) key: String,
 }
 
 pub(super) fn release_geojson_write_key_locked(
@@ -284,9 +290,10 @@ pub(super) fn release_geojson_write_key_locked(
 
 impl Drop for GeoJsonWriteQueueGuard {
     fn drop(&mut self) {
-        if let Ok(mut map) = geojson_write_locks().lock() {
-            release_geojson_write_key_locked(&mut map, &self.key);
-        }
+        let mut map = geojson_write_locks()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        release_geojson_write_key_locked(&mut map, &self.key);
     }
 }
 
@@ -295,18 +302,19 @@ impl Drop for GeoJsonWriteQueueGuard {
 /// immediately hands ownership off to the next waiter instead of leaking the
 /// lock entry.
 pub(super) struct PendingGeoJsonWriteWaiter {
-    key: String,
-    rx: Option<tokio::sync::oneshot::Receiver<()>>,
+    pub(super) key: String,
+    pub(super) rx: Option<tokio::sync::oneshot::Receiver<()>>,
 }
 
 impl Drop for PendingGeoJsonWriteWaiter {
     fn drop(&mut self) {
         if let Some(mut rx) = self.rx.take() {
-            if let Ok(mut map) = geojson_write_locks().lock() {
-                rx.close();
-                if rx.try_recv().is_ok() {
-                    release_geojson_write_key_locked(&mut map, &self.key);
-                }
+            let mut map = geojson_write_locks()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            rx.close();
+            if rx.try_recv().is_ok() {
+                release_geojson_write_key_locked(&mut map, &self.key);
             }
         }
     }
@@ -363,26 +371,22 @@ pub(super) fn geojson_write_lock_key(path: &str) -> String {
 
 /// Acquire a per-path FIFO lock in invocation order before dispatching the
 /// blocking GeoJSON write, so an earlier save can never overwrite a later save.
-/// Path canonicalization runs inside `spawn_blocking` under a short FIFO gate
-/// so Tokio async workers never perform blocking filesystem I/O while strict
-/// invocation ordering is preserved across aliases and symlinks.
+/// Path canonicalization runs inside `spawn_blocking` under a bounded-timeout
+/// FIFO gate so Tokio async workers never perform blocking filesystem I/O and
+/// a stalled mount cannot block saves to unrelated files indefinitely.
 pub(super) async fn lock_geojson_write_path(
     path: &str,
-) -> (GeoJsonWriteQueueGuard, Option<PathBuf>) {
+) -> Result<(GeoJsonWriteQueueGuard, Option<PathBuf>), String> {
     let owned_path = path.to_string();
     let (key, pre_resolved, pending_rx) = {
         let _resolve_order = geojson_write_resolve_gate().lock().await;
-        let (key, pre_resolved) =
-            tauri::async_runtime::spawn_blocking(move || resolve_geojson_write_target(&owned_path))
-                .await
-                .unwrap_or_else(|_| {
-                    let normalized = path.replace('\\', "/");
-                    #[cfg(windows)]
-                    let fallback_key = normalized.to_ascii_lowercase();
-                    #[cfg(not(windows))]
-                    let fallback_key = normalized;
-                    (fallback_key, None)
-                });
+        let (key, pre_resolved) = tokio::time::timeout(
+            GEOJSON_PATH_RESOLVE_TIMEOUT,
+            tauri::async_runtime::spawn_blocking(move || resolve_geojson_write_target(&owned_path)),
+        )
+        .await
+        .map_err(|_| format!("Timed out resolving local GeoJSON path \"{path}\" before saving."))?
+        .map_err(|error| format!("Could not resolve local GeoJSON path \"{path}\": {error}"))?;
         let pending_rx = {
             let mut map = geojson_write_locks()
                 .lock()
@@ -410,5 +414,5 @@ pub(super) async fn lock_geojson_write_path(
         // before handing off to `GeoJsonWriteQueueGuard`.
         waiter.rx = None;
     }
-    (GeoJsonWriteQueueGuard { key }, pre_resolved)
+    Ok((GeoJsonWriteQueueGuard { key }, pre_resolved))
 }

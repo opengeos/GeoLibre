@@ -968,16 +968,16 @@ pub(crate) async fn download_remote_file(
     let request_tag = request_id_tag(&request_id);
     let destination = if let Some(folder) = folder {
         let reserve_name = file_name.clone();
+        // Construct `PartFile` inside the blocking closure so cancelling while
+        // awaiting the task still drops the guard and removes the placeholder.
         let reserved = tauri::async_runtime::spawn_blocking(move || {
-            reserve_unique_path(&folder, &reserve_name)
+            reserve_unique_path(&folder, &reserve_name).map(|path| PartFile { path, done: false })
         })
         .await
         .map_err(|error| format!("Could not reserve download path: {error}"))??;
-        placeholder = Some(PartFile {
-            path: reserved.clone(),
-            done: false,
-        });
-        reserved
+        let path = reserved.path.clone();
+        placeholder = Some(reserved);
+        path
     } else if request.save {
         match pick_save_path(&app, &file_name).await? {
             Some(path) => path,

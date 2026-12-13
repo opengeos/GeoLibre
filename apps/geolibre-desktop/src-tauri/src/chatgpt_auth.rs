@@ -968,7 +968,7 @@ async fn ensure_loaded(session: &mut Session, app: &tauri::AppHandle) -> Result<
         (reg, tokens)
     })
     .await
-    .map_err(|e| format!("Could not load ChatGPT sign-in state: {e}"))?;
+    .unwrap_or((None, None));
     session.in_keychain = tokens.is_some();
     session.reg = reg.map(|mut r| {
         r.signed_in = tokens.is_some();
@@ -1311,11 +1311,16 @@ async fn finish(
         }
         if cancel.load(Ordering::SeqCst) {
             let restore_dir = dir.clone();
-            let _ = tauri::async_runtime::spawn_blocking(move || {
-                let _ = write_registration(&restore_dir, previous_reg.as_ref());
+            let rollback_result = tauri::async_runtime::spawn_blocking(move || {
+                write_registration(&restore_dir, previous_reg.as_ref())
             })
-            .await;
+            .await
+            .map_err(|e| format!("Could not roll back the cancelled sign-in: {e}"))
+            .and_then(|res| res);
             restore_keychain(previous).await;
+            if let Err(e) = rollback_result {
+                return Err(e);
+            }
             return Err("The sign-in was cancelled.".to_string());
         }
         // No await from here on: the checks above and the install are one step

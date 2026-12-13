@@ -6,26 +6,12 @@ use super::schema::*;
 use super::*;
 use duckdb::{types::TimeUnit, Connection};
 use serde_json::json;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Tests run in parallel and several write a fixture, so the clock alone is
-/// not a unique name: a counter keeps two of them off the same path.
-static TEMP_FIXTURE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-
-fn temp_geoparquet_path() -> String {
-    let suffix = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("system time before Unix epoch")
-        .as_nanos();
-    let sequence = TEMP_FIXTURE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir()
-        .join(format!(
-            "geolibre-native-duckdb-{suffix}-{}-{sequence}.geoparquet",
-            std::process::id()
-        ))
-        .to_string_lossy()
-        .to_string()
+fn temp_geoparquet_path() -> (TempDirGuard, String) {
+    let dir = create_private_export_dir().expect("create isolated fixture dir");
+    let path = dir.join("fixture.geoparquet").to_string_lossy().to_string();
+    (TempDirGuard(dir), path)
 }
 
 fn create_real_geoparquet(path: &str) {
@@ -179,7 +165,7 @@ fn install_spatial_extension_for_tests(conn: &Connection) -> Result<(), String> 
 
 #[test]
 fn native_loader_reads_real_geoparquet_as_geojson() {
-    let path = temp_geoparquet_path();
+    let (_guard, path) = temp_geoparquet_path();
     create_real_geoparquet(&path);
 
     let options = native_options(path.clone(), None, None).expect("native options");
@@ -196,13 +182,11 @@ fn native_loader_reads_real_geoparquet_as_geojson() {
     assert_eq!(features[0]["geometry"]["type"], "Point");
     assert_eq!(features[0]["geometry"]["coordinates"][0], -122.4194);
     assert_eq!(features[0]["geometry"]["coordinates"][1], 37.7749);
-
-    let _ = std::fs::remove_file(path);
 }
 
 #[test]
 fn native_loader_reads_base64_wkb_geometry_column() {
-    let path = temp_geoparquet_path();
+    let (_guard, path) = temp_geoparquet_path();
     create_base64_wkb_parquet(&path);
 
     let options = native_options(path.clone(), None, None).expect("native options");
@@ -220,25 +204,21 @@ fn native_loader_reads_base64_wkb_geometry_column() {
         features[0]["geometry"]["coordinates"][0][0][1],
         49.54712073177117
     );
-
-    let _ = std::fs::remove_file(path);
 }
 
 #[test]
 fn native_loader_rejects_plain_string_geometry_column() {
-    let path = temp_geoparquet_path();
+    let (_guard, path) = temp_geoparquet_path();
     create_plain_string_geometry_parquet(&path);
 
     let options = native_options(path.clone(), None, None).expect("native options");
     let error = load_native_vector_file_blocking(options).expect_err("reject plain string");
     assert!(error.contains("DuckDB did not find a geometry column"));
-
-    let _ = std::fs::remove_file(path);
 }
 
 #[test]
 fn native_loader_tries_ranked_base64_wkb_candidates() {
-    let path = temp_geoparquet_path();
+    let (_guard, path) = temp_geoparquet_path();
     create_ranked_base64_wkb_candidates_parquet(&path);
 
     let options = native_options(path.clone(), None, None).expect("native options");
@@ -252,8 +232,6 @@ fn native_loader_tries_ranked_base64_wkb_candidates() {
         features[0]["geometry"]["coordinates"][0][0][0],
         5.809617801254333
     );
-
-    let _ = std::fs::remove_file(path);
 }
 
 #[test]
@@ -745,7 +723,7 @@ fn coordinate_columns_are_the_last_resort_and_only_without_geometry() {
 
 #[test]
 fn native_loader_prefers_the_declared_primary_column() {
-    let path = temp_geoparquet_path();
+    let (_guard, path) = temp_geoparquet_path();
     create_declared_primary_column_parquet(&path);
 
     let options = native_options(path.clone(), None, None).expect("native options");
@@ -756,13 +734,11 @@ fn native_loader_prefers_the_declared_primary_column() {
     // conventional name: the `geo` block names `geom_a` as primary.
     assert_eq!(features[0]["geometry"]["coordinates"][0], 3.0);
     assert_eq!(features[0]["geometry"]["coordinates"][1], 4.0);
-
-    let _ = std::fs::remove_file(path);
 }
 
 #[test]
 fn native_loader_reprojects_a_logical_type_crs_without_a_geo_block() {
-    let path = temp_geoparquet_path();
+    let (_guard, path) = temp_geoparquet_path();
     create_native_projected_parquet(&path);
 
     let options = native_options(path.clone(), None, None).expect("native options");
@@ -779,13 +755,11 @@ fn native_loader_reprojects_a_logical_type_crs_without_a_geo_block() {
         (lon + 71.2576).abs() < 1e-3 && (lat - 42.2602).abs() < 1e-3,
         "reprojected to {lon}, {lat}"
     );
-
-    let _ = std::fs::remove_file(path);
 }
 
 #[test]
 fn native_loader_synthesizes_points_from_lon_lat_columns() {
-    let path = temp_geoparquet_path();
+    let (_guard, path) = temp_geoparquet_path();
     create_lon_lat_columns_parquet(&path);
 
     let options = native_options(path.clone(), None, None).expect("native options");
@@ -799,13 +773,11 @@ fn native_loader_synthesizes_points_from_lon_lat_columns() {
     // consumed by the synthesized geometry.
     assert_eq!(features[0]["properties"]["lon"], -71.2);
     assert_eq!(features[0]["properties"]["name"], "station_0");
-
-    let _ = std::fs::remove_file(path);
 }
 
 #[test]
 fn native_loader_skips_reprojection_for_an_explicit_null_crs() {
-    let path = temp_geoparquet_path();
+    let (_guard, path) = temp_geoparquet_path();
     create_null_crs_parquet(&path);
 
     let options = native_options(path.clone(), None, None).expect("native options");
@@ -817,8 +789,6 @@ fn native_loader_skips_reprojection_for_an_explicit_null_crs() {
     assert_eq!(features[0]["geometry"]["coordinates"][0], 0.0);
     assert_eq!(features[0]["geometry"]["coordinates"][1], 0.0);
     assert_eq!(features[1]["geometry"]["coordinates"][0], 100.0);
-
-    let _ = std::fs::remove_file(path);
 }
 
 #[test]

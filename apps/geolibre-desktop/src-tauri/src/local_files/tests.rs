@@ -282,7 +282,7 @@ async fn write_local_geojson_file_preserves_invocation_order_and_releases_on_err
     // Hold the per-path lock as if write A is currently executing, queue
     // write B (invalid, must release lock on failure) and write C (valid)
     // in order, then release A.
-    let (guard_a, _) = lock_geojson_write_path(&path).await;
+    let (guard_a, _) = lock_geojson_write_path(&path).await.unwrap();
     let path_b = path.clone();
     let path_c = path.clone();
     let valid_c = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"seq":3},"geometry":null}]}"#;
@@ -1165,11 +1165,11 @@ async fn cancelling_queued_geojson_write_waiter_releases_next_waiter() {
     std::fs::write(&target, initial).unwrap();
     let path = target.to_string_lossy().into_owned();
 
-    let (guard_a, _) = lock_geojson_write_path(&path).await;
+    let (guard_a, _) = lock_geojson_write_path(&path).await.unwrap();
 
     let path_b = path.clone();
     let task_b = tokio::spawn(async move {
-        let (_guard_b, _) = lock_geojson_write_path(&path_b).await;
+        let (_guard_b, _) = lock_geojson_write_path(&path_b).await.unwrap();
     });
     // Let task_b enqueue its waiter behind guard_a.
     for _ in 0..10 {
@@ -1197,6 +1197,100 @@ async fn cancelling_queued_geojson_write_waiter_releases_next_waiter() {
             .unwrap()
             .contains_key(&geojson_write_lock_key(&path)),
         "lock entry must be cleaned up after cancelled waiter and subsequent write"
+    );
+}
+
+#[tokio::test]
+async fn write_local_geojson_file_preserves_fifo_order_between_valid_writes() {
+    let dir = crate::test_support::ScratchDir::new("geojson-write-fifo-valid");
+    let target = dir.path().join("ordered-valid.geojson");
+    let initial = r#"{"type":"FeatureCollection","features":[]}"#;
+    fs::write(&target, initial).unwrap();
+    let path = target.to_string_lossy().into_owned();
+    let key = geojson_write_lock_key(&path);
+
+    let (guard_a, _) = lock_geojson_write_path(&path).await.unwrap();
+    let valid_b = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"seq":2},"geometry":null}]}"#;
+    let valid_c = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"seq":3},"geometry":null}]}"#;
+
+    let path_b = path.clone();
+    let task_b =
+        tokio::spawn(async move { write_local_geojson_file(path_b, valid_b.to_string()).await });
+    // Wait deterministically until B is enqueued behind A before starting C.
+    for _ in 0..200 {
+        if geojson_write_locks()
+            .lock()
+            .unwrap()
+            .get(&key)
+            .is_some_and(|waiters| waiters.len() == 1)
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+
+    let path_c = path.clone();
+    let task_c =
+        tokio::spawn(async move { write_local_geojson_file(path_c, valid_c.to_string()).await });
+    for _ in 0..200 {
+        if geojson_write_locks()
+            .lock()
+            .unwrap()
+            .get(&key)
+            .is_some_and(|waiters| waiters.len() == 2)
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+
+    drop(guard_a);
+    task_b.await.unwrap().unwrap();
+    task_c.await.unwrap().unwrap();
+    assert_eq!(fs::read_to_string(&target).unwrap(), valid_c);
+    assert!(
+        !geojson_write_locks().lock().unwrap().contains_key(&key),
+        "per-path write lock entry should be released after both valid writes finish"
+    );
+}
+
+#[tokio::test]
+async fn dropping_pending_waiter_after_handoff_releases_next_waiter() {
+    let dir = crate::test_support::ScratchDir::new("geojson-write-drop-handoff");
+    let target = dir.path().join("handoff.geojson");
+    fs::write(&target, r#"{"type":"FeatureCollection","features":[]}"#).unwrap();
+    let path = target.to_string_lossy().into_owned();
+    let key = geojson_write_lock_key(&path);
+
+    let (guard_a, _) = lock_geojson_write_path(&path).await.unwrap();
+    let (tx_b, rx_b) = tokio::sync::oneshot::channel();
+    let (tx_c, mut rx_c) = tokio::sync::oneshot::channel();
+    {
+        let mut map = geojson_write_locks().lock().unwrap();
+        let waiters = map.get_mut(&key).expect("active lock entry for guard_a");
+        waiters.push_back(tx_b);
+        waiters.push_back(tx_c);
+    }
+    let waiter_b = PendingGeoJsonWriteWaiter {
+        key: key.clone(),
+        rx: Some(rx_b),
+    };
+
+    // Releasing guard_a transfers ownership into waiter_b's oneshot channel;
+    // waiter_c is still waiting.
+    drop(guard_a);
+    assert!(rx_c.try_recv().is_err());
+
+    // Dropping waiter_b before polling its ready signal must hand off
+    // ownership directly to waiter_c instead of leaking the lock entry.
+    drop(waiter_b);
+    assert_eq!(rx_c.try_recv(), Ok(()));
+
+    // Constructing and dropping waiter_c's guard removes the lock entry cleanly.
+    drop(GeoJsonWriteQueueGuard { key: key.clone() });
+    assert!(
+        !geojson_write_locks().lock().unwrap().contains_key(&key),
+        "queue entry must be removed after waiter_c releases ownership"
     );
 }
 

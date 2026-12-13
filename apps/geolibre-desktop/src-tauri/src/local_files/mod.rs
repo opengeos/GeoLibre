@@ -57,7 +57,7 @@ pub(crate) async fn read_local_file(path: String) -> Result<tauri::ipc::Response
 
 #[tauri::command]
 pub(crate) async fn write_local_geojson_file(path: String, contents: String) -> Result<(), String> {
-    let (_write_guard, pre_resolved) = lock_geojson_write_path(&path).await;
+    let (_write_guard, pre_resolved) = lock_geojson_write_path(&path).await?;
     tauri::async_runtime::spawn_blocking(move || {
         write_local_geojson_file_bounded_resolved(
             &path,

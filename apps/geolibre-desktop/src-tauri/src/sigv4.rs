@@ -132,9 +132,13 @@ pub(crate) fn sign_request(input: &SigV4Request<'_>) -> SigV4Signature {
     let mut headers: Vec<(String, String)> = Vec::with_capacity(input.extra_headers.len() + 4);
     for (name, value) in input.extra_headers {
         let lower = name.to_ascii_lowercase();
-        let skip = matches!(lower.as_str(), "host" | "x-amz-date")
-            || (input.include_content_sha256_header && lower == "x-amz-content-sha256")
-            || (input.session_token.is_some() && lower == "x-amz-security-token");
+        // Always drop caller-supplied security-token and signing-managed headers
+        // from `extra_headers`; callers supply session tokens exclusively via
+        // `SigV4Request.session_token`.
+        let skip = matches!(
+            lower.as_str(),
+            "host" | "x-amz-date" | "x-amz-security-token"
+        ) || (input.include_content_sha256_header && lower == "x-amz-content-sha256");
         if skip {
             continue;
         }
@@ -296,5 +300,30 @@ mod tests {
             "content-type;host;x-amz-date;x-amz-security-token"
         );
         assert!(!signed.authorization.contains("x-amz-content-sha256"));
+    }
+
+    #[test]
+    fn sign_request_ignores_caller_supplied_security_token_in_extra_headers() {
+        let extra = [("x-amz-security-token", "spoofed-token".to_string())];
+        let signed = sign_request(&SigV4Request {
+            method: "GET",
+            host: "examplebucket.s3.amazonaws.com",
+            canonical_uri: "/test.txt",
+            canonical_query: "",
+            extra_headers: &extra,
+            payload_hash: EMPTY_PAYLOAD_SHA256,
+            include_content_sha256_header: true,
+            region: "us-east-1",
+            service: "s3",
+            amz_date: "20130524T000000Z",
+            access_key_id: "AKIAIOSFODNN7EXAMPLE",
+            secret_access_key: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+            session_token: None,
+        });
+        assert_eq!(
+            signed.signed_headers,
+            "host;x-amz-content-sha256;x-amz-date"
+        );
+        assert!(!signed.authorization.contains("x-amz-security-token"));
     }
 }

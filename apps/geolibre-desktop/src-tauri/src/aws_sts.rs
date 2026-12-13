@@ -43,13 +43,14 @@ struct SignRequest<'a> {
     path: &'a str,
     /// Already-canonical (sorted, encoded) query string.
     query: &'a str,
-    /// Extra headers to sign besides `host` and `x-amz-date`.
+    /// Extra headers to sign besides `host`, `x-amz-date`, and optional `x-amz-security-token`.
     headers: Vec<(&'a str, String)>,
     payload: &'a [u8],
     region: &'a str,
     service: &'a str,
     /// `YYYYMMDDTHHMMSSZ`.
     amz_date: &'a str,
+    session_token: Option<&'a str>,
 }
 
 /// Returns the `Authorization` header value for `request`.
@@ -68,7 +69,7 @@ fn authorization(request: &SignRequest, access_key_id: &str, secret_access_key: 
         amz_date: request.amz_date,
         access_key_id,
         secret_access_key,
-        session_token: None,
+        session_token: request.session_token,
     })
     .authorization
 }
@@ -221,10 +222,7 @@ pub fn assume_role(
     let host = sts_host(options.region);
     let amz_date = amz_now();
     let content_type = "application/x-www-form-urlencoded; charset=utf-8".to_string();
-    let mut headers = vec![("content-type", content_type.clone())];
-    if let Some(token) = &base.session_token {
-        headers.push(("x-amz-security-token", token.clone()));
-    }
+    let headers = vec![("content-type", content_type.clone())];
     let auth = authorization(
         &SignRequest {
             method: "POST",
@@ -236,6 +234,7 @@ pub fn assume_role(
             region: options.region,
             service: "sts",
             amz_date: &amz_date,
+            session_token: base.session_token.as_deref(),
         },
         &base.access_key_id,
         &base.secret_access_key,
@@ -590,6 +589,7 @@ mod tests {
                 region: "us-east-1",
                 service: "iam",
                 amz_date: "20150830T123600Z",
+                session_token: None,
             },
             "AKIDEXAMPLE",
             "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
@@ -600,6 +600,34 @@ mod tests {
              SignedHeaders=content-type;host;x-amz-date, \
              Signature=5d672d79c15b13162d9279b0855cfba6789a8edb4c82c400e06b5924a6f2b5d7"
         );
+    }
+
+    #[test]
+    fn sts_authorization_signs_session_token_header_without_content_sha256() {
+        let auth = authorization(
+            &SignRequest {
+                method: "POST",
+                host: "sts.us-east-1.amazonaws.com",
+                path: "/",
+                query: "",
+                headers: vec![(
+                    "content-type",
+                    "application/x-www-form-urlencoded; charset=utf-8".to_string(),
+                )],
+                payload: b"Action=AssumeRole&Version=2011-06-15",
+                region: "us-east-1",
+                service: "sts",
+                amz_date: "20240101T000000Z",
+                session_token: Some("session-token-123"),
+            },
+            "AKIAIOSFODNN7EXAMPLE",
+            "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+        );
+        assert!(
+            auth.contains("SignedHeaders=content-type;host;x-amz-date;x-amz-security-token,"),
+            "{auth}"
+        );
+        assert!(!auth.contains("x-amz-content-sha256"), "{auth}");
     }
 
     #[test]

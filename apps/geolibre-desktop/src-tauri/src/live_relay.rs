@@ -293,6 +293,9 @@ struct State {
     /// What the discovery file says, so a later write can be skipped or a
     /// removal checked against this process.
     published: Option<Value>,
+    /// Terminal flag set by `shutdown()` at app exit so a pending
+    /// `spawn_blocking` enable cannot recreate discovery after exit cleanup.
+    shutting_down: bool,
 }
 
 /// The relay's state machine, independent of Tauri so it can be tested.
@@ -344,6 +347,9 @@ impl RelayCore {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if enabled {
+            if self.lock().shutting_down {
+                return Err("Live MCP relay is shutting down.".to_string());
+            }
             self.enable()
         } else {
             // Access is off even when discovery cleanup fails; the error lets
@@ -885,6 +891,7 @@ impl RelayCore {
             .lifecycle
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.lock().shutting_down = true;
         let _ = self.disable();
     }
 }
@@ -1830,6 +1837,16 @@ mod tests {
         assert!(fixture.discovery.exists());
         let disabled = fixture.core.set_access_async(false).await.unwrap();
         assert!(!disabled.enabled);
+        assert!(!fixture.discovery.exists());
+    }
+
+    #[tokio::test]
+    async fn set_access_async_refuses_enable_after_shutdown() {
+        let fixture = fixture(Transport::Tcp);
+        fixture.core.shutdown();
+        let err = fixture.core.set_access_async(true).await.unwrap_err();
+        assert!(err.contains("shutting down"), "{err}");
+        assert!(!fixture.core.status().enabled);
         assert!(!fixture.discovery.exists());
     }
 }
