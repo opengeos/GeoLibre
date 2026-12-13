@@ -481,6 +481,31 @@ describe("buildArcgisI3sTilesDeckLayer", () => {
     for (const url of seen) assert.equal(new URL(url).searchParams.get("token"), token, url);
   });
 
+  it("leaves Tileset3D's encoded token alone when it starts with the raw one", async () => {
+    // Tileset3D sends `a%25` as `a%2525`, which starts with the `?token=a%25`
+    // the loader appends, so only a match at the URL's end is the loader's.
+    const token = "a%25";
+    const layer = "https://example.com/B/SceneServer/layers/0";
+    const props = build({ url: `${layer}?${new URLSearchParams({ token })}` });
+    const fetchImpl = (props?.loadOptions as { core: { fetch: typeof fetch } }).core.fetch;
+    const seen: string[] = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      seen.push(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+      return new Response("{}");
+    }) as typeof fetch;
+    const texture = `${layer}/nodes/1/textures/0_0`;
+    const geometry = `${layer}/nodes/1/geometries/0`;
+    try {
+      await fetchImpl(`${texture}?token=${token}`);
+      await fetchImpl(`${geometry}?${new URLSearchParams({ token })}`);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    assert.deepEqual(seen, [`${texture}?token=a%2525`, `${geometry}?token=a%2525`]);
+    for (const url of seen) assert.equal(new URL(url).searchParams.get("token"), token, url);
+  });
+
   it("hands the loader a status-0 response as it came, since a copy can't take that status", async () => {
     const fetchImpl = (build()?.loadOptions as { core: { fetch: typeof fetch } }).core.fetch;
     const realFetch = globalThis.fetch;

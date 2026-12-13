@@ -185,6 +185,12 @@ export function i3sDocumentRequestUrl(url: string): string {
  * requests (a `+` read as a space, a `%` as an escape, and an `&` or `#`
  * cutting it short), and those are sent encoded here.
  *
+ * The token is looked for at the URL's end, where the loader puts it, not
+ * anywhere in the URL: Tileset3D's encoded token can start with the raw one
+ * (it sends `a%25` as `a%2525`), which a match anywhere would encode again.
+ * The drift tests in `tests/arcgis-i3s-tiles.test.ts` fail if a loaders.gl
+ * version puts the token anywhere else (see `docs/maintenance.md`).
+ *
  * @param token - The token the loader has in `i3s.token`, if any.
  * @returns The `fetch` for the loader's `core.fetch`.
  */
