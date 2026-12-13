@@ -386,6 +386,14 @@ describe("warehouse-client", () => {
     // A large error page keeps its detail.
     const large = await failedRequestError(secret, () => `${secret} ${"x".repeat(300_000)}`);
     assert.match(large, /HTTP 401\): \[redacted\] x/);
+    // A long token echoed in a long run of itself would cost seconds to mask
+    // at every overlapping start; past a work budget the detail is omitted.
+    const started = performance.now();
+    assert.equal(
+      await failedRequestError("a".repeat(4096), () => "a".repeat(250_000)),
+      "Warehouse query failed (HTTP 401).",
+    );
+    assert.ok(performance.now() - started < 1000);
     // Percent escapes with lowercase or mixed-case hex digits.
     assert.equal(
       await failedRequestError(
@@ -479,6 +487,13 @@ describe("warehouse-client", () => {
         'HTTP 401: Authorization: Digest username="me", realm="r", nonce="n1", response="6629fae4" rejected',
       ),
       "HTTP 401: Authorization: Digest [redacted] rejected",
+    );
+    // Inside JSON the value ends before a non-string array item too.
+    assert.equal(
+      sanitizeWarehouseErrorMessage(
+        '{"detail":["Authorization: Bearer upstream-1",42],"retry":"later"}',
+      ),
+      '{"detail":["Authorization: Bearer [redacted]",42],"retry":"later"}',
     );
     // In plain text a quote followed by a comma does not end the value.
     assert.equal(
@@ -619,7 +634,7 @@ describe("warehouse-client", () => {
         },
       ),
       (err: unknown) => {
-        const message = sanitizeWarehouseErrorMessage(err);
+        const message = err instanceof Error ? err.message : String(err);
         assert.equal(message.includes("sk_live"), false);
         assert.match(message, /not valid JSON/);
         return true;

@@ -794,21 +794,35 @@ function hexDigitClass(digit: string): string {
 }
 
 /**
+ * How many characters of matched credential credentialMask may examine before
+ * it gives up. Overlapping matches ("a" repeated, echoed in a long run of "a")
+ * cost the match length at every start, so a long token in a long body could
+ * otherwise block for seconds before the 240-character cut applies.
+ */
+const CREDENTIAL_MASK_BUDGET = 2_000_000;
+
+/**
  * Mark every character of `text` that belongs to an occurrence of one of the
  * credential patterns. Occurrences may overlap ("aa" in "aaa"), so the search
- * resumes one character after the start of each match.
+ * resumes one character after the start of each match. Returns null when the
+ * work budget runs out; the caller then omits the detail, since a partial
+ * mask could leave a copy of the credential in view.
  */
-function credentialMask(text: string, patterns: readonly string[]): boolean[] {
+function credentialMask(text: string, patterns: readonly string[]): boolean[] | null {
   const mask = new Array<boolean>(text.length).fill(false);
   if (!patterns.length) return mask;
   const re = new RegExp(patterns.join("|"), "g");
+  let budget = CREDENTIAL_MASK_BUDGET;
+  let covered = 0;
   let match: RegExpExecArray | null;
   while ((match = re.exec(text)) !== null) {
-    if (!match[0]) {
-      re.lastIndex = match.index + 1;
-      continue;
+    const end = match.index + match[0].length;
+    budget -= match[0].length;
+    if (budget < 0) return null;
+    if (end > covered) {
+      mask.fill(true, Math.max(match.index, covered), end);
+      covered = end;
     }
-    mask.fill(true, match.index, match.index + match[0].length);
     re.lastIndex = match.index + 1;
   }
   return mask;
@@ -904,6 +918,7 @@ function replaceTracked(
  */
 function redactErrorBody(text: string, sentToken: string | undefined): string {
   const mask = credentialMask(text, sentCredentialPatterns(sentToken));
+  if (!mask) return "";
   if (!mask.includes(true)) return sanitizeWarehouseErrorMessage(text);
   const tracked = sanitizeTrackedText({
     text,
@@ -990,11 +1005,12 @@ function formatSanitizedHttpErrorDetail(
  * has no space between fields, so a plain `\S+` would run on through
  * `","detail":"…"` and drop the gateway's other fields. A quote is taken as
  * the end of a JSON string only where JSON.stringify output puts one: before
- * `,"` (the next field or item), before `}` or `]`, or at the end of the text.
+ * a comma and the start of the next field or item (`"`, `[`, `{`, a number,
+ * `true`, `false` or `null`), before `}` or `]`, or at the end of the text.
  * Any other quote, escaped (`\"`) inside JSON or bare in plain text (`ab"c,d`),
  * stays part of the value.
  */
-const CREDENTIAL_VALUE = String.raw`(?:\\.|"(?!,"|[}\]]|$)|[^\s"\\])+`;
+const CREDENTIAL_VALUE = String.raw`(?:\\.|"(?!,(?:["[{\d-]|true\b|false\b|null\b)|[}\]]|$)|[^\s"\\])+`;
 /** An HTTP token (RFC 9110 tchar), the grammar of an auth scheme name. */
 const HTTP_TOKEN = String.raw`[!#$%&'*+.^_\`|~0-9A-Za-z-]+`;
 /**
