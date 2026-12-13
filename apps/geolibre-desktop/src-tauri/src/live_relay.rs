@@ -444,6 +444,19 @@ impl RelayCore {
         self.unpublish()
     }
 
+    /// Apply the "Allow AI agents to drive the map" setting on a blocking
+    /// worker thread so socket binding and discovery-file fsync/unlink never
+    /// stall a Tokio async worker or Tauri's IPC dispatcher.
+    pub(crate) async fn set_access_async(
+        self: &Arc<Self>,
+        enabled: bool,
+    ) -> Result<AccessStatus, String> {
+        let core = Arc::clone(self);
+        tauri::async_runtime::spawn_blocking(move || core.set_access(enabled))
+            .await
+            .map_err(|error| format!("Live relay access task failed: {error}"))?
+    }
+
     /// Bind the listener and start its accept loop.
     fn bind(
         self: &Arc<Self>,
@@ -1249,11 +1262,11 @@ pub(crate) mod commands {
 
     /// Apply the "Allow AI agents to drive the map" setting.
     #[tauri::command]
-    pub(crate) fn live_relay_set_access(
+    pub(crate) async fn live_relay_set_access(
         state: tauri::State<'_, LiveRelayState>,
         enabled: bool,
     ) -> Result<AccessStatus, String> {
-        state.0.set_access(enabled)
+        state.0.set_access_async(enabled).await
     }
 
     /// Subscribe the calling webview to relayed commands.
@@ -1807,5 +1820,16 @@ mod tests {
         assert_eq!(code, 409);
         fixture.core.set_access(false).unwrap();
         first.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn set_access_async_toggles_listener_and_discovery_file() {
+        let fixture = fixture(Transport::Tcp);
+        let enabled = fixture.core.set_access_async(true).await.unwrap();
+        assert!(enabled.enabled);
+        assert!(fixture.discovery.exists());
+        let disabled = fixture.core.set_access_async(false).await.unwrap();
+        assert!(!disabled.enabled);
+        assert!(!fixture.discovery.exists());
     }
 }

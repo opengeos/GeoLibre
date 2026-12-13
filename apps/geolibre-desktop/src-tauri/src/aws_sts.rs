@@ -5,13 +5,10 @@
 //! STS calls are signed here with SigV4 (header form), so role profiles and
 //! "role to assume" connections work without the AWS CLI.
 
-use hmac::{Hmac, KeyInit, Mac};
+use crate::sigv4;
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 use std::env;
 use std::time::{Duration, Instant};
-
-type HmacSha256 = Hmac<Sha256>;
 
 const STS_VERSION: &str = "2011-06-15";
 /// How long an assumed role session lasts; the webview re-resolves before it ends.
@@ -31,26 +28,12 @@ pub struct RoleCredentials {
 }
 
 // ---------------------------------------------------------------------------
-// SigV4 header signing
+// SigV4 header signing (delegated to crate::sigv4)
 // ---------------------------------------------------------------------------
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-fn sha256_hex(data: &[u8]) -> String {
-    hex(&Sha256::digest(data))
-}
-
-fn hmac(key: &[u8], data: &str) -> Vec<u8> {
-    let mut mac = HmacSha256::new_from_slice(key).expect("HMAC accepts any key length");
-    mac.update(data.as_bytes());
-    mac.finalize().into_bytes().to_vec()
-}
 
 /// RFC 3986 encoding, as SigV4 canonicalizes query strings and form bodies.
 pub fn uri_encode(value: &str) -> String {
-    crate::http_client::percent_encode_rfc3986(value)
+    sigv4::uri_encode(value)
 }
 
 /// One request to sign. Header names must be lower-case.
@@ -71,53 +54,27 @@ struct SignRequest<'a> {
 
 /// Returns the `Authorization` header value for `request`.
 fn authorization(request: &SignRequest, access_key_id: &str, secret_access_key: &str) -> String {
-    let mut headers: Vec<(String, String)> = request
-        .headers
-        .iter()
-        .map(|(name, value)| (name.to_string(), value.trim().to_string()))
-        .collect();
-    headers.push(("host".to_string(), request.host.to_string()));
-    headers.push(("x-amz-date".to_string(), request.amz_date.to_string()));
-    headers.sort();
-    let canonical_headers: String = headers
-        .iter()
-        .map(|(name, value)| format!("{name}:{value}\n"))
-        .collect();
-    let signed_headers = headers
-        .iter()
-        .map(|(name, _)| name.as_str())
-        .collect::<Vec<_>>()
-        .join(";");
-    let canonical_request = format!(
-        "{}\n{}\n{}\n{}\n{}\n{}",
-        request.method,
-        request.path,
-        request.query,
-        canonical_headers,
-        signed_headers,
-        sha256_hex(request.payload)
-    );
-    let day = &request.amz_date[..8];
-    let scope = format!("{day}/{}/{}/aws4_request", request.region, request.service);
-    let string_to_sign = format!(
-        "AWS4-HMAC-SHA256\n{}\n{scope}\n{}",
-        request.amz_date,
-        sha256_hex(canonical_request.as_bytes())
-    );
-    let date_key = hmac(format!("AWS4{secret_access_key}").as_bytes(), day);
-    let region_key = hmac(&date_key, request.region);
-    let service_key = hmac(&region_key, request.service);
-    let signing_key = hmac(&service_key, "aws4_request");
-    let signature = hex(&hmac(&signing_key, &string_to_sign));
-    format!(
-        "AWS4-HMAC-SHA256 Credential={access_key_id}/{scope}, SignedHeaders={signed_headers}, Signature={signature}"
-    )
+    let payload_hash = sigv4::sha256_hex(request.payload);
+    sigv4::sign_request(&sigv4::SigV4Request {
+        method: request.method,
+        host: request.host,
+        canonical_uri: request.path,
+        canonical_query: request.query,
+        extra_headers: &request.headers,
+        payload_hash: &payload_hash,
+        include_content_sha256_header: false,
+        region: request.region,
+        service: request.service,
+        amz_date: request.amz_date,
+        access_key_id,
+        secret_access_key,
+        session_token: None,
+    })
+    .authorization
 }
 
 fn amz_now() -> String {
-    chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now())
-        .format("%Y%m%dT%H%M%SZ")
-        .to_string()
+    sigv4::amz_now()
 }
 
 // ---------------------------------------------------------------------------

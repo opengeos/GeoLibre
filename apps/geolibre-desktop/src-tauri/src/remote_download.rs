@@ -967,7 +967,12 @@ pub(crate) async fn download_remote_file(
     let mut placeholder = None;
     let request_tag = request_id_tag(&request_id);
     let destination = if let Some(folder) = folder {
-        let reserved = reserve_unique_path(&folder, &file_name)?;
+        let reserve_name = file_name.clone();
+        let reserved = tauri::async_runtime::spawn_blocking(move || {
+            reserve_unique_path(&folder, &reserve_name)
+        })
+        .await
+        .map_err(|error| format!("Could not reserve download path: {error}"))??;
         placeholder = Some(PartFile {
             path: reserved.clone(),
             done: false,
@@ -979,7 +984,11 @@ pub(crate) async fn download_remote_file(
             None => return Ok(None),
         }
     } else {
-        cache_dir(&app)?.join(format!("{request_tag}-{file_name}.cache"))
+        let cache_app = app.clone();
+        let dir = tauri::async_runtime::spawn_blocking(move || cache_dir(&cache_app))
+            .await
+            .map_err(|error| format!("Could not prepare the download cache: {error}"))??;
+        dir.join(format!("{request_tag}-{file_name}.cache"))
     };
 
     let (task, _guard) = downloads
@@ -1031,20 +1040,24 @@ pub(crate) async fn pick_download_folder(
     downloads: tauri::State<'_, RemoteDownloads>,
 ) -> Result<Option<PickedDownloadFolder>, String> {
     let dialog_app = app.clone();
-    let picked = tauri::async_runtime::spawn_blocking(move || {
-        dialog_app.dialog().file().blocking_pick_folder()
-    })
-    .await
-    .map_err(|error| format!("Could not open the folder picker: {error}"))?;
-    let Some(picked) = picked else {
+    let picked =
+        tauri::async_runtime::spawn_blocking(move || -> Result<Option<PathBuf>, String> {
+            let Some(picked) = dialog_app.dialog().file().blocking_pick_folder() else {
+                return Ok(None);
+            };
+            let path = picked
+                .into_path()
+                .map_err(|error| format!("Could not resolve the folder: {error}"))?;
+            if !path.is_dir() {
+                return Err("The chosen folder does not exist.".into());
+            }
+            Ok(Some(path))
+        })
+        .await
+        .map_err(|error| format!("Could not open the folder picker: {error}"))??;
+    let Some(path) = picked else {
         return Ok(None);
     };
-    let path = picked
-        .into_path()
-        .map_err(|error| format!("Could not resolve the folder: {error}"))?;
-    if !path.is_dir() {
-        return Err("The chosen folder does not exist.".into());
-    }
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT_FOLDER_ID: AtomicU64 = AtomicU64::new(1);
     let id = format!("folder-{}", NEXT_FOLDER_ID.fetch_add(1, Ordering::Relaxed));
@@ -1072,8 +1085,13 @@ pub(crate) async fn pick_download_folder(
         .app_cache_dir()
         .map_err(|error| format!("Could not resolve mobile export folder: {error}"))?
         .join("exports");
-    fs::create_dir_all(&dir)
-        .map_err(|error| format!("Could not prepare mobile export folder: {error}"))?;
+    let create_dir = dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        fs::create_dir_all(&create_dir)
+            .map_err(|error| format!("Could not prepare mobile export folder: {error}"))
+    })
+    .await
+    .map_err(|error| format!("Could not prepare mobile export folder: {error}"))??;
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT_MOBILE_FOLDER_ID: AtomicU64 = AtomicU64::new(1);
     let id = format!(

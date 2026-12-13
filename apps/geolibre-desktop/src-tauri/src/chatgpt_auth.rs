@@ -955,18 +955,20 @@ async fn ensure_loaded(session: &mut Session, app: &tauri::AppHandle) -> Result<
         return Ok(());
     }
     let dir = config_dir(app)?;
-    let reg = read_registration(&dir);
-    let mut tokens = None;
-    if let Some(reg) = reg.as_ref().filter(|r| r.signed_in) {
-        let reg = reg.clone();
-        // A locked or missing keychain reads as signed out here; the
-        // registration stays for the next sign-in.
-        tokens = tauri::async_runtime::spawn_blocking(move || keychain_load(&reg))
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .flatten();
-    }
+    let load_dir = dir.clone();
+    // A locked or missing keychain reads as signed out here; the registration
+    // stays for the next sign-in. Run both the disk read and keychain lookup on
+    // a blocking worker so neither stalls a Tokio async thread.
+    let (reg, tokens) = tauri::async_runtime::spawn_blocking(move || {
+        let reg = read_registration(&load_dir);
+        let tokens = reg
+            .as_ref()
+            .filter(|r| r.signed_in)
+            .and_then(|r| keychain_load(r).ok().flatten());
+        (reg, tokens)
+    })
+    .await
+    .map_err(|e| format!("Could not load ChatGPT sign-in state: {e}"))?;
     session.in_keychain = tokens.is_some();
     session.reg = reg.map(|mut r| {
         r.signed_in = tokens.is_some();
@@ -1273,6 +1275,7 @@ async fn finish(
         }
         let dir = session.dir.clone().ok_or("No config folder")?;
         // What the keychain held before, to put back if this sign-in isn't kept.
+        let previous_reg = session.reg.clone();
         let previous = session
             .reg
             .clone()
@@ -1294,9 +1297,26 @@ async fn finish(
             return Err("The sign-in was cancelled.".to_string());
         }
         // The grant is revoked when this fails, so the keychain must not keep it.
-        if let Err(e) = write_registration(&dir, Some(&reg)) {
+        let write_dir = dir.clone();
+        let write_reg = reg.clone();
+        let write_result = tauri::async_runtime::spawn_blocking(move || {
+            write_registration(&write_dir, Some(&write_reg))
+        })
+        .await
+        .map_err(|e| format!("Can't save the sign-in: {e}"))
+        .and_then(|res| res);
+        if let Err(e) = write_result {
             restore_keychain(previous).await;
             return Err(e);
+        }
+        if cancel.load(Ordering::SeqCst) {
+            let restore_dir = dir.clone();
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                let _ = write_registration(&restore_dir, previous_reg.as_ref());
+            })
+            .await;
+            restore_keychain(previous).await;
+            return Err("The sign-in was cancelled.".to_string());
         }
         // No await from here on: the checks above and the install are one step
         // under the session lock.
@@ -1376,12 +1396,17 @@ pub async fn chatgpt_sign_in_start(
     if let Some(err) = cleanup_err {
         return Err(err);
     }
-    let host = host_id(&dir)?;
-    let (listener, port) = TcpListener::bind(("127.0.0.1", PORT))
-        .or_else(|_| TcpListener::bind(("127.0.0.1", 0)))
-        .and_then(|l| l.local_addr().map(|a| (l, a.port())))
-        .map_err(|e| format!("Can't start the sign-in listener: {e}"))?;
-    listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+    let (host, listener, port) = tauri::async_runtime::spawn_blocking(move || {
+        let host = host_id(&dir)?;
+        let (listener, port) = TcpListener::bind(("127.0.0.1", PORT))
+            .or_else(|_| TcpListener::bind(("127.0.0.1", 0)))
+            .and_then(|l| l.local_addr().map(|a| (l, a.port())))
+            .map_err(|e| format!("Can't start the sign-in listener: {e}"))?;
+        listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+        Ok::<_, String>((host, listener, port))
+    })
+    .await
+    .map_err(|e| format!("Can't start the sign-in: {e}"))??;
     let pending = Pending {
         redirect_uri: format!("http://127.0.0.1:{port}/auth/callback"),
         verifier: random_token()?,
