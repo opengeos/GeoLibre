@@ -20,23 +20,14 @@ def unescape_polyline(encoded: str) -> str:
     return encoded.replace("\\\\", "\\").replace('\\"', '"').replace("\\'", "'")
 
 
-def decode_polyline(
+def _decode_polyline_detailed(
     encoded: str,
     precision: int = 5,
     unescape: bool = False,
-) -> list[tuple[float, float]]:
-    """Decode an encoded polyline string into a list of (longitude, latitude) coordinates.
-
-    Args:
-        encoded: The polyline ASCII string.
-        precision: Decimal digits of precision (5 for Google/OSRM, 6 for Valhalla/Mapbox).
-        unescape: Whether to unescape double-escaped backslashes before decoding.
-
-    Returns:
-        A list of `(lng, lat)` coordinate tuples in GeoJSON order.
-    """
+) -> tuple[list[tuple[float, float]], bool]:
+    """Decode coordinates and report whether the entire input was consumed."""
     if not encoded or not isinstance(encoded, str):
-        return []
+        return [], True
 
     clean_encoded = unescape_polyline(encoded) if unescape else encoded
     factor = 10**precision
@@ -52,11 +43,11 @@ def decode_polyline(
         result = 0
         while True:
             if index >= length:
-                return coordinates
+                return coordinates, False
             byte = ord(clean_encoded[index]) - 63
             index += 1
             if byte < 0 or byte > 63 or shift >= 50:
-                return []
+                return [], False
             result |= (byte & 0x1F) << shift
             shift += 5
             if byte < 0x20:
@@ -70,11 +61,11 @@ def decode_polyline(
         result = 0
         while True:
             if index >= length:
-                return coordinates
+                return coordinates, False
             byte = ord(clean_encoded[index]) - 63
             index += 1
             if byte < 0 or byte > 63 or shift >= 50:
-                return []
+                return [], False
             result |= (byte & 0x1F) << shift
             shift += 5
             if byte < 0x20:
@@ -86,10 +77,29 @@ def decode_polyline(
         lat_deg = lat / factor
         lon_deg = lon / factor
         if not (-90.0 <= lat_deg <= 90.0 and -180.0 <= lon_deg <= 180.0):
-            return []
+            return [], False
 
         coordinates.append((lon_deg, lat_deg))
 
+    return coordinates, True
+
+
+def decode_polyline(
+    encoded: str,
+    precision: int = 5,
+    unescape: bool = False,
+) -> list[tuple[float, float]]:
+    """Decode an encoded polyline string into a list of (longitude, latitude) coordinates.
+
+    Args:
+        encoded: The polyline ASCII string.
+        precision: Decimal digits of precision (5 for Google/OSRM, 6 for Valhalla/Mapbox).
+        unescape: Whether to unescape double-escaped backslashes before decoding.
+
+    Returns:
+        A list of `(lng, lat)` coordinate tuples in GeoJSON order.
+    """
+    coordinates, _complete = _decode_polyline_detailed(encoded, precision, unescape)
     return coordinates
 
 
@@ -187,8 +197,8 @@ def polyline_to_geojson(
         clean_str = line_str.strip()
         if not clean_str:
             continue
-        coords = decode_polyline(clean_str, precision=precision, unescape=unescape)
-        if len(coords) >= 2:
+        coords, complete = _decode_polyline_detailed(clean_str, precision, unescape)
+        if complete and len(coords) >= 2:
             feature_props = dict(props)
             if len(lines) > 1 and "name" not in feature_props:
                 feature_props["line_index"] = i + 1

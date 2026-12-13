@@ -143,6 +143,14 @@ def test_polyline_to_geojson_multiple():
     assert fc["features"][1]["properties"]["line_index"] == 2
 
 
+def test_polyline_to_geojson_skips_incomplete_record():
+    complete = "_p~iF~ps|U_ulLnnqC_mqNvxq`@"
+    fc = polyline_to_geojson([complete, complete + "_mqN"], precision=5)
+
+    assert len(fc["features"]) == 1
+    assert fc["features"][0]["properties"]["line_index"] == 1
+
+
 def test_polyline_to_geojson_multiline_string():
     multiline_text = "_p~iF~ps|U_ulLnnqC_mqNvxq`@\n_p~iF~ps|U_ulLnnqC_mqNvxq`@"
     fc = polyline_to_geojson(multiline_text, precision=5)
@@ -190,17 +198,17 @@ def test_decode_polyline_malformed_chars():
 
 
 def test_polyline_to_geojson_unescape_default():
-    # Double backslash should NOT be automatically unescaped by default
-    raw_with_double_backslash = "_p~iF~ps|U_ulLnnqC_mqNvxq\\\\`@"
+    # Each literal backslash in the valid ``\\\\??`` polyline is doubled.
+    raw_with_double_backslash = "\\\\\\\\??"
     fc_default = polyline_to_geojson(raw_with_double_backslash, precision=5)
-    # Default unescape=False treats consecutive backslashes literally (4 points decoded)
-    assert len(fc_default["features"][0]["geometry"]["coordinates"]) == 4
+    # Default unescape=False treats all four backslashes as polyline characters.
+    assert len(fc_default["features"][0]["geometry"]["coordinates"]) == 3
 
-    # Explicit unescape=True unescapes \\ to \ (3 points decoded)
+    # Explicit unescape=True restores the two-backslash, two-point polyline.
     fc_explicit = polyline_to_geojson(raw_with_double_backslash, precision=5, unescape=True)
-    assert len(fc_explicit["features"][0]["geometry"]["coordinates"]) == 3
+    assert len(fc_explicit["features"][0]["geometry"]["coordinates"]) == 2
     assert math.isclose(
-        fc_explicit["features"][0]["geometry"]["coordinates"][2][0], -125.79764, abs_tol=1e-5
+        fc_explicit["features"][0]["geometry"]["coordinates"][1][0], -0.00015, abs_tol=1e-5
     )
 
 
