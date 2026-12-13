@@ -318,13 +318,25 @@ describe("geoarrow-deck-layer", () => {
     assert.equal(descriptor.data.polygons.triangles.value.length % 3, 0);
     assert.ok(descriptor.data.polygons.triangles.value.length > 0);
 
-    // Total triangulated area must equal (1*1 - 0.6*0.6) + (1*1) = 0.64 + 1.0 = 1.64!
-    const totalArea = triangleAreaSum(
+    // Filtered descriptor omits masked feature 1's triangles (area 0.64 only) so masked polygons
+    // cannot draw or occlude visible hits during picking; unfiltered binary data has full area 1.64!
+    const filteredArea = triangleAreaSum(
       batch.coordinates,
       batch.coordDimensions,
       descriptor.data.triangles,
     );
-    assert.ok(Math.abs(totalArea - 1.64) < 1e-9, `Expected area ~1.64, got ${totalArea}`);
+    assert.ok(
+      Math.abs(filteredArea - 0.64) < 1e-9,
+      `Expected filtered area ~0.64, got ${filteredArea}`,
+    );
+    const unfilteredData = buildGeoArrowBinaryData(batch);
+    assert.equal(unfilteredData.kind, "polygons");
+    const totalArea = triangleAreaSum(
+      batch.coordinates,
+      batch.coordDimensions,
+      unfilteredData.triangles,
+    );
+    assert.ok(Math.abs(totalArea - 1.64) < 1e-9, `Expected full area ~1.64, got ${totalArea}`);
 
     // Real @deck.gl/layers GeoJsonLayer binary update produces SolidPolygonLayer (with triangles)
     // and PathLayer (with ring startIndices) sublayers!
@@ -592,6 +604,13 @@ describe("geoarrow-deck-layer", () => {
     assert.equal(
       canRenderLayerWithGeoArrowDeck(
         { ...baseLayer, style: { ...baseLayer.style, maxZoom: 12 } },
+        batch,
+      ),
+      false,
+    );
+    assert.equal(
+      canRenderLayerWithGeoArrowDeck(
+        { ...baseLayer, style: { ...baseLayer.style, strokeDash: [4, 2] } },
         batch,
       ),
       false,

@@ -318,11 +318,39 @@ export function createCachedCogRangeClient(
         requestHeaders.set("If-None-Match", revalidatingEtag);
       }
 
-      const response = await fetchFn(url, {
-        headers: requestHeaders,
-        signal: init.signal,
-        ...(init.credentials !== undefined ? { credentials: init.credentials } : {}),
-      });
+      const fetchUnconditional = async (): Promise<Response> => {
+        throwIfAborted(init.signal);
+        const plainHeaders = new Headers(init.headers ?? undefined);
+        return fetchFn(url, {
+          headers: plainHeaders,
+          signal: init.signal,
+          ...(init.credentials !== undefined ? { credentials: init.credentials } : {}),
+        });
+      };
+
+      let response: Response;
+      if (revalidatingEtag) {
+        try {
+          response = await fetchFn(url, {
+            headers: requestHeaders,
+            signal: init.signal,
+            ...(init.credentials !== undefined ? { credentials: init.credentials } : {}),
+          });
+          // Some CORS-restricted object stores reject conditional If-None-Match
+          // preflights or return non-304 errors; retry live without our header.
+          if (response.status !== 304 && !response.ok) {
+            response = await fetchUnconditional();
+          }
+        } catch (error) {
+          throwIfAborted(init.signal);
+          if (error instanceof Error && error.name === "AbortError") {
+            throw error;
+          }
+          response = await fetchUnconditional();
+        }
+      } else {
+        response = await fetchUnconditional();
+      }
 
       if (response.status === 304 && revalidatingEtag && cached && parsedRange) {
         sessionRevalidated = true;
@@ -341,10 +369,11 @@ export function createCachedCogRangeClient(
       const getData = (): Promise<ArrayBuffer> => {
         if (!cachedPayloadPromise) {
           cachedPayloadPromise = response.arrayBuffer().then((buffer) => {
-            const effectiveValidator = responseValidator ?? sessionValidator;
+            // Only persist bytes when this response explicitly provides a
+            // validator matching the open COG's established session validator.
             const validatorConsistent =
-              effectiveValidator !== null &&
-              (sessionValidator === null || effectiveValidator === sessionValidator);
+              responseValidator !== null &&
+              (sessionValidator === null || responseValidator === sessionValidator);
             if (
               cacheEligible &&
               cache &&
@@ -362,7 +391,7 @@ export function createCachedCogRangeClient(
               ) {
                 void cache
                   .put(url, parsedRange.start, parsedRange.length, buffer.slice(0), {
-                    etag: effectiveValidator,
+                    etag: responseValidator,
                     contentRange: response.headers.get("content-range") ?? undefined,
                     contentType,
                     mimeType: "image/tiff",

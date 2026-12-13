@@ -1327,7 +1327,17 @@ export class SandboxedPluginHost {
         } catch {
           // Ignore teardown errors from failed worker launcher.
         }
-        attachTransport("iframe");
+        try {
+          attachTransport("iframe");
+        } catch (fallbackError) {
+          const message =
+            fallbackError instanceof Error ? fallbackError.message : String(fallbackError);
+          this.activationOutcome = {
+            ok: false,
+            error: `Sandboxed plugin "${this.manifest.id}" iframe fallback failed: ${message}`,
+          };
+          this.stop();
+        }
         return true;
       };
 

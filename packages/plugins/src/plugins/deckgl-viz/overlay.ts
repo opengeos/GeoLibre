@@ -94,19 +94,28 @@ if (typeof window !== "undefined") {
 // hook can both fire before the first getDeckGL() resolves) so two overlays are
 // never created for the same map.
 let ensureInFlight: Promise<void> | null = null;
+let ensureInFlightGeneration = -1;
 let disposeGeoArrowBridge: (() => void) | null = null;
 let activationGeneration = 0;
 
 function ensureDeckVizOverlay(app: GeoLibreAppAPI): Promise<void> {
-  if (ensureInFlight) return ensureInFlight;
-  ensureInFlight = runEnsureDeckVizOverlay(app).finally(() => {
-    ensureInFlight = null;
+  if (ensureInFlight && ensureInFlightGeneration === activationGeneration) {
+    return ensureInFlight;
+  }
+  const gen = activationGeneration;
+  let pending: Promise<void> | null = null;
+  pending = runEnsureDeckVizOverlay(app, gen).finally(() => {
+    if (ensureInFlight === pending) {
+      ensureInFlight = null;
+      ensureInFlightGeneration = -1;
+    }
   });
-  return ensureInFlight;
+  ensureInFlight = pending;
+  ensureInFlightGeneration = gen;
+  return pending;
 }
 
-async function runEnsureDeckVizOverlay(app: GeoLibreAppAPI): Promise<void> {
-  const gen = activationGeneration;
+async function runEnsureDeckVizOverlay(app: GeoLibreAppAPI, gen: number): Promise<void> {
   appRef = app;
   // CesiumLayerSync renders deckgl-viz and 3D-elevation layers natively on the
   // Cesium globe; skip initializing deck.gl or subscribing to the store there.

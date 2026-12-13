@@ -3742,7 +3742,7 @@
       "title": "Browser workspace cache (OPFS)",
       "description": "Persist large datasets, COG/PMTiles ranges, ML models, DuckDB databases, and intermediate outputs in the browser Origin Private File System to keep memory usage low.",
       "refresh": "Refresh cache usage",
-      "pruneOldest": "Prune oldest",
+      "pruneOldest": "Prune tile cache",
       "clearAll": "Clear cache",
       "clearBucket": "Clear",
       "loading": "Checking browser storage…",

@@ -68,8 +68,10 @@ export function WorkspaceCacheCard() {
   const handlePrune = useCallback(async () => {
     setLoading(true);
     try {
-      const targetBudgetBytes = Math.floor((summary?.totalBytes ?? 0) / 2);
-      const evicted = await pruneOpfsCacheToBudget(targetBudgetBytes);
+      const freshSummary = await summarizeOpfsWorkspace();
+      const tilesBytes = freshSummary.buckets.find((b) => b.bucket === "tiles")?.sizeBytes ?? 0;
+      const targetBudgetBytes = Math.floor(tilesBytes / 2);
+      const evicted = await pruneOpfsCacheToBudget(targetBudgetBytes, { bucket: "tiles" });
       setSummary(await summarizeOpfsWorkspace());
       notify.success(t("settings.opfsCache.prunedToast", { count: evicted }));
     } catch (err) {
@@ -77,7 +79,9 @@ export function WorkspaceCacheCard() {
     } finally {
       setLoading(false);
     }
-  }, [summary?.totalBytes, t]);
+  }, [t]);
+
+  const tilesEntryCount = summary?.buckets.find((b) => b.bucket === "tiles")?.count ?? 0;
 
   const usagePercent =
     summary?.quotaBytes && summary.quotaBytes > 0 && summary.usageBytes !== null
@@ -109,16 +113,18 @@ export function WorkspaceCacheCard() {
           </Button>
           {summary?.supported && summary.totalEntries > 0 ? (
             <>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="h-7 px-2 text-xs"
-                disabled={loading}
-                onClick={() => void handlePrune()}
-              >
-                {t("settings.opfsCache.pruneOldest")}
-              </Button>
+              {tilesEntryCount > 0 ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-7 px-2 text-xs"
+                  disabled={loading}
+                  onClick={() => void handlePrune()}
+                >
+                  {t("settings.opfsCache.pruneOldest")}
+                </Button>
+              ) : null}
               <Button
                 type="button"
                 variant="outline"

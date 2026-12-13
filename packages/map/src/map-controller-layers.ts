@@ -2,11 +2,11 @@
 // The MapController layer chain is documented in map-controller.ts.
 
 import {
+  geoArrowToFeatureCollection,
   getActiveEllipsoid,
   isTransparentBasemapOverlay,
   localizeBasemapTextField,
   mapZoomStepOutputs,
-  materializeLayerGeoJson,
   resolveLayerGeoArrow,
   styleValue,
   type GeoLibreLayer,
@@ -335,27 +335,23 @@ export class MapControllerLayers extends MapControllerStyle {
   private refreshGeoArrowDeckDescriptors(): void {
     const host = this.resolveGeoArrowDeckHost();
     if (!host || this.geoArrowDeckLayerIds.size === 0) return;
+    // Opacity-only refresh (e.g. story-map fade frames): reuse the cached
+    // descriptor and its GPU binary buffers instead of reallocating per-vertex
+    // colors on every animation frame.
     const updated: GeoArrowDeckLayerDescriptor[] = [];
     for (const prevDesc of this.geoArrowDeckDescriptors) {
       const layer = this.syncedLayers.find((item) => item.id === prevDesc.id);
       if (!layer) continue;
-      const geoarrow = resolveLayerGeoArrow(layer);
-      if (!geoarrow) continue;
-      const opacity =
+      const rawOpacity =
         this.geoArrowLiveStoryOpacities.get(layer.id) ??
         this.storyOpacities.get(layer.id) ??
         layer.opacity;
-      updated.push(
-        buildGeoArrowDeckLayerDescriptor(
-          layer.id,
-          geoarrow,
-          buildGeoArrowDeckOptionsFromLayer(layer, {
-            opacity,
-            beforeId: prevDesc.beforeId,
-            filterMask: this.geoArrowFilterMasks.get(layer.id),
-          }),
-        ),
-      );
+      const opacity = Math.max(0, Math.min(1, rawOpacity));
+      if (prevDesc.opacity === opacity && prevDesc.visible === layer.visible) {
+        updated.push(prevDesc);
+      } else {
+        updated.push({ ...prevDesc, opacity, visible: layer.visible });
+      }
     }
     this.geoArrowDeckDescriptors = updated;
     this.publishGeoArrowDeckDescriptors(updated);
@@ -402,11 +398,14 @@ export class MapControllerLayers extends MapControllerStyle {
       }
     }
     // Layers routed through the zero-copy GeoArrow deck.gl path have no
-    // MapLibre source; materialize on demand so exports (e.g. StoryMapPanel)
-    // still receive their features.
+    // MapLibre source; materialize the rendered GeoArrow batch directly so
+    // exports (e.g. StoryMapPanel) match the live map even if inline geojson differs.
     const syncedLayer = this.syncedLayers.find((item) => item.id === layerId);
     if (syncedLayer && this.geoArrowDeckLayerIds.has(layerId)) {
-      return materializeLayerGeoJson(syncedLayer) ?? null;
+      const renderedBatch = resolveLayerGeoArrow(syncedLayer);
+      return renderedBatch
+        ? (geoArrowToFeatureCollection(renderedBatch) as FeatureCollection)
+        : null;
     }
     return null;
   }
@@ -491,6 +490,7 @@ export class MapControllerLayers extends MapControllerStyle {
     layerId: string,
     opacity: number,
     durationMs?: number,
+    preserveActiveFade = false,
   ): GeoLibreLayer | undefined {
     if (!this.map) return undefined;
     const clamped = Math.min(1, Math.max(0, opacity));
@@ -498,6 +498,10 @@ export class MapControllerLayers extends MapControllerStyle {
     const layer = this.syncedLayers.find((item) => item.id === layerId);
     if (!layer) return undefined;
     if (this.geoArrowDeckLayerIds.has(layerId)) {
+      if (preserveActiveFade && this.geoArrowStoryFadeFrames.has(layerId)) {
+        this.refreshGeoArrowDeckDescriptors();
+        return layer;
+      }
       const prevOpacity =
         this.geoArrowLiveStoryOpacities.get(layerId) ??
         this.geoArrowDeckDescriptors.find((d) => d.id === layerId)?.opacity ??
@@ -823,7 +827,10 @@ export class MapControllerLayers extends MapControllerStyle {
         if (!prev || prev.renderedViaGeoArrowDeck !== true) {
           removeLayerFromMap(map, layer.id, layer, survivingSourceIds);
         }
-        const effectiveOpacity = this.storyOpacities.get(layer.id) ?? layer.opacity;
+        const effectiveOpacity =
+          this.geoArrowLiveStoryOpacities.get(layer.id) ??
+          this.storyOpacities.get(layer.id) ??
+          layer.opacity;
         const descriptor = buildGeoArrowDeckLayerDescriptor(
           layer.id,
           geoarrow,
@@ -921,7 +928,9 @@ export class MapControllerLayers extends MapControllerStyle {
     // whole stack. Preserve chapter fades on the original layers, including
     // companion symbology and plugin-owned native layers. Keep syncedLayers
     // unmodified so exiting can restore the actual project opacity.
-    for (const [id, opacity] of this.storyOpacities) this.applyStoryLayerOpacity(id, opacity);
+    for (const [id, opacity] of this.storyOpacities) {
+      this.applyStoryLayerOpacity(id, opacity, undefined, true);
+    }
     // Blend modes are read inside the render loop rather than from a paint
     // property, so a mode that changed without any other paint change still
     // needs a frame asking for it. The repaint is gated on THIS controller's

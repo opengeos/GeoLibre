@@ -702,7 +702,13 @@ export function buildGeoArrowBinaryData(
   if (batch.geometryType === "Point" || batch.geometryType === "MultiPoint") {
     const radius = typeof style.circleRadius === "number" ? style.circleRadius : 5;
     const radii = new Float32Array(vertexCount);
-    radii.fill(radius);
+    if (vertexFilter) {
+      for (let v = 0; v < vertexCount; v++) {
+        radii[v] = vertexFilter[v] === 1 ? radius : 0;
+      }
+    } else {
+      radii.fill(radius);
+    }
     return {
       kind: "points",
       length: vertexCount,
@@ -726,7 +732,13 @@ export function buildGeoArrowBinaryData(
     }
     const lineWidth = typeof style.strokeWidth === "number" ? style.strokeWidth : 2;
     const widths = new Float32Array(vertexCount);
-    widths.fill(lineWidth);
+    if (vertexFilter) {
+      for (let v = 0; v < vertexCount; v++) {
+        widths[v] = vertexFilter[v] === 1 ? lineWidth : 0;
+      }
+    } else {
+      widths.fill(lineWidth);
+    }
     const lineColors =
       options.graduated || options.categorized ? vertexFillColors : vertexStrokeColors;
     return {
@@ -747,10 +759,44 @@ export function buildGeoArrowBinaryData(
   // cached pre-triangulated indices (handling outer + interior hole rings) so
   // GeoJsonLayer renders fills via SolidPolygonLayer and strokes via PathLayer
   // with zero coordinate copying and without re-triangulating on style/filter updates.
-  const { polygonCount, startIndices, ringIndices, triangles } = getOrBuildPolygonTopology(batch);
+  const {
+    polygonCount,
+    startIndices,
+    ringIndices,
+    triangles: cachedTriangles,
+  } = getOrBuildPolygonTopology(batch);
+  // When a brush filterMask hides features, exclude their triangles and zero
+  // their stroke widths so masked polygons neither draw nor occlude visible
+  // polygons during GPU picking. Unmasked layers reuse cachedTriangles zero-copy.
+  let triangles = cachedTriangles;
+  if (vertexFilter) {
+    let anyHidden = false;
+    for (let i = 0; i < cachedTriangles.length; i += 3) {
+      if (vertexFilter[cachedTriangles[i]] !== 1) {
+        anyHidden = true;
+        break;
+      }
+    }
+    if (anyHidden) {
+      const visibleTris: number[] = [];
+      for (let i = 0; i < cachedTriangles.length; i += 3) {
+        const t0 = cachedTriangles[i];
+        if (vertexFilter[t0] === 1) {
+          visibleTris.push(t0, cachedTriangles[i + 1], cachedTriangles[i + 2]);
+        }
+      }
+      triangles = new Uint32Array(visibleTris);
+    }
+  }
   const polygonLineWidth = typeof style.strokeWidth === "number" ? style.strokeWidth : 1;
   const polygonLineWidths = new Float32Array(vertexCount);
-  polygonLineWidths.fill(polygonLineWidth);
+  if (vertexFilter) {
+    for (let v = 0; v < vertexCount; v++) {
+      polygonLineWidths[v] = vertexFilter[v] === 1 ? polygonLineWidth : 0;
+    }
+  } else {
+    polygonLineWidths.fill(polygonLineWidth);
+  }
 
   const emptyPositions = new Float64Array(0);
   const emptyIds = new Uint32Array(0);
@@ -899,12 +945,17 @@ function pointInCcwTriangle(a: EarNode, b: EarNode, c: EarNode, p: EarNode): boo
 }
 
 function ringSignedArea2(coords: Float64Array, dim: 2 | 3, vStart: number, vEnd: number): number {
+  if (vEnd - vStart < 3) return 0;
+  // Translate relative to the first vertex to avoid catastrophic floating-point
+  // cancellation on small rings at large coordinates (e.g. near [170, 45]).
+  const x0 = coords[vStart * dim];
+  const y0 = coords[vStart * dim + 1];
   let sum = 0;
   for (let i = vStart, j = vEnd - 1; i < vEnd; j = i++) {
-    const xi = coords[i * dim];
-    const yi = coords[i * dim + 1];
-    const xj = coords[j * dim];
-    const yj = coords[j * dim + 1];
+    const xi = coords[i * dim] - x0;
+    const yi = coords[i * dim + 1] - y0;
+    const xj = coords[j * dim] - x0;
+    const yj = coords[j * dim + 1] - y0;
     sum += xj * yi - xi * yj;
   }
   return sum;
@@ -1441,6 +1492,14 @@ export function canRenderLayerWithGeoArrowDeck(
   const style = layer.style;
   if (typeof style.minZoom === "number" && style.minZoom > 0) return false;
   if (typeof style.maxZoom === "number" && style.maxZoom < 24) return false;
+  if (
+    Array.isArray(style.strokeDash) &&
+    style.strokeDash.some(
+      (value) => typeof value === "number" && Number.isFinite(value) && value > 0,
+    )
+  ) {
+    return false;
+  }
   if (layer.metadata?.geoarrowDeck === true) return true;
   // Auto-select the binary deck path only when the layer has no inline GeoJSON
   // (backed purely by `geoarrow` or out-of-store `datasetId`) and uses styles
@@ -1476,11 +1535,9 @@ export function resolveGeoArrowPickedFeature(
   const vertexFeatureIndices = buildVertexFeatureIndices(batch);
   let featureIndex = pickedIndex;
   if (batch.geometryType === "Polygon" || batch.geometryType === "MultiPolygon") {
-    const topology = getOrBuildPolygonTopology(batch);
-    if (pickedIndex >= topology.polygonCount) return null;
-    const startVertex = topology.startIndices[pickedIndex];
-    if (startVertex === undefined || startVertex >= vertexFeatureIndices.length) return null;
-    featureIndex = vertexFeatureIndices[startVertex];
+    // GeoJsonLayer binary mode passes `featureIds` directly into SolidPolygonLayer
+    // and its outline PathLayer, so `pickInfo.index` is already the source feature index.
+    featureIndex = pickedIndex;
   } else if (batch.geometryType === "LineString" || batch.geometryType === "MultiLineString") {
     // Mirror buildGeoArrowBinaryData's path parts: LineString parts are features
     // (geomOffsets); MultiLineString parts are individual line parts (ringOffsets).
@@ -1543,17 +1600,17 @@ export function syncSharedGeoArrowDeckLayers(
   const host = sharedGeoArrowDeckOverlayHost;
   if (!host) return;
   if (descriptors.length > 0) {
-    sharedGeoArrowDeckOwner = owner;
     host.syncGeoArrowLayers(descriptors);
+    sharedGeoArrowDeckOwner = owner;
   } else if (sharedGeoArrowDeckOwner === owner) {
-    sharedGeoArrowDeckOwner = null;
     host.syncGeoArrowLayers([]);
+    sharedGeoArrowDeckOwner = null;
   }
 }
 
 /** Clear the shared singleton overlay host only if `owner` currently owns its layers. */
 export function releaseSharedGeoArrowDeckLayers(owner: object): void {
   if (sharedGeoArrowDeckOwner !== owner) return;
-  sharedGeoArrowDeckOwner = null;
   sharedGeoArrowDeckOverlayHost?.syncGeoArrowLayers([]);
+  sharedGeoArrowDeckOwner = null;
 }

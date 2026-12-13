@@ -627,6 +627,14 @@ export function installGeoArrowDeckOverlayBridge(app: GeoLibreAppAPI): () => voi
     pickGeoArrowFeature(layerId, point) {
       const picked = pickSharedDeckObject(layerId, point);
       if (!picked || typeof picked.index !== "number" || picked.index < 0) return null;
+      // Validate the picked layer's root ID against the exact requested layerId
+      // so prefix-matched layers (e.g. `roads-copy` when picking `roads`) are
+      // never accepted while genuine sublayers (`roads-polygons-fill`) pass.
+      let rootLayer = picked.layer as { id?: string; parent?: unknown } | null | undefined;
+      while (rootLayer?.parent && typeof rootLayer.parent === "object") {
+        rootLayer = rootLayer.parent as { id?: string; parent?: unknown };
+      }
+      if (rootLayer?.id !== layerId) return null;
       return picked.index;
     },
     syncGeoArrowLayers(descriptors) {
@@ -641,12 +649,28 @@ export function installGeoArrowDeckOverlayBridge(app: GeoLibreAppAPI): () => voi
       }
       void ensureSharedDeckOverlay(app)
         .then(() => {
-          if (activeGeoArrowBridgeHost === host) {
-            applyDescriptors(pendingGeoArrowDescriptors);
+          if (activeGeoArrowBridgeHost !== host) return;
+          if (!deckGL || !overlay || boundMap !== currentMap(app)) {
+            // Overlay failed to attach (e.g. plugin scope deactivated or mount
+            // retries exhausted): unregister bridge so controllers restore native rendering.
+            activeGeoArrowBridgeApp = null;
+            activeGeoArrowBridgeHost = null;
+            pendingGeoArrowDescriptors = [];
+            setSharedDeckLayers("geoarrow", []);
+            setGeoArrowDeckOverlayHost(null);
+            return;
           }
+          applyDescriptors(pendingGeoArrowDescriptors);
         })
         .catch((error: unknown) => {
           console.warn("[GeoLibre] shared-deck-overlay: geoarrow layers", error);
+          if (activeGeoArrowBridgeHost === host) {
+            activeGeoArrowBridgeApp = null;
+            activeGeoArrowBridgeHost = null;
+            pendingGeoArrowDescriptors = [];
+            setSharedDeckLayers("geoarrow", []);
+            setGeoArrowDeckOverlayHost(null);
+          }
         });
     },
   };

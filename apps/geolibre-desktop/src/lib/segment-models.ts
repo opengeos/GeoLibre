@@ -142,7 +142,6 @@ export async function fetchSegmentModel(
   if (!response.ok) {
     throw new Error(`Failed to download model (HTTP ${response.status}).`);
   }
-  const cacheClone = cache ? response.clone() : null;
   const buffer = await response.arrayBuffer();
 
   let persistedToOpfs = false;
@@ -161,9 +160,14 @@ export async function fetchSegmentModel(
     if (persistedToOpfs) {
       // Remove any legacy Cache API duplicate so clearing OPFS actually deletes the model.
       void cache.delete(url).catch(() => undefined);
-    } else if (cacheClone) {
+    } else {
       try {
-        await cache.put(url, cacheClone);
+        await cache.put(
+          url,
+          new Response(buffer.slice(0), {
+            headers: { "content-type": "application/octet-stream" },
+          }),
+        );
       } catch (err) {
         console.debug("segment-models: Cache API write failed", err);
       }
