@@ -254,6 +254,7 @@ def diff_projects(
     changes are still reported in the returned :class:`DiffReport`. When no images
     are supplied, ``passed`` requires zero structural changes.
     """
+    tolerance = validate_tolerance(tolerance)
     before = json.loads(before_path.read_text(encoding="utf-8"))
     after = json.loads(after_path.read_text(encoding="utf-8"))
 

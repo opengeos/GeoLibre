@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from geolibre.cli import main
-from geolibre.cli.diff import compare_png_images, encode_png
+from geolibre.cli.diff import compare_png_images, diff_projects, encode_png
 
 
 @pytest.mark.parametrize(
@@ -76,6 +76,28 @@ def test_cli_diff_rejects_invalid_tolerance(
             tolerance,
         ]
     )
+
+    assert code != 0
+    assert "tolerance" in capsys.readouterr().err.lower()
+
+
+@pytest.mark.parametrize("tolerance", ["1.5", "nan"])
+def test_cli_diff_rejects_invalid_tolerance_without_images(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], tolerance: str
+) -> None:
+    before = tmp_path / "before.geolibre.json"
+    after = tmp_path / "after.geolibre.json"
+    project = (
+        '{"version": 1, "name": "CLI diff tolerance", '
+        '"mapView": {"center": [0, 0], "zoom": 2}, "layers": []}'
+    )
+    before.write_text(project, encoding="utf-8")
+    after.write_text(project, encoding="utf-8")
+
+    with pytest.raises(ValueError, match="finite number between 0 and 1"):
+        diff_projects(before, after, tolerance=float(tolerance))
+
+    code = main(["diff", str(before), str(after), "--tolerance", tolerance])
 
     assert code != 0
     assert "tolerance" in capsys.readouterr().err.lower()
