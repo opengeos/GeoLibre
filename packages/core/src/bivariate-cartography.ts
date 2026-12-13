@@ -176,22 +176,39 @@ export function classifyBivariateFeatures(
     return { index, row, col, color: matrix[row][col], valid: true };
   });
 
-  // Build MapLibre GL `case` expression matching toStrictFinite (accepting numbers
-  // and non-empty numeric strings while sending null, "", and booleans to missingColor).
+  // Build MapLibre GL `case` expression matching toStrictFinite (accepting finite
+  // numbers and finite numeric strings while sending null, "", whitespace-only strings,
+  // non-numeric/non-finite strings, and booleans to missingColor).
   const rawX = ["get", spec.xField];
   const rawY = ["get", spec.yField];
+  const hasDigitExpr = (raw: unknown[]) => [
+    "any",
+    ...["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"].map((d) => ["in", d, raw]),
+  ];
   const xValid = [
     "any",
-    ["==", ["typeof", rawX], "number"],
-    ["all", ["==", ["typeof", rawX], "string"], ["!=", rawX, ""]],
+    ["all", ["==", ["typeof", rawX], "number"], ["==", ["-", rawX, rawX], 0]],
+    [
+      "all",
+      ["==", ["typeof", rawX], "string"],
+      hasDigitExpr(rawX),
+      ["==", ["to-number", rawX, 0], ["to-number", rawX, 1]],
+      ["==", ["-", ["to-number", rawX, 0], ["to-number", rawX, 0]], 0],
+    ],
   ];
   const yValid = [
     "any",
-    ["==", ["typeof", rawY], "number"],
-    ["all", ["==", ["typeof", rawY], "string"], ["!=", rawY, ""]],
+    ["all", ["==", ["typeof", rawY], "number"], ["==", ["-", rawY, rawY], 0]],
+    [
+      "all",
+      ["==", ["typeof", rawY], "string"],
+      hasDigitExpr(rawY),
+      ["==", ["to-number", rawY, 0], ["to-number", rawY, 1]],
+      ["==", ["-", ["to-number", rawY, 0], ["to-number", rawY, 0]], 0],
+    ],
   ];
-  const xExpr = ["to-number", rawX];
-  const yExpr = ["to-number", rawY];
+  const xExpr = ["to-number", rawX, 0];
+  const yExpr = ["to-number", rawY, 0];
   const hasBothExpr = ["all", ["has", spec.xField], ["has", spec.yField], xValid, yValid];
   const cases: unknown[] = ["case"];
   for (let r = 0; r < gridSize; r++) {

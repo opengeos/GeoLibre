@@ -303,6 +303,10 @@ These write the project, so they work headless too:
 ```python
 m.set_labels("Cities", "name", size=14, halo_width=2, anchor="top")
 m.set_layer_filter("Cities", [">=", ["get", "pop"], 100000])   # None clears
+m.add_quick_filter("Cities", "state", "categorical", values=["TN"])
+m.set_layer_derivation("Buffers", "vector-tool", tool_id="buffer",
+                       parameters={"layer": "Cities", "distance": 5})
+m.classify_bivariate_layer("Counties", "income", "edu", grid_size=3)
 m.set_floor_picker("Rooms", "level", "0", mode="below")  # on-map floor picker
 m.set_plugin_state("maplibre-gl-graticule", {...})  # a plugin's own saved state
 

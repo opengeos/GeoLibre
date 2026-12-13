@@ -214,10 +214,13 @@ function decodeUrlParamName(name: string): string {
 
 function isCredentialParam(name: string): boolean {
   const lowered = decodeUrlParamName(name).toLowerCase();
+  const normalized = normalizeCredentialName(lowered);
   return (
-    URL_CREDENTIAL_PARAMS.has(normalizeCredentialName(lowered)) ||
+    URL_CREDENTIAL_PARAMS.has(normalized) ||
     lowered.startsWith("x-amz-") ||
-    lowered.startsWith("x-goog-")
+    lowered.startsWith("x-goog-") ||
+    normalized.startsWith("xamz") ||
+    normalized.startsWith("xgoog")
   );
 }
 
@@ -398,12 +401,119 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+/**
+ * Standard GeoJSON payload keys preserved verbatim on layer GeoJSON payloads
+ * (`layer.source`, `layer.source.data`, `layer.metadata.embeddedGeoJSON`) so
+ * feature attributes and geometries are not mutated; non-standard extra keys
+ * attached to the GeoJSON payload object are still swept for credentials.
+ */
+const GEOJSON_DATA_KEYS = new Set([
+  "type",
+  "features",
+  "geometry",
+  "properties",
+  "id",
+  "bbox",
+  "crs",
+  "geometries",
+  "coordinates",
+]);
+
 function isGeoJsonPayload(value: Record<string, unknown>): boolean {
   return (
     value.type === "FeatureCollection" ||
     value.type === "Feature" ||
     value.type === "GeometryCollection"
   );
+}
+
+/**
+ * Return a detached GeoJSON payload with non-standard extra keys (including on
+ * individual Feature entries) swept for credentials while preserving standard
+ * GeoJSON fields (including user feature `properties`) verbatim, matching the
+ * treatment of top-level `layer.geojson`.
+ */
+function redactGeoJsonPayload(
+  value: Record<string, unknown>,
+  path: string,
+  accumulator: RedactionAccumulator,
+  depth: number,
+): Record<string, unknown> {
+  const result: Record<string, unknown> = {};
+  for (const [key, nested] of Object.entries(value)) {
+    if (key === "__proto__") continue;
+    const nestedPath = path ? `${path}.${key}` : key;
+    if (key === "features" && Array.isArray(nested)) {
+      if (depth >= MAX_REDACT_DEPTH) {
+        result[key] = [];
+      } else {
+        result[key] = nested.map((item, idx) =>
+          isPlainObject(item)
+            ? redactGeoJsonPayload(item, `${nestedPath}[${idx}]`, accumulator, depth + 1)
+            : structuredClone(item),
+        );
+      }
+      continue;
+    }
+    if (GEOJSON_DATA_KEYS.has(key)) {
+      result[key] = structuredClone(nested);
+      continue;
+    }
+    if (isCredentialFieldName(key)) {
+      recordRedaction(accumulator, nestedPath, nested);
+      continue;
+    }
+    result[key] = redactConfigurationValue(nested, nestedPath, accumulator, depth + 1);
+  }
+  return result;
+}
+
+function isCoordinateTree(value: unknown, depth = 0): boolean {
+  if (depth > 8) return false;
+  if (typeof value === "number") return true;
+  return Array.isArray(value) && value.every((item) => isCoordinateTree(item, depth + 1));
+}
+
+function redactLayerConfigField(
+  field: "source" | "metadata",
+  value: unknown,
+  path: string,
+  accumulator: RedactionAccumulator,
+): unknown {
+  if (!isPlainObject(value)) {
+    return redactConfigurationValue(value, path, accumulator, 0);
+  }
+  if (field === "source" && isGeoJsonPayload(value)) {
+    return redactGeoJsonPayload(value, path, accumulator, 0);
+  }
+  if (field === "source" && isPlainObject(value.data) && isGeoJsonPayload(value.data)) {
+    const rest: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (k !== "data") rest[k] = v;
+    }
+    const swept = redactConfigurationValue(rest, path, accumulator, 0) as Record<string, unknown>;
+    swept.data = redactGeoJsonPayload(value.data, `${path}.data`, accumulator, 1);
+    return swept;
+  }
+  if (
+    field === "metadata" &&
+    isPlainObject(value.embeddedGeoJSON) &&
+    isGeoJsonPayload(value.embeddedGeoJSON)
+  ) {
+    const rest: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (k !== "embeddedGeoJSON") rest[k] = v;
+    }
+    const swept = redactConfigurationValue(rest, path, accumulator, 0) as Record<string, unknown>;
+    swept.embeddedGeoJSON = redactGeoJsonPayload(
+      value.embeddedGeoJSON,
+      `${path}.embeddedGeoJSON`,
+      accumulator,
+      1,
+    );
+    return swept;
+  }
+  return redactConfigurationValue(value, path, accumulator, 0);
 }
 
 function redactConfigurationValue(
@@ -432,10 +542,13 @@ function redactConfigurationValue(
     );
   }
   if (!isPlainObject(value)) return value;
-  if (isGeoJsonPayload(value)) return structuredClone(value);
 
   const result: Record<string, unknown> = {};
   for (const [key, nested] of Object.entries(value)) {
+    if (key === "coordinates" && Array.isArray(nested) && isCoordinateTree(nested)) {
+      result[key] = structuredClone(nested);
+      continue;
+    }
     const nestedPath = path ? `${path}.${key}` : key;
     const normalizedKey = normalizeCredentialName(key);
     if (
@@ -645,7 +758,8 @@ export function redactProjectCredentials(project: GeoLibreProject): CredentialRe
     // opened. Stripping those would ship a layer that cannot render at all;
     // whether that is the right trade is tracked in the docs' caveat.
     const isNoExport = layer.capabilities?.export === false;
-    const cleanMetadata = redactConfigurationValue(
+    const cleanMetadata = redactLayerConfigField(
+      "metadata",
       layer.metadata,
       `layers[${index}].metadata`,
       accumulator,
@@ -656,7 +770,8 @@ export function redactProjectCredentials(project: GeoLibreProject): CredentialRe
     return {
       ...layer,
       ...(isNoExport ? { geojson: undefined } : {}),
-      source: redactConfigurationValue(
+      source: redactLayerConfigField(
+        "source",
         layer.source,
         `layers[${index}].source`,
         accumulator,

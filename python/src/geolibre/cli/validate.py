@@ -10,22 +10,10 @@ from pathlib import Path
 from typing import Any
 
 from ..authoring import MAX_PROJECT_BYTES
+from ..project import LAYER_TYPES, VECTOR_TOOL_LAYER_PARAM_KEYS
 
-_VECTOR_TOOL_LAYER_PARAM_KEYS = frozenset(
-    {
-        "layer",
-        "layers",
-        "overlay",
-        "routes",
-        "network",
-        "turnTable",
-        "stops",
-        "incidents",
-        "facilities",
-        "origins",
-        "destinations",
-    }
-)
+_KNOWN_LAYER_TYPES = frozenset(LAYER_TYPES)
+_VECTOR_TOOL_LAYER_PARAM_KEYS = VECTOR_TOOL_LAYER_PARAM_KEYS
 
 _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("Stripe live key", re.compile(r"sk_live_[A-Za-z0-9]{16,}")),
@@ -468,6 +456,15 @@ def validate_project(
             errors.append(
                 ValidationIssue(
                     "error", "missing_layer_type", f"Layer '{layer_id}' lacks a type.", layer_id
+                )
+            )
+        elif layer_type not in _KNOWN_LAYER_TYPES:
+            errors.append(
+                ValidationIssue(
+                    "error",
+                    "unknown_layer_type",
+                    f"Layer '{layer_id}' has unsupported layer type '{layer_type}'.",
+                    layer_id,
                 )
             )
 

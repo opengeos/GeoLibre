@@ -6,7 +6,9 @@ import {
   DEFAULT_LAYER_STYLE,
   DEFAULT_PROJECT_PREFERENCES,
   DEFAULT_STORY_MAP,
+  LAYER_TYPES,
   PLUGIN_STATE_IDS,
+  PREVIEW_VECTOR_STYLE_TYPES,
   PROJECT_VERSION,
   PUBLISHABLE_PLUGIN_SETTINGS,
   VECTOR_COLOR_RAMPS,
@@ -26,6 +28,11 @@ test("project-constants.json stays byte-for-byte identical between @geolibre/cor
   const parsed = JSON.parse(coreRaw);
   assert.equal(PROJECT_VERSION, parsed.PROJECT_VERSION);
   assert.equal(PROJECT_VERSION, "0.2.0");
+  assert.deepEqual(LAYER_TYPES, parsed.LAYER_TYPES);
+  assert.deepEqual(PREVIEW_VECTOR_STYLE_TYPES, parsed.PREVIEW_VECTOR_STYLE_TYPES);
+  for (const styleType of PREVIEW_VECTOR_STYLE_TYPES) {
+    assert.ok(LAYER_TYPES.includes(styleType), `PREVIEW_VECTOR_STYLE_TYPES member ${styleType}`);
+  }
   assert.deepEqual(DEFAULT_LAYER_STYLE, parsed.DEFAULT_LAYER_STYLE);
   assert.deepEqual(DEFAULT_PROJECT_PREFERENCES, parsed.DEFAULT_PROJECT_PREFERENCES);
   assert.deepEqual(DEFAULT_STORY_MAP, parsed.DEFAULT_STORY_MAP);

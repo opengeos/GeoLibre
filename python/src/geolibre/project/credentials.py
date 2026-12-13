@@ -293,26 +293,39 @@ def _is_geojson_payload(value: Any) -> bool:
     return isinstance(value, dict) and value.get("type") in _GEOJSON_PAYLOAD_TYPES
 
 
-def _preserve_layer_geojson_payload(value: dict[str, Any]) -> dict[str, Any]:
+def _preserve_layer_geojson_payload(value: dict[str, Any], depth: int = 0) -> dict[str, Any]:
     """Return a detached layer GeoJSON payload keeping feature properties intact.
 
-    Non-standard extra keys attached to the top-level GeoJSON object are still
-    swept through :func:`_redact_config`, while standard GeoJSON fields (including
-    user feature ``properties``) are preserved verbatim.
+    Non-standard extra keys attached to the GeoJSON object or individual
+    Feature entries are still swept through :func:`_redact_config`, while
+    standard GeoJSON fields (including user feature ``properties``) are
+    preserved verbatim.
     """
     result: dict[str, Any] = {}
     for key, nested in value.items():
-        if key in _GEOJSON_DATA_KEYS:
+        if key == "features" and isinstance(nested, list):
+            if depth >= _MAX_REDACT_DEPTH:
+                result[key] = []
+            else:
+                result[key] = [
+                    _preserve_layer_geojson_payload(item, depth + 1)
+                    if isinstance(item, dict)
+                    else copy.deepcopy(item)
+                    for item in nested
+                ]
+        elif key in _GEOJSON_DATA_KEYS:
             result[key] = copy.deepcopy(nested)
         else:
             name = _normalize_credential_name(key)
             if name not in _CREDENTIAL_FIELD_NAMES:
-                result[key] = _redact_config(nested, 1)
+                result[key] = _redact_config(nested, depth + 1)
     return result
 
 
 def _redact_layer_config_field(field: str, value: Any) -> Any:
     """Redact one layer config field while preserving layer GeoJSON feature data."""
+    if field == "source" and _is_geojson_payload(value):
+        return _preserve_layer_geojson_payload(value, 0)
     if (
         field == "metadata"
         and isinstance(value, dict)
@@ -320,12 +333,12 @@ def _redact_layer_config_field(field: str, value: Any) -> Any:
     ):
         swept = _redact_config({k: v for k, v in value.items() if k != "embeddedGeoJSON"})
         if isinstance(swept, dict):
-            swept["embeddedGeoJSON"] = _preserve_layer_geojson_payload(value["embeddedGeoJSON"])
+            swept["embeddedGeoJSON"] = _preserve_layer_geojson_payload(value["embeddedGeoJSON"], 1)
             return swept
     if field == "source" and isinstance(value, dict) and _is_geojson_payload(value.get("data")):
         swept = _redact_config({k: v for k, v in value.items() if k != "data"})
         if isinstance(swept, dict):
-            swept["data"] = _preserve_layer_geojson_payload(value["data"])
+            swept["data"] = _preserve_layer_geojson_payload(value["data"], 1)
             return swept
     return _redact_config(value)
 
