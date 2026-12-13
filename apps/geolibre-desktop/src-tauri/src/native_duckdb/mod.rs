@@ -13,11 +13,12 @@ mod tiles;
 use std::path::Path;
 
 use export::{
-    count_native_vector_file_features_blocking, load_native_vector_file_binary_blocking,
-    load_native_vector_file_blocking,
+    count_native_vector_file_features_blocking, export_native_flatgeobuf_to_private_temp_file,
+    load_native_vector_file_binary_blocking, load_native_vector_file_blocking,
 };
 use schema::is_parquet_extension;
-pub(crate) use tiles::{query_native_vector_tile_features, read_native_vector_tile_metadata};
+use tauri::Manager;
+pub(crate) use tiles::{read_native_vector_tile_metadata, render_native_vector_tile_pbf};
 
 const GEOMETRY_JSON_COLUMN: &str = "__geolibre_geometry_geojson";
 const FEATURE_COUNT_COLUMN: &str = "__geolibre_feature_count";
@@ -147,6 +148,61 @@ pub async fn load_native_vector_file(
     })
     .await
     .map_err(|error| format!("Native DuckDB load task failed: {error}"))?
+}
+
+/// Descriptor returned by [`export_native_vector_file_stream`] for streaming
+/// a native DuckDB export over the Range-capable `local-media://` protocol.
+#[derive(Clone, Debug, serde::Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeVectorStreamDescriptor {
+    pub token: String,
+    pub url_path: String,
+    pub byte_length: u64,
+    pub content_type: String,
+    pub format: String,
+    pub expires_in_ms: u64,
+}
+
+/// Export a native DuckDB vector query directly to a private temporary file
+/// and return a short-lived Range-capable `local-media://` export token so
+/// large FlatGeobuf exports stream without monolithic IPC byte-array buffering.
+#[tauri::command]
+pub async fn export_native_vector_file_stream(
+    app: tauri::AppHandle,
+    path: String,
+    layer: Option<String>,
+    override_source_crs: Option<String>,
+    bbox: Option<[f64; 4]>,
+    format: Option<String>,
+) -> Result<NativeVectorStreamDescriptor, String> {
+    let binary_format = NativeBinaryFormat::parse(format.as_deref())?;
+    if binary_format != NativeBinaryFormat::FlatGeobuf {
+        return Err(
+            "Streaming export over local-media:// supports FlatGeobuf only; use load_native_vector_file_binary for GeoJSON."
+                .to_string(),
+        );
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let options = native_options_with_bbox(path, layer, override_source_crs, bbox)?;
+        let pools = app.state::<crate::local_media_protocol::LocalMediaPools>();
+        let exported = export_native_flatgeobuf_to_private_temp_file(options)?;
+        let registered = pools.temp_exports.register_temp_export(
+            exported.temp_dir,
+            &exported.file_path,
+            "application/flatgeobuf",
+            true,
+        )?;
+        Ok(NativeVectorStreamDescriptor {
+            url_path: format!("/export/{}/export.fgb", registered.token),
+            token: registered.token,
+            byte_length: registered.byte_length,
+            content_type: registered.content_type.to_string(),
+            format: "flatgeobuf".to_string(),
+            expires_in_ms: registered.expires_in_ms,
+        })
+    })
+    .await
+    .map_err(|error| format!("Native DuckDB stream export task failed: {error}"))?
 }
 
 /// Stream a native DuckDB vector query directly as raw IPC bytes (FlatGeobuf

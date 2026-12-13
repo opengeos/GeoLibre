@@ -29,6 +29,12 @@ pub(crate) const DEFAULT_POOL_IDLE_TTL: Duration = Duration::from_secs(60);
 const MAX_UNRANGED_MEDIA_BYTES: u64 = 64 * 1024 * 1024;
 /// Maximum byte length served by a single HTTP `Range` request (32 MiB).
 const MAX_RANGE_CHUNK_BYTES: u64 = 32 * 1024 * 1024;
+/// Default TTL for short-lived temporary export tokens served over `local-media://`.
+pub(crate) const DEFAULT_TEMP_EXPORT_TTL: Duration = Duration::from_secs(120);
+/// Maximum concurrent temporary export files tracked by [`TempExportRegistry`].
+const MAX_TEMP_EXPORTS: usize = 32;
+/// Expected length (in lowercase ASCII hex chars) of a 32-byte temporary export token.
+const TEMP_EXPORT_TOKEN_HEX_LEN: usize = 64;
 
 /// Open a local read-only SQLite archive with untrusted-schema, size, and VDBE
 /// limits enabled so hostile views or expressions cannot trigger unbounded
@@ -74,7 +80,7 @@ pub(crate) fn open_hardened_readonly_sqlite(
 /// replacing a file at the same path with identical length and mtime still
 /// invalidates cached readers. For SQLite pools, WAL sidecar metadata is also
 /// folded in so WAL-mode writes invalidate cached metadata and statements.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct FileIdentity {
     len: u64,
     modified: Option<SystemTime>,
@@ -888,11 +894,421 @@ fn read_file_slice(file: &File, start: u64, len: u64) -> Result<Vec<u8>, String>
     read_slice_with(start, len, |buf, offset| read_at_once(file, buf, offset))
 }
 
-/// Managed Tauri state holding pooled local media readers.
+/// RAII guard owning a private temporary export directory; removes the directory
+/// and its exported file when the last [`TempExportEntry`] reference drops.
+pub(crate) struct TempExportDirGuard(PathBuf);
+
+impl TempExportDirGuard {
+    pub(crate) fn new(dir: PathBuf) -> Self {
+        Self(dir)
+    }
+}
+
+impl Drop for TempExportDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+struct TempExportEntry {
+    file: Arc<File>,
+    total_len: u64,
+    content_type: &'static str,
+    _dir_guard: TempExportDirGuard,
+    /// Idle deadline extended on active HEAD/Range reads up to `max_expires_at`.
+    expires_at: Mutex<Instant>,
+    max_expires_at: Instant,
+    single_use: bool,
+}
+
+impl TempExportEntry {
+    fn is_expired(&self, now: Instant) -> bool {
+        let deadline = *self
+            .expires_at
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        now >= deadline
+    }
+
+    fn extend_idle_deadline(&self, now: Instant, ttl: Duration) {
+        let mut deadline = self
+            .expires_at
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let renewed = now.checked_add(ttl).unwrap_or(self.max_expires_at);
+        *deadline = renewed.min(self.max_expires_at);
+    }
+}
+
+/// Metadata returned when a private temporary export file is registered for
+/// streaming over `local-media://`.
+#[cfg_attr(not(feature = "native-duckdb"), allow(dead_code))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RegisteredTempExport {
+    pub(crate) token: String,
+    pub(crate) byte_length: u64,
+    pub(crate) content_type: &'static str,
+    pub(crate) expires_in_ms: u64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum TempExportError {
+    InvalidToken,
+    NotFound,
+    Io(String),
+}
+
+pub(crate) fn is_valid_temp_export_token(token: &str) -> bool {
+    token.len() == TEMP_EXPORT_TOKEN_HEX_LEN
+        && token
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+#[cfg_attr(not(feature = "native-duckdb"), allow(dead_code))]
+fn generate_temp_export_token() -> Result<String, String> {
+    use ring::rand::{SecureRandom, SystemRandom};
+    use std::fmt::Write as _;
+
+    let rng = SystemRandom::new();
+    let mut raw = [0u8; TEMP_EXPORT_TOKEN_HEX_LEN / 2];
+    rng.fill(&mut raw)
+        .map_err(|_| "Could not generate random temporary export token".to_string())?;
+    let mut hex = String::with_capacity(TEMP_EXPORT_TOKEN_HEX_LEN);
+    for b in raw {
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    Ok(hex)
+}
+
+/// Bounded, short-lived registry of private temporary export files streamed
+/// over `local-media://localhost/export/<token>` with HTTP `Range` support and
+/// automatic TTL reaper cleanup.
+pub(crate) struct TempExportRegistry {
+    capacity: usize,
+    ttl: Duration,
+    entries: Arc<Mutex<HashMap<String, Arc<TempExportEntry>>>>,
+    reaper_running: Arc<AtomicBool>,
+    /// Serializes reaper startup so concurrent registrations wait for thread
+    /// creation to succeed (or retry if it fails) rather than returning early.
+    #[cfg_attr(not(feature = "native-duckdb"), allow(dead_code))]
+    reaper_start_lock: Mutex<()>,
+}
+
+impl Default for TempExportRegistry {
+    fn default() -> Self {
+        Self::with_capacity_and_ttl(MAX_TEMP_EXPORTS, DEFAULT_TEMP_EXPORT_TTL)
+    }
+}
+
+impl TempExportRegistry {
+    pub(crate) fn with_capacity_and_ttl(capacity: usize, ttl: Duration) -> Self {
+        Self {
+            capacity: capacity.max(1),
+            ttl,
+            entries: Arc::new(Mutex::new(HashMap::new())),
+            reaper_running: Arc::new(AtomicBool::new(false)),
+            reaper_start_lock: Mutex::new(()),
+        }
+    }
+
+    fn drain_expired(
+        entries: &mut HashMap<String, Arc<TempExportEntry>>,
+        now: Instant,
+    ) -> Vec<Arc<TempExportEntry>> {
+        let expired_keys: Vec<String> = entries
+            .iter()
+            .filter(|(_, v)| v.is_expired(now))
+            .map(|(k, _)| k.clone())
+            .collect();
+        expired_keys
+            .into_iter()
+            .filter_map(|k| entries.remove(&k))
+            .collect()
+    }
+
+    #[cfg_attr(not(feature = "native-duckdb"), allow(dead_code))]
+    fn ensure_reaper_running(&self) -> Result<(), String> {
+        let _start_guard = self
+            .reaper_start_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if self.reaper_running.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        self.reaper_running.store(true, Ordering::SeqCst);
+        let entries_weak = Arc::downgrade(&self.entries);
+        let running_weak = Arc::downgrade(&self.reaper_running);
+        let sleep_step = self
+            .ttl
+            .min(Duration::from_secs(5))
+            .max(Duration::from_millis(10));
+        let spawned = std::thread::Builder::new()
+            .name("geolibre-temp-export-reaper".to_string())
+            .spawn(move || loop {
+                std::thread::sleep(sleep_step);
+                let (expired, should_exit) = {
+                    let Some(entries) = entries_weak.upgrade() else {
+                        break;
+                    };
+                    let mut guard = entries
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let expired = Self::drain_expired(&mut guard, Instant::now());
+                    let empty = guard.is_empty();
+                    if empty {
+                        if let Some(running) = running_weak.upgrade() {
+                            running.store(false, Ordering::SeqCst);
+                        }
+                    }
+                    (expired, empty)
+                };
+                // Drop expired entries (and delete their temp dirs) outside the lock.
+                drop(expired);
+                if should_exit {
+                    break;
+                }
+            });
+        if let Err(error) = spawned {
+            self.reaper_running.store(false, Ordering::SeqCst);
+            return Err(format!(
+                "Could not start temporary export expiry worker: {error}"
+            ));
+        }
+        Ok(())
+    }
+
+    /// Register a private temporary export file and take ownership of its
+    /// parent `temp_dir` for automatic cleanup on release, consumption, or TTL expiry.
+    #[cfg_attr(not(feature = "native-duckdb"), allow(dead_code))]
+    pub(crate) fn register_temp_export(
+        &self,
+        temp_dir: PathBuf,
+        file_path: &Path,
+        content_type: &'static str,
+        single_use: bool,
+    ) -> Result<RegisteredTempExport, String> {
+        let dir_guard = TempExportDirGuard::new(temp_dir);
+        let (file, identity) = open_verified_regular_file(file_path)?;
+        let token = generate_temp_export_token()?;
+        let now = Instant::now();
+        let max_lifetime = self.ttl.saturating_mul(10);
+        let entry = Arc::new(TempExportEntry {
+            file: Arc::new(file),
+            total_len: identity.len,
+            content_type,
+            _dir_guard: dir_guard,
+            expires_at: Mutex::new(now + self.ttl),
+            max_expires_at: now + max_lifetime,
+            single_use,
+        });
+
+        let (inserted, evicted) = {
+            let mut guard = self
+                .entries
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let evicted = Self::drain_expired(&mut guard, now);
+            if guard.len() >= self.capacity {
+                (false, evicted)
+            } else {
+                guard.insert(token.clone(), entry);
+                (true, evicted)
+            }
+        };
+        drop(evicted);
+        if !inserted {
+            return Err(
+                "Too many active temporary local-media exports; wait for an in-progress export to finish"
+                    .to_string(),
+            );
+        }
+        if let Err(error) = self.ensure_reaper_running() {
+            // Roll back registration so the private temp directory is removed immediately.
+            let removed = {
+                let mut guard = self
+                    .entries
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                guard.remove(&token)
+            };
+            drop(removed);
+            return Err(error);
+        }
+
+        Ok(RegisteredTempExport {
+            token,
+            byte_length: identity.len,
+            content_type,
+            expires_in_ms: self.ttl.as_millis().min(u64::MAX as u128) as u64,
+        })
+    }
+
+    pub(crate) fn head(&self, token: &str) -> Result<(u64, &'static str), TempExportError> {
+        if !is_valid_temp_export_token(token) {
+            return Err(TempExportError::InvalidToken);
+        }
+        let now = Instant::now();
+        let (result, expired) = {
+            let mut guard = self
+                .entries
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let expired = Self::drain_expired(&mut guard, now);
+            let result = guard
+                .get(token)
+                .map(|entry| {
+                    entry.extend_idle_deadline(now, self.ttl);
+                    (entry.total_len, entry.content_type)
+                })
+                .ok_or(TempExportError::NotFound);
+            (result, expired)
+        };
+        drop(expired);
+        result
+    }
+
+    pub(crate) fn read_range(
+        &self,
+        token: &str,
+        range_header: Option<&str>,
+    ) -> Result<(RangeReadResponse, &'static str), TempExportError> {
+        if !is_valid_temp_export_token(token) {
+            return Err(TempExportError::InvalidToken);
+        }
+
+        let now = Instant::now();
+        let (entry, parsed_range, expired) = {
+            let mut guard = self
+                .entries
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let expired = Self::drain_expired(&mut guard, now);
+            let Some(existing) = guard.get(token) else {
+                drop(guard);
+                drop(expired);
+                return Err(TempExportError::NotFound);
+            };
+            let parsed = parse_http_byte_range(range_header, existing.total_len);
+            let consume_now = existing.single_use
+                && matches!(parsed, RangeParseResult::None)
+                && existing.total_len <= MAX_UNRANGED_MEDIA_BYTES;
+            let entry = if consume_now {
+                guard
+                    .remove(token)
+                    .expect("token verified present under lock")
+            } else {
+                existing.extend_idle_deadline(now, self.ttl);
+                Arc::clone(existing)
+            };
+            (entry, parsed, expired)
+        };
+        drop(expired);
+
+        let total_len = entry.total_len;
+        let content_type = entry.content_type;
+        match parsed_range {
+            RangeParseResult::Unsatisfiable => Ok((
+                RangeReadResponse {
+                    status: StatusCode::RANGE_NOT_SATISFIABLE,
+                    bytes: Vec::new(),
+                    content_range: Some(format!("bytes */{total_len}")),
+                    total_len,
+                },
+                content_type,
+            )),
+            RangeParseResult::Satisfiable(range) => {
+                let requested_len = range.end - range.start + 1;
+                let clamped_len = requested_len.min(MAX_RANGE_CHUNK_BYTES);
+                let bytes = read_file_slice(&entry.file, range.start, clamped_len)
+                    .map_err(TempExportError::Io)?;
+                if (bytes.len() as u64) < clamped_len {
+                    return Err(TempExportError::Io(
+                        "Temporary export file ended unexpectedly during byte-range read"
+                            .to_string(),
+                    ));
+                }
+                let final_end = range.start + (bytes.len() as u64) - 1;
+                Ok((
+                    RangeReadResponse {
+                        status: StatusCode::PARTIAL_CONTENT,
+                        bytes,
+                        content_range: Some(format!(
+                            "bytes {}-{}/{total_len}",
+                            range.start, final_end
+                        )),
+                        total_len,
+                    },
+                    content_type,
+                ))
+            }
+            RangeParseResult::None => {
+                if total_len > MAX_UNRANGED_MEDIA_BYTES {
+                    return Ok((
+                        RangeReadResponse {
+                            status: StatusCode::PAYLOAD_TOO_LARGE,
+                            bytes: Vec::new(),
+                            content_range: None,
+                            total_len,
+                        },
+                        content_type,
+                    ));
+                }
+                let bytes =
+                    read_file_slice(&entry.file, 0, total_len).map_err(TempExportError::Io)?;
+                if (bytes.len() as u64) < total_len {
+                    return Err(TempExportError::Io(
+                        "Temporary export file ended unexpectedly during read".to_string(),
+                    ));
+                }
+                Ok((
+                    RangeReadResponse {
+                        status: StatusCode::OK,
+                        bytes,
+                        content_range: None,
+                        total_len,
+                    },
+                    content_type,
+                ))
+            }
+        }
+    }
+
+    pub(crate) fn release(&self, token: &str) -> bool {
+        if !is_valid_temp_export_token(token) {
+            return false;
+        }
+        let (removed, expired) = {
+            let mut guard = self
+                .entries
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let expired = Self::drain_expired(&mut guard, Instant::now());
+            let removed = guard.remove(token);
+            (removed, expired)
+        };
+        let existed = removed.is_some();
+        drop(removed);
+        drop(expired);
+        existed
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .len()
+    }
+}
+
+/// Managed Tauri state holding pooled local media readers and short-lived
+/// temporary export handles.
 #[derive(Default)]
 pub(crate) struct LocalMediaPools {
     pub(crate) mbtiles: MbtilesConnectionPool,
     pub(crate) files: LocalFilePool,
+    pub(crate) temp_exports: TempExportRegistry,
 }
 
 impl LocalMediaPools {
@@ -1367,6 +1783,181 @@ pub(crate) fn handle_range_media_protocol(
         };
         responder.respond(response);
     });
+}
+
+/// Parse a `local-media://` temporary export URI and extract its opaque hex token.
+///
+/// Accepts:
+/// - `local-media://localhost/export/<token>`
+/// - `local-media://localhost/export/<token>/<filename>`
+/// - `http://local-media.localhost/export/<token>[/<filename>]`
+pub(crate) fn parse_local_media_export_uri(uri: &str) -> Result<String, String> {
+    let url =
+        tauri::Url::parse(uri).map_err(|error| format!("Invalid local-media URI: {error}"))?;
+    let host_ok = match url.scheme() {
+        "local-media" => url.host_str() == Some("localhost"),
+        "http" | "https" => url.host_str() == Some("local-media.localhost"),
+        _ => false,
+    };
+    if !host_ok {
+        return Err("Unexpected scheme or host for local-media export URI".to_string());
+    }
+    let segments: Vec<&str> = url
+        .path_segments()
+        .map(|s| s.filter(|part| !part.is_empty()).collect())
+        .unwrap_or_default();
+    let token = match segments.as_slice() {
+        ["export", token] => *token,
+        ["export", token, filename]
+            if !filename.contains("..") && !filename.contains('/') && !filename.contains('\\') =>
+        {
+            *token
+        }
+        _ => {
+            return Err(
+                "Expected local-media export URI with /export/<token>[/<filename>]".to_string(),
+            );
+        }
+    };
+    if !is_valid_temp_export_token(token) {
+        return Err("Invalid temporary export token".to_string());
+    }
+    Ok(token.to_string())
+}
+
+/// Handle a `local-media://` HTTP byte-range streaming request for short-lived
+/// temporary exports (e.g. DuckDB FlatGeobuf streams).
+pub(crate) fn handle_local_media_export_protocol(
+    app: AppHandle,
+    request: Request<Vec<u8>>,
+    responder: tauri::UriSchemeResponder,
+) {
+    let allowed_origin = match validated_request_origin(&request) {
+        Ok(origin) => origin,
+        Err(error) => {
+            responder.respond(error_response(StatusCode::FORBIDDEN, &error, None));
+            return;
+        }
+    };
+    if request.method() == tauri::http::Method::OPTIONS {
+        responder.respond(cors_preflight_response(allowed_origin.as_deref()));
+        return;
+    }
+    let method = request.method().clone();
+    if method != tauri::http::Method::GET && method != tauri::http::Method::HEAD {
+        responder.respond(error_response(
+            StatusCode::METHOD_NOT_ALLOWED,
+            "Only GET, HEAD, and OPTIONS are supported on local-media://",
+            allowed_origin.as_deref(),
+        ));
+        return;
+    }
+    let is_head = method == tauri::http::Method::HEAD;
+    let uri = request.uri().to_string();
+    let range_header = request
+        .headers()
+        .get(header::RANGE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let origin_ref = allowed_origin.as_deref();
+        let token = match parse_local_media_export_uri(&uri) {
+            Ok(token) => token,
+            Err(error) => {
+                responder.respond(error_response(StatusCode::BAD_REQUEST, &error, origin_ref));
+                return;
+            }
+        };
+        let pools = app.state::<LocalMediaPools>();
+        if is_head {
+            let response = match pools.temp_exports.head(&token) {
+                Ok((file_len, content_type)) => apply_cors_headers(
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_TYPE, content_type)
+                        .header(header::ACCEPT_RANGES, "bytes")
+                        .header(header::CONTENT_LENGTH, file_len.to_string())
+                        .header(header::CACHE_CONTROL, "no-store")
+                        .header(
+                            header::ACCESS_CONTROL_EXPOSE_HEADERS,
+                            "Accept-Ranges, Content-Range, Content-Length",
+                        ),
+                    origin_ref,
+                )
+                .body(Vec::new())
+                .unwrap_or_else(|_| Response::new(Vec::new())),
+                Err(TempExportError::InvalidToken) => error_response(
+                    StatusCode::BAD_REQUEST,
+                    "Invalid temporary export token",
+                    origin_ref,
+                ),
+                Err(TempExportError::NotFound) => error_response(
+                    StatusCode::NOT_FOUND,
+                    "Temporary export token not found or expired",
+                    origin_ref,
+                ),
+                Err(TempExportError::Io(error)) => {
+                    error_response(StatusCode::INTERNAL_SERVER_ERROR, &error, origin_ref)
+                }
+            };
+            responder.respond(response);
+            return;
+        }
+
+        let response = match pools
+            .temp_exports
+            .read_range(&token, range_header.as_deref())
+        {
+            Ok((read, content_type)) => {
+                let mut builder = apply_cors_headers(
+                    Response::builder()
+                        .status(read.status)
+                        .header(header::CONTENT_TYPE, content_type)
+                        .header(header::ACCEPT_RANGES, "bytes")
+                        .header(header::CONTENT_LENGTH, read.bytes.len().to_string())
+                        .header(header::CACHE_CONTROL, "no-store")
+                        .header(
+                            header::ACCESS_CONTROL_EXPOSE_HEADERS,
+                            "Accept-Ranges, Content-Range, Content-Length",
+                        ),
+                    origin_ref,
+                );
+                if let Some(content_range) = read.content_range {
+                    builder = builder.header(header::CONTENT_RANGE, content_range);
+                }
+                builder
+                    .body(read.bytes)
+                    .unwrap_or_else(|_| Response::new(Vec::new()))
+            }
+            Err(TempExportError::InvalidToken) => error_response(
+                StatusCode::BAD_REQUEST,
+                "Invalid temporary export token",
+                origin_ref,
+            ),
+            Err(TempExportError::NotFound) => error_response(
+                StatusCode::NOT_FOUND,
+                "Temporary export token not found or expired",
+                origin_ref,
+            ),
+            Err(TempExportError::Io(error)) => {
+                error_response(StatusCode::INTERNAL_SERVER_ERROR, &error, origin_ref)
+            }
+        };
+        responder.respond(response);
+    });
+}
+
+/// Explicitly release a temporary `local-media://` export token and remove its
+/// backing private temp directory once a Range-streaming client finishes.
+#[tauri::command]
+pub async fn release_local_media_export(app: AppHandle, token: String) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let pools = app.state::<LocalMediaPools>();
+        pools.temp_exports.release(&token)
+    })
+    .await
+    .map_err(|error| format!("Release local-media export task failed: {error}"))
 }
 
 #[cfg(test)]
@@ -2024,5 +2615,202 @@ mod tests {
             base_ms / opt_ms.max(0.001)
         );
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn parse_local_media_export_uri_validates_scheme_host_and_token() {
+        let valid_token = "a".repeat(64);
+        assert_eq!(
+            parse_local_media_export_uri(&format!("local-media://localhost/export/{valid_token}"))
+                .unwrap(),
+            valid_token
+        );
+        assert_eq!(
+            parse_local_media_export_uri(&format!(
+                "http://local-media.localhost/export/{valid_token}/export.fgb"
+            ))
+            .unwrap(),
+            valid_token
+        );
+
+        // Reject bad hosts, wrong schemes, traversal, extra segments, and bad tokens.
+        assert!(parse_local_media_export_uri(&format!(
+            "local-media://evil.example/export/{valid_token}"
+        ))
+        .is_err());
+        assert!(
+            parse_local_media_export_uri(&format!("http://example.com/export/{valid_token}"))
+                .is_err()
+        );
+        assert!(parse_local_media_export_uri(&format!(
+            "local-media://localhost/export/{valid_token}/../secret"
+        ))
+        .is_err());
+        assert!(parse_local_media_export_uri(&format!(
+            "local-media://localhost/export/{valid_token}/a/b"
+        ))
+        .is_err());
+        assert!(parse_local_media_export_uri("local-media://localhost/export/too-short").is_err());
+        assert!(parse_local_media_export_uri(&format!(
+            "local-media://localhost/export/{}",
+            "G".repeat(64)
+        ))
+        .is_err());
+    }
+
+    #[test]
+    fn temp_export_registry_streams_ranges_releases_and_expires_private_files() {
+        let make_temp_file = |tag: &str, payload: &[u8]| -> (PathBuf, PathBuf) {
+            let dir = unique_temp_path(&format!("temp-export-dir-{tag}"));
+            fs::create_dir_all(&dir).unwrap();
+            let file = dir.join("export.fgb");
+            fs::write(&file, payload).unwrap();
+            (dir, file)
+        };
+
+        // 1. Multi-range streaming + HEAD + explicit release cleans up temp dir.
+        let registry = TempExportRegistry::with_capacity_and_ttl(2, Duration::from_secs(60));
+        let payload = b"fgb\x03\x66\x67\x62\x010123456789ABCDEF";
+        let (dir1, file1) = make_temp_file("range", payload);
+        let reg1 = registry
+            .register_temp_export(dir1.clone(), &file1, "application/flatgeobuf", true)
+            .expect("register range export");
+        assert_eq!(reg1.byte_length, payload.len() as u64);
+        assert!(is_valid_temp_export_token(&reg1.token));
+
+        let (head_len, head_ct) = registry.head(&reg1.token).expect("HEAD must succeed");
+        assert_eq!(head_len, payload.len() as u64);
+        assert_eq!(head_ct, "application/flatgeobuf");
+
+        let (chunk1, ct1) = registry
+            .read_range(&reg1.token, Some("bytes=0-7"))
+            .expect("first range chunk");
+        assert_eq!(ct1, "application/flatgeobuf");
+        assert_eq!(chunk1.status, StatusCode::PARTIAL_CONTENT);
+        assert_eq!(chunk1.bytes, &payload[0..8]);
+        assert_eq!(
+            chunk1.content_range.as_deref(),
+            Some(format!("bytes 0-7/{}", payload.len()).as_str())
+        );
+
+        let (chunk2, _) = registry
+            .read_range(&reg1.token, Some("bytes=8-"))
+            .expect("second range chunk");
+        assert_eq!(chunk2.status, StatusCode::PARTIAL_CONTENT);
+        assert_eq!(chunk2.bytes, &payload[8..]);
+
+        let (unsat, _) = registry
+            .read_range(&reg1.token, Some("bytes=999-1000"))
+            .expect("unsatisfiable range");
+        assert_eq!(unsat.status, StatusCode::RANGE_NOT_SATISFIABLE);
+
+        assert!(registry.release(&reg1.token));
+        assert!(!registry.release(&reg1.token));
+        assert!(
+            !dir1.exists(),
+            "release must delete private temp export dir"
+        );
+        assert_eq!(
+            registry.read_range(&reg1.token, None),
+            Err(TempExportError::NotFound)
+        );
+        assert_eq!(
+            registry.read_range("not-a-valid-token", None),
+            Err(TempExportError::InvalidToken)
+        );
+
+        // 2. Single-use non-Range GET serves full bytes once, consumes token, and deletes dir.
+        let (dir2, file2) = make_temp_file("single-use", b"fgb-single-use-payload");
+        let reg2 = registry
+            .register_temp_export(dir2.clone(), &file2, "application/flatgeobuf", true)
+            .expect("register single-use export");
+        let (full, _) = registry
+            .read_range(&reg2.token, None)
+            .expect("single-use GET");
+        assert_eq!(full.status, StatusCode::OK);
+        assert_eq!(full.bytes, b"fgb-single-use-payload");
+        assert!(
+            !dir2.exists(),
+            "single-use GET must clean up private temp dir immediately"
+        );
+        assert_eq!(
+            registry.read_range(&reg2.token, None),
+            Err(TempExportError::NotFound)
+        );
+
+        // 3. Capacity limit rejects new registrations while live exports remain active
+        //    (never evicting an in-progress stream) and cleans up the rejected dir.
+        let (dir_a, file_a) = make_temp_file("cap-a", b"aaa");
+        let (dir_b, file_b) = make_temp_file("cap-b", b"bbb");
+        let (dir_c, file_c) = make_temp_file("cap-c", b"ccc");
+        let reg_a = registry
+            .register_temp_export(dir_a.clone(), &file_a, "application/flatgeobuf", true)
+            .unwrap();
+        let reg_b = registry
+            .register_temp_export(dir_b.clone(), &file_b, "application/flatgeobuf", true)
+            .unwrap();
+        let cap_err = registry
+            .register_temp_export(dir_c.clone(), &file_c, "application/flatgeobuf", true)
+            .expect_err("registry at capacity must reject rather than evict a live export");
+        assert!(cap_err.contains("Too many active"), "{cap_err}");
+        assert_eq!(registry.len(), 2);
+        assert!(dir_a.exists(), "live export A must remain intact");
+        assert!(
+            !dir_c.exists(),
+            "rejected export C's temp dir must be cleaned up"
+        );
+        assert!(registry.head(&reg_a.token).is_ok());
+        assert!(registry.release(&reg_a.token));
+        assert!(registry.release(&reg_b.token));
+
+        // 4. Truncated full read returns Io error instead of a short 200 OK.
+        let (dir_trunc, file_trunc) = make_temp_file("trunc", b"abcdef");
+        let reg_trunc = registry
+            .register_temp_export(
+                dir_trunc.clone(),
+                &file_trunc,
+                "application/flatgeobuf",
+                true,
+            )
+            .unwrap();
+        fs::write(&file_trunc, b"ab").unwrap();
+        assert!(matches!(
+            registry.read_range(&reg_trunc.token, None),
+            Err(TempExportError::Io(_))
+        ));
+
+        // 5. Active Range reads renew the idle TTL past the initial deadline,
+        //    and the background reaper deletes abandoned dirs without any further call.
+        let short_registry =
+            TempExportRegistry::with_capacity_and_ttl(4, Duration::from_millis(300));
+        let (dir_ttl, file_ttl) = make_temp_file("ttl", b"expiring-fgb");
+        let reg_ttl = short_registry
+            .register_temp_export(dir_ttl.clone(), &file_ttl, "application/flatgeobuf", true)
+            .unwrap();
+        assert!(dir_ttl.exists());
+        // Renew three times across >300ms total elapsed time (with generous
+        // 100ms/300ms margins against loaded CI runners) to prove active range
+        // progress keeps the token alive past the initial TTL.
+        for _ in 0..3 {
+            std::thread::sleep(Duration::from_millis(120));
+            assert!(short_registry
+                .read_range(&reg_ttl.token, Some("bytes=0-3"))
+                .is_ok());
+        }
+
+        // Now go idle and verify the background reaper itself deletes `dir_ttl`
+        // BEFORE making any further registry call.
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while dir_ttl.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            !dir_ttl.exists(),
+            "background reaper must delete expired temporary export dir while idle"
+        );
+        assert_eq!(
+            short_registry.read_range(&reg_ttl.token, None),
+            Err(TempExportError::NotFound)
+        );
     }
 }

@@ -1,21 +1,20 @@
 //! Native SQLite GeoPackage (`.gpkg`) connection pool and R-tree spatial tile reader.
 
+use super::cache::{invalidate_tile_cache_for_path, TileCancelContext, TileQueryError};
 #[cfg(test)]
 use super::mvt::decoded_geometry_is_renderable;
-use super::mvt::MvtLayerEncoder;
+use super::mvt::{MvtLayerEncoder, MvtTagWriter};
 #[cfg(test)]
 use super::wkb::DecodedGeometry;
 use super::wkb::{bboxes_intersect, decode_wkb_geometry, geometry_bbox, gpkg_header_envelope};
+use super::{recommended_minzoom_for_feature_count, NativeVectorTileMetadata, MVT_EXTENT};
 #[cfg(test)]
-use super::NativeTileFeature;
-use super::{
-    recommended_minzoom_for_feature_count, NativeTileValue, NativeVectorTileMetadata, MVT_EXTENT,
-};
+use super::{NativeTileFeature, NativeTileValue};
 use crate::local_media_protocol::{
     open_hardened_readonly_sqlite, open_verified_sqlite_identity, FileIdentity, LocalHandlePool,
     DEFAULT_POOL_IDLE_TTL,
 };
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, ErrorCode};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -24,21 +23,54 @@ use std::sync::{Arc, Mutex, OnceLock};
 // Native SQLite GeoPackage (.gpkg) R-tree tile reader (always available)
 // ---------------------------------------------------------------------------
 
-#[cfg_attr(feature = "native-duckdb", allow(dead_code))]
 pub(super) const MAX_POOLED_GPKG: usize = 16;
 /// Maximum idle read-only SQLite connections retained per pooled GeoPackage so
 /// concurrent tile requests for the same file execute queries and single-pass
 /// MVT encoding in parallel without serializing behind one mutex.
-#[cfg_attr(feature = "native-duckdb", allow(dead_code))]
 pub(super) const MAX_CONNS_PER_GPKG: usize = 4;
 
-#[cfg_attr(feature = "native-duckdb", allow(dead_code))]
+/// Error classification from the SQLite GeoPackage fast path so `protocol.rs`
+/// can fall back to DuckDB Spatial only when a layer needs reprojection or
+/// non-standard GDAL handling, without swallowing query cancellation or I/O errors.
+#[derive(Debug)]
+pub(super) enum GpkgFastPathError {
+    /// Layer cannot be served by the WGS84 SQLite fast path (e.g. projected
+    /// SRID, non-WGS84 CRS override, or non-standard GPKG metadata).
+    FallbackToDuckDb(String),
+    /// In-flight query was actively interrupted because the viewport advanced.
+    Cancelled,
+    /// Hard error (I/O, SQLite corruption, etc.).
+    Failed(String),
+}
+
+impl GpkgFastPathError {
+    pub(super) fn into_message(self) -> String {
+        match self {
+            Self::FallbackToDuckDb(msg) | Self::Failed(msg) => msg,
+            Self::Cancelled => TileQueryError::Cancelled.into_message(),
+        }
+    }
+
+    pub(super) fn into_tile_error(self) -> TileQueryError {
+        match self {
+            Self::Cancelled => TileQueryError::Cancelled,
+            Self::FallbackToDuckDb(msg) | Self::Failed(msg) => TileQueryError::Failed(msg),
+        }
+    }
+}
+
+fn is_sqlite_interrupted(error: &rusqlite::Error) -> bool {
+    matches!(
+        error,
+        rusqlite::Error::SqliteFailure(ffi, _) if ffi.code == ErrorCode::OperationInterrupted
+    )
+}
+
 pub(super) fn quote_sqlite_ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
 #[derive(Clone)]
-#[cfg_attr(feature = "native-duckdb", allow(dead_code))]
 pub(super) struct GpkgLayerInfo {
     pub(super) table_name: String,
     pub(super) geom_column: String,
@@ -48,7 +80,6 @@ pub(super) struct GpkgLayerInfo {
 }
 
 #[derive(Clone)]
-#[cfg_attr(feature = "native-duckdb", allow(dead_code))]
 pub(super) struct CachedGpkgLayer {
     info: GpkgLayerInfo,
     prop_cols: Vec<String>,
@@ -56,7 +87,6 @@ pub(super) struct CachedGpkgLayer {
     tile_query_sql: String,
 }
 
-#[cfg_attr(feature = "native-duckdb", allow(dead_code))]
 pub(super) struct PooledGpkg {
     path: PathBuf,
     /// Kept open for the lifetime of the pooled entry so closing the
@@ -74,13 +104,11 @@ pub(super) struct PooledGpkg {
     feature_counts: Mutex<HashMap<String, usize>>,
 }
 
-#[cfg_attr(feature = "native-duckdb", allow(dead_code))]
 pub(super) struct GpkgConnLease<'a> {
     owner: &'a PooledGpkg,
     connection: Option<Connection>,
 }
 
-#[cfg_attr(feature = "native-duckdb", allow(dead_code))]
 impl GpkgConnLease<'_> {
     fn conn(&self) -> &Connection {
         self.connection.as_ref().expect("lease holds connection")
@@ -90,6 +118,10 @@ impl GpkgConnLease<'_> {
 impl Drop for GpkgConnLease<'_> {
     fn drop(&mut self) {
         if let Some(conn) = self.connection.take() {
+            // Do not recycle a connection that still has an uncleared interrupt flag.
+            if conn.is_interrupted() {
+                return;
+            }
             let mut idle = self
                 .owner
                 .idle_connections
@@ -102,7 +134,6 @@ impl Drop for GpkgConnLease<'_> {
     }
 }
 
-#[cfg_attr(feature = "native-duckdb", allow(dead_code))]
 impl PooledGpkg {
     fn new(path: PathBuf, verified_file: std::fs::File, connection: Connection) -> Self {
         Self {
@@ -148,9 +179,16 @@ impl PooledGpkg {
             }
         }
 
-        let info = resolve_gpkg_layer(conn, requested)?;
+        let mut info = resolve_gpkg_layer(conn, requested)?;
         let (prop_cols, pk_col) = list_gpkg_schema(conn, &info.table_name, &info.geom_column)?;
         let rtree_table = gpkg_rtree_table(conn, &info.table_name, &info.geom_column);
+        if info.bounds.is_none() {
+            // Cache derived R-tree bounds once per opened file identity so
+            // repeated metadata requests never rescan the R-tree.
+            info.bounds = rtree_table
+                .as_deref()
+                .and_then(|rtree| read_gpkg_rtree_bounds(conn, rtree));
+        }
         let tile_query_sql =
             build_gpkg_tile_sql(&info, &prop_cols, pk_col.as_deref(), rtree_table.as_deref());
         let cached = CachedGpkgLayer {
@@ -198,7 +236,6 @@ impl PooledGpkg {
 
 /// Bounded LRU + idle-TTL pool of read-only GeoPackage SQLite connections and
 /// per-layer metadata, invalidated automatically when [`FileIdentity`] changes.
-#[cfg_attr(feature = "native-duckdb", allow(dead_code))]
 pub(crate) struct GpkgConnectionPool {
     pool: LocalHandlePool<PooledGpkg>,
 }
@@ -209,7 +246,6 @@ impl Default for GpkgConnectionPool {
     }
 }
 
-#[cfg_attr(feature = "native-duckdb", allow(dead_code))]
 impl GpkgConnectionPool {
     pub(crate) fn with_capacity(capacity: usize) -> Self {
         Self {
@@ -233,18 +269,32 @@ impl GpkgConnectionPool {
         self.pool.release(path, "GeoPackage pool")
     }
 
-    pub(crate) fn read_metadata(
+    pub(super) fn read_metadata_fast_path(
         &self,
         path: &Path,
         requested_layer: Option<&str>,
         override_crs: Option<&str>,
-    ) -> Result<NativeVectorTileMetadata, String> {
-        let pooled = self.get_or_open(path)?;
-        let lease = pooled.checkout_connection()?;
+    ) -> Result<NativeVectorTileMetadata, GpkgFastPathError> {
+        let pooled = self.get_or_open(path).map_err(GpkgFastPathError::Failed)?;
+        let lease = pooled
+            .checkout_connection()
+            .map_err(GpkgFastPathError::Failed)?;
         let conn = lease.conn();
-        let layer = pooled.resolve_cached_layer(conn, requested_layer)?;
-        validate_gpkg_sqlite_crs(&layer.info.table_name, layer.info.srs_id, override_crs)?;
-        let feature_count = pooled.cached_feature_count(conn, &layer.info.table_name)?;
+        let layer = pooled
+            .resolve_cached_layer(conn, requested_layer)
+            .map_err(GpkgFastPathError::FallbackToDuckDb)?;
+        validate_gpkg_sqlite_crs(&layer.info.table_name, layer.info.srs_id, override_crs)
+            .map_err(GpkgFastPathError::FallbackToDuckDb)?;
+        let feature_count = pooled
+            .cached_feature_count(conn, &layer.info.table_name)
+            .map_err(GpkgFastPathError::Failed)?;
+        #[cfg(feature = "native-duckdb")]
+        if feature_count > 0 && layer.info.bounds.is_none() {
+            return Err(GpkgFastPathError::FallbackToDuckDb(format!(
+                "GeoPackage layer \"{}\" has no gpkg_contents extent or R-tree bounds; computing bounds via DuckDB.",
+                layer.info.table_name
+            )));
+        }
         Ok(NativeVectorTileMetadata {
             layer_name: layer.info.table_name,
             bounds: layer.info.bounds,
@@ -255,6 +305,17 @@ impl GpkgConnectionPool {
             maxzoom: 16,
             backend: "rust-gpkg-sqlite".to_string(),
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn read_metadata(
+        &self,
+        path: &Path,
+        requested_layer: Option<&str>,
+        override_crs: Option<&str>,
+    ) -> Result<NativeVectorTileMetadata, String> {
+        self.read_metadata_fast_path(path, requested_layer, override_crs)
+            .map_err(GpkgFastPathError::into_message)
     }
 
     #[cfg(test)]
@@ -334,8 +395,10 @@ impl GpkgConnectionPool {
     }
 
     /// Stream GeoPackage rows directly into [`MvtLayerEncoder`] in a single
-    /// pass (decoding, projecting, and clipping each feature once).
-    pub(crate) fn render_tile_pbf(
+    /// pass with pre-interned column keys and optional active query
+    /// interruption via `rusqlite::InterruptHandle`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn render_tile_pbf_fast_path(
         &self,
         path: &Path,
         requested_layer: Option<&str>,
@@ -343,31 +406,82 @@ impl GpkgConnectionPool {
         bbox: [f64; 4],
         tile: (u32, u32, u32),
         max_features: usize,
-    ) -> Result<Option<Vec<u8>>, String> {
+        cancel_ctx: Option<TileCancelContext<'_>>,
+    ) -> Result<Option<Vec<u8>>, GpkgFastPathError> {
+        if cancel_ctx.is_some_and(|ctx| ctx.is_stale()) {
+            return Err(GpkgFastPathError::Cancelled);
+        }
         let (z, x, y) = tile;
-        let pooled = self.get_or_open(path)?;
+        let pooled = self.get_or_open(path).map_err(GpkgFastPathError::Failed)?;
         let mut encoder = MvtLayerEncoder::new(z, x, y, MVT_EXTENT);
         let layer_name = {
-            let lease = pooled.checkout_connection()?;
+            let lease = pooled
+                .checkout_connection()
+                .map_err(GpkgFastPathError::Failed)?;
             let conn = lease.conn();
-            let layer = pooled.resolve_cached_layer(conn, requested_layer)?;
-            validate_gpkg_sqlite_crs(&layer.info.table_name, layer.info.srs_id, override_crs)?;
+            let layer = pooled
+                .resolve_cached_layer(conn, requested_layer)
+                .map_err(GpkgFastPathError::FallbackToDuckDb)?;
+            validate_gpkg_sqlite_crs(&layer.info.table_name, layer.info.srs_id, override_crs)
+                .map_err(GpkgFastPathError::FallbackToDuckDb)?;
 
+            let cancel_guard = match cancel_ctx {
+                Some(ctx) => {
+                    let interrupt_handle = conn.get_interrupt_handle();
+                    Some(
+                        ctx.register_interrupt(move || interrupt_handle.interrupt())
+                            .map_err(|_| GpkgFastPathError::Cancelled)?,
+                    )
+                }
+                None => None,
+            };
+
+            let key_ids = encoder.pre_intern_keys(&layer.prop_cols);
             let has_rtree = layer.rtree_table.is_some();
             let mut stmt = conn
                 .prepare_cached(&layer.tile_query_sql)
-                .map_err(|error| format!("Could not prepare GeoPackage tile query: {error}"))?;
+                .map_err(|error| {
+                    if is_sqlite_interrupted(&error)
+                        || cancel_guard.as_ref().is_some_and(|g| g.is_cancelled())
+                    {
+                        GpkgFastPathError::Cancelled
+                    } else {
+                        GpkgFastPathError::Failed(format!(
+                            "Could not prepare GeoPackage tile query: {error}"
+                        ))
+                    }
+                })?;
             let mut rows = if has_rtree {
                 stmt.query(params![bbox[0], bbox[2], bbox[1], bbox[3]])
             } else {
                 stmt.query([])
             }
-            .map_err(|error| format!("Could not execute GeoPackage tile query: {error}"))?;
+            .map_err(|error| {
+                if is_sqlite_interrupted(&error)
+                    || cancel_guard.as_ref().is_some_and(|g| g.is_cancelled())
+                {
+                    GpkgFastPathError::Cancelled
+                } else {
+                    GpkgFastPathError::Failed(format!(
+                        "Could not execute GeoPackage tile query: {error}"
+                    ))
+                }
+            })?;
 
-            while let Some(row) = rows
-                .next()
-                .map_err(|error| format!("Could not read GeoPackage feature row: {error}"))?
-            {
+            while let Some(row) = rows.next().map_err(|error| {
+                if is_sqlite_interrupted(&error)
+                    || cancel_guard.as_ref().is_some_and(|g| g.is_cancelled())
+                {
+                    GpkgFastPathError::Cancelled
+                } else {
+                    GpkgFastPathError::Failed(format!(
+                        "Could not read GeoPackage feature row: {error}"
+                    ))
+                }
+            })? {
+                if cancel_guard.as_ref().is_some_and(|g| g.is_cancelled()) {
+                    return Err(GpkgFastPathError::Cancelled);
+                }
                 let rowid: i64 = row.get(0).unwrap_or(0);
                 let wkb: &[u8] = match row.get_ref(1) {
                     Ok(rusqlite::types::ValueRef::Blob(bytes)) => bytes,
@@ -395,18 +509,46 @@ impl GpkgConnectionPool {
                     }
                 }
                 let feature_id = u64::try_from(rowid).ok();
-                let prop_cols = &layer.prop_cols;
-                encoder.push_decoded_with_props(feature_id, decoded, || {
-                    std::borrow::Cow::Owned(extract_gpkg_row_properties(row, prop_cols))
+                encoder.push_decoded_with_tag_writer(feature_id, decoded, |writer| {
+                    write_gpkg_row_tags(row, &key_ids, writer);
                 });
                 if encoder.accepted_source_features() >= max_features {
                     break;
                 }
             }
+            // Drop statement, rows, and cancel_guard BEFORE dropping `lease`
+            // so the pooled connection cannot be interrupted once returned.
+            drop(rows);
+            drop(stmt);
+            drop(cancel_guard);
             layer.info.table_name
         };
 
         Ok(encoder.finish(&layer_name))
+    }
+
+    /// Stream GeoPackage rows directly into [`MvtLayerEncoder`] in a single
+    /// pass (decoding, projecting, and clipping each feature once).
+    #[cfg(test)]
+    pub(crate) fn render_tile_pbf(
+        &self,
+        path: &Path,
+        requested_layer: Option<&str>,
+        override_crs: Option<&str>,
+        bbox: [f64; 4],
+        tile: (u32, u32, u32),
+        max_features: usize,
+    ) -> Result<Option<Vec<u8>>, String> {
+        self.render_tile_pbf_fast_path(
+            path,
+            requested_layer,
+            override_crs,
+            bbox,
+            tile,
+            max_features,
+            None,
+        )
+        .map_err(GpkgFastPathError::into_message)
     }
 
     #[cfg(test)]
@@ -417,7 +559,6 @@ impl GpkgConnectionPool {
 
 pub(super) static GPKG_POOL: OnceLock<GpkgConnectionPool> = OnceLock::new();
 
-#[cfg_attr(feature = "native-duckdb", allow(dead_code))]
 pub(super) fn global_gpkg_pool() -> &'static GpkgConnectionPool {
     GPKG_POOL.get_or_init(GpkgConnectionPool::default)
 }
@@ -426,13 +567,12 @@ pub(crate) fn release_gpkg_path(path: &Path) -> Result<(), String> {
     if let Some(pool) = GPKG_POOL.get() {
         pool.release(path)?;
     }
+    invalidate_tile_cache_for_path(path);
     Ok(())
 }
 
-#[cfg_attr(feature = "native-duckdb", allow(dead_code))]
 pub(super) const MAX_GPKG_VALUE_BYTES: i32 = 256 * 1024 * 1024;
 
-#[cfg_attr(feature = "native-duckdb", allow(dead_code))]
 pub(super) fn open_gpkg_readonly(path: &Path) -> Result<Connection, String> {
     open_hardened_readonly_sqlite(
         path,
@@ -442,7 +582,6 @@ pub(super) fn open_gpkg_readonly(path: &Path) -> Result<Connection, String> {
     )
 }
 
-#[cfg_attr(feature = "native-duckdb", allow(dead_code))]
 pub(super) fn resolve_gpkg_layer(
     conn: &Connection,
     requested: Option<&str>,
@@ -496,7 +635,6 @@ pub(super) fn resolve_gpkg_layer(
     result.map_err(|error| format!("Could not resolve GeoPackage feature layer: {error}"))
 }
 
-#[cfg_attr(feature = "native-duckdb", allow(dead_code))]
 pub(super) fn list_gpkg_schema(
     conn: &Connection,
     table_name: &str,
@@ -539,7 +677,6 @@ pub(super) fn list_gpkg_schema(
     Ok((cols, int_pk_col))
 }
 
-#[cfg_attr(feature = "native-duckdb", allow(dead_code))]
 pub(super) fn is_wgs84_crs_label(crs: &str) -> bool {
     let norm = crs.trim().to_ascii_uppercase();
     matches!(
@@ -548,7 +685,6 @@ pub(super) fn is_wgs84_crs_label(crs: &str) -> bool {
     )
 }
 
-#[cfg_attr(feature = "native-duckdb", allow(dead_code))]
 pub(super) fn validate_gpkg_sqlite_crs(
     table_name: &str,
     srs_id: i64,
@@ -570,7 +706,6 @@ pub(super) fn validate_gpkg_sqlite_crs(
     Ok(())
 }
 
-#[cfg_attr(feature = "native-duckdb", allow(dead_code))]
 pub(super) fn gpkg_rtree_table(
     conn: &Connection,
     table_name: &str,
@@ -586,7 +721,29 @@ pub(super) fn gpkg_rtree_table(
     .map(|_| rtree_name)
 }
 
-#[cfg_attr(feature = "native-duckdb", allow(dead_code))]
+pub(super) fn read_gpkg_rtree_bounds(conn: &Connection, rtree_table: &str) -> Option<[f64; 4]> {
+    let sql = format!(
+        "SELECT MIN(minx), MIN(miny), MAX(maxx), MAX(maxy) FROM {}",
+        quote_sqlite_ident(rtree_table)
+    );
+    conn.query_row(&sql, [], |row| {
+        let min_x: Option<f64> = row.get(0)?;
+        let min_y: Option<f64> = row.get(1)?;
+        let max_x: Option<f64> = row.get(2)?;
+        let max_y: Option<f64> = row.get(3)?;
+        Ok(match (min_x, min_y, max_x, max_y) {
+            (Some(w), Some(s), Some(e), Some(n))
+                if w.is_finite() && s.is_finite() && e.is_finite() && n.is_finite() =>
+            {
+                Some([w, s, e, n])
+            }
+            _ => None,
+        })
+    })
+    .ok()
+    .flatten()
+}
+
 pub(super) fn build_gpkg_tile_sql(
     info: &GpkgLayerInfo,
     prop_cols: &[String],
@@ -609,29 +766,57 @@ pub(super) fn build_gpkg_tile_sql(
 
     if let Some(rtree_name) = rtree_table {
         let rtree_q = quote_sqlite_ident(rtree_name);
-        // Stream R-tree bbox matches in deterministic PK order and apply
-        // `max_features` AFTER tile renderability filtering so bbox-only hits
-        // that miss the clipped tile cannot exhaust the cap prematurely.
+        // Stream directly in R-tree traversal order without `ORDER BY` so SQLite
+        // never builds a temp B-tree over all low-zoom matches before yielding
+        // rows and stops as soon as `max_features` renderable features are hit.
+        // Trade-off: when a tile exceeds `max_features`, the returned subset
+        // follows R-tree scan order rather than sorted PK order.
         format!(
             "SELECT {} FROM {table_q} t \
              JOIN {rtree_q} r ON {pk_expr} = r.id \
              WHERE r.maxx >= ?1 AND r.minx <= ?2 AND r.maxy >= ?3 AND r.miny <= ?4 \
-             AND t.{geom_q} IS NOT NULL \
-             ORDER BY {pk_expr}",
+             AND t.{geom_q} IS NOT NULL",
             select_list.join(", ")
         )
     } else {
-        // Without an R-tree, stream in deterministic PK order and apply the
-        // spatial bbox filter in Rust BEFORE enforcing `max_features` so late
-        // rows intersecting the tile are never silently truncated.
+        // Without an R-tree, stream directly in table B-tree order and apply
+        // the spatial bbox filter in Rust BEFORE enforcing `max_features`.
         format!(
-            "SELECT {} FROM {table_q} t WHERE t.{geom_q} IS NOT NULL ORDER BY {pk_expr}",
+            "SELECT {} FROM {table_q} t WHERE t.{geom_q} IS NOT NULL",
             select_list.join(", ")
         )
     }
 }
 
-#[cfg_attr(feature = "native-duckdb", allow(dead_code))]
+/// Stream SQLite row attribute values directly into [`MvtTagWriter`] using
+/// pre-interned column key indices, avoiding per-row `Vec` and key allocations.
+pub(super) fn write_gpkg_row_tags(
+    row: &rusqlite::Row<'_>,
+    key_ids: &[u32],
+    writer: &mut MvtTagWriter<'_>,
+) {
+    for (idx, &key_idx) in key_ids.iter().enumerate() {
+        if let Ok(val) = row.get_ref(idx + 2) {
+            match val {
+                rusqlite::types::ValueRef::Null | rusqlite::types::ValueRef::Blob(_) => {}
+                rusqlite::types::ValueRef::Integer(i) => writer.push_int(key_idx, i),
+                rusqlite::types::ValueRef::Real(f) if f.is_finite() => {
+                    writer.push_double(key_idx, f);
+                }
+                rusqlite::types::ValueRef::Real(_) => {}
+                rusqlite::types::ValueRef::Text(bytes) => match std::str::from_utf8(bytes) {
+                    Ok(text) => writer.push_str(key_idx, text),
+                    Err(_) => {
+                        let lossy = String::from_utf8_lossy(bytes);
+                        writer.push_str(key_idx, &lossy);
+                    }
+                },
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 pub(super) fn extract_gpkg_row_properties(
     row: &rusqlite::Row<'_>,
     prop_cols: &[String],
@@ -659,7 +844,7 @@ pub(super) fn extract_gpkg_row_properties(
     properties
 }
 
-#[cfg_attr(feature = "native-duckdb", allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn read_gpkg_metadata(
     path: &Path,
     requested_layer: Option<&str>,

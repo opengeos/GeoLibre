@@ -73,6 +73,8 @@ export interface NativeLocalVectorUrlOptions {
   layer?: string;
   /** Optional source CRS override (e.g. `"EPSG:3857"`). */
   crs?: string;
+  /** Optional viewport generation counter used to cancel superseded tile queries. */
+  gen?: number;
   platform?: NativeMediaPlatform;
 }
 
@@ -81,6 +83,14 @@ function appendVectorQueryParams(path: string, options?: NativeLocalVectorUrlOpt
   params.set("path", path);
   if (options?.layer && options.layer.trim()) params.set("layer", options.layer);
   if (options?.crs && options.crs.trim()) params.set("crs", options.crs.trim());
+  if (
+    typeof options?.gen === "number" &&
+    Number.isInteger(options.gen) &&
+    options.gen >= 0 &&
+    Number.isSafeInteger(options.gen)
+  ) {
+    params.set("gen", String(options.gen));
+  }
   return params.toString();
 }
 
@@ -107,6 +117,25 @@ export function nativeLocalVectorMetadataUrl(
 ): string {
   const origin = nativeProtocolOrigin("local-vector", options?.platform);
   return `${origin}/metadata?${appendVectorQueryParams(path, options)}`;
+}
+
+/**
+ * Build a custom-protocol URL for a short-lived temporary export file served
+ * with HTTP `Range` (`206 Partial Content`) support over `local-media://`
+ * (e.g. large DuckDB FlatGeobuf exports).
+ */
+export function nativeLocalMediaExportUrl(
+  token: string,
+  filename?: string,
+  platform?: NativeMediaPlatform,
+): string {
+  const origin = nativeProtocolOrigin("local-media", platform);
+  const encodedToken = encodeURIComponent(token);
+  const cleanName = filename?.trim();
+  if (cleanName) {
+    return `${origin}/export/${encodedToken}/${encodeURIComponent(cleanName)}`;
+  }
+  return `${origin}/export/${encodedToken}`;
 }
 
 export type NativeLocalStreamKind = "vector" | "cog" | "lidar" | "pmtiles" | "mbtiles";

@@ -1,4 +1,5 @@
-//! Thread-local DuckDB vector-tile query cache, metadata lookup, and spatial tile queries.
+//! Thread-local DuckDB vector-tile query cache, metadata lookup, and streaming
+//! spatial MVT v2 tile queries with active interrupt cancellation.
 
 use super::connection::open_native_duckdb;
 use super::crs::read_geoparquet_metadata_json;
@@ -6,6 +7,9 @@ use super::export::prepare_vector_query;
 use super::json::duckdb_value_to_json;
 use super::native_options_with_bbox;
 use super::schema::{is_parquet_extension, quote_identifier, quote_sql_string};
+use crate::local_vector_tiles::{
+    MvtLayerEncoder, MvtTagWriter, TileCancelContext, TileQueryError, MVT_EXTENT,
+};
 use duckdb::{types::ValueRef, Connection};
 use std::path::Path;
 
@@ -48,18 +52,24 @@ pub(super) static TILE_QUERY_CACHE: std::sync::OnceLock<
     std::sync::Mutex<std::collections::HashMap<TileQueryCacheKey, CachedTileQuery>>,
 > = std::sync::OnceLock::new();
 
-pub(super) fn with_thread_tile_duckdb<T, F>(f: F) -> Result<T, String>
+pub(super) fn with_thread_tile_duckdb<T, E, F>(f: F) -> Result<T, E>
 where
-    F: FnOnce(&Connection) -> Result<T, String>,
+    E: From<String>,
+    F: FnOnce(&Connection) -> Result<T, E>,
 {
     THREAD_TILE_DUCKDB_CONN.with(|cell| {
         let mut guard = cell.borrow_mut();
         if guard.is_none() {
-            *guard = Some(open_native_duckdb()?);
+            *guard = Some(open_native_duckdb().map_err(E::from)?);
         }
         let conn = guard.as_ref().expect("initialized above");
         f(conn)
     })
+}
+
+pub(super) fn is_duckdb_interrupted_error(error: &duckdb::Error) -> bool {
+    let lower = error.to_string().to_ascii_lowercase();
+    lower.contains("interrupt error:") || lower.contains("interrupted!")
 }
 
 pub(super) fn collect_source_file_stamps(path: &str) -> Vec<(String, FileStamp)> {
@@ -219,6 +229,104 @@ pub(super) fn get_or_prepare_tile_query(
     Ok(entry)
 }
 
+/// Build the spatial tile SQL query for DuckDB Spatial without a full-table
+/// `ORDER BY` before `LIMIT` so low-zoom queries short-circuit immediately
+/// once `max_features` intersecting rows have been produced.
+pub(super) fn build_duckdb_tile_query_sql(
+    prepared: &CachedTileQuery,
+    bbox: [f64; 4],
+    max_features: usize,
+) -> String {
+    let geom_alias = quote_identifier("__geolibre_tile_geom");
+    let wkb_col = quote_identifier("__geolibre_tile_wkb");
+    let prop_idents: Vec<String> = prepared
+        .property_columns
+        .iter()
+        .map(|column| quote_identifier(column))
+        .collect();
+    let mut inner_cols = prop_idents.clone();
+    inner_cols.push(format!("{} AS {geom_alias}", prepared.geometry_wgs84_sql));
+
+    let [west, south, east, north] = bbox;
+    let covering_where = if let Some(ref cov) = prepared.parquet_covering {
+        if prepared.source_is_wgs84 {
+            let xmin = quote_struct_path(&cov.xmin);
+            let ymin = quote_struct_path(&cov.ymin);
+            let xmax = quote_struct_path(&cov.xmax);
+            let ymax = quote_struct_path(&cov.ymax);
+            format!(
+                " WHERE {xmax} >= {west} AND {xmin} <= {east} \
+                 AND {ymax} >= {south} AND {ymin} <= {north}"
+            )
+        } else {
+            String::new()
+        }
+    } else {
+        String::new()
+    };
+
+    let mut outer_cols = prop_idents;
+    outer_cols.push(format!("ST_AsWKB({geom_alias}) AS {wkb_col}"));
+
+    // Compute `geometry_wgs84_sql` once per candidate row in the inner
+    // projection after GeoParquet covering-bbox row-group pruning so
+    // `ST_Transform` never evaluates multiple times per row, and omit
+    // `ORDER BY` before `LIMIT` so DuckDB streams and halts at the cap.
+    // Trade-off: when a tile exceeds `max_features`, the returned subset
+    // follows scan order rather than coordinate-sorted order.
+    format!(
+        "SELECT {} FROM (SELECT {} FROM ({}) AS data{}) AS projected \
+         WHERE ST_Intersects({geom_alias}, ST_MakeEnvelope({}, {}, {}, {})) \
+         LIMIT {}",
+        outer_cols.join(", "),
+        inner_cols.join(", "),
+        prepared.sql,
+        covering_where,
+        west,
+        south,
+        east,
+        north,
+        max_features.max(1)
+    )
+}
+
+fn write_duckdb_row_tags(row: &duckdb::Row<'_>, key_ids: &[u32], writer: &mut MvtTagWriter<'_>) {
+    for (idx, &key_idx) in key_ids.iter().enumerate() {
+        if let Ok(val) = row.get_ref(idx) {
+            match val {
+                ValueRef::Null => {}
+                ValueRef::Boolean(b) => writer.push_bool(key_idx, b),
+                ValueRef::TinyInt(i) => writer.push_int(key_idx, i64::from(i)),
+                ValueRef::SmallInt(i) => writer.push_int(key_idx, i64::from(i)),
+                ValueRef::Int(i) => writer.push_int(key_idx, i64::from(i)),
+                ValueRef::BigInt(i) => writer.push_int(key_idx, i),
+                ValueRef::Float(f) if f.is_finite() => writer.push_double(key_idx, f64::from(f)),
+                ValueRef::Double(f) if f.is_finite() => writer.push_double(key_idx, f),
+                ValueRef::Float(_) | ValueRef::Double(_) => {}
+                ValueRef::Text(bytes) => match std::str::from_utf8(bytes) {
+                    Ok(text) => writer.push_str(key_idx, text),
+                    Err(_) => {
+                        let lossy = String::from_utf8_lossy(bytes);
+                        writer.push_str(key_idx, &lossy);
+                    }
+                },
+                other => {
+                    let json_val = duckdb_value_to_json(&other.to_owned());
+                    if let Some(s) = json_val.as_str() {
+                        writer.push_str(key_idx, s);
+                    } else if let Some(n) = json_val.as_i64() {
+                        writer.push_int(key_idx, n);
+                    } else if let Some(f) = json_val.as_f64() {
+                        writer.push_double(key_idx, f);
+                    } else if let Some(b) = json_val.as_bool() {
+                        writer.push_bool(key_idx, b);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Query TileJSON metadata (bounds, count, geometry type, fields) for a local
 /// GeoParquet/GeoPackage/vector file directly via native DuckDB Spatial.
 pub(crate) fn read_native_vector_tile_metadata(
@@ -273,141 +381,118 @@ pub(crate) fn read_native_vector_tile_metadata(
 }
 
 /// Stream WKB geometries and typed attributes within a tile bounding box from
-/// native DuckDB Spatial directly into the Rust MVT v2 encoder (zero GeoJSON).
-pub(crate) fn query_native_vector_tile_features(
+/// native DuckDB Spatial directly into [`MvtLayerEncoder`] with pre-interned
+/// column keys, zero intermediate feature buffering, and active DuckDB query
+/// cancellation via `Connection::interrupt_handle`.
+pub(crate) fn render_native_vector_tile_pbf(
     path: String,
     layer: Option<String>,
     override_source_crs: Option<String>,
     bbox: [f64; 4],
+    tile: (u32, u32, u32),
     max_features: usize,
-) -> Result<(String, Vec<crate::local_vector_tiles::NativeTileFeature>), String> {
-    use crate::local_vector_tiles::{NativeTileFeature, NativeTileValue};
-
+    cancel_ctx: Option<TileCancelContext<'_>>,
+) -> Result<Option<Vec<u8>>, TileQueryError> {
+    if cancel_ctx.is_some_and(|ctx| ctx.is_stale()) {
+        return Err(TileQueryError::Cancelled);
+    }
+    let (z, x, y) = tile;
     with_thread_tile_duckdb(|conn| {
-        let prepared = get_or_prepare_tile_query(conn, &path, &layer, &override_source_crs)?;
-        let geom_alias = quote_identifier("__geolibre_tile_geom");
-        let wkb_col = quote_identifier("__geolibre_tile_wkb");
-        let prop_idents: Vec<String> = prepared
-            .property_columns
-            .iter()
-            .map(|column| quote_identifier(column))
-            .collect();
-        let mut inner_cols = prop_idents.clone();
-        inner_cols.push(format!("{} AS {geom_alias}", prepared.geometry_wgs84_sql));
+        let prepared = get_or_prepare_tile_query(conn, &path, &layer, &override_source_crs)
+            .map_err(TileQueryError::Failed)?;
+        let query_sql = build_duckdb_tile_query_sql(&prepared, bbox, max_features);
 
-        let [west, south, east, north] = bbox;
-        let covering_where = if let Some(ref cov) = prepared.parquet_covering {
-            if prepared.source_is_wgs84 {
-                let xmin = quote_struct_path(&cov.xmin);
-                let ymin = quote_struct_path(&cov.ymin);
-                let xmax = quote_struct_path(&cov.xmax);
-                let ymax = quote_struct_path(&cov.ymax);
-                format!(
-                    " WHERE {xmax} >= {west} AND {xmin} <= {east} \
-                     AND {ymax} >= {south} AND {ymin} <= {north}"
-                )
-            } else {
-                String::new()
+        let cancel_guard = match cancel_ctx {
+            Some(ctx) => {
+                let interrupt_handle = conn.interrupt_handle();
+                Some(ctx.register_interrupt_with_state(move |finished| {
+                    interrupt_handle.interrupt();
+                    // DuckDB resets a one-shot interrupt flag when `stmt.query()`
+                    // enters execution. Spawn a short bounded pulse synchronized
+                    // on `finished` so a startup race still aborts the scan,
+                    // while `ActiveTileQueryGuard::drop` seals `finished = true`
+                    // before the thread-local connection can be reused.
+                    let finished_bg = std::sync::Arc::clone(finished);
+                    let handle_bg = std::sync::Arc::clone(&interrupt_handle);
+                    let _ = std::thread::Builder::new()
+                        .name("geolibre-duckdb-cancel-pulse".to_string())
+                        .spawn(move || {
+                            for _ in 0..5 {
+                                std::thread::sleep(std::time::Duration::from_millis(10));
+                                let guard = finished_bg
+                                    .lock()
+                                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                                if *guard {
+                                    break;
+                                }
+                                handle_bg.interrupt();
+                            }
+                        });
+                })?)
             }
-        } else {
-            String::new()
+            None => None,
         };
 
-        let mut outer_cols = prop_idents;
-        outer_cols.push(format!("ST_AsWKB({geom_alias}) AS {wkb_col}"));
+        let is_cancelled_err = |error: &duckdb::Error| -> bool {
+            let guard_cancelled = cancel_guard.as_ref().is_some_and(|g| g.is_cancelled());
+            guard_cancelled || (cancel_guard.is_some() && is_duckdb_interrupted_error(error))
+        };
 
-        // Compute `geometry_wgs84_sql` once per candidate row in the inner
-        // projection after GeoParquet covering-bbox row-group pruning so
-        // `ST_Transform` never evaluates multiple times per row.
-        let query_sql = format!(
-            "SELECT {} FROM (SELECT {} FROM ({}) AS data{}) AS projected \
-             WHERE ST_Intersects({geom_alias}, ST_MakeEnvelope({}, {}, {}, {})) \
-             ORDER BY ST_XMin({geom_alias}), ST_YMin({geom_alias}) \
-             LIMIT {}",
-            outer_cols.join(", "),
-            inner_cols.join(", "),
-            prepared.sql,
-            covering_where,
-            west,
-            south,
-            east,
-            north,
-            max_features.max(1)
-        );
-
-        let mut stmt = conn
-            .prepare(&query_sql)
-            .map_err(|error| format!("Could not prepare native DuckDB tile query: {error}"))?;
-        let mut rows = stmt
-            .query([])
-            .map_err(|error| format!("Could not execute native DuckDB tile query: {error}"))?;
-
-        let wkb_idx = prepared.property_columns.len();
-        let mut features = Vec::new();
-        while let Some(row) = rows
-            .next()
-            .map_err(|error| format!("Could not iterate native DuckDB tile rows: {error}"))?
-        {
-            let wkb: Vec<u8> = match row.get(wkb_idx) {
-                Ok(bytes) => bytes,
-                Err(_) => continue,
-            };
-            let mut properties = Vec::with_capacity(prepared.property_columns.len());
-            for (idx, col_name) in prepared.property_columns.iter().enumerate() {
-                if let Ok(val) = row.get_ref(idx) {
-                    match val {
-                        ValueRef::Null => {}
-                        ValueRef::Boolean(b) => {
-                            properties.push((col_name.clone(), NativeTileValue::Bool(b)));
-                        }
-                        ValueRef::TinyInt(i) => {
-                            properties.push((col_name.clone(), NativeTileValue::Int(i64::from(i))));
-                        }
-                        ValueRef::SmallInt(i) => {
-                            properties.push((col_name.clone(), NativeTileValue::Int(i64::from(i))));
-                        }
-                        ValueRef::Int(i) => {
-                            properties.push((col_name.clone(), NativeTileValue::Int(i64::from(i))));
-                        }
-                        ValueRef::BigInt(i) => {
-                            properties.push((col_name.clone(), NativeTileValue::Int(i)));
-                        }
-                        ValueRef::Float(f) if f.is_finite() => {
-                            properties
-                                .push((col_name.clone(), NativeTileValue::Double(f64::from(f))));
-                        }
-                        ValueRef::Double(f) if f.is_finite() => {
-                            properties.push((col_name.clone(), NativeTileValue::Double(f)));
-                        }
-                        ValueRef::Text(bytes) => {
-                            let text = String::from_utf8_lossy(bytes).into_owned();
-                            properties.push((col_name.clone(), NativeTileValue::String(text)));
-                        }
-                        other => {
-                            let json_val = duckdb_value_to_json(&other.to_owned());
-                            if let Some(s) = json_val.as_str() {
-                                properties.push((
-                                    col_name.clone(),
-                                    NativeTileValue::String(s.to_string()),
-                                ));
-                            } else if let Some(n) = json_val.as_i64() {
-                                properties.push((col_name.clone(), NativeTileValue::Int(n)));
-                            } else if let Some(f) = json_val.as_f64() {
-                                properties.push((col_name.clone(), NativeTileValue::Double(f)));
-                            } else if let Some(b) = json_val.as_bool() {
-                                properties.push((col_name.clone(), NativeTileValue::Bool(b)));
-                            }
-                        }
-                    }
-                }
+        let mut stmt = conn.prepare(&query_sql).map_err(|error| {
+            if is_cancelled_err(&error) {
+                TileQueryError::Cancelled
+            } else {
+                TileQueryError::Failed(format!(
+                    "Could not prepare native DuckDB tile query: {error}"
+                ))
             }
-            features.push(NativeTileFeature {
-                id: None,
-                wkb,
-                properties,
+        })?;
+        // DuckDB clears any pre-execution interrupt flag when `query()` begins,
+        // so check the cancellation guard right after `prepare()` too.
+        if cancel_guard.as_ref().is_some_and(|g| g.is_cancelled()) {
+            return Err(TileQueryError::Cancelled);
+        }
+        let mut rows = stmt.query([]).map_err(|error| {
+            if is_cancelled_err(&error) {
+                TileQueryError::Cancelled
+            } else {
+                TileQueryError::Failed(format!(
+                    "Could not execute native DuckDB tile query: {error}"
+                ))
+            }
+        })?;
+
+        let mut encoder = MvtLayerEncoder::new(z, x, y, MVT_EXTENT);
+        let key_ids = encoder.pre_intern_keys(&prepared.property_columns);
+        let wkb_idx = prepared.property_columns.len();
+
+        while let Some(row) = rows.next().map_err(|error| {
+            if is_cancelled_err(&error) {
+                TileQueryError::Cancelled
+            } else {
+                TileQueryError::Failed(format!(
+                    "Could not iterate native DuckDB tile rows: {error}"
+                ))
+            }
+        })? {
+            if cancel_guard.as_ref().is_some_and(|g| g.is_cancelled()) {
+                return Err(TileQueryError::Cancelled);
+            }
+            let wkb: &[u8] = match row.get_ref(wkb_idx) {
+                Ok(ValueRef::Blob(bytes)) => bytes,
+                _ => continue,
+            };
+            encoder.push_wkb_with_tag_writer(None, wkb, |writer| {
+                write_duckdb_row_tags(row, &key_ids, writer);
             });
+            if encoder.accepted_source_features() >= max_features {
+                break;
+            }
         }
 
-        Ok((prepared.resolved_layer_name, features))
+        drop(rows);
+        drop(stmt);
+        drop(cancel_guard);
+        Ok(encoder.finish(&prepared.resolved_layer_name))
     })
 }
