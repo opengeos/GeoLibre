@@ -281,6 +281,463 @@ describe("warehouse-client", () => {
     );
   });
 
+  it("redacts the credential it sent wherever the gateway echoes it", async () => {
+    const secret = "sk_live_abc123XYZ";
+    const failedRequestError = async (
+      bearerToken: string,
+      respond: (sentAuthorization: string) => string,
+      contentType = "text/plain",
+    ): Promise<string> => {
+      const transport = createHttpWarehouseTransport({
+        bearerToken,
+        fetchImpl: (async (_url: string | URL | Request, init?: RequestInit) => {
+          const sent = (init?.headers as Record<string, string> | undefined)?.Authorization ?? "";
+          return new Response(respond(sent), {
+            status: 401,
+            headers: { "Content-Type": contentType },
+          });
+        }) as unknown as typeof fetch,
+      });
+      try {
+        await transport(
+          {
+            dialect: "snowflake",
+            sql: "SELECT 1",
+            mode: "features",
+            bbox: { west: 0, south: 0, east: 1, north: 1 },
+            limit: 10,
+          },
+          {
+            dialect: "snowflake",
+            table: "db.sch.tbl",
+            geometryColumn: "geom",
+            endpointUrl: "https://gateway.example.com/query",
+          },
+        );
+      } catch (err) {
+        // The transport's own message, not re-sanitized, so a gap in the
+        // transport's redaction cannot be hidden by the sanitizer.
+        return err instanceof Error ? err.message : String(err);
+      }
+      return assert.fail("the gateway's 401 should reject");
+    };
+
+    // A token typed with its own scheme is sent as typed; the echoed header
+    // keeps the scheme and loses the credential.
+    assert.equal(
+      await failedRequestError(`Token ${secret}`, (sent) => `Received Authorization: ${sent}`),
+      "Warehouse query failed (HTTP 401): Received Authorization: Token [redacted]",
+    );
+    // An echo with no header name or scheme in front of it.
+    assert.equal(
+      await failedRequestError(secret, (sent) => `Invalid key ${sent.replace("Bearer ", "")}`),
+      "Warehouse query failed (HTTP 401): Invalid key [redacted]",
+    );
+    // A secret with a space in it has no scheme to strip, so it goes whole.
+    assert.equal(
+      await failedRequestError("open sesame", (sent) => `Received Authorization: ${sent}`),
+      "Warehouse query failed (HTTP 401): Received Authorization: [redacted]",
+    );
+    // A JSON field under an ordinary key, plain and with an escape in it.
+    const json = await failedRequestError(
+      `ApiKey ${secret}`,
+      () => JSON.stringify({ detail: `key ${secret} expired` }),
+      "application/json",
+    );
+    assert.equal(json, 'Warehouse query failed (HTTP 401): {"detail":"key [redacted] expired"}');
+    const escaped = await failedRequestError(
+      secret,
+      () => `{"detail":"key ${secret.replaceAll("_", "\\u005f")} expired"}`,
+      "application/json",
+    );
+    assert.equal(escaped, 'Warehouse query failed (HTTP 401): {"detail":"key [redacted] expired"}');
+    // JSON writes a quote or a backslash in the credential escaped.
+    const quoted = 'sk_live_"abc\\XYZ';
+    assert.equal(
+      await failedRequestError(
+        quoted,
+        () => JSON.stringify({ detail: `key ${quoted} expired` }),
+        "application/json",
+      ),
+      'Warehouse query failed (HTTP 401): {"detail":"key [redacted] expired"}',
+    );
+    // Past the 240-character cut, no clipped prefix of it is left behind.
+    const clipped = await failedRequestError(secret, () => `${"x".repeat(230)} ${secret}`);
+    assert.equal(clipped.includes("sk_live"), false);
+    // Percent-encoded, as a redirect URL or a form body carries it.
+    const encodable = "sk_live/abc+XYZ=";
+    assert.equal(
+      await failedRequestError(
+        encodable,
+        () => `Retry at https://gateway.example.com/login?next=${encodeURIComponent(encodable)}`,
+      ),
+      "Warehouse query failed (HTTP 401): Retry at https://gateway.example.com/login?next=[redacted]",
+    );
+    assert.equal(
+      await failedRequestError("ApiKey open sesame", () => "Rejected form: user=me&k=open+sesame"),
+      "Warehouse query failed (HTTP 401): Rejected form: user=me&k=[redacted]",
+    );
+    // A token with a tab and no space is sent after "Bearer", so its first
+    // word is part of the secret, not a scheme.
+    assert.equal(
+      await failedRequestError("Token\tabc123", () => "Invalid key Token\tabc123"),
+      "Warehouse query failed (HTTP 401): Invalid key [redacted]",
+    );
+    // A large error page keeps its detail.
+    const large = await failedRequestError(secret, () => `${secret} ${"x".repeat(300_000)}`);
+    assert.match(large, /HTTP 401\): \[redacted\] x/);
+    // A long token echoed in a long run of itself, overlapping at every
+    // start, is redacted whole, and a body of near-copies that fail at the
+    // last character is searched in linear time (a backtracking search would
+    // take seconds on each).
+    assert.equal(
+      await failedRequestError("a".repeat(4096), () => "a".repeat(250_000)),
+      "Warehouse query failed (HTTP 401): [redacted]",
+    );
+    assert.equal(
+      await failedRequestError(`${"a".repeat(4095)}b`, () => `${"a".repeat(1_000_000)}%61`),
+      `Warehouse query failed (HTTP 401): ${"a".repeat(240)}`,
+    );
+    // A token with an astral character is matched whole, in plain text and
+    // in JSON.
+    assert.equal(
+      await failedRequestError("ab\u{1F600}cd-secret", () => "Invalid key ab\u{1F600}cd-secret"),
+      "Warehouse query failed (HTTP 401): Invalid key [redacted]",
+    );
+    assert.equal(
+      await failedRequestError(
+        "ab\u{1F600}cd-secret",
+        () => JSON.stringify({ detail: "key ab\u{1F600}cd-secret expired" }),
+        "application/json",
+      ),
+      'Warehouse query failed (HTTP 401): {"detail":"key [redacted] expired"}',
+    );
+    // A body too large to search for the credential loses its detail.
+    assert.equal(
+      await failedRequestError(secret, () => "x".repeat(3_000_000)),
+      "Warehouse query failed (HTTP 401).",
+    );
+    // Non-ASCII characters of a percent-encoded copy are matched by their
+    // UTF-8 bytes, whether escaped or left as they are around the escapes.
+    const accented = "p\u00e9\u4e2d\u{1F600}-secret+x";
+    assert.equal(
+      await failedRequestError(accented, () => `Retry ?k=${encodeURIComponent(accented)} later`),
+      "Warehouse query failed (HTTP 401): Retry ?k=[redacted] later",
+    );
+    assert.equal(
+      await failedRequestError(
+        accented,
+        () => "Retry ?k=p\u00e9%E4%B8%AD\u{1F600}%2Dsecret%2Bx later",
+      ),
+      "Warehouse query failed (HTTP 401): Retry ?k=[redacted] later",
+    );
+    // JSON inside an HTML page may escape `/` as `\/`.
+    assert.equal(
+      await failedRequestError(
+        "sk_live/abc",
+        () => '<html><script>var e={"key":"sk_live\\/abc"}</script></html>',
+        "text/html",
+      ),
+      'Warehouse query failed (HTTP 401): <html><script>var e={"key":"[redacted]"}</script></html>',
+    );
+    // An encoder may escape more than encodeURIComponent does (`*` as %2A).
+    assert.equal(
+      await failedRequestError("sk_live*abc", () => "Rejected k=sk%5Flive%2Aabc"),
+      "Warehouse query failed (HTTP 401): Rejected k=[redacted]",
+    );
+    // A long all-digit token echoed as a JSON number is rounded by parsing,
+    // so the copy can't be matched after it; the detail is omitted instead.
+    assert.equal(
+      await failedRequestError(
+        "12345678901234567",
+        () => '{"detail":12345678901234567}',
+        "application/json",
+      ),
+      "Warehouse query failed (HTTP 401).",
+    );
+    // Percent escapes with lowercase or mixed-case hex digits.
+    assert.equal(
+      await failedRequestError(
+        encodable,
+        () => "Retry at https://gateway.example.com/login?next=sk_live%2fabc%2BXYZ%3d",
+      ),
+      "Warehouse query failed (HTTP 401): Retry at https://gateway.example.com/login?next=[redacted]",
+    );
+    // URLSearchParams also escapes !'()~, which encodeURIComponent leaves.
+    const formSecret = "sk_live!abc~XYZ'()";
+    assert.equal(
+      await failedRequestError(
+        formSecret,
+        () => `Rejected form: ${new URLSearchParams([["k", formSecret]]).toString()}`,
+      ),
+      "Warehouse query failed (HTTP 401): Rejected form: k=[redacted]",
+    );
+    // Several patterns that cut one credential into pieces leave no piece of
+    // it between their markers.
+    const pieces = await failedRequestError(
+      "Token pre?token=one&nonce=secret-middle&token=two&tail=end",
+      (sent) => `Rejected ${sent}`,
+    );
+    assert.equal(pieces, "Warehouse query failed (HTTP 401): Rejected Token [redacted]");
+    // Only characters of a real copy of the credential go: text next to a
+    // marker that merely looks like a piece of the token stays.
+    assert.equal(
+      await failedRequestError("Token hello world", () => "Rejected Bearer abc world peace"),
+      "Warehouse query failed (HTTP 401): Rejected Bearer [redacted] world peace",
+    );
+    // The patterns run before the sent credential is replaced. Replaced first,
+    // a one-word token inside a header name would hide the value after it.
+    assert.equal(
+      await failedRequestError("Key", () => "Upstream rejected X-Api-Key: upstream-secret-99"),
+      "Warehouse query failed (HTTP 401): Upstream rejected X-Api-[redacted]: [redacted]",
+    );
+    // A pattern that stops at a space can end inside a spaced credential, and
+    // the rest of the credential goes with it...
+    assert.equal(
+      await failedRequestError(
+        `Token token=${secret}, nonce=n0nce`,
+        (sent) => `Received Authorization: ${sent}`,
+      ),
+      "Warehouse query failed (HTTP 401): Received Authorization: Token [redacted]",
+    );
+    // ...or start inside one, here at the JWT after a first word that is not a
+    // scheme, and the start of the credential goes with it.
+    const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJl";
+    assert.equal(
+      await failedRequestError(`Splunk ${jwt}`, (sent) => `Rejected ${sent}`),
+      "Warehouse query failed (HTTP 401): Rejected [redacted-jwt]",
+    );
+    // The markers stay whole, though this token is part of one.
+    assert.equal(
+      await failedRequestError("act", () => `Upstream rejected ${jwt}`),
+      "Warehouse query failed (HTTP 401): Upstream rejected [redacted-jwt]",
+    );
+    // A header echoed inside a JSON field keeps the fields after it.
+    assert.equal(
+      await failedRequestError(
+        secret,
+        () => JSON.stringify({ error: "Authorization: Token upstream-1", detail: "retry later" }),
+        "application/json",
+      ),
+      'Warehouse query failed (HTTP 401): {"error":"Authorization: Token [redacted]","detail":"retry later"}',
+    );
+    // In a plain-text body the quote is part of the upstream credential.
+    assert.equal(
+      await failedRequestError(secret, () => 'Upstream rejected Authorization: Bearer ab"}suffix'),
+      "Warehouse query failed (HTTP 401): Upstream rejected Authorization: Bearer [redacted]",
+    );
+
+    // Echoed headers under other schemes, or none, are redacted even when the
+    // credential is not one this client sent.
+    assert.equal(
+      sanitizeWarehouseErrorMessage("HTTP 401: Authorization: Token abc123 rejected"),
+      "HTTP 401: Authorization: Token [redacted] rejected",
+    );
+    assert.equal(
+      sanitizeWarehouseErrorMessage("HTTP 401: Proxy-Authorization: ApiKey a1b2== rejected"),
+      "HTTP 401: Proxy-Authorization: ApiKey [redacted] rejected",
+    );
+    // A first word that is not a known scheme is redacted with the word after
+    // it, since it may be an unknown scheme (any HTTP token, digits included).
+    assert.equal(
+      sanitizeWarehouseErrorMessage("HTTP 401: Authorization: sk_live_abc123 rejected"),
+      "HTTP 401: Authorization: [redacted]",
+    );
+    assert.equal(
+      sanitizeWarehouseErrorMessage("HTTP 401: Authorization: Custom2 s3cr3t-value rejected"),
+      "HTTP 401: Authorization: [redacted] rejected",
+    );
+    // A Digest parameter list goes whole, response included.
+    assert.equal(
+      sanitizeWarehouseErrorMessage(
+        'HTTP 401: Authorization: Digest username="me", realm="r", nonce="n1", response="6629fae4" rejected',
+      ),
+      "HTTP 401: Authorization: Digest [redacted] rejected",
+    );
+    // Inside JSON the value ends before a non-string array item too.
+    assert.equal(
+      sanitizeWarehouseErrorMessage(
+        '{"detail":["Authorization: Bearer upstream-1",42],"retry":"later"}',
+      ),
+      '{"detail":["Authorization: Bearer [redacted]",42],"retry":"later"}',
+    );
+    // A header rule stays on its line, so the next header keeps its name and
+    // its own rule redacts it.
+    assert.equal(
+      sanitizeWarehouseErrorMessage("Authorization: abc123\nX-Api-Key: upstream-secret-99"),
+      "Authorization: [redacted]\nX-Api-Key: [redacted]",
+    );
+    assert.equal(
+      sanitizeWarehouseErrorMessage("upstream Bearer\nX-Api-Key: upstream-secret-99"),
+      "upstream Bearer\nX-Api-Key: [redacted]",
+    );
+    assert.equal(
+      sanitizeWarehouseErrorMessage("upstream Basic\ndXNlcjpwYXNz rejected"),
+      "upstream Basic\n[redacted] rejected",
+    );
+    assert.equal(
+      sanitizeWarehouseErrorMessage('{"error":"Cookie: sid=abc","detail":"retry later"}'),
+      '{"error":"Cookie: [redacted]","detail":"retry later"}',
+    );
+    assert.equal(
+      sanitizeWarehouseErrorMessage("upstream Bearer\n\nupstream-secret-99 rejected"),
+      "upstream Bearer\n\n[redacted] rejected",
+    );
+    // A bare Bearer at the end of a line takes the first word of the next.
+    assert.equal(
+      sanitizeWarehouseErrorMessage("upstream Bearer\nupstream-secret-99 rejected"),
+      "upstream Bearer\n[redacted] rejected",
+    );
+    // In plain text a quote does not end the value, under either rule, even
+    // where it would close a JSON string.
+    for (const value of ['ab"c,def', 'ab"}suffix', 'ab"]suffix', 'ab",42suffix', 'ab","suffix']) {
+      assert.equal(
+        sanitizeWarehouseErrorMessage(`HTTP 401: Authorization: Bearer ${value} rejected`),
+        "HTTP 401: Authorization: Bearer [redacted] rejected",
+      );
+      assert.equal(
+        sanitizeWarehouseErrorMessage(`HTTP 401: upstream Bearer ${value} rejected`),
+        "HTTP 401: upstream Bearer [redacted] rejected",
+      );
+    }
+    // A first word that is not a known scheme may be the credential, or an
+    // unknown scheme in front of it, so it goes with the word after it.
+    assert.equal(
+      sanitizeWarehouseErrorMessage("HTTP 401: Authorization: abcdef rejected"),
+      "HTTP 401: Authorization: [redacted]",
+    );
+    assert.equal(
+      sanitizeWarehouseErrorMessage("HTTP 401: Authorization: Splunk 3f2a-77 rejected"),
+      "HTTP 401: Authorization: [redacted] rejected",
+    );
+    // Ordinary text after the header name goes the same way, which is the
+    // safe side for a secret filter.
+    assert.equal(
+      sanitizeWarehouseErrorMessage("HTTP 401: Missing Authorization: header required"),
+      "HTTP 401: Missing Authorization: [redacted]",
+    );
+    // Inside JSON the value ends at the quote that closes its string, after
+    // the Bearer rule too, and a quote inside the credential stays part of it.
+    assert.equal(
+      sanitizeWarehouseErrorMessage('{"error":"Authorization: Bearer abc123","detail":"x"}'),
+      '{"error":"Authorization: Bearer [redacted]","detail":"x"}',
+    );
+    assert.equal(
+      sanitizeWarehouseErrorMessage('{"error":"Authorization: Token ab\\"c1","detail":"x"}'),
+      '{"error":"Authorization: Token [redacted]","detail":"x"}',
+    );
+    assert.equal(
+      sanitizeWarehouseErrorMessage('HTTP 401: Authorization: Token ab"c1 rejected'),
+      "HTTP 401: Authorization: Token [redacted] rejected",
+    );
+  });
+
+  it("leaves no piece of the sent credential across random echoes", async () => {
+    // A small seeded PRNG keeps the cases the same on every run.
+    let seed = 0x9e3779b9;
+    const random = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 2 ** 32;
+    };
+    const pick = <T>(items: readonly T[]): T => items[Math.floor(random() * items.length)];
+    const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.~+/=?&:";
+    const contexts = [
+      (v: string) => `Received Authorization: ${v} rejected`,
+      (v: string) => `Invalid key ${v}`,
+      (v: string) => `Retry at https://gateway.example.com/login?token=${v}&next=1`,
+      (v: string) => `Upstream said Bearer ${v}, giving up`,
+      (v: string) => `X-Api-Key: ${v}`,
+      (v: string) => `${"x".repeat(Math.floor(random() * 260))} ${v} tail`,
+    ];
+    for (let round = 0; round < 200; round += 1) {
+      const length = 12 + Math.floor(random() * 20);
+      let secret = "";
+      for (let k = 0; k < length; k += 1) secret += pick([...alphabet]);
+      if (random() < 0.3) secret = `${secret.slice(0, 6)} ${secret.slice(6)}`;
+      const scheme = pick(["", "Token ", "ApiKey ", "Splunk "]);
+      const bearerToken = `${scheme}${secret}`.trim();
+      const sent = bearerToken.includes(" ") ? bearerToken : `Bearer ${bearerToken}`;
+      const echoed = pick([sent, bearerToken, secret.trim()]);
+      const body = pick(contexts)(echoed);
+      const transport = createHttpWarehouseTransport({
+        bearerToken,
+        fetchImpl: (async () =>
+          new Response(body, {
+            status: 401,
+            headers: { "Content-Type": "text/plain" },
+          })) as unknown as typeof fetch,
+      });
+      let message = "";
+      await assert.rejects(
+        transport(
+          {
+            dialect: "snowflake",
+            sql: "SELECT 1",
+            mode: "features",
+            bbox: { west: 0, south: 0, east: 1, north: 1 },
+            limit: 10,
+          },
+          {
+            dialect: "snowflake",
+            table: "db.sch.tbl",
+            geometryColumn: "geom",
+            endpointUrl: "https://gateway.example.com/query",
+          },
+        ),
+        (err: unknown) => {
+          message = err instanceof Error ? err.message : String(err);
+          return true;
+        },
+      );
+      // No run of 6 characters of any word of the secret survives.
+      for (const word of secret.trim().split(/\s+/)) {
+        for (let start = 0; start + 6 <= word.length; start += 1) {
+          const piece = word.slice(start, start + 6);
+          assert.equal(
+            message.includes(piece),
+            false,
+            `round ${round}: "${piece}" of ${JSON.stringify(bearerToken)} survived in ${message}`,
+          );
+        }
+      }
+    }
+  });
+
+  it("does not quote a non-JSON success body in the parse error", async () => {
+    const secret = "sk_live_abc123XYZ";
+    const transport = createHttpWarehouseTransport({
+      bearerToken: secret,
+      fetchImpl: (async () =>
+        new Response(`${secret} is not a valid session`, {
+          status: 200,
+          headers: { "Content-Type": "text/html" },
+        })) as unknown as typeof fetch,
+    });
+    await assert.rejects(
+      transport(
+        {
+          dialect: "snowflake",
+          sql: "SELECT 1",
+          mode: "features",
+          bbox: { west: 0, south: 0, east: 1, north: 1 },
+          limit: 10,
+        },
+        {
+          dialect: "snowflake",
+          table: "db.sch.tbl",
+          geometryColumn: "geom",
+          endpointUrl: "https://gateway.example.com/query",
+        },
+      ),
+      (err: unknown) => {
+        const message = err instanceof Error ? err.message : String(err);
+        assert.equal(message.includes("sk_live"), false);
+        assert.match(message, /not valid JSON/);
+        return true;
+      },
+    );
+  });
+
   it("safely parses persisted warehouse layer metadata", () => {
     assert.equal(parseWarehouseMetadata(undefined), null);
     assert.equal(
@@ -575,6 +1032,60 @@ describe("warehouse-client", () => {
       assert.equal(deepJsonFailed.ok, false);
       assert.equal(deepJsonFailed.nextMetadata.lastError?.includes("session-cookie-secret"), false);
       assert.match(deepJsonFailed.nextMetadata.lastError ?? "", /\[redacted\]/);
+
+      // lastError redacts the transport's message again: a plain-text
+      // credential with a quote in it still goes whole, and a header echoed
+      // in a JSON field still keeps the fields after it.
+      const plainQuoteFailed = await executeManualWarehouseRefresh({
+        layerId: layer.id,
+        metadata: reopened.metadata,
+        bounds: [-122.5, 37.7, -122.3, 37.85],
+        zoom: 12,
+        fetchImpl: (async () =>
+          new Response('Upstream rejected Authorization: Bearer ab"}suffix', {
+            status: 401,
+            headers: { "Content-Type": "text/plain" },
+          })) as unknown as typeof fetch,
+      });
+      assert.equal(plainQuoteFailed.ok, false);
+      assert.equal(
+        plainQuoteFailed.nextMetadata.lastError,
+        "Warehouse query failed (HTTP 401): Upstream rejected Authorization: Bearer [redacted]",
+      );
+      const jsonFieldsFailed = await executeManualWarehouseRefresh({
+        layerId: layer.id,
+        metadata: reopened.metadata,
+        bounds: [-122.5, 37.7, -122.3, 37.85],
+        zoom: 12,
+        fetchImpl: (async () =>
+          new Response(
+            JSON.stringify({ error: "Authorization: Bearer upstream-1", detail: "retry later" }),
+            { status: 401, headers: { "Content-Type": "application/json" } },
+          )) as unknown as typeof fetch,
+      });
+      assert.equal(jsonFieldsFailed.ok, false);
+      assert.equal(
+        jsonFieldsFailed.nextMetadata.lastError,
+        'Warehouse query failed (HTTP 401): {"error":"Authorization: Bearer [redacted]","detail":"retry later"}',
+      );
+      // The same for an API key or cookie header, whose plain-text value is
+      // the rest of the line.
+      const cookieFieldsFailed = await executeManualWarehouseRefresh({
+        layerId: layer.id,
+        metadata: reopened.metadata,
+        bounds: [-122.5, 37.7, -122.3, 37.85],
+        zoom: 12,
+        fetchImpl: (async () =>
+          new Response(JSON.stringify({ error: "Cookie: sid=abc", detail: "retry later" }), {
+            status: 401,
+            headers: { "Content-Type": "application/json" },
+          })) as unknown as typeof fetch,
+      });
+      assert.equal(cookieFieldsFailed.ok, false);
+      assert.equal(
+        cookieFieldsFailed.nextMetadata.lastError,
+        'Warehouse query failed (HTTP 401): {"error":"Cookie: [redacted]","detail":"retry later"}',
+      );
     } finally {
       unsubscribe();
     }

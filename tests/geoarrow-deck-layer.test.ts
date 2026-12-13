@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { createExpression, v8 } from "@maplibre/maplibre-gl-style-spec";
 import {
   DEFAULT_LAYER_STYLE,
   clearVectorDatasets,
   featureCollectionToGeoArrow,
   registerVectorDataset,
+  vectorCircleColorValue,
+  type GeoArrowBatch,
   type GeoLibreLayer,
 } from "@geolibre/core";
 import { GeoJsonLayer, PathLayer, ScatterplotLayer } from "@deck.gl/layers";
@@ -17,6 +20,7 @@ import {
   parseCssColorRgba,
   resolveGeoArrowPickedFeature,
   setGeoArrowDeckOverlayHost,
+  triangulatePolygonRingsInto,
   type GeoArrowDeckLayerDescriptor,
   type GeoArrowDeckOverlayHost,
 } from "../packages/map/src/geoarrow-deck-layer";
@@ -24,6 +28,10 @@ import { MapController } from "../packages/map/src/map-controller";
 import { instantiateGeoArrowDeckLayer } from "../packages/plugins/src/plugins/shared-deck-overlay";
 
 const deckLayers = { GeoJsonLayer, PathLayer, ScatterplotLayer };
+
+function rgbHex(r: number, g: number, b: number): string {
+  return `#${[r, g, b].map((v) => Math.round(v).toString(16).padStart(2, "0")).join("")}`;
+}
 
 function triangleAreaSum(coords: Float64Array, dim: 2 | 3, triangles: Uint32Array): number {
   let area = 0;
@@ -40,6 +48,88 @@ function triangleAreaSum(coords: Float64Array, dim: 2 | 3, triangles: Uint32Arra
     area += Math.abs((bx - ax) * (cy - ay) - (by - ay) * (cx - ax)) * 0.5;
   }
   return area;
+}
+
+type Ring = Array<[number, number]>;
+
+/**
+ * A closed ring of `n` segments around (cx, cy), counter-clockwise unless
+ * `clockwise`, starting `rotation` radians round.
+ */
+function circle(
+  n: number,
+  r: number,
+  cx: number,
+  cy: number,
+  clockwise: boolean,
+  rotation = 0,
+): Ring {
+  const ring: Ring = [];
+  for (let i = 0; i <= n; i++) {
+    const angle = rotation + ((clockwise ? -i : i) / n) * Math.PI * 2;
+    ring.push([cx + Math.cos(angle) * r, cy + Math.sin(angle) * r]);
+  }
+  return ring;
+}
+
+function ringArea(ring: Ring): number {
+  let twice = 0;
+  for (let i = 0; i < ring.length - 1; i++) {
+    twice += ring[i][0] * ring[i + 1][1] - ring[i + 1][0] * ring[i][1];
+  }
+  return Math.abs(twice) / 2;
+}
+
+/** The steps the ear clipper charges to recovery for a batch's first polygon. */
+function recoveryStepsOf(batch: GeoArrowBatch): number {
+  assert.ok(batch.geomOffsets && batch.ringOffsets);
+  return triangulatePolygonRingsInto(
+    batch.coordinates,
+    batch.coordDimensions,
+    batch.ringOffsets,
+    batch.geomOffsets[0],
+    batch.geomOffsets[1],
+    [],
+  );
+}
+
+/**
+ * Asserts that a polygon's triangles cover its outer ring minus its holes,
+ * without the recovery laps meant for tangled rings.
+ */
+function assertFillsExactArea(label: string, rings: Ring[]): void {
+  const batch = featureCollectionToGeoArrow(
+    {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          geometry: { type: "Polygon", coordinates: rings },
+          properties: {},
+        },
+      ],
+    },
+    { columnar: true },
+  );
+  assert.ok(batch);
+  const descriptor = buildGeoArrowDeckLayerDescriptor(label, batch);
+  assert.equal(descriptor.data.kind, "polygons");
+  const area = triangleAreaSum(batch.coordinates, batch.coordDimensions, descriptor.data.triangles);
+  const expected = ringArea(rings[0]) - rings.slice(1).reduce((sum, r) => sum + ringArea(r), 0);
+  assert.ok(
+    Math.abs(area - expected) / expected < 1e-9,
+    `${label}: expected area ${expected}, got ${area}`,
+  );
+  // Recovery steps come out of the budget that drops the rest of a tangled
+  // ring, so a valid ring that spends any is on its way to losing fill.
+  // This is an early warning, stricter than the fill check above: the ring
+  // still filled, but steps spent here bring it closer to losing fill.
+  const recovery = recoveryStepsOf(batch);
+  assert.equal(
+    recovery,
+    0,
+    `${label}: spent ${recovery} recovery steps meant for tangled rings; the fill is correct but at risk on larger rings`,
+  );
 }
 
 function createFakeMapForController() {
@@ -150,11 +240,12 @@ describe("geoarrow-deck-layer", () => {
     assert.equal(descriptor.data.length, 3);
     // Feature 0 is filtered out -> alpha 0
     assert.equal(descriptor.data.attributes.getFillColor.value[3], 0);
-    // Feature 1 is halfway between blue (#0000ff) and red (#ff0000)
-    assert.equal(descriptor.data.attributes.getFillColor.value[4], 128);
-    assert.equal(descriptor.data.attributes.getFillColor.value[6], 128);
+    // Feature 1 (mag 5) is in the first class (1 <= mag < 9), so it takes that
+    // stop's blue rather than a blend toward the next stop's red.
+    assert.equal(descriptor.data.attributes.getFillColor.value[4], 0);
+    assert.equal(descriptor.data.attributes.getFillColor.value[6], 255);
     assert.equal(descriptor.data.attributes.getFillColor.value[7], 255);
-    // Feature 2 is full red
+    // Feature 2 (mag 9) reaches the second class: red
     assert.equal(descriptor.data.attributes.getFillColor.value[8], 255);
     assert.equal(descriptor.data.attributes.getFillColor.value[10], 0);
     assert.deepEqual([...descriptor.data.attributes.getFilterValue!.value], [0, 1, 1]);
@@ -162,6 +253,192 @@ describe("geoarrow-deck-layer", () => {
     const liveLayer = instantiateGeoArrowDeckLayer({ layers: deckLayers }, descriptor);
     assert.equal(liveLayer.id, "quakes-gpu");
     assert.equal(liveLayer instanceof deckLayers.ScatterplotLayer, true);
+  });
+
+  it("paints graduated classes with the native step expression's colors", () => {
+    const values = [-10, 0, 25, 49.9, 50, 74, 99.99, 100, 1000];
+    const batch = featureCollectionToGeoArrow(
+      {
+        type: "FeatureCollection",
+        features: values.map((pop, i) => ({
+          type: "Feature" as const,
+          geometry: { type: "Point" as const, coordinates: [i, i] },
+          properties: { pop },
+        })),
+      },
+      { columnar: true },
+    );
+    assert.ok(batch);
+    // Stops as they can arrive from a hand-edited project or a style import:
+    // unsorted, a numeric string, a repeated break, and colors that aren't
+    // 6-digit hex. The native `step` drops those, CSS colors such as `#f0f`,
+    // `red` and `rgb()` included, so this path must too: kept, they would
+    // recolor 25, 49.9 and 99.99.
+    const style = {
+      ...DEFAULT_LAYER_STYLE,
+      fillColor: "#888888",
+      fillOpacity: 1,
+      vectorStyleMode: "graduated" as const,
+      vectorStyleProperty: " pop ",
+      vectorStyleStops: [
+        { value: 100, color: "#0000ff" },
+        { value: "50", color: "#00ff00" },
+        { value: 0, color: "#ff0000" },
+        { value: 50, color: "#ffff00" },
+        { value: 75, color: "not-a-color" },
+        { value: 25, color: "rgb(0, 255, 255)" },
+        { value: 80, color: "#f0f" },
+        { value: 90, color: "red" },
+      ],
+    };
+    const layer: GeoLibreLayer = {
+      id: "pop",
+      name: "Population",
+      type: "geojson",
+      source: { type: "geojson" },
+      visible: true,
+      opacity: 1,
+      style,
+      metadata: {},
+      geoarrow: batch,
+    };
+    assert.equal(canRenderLayerWithGeoArrowDeck(layer, batch), true);
+
+    const compiled = createExpression(
+      vectorCircleColorValue(style) as never,
+      v8.paint_circle["circle-color"] as never,
+    );
+    assert.equal(compiled.result, "success");
+    if (compiled.result !== "success") throw new Error("unreachable");
+    const nativeHex = values.map((pop) => {
+      const color = compiled.value.evaluate(
+        { zoom: 0 } as never,
+        { properties: { pop } } as never,
+      ) as string | { r: number; g: number; b: number };
+      if (typeof color === "string") return color.toLowerCase();
+      return rgbHex(color.r * 255, color.g * 255, color.b * 255);
+    });
+
+    const options = buildGeoArrowDeckOptionsFromLayer(layer);
+    assert.deepEqual(options.graduated?.stops, [
+      { value: 0, color: "#ff0000" },
+      { value: 50, color: "#00ff00" },
+      { value: 100, color: "#0000ff" },
+    ]);
+    const { data } = buildGeoArrowDeckLayerDescriptor(layer.id, batch, options);
+    assert.equal(data.kind, "points");
+    const colors = data.attributes.getFillColor.value;
+    const deckHex = values.map((_, i) =>
+      rgbHex(colors[i * 4], colors[i * 4 + 1], colors[i * 4 + 2]),
+    );
+
+    assert.deepEqual(deckHex, nativeHex);
+    assert.deepEqual(deckHex, [
+      "#ff0000",
+      "#ff0000",
+      "#ff0000",
+      "#ff0000",
+      "#00ff00",
+      "#00ff00",
+      "#00ff00",
+      "#0000ff",
+      "#0000ff",
+    ]);
+  });
+
+  it("leaves a graduated layer with fewer than two usable stops on its flat fill", () => {
+    // Only 6-digit hex colors count, as in the native `step`, so a second
+    // stop in another CSS color form leaves one usable stop as well.
+    for (const color of ["not-a-color", "#00f", "blue", "rgb(0, 0, 255)"]) {
+      const layer: GeoLibreLayer = {
+        id: "one-class",
+        name: "One class",
+        type: "geojson",
+        source: { type: "geojson" },
+        visible: true,
+        opacity: 1,
+        metadata: {},
+        style: {
+          ...DEFAULT_LAYER_STYLE,
+          vectorStyleMode: "graduated",
+          vectorStyleProperty: "pop",
+          vectorStyleStops: [
+            { value: 10, color: "#0000ff" },
+            { value: 20, color },
+          ],
+        },
+      };
+      // The native renderer falls back to the flat fill color here too.
+      assert.equal(vectorCircleColorValue(layer.style), layer.style.fillColor, color);
+      assert.equal(buildGeoArrowDeckOptionsFromLayer(layer).graduated, undefined, color);
+    }
+  });
+
+  it("keeps the first of repeated graduated breaks and the flat fill for missing values", () => {
+    const batch = featureCollectionToGeoArrow(
+      {
+        type: "FeatureCollection",
+        features: [50, null, 10].map((pop, i) => ({
+          type: "Feature" as const,
+          geometry: { type: "Point" as const, coordinates: [i, i] },
+          properties: { pop },
+        })),
+      },
+      { columnar: true },
+    );
+    assert.ok(batch);
+    // Passed straight to the descriptor, as a caller of the exported option
+    // might, rather than cleaned by core's graduatedStops first.
+    const { data } = buildGeoArrowDeckLayerDescriptor("pop", batch, {
+      graduated: {
+        field: "pop",
+        stops: [
+          { value: 50, color: "#00ff00" },
+          { value: 0, color: "#ff0000" },
+          { value: 50, color: "#ffff00" },
+        ],
+      },
+      style: { fillColor: "#888888", fillOpacity: 1 },
+    });
+    assert.equal(data.kind, "points");
+    const colors = data.attributes.getFillColor.value;
+    const hex = [0, 1, 2].map((i) => rgbHex(colors[i * 4], colors[i * 4 + 1], colors[i * 4 + 2]));
+    assert.deepEqual(hex, ["#00ff00", "#888888", "#ff0000"]);
+  });
+
+  it("keeps the flat fill when direct graduated stops have fewer than two distinct breaks", () => {
+    const batch = featureCollectionToGeoArrow(
+      {
+        type: "FeatureCollection",
+        features: [5, 50].map((pop, i) => ({
+          type: "Feature" as const,
+          geometry: { type: "Point" as const, coordinates: [i, i] },
+          properties: { pop },
+        })),
+      },
+      { columnar: true },
+    );
+    assert.ok(batch);
+    for (const stops of [
+      [{ value: 10, color: "#00ff00" }],
+      [
+        { value: 10, color: "#00ff00" },
+        { value: 10, color: "#ff0000" },
+      ],
+      [
+        { value: Number.NaN, color: "#ff0000" },
+        { value: 10, color: "#00ff00" },
+      ],
+    ]) {
+      const { data } = buildGeoArrowDeckLayerDescriptor("pop", batch, {
+        graduated: { field: "pop", stops },
+        style: { fillColor: "#888888", fillOpacity: 1 },
+      });
+      assert.equal(data.kind, "points");
+      const colors = data.attributes.getFillColor.value;
+      const hex = [0, 1].map((i) => rgbHex(colors[i * 4], colors[i * 4 + 1], colors[i * 4 + 2]));
+      assert.deepEqual(hex, ["#888888", "#888888"]);
+    }
   });
 
   it("rejects null, empty-string, and boolean values in numeric range predicates", () => {
@@ -549,6 +826,92 @@ describe("geoarrow-deck-layer", () => {
       Math.abs(totalArea - expectedStarArea) < 1e-6,
       `Expected star area ${expectedStarArea}, got ${totalArea}`,
     );
+  });
+
+  it("fills polygons whose bridged holes take many ear-clipping laps", () => {
+    // A bridged hole leaves a long run of reflex vertices that every later lap
+    // walks past, so these take 22 to 24 steps per vertex: more than the 16
+    // per vertex the whole ring used to get, which left over a quarter of
+    // each shape unfilled.
+    const shapes: Array<[string, Ring[]]> = [
+      ["annulus", [circle(64, 100, 0, 0, false), circle(120, 50, 0, 0, true)]],
+      [
+        "disc with four holes",
+        [
+          circle(400, 100, 0, 0, false),
+          circle(120, 20, -40, 0, true),
+          circle(120, 20, 40, 0, true),
+          circle(120, 15, 0, 50, true),
+          circle(120, 15, 0, -50, true),
+        ],
+      ],
+    ];
+    for (const [label, rings] of shapes) assertFillsExactArea(label, rings);
+  });
+
+  it("fills rings with over a hundred holes to their exact area", () => {
+    // A lap that finds no ear is charged to the budget of 16 steps per vertex
+    // that drops the rest of a tangled ring. A bridged ring is only weakly
+    // simple, so it isn't proven that no valid one takes such a lap, and with
+    // enough holes, laps like that would use the budget up and leave part of
+    // the shape unfilled. assertFillsExactArea fails on the first step one
+    // spends. A grid lines the holes' bridges up; random lakes don't.
+    const grid: Ring[] = [circle(400, 1000, 0, 0, false)];
+    for (let i = 0; i < 12; i++) {
+      for (let j = 0; j < 12; j++) grid.push(circle(16, 30, (i - 5.5) * 90, (j - 5.5) * 90, true));
+    }
+    let seed = 2026;
+    const random = (): number => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    const lakes: Ring[] = [circle(1000, 1000, 0, 0, false)];
+    for (let i = 0; i < 12; i++) {
+      for (let j = 0; j < 12; j++) {
+        // A radius of 6 to 24 and a nudge that keeps each lake inside its
+        // 60-unit cell, 8 to 40 vertices, and a random start angle.
+        const r = 6 + random() * 18;
+        const slack = 60 - 2 * r - 4;
+        const cx = (i - 5.5) * 60 + (random() - 0.5) * slack;
+        const cy = (j - 5.5) * 60 + (random() - 0.5) * slack;
+        lakes.push(circle(8 + Math.floor(random() * 33), r, cx, cy, true, random() * Math.PI * 2));
+      }
+    }
+    assertFillsExactArea("disc with a grid of 144 holes", grid);
+    assertFillsExactArea("disc with 144 random lakes", lakes);
+  });
+
+  it("keeps a tangled self-intersecting ring within the old cost cap", () => {
+    // Laps that find no ear are for self-intersecting or degenerate rings, and
+    // on a ring this tangled nearly every removal would cost one. Those laps
+    // are charged to the old budget of 16 steps per vertex, so this stops
+    // after 24 triangles (23 on main) instead of clipping all 3,000 vertices
+    // in quadratic time (about 1,900 triangles and over half a second here
+    // without the charge).
+    let seed = 12345;
+    const random = (): number => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    const ring: Array<[number, number]> = [];
+    for (let i = 0; i < 3000; i++) ring.push([random() * 100, random() * 100]);
+    ring.push([ring[0][0], ring[0][1]]);
+    const batch = featureCollectionToGeoArrow(
+      {
+        type: "FeatureCollection",
+        features: [
+          { type: "Feature", geometry: { type: "Polygon", coordinates: [ring] }, properties: {} },
+        ],
+      },
+      { columnar: true },
+    );
+    assert.ok(batch);
+    const descriptor = buildGeoArrowDeckLayerDescriptor("tangled", batch);
+    assert.equal(descriptor.data.kind, "polygons");
+    assert.ok(
+      descriptor.data.triangles.length / 3 < 50,
+      `expected an early stop, got ${descriptor.data.triangles.length / 3} triangles`,
+    );
+    // The stop comes from the recovery budget, which also shows that the
+    // count the valid shapes are held to zero on is a real one.
+    // The same budget the triangulator sets: 16 steps per distinct vertex.
+    const budget = Math.max(16, (ring.length - 1) * 16);
+    const recovery = recoveryStepsOf(batch);
+    assert.ok(recovery > budget, `expected the recovery budget to run out, spent ${recovery}`);
   });
 
   it("carries point outline width, preserves __proto__ category, and rejects filtered or zoom-restricted layers", () => {

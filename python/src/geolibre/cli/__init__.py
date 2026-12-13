@@ -252,7 +252,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_diff.add_argument("--image-before", type=Path, default=None, help="Baseline rendered PNG.")
     p_diff.add_argument("--image-after", type=Path, default=None, help="Updated rendered PNG.")
     p_diff.add_argument(
-        "--diff-image", type=Path, default=None, help="Optional highlighted PNG diff output."
+        "--diff-image",
+        type=Path,
+        default=None,
+        help="Highlighted PNG diff output; requires --image-before and --image-after.",
     )
     p_diff.add_argument(
         "--tolerance",

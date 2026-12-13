@@ -293,8 +293,9 @@ def diff_projects(
 
     When both ``image_before`` and ``image_after`` are provided, ``passed`` gates on
     whether the visual pixel-change ratio stays within ``tolerance`` while structural
-    changes are still reported in the returned :class:`DiffReport`. When no images
-    are supplied, ``passed`` requires zero structural changes.
+    changes are still reported in the returned :class:`DiffReport`. ``diff_image``
+    requires both input images. When no images are supplied, ``passed`` requires zero
+    structural changes.
     """
     tolerance = validate_tolerance(tolerance)
     before = json.loads(before_path.read_text(encoding="utf-8"))
@@ -331,6 +332,10 @@ def diff_projects(
     if (image_before is None) != (image_after is None):
         raise ValueError(
             "Both --image-before and --image-after must be supplied together for visual diff."
+        )
+    if diff_image is not None and image_before is None:
+        raise ValueError(
+            "Both --image-before and --image-after must be supplied when --diff-image is used."
         )
     visual: VisualDiffResult | None = None
     if image_before is not None and image_after is not None:
