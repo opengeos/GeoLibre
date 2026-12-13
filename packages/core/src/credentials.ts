@@ -427,6 +427,12 @@ function isGeoJsonPayload(value: Record<string, unknown>): boolean {
   );
 }
 
+/**
+ * Return a detached GeoJSON payload with non-standard extra keys (including on
+ * individual Feature entries) swept for credentials while preserving standard
+ * GeoJSON fields (including user feature `properties`) verbatim, matching the
+ * treatment of top-level `layer.geojson`.
+ */
 function redactGeoJsonPayload(
   value: Record<string, unknown>,
   path: string,

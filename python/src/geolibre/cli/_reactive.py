@@ -8,6 +8,7 @@ import decimal
 import heapq
 import json
 import math
+import os
 import re
 import sqlite3
 import threading
@@ -280,6 +281,14 @@ def interpolate_sql_parameters(
         value = effective_params.get(pid, param_def.get("value") if param_def else None)
         param_type = param_def.get("type") if isinstance(param_def, dict) else None
 
+        if (
+            subfield is not None
+            and param_type != "date-range"
+            and not (isinstance(value, (list, tuple)) and len(value) == 2)
+        ):
+            raise ValueError(
+                f"Parameter '{pid}' is not a [start, end] pair; '.{subfield}' does not apply."
+            )
         if param_type == "aoi":
             if value is None:
                 return "NULL"
@@ -1163,6 +1172,20 @@ def _rows_to_features(
 _DEFAULT_SQL_TIMEOUT_SECONDS = 30.0
 _DEFAULT_SQLITE_PROGRESS_INTERVAL = 10_000
 _DEFAULT_SQLITE_MAX_STEPS: int | None = None
+_DEFAULT_DUCKDB_MEMORY_LIMIT = "256MB"
+_DUCKDB_MEMORY_LIMIT_RE = re.compile(r"^[1-9]\d*(?:[KMGTP]i?B|B)$", re.IGNORECASE)
+
+
+def _resolve_duckdb_memory_limit() -> str:
+    """Return the validated DuckDB ``memory_limit`` setting."""
+    raw = os.environ.get("GEOLIBRE_SQL_MEMORY_LIMIT", "").strip()
+    if not raw:
+        return _DEFAULT_DUCKDB_MEMORY_LIMIT
+    if not _DUCKDB_MEMORY_LIMIT_RE.fullmatch(raw):
+        raise ValueError(
+            f"Invalid GEOLIBRE_SQL_MEMORY_LIMIT '{raw}'; expected a size like '256MB' or '1GB'."
+        )
+    return raw
 
 
 def _get_layer_features(layer: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1215,7 +1238,8 @@ def _execute_sql_with_duckdb(
         except Exception:
             spatial_loaded = False
 
-        conn.execute("SET memory_limit = '256MB'")
+        memory_limit = _resolve_duckdb_memory_limit()
+        conn.execute(f"SET memory_limit = '{memory_limit}'")
         conn.execute("SET enable_external_access = false")
         conn.execute("SET lock_configuration = true")
         table_schemas: dict[str, tuple[list[str], str]] = {}
@@ -1256,6 +1280,11 @@ def _execute_sql_with_duckdb(
             if timed_out:
                 raise TimeoutError(
                     f"SQL derivation timed out after {timeout_seconds:.1f}s."
+                ) from exc
+            if "out of memory" in str(exc).lower():
+                raise MemoryError(
+                    f"SQL derivation exceeded DuckDB memory_limit ({memory_limit}); "
+                    f"set GEOLIBRE_SQL_MEMORY_LIMIT to raise the cap: {exc}"
                 ) from exc
             if not spatial_loaded and "st_" in str(exc).lower():
                 raise ValueError(

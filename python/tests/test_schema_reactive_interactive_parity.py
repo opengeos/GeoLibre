@@ -2484,3 +2484,23 @@ def test_cycle4_edge_cases_schema_clip_intersection_simplify_and_keys(
     assert proj._to_strict_finite("0x10") == 16.0
     for bad in ("", "   ", "abc", "Infinity", "1e400", "1_000", True, None):
         assert proj._to_strict_finite(bad) is None
+
+    # 17. Reject .start/.end subfield on scalar/non-pair params + DuckDB memory limit validation
+    from geolibre.cli._reactive import _resolve_duckdb_memory_limit
+
+    with pytest.raises(ValueError, match="not a \\[start, end\\] pair"):
+        interpolate_sql_parameters("SELECT {{min_pop.start}}", {"min_pop": 100}, {})
+    with pytest.raises(ValueError, match="not a \\[start, end\\] pair"):
+        interpolate_sql_parameters(
+            "SELECT {{aoi.end}}",
+            {"aoi": {"type": "Polygon", "coordinates": []}},
+            {"aoi": {"id": "aoi", "type": "aoi"}},
+        )
+    monkeypatch.delenv("GEOLIBRE_SQL_MEMORY_LIMIT", raising=False)
+    assert _resolve_duckdb_memory_limit() == "256MB"
+    monkeypatch.setenv("GEOLIBRE_SQL_MEMORY_LIMIT", "512MB")
+    assert _resolve_duckdb_memory_limit() == "512MB"
+    monkeypatch.setenv("GEOLIBRE_SQL_MEMORY_LIMIT", "256MB'; DROP TABLE x; --")
+    with pytest.raises(ValueError, match="Invalid GEOLIBRE_SQL_MEMORY_LIMIT"):
+        _resolve_duckdb_memory_limit()
+    monkeypatch.delenv("GEOLIBRE_SQL_MEMORY_LIMIT", raising=False)

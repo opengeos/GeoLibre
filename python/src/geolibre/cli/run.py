@@ -895,7 +895,7 @@ def _resolve_input_override(
             ref, layers_by_id, layers_by_name, f"Input node '{node_id}'"
         )
         if target_layer is not None:
-            return list(_layer_features(target_layer))
+            return copy.deepcopy(_layer_features(target_layer))
         return _load_geojson_input(override_val, base_dir=base_dir, allow_external_paths=True)
     raise ValueError(
         f"Input node '{node_id}' override must be a layer reference, path, or FeatureCollection."
@@ -966,7 +966,7 @@ def _resolve_input_node_features(
                 ref, layers_by_id, layers_by_name, f"Input node '{node_id}'"
             )
             if target_layer is not None:
-                return list(_layer_features(target_layer))
+                return copy.deepcopy(_layer_features(target_layer))
             # If not in project layers, allow a relative GeoJSON path for standalone models.
             if not is_project:
                 return _load_geojson_input(ref, base_dir=base_dir)
@@ -1228,13 +1228,13 @@ def run_workflow(
                     feats = _layer_features(layer)
                     if feats:
                         default_input_layer_id = layer["id"]
-                        current_features = list(feats)
+                        current_features = copy.deepcopy(feats)
 
         def _get_default_input_features() -> list[dict[str, Any]]:
             if default_input_layer_id is not None:
                 layer_obj = layers_by_id.get(default_input_layer_id)
                 if isinstance(layer_obj, dict):
-                    return list(_layer_features(layer_obj))
+                    return copy.deepcopy(_layer_features(layer_obj))
             return []
 
         derived_model_ids = collect_derived_model_ids(payload["layers"])
