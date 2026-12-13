@@ -1,5 +1,6 @@
 import type { MapRendererKind } from "@geolibre/core";
-import type { SniffedUrlMatch } from "./url-sniffer";
+import { isArcgisViewUnsupportedTilesetUrl } from "@geolibre/plugins/arcgis-i3s-tiles";
+import type { SniffedTargetKind, SniffedUrlMatch } from "./url-sniffer";
 
 // These loaders still depend on MapLibre protocols or custom render passes.
 // Keep the menu and command palette in agreement until they have adapters.
@@ -34,18 +35,29 @@ const CESIUM_UNSUPPORTED_SOURCES = new Set(["lidar", "splatting", "duckdb"]);
 /** The tooltip for a detected URL the engine refuses although it opens the source. */
 type DetectedUrlTitleKey = "plugin.3d-tiles.arcgisSourceUnsupported";
 
+/** Some URLs a source refuses in an engine, although the source opens there. */
+interface DetectedUrlRefusal {
+  /** The source. */
+  readonly kind: SniffedTargetKind;
+  /** The source's own check for the URLs it refuses in the engine. */
+  readonly refuses: (url: string) => boolean;
+  /** The tooltip: the source's message for them. */
+  readonly titleKey: DetectedUrlTitleKey;
+}
+
 // Detected URLs an engine refuses although it can open their source, keyed by
-// engine and then by the Add Data hub's reason for the match. The ArcGIS view's
-// deck bridge draws a 3D Tiles tileset.json but has no Google Photorealistic or
-// I3S tiles, so the 3D Tiles panel refuses both there (the same check as in
-// `maplibre-3d-tiles.ts`).
-const UNSUPPORTED_DETECTED_URLS: Partial<
-  Record<MapRendererKind, Partial<Record<SniffedUrlMatch["reasonKey"], DetectedUrlTitleKey>>>
-> = {
-  arcgis: {
-    googlePhotorealistic: "plugin.3d-tiles.arcgisSourceUnsupported",
-    i3s: "plugin.3d-tiles.arcgisSourceUnsupported",
-  },
+// engine. The ArcGIS view's deck bridge draws a 3D Tiles tileset.json but has
+// no Google Photorealistic or I3S tiles, so the 3D Tiles panel refuses both
+// there. The hub greys them out with the panel's own check, not by its reason
+// for the match, so the two can't drift apart.
+const UNSUPPORTED_DETECTED_URLS: Partial<Record<MapRendererKind, readonly DetectedUrlRefusal[]>> = {
+  arcgis: [
+    {
+      kind: "3d-tiles",
+      refuses: isArcgisViewUnsupportedTilesetUrl,
+      titleKey: "plugin.3d-tiles.arcgisSourceUnsupported",
+    },
+  ],
 };
 
 export function requiresArcgisDeckOverlay(id: string): boolean {
@@ -88,18 +100,22 @@ export function unsupportedAddDataTitleKey(renderer: MapRendererKind, id: string
  * opens, an engine can refuse some URLs that source takes: the ArcGIS view's 3D
  * Tiles panel refuses Google and I3S tiles.
  *
- * @param match - What the hub detected: the source it opens and why.
+ * @param match - What the hub detected: the source it opens and the URL it
+ *   hands that source.
  * @param renderer - The active map engine.
  * @param deckOverlay - Whether the engine has the shared deck.gl overlay.
  * @returns The tooltip key, or null when the engine can load the URL.
  */
 export function unsupportedDetectedUrlTitleKey(
-  match: Pick<SniffedUrlMatch, "kind" | "reasonKey">,
+  match: Pick<SniffedUrlMatch, "kind" | "normalizedUrl">,
   renderer: MapRendererKind,
   deckOverlay = true,
 ) {
   if (!supportsAddDataRenderer(match.kind, renderer, deckOverlay)) {
     return unsupportedAddDataTitleKey(renderer, match.kind);
   }
-  return UNSUPPORTED_DETECTED_URLS[renderer]?.[match.reasonKey] ?? null;
+  const refusal = UNSUPPORTED_DETECTED_URLS[renderer]?.find(
+    (entry) => entry.kind === match.kind && entry.refuses(match.normalizedUrl),
+  );
+  return refusal?.titleKey ?? null;
 }

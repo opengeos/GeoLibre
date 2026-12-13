@@ -478,8 +478,8 @@ export function sniffDataUrl(raw: string): SniffedUrlMatch | null {
     };
   }
   // Google tiles and I3S scene layers load in the 3D Tiles panel too, though not
-  // in every view (see `unsupportedDetectedUrlTitleKey`), so each has a reason
-  // key of its own.
+  // in every view (see `unsupportedDetectedUrlTitleKey`). Each has a reason key
+  // of its own, for the label the hub shows.
   if (isGooglePhotorealisticTilesetUrl(trimmed)) {
     return {
       kind: "3d-tiles",

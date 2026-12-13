@@ -435,6 +435,15 @@ describe("url-sniffer", () => {
       );
     }
     assert.equal(unsupportedDetectedUrlTitleKey(tileset, "arcgis", true), null);
+    // The hub greys out what the panel refuses by the panel's own check, not by
+    // its reason for the match: it reads this URL as a tileset.json, and the
+    // panel as an I3S one, which it refuses in the ArcGIS view.
+    const underSceneServer = detect("https://data.example.com/SceneServer/layers/0/tileset.json");
+    assert.equal(underSceneServer.reasonKey, "threeDTiles");
+    assert.equal(
+      unsupportedDetectedUrlTitleKey(underSceneServer, "arcgis", true),
+      "plugin.3d-tiles.arcgisSourceUnsupported",
+    );
     // Other sources keep the Add Data menu's own check.
     assert.equal(
       unsupportedDetectedUrlTitleKey(detect("https://data.example.com/garden.splat"), "arcgis"),

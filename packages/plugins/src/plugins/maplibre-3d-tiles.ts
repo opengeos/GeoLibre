@@ -39,6 +39,7 @@ import {
   arcgisI3sSceneLayerName,
   createArcgisI3sStoreLayer,
   isArcgisI3sSceneLayerUrl,
+  isArcgisViewUnsupportedTilesetUrl,
   restoreArcgisI3sTilesLayers,
   THREE_D_TILES_DECK_LOAD_OPTIONS,
 } from "./arcgis-i3s-tiles";
@@ -1009,7 +1010,7 @@ function installGooglePhotorealisticTilesPanelHandlers(
       if (
         // eslint-disable-next-line local/no-renderer-kind-checks -- the ArcGIS deck bridge has no Google or I3S tiles
         activeThreeDTilesRenderer() === "arcgis" &&
-        (isGooglePhotorealisticTilesetUrl(url) || isArcgisI3sSceneLayerUrl(url))
+        isArcgisViewUnsupportedTilesetUrl(url)
       ) {
         event.preventDefault();
         event.stopImmediatePropagation();

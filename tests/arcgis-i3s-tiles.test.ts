@@ -15,6 +15,7 @@ import {
   i3sTilesetLngLat,
   i3sVerticalOffset,
   isArcgisI3sSceneLayerUrl,
+  isArcgisViewUnsupportedTilesetUrl,
   isArcgisI3sTilesLayer,
   __loadI3sLoaderForTests,
   persistI3sTilesetCenter,
@@ -51,6 +52,23 @@ describe("isArcgisI3sSceneLayerUrl", () => {
 
   it("ignores surrounding whitespace", () => {
     assert.equal(isArcgisI3sSceneLayerUrl("  https://host/City/SceneServer  "), true);
+  });
+});
+
+describe("isArcgisViewUnsupportedTilesetUrl", () => {
+  it("refuses Google Photorealistic and I3S URLs, and takes other tilesets", () => {
+    for (const url of [
+      "https://tile.googleapis.com/v1/3dtiles/root.json?key=abc",
+      "https://tiles.arcgis.com/tiles/ab/arcgis/rest/services/SF_Bldgs/SceneServer/layers/0",
+    ]) {
+      assert.equal(isArcgisViewUnsupportedTilesetUrl(url), true, url);
+    }
+    for (const url of [
+      "https://example.com/tileset.json",
+      "https://tiles.arcgis.com/tiles/ab/arcgis/rest/services/City/3DTilesServer/tileset.json",
+    ]) {
+      assert.equal(isArcgisViewUnsupportedTilesetUrl(url), false, url);
+    }
   });
 });
 
