@@ -498,6 +498,11 @@ describe("warehouse-client", () => {
       ),
       'Warehouse query failed (HTTP 401): {"error":"Authorization: Token [redacted]","detail":"retry later"}',
     );
+    // In a plain-text body the quote is part of the upstream credential.
+    assert.equal(
+      await failedRequestError(secret, () => 'Upstream rejected Authorization: Bearer ab"}suffix'),
+      "Warehouse query failed (HTTP 401): Upstream rejected Authorization: Bearer [redacted]",
+    );
 
     // Echoed headers under other schemes, or none, are redacted even when the
     // credential is not one this client sent.
@@ -552,15 +557,18 @@ describe("warehouse-client", () => {
       sanitizeWarehouseErrorMessage("upstream Bearer\nupstream-secret-99 rejected"),
       "upstream Bearer\n[redacted] rejected",
     );
-    // In plain text a quote followed by a comma does not end the value.
-    assert.equal(
-      sanitizeWarehouseErrorMessage('HTTP 401: Authorization: Bearer ab"c,def rejected'),
-      "HTTP 401: Authorization: Bearer [redacted] rejected",
-    );
-    assert.equal(
-      sanitizeWarehouseErrorMessage('HTTP 401: upstream Bearer ab"c,def rejected'),
-      "HTTP 401: upstream Bearer [redacted] rejected",
-    );
+    // In plain text a quote does not end the value, under either rule, even
+    // where it would close a JSON string.
+    for (const value of ['ab"c,def', 'ab"}suffix', 'ab"]suffix', 'ab",42suffix', 'ab","suffix']) {
+      assert.equal(
+        sanitizeWarehouseErrorMessage(`HTTP 401: Authorization: Bearer ${value} rejected`),
+        "HTTP 401: Authorization: Bearer [redacted] rejected",
+      );
+      assert.equal(
+        sanitizeWarehouseErrorMessage(`HTTP 401: upstream Bearer ${value} rejected`),
+        "HTTP 401: upstream Bearer [redacted] rejected",
+      );
+    }
     // A first word that is not a known scheme may be the credential, or an
     // unknown scheme in front of it, so it goes with the word after it.
     assert.equal(
@@ -993,6 +1001,42 @@ describe("warehouse-client", () => {
       assert.equal(deepJsonFailed.ok, false);
       assert.equal(deepJsonFailed.nextMetadata.lastError?.includes("session-cookie-secret"), false);
       assert.match(deepJsonFailed.nextMetadata.lastError ?? "", /\[redacted\]/);
+
+      // lastError redacts the transport's message again: a plain-text
+      // credential with a quote in it still goes whole, and a header echoed
+      // in a JSON field still keeps the fields after it.
+      const plainQuoteFailed = await executeManualWarehouseRefresh({
+        layerId: layer.id,
+        metadata: reopened.metadata,
+        bounds: [-122.5, 37.7, -122.3, 37.85],
+        zoom: 12,
+        fetchImpl: (async () =>
+          new Response('Upstream rejected Authorization: Bearer ab"}suffix', {
+            status: 401,
+            headers: { "Content-Type": "text/plain" },
+          })) as unknown as typeof fetch,
+      });
+      assert.equal(plainQuoteFailed.ok, false);
+      assert.equal(
+        plainQuoteFailed.nextMetadata.lastError,
+        "Warehouse query failed (HTTP 401): Upstream rejected Authorization: Bearer [redacted]",
+      );
+      const jsonFieldsFailed = await executeManualWarehouseRefresh({
+        layerId: layer.id,
+        metadata: reopened.metadata,
+        bounds: [-122.5, 37.7, -122.3, 37.85],
+        zoom: 12,
+        fetchImpl: (async () =>
+          new Response(
+            JSON.stringify({ error: "Authorization: Bearer upstream-1", detail: "retry later" }),
+            { status: 401, headers: { "Content-Type": "application/json" } },
+          )) as unknown as typeof fetch,
+      });
+      assert.equal(jsonFieldsFailed.ok, false);
+      assert.equal(
+        jsonFieldsFailed.nextMetadata.lastError,
+        'Warehouse query failed (HTTP 401): {"error":"Authorization: Bearer [redacted]","detail":"retry later"}',
+      );
     } finally {
       unsubscribe();
     }

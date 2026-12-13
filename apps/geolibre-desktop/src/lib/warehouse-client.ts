@@ -997,21 +997,22 @@ function replaceTracked(
  * piece of it behind. The redaction keeps track of where each character came
  * from, so only characters of a real copy go, and the markers stay whole.
  * A piece of the credential next to a marker is dropped; a copy with no marker
- * next to it becomes one.
+ * next to it becomes one. `json` says the body is JSON text, as
+ * sanitizeTrackedText reads it.
  */
-function redactErrorBody(text: string, forms: CredentialForms): string {
+function redactErrorBody(text: string, forms: CredentialForms, json: boolean): string {
   const found = credentialMask(text, forms);
   // No copy of the credential (or no token at all): the rules alone, untracked.
-  if (!found.matches) return sanitizeWarehouseErrorMessage(text);
+  if (!found.matches) return sanitizeTrackedText({ text, origin: null }, json).text;
   const { mask } = found;
   // Cost: a few arrays the length of the body, built once per failed request
   // that echoes the credential (about 1.3 s for a 4.8 MB body with 20,000
   // echoes). The body is not cut first: a cut can split a credential, and
   // redaction shortens text, which could bring a cut piece into the window.
-  const tracked = sanitizeTrackedText({
-    text,
-    origin: Array.from({ length: text.length }, (_, i) => i),
-  });
+  const tracked = sanitizeTrackedText(
+    { text, origin: Array.from({ length: text.length }, (_, i) => i) },
+    json,
+  );
   const sanitized = tracked.text;
   // Tracked input gives tracked output; the fallback only satisfies the type.
   const origin = tracked.origin ?? [];
@@ -1099,26 +1100,35 @@ function formatSanitizedHttpErrorDetail(
         if (reparsed.matches < raw.matches) return "";
       }
       const redactedJson = JSON.stringify(redactSensitiveJsonValue(parsed));
-      return redactErrorBody(redactedJson, forms).slice(0, 240).trim();
+      return redactErrorBody(redactedJson, forms, true).slice(0, 240).trim();
     } catch {
       return "";
     }
   }
-  return redactErrorBody(trimmed, forms).slice(0, 240).trim();
+  return redactErrorBody(trimmed, forms, false).slice(0, 240).trim();
 }
 
 /**
- * The value after an `Authorization:` header name or a `Bearer` scheme: up to
- * whitespace, or to the quote that closes a JSON string. Re-serialized JSON
- * has no space between fields, so a plain `\S+` would run on through
- * `","detail":"…"` and drop the gateway's other fields. A quote is taken as
- * the end of a JSON string only where JSON.stringify output puts one: before
- * a comma and the start of the next field or item (`"`, `[`, `{`, a number,
- * `true`, `false` or `null`), before `}` or `]`, or at the end of the text.
- * Any other quote, escaped (`\"`) inside JSON or bare in plain text (`ab"c,d`),
- * stays part of the value.
+ * The value after an `Authorization:` header name or a `Bearer` scheme, in
+ * plain text: up to whitespace, with a backslash keeping the character after
+ * it. A quote is part of the value, so `ab"}suffix` goes whole, though `"}`
+ * would close a JSON string.
  */
-const CREDENTIAL_VALUE = String.raw`(?:\\.|"(?!,(?:["[{\d-]|true\b|false\b|null\b)|[}\]]|$)|[^\s"\\])+`;
+const PLAIN_CREDENTIAL_VALUE = String.raw`(?:\\.|[^\s\\])+`;
+/**
+ * The same value in JSON text, where it also ends at the quote that closes
+ * its string. JSON escapes a quote inside a string (`\"`), so an unescaped one
+ * is always the end, and a header echoed in a JSON field keeps the fields
+ * after it. Re-serialized JSON has no space between fields, so the plain value
+ * would run on through `","detail":"…"`.
+ */
+const JSON_CREDENTIAL_VALUE = String.raw`(?:\\.|[^\s"\\])+`;
+/**
+ * A marker the redaction wrote, standing as the whole value. The header rules
+ * leave it alone, so a second pass over redacted text (lastError, over the
+ * transport's message) does not take the JSON fields after it for the value.
+ */
+const REDACTED_VALUE = String.raw`\[redacted(?:-jwt)?\](?=["\s]|$)`;
 /** An HTTP token (RFC 9110 tchar), the grammar of an auth scheme name. */
 const HTTP_TOKEN = String.raw`[!#$%&'*+.^_\`|~0-9A-Za-z-]+`;
 /**
@@ -1126,73 +1136,107 @@ const HTTP_TOKEN = String.raw`[!#$%&'*+.^_\`|~0-9A-Za-z-]+`;
  * further `name=value` auth-params after a comma (Digest, and schemes like
  * `Token token=…, nonce=…`), so a parameter list is redacted whole.
  */
-const AUTHORIZATION_HEADER_RE = new RegExp(
-  String.raw`\b(Authorization[ \t]*:[ \t]*)(` +
-    HTTP_TOKEN +
-    String.raw`[ \t]+(?=\S))?` +
-    CREDENTIAL_VALUE +
-    String.raw`(?:(?<=,)[ \t]+` +
-    HTTP_TOKEN +
-    "=" +
-    CREDENTIAL_VALUE +
-    ")*",
-  "gi",
-);
+function authorizationHeaderRe(value: string): RegExp {
+  return new RegExp(
+    String.raw`\b(Authorization[ \t]*:[ \t]*)(?!(?:` +
+      HTTP_TOKEN +
+      String.raw`[ \t]+)?` +
+      REDACTED_VALUE +
+      ")(" +
+      HTTP_TOKEN +
+      String.raw`[ \t]+(?=\S))?` +
+      value +
+      String.raw`(?:(?<=,)[ \t]+` +
+      HTTP_TOKEN +
+      "=" +
+      value +
+      ")*",
+    "gi",
+  );
+}
 // The header rules' separators are spaces or tabs, so a match cannot cross a
 // line break and swallow the next header's name before that header's own rule
 // sees it. A bare "Bearer" at the end of a line still takes the first word of
 // the next line, unless that word is a header name (`Name:`).
-const BEARER_CREDENTIAL_RE = new RegExp(
-  String.raw`\b(Bearer(?:[ \t]+|[ \t]*\r?\n[ \t]*(?!` +
-    HTTP_TOKEN +
-    String.raw`[ \t]*:)))` +
-    CREDENTIAL_VALUE,
-  "gi",
-);
+function bearerCredentialRe(value: string): RegExp {
+  return new RegExp(
+    String.raw`\b(Bearer(?:[ \t]+|[ \t]*\r?\n[ \t]*(?!` +
+      HTTP_TOKEN +
+      String.raw`[ \t]*:)))(?!` +
+      REDACTED_VALUE +
+      ")" +
+      value,
+    "gi",
+  );
+}
 
 /**
  * Redact authorization headers under any scheme, API key/cookie headers,
  * bearer/basic credentials, JWT-like tokens, JSON credential fields, and inline
  * token query parameters from gateway error text before storing in layer
- * metadata.
+ * metadata. A message that parses as JSON is read as JSON text; any other
+ * message, including one that quotes JSON after other text, as plain text.
  */
 export function sanitizeWarehouseErrorMessage(error: unknown): string {
   const raw = error instanceof Error ? error.message : String(error);
   // The same rule path redactErrorBody uses, without the origin bookkeeping.
-  return sanitizeTrackedText({ text: raw, origin: null }).text;
+  return sanitizeTrackedText({ text: raw, origin: null }, isJson(raw)).text;
+}
+
+/** Whether `text` is a JSON document. */
+function isJson(text: string): boolean {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
  * The redaction rules of sanitizeWarehouseErrorMessage, in order, applied to
  * tracked text so redactErrorBody can tell which characters came from where.
+ * `json` says the text is JSON, so a header value ends with its string.
  */
-function sanitizeTrackedText(input: TrackedText): TrackedText {
+function sanitizeTrackedText(input: TrackedText, json: boolean): TrackedText {
   let tracked = input;
-  for (const [re, replacer] of SANITIZE_RULES) tracked = replaceTracked(tracked, re, replacer);
+  for (const [plain, replacer, inJson] of SANITIZE_RULES) {
+    tracked = replaceTracked(tracked, (json && inJson) || plain, replacer);
+  }
   return tracked;
 }
 
 /** Keep group 1, then write a marker. */
 const keepFirstGroup = (_match: string, kept: string) => `${kept}[redacted]`;
 
+/** A redaction rule, and the regex it uses in JSON text when that differs. */
+type SanitizeRule = readonly [
+  plain: RegExp,
+  replacer: (match: string, ...groups: string[]) => string,
+  json?: RegExp,
+];
+
 /** Every rule must be global (`g`): replaceTracked iterates with matchAll. */
-const SANITIZE_RULES: ReadonlyArray<
-  readonly [RegExp, (match: string, ...groups: string[]) => string]
-> = [
+const SANITIZE_RULES: readonly SanitizeRule[] = [
   // The transport sends a token that contains a space as typed, so an echoed
   // Authorization header can carry any scheme ("Token", "ApiKey"), or none. A
   // known scheme stays and the word after it is redacted. Any other first word
   // made of letters could be the credential itself, or an unknown scheme with
   // the credential after it, so it is redacted together with the next word.
   [
-    AUTHORIZATION_HEADER_RE,
+    authorizationHeaderRe(PLAIN_CREDENTIAL_VALUE),
     (_match, header: string, scheme?: string) =>
       scheme && KNOWN_AUTH_SCHEME_RE.test(scheme.trim())
         ? `${header}${scheme}[redacted]`
         : `${header}[redacted]`,
+    authorizationHeaderRe(JSON_CREDENTIAL_VALUE),
   ],
   [/\b((?:X-Api-Key|Api-Key|X-Auth-Token|Cookie|Set-Cookie)\s*:\s*)[^\r\n]+/gi, keepFirstGroup],
-  [BEARER_CREDENTIAL_RE, keepFirstGroup],
+  [
+    bearerCredentialRe(PLAIN_CREDENTIAL_VALUE),
+    keepFirstGroup,
+    bearerCredentialRe(JSON_CREDENTIAL_VALUE),
+  ],
   [
     // Like Bearer: a bare Basic at the end of a line takes the next line's
     // credential, unless that line starts with a header name.
