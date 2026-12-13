@@ -192,6 +192,9 @@ async function fetchI3sResource(input: RequestInfo | URL, init?: RequestInit): P
  * the response's `redirected` and `type` too, which a new Response can't take.
  */
 function withoutTokenInUrl(response: Response): Response {
+  // An opaque or error response has status 0, which a new Response can't take,
+  // and no body for the loader to read anyway.
+  if (response.status === 0) return response;
   let url: string | null;
   try {
     url = withoutUrlTokenParams(new URL(response.url));

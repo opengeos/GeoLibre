@@ -411,6 +411,27 @@ describe("buildArcgisI3sTilesDeckLayer", () => {
     ]);
   });
 
+  it("hands the loader a status-0 response as it came, since a copy can't take that status", async () => {
+    const fetchImpl = (build()?.loadOptions as { core: { fetch: typeof fetch } }).core.fetch;
+    const realFetch = globalThis.fetch;
+    let returned: Response | undefined;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      // What a `redirect: "manual"` fetch gets for a redirect: status 0, with its URL.
+      returned = Object.defineProperties(Response.error(), {
+        url: { value: url },
+        type: { value: "opaqueredirect" },
+      });
+      return returned;
+    }) as typeof fetch;
+    try {
+      const node = "https://example.com/B/SceneServer/layers/0/nodes/root";
+      assert.equal(await fetchImpl(`${node}?token=abc`), returned);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
   // Drift guard for a @loaders.gl bump: load scenes with the real I3SLoader and
   // Tileset3D from documents a stub fetch serves, so a change in how they build
   // request URLs fails here.
