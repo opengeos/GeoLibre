@@ -1,8 +1,9 @@
-import { act, fireEvent, render, screen, useAppStore, within } from "./helpers/dom";
+import { act, fireEvent, render, screen, useAppStore, waitFor, within } from "./helpers/dom";
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import { createElement } from "react";
 import en from "../apps/geolibre-desktop/src/i18n/locales/en.json";
+import { clearNotifications, useNotificationStore } from "../apps/geolibre-desktop/src/lib/notify";
 import type { AddLayerHandlers } from "../apps/geolibre-desktop/src/components/layout/toolbar/constants";
 
 const { AddDataHubDialog } =
@@ -134,6 +135,29 @@ describe("AddDataHubDialog", () => {
     assert.equal((wms as HTMLButtonElement).disabled, false);
     openHub("https://data.example.com/merra2.nc4");
     assert.equal(screen.queryByText(en.addDataHub.notice.netcdfClassic), null);
+  });
+
+  it("says in the copy toast when the URL carries credentials", async () => {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: async () => {} },
+    });
+    renderHub();
+    const messages: string[] = [];
+    for (const url of [
+      "https://data.example.com/autzen.copc.laz",
+      "https://tile.googleapis.com/v1/3dtiles/root.json?key=abc",
+    ]) {
+      clearNotifications();
+      openHub(url);
+      fireEvent.click(openButton());
+      await waitFor(() => assert.equal(useNotificationStore.getState().notifications.length, 1));
+      messages.push(useNotificationStore.getState().notifications[0].message);
+    }
+    assert.deepEqual(messages, [
+      en.addDataHub.urlCopiedForPanel,
+      en.addDataHub.urlCopiedWithCredentialsForPanel,
+    ]);
   });
 
   it("copies the URL for a panel or form that opens empty, and hands it to a form that takes one", () => {
