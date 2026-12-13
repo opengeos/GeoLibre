@@ -139,6 +139,7 @@ export function StoryMapPresenter({
   // changes, otherwise changing basemaps would restart a talk at chapter one.
   const presentationEngine = useMemo(
     () => mapControllerRef.current,
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- mapReadyGeneration invalidates this memo when the map engine instance is replaced
     [mapControllerRef, mapReadyGeneration],
   );
   const resumeStepRef = useRef<number | null>(null);

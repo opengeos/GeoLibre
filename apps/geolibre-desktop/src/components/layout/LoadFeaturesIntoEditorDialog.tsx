@@ -228,7 +228,7 @@ export function LoadFeaturesIntoEditorDialog({
     } catch {
       // Persistence unavailable (e.g. privacy mode); leave the field empty.
     }
-  }, [open, initialLayerId, computeEligible, services]);
+  }, [open, initialLayerId, computeEligible, services, mapControllerRef]);
 
   const selectedLayer = useMemo(
     () => eligible.find((entry) => entry.id === selectedId) ?? null,

@@ -535,7 +535,7 @@ export function GeoreferencerDialog({
                             <th className="px-2 py-1 text-end">px, py</th>
                             <th className="px-2 py-1 text-end">lng, lat</th>
                             <th className="px-2 py-1 text-end">{t("georeferencer.residual")}</th>
-                            <th className="px-2 py-1" />
+                            <th className="px-2 py-1" aria-label={t("common.remove")} />
                           </tr>
                         </thead>
                         <tbody>

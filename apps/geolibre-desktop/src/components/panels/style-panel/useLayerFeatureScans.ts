@@ -63,6 +63,7 @@ export function useLayerFeatureScans(layer: GeoLibreLayer | undefined) {
       // takes `pointOnly` precisely so the caller can.
       supportsPointRenderer: supportsPointRendererFor(layer, isPointOnly),
     });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the specific layer fields read so unrelated updateLayer patches never re-run the scan
   }, [layer?.id, layer?.type, layer?.style, layer?.geojson, layer?.metadata, isPointOnly]);
   // Diagram-loss notices: whether the feature cap truncates the drawable
   // dataset (derived from the real scan — features without an anchor or a
@@ -107,8 +108,7 @@ export function useLayerFeatureScans(layer: GeoLibreLayer | undefined) {
         diagramData,
       ),
     };
-    // layer.style is intentionally represented by the specific diagram fields
-    // below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- layer.style is intentionally represented by the specific diagram fields below
   }, [
     diagramGeojson,
     diagramStyleType,

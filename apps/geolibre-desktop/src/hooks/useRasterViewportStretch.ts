@@ -19,11 +19,12 @@ export function useRasterViewportStretch(
   const requests = useRef(new Map<string, AbortController>());
 
   useEffect(() => {
+    const activeRequests = requests.current;
     const run = async (): Promise<void> => {
       const bounds = mapControllerRef.current?.getViewBounds?.();
       if (!bounds) return;
       const layers = useAppStore.getState().layers.filter(isAutoStretchLayer);
-      await Promise.all(layers.map((layer) => stretchLayer(layer.id, bounds, requests.current)));
+      await Promise.all(layers.map((layer) => stretchLayer(layer.id, bounds, activeRequests)));
     };
 
     const stop = mapControllerRef.current?.onCameraIdle(() => {
@@ -47,8 +48,8 @@ export function useRasterViewportStretch(
     return () => {
       stop?.();
       unsubscribe();
-      for (const controller of requests.current.values()) controller.abort();
-      requests.current.clear();
+      for (const controller of activeRequests.values()) controller.abort();
+      activeRequests.clear();
     };
   }, [mapControllerRef, mapReadyGeneration]);
 }

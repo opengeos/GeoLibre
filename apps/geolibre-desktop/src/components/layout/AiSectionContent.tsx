@@ -275,7 +275,9 @@ function OllamaModelField({
         />
         <datalist id={listId}>
           {suggestions.map((id) => (
-            <option key={id} value={id} />
+            <option key={id} value={id}>
+              {id}
+            </option>
           ))}
         </datalist>
         <Button

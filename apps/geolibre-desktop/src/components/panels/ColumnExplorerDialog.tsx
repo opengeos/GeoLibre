@@ -87,8 +87,7 @@ export function ColumnExplorerDialog({
   const summaries = useMemo<ColumnSummary[]>(() => {
     if (!open) return [];
     return summarizeColumns(scopedRows, columns);
-    // Recompute is keyed on `dataKey`, not the unstable `scopedRows`/`columns`
-    // array identities.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on dataKey rather than unstable scopedRows/columns array identities
   }, [open, dataKey]);
 
   const query = search.trim().toLowerCase();

@@ -1730,6 +1730,7 @@ export function ModelBuilderPanel({
           )}
 
           {/* Canvas */}
+          {/* eslint-disable-next-line jsx-a11y/no-static-element-interactions -- scrollable canvas supports Alt+drag pan and tool drops; palette buttons provide keyboard insertion */}
           <div
             ref={canvasRef}
             className="relative min-w-0 flex-1 overflow-auto bg-muted/20"
