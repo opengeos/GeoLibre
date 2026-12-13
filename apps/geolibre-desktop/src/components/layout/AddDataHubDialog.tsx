@@ -95,7 +95,8 @@ export function AddDataHubDialog({
   // vector and STAC panels: the panel loads the source from it. The copy toast
   // shows it without its credentials and says they were copied, since they stay
   // on the clipboard. The manual-copy toast shows it whole, since it's where the
-  // URL is copied from when the clipboard write fails.
+  // URL is copied from when the clipboard write fails, and says when that puts
+  // credentials on screen.
   const copyUrlForManualPanel = useCallback(
     async (url: string) => {
       if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
@@ -114,10 +115,14 @@ export function AddDataHubDialog({
           // Fall through to manual-copy notice below when clipboard write fails.
         }
       }
-      notify.warning(t("addDataHub.urlManualCopyForPanel"), {
-        description: url,
-        dedupeKey: "add-data-hub-url-copied",
-      });
+      notify.warning(
+        t(
+          urlHasCredentials(url)
+            ? "addDataHub.urlManualCopyWithCredentialsForPanel"
+            : "addDataHub.urlManualCopyForPanel",
+        ),
+        { description: url, dedupeKey: "add-data-hub-url-copied" },
+      );
     },
     [t],
   );

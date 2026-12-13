@@ -137,7 +137,7 @@ describe("AddDataHubDialog", () => {
     assert.equal(screen.queryByText(en.addDataHub.notice.netcdfClassic), null);
   });
 
-  it("hides a URL's credentials in the copy toast and says they were copied, but shows them for a manual copy", async () => {
+  it("hides a URL's credentials in the copy toast and says they were copied, and warns when a manual copy shows them", async () => {
     let writeText = async () => {};
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,
@@ -160,6 +160,7 @@ describe("AddDataHubDialog", () => {
     writeText = async () => {
       throw new Error("Clipboard write denied");
     };
+    await copy(plain);
     await copy(google);
     assert.deepEqual(toasts, [
       { message: en.addDataHub.urlCopiedForPanel, description: plain },
@@ -167,7 +168,8 @@ describe("AddDataHubDialog", () => {
         message: en.addDataHub.urlCopiedWithCredentialsForPanel,
         description: "https://tile.googleapis.com/v1/3dtiles/root.json",
       },
-      { message: en.addDataHub.urlManualCopyForPanel, description: google },
+      { message: en.addDataHub.urlManualCopyForPanel, description: plain },
+      { message: en.addDataHub.urlManualCopyWithCredentialsForPanel, description: google },
     ]);
   });
 
