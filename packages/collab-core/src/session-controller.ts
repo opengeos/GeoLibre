@@ -434,7 +434,9 @@ export class CollabSessionController<TPeer> {
    * `"" === ""` must not grant access. An unknown session also answers 403 so
    * the endpoint does not reveal which session codes exist.
    */
-  private async isAuthorizedHostLog(authorizationHeader: string | null | undefined): Promise<boolean> {
+  private async isAuthorizedHostLog(
+    authorizationHeader: string | null | undefined,
+  ): Promise<boolean> {
     const hostToken = await this.storage.getHostToken();
     const clientToken = extractBearerToken(authorizationHeader);
     return !!hostToken && !!clientToken && timingSafeEqual(hostToken, clientToken);
