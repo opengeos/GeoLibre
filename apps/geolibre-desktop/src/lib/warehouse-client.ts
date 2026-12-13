@@ -746,40 +746,36 @@ function sentCredentialPatterns(token: string | undefined): string[] {
   const firstWord = typed ? sent.slice(0, sent.length - credential.length).trim() : "";
   const secrets =
     firstWord && !KNOWN_AUTH_SCHEME_RE.test(firstWord) ? [sent, credential] : [credential];
-  const literal = new Set<string>();
-  const encoded = new Set<string>();
+  const forms: { length: number; source: string }[] = [];
   for (const secret of secrets) {
-    literal.add(secret);
-    literal.add(JSON.stringify(secret).slice(1, -1));
-    for (const form of percentEncodings(secret)) encoded.add(form);
+    forms.push({ length: secret.length, source: percentTolerantPattern(secret) });
+    const jsonEscaped = JSON.stringify(secret).slice(1, -1);
+    if (jsonEscaped !== secret) {
+      forms.push({ length: jsonEscaped.length, source: escapeRegExp(jsonEscaped) });
+    }
   }
-  const forms = [
-    ...[...literal].map((form) => ({ length: form.length, source: escapeRegExp(form) })),
-    ...[...encoded].map((form) => ({
-      length: form.length,
-      source: escapeRegExp(form).replace(
-        /%([0-9A-F])([0-9A-F])/g,
-        (_escape, high: string, low: string) => `%${hexDigitClass(high)}${hexDigitClass(low)}`,
-      ),
-    })),
-  ];
   return forms.sort((a, b) => b.length - a.length).map((form) => form.source);
 }
 
 /**
- * A secret as encodeURIComponent writes it, with `+` for a space as some form
- * bodies do, and as URLSearchParams writes it (which also escapes `!'()~`).
- * None for a string that encodeURIComponent throws on, one with a lone
- * surrogate in it.
+ * A pattern for a secret in which each character may appear as itself or
+ * percent-encoded (its UTF-8 bytes, hex digits in either case), and a space
+ * also as `+`. That covers encodeURIComponent, URLSearchParams and form
+ * bodies, and an encoder that escapes more than those do (`*` as `%2A`).
  */
-function percentEncodings(secret: string): string[] {
-  try {
-    const encoded = encodeURIComponent(secret);
-    const form = new URLSearchParams([["k", secret]]).toString().slice(2);
-    return [encoded, encoded.replace(/%20/g, "+"), form];
-  } catch {
-    return [];
+function percentTolerantPattern(secret: string): string {
+  const encoder = new TextEncoder();
+  let source = "";
+  for (const char of secret) {
+    const escaped = [...encoder.encode(char)]
+      .map((byte) => {
+        const hex = byte.toString(16).toUpperCase().padStart(2, "0");
+        return `%${hexDigitClass(hex[0])}${hexDigitClass(hex[1])}`;
+      })
+      .join("");
+    source += `(?:${escapeRegExp(char)}|${escaped}${char === " " ? "|\\+" : ""})`;
   }
+  return source;
 }
 
 /** Escape a string for use as a literal in a regular expression. */
@@ -808,14 +804,19 @@ const CREDENTIAL_MASK_BUDGET = 2_000_000;
  * work budget runs out; the caller then omits the detail, since a partial
  * mask could leave a copy of the credential in view.
  */
-function credentialMask(text: string, patterns: readonly string[]): boolean[] | null {
-  if (!patterns.length) return [];
+function credentialMask(
+  text: string,
+  patterns: readonly string[],
+): { mask: boolean[]; matches: number } | null {
+  if (!patterns.length) return { mask: [], matches: 0 };
   const mask = new Array<boolean>(text.length).fill(false);
   const re = new RegExp(patterns.join("|"), "g");
   let budget = CREDENTIAL_MASK_BUDGET;
   let covered = 0;
+  let matches = 0;
   let match: RegExpExecArray | null;
   while ((match = re.exec(text)) !== null) {
+    matches += 1;
     const end = match.index + match[0].length;
     budget -= match[0].length;
     if (budget < 0) return null;
@@ -825,7 +826,7 @@ function credentialMask(text: string, patterns: readonly string[]): boolean[] | 
     }
     re.lastIndex = match.index + 1;
   }
-  return mask;
+  return { mask, matches };
 }
 
 /**
@@ -917,9 +918,10 @@ function replaceTracked(
  * next to it becomes one.
  */
 function redactErrorBody(text: string, sentToken: string | undefined): string {
-  const mask = credentialMask(text, sentCredentialPatterns(sentToken));
-  if (!mask) return "";
-  if (!mask.includes(true)) return sanitizeWarehouseErrorMessage(text);
+  const found = credentialMask(text, sentCredentialPatterns(sentToken));
+  if (!found) return "";
+  const { mask } = found;
+  if (!found.matches) return sanitizeWarehouseErrorMessage(text);
   // Cost: a few arrays the length of the body, built once per failed request
   // that echoes the credential (about 1.3 s for a 4.8 MB body with 20,000
   // echoes). The body is not cut first: a cut can split a credential, and
@@ -993,7 +995,15 @@ function formatSanitizedHttpErrorDetail(
     try {
       const parsed: unknown = JSON.parse(trimmed);
       // Re-serializing undoes JSON escapes such as \/ and \u005f, so the
-      // credential is matched after it rather than in the raw body.
+      // credential is matched after it rather than in the raw body. Parsing
+      // can also lose a copy (a long all-digit token echoed as a number is
+      // rounded, a duplicate key is dropped); then the detail is omitted.
+      const patterns = sentCredentialPatterns(sentToken);
+      if (patterns.length) {
+        const raw = credentialMask(trimmed, patterns);
+        const reparsed = credentialMask(JSON.stringify(parsed), patterns);
+        if (!raw || !reparsed || reparsed.matches < raw.matches) return "";
+      }
       const redactedJson = JSON.stringify(redactSensitiveJsonValue(parsed));
       return redactErrorBody(redactedJson, sentToken).slice(0, 240).trim();
     } catch {
@@ -1023,18 +1033,20 @@ const HTTP_TOKEN = String.raw`[!#$%&'*+.^_\`|~0-9A-Za-z-]+`;
  * `Token token=…, nonce=…`), so a parameter list is redacted whole.
  */
 const AUTHORIZATION_HEADER_RE = new RegExp(
-  String.raw`\b(Authorization\s*:\s*)(` +
+  String.raw`\b(Authorization[ \t]*:[ \t]*)(` +
     HTTP_TOKEN +
-    String.raw`\s+(?=\S))?` +
+    String.raw`[ \t]+(?=\S))?` +
     CREDENTIAL_VALUE +
-    String.raw`(?:(?<=,)\s+` +
+    String.raw`(?:(?<=,)[ \t]+` +
     HTTP_TOKEN +
     "=" +
     CREDENTIAL_VALUE +
     ")*",
   "gi",
 );
-const BEARER_CREDENTIAL_RE = new RegExp(String.raw`\b(Bearer\s+)` + CREDENTIAL_VALUE, "gi");
+// Separators are spaces or tabs only, so a match cannot cross a line break
+// and swallow the next header's name before that header's own rule sees it.
+const BEARER_CREDENTIAL_RE = new RegExp(String.raw`\b(Bearer[ \t]+)` + CREDENTIAL_VALUE, "gi");
 
 /**
  * Redact authorization headers under any scheme, API key/cookie headers,
@@ -1083,7 +1095,7 @@ const SANITIZE_RULES: ReadonlyArray<
   [/\b((?:X-Api-Key|Api-Key|X-Auth-Token|Cookie|Set-Cookie)\s*:\s*)[^\r\n]+/gi, keepFirstGroup],
   [BEARER_CREDENTIAL_RE, keepFirstGroup],
   [
-    /\b([Bb][Aa][Ss][Ii][Cc]\s+)(?=[A-Za-z0-9+/=]*(?:[0-9+/=]|[a-z][A-Z]))[A-Za-z0-9+/=]+/g,
+    /\b([Bb][Aa][Ss][Ii][Cc][ \t]+)(?=[A-Za-z0-9+/=]*(?:[0-9+/=]|[a-z][A-Z]))[A-Za-z0-9+/=]+/g,
     keepFirstGroup,
   ],
   [

@@ -393,6 +393,21 @@ describe("warehouse-client", () => {
       await failedRequestError("a".repeat(4096), () => "a".repeat(250_000)),
       "Warehouse query failed (HTTP 401).",
     );
+    // An encoder may escape more than encodeURIComponent does (`*` as %2A).
+    assert.equal(
+      await failedRequestError("sk_live*abc", () => "Rejected k=sk%5Flive%2Aabc"),
+      "Warehouse query failed (HTTP 401): Rejected k=[redacted]",
+    );
+    // A long all-digit token echoed as a JSON number is rounded by parsing,
+    // so the copy can't be matched after it; the detail is omitted instead.
+    assert.equal(
+      await failedRequestError(
+        "12345678901234567",
+        () => '{"detail":12345678901234567}',
+        "application/json",
+      ),
+      "Warehouse query failed (HTTP 401).",
+    );
     // Percent escapes with lowercase or mixed-case hex digits.
     assert.equal(
       await failedRequestError(
@@ -493,6 +508,16 @@ describe("warehouse-client", () => {
         '{"detail":["Authorization: Bearer upstream-1",42],"retry":"later"}',
       ),
       '{"detail":["Authorization: Bearer [redacted]",42],"retry":"later"}',
+    );
+    // A header rule stays on its line, so the next header keeps its name and
+    // its own rule redacts it.
+    assert.equal(
+      sanitizeWarehouseErrorMessage("Authorization: abc123\nX-Api-Key: upstream-secret-99"),
+      "Authorization: [redacted]\nX-Api-Key: [redacted]",
+    );
+    assert.equal(
+      sanitizeWarehouseErrorMessage("upstream Bearer\nX-Api-Key: upstream-secret-99"),
+      "upstream Bearer\nX-Api-Key: [redacted]",
     );
     // In plain text a quote followed by a comma does not end the value.
     assert.equal(
