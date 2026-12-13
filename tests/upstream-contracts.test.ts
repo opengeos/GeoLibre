@@ -73,11 +73,13 @@ function repoConstant(file: string, name: string): string {
 const DROP_ZONE_SECTION = "`maplibre-gl-vector` and `maplibre-gl-raster` — drop-zone hover colors";
 
 /**
- * Checks that a map-control package still builds its panel and drop zone with
- * the classes index.css's hover and drag-over override selects, and still
- * marks a drag over the drop zone with `dragover`. Reads the published scripts
- * only: the package's own stylesheet styles these classes whether or not
- * anything renders them.
+ * Text check that a map-control package's published scripts still name the
+ * panel and drop-zone classes index.css's hover and drag-over override
+ * selects, and still call `classList.add("dragover")`. It reads the scripts
+ * only, since the package's own stylesheet names these classes whether or not
+ * anything renders them. Finding a name in the text does not show that the
+ * drop zone is built with it: the nightly "Add Data drop zones on hover and
+ * drag-over" test in e2e/a11y-screens.spec.ts checks that.
  *
  * @param pkg - The upstream package.
  * @param classes - The panel and drop-zone classes the override selects.
@@ -98,7 +100,7 @@ function assertDropZoneContract(pkg: string, classes: readonly string[], workspa
       contractMessage(
         pkg,
         DROP_ZONE_SECTION,
-        `nothing is built with the class "${cls}"`,
+        `no published script names the class "${cls}"`,
         workspace,
       ),
     );
@@ -108,7 +110,7 @@ function assertDropZoneContract(pkg: string, classes: readonly string[], workspa
     contractMessage(
       pkg,
       DROP_ZONE_SECTION,
-      'nothing adds the class "dragover" during a drag',
+      'no published script calls classList.add("dragover")',
       workspace,
     ),
   );
@@ -503,7 +505,7 @@ describe("maplibre-gl-vector", () => {
     );
   });
 
-  it("still builds the drop zone and drag-over state index.css re-colors", () => {
+  it("still names the drop-zone classes and drag-over state index.css re-colors", () => {
     // Text check: the panel and drop zone are built inside the control's
     // panel code, which touches the DOM.
     assertDropZoneContract(
@@ -555,7 +557,7 @@ describe("maplibre-gl-raster", () => {
     );
   });
 
-  it("still builds the drop zone and drag-over state index.css re-colors", () => {
+  it("still names the drop-zone classes and drag-over state index.css re-colors", () => {
     assertDropZoneContract("maplibre-gl-raster", ["mlr-control-panel", "mlr-drop-zone"]);
   });
 });

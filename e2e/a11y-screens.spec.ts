@@ -105,6 +105,10 @@ test("Add Data drop zones on hover and drag-over", async ({ page }, testInfo) =>
   test.setTimeout(240_000);
   await waitForMap(page);
   await waitForStyleLoaded(page);
+  // An error thrown by a handler the drag reaches leaves the class and the
+  // scans intact, and no fixture collects uncaught errors, so collect them.
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
 
   for (const [item, panelClass, zoneClass] of [
     ["Vector layer", "geolibre-vector-panel", "vector-control-dropzone"],
@@ -118,17 +122,21 @@ test("Add Data drop zones on hover and drag-over", async ({ page }, testInfo) =>
     await dropZone.hover();
     await expectAccessible(page, `${zoneClass}-hover`, testInfo);
 
-    // Off the drop zone first, so only the drag-over rule can recolor it.
+    // Off the drop zone first, so only the drag-over rule can recolor it. The
+    // drag carries a DataTransfer, as a real one does: the event bubbles to
+    // the shell's own drop handler, which reads it.
     const box = await panel.boundingBox();
     if (!box) throw new Error(`.${panelClass} has no layout box`);
     await page.mouse.move(box.x + 4, box.y + 4);
-    await dropZone.dispatchEvent("dragover");
+    const dataTransfer = await page.evaluateHandle(() => new DataTransfer());
+    await dropZone.dispatchEvent("dragover", { dataTransfer });
     await expect(dropZone).toHaveClass(/(^|\s)dragover(\s|$)/);
     await expectAccessible(page, `${zoneClass}-dragover`, testInfo);
 
     await panel.getByRole("button", { name: "Close panel" }).click();
     await expect(panel).toBeHidden();
   }
+  expect(pageErrors, "uncaught page errors").toEqual([]);
 });
 
 test("Processing toolbox", async ({ page }, testInfo) => {
