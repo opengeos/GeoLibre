@@ -12,6 +12,7 @@ import {
   executeWarehousePushdown,
   WAREHOUSE_DIALECTS,
   type CompiledWarehouseQuery,
+  type GeoLibreLayer,
   type ViewportBBox,
   type WarehouseAggregationOp,
   type WarehouseConnectionConfig,
@@ -36,6 +37,7 @@ export const WAREHOUSE_AGGREGATION_OPS: readonly WarehouseAggregationOp[] = [
 ];
 export const DEFAULT_WAREHOUSE_ROW_LIMIT = 5000;
 export const MAX_WAREHOUSE_ROW_LIMIT = 100_000;
+export const DEFAULT_WAREHOUSE_REQUEST_TIMEOUT_MS = 120_000;
 
 /**
  * Project-persisted metadata attached at `layer.metadata.warehousePushdown`.
@@ -53,6 +55,18 @@ export interface WarehouseLayerMetadata {
   readonly lastElapsedMs?: number;
   readonly lastRowCount?: number;
   readonly truncated?: boolean;
+  readonly lastError?: string;
+  readonly lastSyncedAt?: string;
+}
+
+/** Reactive lifecycle state of a warehouse pushdown layer in the current session. */
+export interface WarehouseLayerLifecycleState {
+  readonly metadata: WarehouseLayerMetadata;
+  readonly hasSessionToken: boolean;
+  readonly autoRefreshPendingApproval: boolean;
+  readonly autoRefreshApproved: boolean;
+  readonly endpointValid: boolean;
+  readonly tokenEndpointSecure: boolean;
 }
 
 interface SessionTokenRecord {
@@ -60,9 +74,135 @@ interface SessionTokenRecord {
   readonly endpointOrigin: string;
 }
 
-const sessionTokens = new Map<string, SessionTokenRecord>();
+interface InflightRequestRecord {
+  readonly controller: AbortController;
+  timedOut: boolean;
+}
 
-function normalizeEndpointOrigin(endpointUrl: string | undefined): string {
+const sessionTokens = new Map<string, SessionTokenRecord>();
+const inflightLayerRequests = new Map<string, InflightRequestRecord>();
+const sessionStateListeners = new Set<() => void>();
+let sessionStateVersion = 0;
+
+function notifyWarehouseSessionState(): void {
+  sessionStateVersion += 1;
+  for (const listener of sessionStateListeners) {
+    listener();
+  }
+}
+
+/**
+ * Claim exclusive in-flight refresh ownership for `layerId`, aborting any
+ * earlier manual or automatic viewport query for that layer and arming a
+ * deadline timer so hung gateways always settle with an explicit timeout error.
+ */
+export function beginWarehouseLayerRequest(
+  layerId: string,
+  timeoutMs: number = DEFAULT_WAREHOUSE_REQUEST_TIMEOUT_MS,
+): {
+  readonly controller: AbortController;
+  readonly isTimedOut: () => boolean;
+  readonly release: () => void;
+} {
+  inflightLayerRequests.get(layerId)?.controller.abort();
+  const controller = new AbortController();
+  const record: InflightRequestRecord = { controller, timedOut: false };
+  inflightLayerRequests.set(layerId, record);
+  notifyWarehouseSessionState();
+  const timer =
+    Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? setTimeout(() => {
+          record.timedOut = true;
+          controller.abort(new Error("Warehouse query timed out."));
+        }, timeoutMs)
+      : null;
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    if (timer !== null) clearTimeout(timer);
+    if (inflightLayerRequests.get(layerId) === record) {
+      inflightLayerRequests.delete(layerId);
+      notifyWarehouseSessionState();
+    }
+  };
+  return { controller, isTimedOut: () => record.timedOut, release };
+}
+
+/**
+ * True while `controller` is still the active request for `layerId` (including
+ * when aborted by its own deadline timeout rather than superseded/cancelled).
+ */
+export function isCurrentWarehouseLayerRequest(
+  layerId: string,
+  controller: AbortController,
+): boolean {
+  const active = inflightLayerRequests.get(layerId);
+  if (!active || active.controller !== controller) return false;
+  return !controller.signal.aborted || active.timedOut;
+}
+
+/** True when any refresh request (manual or automatic) is currently in flight for `layerId`. */
+export function hasInflightWarehouseLayerRequest(layerId: string): boolean {
+  return inflightLayerRequests.has(layerId);
+}
+
+/** Snapshot of all layer ids currently running a manual or automatic warehouse refresh. */
+export function getInflightWarehouseLayerIds(): ReadonlySet<string> {
+  return new Set(inflightLayerRequests.keys());
+}
+
+/** Abort and clear any in-flight request for one layer. */
+export function abortWarehouseLayerRequest(layerId: string): void {
+  const record = inflightLayerRequests.get(layerId);
+  if (!record) return;
+  inflightLayerRequests.delete(layerId);
+  record.controller.abort();
+  notifyWarehouseSessionState();
+}
+
+/**
+ * Abort and clear the in-flight request for `layerId` only when `controller`
+ * still owns it, preventing automatic cleanup from cancelling a newer manual
+ * refresh.
+ */
+export function abortWarehouseLayerRequestIfOwned(
+  layerId: string,
+  controller: AbortController,
+): void {
+  const record = inflightLayerRequests.get(layerId);
+  if (!record || record.controller !== controller) return;
+  inflightLayerRequests.delete(layerId);
+  record.controller.abort();
+  notifyWarehouseSessionState();
+}
+
+/** Abort all in-flight warehouse requests (optionally keeping IDs in `retainLayerIds`). */
+export function abortAllWarehouseLayerRequests(retainLayerIds?: ReadonlySet<string>): void {
+  let changed = false;
+  for (const [layerId, record] of [...inflightLayerRequests.entries()]) {
+    if (retainLayerIds && retainLayerIds.has(layerId)) continue;
+    inflightLayerRequests.delete(layerId);
+    record.controller.abort();
+    changed = true;
+  }
+  if (changed) notifyWarehouseSessionState();
+}
+
+/** Subscribe to session-local warehouse token and auto-refresh approval updates. */
+export function subscribeWarehouseSessionState(listener: () => void): () => void {
+  sessionStateListeners.add(listener);
+  return () => {
+    sessionStateListeners.delete(listener);
+  };
+}
+
+/** Monotonic version counter for `useSyncExternalStore` subscribers. */
+export function getWarehouseSessionStateVersion(): number {
+  return sessionStateVersion;
+}
+
+export function normalizeWarehouseEndpointOrigin(endpointUrl: string | undefined): string {
   if (!endpointUrl) return "";
   try {
     return new URL(endpointUrl.trim()).origin;
@@ -70,6 +210,8 @@ function normalizeEndpointOrigin(endpointUrl: string | undefined): string {
     return "";
   }
 }
+
+const normalizeEndpointOrigin = normalizeWarehouseEndpointOrigin;
 
 /**
  * Store an in-memory bearer token bound to a specific layer and gateway origin
@@ -83,13 +225,14 @@ export function setWarehouseSessionToken(
 ): void {
   const trimmed = token?.trim();
   if (!trimmed) {
-    sessionTokens.delete(layerId);
+    if (sessionTokens.delete(layerId)) notifyWarehouseSessionState();
     return;
   }
   sessionTokens.set(layerId, {
     token: trimmed,
     endpointOrigin: normalizeEndpointOrigin(endpointUrl),
   });
+  notifyWarehouseSessionState();
 }
 
 /**
@@ -112,21 +255,34 @@ export function getWarehouseSessionToken(
 
 /** Remove any in-memory bearer token for a layer (e.g. on project reset). */
 export function clearWarehouseSessionToken(layerId: string): void {
-  sessionTokens.delete(layerId);
+  if (sessionTokens.delete(layerId)) notifyWarehouseSessionState();
 }
+
+/** Alias for {@link setWarehouseSessionToken} (session-only bearer token). */
+export const setWarehouseBearerToken = setWarehouseSessionToken;
+/** Alias for {@link getWarehouseSessionToken} (session-only bearer token). */
+export const getWarehouseBearerToken = getWarehouseSessionToken;
+/** Alias for {@link clearWarehouseSessionToken} (session-only bearer token). */
+export const clearWarehouseBearerToken = clearWarehouseSessionToken;
 
 /** Remove session tokens for any layer ids no longer present in `activeLayerIds`. */
 export function pruneWarehouseSessionTokens(activeLayerIds: ReadonlySet<string>): void {
+  let changed = false;
   for (const layerId of [...sessionTokens.keys()]) {
     if (!activeLayerIds.has(layerId)) {
       sessionTokens.delete(layerId);
+      changed = true;
     }
   }
+  if (changed) notifyWarehouseSessionState();
 }
 
 /** Clear all in-memory warehouse tokens (e.g. on project reset or test cleanup). */
 export function clearAllWarehouseSessionTokens(): void {
-  sessionTokens.clear();
+  if (sessionTokens.size > 0) {
+    sessionTokens.clear();
+    notifyWarehouseSessionState();
+  }
 }
 
 const approvedRefreshFingerprints = new Map<string, string>();
@@ -168,6 +324,14 @@ export function approveWarehouseAutoRefresh(
   meta: Pick<WarehouseLayerMetadata, "config" | "mode" | "metricColumn" | "aggregation" | "limit">,
 ): void {
   approvedRefreshFingerprints.set(layerId, warehouseAutoRefreshFingerprint(meta));
+  notifyWarehouseSessionState();
+}
+
+/** Revoke session auto-refresh approval for one warehouse layer. */
+export function revokeWarehouseAutoRefresh(layerId: string): void {
+  if (approvedRefreshFingerprints.delete(layerId)) {
+    notifyWarehouseSessionState();
+  }
 }
 
 /** True if `layerId` was explicitly approved in this session for the exact `meta` query settings. */
@@ -182,16 +346,22 @@ export function isWarehouseAutoRefreshApproved(
 
 /** Remove auto-refresh approvals for any layer ids no longer present in `activeLayerIds`. */
 export function pruneWarehouseAutoRefreshApprovals(activeLayerIds: ReadonlySet<string>): void {
+  let changed = false;
   for (const layerId of [...approvedRefreshFingerprints.keys()]) {
     if (!activeLayerIds.has(layerId)) {
       approvedRefreshFingerprints.delete(layerId);
+      changed = true;
     }
   }
+  if (changed) notifyWarehouseSessionState();
 }
 
 /** Clear session auto-refresh approvals (e.g. on project switch or test cleanup). */
 export function clearWarehouseAutoRefreshApprovals(): void {
-  approvedRefreshFingerprints.clear();
+  if (approvedRefreshFingerprints.size > 0) {
+    approvedRefreshFingerprints.clear();
+    notifyWarehouseSessionState();
+  }
 }
 
 /** True when `url` is safe for sending bearer tokens (`https:` or loopback `http:`). */
@@ -336,7 +506,8 @@ export function createHttpWarehouseTransport(
     if (!response.ok) {
       let detail = "";
       try {
-        detail = (await response.text()).slice(0, 240).trim();
+        const rawBody = await response.text();
+        detail = formatSanitizedHttpErrorDetail(rawBody, response.headers.get("content-type"));
       } catch {
         detail = "";
       }
@@ -448,5 +619,286 @@ export function parseWarehouseMetadata(
       ? { lastRowCount: raw.lastRowCount }
       : {}),
     ...(typeof raw.truncated === "boolean" ? { truncated: raw.truncated } : {}),
+    ...(typeof raw.lastError === "string" && raw.lastError.trim()
+      ? { lastError: raw.lastError }
+      : {}),
+    ...(typeof raw.lastSyncedAt === "string" && raw.lastSyncedAt.trim()
+      ? { lastSyncedAt: raw.lastSyncedAt }
+      : {}),
   };
+}
+
+/** Derive session-aware lifecycle status for a warehouse pushdown layer. */
+export function getWarehouseLayerLifecycleState(layer: {
+  readonly id: string;
+  readonly metadata?: Record<string, unknown>;
+}): WarehouseLayerLifecycleState | null {
+  const metadata = parseWarehouseMetadata(layer.metadata);
+  if (!metadata) return null;
+  const endpointUrl = metadata.config.endpointUrl ?? "";
+  const endpointValid = Boolean(endpointUrl) && isValidWarehouseEndpointUrl(endpointUrl);
+  const tokenEndpointSecure = Boolean(endpointUrl) && isSecureWarehouseTokenEndpoint(endpointUrl);
+  const hasSessionToken = Boolean(getWarehouseSessionToken(layer.id, metadata.config.endpointUrl));
+  const autoRefreshApproved =
+    metadata.autoViewportRefresh && isWarehouseAutoRefreshApproved(layer.id, metadata);
+  const autoRefreshPendingApproval = metadata.autoViewportRefresh && !autoRefreshApproved;
+  return {
+    metadata,
+    hasSessionToken,
+    autoRefreshPendingApproval,
+    autoRefreshApproved,
+    endpointValid,
+    tokenEndpointSecure,
+  };
+}
+
+/** Produce updated warehouse layer metadata after a successful pushdown refresh. */
+export function buildWarehouseSuccessMetadata(
+  currentMeta: WarehouseLayerMetadata,
+  result: Pick<WarehousePushdownResult, "sql" | "elapsedMs" | "rowCount" | "truncated">,
+  syncedAt: string = new Date().toISOString(),
+): WarehouseLayerMetadata {
+  const { lastError: _clearedError, ...rest } = currentMeta;
+  return {
+    ...rest,
+    lastSql: result.sql,
+    lastElapsedMs: result.elapsedMs,
+    lastRowCount: result.rowCount,
+    truncated: result.truncated,
+    lastSyncedAt: syncedAt,
+  };
+}
+
+const SENSITIVE_JSON_KEY_RE =
+  /^(?:access_?token|refresh_?token|id_?token|token|api_?key|apikey|x-?api-?key|password|passwd|secret|client_?secret|private_?key|authorization|auth|cookie|set-cookie|signature|x-amz-signature)$/i;
+
+function redactSensitiveJsonValue(value: unknown, depth = 0): unknown {
+  if (value === null || typeof value !== "object") return value;
+  if (depth > 8) return "[redacted]";
+  if (Array.isArray(value)) {
+    return value.map((item) => redactSensitiveJsonValue(item, depth + 1));
+  }
+  const out: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    out[key] = SENSITIVE_JSON_KEY_RE.test(key)
+      ? "[redacted]"
+      : redactSensitiveJsonValue(entry, depth + 1);
+  }
+  return out;
+}
+
+/**
+ * Sanitize an HTTP error response body before truncating to 240 characters.
+ * Complete JSON payloads are parsed and redacted recursively; unparseable JSON
+ * bodies are omitted entirely so clipped secrets cannot leak.
+ */
+function formatSanitizedHttpErrorDetail(rawBody: string, contentType: string | null): string {
+  const trimmed = rawBody.trim();
+  if (!trimmed) return "";
+  const looksJson =
+    Boolean(contentType?.toLowerCase().includes("json")) ||
+    trimmed.startsWith("{") ||
+    trimmed.startsWith("[");
+  if (looksJson) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      const redactedJson = JSON.stringify(redactSensitiveJsonValue(parsed));
+      return sanitizeWarehouseErrorMessage(redactedJson).slice(0, 240).trim();
+    } catch {
+      return "";
+    }
+  }
+  return sanitizeWarehouseErrorMessage(trimmed).slice(0, 240).trim();
+}
+
+/**
+ * Redact bearer/basic auth headers, API key/cookie headers, JWT-like tokens,
+ * JSON credential fields, and inline token query parameters from gateway error
+ * text before storing in layer metadata.
+ */
+export function sanitizeWarehouseErrorMessage(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error);
+  return raw
+    .replace(/\b(Authorization\s*:\s*(?:Bearer|Basic)\s+)\S+/gi, "$1[redacted]")
+    .replace(
+      /\b((?:X-Api-Key|Api-Key|X-Auth-Token|Cookie|Set-Cookie)\s*:\s*)[^\r\n]+/gi,
+      "$1[redacted]",
+    )
+    .replace(/\b(Bearer\s+)\S+/gi, "$1[redacted]")
+    .replace(
+      /\b([Bb][Aa][Ss][Ii][Cc]\s+)(?=[A-Za-z0-9+/=]*(?:[0-9+/=]|[a-z][A-Z]))[A-Za-z0-9+/=]+/g,
+      "$1[redacted]",
+    )
+    .replace(
+      /("(?:access_?token|refresh_?token|id_?token|token|api_?key|apikey|x-?api-?key|password|passwd|secret|client_?secret|private_?key|authorization)"\s*:\s*")(?:\\.|[^"\\])*(?:"|$)/gi,
+      '$1[redacted]"',
+    )
+    .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{6,}\b/g, "[redacted-jwt]")
+    .replace(
+      /([?&](?:access_token|token|api_key|apikey|auth|authorization|password|secret|key|x-amz-signature|sig)=)[^&\s]+/gi,
+      "$1[redacted]",
+    );
+}
+
+/** Produce updated warehouse layer metadata after a failed pushdown refresh. */
+export function buildWarehouseErrorMetadata(
+  currentMeta: WarehouseLayerMetadata,
+  error: unknown,
+): WarehouseLayerMetadata {
+  return {
+    ...currentMeta,
+    lastError: sanitizeWarehouseErrorMessage(error),
+  };
+}
+
+export type WarehouseRefreshCompletion =
+  | {
+      readonly ok: true;
+      readonly result: WarehousePushdownResult;
+      readonly syncedAt?: string;
+    }
+  | {
+      readonly ok: false;
+      readonly error: string;
+    };
+
+/**
+ * Validate and apply a completed manual or automatic warehouse refresh to the
+ * live app store, discarding stale, superseded, or query-mismatched results in
+ * one consistent order across callers. Returns the layer name and sanitized
+ * error message when a failure was applied (for toast notifications), or `null`
+ * when succeeded or discarded.
+ */
+export function applyWarehouseRefreshCompletion(args: {
+  readonly layerId: string;
+  readonly controller: AbortController;
+  readonly requestProjectGen: number;
+  readonly requestQueryFingerprint: string;
+  readonly completion: WarehouseRefreshCompletion;
+  readonly getStoreState: () => {
+    readonly projectGeneration: number;
+    readonly layers: readonly GeoLibreLayer[];
+    readonly updateLayer: (id: string, patch: Partial<GeoLibreLayer>) => void;
+  };
+  readonly runWithoutHistory: (fn: () => void) => void;
+}): { readonly layerName: string; readonly errorMessage: string } | null {
+  const {
+    layerId,
+    controller,
+    requestProjectGen,
+    requestQueryFingerprint,
+    completion,
+    getStoreState,
+    runWithoutHistory,
+  } = args;
+  if (!isCurrentWarehouseLayerRequest(layerId, controller)) return null;
+  const latestState = getStoreState();
+  if (latestState.projectGeneration !== requestProjectGen) return null;
+  const latest = latestState.layers.find((candidate) => candidate.id === layerId);
+  if (!latest) return null;
+  const latestMeta = parseWarehouseMetadata(latest.metadata);
+  if (!latestMeta || warehouseAutoRefreshFingerprint(latestMeta) !== requestQueryFingerprint) {
+    return null;
+  }
+  if (completion.ok) {
+    runWithoutHistory(() => {
+      getStoreState().updateLayer(layerId, {
+        geojson: completion.result.geojson,
+        geoarrow: completion.result.geoarrow ?? undefined,
+        source: { ...latest.source, type: "geojson", data: completion.result.geojson },
+        metadata: {
+          ...latest.metadata,
+          warehousePushdown: buildWarehouseSuccessMetadata(
+            latestMeta,
+            completion.result,
+            completion.syncedAt,
+          ),
+        },
+      });
+    });
+    return null;
+  }
+  const nextMeta = buildWarehouseErrorMetadata(latestMeta, completion.error);
+  runWithoutHistory(() => {
+    getStoreState().updateLayer(layerId, {
+      metadata: {
+        ...latest.metadata,
+        warehousePushdown: nextMeta,
+      },
+    });
+  });
+  return {
+    layerName: latest.name,
+    errorMessage: nextMeta.lastError ?? completion.error,
+  };
+}
+
+/** Execute a manual viewport refresh for one warehouse layer using its session token. */
+export async function executeManualWarehouseRefresh(args: {
+  readonly layerId: string;
+  readonly metadata: WarehouseLayerMetadata;
+  readonly bounds: MapExtent | null | undefined;
+  readonly zoom: number;
+  readonly signal?: AbortSignal;
+  readonly fetchImpl?: typeof fetch;
+  readonly now?: () => string;
+}): Promise<
+  | {
+      readonly ok: true;
+      readonly result: WarehousePushdownResult;
+      readonly nextMetadata: WarehouseLayerMetadata;
+    }
+  | {
+      readonly ok: false;
+      readonly error: string;
+      readonly errorCode?: "invalid_endpoint";
+      readonly nextMetadata: WarehouseLayerMetadata;
+    }
+> {
+  const { layerId, metadata, bounds, zoom, signal, fetchImpl, now } = args;
+  const endpointUrl = metadata.config.endpointUrl?.trim() ?? "";
+  if (!endpointUrl || !isValidWarehouseEndpointUrl(endpointUrl)) {
+    const error = "A valid https:// (or localhost) warehouse endpoint URL is required.";
+    return {
+      ok: false,
+      error,
+      errorCode: "invalid_endpoint",
+      nextMetadata: buildWarehouseErrorMetadata(metadata, error),
+    };
+  }
+  const bbox = viewportBoundsToWarehouseBBox(bounds);
+  try {
+    const result = await runHttpWarehousePushdown(
+      metadata.config,
+      {
+        bbox,
+        zoom,
+        mode: metadata.mode,
+        limit: metadata.limit,
+        ...(metadata.metricColumn ? { metricColumn: metadata.metricColumn } : {}),
+        ...(metadata.aggregation ? { aggregation: metadata.aggregation } : {}),
+      },
+      {
+        bearerToken: getWarehouseSessionToken(layerId, endpointUrl),
+        signal,
+        fetchImpl,
+      },
+    );
+    return {
+      ok: true,
+      result,
+      nextMetadata: buildWarehouseSuccessMetadata(
+        metadata,
+        result,
+        now ? now() : new Date().toISOString(),
+      ),
+    };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      error: message,
+      nextMetadata: buildWarehouseErrorMetadata(metadata, message),
+    };
+  }
 }

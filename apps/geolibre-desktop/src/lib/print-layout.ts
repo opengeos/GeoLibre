@@ -723,6 +723,21 @@ interface BodyRect {
 }
 
 /**
+ * Compute the page margin in the same units as `width`/`height` (page pixels or
+ * millimetres). Shared between layout drawing and WYSIWYG snap guides so both
+ * always agree on the page margin boundary.
+ */
+export function computePageMargin(
+  pageMargin: LayoutOptions["pageMargin"],
+  width: number,
+  height: number,
+): number {
+  const unit = Math.min(width, height) / 100;
+  const marginScale = pageMargin === "none" ? 0 : pageMargin === "narrow" ? 0.5 : 1;
+  return unit * 5 * marginScale;
+}
+
+/**
  * Compute the map body rectangle for a page of {@link W}×{@link H} pixels,
  * reserving room for an outside title block (top) and the footer row (bottom).
  * Shared by {@link drawLayout} and {@link computeScaleRatio} so the preview, the
@@ -730,8 +745,7 @@ interface BodyRect {
  */
 function computeBodyRect(opts: LayoutOptions, W: number, H: number): BodyRect {
   const unit = Math.min(W, H) / 100;
-  const marginScale = opts.pageMargin === "none" ? 0 : opts.pageMargin === "narrow" ? 0.5 : 1;
-  const margin = unit * 5 * marginScale;
+  const margin = computePageMargin(opts.pageMargin, W, H);
   const f = resolveContentFlags(opts);
 
   let bodyTop = margin;

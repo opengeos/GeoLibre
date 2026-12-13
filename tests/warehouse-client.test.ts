@@ -1,15 +1,27 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import {
+  abortAllWarehouseLayerRequests,
   approveWarehouseAutoRefresh,
+  beginWarehouseLayerRequest,
+  buildWarehouseErrorMetadata,
+  buildWarehouseSuccessMetadata,
   clampWarehouseRowLimit,
   clearAllWarehouseSessionTokens,
   clearWarehouseAutoRefreshApprovals,
+  clearWarehouseBearerToken,
   clearWarehouseSessionToken,
   compileWarehousePreviewSql,
   createHttpWarehouseTransport,
   DEFAULT_WAREHOUSE_ROW_LIMIT,
+  executeManualWarehouseRefresh,
+  getInflightWarehouseLayerIds,
+  getWarehouseBearerToken,
+  getWarehouseLayerLifecycleState,
+  getWarehouseSessionStateVersion,
   getWarehouseSessionToken,
+  hasInflightWarehouseLayerRequest,
+  isCurrentWarehouseLayerRequest,
   isSecureWarehouseTokenEndpoint,
   isValidWarehouseEndpointUrl,
   isWarehouseAutoRefreshApproved,
@@ -18,8 +30,12 @@ import {
   parseWarehouseResponseRows,
   pruneWarehouseAutoRefreshApprovals,
   pruneWarehouseSessionTokens,
+  revokeWarehouseAutoRefresh,
   runHttpWarehousePushdown,
+  sanitizeWarehouseErrorMessage,
+  setWarehouseBearerToken,
   setWarehouseSessionToken,
+  subscribeWarehouseSessionState,
   viewportBoundsToWarehouseBBox,
 } from "../apps/geolibre-desktop/src/lib/warehouse-client";
 
@@ -293,5 +309,274 @@ describe("warehouse-client", () => {
     assert.equal(parsed.aggregation, "avg");
     assert.equal(parsed.limit, 1200);
     assert.equal(parsed.autoViewportRefresh, true);
+
+    const parsedWithInspection = parseWarehouseMetadata({
+      warehousePushdown: {
+        config: {
+          dialect: "bigquery",
+          table: "p.d.t",
+          geometryColumn: "geom",
+          endpointUrl: "https://bq.example.com/sql",
+        },
+        mode: "features",
+        limit: 500,
+        autoViewportRefresh: true,
+        lastSql: "SELECT * FROM p.d.t",
+        lastRowCount: 42,
+        lastError: "HTTP 401 Unauthorized",
+        lastSyncedAt: "2026-06-01T12:00:00.000Z",
+      },
+    });
+    assert.ok(parsedWithInspection);
+    assert.equal(parsedWithInspection.lastSql, "SELECT * FROM p.d.t");
+    assert.equal(parsedWithInspection.lastRowCount, 42);
+    assert.equal(parsedWithInspection.lastError, "HTTP 401 Unauthorized");
+    assert.equal(parsedWithInspection.lastSyncedAt, "2026-06-01T12:00:00.000Z");
+  });
+
+  it("tracks warehouse lifecycle state, re-approval, bearer tokens, and manual refresh metadata", async () => {
+    const notifications: number[] = [];
+    const unsubscribe = subscribeWarehouseSessionState(() => {
+      notifications.push(getWarehouseSessionStateVersion());
+    });
+    try {
+      const layer = {
+        id: "wh-layer-1",
+        metadata: {
+          warehousePushdown: {
+            config: {
+              dialect: "bigquery",
+              table: "proj.ds.places",
+              geometryColumn: "geom",
+              endpointUrl: "https://gateway.example.com/sql",
+            },
+            mode: "features",
+            limit: 1000,
+            autoViewportRefresh: true,
+          },
+        },
+      };
+
+      // After project reopen: autoViewportRefresh is true, but not yet approved in this session
+      const reopened = getWarehouseLayerLifecycleState(layer);
+      assert.ok(reopened);
+      assert.equal(reopened.autoRefreshPendingApproval, true);
+      assert.equal(reopened.autoRefreshApproved, false);
+      assert.equal(reopened.hasSessionToken, false);
+
+      // Setting an in-memory bearer token notifies subscribers without touching layer metadata
+      setWarehouseBearerToken(layer.id, "session-jwt", "https://gateway.example.com/sql");
+      assert.equal(
+        getWarehouseBearerToken(layer.id, "https://gateway.example.com/sql"),
+        "session-jwt",
+      );
+      assert.equal(getWarehouseLayerLifecycleState(layer)?.hasSessionToken, true);
+      assert.ok(notifications.length >= 1);
+
+      // Approving auto-refresh transitions pending -> approved
+      approveWarehouseAutoRefresh(layer.id, reopened.metadata);
+      const approved = getWarehouseLayerLifecycleState(layer);
+      assert.equal(approved?.autoRefreshPendingApproval, false);
+      assert.equal(approved?.autoRefreshApproved, true);
+
+      // Revoking returns it to pending approval
+      revokeWarehouseAutoRefresh(layer.id);
+      assert.equal(getWarehouseLayerLifecycleState(layer)?.autoRefreshPendingApproval, true);
+
+      // Manual refresh works even while auto-refresh is unapproved, using the session bearer token
+      let seenAuth: string | undefined;
+      const outcome = await executeManualWarehouseRefresh({
+        layerId: layer.id,
+        metadata: buildWarehouseErrorMetadata(reopened.metadata, "previous timeout"),
+        bounds: [-122.5, 37.7, -122.3, 37.85],
+        zoom: 12,
+        now: () => "2026-06-01T15:30:00.000Z",
+        fetchImpl: (async (_url: string | URL | Request, init?: RequestInit) => {
+          seenAuth = (init?.headers as Record<string, string>)?.Authorization;
+          return new Response(
+            JSON.stringify({
+              rows: [
+                {
+                  id: 1,
+                  geometry: JSON.stringify({ type: "Point", coordinates: [-122.4, 37.78] }),
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }) as unknown as typeof fetch,
+      });
+
+      assert.equal(seenAuth, "Bearer session-jwt");
+      assert.equal(outcome.ok, true);
+      if (outcome.ok) {
+        assert.equal(outcome.nextMetadata.lastRowCount, 1);
+        assert.equal(outcome.nextMetadata.lastSyncedAt, "2026-06-01T15:30:00.000Z");
+        assert.equal(outcome.nextMetadata.lastError, undefined);
+        assert.match(outcome.nextMetadata.lastSql ?? "", /SELECT/);
+      }
+
+      // Failed manual refresh records lastError while keeping previous lastSql/lastRowCount
+      const failed = await executeManualWarehouseRefresh({
+        layerId: layer.id,
+        metadata: buildWarehouseSuccessMetadata(
+          reopened.metadata,
+          { sql: "SELECT 1", elapsedMs: 12, rowCount: 3, truncated: false },
+          "2026-06-01T15:30:00.000Z",
+        ),
+        bounds: [-122.5, 37.7, -122.3, 37.85],
+        zoom: 12,
+        fetchImpl: (async () =>
+          new Response("Forbidden", { status: 403 })) as unknown as typeof fetch,
+      });
+      assert.equal(failed.ok, false);
+      assert.match(failed.nextMetadata.lastError ?? "", /HTTP 403/);
+      assert.equal(failed.nextMetadata.lastSql, "SELECT 1");
+      assert.equal(failed.nextMetadata.lastRowCount, 3);
+
+      clearWarehouseBearerToken(layer.id);
+      assert.equal(getWarehouseLayerLifecycleState(layer)?.hasSessionToken, false);
+
+      // Shared request ownership aborts superseded refreshes and tracks inflight status
+      const req1 = beginWarehouseLayerRequest(layer.id, 60_000);
+      assert.equal(hasInflightWarehouseLayerRequest(layer.id), true);
+      assert.equal(isCurrentWarehouseLayerRequest(layer.id, req1.controller), true);
+
+      const req2 = beginWarehouseLayerRequest(layer.id, 60_000);
+      assert.equal(req1.controller.signal.aborted, true);
+      assert.equal(isCurrentWarehouseLayerRequest(layer.id, req1.controller), false);
+      assert.equal(isCurrentWarehouseLayerRequest(layer.id, req2.controller), true);
+
+      req1.release();
+      assert.equal(isCurrentWarehouseLayerRequest(layer.id, req2.controller), true);
+      req2.release();
+      assert.equal(hasInflightWarehouseLayerRequest(layer.id), false);
+
+      const req3 = beginWarehouseLayerRequest(layer.id, 60_000);
+      assert.equal(getInflightWarehouseLayerIds().has(layer.id), true);
+      abortAllWarehouseLayerRequests();
+      assert.equal(req3.controller.signal.aborted, true);
+      assert.equal(hasInflightWarehouseLayerRequest(layer.id), false);
+      req3.release();
+
+      // Deadline timeouts remain owned so callers surface timeout errors instead of ignoring them
+      const timedReq = beginWarehouseLayerRequest(layer.id, 15);
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      assert.equal(timedReq.isTimedOut(), true);
+      assert.equal(isCurrentWarehouseLayerRequest(layer.id, timedReq.controller), true);
+      timedReq.release();
+
+      // Error sanitization strips echoed bearer/basic headers (including short credentials),
+      // JWTs, and query-string tokens without over-redacting ordinary prose.
+      const redacted = sanitizeWarehouseErrorMessage(
+        "HTTP 401: Authorization: Bearer secret123456 failed for eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NSJ9.sig12345?access_token=tok999",
+      );
+      assert.equal(redacted.includes("secret123456"), false);
+      assert.equal(redacted.includes("eyJhbGciOiJIUzI1NiJ9"), false);
+      assert.equal(redacted.includes("tok999"), false);
+      assert.match(redacted, /Bearer \[redacted\]/);
+      assert.match(redacted, /\[redacted-jwt\]/);
+
+      assert.equal(
+        sanitizeWarehouseErrorMessage("HTTP 401: Authorization: Basic dTpw rejected"),
+        "HTTP 401: Authorization: Basic [redacted] rejected",
+      );
+      assert.equal(
+        sanitizeWarehouseErrorMessage("HTTP 401: Basic dXNlcjpwYXNz rejected"),
+        "HTTP 401: Basic [redacted] rejected",
+      );
+      assert.equal(
+        sanitizeWarehouseErrorMessage("HTTP 401: bearer dummy123456 rejected"),
+        "HTTP 401: bearer [redacted] rejected",
+      );
+      assert.equal(
+        sanitizeWarehouseErrorMessage("HTTP 401: bearer abcdef rejected"),
+        "HTTP 401: bearer [redacted] rejected",
+      );
+      assert.equal(
+        sanitizeWarehouseErrorMessage("HTTP 401: basic dTpw rejected"),
+        "HTTP 401: basic [redacted] rejected",
+      );
+      assert.equal(
+        sanitizeWarehouseErrorMessage("X-Api-Key: secret-key-99\nCookie: sid=abc123; theme=dark"),
+        "X-Api-Key: [redacted]\nCookie: [redacted]",
+      );
+      assert.equal(
+        sanitizeWarehouseErrorMessage('{"token":"tok_abc","password":"pw\\"123","ok":false}'),
+        '{"token":"[redacted]","password":"[redacted]","ok":false}',
+      );
+      assert.equal(
+        sanitizeWarehouseErrorMessage(
+          '{"client_secret":"cs_123","private_key":"pk_456","x-api-key":"xk_789"}',
+        ),
+        '{"client_secret":"[redacted]","private_key":"[redacted]","x-api-key":"[redacted]"}',
+      );
+      assert.equal(
+        sanitizeWarehouseErrorMessage('{"password":"very-long-unterminated-secret'),
+        '{"password":"[redacted]"',
+      );
+      assert.equal(
+        sanitizeWarehouseErrorMessage(
+          "GET https://gw.example/q?password=pw1&secret=s2&X-Amz-Signature=deadbeef",
+        ),
+        "GET https://gw.example/q?password=[redacted]&secret=[redacted]&X-Amz-Signature=[redacted]",
+      );
+      assert.equal(
+        sanitizeWarehouseErrorMessage("Basic configuration failed"),
+        "Basic configuration failed",
+      );
+
+      // Long JSON credential bodies (>240 chars) and unparseable JSON bodies never leak secrets
+      const longSecret = "s".repeat(260);
+      const longJsonFailed = await executeManualWarehouseRefresh({
+        layerId: layer.id,
+        metadata: reopened.metadata,
+        bounds: [-122.5, 37.7, -122.3, 37.85],
+        zoom: 12,
+        fetchImpl: (async () =>
+          new Response(JSON.stringify({ password: longSecret, message: "denied" }), {
+            status: 401,
+            headers: { "Content-Type": "application/json" },
+          })) as unknown as typeof fetch,
+      });
+      assert.equal(longJsonFailed.ok, false);
+      assert.equal(longJsonFailed.nextMetadata.lastError?.includes("ssssss"), false);
+      assert.match(longJsonFailed.nextMetadata.lastError ?? "", /\[redacted\]/);
+
+      const brokenJsonFailed = await executeManualWarehouseRefresh({
+        layerId: layer.id,
+        metadata: reopened.metadata,
+        bounds: [-122.5, 37.7, -122.3, 37.85],
+        zoom: 12,
+        fetchImpl: (async () =>
+          new Response('{"password":"unterminated-secret-value', {
+            status: 401,
+            headers: { "Content-Type": "application/json" },
+          })) as unknown as typeof fetch,
+      });
+      assert.equal(brokenJsonFailed.ok, false);
+      assert.equal(brokenJsonFailed.nextMetadata.lastError?.includes("unterminated-secret"), false);
+      assert.match(brokenJsonFailed.nextMetadata.lastError ?? "", /HTTP 401/);
+
+      // Deeply nested JSON (> depth 8) fails closed with "[redacted]" instead of leaking inner keys
+      let deepPayload: unknown = { cookie: "session-cookie-secret" };
+      for (let d = 0; d < 10; d += 1) deepPayload = [deepPayload];
+      const deepJsonFailed = await executeManualWarehouseRefresh({
+        layerId: layer.id,
+        metadata: reopened.metadata,
+        bounds: [-122.5, 37.7, -122.3, 37.85],
+        zoom: 12,
+        fetchImpl: (async () =>
+          new Response(JSON.stringify(deepPayload), {
+            status: 401,
+            headers: { "Content-Type": "application/json" },
+          })) as unknown as typeof fetch,
+      });
+      assert.equal(deepJsonFailed.ok, false);
+      assert.equal(deepJsonFailed.nextMetadata.lastError?.includes("session-cookie-secret"), false);
+      assert.match(deepJsonFailed.nextMetadata.lastError ?? "", /\[redacted\]/);
+    } finally {
+      unsubscribe();
+    }
   });
 });

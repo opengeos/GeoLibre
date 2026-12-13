@@ -1,13 +1,20 @@
 import { useTranslation } from "react-i18next";
 import { Input, Label, Select } from "@geolibre/ui";
+import { PrintTokenChips } from "./PrintTokenChips";
 import type { LayoutEditorProps } from "./state";
 
 interface TitleEditorProps extends LayoutEditorProps {
   projectName: string | null | undefined;
+  atlasEnabled?: boolean;
+}
+
+function appendToken(current: string, token: string): string {
+  const trimmedEnd = current.trimEnd();
+  return trimmedEnd ? `${trimmedEnd} ${token}` : token;
 }
 
 /** Title and subtitle text, and where / how the title block sits. */
-export function TitleEditor({ layout, dispatch, projectName }: TitleEditorProps) {
+export function TitleEditor({ layout, dispatch, projectName, atlasEnabled }: TitleEditorProps) {
   const { t } = useTranslation();
   const { title, subtitle, titlePlacement, titleAlign } = layout;
   return (
@@ -20,6 +27,12 @@ export function TitleEditor({ layout, dispatch, projectName }: TitleEditorProps)
           onChange={(e) => dispatch({ type: "setLayout", patch: { title: e.target.value } })}
           placeholder={(projectName ?? "").trim() || t("printLayout.titlePlaceholder")}
         />
+        <PrintTokenChips
+          showAtlasTokens={atlasEnabled}
+          onInsert={(token) =>
+            dispatch({ type: "setLayout", patch: { title: appendToken(title, token) } })
+          }
+        />
       </div>
       <div className="space-y-1.5">
         <Label htmlFor="layout-subtitle">{t("printLayout.subtitleLabel")}</Label>
@@ -28,6 +41,12 @@ export function TitleEditor({ layout, dispatch, projectName }: TitleEditorProps)
           value={subtitle}
           onChange={(e) => dispatch({ type: "setLayout", patch: { subtitle: e.target.value } })}
           placeholder={t("printLayout.subtitlePlaceholder")}
+        />
+        <PrintTokenChips
+          showAtlasTokens={atlasEnabled}
+          onInsert={(token) =>
+            dispatch({ type: "setLayout", patch: { subtitle: appendToken(subtitle, token) } })
+          }
         />
       </div>
 

@@ -6,6 +6,7 @@ import { GRATICULE_LABEL_LAYER_ID } from "@geolibre/plugins/plugin-ids";
 import {
   computeScaleRatio,
   mapBodyAspectRatio,
+  resolvePageSize,
   type LayoutOptions,
 } from "../../../lib/print-layout";
 import { setPrintExtentVisible, type PrintExtent } from "../../../lib/print-extent";
@@ -19,11 +20,11 @@ import {
   atlasViewportFrame,
   expandBounds,
   geometryBounds,
-  substituteAtlasTokens,
   type AtlasBounds,
   type AtlasPage,
   type AtlasTokenContext,
 } from "../../../lib/print-atlas";
+import { resolveLayoutOptionTokens } from "../../../lib/print-layout-token-helpers";
 import { atlasCamera } from "../../../lib/print-atlas-camera";
 import type { PrintLayoutAction } from "./state";
 import type { AtlasSeries } from "./useAtlasSeries";
@@ -31,6 +32,7 @@ import type { AtlasSeries } from "./useAtlasSeries";
 interface UseAtlasCaptureArgs {
   mapControllerRef: React.RefObject<MapEngine | null>;
   layout: PrintLayoutConfig;
+  projectName?: string | null;
   atlas: AtlasSeries;
   atlasBusy: boolean;
   options: LayoutOptions;
@@ -50,6 +52,7 @@ interface UseAtlasCaptureArgs {
 export function useAtlasCapture({
   mapControllerRef,
   layout,
+  projectName,
   atlas,
   atlasBusy,
   options,
@@ -86,12 +89,21 @@ export function useAtlasCapture({
         total: atlasPageCount,
         properties: page.properties,
       };
-      const pageOptions: LayoutOptions = {
-        ...options,
-        title: substituteAtlasTokens(options.title, ctx),
-        subtitle: substituteAtlasTokens(options.subtitle, ctx),
-        footerText: substituteAtlasTokens(options.footerText, ctx),
-      };
+      // Resolve both legacy `{atlas.*}` and dynamic `{{@...}}` text tokens
+      // before measuring map body aspect or fixed-scale corrections so tokens
+      // that resolve empty (e.g. `{{@attr.missing}}` or `{{@project_title}}`)
+      // collapse their bands identically to the final exported page.
+      const isMmPage = resolvePageSize(options).unit === "mm";
+      const preliminaryScale = isMmPage
+        ? ((atlasExtentMode === "scale" && Number(atlasScale) > 0 ? Number(atlasScale) : null) ??
+          (computeScaleRatio(options) || 1))
+        : null;
+      const pageOptions: LayoutOptions = resolveLayoutOptionTokens(options, {
+        projectName,
+        mapScaleDenominator: preliminaryScale,
+        extentWgs84: page.bounds,
+        atlasTokenCtx: ctx,
+      });
       const { containMap, canvas, pixelRatio: cssPixelRatio } = camera;
       const viewportWidth = canvas.clientWidth || canvas.width / cssPixelRatio;
       const viewportHeight = canvas.clientHeight || canvas.height / cssPixelRatio;
@@ -222,6 +234,7 @@ export function useAtlasCapture({
       atlasLayer,
       atlasMaskEnabled,
       options,
+      projectName,
       t,
       dispatch,
       wasOpenRef,
@@ -314,6 +327,8 @@ interface UseAtlasAutoDriveArgs {
   atlas: AtlasSeries;
   atlasIndex: number;
   isMmPage: boolean;
+  /** Quantized map-body aspect ratio of the resolved page, to re-drive on title/footer band changes. */
+  resolvedBodyAspectKey?: number;
   goToAtlasPageRef: React.RefObject<(index: number) => Promise<void>>;
   dispatch: Dispatch<PrintLayoutAction>;
 }
@@ -330,6 +345,7 @@ export function useAtlasAutoDrive({
   atlas,
   atlasIndex,
   isMmPage,
+  resolvedBodyAspectKey,
   goToAtlasPageRef,
   dispatch,
 }: UseAtlasAutoDriveArgs) {
@@ -372,6 +388,21 @@ export function useAtlasAutoDrive({
     atlasCoverage,
     deferredSegmentKm,
   ]);
+
+  // Re-drive the current atlas page when its resolved body aspect changes
+  // (e.g. a dynamic title/footer token switching between empty and non-empty
+  // on the same page), without duplicating captures triggered by page steps.
+  const prevBodyAspectRef = useRef({ index: atlasIndex, key: resolvedBodyAspectKey });
+  useEffect(() => {
+    const prev = prevBodyAspectRef.current;
+    prevBodyAspectRef.current = { index: atlasIndex, key: resolvedBodyAspectKey };
+    if (!open || !atlasEnabled || atlasPageCount === 0) return;
+    if (prev.index !== atlasIndex || prev.key === resolvedBodyAspectKey) return;
+    const timer = window.setTimeout(() => {
+      void goToAtlasPageRef.current(Math.min(atlasIndexRef.current, atlasPageCount - 1));
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [open, atlasEnabled, atlasPageCount, atlasIndex, resolvedBodyAspectKey, goToAtlasPageRef]);
 
   // Fixed scale is only meaningful on physical paper (like the manual scale
   // input); fall back to margin mode when the page switches to pixel sizes.

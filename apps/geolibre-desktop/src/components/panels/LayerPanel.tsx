@@ -26,6 +26,7 @@ import {
   layerPanelGroupHeaders,
   topMostSelectedGroupIds,
   visibleLayerGroupOrder,
+  withoutHistory,
 } from "@geolibre/core";
 import type { EllipsoidId, GeoLibreLayer, LayerGroup } from "@geolibre/core";
 import { BASEMAP_CONTROL_PLUGIN_ID } from "@geolibre/plugins/plugin-ids";
@@ -92,7 +93,23 @@ import type { LayerRefresh } from "./layer-panel/useLayerRefresh";
 import { useLayerRename } from "./layer-panel/useLayerRename";
 import { useLayerSelection } from "./layer-panel/useLayerSelection";
 import { useTimeSliderBinding } from "./layer-panel/useTimeSliderBinding";
+import {
+  WarehousePushdownDialog,
+  type WarehouseDialogSection,
+} from "./layer-panel/WarehousePushdownDialog";
 import { setLayersPanelCollapsed } from "../../lib/layer-panel-collapse";
+import { notify } from "../../lib/notify";
+import {
+  applyWarehouseRefreshCompletion,
+  approveWarehouseAutoRefresh,
+  beginWarehouseLayerRequest,
+  executeManualWarehouseRefresh,
+  getInflightWarehouseLayerIds,
+  getWarehouseSessionStateVersion,
+  parseWarehouseMetadata,
+  subscribeWarehouseSessionState,
+  warehouseAutoRefreshFingerprint,
+} from "../../lib/warehouse-client";
 
 interface LayerPanelProps {
   themeMode: ThemeMode;
@@ -318,6 +335,19 @@ export function LayerPanel({
   // The layer a pasted style is destined for, or null when the box is closed. Keyed by id
   // rather than a boolean so text pasted for one layer can never land on another.
   const [pasteStyleLayerId, setPasteStyleLayerId] = useState<string | null>(null);
+  const [warehouseDialog, setWarehouseDialog] = useState<{
+    layerId: string;
+    section: WarehouseDialogSection;
+  } | null>(null);
+  // Subscribe to session-local warehouse token, approval, and in-flight refresh
+  // updates so rows, menus, badges, and spinner state stay synchronized across
+  // both manual and automatic refreshes.
+  useSyncExternalStore(
+    subscribeWarehouseSessionState,
+    getWarehouseSessionStateVersion,
+    getWarehouseSessionStateVersion,
+  );
+  const warehouseRefreshingIds = getInflightWarehouseLayerIds();
   // A layer becomes temporal when its renderer finishes resolving a time axis
   // (a Zarr cube loads its `time` coordinate asynchronously), which happens
   // outside the store, so the menu subscribes to the adapter registry to offer
@@ -588,6 +618,86 @@ export function LayerPanel({
     );
   };
 
+  const handleRefreshWarehouseLayer = useCallback(
+    async (layer: GeoLibreLayer) => {
+      const meta = parseWarehouseMetadata(layer.metadata);
+      if (!meta) return;
+      const engine = mapControllerRef.current;
+      const bounds = engine?.getViewBounds() ?? null;
+      if (!bounds) {
+        notify.warning(t("addData.warehouse.errorNoMapBounds"), {
+          dedupeKey: `warehouse-refresh:${layer.id}`,
+        });
+        return;
+      }
+      const storeBefore = useAppStore.getState();
+      const zoom = engine?.readView().zoom ?? storeBefore.mapView.zoom;
+      const requestProjectGen = storeBefore.projectGeneration;
+      const requestQueryFingerprint = warehouseAutoRefreshFingerprint(meta);
+      const { controller, isTimedOut, release } = beginWarehouseLayerRequest(layer.id);
+      try {
+        const outcome = await executeManualWarehouseRefresh({
+          layerId: layer.id,
+          metadata: meta,
+          bounds,
+          zoom,
+          signal: controller.signal,
+        });
+        const failure = applyWarehouseRefreshCompletion({
+          layerId: layer.id,
+          controller,
+          requestProjectGen,
+          requestQueryFingerprint,
+          completion: outcome.ok
+            ? { ok: true, result: outcome.result, syncedAt: outcome.nextMetadata.lastSyncedAt }
+            : {
+                ok: false,
+                error: isTimedOut()
+                  ? t("addData.warehouse.errorTimeout")
+                  : outcome.errorCode === "invalid_endpoint"
+                    ? t("addData.warehouse.errorEndpoint")
+                    : outcome.error,
+              },
+          getStoreState: useAppStore.getState,
+          runWithoutHistory: withoutHistory,
+        });
+        if (failure) {
+          notify.warning(t("addData.warehouse.refreshFailed", { name: failure.layerName }), {
+            description: failure.errorMessage,
+            dedupeKey: `warehouse-refresh:${layer.id}`,
+          });
+        }
+      } finally {
+        release();
+      }
+    },
+    [mapControllerRef, t],
+  );
+
+  const handleApproveWarehouseAutoRefresh = useCallback((layer: GeoLibreLayer) => {
+    const meta = parseWarehouseMetadata(layer.metadata);
+    if (!meta) return;
+    // Approving transitions the session store; useWarehousePushdown observes
+    // the newly-approved visible layer and triggers a single shared-ownership
+    // viewport sync automatically (avoiding duplicate manual + auto queries).
+    approveWarehouseAutoRefresh(layer.id, meta);
+  }, []);
+
+  const handleOpenWarehouseDialog = useCallback(
+    (layerId: string, section: WarehouseDialogSection = "inspect") => {
+      setWarehouseDialog({ layerId, section });
+    },
+    [],
+  );
+
+  const warehouseDialogLayer = useMemo(
+    () =>
+      warehouseDialog
+        ? (layers.find((candidate) => candidate.id === warehouseDialog.layerId) ?? null)
+        : null,
+    [layers, warehouseDialog],
+  );
+
   // What every row's actions menu shares; the per-row flags are derived in the row.
   const menu: LayerActionsMenuShared = {
     mapControllerRef,
@@ -613,6 +723,10 @@ export function LayerPanel({
     onOpenRasterStylePanel,
     onOpenStylePanel,
     onOpenRasterSubset,
+    warehouseRefreshingIds,
+    onRefreshWarehouseLayer: handleRefreshWarehouseLayer,
+    onApproveWarehouseAutoRefresh: handleApproveWarehouseAutoRefresh,
+    onOpenWarehouseDialog: handleOpenWarehouseDialog,
   };
 
   if (isCollapsed) {
@@ -858,6 +972,17 @@ export function LayerPanel({
         settings={refreshSettings}
         setRefreshInterval={refresh.setRefreshInterval}
         setRefreshFailurePolicy={refresh.setRefreshFailurePolicy}
+      />
+      <WarehousePushdownDialog
+        open={warehouseDialogLayer !== null}
+        layer={warehouseDialogLayer}
+        initialSection={warehouseDialog?.section}
+        refreshing={
+          warehouseDialogLayer !== null && warehouseRefreshingIds.has(warehouseDialogLayer.id)
+        }
+        onClose={() => setWarehouseDialog(null)}
+        onRefresh={handleRefreshWarehouseLayer}
+        onApproveAutoRefresh={handleApproveWarehouseAutoRefresh}
       />
       <LayerMetadataDialog
         metadata={metadata}

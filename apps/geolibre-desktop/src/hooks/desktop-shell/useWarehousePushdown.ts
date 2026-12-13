@@ -1,11 +1,16 @@
 import { useAppStore, withoutHistory } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
-import { useCallback, useEffect, useRef, type RefObject } from "react";
+import { useCallback, useEffect, useRef, useSyncExternalStore, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { notify } from "../../lib/notify";
 import {
+  abortAllWarehouseLayerRequests,
+  abortWarehouseLayerRequestIfOwned,
+  applyWarehouseRefreshCompletion,
+  beginWarehouseLayerRequest,
   clearAllWarehouseSessionTokens,
   clearWarehouseAutoRefreshApprovals,
+  getWarehouseSessionStateVersion,
   getWarehouseSessionToken,
   isValidWarehouseEndpointUrl,
   isWarehouseAutoRefreshApproved,
@@ -13,7 +18,9 @@ import {
   pruneWarehouseAutoRefreshApprovals,
   pruneWarehouseSessionTokens,
   runHttpWarehousePushdown,
+  subscribeWarehouseSessionState,
   viewportBoundsToWarehouseBBox,
+  warehouseAutoRefreshFingerprint,
 } from "../../lib/warehouse-client";
 
 const VIEWPORT_DEBOUNCE_MS = 350;
@@ -25,31 +32,55 @@ const VIEWPORT_DEBOUNCE_MS = 350;
  * - Only refreshes layers whose auto-refresh was explicitly approved in this
  *   session (preventing unsolicited outbound SQL POSTs from untrusted opened
  *   project files).
+ * - Shares per-layer in-flight request ownership with manual refreshes so
+ *   overlapping manual/automatic requests never overwrite newer results.
  * - Clears in-memory session tokens only on project switch (not on single-layer
  *   delete) so Undo restores authenticated layers seamlessly, while origin-bound
  *   token lookup ensures a modified endpoint URL can never receive another host's
  *   bearer token.
- * - Re-queries both on camera idle and when a hidden warehouse layer becomes
- *   visible again.
+ * - Re-queries on camera idle and whenever a warehouse layer becomes both
+ *   visible and session-approved (unhide or post-reopen approval).
  */
 export function useWarehousePushdown(
   mapControllerRef: RefObject<MapEngine | null>,
   mapReadyGeneration: number,
 ): void {
   const { t } = useTranslation();
-  const inflightRef = useRef<Map<string, AbortController>>(new Map());
+  const tRef = useRef(t);
+  tRef.current = t;
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const autoControllersRef = useRef<Map<string, AbortController>>(new Map());
   const projectGeneration = useAppStore((s) => s.projectGeneration);
   const prevProjectGenRef = useRef(projectGeneration);
-
-  // Track visibility transitions of warehouse layers so unhiding triggers a refresh.
-  const visibleWarehouseKey = useAppStore((s) =>
-    s.layers
-      .filter((layer) => layer.visible && Boolean(layer.metadata?.warehousePushdown))
-      .map((layer) => layer.id)
-      .join("\0"),
+  const sessionStateVersion = useSyncExternalStore(
+    subscribeWarehouseSessionState,
+    getWarehouseSessionStateVersion,
+    getWarehouseSessionStateVersion,
   );
-  const prevVisibleKeyRef = useRef(visibleWarehouseKey);
+
+  // Unified key of layers eligible for immediate automatic refresh (visible +
+  // autoViewportRefresh + session-approved). Combining visibility and approval
+  // into one transition tracker avoids firing duplicate queries when unhiding
+  // an already-approved layer.
+  const selectActiveAutoRefreshKey = useCallback(
+    (s: ReturnType<typeof useAppStore.getState>) => {
+      void sessionStateVersion;
+      return s.layers
+        .filter((layer) => {
+          if (!layer.visible) return false;
+          const meta = parseWarehouseMetadata(layer.metadata);
+          return Boolean(
+            meta && meta.autoViewportRefresh && isWarehouseAutoRefreshApproved(layer.id, meta),
+          );
+        })
+        .map((layer) => layer.id)
+        .join("\0");
+    },
+    [sessionStateVersion],
+  );
+  const activeAutoRefreshKey = useAppStore(selectActiveAutoRefreshKey);
+  const prevActiveKeyRef = useRef(activeAutoRefreshKey);
+  const pendingActiveIdsRef = useRef<Set<string>>(new Set());
 
   const layerIdsKey = useAppStore((s) => s.layers.map((layer) => layer.id).join("\0"));
 
@@ -57,12 +88,7 @@ export function useWarehousePushdown(
   // its session token so Undo can still restore authenticated layers).
   useEffect(() => {
     const knownLayerIds = new Set(useAppStore.getState().layers.map((layer) => layer.id));
-    for (const [layerId, controller] of inflightRef.current.entries()) {
-      if (!knownLayerIds.has(layerId)) {
-        controller.abort();
-        inflightRef.current.delete(layerId);
-      }
-    }
+    abortAllWarehouseLayerRequests(knownLayerIds);
   }, [layerIdsKey]);
 
   // Prune session tokens & approvals on project switch, preserving entries for
@@ -71,12 +97,7 @@ export function useWarehousePushdown(
     if (prevProjectGenRef.current !== projectGeneration) {
       prevProjectGenRef.current = projectGeneration;
       const retainedIds = new Set(useAppStore.getState().layers.map((layer) => layer.id));
-      for (const [layerId, controller] of inflightRef.current.entries()) {
-        if (!retainedIds.has(layerId)) {
-          controller.abort();
-          inflightRef.current.delete(layerId);
-        }
-      }
+      abortAllWarehouseLayerRequests(retainedIds);
       if (retainedIds.size === 0) {
         clearAllWarehouseSessionTokens();
         clearWarehouseAutoRefreshApprovals();
@@ -88,14 +109,16 @@ export function useWarehousePushdown(
   }, [projectGeneration]);
 
   const refreshLayers = useCallback(
-    (onlyLayerIds?: ReadonlySet<string>) => {
+    (onlyLayerIds?: ReadonlySet<string>): boolean => {
       const engine = mapControllerRef.current;
-      if (!engine) return;
+      if (!engine) return false;
       const bounds = engine.getViewBounds();
-      if (!bounds) return;
+      if (!bounds) return false;
       const bbox = viewportBoundsToWarehouseBBox(bounds);
       const zoom = engine.readView().zoom;
-      const { layers } = useAppStore.getState();
+      const storeState = useAppStore.getState();
+      const requestProjectGen = storeState.projectGeneration;
+      const { layers } = storeState;
 
       for (const layer of layers) {
         if (!layer.visible) continue;
@@ -107,10 +130,10 @@ export function useWarehousePushdown(
         }
         if (!isWarehouseAutoRefreshApproved(layer.id, meta)) continue;
 
-        inflightRef.current.get(layer.id)?.abort();
-        const controller = new AbortController();
-        inflightRef.current.set(layer.id, controller);
         const layerId = layer.id;
+        const requestQueryFingerprint = warehouseAutoRefreshFingerprint(meta);
+        const { controller, isTimedOut, release } = beginWarehouseLayerRequest(layerId);
+        autoControllersRef.current.set(layerId, controller);
 
         void runHttpWarehousePushdown(
           meta.config,
@@ -128,88 +151,94 @@ export function useWarehousePushdown(
           },
         )
           .then((result) => {
-            if (controller.signal.aborted) return;
-            const currentLayer = useAppStore
-              .getState()
-              .layers.find((candidate) => candidate.id === layerId);
-            if (!currentLayer) return;
-            const currentMeta = parseWarehouseMetadata(currentLayer.metadata) ?? meta;
-            withoutHistory(() => {
-              useAppStore.getState().updateLayer(layerId, {
-                geojson: result.geojson,
-                ...(result.geoarrow ? { geoarrow: result.geoarrow } : {}),
-                source: { ...currentLayer.source, type: "geojson", data: result.geojson },
-                metadata: {
-                  ...currentLayer.metadata,
-                  warehousePushdown: {
-                    ...currentMeta,
-                    lastSql: result.sql,
-                    lastElapsedMs: result.elapsedMs,
-                    lastRowCount: result.rowCount,
-                    truncated: result.truncated,
-                  },
-                },
-              });
+            applyWarehouseRefreshCompletion({
+              layerId,
+              controller,
+              requestProjectGen,
+              requestQueryFingerprint,
+              completion: { ok: true, result },
+              getStoreState: useAppStore.getState,
+              runWithoutHistory: withoutHistory,
             });
           })
           .catch((err) => {
-            if (controller.signal.aborted) return;
-            const message = err instanceof Error ? err.message : String(err);
-            const currentLayer = useAppStore
-              .getState()
-              .layers.find((candidate) => candidate.id === layerId);
-            if (currentLayer) {
-              const currentMeta = parseWarehouseMetadata(currentLayer.metadata) ?? meta;
-              withoutHistory(() => {
-                useAppStore.getState().updateLayer(layerId, {
-                  metadata: {
-                    ...currentLayer.metadata,
-                    warehousePushdown: {
-                      ...currentMeta,
-                      lastError: message,
-                    },
-                  },
-                });
-              });
-              notify.warning(t("addData.warehouse.refreshFailed", { name: currentLayer.name }), {
-                description: message,
-                dedupeKey: `warehouse-refresh:${layerId}`,
-              });
+            const message = isTimedOut()
+              ? tRef.current("addData.warehouse.errorTimeout")
+              : err instanceof Error
+                ? err.message
+                : String(err);
+            const failure = applyWarehouseRefreshCompletion({
+              layerId,
+              controller,
+              requestProjectGen,
+              requestQueryFingerprint,
+              completion: { ok: false, error: message },
+              getStoreState: useAppStore.getState,
+              runWithoutHistory: withoutHistory,
+            });
+            if (failure) {
+              notify.warning(
+                tRef.current("addData.warehouse.refreshFailed", { name: failure.layerName }),
+                {
+                  description: failure.errorMessage,
+                  dedupeKey: `warehouse-refresh:${layerId}`,
+                },
+              );
             }
           })
           .finally(() => {
-            if (inflightRef.current.get(layerId) === controller) {
-              inflightRef.current.delete(layerId);
+            if (autoControllersRef.current.get(layerId) === controller) {
+              autoControllersRef.current.delete(layerId);
             }
+            release();
           });
       }
+      return true;
     },
-    [mapControllerRef, t],
+    [mapControllerRef],
   );
 
-  // Refresh any warehouse layer that just transitioned from hidden -> visible.
+  // Refresh any warehouse layer that just transitioned into active auto-refresh
+  // (either hidden -> visible for an approved layer, or unapproved -> approved
+  // for a visible layer). If the map engine or view bounds are not ready yet,
+  // retain those layer ids in `pendingActiveIdsRef` and flush once ready.
   useEffect(() => {
-    const prevIds = new Set(prevVisibleKeyRef.current ? prevVisibleKeyRef.current.split("\0") : []);
-    prevVisibleKeyRef.current = visibleWarehouseKey;
-    if (!visibleWarehouseKey) return;
-    const newlyVisible = new Set(
-      visibleWarehouseKey.split("\0").filter((id) => id && !prevIds.has(id)),
-    );
-    if (newlyVisible.size > 0) {
-      refreshLayers(newlyVisible);
+    const prevIds = new Set(prevActiveKeyRef.current ? prevActiveKeyRef.current.split("\0") : []);
+    const currentIds = new Set(activeAutoRefreshKey ? activeAutoRefreshKey.split("\0") : []);
+    prevActiveKeyRef.current = activeAutoRefreshKey;
+    for (const id of [...pendingActiveIdsRef.current]) {
+      if (!currentIds.has(id)) pendingActiveIdsRef.current.delete(id);
     }
-  }, [visibleWarehouseKey, refreshLayers]);
+    const toRefresh = new Set<string>(pendingActiveIdsRef.current);
+    for (const id of currentIds) {
+      if (id && !prevIds.has(id)) toRefresh.add(id);
+    }
+    if (toRefresh.size === 0) return;
+    if (refreshLayers(toRefresh)) {
+      pendingActiveIdsRef.current.clear();
+    } else {
+      for (const id of toRefresh) pendingActiveIdsRef.current.add(id);
+    }
+  }, [activeAutoRefreshKey, refreshLayers]);
 
   useEffect(() => {
     const engine = mapControllerRef.current;
     if (!engine) return;
-    const inflight = inflightRef.current;
+    const autoControllers = autoControllersRef.current;
+
+    if (pendingActiveIdsRef.current.size > 0) {
+      if (refreshLayers(new Set(pendingActiveIdsRef.current))) {
+        pendingActiveIdsRef.current.clear();
+      }
+    }
 
     const scheduleRefresh = () => {
       if (timerRef.current !== null) clearTimeout(timerRef.current);
       timerRef.current = setTimeout(() => {
         timerRef.current = null;
-        refreshLayers();
+        if (refreshLayers()) {
+          pendingActiveIdsRef.current.clear();
+        }
       }, VIEWPORT_DEBOUNCE_MS);
     };
 
@@ -220,10 +249,10 @@ export function useWarehousePushdown(
         clearTimeout(timerRef.current);
         timerRef.current = null;
       }
-      for (const controller of inflight.values()) {
-        controller.abort();
+      for (const [layerId, controller] of autoControllers.entries()) {
+        abortWarehouseLayerRequestIfOwned(layerId, controller);
       }
-      inflight.clear();
+      autoControllers.clear();
     };
   }, [mapControllerRef, mapReadyGeneration, projectGeneration, refreshLayers]);
 }

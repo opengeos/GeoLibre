@@ -37,6 +37,7 @@ export interface MapContextTouchSheetProps {
   formatViewshedRadius: (meters: number) => string;
   onCopyCoords: () => void;
   onExplorePlace: () => void;
+  onExplainThisArea?: () => void;
   onCopyGeoJson: () => void;
   onCenterHere: () => void;
   onZoomInHere: () => void;
@@ -69,6 +70,7 @@ export function MapContextTouchSheet({
   formatViewshedRadius,
   onCopyCoords,
   onExplorePlace,
+  onExplainThisArea,
   onCopyGeoJson,
   onCenterHere,
   onZoomInHere,
@@ -117,6 +119,17 @@ export function MapContextTouchSheet({
               label: t("mapContextMenu.whatsHere"),
               icon: <BookOpen className="h-4 w-4" />,
               onSelect: onExplorePlace,
+            },
+          ]
+        : []),
+      ...(onExplainThisArea
+        ? [
+            {
+              kind: "action" as const,
+              id: "explain-this-area",
+              label: t("mapContextMenu.explainThisArea"),
+              icon: <Sparkles className="h-4 w-4" />,
+              onSelect: onExplainThisArea,
             },
           ]
         : []),
@@ -290,6 +303,7 @@ export function MapContextTouchSheet({
     onCopyCoords,
     hasExplorePlace,
     onExplorePlace,
+    onExplainThisArea,
     onCopyGeoJson,
     onCenterHere,
     onZoomInHere,
