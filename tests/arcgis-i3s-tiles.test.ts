@@ -431,6 +431,35 @@ describe("buildArcgisI3sTilesDeckLayer", () => {
     ]);
   });
 
+  it("sends a token the loader appends unencoded as Tileset3D sends its own, encoded", async () => {
+    // The loader appends `?token=` and i3s.token as they are to the requests it
+    // builds (node pages, a legacy layer's root node, textures); Tileset3D
+    // encodes the token it adds to the rest.
+    const token = "a+b c&d=e#f%g";
+    const layer = "https://example.com/B/SceneServer/layers/0";
+    const props = build({ url: `${layer}?${new URLSearchParams({ token })}` });
+    const fetchImpl = (props?.loadOptions as { core: { fetch: typeof fetch } }).core.fetch;
+    const seen: string[] = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      seen.push(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+      return new Response("{}");
+    }) as typeof fetch;
+    const texture = `${layer}/nodes/1/textures/0_0`;
+    const geometry = `${layer}/nodes/1/geometries/0`;
+    try {
+      await fetchImpl(`${texture}?token=${token}`);
+      await fetchImpl(`${geometry}?${new URLSearchParams({ token })}`);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    assert.deepEqual(seen, [
+      `${texture}?token=${encodeURIComponent(token)}`,
+      `${geometry}?${new URLSearchParams({ token })}`,
+    ]);
+    for (const url of seen) assert.equal(new URL(url).searchParams.get("token"), token, url);
+  });
+
   it("hands the loader a status-0 response as it came, since a copy can't take that status", async () => {
     const fetchImpl = (build()?.loadOptions as { core: { fetch: typeof fetch } }).core.fetch;
     const realFetch = globalThis.fetch;
@@ -469,12 +498,15 @@ describe("buildArcgisI3sTilesDeckLayer", () => {
   };
 
   /**
-   * Load the scene at `sceneLayer?token=abc` as the overlay does, recording each
-   * request. With `draw`, then draw it from right above, as the layer would, so
-   * the root's child loads too.
+   * Load the scene at `sceneLayer`, with `token` (`abc` unless given) in its URL,
+   * as the overlay does, recording each request. With `draw`, then draw it from
+   * right above, as the layer would, so the root's child loads too.
    */
-  async function loadScene(documents: Record<string, unknown>, { draw = false } = {}) {
-    const props = build({ url: `${sceneLayer}?token=abc` });
+  async function loadScene(
+    documents: Record<string, unknown>,
+    { draw = false, token = "abc" } = {},
+  ) {
+    const props = build({ url: `${sceneLayer}?${new URLSearchParams({ token })}` });
     const seen: string[] = [];
     const realFetch = globalThis.fetch;
     globalThis.fetch = (async (input: RequestInfo | URL) => {
@@ -588,29 +620,34 @@ describe("buildArcgisI3sTilesDeckLayer", () => {
         [elsewhere]: legacyChild,
       },
     };
-    const childRequests: Record<string, string> = {
-      "node pages (I3S 1.7 and later)": `${sceneLayer}/nodepages/1?token=abc`,
-      "legacy (I3S 1.6)": `${sceneLayer}/nodes/${elsewhere}?token=abc`,
-    };
-    for (const [name, documents] of Object.entries(scenes)) {
-      const { seen, root, tileset3d } = await loadScene(documents, { draw: true });
-      // The layer document, its first node page or root node, then the root's
-      // child.
-      assert.equal(seen.length, 3, name);
-      assert.equal(seen[2], childRequests[name], name);
-      for (const url of seen) {
-        assert.equal(new URL(url).searchParams.get("token"), "abc", `${name}: ${url}`);
-      }
-      // To come: the root's content, texture and attributes, and the next
-      // nodes, which Tileset3D loads from its own URL.
-      const toCome = [
-        tileset3d.getTileUrl(root.contentUrl),
-        root.textureUrl,
-        ...root.attributeUrls,
-        tileset3d.url,
-      ];
-      for (const url of [...seen, ...toCome]) {
-        assert.equal(new URL(url).origin, "https://scene.example", `${name}: ${url}`);
+    // A token with characters a URL encodes arrives as it came too: the
+    // overlay's fetch encodes it where the loader appends it unencoded.
+    for (const token of ["abc", "a+b c&d=e#f%g"]) {
+      const childRequests: Record<string, string> = {
+        // The loader requests a node page, and Tileset3D a legacy node.
+        "node pages (I3S 1.7 and later)": `${sceneLayer}/nodepages/1?token=${encodeURIComponent(token)}`,
+        "legacy (I3S 1.6)": `${sceneLayer}/nodes/${elsewhere}?${new URLSearchParams({ token })}`,
+      };
+      for (const [name, documents] of Object.entries(scenes)) {
+        const { seen, root, tileset3d } = await loadScene(documents, { draw: true, token });
+        // The layer document, its first node page or root node, then the
+        // root's child.
+        assert.equal(seen.length, 3, name);
+        assert.equal(seen[2], childRequests[name], name);
+        for (const url of seen) {
+          assert.equal(new URL(url).searchParams.get("token"), token, `${name}: ${url}`);
+        }
+        // To come: the root's content, texture and attributes, and the next
+        // nodes, which Tileset3D loads from its own URL.
+        const toCome = [
+          tileset3d.getTileUrl(root.contentUrl),
+          root.textureUrl,
+          ...root.attributeUrls,
+          tileset3d.url,
+        ];
+        for (const url of [...seen, ...toCome]) {
+          assert.equal(new URL(url).origin, "https://scene.example", `${name}: ${url}`);
+        }
       }
     }
   });

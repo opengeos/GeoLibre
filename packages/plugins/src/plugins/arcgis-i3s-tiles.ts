@@ -125,7 +125,9 @@ export const I3S_LOADER_OPTIONS = { coordinateSystem: "lnglat-offsets" } as cons
  * those requests is the layer URL with a path appended, so the token goes only
  * to the layer's own host, whatever the scene's documents name. The token is
  * read as ArcGIS reads one (see `urlTokenParam`): the first with a value, its
- * name in any case or percent-encoding.
+ * name in any case or percent-encoding. It is passed on decoded, since
+ * Tileset3D encodes it; `i3sResourceFetch` encodes it where the loader adds it
+ * as it is.
  *
  * @param url - The scene layer URL the loader is given.
  * @returns The shared options, plus the URL's `token` when it has one.
@@ -165,22 +167,45 @@ export function i3sDocumentRequestUrl(url: string): string {
 }
 
 /**
- * `fetch` for the I3S loader: layer documents as JSON, everything else as
- * asked, and each response handed back without a token in its URL.
+ * `fetch` for one scene layer's I3S loader: layer documents as JSON, a token
+ * the loader appends sent encoded, everything else as asked, and each response
+ * handed back without a token in its URL.
  *
  * loaders.gl builds a legacy (I3S 1.6) node's geometry, texture and attribute
  * URLs by appending their paths to the URL its document came from, query and
  * all, so with the token there each path landed inside the token's value
  * (`.../nodes/root?token=abc/./geometries/0`). It adds the token to those
  * requests itself, from `i3s.token`.
+ *
+ * The I3S loader appends `?token=` and the token as they are, unencoded, to
+ * the requests it builds (node pages, a legacy layer's root node, textures),
+ * while Tileset3D encodes the token it adds to the rest. So a token with a
+ * `+`, `&`, `#` or `%` in it reached the server changed from the loader's
+ * requests (a `+` read as a space, a `%` as an escape, and an `&` or `#`
+ * cutting it short), and those are sent encoded here.
+ *
+ * @param token - The token the loader has in `i3s.token`, if any.
+ * @returns The `fetch` for the loader's `core.fetch`.
  */
-async function fetchI3sResource(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-  const response =
-    typeof input === "string" || input instanceof URL
-      ? await fetch(i3sDocumentRequestUrl(input instanceof URL ? input.href : input), init)
-      : // Keep a Request's own method, headers and body; only its URL changes.
-        await fetch(new Request(i3sDocumentRequestUrl(input.url), input), init);
-  return withoutTokenInUrl(response);
+function i3sResourceFetch(
+  token: string | undefined,
+): (input: RequestInfo | URL, init?: RequestInit) => Promise<Response> {
+  const appended = token === undefined ? undefined : `?token=${token}`;
+  const encoded = token === undefined ? "" : `?token=${encodeURIComponent(token)}`;
+  const requestUrl = (url: string): string =>
+    i3sDocumentRequestUrl(
+      appended !== undefined && url.endsWith(appended)
+        ? url.slice(0, -appended.length) + encoded
+        : url,
+    );
+  return async (input, init) => {
+    const response =
+      typeof input === "string" || input instanceof URL
+        ? await fetch(requestUrl(input instanceof URL ? input.href : input), init)
+        : // Keep a Request's own method, headers and body; only its URL changes.
+          await fetch(new Request(requestUrl(input.url), input), init);
+    return withoutTokenInUrl(response);
+  };
 }
 
 /**
@@ -677,6 +702,7 @@ export function buildArcgisI3sTilesDeckLayer(
   const Tile3DLayer = deckGL.geoLayers.Tile3DLayer as unknown as new (
     props: Record<string, unknown>,
   ) => Layer;
+  const i3s = i3sLoaderOptions(url);
 
   return new Tile3DLayer({
     // The offset is applied once, when the tileset loads, so a new offset needs
@@ -690,8 +716,8 @@ export function buildArcgisI3sTilesDeckLayer(
     // two layers share one loadOptions reference.
     loadOptions: {
       ...THREE_D_TILES_DECK_LOAD_OPTIONS,
-      core: { ...THREE_D_TILES_DECK_LOAD_OPTIONS.core, fetch: fetchI3sResource },
-      i3s: i3sLoaderOptions(url),
+      core: { ...THREE_D_TILES_DECK_LOAD_OPTIONS.core, fetch: i3sResourceFetch(i3s.token) },
+      i3s,
     },
     opacity: layer.opacity,
     pickable: false,
