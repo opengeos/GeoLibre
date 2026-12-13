@@ -81,7 +81,7 @@ def quick_filter(
 
     record: dict[str, Any] = {
         "id": resolved_id,
-        "field": field.strip(),
+        "field": field,
         "kind": kind,
     }
     if enabled is not None:
@@ -442,8 +442,8 @@ def build_bivariate_style(
     if norm_missing is None:
         raise ValueError(f"missing_color must be a hex color like '#cbd5e1', got {missing_color!r}")
 
-    xf = x_field.strip()
-    yf = y_field.strip()
+    xf = x_field
+    yf = y_field
     x_values: list[float] = []
     y_values: list[float] = []
     for feat in features:

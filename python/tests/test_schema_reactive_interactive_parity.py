@@ -26,12 +26,6 @@ from geolibre.cli._reactive import (
 )
 from geolibre.cli.run import run_workflow
 from geolibre.cli.validate import validate_project
-from geolibre.mcp.workspace import Workspace
-
-mcp = pytest.importorskip("mcp", reason="the mcp SDK is an optional extra")
-from mcp.server.mcpserver.exceptions import ToolError  # noqa: E402
-
-from geolibre.mcp.server import build_server  # noqa: E402
 
 CITIES_FC: dict[str, Any] = {
     "type": "FeatureCollection",
@@ -105,6 +99,8 @@ def _call(server: Any, tool: str, /, **arguments: Any) -> dict[str, Any]:
 
 
 def _call_error(server: Any, tool: str, /, **arguments: Any) -> str:
+    from mcp.server.mcpserver.exceptions import ToolError
+
     with pytest.raises(ToolError) as excinfo:
         asyncio.run(server.call_tool(tool, arguments))
     return str(excinfo.value)
@@ -685,6 +681,10 @@ def test_layer_derivation_and_bivariate_map_methods(monkeypatch: pytest.MonkeyPa
 
 
 def test_mcp_tools_for_quick_filters_derivation_and_bivariate(tmp_path: Path) -> None:
+    pytest.importorskip("mcp", reason="the mcp SDK is an optional extra")
+    from geolibre.mcp.server import build_server
+    from geolibre.mcp.workspace import Workspace
+
     server = build_server(Workspace([tmp_path]))
     _call(server, "create_project", path="demo.geolibre.json", name="Demo")
     cities_res = _call(
@@ -1584,7 +1584,7 @@ def test_unified_scheduling_edge_precedence_node_override_and_quick_filter_coerc
 
 
 def test_sql_query_derivation_duckdb_engine() -> None:
-    pytest.importorskip("duckdb")
+    duckdb = pytest.importorskip("duckdb")
     from geolibre.cli._reactive import _execute_sql_query_derivation, _execute_sql_with_duckdb
 
     feats = [
@@ -1601,8 +1601,21 @@ def test_sql_query_derivation_duckdb_engine() -> None:
     assert out_alias[0]["geometry"] == {"type": "Point", "coordinates": [-83.9, 35.9]}
     assert "geometry" not in out_alias[0]["properties"]
 
-    # Single-statement external file read must fail under DuckDB enable_external_access=false
-    with pytest.raises(Exception):
+    # Positive control through _execute_sql_query_derivation confirms dispatch reaches DuckDB
+    l_pts = proj.geojson_layer("pts", {"type": "FeatureCollection", "features": feats})
+    l_pts["id"] = "pts"
+    in_c, ok_out = _execute_sql_query_derivation(
+        "ok-duckdb",
+        {"kind": "sql-query", "engine": "duckdb", "sql": "SELECT name FROM pts"},
+        all_layers=[l_pts],
+        effective_params={},
+        app_params_by_id={},
+        prefer_duckdb=True,
+    )
+    assert in_c == 1 and ok_out[0]["properties"]["name"] == "A"
+
+    # Single-statement external file read must fail with DuckDB permission/external-access error
+    with pytest.raises(duckdb.PermissionException, match=r"(?i)external|permission|disabled"):
         _execute_sql_query_derivation(
             "ext-read",
             {"kind": "sql-query", "engine": "duckdb", "sql": "SELECT * FROM glob('/*')"},
@@ -1953,3 +1966,240 @@ def test_interactive_and_reactive_validation_coverage(tmp_path: Path) -> None:
         _resolve_derivation_model(
             "l1", {"kind": "model-graph", "modelId": "m1"}, {"m1": {"id": "m1"}}
         )
+
+
+def test_cycle4_edge_cases_schema_clip_intersection_simplify_and_keys(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import datetime
+
+    from geolibre.cli._reactive import (
+        _execute_sql_with_sqlite,
+        _extract_sql_relation_names,
+        _normalize_sql_scalar,
+        _validate_readonly_sql,
+    )
+    from geolibre.cli.run import _execute_step
+
+    # 1. validate_project flags unredacted credentials inside layer.derivation.sql
+    p_cred = proj.build_empty_project("Cred Check")
+    l_cred = proj.geojson_layer("L", CITIES_FC)
+    l_cred["id"] = "l1"
+    p_cred["layers"].append(l_cred)
+    authoring.set_layer_derivation(
+        p_cred,
+        "l1",
+        "sql-query",
+        sql="SELECT * FROM read_parquet('https://host/a.parquet?token=secret123')",
+    )
+    cred_path = tmp_path / "cred-deriv.geolibre.json"
+    cred_path.write_text(json.dumps(p_cred), encoding="utf-8")
+    vrep = validate_project(cred_path)
+    assert not vrep.passed
+    assert any(e.code == "credential_leak" and "derivation" in e.message for e in vrep.errors)
+
+    # 2. Dollar-quote matcher does not fire inside an identifier (token boundary required)
+    with pytest.raises(ValueError, match="single SELECT statement"):
+        _validate_readonly_sql("SELECT x$y$ FROM t; DELETE FROM t --$y$")
+
+    # 3. Schema-qualified table bypasses CTE shadowing (`WITH b AS (...) SELECT v FROM main.b`)
+    assert _extract_sql_relation_names("WITH b AS (SELECT 2 AS v) SELECT v FROM main.b") == {"b"}
+
+    # 4. datetime.time normalizes to ISO string
+    assert _normalize_sql_scalar(datetime.time(12, 34, 56)) == "12:34:56"
+
+    # 5. CTE projecting user property named `__geolibre_geom` does not discard it as geometry
+    user_glg = [
+        {
+            "type": "Feature",
+            "properties": {"__geolibre_geom": "label"},
+            "geometry": {"type": "Point", "coordinates": [1.0, 2.0]},
+        }
+    ]
+    cte_out = _execute_sql_with_sqlite(
+        "WITH c AS (SELECT __geolibre_geom FROM a) SELECT * FROM c",
+        [("a", user_glg)],
+    )
+    assert cte_out[0]["properties"]["__geolibre_geom"] == "label"
+    assert cte_out[0]["geometry"] is None
+
+    # 6. Empty upstream filter preserves column schema for downstream SQL derivation
+    p_empty = proj.build_empty_project("Empty Filter SQL")
+    src_e = proj.geojson_layer("Cities", CITIES_FC)
+    src_e["id"] = "cities"
+    filt_e = proj.geojson_layer("Filtered", CITIES_FC)
+    filt_e["id"] = "filtered"
+    filt_e["derivation"] = {
+        "kind": "vector-tool",
+        "toolId": "filter",
+        "parameters": {"layer": "cities", "field": "pop", "operator": ">=", "value": 99_000_000},
+    }
+    sql_e = proj.geojson_layer("SqlOut", {"type": "FeatureCollection", "features": []})
+    sql_e["id"] = "sql-out"
+    sql_e["derivation"] = {
+        "kind": "sql-query",
+        "engine": "duckdb",
+        "sql": "SELECT name FROM filtered",
+    }
+    p_empty["layers"] = [src_e, filt_e, sql_e]
+    pe_path = tmp_path / "empty-sql.geolibre.json"
+    pe_out = tmp_path / "empty-sql-out.geolibre.json"
+    pe_path.write_text(json.dumps(p_empty), encoding="utf-8")
+    run_workflow(pe_path, output_path=pe_out)
+    saved_e = json.loads(pe_out.read_text(encoding="utf-8"))
+    by_id_e = {layer["id"]: layer for layer in saved_e["layers"]}
+    assert by_id_e["sql-out"]["geojson"]["features"] == []
+
+    # 7. Clip without overlay and without cleared AOI binding raises ValueError
+    p_bad_clip = proj.build_empty_project("Missing Overlay")
+    p_bad_clip["layers"] = [
+        src_e,
+        {
+            **proj.geojson_layer("BadClip", {"type": "FeatureCollection", "features": []}),
+            "id": "bad-clip",
+            "derivation": {
+                "kind": "vector-tool",
+                "toolId": "clip",
+                "parameters": {"layer": "cities"},
+            },
+        },
+    ]
+    pbc_path = tmp_path / "bad-clip.geolibre.json"
+    pbc_path.write_text(json.dumps(p_bad_clip), encoding="utf-8")
+    with pytest.raises(ValueError, match="requires an 'overlay'"):
+        run_workflow(pbc_path)
+
+    # 8. Headless intersection derivation works and merges overlay properties
+    p_inter = proj.build_empty_project("Intersection")
+    mask_l = proj.geojson_layer(
+        "Mask",
+        {
+            "type": "FeatureCollection",
+            "features": [
+                {"type": "Feature", "geometry": AOI_EAST_TN, "properties": {"zone": "EastTN"}}
+            ],
+        },
+    )
+    mask_l["id"] = "mask"
+    inter_l = proj.geojson_layer("Inter", {"type": "FeatureCollection", "features": []})
+    inter_l["id"] = "inter"
+    inter_l["derivation"] = {
+        "kind": "vector-tool",
+        "toolId": "intersection",
+        "parameters": {"layer": "cities", "overlay": "mask"},
+    }
+    p_inter["layers"] = [src_e, mask_l, inter_l]
+    pi_path = tmp_path / "inter.geolibre.json"
+    pi_out = tmp_path / "inter-out.geolibre.json"
+    pi_path.write_text(json.dumps(p_inter), encoding="utf-8")
+    run_workflow(pi_path, output_path=pi_out)
+    saved_i = json.loads(pi_out.read_text(encoding="utf-8"))
+    by_id_i = {layer["id"]: layer for layer in saved_i["layers"]}
+    inter_feats = by_id_i["inter"]["geojson"]["features"]
+    assert len(inter_feats) == 1
+    assert inter_feats[0]["properties"]["zone"] == "EastTN"
+
+    # 9. Later ordinary model with duplicate output name does not cycle an earlier consumer,
+    #    and to_node/from_node edge keys are recognized during planning
+    p_ord = proj.build_empty_project("Duplicate Later Output")
+    d_unrel = proj.geojson_layer("Unrel", {"type": "FeatureCollection", "features": []})
+    d_unrel["id"] = "unrel"
+    d_unrel["derivation"] = {
+        "kind": "vector-tool",
+        "toolId": "filter",
+        "parameters": {"layer": "cities", "field": "pop", "operator": ">", "value": 0},
+    }
+    p_ord["layers"] = [src_e, d_unrel]
+    p_ord["models"] = [
+        {
+            "id": "m-c",
+            "graph": {
+                "nodes": [
+                    {"id": "i1", "kind": "input", "layerId": "cities"},
+                    {"id": "o1", "kind": "output", "name": "Intermediate"},
+                ],
+                "edges": [{"id": "e1", "from_node": "i1", "to_node": "o1"}],
+            },
+        },
+        {
+            "id": "m-a",
+            "graph": {
+                "nodes": [
+                    {"id": "i2", "kind": "input", "layerId": "Intermediate"},
+                    {"id": "o2", "kind": "output", "name": "Consumed"},
+                ],
+                "edges": [{"id": "e2", "from_node": "i2", "to_node": "o2"}],
+            },
+        },
+        {
+            "id": "m-b",
+            "graph": {
+                "nodes": [
+                    {"id": "i3", "kind": "input", "layerId": "cities"},
+                    {"id": "o3", "kind": "output", "name": "Intermediate"},
+                ],
+                "edges": [{"id": "e3", "from_node": "i3", "to_node": "o3"}],
+            },
+        },
+    ]
+    po_path = tmp_path / "dup-later.geolibre.json"
+    po_path.write_text(json.dumps(p_ord), encoding="utf-8")
+    run_workflow(po_path)
+
+    # 10. Simplify -> bounding-box chaining (tuple coords normalized to lists),
+    #     boolean tolerance rejection, and clamped segment distance on reversing lines
+    with pytest.raises(ValueError, match="numeric tolerance"):
+        _execute_step("simplify", [], {"tolerance": True})
+
+    line_feats = [
+        {
+            "type": "Feature",
+            "properties": {},
+            "geometry": {"type": "LineString", "coordinates": [[0.0, 0.0], [0.5, 0.0], [1.0, 0.0]]},
+        }
+    ]
+    simp = _execute_step("simplify", line_feats, {"tolerance": 0.1})
+    bbox = _execute_step("bounding-box", simp, {})
+    assert len(bbox) == 1
+
+    # Reversing collinear line keeps vertex beyond replacement segment (no-Shapely path)
+    monkeypatch.setitem(sys.modules, "shapely", None)
+    monkeypatch.setitem(sys.modules, "shapely.geometry", None)
+    monkeypatch.setitem(sys.modules, "shapely.errors", None)
+    rev_line = [
+        {
+            "type": "Feature",
+            "properties": {},
+            "geometry": {"type": "LineString", "coordinates": [[0.0, 0.0], [2.0, 0.0], [1.0, 0.0]]},
+        }
+    ]
+    rev_out = _execute_step("simplify", rev_line, {"tolerance": 0.1})
+    assert len(rev_out[0]["geometry"]["coordinates"]) == 3
+
+    # No-Shapely intersection fallback merges properties for points and rejects non-points
+    from geolibre.cli._reactive import _intersect_features
+
+    inter_fb = _intersect_features(
+        CITIES_FC["features"],
+        [{"type": "Feature", "geometry": AOI_EAST_TN, "properties": {"name": "ov", "zone": "ETN"}}],
+    )
+    assert len(inter_fb) == 1
+    assert inter_fb[0]["properties"]["zone"] == "ETN"
+    assert inter_fb[0]["properties"]["overlay_name"] == "ov"
+    with pytest.raises(RuntimeError, match="geolibre\\[vector\\]"):
+        _intersect_features(
+            [{"type": "Feature", "geometry": AOI_EAST_TN, "properties": {}}],
+            [{"type": "Feature", "geometry": AOI_EAST_TN, "properties": {}}],
+        )
+
+    # 11. Preserve literal whitespace-padded property keys in quick_filter & build_bivariate_style
+    qf_sp = proj.quick_filter(" x ", "categorical", values=[5])
+    assert qf_sp["field"] == " x "
+    biv_sp = proj.build_bivariate_style(
+        [{"type": "Feature", "geometry": None, "properties": {" x ": 10, " y ": 20}}],
+        " x ",
+        " y ",
+    )
+    assert biv_sp["bivariate"]["xField"] == " x "
+    assert biv_sp["bivariate"]["yField"] == " y "

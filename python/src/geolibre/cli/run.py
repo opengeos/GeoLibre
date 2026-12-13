@@ -509,6 +509,10 @@ def _execute_step(
 
     if normalized == "simplify":
         raw_tol = params.get("tolerance")
+        if isinstance(raw_tol, bool):
+            raise ValueError(
+                f"simplify requires a non-negative finite numeric tolerance, got {raw_tol!r}."
+            )
         tolerance = 0.01 if raw_tol is None else float(raw_tol)
         if not math.isfinite(tolerance) or tolerance < 0:
             raise ValueError(
@@ -527,6 +531,15 @@ def _execute_step(
         except ImportError:
             shapely_helpers = None
 
+        def _tuples_to_lists(obj: Any) -> Any:
+            if isinstance(obj, tuple):
+                return [_tuples_to_lists(item) for item in obj]
+            if isinstance(obj, list):
+                return [_tuples_to_lists(item) for item in obj]
+            if isinstance(obj, dict):
+                return {k: _tuples_to_lists(v) for k, v in obj.items()}
+            return obj
+
         def _dp_simplify(pts: list[Any], tol: float) -> list[Any]:
             n = len(pts)
             if n <= 2 or tol <= 0:
@@ -542,15 +555,19 @@ def _execute_step(
                 x1, y1 = float(pts[start][0]), float(pts[start][1])
                 x2, y2 = float(pts[end][0]), float(pts[end][1])
                 dx, dy = x2 - x1, y2 - y1
-                denom = math.hypot(dx, dy)
+                seg_len_sq = dx * dx + dy * dy
                 max_dist = -1.0
                 max_idx = start
                 for idx in range(start + 1, end):
                     px, py = float(pts[idx][0]), float(pts[idx][1])
-                    if denom == 0.0:
+                    if seg_len_sq == 0.0:
                         dist = math.hypot(px - x1, py - y1)
                     else:
-                        dist = abs(dy * px - dx * py + x2 * y1 - y2 * x1) / denom
+                        # Distance to the clamped replacement segment (matching Shapely/GEOS)
+                        t = max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / seg_len_sq))
+                        proj_x = x1 + t * dx
+                        proj_y = y1 + t * dy
+                        dist = math.hypot(px - proj_x, py - proj_y)
                     if dist > max_dist:
                         max_dist = dist
                         max_idx = idx
@@ -605,7 +622,7 @@ def _execute_step(
             if shapely_helpers is not None:
                 shape_fn, mapping_fn = shapely_helpers
                 simplified = shape_fn(geom).simplify(tolerance, preserve_topology=preserve_topology)
-                out_geom = mapping_fn(simplified)
+                out_geom = _tuples_to_lists(mapping_fn(simplified))
             else:
                 out_geom = _simplify_geom_fallback(geom, tolerance)
             out.append(

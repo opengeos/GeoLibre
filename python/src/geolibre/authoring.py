@@ -3621,6 +3621,11 @@ def set_layer_derivation(
     ids (exact ids take precedence). For ``"sql-query"``, ``upstream_layer_ids``
     resolve the same way. For ``"model-graph"``, ``model_id`` resolves exact
     model ids first and unique model names second.
+
+    Note: the stored ``layer["derivation"]`` preserves raw URLs/tokens so local
+    execution remains functional; the returned copy is redacted via
+    ``_redact_config``, ``validate_project`` flags credentials inside
+    ``derivation``, and ``redact_credentials`` scrubs them on publish/export.
     """
     layer = find_layer(project, ref)
     if kind is None:
