@@ -485,7 +485,7 @@ export function createHttpWarehouseTransport(
           "Refusing to send a bearer token over cleartext HTTP. Use https:// (or localhost/127.0.0.1 for local development).",
         );
       }
-      headers.Authorization = token.includes(" ") ? token : `Bearer ${token}`;
+      headers.Authorization = authorizationValueFor(token);
     }
     const response = await fetchFn(endpointUrl, {
       method: "POST",
@@ -709,6 +709,15 @@ function redactSensitiveJsonValue(value: unknown, depth = 0): unknown {
 const KNOWN_AUTH_SCHEME_RE = /^(?:Basic|Bearer|Digest|DPoP|Negotiate|NTLM|Token|ApiKey)$/i;
 
 /**
+ * The Authorization header value the transport sends for a token: as typed
+ * when it contains a space (it carries its own scheme, "Token …"), otherwise
+ * after "Bearer". The redaction uses the same rule to tell the scheme apart.
+ */
+function authorizationValueFor(token: string): string {
+  return token.includes(" ") ? token : `Bearer ${token}`;
+}
+
+/**
  * Every form of the credential a request sent that an error body may echo,
  * as regular expression sources, longest first. A gateway can echo it
  * anywhere, under any JSON key or with no header name or scheme in front of
@@ -731,9 +740,8 @@ const KNOWN_AUTH_SCHEME_RE = /^(?:Basic|Bearer|Digest|DPoP|Negotiate|NTLM|Token|
 function sentCredentialPatterns(token: string | undefined): string[] {
   const sent = token?.trim();
   if (!sent) return [];
-  // The transport sends a token as typed only when it contains a space, so
-  // only then can its first word be a scheme.
-  const typed = sent.includes(" ");
+  // Only a token sent as typed can carry its own scheme as the first word.
+  const typed = authorizationValueFor(sent) === sent;
   const credential = typed ? sent.replace(/^\S+\s+(?=\S)/, "") : sent;
   const firstWord = typed ? sent.slice(0, sent.length - credential.length).trim() : "";
   const secrets =
