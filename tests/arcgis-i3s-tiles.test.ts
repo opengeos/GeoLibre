@@ -546,11 +546,13 @@ describe("buildArcgisI3sTilesDeckLayer", () => {
   /**
    * Load the scene at `sceneLayer`, with `token` (`abc` unless given) in its URL,
    * as the overlay does, recording each request. With `draw`, then draw it from
-   * right above, as the layer would, so the root's child loads too.
+   * right above, as the layer would, so the root's child loads too. With
+   * `content`, then load the root's content as well. That load fails once the
+   * root's texture is requested: Node can't decode the texture.
    */
   async function loadScene(
     documents: Record<string, unknown>,
-    { draw = false, token = "abc" } = {},
+    { draw = false, token = "abc", content = false } = {},
   ) {
     const props = build({ url: `${sceneLayer}?${new URLSearchParams({ token })}` });
     const seen: string[] = [];
@@ -573,10 +575,12 @@ describe("buildArcgisI3sTilesDeckLayer", () => {
       };
       const tileset3d = new Tileset3D(tileset as ConstructorParameters<typeof Tileset3D>[0], {
         loadOptions,
-        // Issue no tile content requests, since none is stubbed.
-        maxRequests: 0,
+        // Issue no tile content requests unless the test asks for the root's.
+        maxRequests: content ? 1 : 0,
       });
       await tileset3d.tilesetInitializationPromise;
+      // Its failure comes after the requests the test checks.
+      if (content) await tileset3d.root?.loadContent().catch(() => false);
       if (draw) {
         await tileset3d.selectTiles([
           new WebMercatorViewport({
@@ -696,6 +700,33 @@ describe("buildArcgisI3sTilesDeckLayer", () => {
         }
       }
     }
+  });
+
+  it("sends the texture token the loader appends to a tile's content as it came", async () => {
+    // The loader appends the raw token to a tile's texture URL as it parses
+    // the tile's content, which the scene tests above never load. Loading the
+    // root's content requests its texture before the geometry is read, so a
+    // loader that put the token anywhere but the URL's end fails here.
+    const token = "a+b c&d=e#f%g";
+    const node = `${sceneLayer}/nodes/root`;
+    const { seen } = await loadScene(
+      {
+        [sceneLayer]: layerDocument,
+        [node]: {
+          id: "root",
+          mbs: [-122.4, 37.8, 10, 100],
+          lodSelection: [{ metricType: "maxScreenThreshold", maxError: 1000 }],
+          geometryData: [{ href: "./geometries/0" }],
+          textureData: [{ href: "./textures/0_0" }],
+        },
+        // Any body of 4 bytes or more gets the loader as far as the texture.
+        [`${node}/./geometries/0`]: { geometry: "not a buffer" },
+      },
+      { token, content: true },
+    );
+    const texture = seen.find((url) => url.includes("/textures/"));
+    assert.equal(texture, `${node}/./textures/0_0?token=${encodeURIComponent(token)}`);
+    assert.equal(new URL(texture).searchParams.get("token"), token);
   });
 
   it("builds a legacy layer's content URLs from its node's URL, not inside the token", async () => {
