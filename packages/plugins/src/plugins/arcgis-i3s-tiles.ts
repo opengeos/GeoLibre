@@ -13,7 +13,9 @@ import {
   i3sGroundOffset,
   mergeI3sBuildingSelection,
   type GeoLibreLayer,
+  urlTokenParam,
   useAppStore,
+  withoutUrlTokenParams,
 } from "@geolibre/core";
 import {
   I3S_LAYER_DOCUMENT_RE,
@@ -121,20 +123,17 @@ export const I3S_LOADER_OPTIONS = { coordinateSystem: "lnglat-offsets" } as cons
  * attributes) from the URL without its query, and adds a token to those only
  * from `i3s.token`. So a token in the URL is passed on there as well. Each of
  * those requests is the layer URL with a path appended, so the token goes only
- * to the layer's own host, whatever the scene's documents name. ArcGIS reads
- * parameter names in any case, so `TOKEN=` counts, as does a percent-encoded
- * key, and the first token with a value is the one passed on.
+ * to the layer's own host, whatever the scene's documents name. The token is
+ * read as ArcGIS reads one (see `urlTokenParam`): the first with a value, its
+ * name in any case or percent-encoding.
  *
  * @param url - The scene layer URL the loader is given.
  * @returns The shared options, plus the URL's `token` when it has one.
  */
 function i3sLoaderOptions(url: string): typeof I3S_LOADER_OPTIONS & { readonly token?: string } {
-  let token: string | null = null;
+  let token: string | undefined;
   try {
-    token =
-      [...new URL(url).searchParams].find(
-        ([key, value]) => key.toLowerCase() === "token" && value,
-      )?.[1] ?? null;
+    token = urlTokenParam(new URL(url));
   } catch {
     // Not an absolute URL, so there is no token to pass on.
   }
@@ -185,22 +184,21 @@ async function fetchI3sResource(input: RequestInfo | URL, init?: RequestInit): P
 }
 
 /**
- * The response, or a copy whose `url` has no `token` parameter when it had one.
+ * The response, or a copy whose `url` has no `token` parameter when it had one,
+ * read as `withoutUrlTokenParams` reads it.
  *
  * A Response's `url` is read-only, and some fetch wrappers (Tauri's HTTP plugin)
  * pin their own on the response, so the new URL goes on a copy.
  */
 function withoutTokenInUrl(response: Response): Response {
-  let url: URL;
+  let url: string | null;
   try {
-    url = new URL(response.url);
+    url = withoutUrlTokenParams(new URL(response.url));
   } catch {
     return response; // No URL to read, as for a response built in code.
   }
-  const keys = [...url.searchParams.keys()].filter((key) => key.toLowerCase() === "token");
-  if (keys.length === 0) return response;
-  for (const key of keys) url.searchParams.delete(key);
-  return Object.defineProperty(new Response(response.body, response), "url", { value: url.href });
+  if (url === null) return response;
+  return Object.defineProperty(new Response(response.body, response), "url", { value: url });
 }
 
 // ~1s at 60fps, matching GOOGLE_TILES_MAX_MOUNT_RETRIES so a slow project

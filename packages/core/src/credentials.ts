@@ -197,14 +197,23 @@ export function isCredentialFieldName(name: string): boolean {
   return SENSITIVE_KEYS.has(normalizeCredentialName(name));
 }
 
-function isCredentialParam(name: string): boolean {
-  let decoded = name.replace(/\+/g, " ");
+/**
+ * A URL parameter's name as written, decoded as `URLSearchParams` decodes it:
+ * `+` as a space, then its percent escapes. A name with a malformed escape
+ * comes back as written, so it keeps its `%` and can't read as a known name.
+ */
+function decodeUrlParamName(name: string): string {
+  const spaced = name.replace(/\+/g, " ");
   try {
-    decoded = decodeURIComponent(decoded);
+    return decodeURIComponent(spaced);
   } catch {
     // Malformed names cannot match the registry, but must not break export.
+    return spaced;
   }
-  const lowered = decoded.toLowerCase();
+}
+
+function isCredentialParam(name: string): boolean {
+  const lowered = decodeUrlParamName(name).toLowerCase();
   return (
     URL_CREDENTIAL_PARAMS.has(normalizeCredentialName(lowered)) ||
     lowered.startsWith("x-amz-") ||
@@ -253,6 +262,48 @@ export function urlHasCredentials(value: string): boolean {
     return true;
   }
   return false;
+}
+
+/**
+ * Whether one `name=value` pair of a URL query, as written, is a `token`
+ * parameter. ArcGIS reads parameter names in any case, so `TOKEN` counts, and
+ * the name is decoded first, so `t%6Fken` does too.
+ */
+function isTokenParam(pair: string): boolean {
+  return decodeUrlParamName(pair.split("=", 1)[0]).toLowerCase() === "token";
+}
+
+/**
+ * The token in a URL's query, as ArcGIS reads it: the first `token` parameter
+ * with a value, its name in any case or percent-encoding. An empty `token=`
+ * carries nothing, so it's passed over.
+ *
+ * @param url - The URL.
+ * @returns The token, decoded, or `undefined` when the URL has none.
+ */
+export function urlTokenParam(url: URL): string | undefined {
+  for (const pair of url.search.slice(1).split("&")) {
+    if (!isTokenParam(pair)) continue;
+    const [value] = new URLSearchParams(pair).values();
+    if (value) return value;
+  }
+  return undefined;
+}
+
+/**
+ * The URL without its `token` parameters, each read as {@link urlTokenParam}
+ * reads one, empty ones included, and with the rest of its query as written.
+ *
+ * @param url - The URL.
+ * @returns The URL without them, or `null` when it has none.
+ */
+export function withoutUrlTokenParams(url: URL): string | null {
+  const pairs = url.search.slice(1).split("&").filter(Boolean);
+  const kept = pairs.filter((pair) => !isTokenParam(pair));
+  if (kept.length === pairs.length) return null;
+  const stripped = new URL(url.href);
+  stripped.search = kept.length ? `?${kept.join("&")}` : "";
+  return stripped.href;
 }
 
 function redactParameterString(value: string): string {

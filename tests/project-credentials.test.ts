@@ -9,6 +9,8 @@ import {
   redactUrlCredentials,
   serializeProject,
   setRegistryPublishableSettings,
+  urlTokenParam,
+  withoutUrlTokenParams,
   type GeoLibreProject,
 } from "@geolibre/core";
 
@@ -630,5 +632,30 @@ describe("registry-declared publishable plugin settings", () => {
     const cloudUrl =
       "https://storage.example/obj?awsaccesskeyid=AKIA&googleaccessid=svc&access_key=ak&secret_key=sk&private_key=pk&layer=roads";
     assert.equal(redactUrlCredentials(cloudUrl), "https://storage.example/obj?layer=roads");
+  });
+});
+
+describe("URL token parameters", () => {
+  it("reads the first token with a value, its name in any case or percent-encoding", () => {
+    const token = (url: string) => urlTokenParam(new URL(url));
+    assert.equal(token("https://host/x?token=abc"), "abc");
+    assert.equal(token("https://host/x?TOKEN=abc"), "abc");
+    assert.equal(token("https://host/x?t%6Fken=abc"), "abc");
+    assert.equal(token("https://host/x?token=&Token=abc&token=def"), "abc");
+    assert.equal(token("https://host/x?token=a%2Bb+c"), "a+b c");
+    assert.equal(token("https://host/x?token=&tokens=abc&%zztoken=abc"), undefined);
+    assert.equal(token("https://host/x#token=abc"), undefined);
+  });
+
+  it("drops every token, an empty one too, and keeps the rest of the URL as written", () => {
+    const strip = (url: string) => withoutUrlTokenParams(new URL(url));
+    assert.equal(strip("https://host/x?token=abc"), "https://host/x");
+    assert.equal(
+      strip("https://host/x?a=b%2Fc&TOKEN=abc&t%6Fken=&d=e+f#part"),
+      "https://host/x?a=b%2Fc&d=e+f#part",
+    );
+    assert.equal(strip("https://host/x?%zz=1&token=abc"), "https://host/x?%zz=1");
+    assert.equal(strip("https://host/x?a=1&tokens=2"), null);
+    assert.equal(strip("https://host/x"), null);
   });
 });

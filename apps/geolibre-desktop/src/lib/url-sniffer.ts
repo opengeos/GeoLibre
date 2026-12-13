@@ -5,7 +5,11 @@
  * and optional streaming protocol.
  */
 
-import { isGooglePhotorealisticTilesetUrl } from "@geolibre/core";
+import {
+  isGooglePhotorealisticTilesetUrl,
+  urlTokenParam,
+  withoutUrlTokenParams,
+} from "@geolibre/core";
 import type { AddDataKind } from "../components/layout/add-data/types";
 
 /**
@@ -158,54 +162,6 @@ function arcgisServiceRootUrl(parsed: URL): string | null {
   return rootUrl.href;
 }
 
-/**
- * Whether the URL has a `token` parameter with a value, in any case or
- * percent-encoding. Any one counts, not just the first.
- *
- * @param parsed - The pasted URL.
- * @returns Whether there is a token.
- */
-function hasTokenParam(parsed: URL): boolean {
-  for (const [key, value] of parsed.searchParams) {
-    if (key.toLowerCase() === "token" && value) return true;
-  }
-  return false;
-}
-
-/**
- * The pasted URL without its `token` parameters, in any case or
- * percent-encoding, and with every other part as pasted.
- *
- * @param parsed - The pasted URL.
- * @returns The URL without the token.
- */
-function withoutTokenParam(parsed: URL): string {
-  const url = new URL(parsed.href);
-  const kept = url.search
-    .slice(1)
-    .split("&")
-    .filter((pair) => pair && queryKey(pair).toLowerCase() !== "token");
-  url.search = kept.length ? `?${kept.join("&")}` : "";
-  return url.href;
-}
-
-/**
- * A query pair's key, decoded as `searchParams` decodes it, so `t%6Fken`
- * reads as `token`. A key with a malformed escape stays as written: decoded
- * either way, it keeps a `%`, so it can't read as `token`.
- *
- * @param pair - One `key=value` pair of a query, as written.
- * @returns The key.
- */
-function queryKey(pair: string): string {
-  const key = pair.split("=", 1)[0].replace(/\+/g, " ");
-  try {
-    return decodeURIComponent(key);
-  } catch {
-    return key;
-  }
-}
-
 function getParamCaseInsensitive(params: URLSearchParams, name: string): string {
   const lower = name.toLowerCase();
   for (const [key, value] of params.entries()) {
@@ -231,9 +187,11 @@ function arcgisMatch(
   trimmed: string,
   confidence: SniffedUrlMatch["confidence"],
 ): SniffedUrlMatch {
-  const token = hasTokenParam(parsed);
-  const normalizedUrl =
-    arcgisServiceRootUrl(parsed) ?? (token ? withoutTokenParam(parsed) : trimmed);
+  // A token with a value, read and dropped as ArcGIS reads one: its name in any
+  // case or percent-encoding.
+  const token = urlTokenParam(parsed) !== undefined;
+  const withoutToken = token ? withoutUrlTokenParams(parsed) : null;
+  const normalizedUrl = arcgisServiceRootUrl(parsed) ?? withoutToken ?? trimmed;
   return {
     kind: "arcgis",
     confidence,
