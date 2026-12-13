@@ -118,6 +118,30 @@ describe("print-layout-tokens", () => {
     assert.equal(doubleBraceResolved.subtitle, "EPSG:3857");
   });
 
+  it("fills the date tokens with the local day rather than the UTC one", (t) => {
+    // No caller passes currentDate, so every printed layout takes this path.
+    // Node re-reads TZ when it is assigned, so the day is checked in New York
+    // whatever zone the suite runs in.
+    const previousTz = process.env.TZ;
+    t.after(() => {
+      if (previousTz === undefined) delete process.env.TZ;
+      else process.env.TZ = previousTz;
+    });
+    process.env.TZ = "America/New_York";
+    // 8:30 p.m. on 13 December in New York is already 14 December in UTC.
+    t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-14T01:30:00Z") });
+
+    assert.equal(
+      resolvePrintLayoutTokens("{{@current_date}} | {{date}}", {}),
+      "2026-12-13 | 2026-12-13",
+    );
+    const resolved = resolveLayoutOptionTokens(
+      { title: "Printed {{date}}", subtitle: "", footerText: "" } as LayoutOptions,
+      {},
+    );
+    assert.equal(resolved.title, "Printed 2026-12-13");
+  });
+
   it("extracts WGS84 capture extent from custom extent, atlas bounds, or lngLatGrid", () => {
     assert.deepEqual(
       extractCaptureExtentWgs84({
