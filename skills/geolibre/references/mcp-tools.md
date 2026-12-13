@@ -213,8 +213,22 @@ set_layer_metadata(path, layer, title=None, abstract=None, keywords=None,
                    merge=True)
 classify_layer(path, layer, column, class_count=5, colormap="viridis",
                scheme="equal-interval")
+classify_bivariate_layer(path, layer, x_field, y_field, grid_size=3,
+                         method="quantile", palette="stevens-pink-blue",
+                         x_label=None, y_label=None, missing_color="#cbd5e1")
 list_layer_properties(path, layer)
 set_layer_filter(path, layer, expression=None)
+list_quick_filters(path, layer)
+add_quick_filter(path, layer, field, kind, filter_id=None, enabled=None,
+                 values=None, include_blank=None, min_value=None,
+                 max_value=None, start=None, end=None, date_kind=None,
+                 operator=None, text=None, overwrite=False)
+set_quick_filters(path, layer, filters)
+remove_quick_filter(path, layer, filter_ref)
+set_layer_derivation(path, layer, kind=None, tool_id=None, parameters=None,
+                     parameter_bindings=None, sql=None, engine="duckdb",
+                     upstream_layer_ids=None, parameter_ids=None,
+                     model_id=None, output_node_id=None, auto_update=True)
 set_floor_picker(path, layer, field="level", level=None, mode=None)
 set_labels(path, layer, field=None, expression=None, enabled=None,
            placement=None, size=None, color=None, halo_color=None,
@@ -630,9 +644,9 @@ the user's approval before a destructive one. Each tool is one of four kinds:
   `move_story_chapter`, which set `idempotentHint` to false.
 - **Destructive** tools can delete something, replace stored content,
   overwrite a file, or run plugin code: the `remove_*` tools,
-  `live_remove_layer`, `set_plugin_state`, `set_app_parameters`, every tool
-  that takes `overwrite=True`, `live_set_plugin_active`, and
-  `live_call_plugin_tool`.
+  `live_remove_layer`, `set_plugin_state`, `set_app_parameters`,
+  `set_quick_filters`, every tool that takes `overwrite=True`,
+  `live_set_plugin_active`, and `live_call_plugin_tool`.
 
 When an add call times out or its reply is lost, check the current state
 before running it again: `live_list_layers()` for the live map,

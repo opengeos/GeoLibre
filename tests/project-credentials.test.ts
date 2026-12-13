@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { describe, it } from "node:test";
 import {
   DEFAULT_LAYER_STYLE,
   PROJECT_CREDENTIAL_FIELDS,
   createEmptyProject,
+  redactConfigurationCredentials,
   redactCredentials,
   redactProjectCredentials,
   redactUrlCredentials,
@@ -689,5 +692,56 @@ describe("URL token parameters", () => {
     assert.equal(strip("https://host/x?a=1&&b=2"), null);
     assert.equal(strip("https://host/x?a=1&tokens=2"), null);
     assert.equal(strip("https://host/x"), null);
+  });
+});
+
+interface CredentialVectorFixture {
+  urlVectors: Array<{ name: string; input: string; expected: string }>;
+  configVectors: Array<{ name: string; input: unknown; expected: unknown }>;
+  projectVectors: Array<{ name: string; input: GeoLibreProject; expected: unknown }>;
+}
+
+describe("shared TS/Python credential redaction test vectors", () => {
+  const rootDir = path.resolve(import.meta.dirname, "..");
+  const canonicalPath = path.join(rootDir, "tests/fixtures/credential-redaction-vectors.json");
+  const pythonCopyPath = path.join(
+    rootDir,
+    "python/tests/fixtures/credential-redaction-vectors.json",
+  );
+  const canonicalRaw = fs.readFileSync(canonicalPath, "utf8");
+  const fixture = JSON.parse(canonicalRaw) as CredentialVectorFixture;
+
+  it("keeps the canonical and Python test-vector fixtures byte-for-byte identical", () => {
+    assert.equal(
+      fs.readFileSync(pythonCopyPath, "utf8"),
+      canonicalRaw,
+      "Run `node scripts/sync-project-constants.mjs` to sync credential-redaction-vectors.json",
+    );
+  });
+
+  it("matches every shared URL redaction vector", () => {
+    for (const vec of fixture.urlVectors) {
+      assert.equal(redactUrlCredentials(vec.input), vec.expected, `urlVector: ${vec.name}`);
+    }
+  });
+
+  it("matches every shared config redaction vector", () => {
+    for (const vec of fixture.configVectors) {
+      assert.deepEqual(
+        JSON.parse(JSON.stringify(redactConfigurationCredentials(vec.input))),
+        vec.expected,
+        `configVector: ${vec.name}`,
+      );
+    }
+  });
+
+  it("matches every shared project redaction vector", () => {
+    for (const vec of fixture.projectVectors) {
+      assert.deepEqual(
+        JSON.parse(JSON.stringify(redactCredentials(vec.input))),
+        vec.expected,
+        `projectVector: ${vec.name}`,
+      );
+    }
   });
 });

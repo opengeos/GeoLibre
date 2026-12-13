@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .. import authoring
+from ..project import PREVIEW_VECTOR_STYLE_TYPES as _PREVIEW_VECTOR_STYLE_TYPES
 from .workspace import WorkspaceError
 
 #: Keys that mark a loaded JSON object as a GeoLibre project. ``load_project``
@@ -36,9 +37,6 @@ def _require_previewable(file: Path, project: dict[str, Any]) -> None:
 
 
 _PREVIEW_MAP_VIEW_KEYS = frozenset({"center", "zoom", "bearing", "pitch"})
-_PREVIEW_VECTOR_STYLE_TYPES = frozenset(
-    {"geojson", "streaming", "vector-tiles", "flatgeobuf", "geoparquet", "duckdb-query"}
-)
 _PREVIEW_RASTER_STYLE_TYPES = frozenset({"raster", "xyz", "wms", "wmts", "cog", "image"})
 _PREVIEW_VECTOR_ONLY_STYLE_KEYS = frozenset(
     {"fillColor", "fillOpacity", "strokeColor", "strokeWidth", "strokeOpacity", "circleRadius"}

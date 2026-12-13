@@ -58,32 +58,43 @@ export const PROJECT_VERSION: string = projectConstants.PROJECT_VERSION;
 export const PLUGIN_STATE_IDS: readonly string[] = projectConstants.PLUGIN_STATE_IDS;
 
 /**
- * Every layer type, as a runtime list so untrusted input (an imported Layer
- * Library bundle, a hand-edited project) can be validated against it.
- * {@link LayerType} is derived from this array, so the two cannot drift.
+ * Every layer type supported by GeoLibre projects.
+ * Kept in lockstep with `LAYER_TYPES` in `packages/core/src/project-constants.json`.
  */
-export const LAYER_TYPES = [
-  "geojson",
-  "raster",
-  "wms",
-  "wmts",
-  "xyz",
-  "vector-tiles",
-  "arcgis",
-  "pmtiles",
-  "mbtiles",
-  "zarr",
-  "lidar",
-  "gaussian-splat",
-  "3d-tiles",
-  "cog",
-  "flatgeobuf",
-  "geoparquet",
-  "duckdb-query",
-  "deckgl-viz",
-  "video",
-  "image",
-  "streaming",
-] as const;
+export type LayerType =
+  | "geojson"
+  | "raster"
+  | "wms"
+  | "wmts"
+  | "xyz"
+  | "vector-tiles"
+  | "arcgis"
+  | "pmtiles"
+  | "mbtiles"
+  | "zarr"
+  | "lidar"
+  | "gaussian-splat"
+  | "3d-tiles"
+  | "cog"
+  | "flatgeobuf"
+  | "geoparquet"
+  | "duckdb-query"
+  | "deckgl-viz"
+  | "video"
+  | "image"
+  | "streaming";
 
-export type LayerType = (typeof LAYER_TYPES)[number];
+/**
+ * Every layer type, as a runtime list loaded from `project-constants.json`
+ * (shared with Python) so untrusted input can be validated against one
+ * canonical source.
+ */
+export const LAYER_TYPES: readonly LayerType[] =
+  projectConstants.LAYER_TYPES as readonly LayerType[];
+
+/**
+ * Layer types that support vector style editing in MCP preview surfaces.
+ * Loaded from `project-constants.json` so TS and Python cannot drift.
+ */
+export const PREVIEW_VECTOR_STYLE_TYPES: readonly LayerType[] =
+  projectConstants.PREVIEW_VECTOR_STYLE_TYPES as readonly LayerType[];

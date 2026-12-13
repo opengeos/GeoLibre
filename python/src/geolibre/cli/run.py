@@ -13,6 +13,7 @@ from typing import Any
 
 from ..authoring import feature_bbox as _feature_bbox
 from ..authoring import flatten_positions
+from ._reactive import collect_derived_model_ids, execute_reactive_derivations
 
 
 @dataclass
@@ -35,6 +36,7 @@ class RunReport:
     applied_parameters: dict[str, Any] = field(default_factory=dict)
     model_parameters: dict[str, dict[str, Any]] = field(default_factory=dict)
     output_feature_count: int = 0
+    derived_layers_executed: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize the report to a JSON-compatible dictionary."""
@@ -1062,10 +1064,20 @@ def run_workflow(
     summaries: list[StepRunSummary] = []
     graph_named_outputs: list[tuple[str, list[dict[str, Any]]]] = []
     per_model_parameters: dict[str, dict[str, Any]] = {}
+    derived_layers_executed: list[dict[str, Any]] = []
     consumed_inputs: set[str] = set()
     ran_linear = False
 
     if is_project:
+        # Update appParameters values in project snapshot before executing models/derivations
+        app_params_by_id: dict[str, dict[str, Any]] = {}
+        for param_def in payload.get("appParameters") or ():
+            if isinstance(param_def, dict) and isinstance(param_def.get("id"), str):
+                pid = param_def["id"]
+                if pid in effective_params:
+                    param_def["value"] = effective_params[pid]
+                app_params_by_id[pid] = param_def
+
         for layer in payload["layers"]:
             if isinstance(layer, dict) and isinstance(layer.get("id"), str):
                 layers_by_id[layer["id"]] = layer
@@ -1078,11 +1090,14 @@ def run_workflow(
                         current_features = copy.deepcopy(feats)
         initial_features = copy.deepcopy(current_features)
 
+        derived_model_ids = collect_derived_model_ids(payload["layers"])
         models = payload.get("processingModels") or payload.get("models") or []
         ran_any_model = False
         linear_step_counter = 0
         for model_idx, model in enumerate(models):
             if not isinstance(model, dict):
+                continue
+            if isinstance(model.get("id"), str) and model["id"] in derived_model_ids:
                 continue
             model_defaults: dict[str, Any] = {}
             _collect_param_defaults(model.get("parameters"), model_defaults)
@@ -1185,10 +1200,29 @@ def run_workflow(
                 ran_linear = True
                 ran_any_model = True
 
-        # Update appParameters values in project snapshot
-        for param_def in payload.get("appParameters") or ():
-            if isinstance(param_def, dict) and param_def.get("id") in effective_params:
-                param_def["value"] = effective_params[param_def["id"]]
+        # Execute reactive layer derivations (vector-tool, sql-query, model-graph)
+        # in topological order with updated appParameters and upstream outputs.
+        d_summaries, d_records, d_last_features = execute_reactive_derivations(
+            payload,
+            layers_by_id=layers_by_id,
+            layers_by_name=layers_by_name,
+            effective_params=effective_params,
+            app_params_by_id=app_params_by_id,
+            cli_overrides=overrides,
+            node_inputs=node_inputs,
+            consumed_inputs=consumed_inputs,
+            declared_param_names=base_declared_params,
+            base_dir=base_dir,
+            resolve_layer_ref=_resolve_layer_ref,
+            resolve_param_refs=_resolve_param_refs,
+            execute_step=_execute_step,
+            execute_model_graph=_execute_model_graph,
+            step_summary_cls=StepRunSummary,
+        )
+        summaries.extend(d_summaries)
+        derived_layers_executed.extend(d_records)
+        if d_last_features is not None and not ran_any_model:
+            current_features = copy.deepcopy(d_last_features)
     else:
         raw_input = payload.get("input") if "input" in payload else payload.get("geojson")
         if raw_input is not None:
@@ -1316,4 +1350,5 @@ def run_workflow(
         applied_parameters=reported_parameters,
         model_parameters=per_model_parameters,
         output_feature_count=len(current_features),
+        derived_layers_executed=derived_layers_executed,
     )

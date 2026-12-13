@@ -1787,6 +1787,57 @@ def build_server(workspace: Workspace) -> MCPServer:
             )
         return _summarize(file, project, symbology=fragment)
 
+    @tool(kind="update")
+    def classify_bivariate_layer(
+        path: str,
+        layer: str,
+        x_field: str,
+        y_field: str,
+        grid_size: int = 3,
+        method: str = "quantile",
+        palette: str = "stevens-pink-blue",
+        x_label: str | None = None,
+        y_label: str | None = None,
+        missing_color: str = "#cbd5e1",
+    ) -> dict[str, Any]:
+        """Color a layer with a 3x3 or 4x4 bivariate choropleth across two numeric columns.
+
+        Computes axis breaks and a MapLibre ``case`` fill-color expression
+        matching ``@geolibre/core``, applies ``vectorStyleMode="expression"``,
+        and persists the structured bivariate matrix and labels in layer
+        metadata.
+
+        Args:
+            path: Path to the ``.geolibre.json`` file.
+            layer: The layer's id or display name.
+            x_field: Numeric feature property for the horizontal (X) axis.
+            y_field: Numeric feature property for the vertical (Y) axis.
+            grid_size: ``3`` (3x3) or ``4`` (4x4).
+            method: ``"quantile"`` or ``"equal-interval"``.
+            palette: Curated 3x3 palette id (``"stevens-pink-blue"``,
+                ``"joshua-purple-teal"``, ``"brown-blue"``, ``"viridian-gold"``).
+            x_label: Optional display label for the X axis.
+            y_label: Optional display label for the Y axis.
+            missing_color: Hex color for features missing either numeric value.
+
+        Returns:
+            Project summary including ``bivariate`` breaks, matrix, and expression.
+        """
+        with edit(path) as (file, project):
+            built = authoring.classify_bivariate_layer(
+                project,
+                layer,
+                x_field,
+                y_field,
+                grid_size=grid_size,
+                method=method,
+                palette=palette,
+                x_label=x_label,
+                y_label=y_label,
+                missing_color=missing_color,
+            )
+        return _summarize(file, project, bivariate=built["bivariate"], symbology=built["style"])
+
     @tool(kind="read")
     def list_layer_properties(path: str, layer: str) -> dict[str, Any]:
         """List the feature properties of a layer, with sample values.
@@ -3315,6 +3366,182 @@ def build_server(workspace: Workspace) -> MCPServer:
         with edit(path) as (file, project):
             remaining = authoring.remove_app_parameter(project, param_id)
         return _summarize(file, project, appParameters=remaining)
+
+    # -- quickFilters and layer.derivation ------------------------------------
+
+    @tool(kind="read")
+    def list_quick_filters(path: str, layer: str) -> dict[str, Any]:
+        """List all ``quickFilters`` controls configured on one layer.
+
+        Args:
+            path: Path to the ``.geolibre.json`` file.
+            layer: The layer's id or display name.
+
+        Returns:
+            Project summary including ``quickFilters``.
+        """
+        file = workspace.resolve(path, must_exist=True)
+        project = authoring.load_project(file)
+        _require_project(file, project)
+        return _summarize(
+            file, project, quickFilters=authoring.quick_filter_summary(project, layer)
+        )
+
+    # overwrite=True replaces an existing quick filter with the same id.
+    @tool(kind="destructive")
+    def add_quick_filter(
+        path: str,
+        layer: str,
+        field: str,
+        kind: str,
+        filter_id: str | None = None,
+        enabled: bool | None = None,
+        values: list[Any] | None = None,
+        include_blank: bool | None = None,
+        min_value: float | None = None,
+        max_value: float | None = None,
+        start: str | None = None,
+        end: str | None = None,
+        date_kind: str | None = None,
+        operator: str | None = None,
+        text: str | None = None,
+        overwrite: bool = False,
+    ) -> dict[str, Any]:
+        """Add (or replace) a ``quickFilters`` control on a layer.
+
+        Args:
+            path: Path to the ``.geolibre.json`` file.
+            layer: The layer's id or display name.
+            field: Feature property name to filter.
+            kind: ``"categorical"``, ``"range"``, ``"date"``, or ``"text"``.
+            filter_id: Optional stable filter id; generated when omitted.
+            enabled: Optional boolean toggle (defaults to enabled).
+            values: Selected values for ``"categorical"`` filters.
+            include_blank: Include null/blank values for ``"categorical"`` filters.
+            min_value: Inclusive lower bound for ``"range"`` filters.
+            max_value: Inclusive upper bound for ``"range"`` filters.
+            start: Inclusive start ``YYYY-MM-DD`` bound for ``"date"`` filters.
+            end: Inclusive end ``YYYY-MM-DD`` bound for ``"date"`` filters.
+            date_kind: ``"iso"``, ``"epochMs"``, or ``"epochS"`` for ``"date"`` filters.
+            operator: ``"contains"``, ``"startsWith"``, or ``"equals"`` for ``"text"`` filters.
+            text: Search needle for ``"text"`` filters.
+            overwrite: Replace an existing filter with the same id.
+
+        Returns:
+            Project summary including the stored ``quickFilter``.
+        """
+        with edit(path) as (file, project):
+            qf = authoring.add_quick_filter(
+                project,
+                layer,
+                field,
+                kind,
+                filter_id=filter_id,
+                enabled=enabled,
+                values=values,
+                include_blank=include_blank,
+                min_value=min_value,
+                max_value=max_value,
+                start=start,
+                end=end,
+                date_kind=date_kind,
+                operator=operator,
+                text=text,
+                overwrite=overwrite,
+            )
+        return _summarize(file, project, quickFilter=qf)
+
+    # Replaces every quick filter on the layer; an empty list clears them.
+    @tool(kind="destructive")
+    def set_quick_filters(path: str, layer: str, filters: list[dict[str, Any]]) -> dict[str, Any]:
+        """Replace all ``quickFilters`` controls on a layer.
+
+        Pass an empty list to clear all quick filters from the layer.
+
+        Args:
+            path: Path to the ``.geolibre.json`` file.
+            layer: The layer's id or display name.
+            filters: List of quick filter objects (camelCase or snake_case keys).
+
+        Returns:
+            Project summary including the updated ``quickFilters``.
+        """
+        with edit(path) as (file, project):
+            updated = authoring.set_quick_filters(project, layer, filters)
+        return _summarize(file, project, quickFilters=updated)
+
+    @tool(kind="destructive")
+    def remove_quick_filter(path: str, layer: str, filter_ref: str | int) -> dict[str, Any]:
+        """Remove a quick filter from a layer by id, unique field name, or index.
+
+        Args:
+            path: Path to the ``.geolibre.json`` file.
+            layer: The layer's id or display name.
+            filter_ref: Filter id, unique field name, or 0-based index.
+
+        Returns:
+            Project summary including the remaining ``quickFilters``.
+        """
+        with edit(path) as (file, project):
+            remaining = authoring.remove_quick_filter(project, layer, filter_ref)
+        return _summarize(file, project, quickFilters=remaining)
+
+    @tool(kind="update")
+    def set_layer_derivation(
+        path: str,
+        layer: str,
+        kind: str | None = None,
+        tool_id: str | None = None,
+        parameters: dict[str, Any] | None = None,
+        parameter_bindings: dict[str, str] | None = None,
+        sql: str | None = None,
+        engine: str = "duckdb",
+        upstream_layer_ids: list[str] | None = None,
+        parameter_ids: list[str] | None = None,
+        model_id: str | None = None,
+        output_node_id: str | None = None,
+        auto_update: bool = True,
+    ) -> dict[str, Any]:
+        """Attach, update, or clear a reactive ``derivation`` spec on a layer.
+
+        Omit ``kind`` (or pass null) to clear the layer's derivation.
+
+        Args:
+            path: Path to the ``.geolibre.json`` file.
+            layer: The layer's id or display name.
+            kind: ``"vector-tool"``, ``"sql-query"``, ``"model-graph"``, or null to clear.
+            tool_id: Processing tool id for ``"vector-tool"`` derivations.
+            parameters: Static tool parameters for ``"vector-tool"`` derivations.
+            parameter_bindings: Mapping from parameter key (or ``nodeId.param``) to
+                ``appParameters`` id.
+            sql: DuckDB SQL template (supporting ``{{param_id}}``) for ``"sql-query"``.
+            engine: SQL engine (``"duckdb"``).
+            upstream_layer_ids: Explicit upstream layer ids/names for ``"sql-query"``.
+            parameter_ids: Explicit ``appParameters`` ids for ``"sql-query"``.
+            model_id: Saved model id/name for ``"model-graph"`` derivations.
+            output_node_id: Target output node id or name for ``"model-graph"``.
+            auto_update: Whether upstream/parameter changes trigger recompute.
+
+        Returns:
+            Project summary including the stored ``derivation`` (or null if cleared).
+        """
+        with edit(path) as (file, project):
+            derivation = authoring.set_layer_derivation(
+                project,
+                layer,
+                kind,
+                tool_id=tool_id,
+                parameters=parameters,
+                parameter_bindings=parameter_bindings,
+                sql=sql,
+                engine=engine,
+                upstream_layer_ids=upstream_layer_ids,
+                parameter_ids=parameter_ids,
+                model_id=model_id,
+                output_node_id=output_node_id,
+                auto_update=auto_update,
+            )
+        return _summarize(file, project, derivation=derivation)
 
     register_preview_tools(
         server.resource,

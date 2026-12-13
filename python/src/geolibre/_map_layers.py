@@ -278,6 +278,156 @@ class _MapLayersMixin:
             lambda project: _authoring.set_floor_picker(project, handle.id, field, level, mode=mode)
         )
 
+    def list_quick_filters(self, layer: str | Layer) -> list[dict[str, Any]]:
+        """Return the ``quickFilters`` controls configured on a layer."""
+        handle = self._resolve_layer(layer)
+        return _authoring.quick_filter_summary(self.project, handle.id)
+
+    def add_quick_filter(
+        self,
+        layer: str | Layer,
+        field: str,
+        kind: str,
+        *,
+        filter_id: str | None = None,
+        enabled: bool | None = None,
+        values: list[Any] | None = None,
+        include_blank: bool | None = None,
+        min_value: float | None = None,
+        max_value: float | None = None,
+        start: str | None = None,
+        end: str | None = None,
+        date_kind: str | None = None,
+        operator: str | None = None,
+        text: str | None = None,
+        overwrite: bool = False,
+    ) -> dict[str, Any]:
+        """Add (or replace, with ``overwrite=True``) a ``quickFilters`` control on a layer."""
+        handle = self._resolve_layer(layer)
+        result: dict[str, Any] = {}
+        self._update_project(
+            lambda project: result.update(
+                _authoring.add_quick_filter(
+                    project,
+                    handle.id,
+                    field,
+                    kind,
+                    filter_id=filter_id,
+                    enabled=enabled,
+                    values=values,
+                    include_blank=include_blank,
+                    min_value=min_value,
+                    max_value=max_value,
+                    start=start,
+                    end=end,
+                    date_kind=date_kind,
+                    operator=operator,
+                    text=text,
+                    overwrite=overwrite,
+                )
+            )
+        )
+        return result
+
+    def set_quick_filters(
+        self, layer: str | Layer, filters: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        """Replace a layer's ``quickFilters`` list (empty list clears all controls)."""
+        handle = self._resolve_layer(layer)
+        result: list[dict[str, Any]] = []
+        self._update_project(
+            lambda project: result.extend(_authoring.set_quick_filters(project, handle.id, filters))
+        )
+        return result
+
+    def remove_quick_filter(
+        self, layer: str | Layer, filter_ref: str | int
+    ) -> list[dict[str, Any]]:
+        """Remove one quick filter from a layer by id, unique field name, or index."""
+        handle = self._resolve_layer(layer)
+        result: list[dict[str, Any]] = []
+        self._update_project(
+            lambda project: result.extend(
+                _authoring.remove_quick_filter(project, handle.id, filter_ref)
+            )
+        )
+        return result
+
+    def set_layer_derivation(
+        self,
+        layer: str | Layer,
+        kind: str | None = None,
+        *,
+        tool_id: str | None = None,
+        parameters: dict[str, Any] | None = None,
+        parameter_bindings: dict[str, str] | None = None,
+        sql: str | None = None,
+        engine: str = "duckdb",
+        upstream_layer_ids: list[str] | None = None,
+        parameter_ids: list[str] | None = None,
+        model_id: str | None = None,
+        output_node_id: str | None = None,
+        auto_update: bool = True,
+    ) -> dict[str, Any] | None:
+        """Attach, update, or clear a reactive ``derivation`` spec on a layer."""
+        handle = self._resolve_layer(layer)
+        holder: list[dict[str, Any] | None] = [None]
+        self._update_project(
+            lambda project: holder.__setitem__(
+                0,
+                _authoring.set_layer_derivation(
+                    project,
+                    handle.id,
+                    kind,
+                    tool_id=tool_id,
+                    parameters=parameters,
+                    parameter_bindings=parameter_bindings,
+                    sql=sql,
+                    engine=engine,
+                    upstream_layer_ids=upstream_layer_ids,
+                    parameter_ids=parameter_ids,
+                    model_id=model_id,
+                    output_node_id=output_node_id,
+                    auto_update=auto_update,
+                ),
+            )
+        )
+        return holder[0]
+
+    def classify_bivariate_layer(
+        self,
+        layer: str | Layer,
+        x_field: str,
+        y_field: str,
+        *,
+        grid_size: int = 3,
+        method: str = "quantile",
+        palette: str = "stevens-pink-blue",
+        x_label: str | None = None,
+        y_label: str | None = None,
+        missing_color: str = "#cbd5e1",
+    ) -> dict[str, Any]:
+        """Symbolize an inlined GeoJSON layer as a 3x3 or 4x4 bivariate choropleth."""
+        handle = self._resolve_layer(layer)
+        result: dict[str, Any] = {}
+        self._update_project(
+            lambda project: result.update(
+                _authoring.classify_bivariate_layer(
+                    project,
+                    handle.id,
+                    x_field,
+                    y_field,
+                    grid_size=grid_size,
+                    method=method,
+                    palette=palette,
+                    x_label=x_label,
+                    y_label=y_label,
+                    missing_color=missing_color,
+                )
+            )
+        )
+        return result
+
     def set_labels(
         self,
         layer: str | Layer,

@@ -1,11 +1,16 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  DEFAULT_LAYER_STYLE,
   buildOdFlowArcs,
   classifyBivariateFeatures,
   compileSymbolStack,
   computeValueByAlpha,
+  createEmptyProject,
+  parseProject,
   renderBivariateLegendSvg,
+  serializeProject,
+  vectorColorExpression,
 } from "@geolibre/core";
 
 describe("bivariate-cartography", () => {
@@ -90,5 +95,65 @@ describe("bivariate-cartography", () => {
       Number(arcs.features[1].properties?.strokeWidth) >
         Number(arcs.features[0].properties?.strokeWidth),
     );
+  });
+
+  it("round-trips bivariate vectorStyleExpression, quickFilters, and layer.derivation through parseProject", () => {
+    const features = [
+      { type: "Feature" as const, geometry: null, properties: { income: 10, edu: 10 } },
+      { type: "Feature" as const, geometry: null, properties: { income: 90, edu: 90 } },
+    ];
+    const biv = classifyBivariateFeatures(features, {
+      xField: "income",
+      yField: "edu",
+      gridSize: 3,
+      method: "equal-interval",
+      palette: "stevens-pink-blue",
+    });
+
+    const project = createEmptyProject("Interactive Parity");
+    project.layers = [
+      {
+        id: "counties",
+        name: "Counties",
+        type: "geojson",
+        source: { type: "geojson" },
+        visible: true,
+        opacity: 1,
+        style: {
+          ...DEFAULT_LAYER_STYLE,
+          vectorStyleMode: "expression",
+          vectorStyleExpression: JSON.stringify(biv.colorExpression),
+        },
+        metadata: {
+          bivariateStyle: {
+            xField: "income",
+            yField: "edu",
+            gridSize: 3,
+            method: "equal-interval",
+            palette: "stevens-pink-blue",
+            xBreaks: biv.xBreaks,
+            yBreaks: biv.yBreaks,
+            matrix: biv.matrix,
+          },
+        },
+        quickFilters: [
+          { id: "qf-income", field: "income", kind: "range", min: 20, max: 100 },
+        ],
+        derivation: {
+          kind: "sql-query",
+          engine: "duckdb",
+          sql: "SELECT * FROM counties WHERE income >= {{min_income}}",
+          upstreamLayerIds: ["counties"],
+          parameterIds: ["min_income"],
+          autoUpdate: true,
+        },
+      },
+    ];
+
+    const parsed = parseProject(serializeProject(project));
+    const layer = parsed.layers[0];
+    assert.deepEqual(layer.quickFilters, project.layers[0].quickFilters);
+    assert.deepEqual(layer.derivation, project.layers[0].derivation);
+    assert.deepEqual(vectorColorExpression(layer.style, "#000000"), biv.colorExpression);
   });
 });

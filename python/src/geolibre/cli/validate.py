@@ -10,6 +10,9 @@ from pathlib import Path
 from typing import Any
 
 from ..authoring import MAX_PROJECT_BYTES
+from ..project import LAYER_TYPES
+
+_KNOWN_LAYER_TYPES = frozenset(LAYER_TYPES)
 
 _VECTOR_TOOL_LAYER_PARAM_KEYS = frozenset(
     {
@@ -468,6 +471,15 @@ def validate_project(
             errors.append(
                 ValidationIssue(
                     "error", "missing_layer_type", f"Layer '{layer_id}' lacks a type.", layer_id
+                )
+            )
+        elif layer_type not in _KNOWN_LAYER_TYPES:
+            errors.append(
+                ValidationIssue(
+                    "error",
+                    "unknown_layer_type",
+                    f"Layer '{layer_id}' has unsupported layer type '{layer_type}'.",
+                    layer_id,
                 )
             )
 

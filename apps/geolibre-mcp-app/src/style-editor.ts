@@ -1,4 +1,9 @@
-import { DEFAULT_LAYER_STYLE, styleValue, type GeoLibreLayer } from "@geolibre/core";
+import {
+  DEFAULT_LAYER_STYLE,
+  PREVIEW_VECTOR_STYLE_TYPES,
+  styleValue,
+  type GeoLibreLayer,
+} from "@geolibre/core";
 import { previewI18n } from "./preview-i18n";
 import type { PreviewRenderKind } from "./unsupported-content";
 
@@ -29,14 +34,7 @@ const RASTER_ONLY_TYPES = new Set<GeoLibreLayer["type"]>([
   "image",
 ]);
 
-const VECTOR_STYLE_TYPES = new Set<GeoLibreLayer["type"]>([
-  "geojson",
-  "streaming",
-  "vector-tiles",
-  "flatgeobuf",
-  "geoparquet",
-  "duckdb-query",
-]);
+const VECTOR_STYLE_TYPES = new Set<GeoLibreLayer["type"]>(PREVIEW_VECTOR_STYLE_TYPES);
 
 function isRasterPMTilesLayer(layer: GeoLibreLayer): boolean {
   const source = layer.source as Record<string, unknown> | undefined;

@@ -1120,6 +1120,68 @@ def classify_layer(
     return fragment
 
 
+def classify_bivariate_layer(
+    project: dict[str, Any],
+    ref: str,
+    x_field: str,
+    y_field: str,
+    *,
+    grid_size: int = 3,
+    method: str = "quantile",
+    palette: str = "stevens-pink-blue",
+    x_label: str | None = None,
+    y_label: str | None = None,
+    missing_color: str = "#cbd5e1",
+) -> dict[str, Any]:
+    """Symbolize an inlined GeoJSON layer as a 3x3 or 4x4 bivariate choropleth.
+
+    Computes axis breaks and a MapLibre ``case`` expression matching
+    ``classifyBivariateFeatures`` in ``@geolibre/core``, applies the expression
+    via ``vectorStyleMode="expression"``, and stores the structured bivariate
+    specification under ``layer["metadata"]["bivariateStyle"]``.
+
+    Args:
+        project: The project dict (mutated in place).
+        ref: A layer id or display name.
+        x_field: Numeric feature property for the horizontal (X) axis.
+        y_field: Numeric feature property for the vertical (Y) axis.
+        grid_size: ``3`` (3x3) or ``4`` (4x4).
+        method: ``"quantile"`` or ``"equal-interval"``.
+        palette: Curated 3x3 palette id (``"stevens-pink-blue"``,
+            ``"joshua-purple-teal"``, ``"brown-blue"``, ``"viridian-gold"``).
+        x_label: Optional display label for the X axis legend.
+        y_label: Optional display label for the Y axis legend.
+        missing_color: Hex color for features with missing/non-numeric values.
+
+    Returns:
+        Dict containing ``style``, ``bivariate`` metadata, and ``colorExpression``.
+    """
+    layer = find_layer(project, ref)
+    features = _layer_features(layer)
+    if features is None:
+        raise ValueError(
+            f"Layer {layer.get('name', ref)!r} has no inline GeoJSON features to classify"
+        )
+    built = _project.build_bivariate_style(
+        features,
+        x_field,
+        y_field,
+        grid_size=grid_size,
+        method=method,
+        palette=palette,
+        x_label=x_label,
+        y_label=y_label,
+        missing_color=missing_color,
+    )
+    apply_style(project, str(layer["id"]), built["style"])
+    metadata = layer.get("metadata")
+    if not isinstance(metadata, dict):
+        metadata = {}
+        layer["metadata"] = metadata
+    metadata["bivariateStyle"] = copy.deepcopy(built["bivariate"])
+    return built
+
+
 # -- camera and basemap -------------------------------------------------------
 
 
@@ -3374,6 +3436,255 @@ def remove_app_parameter(project: dict[str, Any], param_id: str) -> list[dict[st
     else:
         project.pop("appParameters", None)
     return app_parameter_summary(project)
+
+
+# -- quickFilters & layer.derivation ------------------------------------------
+
+_VECTOR_TOOL_LAYER_PARAM_KEYS = frozenset(
+    {
+        "layer",
+        "layers",
+        "overlay",
+        "routes",
+        "network",
+        "turnTable",
+        "stops",
+        "incidents",
+        "facilities",
+        "origins",
+        "destinations",
+    }
+)
+
+
+def _resolve_optional_layer_id(project: dict[str, Any], ref: str) -> str:
+    """Resolve *ref* by exact layer id first, then unique layer name, else preserve *ref*."""
+    layers = [layer for layer in layers_of(project) if isinstance(layer, dict)]
+    for layer in layers:
+        if layer.get("id") == ref:
+            return ref
+    by_name = [layer for layer in layers if layer.get("name") == ref]
+    if len(by_name) == 1 and isinstance(by_name[0].get("id"), str):
+        return by_name[0]["id"]
+    if len(by_name) > 1:
+        raise ValueError(f"several layers are named {ref!r}; pass the layer id instead")
+    return ref
+
+
+def _resolve_optional_model_id(project: dict[str, Any], ref: str) -> str:
+    """Resolve *ref* by exact model id first, then unique model name, else preserve *ref*."""
+    models: list[dict[str, Any]] = []
+    for key in ("models", "processingModels"):
+        raw = project.get(key)
+        if isinstance(raw, list):
+            models.extend(m for m in raw if isinstance(m, dict))
+    for model in models:
+        if model.get("id") == ref:
+            return ref
+    by_name = [m for m in models if m.get("name") == ref]
+    if len(by_name) == 1 and isinstance(by_name[0].get("id"), str):
+        return by_name[0]["id"]
+    if len(by_name) > 1:
+        raise ValueError(f"several models are named {ref!r}; pass the model id instead")
+    return ref
+
+
+def quick_filter_summary(project: dict[str, Any], ref: str) -> list[dict[str, Any]]:
+    """Return a detached list of ``quickFilters`` configured on one layer."""
+    layer = find_layer(project, ref)
+    return [
+        copy.deepcopy(entry) for entry in layer.get("quickFilters") or [] if isinstance(entry, dict)
+    ]
+
+
+def add_quick_filter(
+    project: dict[str, Any],
+    ref: str,
+    field: str,
+    kind: str,
+    *,
+    filter_id: str | None = None,
+    enabled: bool | None = None,
+    values: list[Any] | None = None,
+    include_blank: bool | None = None,
+    min_value: float | None = None,
+    max_value: float | None = None,
+    start: str | None = None,
+    end: str | None = None,
+    date_kind: str | None = None,
+    operator: str | None = None,
+    text: str | None = None,
+    overwrite: bool = False,
+) -> dict[str, Any]:
+    """Add (or replace, with ``overwrite=True``) a ``quickFilters`` control on a layer."""
+    layer = find_layer(project, ref)
+    qf = _project.quick_filter(
+        field,
+        kind,
+        filter_id=filter_id,
+        enabled=enabled,
+        values=values,
+        include_blank=include_blank,
+        min_value=min_value,
+        max_value=max_value,
+        start=start,
+        end=end,
+        date_kind=date_kind,
+        operator=operator,
+        text=text,
+    )
+    filters = layer.get("quickFilters")
+    if not isinstance(filters, list):
+        filters = []
+        layer["quickFilters"] = filters
+
+    existing_idx = next(
+        (
+            idx
+            for idx, entry in enumerate(filters)
+            if isinstance(entry, dict) and entry.get("id") == qf["id"]
+        ),
+        None,
+    )
+    if existing_idx is not None:
+        if not overwrite:
+            raise ValueError(
+                f"a quick filter with id {qf['id']!r} already exists on layer "
+                f"{layer.get('name', ref)!r}; pass overwrite=True to replace it"
+            )
+        filters[existing_idx] = qf
+    else:
+        filters.append(qf)
+    return copy.deepcopy(qf)
+
+
+def set_quick_filters(
+    project: dict[str, Any], ref: str, filters: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Replace a layer's ``quickFilters`` list with validated controls.
+
+    Passing an empty list clears ``quickFilters`` from the layer.
+    """
+    layer = find_layer(project, ref)
+    if not isinstance(filters, (list, tuple)):
+        raise ValueError("filters must be a list of quick filter objects")
+    normalized: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for spec in filters:
+        qf = _project.coerce_quick_filter(spec)
+        if qf["id"] in seen_ids:
+            raise ValueError(f"duplicate quick filter id: {qf['id']!r}")
+        seen_ids.add(qf["id"])
+        normalized.append(qf)
+    if normalized:
+        layer["quickFilters"] = normalized
+    else:
+        layer.pop("quickFilters", None)
+    return quick_filter_summary(project, str(layer["id"]))
+
+
+def remove_quick_filter(
+    project: dict[str, Any], ref: str, filter_ref: str | int
+) -> list[dict[str, Any]]:
+    """Remove a layer's quick filter by id, unique field name, or 0-based index."""
+    layer = find_layer(project, ref)
+    filters = [entry for entry in layer.get("quickFilters") or [] if isinstance(entry, dict)]
+    if isinstance(filter_ref, int) and not isinstance(filter_ref, bool):
+        if not 0 <= filter_ref < len(filters):
+            raise ValueError(f"quick filter index {filter_ref} is out of range")
+        target = filters[filter_ref]
+    else:
+        text = str(filter_ref)
+        matches = [entry for entry in filters if entry.get("id") == text] or [
+            entry for entry in filters if entry.get("field") == text
+        ]
+        if not matches:
+            raise ValueError(f"no quick filter matches {text!r}")
+        if len(matches) > 1:
+            raise ValueError(f"several quick filters target field {text!r}; use the id")
+        target = matches[0]
+    remaining = [entry for entry in layer.get("quickFilters") or [] if entry is not target]
+    if remaining:
+        layer["quickFilters"] = remaining
+    else:
+        layer.pop("quickFilters", None)
+    return quick_filter_summary(project, str(layer["id"]))
+
+
+def set_layer_derivation(
+    project: dict[str, Any],
+    ref: str,
+    kind: str | None = None,
+    *,
+    tool_id: str | None = None,
+    parameters: dict[str, Any] | None = None,
+    parameter_bindings: dict[str, str] | None = None,
+    sql: str | None = None,
+    engine: str = "duckdb",
+    upstream_layer_ids: list[str] | None = None,
+    parameter_ids: list[str] | None = None,
+    model_id: str | None = None,
+    output_node_id: str | None = None,
+    auto_update: bool = True,
+) -> dict[str, Any] | None:
+    """Attach, update, or clear a reactive ``derivation`` spec on one layer.
+
+    Passing ``kind=None`` clears ``layer["derivation"]`` and returns ``None``.
+    For ``"vector-tool"``, layer-valued keys in ``parameters`` (``layer``,
+    ``layers``, ``overlay``, etc.) resolve unique layer display names to layer
+    ids (exact ids take precedence). For ``"sql-query"``, ``upstream_layer_ids``
+    resolve the same way. For ``"model-graph"``, ``model_id`` resolves exact
+    model ids first and unique model names second.
+    """
+    layer = find_layer(project, ref)
+    if kind is None:
+        layer.pop("derivation", None)
+        return None
+
+    resolved_parameters = copy.deepcopy(parameters) if isinstance(parameters, dict) else parameters
+    if kind == "vector-tool" and isinstance(resolved_parameters, dict):
+        for key in list(resolved_parameters):
+            if key not in _VECTOR_TOOL_LAYER_PARAM_KEYS:
+                continue
+            val = resolved_parameters[key]
+            if isinstance(val, str) and val.strip() and not val.startswith("$param:"):
+                resolved_parameters[key] = _resolve_optional_layer_id(project, val.strip())
+            elif isinstance(val, list):
+                resolved_parameters[key] = [
+                    _resolve_optional_layer_id(project, item.strip())
+                    if isinstance(item, str) and item.strip() and not item.startswith("$param:")
+                    else item
+                    for item in val
+                ]
+
+    resolved_upstreams = upstream_layer_ids
+    if kind == "sql-query" and isinstance(upstream_layer_ids, (list, tuple)):
+        resolved_upstreams = [
+            _resolve_optional_layer_id(project, uid.strip())
+            if isinstance(uid, str) and uid.strip()
+            else uid
+            for uid in upstream_layer_ids
+        ]
+
+    resolved_model_id = model_id
+    if kind == "model-graph" and isinstance(model_id, str) and model_id.strip():
+        resolved_model_id = _resolve_optional_model_id(project, model_id.strip())
+
+    spec = _project.layer_derivation(
+        kind,
+        tool_id=tool_id,
+        parameters=resolved_parameters,
+        parameter_bindings=parameter_bindings,
+        sql=sql,
+        engine=engine,
+        upstream_layer_ids=resolved_upstreams,
+        parameter_ids=parameter_ids,
+        model_id=resolved_model_id,
+        output_node_id=output_node_id,
+        auto_update=auto_update,
+    )
+    layer["derivation"] = spec
+    return _project._redact_config(spec)
 
 
 # Shared geometry and local-vector helpers

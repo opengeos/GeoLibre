@@ -589,6 +589,10 @@ def test_project_constants_json_in_sync_with_core():
     )
     data = json.loads(core_json)
     assert project.PROJECT_VERSION == data["PROJECT_VERSION"]
+    assert list(project.LAYER_TYPES) == data["LAYER_TYPES"]
+    assert _ts_union("LayerType") == set(project.LAYER_TYPES)
+    assert project.PREVIEW_VECTOR_STYLE_TYPES == frozenset(data["PREVIEW_VECTOR_STYLE_TYPES"])
+    assert project.PREVIEW_VECTOR_STYLE_TYPES.issubset(set(project.LAYER_TYPES))
     assert project.DEFAULT_LAYER_STYLE == data["DEFAULT_LAYER_STYLE"]
     assert project.DEFAULT_LABEL_STYLE == data["DEFAULT_LAYER_STYLE"]["labels"]
     assert project.DEFAULT_PROJECT_PREFERENCES == data["DEFAULT_PROJECT_PREFERENCES"]
@@ -596,6 +600,28 @@ def test_project_constants_json_in_sync_with_core():
     assert project.PLUGIN_STATE_IDS == frozenset(data["PLUGIN_STATE_IDS"])
     assert "maplibre-gl-geolens" in project.PLUGIN_STATE_IDS
     assert list(project.VECTOR_COLOR_RAMPS) == data["VECTOR_COLOR_RAMPS"]
+
+
+def test_credential_redaction_shared_test_vectors():
+    """Python credential redaction matches every shared TS/Python test vector."""
+    from geolibre.project.credentials import _redact_config, redact_credentials, redact_url
+
+    py_fixture = Path(__file__).parent / "fixtures" / "credential-redaction-vectors.json"
+    py_raw = py_fixture.read_text(encoding="utf-8")
+    core_fixture = REPO / "tests" / "fixtures" / "credential-redaction-vectors.json"
+    if core_fixture.is_file():
+        assert py_raw == core_fixture.read_text(encoding="utf-8"), (
+            "Run `node scripts/sync-project-constants.mjs` to sync "
+            "credential-redaction-vectors.json"
+        )
+
+    vectors = json.loads(py_raw)
+    for vec in vectors["urlVectors"]:
+        assert redact_url(vec["input"]) == vec["expected"], f"urlVector: {vec['name']}"
+    for vec in vectors["configVectors"]:
+        assert _redact_config(vec["input"]) == vec["expected"], f"configVector: {vec['name']}"
+    for vec in vectors["projectVectors"]:
+        assert redact_credentials(vec["input"]) == vec["expected"], f"projectVector: {vec['name']}"
 
 
 @needs_repo

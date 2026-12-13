@@ -72,6 +72,28 @@ from .fetch import (
     _PublicOnlyRedirectHandler,
     load_featurecollection,
 )
+from .interactive import (
+    _ISO_DAY_RE,
+    BIVARIATE_GRID_SIZES,
+    BIVARIATE_METHODS,
+    BIVARIATE_PALETTE_4X4,
+    BIVARIATE_PALETTE_IDS,
+    BIVARIATE_PALETTES_3X3,
+    LAYER_DERIVATION_KINDS,
+    QUICK_FILTER_DATE_KINDS,
+    QUICK_FILTER_KINDS,
+    QUICK_FILTER_TEXT_OPERATORS,
+    _compute_bivariate_breaks,
+    _finite_bound,
+    _normalize_string_list,
+    _normalize_string_mapping,
+    _to_strict_finite,
+    _validate_iso_day,
+    build_bivariate_style,
+    coerce_quick_filter,
+    layer_derivation,
+    quick_filter,
+)
 from .layers import (
     DEFAULT_LAYER_STYLE,
     _assert_no_url_userinfo,
@@ -291,6 +313,16 @@ from .styles import (
 )
 
 PROJECT_VERSION: str = _PROJECT_CONSTANTS["PROJECT_VERSION"]
+
+#: Canonical GeoLibre layer types, loaded from ``project-constants.json``
+#: (synced with ``packages/core/src/project-constants.json``).
+LAYER_TYPES: tuple[str, ...] = tuple(_PROJECT_CONSTANTS["LAYER_TYPES"])
+
+#: Layer types that support vector styling in MCP preview surfaces, loaded
+#: from ``project-constants.json`` (shared with ``@geolibre/core``).
+PREVIEW_VECTOR_STYLE_TYPES: frozenset[str] = frozenset(
+    _PROJECT_CONSTANTS["PREVIEW_VECTOR_STYLE_TYPES"]
+)
 
 
 # Loaded from project-constants.json (synced with packages/core/src/project-constants.json).

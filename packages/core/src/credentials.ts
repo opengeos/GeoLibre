@@ -214,10 +214,13 @@ function decodeUrlParamName(name: string): string {
 
 function isCredentialParam(name: string): boolean {
   const lowered = decodeUrlParamName(name).toLowerCase();
+  const normalized = normalizeCredentialName(lowered);
   return (
-    URL_CREDENTIAL_PARAMS.has(normalizeCredentialName(lowered)) ||
+    URL_CREDENTIAL_PARAMS.has(normalized) ||
     lowered.startsWith("x-amz-") ||
-    lowered.startsWith("x-goog-")
+    lowered.startsWith("x-goog-") ||
+    normalized.startsWith("xamz") ||
+    normalized.startsWith("xgoog")
   );
 }
 
@@ -398,12 +401,47 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+const GEOJSON_DATA_KEYS = new Set([
+  "type",
+  "features",
+  "geometry",
+  "properties",
+  "id",
+  "bbox",
+  "crs",
+  "geometries",
+  "coordinates",
+]);
+
 function isGeoJsonPayload(value: Record<string, unknown>): boolean {
   return (
     value.type === "FeatureCollection" ||
     value.type === "Feature" ||
     value.type === "GeometryCollection"
   );
+}
+
+function redactGeoJsonPayload(
+  value: Record<string, unknown>,
+  path: string,
+  accumulator: RedactionAccumulator,
+  depth: number,
+): Record<string, unknown> {
+  const result: Record<string, unknown> = {};
+  for (const [key, nested] of Object.entries(value)) {
+    if (key === "__proto__") continue;
+    if (GEOJSON_DATA_KEYS.has(key)) {
+      result[key] = structuredClone(nested);
+      continue;
+    }
+    const nestedPath = path ? `${path}.${key}` : key;
+    if (isCredentialFieldName(key)) {
+      recordRedaction(accumulator, nestedPath, nested);
+      continue;
+    }
+    result[key] = redactConfigurationValue(nested, nestedPath, accumulator, depth + 1);
+  }
+  return result;
 }
 
 function redactConfigurationValue(
@@ -432,7 +470,9 @@ function redactConfigurationValue(
     );
   }
   if (!isPlainObject(value)) return value;
-  if (isGeoJsonPayload(value)) return structuredClone(value);
+  if (isGeoJsonPayload(value)) {
+    return redactGeoJsonPayload(value, path, accumulator, depth);
+  }
 
   const result: Record<string, unknown> = {};
   for (const [key, nested] of Object.entries(value)) {

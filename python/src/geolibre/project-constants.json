@@ -1,5 +1,36 @@
 {
   "PROJECT_VERSION": "0.2.0",
+  "LAYER_TYPES": [
+    "geojson",
+    "raster",
+    "wms",
+    "wmts",
+    "xyz",
+    "vector-tiles",
+    "arcgis",
+    "pmtiles",
+    "mbtiles",
+    "zarr",
+    "lidar",
+    "gaussian-splat",
+    "3d-tiles",
+    "cog",
+    "flatgeobuf",
+    "geoparquet",
+    "duckdb-query",
+    "deckgl-viz",
+    "video",
+    "image",
+    "streaming"
+  ],
+  "PREVIEW_VECTOR_STYLE_TYPES": [
+    "geojson",
+    "streaming",
+    "vector-tiles",
+    "flatgeobuf",
+    "geoparquet",
+    "duckdb-query"
+  ],
   "DEFAULT_LAYER_STYLE": {
     "minZoom": 0,
     "maxZoom": 24,
