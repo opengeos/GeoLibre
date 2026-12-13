@@ -14146,8 +14146,8 @@
     "searchOrPastePlaceholder": "Paste a COG, PMTiles, WMS, ArcGIS, STAC, or WebSocket URL, or search sources…",
     "openDetected": "Open source",
     "orOpenAs": "Or open as:",
-    "urlCopiedForPanel": "URL copied to clipboard for the Add Layer panel.",
-    "urlManualCopyForPanel": "Paste this URL into the opened Add Layer panel:",
+    "urlCopiedForPanel": "URL copied to clipboard for the panel or dialog that opened.",
+    "urlManualCopyForPanel": "Paste this URL into the panel or dialog that opened:",
     "noMatchingSources": "No matching data sources found.",
     "notice": {
       "arcgisToken": "The token in this URL isn't carried over. Enter it under Authentication in the Add ArcGIS layer dialog.",
