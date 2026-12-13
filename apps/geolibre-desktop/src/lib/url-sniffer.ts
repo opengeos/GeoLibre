@@ -88,10 +88,10 @@ export interface SniffedUrlMatch {
   readonly alternatives: readonly SniffedTargetKind[];
   /**
    * Something the user still needs to know, as a note shown under the URL
-   * (`addDataHub.notice.<key>`): a part of the pasted URL the hub left out, or
-   * a kind of file the target can't read from a URL.
+   * (`addDataHub.notice.<key>`), such as a part of the pasted URL the hub left
+   * out.
    */
-  readonly noticeKey?: "arcgisToken" | "netcdfClassic";
+  readonly noticeKey?: "arcgisToken";
 }
 
 const ALLOWED_PROTOCOLS = new Set(["http:", "https:", "ws:", "wss:"]);
@@ -534,29 +534,18 @@ export function sniffDataUrl(raw: string): SniffedUrlMatch | null {
       alternatives: ["splatting"],
     };
   }
-  // The NetCDF panel reads a URL only if the file is NetCDF-4, which is HDF5
-  // inside. `.nc4` names one by convention, but a `.nc` file can also be classic
-  // NetCDF-3, which the panel reads only from a local file, so that match is
-  // medium confidence and says so. A THREDDS server's WMS endpoint for a dataset
-  // ends in its file name too (`…/thredds/wms/…/sst.nc`), so both offer WMS,
-  // the guess such a URL got before.
-  if (hasExtension(pathname, [".nc4"])) {
+  // The NetCDF panel reads a URL to a NetCDF-4 file (`.nc4` by convention) or a
+  // `.nc` one, which may be either that or classic NetCDF-3. A THREDDS server's
+  // WMS endpoint for a dataset ends in its file name too
+  // (`…/thredds/wms/…/sst.nc`), so both offer WMS, the guess such a URL got
+  // before.
+  if (hasExtension(pathname, [".nc4", ".nc"])) {
     return {
       kind: "netcdf",
       confidence: "high",
       normalizedUrl: trimmed,
       reasonKey: "netcdf",
       alternatives: ["wms"],
-    };
-  }
-  if (hasExtension(pathname, [".nc"])) {
-    return {
-      kind: "netcdf",
-      confidence: "medium",
-      normalizedUrl: trimmed,
-      reasonKey: "netcdf",
-      alternatives: ["wms"],
-      noticeKey: "netcdfClassic",
     };
   }
   if (hasExtension(pathname, [".osm.pbf"])) {

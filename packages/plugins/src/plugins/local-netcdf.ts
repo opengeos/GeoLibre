@@ -16,6 +16,7 @@
 //   - classic NetCDF-3 (`CDF\x01`)   -> netcdfjs (pure JS)
 
 import type { NetCDFReader } from "netcdfjs";
+import { LocalizedError } from "../localized-error";
 import type { KerchunkRefs } from "./kerchunk-reference-store";
 
 // h5wasm's structural types, kept minimal so this module does not need the
@@ -1143,7 +1144,11 @@ class Netcdf3File implements LocalNetcdfFile {
     // already decoded whole), so the window is a pure crop-and-decimate of the
     // plane, applied here so both backends return the same shape.
     if (view.row === 0 && view.column === 0 && view.rows === ny && view.columns === nx) {
-      return decimatePlane(plane, view);
+      // A copy rather than the view itself, so the caller owns the buffer as it
+      // does an HDF5 read: the remote reader's worker transfers a grid's buffers
+      // to the page, and transferring this view's would detach the decoded
+      // variable cached above, leaving every later read of it empty.
+      return view.step === 1 ? plane.slice() : decimatePlane(plane, view);
     }
     const cropped = makeLike(plane, view.rows * view.columns);
     for (let y = 0; y < view.rows; y++) {
@@ -1231,11 +1236,28 @@ export async function openLocalNetcdf(buffer: ArrayBuffer): Promise<LocalNetcdfF
 }
 
 /**
- * Open a **remote** HDF5/NetCDF-4 file over HTTP without downloading it, reading
- * only the byte ranges the caller actually touches.
+ * How many leading bytes a remote file is first fetched for: enough to tell a
+ * classic NetCDF-3 file (`CDF` and its version byte) from anything else.
+ */
+const SIGNATURE_LENGTH = 4;
+
+/**
+ * The largest remote classic NetCDF-3 file {@link openRemoteNetcdf} downloads.
  *
- * Backed by emscripten's lazy filesystem, which faults in 1 MiB ranges on
- * demand. Two consequences the caller has to live with:
+ * netcdfjs reads a classic file from one buffer holding all of it, which stays
+ * in memory beside every variable decoded from it, and decodes each variable
+ * into a plain array first, at up to eight times its size on disk. A file much
+ * larger than this would exhaust the tab rather than open.
+ */
+const MAX_REMOTE_CLASSIC_BYTES = 256 * 1024 * 1024;
+
+/**
+ * Open a **remote** NetCDF/HDF file over HTTP, reading it in the way its first
+ * bytes call for (see {@link probeRemoteNetcdf}).
+ *
+ * An **HDF5/NetCDF-4** file is not downloaded: only the byte ranges the caller
+ * actually touches are read, through emscripten's lazy filesystem, which faults
+ * in 1 MiB ranges on demand. Two consequences the caller has to live with:
  *
  * - It uses **synchronous** `XMLHttpRequest`, which browsers forbid on the main
  *   thread, so this only runs inside a Web Worker. It throws a clear error
@@ -1249,16 +1271,23 @@ export async function openLocalNetcdf(buffer: ArrayBuffer): Promise<LocalNetcdfF
  *
  * The server must send `Accept-Ranges: bytes` and permit the origin via CORS;
  * without byte serving emscripten silently falls back to fetching everything, so
- * {@link assertByteServing} checks for it up front rather than letting a 1 GB
- * cube download itself one blocking chunk at a time.
+ * the probe checks for it up front rather than letting a 1 GB cube download
+ * itself one blocking chunk at a time.
+ *
+ * A **classic NetCDF-3** file has no partial reader, so it is downloaded whole,
+ * up to {@link MAX_REMOTE_CLASSIC_BYTES}, and opened exactly as a local file is.
+ * That needs only CORS: neither byte serving nor a worker.
  *
  * @param url The file's URL.
- * @param name A filesystem name for the mount, unique per open.
+ * @param name A filesystem name for an HDF5 mount, unique per open.
  * @returns An open {@link LocalNetcdfFile}, identical in behaviour to a local one.
- * @throws If called outside a worker, the server does not serve byte ranges, or
- *   the file is not readable as HDF5.
+ * @throws If the URL is unreachable, the file is HDF5 and is opened outside a
+ *   worker or from a server that does not serve byte ranges, the file is classic
+ *   and cannot be downloaded, or it is not readable as either format.
  */
 export async function openRemoteNetcdf(url: string, name?: string): Promise<LocalNetcdfFile> {
+  const probe = await probeRemoteNetcdf(url);
+  if (probe.format === "netcdf3") return Netcdf3File.open(probe.buffer);
   // `WorkerGlobalScope` is absent on the main thread, where the sync XHR below
   // would abort the whole WASM module rather than throw something catchable.
   if (typeof WorkerGlobalScope === "undefined") {
@@ -1266,18 +1295,31 @@ export async function openRemoteNetcdf(url: string, name?: string): Promise<Loca
       "Reading a NetCDF/HDF file over HTTP without downloading it needs a Web Worker (it uses synchronous range requests).",
     );
   }
-  await assertByteServing(url);
   return Hdf5NetcdfFile.openLazy(url, name ?? `geolibre-remote-${fileCounter++}.h5`);
 }
 
+/** How {@link openRemoteNetcdf} reads a remote file, as its first bytes decided. */
+export type RemoteNetcdfProbe =
+  /** A classic NetCDF-3 file, downloaded whole. */
+  | { format: "netcdf3"; buffer: ArrayBuffer }
+  /** Anything else, to be read in place as HDF5 from a server that serves byte ranges. */
+  | { format: "hdf5" };
+
 /**
- * Reject a URL whose server will not serve byte ranges, before anything mounts it.
+ * Fetch a remote file's first bytes and decide from them how to read it.
  *
- * The lazy filesystem has no way to report this: a server that ignores `Range`
- * answers with the whole entity, which emscripten accepts, so the "read only what
- * you look at" mount quietly becomes a full download — issued as blocking
- * synchronous requests, which for a 1 GB cube is an unresponsive worker with no
- * error and no progress. One 1-byte request up front turns that into a message.
+ * - A classic NetCDF-3 file is downloaded whole. When the server ignored the
+ *   range, the answer already is the whole file, so it is kept rather than
+ *   fetched again. A CDF-5 (`CDF\x05`) file is refused before it downloads,
+ *   since netcdfjs reads only CDF-1 and CDF-2.
+ * - Anything else goes to the HDF5 reader, as a local file with an unknown
+ *   signature does, and its server must serve byte ranges. The lazy filesystem
+ *   has no way to report that it doesn't: a server that ignores `Range` answers
+ *   with the whole entity, which emscripten accepts, so the "read only what you
+ *   look at" mount quietly becomes a full download — issued as blocking
+ *   synchronous requests, which for a 1 GB cube is an unresponsive worker with
+ *   no error and no progress. This small request up front turns that into a
+ *   message.
  *
  * The status is the check that matters: `206` cannot be faked by a server that
  * ignored the header, and unlike `Content-Range` it is readable cross-origin
@@ -1286,12 +1328,89 @@ export async function openRemoteNetcdf(url: string, name?: string): Promise<Loca
  * the response actually carries it.
  *
  * @param url The file's URL.
- * @throws If the URL is unreachable, errors, or answers a range request whole.
+ * @param maxClassicBytes The largest classic file to download.
+ * @returns A classic file's bytes, or that the file is to be read as HDF5.
+ * @throws If the URL is unreachable or answers an error status; if the file is
+ *   not classic and its server answers the range request whole or with another
+ *   range; or if the file is CDF-5, larger than `maxClassicBytes`, or its
+ *   download breaks off.
  */
-export async function assertByteServing(url: string): Promise<void> {
+export async function probeRemoteNetcdf(
+  url: string,
+  maxClassicBytes = MAX_REMOTE_CLASSIC_BYTES,
+): Promise<RemoteNetcdfProbe> {
+  const response = await fetchRemoteFile(url, {
+    headers: { Range: `bytes=0-${SIGNATURE_LENGTH - 1}` },
+  });
+  const reader = response.body?.getReader() ?? null;
+  const start = await readBodyStart(url, reader, SIGNATURE_LENGTH);
+  const signature = leadingBytes(start.chunks, SIGNATURE_LENGTH);
+
+  if (isNetcdf3Signature(signature)) {
+    if (signature[3] === 5) {
+      cancelBody(reader);
+      throw new LocalizedError(
+        "addData.netcdf.errors.cdf5Unsupported",
+        "{{url}} is a CDF-5 (64-bit data) NetCDF file, which GeoLibre cannot read. Convert it to NetCDF-4, for example with nccopy -k nc4.",
+        { url },
+      );
+    }
+    if (response.status !== 206) {
+      // The server ignored the range, so this answer is already the whole file.
+      return {
+        format: "netcdf3",
+        buffer: await downloadClassic(url, response, reader, start, maxClassicBytes),
+      };
+    }
+    cancelBody(reader);
+    const whole = await fetchRemoteFile(url);
+    const nothingRead: BodyStart = { chunks: [], length: 0, done: false };
+    return {
+      format: "netcdf3",
+      buffer: await downloadClassic(
+        url,
+        whole,
+        whole.body?.getReader() ?? null,
+        nothingRead,
+        maxClassicBytes,
+      ),
+    };
+  }
+
+  // A server that ignored the range is answering with the entire file; drop the
+  // rest of the body rather than let it stream.
+  cancelBody(reader);
+  if (response.status !== 206) {
+    throw new Error(
+      `${url} cannot be read in place: the server ignored a byte-range request (answered ${response.status}, not 206). Download the file and open it locally instead.`,
+    );
+  }
+  const contentRange = response.headers.get("content-range");
+  // The range starts at 0 and ends at most at the last byte asked for: sooner
+  // only for a file shorter than that.
+  const servedEnd = contentRange ? /^\s*bytes\s+0-(\d+)\//i.exec(contentRange)?.[1] : undefined;
+  if (contentRange && !(servedEnd !== undefined && Number(servedEnd) < SIGNATURE_LENGTH)) {
+    throw new Error(
+      `${url} cannot be read in place: the server answered a byte-range request with an unexpected range ("${contentRange}").`,
+    );
+  }
+  return { format: "hdf5" };
+}
+
+/**
+ * Fetch a remote file, turning a failed request or an error status into a
+ * message that names the URL.
+ *
+ * @param url The file's URL.
+ * @param init The request's options.
+ * @returns The response, with its body unread.
+ * @throws If the request fails (unreachable, or refused by CORS) or answers an
+ *   error status.
+ */
+async function fetchRemoteFile(url: string, init?: RequestInit): Promise<Response> {
   let response: Response;
   try {
-    response = await fetch(url, { headers: { Range: "bytes=0-0" } });
+    response = await fetch(url, init);
   } catch (err) {
     throw new Error(
       `Could not reach ${url}. The server must allow cross-origin requests. (${
@@ -1299,23 +1418,151 @@ export async function assertByteServing(url: string): Promise<void> {
       })`,
     );
   }
-  // A server that ignored the range is answering with the entire file; drop the
-  // body before it streams rather than after.
-  void response.body?.cancel().catch(() => {});
   if (!response.ok) {
+    void response.body?.cancel().catch(() => {});
     throw new Error(`The server answered ${response.status} ${response.statusText} for ${url}.`);
   }
-  if (response.status !== 206) {
-    throw new Error(
-      `${url} cannot be read in place: the server ignored a byte-range request (answered ${response.status}, not 206). Download the file and open it locally instead.`,
+  return response;
+}
+
+/** The start of a response body, read while the rest is still unread. */
+interface BodyStart {
+  /** The chunks read so far, in order. */
+  chunks: Uint8Array[];
+  /** Their total length in bytes. */
+  length: number;
+  /** Whether the body ended within them. */
+  done: boolean;
+}
+
+/**
+ * Read a body until at least `count` bytes are in hand, or it ends.
+ *
+ * @param url The file's URL, for the message if the read breaks off.
+ * @param reader The body's reader, or null for a response without a body.
+ * @param count How many bytes to read at least.
+ * @returns The chunks read, which may run past `count`.
+ * @throws If the body fails partway.
+ */
+async function readBodyStart(
+  url: string,
+  reader: ReadableStreamDefaultReader<Uint8Array> | null,
+  count: number,
+): Promise<BodyStart> {
+  const start: BodyStart = { chunks: [], length: 0, done: false };
+  while (!start.done && start.length < count) {
+    const chunk = await readBodyChunk(url, reader);
+    if (chunk) {
+      start.chunks.push(chunk);
+      start.length += chunk.byteLength;
+    } else {
+      start.done = true;
+    }
+  }
+  return start;
+}
+
+/**
+ * Read a classic file's whole body into one buffer, refusing one larger than
+ * `maxBytes`.
+ *
+ * `Content-Length`, which is readable cross-origin, refuses a declared oversize
+ * before anything more streams. Counting the bytes as they arrive catches a body
+ * that declares no length or understates it, as a compressed one does.
+ *
+ * @param url The file's URL, for the messages.
+ * @param response The response the body belongs to.
+ * @param reader The body's reader, or null for a response without a body.
+ * @param start The part of the body already read.
+ * @param maxBytes The largest file to accept.
+ * @returns The file's bytes.
+ * @throws If the file is too large, or the body fails partway.
+ */
+async function downloadClassic(
+  url: string,
+  response: Response,
+  reader: ReadableStreamDefaultReader<Uint8Array> | null,
+  start: BodyStart,
+  maxBytes: number,
+): Promise<ArrayBuffer> {
+  const declaredTooLarge = Number(response.headers.get("content-length")) > maxBytes;
+  const chunks = [...start.chunks];
+  let length = start.length;
+  let done = start.done;
+  while (!declaredTooLarge && !done && length <= maxBytes) {
+    const chunk = await readBodyChunk(url, reader);
+    if (chunk) {
+      chunks.push(chunk);
+      length += chunk.byteLength;
+    } else {
+      done = true;
+    }
+  }
+  if (declaredTooLarge || length > maxBytes) {
+    cancelBody(reader);
+    throw new LocalizedError(
+      "addData.netcdf.errors.classicTooLarge",
+      "{{url}} is a classic NetCDF-3 file larger than {{limit}}, and a classic file has to be downloaded whole to be read. A NetCDF-4 file is read by range request instead, so convert it, for example with nccopy -k nc4.",
+      { url, limit: `${Math.round(maxBytes / (1024 * 1024))} MB` },
     );
   }
-  const contentRange = response.headers.get("content-range");
-  if (contentRange && !/^\s*bytes\s+0-0\//i.test(contentRange)) {
-    throw new Error(
-      `${url} cannot be read in place: the server answered a byte-range request with an unexpected range ("${contentRange}").`,
+  const bytes = new Uint8Array(length);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes.buffer;
+}
+
+/**
+ * Read a body's next chunk.
+ *
+ * @param url The file's URL, for the message if the read breaks off.
+ * @param reader The body's reader, or null for a response without a body.
+ * @returns The chunk, or null once the body has ended.
+ * @throws If the body fails partway, as when the connection drops.
+ */
+async function readBodyChunk(
+  url: string,
+  reader: ReadableStreamDefaultReader<Uint8Array> | null,
+): Promise<Uint8Array | null> {
+  if (!reader) return null;
+  try {
+    const { done, value } = await reader.read();
+    return done ? null : value;
+  } catch (err) {
+    throw new LocalizedError(
+      "addData.netcdf.errors.readInterrupted",
+      "Reading {{url}} stopped partway through. ({{detail}})",
+      { url, detail: err instanceof Error ? err.message : String(err) },
     );
   }
+}
+
+/** Stop reading a body, so the rest of it is not downloaded. */
+function cancelBody(reader: ReadableStreamDefaultReader<Uint8Array> | null): void {
+  void reader?.cancel().catch(() => {});
+}
+
+/**
+ * The first `count` bytes across a body's chunks, or all of them when shorter.
+ *
+ * @param chunks The chunks, in order.
+ * @param count How many bytes to take.
+ * @returns A copy of the leading bytes.
+ */
+function leadingBytes(chunks: Uint8Array[], count: number): Uint8Array {
+  const total = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0);
+  const out = new Uint8Array(Math.min(count, total));
+  let offset = 0;
+  for (const chunk of chunks) {
+    if (offset >= out.length) break;
+    const part = chunk.subarray(0, out.length - offset);
+    out.set(part, offset);
+    offset += part.byteLength;
+  }
+  return out;
 }
 
 /** Whether the bytes start with the HDF5 signature. */

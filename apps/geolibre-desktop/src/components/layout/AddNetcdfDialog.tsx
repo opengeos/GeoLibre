@@ -174,8 +174,10 @@ interface AddNetcdfDialogProps {
  * Dialog for adding a NetCDF/HDF5 layer, from any of three sources:
  *
  * - a local HDF5/NetCDF-4 or NetCDF-3 file, decoded in-browser;
- * - a direct NetCDF/HDF **URL**, read in place by HTTP range request in a
- *   worker, so a cube far larger than the slice wanted is not downloaded whole;
+ * - a direct NetCDF/HDF **URL**, read in a worker: in place by HTTP range
+ *   request, so a cube far larger than the slice wanted is not downloaded
+ *   whole, or downloaded whole for a classic NetCDF-3 file, which has no
+ *   partial reader;
  * - a kerchunk reference URL, streamed by the shared Zarr control.
  *
  * The first two share one code path once opened (see {@link OpenDataset}): the

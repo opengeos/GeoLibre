@@ -22,6 +22,10 @@ import { setH5wasmUrl } from "./h5wasm-url";
  * legal to run. That also keeps the long latency-bound reads (a band plane of a
  * 1.1 GB cube is ~20 s of sequential range requests) off the UI thread.
  *
+ * A classic NetCDF-3 file is downloaded whole instead and could open anywhere,
+ * but it opens here too, so every URL has one reader and its decoding stays off
+ * the UI thread as well.
+ *
  * One file per worker: the caller creates a worker per remote dataset and
  * terminates it to release the mount.
  */

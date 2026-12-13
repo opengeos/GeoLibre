@@ -9,10 +9,11 @@ import type { NetcdfWorkerResponse } from "../workers/netcdf-remote.worker";
 import { h5wasmChunkUrl } from "./h5wasm-chunk-url";
 
 /**
- * A remote NetCDF/HDF file read over HTTP by range request, through a worker.
+ * A remote NetCDF/HDF file read over HTTP through a worker: by range request,
+ * or, for a classic NetCDF-3 file, downloaded whole.
  *
  * The same operations as the local reader, but asynchronous: every call is a
- * round trip to the worker that owns the mount. Reads are latency-bound (see
+ * round trip to the worker that holds the file. Reads are latency-bound (see
  * `openRemoteNetcdf`), so callers should show progress rather than assume these
  * return promptly.
  */
@@ -69,11 +70,12 @@ export function isNetcdfFileUrl(url: string): boolean {
 }
 
 /**
- * Open a remote NetCDF/HDF file for range-request reading.
+ * Open a remote NetCDF/HDF file in a worker.
  *
- * @param url - The file's URL. Its server must allow cross-origin range requests.
+ * @param url - The file's URL. Its server must allow cross-origin requests, and
+ *   range requests too unless the file is classic NetCDF-3.
  * @returns The open file; call {@link RemoteNetcdfFile.close} to release it.
- * @throws If the worker cannot open the URL as HDF5.
+ * @throws If the worker cannot open the URL as NetCDF/HDF.
  */
 export async function openRemoteNetcdfFile(url: string): Promise<RemoteNetcdfFile> {
   const worker = new Worker(new URL("../workers/netcdf-remote.worker.ts", import.meta.url), {

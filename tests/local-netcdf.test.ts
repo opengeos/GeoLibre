@@ -3,7 +3,6 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, it } from "node:test";
 import {
-  assertByteServing,
   buildInlineZarrRefs,
   buildInlineZarrStore,
   composeColormappedImage,
@@ -13,7 +12,9 @@ import {
   gridPixelAt,
   gridValueAt,
   openLocalNetcdf,
+  openRemoteNetcdf,
   percentileClim,
+  probeRemoteNetcdf,
   type InlineZarrGrid,
 } from "../packages/plugins/src/plugins/local-netcdf";
 import { KerchunkReferenceStore } from "../packages/plugins/src/plugins/kerchunk-reference-store";
@@ -736,6 +737,31 @@ describe("readGrid (NetCDF-3)", () => {
       file.close();
     }
   });
+
+  it("returns a grid whose buffers can be transferred without emptying the file", async () => {
+    // The remote reader's worker transfers a grid's buffers to the page. A grid
+    // sharing the decoded variable's buffer would take that along, and every
+    // later read of the variable would come back empty.
+    const file = await openLocalNetcdf(fixture("sample-nc3.nc"));
+    try {
+      const grid = file.readGrid("temp");
+      const buffers = [grid.values.buffer, grid.lat.buffer, grid.lon.buffer].filter(
+        (buffer): buffer is ArrayBuffer => buffer instanceof ArrayBuffer,
+      );
+      structuredClone(grid, { transfer: buffers });
+      assert.deepEqual(
+        Array.from(file.readGrid("temp", { time: 1 }).values),
+        [11, 12, 13, 14, 15, 16],
+      );
+      assert.deepEqual(
+        file.readProfile("temp", { axis: "time", row: 1, column: 2 }).values,
+        [6, 16],
+      );
+      assert.deepEqual(Array.from(file.readGrid("temp").lat), [10, 20]);
+    } finally {
+      file.close();
+    }
+  });
 });
 
 /**
@@ -976,92 +1002,261 @@ describe("readProfile (NetCDF-3)", () => {
   });
 });
 
-describe("assertByteServing", () => {
-  /**
-   * Swap in a stub `fetch` for one call.
-   *
-   * @param response - What the stubbed fetch resolves to, or a thrower.
-   * @param body - Receives the `RequestInit` the client sent.
-   */
-  async function withFetch(
-    response: Response | (() => never),
-    body: (sent: () => RequestInit | undefined) => Promise<void>,
-  ): Promise<void> {
-    const previous = globalThis.fetch;
-    let init: RequestInit | undefined;
-    globalThis.fetch = (async (_url: string, options?: RequestInit) => {
-      init = options;
-      if (typeof response === "function") response();
-      return response;
-    }) as typeof fetch;
-    try {
-      await body(() => init);
-    } finally {
-      globalThis.fetch = previous;
-    }
+const H5_URL = "https://example.com/scene.h5";
+const NC_URL = "https://example.com/sst.nc";
+/** The first bytes of an HDF5 file: `\x89HDF`. */
+const HDF5_HEAD = new Uint8Array([0x89, 0x48, 0x44, 0x46]);
+/** `sample-nc3.nc`, a classic CDF-1 file, as served over HTTP. */
+const CLASSIC = new Uint8Array(fixture("sample-nc3.nc"));
+
+/** A request the stubbed `fetch` received. */
+interface SentRequest {
+  url: string;
+  init: RequestInit | undefined;
+}
+
+/**
+ * Swap in a stub `fetch` that answers each request with the next of `answers`,
+ * for the length of `body`.
+ *
+ * @param answers - What each request resolves to, in order, or a thrower.
+ * @param body - Receives the requests sent so far.
+ */
+async function withFetch(
+  answers: Array<Response | (() => never)>,
+  body: (sent: SentRequest[]) => Promise<void>,
+): Promise<void> {
+  const previous = globalThis.fetch;
+  const sent: SentRequest[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    sent.push({ url: String(input), init });
+    const answer = answers[sent.length - 1];
+    if (answer === undefined) throw new Error(`unexpected request ${sent.length}`);
+    return typeof answer === "function" ? answer() : answer;
+  }) as typeof fetch;
+  try {
+    await body(sent);
+  } finally {
+    globalThis.fetch = previous;
   }
+}
 
-  /** A response carrying the given status and headers, with a drainable body. */
-  function reply(status: number, headers: Record<string, string> = {}): Response {
-    return new Response(status === 204 ? null : "x", { status, headers });
-  }
+/** A response carrying the given status, body and headers. */
+function reply(
+  status: number,
+  body: ConstructorParameters<typeof Response>[0] = null,
+  headers: Record<string, string> = {},
+): Response {
+  return new Response(body, { status, headers });
+}
 
-  it("asks for a single byte", async () => {
-    await withFetch(reply(206, { "content-range": "bytes 0-0/1048576" }), async (sent) => {
-      await assertByteServing("https://example.com/scene.h5");
-      assert.deepEqual(sent()?.headers, { Range: "bytes=0-0" });
-    });
+/** A body that delivers `chunks` one read at a time, then ends. */
+function chunked(chunks: Uint8Array[]): ReadableStream<Uint8Array> {
+  let next = 0;
+  return new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (next < chunks.length) controller.enqueue(chunks[next++]);
+      else controller.close();
+    },
   });
+}
 
-  it("rejects a server that ignored the range and answered whole", async () => {
-    // The failure this guards: emscripten accepts the full entity, so the mount
-    // silently becomes a blocking download of the entire file.
-    await withFetch(reply(200), async () => {
-      await assertByteServing("https://example.com/scene.h5").then(
-        () => assert.fail("expected a rejection"),
-        (error: Error) => assert.match(error.message, /ignored a byte-range request/i),
-      );
-    });
+/**
+ * A body that starts with `head` and never ends, as a huge file's would within
+ * a test, recording whether its reader cancelled it.
+ */
+function endless(head: Uint8Array): {
+  stream: ReadableStream<Uint8Array>;
+  cancelled: () => boolean;
+} {
+  let started = false;
+  let cancelled = false;
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      controller.enqueue(started ? new Uint8Array(64 * 1024) : head);
+      started = true;
+    },
+    cancel() {
+      cancelled = true;
+    },
   });
+  return { stream, cancelled: () => cancelled };
+}
 
-  it("accepts a 206 whose Content-Range CORS did not expose", async () => {
-    // A cross-origin response only exposes Content-Range when the server lists it
-    // in Access-Control-Expose-Headers; the status alone must be enough to pass.
-    await withFetch(reply(206), async () => {
-      await assertByteServing("https://example.com/scene.h5");
-    });
-  });
-
-  it("rejects a 206 that answered a different range than asked for", async () => {
-    await withFetch(reply(206, { "content-range": "bytes 500-999/1048576" }), async () => {
-      await assertByteServing("https://example.com/scene.h5").then(
-        () => assert.fail("expected a rejection"),
-        (error: Error) => assert.match(error.message, /unexpected range/i),
-      );
-    });
-  });
-
-  it("reports an error status rather than the range verdict", async () => {
-    await withFetch(reply(404), async () => {
-      await assertByteServing("https://example.com/missing.h5").then(
-        () => assert.fail("expected a rejection"),
-        (error: Error) => assert.match(error.message, /answered 404/),
-      );
+describe("probeRemoteNetcdf", () => {
+  it("reports an error status rather than reading the body", async () => {
+    await withFetch([reply(404, "not found")], async () => {
+      await assert.rejects(probeRemoteNetcdf("https://example.com/missing.h5"), /answered 404/);
     });
   });
 
   it("reports an unreachable URL as a CORS/network failure", async () => {
     await withFetch(
-      () => {
-        throw new TypeError("Failed to fetch");
-      },
+      [
+        () => {
+          throw new TypeError("Failed to fetch");
+        },
+      ],
       async () => {
-        await assertByteServing("https://example.com/scene.h5").then(
-          () => assert.fail("expected a rejection"),
-          (error: Error) => assert.match(error.message, /cross-origin requests/i),
-        );
+        await assert.rejects(probeRemoteNetcdf(H5_URL), /cross-origin requests/i);
       },
     );
+  });
+
+  describe("an HDF5/NetCDF-4 file", () => {
+    it("asks for the signature's four bytes, then leaves the rest to range reads", async () => {
+      await withFetch(
+        [reply(206, HDF5_HEAD, { "content-range": "bytes 0-3/1048576" })],
+        async (sent) => {
+          assert.deepEqual(await probeRemoteNetcdf(H5_URL), { format: "hdf5" });
+          assert.equal(sent.length, 1);
+          assert.deepEqual(sent[0].init?.headers, { Range: "bytes=0-3" });
+        },
+      );
+    });
+
+    it("rejects a server that ignored the range and answered whole", async () => {
+      // The failure this guards: emscripten accepts the full entity, so the mount
+      // silently becomes a blocking download of the entire file.
+      const body = endless(HDF5_HEAD);
+      await withFetch([reply(200, body.stream)], async () => {
+        await assert.rejects(probeRemoteNetcdf(H5_URL), /ignored a byte-range request/i);
+        assert.ok(body.cancelled(), "the rest of the file was left streaming");
+      });
+    });
+
+    it("accepts a 206 whose Content-Range CORS did not expose", async () => {
+      // A cross-origin response only exposes Content-Range when the server lists it
+      // in Access-Control-Expose-Headers; the status alone must be enough to pass.
+      await withFetch([reply(206, HDF5_HEAD)], async () => {
+        assert.deepEqual(await probeRemoteNetcdf(H5_URL), { format: "hdf5" });
+      });
+    });
+
+    it("rejects a 206 that answered a different range than asked for", async () => {
+      await withFetch(
+        [reply(206, HDF5_HEAD, { "content-range": "bytes 500-999/1048576" })],
+        async () => {
+          await assert.rejects(probeRemoteNetcdf(H5_URL), /unexpected range/i);
+        },
+      );
+    });
+  });
+
+  describe("a classic NetCDF-3 file", () => {
+    it("downloads it whole once the server answered the signature's range", async () => {
+      await withFetch(
+        [
+          reply(206, CLASSIC.slice(0, 4), { "content-range": `bytes 0-3/${CLASSIC.length}` }),
+          reply(200, CLASSIC.slice()),
+        ],
+        async (sent) => {
+          const probe = await probeRemoteNetcdf(NC_URL);
+          assert.ok(probe.format === "netcdf3", `read as ${probe.format}`);
+          assert.deepEqual(new Uint8Array(probe.buffer), CLASSIC);
+          assert.equal(sent.length, 2);
+          // The download is of the whole file, so it must not repeat the range.
+          assert.equal(sent[1].init?.headers, undefined);
+        },
+      );
+    });
+
+    it("keeps a whole answer to the signature's range rather than fetching again", async () => {
+      // A server that ignores Range sends the entire file, the signature included,
+      // here split across reads so it spans two of them.
+      await withFetch(
+        [reply(200, chunked([CLASSIC.slice(0, 2), CLASSIC.slice(2, 100), CLASSIC.slice(100)]))],
+        async (sent) => {
+          const probe = await probeRemoteNetcdf(NC_URL);
+          assert.ok(probe.format === "netcdf3", `read as ${probe.format}`);
+          assert.deepEqual(new Uint8Array(probe.buffer), CLASSIC);
+          assert.equal(sent.length, 1);
+        },
+      );
+    });
+
+    it("refuses a CDF-5 file before downloading it", async () => {
+      // netcdfjs reads only CDF-1 and CDF-2, so a CDF-5 file would download in
+      // full only to fail to open.
+      const body = endless(new Uint8Array([0x43, 0x44, 0x46, 0x05]));
+      await withFetch([reply(200, body.stream)], async (sent) => {
+        await assert.rejects(probeRemoteNetcdf(NC_URL), /CDF-5 \(64-bit data\)/);
+        assert.equal(sent.length, 1);
+        assert.ok(body.cancelled(), "the rest of the file was left streaming");
+      });
+    });
+
+    it("refuses a file whose declared length is over the limit", async () => {
+      // The body itself is short, so only the declared length can refuse it.
+      await withFetch(
+        [
+          reply(206, CLASSIC.slice(0, 4), { "content-range": "bytes 0-3/300000000" }),
+          reply(200, CLASSIC.slice(), { "content-length": "300000000" }),
+        ],
+        async () => {
+          await assert.rejects(probeRemoteNetcdf(NC_URL), /larger than 256 MB/);
+        },
+      );
+    });
+
+    it("stops a download that runs past the limit without declaring its length", async () => {
+      // A body may declare no length, or understate it as a compressed one does,
+      // so the bytes are counted as they arrive.
+      const body = endless(CLASSIC.slice(0, 4));
+      await withFetch([reply(200, body.stream)], async () => {
+        await assert.rejects(probeRemoteNetcdf(NC_URL, 1024 * 1024), /larger than 1 MB/);
+        assert.ok(body.cancelled(), "the download went on past the limit");
+      });
+    });
+
+    it("reports a download that breaks off partway", async () => {
+      let reads = 0;
+      const broken = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (reads++ === 0) controller.enqueue(CLASSIC.slice(0, 100));
+          else controller.error(new TypeError("terminated"));
+        },
+      });
+      await withFetch([reply(206, CLASSIC.slice(0, 4)), reply(200, broken)], async () => {
+        await assert.rejects(probeRemoteNetcdf(NC_URL), /stopped partway through\. \(terminated\)/);
+      });
+    });
+
+    it("reports an error status on the download", async () => {
+      await withFetch([reply(206, CLASSIC.slice(0, 4)), reply(403, "denied")], async () => {
+        await assert.rejects(probeRemoteNetcdf(NC_URL), /answered 403/);
+      });
+    });
+  });
+});
+
+describe("openRemoteNetcdf", () => {
+  it("opens a classic file from a URL as it opens a local copy", async () => {
+    await withFetch([reply(206, CLASSIC.slice(0, 4)), reply(200, CLASSIC.slice())], async () => {
+      const remote = await openRemoteNetcdf(NC_URL);
+      const local = await openLocalNetcdf(fixture("sample-nc3.nc"));
+      try {
+        assert.deepEqual(remote.listVariables(), local.listVariables());
+        const grid = remote.readGrid("temp", { time: 1 });
+        assert.deepEqual(Array.from(grid.values), [11, 12, 13, 14, 15, 16]);
+        assert.deepEqual(Array.from(grid.lat), [10, 20]);
+        assert.deepEqual(
+          remote.readProfile("temp", { axis: "time", row: 1, column: 2 }).values,
+          [6, 16],
+        );
+      } finally {
+        remote.close();
+        local.close();
+      }
+    });
+  });
+
+  it("still reads an HDF5 file only in a worker", async () => {
+    // Node has no WorkerGlobalScope, like a page's main thread, where the lazy
+    // mount's synchronous range requests would abort the WASM module.
+    await withFetch([reply(206, HDF5_HEAD)], async () => {
+      await assert.rejects(openRemoteNetcdf(H5_URL), /needs a Web Worker/);
+    });
   });
 });
 

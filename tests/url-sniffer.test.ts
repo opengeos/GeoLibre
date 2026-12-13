@@ -379,22 +379,23 @@ describe("url-sniffer", () => {
     assert.notEqual(sniffDataUrl("https://tiles.example.com/14/8185/5449.pbf")?.kind, "osm-pbf");
   });
 
-  it("labels .ply, .zip, .gpkg and .nc as suggested, since each can hold data its panel can't read", () => {
+  it("labels .ply, .zip and .gpkg as suggested, since each can hold data its panel can't read", () => {
     assert.equal(sniffDataUrl("https://data.example.com/scan.ply")?.confidence, "medium");
     assert.equal(sniffDataUrl("https://data.example.com/roads.zip")?.confidence, "medium");
     // A GeoPackage of raster tiles only has nothing for the vector panel.
     assert.equal(sniffDataUrl("https://data.example.com/roads.gpkg")?.confidence, "medium");
     assert.equal(sniffDataUrl("https://data.example.com/garden.splat")?.confidence, "high");
     assert.equal(sniffDataUrl("https://data.example.com/roads.geojson")?.confidence, "high");
-    // A `.nc` file can be classic NetCDF-3, which the NetCDF panel reads only
-    // from a local file, and the note says so. A `.nc4` file is NetCDF-4.
-    const nc = sniffDataUrl("https://data.example.com/sst.nc");
-    assert.equal(nc?.confidence, "medium");
-    assert.equal(nc?.noticeKey, "netcdfClassic");
-    const nc4 = sniffDataUrl("https://data.example.com/merra2.nc4");
-    assert.equal(nc4?.confidence, "high");
-    assert.equal(nc4?.noticeKey, undefined);
-    assert.ok(en.addDataHub.notice.netcdfClassic);
+  });
+
+  it("detects a .nc URL as surely as a .nc4 one, since the NetCDF panel reads either format by URL", () => {
+    // A `.nc` file may be classic NetCDF-3 rather than NetCDF-4; the panel
+    // downloads a classic file whole, so neither needs a note.
+    for (const url of ["https://data.example.com/sst.nc", "https://data.example.com/merra2.nc4"]) {
+      const match = sniffDataUrl(url);
+      assert.equal(match?.confidence, "high", url);
+      assert.equal(match?.noticeKey, undefined, url);
+    }
   });
 
   it("offers WMS for a NetCDF URL, since a THREDDS WMS endpoint ends in the file's name", () => {
