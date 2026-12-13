@@ -16,7 +16,7 @@ import {
   i3sVerticalOffset,
   isArcgisI3sSceneLayerUrl,
   isArcgisI3sTilesLayer,
-  loadI3sLoader,
+  __loadI3sLoaderForTests,
   persistI3sTilesetCenter,
   probeI3sLayerKind,
   ARCGIS_I3S_SOURCE_KIND,
@@ -148,9 +148,10 @@ describe("THREE_D_TILES_DECK_LOAD_OPTIONS", () => {
 describe("loaders.gl copies", () => {
   // The overlay draws through deck.gl's Tile3DLayer, which loads a scene with
   // the `load` and Tileset3D its own @deck.gl/geo-layers resolves, and the
-  // loader from `loadI3sLoader`, this package's own. The drift guards in this
-  // file import `load` and Tileset3D from the repo root, so this checks that
-  // those are still deck.gl's copies, not the ones this package nests.
+  // loader from `loadI3sLoader`, this package's own, which the tests get from
+  // `__loadI3sLoaderForTests`. The drift guards in this file import `load` and
+  // Tileset3D from the repo root, so this checks that those are still deck.gl's
+  // copies, not the ones this package nests.
   it("loads scenes with the loaders.gl copies deck.gl's Tile3DLayer uses", () => {
     const fromApp = createRequire(
       new URL("../apps/geolibre-desktop/src/lib/app-api.ts", import.meta.url),
@@ -520,7 +521,7 @@ describe("buildArcgisI3sTilesDeckLayer", () => {
       return Object.defineProperty(response, "url", { value: url });
     }) as typeof fetch;
     try {
-      const loader = (await loadI3sLoader()) as Parameters<typeof load>[1];
+      const loader = (await __loadI3sLoaderForTests()) as Parameters<typeof load>[1];
       const loadOptions = props?.loadOptions as Parameters<typeof load>[2];
       const tileset = (await load(props?.data as string, loader, loadOptions)) as {
         root: SceneTile;
