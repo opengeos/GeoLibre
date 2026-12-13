@@ -281,9 +281,52 @@ impl GpkgConnectionPool {
         let feature_count = pooled
             .cached_feature_count(conn, &layer.info.table_name)
             .map_err(GpkgFastPathError::Failed)?;
+        let bounds = match layer.info.bounds {
+            Some(b) => Some(b),
+            None if feature_count > 0 => {
+                // If `gpkg_contents` omitted the layer extent, derive bounds from
+                // the R-tree index in SQLite when present; otherwise fall back to
+                // DuckDB metadata under `native-duckdb` so non-empty layers do not
+                // lose computed bounds.
+                let rtree_bounds = layer.rtree_table.as_deref().and_then(|rtree| {
+                    let sql = format!(
+                        "SELECT MIN(minx), MIN(miny), MAX(maxx), MAX(maxy) FROM {}",
+                        quote_sqlite_ident(rtree)
+                    );
+                    conn.query_row(&sql, [], |row| {
+                        let min_x: Option<f64> = row.get(0)?;
+                        let min_y: Option<f64> = row.get(1)?;
+                        let max_x: Option<f64> = row.get(2)?;
+                        let max_y: Option<f64> = row.get(3)?;
+                        Ok(match (min_x, min_y, max_x, max_y) {
+                            (Some(w), Some(s), Some(e), Some(n))
+                                if w.is_finite()
+                                    && s.is_finite()
+                                    && e.is_finite()
+                                    && n.is_finite() =>
+                            {
+                                Some([w, s, e, n])
+                            }
+                            _ => None,
+                        })
+                    })
+                    .ok()
+                    .flatten()
+                });
+                #[cfg(feature = "native-duckdb")]
+                if rtree_bounds.is_none() {
+                    return Err(GpkgFastPathError::FallbackToDuckDb(format!(
+                        "GeoPackage layer \"{}\" has no gpkg_contents extent or R-tree bounds; computing bounds via DuckDB.",
+                        layer.info.table_name
+                    )));
+                }
+                rtree_bounds
+            }
+            None => None,
+        };
         Ok(NativeVectorTileMetadata {
             layer_name: layer.info.table_name,
-            bounds: layer.info.bounds,
+            bounds,
             feature_count,
             geometry_type: layer.info.geometry_type,
             fields: layer.prop_cols,
@@ -732,6 +775,8 @@ pub(super) fn build_gpkg_tile_sql(
         // Stream directly in R-tree traversal order without `ORDER BY` so SQLite
         // never builds a temp B-tree over all low-zoom matches before yielding
         // rows and stops as soon as `max_features` renderable features are hit.
+        // Trade-off: when a tile exceeds `max_features`, the returned subset
+        // follows R-tree scan order rather than sorted PK order.
         format!(
             "SELECT {} FROM {table_q} t \
              JOIN {rtree_q} r ON {pk_expr} = r.id \

@@ -38,6 +38,8 @@ import {
 import type { DataUrlLoadState } from "../../hooks/useDataUrlLoader";
 import { wikipediaLang } from "../../lib/knowledge";
 import { isMapClickModeActive } from "../../lib/map-click-modes";
+import { isTauri } from "../../lib/is-tauri";
+import { cancelLocalVectorTiles, hasNativeLocalVectorLayers } from "../../lib/native-local-engine";
 import { bindNetcdfProfileSamplesToProject } from "../../lib/netcdf-profile-store";
 import { useEmbedBridge } from "../../hooks/useEmbedBridge";
 import { useRasterIdentify } from "../../hooks/useRasterIdentify";
@@ -443,6 +445,24 @@ export function DesktopShell({
     setBasemapExtractOpen,
   });
   useMapControlLabels(mapControllerRef, mapReadyGeneration, t);
+
+  // Actively interrupt stale in-flight Rust `local-vector://` SQLite/DuckDB
+  // tile queries whenever the map viewport begins moving while any native
+  // local vector tile layer is loaded.
+  useEffect(() => {
+    if (!isTauri()) return;
+    const map = mapControllerRef.current?.getMap();
+    if (!map) return;
+    const onMoveStart = () => {
+      if (hasNativeLocalVectorLayers(useAppStore.getState().layers)) {
+        void cancelLocalVectorTiles().catch(() => {});
+      }
+    };
+    map.on("movestart", onMoveStart);
+    return () => {
+      map.off("movestart", onMoveStart);
+    };
+  }, [mapReadyGeneration]);
 
   const handleMapDiagnosticEvent = useMapDiagnosticEvents(t);
 

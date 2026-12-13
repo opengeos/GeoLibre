@@ -87,6 +87,16 @@ fn parses_tile_and_metadata_uris() {
         "local-vector://localhost/tile/4/3/5.pbf?path=%2Fdata%2Fbuildings.gpkg&gen=not-a-num"
     )
     .is_err());
+    assert!(parse_local_vector_uri(&format!(
+        "local-vector://localhost/tile/4/3/5.pbf?path=%2Fdata%2Fbuildings.gpkg&gen={}",
+        MAX_GENERATION + 1
+    ))
+    .is_err());
+    // `/metadata` does not use `gen` and must ignore extra/non-numeric `gen` params.
+    assert!(parse_local_vector_uri(
+        "local-vector://localhost/metadata?path=%2Fdata%2Fbuildings.gpkg&gen=not-a-num"
+    )
+    .is_ok());
 
     let meta = parse_local_vector_uri(
         "http://local-vector.localhost/metadata?path=C%3A%5Cdata%5Croads.gpkg&crs=EPSG%3A3857",
@@ -814,7 +824,7 @@ fn gpkg_rtree_tile_sql_omits_order_by_and_avoids_temp_btree_sort() {
     let conn = Connection::open_in_memory().expect("open memory sqlite");
     conn.execute_batch(
         "CREATE TABLE parcels (fid INTEGER PRIMARY KEY, geom BLOB, kind TEXT);
-         CREATE TABLE rtree_parcels_geom (id INTEGER PRIMARY KEY, minx REAL, maxx REAL, miny REAL, maxy REAL);",
+         CREATE VIRTUAL TABLE rtree_parcels_geom USING rtree(id, minx, maxx, miny, maxy);",
     )
     .expect("create schema");
     let mut stmt = conn
@@ -828,6 +838,10 @@ fn gpkg_rtree_tile_sql_omits_order_by_and_avoids_temp_btree_sort() {
         .map(|r| r.expect("detail"))
         .collect();
     let plan = details.join(" | ");
+    assert!(
+        plan.to_ascii_uppercase().contains("VIRTUAL TABLE INDEX"),
+        "R-tree tile query plan must scan the virtual R-tree index: {plan}"
+    );
     assert!(
         !plan.to_ascii_uppercase().contains("TEMP B-TREE"),
         "R-tree tile query plan must not materialize a temp B-tree: {plan}"
@@ -991,23 +1005,47 @@ fn lru_gzip_tile_cache_hits_evicts_lru_invalidates_on_edit_and_serves_gzip_heade
         .expect("tile B re-render");
     assert_eq!(render_calls.load(Ordering::SeqCst), before + 1);
 
-    // Byte-bounded eviction: tiny byte budget evicts older entries to stay <= max_bytes.
-    let byte_cache = VectorTileCache::with_limits(400, 100);
-    for i in 0..8u32 {
-        let unique_payload: Vec<u8> = (0..1024)
-            .map(|k| ((k + i as usize * 31) % 251) as u8)
-            .collect();
-        byte_cache
-            .get_or_render(make_key(id1, 100 + i), None, || {
-                Ok(Some(unique_payload.clone()))
-            })
-            .expect("insert into byte-bounded cache");
-        assert!(
-            byte_cache.total_bytes() <= 400,
-            "cache bytes ({}) must stay within byte budget (400)",
-            byte_cache.total_bytes()
-        );
-    }
+    // Byte-bounded eviction: measure two entries so each fits alone, both do not
+    // fit together, and verify the second insert evicts the first.
+    let p_one: Vec<u8> = (0..1024).map(|k| ((k * 17) % 251) as u8).collect();
+    let p_two: Vec<u8> = (0..1024).map(|k| ((k * 31 + 7) % 251) as u8).collect();
+    let s_one = CachedVectorTile::from_raw_pbf(Some(p_one.clone()))
+        .unwrap()
+        .approx_bytes();
+    let s_two = CachedVectorTile::from_raw_pbf(Some(p_two.clone()))
+        .unwrap()
+        .approx_bytes();
+    let budget = s_one.max(s_two) + s_one.min(s_two) - 1;
+    let byte_cache = VectorTileCache::with_limits(budget, 100);
+    let byte_renders = AtomicUsize::new(0);
+    byte_cache
+        .get_or_render(make_key(id1, 101), None, || {
+            byte_renders.fetch_add(1, Ordering::SeqCst);
+            Ok(Some(p_one.clone()))
+        })
+        .expect("insert first tile");
+    assert_eq!(byte_cache.entry_count(), 1);
+    byte_cache
+        .get_or_render(make_key(id1, 102), None, || {
+            byte_renders.fetch_add(1, Ordering::SeqCst);
+            Ok(Some(p_two.clone()))
+        })
+        .expect("insert second tile evicting first");
+    assert_eq!(byte_cache.entry_count(), 1);
+    assert!(byte_cache.total_bytes() <= budget);
+    // Tile 102 hits cache; tile 101 was evicted and re-renders.
+    byte_cache
+        .get_or_render(make_key(id1, 102), None, || {
+            panic!("tile 102 must remain cached after evicting tile 101")
+        })
+        .expect("hit tile 102");
+    byte_cache
+        .get_or_render(make_key(id1, 101), None, || {
+            byte_renders.fetch_add(1, Ordering::SeqCst);
+            Ok(Some(p_one.clone()))
+        })
+        .expect("re-render evicted tile 101");
+    assert_eq!(byte_renders.load(Ordering::SeqCst), 3);
 
     // Modifying the file on disk changes TileFileIdentity and misses the old entry.
     std::fs::write(&tmp, b"v2-longer-content").expect("modify file");
@@ -1049,7 +1087,7 @@ fn lru_gzip_tile_cache_hits_evicts_lru_invalidates_on_edit_and_serves_gzip_heade
         .unwrap();
     assert!(!request_accepts_gzip(&custom_scheme_req));
 
-    let gz_resp = build_tile_http_response(&tile_a, true, Some("http://tauri.localhost"));
+    let gz_resp = build_tile_http_response(&tile_a, true, true, Some("http://tauri.localhost"));
     assert_eq!(gz_resp.status(), tauri::http::StatusCode::OK);
     assert_eq!(
         gz_resp
@@ -1067,7 +1105,19 @@ fn lru_gzip_tile_cache_hits_evicts_lru_invalidates_on_edit_and_serves_gzip_heade
     );
     assert_eq!(gz_resp.body().as_slice(), tile_a.gzip_bytes().unwrap());
 
-    let raw_resp = build_tile_http_response(&tile_a, false, Some("tauri://localhost"));
+    // Plain HTTP variant must also emit Vary: Accept-Encoding (RFC 9110).
+    let http_plain_resp =
+        build_tile_http_response(&tile_a, false, true, Some("http://tauri.localhost"));
+    assert_eq!(http_plain_resp.status(), tauri::http::StatusCode::OK);
+    assert_eq!(
+        http_plain_resp
+            .headers()
+            .get(tauri::http::header::VARY)
+            .and_then(|v| v.to_str().ok()),
+        Some("Origin, Accept-Encoding")
+    );
+
+    let raw_resp = build_tile_http_response(&tile_a, false, false, Some("tauri://localhost"));
     assert_eq!(raw_resp.status(), tauri::http::StatusCode::OK);
     assert!(raw_resp
         .headers()
@@ -1075,7 +1125,7 @@ fn lru_gzip_tile_cache_hits_evicts_lru_invalidates_on_edit_and_serves_gzip_heade
         .is_none());
     assert_eq!(raw_resp.body().as_slice(), payload_a.as_slice());
 
-    let empty_resp = build_tile_http_response(&CachedVectorTile::Empty, true, None);
+    let empty_resp = build_tile_http_response(&CachedVectorTile::Empty, true, true, None);
     assert_eq!(empty_resp.status(), tauri::http::StatusCode::NO_CONTENT);
 
     let _ = std::fs::remove_file(&tmp);
@@ -1196,11 +1246,10 @@ fn single_flight_coalesces_concurrent_tile_requests_and_recovers_from_stale_lead
 #[test]
 fn advancing_viewport_generation_actively_interrupts_inflight_sqlite_query() {
     let registry = Arc::new(VectorTileCancelRegistry::new());
-    let conn = Connection::open_in_memory().expect("open sqlite");
-    let started = Arc::new(Barrier::new(2));
+    let mut conn = Connection::open_in_memory().expect("open sqlite");
+    let (exec_tx, exec_rx) = std::sync::mpsc::sync_channel::<()>(1);
 
     let reg_worker = Arc::clone(&registry);
-    let started_worker = Arc::clone(&started);
     let worker = std::thread::spawn(move || {
         let ctx = TileCancelContext {
             registry: &reg_worker,
@@ -1210,20 +1259,35 @@ fn advancing_viewport_generation_actively_interrupts_inflight_sqlite_query() {
         let guard = ctx
             .register_interrupt(move || interrupt_handle.interrupt())
             .expect("register sqlite interrupt");
-        started_worker.wait();
+        // Signal the main thread from inside SQLite execution via a progress
+        // handler so the interrupt is guaranteed to arrive while the query runs.
+        let signaled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let sig_cb = Arc::clone(&signaled);
+        conn.progress_handler(
+            100,
+            Some(move || {
+                if !sig_cb.swap(true, Ordering::SeqCst) {
+                    let _ = exec_tx.send(());
+                }
+                false
+            }),
+        )
+        .expect("install sqlite progress handler");
         // Expensive recursive CTE that runs long enough to be interrupted mid-flight.
         let res = conn.query_row(
             "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < 50000000) SELECT sum(x) FROM cnt",
             [],
             |row| row.get::<_, i64>(0),
         );
+        let _ = conn.progress_handler(0, None::<fn() -> bool>);
         let was_cancelled = guard.is_cancelled();
         drop(guard);
         (res, was_cancelled)
     });
 
-    started.wait();
-    std::thread::sleep(std::time::Duration::from_millis(10));
+    exec_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("SQLite query should enter execution");
     let new_gen = registry.advance_generation(None);
     assert_eq!(new_gen, 1);
 
@@ -1247,4 +1311,12 @@ fn advancing_viewport_generation_actively_interrupts_inflight_sqlite_query() {
     assert_eq!(registry.bind_request_generation(Some(1)), Ok(1));
     assert_eq!(registry.bind_request_generation(Some(5)), Ok(5));
     assert_eq!(registry.current_generation(), 5);
+
+    // Advancing at MAX_GENERATION must saturate monotonically without wrapping.
+    assert_eq!(
+        registry.advance_generation(Some(MAX_GENERATION)),
+        MAX_GENERATION
+    );
+    assert_eq!(registry.advance_generation(None), MAX_GENERATION);
+    assert_eq!(registry.current_generation(), MAX_GENERATION);
 }

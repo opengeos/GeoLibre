@@ -69,7 +69,7 @@ where
 
 pub(super) fn is_duckdb_interrupted_error(error: &duckdb::Error) -> bool {
     let lower = error.to_string().to_ascii_lowercase();
-    lower.contains("interrupt")
+    lower.contains("interrupt error:") || lower.contains("interrupted!")
 }
 
 pub(super) fn collect_source_file_stamps(path: &str) -> Vec<(String, FileStamp)> {
@@ -272,6 +272,8 @@ pub(super) fn build_duckdb_tile_query_sql(
     // projection after GeoParquet covering-bbox row-group pruning so
     // `ST_Transform` never evaluates multiple times per row, and omit
     // `ORDER BY` before `LIMIT` so DuckDB streams and halts at the cap.
+    // Trade-off: when a tile exceeds `max_features`, the returned subset
+    // follows scan order rather than coordinate-sorted order.
     format!(
         "SELECT {} FROM (SELECT {} FROM ({}) AS data{}) AS projected \
          WHERE ST_Intersects({geom_alias}, ST_MakeEnvelope({}, {}, {}, {})) \
@@ -403,15 +405,41 @@ pub(crate) fn render_native_vector_tile_pbf(
         let cancel_guard = match cancel_ctx {
             Some(ctx) => {
                 let interrupt_handle = conn.interrupt_handle();
-                Some(ctx.register_interrupt(move || interrupt_handle.interrupt())?)
+                Some(ctx.register_interrupt_with_state(move |finished| {
+                    interrupt_handle.interrupt();
+                    // DuckDB resets a one-shot interrupt flag when `stmt.query()`
+                    // enters execution. Spawn a short bounded pulse synchronized
+                    // on `finished` so a startup race still aborts the scan,
+                    // while `ActiveTileQueryGuard::drop` seals `finished = true`
+                    // before the thread-local connection can be reused.
+                    let finished_bg = std::sync::Arc::clone(finished);
+                    let handle_bg = std::sync::Arc::clone(&interrupt_handle);
+                    let _ = std::thread::Builder::new()
+                        .name("geolibre-duckdb-cancel-pulse".to_string())
+                        .spawn(move || {
+                            for _ in 0..5 {
+                                std::thread::sleep(std::time::Duration::from_millis(10));
+                                let guard = finished_bg
+                                    .lock()
+                                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                                if *guard {
+                                    break;
+                                }
+                                handle_bg.interrupt();
+                            }
+                        });
+                })?)
             }
             None => None,
         };
 
+        let is_cancelled_err = |error: &duckdb::Error| -> bool {
+            let guard_cancelled = cancel_guard.as_ref().is_some_and(|g| g.is_cancelled());
+            guard_cancelled || (cancel_guard.is_some() && is_duckdb_interrupted_error(error))
+        };
+
         let mut stmt = conn.prepare(&query_sql).map_err(|error| {
-            if is_duckdb_interrupted_error(&error)
-                || cancel_guard.as_ref().is_some_and(|g| g.is_cancelled())
-            {
+            if is_cancelled_err(&error) {
                 TileQueryError::Cancelled
             } else {
                 TileQueryError::Failed(format!(
@@ -425,9 +453,7 @@ pub(crate) fn render_native_vector_tile_pbf(
             return Err(TileQueryError::Cancelled);
         }
         let mut rows = stmt.query([]).map_err(|error| {
-            if is_duckdb_interrupted_error(&error)
-                || cancel_guard.as_ref().is_some_and(|g| g.is_cancelled())
-            {
+            if is_cancelled_err(&error) {
                 TileQueryError::Cancelled
             } else {
                 TileQueryError::Failed(format!(
@@ -441,9 +467,7 @@ pub(crate) fn render_native_vector_tile_pbf(
         let wkb_idx = prepared.property_columns.len();
 
         while let Some(row) = rows.next().map_err(|error| {
-            if is_duckdb_interrupted_error(&error)
-                || cancel_guard.as_ref().is_some_and(|g| g.is_cancelled())
-            {
+            if is_cancelled_err(&error) {
                 TileQueryError::Cancelled
             } else {
                 TileQueryError::Failed(format!(

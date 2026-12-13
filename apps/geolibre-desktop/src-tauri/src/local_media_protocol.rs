@@ -915,9 +915,29 @@ struct TempExportEntry {
     total_len: u64,
     content_type: &'static str,
     _dir_guard: TempExportDirGuard,
-    created_at: Instant,
-    expires_at: Instant,
+    /// Idle deadline extended on active HEAD/Range reads up to `max_expires_at`.
+    expires_at: Mutex<Instant>,
+    max_expires_at: Instant,
     single_use: bool,
+}
+
+impl TempExportEntry {
+    fn is_expired(&self, now: Instant) -> bool {
+        let deadline = *self
+            .expires_at
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        now >= deadline
+    }
+
+    fn extend_idle_deadline(&self, now: Instant, ttl: Duration) {
+        let mut deadline = self
+            .expires_at
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let renewed = now.checked_add(ttl).unwrap_or(self.max_expires_at);
+        *deadline = renewed.min(self.max_expires_at);
+    }
 }
 
 /// Metadata returned when a private temporary export file is registered for
@@ -993,7 +1013,7 @@ impl TempExportRegistry {
     ) -> Vec<Arc<TempExportEntry>> {
         let expired_keys: Vec<String> = entries
             .iter()
-            .filter(|(_, v)| now >= v.expires_at)
+            .filter(|(_, v)| v.is_expired(now))
             .map(|(k, _)| k.clone())
             .collect();
         expired_keys
@@ -1003,13 +1023,13 @@ impl TempExportRegistry {
     }
 
     #[cfg_attr(not(feature = "native-duckdb"), allow(dead_code))]
-    fn ensure_reaper_running(&self) {
+    fn ensure_reaper_running(&self) -> Result<(), String> {
         if self
             .reaper_running
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
             .is_err()
         {
-            return;
+            return Ok(());
         }
         let entries_weak = Arc::downgrade(&self.entries);
         let running_weak = Arc::downgrade(&self.reaper_running);
@@ -1043,9 +1063,13 @@ impl TempExportRegistry {
                     break;
                 }
             });
-        if spawned.is_err() {
+        if let Err(error) = spawned {
             self.reaper_running.store(false, Ordering::SeqCst);
+            return Err(format!(
+                "Could not start temporary export expiry worker: {error}"
+            ));
         }
+        Ok(())
     }
 
     /// Register a private temporary export file and take ownership of its
@@ -1062,40 +1086,49 @@ impl TempExportRegistry {
         let (file, identity) = open_verified_regular_file(file_path)?;
         let token = generate_temp_export_token()?;
         let now = Instant::now();
+        let max_lifetime = self.ttl.saturating_mul(10);
         let entry = Arc::new(TempExportEntry {
             file: Arc::new(file),
             total_len: identity.len,
             content_type,
             _dir_guard: dir_guard,
-            created_at: now,
-            expires_at: now + self.ttl,
+            expires_at: Mutex::new(now + self.ttl),
+            max_expires_at: now + max_lifetime,
             single_use,
         });
 
-        let evicted = {
+        let (inserted, evicted) = {
             let mut guard = self
                 .entries
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let mut evicted = Self::drain_expired(&mut guard, now);
-            while guard.len() >= self.capacity {
-                if let Some(oldest_key) = guard
-                    .iter()
-                    .min_by_key(|(_, e)| e.created_at)
-                    .map(|(k, _)| k.clone())
-                {
-                    if let Some(removed) = guard.remove(&oldest_key) {
-                        evicted.push(removed);
-                    }
-                } else {
-                    break;
-                }
+            let evicted = Self::drain_expired(&mut guard, now);
+            if guard.len() >= self.capacity {
+                (false, evicted)
+            } else {
+                guard.insert(token.clone(), entry);
+                (true, evicted)
             }
-            guard.insert(token.clone(), entry);
-            evicted
         };
         drop(evicted);
-        self.ensure_reaper_running();
+        if !inserted {
+            return Err(
+                "Too many active temporary local-media exports; wait for an in-progress export to finish"
+                    .to_string(),
+            );
+        }
+        if let Err(error) = self.ensure_reaper_running() {
+            // Roll back registration so the private temp directory is removed immediately.
+            let removed = {
+                let mut guard = self
+                    .entries
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                guard.remove(&token)
+            };
+            drop(removed);
+            return Err(error);
+        }
 
         Ok(RegisteredTempExport {
             token,
@@ -1109,15 +1142,19 @@ impl TempExportRegistry {
         if !is_valid_temp_export_token(token) {
             return Err(TempExportError::InvalidToken);
         }
+        let now = Instant::now();
         let (result, expired) = {
             let mut guard = self
                 .entries
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let expired = Self::drain_expired(&mut guard, Instant::now());
+            let expired = Self::drain_expired(&mut guard, now);
             let result = guard
                 .get(token)
-                .map(|entry| (entry.total_len, entry.content_type))
+                .map(|entry| {
+                    entry.extend_idle_deadline(now, self.ttl);
+                    (entry.total_len, entry.content_type)
+                })
                 .ok_or(TempExportError::NotFound);
             (result, expired)
         };
@@ -1134,12 +1171,13 @@ impl TempExportRegistry {
             return Err(TempExportError::InvalidToken);
         }
 
+        let now = Instant::now();
         let (entry, parsed_range, expired) = {
             let mut guard = self
                 .entries
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let expired = Self::drain_expired(&mut guard, Instant::now());
+            let expired = Self::drain_expired(&mut guard, now);
             let Some(existing) = guard.get(token) else {
                 drop(guard);
                 drop(expired);
@@ -1154,6 +1192,7 @@ impl TempExportRegistry {
                     .remove(token)
                     .expect("token verified present under lock")
             } else {
+                existing.extend_idle_deadline(now, self.ttl);
                 Arc::clone(existing)
             };
             (entry, parsed, expired)
@@ -1211,6 +1250,11 @@ impl TempExportRegistry {
                 }
                 let bytes =
                     read_file_slice(&entry.file, 0, total_len).map_err(TempExportError::Io)?;
+                if (bytes.len() as u64) < total_len {
+                    return Err(TempExportError::Io(
+                        "Temporary export file ended unexpectedly during read".to_string(),
+                    ));
+                }
                 Ok((
                     RangeReadResponse {
                         status: StatusCode::OK,
@@ -2688,43 +2732,79 @@ mod tests {
             Err(TempExportError::NotFound)
         );
 
-        // 3. Capacity eviction removes oldest export and deletes its temp dir.
+        // 3. Capacity limit rejects new registrations while live exports remain active
+        //    (never evicting an in-progress stream) and cleans up the rejected dir.
         let (dir_a, file_a) = make_temp_file("cap-a", b"aaa");
         let (dir_b, file_b) = make_temp_file("cap-b", b"bbb");
         let (dir_c, file_c) = make_temp_file("cap-c", b"ccc");
         let reg_a = registry
             .register_temp_export(dir_a.clone(), &file_a, "application/flatgeobuf", true)
             .unwrap();
-        std::thread::sleep(Duration::from_millis(5));
         let reg_b = registry
             .register_temp_export(dir_b.clone(), &file_b, "application/flatgeobuf", true)
             .unwrap();
-        std::thread::sleep(Duration::from_millis(5));
-        let reg_c = registry
+        let cap_err = registry
             .register_temp_export(dir_c.clone(), &file_c, "application/flatgeobuf", true)
-            .unwrap();
+            .expect_err("registry at capacity must reject rather than evict a live export");
+        assert!(cap_err.contains("Too many active"), "{cap_err}");
         assert_eq!(registry.len(), 2);
-        assert!(!dir_a.exists(), "evicted oldest export dir must be removed");
-        assert_eq!(registry.head(&reg_a.token), Err(TempExportError::NotFound));
+        assert!(dir_a.exists(), "live export A must remain intact");
+        assert!(
+            !dir_c.exists(),
+            "rejected export C's temp dir must be cleaned up"
+        );
+        assert!(registry.head(&reg_a.token).is_ok());
+        assert!(registry.release(&reg_a.token));
         assert!(registry.release(&reg_b.token));
-        assert!(registry.release(&reg_c.token));
 
-        // 4. Short TTL automatically expires and reaps abandoned temp export directories.
+        // 4. Truncated full read returns Io error instead of a short 200 OK.
+        let (dir_trunc, file_trunc) = make_temp_file("trunc", b"abcdef");
+        let reg_trunc = registry
+            .register_temp_export(
+                dir_trunc.clone(),
+                &file_trunc,
+                "application/flatgeobuf",
+                true,
+            )
+            .unwrap();
+        fs::write(&file_trunc, b"ab").unwrap();
+        assert!(matches!(
+            registry.read_range(&reg_trunc.token, None),
+            Err(TempExportError::Io(_))
+        ));
+
+        // 5. Active Range reads renew the idle TTL past the initial deadline,
+        //    and the background reaper deletes abandoned dirs without any further call.
         let short_registry =
-            TempExportRegistry::with_capacity_and_ttl(4, Duration::from_millis(30));
+            TempExportRegistry::with_capacity_and_ttl(4, Duration::from_millis(60));
         let (dir_ttl, file_ttl) = make_temp_file("ttl", b"expiring-fgb");
         let reg_ttl = short_registry
             .register_temp_export(dir_ttl.clone(), &file_ttl, "application/flatgeobuf", true)
             .unwrap();
         assert!(dir_ttl.exists());
-        std::thread::sleep(Duration::from_millis(80));
+        // Renew twice across >60ms total elapsed time to verify active range progress stays alive.
+        std::thread::sleep(Duration::from_millis(35));
+        assert!(short_registry
+            .read_range(&reg_ttl.token, Some("bytes=0-3"))
+            .is_ok());
+        std::thread::sleep(Duration::from_millis(35));
+        assert!(short_registry
+            .read_range(&reg_ttl.token, Some("bytes=4-7"))
+            .is_ok());
+
+        // Now go idle and verify the background reaper itself deletes `dir_ttl`
+        // BEFORE making any further registry call.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while dir_ttl.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        assert!(
+            !dir_ttl.exists(),
+            "background reaper must delete expired temporary export dir while idle"
+        );
         assert_eq!(
             short_registry.read_range(&reg_ttl.token, None),
             Err(TempExportError::NotFound)
-        );
-        assert!(
-            !dir_ttl.exists(),
-            "expired temporary export dir must be deleted automatically"
         );
     }
 }

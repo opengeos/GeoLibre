@@ -53,8 +53,16 @@ pub(crate) use wkb::{decode_wkb_geometry, strip_gpkg_wkb_header, DecodedGeometry
 /// Tauri command to cancel stale in-flight `local-vector://` tile queries when
 /// the map viewport advances.
 #[tauri::command]
-pub fn cancel_local_vector_tiles(generation: Option<u64>) -> u64 {
-    cache::global_cancel_registry().advance_generation(generation)
+pub fn cancel_local_vector_tiles(generation: Option<u64>) -> Result<u64, String> {
+    if let Some(gen) = generation {
+        if gen > cache::MAX_GENERATION {
+            return Err(format!(
+                "Invalid generation {gen}: exceeds maximum supported generation ({})",
+                cache::MAX_GENERATION
+            ));
+        }
+    }
+    Ok(cache::global_cancel_registry().advance_generation(generation))
 }
 
 /// Default MVT v2 tile coordinate extent (standard 4096x4096 grid).

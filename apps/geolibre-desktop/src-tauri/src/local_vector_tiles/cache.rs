@@ -20,7 +20,12 @@ pub(super) const DEFAULT_TILE_CACHE_MAX_BYTES: usize = 64 * 1024 * 1024;
 /// Default maximum number of tile entries stored in the MVT tile LRU cache.
 pub(super) const DEFAULT_TILE_CACHE_MAX_ENTRIES: usize = 4096;
 /// Safety upper bound when decompressing a cached gzip MVT payload (64 MiB).
-const MAX_DECOMPRESSED_MVT_BYTES: u64 = 64 * 1024 * 1024;
+/// Tiles whose raw PBF exceeds this threshold bypass gzip caching and are
+/// served directly as raw bytes so gzip and non-gzip transports behave identically.
+pub(super) const MAX_DECOMPRESSED_MVT_BYTES: u64 = 64 * 1024 * 1024;
+/// Maximum supported viewport generation counter (JavaScript `Number.MAX_SAFE_INTEGER`),
+/// shared by both `cancel_local_vector_tiles` and `local-vector://` `gen=` URLs.
+pub(crate) const MAX_GENERATION: u64 = (1u64 << 53) - 1;
 /// Per-entry fixed accounting overhead (key metadata + map nodes) so empty tiles
 /// also count toward the byte budget.
 const ENTRY_OVERHEAD_BYTES: usize = 128;
@@ -56,7 +61,11 @@ impl From<String> for TileQueryError {
 struct ActiveQueryEntry {
     generation: u64,
     cancelled: Arc<AtomicBool>,
-    interrupt: Box<dyn Fn() + Send + Sync>,
+    /// Coordinates interrupt invocation with [`ActiveTileQueryGuard::drop`] so a
+    /// stale callback can never fire on a pooled/thread-local connection after
+    /// the query has finished and released that connection.
+    finished: Arc<Mutex<bool>>,
+    interrupt: Box<dyn Fn(&Arc<Mutex<bool>>) + Send + Sync>,
 }
 
 /// Tracks active SQLite/DuckDB tile queries tagged by viewport generation so
@@ -88,16 +97,27 @@ impl VectorTileCancelRegistry {
         self.current_generation.load(Ordering::SeqCst)
     }
 
-    /// Advance the viewport generation (either to `max(current, target)` or by
-    /// incrementing by 1 when `target` is `None`) and interrupt every active
-    /// query belonging to an older generation.
+    /// Advance the viewport generation monotonically (saturating at
+    /// [`MAX_GENERATION`] so it never wraps or panics) and interrupt every
+    /// active query belonging to an older generation.
     pub(crate) fn advance_generation(&self, target: Option<u64>) -> u64 {
         let effective = match target {
             Some(gen) => {
-                let prev = self.current_generation.fetch_max(gen, Ordering::SeqCst);
-                prev.max(gen)
+                let clamped = gen.min(MAX_GENERATION);
+                let prev = self.current_generation.fetch_max(clamped, Ordering::SeqCst);
+                prev.max(clamped)
             }
-            None => self.current_generation.fetch_add(1, Ordering::SeqCst) + 1,
+            None => loop {
+                let cur = self.current_generation.load(Ordering::SeqCst);
+                let next = cur.saturating_add(1).min(MAX_GENERATION);
+                if self
+                    .current_generation
+                    .compare_exchange_weak(cur, next, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_ok()
+                {
+                    break next;
+                }
+            },
         };
 
         let stale: Vec<ActiveQueryEntry> = {
@@ -116,11 +136,18 @@ impl VectorTileCancelRegistry {
                 .collect()
         };
 
-        // Invoke interrupt callbacks strictly outside the registry lock to avoid
-        // any lock-order inversion with database connection locks.
+        // Invoke interrupt callbacks strictly outside the registry lock, but
+        // synchronized with each query's `finished` mutex so a retired guard
+        // can never receive a delayed interrupt on a reused connection.
         for entry in stale {
-            entry.cancelled.store(true, Ordering::SeqCst);
-            (entry.interrupt)();
+            let finished = entry
+                .finished
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if !*finished {
+                entry.cancelled.store(true, Ordering::SeqCst);
+                (entry.interrupt)(&entry.finished);
+            }
         }
 
         effective
@@ -134,6 +161,11 @@ impl VectorTileCancelRegistry {
         requested_gen: Option<u64>,
     ) -> Result<u64, TileQueryError> {
         if let Some(gen) = requested_gen {
+            if gen > MAX_GENERATION {
+                return Err(TileQueryError::Failed(
+                    "Invalid gen query parameter: exceeds maximum supported generation".to_string(),
+                ));
+            }
             let current = self.current_generation.load(Ordering::SeqCst);
             if gen < current {
                 return Err(TileQueryError::Cancelled);
@@ -151,17 +183,27 @@ impl VectorTileCancelRegistry {
         generation < self.current_generation.load(Ordering::SeqCst)
     }
 
-    /// Register an interrupt handle for an in-flight query at `generation`.
-    ///
-    /// Checks staleness while holding the `active` lock after `advance_generation`
-    /// updates `current_generation`, eliminating any missed-interrupt race.
+    /// Register a simple one-shot interrupt callback for an in-flight query.
     pub(crate) fn register_interrupt(
         &self,
         generation: u64,
         interrupt: impl Fn() + Send + Sync + 'static,
     ) -> Result<ActiveTileQueryGuard<'_>, TileQueryError> {
+        self.register_interrupt_with_state(generation, move |_finished| interrupt())
+    }
+
+    /// Register an interrupt callback that also receives the query's `finished`
+    /// mutex handle (already locked during the synchronous invocation), allowing
+    /// backends like DuckDB to safely pulse follow-up interrupts only while
+    /// `*finished == false`.
+    pub(crate) fn register_interrupt_with_state(
+        &self,
+        generation: u64,
+        interrupt: impl Fn(&Arc<Mutex<bool>>) + Send + Sync + 'static,
+    ) -> Result<ActiveTileQueryGuard<'_>, TileQueryError> {
         let query_id = self.next_query_id.fetch_add(1, Ordering::Relaxed);
         let cancelled = Arc::new(AtomicBool::new(false));
+        let finished = Arc::new(Mutex::new(false));
         {
             let mut guard = self
                 .active
@@ -175,6 +217,7 @@ impl VectorTileCancelRegistry {
                 ActiveQueryEntry {
                     generation,
                     cancelled: Arc::clone(&cancelled),
+                    finished: Arc::clone(&finished),
                     interrupt: Box::new(interrupt),
                 },
             );
@@ -183,6 +226,7 @@ impl VectorTileCancelRegistry {
             registry: self,
             query_id,
             cancelled,
+            finished,
         })
     }
 
@@ -213,14 +257,25 @@ impl<'a> TileCancelContext<'a> {
     ) -> Result<ActiveTileQueryGuard<'a>, TileQueryError> {
         self.registry.register_interrupt(self.generation, interrupt)
     }
+
+    #[cfg(feature = "native-duckdb")]
+    pub(crate) fn register_interrupt_with_state(
+        &self,
+        interrupt: impl Fn(&Arc<Mutex<bool>>) + Send + Sync + 'static,
+    ) -> Result<ActiveTileQueryGuard<'a>, TileQueryError> {
+        self.registry
+            .register_interrupt_with_state(self.generation, interrupt)
+    }
 }
 
-/// RAII guard that removes a query's interrupt handle when the query finishes
-/// (before any pooled connection is returned to the idle pool).
+/// RAII guard that marks a query finished under its `finished` mutex and removes
+/// it from the active registry BEFORE any pooled/thread-local connection is
+/// reused, preventing delayed stale interrupts from aborting successor queries.
 pub(crate) struct ActiveTileQueryGuard<'a> {
     registry: &'a VectorTileCancelRegistry,
     query_id: u64,
     cancelled: Arc<AtomicBool>,
+    finished: Arc<Mutex<bool>>,
 }
 
 impl ActiveTileQueryGuard<'_> {
@@ -231,6 +286,15 @@ impl ActiveTileQueryGuard<'_> {
 
 impl Drop for ActiveTileQueryGuard<'_> {
     fn drop(&mut self) {
+        // Wait for any in-flight synchronous interrupt callback to finish and
+        // seal `finished = true` before releasing the underlying DB connection.
+        {
+            let mut finished = self
+                .finished
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *finished = true;
+        }
         let mut guard = self
             .registry
             .active
@@ -313,11 +377,14 @@ pub(super) struct VectorTileCacheKey {
     pub(super) y: u32,
 }
 
-/// Cached MVT tile stored gzip-compressed in memory (or empty for 204 tiles).
+/// Rendered MVT tile payload: empty (HTTP 204), gzip-compressed for compact LRU
+/// caching, or raw uncached bytes when a single rendered tile exceeds
+/// [`MAX_DECOMPRESSED_MVT_BYTES`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum CachedVectorTile {
     Empty,
     Gzipped(Arc<[u8]>),
+    RawUncached(Arc<[u8]>),
 }
 
 impl CachedVectorTile {
@@ -327,6 +394,12 @@ impl CachedVectorTile {
         };
         if raw.is_empty() {
             return Ok(Self::Empty);
+        }
+        // Keep the decompression guard for gzipped cache entries, and bypass
+        // gzip caching for oversized raw tiles so gzip and non-gzip transports
+        // serve them consistently rather than failing only on decompression.
+        if raw.len() as u64 > MAX_DECOMPRESSED_MVT_BYTES {
+            return Ok(Self::RawUncached(Arc::from(raw.into_boxed_slice())));
         }
         let mut encoder = GzEncoder::new(Vec::with_capacity(raw.len() / 2), Compression::fast());
         encoder
@@ -338,16 +411,21 @@ impl CachedVectorTile {
         Ok(Self::Gzipped(Arc::from(compressed.into_boxed_slice())))
     }
 
+    pub(super) fn is_cacheable(&self) -> bool {
+        !matches!(self, Self::RawUncached(_))
+    }
+
     pub(super) fn gzip_bytes(&self) -> Option<&[u8]> {
         match self {
-            Self::Empty => None,
             Self::Gzipped(bytes) => Some(bytes.as_ref()),
+            Self::Empty | Self::RawUncached(_) => None,
         }
     }
 
     pub(super) fn decompress(&self) -> Result<Option<Vec<u8>>, String> {
         match self {
             Self::Empty => Ok(None),
+            Self::RawUncached(raw) => Ok(Some(raw.to_vec())),
             Self::Gzipped(compressed) => {
                 let decoder = GzDecoder::new(compressed.as_ref());
                 let mut out = Vec::with_capacity(compressed.len().saturating_mul(2));
@@ -366,7 +444,9 @@ impl CachedVectorTile {
     pub(super) fn approx_bytes(&self) -> usize {
         match self {
             Self::Empty => ENTRY_OVERHEAD_BYTES,
-            Self::Gzipped(bytes) => ENTRY_OVERHEAD_BYTES.saturating_add(bytes.len()),
+            Self::Gzipped(bytes) | Self::RawUncached(bytes) => {
+                ENTRY_OVERHEAD_BYTES.saturating_add(bytes.len())
+            }
         }
     }
 }
@@ -465,6 +545,9 @@ impl CacheState {
         max_bytes: usize,
         max_entries: usize,
     ) {
+        if !tile.is_cacheable() {
+            return;
+        }
         let size_bytes = tile.approx_bytes();
         if size_bytes > max_bytes || max_entries == 0 {
             return;

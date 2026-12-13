@@ -12,9 +12,13 @@ import {
   buildNativeLocalVectorTileLayer,
   cancelLocalVectorTiles,
   fetchNativeLocalVectorMetadata,
+  hasNativeLocalVectorLayers,
   resolveNativeLocalStream,
 } from "../apps/geolibre-desktop/src/lib/native-local-engine";
-import { readLocalMediaStreamToArrayBuffer } from "../apps/geolibre-desktop/src/lib/file-io/vector-loader";
+import {
+  MAX_NATIVE_VECTOR_ARRAYBUFFER_BYTES,
+  readLocalMediaStreamToArrayBuffer,
+} from "../apps/geolibre-desktop/src/lib/file-io/vector-loader";
 
 describe("Native Rust local data engine protocol URLs & layer builders", () => {
   it("builds platform-aware local-vector:// and local-lidar:// protocol URLs", () => {
@@ -173,8 +177,46 @@ describe("Native Rust local data engine protocol URLs & layer builders", () => {
       "local-vector://localhost/tile/{z}/{x}/{y}.pbf?path=%2Fdata%2Froads.gpkg&gen=7",
     );
 
-    // Safe no-op outside Tauri webview.
+    // Safe no-op outside Tauri webview, and rejects invalid supplied generations.
     assert.equal(await cancelLocalVectorTiles(7), 0);
+    assert.equal(await cancelLocalVectorTiles(), 0);
+    await assert.rejects(() => cancelLocalVectorTiles(-1), RangeError);
+    await assert.rejects(() => cancelLocalVectorTiles(2 ** 53), RangeError);
+    await assert.rejects(() => cancelLocalVectorTiles(1.5), RangeError);
+
+    assert.equal(hasNativeLocalVectorLayers([]), false);
+    const localLayer = buildNativeLocalVectorTileLayer(
+      "Roads",
+      "/data/roads.gpkg",
+      {
+        layerName: "roads",
+        bounds: null,
+        featureCount: 10,
+        geometryType: "LINESTRING",
+        fields: [],
+        minzoom: 0,
+        maxzoom: 16,
+        backend: "rust-gpkg-sqlite",
+      },
+      { platform: "linux" },
+    );
+    assert.equal(hasNativeLocalVectorLayers([localLayer]), true);
+
+    // Oversized exports are rejected before allocating or issuing fetch calls.
+    let fetchCalled = false;
+    await assert.rejects(
+      () =>
+        readLocalMediaStreamToArrayBuffer(
+          `local-media://localhost/export/${token}/export.fgb`,
+          MAX_NATIVE_VECTOR_ARRAYBUFFER_BYTES + 1,
+          (async () => {
+            fetchCalled = true;
+            return new Response();
+          }) as typeof fetch,
+        ),
+      /ArrayBuffer limit/,
+    );
+    assert.equal(fetchCalled, false);
 
     // Multi-chunk Range assembly over local-media://.
     const fullBytes = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);

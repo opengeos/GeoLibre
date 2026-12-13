@@ -1,5 +1,6 @@
 //! URI route parsing and Web Mercator tile bounds calculation for `local-vector://`.
 
+use super::cache::MAX_GENERATION;
 use crate::local_media_protocol::query_param_path;
 use std::f64::consts::PI;
 
@@ -37,19 +38,6 @@ pub(crate) fn parse_local_vector_uri(uri: &str) -> Result<LocalVectorRoute, Stri
         .find(|(k, _)| k == "crs")
         .map(|(_, v)| v.into_owned())
         .filter(|v| !v.trim().is_empty());
-    let generation = match url
-        .query_pairs()
-        .find(|(k, _)| k == "gen")
-        .map(|(_, v)| v.into_owned())
-        .filter(|v| !v.trim().is_empty())
-    {
-        Some(raw) => Some(
-            raw.trim()
-                .parse::<u64>()
-                .map_err(|_| "Invalid gen query parameter".to_string())?,
-        ),
-        None => None,
-    };
 
     let segments: Vec<&str> = url
         .path_segments()
@@ -63,6 +51,27 @@ pub(crate) fn parse_local_vector_uri(uri: &str) -> Result<LocalVectorRoute, Stri
             override_crs,
         }),
         ["tile", z_raw, x_raw, y_raw] => {
+            let generation = match url
+                .query_pairs()
+                .find(|(k, _)| k == "gen")
+                .map(|(_, v)| v.into_owned())
+                .filter(|v| !v.trim().is_empty())
+            {
+                Some(raw) => {
+                    let parsed = raw
+                        .trim()
+                        .parse::<u64>()
+                        .map_err(|_| "Invalid gen query parameter".to_string())?;
+                    if parsed > MAX_GENERATION {
+                        return Err(
+                            "Invalid gen query parameter: exceeds maximum supported generation"
+                                .to_string(),
+                        );
+                    }
+                    Some(parsed)
+                }
+                None => None,
+            };
             let y_clean = y_raw
                 .strip_suffix(".pbf")
                 .or_else(|| y_raw.strip_suffix(".mvt"))

@@ -194,15 +194,39 @@ export function buildNativeLocalVectorTileLayer(
 }
 
 /**
+ * Whether any layer in the active workspace streams tiles from Rust's
+ * `local-vector://` protocol.
+ */
+export function hasNativeLocalVectorLayers(layers: readonly GeoLibreLayer[]): boolean {
+  return layers.some((layer) => {
+    if (layer.metadata?.sourceKind === "native-local-vector") return true;
+    const tiles =
+      layer.source && "tiles" in layer.source && Array.isArray(layer.source.tiles)
+        ? layer.source.tiles
+        : undefined;
+    return (
+      tiles?.some(
+        (url) =>
+          typeof url === "string" &&
+          (url.startsWith("local-vector://") || url.startsWith("http://local-vector.localhost/")),
+      ) ?? false
+    );
+  });
+}
+
+/**
  * Advance the Rust `local-vector://` viewport generation and actively interrupt
  * any stale in-flight SQLite or DuckDB tile queries from earlier generations.
  */
 export async function cancelLocalVectorTiles(generation?: number): Promise<number> {
+  if (generation !== undefined) {
+    if (!Number.isSafeInteger(generation) || generation < 0) {
+      throw new RangeError(`Invalid local-vector viewport generation: ${String(generation)}`);
+    }
+  }
   if (!isTauri()) return 0;
   return invoke<number>(
     "cancel_local_vector_tiles",
-    typeof generation === "number" && Number.isInteger(generation) && generation >= 0
-      ? { generation }
-      : {},
+    generation !== undefined ? { generation } : {},
   );
 }

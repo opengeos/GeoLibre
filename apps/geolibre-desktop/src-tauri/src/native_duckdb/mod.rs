@@ -202,6 +202,12 @@ pub async fn export_native_vector_file_stream(
                 let fc = load_native_vector_file_blocking(options)?;
                 let bytes = serde_json::to_vec(&fc)
                     .map_err(|error| format!("Could not serialize GeoJSON bytes: {error}"))?;
+                if bytes.len() as u64 > crate::local_files::MAX_LOCAL_VECTOR_FILE_BYTES {
+                    return Err(format!(
+                        "Exported GeoJSON output exceeds the {}-byte size limit",
+                        crate::local_files::MAX_LOCAL_VECTOR_FILE_BYTES
+                    ));
+                }
                 let temp_dir = create_private_export_dir()?;
                 let file_path = temp_dir.join("export.geojson");
                 if let Err(error) = std::fs::write(&file_path, &bytes) {

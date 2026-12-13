@@ -243,11 +243,35 @@ pub(super) fn request_accepts_gzip(request: &Request<Vec<u8>>) -> bool {
     )
 }
 
+/// Build the HTTP response for a rendered/cached MVT tile.
+///
+/// Note on memory/CPU trade-off: Tauri's `UriSchemeResponder::respond` takes an
+/// owned `http::Response<Vec<u8>>`, so responses always materialize a `Vec<u8>`.
+/// Storing cached tiles gzip-compressed in RAM cuts cache memory ~4-6x across
+/// all platforms; HTTP transports (`http://local-vector.localhost`) serve the
+/// compressed payload directly with `Content-Encoding: gzip` while custom-scheme
+/// WebKit transports decompress on hit.
 pub(super) fn build_tile_http_response(
     tile: &CachedVectorTile,
     serve_gzip: bool,
+    is_http_transport: bool,
     origin_ref: Option<&str>,
 ) -> Response<Vec<u8>> {
+    let apply_tile_headers = |mut builder: tauri::http::response::Builder,
+                              vary_accept_encoding: bool| {
+        if let Some(origin) = origin_ref {
+            builder = builder.header(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
+            if vary_accept_encoding {
+                builder = builder.header(header::VARY, "Origin, Accept-Encoding");
+            } else {
+                builder = builder.header(header::VARY, "Origin");
+            }
+        } else if vary_accept_encoding {
+            builder = builder.header(header::VARY, "Accept-Encoding");
+        }
+        builder
+    };
+
     match tile {
         CachedVectorTile::Empty => apply_cors_headers(
             Response::builder().status(StatusCode::NO_CONTENT),
@@ -257,40 +281,40 @@ pub(super) fn build_tile_http_response(
         .unwrap_or_else(|_| Response::new(Vec::new())),
         CachedVectorTile::Gzipped(_) if serve_gzip => {
             let gz_bytes = tile.gzip_bytes().unwrap_or(&[]).to_vec();
-            let mut builder = Response::builder()
-                .status(StatusCode::OK)
-                .header(header::CONTENT_TYPE, "application/vnd.mapbox-vector-tile")
-                .header(header::CONTENT_ENCODING, "gzip")
-                .header(header::CONTENT_LENGTH, gz_bytes.len().to_string());
-            if let Some(origin) = origin_ref {
-                builder = builder
-                    .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin)
-                    .header(header::VARY, "Origin, Accept-Encoding");
-            } else {
-                builder = builder.header(header::VARY, "Accept-Encoding");
-            }
+            let builder = apply_tile_headers(
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header(header::CONTENT_TYPE, "application/vnd.mapbox-vector-tile")
+                    .header(header::CONTENT_ENCODING, "gzip")
+                    .header(header::CONTENT_LENGTH, gz_bytes.len().to_string()),
+                true,
+            );
             builder
                 .body(gz_bytes)
                 .unwrap_or_else(|_| Response::new(Vec::new()))
         }
-        CachedVectorTile::Gzipped(_) => match tile.decompress() {
-            Ok(Some(pbf)) => apply_cors_headers(
-                Response::builder()
-                    .status(StatusCode::OK)
-                    .header(header::CONTENT_TYPE, "application/vnd.mapbox-vector-tile")
-                    .header(header::CONTENT_LENGTH, pbf.len().to_string()),
-                origin_ref,
-            )
-            .body(pbf)
-            .unwrap_or_else(|_| Response::new(Vec::new())),
-            Ok(None) => apply_cors_headers(
-                Response::builder().status(StatusCode::NO_CONTENT),
-                origin_ref,
-            )
-            .body(Vec::new())
-            .unwrap_or_else(|_| Response::new(Vec::new())),
-            Err(error) => error_response(StatusCode::INTERNAL_SERVER_ERROR, &error, origin_ref),
-        },
+        CachedVectorTile::Gzipped(_) | CachedVectorTile::RawUncached(_) => {
+            match tile.decompress() {
+                Ok(Some(pbf)) => apply_tile_headers(
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_TYPE, "application/vnd.mapbox-vector-tile")
+                        .header(header::CONTENT_LENGTH, pbf.len().to_string()),
+                    // Negotiable HTTP 200 responses must emit the same Vary header
+                    // whether gzip or identity was chosen (RFC 9110).
+                    is_http_transport,
+                )
+                .body(pbf)
+                .unwrap_or_else(|_| Response::new(Vec::new())),
+                Ok(None) => apply_cors_headers(
+                    Response::builder().status(StatusCode::NO_CONTENT),
+                    origin_ref,
+                )
+                .body(Vec::new())
+                .unwrap_or_else(|_| Response::new(Vec::new())),
+                Err(error) => error_response(StatusCode::INTERNAL_SERVER_ERROR, &error, origin_ref),
+            }
+        }
     }
 }
 
@@ -311,6 +335,7 @@ pub(crate) fn handle_local_vector_protocol(
         responder.respond(cors_preflight_response(allowed_origin.as_deref()));
         return;
     }
+    let is_http_transport = matches!(request.uri().scheme_str(), Some("http" | "https"));
     let serve_gzip = request_accepts_gzip(&request);
     let uri = request.uri().to_string();
 
@@ -421,7 +446,28 @@ pub(crate) fn handle_local_vector_protocol(
                     Some(cancel_ctx),
                 ) {
                     Ok(tile) => {
-                        responder.respond(build_tile_http_response(&tile, serve_gzip, origin_ref));
+                        // Recheck generation after caching/compression finishes:
+                        // keep the rendered tile in cache for newer generations,
+                        // while signalling cancellation to the superseded request.
+                        if cancel_ctx.is_stale() {
+                            let resp = apply_cors_headers(
+                                Response::builder()
+                                    .status(StatusCode::REQUEST_TIMEOUT)
+                                    .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+                                    .header(header::CACHE_CONTROL, "no-store"),
+                                origin_ref,
+                            )
+                            .body(b"Local vector tile request superseded".to_vec())
+                            .unwrap_or_else(|_| Response::new(Vec::new()));
+                            responder.respond(resp);
+                        } else {
+                            responder.respond(build_tile_http_response(
+                                &tile,
+                                serve_gzip,
+                                is_http_transport,
+                                origin_ref,
+                            ));
+                        }
                     }
                     Err(TileQueryError::Cancelled) => {
                         let resp = apply_cors_headers(

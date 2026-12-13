@@ -347,6 +347,12 @@ pub(super) fn export_native_flatgeobuf_to_private_temp_file(
     if !final_meta.is_file() || final_meta.len() == 0 {
         return Err("Exported FlatGeobuf file is missing or empty".to_string());
     }
+    if final_meta.len() > crate::local_files::MAX_LOCAL_VECTOR_FILE_BYTES {
+        return Err(format!(
+            "Exported FlatGeobuf output exceeds the {}-byte size limit",
+            crate::local_files::MAX_LOCAL_VECTOR_FILE_BYTES
+        ));
+    }
 
     let owned_dir = dir_guard.disarm();
     Ok(ExportedTempFlatGeobuf {

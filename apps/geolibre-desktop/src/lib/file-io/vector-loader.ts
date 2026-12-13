@@ -178,6 +178,8 @@ export interface NativeVectorStreamHandle extends NativeVectorStreamDescriptor {
 }
 
 const LOCAL_MEDIA_STREAM_RANGE_CHUNK_BYTES = 16 * 1024 * 1024;
+/** Maximum export size (512 MiB) assembled into a single in-memory `ArrayBuffer`. */
+export const MAX_NATIVE_VECTOR_ARRAYBUFFER_BYTES = 512 * 1024 * 1024;
 
 /**
  * Read a Range-capable `local-media://` export URL into an `ArrayBuffer`,
@@ -190,7 +192,15 @@ export async function readLocalMediaStreamToArrayBuffer(
   fetchImpl: typeof fetch = fetch,
   chunkBytes: number = LOCAL_MEDIA_STREAM_RANGE_CHUNK_BYTES,
 ): Promise<ArrayBuffer> {
-  if (byteLength <= 0) {
+  if (!Number.isSafeInteger(byteLength) || byteLength < 0) {
+    throw new RangeError(`Invalid local-media export byteLength: ${String(byteLength)}`);
+  }
+  if (byteLength > MAX_NATIVE_VECTOR_ARRAYBUFFER_BYTES) {
+    throw new Error(
+      `Local-media export (${byteLength} bytes) exceeds the ${MAX_NATIVE_VECTOR_ARRAYBUFFER_BYTES}-byte ArrayBuffer limit. Use exportNativeVectorFileStream() to stream ranges incrementally.`,
+    );
+  }
+  if (byteLength === 0) {
     return new ArrayBuffer(0);
   }
   const safeChunk = Math.max(1, Math.floor(chunkBytes));
