@@ -2772,9 +2772,10 @@ def build_server(workspace: Workspace) -> MCPServer:
         """Validate a GeoLibre project file and return structured diagnostics.
 
         Checks JSON structure, non-empty layer ids and types (not full JSON
-        schema validation), inline GeoJSON FeatureCollection structure and
-        finite WGS84 coordinates (not polygon closure or topology), ``derivedFrom``
-        lineage dependencies and cycles (does not inspect SQL layers'
+        schema validation), inline GeoJSON FeatureCollection structure,
+        coordinate nesting by geometry type, at least two positions per line
+        and four per ring, and finite WGS84 coordinates (not polygon closure or
+        topology), ``derivedFrom`` lineage dependencies and cycles (does not inspect SQL layers'
         ``derivation.upstreamLayerIds``), embedded credentials/secrets, and
         (when ``check_files=True``) local source files within the allowed
         workspace roots.
