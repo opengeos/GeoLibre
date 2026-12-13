@@ -587,7 +587,10 @@ def test_python_credential_redaction_parity_and_inline_urls(tmp_path: Path) -> N
     assert "v=1" in redacted_sql
     assert "ok=2" in redacted_sql
     assert _redact_url("Position locked?") == "Position locked?"
-    assert _redact_url("Failed (https://u:p@host.example/x?sig=s1)") == "Failed (https://host.example/x)"
+    assert (
+        _redact_url("Failed (https://u:p@host.example/x?sig=s1)")
+        == "Failed (https://host.example/x)"
+    )
 
     project = {
         "version": 1,
@@ -629,7 +632,10 @@ def test_python_credential_redaction_parity_and_inline_urls(tmp_path: Path) -> N
             {
                 "id": "run1",
                 "toolId": "fetch",
-                "parameters": {"apiKey": "hist-secret", "url": "https://host.example/a?token=hist-tok"},
+                "parameters": {
+                    "apiKey": "hist-secret",
+                    "url": "https://host.example/a?token=hist-tok",
+                },
             }
         ],
         "obia": {
@@ -748,6 +754,7 @@ def test_diff_and_mcp_enforce_png_suffix_and_size_cap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import asyncio
+
     import geolibre.cli.diff as diff_mod
     from geolibre.cli.diff import compare_png_images
     from geolibre.cli.render import encode_png
@@ -847,7 +854,11 @@ def test_native_geolibre_suffix_in_workspace_and_cli_run(tmp_path: Path) -> None
                             {
                                 "id": "s1",
                                 "toolId": "buffer",
-                                "parameters": {"layer": "pts", "distance": 1, "units": "kilometers"},
+                                "parameters": {
+                                    "layer": "pts",
+                                    "distance": 1,
+                                    "units": "kilometers",
+                                },
                             }
                         ],
                     }
@@ -906,4 +917,3 @@ def test_remove_layer_scrubs_comments_legend_selection_and_identify() -> None:
     remove_layer(project, "l2")
     assert "customEntries" not in project["legend"]
     assert project["interaction"]["identify"] is None
-

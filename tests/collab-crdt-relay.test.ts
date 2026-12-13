@@ -406,7 +406,11 @@ describe("RelayDoc", () => {
     });
     assert.deepEqual(lockRes, { status: "reverted", layerName: "A" });
     assert.equal(emitted.length, 1, "buffered revert emits a single merged update");
-    assert.equal(storage.log.length, logBeforeLock + 1, "buffered revert persists one merged entry");
+    assert.equal(
+      storage.log.length,
+      logBeforeLock + 1,
+      "buffered revert persists one merged entry",
+    );
     assert.equal(emitted[0].origin, "relay");
     assert.equal((emitted[0].materialized.layers as { name: string }[])[0].name, "A");
 
@@ -438,7 +442,11 @@ describe("RelayDoc", () => {
     });
     const tamperRes = relay.receive("guest", tamperFrame, editor);
     assert.deepEqual(tamperRes, { status: "applied" });
-    assert.equal(emitted.length, 1, "buffered protected-field restore emits a single merged update");
+    assert.equal(
+      emitted.length,
+      1,
+      "buffered protected-field restore emits a single merged update",
+    );
     assert.equal(storage.log.length, logBeforeComment + 1);
     assert.equal(emitted[0].origin, "relay");
     assert.deepEqual(emitted[0].materialized.comments, [{ id: "c1", body: "Verified" }]);
@@ -446,9 +454,7 @@ describe("RelayDoc", () => {
 
     Y.applyUpdate(observer.doc, emitted[0].update);
     assert.ok(
-      observedComments.every(
-        (c) => Array.isArray(c) && (c as { id: string }[])[0]?.id === "c1",
-      ),
+      observedComments.every((c) => Array.isArray(c) && (c as { id: string }[])[0]?.id === "c1"),
       "observer never sees forged comments",
     );
     assert.equal(observer.read().projectName, "Updated Name");
