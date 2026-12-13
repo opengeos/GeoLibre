@@ -806,6 +806,55 @@ class TestCliConvert:
         assert main(["convert", str(csv_in), str(tmp_path / "out.xyz")]) == 2
 
     @pytest.mark.parametrize(
+        "invalid_member",
+        [
+            {"type": "Point", "coordinates": [1, 2]},
+            {"type": "FeatureCollection", "features": []},
+        ],
+        ids=["bare-geometry", "nested-feature-collection"],
+    )
+    def test_convert_rejects_non_feature_geojson_collection_members(
+        self, tmp_path: Path, invalid_member: dict
+    ) -> None:
+        geojson_in = tmp_path / "invalid.geojson"
+        geojson_in.write_text(
+            json.dumps({"type": "FeatureCollection", "features": [invalid_member]}),
+            encoding="utf-8",
+        )
+
+        with pytest.raises(
+            ValueError,
+            match=(
+                "GeoJSON FeatureCollection 'features' must be a list of GeoJSON Feature objects"
+            ),
+        ):
+            convert_dataset(geojson_in, tmp_path / "out.ndjson")
+
+    @pytest.mark.parametrize("root_kind", ["feature", "collection", "empty-collection"])
+    def test_convert_accepts_valid_geojson_feature_inputs(
+        self, tmp_path: Path, root_kind: str
+    ) -> None:
+        feature = {
+            "type": "Feature",
+            "geometry": {"type": "Point", "coordinates": [1, 2]},
+            "properties": {"name": "one"},
+        }
+        expected_features = [] if root_kind == "empty-collection" else [feature]
+        input_object = (
+            feature
+            if root_kind == "feature"
+            else {"type": "FeatureCollection", "features": expected_features}
+        )
+        geojson_in = tmp_path / "valid.geojson"
+        geojson_in.write_text(json.dumps(input_object), encoding="utf-8")
+
+        output = tmp_path / "out.geojson"
+        report = convert_dataset(geojson_in, output)
+
+        assert report.feature_count == len(expected_features)
+        assert json.loads(output.read_text(encoding="utf-8"))["features"] == expected_features
+
+    @pytest.mark.parametrize(
         "invalid_object",
         [
             {"type": "Point", "coordinates": [1, 2]},
