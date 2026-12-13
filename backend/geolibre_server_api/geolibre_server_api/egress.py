@@ -10,6 +10,8 @@ and connect. TLS still verifies the certificate against the URL's hostname.
 
 from __future__ import annotations
 
+import asyncio
+import concurrent.futures
 import contextvars
 import ipaddress
 import socket
@@ -233,11 +235,58 @@ class AsyncGuardedBackend(httpcore.AsyncNetworkBackend):
         allowed: Networks,
         inner: httpcore.AsyncNetworkBackend | None = None,
         *,
-        max_dns_concurrency: int = 64,
+        max_dns_concurrency: int = 32,
     ):
         self._allowed = allowed
         self._inner = inner or httpcore.AnyIOBackend()
-        self._dns_limiter = anyio.CapacityLimiter(max(1, max_dns_concurrency))
+        self._max_dns_concurrency = max(1, max_dns_concurrency)
+        self._dns_executor: concurrent.futures.ThreadPoolExecutor | None = None
+
+    def _get_dns_executor(self) -> concurrent.futures.ThreadPoolExecutor:
+        if self._dns_executor is None:
+            self._dns_executor = concurrent.futures.ThreadPoolExecutor(
+                max_workers=self._max_dns_concurrency,
+                thread_name_prefix="egress-dns",
+            )
+        return self._dns_executor
+
+    def close_dns_executor(self) -> None:
+        """Shut down the bounded DNS thread pool without waiting for stuck lookups."""
+        executor = self._dns_executor
+        self._dns_executor = None
+        if executor is not None:
+            executor.shutdown(wait=False, cancel_futures=True)
+
+    async def _resolve_host(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None,
+    ) -> list[tuple[typing.Any, ...]]:
+        # Use a dedicated bounded ThreadPoolExecutor on asyncio so repeated DNS
+        # timeouts cannot grow live resolver threads past max_dns_concurrency.
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        if loop is not None:
+            future = loop.run_in_executor(
+                self._get_dns_executor(),
+                lambda: socket.getaddrinfo(host, port, type=socket.SOCK_STREAM),
+            )
+            if timeout is not None:
+                return await asyncio.wait_for(future, timeout=timeout)
+            return await future
+        if timeout is not None:
+            with anyio.fail_after(timeout):
+                return await anyio.to_thread.run_sync(
+                    lambda: socket.getaddrinfo(host, port, type=socket.SOCK_STREAM),
+                    abandon_on_cancel=True,
+                )
+        return await anyio.to_thread.run_sync(
+            lambda: socket.getaddrinfo(host, port, type=socket.SOCK_STREAM),
+            abandon_on_cancel=True,
+        )
 
     async def connect_tcp(
         self,
@@ -249,19 +298,7 @@ class AsyncGuardedBackend(httpcore.AsyncNetworkBackend):
     ) -> httpcore.AsyncNetworkStream:
         resolve_timeout = _clamp_timeout(timeout, httpcore.ConnectTimeout)
         try:
-            if resolve_timeout is not None:
-                with anyio.fail_after(resolve_timeout):
-                    resolved = await anyio.to_thread.run_sync(
-                        lambda: socket.getaddrinfo(host, port, type=socket.SOCK_STREAM),
-                        abandon_on_cancel=True,
-                        limiter=self._dns_limiter,
-                    )
-            else:
-                resolved = await anyio.to_thread.run_sync(
-                    lambda: socket.getaddrinfo(host, port, type=socket.SOCK_STREAM),
-                    abandon_on_cancel=True,
-                    limiter=self._dns_limiter,
-                )
+            resolved = await self._resolve_host(host, port, resolve_timeout)
         except TimeoutError as exc:
             raise httpcore.ConnectTimeout("request deadline exceeded") from exc
         except OSError as exc:
@@ -337,10 +374,17 @@ class AsyncGuardedTransport(httpx.AsyncHTTPTransport):
                 "httpx.AsyncHTTPTransport no longer keeps its pool in `_pool`; "
                 "the async egress guard cannot be installed"
             )
+        self._backend = AsyncGuardedBackend(allowed)
         self._pool = httpcore.AsyncConnectionPool(
             ssl_context=ssl_context,
             max_connections=100,
             max_keepalive_connections=20,
             keepalive_expiry=5.0,
-            network_backend=AsyncGuardedBackend(allowed),
+            network_backend=self._backend,
         )
+
+    async def aclose(self) -> None:
+        try:
+            await super().aclose()
+        finally:
+            self._backend.close_dns_executor()

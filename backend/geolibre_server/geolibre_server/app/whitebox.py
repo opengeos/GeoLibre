@@ -44,12 +44,6 @@ from .runtime import (
 from .runtime import (
     _utc_now as _utc_now,
 )
-from .runtime import (
-    _venv_python as _venv_python,
-)
-from .runtime import (
-    invalidate_import_probe_cache as invalidate_import_probe_cache,
-)
 
 logger = logging.getLogger(__name__)
 

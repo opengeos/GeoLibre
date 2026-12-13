@@ -63,12 +63,19 @@ def test_per_tenant_artifact_store_falls_back_from_untrusted_shared_dir(tmp_path
     # Pre-created symlink pointing to a 0o700 dir is also rejected as untrusted.
     target = tmp_path / "real-private"
     target.mkdir(mode=0o700)
+    planted = target / "planted.geojson"
+    planted.write_text("{}", encoding="utf-8")
     link_dir = tmp_path / "geolibre-symlinked"
     link_dir.symlink_to(target)
     sym_store = PerTenantArtifactStore("geolibre-symlinked", fallback_prefix="geolibre-sym-")
     sym_folder = sym_store.tenant_dir(gettempdir=lambda: str(tmp_path), create=True)
     assert sym_folder != link_dir and sym_folder != target
     assert sym_folder.stat().st_mode & 0o077 == 0
+    # is_managed_path also refuses paths under untrusted shared or symlinked bases.
+    assert sym_store.is_managed_path(planted, gettempdir=lambda: str(tmp_path)) is False
+    shared_file = shared / "shared.geojson"
+    shared_file.write_text("{}", encoding="utf-8")
+    assert store.is_managed_path(shared_file, gettempdir=lambda: str(tmp_path)) is False
 
     # Traversal tenant id raises ValueError BEFORE creating any directory outside base.
     escape_probe = tmp_path / "escaped-tenant"

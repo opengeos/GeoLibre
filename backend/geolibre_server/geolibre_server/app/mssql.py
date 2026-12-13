@@ -55,16 +55,8 @@ from .saved_views import (
     resolve_effective_capabilities,
     resolve_saved_view,
     resolve_view_table_info,
+    serialize_view_summary,
     validate_features_against_view,
-)
-from .saved_views import (
-    is_caller_authorized_for_view as is_caller_authorized_for_view,
-)
-from .saved_views import (
-    load_saved_view_store as load_saved_view_store,
-)
-from .saved_views import (
-    serialize_view_summary as serialize_view_summary,
 )
 from .tenant import get_current_tenant
 

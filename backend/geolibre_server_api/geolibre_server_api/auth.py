@@ -908,39 +908,60 @@ def issue_token(
     }
 
 
-# Re-export split identity and OAuth routers/helpers so all existing imports
-# from ``geolibre_server_api.auth`` remain valid.
-from geolibre_server_api import auth_identity as _auth_identity  # noqa: E402
-from geolibre_server_api import auth_oauth as _auth_oauth  # noqa: E402
+# Lazily re-export split identity and OAuth routers/helpers via PEP 562 so all
+# existing imports from ``geolibre_server_api.auth`` remain valid while allowing
+# ``auth_identity`` or ``auth_oauth`` to be imported first without cycles.
+_IDENTITY_EXPORTS = frozenset(
+    {
+        "AccountCreateRequest",
+        "AccountPatch",
+        "PasswordChangeRequest",
+        "RevokeOtherSessionsRequest",
+        "TokenIssueRequest",
+        "_validate_pat_lifetime",
+        "backfill_account_policies",
+        "build_identity_router",
+        "owned_project_session",
+    }
+)
+_OAUTH_EXPORTS = frozenset(
+    {
+        "_is_form_content_type",
+        "append_redirect_params",
+        "authorization_html_response",
+        "build_oauth_router",
+        "canonical_scope",
+        "is_sqlite_lock_error",
+        "metadata_json",
+        "no_store_redirect",
+        "oauth_error_page",
+        "oauth_error_redirect",
+        "oauth_success_url",
+        "oauth_token_error",
+        "oauth_token_response",
+        "parse_form_fields",
+        "parse_scope_set",
+        "read_form_body",
+        "render_consent_form",
+        "require_issuer_host",
+        "same_origin_allowed",
+        "scope_description",
+        "validate_authorize_scope",
+    }
+)
 
-AccountCreateRequest = _auth_identity.AccountCreateRequest
-AccountPatch = _auth_identity.AccountPatch
-PasswordChangeRequest = _auth_identity.PasswordChangeRequest
-RevokeOtherSessionsRequest = _auth_identity.RevokeOtherSessionsRequest
-TokenIssueRequest = _auth_identity.TokenIssueRequest
-_validate_pat_lifetime = _auth_identity._validate_pat_lifetime
-backfill_account_policies = _auth_identity.backfill_account_policies
-build_identity_router = _auth_identity.build_identity_router
-owned_project_session = _auth_identity.owned_project_session
 
-_is_form_content_type = _auth_oauth._is_form_content_type
-append_redirect_params = _auth_oauth.append_redirect_params
-authorization_html_response = _auth_oauth.authorization_html_response
-build_oauth_router = _auth_oauth.build_oauth_router
-canonical_scope = _auth_oauth.canonical_scope
-is_sqlite_lock_error = _auth_oauth.is_sqlite_lock_error
-metadata_json = _auth_oauth.metadata_json
-no_store_redirect = _auth_oauth.no_store_redirect
-oauth_error_page = _auth_oauth.oauth_error_page
-oauth_error_redirect = _auth_oauth.oauth_error_redirect
-oauth_success_url = _auth_oauth.oauth_success_url
-oauth_token_error = _auth_oauth.oauth_token_error
-oauth_token_response = _auth_oauth.oauth_token_response
-parse_form_fields = _auth_oauth.parse_form_fields
-parse_scope_set = _auth_oauth.parse_scope_set
-read_form_body = _auth_oauth.read_form_body
-render_consent_form = _auth_oauth.render_consent_form
-require_issuer_host = _auth_oauth.require_issuer_host
-same_origin_allowed = _auth_oauth.same_origin_allowed
-scope_description = _auth_oauth.scope_description
-validate_authorize_scope = _auth_oauth.validate_authorize_scope
+def __getattr__(name: str):
+    if name in _IDENTITY_EXPORTS:
+        from geolibre_server_api import auth_identity
+
+        value = getattr(auth_identity, name)
+        globals()[name] = value
+        return value
+    if name in _OAUTH_EXPORTS:
+        from geolibre_server_api import auth_oauth
+
+        value = getattr(auth_oauth, name)
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

@@ -321,19 +321,33 @@ async def test_async_guarded_backend_aborts_slow_dns_at_deadline(monkeypatch):
     import httpcore
 
     release_dns = threading.Event()
+    active_lock = threading.Lock()
+    active = {"current": 0, "peak": 0}
 
     def _slow_getaddrinfo(host, port, *args, **kwargs):
-        release_dns.wait(timeout=3.0)
+        with active_lock:
+            active["current"] += 1
+            active["peak"] = max(active["peak"], active["current"])
+        try:
+            release_dns.wait(timeout=3.0)
+        finally:
+            with active_lock:
+                active["current"] -= 1
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.215.14", port))]
 
     monkeypatch.setattr(socket, "getaddrinfo", _slow_getaddrinfo)
-    backend = egress.AsyncGuardedBackend(allowed=())
+    backend = egress.AsyncGuardedBackend(allowed=(), max_dns_concurrency=2)
     started = time.monotonic()
     try:
-        with egress.outbound_deadline(started + 0.15):
-            with pytest.raises(httpcore.ConnectTimeout, match="deadline"):
-                await backend.connect_tcp("slow-dns.example", 443, timeout=5.0)
+        for _ in range(4):
+            deadline = time.monotonic() + 0.08
+            with egress.outbound_deadline(deadline):
+                with pytest.raises(httpcore.ConnectTimeout, match="deadline"):
+                    await backend.connect_tcp("slow-dns.example", 443, timeout=5.0)
         elapsed = time.monotonic() - started
-        assert elapsed < 0.8, elapsed
+        assert elapsed < 1.2, elapsed
+        # Live resolver threads stay strictly bounded by max_dns_concurrency even across timeouts.
+        assert active["peak"] <= 2
     finally:
         release_dns.set()
+        backend.close_dns_executor()

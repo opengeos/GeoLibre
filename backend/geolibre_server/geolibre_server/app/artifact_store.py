@@ -135,7 +135,7 @@ class PerTenantArtifactStore:
                     candidates.append(Path(self._ephemeral_base))
         else:
             default_base = Path(gettempdir()) / self._namespace
-            if default_base.exists():
+            if default_base.exists() and not _is_untrusted_shared_dir(default_base):
                 candidates.append(default_base)
             with self._lock:
                 if self._private_fallback_dir and Path(self._private_fallback_dir).is_dir():
