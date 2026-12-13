@@ -14,8 +14,6 @@ import {
   i3sDocumentRequestUrl,
   i3sTilesetLngLat,
   i3sVerticalOffset,
-  isArcgisI3sSceneLayerUrl,
-  isArcgisViewUnsupportedTilesetUrl,
   isArcgisI3sTilesLayer,
   __loadI3sLoaderForTests,
   persistI3sTilesetCenter,
@@ -25,6 +23,10 @@ import {
 } from "../packages/plugins/src/plugins/arcgis-i3s-tiles";
 import type { GeoLibreDeckGL } from "../packages/plugins/src/types";
 import { useAppStore } from "../packages/core/src/store";
+import {
+  isArcgisI3sSceneLayerUrl,
+  isArcgisViewUnsupportedTilesetUrl,
+} from "../packages/core/src/three-d-tiles";
 import type { GeoLibreLayer } from "../packages/core/src/types";
 
 describe("isArcgisI3sSceneLayerUrl", () => {

@@ -11,7 +11,6 @@
 import {
   DEFAULT_LAYER_STYLE,
   i3sGroundOffset,
-  isGooglePhotorealisticTilesetUrl,
   mergeI3sBuildingSelection,
   type GeoLibreLayer,
   urlTokenParam,
@@ -239,11 +238,6 @@ function withoutTokenInUrl(response: Response): Response {
 // restore has the same budget to wait for the map before giving up.
 const I3S_MAX_MOUNT_RETRIES = 60;
 
-// A Scene Layer service endpoint: ".../SceneServer" optionally followed by
-// "/layers/<n>". Covers ArcGIS Online (*.arcgis.com), ArcGIS Enterprise
-// portals, and hosted feature/scene services.
-const I3S_SCENE_SERVER_RE = /\/SceneServer(\/|$|\?|#)/i;
-
 let i3sOverlay: MapboxOverlay | null = null;
 let i3sOverlayMounted = false;
 let i3sDeckGL: GeoLibreDeckGL | null = null;
@@ -306,29 +300,6 @@ const I3S_PROJECTION_LOCK_KEY = ARCGIS_I3S_SOURCE_KIND;
 // first time an I3S layer is rendered, and cached here.
 let i3sLoaderPromise: Promise<unknown> | null = null;
 let i3sLoader: unknown = null;
-
-/**
- * Whether a URL points at an ArcGIS I3S Scene Layer service.
- *
- * @param url The URL entered in the 3D Tiles panel.
- * @returns True for a `.../SceneServer[/layers/N]` endpoint.
- */
-export function isArcgisI3sSceneLayerUrl(url: string): boolean {
-  return I3S_SCENE_SERVER_RE.test(url.trim());
-}
-
-/**
- * Whether the 3D Tiles panel refuses a URL in the ArcGIS view, whose deck
- * bridge draws a 3D Tiles `tileset.json` but has no Google Photorealistic or
- * I3S tiles. The Add Data hub greys out the URLs this refuses, so it can't
- * drift from what the panel refuses.
- *
- * @param url - The URL entered in the 3D Tiles panel, or the one the hub detected.
- * @returns True for a Google Photorealistic or I3S URL.
- */
-export function isArcgisViewUnsupportedTilesetUrl(url: string): boolean {
-  return isGooglePhotorealisticTilesetUrl(url) || isArcgisI3sSceneLayerUrl(url);
-}
 
 /**
  * A friendly default layer name for an I3S URL: the service name (the path

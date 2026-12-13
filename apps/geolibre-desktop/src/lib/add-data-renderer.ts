@@ -1,5 +1,4 @@
-import type { MapRendererKind } from "@geolibre/core";
-import { isArcgisViewUnsupportedTilesetUrl } from "@geolibre/plugins/arcgis-i3s-tiles";
+import { isArcgisViewUnsupportedTilesetUrl, type MapRendererKind } from "@geolibre/core";
 import type { SniffedTargetKind, SniffedUrlMatch } from "./url-sniffer";
 
 // These loaders still depend on MapLibre protocols or custom render passes.
