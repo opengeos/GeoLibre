@@ -301,6 +301,31 @@ describe("external plugin layer-group API", () => {
     );
   });
 
+  it("places layers beneath a named layer, keeping the folder in one block", () => {
+    const store = useAppStore.getState();
+    const collection = { type: "FeatureCollection" as const, features: [] };
+    const roads = store.addGeoJsonLayer("Roads", collection);
+    const stops = store.addGeoJsonLayer("Stops", collection);
+    const census = store.addGeoJsonLayer("Census", collection);
+    const crashes = store.addGeoJsonLayer("Crashes", collection);
+    const app = { ...createPluginLayerGroupActions(), ...createPluginLayerQueries() };
+    const groupId = app.addLayerGroup("Reference", [census]);
+
+    // Beneath the bottom layer, the folder moves below everything else...
+    app.moveLayersToGroup([census], groupId, roads);
+    // ...and a later layer joins it there rather than going on top.
+    app.moveLayersToGroup([crashes], groupId);
+    const layers = useAppStore.getState().layers;
+    assert.deepEqual(
+      layers.map((layer) => layer.id),
+      [census, crashes, roads, stops],
+    );
+    assert.deepEqual(
+      layers.map((layer) => layer.groupId ?? null),
+      [groupId, groupId, null, null],
+    );
+  });
+
   it("reuses the restored folder when a plugin rebuilds it on reopen (#3473)", () => {
     const store = useAppStore.getState();
     const collection = { type: "FeatureCollection" as const, features: [] };

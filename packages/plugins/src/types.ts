@@ -1395,8 +1395,14 @@ export interface GeoLibreAppAPI {
    * Move existing layers into a Layers-panel group (or out of one, with a null
    * group id). Lets a plugin append to a group it created earlier instead of
    * creating a second group with the same name. No-op if the group is gone.
+   *
+   * With `beforeLayerId`, the layers are placed directly beneath that layer, as
+   * dragging them there in the Layers panel does; the layer list (see
+   * {@link getLayers}) runs from the bottom of the map up, so naming its first
+   * id puts them below every other layer. Without it, they join the end of the
+   * group, or the top of the map with a null group id.
    */
-  moveLayersToGroup?: (layerIds: string[], groupId: string | null) => void;
+  moveLayersToGroup?: (layerIds: string[], groupId: string | null, beforeLayerId?: string) => void;
   /**
    * Nest a Layers-panel group inside another one, or lift it back to the panel
    * root with a null parent id. The group-of-groups counterpart of

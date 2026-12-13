@@ -16,10 +16,12 @@ import { useAppStore } from "@geolibre/core";
  * order. The store actions are covered by their own tests; what these need
  * covering for is the delegation itself.
  *
- * The signatures are deliberately narrower than the store's. `moveLayersToGroup`
- * drops `beforeLayerId` (a plugin has no panel position to anchor to), and
- * `removeLayerGroup` drops `options`, so a plugin can take a folder apart but
- * never delete the layers inside it.
+ * The signatures are deliberately narrower than the store's: `removeLayerGroup`
+ * drops `options`, so a plugin can take a folder apart but never delete the
+ * layers inside it. `moveLayersToGroup` keeps `beforeLayerId`, so a plugin can
+ * place layers beneath a layer it reads from `getLayers`, as dragging them in
+ * the Layers panel does; for instance, reference layers under the ones a user
+ * works on.
  */
 export function createPluginLayerGroupActions() {
   return {
@@ -31,8 +33,8 @@ export function createPluginLayerGroupActions() {
       }
       return useAppStore.getState().addLayerGroup(name, layerIds);
     },
-    moveLayersToGroup: (layerIds: string[], groupId: string | null) =>
-      useAppStore.getState().moveLayersToGroup(layerIds, groupId),
+    moveLayersToGroup: (layerIds: string[], groupId: string | null, beforeLayerId?: string) =>
+      useAppStore.getState().moveLayersToGroup(layerIds, groupId, beforeLayerId ?? null),
     // The group-of-groups counterpart of moveLayersToGroup (#2553). The store
     // action already refuses an unknown id and any move that would make a group
     // its own ancestor, so a plugin cannot cycle the tree through this.
