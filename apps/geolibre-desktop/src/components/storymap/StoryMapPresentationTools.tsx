@@ -348,55 +348,57 @@ export function StoryMapPresentationTools({
     <>
       {/* Capture drawing gestures only while armed. Existing Identify and
           editor plugins must never receive temporary annotation clicks. */}
-      {tool && !disabled && (
-        <div
-          className="pointer-events-auto absolute inset-0 z-[62] cursor-crosshair touch-none"
-          data-testid="storymap-drawing-surface"
-          onPointerDown={(event) => {
-            event.stopPropagation();
-            if (event.button !== 0) return;
-            onInteract();
-            pointerStartRef.current = {
-              x: event.clientX,
-              y: event.clientY,
-              id: event.pointerId,
-            };
-          }}
-          onPointerUp={(event) => {
-            event.stopPropagation();
-            const start = pointerStartRef.current;
-            pointerStartRef.current = null;
-            if (
-              !start ||
-              start.id !== event.pointerId ||
-              Math.hypot(start.x - event.clientX, start.y - event.clientY) > 5
-            )
-              return;
-            const box = surface?.getCanvas().getBoundingClientRect();
-            if (!box) return;
-            const location = surface?.unproject([
-              event.clientX - box.left,
-              event.clientY - box.top,
-            ]);
-            if (location) placeVertex([location.lng, location.lat]);
-          }}
-          onPointerCancel={() => {
-            pointerStartRef.current = null;
-          }}
-          onPointerLeave={() => {
-            pointerStartRef.current = null;
-          }}
-          onMouseDown={(event) => event.stopPropagation()}
-          onMouseUp={(event) => event.stopPropagation()}
-          onClick={(event) => event.stopPropagation()}
-          onDoubleClick={(event) => event.stopPropagation()}
-          onContextMenu={(event) => {
-            event.preventDefault();
-            event.stopPropagation();
-          }}
-          onWheel={(event) => event.stopPropagation()}
-        />
-      )}
+      {tool &&
+        !disabled && (
+          // eslint-disable-next-line jsx-a11y/no-static-element-interactions -- spatial map drawing overlay; captures pointer coordinates over the canvas
+          <div
+            className="pointer-events-auto absolute inset-0 z-[62] cursor-crosshair touch-none"
+            data-testid="storymap-drawing-surface"
+            onPointerDown={(event) => {
+              event.stopPropagation();
+              if (event.button !== 0) return;
+              onInteract();
+              pointerStartRef.current = {
+                x: event.clientX,
+                y: event.clientY,
+                id: event.pointerId,
+              };
+            }}
+            onPointerUp={(event) => {
+              event.stopPropagation();
+              const start = pointerStartRef.current;
+              pointerStartRef.current = null;
+              if (
+                !start ||
+                start.id !== event.pointerId ||
+                Math.hypot(start.x - event.clientX, start.y - event.clientY) > 5
+              )
+                return;
+              const box = surface?.getCanvas().getBoundingClientRect();
+              if (!box) return;
+              const location = surface?.unproject([
+                event.clientX - box.left,
+                event.clientY - box.top,
+              ]);
+              if (location) placeVertex([location.lng, location.lat]);
+            }}
+            onPointerCancel={() => {
+              pointerStartRef.current = null;
+            }}
+            onPointerLeave={() => {
+              pointerStartRef.current = null;
+            }}
+            onMouseDown={(event) => event.stopPropagation()}
+            onMouseUp={(event) => event.stopPropagation()}
+            onClick={(event) => event.stopPropagation()}
+            onDoubleClick={(event) => event.stopPropagation()}
+            onContextMenu={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+            }}
+            onWheel={(event) => event.stopPropagation()}
+          />
+        )}
       <svg
         className="pointer-events-none absolute inset-0 z-[63] h-full w-full overflow-hidden"
         aria-hidden="true"
@@ -442,6 +444,7 @@ export function StoryMapPresentationTools({
           />
         )}
       </svg>
+      {/* eslint-disable-next-line jsx-a11y/no-static-element-interactions -- floating toolbar container stops pointer events from reaching the map canvas */}
       <div
         className="pointer-events-auto absolute end-14 top-3 z-[72] max-w-[calc(100%-5rem)]"
         data-story-tools

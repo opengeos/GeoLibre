@@ -453,6 +453,7 @@ export function PopupSection({ layer }: PopupSectionProps) {
           <p className="text-xs text-muted-foreground">{t("style.popup.allFields")}</p>
         ) : (
           configs.map((config, index) => (
+            // eslint-disable-next-line jsx-a11y/no-static-element-interactions -- drag-and-drop reorder target; move up/down buttons provide keyboard reordering
             <div
               key={config.field}
               data-testid="popup-field-item"
@@ -463,6 +464,7 @@ export function PopupSection({ layer }: PopupSectionProps) {
               onDrop={(event) => handleDrop(event, config.field)}
             >
               <div className="flex items-center gap-1">
+                {/* eslint-disable-next-line jsx-a11y/no-static-element-interactions -- pointer drag handle paired with adjacent keyboard move up/down buttons */}
                 <span
                   draggable
                   title={t("style.popup.dragToReorder")}

@@ -119,6 +119,26 @@ export interface ResultLayerOptions {
   classCount?: number;
 }
 
+/** Lifecycle phase of a streaming vector tool progress update. */
+export type VectorToolProgressPhase = "transfer-in" | "running" | "transfer-out" | "complete";
+
+/**
+ * Incremental progress event emitted by vector tools and their Web Worker
+ * transport during multi-feature or multi-chunk runs.
+ */
+export interface VectorToolProgress {
+  /** Current lifecycle phase of the run. */
+  phase: VectorToolProgressPhase;
+  /** Number of items (features, groups, or chunks) processed so far in this phase. */
+  processed: number;
+  /** Total items expected in this phase (`0` when indeterminate). */
+  total: number;
+  /** Completion percentage clamped to `[0, 100]`. */
+  percent: number;
+  /** Optional human-readable status message for this step. */
+  message?: string;
+}
+
 export interface ProcessingContext {
   layers: GeoLibreLayer[];
   parameters: Record<string, unknown>;
@@ -138,6 +158,11 @@ export interface ProcessingContext {
    * so in-flight requests can be cancelled when the host dialog closes.
    */
   signal?: AbortSignal;
+  /**
+   * Optional incremental progress sink for long-running vector tools.
+   * Forwarded live from the Web Worker while the tool executes.
+   */
+  onProgress?: (progress: VectorToolProgress) => void;
 }
 
 export interface ProcessingAlgorithm {

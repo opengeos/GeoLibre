@@ -62,6 +62,12 @@ def _server_security_env(monkeypatch):
 
 
 @pytest.fixture
+def anyio_backend() -> str:
+    """Run ``@pytest.mark.anyio`` tests against asyncio (trio is not a dependency)."""
+    return "asyncio"
+
+
+@pytest.fixture
 def clock() -> TestClock:
     return TestClock()
 

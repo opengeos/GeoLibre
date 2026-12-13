@@ -16,6 +16,7 @@ import {
 } from "@geolibre/core/geodesic";
 import type { ProcessingAlgorithm } from "./types";
 import {
+  createFeatureProgressReporter,
   getLayer,
   requireFeatures,
   numberParam,
@@ -211,18 +212,26 @@ export const aggregateTool: ProcessingAlgorithm = {
     }
     const outColumn = statistic === "count" ? "count" : `${statField}_${statistic}`;
     const results: Feature[] = [];
+    const progress = createFeatureProgressReporter(ctx, groups.size, "Aggregate by attribute");
+    let groupIdx = 0;
     for (const group of groups.values()) {
       // Each group holds only polygon features, so mergePolygons always returns a
       // geometry; the null check just satisfies its `| null` return type.
       const merged = mergePolygons(featureCollection(group.features));
-      if (!merged) continue;
+      groupIdx += 1;
+      if (!merged) {
+        progress.report(groupIdx);
+        continue;
+      }
       const statValue = statistic === "count" ? group.count : computeStat(group.nums, statistic);
       results.push({
         type: "Feature",
         properties: { [groupField]: group.value, [outColumn]: statValue },
         geometry: merged.geometry,
       });
+      progress.report(groupIdx);
     }
+    progress.finish();
     ctx.log(
       `Aggregated ${polygonCount} feature(s) into ${results.length} group(s) by '${groupField}'` +
         (skipped > 0 ? ` (${skipped} skipped, not polygons)` : ""),

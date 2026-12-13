@@ -128,9 +128,16 @@ Configuration:
   `/health` and CORS preflights. Over budget answers `429` with
   `Retry-After`. The client is the `X-Forwarded-For` address only behind a
   `GEOLIBRE_TRUSTED_PROXIES` peer. IPv4 clients are counted per address;
-  IPv6 clients share a budget within each /64 subnet. Counters live in each worker process, so
-  several workers or replicas multiply the effective budget. A malformed value
-  fails startup.
+  IPv6 clients share a budget within each /64 subnet. By default counters live
+  in each worker process (`GEOLIBRE_RATE_LIMIT_BACKEND=memory`); for
+  multi-worker or multi-replica deployments set `GEOLIBRE_RATE_LIMIT_BACKEND`
+  to `redis` (with `GEOLIBRE_RATE_LIMIT_REDIS_URL`, optional
+  `GEOLIBRE_RATE_LIMIT_KEY_PREFIX`, and the `redis` extra) or `postgres` (reuses
+  the application database or a dedicated `GEOLIBRE_RATE_LIMIT_POSTGRES_URL`;
+  run `alembic upgrade head` before starting with
+  `GEOLIBRE_SKIP_DDL_CREATE_ALL=1`). Shared backends fail closed (`429`) on
+  backend errors by default; set `GEOLIBRE_RATE_LIMIT_FAIL_OPEN=1` to fail open
+  instead. A malformed value fails startup.
 - `GEOLIBRE_HOST`, `GEOLIBRE_PORT`: bind address and port for the
   `geolibre-server-api` entry point, default `0.0.0.0` and `8000`. Bind to
   `127.0.0.1` when a reverse proxy fronts the service.

@@ -381,6 +381,10 @@ export function NetcdfCubeWindow({ mapControllerRef }: NetcdfCubeWindowProps) {
             <div
               className="h-1.5 w-40 overflow-hidden rounded-full bg-muted"
               role="progressbar"
+              aria-label={t("netcdfCube.reading", {
+                done: progress?.done ?? 0,
+                total: progress?.total ?? 0,
+              })}
               aria-valuenow={Math.round(percent)}
               aria-valuemin={0}
               aria-valuemax={100}

@@ -8,6 +8,7 @@
     "./protocol": "./src/protocol.ts",
     "./comment-validate": "./src/comment-validate.ts",
     "./crdt": "./src/crdt.ts",
+    "./crdt-binary": "./src/crdt-binary.ts",
     "./crdt-relay": "./src/crdt-relay.ts"
   },
   "scripts": {

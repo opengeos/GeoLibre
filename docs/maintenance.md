@@ -1523,8 +1523,8 @@ not a count of untested code.
 ## Lint warning ratchet
 
 `npm run lint` runs two sequential passes, each with its own warning ratchet
-in the root `package.json`: `lint:syntax` allows 79 ESLint warnings and
-`lint:typed` allows no floating-promise warnings, so a new one fails lint.
+in the root `package.json`: both `lint:syntax` (ESLint) and `lint:typed`
+(floating-promise checks) are held at 0 warnings, so any new warning fails lint.
 The budgets are kept apart; fixing one kind cannot make room for a new
 warning of the other kind.
 The warnings come from `react-hooks/exhaustive-deps`,
