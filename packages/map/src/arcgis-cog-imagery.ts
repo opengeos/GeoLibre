@@ -1,5 +1,12 @@
 import { installCogTilerDatumShift, withJpegTablesPatch, type GeoLibreLayer } from "@geolibre/core";
-import { cogRenderOptions, cogSourceUrl, rasterState, type CogTilerModule } from "./cog-imagery";
+import {
+  cogRenderOptions,
+  cogSourceUrl,
+  rasterState,
+  renderCogTileWithShader,
+  resolveCogShaderSpec,
+  type CogTilerModule,
+} from "./cog-imagery";
 import type {
   ArcgisProjectOperator,
   ArcgisRasterLayer,
@@ -42,6 +49,7 @@ export function createArcgisCogLayer(
     | Promise<{
         source: Awaited<ReturnType<CogTilerModule["openCog"]>>;
         render: ReturnType<typeof cogRenderOptions>;
+        shaderSpec: ReturnType<typeof resolveCogShaderSpec>;
       }>
     | undefined;
   const prepare = () =>
@@ -57,7 +65,11 @@ export function createArcgisCogLayer(
         }
         statistics = await pending.catch(() => null);
       }
-      return { source, render: cogRenderOptions(layer, statistics) };
+      return {
+        source,
+        render: cogRenderOptions(layer, statistics),
+        shaderSpec: resolveCogShaderSpec(layer, statistics),
+      };
     })().catch((error: unknown) => {
       ready = undefined;
       throw error;
@@ -68,10 +80,26 @@ export function createArcgisCogLayer(
       reproject.operator,
       reproject.spatialReference,
       async () => {
-        const { source, render } = await prepare();
+        const { source, render, shaderSpec } = await prepare();
         const maxZoom = (source.info() as { maxzoom?: unknown }).maxzoom;
         return {
-          render: (z, x, y) => source.renderTileRGBA(z, x, y, render),
+          render: async (z, x, y) => {
+            if (shaderSpec) {
+              const shaded = await renderCogTileWithShader(
+                source,
+                z,
+                x,
+                y,
+                render,
+                shaderSpec,
+                256,
+              );
+              return shaded
+                ? new Uint8Array(shaded.rgba.buffer, shaded.rgba.byteOffset, shaded.rgba.byteLength)
+                : new Uint8Array(0);
+            }
+            return source.renderTileRGBA(z, x, y, render);
+          },
           ...(typeof maxZoom === "number" && Number.isFinite(maxZoom) ? { maxZoom } : {}),
           bounds: source.boundsLonLat,
         };
@@ -106,10 +134,12 @@ export function createArcgisCogLayer(
       options?: { signal?: AbortSignal },
     ) {
       options?.signal?.throwIfAborted();
-      const { source, render } = await prepare();
+      const { source, render, shaderSpec } = await prepare();
       options?.signal?.throwIfAborted();
       if (this.destroyed) throw new DOMException("Layer removed", "AbortError");
-      const rgba = await source.renderTileRGBA(level, column, row, render);
+      const rgba = shaderSpec
+        ? (await renderCogTileWithShader(source, level, column, row, render, shaderSpec, 256))?.rgba
+        : await source.renderTileRGBA(level, column, row, render);
       options?.signal?.throwIfAborted();
       if (this.destroyed) throw new DOMException("Layer removed", "AbortError");
       const canvas = document.createElement("canvas");

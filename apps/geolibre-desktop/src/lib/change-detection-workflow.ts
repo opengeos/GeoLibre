@@ -1,0 +1,292 @@
+/**
+ * Workflow helpers connecting `@geolibre/core`'s analytical change-detection
+ * engine (`computeSpectralChangeStats`, `computeClassTransitionMatrix`,
+ * `extractChangePolygons`) to store layers in the Change Detection UI dialog.
+ */
+
+import {
+  computeClassTransitionMatrix,
+  computeSpectralChangeStats,
+  extractChangePolygons,
+  type ClassTransitionMatrix,
+  type SpectralChangeStats,
+} from "@geolibre/core";
+import type { Feature, FeatureCollection, Geometry, Polygon, Position } from "geojson";
+
+export type BoundsTuple = readonly [west: number, south: number, east: number, north: number];
+
+export interface ContinuousChangeDetectionResult {
+  readonly stats: SpectralChangeStats;
+  readonly polygons: FeatureCollection<Polygon>;
+  readonly width: number;
+  readonly height: number;
+  readonly bounds: BoundsTuple;
+  readonly cellAreaSqm: number;
+}
+
+export interface ClassTransitionWorkflowResult {
+  readonly matrix: ClassTransitionMatrix;
+  readonly width: number;
+  readonly height: number;
+  readonly bounds: BoundsTuple;
+  readonly cellAreaSqm: number;
+}
+
+function walkPositions(geometry: Geometry | null, visit: (pos: Position) => void): void {
+  if (!geometry) return;
+  switch (geometry.type) {
+    case "Point":
+      visit(geometry.coordinates);
+      break;
+    case "MultiPoint":
+    case "LineString":
+      for (const p of geometry.coordinates) visit(p);
+      break;
+    case "MultiLineString":
+    case "Polygon":
+      for (const ring of geometry.coordinates) {
+        for (const p of ring) visit(p);
+      }
+      break;
+    case "MultiPolygon":
+      for (const poly of geometry.coordinates) {
+        for (const ring of poly) {
+          for (const p of ring) visit(p);
+        }
+      }
+      break;
+    case "GeometryCollection":
+      for (const g of geometry.geometries) walkPositions(g, visit);
+      break;
+  }
+}
+
+function featureBounds(feature: Feature<Geometry | null>): BoundsTuple | null {
+  let west = Infinity;
+  let south = Infinity;
+  let east = -Infinity;
+  let north = -Infinity;
+  walkPositions(feature.geometry, (pos) => {
+    const lng = pos[0];
+    const lat = pos[1];
+    if (!Number.isFinite(lng) || !Number.isFinite(lat)) return;
+    if (lng < west) west = lng;
+    if (lng > east) east = lng;
+    if (lat < south) south = lat;
+    if (lat > north) north = lat;
+  });
+  if (!Number.isFinite(west) || !Number.isFinite(south)) return null;
+  return [west, south, east, north];
+}
+
+/** Compute the union geographic bounding box across one or more feature arrays. */
+export function computeFeaturesBounds(
+  featureGroups: ReadonlyArray<ReadonlyArray<Feature<Geometry | null>>>,
+): BoundsTuple | null {
+  let west = Infinity;
+  let south = Infinity;
+  let east = -Infinity;
+  let north = -Infinity;
+  for (const group of featureGroups) {
+    for (const f of group) {
+      const b = featureBounds(f);
+      if (!b) continue;
+      if (b[0] < west) west = b[0];
+      if (b[1] < south) south = b[1];
+      if (b[2] > east) east = b[2];
+      if (b[3] > north) north = b[3];
+    }
+  }
+  if (!Number.isFinite(west) || !Number.isFinite(south)) return null;
+  // Pad degenerate point/line extents so grid rasterization has positive width/height.
+  const padX = east === west ? 0.01 : 0;
+  const padY = north === south ? 0.01 : 0;
+  return [west - padX, south - padY, east + padX, north + padY];
+}
+
+/** List all numeric attribute names present in a feature array. */
+export function extractNumericFields(features: ReadonlyArray<Feature<Geometry | null>>): string[] {
+  const numeric = new Set<string>();
+  const sampleLimit = Math.min(features.length, 500);
+  for (let i = 0; i < sampleLimit; i++) {
+    const props = features[i].properties;
+    if (!props) continue;
+    for (const [key, value] of Object.entries(props)) {
+      if (typeof value === "number" && Number.isFinite(value)) {
+        numeric.add(key);
+      } else if (
+        typeof value === "string" &&
+        value.trim() !== "" &&
+        Number.isFinite(Number(value))
+      ) {
+        numeric.add(key);
+      }
+    }
+  }
+  return [...numeric].sort();
+}
+
+/** Approximate single-pixel ground area in square meters at the bbox mid-latitude. */
+export function computeApproximateCellAreaSqm(
+  bounds: BoundsTuple,
+  width: number,
+  height: number,
+): number {
+  const [west, south, east, north] = bounds;
+  const midLatRad = (((south + north) / 2) * Math.PI) / 180;
+  const metersPerDegLat = 111_320;
+  const metersPerDegLng = Math.max(1, Math.cos(midLatRad) * 111_320);
+  const cellW = (Math.abs(east - west) / Math.max(1, width)) * metersPerDegLng;
+  const cellH = (Math.abs(north - south) / Math.max(1, height)) * metersPerDegLat;
+  return Math.max(1, cellW * cellH);
+}
+
+/**
+ * Rasterize a feature array's numeric attribute onto a regular `width x height`
+ * grid over `bounds`. Features cover the grid cells spanned by their bounding
+ * box (averaging overlapping continuous values or keeping discrete class ids).
+ */
+export function rasterizeFeatureFieldToGrid(
+  features: ReadonlyArray<Feature<Geometry | null>>,
+  field: string,
+  width: number,
+  height: number,
+  bounds: BoundsTuple,
+  mode: "continuous" | "discrete",
+): Float32Array {
+  const total = width * height;
+  const grid = new Float32Array(total);
+  grid.fill(Number.NaN);
+  const counts = mode === "continuous" ? new Uint32Array(total) : null;
+  const [west, south, east, north] = bounds;
+  const spanX = Math.max(1e-9, east - west);
+  const spanY = Math.max(1e-9, north - south);
+
+  for (const feature of features) {
+    const raw = feature.properties?.[field];
+    const value = typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw) : NaN;
+    if (!Number.isFinite(value)) continue;
+    const b = featureBounds(feature);
+    if (!b) continue;
+
+    const minCol = Math.max(0, Math.min(width - 1, Math.floor(((b[0] - west) / spanX) * width)));
+    const maxCol = Math.max(0, Math.min(width - 1, Math.floor(((b[2] - west) / spanX) * width)));
+    // Row 0 sits at north edge (matches extractChangePolygons convention).
+    const minRow = Math.max(0, Math.min(height - 1, Math.floor(((north - b[3]) / spanY) * height)));
+    const maxRow = Math.max(0, Math.min(height - 1, Math.floor(((north - b[1]) / spanY) * height)));
+
+    const val = mode === "discrete" ? Math.round(value) : value;
+    for (let row = minRow; row <= maxRow; row++) {
+      for (let col = minCol; col <= maxCol; col++) {
+        const idx = row * width + col;
+        if (mode === "continuous" && counts) {
+          if (counts[idx] === 0) {
+            grid[idx] = val;
+            counts[idx] = 1;
+          } else {
+            const c = counts[idx] + 1;
+            grid[idx] = grid[idx] + (val - grid[idx]) / c;
+            counts[idx] = c;
+          }
+        } else {
+          grid[idx] = val;
+        }
+      }
+    }
+  }
+  return grid;
+}
+
+/**
+ * Run continuous spectral change detection (`computeSpectralChangeStats` +
+ * `extractChangePolygons`) comparing before and after feature sets on a
+ * co-registered grid.
+ */
+export function runContinuousChangeDetection(options: {
+  readonly beforeFeatures: ReadonlyArray<Feature<Geometry | null>>;
+  readonly afterFeatures: ReadonlyArray<Feature<Geometry | null>>;
+  readonly beforeField: string;
+  readonly afterField: string;
+  readonly gridSize: number;
+  readonly threshold: number;
+  readonly minClusterPixels?: number;
+  readonly nodata?: number;
+}): ContinuousChangeDetectionResult {
+  const size = Math.max(8, Math.min(256, Math.round(options.gridSize)));
+  const bounds = computeFeaturesBounds([options.beforeFeatures, options.afterFeatures]);
+  if (!bounds) {
+    throw new Error("No valid feature geometries found in selected layers.");
+  }
+  const beforeGrid = rasterizeFeatureFieldToGrid(
+    options.beforeFeatures,
+    options.beforeField,
+    size,
+    size,
+    bounds,
+    "continuous",
+  );
+  const afterGrid = rasterizeFeatureFieldToGrid(
+    options.afterFeatures,
+    options.afterField,
+    size,
+    size,
+    bounds,
+    "continuous",
+  );
+  const cellAreaSqm = computeApproximateCellAreaSqm(bounds, size, size);
+  const stats = computeSpectralChangeStats(beforeGrid, afterGrid, {
+    threshold: options.threshold,
+    nodata: options.nodata,
+    cellAreaSqm,
+  });
+  const polygons = extractChangePolygons(stats.mask, stats.delta, size, size, bounds, {
+    minClusterPixels: options.minClusterPixels ?? 1,
+    cellAreaSqm,
+  });
+  return { stats, polygons, width: size, height: size, bounds, cellAreaSqm };
+}
+
+/**
+ * Run discrete land-cover class transition matrix analysis
+ * (`computeClassTransitionMatrix`) comparing before and after feature sets.
+ */
+export function runClassTransitionAnalysis(options: {
+  readonly beforeFeatures: ReadonlyArray<Feature<Geometry | null>>;
+  readonly afterFeatures: ReadonlyArray<Feature<Geometry | null>>;
+  readonly beforeField: string;
+  readonly afterField: string;
+  readonly gridSize: number;
+  readonly nodata?: number;
+  readonly classLabels?: Readonly<Record<number, string>>;
+}): ClassTransitionWorkflowResult {
+  const size = Math.max(8, Math.min(256, Math.round(options.gridSize)));
+  const bounds = computeFeaturesBounds([options.beforeFeatures, options.afterFeatures]);
+  if (!bounds) {
+    throw new Error("No valid feature geometries found in selected layers.");
+  }
+  const beforeGrid = rasterizeFeatureFieldToGrid(
+    options.beforeFeatures,
+    options.beforeField,
+    size,
+    size,
+    bounds,
+    "discrete",
+  );
+  const afterGrid = rasterizeFeatureFieldToGrid(
+    options.afterFeatures,
+    options.afterField,
+    size,
+    size,
+    bounds,
+    "discrete",
+  );
+  const cellAreaSqm = computeApproximateCellAreaSqm(bounds, size, size);
+  const beforeNums: number[] = Array.from(beforeGrid);
+  const afterNums: number[] = Array.from(afterGrid);
+  const matrix = computeClassTransitionMatrix(beforeNums, afterNums, {
+    nodata: options.nodata,
+    cellAreaSqm,
+    classLabels: options.classLabels,
+  });
+  return { matrix, width: size, height: size, bounds, cellAreaSqm };
+}

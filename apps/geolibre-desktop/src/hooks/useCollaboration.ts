@@ -14,10 +14,15 @@ import {
   type CollaborationPresence,
   type GeoLibreProject,
 } from "@geolibre/core";
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { RefObject } from "react";
 import type { MapEngine } from "@geolibre/map";
 import i18n from "../i18n";
+import {
+  computeProjectPeerDiff,
+  resolvePresenterCameraSync,
+  type ProjectPeerDiff,
+} from "../lib/collab-presence";
 import {
   buildCollaborationSnapshot,
   buildProjectEgressSnapshot,
@@ -88,6 +93,8 @@ export interface CollaborationApi {
   setFollowHost: (enabled: boolean) => void;
   sendChat: (text: string, coordinate?: { lng: number; lat: number } | null) => boolean;
   sendCommentMutation: (action: CommentMutationAction) => boolean;
+  lastPeerDiff?: ProjectPeerDiff | null;
+  clearPeerDiff?: () => void;
 }
 
 export function useCollaboration(
@@ -143,6 +150,8 @@ export function useCollaboration(
   } | null>(null);
   const collaborationActive = useAppStore((state) => state.collaboration.isActive);
   const primaryRenderer = useAppStore((state) => state.primaryRenderer);
+  const [lastPeerDiff, setLastPeerDiff] = useState<ProjectPeerDiff | null>(null);
+  const clearPeerDiff = useCallback(() => setLastPeerDiff(null), []);
 
   useEffect(
     () => () => {
@@ -338,12 +347,17 @@ export function useCollaboration(
     // asking. A deployment block still applies, on the join and on every later
     // snapshot (see docs/deployment-policy.md#regional-basemaps).
     if (initial) {
+      setLastPeerDiff(null);
       useAppStore.getState().loadProject(merged, null, {
         rememberRecent: false,
         presenting: false,
         trustBasemap: true,
       });
     } else {
+      if (baseProjectRef.current) {
+        const peerDiff = computeProjectPeerDiff(baseProjectRef.current, merged);
+        if (peerDiff.hasChanges) setLastPeerDiff(peerDiff);
+      }
       const applied = applyProjectToStore(merged);
       applied.layers = applied.layers.map((layer) =>
         rebaseImportedDocumentLayer(layer, state.nativeDocumentCopyRoot),
@@ -430,8 +444,12 @@ export function useCollaboration(
         }
         if (message.role === "guest" && useAppStore.getState().collaboration.followHost) {
           const host = message.participants.find((participant) => participant.role === "host");
-          const hostView = host ? message.presence[host.clientId]?.view : null;
-          if (hostView) void mapControllerRef.current?.applyView(hostView);
+          const sync = resolvePresenterCameraSync(
+            host?.clientId ?? null,
+            useAppStore.getState().collaboration.presence,
+            message.clientId,
+          );
+          if (sync) void mapControllerRef.current?.applyView(sync.view);
         }
         const pending = pendingConnectRef.current;
         pendingConnectRef.current = null;
@@ -454,8 +472,13 @@ export function useCollaboration(
           view: message.view,
         };
         store.updateCollaborationPresence(message.clientId, presence);
-        if (collab.followHost && participant?.role === "host" && message.view) {
-          void mapControllerRef.current?.applyView(message.view);
+        if (collab.followHost && participant?.role === "host") {
+          const sync = resolvePresenterCameraSync(
+            message.clientId,
+            useAppStore.getState().collaboration.presence,
+            selfIdRef.current ?? "",
+          );
+          if (sync) void mapControllerRef.current?.applyView(sync.view);
         }
         break;
       }
@@ -801,6 +824,7 @@ export function useCollaboration(
     connRef.current?.close();
     connRef.current = null;
     selfIdRef.current = null;
+    setLastPeerDiff(null);
     if (restoreTimerRef.current) {
       clearTimeout(restoreTimerRef.current);
       restoreTimerRef.current = null;
@@ -893,8 +917,12 @@ export function useCollaboration(
     store.setCollaboration({ followHost: enabled });
     if (!enabled) return;
     const host = store.collaboration.participants.find((p) => p.role === "host");
-    const view = host ? store.collaboration.presence[host.clientId]?.view : null;
-    if (view) void mapControllerRef.current?.applyView(view);
+    const sync = resolvePresenterCameraSync(
+      host?.clientId ?? null,
+      store.collaboration.presence,
+      store.collaboration.clientId ?? "",
+    );
+    if (sync) void mapControllerRef.current?.applyView(sync.view);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -916,5 +944,7 @@ export function useCollaboration(
     setFollowHost,
     sendChat,
     sendCommentMutation,
+    lastPeerDiff,
+    clearPeerDiff,
   };
 }

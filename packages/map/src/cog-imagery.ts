@@ -1,5 +1,11 @@
 import type { GeoLibreLayer } from "@geolibre/core";
 import type { CogSource, RenderOptions } from "cog-tiler-wasm";
+import {
+  getSharedRasterShaderHost,
+  type RasterShaderRenderResult,
+  type RasterShaderRuntimeHost,
+} from "./raster-shader-host";
+import type { RasterShaderSpec, SpectralIndexPreset } from "./raster-shader-pipeline";
 
 /** The tiler surface this module drives; the real module, or a test fake. */
 export interface CogTilerModule {
@@ -47,6 +53,130 @@ interface PersistedRasterState {
   stretch?: "linear" | "sqrt" | "log";
   gamma?: number;
   resampling?: "linear" | "nearest";
+  indexPreset?: SpectralIndexPreset;
+  expression?: string;
+}
+
+const VALID_SPECTRAL_PRESETS = new Set<SpectralIndexPreset>([
+  "ndvi",
+  "ndwi",
+  "nbr",
+  "evi",
+  "savi",
+  "ndsi",
+  "ndbi",
+]);
+
+function isSpectralIndexPreset(value: unknown): value is SpectralIndexPreset {
+  return typeof value === "string" && VALID_SPECTRAL_PRESETS.has(value as SpectralIndexPreset);
+}
+
+/**
+ * Resolve a GPU/CPU {@link RasterShaderSpec} for a COG layer when the layer
+ * carries an explicit `metadata.rasterShaderSpec` or a spectral-index /
+ * band-math configuration in `metadata.rasterState`.
+ */
+export function resolveCogShaderSpec(
+  layer: GeoLibreLayer,
+  _statistics?: Record<string, BandStats> | null,
+): RasterShaderSpec | null {
+  const explicit = layer.metadata?.rasterShaderSpec;
+  if (explicit && typeof explicit === "object" && "mode" in explicit) {
+    return explicit as RasterShaderSpec;
+  }
+  const state = rasterState(layer);
+  if (state.mode === "index") {
+    const rescale =
+      Array.isArray(state.rescale) &&
+      state.rescale.length === 2 &&
+      typeof state.rescale[0] === "number" &&
+      typeof state.rescale[1] === "number"
+        ? (state.rescale as [number, number])
+        : undefined;
+    const nodata = typeof state.nodata === "number" ? state.nodata : undefined;
+    if (typeof state.expression === "string" && state.expression.trim().length > 0) {
+      return {
+        mode: "band-math",
+        expression: state.expression.trim(),
+        min: rescale?.[0] ?? -1,
+        max: rescale?.[1] ?? 1,
+        gamma: state.gamma,
+        nodata,
+        opacity: layer.opacity,
+      };
+    }
+    if (isSpectralIndexPreset(state.indexPreset)) {
+      const bands = Array.isArray(state.bands) && state.bands.length >= 2 ? state.bands : [4, 3];
+      return {
+        mode: "spectral-index",
+        preset: state.indexPreset,
+        bands,
+        min: rescale?.[0] ?? -1,
+        max: rescale?.[1] ?? 1,
+        gamma: state.gamma,
+        nodata,
+        opacity: layer.opacity,
+      };
+    }
+  }
+  return null;
+}
+
+/**
+ * Unpack an interleaved RGBA tile buffer into per-channel `Float32Array` bands
+ * suitable for {@link RasterShaderRuntimeHost.renderTile}. Transparent pixels
+ * (`alpha === 0`) are marked as `NaN` so shader NoData masking preserves them.
+ */
+export function unpackRgbaTileToBands(
+  rgba: Uint8Array | Uint8ClampedArray,
+  pixelCount: number,
+  bandSlots: readonly number[],
+): Float32Array[] {
+  const maxBand = Math.max(3, ...bandSlots);
+  const bands: Float32Array[] = Array.from({ length: maxBand }, () => new Float32Array(pixelCount));
+  for (let ch = 0; ch < Math.min(3, bandSlots.length); ch++) {
+    const target = bands[Math.max(0, (bandSlots[ch] ?? ch + 1) - 1)];
+    for (let i = 0; i < pixelCount; i++) {
+      const o = i * 4;
+      target[i] = rgba[o + 3] === 0 ? Number.NaN : rgba[o + ch] / 255;
+    }
+  }
+  return bands;
+}
+
+/**
+ * Render a COG tile through {@link RasterShaderRuntimeHost} when a custom
+ * spectral-index or band-math {@link RasterShaderSpec} is active on the layer.
+ * Falls back transparently from WebGPU to WebGL2 to CPU inside the host.
+ */
+export async function renderCogTileWithShader(
+  source: CogSource,
+  z: number,
+  x: number,
+  y: number,
+  render: RenderOptions,
+  shaderSpec: RasterShaderSpec,
+  size = 256,
+  host: RasterShaderRuntimeHost = getSharedRasterShaderHost(),
+): Promise<RasterShaderRenderResult | null> {
+  const bandSlots =
+    shaderSpec.mode === "spectral-index"
+      ? shaderSpec.bands.slice(0, 3)
+      : shaderSpec.mode === "rgb"
+        ? [...shaderSpec.bands]
+        : shaderSpec.mode === "singleband"
+          ? [shaderSpec.band]
+          : render.bidx && render.bidx.length > 0
+            ? render.bidx.slice(0, 3)
+            : [1, 2, 3];
+  const rawRgba = await source.renderTileRGBA(z, x, y, {
+    ...render,
+    bidx: bandSlots.length === 1 ? [bandSlots[0]] : bandSlots,
+    colormap: undefined,
+  });
+  if (!rawRgba || rawRgba.length === 0) return null;
+  const bands = unpackRgbaTileToBands(rawRgba, size * size, bandSlots);
+  return host.renderTile(bands, size, size, shaderSpec);
 }
 
 /** Per-band statistics as `CogSource.statistics()` reports them. */
@@ -168,5 +298,6 @@ export function cogRenderSignature(layer: GeoLibreLayer): string {
     cogSourceUrl(layer),
     state,
     cogRenderBands(state, typeof bandCount === "number" ? bandCount : null),
+    layer.metadata?.rasterShaderSpec ?? null,
   ]);
 }

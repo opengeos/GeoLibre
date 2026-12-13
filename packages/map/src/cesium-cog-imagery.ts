@@ -3,6 +3,8 @@ import {
   cogSourceUrl,
   cogRenderOptions,
   rasterState,
+  renderCogTileWithShader,
+  resolveCogShaderSpec,
   type BandStats,
   type CogTilerModule,
 } from "./cog-imagery";
@@ -80,6 +82,7 @@ export async function createCogImageryProvider(
     }
   }
   const render = cogRenderOptions(layer, statistics);
+  const shaderSpec = resolveCogShaderSpec(layer, statistics);
   const bounds = source.boundsLonLat;
   const rectangle =
     Array.isArray(bounds) && bounds.length === 4 && bounds.every(Number.isFinite)
@@ -104,7 +107,9 @@ export async function createCogImageryProvider(
       // 0.3.5 takes no signal), so a tile the provider has already abandoned
       // is skipped before the render rather than rendered and discarded.
       if (signal?.aborted) return null;
-      const rgba = await source.renderTileRGBA(z, x, y, render);
+      const rgba = shaderSpec
+        ? (await renderCogTileWithShader(source, z, x, y, render, shaderSpec, size))?.rgba
+        : await source.renderTileRGBA(z, x, y, render);
       if (signal?.aborted || !rgba || rgba.length === 0) return null;
       return tileRenderer(rgba, size);
     },

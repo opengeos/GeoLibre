@@ -315,3 +315,23 @@ export {
   type RasterShaderSpec,
   type SpectralIndexPreset,
 } from "./raster-shader-pipeline";
+export {
+  disposeSharedRasterShaderHost,
+  getSharedRasterShaderHost,
+  packBandsToRgbaSlices,
+  RasterShaderRuntimeHost,
+  type RasterShaderHostCacheStats,
+  type RasterShaderHostOptions,
+  type RasterShaderRenderResult,
+  type WebGl2ContextLike,
+  type WebGpuBufferLike,
+  type WebGpuCommandEncoderLike,
+  type WebGpuDeviceLike,
+  type WebGpuRenderPassEncoderLike,
+  type WebGpuTextureLike,
+} from "./raster-shader-host";
+export {
+  renderCogTileWithShader,
+  resolveCogShaderSpec,
+  unpackRgbaTileToBands,
+} from "./cog-imagery";

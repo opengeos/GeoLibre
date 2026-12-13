@@ -60,6 +60,7 @@ import {
   type ShareReadinessReport,
 } from "../../lib/share-readiness";
 import { openSettingsSection } from "./SettingsDialog";
+import { PublishAppTab } from "./PublishAppTab";
 import {
   fetchMyOrganizations,
   fetchMyGroups,
@@ -188,7 +189,7 @@ export function ShareProjectDialog({
   const oauthPending = useShareOAuthStore((s) => s.pending);
   const oauthSignedIn = oauthSupported && oauthIssuer !== null;
   const [oauthError, setOauthError] = useState<string | null>(null);
-  const [tab, setTab] = useState<"create" | "manage">("create");
+  const [tab, setTab] = useState<"create" | "manage" | "publish">("create");
   const [title, setTitle] = useState("");
   const [visibility, setVisibility] = useState<ShareVisibility>(SHARE_FORM_DEFAULTS.visibility);
   const [role, setRole] = useState<ShareRole>(SHARE_FORM_DEFAULTS.role);
@@ -604,59 +605,87 @@ export function ShareProjectDialog({
 
         {!hasToken ? (
           <div className="space-y-4 text-sm">
-            <LocalDataWarning problems={localProblems} shareHost={shareHost} />
-            {oauthSupported ? (
-              <div className="space-y-2 rounded-md border p-3">
-                <p className="font-medium">{t("share.oauthTitle")}</p>
-                <p className="text-muted-foreground">
-                  {t("share.oauthSetupDescription", { shareHost })}
-                </p>
-                <Button
-                  ref={oauthSupported ? getTokenButtonRef : undefined}
-                  type="button"
-                  onClick={handleSignIn}
-                  disabled={oauthPending}
-                >
-                  {oauthPending ? (
-                    <Loader2 className="me-2 h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <LogIn className="me-2 h-3.5 w-3.5" />
-                  )}
-                  {oauthPending ? t("share.oauthSigningIn") : t("share.oauthSignIn", { shareHost })}
-                </Button>
-                {oauthError ? (
-                  <p role="alert" className="text-xs text-destructive">
-                    {oauthError}
-                  </p>
+            <div className="flex border-b border-border">
+              <button
+                type="button"
+                className={shareTabClassName(tab !== "publish")}
+                onClick={() => setTab("create")}
+              >
+                {t("share.createShare", "New share")}
+              </button>
+              <button
+                type="button"
+                className={shareTabClassName(tab === "publish")}
+                onClick={() => setTab("publish")}
+              >
+                {t("share.publishApp.tabLabel")}
+              </button>
+            </div>
+            {tab === "publish" ? (
+              <PublishAppTab
+                initialTitle={title || currentTitle}
+                getProject={getProject}
+                onClose={() => onOpenChange(false)}
+              />
+            ) : (
+              <>
+                <LocalDataWarning problems={localProblems} shareHost={shareHost} />
+                {oauthSupported ? (
+                  <div className="space-y-2 rounded-md border p-3">
+                    <p className="font-medium">{t("share.oauthTitle")}</p>
+                    <p className="text-muted-foreground">
+                      {t("share.oauthSetupDescription", { shareHost })}
+                    </p>
+                    <Button
+                      ref={oauthSupported ? getTokenButtonRef : undefined}
+                      type="button"
+                      onClick={handleSignIn}
+                      disabled={oauthPending}
+                    >
+                      {oauthPending ? (
+                        <Loader2 className="me-2 h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <LogIn className="me-2 h-3.5 w-3.5" />
+                      )}
+                      {oauthPending
+                        ? t("share.oauthSigningIn")
+                        : t("share.oauthSignIn", { shareHost })}
+                    </Button>
+                    {oauthError ? (
+                      <p role="alert" className="text-xs text-destructive">
+                        {oauthError}
+                      </p>
+                    ) : null}
+                  </div>
                 ) : null}
-              </div>
-            ) : null}
-            <p className="text-muted-foreground">{t("share.setupIntro", { shareHost })}</p>
-            <ol className="space-y-3">
-              <li className="space-y-2 rounded-md border p-3">
-                <p className="font-medium">{t("share.step1Title")}</p>
-                <p className="text-muted-foreground">
-                  {t("share.step1Description", { shareHost })}
-                </p>
-                <Button
-                  ref={oauthSupported ? undefined : getTokenButtonRef}
-                  type="button"
-                  variant="outline"
-                  onClick={() => void openExternalLink(settingsUrl)}
-                >
-                  <ExternalLink className="me-2 h-3.5 w-3.5" />
-                  {t("share.getToken")}
-                </Button>
-              </li>
-              <li className="space-y-2 rounded-md border p-3">
-                <p className="font-medium">{t("share.step2Title")}</p>
-                <p className="text-muted-foreground">{t("share.step2Description")}</p>
-                <Button type="button" onClick={handleConfigureToken}>
-                  <KeyRound className="me-2 h-3.5 w-3.5" />
-                  {t("share.configureToken")}
-                </Button>
-              </li>
-            </ol>
+                <p className="text-muted-foreground">{t("share.setupIntro", { shareHost })}</p>
+                <ol className="space-y-3">
+                  <li className="space-y-2 rounded-md border p-3">
+                    <p className="font-medium">{t("share.step1Title")}</p>
+                    <p className="text-muted-foreground">
+                      {t("share.step1Description", { shareHost })}
+                    </p>
+                    <Button
+                      ref={oauthSupported ? undefined : getTokenButtonRef}
+                      type="button"
+                      variant="outline"
+                      onClick={() => void openExternalLink(settingsUrl)}
+                    >
+                      <ExternalLink className="me-2 h-3.5 w-3.5" />
+                      {t("share.getToken")}
+                    </Button>
+                  </li>
+                  <li className="space-y-2 rounded-md border p-3">
+                    <p className="font-medium">{t("share.step2Title")}</p>
+                    <p className="text-muted-foreground">{t("share.step2Description")}</p>
+                    <Button type="button" onClick={handleConfigureToken}>
+                      <KeyRound className="me-2 h-3.5 w-3.5" />
+                      {t("share.configureToken")}
+                    </Button>
+                  </li>
+                </ol>
+              </>
+            )}
           </div>
         ) : result ? (
           <div className="space-y-3">
@@ -729,9 +758,22 @@ export function ShareProjectDialog({
                   </span>
                 )}
               </button>
+              <button
+                type="button"
+                className={shareTabClassName(tab === "publish")}
+                onClick={() => setTab("publish")}
+              >
+                {t("share.publishApp.tabLabel")}
+              </button>
             </div>
 
-            {tab === "create" ? (
+            {tab === "publish" ? (
+              <PublishAppTab
+                initialTitle={title || currentTitle}
+                getProject={getProject}
+                onClose={() => onOpenChange(false)}
+              />
+            ) : tab === "create" ? (
               <div className="space-y-4">
                 <div className="space-y-1.5">
                   <Label htmlFor="share-title">{t("share.projectTitle")}</Label>

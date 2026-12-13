@@ -1,0 +1,272 @@
+import { parseProject } from "@geolibre/core";
+import { Button, Input, Label, Select } from "@geolibre/ui";
+import { Check, Copy, Download, Eye, EyeOff, Loader2 } from "lucide-react";
+import { useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
+import {
+  buildPublishedAppSpec,
+  buildStandaloneAppHtml,
+  type PublishedAppLayout,
+  type PublishedAppTheme,
+} from "../../lib/app-publisher";
+import { saveBinaryFileWithFallback } from "../../lib/tauri-io";
+
+interface PublishAppTabProps {
+  initialTitle: string;
+  initialShareUrl?: string;
+  getProject: (
+    title: string,
+  ) => Promise<{ content: string; filename: string; redactedCount?: number }>;
+  onClose: () => void;
+}
+
+/**
+ * Standalone HTML App Publisher tab mounted inside `ShareProjectDialog`.
+ * Works both offline (self-contained interactive SVG map HTML) and with an
+ * optional hosted `shareUrl`.
+ */
+export function PublishAppTab({
+  initialTitle,
+  initialShareUrl = "",
+  getProject,
+  onClose,
+}: PublishAppTabProps) {
+  const { t } = useTranslation();
+  const [title, setTitle] = useState(initialTitle || "GeoLibre Map App");
+  const [subtitle, setSubtitle] = useState("");
+  const [layout, setLayout] = useState<PublishedAppLayout>("sidebar");
+  const [theme, setTheme] = useState<PublishedAppTheme>("system");
+  const [allowLayerToggle, setAllowLayerToggle] = useState(true);
+  const [showLegend, setShowLegend] = useState(true);
+  const [allowExport, setAllowExport] = useState(false);
+  const [shareUrl, setShareUrl] = useState(initialShareUrl);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [previewHtml, setPreviewHtml] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (initialShareUrl) setShareUrl(initialShareUrl);
+  }, [initialShareUrl]);
+
+  const buildHtml = async (): Promise<{ html: string; filename: string }> => {
+    const effectiveTitle = title.trim() || "GeoLibre Map App";
+    const { content } = await getProject(effectiveTitle);
+    const project = parseProject(content);
+    const spec = buildPublishedAppSpec(project, {
+      title: effectiveTitle,
+      subtitle,
+      layout,
+      theme,
+      allowLayerToggle,
+      showLegend,
+      allowExport,
+      ...(shareUrl.trim() ? { shareUrl: shareUrl.trim() } : {}),
+    });
+    const html = buildStandaloneAppHtml(spec);
+    const safeSlug =
+      effectiveTitle.replace(/[^a-zA-Z0-9_-]+/g, "_").replace(/^_+|_+$/g, "") || "geolibre-app";
+    return { html, filename: `${safeSlug}.html` };
+  };
+
+  const handleTogglePreview = async () => {
+    if (previewHtml) {
+      setPreviewHtml(null);
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const { html } = await buildHtml();
+      setPreviewHtml(html);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDownload = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const { html, filename } = await buildHtml();
+      const bytes = new TextEncoder().encode(html);
+      await saveBinaryFileWithFallback(bytes, {
+        defaultName: filename,
+        mimeType: "text/html",
+        filters: [{ name: "HTML", extensions: ["html"] }],
+        browserTypes: [{ description: "HTML", accept: { "text/html": [".html"] } }],
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCopyHtml = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const { html } = await buildHtml();
+      await navigator.clipboard.writeText(html);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-3" data-testid="publish-app-tab">
+      <div className="grid grid-cols-2 gap-3">
+        <div className="space-y-1.5">
+          <Label htmlFor="publish-app-title">{t("share.publishApp.title")}</Label>
+          <Input
+            id="publish-app-title"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            placeholder={t("share.publishApp.titlePlaceholder")}
+          />
+        </div>
+        <div className="space-y-1.5">
+          <Label htmlFor="publish-app-subtitle">{t("share.publishApp.subtitle")}</Label>
+          <Input
+            id="publish-app-subtitle"
+            value={subtitle}
+            onChange={(e) => setSubtitle(e.target.value)}
+            placeholder={t("share.publishApp.subtitlePlaceholder")}
+          />
+        </div>
+      </div>
+
+      <div className="grid grid-cols-2 gap-3">
+        <div className="space-y-1.5">
+          <Label htmlFor="publish-app-layout">{t("share.publishApp.layout")}</Label>
+          <Select
+            id="publish-app-layout"
+            value={layout}
+            onChange={(e) => setLayout(e.target.value as PublishedAppLayout)}
+          >
+            <option value="sidebar">{t("share.publishApp.layoutSidebar")}</option>
+            <option value="split">{t("share.publishApp.layoutSplit")}</option>
+            <option value="story-dashboard">{t("share.publishApp.layoutStoryDashboard")}</option>
+            <option value="kiosk">{t("share.publishApp.layoutKiosk")}</option>
+          </Select>
+        </div>
+        <div className="space-y-1.5">
+          <Label htmlFor="publish-app-theme">{t("share.publishApp.theme")}</Label>
+          <Select
+            id="publish-app-theme"
+            value={theme}
+            onChange={(e) => setTheme(e.target.value as PublishedAppTheme)}
+          >
+            <option value="system">{t("share.publishApp.themeSystem")}</option>
+            <option value="light">{t("share.publishApp.themeLight")}</option>
+            <option value="dark">{t("share.publishApp.themeDark")}</option>
+          </Select>
+        </div>
+      </div>
+
+      <div className="space-y-1.5">
+        <Label htmlFor="publish-app-share-url">{t("share.publishApp.shareUrlOptional")}</Label>
+        <Input
+          id="publish-app-share-url"
+          value={shareUrl}
+          onChange={(e) => setShareUrl(e.target.value)}
+          placeholder={t("share.publishApp.shareUrlPlaceholder")}
+        />
+        <p className="text-xs text-muted-foreground">{t("share.publishApp.offlineFallbackHint")}</p>
+      </div>
+
+      <div className="flex flex-wrap gap-4 text-xs">
+        <label className="flex items-center gap-1.5">
+          <input
+            type="checkbox"
+            checked={allowLayerToggle}
+            onChange={(e) => setAllowLayerToggle(e.target.checked)}
+          />
+          {t("share.publishApp.allowLayerToggle")}
+        </label>
+        <label className="flex items-center gap-1.5">
+          <input
+            type="checkbox"
+            checked={showLegend}
+            onChange={(e) => setShowLegend(e.target.checked)}
+          />
+          {t("share.publishApp.showLegend")}
+        </label>
+        <label className="flex items-center gap-1.5">
+          <input
+            type="checkbox"
+            checked={allowExport}
+            onChange={(e) => setAllowExport(e.target.checked)}
+          />
+          {t("share.publishApp.allowExport")}
+        </label>
+      </div>
+
+      {previewHtml && (
+        <div className="overflow-hidden rounded-md border">
+          <iframe
+            title={t("share.publishApp.previewTitle")}
+            srcDoc={previewHtml}
+            sandbox="allow-scripts"
+            className="h-64 w-full border-0"
+          />
+        </div>
+      )}
+
+      {error && (
+        <p role="alert" className="rounded-md bg-destructive/10 p-2 text-xs text-destructive">
+          {error}
+        </p>
+      )}
+
+      <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+        <Button type="button" variant="outline" size="sm" onClick={onClose}>
+          {t("common.cancel")}
+        </Button>
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          disabled={busy}
+          onClick={() => void handleTogglePreview()}
+        >
+          {previewHtml ? (
+            <EyeOff className="me-1.5 h-3.5 w-3.5" />
+          ) : (
+            <Eye className="me-1.5 h-3.5 w-3.5" />
+          )}
+          {previewHtml ? t("share.publishApp.hidePreview") : t("share.publishApp.preview")}
+        </Button>
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          disabled={busy}
+          onClick={() => void handleCopyHtml()}
+        >
+          {copied ? (
+            <Check className="me-1.5 h-3.5 w-3.5" />
+          ) : (
+            <Copy className="me-1.5 h-3.5 w-3.5" />
+          )}
+          {copied ? t("share.publishApp.copied") : t("share.publishApp.copyHtml")}
+        </Button>
+        <Button type="button" size="sm" disabled={busy} onClick={() => void handleDownload()}>
+          {busy ? (
+            <Loader2 className="me-1.5 h-3.5 w-3.5 animate-spin" />
+          ) : (
+            <Download className="me-1.5 h-3.5 w-3.5" />
+          )}
+          {t("share.publishApp.downloadHtml")}
+        </Button>
+      </div>
+    </div>
+  );
+}

@@ -210,6 +210,32 @@ export const RasterToolsDialog = lazy(() =>
     }),
 );
 
+export const ChangeDetectionDialog = lazy(() =>
+  import("../processing/ChangeDetectionDialog")
+    .then((module) => ({
+      default: module.ChangeDetectionDialog,
+    }))
+    .catch((error) => {
+      console.error("Failed to load ChangeDetectionDialog", error);
+      const Fallback = (() =>
+        null) as unknown as typeof import("../processing/ChangeDetectionDialog").ChangeDetectionDialog;
+      return { default: Fallback };
+    }),
+);
+
+export const EmbeddingAnalyticsDialog = lazy(() =>
+  import("../processing/EmbeddingAnalyticsDialog")
+    .then((module) => ({
+      default: module.EmbeddingAnalyticsDialog,
+    }))
+    .catch((error) => {
+      console.error("Failed to load EmbeddingAnalyticsDialog", error);
+      const Fallback = (() =>
+        null) as unknown as typeof import("../processing/EmbeddingAnalyticsDialog").EmbeddingAnalyticsDialog;
+      return { default: Fallback };
+    }),
+);
+
 export const SegmentationDialog = lazy(() =>
   import("../processing/SegmentationDialog")
     .then((module) => ({
