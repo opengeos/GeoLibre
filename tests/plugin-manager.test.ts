@@ -189,6 +189,53 @@ describe("PluginManager exclusive groups", () => {
     }
   });
 
+  it("isolates synchronous displaced-sibling restore failures and allows activation retry", async () => {
+    const rejections: unknown[] = [];
+    const onRejection = (reason: unknown) => rejections.push(reason);
+    process.on("unhandledRejection", onRejection);
+    try {
+      const manager = new PluginManager();
+      let siblingCalls = 0;
+      let targetAttempts = 0;
+      manager.register(
+        testPlugin({
+          id: "sibling",
+          exclusiveGroup: "viewer",
+          activate: () => {
+            siblingCalls += 1;
+            if (siblingCalls === 2) throw new Error("restore boom");
+          },
+        }),
+      );
+      manager.register(
+        testPlugin({
+          id: "target",
+          exclusiveGroup: "viewer",
+          activate: () => {
+            targetAttempts += 1;
+            if (targetAttempts === 1) return Promise.reject(new Error("mount boom"));
+            return Promise.resolve(true);
+          },
+        }),
+      );
+
+      manager.activate("sibling", app);
+      manager.toggle("target", app);
+      await new Promise((resolve) => setImmediate(resolve));
+
+      assert.equal(manager.isActive("target"), false);
+      assert.equal(manager.isActive("sibling"), false);
+      assert.deepEqual(rejections, []);
+
+      // A later activation retries instead of returning a stale rejected promise.
+      assert.equal(await manager.activate("target", app), true);
+      assert.equal(manager.isActive("target"), true);
+      assert.equal(targetAttempts, 2);
+    } finally {
+      process.off("unhandledRejection", onRejection);
+    }
+  });
+
   it("keeps only the last requested group member active during project restore", () => {
     const manager = new PluginManager();
     const activations: string[] = [];

@@ -298,7 +298,7 @@ export function SettingsDialog({
   const [osEnv, setOsEnv] = useState<RuntimeEnv>(() => readOsEnv());
   useEffect(() => {
     let cancelled = false;
-    loadOsEnvVars().then((env) => {
+    void loadOsEnvVars().then((env) => {
       if (!cancelled) setOsEnv(env);
     });
     return () => {

@@ -388,7 +388,7 @@ export async function addCloudNetcdfLayer(
     // manifest, not a Zarr store whose metadata documents could be walked.
     // Session-only, as for addZarrRasterLayer: never on the layer record.
     registerZarrHeaders(addedLayerId, options.headers);
-    registerZarrTemporalAdapter(addedLayerId, options.url, {
+    void registerZarrTemporalAdapter(addedLayerId, options.url, {
       refs,
       headers: options.headers,
     });
@@ -846,7 +846,7 @@ async function addZarrLayerExclusively(
   // Remembered for the session (never on the layer record) so the ArcGIS
   // renderer can still authenticate this layer after a renderer swap.
   registerZarrHeaders(addedLayerId, headers);
-  registerZarrTemporalAdapter(addedLayerId, url, {
+  void registerZarrTemporalAdapter(addedLayerId, url, {
     headers,
     ...(options.readTimeAttributes ? { readAttributes: options.readTimeAttributes } : {}),
   });
@@ -1766,7 +1766,7 @@ function createZarrLayerAddHandler(): ZarrLayerEventHandler {
       store.addLayer(layer);
     }
     if (!programmaticZarrAdds.has(layerInfo.url ?? "")) {
-      registerZarrTemporalAdapter(layer.id, layerInfo.url, { removeIfUnmatched: true });
+      void registerZarrTemporalAdapter(layer.id, layerInfo.url, { removeIfUnmatched: true });
     }
   };
 }

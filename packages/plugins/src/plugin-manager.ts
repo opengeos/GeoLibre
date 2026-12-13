@@ -508,7 +508,16 @@ export class PluginManager {
     this.notifyBeforeActivate(id);
     const displaced = this.deactivateExclusiveSiblings(id, plugin, app);
     const restoreDisplaced = () => {
-      for (const displacedId of displaced) this.activate(displacedId, app);
+      for (const displacedId of displaced) {
+        try {
+          void this.activate(displacedId, app);
+        } catch (restoreError) {
+          console.warn(
+            `Plugin '${displacedId}' threw while restoring after '${id}' failed to activate.`,
+            restoreError,
+          );
+        }
+      }
     };
     const generation = this.nextActivationGeneration(id);
     const scopedApp = this.scopeAppToPlugin(app, id, { assistantTools: true });
@@ -619,9 +628,10 @@ export class PluginManager {
 
   private trackActivationResult(id: string, result: Promise<boolean>): void {
     this.activationResults.set(id, result);
-    void result.then(() => {
+    const clear = () => {
       if (this.activationResults.get(id) === result) this.activationResults.delete(id);
-    });
+    };
+    void result.then(clear, clear);
   }
 
   deactivate(id: string, app: GeoLibreAppAPI): void {
@@ -665,7 +675,7 @@ export class PluginManager {
 
   toggle(id: string, app: GeoLibreAppAPI): void {
     if (this.active.has(id)) this.deactivate(id, app);
-    else this.activate(id, app);
+    else void this.activate(id, app);
   }
 
   /**

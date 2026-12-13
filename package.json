@@ -65,7 +65,7 @@
     "msix:build": "pwsh -NoProfile -ExecutionPolicy Bypass -File packaging/msix/build-msix.ps1",
     "portable:build": "pwsh -NoProfile -ExecutionPolicy Bypass -File packaging/portable/build-portable.ps1",
     "lint:syntax": "eslint apps packages workers tests --max-warnings 79",
-    "lint:typed": "node scripts/lint-typed.mjs --max-warnings 35"
+    "lint:typed": "node scripts/lint-typed.mjs --max-warnings 0"
   },
   "dependencies": {
     "patch-package": "^8.0.1"

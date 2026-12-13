@@ -62,7 +62,7 @@ export class ArcgisControlHost {
           : { center: engine.readView().center }),
       };
       if (animate) engine.easeToView(next);
-      else engine.applyView(next);
+      else void engine.applyView(next);
       return facade;
     };
     const { peek, ...shadow } = createShadowStyle({

@@ -824,7 +824,7 @@ export async function installWebPluginArchive(
   if (bundle.styleSource && resolvePluginRuntimeMode(bundle.manifest) === "host") {
     injectExternalPluginStyle(plugin.id, bundle.styleSource);
   }
-  if (wasActive) manager.activate(plugin.id, app);
+  if (wasActive) void manager.activate(plugin.id, app);
 
   return plugin.id;
 }
@@ -1357,6 +1357,6 @@ async function reloadExternalUrlPluginUncoalesced(
   if (bundle.styleSource && resolvePluginRuntimeMode(bundle.manifest) === "host") {
     injectExternalPluginStyle(plugin.id, bundle.styleSource);
   }
-  if (wasActive) manager.activate(plugin.id, app);
+  if (wasActive) void manager.activate(plugin.id, app);
   return plugin;
 }

@@ -53,7 +53,7 @@ export class VantorControl implements IControl {
       this.options.translate,
     );
     this.bindEvents();
-    this.loadCatalog();
+    void this.loadCatalog();
     this.cogLayer = new CogLayer(
       map,
       this.options.rasterLoader,
@@ -143,13 +143,13 @@ export class VantorControl implements IControl {
 
       switch (detail.type) {
         case "search":
-          this.handleSearch();
+          void this.handleSearch();
           break;
         case "refresh":
-          this.loadCatalog();
+          void this.loadCatalog();
           break;
         case "draw-bbox":
-          this.handleDrawBBox();
+          void this.handleDrawBBox();
           break;
         case "clear-bbox":
           this.handleClearBBox();
@@ -158,10 +158,10 @@ export class VantorControl implements IControl {
           if (detail.itemId) this.handleTableRowClick(detail.itemId);
           break;
         case "visualize":
-          this.handleVisualize();
+          void this.handleVisualize();
           break;
         case "download":
-          this.handleDownload();
+          void this.handleDownload();
           break;
         case "cancel-download":
           this.downloader.cancel();
@@ -385,7 +385,23 @@ export class VantorControl implements IControl {
       return;
     }
 
-    await cogLayer.setRenderEngine(panel.getRenderEngine());
+    // The host can refuse the switch (no raster control, or an engine a custom
+    // map CRS does not support). Say so here: the panel fires this handler and
+    // forgets it, so a rejection would leave the click with no answer.
+    try {
+      await cogLayer.setRenderEngine(panel.getRenderEngine());
+    } catch (err) {
+      if (this.panel !== panel || this.disposed) return;
+      const message = err instanceof Error ? err.message : String(err);
+      panel.setStatus(
+        this.t("vantor.status.engineFailed", `Failed to switch the rendering engine: ${message}`, {
+          message,
+        }),
+        "error",
+      );
+      return;
+    }
+    if (this.panel !== panel || this.disposed) return;
 
     panel.setStatus(
       this.t("vantor.status.addingLayers", `Adding ${checked.length} COG layer(s)…`, {
@@ -442,18 +458,31 @@ export class VantorControl implements IControl {
       "info",
     );
 
-    const result = await this.downloader.downloadItems(
-      checked,
-      (item) => this.stacClient.getCogUrl(item),
-      (current, total, message) => {
-        if (this.panel !== panel || this.disposed) return;
-        panel.setProgress((current / total) * 100);
-        panel.setStatus(message, "info");
-      },
-    );
+    let result: { started: number; failed: number };
+    try {
+      result = await this.downloader.downloadItems(
+        checked,
+        (item) => this.stacClient.getCogUrl(item),
+        (current, total, message) => {
+          if (this.panel !== panel || this.disposed) return;
+          panel.setProgress((current / total) * 100);
+          panel.setStatus(message, "info");
+        },
+      );
+    } catch {
+      if (this.panel !== panel || this.disposed) return;
+      panel.setStatus(
+        this.t("vantor.status.downloadCancelled", "Download cancelled or failed."),
+        "error",
+      );
+      return;
+    } finally {
+      if (this.panel === panel && !this.disposed) {
+        panel.setDownloading(false);
+      }
+    }
 
     if (this.panel !== panel || this.disposed) return;
-    panel.setDownloading(false);
 
     if (result.started > 0) {
       panel.setStatus(

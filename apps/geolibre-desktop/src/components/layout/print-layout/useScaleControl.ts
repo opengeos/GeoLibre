@@ -117,7 +117,7 @@ export function useScaleControl({
       // emit an "idle", so recapture directly rather than registering a handler
       // that would never fire and could later fire on an unrelated render.
       if (target.unchanged) {
-        recapture(null);
+        void recapture(null);
         return;
       }
       map.setZoom(target.zoom);
@@ -134,7 +134,7 @@ export function useScaleControl({
           window.clearTimeout(idleFallbackRef.current);
           idleFallbackRef.current = null;
         }
-        recapture(null);
+        void recapture(null);
       };
       idleRecaptureRef.current = handler;
       map.on("idle", handler);
@@ -147,7 +147,7 @@ export function useScaleControl({
         if (idleRecaptureRef.current) {
           map.off("idle", idleRecaptureRef.current);
           idleRecaptureRef.current = null;
-          recapture(null);
+          void recapture(null);
         }
       }, 1500);
     },

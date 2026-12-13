@@ -47,7 +47,7 @@ export function typedSourceRoots(cwd) {
 }
 
 /** Execute the real typed engine, fail closed on process or protocol errors. */
-export function runTypedLint({ cwd = ROOT, maxWarnings = 35 } = {}) {
+export function runTypedLint({ cwd = ROOT, maxWarnings = 0 } = {}) {
   const result = spawnSync(
     process.execPath,
     [

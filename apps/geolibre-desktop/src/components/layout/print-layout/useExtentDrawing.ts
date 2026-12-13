@@ -76,7 +76,7 @@ export function useExtentDrawing({
       if (controller.signal.aborted) return;
       if (extent) {
         dispatch({ type: "extentDrawn", extent });
-        recapture(extent);
+        void recapture(extent);
       } else if (extentBbox) {
         // Cancelled drag: drop the half-drawn preview back to the prior extent.
         if (map) showPrintExtent(map, extentBbox);
@@ -110,14 +110,14 @@ export function useExtentDrawing({
     if (map) clearPrintExtent(map);
     showEnginePreview(null);
     dispatch({ type: "extentCleared" });
-    recapture(null);
+    void recapture(null);
   }, [mapControllerRef, recapture, showEnginePreview, dispatch]);
 
   const setMode = useCallback(
     (mode: "viewport" | "extent") => {
       if (mode === captureMode) return;
       dispatch({ type: "setCaptureMode", mode });
-      recapture(mode === "extent" ? extentBbox : null);
+      void recapture(mode === "extent" ? extentBbox : null);
     },
     [recapture, extentBbox, captureMode, dispatch],
   );

@@ -431,7 +431,7 @@ export function useCollaboration(
         if (message.role === "guest" && useAppStore.getState().collaboration.followHost) {
           const host = message.participants.find((participant) => participant.role === "host");
           const hostView = host ? message.presence[host.clientId]?.view : null;
-          if (hostView) mapControllerRef.current?.applyView(hostView);
+          if (hostView) void mapControllerRef.current?.applyView(hostView);
         }
         const pending = pendingConnectRef.current;
         pendingConnectRef.current = null;
@@ -455,7 +455,7 @@ export function useCollaboration(
         };
         store.updateCollaborationPresence(message.clientId, presence);
         if (collab.followHost && participant?.role === "host" && message.view) {
-          mapControllerRef.current?.applyView(message.view);
+          void mapControllerRef.current?.applyView(message.view);
         }
         break;
       }
@@ -894,7 +894,7 @@ export function useCollaboration(
     if (!enabled) return;
     const host = store.collaboration.participants.find((p) => p.role === "host");
     const view = host ? store.collaboration.presence[host.clientId]?.view : null;
-    if (view) mapControllerRef.current?.applyView(view);
+    if (view) void mapControllerRef.current?.applyView(view);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
