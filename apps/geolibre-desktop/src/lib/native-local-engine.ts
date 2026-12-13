@@ -8,7 +8,9 @@
  */
 
 import { DEFAULT_LAYER_STYLE, type GeoLibreLayer } from "@geolibre/core";
+import { invoke } from "@tauri-apps/api/core";
 import { v4 as uuidv4 } from "uuid";
+import { isTauri } from "./is-tauri";
 import {
   classifyNativeLocalStreamKind,
   nativeLocalCogProtocolUrl,
@@ -189,4 +191,18 @@ export function buildNativeLocalVectorTileLayer(
       ...(geometryFamily ? { geometryType: geometryFamily } : {}),
     },
   };
+}
+
+/**
+ * Advance the Rust `local-vector://` viewport generation and actively interrupt
+ * any stale in-flight SQLite or DuckDB tile queries from earlier generations.
+ */
+export async function cancelLocalVectorTiles(generation?: number): Promise<number> {
+  if (!isTauri()) return 0;
+  return invoke<number>(
+    "cancel_local_vector_tiles",
+    typeof generation === "number" && Number.isInteger(generation) && generation >= 0
+      ? { generation }
+      : {},
+  );
 }

@@ -1,14 +1,18 @@
+use super::cache::*;
 use super::gpkg::*;
 use super::mvt::*;
-#[cfg(not(feature = "native-duckdb"))]
-use super::protocol::read_tile_pbf_for_path;
+use super::protocol::{
+    build_tile_http_response, header_accepts_gzip, read_tile_metadata_for_path,
+    read_tile_pbf_for_path, request_accepts_gzip,
+};
 use super::uri::*;
 use super::wkb::*;
 use super::*;
 use rusqlite::{params, Connection};
 use std::f64::consts::PI;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Barrier};
 
 fn wkb_point_le(x: f64, y: f64) -> Vec<u8> {
     let mut buf = Vec::with_capacity(21);
@@ -56,11 +60,33 @@ fn parses_tile_and_metadata_uris() {
             path: "/data/buildings.parquet".to_string(),
             layer: Some("main".to_string()),
             override_crs: None,
+            generation: None,
             z: 4,
             x: 3,
             y: 5,
         }
     );
+
+    let tile_with_gen = parse_local_vector_uri(
+        "local-vector://localhost/tile/4/3/5.pbf?path=%2Fdata%2Fbuildings.gpkg&gen=42",
+    )
+    .expect("tile URI with gen should parse");
+    assert_eq!(
+        tile_with_gen,
+        LocalVectorRoute::Tile {
+            path: "/data/buildings.gpkg".to_string(),
+            layer: None,
+            override_crs: None,
+            generation: Some(42),
+            z: 4,
+            x: 3,
+            y: 5,
+        }
+    );
+    assert!(parse_local_vector_uri(
+        "local-vector://localhost/tile/4/3/5.pbf?path=%2Fdata%2Fbuildings.gpkg&gen=not-a-num"
+    )
+    .is_err());
 
     let meta = parse_local_vector_uri(
         "http://local-vector.localhost/metadata?path=C%3A%5Cdata%5Croads.gpkg&crs=EPSG%3A3857",
@@ -207,15 +233,21 @@ fn reads_sqlite_geopackage_with_rtree_spatial_index_and_streams_mvt() {
     assert!(direct_pbf.windows(3).any(|w| w == b"SFO"));
     assert!(!direct_pbf.windows(3).any(|w| w == b"JFK"));
 
-    #[cfg(not(feature = "native-duckdb"))]
-    {
-        let pbf = read_tile_pbf_for_path(&tmp, None, None, 4, 2, 6)
-            .expect("pbf render")
-            .expect("non-empty CA tile");
-        assert!(pbf.windows(3).any(|w| w == b"SFO"));
-        assert!(!pbf.windows(3).any(|w| w == b"JFK"));
-    }
+    // In ALL builds (including `native-duckdb`), WGS84 `.gpkg` files must route
+    // through the pooled SQLite R-tree fast path rather than DuckDB.
+    let unified_meta =
+        read_tile_metadata_for_path(&tmp, None, None).expect("unified gpkg metadata");
+    assert_eq!(unified_meta.backend, "rust-gpkg-sqlite");
+    assert_eq!(unified_meta.layer_name, "airports");
+    assert_eq!(unified_meta.feature_count, 2);
 
+    let pbf = read_tile_pbf_for_path(&tmp, None, None, 4, 2, 6)
+        .expect("pbf render")
+        .expect("non-empty CA tile");
+    assert!(pbf.windows(3).any(|w| w == b"SFO"));
+    assert!(!pbf.windows(3).any(|w| w == b"JFK"));
+
+    let _ = release_gpkg_path(&tmp);
     let _ = std::fs::remove_file(&tmp);
 }
 
@@ -761,4 +793,458 @@ fn bench_pooled_single_pass_gpkg_vs_unpooled_two_pass() {
         mt_base_ms / mt_opt_ms.max(0.001)
     );
     let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn gpkg_rtree_tile_sql_omits_order_by_and_avoids_temp_btree_sort() {
+    let info = GpkgLayerInfo {
+        table_name: "parcels".to_string(),
+        geom_column: "geom".to_string(),
+        geometry_type: Some("POLYGON".to_string()),
+        bounds: None,
+        srs_id: 4326,
+    };
+    let props = vec!["fid".to_string(), "kind".to_string()];
+    let sql = build_gpkg_tile_sql(&info, &props, Some("fid"), Some("rtree_parcels_geom"));
+    assert!(
+        !sql.to_ascii_uppercase().contains("ORDER BY"),
+        "R-tree tile SQL must omit ORDER BY so low-zoom queries stop at max_features: {sql}"
+    );
+
+    let conn = Connection::open_in_memory().expect("open memory sqlite");
+    conn.execute_batch(
+        "CREATE TABLE parcels (fid INTEGER PRIMARY KEY, geom BLOB, kind TEXT);
+         CREATE TABLE rtree_parcels_geom (id INTEGER PRIMARY KEY, minx REAL, maxx REAL, miny REAL, maxy REAL);",
+    )
+    .expect("create schema");
+    let mut stmt = conn
+        .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+        .expect("explain query plan");
+    let details: Vec<String> = stmt
+        .query_map(params![-122.5f64, -122.0f64, 37.5f64, 38.0f64], |row| {
+            row.get::<_, String>(3)
+        })
+        .expect("run explain")
+        .map(|r| r.expect("detail"))
+        .collect();
+    let plan = details.join(" | ");
+    assert!(
+        !plan.to_ascii_uppercase().contains("TEMP B-TREE"),
+        "R-tree tile query plan must not materialize a temp B-tree: {plan}"
+    );
+}
+
+#[test]
+fn pre_interned_streaming_mvt_encoder_matches_two_pass_and_deduplicates_values() {
+    let cols = vec![
+        "name".to_string(),
+        "count".to_string(),
+        "score".to_string(),
+        "active".to_string(),
+    ];
+    let pt1 = wrap_gpkg_wkb(&wkb_point_le(-122.4, 37.8));
+    let pt2 = wrap_gpkg_wkb(&wkb_point_le(-122.3, 37.75));
+
+    let mut encoder = MvtLayerEncoder::new(4, 2, 6, MVT_EXTENT);
+    let key_ids = encoder.pre_intern_keys(&cols);
+    assert_eq!(key_ids, vec![0, 1, 2, 3]);
+
+    assert!(encoder.push_wkb_with_tag_writer(Some(1), &pt1, |w| {
+        w.push_str(key_ids[0], "shared-label");
+        w.push_int(key_ids[1], 42);
+        w.push_double(key_ids[2], 3.5);
+        w.push_bool(key_ids[3], true);
+    }));
+    assert!(encoder.push_wkb_with_tag_writer(Some(2), &pt2, |w| {
+        w.push_str(key_ids[0], "shared-label");
+        w.push_int(key_ids[1], 42);
+        w.push_double(key_ids[2], 3.5);
+        w.push_bool(key_ids[3], true);
+    }));
+    let streamed = encoder
+        .finish("places")
+        .expect("streamed tile should be non-empty");
+
+    let two_pass_feats = vec![
+        NativeTileFeature {
+            id: Some(1),
+            wkb: pt1,
+            properties: vec![
+                (
+                    "name".to_string(),
+                    NativeTileValue::String("shared-label".to_string()),
+                ),
+                ("count".to_string(), NativeTileValue::Int(42)),
+                ("score".to_string(), NativeTileValue::Double(3.5)),
+                ("active".to_string(), NativeTileValue::Bool(true)),
+            ],
+        },
+        NativeTileFeature {
+            id: Some(2),
+            wkb: pt2,
+            properties: vec![
+                (
+                    "name".to_string(),
+                    NativeTileValue::String("shared-label".to_string()),
+                ),
+                ("count".to_string(), NativeTileValue::Int(42)),
+                ("score".to_string(), NativeTileValue::Double(3.5)),
+                ("active".to_string(), NativeTileValue::Bool(true)),
+            ],
+        },
+    ];
+    let two_pass = encode_mvt_v2_tile("places", 4, 2, 6, MVT_EXTENT, &two_pass_feats)
+        .expect("two-pass encode")
+        .expect("two-pass tile should be non-empty");
+    assert_eq!(
+        streamed, two_pass,
+        "pre-interned streaming MVT encoder must match two-pass output byte-for-byte"
+    );
+}
+
+#[test]
+fn lru_gzip_tile_cache_hits_evicts_lru_invalidates_on_edit_and_serves_gzip_headers() {
+    let tmp = std::env::temp_dir().join(format!(
+        "geolibre-local-vector-cache-{}.gpkg",
+        std::process::id()
+    ));
+    std::fs::write(&tmp, b"v1").expect("write dummy file");
+    let id1 = TileFileIdentity::from_path(&tmp).expect("identity v1");
+
+    let make_key = |id: TileFileIdentity, x: u32| VectorTileCacheKey {
+        canonical_path: tmp.clone(),
+        file_identity: id,
+        layer: Some("parcels".to_string()),
+        override_crs: None,
+        z: 10,
+        x,
+        y: 396,
+    };
+
+    // Compressible payload: repeating bytes shrink well under gzip.
+    let payload_a = vec![b'A'; 4096];
+    let payload_b = vec![b'B'; 4096];
+    let payload_c = vec![b'C'; 4096];
+
+    let cache = VectorTileCache::with_limits(1024 * 1024, 2);
+    let render_calls = AtomicUsize::new(0);
+
+    // Cold insert for tile A -> render runs once.
+    let tile_a = cache
+        .get_or_render(make_key(id1, 1), None, || {
+            render_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(Some(payload_a.clone()))
+        })
+        .expect("render tile A");
+    assert_eq!(render_calls.load(Ordering::SeqCst), 1);
+    assert!(
+        tile_a.gzip_bytes().expect("gzip bytes").len() < payload_a.len(),
+        "tile must be stored gzip-compressed"
+    );
+    assert_eq!(tile_a.decompress().unwrap().unwrap(), payload_a);
+
+    // Cache hit for tile A -> render closure must NOT run again.
+    let tile_a_hit = cache
+        .get_or_render(make_key(id1, 1), None, || {
+            render_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(Some(vec![b'X'; 32]))
+        })
+        .expect("hit tile A");
+    assert_eq!(render_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(tile_a_hit.decompress().unwrap().unwrap(), payload_a);
+
+    // Insert tile B (cache now full at max_entries=2).
+    cache
+        .get_or_render(make_key(id1, 2), None, || {
+            render_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(Some(payload_b.clone()))
+        })
+        .expect("render tile B");
+    assert_eq!(cache.entry_count(), 2);
+
+    // Touch tile A so B becomes least-recently-used, then insert C -> B is evicted, A stays!
+    cache
+        .get_or_render(make_key(id1, 1), None, || {
+            panic!("tile A must still be cached")
+        })
+        .expect("touch tile A");
+    cache
+        .get_or_render(make_key(id1, 3), None, || {
+            render_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(Some(payload_c.clone()))
+        })
+        .expect("render tile C");
+    assert_eq!(cache.entry_count(), 2);
+
+    // Tile A is still a cache hit; tile B was evicted and re-renders.
+    cache
+        .get_or_render(make_key(id1, 1), None, || {
+            panic!("tile A should have been retained over LRU tile B")
+        })
+        .expect("tile A still hit");
+    let before = render_calls.load(Ordering::SeqCst);
+    cache
+        .get_or_render(make_key(id1, 2), None, || {
+            render_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(Some(payload_b.clone()))
+        })
+        .expect("tile B re-render");
+    assert_eq!(render_calls.load(Ordering::SeqCst), before + 1);
+
+    // Byte-bounded eviction: tiny byte budget evicts older entries to stay <= max_bytes.
+    let byte_cache = VectorTileCache::with_limits(400, 100);
+    for i in 0..8u32 {
+        let unique_payload: Vec<u8> = (0..1024)
+            .map(|k| ((k + i as usize * 31) % 251) as u8)
+            .collect();
+        byte_cache
+            .get_or_render(make_key(id1, 100 + i), None, || {
+                Ok(Some(unique_payload.clone()))
+            })
+            .expect("insert into byte-bounded cache");
+        assert!(
+            byte_cache.total_bytes() <= 400,
+            "cache bytes ({}) must stay within byte budget (400)",
+            byte_cache.total_bytes()
+        );
+    }
+
+    // Modifying the file on disk changes TileFileIdentity and misses the old entry.
+    std::fs::write(&tmp, b"v2-longer-content").expect("modify file");
+    let id2 = TileFileIdentity::from_path(&tmp).expect("identity v2");
+    assert_ne!(id1, id2);
+    let before_edit = render_calls.load(Ordering::SeqCst);
+    cache
+        .get_or_render(make_key(id2, 1), None, || {
+            render_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(Some(b"fresh-after-edit".to_vec()))
+        })
+        .expect("render after file edit");
+    assert_eq!(render_calls.load(Ordering::SeqCst), before_edit + 1);
+
+    // Explicit path invalidation purges all entries for the path.
+    cache.invalidate_path(&tmp);
+    assert_eq!(cache.entry_count(), 0);
+    assert_eq!(cache.total_bytes(), 0);
+
+    // Verify Accept-Encoding parsing and HTTP response encoding behavior.
+    assert!(header_accepts_gzip(Some("gzip, deflate, br")));
+    assert!(header_accepts_gzip(Some("br;q=1.0, GZIP;q=0.5")));
+    assert!(!header_accepts_gzip(Some("gzip;q=0, br")));
+    assert!(!header_accepts_gzip(None));
+
+    let http_gz_req = tauri::http::Request::builder()
+        .uri("http://local-vector.localhost/tile/4/2/6.pbf?path=/a.gpkg")
+        .header(tauri::http::header::ACCEPT_ENCODING, "gzip, deflate")
+        .body(Vec::new())
+        .unwrap();
+    assert!(request_accepts_gzip(&http_gz_req));
+
+    // Custom scheme requests (`local-vector://`) decompress before responding so
+    // WKWebView / WebKitGTK never forward raw gzip bytes to MapLibre.
+    let custom_scheme_req = tauri::http::Request::builder()
+        .uri("local-vector://localhost/tile/4/2/6.pbf?path=/a.gpkg")
+        .header(tauri::http::header::ACCEPT_ENCODING, "gzip, deflate")
+        .body(Vec::new())
+        .unwrap();
+    assert!(!request_accepts_gzip(&custom_scheme_req));
+
+    let gz_resp = build_tile_http_response(&tile_a, true, Some("http://tauri.localhost"));
+    assert_eq!(gz_resp.status(), tauri::http::StatusCode::OK);
+    assert_eq!(
+        gz_resp
+            .headers()
+            .get(tauri::http::header::CONTENT_ENCODING)
+            .and_then(|v| v.to_str().ok()),
+        Some("gzip")
+    );
+    assert_eq!(
+        gz_resp
+            .headers()
+            .get(tauri::http::header::VARY)
+            .and_then(|v| v.to_str().ok()),
+        Some("Origin, Accept-Encoding")
+    );
+    assert_eq!(gz_resp.body().as_slice(), tile_a.gzip_bytes().unwrap());
+
+    let raw_resp = build_tile_http_response(&tile_a, false, Some("tauri://localhost"));
+    assert_eq!(raw_resp.status(), tauri::http::StatusCode::OK);
+    assert!(raw_resp
+        .headers()
+        .get(tauri::http::header::CONTENT_ENCODING)
+        .is_none());
+    assert_eq!(raw_resp.body().as_slice(), payload_a.as_slice());
+
+    let empty_resp = build_tile_http_response(&CachedVectorTile::Empty, true, None);
+    assert_eq!(empty_resp.status(), tauri::http::StatusCode::NO_CONTENT);
+
+    let _ = std::fs::remove_file(&tmp);
+}
+
+#[test]
+fn single_flight_coalesces_concurrent_tile_requests_and_recovers_from_stale_leader() {
+    let tmp = std::env::temp_dir().join(format!(
+        "geolibre-local-vector-singleflight-{}.gpkg",
+        std::process::id()
+    ));
+    std::fs::write(&tmp, b"sf").expect("write dummy file");
+    let id = TileFileIdentity::from_path(&tmp).expect("identity");
+    let key = VectorTileCacheKey {
+        canonical_path: tmp.clone(),
+        file_identity: id,
+        layer: None,
+        override_crs: None,
+        z: 6,
+        x: 10,
+        y: 20,
+    };
+
+    let cache = Arc::new(VectorTileCache::with_limits(1024 * 1024, 32));
+    let renders = Arc::new(AtomicUsize::new(0));
+    let start_barrier = Arc::new(Barrier::new(4));
+
+    let handles: Vec<_> = (0..4)
+        .map(|_| {
+            let cache = Arc::clone(&cache);
+            let renders = Arc::clone(&renders);
+            let barrier = Arc::clone(&start_barrier);
+            let key = key.clone();
+            std::thread::spawn(move || {
+                barrier.wait();
+                let tile = cache
+                    .get_or_render(key, None, || {
+                        renders.fetch_add(1, Ordering::SeqCst);
+                        std::thread::sleep(std::time::Duration::from_millis(40));
+                        Ok(Some(b"coalesced-mvt-payload".to_vec()))
+                    })
+                    .expect("coalesced render should succeed");
+                tile.decompress().unwrap().unwrap()
+            })
+        })
+        .collect();
+
+    for h in handles {
+        assert_eq!(h.join().unwrap(), b"coalesced-mvt-payload");
+    }
+    assert_eq!(
+        renders.load(Ordering::SeqCst),
+        1,
+        "4 concurrent cold requests for the same tile must execute only 1 render"
+    );
+
+    // Stale-leader recovery: generation-1 leader is cancelled while a generation-2
+    // follower waits on the same tile key; the follower retries and succeeds.
+    let cache2 = Arc::new(VectorTileCache::with_limits(1024 * 1024, 32));
+    let registry = Arc::new(VectorTileCancelRegistry::new());
+    let leader_entered = Arc::new(Barrier::new(2));
+    let leader_release = Arc::new(Barrier::new(2));
+
+    let leader_handle = {
+        let cache = Arc::clone(&cache2);
+        let reg = Arc::clone(&registry);
+        let entered = Arc::clone(&leader_entered);
+        let release = Arc::clone(&leader_release);
+        let key = key.clone();
+        std::thread::spawn(move || {
+            let ctx = TileCancelContext {
+                registry: &reg,
+                generation: 0,
+            };
+            cache.get_or_render(key, Some(ctx), || {
+                entered.wait();
+                release.wait();
+                Err(TileQueryError::Cancelled)
+            })
+        })
+    };
+
+    leader_entered.wait();
+    // Advance generation to 1, then spawn a fresh generation-1 follower on the same key.
+    assert_eq!(registry.advance_generation(Some(1)), 1);
+    let follower_handle = {
+        let cache = Arc::clone(&cache2);
+        let reg = Arc::clone(&registry);
+        let key = key.clone();
+        std::thread::spawn(move || {
+            let ctx = TileCancelContext {
+                registry: &reg,
+                generation: 1,
+            };
+            cache.get_or_render(key, Some(ctx), || Ok(Some(b"fresh-gen-1-tile".to_vec())))
+        })
+    };
+    // Give the follower a moment to attach to the in-flight slot before releasing the leader.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    leader_release.wait();
+
+    assert_eq!(
+        leader_handle.join().unwrap(),
+        Err(TileQueryError::Cancelled)
+    );
+    let follower_tile = follower_handle
+        .join()
+        .unwrap()
+        .expect("fresh follower must recover after stale leader cancellation");
+    assert_eq!(
+        follower_tile.decompress().unwrap().unwrap(),
+        b"fresh-gen-1-tile"
+    );
+
+    let _ = std::fs::remove_file(&tmp);
+}
+
+#[test]
+fn advancing_viewport_generation_actively_interrupts_inflight_sqlite_query() {
+    let registry = Arc::new(VectorTileCancelRegistry::new());
+    let conn = Connection::open_in_memory().expect("open sqlite");
+    let started = Arc::new(Barrier::new(2));
+
+    let reg_worker = Arc::clone(&registry);
+    let started_worker = Arc::clone(&started);
+    let worker = std::thread::spawn(move || {
+        let ctx = TileCancelContext {
+            registry: &reg_worker,
+            generation: 0,
+        };
+        let interrupt_handle = conn.get_interrupt_handle();
+        let guard = ctx
+            .register_interrupt(move || interrupt_handle.interrupt())
+            .expect("register sqlite interrupt");
+        started_worker.wait();
+        // Expensive recursive CTE that runs long enough to be interrupted mid-flight.
+        let res = conn.query_row(
+            "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < 50000000) SELECT sum(x) FROM cnt",
+            [],
+            |row| row.get::<_, i64>(0),
+        );
+        let was_cancelled = guard.is_cancelled();
+        drop(guard);
+        (res, was_cancelled)
+    });
+
+    started.wait();
+    std::thread::sleep(std::time::Duration::from_millis(10));
+    let new_gen = registry.advance_generation(None);
+    assert_eq!(new_gen, 1);
+
+    let (res, was_cancelled) = worker.join().expect("sqlite worker panicked");
+    assert!(was_cancelled, "cancel guard must observe cancellation");
+    assert!(
+        matches!(
+            res,
+            Err(rusqlite::Error::SqliteFailure(ffi, _))
+                if ffi.code == rusqlite::ErrorCode::OperationInterrupted
+        ),
+        "SQLite query must fail with OperationInterrupted, got: {res:?}"
+    );
+    assert_eq!(registry.active_count(), 0);
+
+    // Binding an older generation after advancing must fail immediately.
+    assert_eq!(
+        registry.bind_request_generation(Some(0)),
+        Err(TileQueryError::Cancelled)
+    );
+    assert_eq!(registry.bind_request_generation(Some(1)), Ok(1));
+    assert_eq!(registry.bind_request_generation(Some(5)), Ok(5));
+    assert_eq!(registry.current_generation(), 5);
 }

@@ -6,13 +6,17 @@
 //! and no Python sidecar.
 //!
 //! Backends:
-//! - When compiled with the `native-duckdb` feature, queries any DuckDB Spatial
-//!   dataset (GeoParquet, GeoPackage, FlatGeobuf, Shapefile) using `ST_AsWKB`
-//!   and spatial BBOX pushdown in [`crate::native_duckdb`].
-//! - In all builds (including default builds without `native-duckdb`), reads
-//!   local GeoPackage (`.gpkg`) tables directly via `rusqlite`, automatically
-//!   accelerating spatial queries with GeoPackage R-tree (`rtree_*`) indexes.
+//! - In all builds (including builds with `native-duckdb`), local WGS84
+//!   GeoPackage (`.gpkg`) datasets use the pooled `rusqlite` R-tree fast path
+//!   first, streaming rows directly into [`MvtLayerEncoder`] with pre-interned
+//!   column keys.
+//! - When compiled with the `native-duckdb` feature, GeoParquet, FlatGeobuf,
+//!   Shapefile, and projected/non-standard GeoPackage datasets stream through
+//!   DuckDB Spatial (`ST_AsWKB` + spatial BBOX pushdown) in [`crate::native_duckdb`].
+//! - Both backends share a bounded LRU gzip tile cache with single-flight
+//!   coalescing and generation-based query interruption.
 
+mod cache;
 mod gpkg;
 mod mvt;
 mod protocol;
@@ -23,19 +27,35 @@ mod wkb;
 
 use serde::Serialize;
 
+#[cfg(all(feature = "native-duckdb", test))]
+pub(crate) use cache::VectorTileCancelRegistry;
+#[cfg(feature = "native-duckdb")]
+pub(crate) use cache::{TileCancelContext, TileQueryError};
 #[cfg(test)]
 #[allow(unused_imports)]
 pub(crate) use gpkg::query_gpkg_tile_features;
+#[cfg(test)]
 #[allow(unused_imports)]
-pub(crate) use gpkg::{read_gpkg_metadata, release_gpkg_path, GpkgConnectionPool};
-#[cfg(any(feature = "native-duckdb", test))]
+pub(crate) use gpkg::read_gpkg_metadata;
+#[allow(unused_imports)]
+pub(crate) use gpkg::{release_gpkg_path, GpkgConnectionPool};
+#[cfg(test)]
 #[allow(unused_imports)]
 pub(crate) use mvt::encode_mvt_v2_tile;
+#[cfg(feature = "native-duckdb")]
+pub(crate) use mvt::{MvtLayerEncoder, MvtTagWriter};
 pub(crate) use protocol::handle_local_vector_protocol;
 #[allow(unused_imports)]
 pub(crate) use uri::{parse_local_vector_uri, tile_bounds_wgs84, LocalVectorRoute};
 #[allow(unused_imports)]
 pub(crate) use wkb::{decode_wkb_geometry, strip_gpkg_wkb_header, DecodedGeometry};
+
+/// Tauri command to cancel stale in-flight `local-vector://` tile queries when
+/// the map viewport advances.
+#[tauri::command]
+pub fn cancel_local_vector_tiles(generation: Option<u64>) -> u64 {
+    cache::global_cancel_registry().advance_generation(generation)
+}
 
 /// Default MVT v2 tile coordinate extent (standard 4096x4096 grid).
 pub(crate) const MVT_EXTENT: i32 = 4096;
@@ -70,7 +90,7 @@ pub(crate) enum NativeTileValue {
 }
 
 /// One decoded vector feature ready for MVT v2 tile projection and encoding.
-#[cfg(any(feature = "native-duckdb", test))]
+#[cfg(test)]
 #[derive(Clone, Debug)]
 pub(crate) struct NativeTileFeature {
     pub(crate) id: Option<u64>,

@@ -28,6 +28,7 @@ import {
 import type { DuckDbVectorFile } from "../duckdb-vector-loader";
 import type { FileDialogFilter } from "../file-dialog-filters";
 import { isTauri } from "../is-tauri";
+import { nativeLocalMediaExportUrl, type NativeMediaPlatform } from "../local-media-url";
 import { parseKmlText } from "../kml";
 import { resolveKmlFeatureIcons } from "../kml-icons";
 import { SHAPEFILE_COMPANION_EXTENSIONS, shapefileCompanionPathsFromSelection } from "../mas-build";
@@ -158,9 +159,130 @@ function nativeDuckDbInvokeOptions(
   };
 }
 
+/** Descriptor returned by Rust when exporting a DuckDB stream over `local-media://`. */
+export interface NativeVectorStreamDescriptor {
+  token: string;
+  urlPath: string;
+  byteLength: number;
+  contentType: string;
+  format: "flatgeobuf" | "geojson";
+  expiresInMs: number;
+}
+
+/** Handle for reading a short-lived `local-media://` native vector export with Range support. */
+export interface NativeVectorStreamHandle extends NativeVectorStreamDescriptor {
+  /** Platform-resolved `local-media://` (or `http://local-media.localhost`) URL. */
+  url: string;
+  /** Release the temporary export token and delete its backing private temp directory. */
+  release: () => Promise<void>;
+}
+
+const LOCAL_MEDIA_STREAM_RANGE_CHUNK_BYTES = 16 * 1024 * 1024;
+
 /**
- * Stream a native DuckDB vector query as raw binary IPC bytes (`flatgeobuf` or
+ * Read a Range-capable `local-media://` export URL into an `ArrayBuffer`,
+ * chunking large payloads with HTTP `Range` requests so Rust never buffers
+ * the full export in a single response.
+ */
+export async function readLocalMediaStreamToArrayBuffer(
+  url: string,
+  byteLength: number,
+  fetchImpl: typeof fetch = fetch,
+  chunkBytes: number = LOCAL_MEDIA_STREAM_RANGE_CHUNK_BYTES,
+): Promise<ArrayBuffer> {
+  if (byteLength <= 0) {
+    return new ArrayBuffer(0);
+  }
+  const safeChunk = Math.max(1, Math.floor(chunkBytes));
+  if (byteLength <= safeChunk) {
+    const response = await fetchImpl(url);
+    if (!response.ok) {
+      const detail = await response.text().catch(() => response.statusText);
+      throw new Error(`Could not read local-media export (${response.status}): ${detail}`);
+    }
+    return response.arrayBuffer();
+  }
+
+  const out = new Uint8Array(byteLength);
+  let offset = 0;
+  while (offset < byteLength) {
+    const end = Math.min(byteLength - 1, offset + safeChunk - 1);
+    const response = await fetchImpl(url, {
+      headers: { Range: `bytes=${offset}-${end}` },
+    });
+    if (response.status !== 206 && response.status !== 200) {
+      const detail = await response.text().catch(() => response.statusText);
+      throw new Error(`Could not read local-media range (${response.status}): ${detail}`);
+    }
+    const chunk = new Uint8Array(await response.arrayBuffer());
+    if (chunk.byteLength === 0) {
+      throw new Error("Local-media export stream ended unexpectedly before Content-Length.");
+    }
+    if (response.status === 200) {
+      if (chunk.byteLength !== byteLength) {
+        throw new Error(
+          `Local-media export returned ${chunk.byteLength} bytes; expected ${byteLength}.`,
+        );
+      }
+      return chunk.buffer.slice(chunk.byteOffset, chunk.byteOffset + chunk.byteLength);
+    }
+    if (offset + chunk.byteLength > byteLength) {
+      throw new Error("Local-media export range exceeded declared byteLength.");
+    }
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out.buffer;
+}
+
+/**
+ * Export a native DuckDB vector query directly to a private temporary file and
+ * return a short-lived Range-capable `local-media://` stream handle. Callers
+ * must invoke `handle.release()` in a `finally` block once reading finishes.
+ */
+export async function exportNativeVectorFileStream(
+  path: string,
+  options?: {
+    layer?: string;
+    overrideSourceCrs?: string;
+    bbox?: [number, number, number, number];
+    format?: "flatgeobuf" | "geojson";
+    platform?: NativeMediaPlatform;
+  },
+): Promise<NativeVectorStreamHandle> {
+  if (!isTauri()) {
+    throw new Error("Binary native DuckDB streaming requires GeoLibre Desktop.");
+  }
+  const descriptor = await invoke<NativeVectorStreamDescriptor>(
+    "export_native_vector_file_stream",
+    {
+      path,
+      ...nativeDuckDbInvokeOptions(options),
+      ...(options?.format ? { format: options.format } : {}),
+    },
+  );
+  const filename = descriptor.format === "geojson" ? "export.geojson" : "export.fgb";
+  const url = nativeLocalMediaExportUrl(descriptor.token, filename, options?.platform);
+  let released = false;
+  return {
+    ...descriptor,
+    url,
+    release: async () => {
+      if (released) return;
+      released = true;
+      await invoke<boolean>("release_local_media_export", { token: descriptor.token }).catch(
+        () => false,
+      );
+    },
+  };
+}
+
+/**
+ * Stream a native DuckDB vector query as raw binary bytes (`flatgeobuf` or
  * UTF-8 `geojson`) with optional WGS84 spatial bounding-box pushdown.
+ *
+ * FlatGeobuf exports stream through a short-lived Range-capable `local-media://`
+ * token rather than buffering the entire export across Tauri JSON/IPC.
  */
 export async function loadNativeVectorFileBinary(
   path: string,
@@ -174,10 +296,19 @@ export async function loadNativeVectorFileBinary(
   if (!isTauri()) {
     throw new Error("Binary native DuckDB streaming requires GeoLibre Desktop.");
   }
+  const format = options?.format ?? "flatgeobuf";
+  if (format === "flatgeobuf") {
+    const stream = await exportNativeVectorFileStream(path, { ...options, format });
+    try {
+      return await readLocalMediaStreamToArrayBuffer(stream.url, stream.byteLength);
+    } finally {
+      await stream.release();
+    }
+  }
   return invoke<ArrayBuffer>("load_native_vector_file_binary", {
     path,
     ...nativeDuckDbInvokeOptions(options),
-    ...(options?.format ? { format: options.format } : {}),
+    format,
   });
 }
 

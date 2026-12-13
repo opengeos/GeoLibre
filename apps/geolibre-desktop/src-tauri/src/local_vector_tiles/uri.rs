@@ -10,6 +10,7 @@ pub(crate) enum LocalVectorRoute {
         path: String,
         layer: Option<String>,
         override_crs: Option<String>,
+        generation: Option<u64>,
         z: u32,
         x: u32,
         y: u32,
@@ -36,6 +37,19 @@ pub(crate) fn parse_local_vector_uri(uri: &str) -> Result<LocalVectorRoute, Stri
         .find(|(k, _)| k == "crs")
         .map(|(_, v)| v.into_owned())
         .filter(|v| !v.trim().is_empty());
+    let generation = match url
+        .query_pairs()
+        .find(|(k, _)| k == "gen")
+        .map(|(_, v)| v.into_owned())
+        .filter(|v| !v.trim().is_empty())
+    {
+        Some(raw) => Some(
+            raw.trim()
+                .parse::<u64>()
+                .map_err(|_| "Invalid gen query parameter".to_string())?,
+        ),
+        None => None,
+    };
 
     let segments: Vec<&str> = url
         .path_segments()
@@ -75,6 +89,7 @@ pub(crate) fn parse_local_vector_uri(uri: &str) -> Result<LocalVectorRoute, Stri
                 path,
                 layer,
                 override_crs,
+                generation,
                 z,
                 x,
                 y,
