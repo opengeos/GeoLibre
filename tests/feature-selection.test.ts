@@ -231,7 +231,7 @@ describe("matchFeaturesByLocation", () => {
     assert.equal(result.unevaluableDropped, 1);
 
     // A filter with a finite bbox that still throws inside Turf (e.g. polygon with an empty hole)
-    // must still be treated as unevaluable under disjoint even for a far-away point.
+    // must still be treated as unevaluable under disjoint even when preceded by a safe, disjoint filter.
     const emptyHolePoly = {
       type: "Feature",
       properties: {},
@@ -249,9 +249,50 @@ describe("matchFeaturesByLocation", () => {
         ],
       },
     } as never;
-    const finiteBadFilter = matchFeaturesByLocation([farPoint], [emptyHolePoly], "disjoint");
+    const safeDisjointPoint = point([10, 10], {}, "safe-pt");
+    const finiteBadFilter = matchFeaturesByLocation(
+      [farPoint],
+      [safeDisjointPoint, emptyHolePoly],
+      "disjoint",
+    );
     assert.deepEqual(finiteBadFilter.matches, [false]);
     assert.equal(finiteBadFilter.unevaluableDropped, 1);
+
+    // An unsafe MultiPolygon input with a finite bbox must still be scanned against all filters
+    // under disjoint (e.g. safe point first, then safe polygon that throws against the empty part).
+    const emptyPartMultiPoly = {
+      type: "Feature",
+      properties: {},
+      geometry: {
+        type: "MultiPolygon",
+        coordinates: [
+          [],
+          [
+            [
+              [0, 0],
+              [1, 0],
+              [1, 1],
+              [0, 1],
+              [0, 0],
+            ],
+          ],
+        ],
+      },
+    } as never;
+    const farBox = polygon([
+      [20, 20],
+      [21, 20],
+      [21, 21],
+      [20, 21],
+      [20, 20],
+    ]);
+    const unsafeInputResult = matchFeaturesByLocation(
+      [emptyPartMultiPoly],
+      [safeDisjointPoint, farBox],
+      "disjoint",
+    );
+    assert.deepEqual(unsafeInputResult.matches, [false]);
+    assert.equal(unsafeInputResult.unevaluableDropped, 1);
   });
 
   it("handles many filter polygons accurately via StaticRTree", () => {

@@ -284,6 +284,11 @@ export function overlay(
     ctx.log("Error: overlay layer contains no valid polygon geometry");
     return;
   }
+  const validateSharedMask = (mask: Feature<Polygon | MultiPolygon>): void => {
+    // Validate the shared mask once before the per-feature try/catch loop so a
+    // broken mask fails deterministically even if some inputs are bbox-disjoint.
+    op(mask, mask);
+  };
   if (input.geoarrow) {
     const batch = input.geoarrow;
     const polyIndex = geoArrowPolygonBBoxes(batch);
@@ -291,6 +296,7 @@ export function overlay(
       ctx.log("Error: both layers must contain polygon features");
       return;
     }
+    validateSharedMask(overlayGeom);
     const overlayBox = options?.skipDisjointBBox
       ? horizontalBbox(bbox(overlayGeom, { recompute: true }))
       : null;
@@ -328,11 +334,6 @@ export function overlay(
         results.push(result);
       }
     }
-    if (results.length === 0 && skipped > 0) {
-      // Probe the shared mask when every input threw so an invalid mask
-      // propagates as an error instead of publishing an empty result layer.
-      op(overlayGeom, overlayGeom);
-    }
     if (skipped > 0) {
       ctx.log(`${resultName}: skipped ${skipped} feature(s) that could not be processed`);
     }
@@ -345,6 +346,7 @@ export function overlay(
     ctx.log("Error: both layers must contain polygon features");
     return;
   }
+  validateSharedMask(overlayGeom);
   const results: Feature[] = [];
   let skipped = 0;
   for (const feature of inputPolys) {
@@ -359,11 +361,6 @@ export function overlay(
       result.properties = keepProperties ? (feature.properties ?? {}) : {};
       results.push(result);
     }
-  }
-  if (results.length === 0 && skipped > 0) {
-    // Probe the shared mask when every input threw so an invalid mask
-    // propagates as an error instead of publishing an empty result layer.
-    op(overlayGeom, overlayGeom);
   }
   if (skipped > 0) {
     ctx.log(`${resultName}: skipped ${skipped} feature(s) that could not be processed`);

@@ -2021,6 +2021,14 @@ describe("geoprocessing robustness regressions", () => {
     });
     assert.ok(ok.result);
     assert.equal(ok.result.features.length, 1);
+
+    // Empty string tolerance falls back to the 0.01 default rather than 0.
+    const blankTolerance = runTool("simplify", [lineLayer], {
+      layer: "lines",
+      tolerance: "",
+    });
+    assert.ok(blankTolerance.result);
+    assert.ok(blankTolerance.logs.some((line) => line.includes("(tolerance 0.01)")));
   });
 
   it("dissolveTool keys groups with stableStringify and ignores empty polygons", () => {

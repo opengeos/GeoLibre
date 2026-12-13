@@ -2,7 +2,7 @@
 
 import bbox from "@turf/bbox";
 import { featureCollection } from "@turf/helpers";
-import type { Feature } from "geojson";
+import type { Feature, Geometry } from "geojson";
 import { horizontalBbox } from "@geolibre/core/worker-safe";
 import { StaticRTree } from "./spatial-index";
 import type { ProcessingAlgorithm } from "./types";
@@ -211,17 +211,58 @@ export function matchFeaturesByLocation(
       return null;
     }
   };
-  const probePoint: Feature = {
-    type: "Feature",
-    properties: {},
-    geometry: { type: "Point", coordinates: [0, 0] },
-  };
-  const isFilterPredicateSafe = (g: Feature): boolean => {
-    try {
-      rawPredicate(probePoint, g, test);
-      return true;
-    } catch {
-      return false;
+  const isFinitePosition = (pos: unknown): boolean =>
+    Array.isArray(pos) &&
+    pos.length >= 2 &&
+    typeof pos[0] === "number" &&
+    Number.isFinite(pos[0]) &&
+    typeof pos[1] === "number" &&
+    Number.isFinite(pos[1]);
+  const isValidRing = (ring: unknown): boolean =>
+    Array.isArray(ring) && ring.length >= 4 && ring.every(isFinitePosition);
+  const isTurfSafeGeometry = (geom: Geometry | null | undefined): boolean => {
+    if (!geom) return false;
+    switch (geom.type) {
+      case "Point":
+        return isFinitePosition(geom.coordinates);
+      case "MultiPoint":
+        return (
+          Array.isArray(geom.coordinates) &&
+          geom.coordinates.length > 0 &&
+          geom.coordinates.every(isFinitePosition)
+        );
+      case "LineString":
+        return (
+          Array.isArray(geom.coordinates) &&
+          geom.coordinates.length >= 2 &&
+          geom.coordinates.every(isFinitePosition)
+        );
+      case "MultiLineString":
+        return (
+          Array.isArray(geom.coordinates) &&
+          geom.coordinates.length > 0 &&
+          geom.coordinates.every(
+            (line) => Array.isArray(line) && line.length >= 2 && line.every(isFinitePosition),
+          )
+        );
+      case "Polygon":
+        return (
+          Array.isArray(geom.coordinates) &&
+          geom.coordinates.length > 0 &&
+          geom.coordinates.every(isValidRing)
+        );
+      case "MultiPolygon":
+        return (
+          Array.isArray(geom.coordinates) &&
+          geom.coordinates.length > 0 &&
+          geom.coordinates.every(
+            (poly) => Array.isArray(poly) && poly.length > 0 && poly.every(isValidRing),
+          )
+        );
+      default:
+        // GeometryCollection and unknown geometry types can throw inside Turf
+        // even when their bounding boxes are finite.
+        return false;
     }
   };
 
@@ -232,11 +273,11 @@ export function matchFeaturesByLocation(
       (g) => {
         const box = safeBounds(g);
         if (!box) return null;
-        // Under `disjoint`, a filter whose bbox is finite can still throw inside
-        // Turf (e.g. a GeometryCollection or a polygon with an empty hole). Keep
-        // predicate-unsafe filters in `unindexedFilters` so every input tests
-        // them and preserves the conservative `unevaluableDropped` exclusion.
-        if (predicate === "disjoint" && !isFilterPredicateSafe(g)) return null;
+        // Under `disjoint`, a filter whose bbox is finite can still throw
+        // inside Turf (e.g. a GeometryCollection or a polygon with an empty
+        // hole). Keep structurally unsafe filters in `unindexedFilters` so
+        // every input tests them and preserves `unevaluableDropped`.
+        if (predicate === "disjoint" && !isTurfSafeGeometry(g.geometry)) return null;
         return box;
       },
     );
@@ -260,11 +301,11 @@ export function matchFeaturesByLocation(
     if (!f.geometry) return false;
     if (evaluableFilters.length === 0) return predicate === "disjoint";
     const inputBox = safeBounds(f);
+    const canPruneInput =
+      inputBox !== null && (predicate !== "disjoint" || isTurfSafeGeometry(f.geometry));
     let matchesAny = false;
     let unevaluable = false;
-    let testedAny = false;
     const testCandidate = (g: Feature): boolean => {
-      testedAny = true;
       try {
         if (rawPredicate(f, g, test)) {
           matchesAny = true;
@@ -276,7 +317,7 @@ export function matchFeaturesByLocation(
       }
       return false;
     };
-    if (inputBox) {
+    if (canPruneInput) {
       if (filterTree) {
         const candidateIndices = filterTree.search(
           inputBox[0],
@@ -292,12 +333,6 @@ export function matchFeaturesByLocation(
         for (const g of unindexedFilters) {
           if (testCandidate(g)) break;
         }
-      }
-      // Under `disjoint`, if `f`'s bbox overlapped no indexed filter and there
-      // were no unindexed filters, probe `f` against one filter so a malformed
-      // input geometry with a finite bbox is still flagged as unevaluable.
-      if (!matchesAny && !unevaluable && !testedAny && predicate === "disjoint") {
-        testCandidate(evaluableFilters[0]);
       }
     } else {
       for (const g of evaluableFilters) {

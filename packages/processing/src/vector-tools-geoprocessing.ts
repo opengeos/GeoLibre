@@ -591,7 +591,7 @@ export const simplifyTool: ProcessingAlgorithm = {
       ctx.log("Error: simplify tolerance must be a finite, non-negative number");
       return;
     }
-    const tolerance = numberParam(ctx, "tolerance", 0.01);
+    const tolerance = rawTolerance === "" ? 0.01 : numberParam(ctx, "tolerance", 0.01);
     if (tolerance < 0) {
       ctx.log("Error: simplify tolerance must be >= 0");
       return;
