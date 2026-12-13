@@ -185,6 +185,31 @@ describe("Pillar 6.1: Capability-sandboxed external plugin runtime", () => {
     );
   });
 
+  it("blocks local names however they're written, even when allowedHosts lists them", () => {
+    const localHosts = [
+      "localhost.",
+      "nas.local.",
+      "intranet-wiki",
+      "printer.home.arpa",
+      "localhost.localdomain",
+    ];
+    const enforcer = new PluginPermissionEnforcer("local-names", {
+      capabilities: ["network"],
+      allowedHosts: [...localHosts, "api.example.com"],
+    });
+    for (const host of localHosts) {
+      assert.throws(
+        () => enforcer.assertNetworkUrlAllowed(`https://${host}/data.json`),
+        /private\/local host/,
+        host,
+      );
+    }
+    assert.equal(
+      enforcer.assertNetworkUrlAllowed("https://api.example.com/v1").hostname,
+      "api.example.com",
+    );
+  });
+
   it("validates and bounds declarative JSON UI trees without allowing raw HTML", () => {
     const tree = validateDeclarativeUiTree({
       kind: "stack",

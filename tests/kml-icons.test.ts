@@ -73,6 +73,10 @@ describe("remoteIconCandidates", () => {
       "http://169.254.169.254/a.png",
       "http://[::1]/a.png",
       "http://nas.local/a.png",
+      // A trailing dot names the same host.
+      "http://localhost./a.png",
+      "http://nas.local./a.png",
+      "http://printer.home.arpa/a.png",
     ]) {
       assert.deepEqual(remoteIconCandidates(href), [], href);
     }

@@ -196,6 +196,18 @@ describe("set_view tool", () => {
       () => assertPublicSqlRemoteUrls("SELECT * FROM 's3://127.0.0.1?/x'"),
       /private\/loopback/i,
     );
+    // A trailing dot, a single-label name and a home-network name are local too.
+    for (const url of [
+      "http://localhost.:8765/health",
+      "http://gis-server/data.csv",
+      "http://printer.home.arpa/data.csv",
+    ]) {
+      assert.throws(
+        () => assertPublicSqlRemoteUrls(`SELECT * FROM read_csv('${url}')`),
+        /private\/loopback/i,
+        url,
+      );
+    }
     assert.doesNotThrow(() =>
       assertPublicSqlRemoteUrls("SELECT * FROM read_parquet('s3://public-bucket/data.parquet')"),
     );

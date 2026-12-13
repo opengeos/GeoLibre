@@ -57,6 +57,7 @@ export * from "./layer-filters";
 export * from "./level-filter";
 export * from "./zip-directory";
 export * from "./sql-lexer";
+export * from "./private-host";
 export * from "./imdf-detect";
 export * from "./capabilities";
 export * from "./deployment-capabilities";

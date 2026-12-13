@@ -1,6 +1,6 @@
+import { isPrivateHostname } from "@geolibre/core";
 import type { FeatureCollection } from "geojson";
 import { imageMimeFromName } from "./kml-overlays";
-import { isPrivateHostname } from "./share-readiness";
 
 /**
  * Raw `<IconStyle><Icon><href>` of a placemark, set by `parseKmlText`. Import
