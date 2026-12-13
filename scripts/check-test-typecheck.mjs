@@ -140,7 +140,11 @@ export function judge(count, max) {
  */
 function runTsc(project) {
   const tsc = require.resolve("typescript/bin/tsc");
-  const hasHeapLimit = (process.env.NODE_OPTIONS ?? "").includes("--max-old-space-size");
+  // `tests/tsconfig.json` type-checks the entire test suite + workspace graph in
+  // one JS tsc process and can exceed Node's default ~4 GiB V8 heap limit on CI
+  // runners. Raise the default ceiling unless the caller already configured one
+  // (accepting both hyphen and underscore Node flag spellings).
+  const hasHeapLimit = /--max[-_]old[-_]space[-_]size\b/.test(process.env.NODE_OPTIONS ?? "");
   const nodeArgs = hasHeapLimit
     ? [tsc, "--noEmit", "--pretty", "false", "-p", project]
     : ["--max-old-space-size=6144", tsc, "--noEmit", "--pretty", "false", "-p", project];

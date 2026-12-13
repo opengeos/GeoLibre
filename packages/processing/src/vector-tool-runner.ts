@@ -359,7 +359,13 @@ async function runOnWorker(
       case "progress":
         // Stream progress immediately while the run is live; unlike host
         // mutations (`addResultLayer`, `log`), progress is ephemeral UI state.
-        if (!settled) onProgress?.(message.progress);
+        if (!settled) {
+          try {
+            if (!ctx.signal?.aborted) onProgress?.(message.progress);
+          } catch (callbackError) {
+            settle({ error: callbackError });
+          }
+        }
         return;
       case "log": {
         const line = message.message;

@@ -244,11 +244,10 @@ export class CollabConnection {
         this.handlers.onBinaryMessage(
           new Uint8Array(event.data.buffer, event.data.byteOffset, event.data.byteLength),
         );
-      } else if (typeof Blob !== "undefined" && event.data instanceof Blob) {
-        void event.data.arrayBuffer().then((buf) => {
-          if (this.ws === ws) this.handlers.onBinaryMessage?.(new Uint8Array(buf));
-        });
       }
+      // Ignore Blob frames: `ws.binaryType = "arraybuffer"` is set on open(),
+      // and resolving a Blob asynchronously could reorder binary frames behind
+      // subsequent JSON frames.
     });
     ws.addEventListener("close", () => {
       if (this.closedByUs) {

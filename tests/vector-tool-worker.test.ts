@@ -1326,6 +1326,19 @@ describe("runAlgorithmInBackground streaming worker progress", () => {
       /transfer-in boom/,
     );
 
+    // Throwing on a live worker `running` progress phase rejects and terminates the worker.
+    const terminatedBeforeRunningThrow = terminated;
+    await assert.rejects(
+      () =>
+        runAlgorithmInBackground(getVectorTool("centroids")!, recordingContext({ layer: "polys" }).ctx, {
+          onProgress: (p) => {
+            if (p.phase === "running") throw new Error("running boom");
+          },
+        }),
+      /running boom/,
+    );
+    assert.ok(terminated > terminatedBeforeRunningThrow);
+
     // Inline async tool resolving after abort does not emit stale running or complete events.
     delete (globalThis as { Worker?: typeof Worker }).Worker;
     const abortCtrl = new AbortController();
