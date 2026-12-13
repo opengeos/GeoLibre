@@ -3112,6 +3112,8 @@
       "toggle": "Arrange",
       "done": "Done",
       "reset": "Reset layout",
+      "snap": "Snap",
+      "snapHint": "Snap dragged elements to page center, margins, and sibling edges (hold Alt to bypass)",
       "hint": "Drag an element to move it; drag its corner handle to resize. Arrow keys nudge the focused element; hold Alt with an arrow key to resize it.",
       "resizeHandle": "Resize {{name}}",
       "element": {
@@ -3122,6 +3124,19 @@
         "scaleBar": "Scale bar",
         "northArrow": "North arrow",
         "footer": "Footer"
+      }
+    },
+    "tokens": {
+      "insert": "Insert token:",
+      "items": {
+        "project_title": "Project title",
+        "map_scale": "Map scale (1:N)",
+        "crs": "Coordinate reference system",
+        "current_date": "Current date (YYYY-MM-DD)",
+        "extent_wgs84": "WGS84 extent (W, S, E, N)",
+        "atlas_pagename": "Atlas page name",
+        "atlas_pagenumber": "Atlas page number",
+        "atlas_totalpages": "Atlas total pages"
       }
     }
   },
@@ -3453,6 +3468,7 @@
     "copyCoordinatesHint": "Copy coordinates to clipboard",
     "quickActions": "Quick actions",
     "whatsHere": "What's here?",
+    "explainThisArea": "Explain this area",
     "copyGeoJson": "Copy as GeoJSON",
     "centerHere": "Center map here",
     "zoomInHere": "Zoom in here",
@@ -7068,6 +7084,15 @@
       "failed": "That didn't go through — see the transcript.",
       "routed": "fast",
       "routedHint": "Routed without the language model, so this ran in a fraction of the usual time."
+    },
+    "briefing": {
+      "title": "Area briefing",
+      "explainArea": "Explain area",
+      "explainViewportHint": "Build a spatial briefing around the current map center",
+      "askAssistant": "Ask assistant",
+      "sendHint": "Send this spatial briefing prompt to the assistant",
+      "configureProviderHint": "Configure an AI provider in Settings to ask the assistant",
+      "dismiss": "Dismiss area briefing"
     },
     "voice": {
       "start": "Start voice commands · or hold Space to talk",
@@ -12016,6 +12041,36 @@
     "editGeometryTemplateActive": "New features in this session start from the template \"{{name}}\".",
     "openAttributeTable": "Open attribute table",
     "openRasterAttributeTable": "Open raster attribute table",
+    "warehouse": {
+      "menuHeading": "Warehouse pushdown",
+      "refreshViewport": "Refresh warehouse viewport",
+      "approveAutoRefresh": "Approve auto-refresh",
+      "setBearerToken": "Set bearer token…",
+      "manageBearerToken": "Manage bearer token…",
+      "inspectQuery": "Inspect SQL and status…",
+      "approvalBadge": "Approve sync",
+      "errorBadge": "Sync error",
+      "dialogTitle": "Warehouse pushdown: {{name}}",
+      "dialogDescription": "{{dialect}} table {{table}}",
+      "approvalRequiredTitle": "Auto-refresh paused until approved",
+      "approvalRequiredDescription": "This project was reopened with viewport auto-refresh enabled. Approve it for this session to resume outbound warehouse queries.",
+      "modeLabel": "Query mode",
+      "rowCountLabel": "Rows",
+      "truncatedBadge": "truncated",
+      "elapsedLabel": "Elapsed",
+      "lastSyncedLabel": "Last synced",
+      "lastErrorLabel": "Last query error",
+      "tokenActive": "Token active",
+      "tokenNotSet": "No token",
+      "saveToken": "Save token",
+      "clearToken": "Clear",
+      "tokenSessionHint": "Stored in memory for this session only and never written to project files.",
+      "lastSqlLabel": "Last executed SQL",
+      "copySql": "Copy SQL",
+      "sqlCopied": "Copied",
+      "noSqlYet": "No warehouse query has been executed yet.",
+      "refreshNow": "Refresh now"
+    },
     "export": "Export",
     "refresh": "Refresh",
     "autoRefreshOn": "Auto refresh on",

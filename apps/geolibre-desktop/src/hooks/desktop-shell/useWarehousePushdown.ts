@@ -1,11 +1,14 @@
 import { useAppStore, withoutHistory } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
-import { useCallback, useEffect, useRef, type RefObject } from "react";
+import { useCallback, useEffect, useRef, useSyncExternalStore, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { notify } from "../../lib/notify";
 import {
+  buildWarehouseErrorMetadata,
+  buildWarehouseSuccessMetadata,
   clearAllWarehouseSessionTokens,
   clearWarehouseAutoRefreshApprovals,
+  getWarehouseSessionStateVersion,
   getWarehouseSessionToken,
   isValidWarehouseEndpointUrl,
   isWarehouseAutoRefreshApproved,
@@ -13,6 +16,7 @@ import {
   pruneWarehouseAutoRefreshApprovals,
   pruneWarehouseSessionTokens,
   runHttpWarehousePushdown,
+  subscribeWarehouseSessionState,
   viewportBoundsToWarehouseBBox,
 } from "../../lib/warehouse-client";
 
@@ -41,6 +45,11 @@ export function useWarehousePushdown(
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const projectGeneration = useAppStore((s) => s.projectGeneration);
   const prevProjectGenRef = useRef(projectGeneration);
+  const sessionStateVersion = useSyncExternalStore(
+    subscribeWarehouseSessionState,
+    getWarehouseSessionStateVersion,
+    getWarehouseSessionStateVersion,
+  );
 
   // Track visibility transitions of warehouse layers so unhiding triggers a refresh.
   const visibleWarehouseKey = useAppStore((s) =>
@@ -50,6 +59,27 @@ export function useWarehousePushdown(
       .join("\0"),
   );
   const prevVisibleKeyRef = useRef(visibleWarehouseKey);
+
+  // Track which visible warehouse layers are approved for auto-refresh so
+  // approving a persisted layer after project reopen immediately triggers a sync.
+  const selectApprovedAutoRefreshKey = useCallback(
+    (s: ReturnType<typeof useAppStore.getState>) => {
+      void sessionStateVersion;
+      return s.layers
+        .filter((layer) => {
+          if (!layer.visible) return false;
+          const meta = parseWarehouseMetadata(layer.metadata);
+          return Boolean(
+            meta && meta.autoViewportRefresh && isWarehouseAutoRefreshApproved(layer.id, meta),
+          );
+        })
+        .map((layer) => layer.id)
+        .join("\0");
+    },
+    [sessionStateVersion],
+  );
+  const approvedAutoRefreshKey = useAppStore(selectApprovedAutoRefreshKey);
+  const prevApprovedKeyRef = useRef(approvedAutoRefreshKey);
 
   const layerIdsKey = useAppStore((s) => s.layers.map((layer) => layer.id).join("\0"));
 
@@ -141,13 +171,7 @@ export function useWarehousePushdown(
                 source: { ...currentLayer.source, type: "geojson", data: result.geojson },
                 metadata: {
                   ...currentLayer.metadata,
-                  warehousePushdown: {
-                    ...currentMeta,
-                    lastSql: result.sql,
-                    lastElapsedMs: result.elapsedMs,
-                    lastRowCount: result.rowCount,
-                    truncated: result.truncated,
-                  },
+                  warehousePushdown: buildWarehouseSuccessMetadata(currentMeta, result),
                 },
               });
             });
@@ -164,10 +188,7 @@ export function useWarehousePushdown(
                 useAppStore.getState().updateLayer(layerId, {
                   metadata: {
                     ...currentLayer.metadata,
-                    warehousePushdown: {
-                      ...currentMeta,
-                      lastError: message,
-                    },
+                    warehousePushdown: buildWarehouseErrorMetadata(currentMeta, message),
                   },
                 });
               });
@@ -200,9 +221,25 @@ export function useWarehousePushdown(
     }
   }, [visibleWarehouseKey, refreshLayers]);
 
+  // Refresh any warehouse layer that just transitioned from unapproved -> approved.
+  useEffect(() => {
+    const prevIds = new Set(
+      prevApprovedKeyRef.current ? prevApprovedKeyRef.current.split("\0") : [],
+    );
+    prevApprovedKeyRef.current = approvedAutoRefreshKey;
+    if (!approvedAutoRefreshKey) return;
+    const newlyApproved = new Set(
+      approvedAutoRefreshKey.split("\0").filter((id) => id && !prevIds.has(id)),
+    );
+    if (newlyApproved.size > 0) {
+      refreshLayers(newlyApproved);
+    }
+  }, [approvedAutoRefreshKey, refreshLayers]);
+
   useEffect(() => {
     const engine = mapControllerRef.current;
     if (!engine) return;
+    const inflight = inflightRef.current;
 
     const scheduleRefresh = () => {
       if (timerRef.current !== null) clearTimeout(timerRef.current);
@@ -219,10 +256,10 @@ export function useWarehousePushdown(
         clearTimeout(timerRef.current);
         timerRef.current = null;
       }
-      for (const controller of inflightRef.current.values()) {
+      for (const controller of inflight.values()) {
         controller.abort();
       }
-      inflightRef.current.clear();
+      inflight.clear();
     };
   }, [mapControllerRef, mapReadyGeneration, projectGeneration, refreshLayers]);
 }

@@ -12,7 +12,10 @@ import {
 } from "@geolibre/ui";
 import type { LayoutOptions } from "../../lib/print-layout";
 import { canGeoreferencePrint } from "../../lib/print-layout-export";
-import { substituteAtlasTokens } from "../../lib/print-atlas";
+import {
+  extractCaptureExtentWgs84,
+  resolveLayoutOptionTokens,
+} from "../../lib/print-layout-token-helpers";
 import { useMapCapabilities } from "../../hooks/useMapCapabilities";
 import {
   CONTROLS_MAX_WIDTH,
@@ -187,20 +190,28 @@ export function PrintLayoutDialog({
   });
   const { displayDataBlocks } = blocks;
 
-  // Options with this page's atlas tokens resolved, fed to the preview, the
-  // clipboard copy, and the single-page exports; the inputs keep the raw
-  // template so the tokens stay editable.
+  // Options with this page's atlas and dynamic Print Layout tokens resolved,
+  // fed to the preview, the clipboard copy, and the single-page exports
+  // (PNG / PDF / SVG); the inputs keep the raw template so tokens stay editable.
+  const extentWgs84 = useMemo(
+    () =>
+      extractCaptureExtentWgs84({
+        captureMode,
+        extentBbox,
+        captured,
+        atlasViewBounds: atlasActive ? (state.atlasViewBounds?.bounds ?? null) : null,
+      }),
+    [captureMode, extentBbox, captured, atlasActive, state.atlasViewBounds],
+  );
   const resolvedOptions = useMemo<LayoutOptions>(() => {
     const withBlocks = { ...baseOptions, ...displayDataBlocks };
-    return atlasTokenCtx
-      ? {
-          ...withBlocks,
-          title: substituteAtlasTokens(baseOptions.title, atlasTokenCtx),
-          subtitle: substituteAtlasTokens(baseOptions.subtitle, atlasTokenCtx),
-          footerText: substituteAtlasTokens(baseOptions.footerText, atlasTokenCtx),
-        }
-      : withBlocks;
-  }, [baseOptions, displayDataBlocks, atlasTokenCtx]);
+    return resolveLayoutOptionTokens(withBlocks, {
+      projectName,
+      mapScaleDenominator: currentRatio,
+      extentWgs84,
+      atlasTokenCtx,
+    });
+  }, [baseOptions, displayDataBlocks, projectName, currentRatio, extentWgs84, atlasTokenCtx]);
   const insetState = useInsetMap(open, layout, resolvedOptions, captured);
   const { inset } = insetState;
   const displayOptions = useMemo<LayoutOptions>(
@@ -350,7 +361,7 @@ export function PrintLayoutDialog({
               dialogSize ? "h-full" : "max-h-[60vh]"
             }`}
           >
-            <TitleEditor {...editorProps} projectName={projectName} />
+            <TitleEditor {...editorProps} projectName={projectName} atlasEnabled={atlasEnabled} />
 
             <Separator />
 
@@ -419,7 +430,7 @@ export function PrintLayoutDialog({
               />
             )}
             {layout.showGrid && <MapGridEditor {...editorProps} options={baseOptions} />}
-            {layout.showFooter && <FooterEditor {...editorProps} />}
+            {layout.showFooter && <FooterEditor {...editorProps} atlasEnabled={atlasEnabled} />}
             {layout.showPageBorder && <PageBorderEditor {...editorProps} />}
             {layout.showInfoBlock && <InfoBlockEditor {...editorProps} />}
             {layout.showLegend && (

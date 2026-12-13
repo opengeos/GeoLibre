@@ -35,19 +35,48 @@ function formatExtent(extent: readonly [number, number, number, number] | undefi
   return extent.map((n) => (Number.isFinite(n) ? n.toFixed(4) : "0.0000")).join(", ");
 }
 
+/** Descriptor for a built-in dynamic Print Layout text token offered in UI pickers. */
+export interface PrintLayoutTokenDescriptor {
+  readonly token: string;
+  readonly id:
+    | "project_title"
+    | "map_scale"
+    | "crs"
+    | "current_date"
+    | "extent_wgs84"
+    | "atlas_pagename"
+    | "atlas_pagenumber"
+    | "atlas_totalpages";
+  readonly atlasOnly?: boolean;
+}
+
+/** Built-in dynamic Print Layout text tokens supported by {@link resolvePrintLayoutTokens}. */
+export const PRINT_LAYOUT_DYNAMIC_TOKENS: readonly PrintLayoutTokenDescriptor[] = [
+  { token: "{{@project_title}}", id: "project_title" },
+  { token: "{{@map_scale}}", id: "map_scale" },
+  { token: "{{@crs}}", id: "crs" },
+  { token: "{{@current_date}}", id: "current_date" },
+  { token: "{{@extent_wgs84}}", id: "extent_wgs84" },
+  { token: "{{@atlas_pagename}}", id: "atlas_pagename", atlasOnly: true },
+  { token: "{{@atlas_pagenumber}}", id: "atlas_pagenumber", atlasOnly: true },
+  { token: "{{@atlas_totalpages}}", id: "atlas_totalpages", atlasOnly: true },
+];
+
 /**
- * Resolve Print Layout dynamic text expressions of the form `{{@token_name}}`.
+ * Resolve Print Layout dynamic text expressions of the form `{{@token_name}}`
+ * as well as friendly dot/short aliases (`{{project.name}}`, `{{map.scale}}`,
+ * `{{date}}`, `{{crs}}`, etc.).
  *
  * Supported built-in tokens:
- * - `{{@project_title}}`
- * - `{{@atlas_pagename}}`
- * - `{{@atlas_pagenumber}}`
- * - `{{@atlas_totalpages}}`
- * - `{{@map_scale}}`
- * - `{{@crs}}`
- * - `{{@extent_wgs84}}`
- * - `{{@current_date}}`
- * - `{{@attr.<field>}}` (safe own-property lookup on `atlasFeatureAttributes`)
+ * - `{{@project_title}}` / `{{project.name}}` / `{{project.title}}`
+ * - `{{@atlas_pagename}}` / `{{atlas.name}}` / `{{atlas.pagename}}`
+ * - `{{@atlas_pagenumber}}` / `{{atlas.pagenumber}}`
+ * - `{{@atlas_totalpages}}` / `{{atlas.totalpages}}`
+ * - `{{@map_scale}}` / `{{map.scale}}`
+ * - `{{@crs}}` / `{{map.crs}}` / `{{crs}}`
+ * - `{{@extent_wgs84}}` / `{{map.extent}}`
+ * - `{{@current_date}}` / `{{date}}`
+ * - `{{@attr.<field>}}` / `{{attr.<field>}}` (safe own-property lookup on `atlasFeatureAttributes`)
  *
  * Unknown tokens are preserved verbatim so authoring typos remain visible.
  */
@@ -55,24 +84,34 @@ export function resolvePrintLayoutTokens(
   template: string,
   context: PrintLayoutTokenContext,
 ): string {
-  return template.replace(/\{\{@([a-zA-Z0-9_.-]+)\}\}/g, (match, rawToken: string) => {
+  return template.replace(/\{\{@?([a-zA-Z0-9_.-]+)\}\}/g, (match, rawToken: string) => {
     const token = rawToken.trim();
     switch (token.toLowerCase()) {
       case "project_title":
+      case "project.name":
+      case "project.title":
         return context.projectTitle ?? "";
       case "atlas_pagename":
+      case "atlas.name":
+      case "atlas.pagename":
         return context.atlasPageName ?? "";
       case "atlas_pagenumber":
+      case "atlas.pagenumber":
         return context.atlasPageNumber !== undefined ? String(context.atlasPageNumber) : "";
       case "atlas_totalpages":
+      case "atlas.totalpages":
         return context.atlasTotalPages !== undefined ? String(context.atlasTotalPages) : "";
       case "map_scale":
+      case "map.scale":
         return formatScaleDenominator(context.mapScaleDenominator);
       case "crs":
+      case "map.crs":
         return context.crsCode ?? "EPSG:4326";
       case "extent_wgs84":
+      case "map.extent":
         return formatExtent(context.extentWgs84);
       case "current_date":
+      case "date":
         return context.currentDate ?? new Date().toISOString().slice(0, 10);
       default: {
         if (token.startsWith("attr.") && context.atlasFeatureAttributes) {

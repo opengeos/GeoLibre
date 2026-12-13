@@ -1,6 +1,17 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { computeLayoutSnapGuides, resolvePrintLayoutTokens } from "@geolibre/core";
+import {
+  computeLayoutSnapGuides,
+  createDefaultPrintLayout,
+  resolvePrintLayoutTokens,
+} from "@geolibre/core";
+import {
+  extractCaptureExtentWgs84,
+  resolveLayoutOptionTokens,
+  snapArrangeDragBox,
+  stripDynamicLayoutTokens,
+} from "../apps/geolibre-desktop/src/lib/print-layout-token-helpers";
+import type { LayoutOptions } from "../apps/geolibre-desktop/src/lib/print-layout";
 
 describe("print-layout-tokens", () => {
   it("resolves built-in atlas, scale, CRS, extent, and safe feature attribute tokens", () => {
@@ -22,6 +33,20 @@ describe("print-layout-tokens", () => {
       "Watershed Atlas | Upper Basin (3/12) | 1:25,000 | EPSG:3857 | Knox | {{@unknown}}",
     );
 
+    // Friendly dot/short aliases also resolve while unknown tokens stay verbatim
+    assert.equal(
+      resolvePrintLayoutTokens(
+        "{{project.name}} · {{map.scale}} · {{date}} · {{crs}} · {{unknown.token}}",
+        {
+          projectTitle: "Demo Project",
+          mapScaleDenominator: 50000,
+          currentDate: "2026-04-01",
+          crsCode: "EPSG:4326",
+        },
+      ),
+      "Demo Project · 1:50,000 · 2026-04-01 · EPSG:4326 · {{unknown.token}}",
+    );
+
     // Prototype properties must never resolve via @attr.*
     assert.equal(
       resolvePrintLayoutTokens("{{@attr.toString}}", { atlasFeatureAttributes: {} }),
@@ -32,6 +57,73 @@ describe("print-layout-tokens", () => {
     assert.equal(
       resolvePrintLayoutTokens("{{@map_scale}}", { mapScaleDenominator: 0.25 }),
       "1:0.25",
+    );
+  });
+
+  it("resolves dynamic and atlas tokens across Print Layout option text fields", () => {
+    const baseOptions = {
+      title: "{{@project_title}} - {atlas.name}",
+      subtitle: "Scale {{@map_scale}} ({{map.extent}})",
+      footerText: "Printed {{date}} | {{@crs}} | {{@attr.region}}",
+      dateText: "{{@current_date}}",
+      author: "GIS Team ({{project.name}})",
+      projectNumber: "P-{{@atlas_pagenumber}}/{{@atlas_totalpages}}",
+      crs: "EPSG:3857",
+      revision: "Rev {{@attr.rev}}",
+    } as LayoutOptions;
+
+    const resolved = resolveLayoutOptionTokens(baseOptions, {
+      projectName: "River Basin",
+      mapScaleDenominator: 10000,
+      extentWgs84: [-84.1, 35.9, -83.8, 36.1],
+      currentDate: "2026-05-10",
+      atlasTokenCtx: {
+        name: "Sheet A",
+        pageNumber: 2,
+        total: 8,
+        properties: { region: "East", rev: "03" },
+      },
+    });
+
+    assert.equal(resolved.title, "River Basin - Sheet A");
+    assert.equal(resolved.subtitle, "Scale 1:10,000 (-84.1000, 35.9000, -83.8000, 36.1000)");
+    assert.equal(resolved.footerText, "Printed 2026-05-10 | EPSG:3857 | East");
+    assert.equal(resolved.dateText, "2026-05-10");
+    assert.equal(resolved.author, "GIS Team (River Basin)");
+    assert.equal(resolved.projectNumber, "P-2/8");
+    assert.equal(resolved.revision, "Rev 03");
+    assert.equal(stripDynamicLayoutTokens("Atlas {{@atlas_pagename}} {{date}}"), "Atlas");
+  });
+
+  it("extracts WGS84 capture extent from custom extent, atlas bounds, or lngLatGrid", () => {
+    assert.deepEqual(
+      extractCaptureExtentWgs84({
+        captureMode: "extent",
+        extentBbox: [-10, 20, -5, 25],
+        captured: null,
+      }),
+      [-10, 20, -5, 25],
+    );
+
+    assert.deepEqual(
+      extractCaptureExtentWgs84({
+        captureMode: "viewport",
+        extentBbox: null,
+        captured: {
+          width: 100,
+          height: 100,
+          georef: null,
+          lngLatGrid: {
+            cols: 1,
+            rows: 1,
+            width: 100,
+            height: 100,
+            lngs: [-122.5, -122.3, -122.5, -122.3],
+            lats: [37.8, 37.8, 37.7, 37.7],
+          },
+        },
+      }),
+      [-122.5, 37.7, -122.3, 37.8],
     );
   });
 
@@ -49,5 +141,39 @@ describe("print-layout-tokens", () => {
     assert.equal(result.guides.length, 2);
     assert.equal(result.guides.find((g) => g.orientation === "horizontal")?.targetId, "map");
     assert.equal(result.guides.find((g) => g.orientation === "vertical")?.source, "grid");
+  });
+
+  it("snaps Print Layout arrange drags against siblings and bypasses when disabled", () => {
+    const layout = createDefaultPrintLayout(); // A4 landscape: 297 x 210 mm
+    const boxes = {
+      map: { box: { x: 100, y: 200, w: 400, h: 300 } },
+      legend: { box: { x: 600, y: 210, w: 150, h: 110 } },
+    };
+    // Moving legend up by 8 page-px places its top at y = 202 (within 3 mm of map top y = 200)
+    const snapped = snapArrangeDragBox({
+      id: "legend",
+      boxes,
+      pageW: 1000,
+      pageH: 707,
+      dxPage: 0,
+      dyPage: -8,
+      layout,
+      snapEnabled: true,
+    });
+    assert.ok(Math.abs(snapped.dyPage - -10) < 1e-6);
+    assert.ok(snapped.guides.some((g) => g.orientation === "horizontal" && g.targetId === "map"));
+
+    const unsnapped = snapArrangeDragBox({
+      id: "legend",
+      boxes,
+      pageW: 1000,
+      pageH: 707,
+      dxPage: 0,
+      dyPage: -8,
+      layout,
+      snapEnabled: false,
+    });
+    assert.equal(unsnapped.dyPage, -8);
+    assert.equal(unsnapped.guides.length, 0);
   });
 });

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, type Dispatch } from "react";
 import type { TFunction } from "i18next";
 import type { PrintLayoutConfig } from "@geolibre/core";
-import type { LayoutOptions } from "../../../lib/print-layout";
+import { computeScaleRatio, type LayoutOptions } from "../../../lib/print-layout";
 import { rowForAtlasFeature } from "../../../lib/print-data-blocks";
 import {
   copyLayoutToClipboard,
@@ -12,12 +12,12 @@ import {
   exportLayoutSvg,
   type CapturedMap,
 } from "../../../lib/print-layout-export";
+import { atlasEntryName, stripAtlasTokens, type AtlasTokenContext } from "../../../lib/print-atlas";
 import {
-  atlasEntryName,
-  stripAtlasTokens,
-  substituteAtlasTokens,
-  type AtlasTokenContext,
-} from "../../../lib/print-atlas";
+  extractCaptureExtentWgs84,
+  resolveLayoutOptionTokens,
+  stripDynamicLayoutTokens,
+} from "../../../lib/print-layout-token-helpers";
 import type { PrintLayoutAction } from "./state";
 import type { AtlasSeries } from "./useAtlasSeries";
 import type { DataBlocks } from "./useDataBlocks";
@@ -213,7 +213,7 @@ export function useExportActions({
           // Mirror progress into the dialog preview as pages are produced.
           dispatch({ type: "atlasPageCaptured", captured: cap, index: i, bounds: viewBounds });
           const ctx = ctxFor(i);
-          return {
+          const pageBaseOptions: LayoutOptions = {
             ...options,
             // Each page's table/chart re-filters to the extent the page's
             // capture actually shows (not just the nominal feature bounds).
@@ -223,9 +223,6 @@ export function useExportActions({
                 : rowsForBlock(tableFeatureInfos, tableAllRows, tablePageFilter, viewBounds),
               rowsForBlock(chartFeatureInfos, chartAllRows, chartPageFilter, viewBounds),
             ),
-            title: substituteAtlasTokens(options.title, ctx),
-            subtitle: substituteAtlasTokens(options.subtitle, ctx),
-            footerText: substituteAtlasTokens(options.footerText, ctx),
             metersPerPixel: cap.metersPerPixel,
             mapPixelRatio: cap.pixelRatio,
             bearingDeg: cap.bearingDeg,
@@ -236,10 +233,25 @@ export function useExportActions({
             mapGeoref: cap.georef,
             mapLngLatGrid: cap.lngLatGrid ?? null,
           };
+          const pageScale = computeScaleRatio(pageBaseOptions);
+          const pageExtent = extractCaptureExtentWgs84({
+            captureMode: layout.captureMode,
+            extentBbox: layout.extentBbox,
+            captured: cap,
+            atlasViewBounds: viewBounds,
+          });
+          return resolveLayoutOptionTokens(pageBaseOptions, {
+            projectName,
+            mapScaleDenominator: pageScale,
+            extentWgs84: pageExtent,
+            atlasTokenCtx: ctx,
+          });
         },
       };
       // The combined file's name cannot carry any single page's tokens.
-      const base = sanitizeFilename(stripAtlasTokens(title) || projectName || "atlas");
+      const base = sanitizeFilename(
+        stripDynamicLayoutTokens(stripAtlasTokens(title)) || projectName || "atlas",
+      );
       if (kind === "pdf") {
         await exportAtlasPdf(source, `${base}-atlas.pdf`, layout.exportDpi);
       } else {

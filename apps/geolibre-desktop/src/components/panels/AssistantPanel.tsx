@@ -5,6 +5,7 @@ import {
   AlertCircle,
   Eraser,
   Loader2,
+  MapPin,
   Mic,
   Send,
   Settings,
@@ -28,9 +29,16 @@ import {
 import { useTranslation } from "react-i18next";
 import { AssistantSession } from "../../lib/assistant/agent";
 import {
+  ASSISTANT_BRIEFING_EVENT,
   ASSISTANT_PROMPT_EVENT,
+  consumePendingAssistantBriefing,
   consumePendingAssistantPrompt,
 } from "../../lib/assistant-prompt-request";
+import {
+  briefingRadiusForViewport,
+  buildAreaBriefing,
+  type AreaBriefing,
+} from "../../lib/spatial-briefing";
 import { renderAssistantMarkdown } from "../../lib/assistant/markdown";
 import { isOllamaNetworkFailure, withOllamaOriginHint } from "../../lib/assistant/ollama";
 import { configForProfile, selectActiveAssistantProfile } from "../../lib/assistant/profiles";
@@ -76,6 +84,7 @@ import {
   type Turn,
 } from "./assistant-panel/assistant-helpers";
 import { CodeApprovalOverlay } from "./assistant-panel/CodeApprovalOverlay";
+import { SpatialBriefingCard } from "./assistant-panel/SpatialBriefingCard";
 
 const DEFAULT_PANEL_HEIGHT = 360;
 const MIN_PANEL_HEIGHT = 160;
@@ -165,6 +174,7 @@ export function AssistantPanel({ mapControllerRef }: AssistantPanelProps) {
   const [height, setHeight] = useState(DEFAULT_PANEL_HEIGHT);
 
   const [turns, setTurns] = useState<Turn[]>([]);
+  const [activeBriefing, setActiveBriefing] = useState<AreaBriefing | null>(null);
   const [input, setInput] = useState("");
   const [running, setRunning] = useState(false);
   // Loads the ChatGPT sign-in once; a change fires the runtime-env event the
@@ -447,49 +457,74 @@ export function AssistantPanel({ mapControllerRef }: AssistantPanelProps) {
   // after it can focus the composer once React has rendered the new text.
   const revealDraftRef = useRef(false);
 
+  const stageDraftPrompt = useCallback((pending: string) => {
+    // The prompt replaces the composer's content, so park a draft in progress
+    // in the prompt history first: Arrow Up brings it back. While Arrow Up is
+    // showing a recalled entry, the typed draft is held in promptDraftRef and
+    // the composer may hold an edited copy of the entry; park both.
+    const history = promptHistoryRef.current;
+    const recallIndex = promptHistoryIndexRef.current;
+    const visible = inputValueRef.current.trim();
+    const candidates =
+      recallIndex === null
+        ? [visible]
+        : [promptDraftRef.current.trim(), visible === history[recallIndex]?.trim() ? "" : visible];
+    for (const draft of candidates) {
+      if (draft && draft !== pending.trim() && history.at(-1) !== draft) history.push(draft);
+    }
+    promptHistoryIndexRef.current = null;
+    promptDraftRef.current = pending;
+    // A repeat request for the text already in the composer changes no state,
+    // so the reveal effect would not run and a set flag would fire on the
+    // next keystroke instead. Arm it only when the text changes, or while the
+    // code-approval dialog holds focus (the effect re-runs when it closes).
+    const awaitingApproval = codeQueueRef.current.length > 0;
+    revealDraftRef.current = awaitingApproval || pending !== inputValueRef.current;
+    setInput(pending);
+    if (!awaitingApproval) inputRef.current?.focus();
+  }, []);
+
   // Take a prompt drafted elsewhere (the SQL Workspace's Fix and Explain
-  // buttons): consume a parked prompt on mount (the panel was closed when it was
+  // buttons) or an "Explain This Area" spatial briefing from MapContextMenu:
+  // consume a parked request on mount (the panel was closed when it was
   // requested) and apply later requests while mounted via the event. The prompt
   // becomes the composer's draft and is not sent — a run spends the user's
   // provider credits, so sending stays their call. With no provider configured
   // the composer is not rendered yet; the draft waits in state and is there once
   // the setup card gives way to it.
   useEffect(() => {
-    const applyPending = () => {
+    const applyPendingPrompt = () => {
       const pending = consumePendingAssistantPrompt();
       if (pending === null) return;
-      // The prompt replaces the composer's content, so park a draft in progress
-      // in the prompt history first: Arrow Up brings it back. While Arrow Up is
-      // showing a recalled entry, the typed draft is held in promptDraftRef and
-      // the composer may hold an edited copy of the entry; park both.
-      const history = promptHistoryRef.current;
-      const recallIndex = promptHistoryIndexRef.current;
-      const visible = inputValueRef.current.trim();
-      const candidates =
-        recallIndex === null
-          ? [visible]
-          : [
-              promptDraftRef.current.trim(),
-              visible === history[recallIndex]?.trim() ? "" : visible,
-            ];
-      for (const draft of candidates) {
-        if (draft && draft !== pending.trim() && history.at(-1) !== draft) history.push(draft);
-      }
-      promptHistoryIndexRef.current = null;
-      promptDraftRef.current = pending;
-      // A repeat request for the text already in the composer changes no state,
-      // so the reveal effect would not run and a set flag would fire on the
-      // next keystroke instead. Arm it only when the text changes, or while the
-      // code-approval dialog holds focus (the effect re-runs when it closes).
-      const awaitingApproval = codeQueueRef.current.length > 0;
-      revealDraftRef.current = awaitingApproval || pending !== inputValueRef.current;
-      setInput(pending);
-      if (!awaitingApproval) inputRef.current?.focus();
+      stageDraftPrompt(pending);
     };
-    applyPending();
-    window.addEventListener(ASSISTANT_PROMPT_EVENT, applyPending);
-    return () => window.removeEventListener(ASSISTANT_PROMPT_EVENT, applyPending);
-  }, []);
+    const applyPendingBriefing = () => {
+      const pending = consumePendingAssistantBriefing();
+      if (pending === null) return;
+      setActiveBriefing(pending);
+      stageDraftPrompt(pending.promptMarkdown);
+    };
+    applyPendingPrompt();
+    applyPendingBriefing();
+    window.addEventListener(ASSISTANT_PROMPT_EVENT, applyPendingPrompt);
+    window.addEventListener(ASSISTANT_BRIEFING_EVENT, applyPendingBriefing);
+    return () => {
+      window.removeEventListener(ASSISTANT_PROMPT_EVENT, applyPendingPrompt);
+      window.removeEventListener(ASSISTANT_BRIEFING_EVENT, applyPendingBriefing);
+    };
+  }, [stageDraftPrompt]);
+
+  const explainCurrentArea = useCallback(() => {
+    const engine = mapControllerRef.current;
+    const store = useAppStore.getState();
+    const view = engine?.readView();
+    const center = view?.center ?? store.mapView.center;
+    const zoom = view?.zoom ?? store.mapView.zoom;
+    const radiusMeters = briefingRadiusForViewport(engine?.getViewBounds(), zoom);
+    const briefing = buildAreaBriefing(center, radiusMeters, store.layers);
+    setActiveBriefing(briefing);
+    stageDraftPrompt(briefing.promptMarkdown);
+  }, [mapControllerRef, stageDraftPrompt]);
 
   /**
    * Runs one prompt through the agent and streams it into the transcript.
@@ -688,6 +723,7 @@ export function AssistantPanel({ mapControllerRef }: AssistantPanelProps) {
     followOutputRef.current = true;
     lastScrollTopRef.current = 0;
     lastMaxScrollTopRef.current = 0;
+    setActiveBriefing(null);
     setTurns([]);
     session.reset();
   };
@@ -936,6 +972,16 @@ export function AssistantPanel({ mapControllerRef }: AssistantPanelProps) {
           ) : null}
           <Button
             variant="ghost"
+            size="sm"
+            className="h-8 gap-1 px-2 text-xs"
+            title={t("assistant.briefing.explainViewportHint")}
+            onClick={explainCurrentArea}
+          >
+            <MapPin className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">{t("assistant.briefing.explainArea")}</span>
+          </Button>
+          <Button
+            variant="ghost"
             size="icon"
             className="h-8 w-8"
             title={t("assistant.clear")}
@@ -970,6 +1016,14 @@ export function AssistantPanel({ mapControllerRef }: AssistantPanelProps) {
         }}
         className="flex-1 space-y-2 overflow-auto px-3 py-2 text-sm leading-relaxed"
       >
+        {activeBriefing ? (
+          <SpatialBriefingCard
+            briefing={activeBriefing}
+            canSend={hasKey && !running}
+            onSend={(promptMarkdown) => void runPrompt(promptMarkdown)}
+            onDismiss={() => setActiveBriefing(null)}
+          />
+        ) : null}
         {showSetup ? (
           // No provider yet: show only the setup card. The capability blurb and
           // input box stay hidden until a provider is configured, so we never

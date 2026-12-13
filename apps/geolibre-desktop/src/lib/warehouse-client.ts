@@ -53,6 +53,18 @@ export interface WarehouseLayerMetadata {
   readonly lastElapsedMs?: number;
   readonly lastRowCount?: number;
   readonly truncated?: boolean;
+  readonly lastError?: string;
+  readonly lastSyncedAt?: string;
+}
+
+/** Reactive lifecycle state of a warehouse pushdown layer in the current session. */
+export interface WarehouseLayerLifecycleState {
+  readonly metadata: WarehouseLayerMetadata;
+  readonly hasSessionToken: boolean;
+  readonly autoRefreshPendingApproval: boolean;
+  readonly autoRefreshApproved: boolean;
+  readonly endpointValid: boolean;
+  readonly tokenEndpointSecure: boolean;
 }
 
 interface SessionTokenRecord {
@@ -61,6 +73,28 @@ interface SessionTokenRecord {
 }
 
 const sessionTokens = new Map<string, SessionTokenRecord>();
+const sessionStateListeners = new Set<() => void>();
+let sessionStateVersion = 0;
+
+function notifyWarehouseSessionState(): void {
+  sessionStateVersion += 1;
+  for (const listener of sessionStateListeners) {
+    listener();
+  }
+}
+
+/** Subscribe to session-local warehouse token and auto-refresh approval updates. */
+export function subscribeWarehouseSessionState(listener: () => void): () => void {
+  sessionStateListeners.add(listener);
+  return () => {
+    sessionStateListeners.delete(listener);
+  };
+}
+
+/** Monotonic version counter for `useSyncExternalStore` subscribers. */
+export function getWarehouseSessionStateVersion(): number {
+  return sessionStateVersion;
+}
 
 function normalizeEndpointOrigin(endpointUrl: string | undefined): string {
   if (!endpointUrl) return "";
@@ -83,13 +117,14 @@ export function setWarehouseSessionToken(
 ): void {
   const trimmed = token?.trim();
   if (!trimmed) {
-    sessionTokens.delete(layerId);
+    if (sessionTokens.delete(layerId)) notifyWarehouseSessionState();
     return;
   }
   sessionTokens.set(layerId, {
     token: trimmed,
     endpointOrigin: normalizeEndpointOrigin(endpointUrl),
   });
+  notifyWarehouseSessionState();
 }
 
 /**
@@ -112,21 +147,34 @@ export function getWarehouseSessionToken(
 
 /** Remove any in-memory bearer token for a layer (e.g. on project reset). */
 export function clearWarehouseSessionToken(layerId: string): void {
-  sessionTokens.delete(layerId);
+  if (sessionTokens.delete(layerId)) notifyWarehouseSessionState();
 }
+
+/** Alias for {@link setWarehouseSessionToken} (session-only bearer token). */
+export const setWarehouseBearerToken = setWarehouseSessionToken;
+/** Alias for {@link getWarehouseSessionToken} (session-only bearer token). */
+export const getWarehouseBearerToken = getWarehouseSessionToken;
+/** Alias for {@link clearWarehouseSessionToken} (session-only bearer token). */
+export const clearWarehouseBearerToken = clearWarehouseSessionToken;
 
 /** Remove session tokens for any layer ids no longer present in `activeLayerIds`. */
 export function pruneWarehouseSessionTokens(activeLayerIds: ReadonlySet<string>): void {
+  let changed = false;
   for (const layerId of [...sessionTokens.keys()]) {
     if (!activeLayerIds.has(layerId)) {
       sessionTokens.delete(layerId);
+      changed = true;
     }
   }
+  if (changed) notifyWarehouseSessionState();
 }
 
 /** Clear all in-memory warehouse tokens (e.g. on project reset or test cleanup). */
 export function clearAllWarehouseSessionTokens(): void {
-  sessionTokens.clear();
+  if (sessionTokens.size > 0) {
+    sessionTokens.clear();
+    notifyWarehouseSessionState();
+  }
 }
 
 const approvedRefreshFingerprints = new Map<string, string>();
@@ -168,6 +216,14 @@ export function approveWarehouseAutoRefresh(
   meta: Pick<WarehouseLayerMetadata, "config" | "mode" | "metricColumn" | "aggregation" | "limit">,
 ): void {
   approvedRefreshFingerprints.set(layerId, warehouseAutoRefreshFingerprint(meta));
+  notifyWarehouseSessionState();
+}
+
+/** Revoke session auto-refresh approval for one warehouse layer. */
+export function revokeWarehouseAutoRefresh(layerId: string): void {
+  if (approvedRefreshFingerprints.delete(layerId)) {
+    notifyWarehouseSessionState();
+  }
 }
 
 /** True if `layerId` was explicitly approved in this session for the exact `meta` query settings. */
@@ -182,16 +238,22 @@ export function isWarehouseAutoRefreshApproved(
 
 /** Remove auto-refresh approvals for any layer ids no longer present in `activeLayerIds`. */
 export function pruneWarehouseAutoRefreshApprovals(activeLayerIds: ReadonlySet<string>): void {
+  let changed = false;
   for (const layerId of [...approvedRefreshFingerprints.keys()]) {
     if (!activeLayerIds.has(layerId)) {
       approvedRefreshFingerprints.delete(layerId);
+      changed = true;
     }
   }
+  if (changed) notifyWarehouseSessionState();
 }
 
 /** Clear session auto-refresh approvals (e.g. on project switch or test cleanup). */
 export function clearWarehouseAutoRefreshApprovals(): void {
-  approvedRefreshFingerprints.clear();
+  if (approvedRefreshFingerprints.size > 0) {
+    approvedRefreshFingerprints.clear();
+    notifyWarehouseSessionState();
+  }
 }
 
 /** True when `url` is safe for sending bearer tokens (`https:` or loopback `http:`). */
@@ -448,5 +510,128 @@ export function parseWarehouseMetadata(
       ? { lastRowCount: raw.lastRowCount }
       : {}),
     ...(typeof raw.truncated === "boolean" ? { truncated: raw.truncated } : {}),
+    ...(typeof raw.lastError === "string" && raw.lastError.trim()
+      ? { lastError: raw.lastError }
+      : {}),
+    ...(typeof raw.lastSyncedAt === "string" && raw.lastSyncedAt.trim()
+      ? { lastSyncedAt: raw.lastSyncedAt }
+      : {}),
   };
+}
+
+/** Derive session-aware lifecycle status for a warehouse pushdown layer. */
+export function getWarehouseLayerLifecycleState(layer: {
+  readonly id: string;
+  readonly metadata?: Record<string, unknown>;
+}): WarehouseLayerLifecycleState | null {
+  const metadata = parseWarehouseMetadata(layer.metadata);
+  if (!metadata) return null;
+  const endpointUrl = metadata.config.endpointUrl ?? "";
+  const endpointValid = Boolean(endpointUrl) && isValidWarehouseEndpointUrl(endpointUrl);
+  const tokenEndpointSecure = Boolean(endpointUrl) && isSecureWarehouseTokenEndpoint(endpointUrl);
+  const hasSessionToken = Boolean(getWarehouseSessionToken(layer.id, metadata.config.endpointUrl));
+  const autoRefreshApproved =
+    metadata.autoViewportRefresh && isWarehouseAutoRefreshApproved(layer.id, metadata);
+  const autoRefreshPendingApproval = metadata.autoViewportRefresh && !autoRefreshApproved;
+  return {
+    metadata,
+    hasSessionToken,
+    autoRefreshPendingApproval,
+    autoRefreshApproved,
+    endpointValid,
+    tokenEndpointSecure,
+  };
+}
+
+/** Produce updated warehouse layer metadata after a successful pushdown refresh. */
+export function buildWarehouseSuccessMetadata(
+  currentMeta: WarehouseLayerMetadata,
+  result: Pick<WarehousePushdownResult, "sql" | "elapsedMs" | "rowCount" | "truncated">,
+  syncedAt: string = new Date().toISOString(),
+): WarehouseLayerMetadata {
+  const { lastError: _clearedError, ...rest } = currentMeta;
+  return {
+    ...rest,
+    lastSql: result.sql,
+    lastElapsedMs: result.elapsedMs,
+    lastRowCount: result.rowCount,
+    truncated: result.truncated,
+    lastSyncedAt: syncedAt,
+  };
+}
+
+/** Produce updated warehouse layer metadata after a failed pushdown refresh. */
+export function buildWarehouseErrorMetadata(
+  currentMeta: WarehouseLayerMetadata,
+  error: unknown,
+): WarehouseLayerMetadata {
+  const message = error instanceof Error ? error.message : String(error);
+  return {
+    ...currentMeta,
+    lastError: message,
+  };
+}
+
+/** Execute a manual viewport refresh for one warehouse layer using its session token. */
+export async function executeManualWarehouseRefresh(args: {
+  readonly layerId: string;
+  readonly metadata: WarehouseLayerMetadata;
+  readonly bounds: MapExtent | null | undefined;
+  readonly zoom: number;
+  readonly signal?: AbortSignal;
+  readonly fetchImpl?: typeof fetch;
+  readonly now?: () => string;
+}): Promise<
+  | {
+      readonly ok: true;
+      readonly result: WarehousePushdownResult;
+      readonly nextMetadata: WarehouseLayerMetadata;
+    }
+  | {
+      readonly ok: false;
+      readonly error: string;
+      readonly nextMetadata: WarehouseLayerMetadata;
+    }
+> {
+  const { layerId, metadata, bounds, zoom, signal, fetchImpl, now } = args;
+  const endpointUrl = metadata.config.endpointUrl?.trim() ?? "";
+  if (!endpointUrl || !isValidWarehouseEndpointUrl(endpointUrl)) {
+    const error = "A valid https:// (or localhost) warehouse endpoint URL is required.";
+    return { ok: false, error, nextMetadata: buildWarehouseErrorMetadata(metadata, error) };
+  }
+  const bbox = viewportBoundsToWarehouseBBox(bounds);
+  try {
+    const result = await runHttpWarehousePushdown(
+      metadata.config,
+      {
+        bbox,
+        zoom,
+        mode: metadata.mode,
+        limit: metadata.limit,
+        ...(metadata.metricColumn ? { metricColumn: metadata.metricColumn } : {}),
+        ...(metadata.aggregation ? { aggregation: metadata.aggregation } : {}),
+      },
+      {
+        bearerToken: getWarehouseSessionToken(layerId, endpointUrl),
+        signal,
+        fetchImpl,
+      },
+    );
+    return {
+      ok: true,
+      result,
+      nextMetadata: buildWarehouseSuccessMetadata(
+        metadata,
+        result,
+        now ? now() : new Date().toISOString(),
+      ),
+    };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      error: message,
+      nextMetadata: buildWarehouseErrorMetadata(metadata, message),
+    };
+  }
 }

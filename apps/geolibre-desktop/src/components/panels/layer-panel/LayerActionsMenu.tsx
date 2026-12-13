@@ -54,6 +54,7 @@ import {
   FolderMinus,
   FolderPlus,
   Images,
+  KeyRound,
   LassoSelect,
   Library,
   LineChart,
@@ -66,6 +67,7 @@ import {
   Pentagon,
   RefreshCw,
   Save,
+  ShieldCheck,
   Shuffle,
   Sparkles,
   SquareDashed,
@@ -104,6 +106,7 @@ import { canExportRasterLayer } from "../../../lib/raster-export";
 import { canExtractRasterSubset } from "../../../lib/raster-subset-export";
 import { layerSupportsPolylineExport } from "../../../lib/vector-export";
 import { isTauri } from "../../../lib/is-tauri";
+import { getWarehouseLayerLifecycleState } from "../../../lib/warehouse-client";
 import {
   canWriteEditsToSource,
   isMssqlEditableLayer,
@@ -112,6 +115,7 @@ import {
 import type { LayerActions } from "./useLayerActions";
 import type { LayerRefresh } from "./useLayerRefresh";
 import type { TimeSliderBinding } from "./useTimeSliderBinding";
+import type { WarehouseDialogSection } from "./WarehousePushdownDialog";
 
 /** The LiDAR layer Export submenu, in menu order. */
 const LIDAR_EXPORT_ITEMS = [
@@ -151,6 +155,10 @@ export interface LayerActionsMenuShared {
   onOpenRasterStylePanel: () => void;
   onOpenStylePanel?: () => void;
   onOpenRasterSubset: (layer: GeoLibreLayer) => void;
+  warehouseRefreshingIds?: ReadonlySet<string>;
+  onRefreshWarehouseLayer?: (layer: GeoLibreLayer) => Promise<void>;
+  onApproveWarehouseAutoRefresh?: (layer: GeoLibreLayer) => void;
+  onOpenWarehouseDialog?: (layerId: string, section?: WarehouseDialogSection) => void;
 }
 
 interface LayerActionsMenuItemsProps {
@@ -213,6 +221,10 @@ export function LayerActionsMenuItems({
     onOpenRasterStylePanel,
     onOpenStylePanel,
     onOpenRasterSubset,
+    warehouseRefreshingIds,
+    onRefreshWarehouseLayer,
+    onApproveWarehouseAutoRefresh,
+    onOpenWarehouseDialog,
   } = shared;
   const {
     quickBufferPresets,
@@ -387,6 +399,8 @@ export function LayerActionsMenuItems({
   // and watched for changes instead of the URL-based refresh above.
   const canWatchLocalFile = isTauri() && isLocalFileLayer(layer);
   const watchConfig = getLayerWatchConfig(layer);
+  const warehouseLifecycle = getWarehouseLayerLifecycleState(layer);
+  const isWarehouseRefreshing = Boolean(warehouseRefreshingIds?.has(layer.id));
   const moveIds = selectedMoveIds(layer.id);
   return (
     <>
@@ -1162,7 +1176,54 @@ export function LayerActionsMenuItems({
           </DropdownMenuSubContent>
         </DropdownMenuSub>
       )}
-      {canWatchLocalFile ? (
+      {warehouseLifecycle ? (
+        <>
+          <DropdownMenuSeparator />
+          <DropdownMenuLabel className="text-xs text-muted-foreground">
+            {t("layers.warehouse.menuHeading")}
+          </DropdownMenuLabel>
+          <DropdownMenuItem
+            disabled={isWarehouseRefreshing || !warehouseLifecycle.endpointValid}
+            onSelect={() => {
+              void onRefreshWarehouseLayer?.(layer);
+            }}
+          >
+            <RefreshCw
+              className={`me-2 h-3.5 w-3.5 ${isWarehouseRefreshing ? "animate-spin" : ""}`}
+            />
+            {t("layers.warehouse.refreshViewport")}
+          </DropdownMenuItem>
+          {warehouseLifecycle.autoRefreshPendingApproval && (
+            <DropdownMenuItem
+              disabled={!warehouseLifecycle.endpointValid}
+              onSelect={() => {
+                onApproveWarehouseAutoRefresh?.(layer);
+              }}
+            >
+              <ShieldCheck className="me-2 h-3.5 w-3.5 text-amber-500" />
+              {t("layers.warehouse.approveAutoRefresh")}
+            </DropdownMenuItem>
+          )}
+          <DropdownMenuItem
+            onSelect={() => {
+              onOpenWarehouseDialog?.(layer.id, "token");
+            }}
+          >
+            <KeyRound className="me-2 h-3.5 w-3.5" />
+            {warehouseLifecycle.hasSessionToken
+              ? t("layers.warehouse.manageBearerToken")
+              : t("layers.warehouse.setBearerToken")}
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            onSelect={() => {
+              onOpenWarehouseDialog?.(layer.id, "inspect");
+            }}
+          >
+            <Database className="me-2 h-3.5 w-3.5" />
+            {t("layers.warehouse.inspectQuery")}
+          </DropdownMenuItem>
+        </>
+      ) : canWatchLocalFile ? (
         <>
           <DropdownMenuItem
             disabled={isRefreshing}

@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import type { PrintLayoutConfig } from "@geolibre/core";
+import { resolvePrintLayoutTokens, type PrintLayoutConfig } from "@geolibre/core";
 import { Button, Label } from "@geolibre/ui";
 import { Crop, RotateCcw } from "lucide-react";
 
@@ -63,6 +63,9 @@ export function PrintExtentEditor({
               {t("printLayout.extent.useCustom")}
             </label>
           </fieldset>
+          <p className="rounded bg-muted/50 px-2 py-1 font-mono text-[11px] text-muted-foreground">
+            {resolvePrintLayoutTokens("{{@extent_wgs84}}", { extentWgs84: extentBbox })}
+          </p>
           <Button variant="ghost" size="sm" onClick={onClearExtent}>
             <RotateCcw className="me-1.5 h-3.5 w-3.5" />
             {t("printLayout.extent.clear")}

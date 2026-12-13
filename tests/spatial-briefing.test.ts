@@ -1,14 +1,20 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { GeoLibreLayer } from "@geolibre/core";
 import {
+  featureCollectionToGeoArrow,
+  registerVectorDataset,
+  type GeoArrowBatch,
+  type GeoLibreLayer,
+} from "@geolibre/core";
+import {
+  briefingRadiusForViewport,
   buildAreaBriefing,
   extractWorkflowDraftFromAssistantTools,
   radiusToBounds,
 } from "../apps/geolibre-desktop/src/lib/spatial-briefing";
 
 describe("spatial-briefing", () => {
-  it("builds an Explain This Area briefing with nearby feature stats and preview cards", () => {
+  it("builds an Explain This Area briefing with numeric summaries in previewCards and promptMarkdown", () => {
     const bounds = radiusToBounds([-122.4, 37.78], 1000);
     assert.ok(bounds[0] < -122.4 && bounds[2] > -122.4);
     assert.ok(bounds[1] < 37.78 && bounds[3] > 37.78);
@@ -56,12 +62,156 @@ describe("spatial-briefing", () => {
     const briefing = buildAreaBriefing([-122.4, 37.78], 1500, layers);
     assert.equal(briefing.totalIntersectingFeatures, 2);
     assert.equal(briefing.layers.length, 1);
-    assert.equal(briefing.layers[0].numericSummaries[0].field, "mag");
-    assert.equal(briefing.layers[0].numericSummaries[0].mean, 4.0);
-    assert.equal(briefing.previewCards.length, 2);
+    assert.deepEqual(briefing.layers[0].numericSummaries[0], {
+      field: "mag",
+      min: 3.5,
+      max: 4.5,
+      mean: 4.0,
+      sum: 8.0,
+      count: 2,
+    });
+    assert.equal(briefing.previewCards.length, 3);
     assert.equal(briefing.previewCards[0].kind, "kpi-row");
     assert.equal(briefing.previewCards[1].kind, "feature-table");
+    const numericCard = briefing.previewCards[2];
+    assert.equal(numericCard.kind, "feature-table");
+    assert.equal(numericCard.title, "Numeric Summaries");
+    assert.deepEqual(numericCard.columns, ["Layer", "Field", "Count", "Min", "Mean", "Max", "Sum"]);
+    assert.deepEqual(numericCard.rows, [["Earthquakes", "mag", "2", "3.5", "4", "4.5", "8"]]);
     assert.match(briefing.promptMarkdown, /Earthquakes.*2 of 3/);
+    assert.match(briefing.promptMarkdown, /mag: count=2, min=3\.5, mean=4, max=4\.5, sum=8/);
+  });
+
+  it("scans GeoArrow coordinate & columnar attribute buffers directly without GeoJSON materialization", () => {
+    const polygonBatch = featureCollectionToGeoArrow(
+      {
+        type: "FeatureCollection",
+        features: [
+          {
+            type: "Feature",
+            geometry: {
+              type: "Polygon",
+              coordinates: [
+                [
+                  [-122.405, 37.775],
+                  [-122.395, 37.775],
+                  [-122.395, 37.785],
+                  [-122.405, 37.785],
+                  [-122.405, 37.775],
+                ],
+              ],
+            },
+            properties: { parcel: "A", value: 100 },
+          },
+          {
+            type: "Feature",
+            geometry: {
+              type: "Polygon",
+              coordinates: [
+                [
+                  [-122.402, 37.778],
+                  [-122.398, 37.778],
+                  [-122.398, 37.782],
+                  [-122.402, 37.782],
+                  [-122.402, 37.778],
+                ],
+              ],
+            },
+            properties: { parcel: "B", value: 300 },
+          },
+          {
+            type: "Feature",
+            geometry: {
+              type: "Polygon",
+              coordinates: [
+                [
+                  [-74.0, 40.7],
+                  [-73.99, 40.7],
+                  [-73.99, 40.71],
+                  [-74.0, 40.71],
+                  [-74.0, 40.7],
+                ],
+              ],
+            },
+            properties: { parcel: "C", value: 9999 },
+          },
+        ],
+      },
+      { columnar: true },
+    );
+    assert.ok(polygonBatch);
+    assert.ok(polygonBatch.columns);
+
+    const datasetId = registerVectorDataset(polygonBatch);
+
+    // Also verify MultiPolygon & LineString direct buffer scanning
+    const lineBatch = featureCollectionToGeoArrow(
+      {
+        type: "FeatureCollection",
+        features: [
+          {
+            type: "Feature",
+            geometry: {
+              type: "LineString",
+              coordinates: [
+                [-122.401, 37.779],
+                [-122.399, 37.781],
+              ],
+            },
+            properties: { name: "Market St", speed: 25 },
+          },
+        ],
+      },
+      { columnar: true },
+    );
+    assert.ok(lineBatch);
+
+    // Ensure no GeoJSON is materialized on either layer
+    const layers: GeoLibreLayer[] = [
+      {
+        id: "parcels",
+        name: "Parcels",
+        type: "geojson",
+        visible: true,
+        opacity: 1,
+        datasetId,
+      } as unknown as GeoLibreLayer,
+      {
+        id: "roads",
+        name: "Roads",
+        type: "geojson",
+        visible: true,
+        opacity: 1,
+        geoarrow: lineBatch as GeoArrowBatch,
+      } as unknown as GeoLibreLayer,
+    ];
+
+    const briefing = buildAreaBriefing([-122.4, 37.78], 1500, layers);
+    assert.equal(briefing.totalIntersectingFeatures, 3);
+    const parcelSummary = briefing.layers.find((l) => l.layerId === "parcels");
+    assert.ok(parcelSummary);
+    assert.equal(parcelSummary.intersectingCount, 2);
+    assert.equal(parcelSummary.totalCount, 3);
+    assert.deepEqual(parcelSummary.numericSummaries, [
+      { field: "value", min: 100, max: 300, mean: 200, sum: 400, count: 2 },
+    ]);
+    assert.equal(parcelSummary.sampleProperties.length, 2);
+    assert.equal(parcelSummary.sampleProperties[0].parcel, "A");
+
+    const roadSummary = briefing.layers.find((l) => l.layerId === "roads");
+    assert.ok(roadSummary);
+    assert.equal(roadSummary.intersectingCount, 1);
+    assert.deepEqual(roadSummary.numericSummaries, [
+      { field: "speed", min: 25, max: 25, mean: 25, sum: 25, count: 1 },
+    ]);
+  });
+
+  it("derives clamped briefing radii from viewport bounds or zoom", () => {
+    assert.equal(briefingRadiusForViewport(null), 1500);
+    const cityRadius = briefingRadiusForViewport([-122.5, 37.7, -122.3, 37.85]);
+    assert.ok(cityRadius >= 250 && cityRadius <= 50_000);
+    const zoomRadius = briefingRadiusForViewport(null, 14);
+    assert.ok(zoomRadius >= 250 && zoomRadius <= 50_000);
   });
 
   it("extracts a Model Builder workflow and numeric AppParameters from AI tool calls", () => {

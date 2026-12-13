@@ -2,13 +2,20 @@ import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import {
   approveWarehouseAutoRefresh,
+  buildWarehouseErrorMetadata,
+  buildWarehouseSuccessMetadata,
   clampWarehouseRowLimit,
   clearAllWarehouseSessionTokens,
   clearWarehouseAutoRefreshApprovals,
+  clearWarehouseBearerToken,
   clearWarehouseSessionToken,
   compileWarehousePreviewSql,
   createHttpWarehouseTransport,
   DEFAULT_WAREHOUSE_ROW_LIMIT,
+  executeManualWarehouseRefresh,
+  getWarehouseBearerToken,
+  getWarehouseLayerLifecycleState,
+  getWarehouseSessionStateVersion,
   getWarehouseSessionToken,
   isSecureWarehouseTokenEndpoint,
   isValidWarehouseEndpointUrl,
@@ -18,8 +25,11 @@ import {
   parseWarehouseResponseRows,
   pruneWarehouseAutoRefreshApprovals,
   pruneWarehouseSessionTokens,
+  revokeWarehouseAutoRefresh,
   runHttpWarehousePushdown,
+  setWarehouseBearerToken,
   setWarehouseSessionToken,
+  subscribeWarehouseSessionState,
   viewportBoundsToWarehouseBBox,
 } from "../apps/geolibre-desktop/src/lib/warehouse-client";
 
@@ -293,5 +303,135 @@ describe("warehouse-client", () => {
     assert.equal(parsed.aggregation, "avg");
     assert.equal(parsed.limit, 1200);
     assert.equal(parsed.autoViewportRefresh, true);
+
+    const parsedWithInspection = parseWarehouseMetadata({
+      warehousePushdown: {
+        config: {
+          dialect: "bigquery",
+          table: "p.d.t",
+          geometryColumn: "geom",
+          endpointUrl: "https://bq.example.com/sql",
+        },
+        mode: "features",
+        limit: 500,
+        autoViewportRefresh: true,
+        lastSql: "SELECT * FROM p.d.t",
+        lastRowCount: 42,
+        lastError: "HTTP 401 Unauthorized",
+        lastSyncedAt: "2026-06-01T12:00:00.000Z",
+      },
+    });
+    assert.ok(parsedWithInspection);
+    assert.equal(parsedWithInspection.lastSql, "SELECT * FROM p.d.t");
+    assert.equal(parsedWithInspection.lastRowCount, 42);
+    assert.equal(parsedWithInspection.lastError, "HTTP 401 Unauthorized");
+    assert.equal(parsedWithInspection.lastSyncedAt, "2026-06-01T12:00:00.000Z");
+  });
+
+  it("tracks warehouse lifecycle state, re-approval, bearer tokens, and manual refresh metadata", async () => {
+    const notifications: number[] = [];
+    const unsubscribe = subscribeWarehouseSessionState(() => {
+      notifications.push(getWarehouseSessionStateVersion());
+    });
+    try {
+      const layer = {
+        id: "wh-layer-1",
+        metadata: {
+          warehousePushdown: {
+            config: {
+              dialect: "bigquery",
+              table: "proj.ds.places",
+              geometryColumn: "geom",
+              endpointUrl: "https://gateway.example.com/sql",
+            },
+            mode: "features",
+            limit: 1000,
+            autoViewportRefresh: true,
+          },
+        },
+      };
+
+      // After project reopen: autoViewportRefresh is true, but not yet approved in this session
+      const reopened = getWarehouseLayerLifecycleState(layer);
+      assert.ok(reopened);
+      assert.equal(reopened.autoRefreshPendingApproval, true);
+      assert.equal(reopened.autoRefreshApproved, false);
+      assert.equal(reopened.hasSessionToken, false);
+
+      // Setting an in-memory bearer token notifies subscribers without touching layer metadata
+      setWarehouseBearerToken(layer.id, "session-jwt", "https://gateway.example.com/sql");
+      assert.equal(
+        getWarehouseBearerToken(layer.id, "https://gateway.example.com/sql"),
+        "session-jwt",
+      );
+      assert.equal(getWarehouseLayerLifecycleState(layer)?.hasSessionToken, true);
+      assert.ok(notifications.length >= 1);
+
+      // Approving auto-refresh transitions pending -> approved
+      approveWarehouseAutoRefresh(layer.id, reopened.metadata);
+      const approved = getWarehouseLayerLifecycleState(layer);
+      assert.equal(approved?.autoRefreshPendingApproval, false);
+      assert.equal(approved?.autoRefreshApproved, true);
+
+      // Revoking returns it to pending approval
+      revokeWarehouseAutoRefresh(layer.id);
+      assert.equal(getWarehouseLayerLifecycleState(layer)?.autoRefreshPendingApproval, true);
+
+      // Manual refresh works even while auto-refresh is unapproved, using the session bearer token
+      let seenAuth: string | undefined;
+      const outcome = await executeManualWarehouseRefresh({
+        layerId: layer.id,
+        metadata: buildWarehouseErrorMetadata(reopened.metadata, "previous timeout"),
+        bounds: [-122.5, 37.7, -122.3, 37.85],
+        zoom: 12,
+        now: () => "2026-06-01T15:30:00.000Z",
+        fetchImpl: (async (_url: string | URL | Request, init?: RequestInit) => {
+          seenAuth = (init?.headers as Record<string, string>)?.Authorization;
+          return new Response(
+            JSON.stringify({
+              rows: [
+                {
+                  id: 1,
+                  geometry: JSON.stringify({ type: "Point", coordinates: [-122.4, 37.78] }),
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }) as unknown as typeof fetch,
+      });
+
+      assert.equal(seenAuth, "Bearer session-jwt");
+      assert.equal(outcome.ok, true);
+      if (outcome.ok) {
+        assert.equal(outcome.nextMetadata.lastRowCount, 1);
+        assert.equal(outcome.nextMetadata.lastSyncedAt, "2026-06-01T15:30:00.000Z");
+        assert.equal(outcome.nextMetadata.lastError, undefined);
+        assert.match(outcome.nextMetadata.lastSql ?? "", /SELECT/);
+      }
+
+      // Failed manual refresh records lastError while keeping previous lastSql/lastRowCount
+      const failed = await executeManualWarehouseRefresh({
+        layerId: layer.id,
+        metadata: buildWarehouseSuccessMetadata(
+          reopened.metadata,
+          { sql: "SELECT 1", elapsedMs: 12, rowCount: 3, truncated: false },
+          "2026-06-01T15:30:00.000Z",
+        ),
+        bounds: [-122.5, 37.7, -122.3, 37.85],
+        zoom: 12,
+        fetchImpl: (async () =>
+          new Response("Forbidden", { status: 403 })) as unknown as typeof fetch,
+      });
+      assert.equal(failed.ok, false);
+      assert.match(failed.nextMetadata.lastError ?? "", /HTTP 403/);
+      assert.equal(failed.nextMetadata.lastSql, "SELECT 1");
+      assert.equal(failed.nextMetadata.lastRowCount, 3);
+
+      clearWarehouseBearerToken(layer.id);
+      assert.equal(getWarehouseLayerLifecycleState(layer)?.hasSessionToken, false);
+    } finally {
+      unsubscribe();
+    }
   });
 });

@@ -63,6 +63,8 @@ import { useNavigationTool } from "../../lib/navigation/store";
 import { hasRoutingConsent, recordRoutingConsent } from "../../lib/routing-consent";
 import { runViewshed } from "../../lib/run-viewshed";
 import { useTerrainVisibility } from "../../lib/terrain-visibility-settings";
+import { requestAssistantBriefing } from "../../lib/assistant-prompt-request";
+import { briefingRadiusForViewport, buildAreaBriefing } from "../../lib/spatial-briefing";
 import { RoutingConsentDialog } from "./RoutingConsentDialog";
 
 interface ContextMenuState {
@@ -227,6 +229,21 @@ export function MapContextMenu({
     if (!menu) return;
     onExplorePlace?.(menu.lat, menu.lng);
   }, [menu, onExplorePlace]);
+
+  // Synthesize an "Explain This Area" spatial briefing around the clicked point
+  // and open the AI Assistant panel with preview cards and a drafted prompt.
+  const explainThisArea = useCallback(() => {
+    if (!menu) return;
+    const engine = mapControllerRef.current;
+    const radiusMeters = briefingRadiusForViewport(
+      engine?.getViewBounds(),
+      liveContextZoom(engine),
+    );
+    const store = useAppStore.getState();
+    const briefing = buildAreaBriefing([menu.lng, menu.lat], radiusMeters, store.layers);
+    requestAssistantBriefing(briefing);
+    store.setAssistantOpen(true);
+  }, [menu, mapControllerRef]);
 
   // Read the live zoom so the external site opens at the on-screen scale; if
   // the map was torn down between right-click and selection, fall back to a
@@ -466,6 +483,7 @@ export function MapContextMenu({
             formatViewshedRadius={formatViewshedRadius}
             onCopyCoords={copyCoords}
             onExplorePlace={explorePlace}
+            onExplainThisArea={explainThisArea}
             onCopyGeoJson={copyGeoJson}
             onCenterHere={centerHere}
             onZoomInHere={zoomInHere}
@@ -529,6 +547,10 @@ export function MapContextMenu({
               {t("mapContextMenu.whatsHere")}
             </DropdownMenuItem>
           ) : null}
+          <DropdownMenuItem onSelect={explainThisArea} className="gap-2">
+            <Sparkles className="h-4 w-4 shrink-0 text-muted-foreground" />
+            {t("mapContextMenu.explainThisArea")}
+          </DropdownMenuItem>
           <DropdownMenuItem onSelect={copyGeoJson} className="gap-2">
             <Braces className="h-4 w-4 shrink-0 text-muted-foreground" />
             {t("mapContextMenu.copyGeoJson")}

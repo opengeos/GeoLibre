@@ -13,10 +13,16 @@
  * stays their decision.
  */
 
+import type { AreaBriefing } from "./spatial-briefing";
+
 /** Window event fired when a drafted prompt is requested. */
 export const ASSISTANT_PROMPT_EVENT = "geolibre:assistant-prompt";
 
+/** Window event fired when a spatial area briefing is handed off to the assistant. */
+export const ASSISTANT_BRIEFING_EVENT = "geolibre:assistant-briefing";
+
 let pendingPrompt: string | null = null;
+let pendingBriefing: AreaBriefing | null = null;
 
 /**
  * Park a prompt for the assistant's composer and notify a mounted panel. The
@@ -38,5 +44,24 @@ export function requestAssistantPrompt(prompt: string): void {
 export function consumePendingAssistantPrompt(): string | null {
   const value = pendingPrompt;
   pendingPrompt = null;
+  return value;
+}
+
+/**
+ * Park a spatial {@link AreaBriefing} for the assistant panel and notify a
+ * mounted panel. The caller should open the assistant (`setAssistantOpen(true)`)
+ * after calling this so a closed panel consumes the briefing on mount.
+ */
+export function requestAssistantBriefing(briefing: AreaBriefing): void {
+  pendingBriefing = briefing;
+  window.dispatchEvent(new Event(ASSISTANT_BRIEFING_EVENT));
+}
+
+/**
+ * Take the parked spatial briefing, clearing it so it is applied exactly once.
+ */
+export function consumePendingAssistantBriefing(): AreaBriefing | null {
+  const value = pendingBriefing;
+  pendingBriefing = null;
   return value;
 }

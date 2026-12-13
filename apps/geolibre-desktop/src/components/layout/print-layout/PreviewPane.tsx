@@ -1,8 +1,8 @@
+import { useState, type Dispatch } from "react";
 import { useTranslation } from "react-i18next";
-import type { Dispatch } from "react";
 import type { PrintLayoutConfig } from "@geolibre/core";
 import { Button } from "@geolibre/ui";
-import { ChevronLeft, ChevronRight, Move, RefreshCw, RotateCcw } from "lucide-react";
+import { ChevronLeft, ChevronRight, Magnet, Move, RefreshCw, RotateCcw } from "lucide-react";
 import type { AtlasSeries } from "./useAtlasSeries";
 import { ArrangeOverlay, type ArrangeFrame } from "./ArrangeOverlay";
 import type { PrintLayoutAction } from "./state";
@@ -41,6 +41,7 @@ export function PreviewPane({
   dispatch,
 }: PreviewPaneProps) {
   const { t } = useTranslation();
+  const [snapEnabled, setSnapEnabled] = useState(true);
   const { atlasActive, clampedAtlasIndex, atlasPageCount, currentAtlasPage } = atlas;
   return (
     <div
@@ -61,14 +62,26 @@ export function PreviewPane({
             {arranging ? t("printLayout.arrange.done") : t("printLayout.arrange.toggle")}
           </Button>
           {arranging && (
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => dispatch({ type: "resetArrangement" })}
-            >
-              <RotateCcw className="me-2 h-3.5 w-3.5" />
-              {t("printLayout.arrange.reset")}
-            </Button>
+            <>
+              <Button
+                variant={snapEnabled ? "secondary" : "ghost"}
+                size="sm"
+                aria-pressed={snapEnabled}
+                title={t("printLayout.arrange.snapHint")}
+                onClick={() => setSnapEnabled((prev) => !prev)}
+              >
+                <Magnet className="me-1.5 h-3.5 w-3.5" />
+                {t("printLayout.arrange.snap")}
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => dispatch({ type: "resetArrangement" })}
+              >
+                <RotateCcw className="me-2 h-3.5 w-3.5" />
+                {t("printLayout.arrange.reset")}
+              </Button>
+            </>
           )}
           {/* In atlas mode, recapture must re-drive the current page
             (never the plain viewport/extent capture, which would clip to
@@ -133,7 +146,12 @@ export function PreviewPane({
         <div className="relative">
           <canvas ref={previewRef} className="block shadow-md" style={{ imageRendering: "auto" }} />
           {arranging && arrangeFrame && (
-            <ArrangeOverlay frame={arrangeFrame} layout={layout} dispatch={dispatch} />
+            <ArrangeOverlay
+              frame={arrangeFrame}
+              layout={layout}
+              dispatch={dispatch}
+              snapEnabled={snapEnabled}
+            />
           )}
         </div>
       </div>

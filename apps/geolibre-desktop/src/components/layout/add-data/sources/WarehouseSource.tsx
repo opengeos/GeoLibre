@@ -184,6 +184,7 @@ export function WarehouseSource({ initialUrl }: WarehouseSourceProps) {
       lastElapsedMs: result.elapsedMs,
       lastRowCount: result.rowCount,
       truncated: result.truncated,
+      lastSyncedAt: new Date().toISOString(),
     };
     if (autoViewportRefresh) {
       approveWarehouseAutoRefresh(layerId, pushdownMeta);

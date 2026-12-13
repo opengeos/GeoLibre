@@ -1,8 +1,9 @@
 /**
  * Proactive Spatial AI Copilot helpers:
  *   1. "Explain This Area" spatial briefing synthesizer collecting nearby vector
- *      features (inline GeoJSON or GeoArrow/dataset-backed), numeric summaries,
- *      and visible layer inventory around a clicked point (including antimeridian).
+ *      features (inline GeoJSON or direct zero-materialization GeoArrow buffer
+ *      scans), numeric summaries (min/max/mean/sum/count), and visible layer
+ *      inventory around a clicked point (including antimeridian).
  *   2. Inline visual preview card descriptors (`kpi-row`, `feature-table`, `sparkline`)
  *      rendered inside AI chat responses.
  *   3. One-click conversion of an AI assistant tool-call history into a reactive
@@ -10,14 +11,26 @@
  */
 
 import {
-  geoArrowToFeatureCollection,
-  getVectorDataset,
+  getGeoArrowFeatureProperties,
+  isColumnValueValid,
+  resolveLayerGeoArrow,
   type AppParameter,
+  type GeoArrowBatch,
   type GeoLibreLayer,
   type ProcessingModel,
 } from "@geolibre/core";
-import type { Feature, Geometry } from "geojson";
+import type { MapExtent } from "@geolibre/map";
 import { bboxIntersectsExtent, computeGeometryBBox } from "./dashboard-brush";
+
+/** Numeric column statistics for features intersecting the briefing area. */
+export interface AreaNumericSummary {
+  readonly field: string;
+  readonly min: number;
+  readonly max: number;
+  readonly mean: number;
+  readonly sum: number;
+  readonly count: number;
+}
 
 /** One layer's spatial summary inside an "Explain This Area" briefing. */
 export interface AreaLayerSummary {
@@ -29,12 +42,7 @@ export interface AreaLayerSummary {
   readonly intersectingCount: number;
   readonly totalCount: number;
   readonly sampleProperties: ReadonlyArray<Record<string, unknown>>;
-  readonly numericSummaries: ReadonlyArray<{
-    readonly field: string;
-    readonly min: number;
-    readonly max: number;
-    readonly mean: number;
-  }>;
+  readonly numericSummaries: readonly AreaNumericSummary[];
 }
 
 /** Inline visual preview card spec rendered inside the AI Assistant chat stream. */
@@ -70,6 +78,43 @@ export interface AreaBriefing {
 }
 
 const METERS_PER_DEGREE_LAT = 111_320;
+const DEFAULT_BRIEFING_RADIUS_METERS = 1500;
+const MIN_BRIEFING_RADIUS_METERS = 250;
+const MAX_BRIEFING_RADIUS_METERS = 50_000;
+const MAX_SAMPLE_FEATURES = 5;
+const MAX_NUMERIC_SUMMARIES_PER_LAYER = 4;
+
+/**
+ * Derive a practical search radius in meters from the current map viewport
+ * extent (or zoom level fallback) for "Explain This Area".
+ */
+export function briefingRadiusForViewport(
+  bounds: MapExtent | null | undefined,
+  zoom?: number,
+): number {
+  if (bounds) {
+    const [west, south, east, north] = bounds;
+    const latSpan = Math.abs(north - south);
+    const midLat = Math.max(-85, Math.min(85, (south + north) / 2));
+    const lonSpan = east >= west ? east - west : east + 360 - west;
+    const cosLat = Math.max(0.05, Math.cos((midLat * Math.PI) / 180));
+    const heightM = latSpan * METERS_PER_DEGREE_LAT;
+    const widthM = lonSpan * METERS_PER_DEGREE_LAT * cosLat;
+    const span = Math.min(widthM, heightM);
+    if (Number.isFinite(span) && span > 0) {
+      return Math.round(
+        Math.max(MIN_BRIEFING_RADIUS_METERS, Math.min(MAX_BRIEFING_RADIUS_METERS, span * 0.15)),
+      );
+    }
+  }
+  if (typeof zoom === "number" && Number.isFinite(zoom)) {
+    const estimated = 40_000_000 / Math.pow(2, zoom + 3);
+    return Math.round(
+      Math.max(MIN_BRIEFING_RADIUS_METERS, Math.min(MAX_BRIEFING_RADIUS_METERS, estimated)),
+    );
+  }
+  return DEFAULT_BRIEFING_RADIUS_METERS;
+}
 
 /**
  * Convert a center `[lng, lat]` and radius in meters into an unwrapped WGS84
@@ -88,53 +133,248 @@ export function radiusToBounds(
   return [lng - dLng, Math.max(-89.9, lat - dLat), lng + dLng, Math.min(89.9, lat + dLat)];
 }
 
+interface NumericAccumulator {
+  min: number;
+  max: number;
+  sum: number;
+  count: number;
+}
+
+function formatBriefingNumber(value: number): string {
+  if (!Number.isFinite(value)) return "0";
+  if (Number.isInteger(value)) return String(value);
+  const abs = Math.abs(value);
+  if (abs >= 1000) return value.toFixed(1).replace(/\.0$/, "");
+  if (abs >= 1) return value.toFixed(2).replace(/\.?0+$/, "");
+  return value.toPrecision(3).replace(/\.?0+$/, "");
+}
+
 function summarizeNumericFields(
   propsList: ReadonlyArray<Record<string, unknown>>,
-): AreaLayerSummary["numericSummaries"] {
-  const buckets = new Map<string, number[]>();
+): readonly AreaNumericSummary[] {
+  const buckets = new Map<string, NumericAccumulator>();
   for (const props of propsList) {
     for (const [key, value] of Object.entries(props)) {
       if (typeof value === "number" && Number.isFinite(value)) {
-        const arr = buckets.get(key) ?? [];
-        arr.push(value);
-        buckets.set(key, arr);
+        const acc = buckets.get(key);
+        if (acc) {
+          if (value < acc.min) acc.min = value;
+          if (value > acc.max) acc.max = value;
+          acc.sum += value;
+          acc.count += 1;
+        } else {
+          buckets.set(key, { min: value, max: value, sum: value, count: 1 });
+        }
       }
     }
   }
-  const summaries: Array<{ field: string; min: number; max: number; mean: number }> = [];
-  for (const [field, vals] of buckets.entries()) {
-    if (vals.length === 0) continue;
-    let min = Infinity;
-    let max = -Infinity;
-    let sum = 0;
-    for (const v of vals) {
-      if (v < min) min = v;
-      if (v > max) max = v;
-      sum += v;
-    }
-    summaries.push({ field, min, max, mean: sum / vals.length });
+  const summaries: AreaNumericSummary[] = [];
+  for (const [field, acc] of buckets.entries()) {
+    if (acc.count === 0) continue;
+    summaries.push({
+      field,
+      min: acc.min,
+      max: acc.max,
+      mean: acc.sum / acc.count,
+      sum: acc.sum,
+      count: acc.count,
+    });
+    if (summaries.length >= MAX_NUMERIC_SUMMARIES_PER_LAYER) break;
   }
-  return summaries.slice(0, 4);
+  return summaries;
 }
 
-function resolveVectorFeatures(
+/**
+ * Compute `[minX, minY, maxX, maxY]` for a single feature `index` directly from
+ * a {@link GeoArrowBatch}'s contiguous typed-array coordinate buffer without
+ * materializing any GeoJSON geometries.
+ */
+function computeGeoArrowFeatureBBox(
+  batch: GeoArrowBatch,
+  index: number,
+): readonly [number, number, number, number] | null {
+  const coords = batch.coordinates;
+  const dim = batch.coordDimensions;
+
+  if (batch.geometryType === "Point") {
+    const off = index * dim;
+    if (off + 1 >= coords.length) return null;
+    const x = coords[off];
+    const y = coords[off + 1];
+    return Number.isFinite(x) && Number.isFinite(y) ? [x, y, x, y] : null;
+  }
+
+  let vStart = 0;
+  let vEnd = 0;
+
+  if (batch.geometryType === "MultiPoint" || batch.geometryType === "LineString") {
+    const geomOffsets = batch.geomOffsets;
+    if (!geomOffsets || index + 1 >= geomOffsets.length) return null;
+    vStart = geomOffsets[index];
+    vEnd = geomOffsets[index + 1];
+  } else if (batch.geometryType === "Polygon" || batch.geometryType === "MultiLineString") {
+    const geomOffsets = batch.geomOffsets;
+    const ringOffsets = batch.ringOffsets;
+    if (!geomOffsets || !ringOffsets || index + 1 >= geomOffsets.length) return null;
+    const rStart = geomOffsets[index];
+    const rEnd = geomOffsets[index + 1];
+    if (rStart >= rEnd || rEnd >= ringOffsets.length) return null;
+    vStart = ringOffsets[rStart];
+    vEnd = ringOffsets[rEnd];
+  } else if (batch.geometryType === "MultiPolygon") {
+    const polyOffsets = batch.polygonOffsets;
+    const geomOffsets = batch.geomOffsets;
+    const ringOffsets = batch.ringOffsets;
+    if (!polyOffsets || !geomOffsets || !ringOffsets || index + 1 >= polyOffsets.length) {
+      return null;
+    }
+    const pStart = polyOffsets[index];
+    const pEnd = polyOffsets[index + 1];
+    if (pStart >= pEnd || pEnd >= geomOffsets.length) return null;
+    const rStart = geomOffsets[pStart];
+    const rEnd = geomOffsets[pEnd];
+    if (rStart >= rEnd || rEnd >= ringOffsets.length) return null;
+    vStart = ringOffsets[rStart];
+    vEnd = ringOffsets[rEnd];
+  }
+
+  if (vStart >= vEnd) return null;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  const maxVertex = Math.floor(coords.length / dim);
+  const clampedEnd = Math.min(vEnd, maxVertex);
+  for (let v = Math.max(0, vStart); v < clampedEnd; v++) {
+    const off = v * dim;
+    const x = coords[off];
+    const y = coords[off + 1];
+    if (Number.isFinite(x) && Number.isFinite(y)) {
+      if (x < minX) minX = x;
+      if (y < minY) minY = y;
+      if (x > maxX) maxX = x;
+      if (y > maxY) maxY = y;
+    }
+  }
+  return minX <= maxX && minY <= maxY ? [minX, minY, maxX, maxY] : null;
+}
+
+/**
+ * Compute numeric field summaries directly from a {@link GeoArrowBatch} for the
+ * given matching feature indices, reading columnar typed arrays in-place when
+ * present instead of allocating per-feature JS property objects.
+ */
+function summarizeGeoArrowNumericFields(
+  batch: GeoArrowBatch,
+  hitIndices: readonly number[],
+): readonly AreaNumericSummary[] {
+  if (hitIndices.length === 0) return [];
+
+  if (batch.columns) {
+    const { names, columns } = batch.columns;
+    const summaries: AreaNumericSummary[] = [];
+    for (let c = 0; c < columns.length && summaries.length < MAX_NUMERIC_SUMMARIES_PER_LAYER; c++) {
+      const col = columns[c];
+      if (col.kind === "int32" || col.kind === "float64") {
+        let min = Infinity;
+        let max = -Infinity;
+        let sum = 0;
+        let count = 0;
+        for (let h = 0; h < hitIndices.length; h++) {
+          const idx = hitIndices[h];
+          if (!isColumnValueValid(col.nulls, idx)) continue;
+          const v = col.values[idx];
+          if (Number.isFinite(v)) {
+            if (v < min) min = v;
+            if (v > max) max = v;
+            sum += v;
+            count += 1;
+          }
+        }
+        if (count > 0) {
+          summaries.push({ field: names[c], min, max, mean: sum / count, sum, count });
+        }
+      } else if (col.kind === "json") {
+        let min = Infinity;
+        let max = -Infinity;
+        let sum = 0;
+        let count = 0;
+        for (let h = 0; h < hitIndices.length; h++) {
+          const v = col.values[hitIndices[h]];
+          if (typeof v === "number" && Number.isFinite(v)) {
+            if (v < min) min = v;
+            if (v > max) max = v;
+            sum += v;
+            count += 1;
+          }
+        }
+        if (count > 0) {
+          summaries.push({ field: names[c], min, max, mean: sum / count, sum, count });
+        }
+      }
+    }
+    return summaries;
+  }
+
+  if (batch.properties) {
+    const hitProps: Record<string, unknown>[] = [];
+    for (let h = 0; h < hitIndices.length; h++) {
+      const props = batch.properties[hitIndices[h]];
+      if (props) hitProps.push(props);
+    }
+    return summarizeNumericFields(hitProps);
+  }
+
+  return [];
+}
+
+/**
+ * Scan a {@link GeoArrowBatch} directly against `extentTuple` without
+ * materializing a GeoJSON `FeatureCollection`.
+ */
+function scanGeoArrowLayer(
   layer: GeoLibreLayer,
-): ReadonlyArray<Feature<Geometry | null>> | null {
-  if (layer.geojson) return layer.geojson.features;
-  if (layer.geoarrow) {
-    return geoArrowToFeatureCollection(layer.geoarrow).features;
+  batch: GeoArrowBatch,
+  extentTuple: MapExtent,
+): AreaLayerSummary | null {
+  if (batch.featureCount === 0) return null;
+  if (batch.bbox && !bboxIntersectsExtent(batch.bbox, extentTuple)) {
+    return null;
   }
-  if (layer.datasetId) {
-    const batch = getVectorDataset(layer.datasetId);
-    if (batch) return geoArrowToFeatureCollection(batch).features;
+
+  const hitIndices: number[] = [];
+  for (let i = 0; i < batch.featureCount; i++) {
+    const bbox = computeGeoArrowFeatureBBox(batch, i);
+    if (!bbox) continue;
+    if (bboxIntersectsExtent(bbox, extentTuple)) {
+      hitIndices.push(i);
+    }
   }
-  return null;
+  if (hitIndices.length === 0) return null;
+
+  const sampleCount = Math.min(MAX_SAMPLE_FEATURES, hitIndices.length);
+  const sampleProperties: Record<string, unknown>[] = [];
+  for (let s = 0; s < sampleCount; s++) {
+    sampleProperties.push(getGeoArrowFeatureProperties(batch, hitIndices[s]));
+  }
+
+  return {
+    layerId: layer.id,
+    layerName: layer.name,
+    layerType: layer.type,
+    spatiallyTested: true,
+    intersectingCount: hitIndices.length,
+    totalCount: batch.featureCount,
+    sampleProperties,
+    numericSummaries: summarizeGeoArrowNumericFields(batch, hitIndices),
+  };
 }
 
 /**
  * Synthesize an "Explain This Area" spatial briefing around `center` from all
- * visible project layers, including structured inline preview cards and a
- * concise Markdown prompt ready to send to the AI Assistant.
+ * visible project layers, including structured inline preview cards (with
+ * numeric column summaries) and a concise Markdown prompt ready to send to the
+ * AI Assistant.
  */
 export function buildAreaBriefing(
   center: readonly [number, number],
@@ -142,12 +382,7 @@ export function buildAreaBriefing(
   layers: readonly GeoLibreLayer[],
 ): AreaBriefing {
   const queryBounds = radiusToBounds(center, radiusMeters);
-  const extentTuple: [number, number, number, number] = [
-    queryBounds[0],
-    queryBounds[1],
-    queryBounds[2],
-    queryBounds[3],
-  ];
+  const extentTuple: MapExtent = [queryBounds[0], queryBounds[1], queryBounds[2], queryBounds[3]];
   const summaries: AreaLayerSummary[] = [];
   let visibleLayerCount = 0;
   let totalIntersectingFeatures = 0;
@@ -155,8 +390,21 @@ export function buildAreaBriefing(
   for (const layer of layers) {
     if (!layer.visible) continue;
     visibleLayerCount += 1;
-    const allFeatures = resolveVectorFeatures(layer);
-    if (allFeatures) {
+
+    // Prefer direct GeoArrow buffer scanning to avoid materializing GeoJSON
+    // FeatureCollections for large columnar/dataset-backed vector layers.
+    const geoArrowBatch = resolveLayerGeoArrow(layer);
+    if (geoArrowBatch) {
+      const geoArrowSummary = scanGeoArrowLayer(layer, geoArrowBatch, extentTuple);
+      if (geoArrowSummary) {
+        totalIntersectingFeatures += geoArrowSummary.intersectingCount;
+        summaries.push(geoArrowSummary);
+      }
+      continue;
+    }
+
+    if (layer.geojson) {
+      const allFeatures = layer.geojson.features;
       const hits: Record<string, unknown>[] = [];
       for (const f of allFeatures) {
         const bbox = computeGeometryBBox(f.geometry);
@@ -174,22 +422,23 @@ export function buildAreaBriefing(
           spatiallyTested: true,
           intersectingCount: hits.length,
           totalCount: allFeatures.length,
-          sampleProperties: hits.slice(0, 5),
+          sampleProperties: hits.slice(0, MAX_SAMPLE_FEATURES),
           numericSummaries: summarizeNumericFields(hits),
         });
       }
-    } else {
-      summaries.push({
-        layerId: layer.id,
-        layerName: layer.name,
-        layerType: layer.type,
-        spatiallyTested: false,
-        intersectingCount: 0,
-        totalCount: 0,
-        sampleProperties: [],
-        numericSummaries: [],
-      });
+      continue;
     }
+
+    summaries.push({
+      layerId: layer.id,
+      layerName: layer.name,
+      layerType: layer.type,
+      spatiallyTested: false,
+      intersectingCount: 0,
+      totalCount: 0,
+      sampleProperties: [],
+      numericSummaries: [],
+    });
   }
 
   const matchedVectorLayers = summaries.filter((s) => s.spatiallyTested);
@@ -232,13 +481,45 @@ export function buildAreaBriefing(
     }
   }
 
+  const numericRows: ReadonlyArray<string>[] = [];
+  for (const layerSummary of matchedVectorLayers) {
+    for (const stat of layerSummary.numericSummaries) {
+      numericRows.push([
+        layerSummary.layerName,
+        stat.field,
+        String(stat.count),
+        formatBriefingNumber(stat.min),
+        formatBriefingNumber(stat.mean),
+        formatBriefingNumber(stat.max),
+        formatBriefingNumber(stat.sum),
+      ]);
+    }
+  }
+  if (numericRows.length > 0) {
+    previewCards.push({
+      kind: "feature-table",
+      title: "Numeric Summaries",
+      columns: ["Layer", "Field", "Count", "Min", "Mean", "Max", "Sum"],
+      rows: numericRows,
+    });
+  }
+
+  const layerPromptLines: string[] = [];
+  for (const s of matchedVectorLayers) {
+    layerPromptLines.push(
+      `- ${s.layerName} (${s.layerType}): ${s.intersectingCount} of ${s.totalCount} features nearby`,
+    );
+    for (const stat of s.numericSummaries) {
+      layerPromptLines.push(
+        `  - ${stat.field}: count=${stat.count}, min=${formatBriefingNumber(stat.min)}, mean=${formatBriefingNumber(stat.mean)}, max=${formatBriefingNumber(stat.max)}, sum=${formatBriefingNumber(stat.sum)}`,
+      );
+    }
+  }
+
   const lines = [
     `Explain the area around (${center[1].toFixed(4)}, ${center[0].toFixed(4)}) within ${Math.round(radiusMeters)} m.`,
     `Matched vector layers (${matchedVectorLayers.length} of ${visibleLayerCount} visible):`,
-    ...matchedVectorLayers.map(
-      (s) =>
-        `- ${s.layerName} (${s.layerType}): ${s.intersectingCount} of ${s.totalCount} features nearby`,
-    ),
+    ...layerPromptLines,
     ...(contextOnlyLayers.length > 0
       ? [
           `Other visible non-vector layers (not spatially filtered):`,
