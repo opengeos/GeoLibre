@@ -497,6 +497,8 @@ describe("buildArcgisI3sTilesDeckLayer", () => {
     const texture = `${layer}/nodes/1/textures/0_0`;
     const geometry = `${layer}/nodes/1/geometries/0`;
     try {
+      // The loader builds a texture's URL with the raw token, and Tileset3D a
+      // tile's geometry URL with the token encoded.
       await fetchImpl(`${texture}?token=${token}`);
       await fetchImpl(`${geometry}?${new URLSearchParams({ token })}`);
     } finally {

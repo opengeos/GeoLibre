@@ -37,7 +37,7 @@ const I3S_SCENE_SERVER_RE = /\/SceneServer(\/|$|\?|#)/i;
 /**
  * Whether a URL points at an ArcGIS I3S Scene Layer service.
  *
- * @param url The URL entered in the 3D Tiles panel.
+ * @param url - The URL entered in the 3D Tiles panel.
  * @returns True for a `.../SceneServer[/layers/N]` endpoint.
  */
 export function isArcgisI3sSceneLayerUrl(url: string): boolean {
