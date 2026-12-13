@@ -331,7 +331,7 @@ describe("CesiumControlHost", () => {
 
   it("provides active camera view getters on CesiumMapFacade", () => {
     const host = new CesiumControlHost(viewer as never, parent);
-    let facade: any = null;
+    let facade: MapLibreMap | null = null;
     const control: IControl = {
       onAdd: (map) => {
         facade = map;
@@ -341,40 +341,41 @@ describe("CesiumControlHost", () => {
     };
 
     host.addControl(control);
-    assert.ok(facade);
-    assert.equal(facade.getCanvas(), viewer.canvas);
-    assert.equal(facade.isStyleLoaded(), true);
-    assert.equal(facade.getZoom(), 10);
-    assert.equal(facade.getBearing(), 15);
-    assert.equal(facade.getPitch(), 45);
-    assert.equal(facade.getCenter().lng, -122.4);
-    assert.equal(facade.getCenter().lat, 37.7);
+    const activeFacade = facade as MapLibreMap | null;
+    assert.ok(activeFacade);
+    assert.equal(activeFacade.getCanvas(), viewer.canvas);
+    assert.equal(activeFacade.isStyleLoaded(), true);
+    assert.equal(activeFacade.getZoom(), 10);
+    assert.equal(activeFacade.getBearing(), 15);
+    assert.equal(activeFacade.getPitch(), 45);
+    assert.equal(activeFacade.getCenter().lng, -122.4);
+    assert.equal(activeFacade.getCenter().lat, 37.7);
 
     // Style-spec calls record into a shadow style (issue #3088): they succeed
     // and read back, as a control's own bookkeeping expects.
-    facade.addSource("test-src", {
+    activeFacade.addSource("test-src", {
       type: "geojson",
       data: { type: "FeatureCollection", features: [] },
     });
-    facade.addLayer({ id: "test-layer", type: "line", source: "test-src" });
-    assert.equal(facade.getLayer("test-layer")?.type, "line");
-    facade.setPaintProperty("test-layer", "line-color", "#ff0000");
-    assert.equal(facade.getPaintProperty("test-layer", "line-color"), "#ff0000");
-    facade.setLayoutProperty("test-layer", "visibility", "none");
-    assert.equal(facade.getLayoutProperty("test-layer", "visibility"), "none");
+    activeFacade.addLayer({ id: "test-layer", type: "line", source: "test-src" });
+    assert.equal(activeFacade.getLayer("test-layer")?.type, "line");
+    activeFacade.setPaintProperty("test-layer", "line-color", "#ff0000");
+    assert.equal(activeFacade.getPaintProperty("test-layer", "line-color"), "#ff0000");
+    activeFacade.setLayoutProperty("test-layer", "visibility", "none");
+    assert.equal(activeFacade.getLayoutProperty("test-layer", "visibility"), "none");
     assert.deepEqual(
-      facade.getStyle().layers.map((layer: { id: string }) => layer.id),
+      activeFacade.getStyle().layers.map((layer: { id: string }) => layer.id),
       ["test-layer"],
     );
-    assert.equal(facade.getSource("test-src")?.type, "geojson");
-    facade.removeLayer("test-layer");
-    facade.removeSource("test-src");
-    assert.equal(facade.getLayer("test-layer"), undefined);
-    assert.equal(facade.getSource("test-src"), undefined);
+    assert.equal(activeFacade.getSource("test-src")?.type, "geojson");
+    activeFacade.removeLayer("test-layer");
+    activeFacade.removeSource("test-src");
+    assert.equal(activeFacade.getLayer("test-layer"), undefined);
+    assert.equal(activeFacade.getSource("test-src"), undefined);
 
     // A custom layer draws through a WebGL context the globe does not have.
     assert.throws(
-      () => facade.addLayer({ id: "gpu", type: "custom", render: () => {} }),
+      () => activeFacade.addLayer({ id: "gpu", type: "custom", render: () => {} }),
       /cannot render on the globe/,
     );
 
@@ -382,8 +383,8 @@ describe("CesiumControlHost", () => {
   });
 
   /** Mount a throwaway control just to capture the facade `onAdd` receives. */
-  function facadeOf(host: CesiumControlHost): any {
-    let facade: any = null;
+  function facadeOf(host: CesiumControlHost): MapLibreMap {
+    let facade: MapLibreMap | null = null;
     host.addControl({
       onAdd: (map) => {
         facade = map;
@@ -391,6 +392,7 @@ describe("CesiumControlHost", () => {
       },
       onRemove: () => {},
     });
+    assert.ok(facade);
     return facade;
   }
 
@@ -403,7 +405,9 @@ describe("CesiumControlHost", () => {
     const host = new CesiumControlHost(viewer as never, parent);
     const facade = facadeOf(host);
     const events: string[] = [];
-    for (const name of ["movestart", "move", "moveend"]) facade.on(name, () => events.push(name));
+    for (const name of ["movestart", "move", "moveend"] as const) {
+      facade.on(name, () => events.push(name));
+    }
     camera.moveStart.raiseEvent();
     camera.changed.raiseEvent();
     camera.moveEnd.raiseEvent();
@@ -421,8 +425,12 @@ describe("CesiumControlHost", () => {
     const host = new CesiumControlHost(sceneViewer as never, parent, makeFakeCesium() as never);
     const facade = facadeOf(host);
     assert.equal(facade.getContainer(), parent);
-    const clicks: any[] = [];
-    facade.on("click", (event: unknown) => clicks.push(event));
+    const clicks: Array<{
+      point: { x: number; y: number };
+      lngLat: { lng: number; lat: number };
+      originalEvent: Event;
+    }> = [];
+    facade.on("click", (event) => clicks.push(event));
     const event = new doc.defaultView!.Event("click");
     Object.assign(event, { clientX: 110, clientY: 220 });
     sceneViewer.canvas.dispatchEvent(event);
@@ -498,8 +506,8 @@ describe("CesiumControlHost", () => {
     } as never;
     const host = new CesiumControlHost(sceneViewer as never, parent, Cesium as never);
     const facade = facadeOf(host);
-    const clicks: any[] = [];
-    facade.on("click", (event: unknown) => clicks.push(event));
+    const clicks: Array<{ lngLat: { lng: number; lat: number } }> = [];
+    facade.on("click", (event) => clicks.push(event));
     const event = new doc.defaultView!.Event("click");
     Object.assign(event, { clientX: 5, clientY: 6 });
     canvas.dispatchEvent(event);

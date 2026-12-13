@@ -275,7 +275,7 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
       setRuntimeAvailable(false);
       setRuntimeMessage(err instanceof Error ? err.message : t("toolbar.rasterTool.errorConnect"));
     }
-  }, [desktopServer, processingCap.granted, sidecarCap.granted, t]);
+  }, [desktopServer, t]);
 
   // Reset per-tool state whenever the dialog opens or the selected tool changes.
   // Also reset the engine here (not only on tool change) so reopening the dialog
@@ -364,7 +364,7 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [job]);
+  }, [job, t]);
 
   // Record a History entry once a sidecar job reaches a terminal status
   // (#1292). `finish` is idempotent, so re-renders with the same job are no-ops.

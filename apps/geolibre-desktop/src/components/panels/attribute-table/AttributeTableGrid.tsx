@@ -218,6 +218,7 @@ export function AttributeTableGrid({
           <TableBody>
             {paddingTop > 0 ? (
               <tr aria-hidden="true">
+                {/* eslint-disable-next-line jsx-a11y/control-has-associated-label -- empty virtualizer height spacer inside an aria-hidden row */}
                 <td colSpan={tableColumns.length} style={{ height: paddingTop }} />
               </tr>
             ) : null}
@@ -434,6 +435,7 @@ export function AttributeTableGrid({
             })}
             {paddingBottom > 0 ? (
               <tr aria-hidden="true">
+                {/* eslint-disable-next-line jsx-a11y/control-has-associated-label -- empty virtualizer height spacer inside an aria-hidden row */}
                 <td colSpan={tableColumns.length} style={{ height: paddingBottom }} />
               </tr>
             ) : null}

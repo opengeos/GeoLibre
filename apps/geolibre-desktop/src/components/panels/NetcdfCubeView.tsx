@@ -323,9 +323,7 @@ export function NetcdfCubeView({
     for (const [face, mesh] of faces) {
       applyTexture(mesh, paintCubeFace(shown, face, colors, clim), sharp);
     }
-    // `cube.values` rather than `cube`: an overlay recompose shares the same
-    // values, and the faces are painted from those alone, so it must not cost
-    // six texture uploads.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on cube.values rather than cube so overlay recomposition does not re-upload six face textures
   }, [cube.values, colors, clim, sharp, sliceBands]);
 
   // The RGB overlay's texture, uploaded once per cube. Kept apart from the

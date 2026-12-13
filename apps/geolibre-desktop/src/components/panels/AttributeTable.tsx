@@ -348,7 +348,10 @@ export function AttributeTable({
   );
   const features = useMemo(() => layer?.geojson?.features ?? [], [layer?.geojson]);
   const isDuckDBLayer = isDuckDBQueryLayer(layer);
-  const duckdbRows = layer && isDuckDBLayer ? getDuckDBLayerRows(layer.id) : [];
+  const duckdbRows = useMemo(
+    () => (layer && isDuckDBLayer ? getDuckDBLayerRows(layer.id) : []),
+    [layer, isDuckDBLayer],
+  );
   // Memoized so the analysis adapters below (and everything else keyed on these
   // rows) only rebuild when the layer's features actually change, not on every
   // render caused by scrolling, filtering or selection. For out-of-store

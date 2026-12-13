@@ -349,6 +349,7 @@ export function StoryMapPresentationTools({
       {/* Capture drawing gestures only while armed. Existing Identify and
           editor plugins must never receive temporary annotation clicks. */}
       {tool && !disabled && (
+        // eslint-disable-next-line jsx-a11y/no-static-element-interactions -- spatial map drawing overlay; captures pointer coordinates over the canvas
         <div
           className="pointer-events-auto absolute inset-0 z-[62] cursor-crosshair touch-none"
           data-testid="storymap-drawing-surface"
@@ -442,6 +443,7 @@ export function StoryMapPresentationTools({
           />
         )}
       </svg>
+      {/* eslint-disable-next-line jsx-a11y/no-static-element-interactions -- floating toolbar container stops pointer events from reaching the map canvas */}
       <div
         className="pointer-events-auto absolute end-14 top-3 z-[72] max-w-[calc(100%-5rem)]"
         data-story-tools

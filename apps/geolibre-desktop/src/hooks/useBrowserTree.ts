@@ -101,6 +101,11 @@ export function useBrowserTree(): BrowserTreeState {
   }, []);
 
   return useMemo(() => {
+    void connectionsRevision;
+    void foldersRevision;
+    void favoritesRevision;
+    void mssqlRevision;
+    void servicesRevision;
     const services = listAllServices(readUserServices());
     const byId = new Map(services.map((entry) => [entry.id, entry]));
     // Keep both engine groups visible on supported builds, including when a

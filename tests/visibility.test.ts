@@ -1,5 +1,6 @@
 import { test, describe } from "node:test";
 import assert from "node:assert";
+import type { FeatureCollection } from "geojson";
 import { createEmptyProject, type GeoLibreProject } from "@geolibre/core";
 import { excludeHiddenFieldsFromProject } from "../packages/core/src/visibility";
 import { geojsonLayer } from "./helpers/layer-fixtures";
@@ -48,7 +49,8 @@ describe("visibility", () => {
     assert.strictEqual(feature1.properties?.drop, undefined);
 
     // Check embedded geojson
-    const embeddedFeature = (stripped.layers[0].metadata.embeddedGeoJSON as any).features[0];
+    const embeddedFeature = (stripped.layers[0].metadata.embeddedGeoJSON as FeatureCollection)
+      .features[0];
     assert.strictEqual(embeddedFeature.properties?.keep, 1);
     assert.strictEqual(embeddedFeature.properties?.drop, undefined);
   });

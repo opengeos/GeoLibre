@@ -284,6 +284,7 @@ export function ProviderModelPicker({
   };
 
   return (
+    // eslint-disable-next-line jsx-a11y/no-static-element-interactions -- container tracks focus leaving the trigger/popover group
     <div
       ref={containerRef}
       className="relative min-w-0"

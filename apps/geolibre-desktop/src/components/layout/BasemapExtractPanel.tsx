@@ -166,6 +166,9 @@ export function BasemapExtractPanel({
     if (request === catalogRequest.current) setSavedBasemaps(entries);
     return entries;
   }, []);
+  const cancelCatalogRequests = useCallback(() => {
+    catalogRequest.current += 1;
+  }, []);
   useEffect(() => {
     if (!open) return;
     let active = true;
@@ -180,10 +183,10 @@ export function BasemapExtractPanel({
     const unsubscribe = subscribeOfflineBasemaps(refresh);
     return () => {
       active = false;
-      catalogRequest.current++;
+      cancelCatalogRequests();
       unsubscribe();
     };
-  }, [open, refreshSavedBasemaps, t]);
+  }, [open, refreshSavedBasemaps, cancelCatalogRequests, t]);
   const [applyingId, setApplyingId] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const renamingIdRef = useRef<string | null>(null);

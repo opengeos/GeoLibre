@@ -133,7 +133,7 @@ export function useCommentTool({
       setPendingComment(null);
       setIsActive(false);
     },
-    [pendingComment, collab, addComment, collaboration],
+    [pendingComment, collab, addComment, collaboration, t],
   );
 
   const cancelPendingComment = useCallback(() => {

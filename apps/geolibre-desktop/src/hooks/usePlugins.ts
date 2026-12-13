@@ -864,7 +864,7 @@ export function useExternalPluginsReady(mapControllerRef: RefObject<MapEngine | 
     void ensureExternalPluginsLoadedWithSettings(desktopSettings, createAppAPI(mapControllerRef), {
       cancelPending: true,
     });
-  }, [pluginManifestUrls, additionalPluginDirectories, deploymentPolicyRevision]);
+  }, [pluginManifestUrls, additionalPluginDirectories, deploymentPolicyRevision, mapControllerRef]);
 
   return useSyncExternalStore(
     (listener) => {

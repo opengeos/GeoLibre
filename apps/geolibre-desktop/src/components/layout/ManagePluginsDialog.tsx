@@ -209,7 +209,7 @@ export function ManagePluginsDialog({
       // leave it running to completion on a slow connection.
       abortController.abort();
     };
-  }, [open, reloadToken, policyRegistryUrl]);
+  }, [open, reloadToken, policyRegistryUrl, t]);
 
   // Re-render when the plugin manager changes so installed/version state stays
   // live as plugins register, unregister, or upgrade. The version drives the
@@ -220,6 +220,7 @@ export function ManagePluginsDialog({
     getPluginManagerVersion,
   );
   const loadedVersions = useMemo(() => {
+    void managerVersion;
     const versions = new Map<string, string>();
     for (const plugin of getPluginManager().list()) {
       versions.set(plugin.id, plugin.version);
@@ -350,7 +351,7 @@ export function ManagePluginsDialog({
         setBusyId(null);
       }
     },
-    [isHeldBackUpdate, mapControllerRef],
+    [isHeldBackUpdate, mapControllerRef, t],
   );
 
   const addDirectory = useCallback(
@@ -476,7 +477,7 @@ export function ManagePluginsDialog({
     } finally {
       setInstalling(false);
     }
-  }, [mapControllerRef, refreshWebPlugins]);
+  }, [mapControllerRef, refreshWebPlugins, t]);
 
   const removeWebPlugin = useCallback(
     async (id: string) => {
@@ -492,7 +493,7 @@ export function ManagePluginsDialog({
         });
       }
     },
-    [mapControllerRef, refreshWebPlugins],
+    [mapControllerRef, refreshWebPlugins, t],
   );
 
   const reloadArchivePlugin = useCallback(
@@ -611,6 +612,7 @@ export function ManagePluginsDialog({
               i18nKey="managePlugins.description"
               components={{
                 registryLink: (
+                  // eslint-disable-next-line jsx-a11y/control-has-associated-label -- react-i18next Trans injects localized link text
                   <a
                     href="https://plugins.geolibre.app"
                     target="_blank"

@@ -728,6 +728,7 @@ function AtmosphereEffectsSubmenu({
         <DropdownMenuSeparator />
         {/* Stop key events from reaching the menu's roving-focus/typeahead
             handlers so sliders respond to arrow keys and the color inputs work. */}
+        {/* eslint-disable-next-line jsx-a11y/no-static-element-interactions -- isolates child slider/color keystrokes from Radix menu roving focus */}
         <div className="space-y-3 px-2 py-1.5" onKeyDown={(e) => e.stopPropagation()}>
           <ColorRow
             label={t("toolbar.atmosphere.haloColor")}
@@ -939,6 +940,7 @@ function WeatherLayerSubmenu({
             </DropdownMenuItem>
             {/* Stop key events from reaching the menu's roving-focus/typeahead
                 handlers so the slider responds to arrow keys. */}
+            {/* eslint-disable-next-line jsx-a11y/no-static-element-interactions -- isolates child slider keystrokes from Radix menu roving focus */}
             <div className="px-2 py-1.5" onKeyDown={(e) => e.stopPropagation()}>
               <SliderRow
                 label={sliderLabel}

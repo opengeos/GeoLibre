@@ -137,10 +137,10 @@ export function StoryMapPresenter({
   const pause = useCallback(() => playbackRef.current?.pause(), []);
   // style.load also bumps the generation. Rebind only when the engine itself
   // changes, otherwise changing basemaps would restart a talk at chapter one.
-  const presentationEngine = useMemo(
-    () => mapControllerRef.current,
-    [mapControllerRef, mapReadyGeneration],
-  );
+  const presentationEngine = useMemo(() => {
+    void mapReadyGeneration;
+    return mapControllerRef.current;
+  }, [mapControllerRef, mapReadyGeneration]);
   const resumeStepRef = useRef<number | null>(null);
 
   // Exit the presentation, reopening the editor when it was launched from there
