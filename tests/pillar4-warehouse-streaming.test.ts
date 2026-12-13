@@ -395,4 +395,139 @@ describe("Pillar 4.2: Universal Streaming Layer Primitive", () => {
     assert.ok(statuses.includes("connected"));
     assert.ok(statuses.includes("closed"));
   });
+
+  it("bounds array nesting depth in normalizeStreamPayload to prevent stack overflow", () => {
+    // Deeply nested arrays and circular arrays must not throw RangeError
+    let deep: unknown = { id: "deep-1", lon: -122.4, lat: 37.8 };
+    for (let i = 0; i < 15_000; i++) {
+      deep = [deep];
+    }
+    assert.deepEqual(normalizeStreamPayload("websocket", deep, { nowMs: 1000 }), []);
+
+    const circular: unknown[] = [];
+    circular.push(circular);
+    assert.deepEqual(normalizeStreamPayload("websocket", circular, { nowMs: 1000 }), []);
+
+    // Shallow nested arrays within the depth limit still normalize cleanly
+    const shallow = [[{ id: "ok-1", lon: -122.4, lat: 37.8, timestamp: 1000 }]];
+    const normalized = normalizeStreamPayload("websocket", shallow, { nowMs: 1000 });
+    assert.equal(normalized.length, 1);
+    assert.equal(normalized[0]?.entityId, "ok-1");
+  });
+
+  it("catches malformed frame exceptions inside WebSocket, SSE, and MQTT callbacks", () => {
+    const throwingPayload = Object.defineProperty({}, "type", {
+      get() {
+        throw new Error("malformed payload getter");
+      },
+    });
+
+    // WebSocket transport
+    {
+      const wsState: { onMessage: ((ev: { data: unknown }) => void) | null } = { onMessage: null };
+      const statuses: Array<[string, string | undefined]> = [];
+      const snapshots: number[] = [];
+      const controller = new StreamingLayerController(
+        { protocol: "websocket", url: "wss://stream.example/ws" },
+        {
+          onSnapshot: (fc) => snapshots.push(fc.features.length),
+          onStatusChange: (s, err) => statuses.push([s, err]),
+        },
+        {
+          flushIntervalMs: 0,
+          adapters: {
+            createWebSocket: () => ({
+              set onmessage(fn) {
+                wsState.onMessage = fn;
+              },
+              get onmessage() {
+                return wsState.onMessage;
+              },
+              onopen: null,
+              onerror: null,
+              onclose: null,
+              close: () => {},
+            }),
+          },
+        },
+      );
+      controller.start();
+      assert.doesNotThrow(() => wsState.onMessage?.({ data: throwingPayload }));
+      assert.equal(controller.getStatus(), "error");
+      assert.match(statuses.at(-1)?.[1] ?? "", /malformed payload getter/);
+      wsState.onMessage?.({ data: { id: "v1", lon: -122.4, lat: 37.8, timestamp: 1000 } });
+      assert.equal(snapshots.at(-1), 1);
+      controller.stop();
+    }
+
+    // SSE transport
+    {
+      const esState: { onMessage: ((ev: { data: unknown }) => void) | null } = { onMessage: null };
+      const statuses: Array<[string, string | undefined]> = [];
+      const snapshots: number[] = [];
+      const controller = new StreamingLayerController(
+        { protocol: "sse", url: "https://stream.example/events" },
+        {
+          onSnapshot: (fc) => snapshots.push(fc.features.length),
+          onStatusChange: (s, err) => statuses.push([s, err]),
+        },
+        {
+          flushIntervalMs: 0,
+          adapters: {
+            createEventSource: () => ({
+              set onmessage(fn) {
+                esState.onMessage = fn;
+              },
+              get onmessage() {
+                return esState.onMessage;
+              },
+              onopen: null,
+              onerror: null,
+              close: () => {},
+            }),
+          },
+        },
+      );
+      controller.start();
+      assert.doesNotThrow(() => esState.onMessage?.({ data: throwingPayload }));
+      assert.equal(controller.getStatus(), "error");
+      assert.match(statuses.at(-1)?.[1] ?? "", /malformed payload getter/);
+      esState.onMessage?.({ data: { id: "v2", lon: -122.4, lat: 37.8, timestamp: 1000 } });
+      assert.equal(snapshots.at(-1), 1);
+      controller.stop();
+    }
+
+    // MQTT transport
+    {
+      const mqttState: { onMessage: ((payload: unknown, topic: string) => void) | null } = {
+        onMessage: null,
+      };
+      const statuses: Array<[string, string | undefined]> = [];
+      const snapshots: number[] = [];
+      const controller = new StreamingLayerController(
+        { protocol: "mqtt", url: "wss://broker.example/mqtt", topic: "fleet/#" },
+        {
+          onSnapshot: (fc) => snapshots.push(fc.features.length),
+          onStatusChange: (s, err) => statuses.push([s, err]),
+        },
+        {
+          flushIntervalMs: 0,
+          adapters: {
+            subscribeMqtt: (_url, _topic, onMsg, _onErr, onReady) => {
+              mqttState.onMessage = onMsg;
+              onReady?.();
+              return { close: () => {} };
+            },
+          },
+        },
+      );
+      controller.start();
+      assert.doesNotThrow(() => mqttState.onMessage?.(throwingPayload, "fleet/1"));
+      assert.equal(controller.getStatus(), "error");
+      assert.match(statuses.at(-1)?.[1] ?? "", /malformed payload getter/);
+      mqttState.onMessage?.({ id: "v3", lon: -122.4, lat: 37.8, timestamp: 1000 }, "fleet/1");
+      assert.equal(snapshots.at(-1), 1);
+      controller.stop();
+    }
+  });
 });

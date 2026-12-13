@@ -232,6 +232,8 @@ function observationFromFeature(
   };
 }
 
+const MAX_STREAM_PAYLOAD_ARRAY_DEPTH = 4;
+
 /**
  * Normalize an incoming WebSocket, SSE, MQTT, or OGC SensorThings JSON payload
  * into zero or more {@link StreamObservation} records.
@@ -245,6 +247,20 @@ export function normalizeStreamPayload(
     topic?: string;
     nowMs?: number;
   } = {},
+): StreamObservation[] {
+  return normalizeStreamPayloadAtDepth(protocol, payload, options, 0);
+}
+
+function normalizeStreamPayloadAtDepth(
+  protocol: StreamingProtocol,
+  payload: unknown,
+  options: {
+    entityIdField?: string;
+    timestampField?: string;
+    topic?: string;
+    nowMs?: number;
+  },
+  depth: number,
 ): StreamObservation[] {
   const entityIdField = options.entityIdField ?? "id";
   const timestampField = options.timestampField ?? "timestamp";
@@ -372,7 +388,15 @@ export function normalizeStreamPayload(
   }
 
   if (Array.isArray(data)) {
-    return data.flatMap((entry) => normalizeStreamPayload(protocol, entry, options));
+    if (depth >= MAX_STREAM_PAYLOAD_ARRAY_DEPTH) return [];
+    const out: StreamObservation[] = [];
+    for (let i = 0; i < data.length; i++) {
+      const items = normalizeStreamPayloadAtDepth(protocol, data[i], options, depth + 1);
+      for (let j = 0; j < items.length; j++) {
+        out.push(items[j]);
+      }
+    }
+    return out;
   }
 
   const coords = extractLonLatAlt(rec);

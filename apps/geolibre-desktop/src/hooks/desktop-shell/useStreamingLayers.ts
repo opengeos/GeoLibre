@@ -1,4 +1,4 @@
-import { useAppStore, withoutHistory } from "@geolibre/core";
+import { type StreamingLayerConfig, useAppStore, withoutHistory } from "@geolibre/core";
 import { StreamingLayerController } from "@geolibre/map";
 import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
@@ -6,10 +6,12 @@ import { notify } from "../../lib/notify";
 import {
   clearStreamAutoConnectApprovals,
   isStreamAutoConnectApproved,
+  revokeStreamAutoConnect,
   streamingConfigSignature,
   StreamingRateTracker,
   subscribeMqttOverWebSocket,
   useStreamingRuntimeStore,
+  validateStreamingUrl,
 } from "../../lib/streaming-runtime";
 
 interface ManagedStreamEntry {
@@ -81,7 +83,8 @@ export function useStreamingLayers(): void {
       for (const [layerId, entry] of controllersRef.current.entries()) {
         const rt = rtStore.layers[layerId];
         if (!rt) continue;
-        const nextEps = rt.paused ? 0 : entry.rateTracker.getEventsPerSecond(nowMs);
+        const isActive = entry.lastDesiredActive && !rt.paused;
+        const nextEps = isActive ? entry.rateTracker.getEventsPerSecond(nowMs) : 0;
         if (nextEps !== rt.eventsPerSecond) {
           rtStore.recordLayerSnapshot(layerId, {
             entityCount: entry.lastEntityCount,
@@ -90,7 +93,7 @@ export function useStreamingLayers(): void {
             nowMs,
           });
         }
-        if (entry.hasTemporalWindow && !rt.paused && entry.lastEntityCount > 0) {
+        if (entry.hasTemporalWindow && isActive && entry.lastEntityCount > 0) {
           entry.controller.flushNow(nowMs);
         }
       }
@@ -105,11 +108,27 @@ export function useStreamingLayers(): void {
       .layers.filter((layer) => layer.type === "streaming" && layer.streaming !== undefined);
     const activeIds = new Set(streamingLayers.map((layer) => layer.id));
 
+    const startIfValid = (
+      layerId: string,
+      config: StreamingLayerConfig,
+      controller: StreamingLayerController,
+    ): void => {
+      const urlCheck = validateStreamingUrl(config.protocol, config.url);
+      if (!urlCheck.ok) {
+        useStreamingRuntimeStore
+          .getState()
+          .setLayerStatus(layerId, "error", t(`addData.streaming.error.${urlCheck.code}`));
+        return;
+      }
+      controller.start();
+    };
+
     // Tear down controllers for removed layers.
     for (const [layerId, entry] of managed.entries()) {
       if (!activeIds.has(layerId)) {
         entry.controller.stop();
         managed.delete(layerId);
+        revokeStreamAutoConnect(layerId);
         useStreamingRuntimeStore.getState().removeLayer(layerId);
       }
     }
@@ -120,20 +139,23 @@ export function useStreamingLayers(): void {
       if (!config) continue;
       const sig = streamingConfigSignature(config);
       const existing = managed.get(layer.id);
+      let configChanged = false;
 
       if (existing && existing.signature !== sig) {
         existing.controller.stop();
         managed.delete(layer.id);
+        configChanged = true;
       }
 
       let entry = managed.get(layer.id);
       const liveRuntimeLayers = useStreamingRuntimeStore.getState().layers;
       if (!entry) {
         const layerId = layer.id;
-        const autoApproved = isStreamAutoConnectApproved(layerId);
-        // Project-loaded streams start paused so opening an untrusted project
-        // never silently initiates outbound WebSocket/SSE/MQTT connections.
-        if (!autoApproved && liveRuntimeLayers[layerId] === undefined) {
+        const autoApproved = isStreamAutoConnectApproved(layerId, config);
+        // Project-loaded streams and unapproved config edits start paused so
+        // untrusted project files or config changes never silently initiate
+        // outbound WebSocket/SSE/MQTT connections.
+        if (!autoApproved && (configChanged || liveRuntimeLayers[layerId] === undefined)) {
           useStreamingRuntimeStore.getState().setLayerPaused(layerId, true);
         }
         const rateTracker = new StreamingRateTracker(5);
@@ -219,7 +241,7 @@ export function useStreamingLayers(): void {
         };
         managed.set(layer.id, entry);
         if (!initiallyPaused) {
-          controller.start();
+          startIfValid(layerId, config, controller);
         }
       } else {
         const isPaused = liveRuntimeLayers[layer.id]?.paused === true || !layer.visible;
@@ -241,7 +263,7 @@ export function useStreamingLayers(): void {
             nowMs: Date.now(),
           });
         } else if (desiredActive && !entry.lastDesiredActive) {
-          entry.controller.start();
+          startIfValid(layer.id, config, entry.controller);
         }
         entry.lastDesiredActive = desiredActive;
 
