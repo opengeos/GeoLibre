@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { createExpression, v8 } from "@maplibre/maplibre-gl-style-spec";
 import {
   DEFAULT_LAYER_STYLE,
   clearVectorDatasets,
   featureCollectionToGeoArrow,
   registerVectorDataset,
+  vectorCircleColorValue,
   type GeoArrowBatch,
   type GeoLibreLayer,
 } from "@geolibre/core";
@@ -26,6 +28,10 @@ import { MapController } from "../packages/map/src/map-controller";
 import { instantiateGeoArrowDeckLayer } from "../packages/plugins/src/plugins/shared-deck-overlay";
 
 const deckLayers = { GeoJsonLayer, PathLayer, ScatterplotLayer };
+
+function rgbHex(r: number, g: number, b: number): string {
+  return `#${[r, g, b].map((v) => Math.round(v).toString(16).padStart(2, "0")).join("")}`;
+}
 
 function triangleAreaSum(coords: Float64Array, dim: 2 | 3, triangles: Uint32Array): number {
   let area = 0;
@@ -234,11 +240,12 @@ describe("geoarrow-deck-layer", () => {
     assert.equal(descriptor.data.length, 3);
     // Feature 0 is filtered out -> alpha 0
     assert.equal(descriptor.data.attributes.getFillColor.value[3], 0);
-    // Feature 1 is halfway between blue (#0000ff) and red (#ff0000)
-    assert.equal(descriptor.data.attributes.getFillColor.value[4], 128);
-    assert.equal(descriptor.data.attributes.getFillColor.value[6], 128);
+    // Feature 1 (mag 5) is in the first class (1 <= mag < 9), so it takes that
+    // stop's blue rather than a blend toward the next stop's red.
+    assert.equal(descriptor.data.attributes.getFillColor.value[4], 0);
+    assert.equal(descriptor.data.attributes.getFillColor.value[6], 255);
     assert.equal(descriptor.data.attributes.getFillColor.value[7], 255);
-    // Feature 2 is full red
+    // Feature 2 (mag 9) reaches the second class: red
     assert.equal(descriptor.data.attributes.getFillColor.value[8], 255);
     assert.equal(descriptor.data.attributes.getFillColor.value[10], 0);
     assert.deepEqual([...descriptor.data.attributes.getFilterValue!.value], [0, 1, 1]);
@@ -246,6 +253,192 @@ describe("geoarrow-deck-layer", () => {
     const liveLayer = instantiateGeoArrowDeckLayer({ layers: deckLayers }, descriptor);
     assert.equal(liveLayer.id, "quakes-gpu");
     assert.equal(liveLayer instanceof deckLayers.ScatterplotLayer, true);
+  });
+
+  it("paints graduated classes with the native step expression's colors", () => {
+    const values = [-10, 0, 25, 49.9, 50, 74, 99.99, 100, 1000];
+    const batch = featureCollectionToGeoArrow(
+      {
+        type: "FeatureCollection",
+        features: values.map((pop, i) => ({
+          type: "Feature" as const,
+          geometry: { type: "Point" as const, coordinates: [i, i] },
+          properties: { pop },
+        })),
+      },
+      { columnar: true },
+    );
+    assert.ok(batch);
+    // Stops as they can arrive from a hand-edited project or a style import:
+    // unsorted, a numeric string, a repeated break, and colors that aren't
+    // 6-digit hex. The native `step` drops those, CSS colors such as `#f0f`,
+    // `red` and `rgb()` included, so this path must too: kept, they would
+    // recolor 25, 49.9 and 99.99.
+    const style = {
+      ...DEFAULT_LAYER_STYLE,
+      fillColor: "#888888",
+      fillOpacity: 1,
+      vectorStyleMode: "graduated" as const,
+      vectorStyleProperty: " pop ",
+      vectorStyleStops: [
+        { value: 100, color: "#0000ff" },
+        { value: "50", color: "#00ff00" },
+        { value: 0, color: "#ff0000" },
+        { value: 50, color: "#ffff00" },
+        { value: 75, color: "not-a-color" },
+        { value: 25, color: "rgb(0, 255, 255)" },
+        { value: 80, color: "#f0f" },
+        { value: 90, color: "red" },
+      ],
+    };
+    const layer: GeoLibreLayer = {
+      id: "pop",
+      name: "Population",
+      type: "geojson",
+      source: { type: "geojson" },
+      visible: true,
+      opacity: 1,
+      style,
+      metadata: {},
+      geoarrow: batch,
+    };
+    assert.equal(canRenderLayerWithGeoArrowDeck(layer, batch), true);
+
+    const compiled = createExpression(
+      vectorCircleColorValue(style) as never,
+      v8.paint_circle["circle-color"] as never,
+    );
+    assert.equal(compiled.result, "success");
+    if (compiled.result !== "success") throw new Error("unreachable");
+    const nativeHex = values.map((pop) => {
+      const color = compiled.value.evaluate(
+        { zoom: 0 } as never,
+        { properties: { pop } } as never,
+      ) as string | { r: number; g: number; b: number };
+      if (typeof color === "string") return color.toLowerCase();
+      return rgbHex(color.r * 255, color.g * 255, color.b * 255);
+    });
+
+    const options = buildGeoArrowDeckOptionsFromLayer(layer);
+    assert.deepEqual(options.graduated?.stops, [
+      { value: 0, color: "#ff0000" },
+      { value: 50, color: "#00ff00" },
+      { value: 100, color: "#0000ff" },
+    ]);
+    const { data } = buildGeoArrowDeckLayerDescriptor(layer.id, batch, options);
+    assert.equal(data.kind, "points");
+    const colors = data.attributes.getFillColor.value;
+    const deckHex = values.map((_, i) =>
+      rgbHex(colors[i * 4], colors[i * 4 + 1], colors[i * 4 + 2]),
+    );
+
+    assert.deepEqual(deckHex, nativeHex);
+    assert.deepEqual(deckHex, [
+      "#ff0000",
+      "#ff0000",
+      "#ff0000",
+      "#ff0000",
+      "#00ff00",
+      "#00ff00",
+      "#00ff00",
+      "#0000ff",
+      "#0000ff",
+    ]);
+  });
+
+  it("leaves a graduated layer with fewer than two usable stops on its flat fill", () => {
+    // Only 6-digit hex colors count, as in the native `step`, so a second
+    // stop in another CSS color form leaves one usable stop as well.
+    for (const color of ["not-a-color", "#00f", "blue", "rgb(0, 0, 255)"]) {
+      const layer: GeoLibreLayer = {
+        id: "one-class",
+        name: "One class",
+        type: "geojson",
+        source: { type: "geojson" },
+        visible: true,
+        opacity: 1,
+        metadata: {},
+        style: {
+          ...DEFAULT_LAYER_STYLE,
+          vectorStyleMode: "graduated",
+          vectorStyleProperty: "pop",
+          vectorStyleStops: [
+            { value: 10, color: "#0000ff" },
+            { value: 20, color },
+          ],
+        },
+      };
+      // The native renderer falls back to the flat fill color here too.
+      assert.equal(vectorCircleColorValue(layer.style), layer.style.fillColor, color);
+      assert.equal(buildGeoArrowDeckOptionsFromLayer(layer).graduated, undefined, color);
+    }
+  });
+
+  it("keeps the first of repeated graduated breaks and the flat fill for missing values", () => {
+    const batch = featureCollectionToGeoArrow(
+      {
+        type: "FeatureCollection",
+        features: [50, null, 10].map((pop, i) => ({
+          type: "Feature" as const,
+          geometry: { type: "Point" as const, coordinates: [i, i] },
+          properties: { pop },
+        })),
+      },
+      { columnar: true },
+    );
+    assert.ok(batch);
+    // Passed straight to the descriptor, as a caller of the exported option
+    // might, rather than cleaned by core's graduatedStops first.
+    const { data } = buildGeoArrowDeckLayerDescriptor("pop", batch, {
+      graduated: {
+        field: "pop",
+        stops: [
+          { value: 50, color: "#00ff00" },
+          { value: 0, color: "#ff0000" },
+          { value: 50, color: "#ffff00" },
+        ],
+      },
+      style: { fillColor: "#888888", fillOpacity: 1 },
+    });
+    assert.equal(data.kind, "points");
+    const colors = data.attributes.getFillColor.value;
+    const hex = [0, 1, 2].map((i) => rgbHex(colors[i * 4], colors[i * 4 + 1], colors[i * 4 + 2]));
+    assert.deepEqual(hex, ["#00ff00", "#888888", "#ff0000"]);
+  });
+
+  it("keeps the flat fill when direct graduated stops have fewer than two distinct breaks", () => {
+    const batch = featureCollectionToGeoArrow(
+      {
+        type: "FeatureCollection",
+        features: [5, 50].map((pop, i) => ({
+          type: "Feature" as const,
+          geometry: { type: "Point" as const, coordinates: [i, i] },
+          properties: { pop },
+        })),
+      },
+      { columnar: true },
+    );
+    assert.ok(batch);
+    for (const stops of [
+      [{ value: 10, color: "#00ff00" }],
+      [
+        { value: 10, color: "#00ff00" },
+        { value: 10, color: "#ff0000" },
+      ],
+      [
+        { value: Number.NaN, color: "#ff0000" },
+        { value: 10, color: "#00ff00" },
+      ],
+    ]) {
+      const { data } = buildGeoArrowDeckLayerDescriptor("pop", batch, {
+        graduated: { field: "pop", stops },
+        style: { fillColor: "#888888", fillOpacity: 1 },
+      });
+      assert.equal(data.kind, "points");
+      const colors = data.attributes.getFillColor.value;
+      const hex = [0, 1].map((i) => rgbHex(colors[i * 4], colors[i * 4 + 1], colors[i * 4 + 2]));
+      assert.deepEqual(hex, ["#888888", "#888888"]);
+    }
   });
 
   it("rejects null, empty-string, and boolean values in numeric range predicates", () => {

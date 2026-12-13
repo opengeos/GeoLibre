@@ -11,6 +11,7 @@
 import {
   getGeoArrowColumnValue,
   getGeoArrowFeature,
+  graduatedStops,
   isColumnValueValid,
   styleValue,
   type GeoArrowBatch,
@@ -175,7 +176,24 @@ export interface GeoArrowDeckOptions {
    * carries the raw mask for deck.gl `DataFilterExtension`.
    */
   filterMask?: Uint8Array;
-  /** Optional numeric field mapped to graduated fill/line color stops. */
+  /**
+   * Optional numeric field mapped to graduated fill/line color classes. Each
+   * stop's value is its class's lower bound, as in the native renderer's
+   * `step` expression: a feature takes the color of the highest stop at or
+   * below its value, and values under the first stop take the first color.
+   * Stops may come in any order; of several with the same value, the first
+   * is kept, as core's `graduatedStops` does. Fewer than two distinct stops
+   * is not a classification and leaves every feature on the flat fill, as
+   * the native `step` does. A feature with no numeric value keeps the flat
+   * fill, unlike the native `step`, whose `to-number` reads a missing or null
+   * value as 0 and unparsable text as the first stop's value.
+   *
+   * Colors are read by `parseCssColorRgba`: `#rgb`, `#rrggbb`, `#rrggbbaa`,
+   * `rgb()` or `rgba()`. Anything else, a named color included, draws in its
+   * default blue, `#3b82f6`. `buildGeoArrowDeckOptionsFromLayer` passes only
+   * the 6-digit hex colors core's `graduatedStops` keeps, as the native `step`
+   * does.
+   */
   graduated?: {
     readonly field: string;
     readonly stops: ReadonlyArray<{ readonly value: number; readonly color: string }>;
@@ -501,34 +519,36 @@ function resolveFeatureColors(
   const out = new Uint8Array(count * 4);
   const opacityFactor = baseRgba[3] / 255;
 
-  if (options.graduated && options.graduated.stops.length > 0) {
-    const sorted = [...options.graduated.stops]
-      .sort((a, b) => a.value - b.value)
-      .map((stop) => ({ value: stop.value, rgba: parseCssColorRgba(stop.color, opacityFactor) }));
+  // Stops are class lower bounds, so the classes are discrete: blending
+  // between stops would paint shades the legend never lists and change a
+  // layer's colors when it moves between this path and MapLibre (#1384).
+  // The builder already passes core's cleaned `graduatedStops`; this
+  // cleaning is for direct callers of the exported option: drop non-finite
+  // breaks, sort, and keep the first of any repeated break.
+  const ascending = options.graduated
+    ? options.graduated.stops
+        .filter((stop) => Number.isFinite(stop.value))
+        .sort((a, b) => a.value - b.value)
+    : [];
+  const sorted = ascending
+    .filter((stop, index) => index === 0 || stop.value > ascending[index - 1].value)
+    .map((stop) => ({ value: stop.value, rgba: parseCssColorRgba(stop.color, opacityFactor) }));
+  // Like the native `step` (and buildGeoArrowDeckOptionsFromLayer), fewer
+  // than two distinct breaks is not a classification: keep the flat fill.
+  if (options.graduated && sorted.length >= 2) {
     const field = options.graduated.field;
     for (let i = 0; i < count; i++) {
       const v = readNumericFeatureValue(batch, field, i);
       let rgba = baseRgba;
+      // A missing or non-numeric value keeps the flat fill. The native
+      // expression's `to-number` turns null into 0 and unparsable text into
+      // the first stop instead, so those features differ between the paths.
       if (v !== null) {
-        if (v <= sorted[0].value) {
-          rgba = sorted[0].rgba;
-        } else if (v >= sorted[sorted.length - 1].value) {
-          rgba = sorted[sorted.length - 1].rgba;
-        } else {
-          for (let s = 0; s < sorted.length - 1; s++) {
-            const a = sorted[s];
-            const b = sorted[s + 1];
-            if (v >= a.value && v <= b.value) {
-              const span = b.value - a.value;
-              const t = span > 0 ? (v - a.value) / span : 0;
-              rgba = [
-                Math.round(a.rgba[0] + (b.rgba[0] - a.rgba[0]) * t),
-                Math.round(a.rgba[1] + (b.rgba[1] - a.rgba[1]) * t),
-                Math.round(a.rgba[2] + (b.rgba[2] - a.rgba[2]) * t),
-                Math.round(a.rgba[3] + (b.rgba[3] - a.rgba[3]) * t),
-              ];
-              break;
-            }
+        rgba = sorted[0].rgba;
+        for (let s = sorted.length - 1; s > 0; s--) {
+          if (v >= sorted[s].value) {
+            rgba = sorted[s].rgba;
+            break;
           }
         }
       }
@@ -1489,15 +1509,15 @@ export function buildGeoArrowDeckOptionsFromLayer(
 
   if (
     style.vectorStyleMode === "graduated" &&
-    style.vectorStyleProperty &&
-    Array.isArray(style.vectorStyleStops) &&
-    style.vectorStyleStops.length > 0
+    style.vectorStyleProperty?.trim() &&
+    Array.isArray(style.vectorStyleStops)
   ) {
-    const numericStops = style.vectorStyleStops
-      .filter((stop) => typeof stop.value === "number" && Number.isFinite(stop.value))
-      .map((stop) => ({ value: stop.value as number, color: stop.color }));
-    if (numericStops.length > 0) {
-      graduated = { field: style.vectorStyleProperty, stops: numericStops };
+    // The same cleaned stops and two-stop minimum as the native `step`
+    // expression (vectorColorExpression), so both renderers draw the same
+    // classes; with fewer stops both fall back to the flat fill.
+    const stops = graduatedStops(style);
+    if (stops.length >= 2) {
+      graduated = { field: style.vectorStyleProperty.trim(), stops };
     }
   } else if (
     style.vectorStyleMode === "categorized" &&
