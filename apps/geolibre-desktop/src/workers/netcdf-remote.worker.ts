@@ -12,6 +12,7 @@ import {
   type LocalNetcdfVariable,
   type LocalNetcdfWindow,
 } from "@geolibre/plugins/local-netcdf";
+import { LocalizedError } from "@geolibre/plugins/localized-error";
 import { setH5wasmUrl } from "./h5wasm-url";
 
 /**
@@ -62,7 +63,14 @@ type Request =
 export type NetcdfWorkerResponse =
   | { ready: true }
   | { id: number; ok: true; result: unknown }
-  | { id: number; ok: false; error: string };
+  | {
+      id: number;
+      ok: false;
+      /** The message in English: the app's translator is not in this worker. */
+      error: string;
+      /** Set when the message is in the catalog, for the client to translate. */
+      localized?: Pick<LocalizedError, "key" | "params">;
+    };
 
 let file: LocalNetcdfFile | null = null;
 
@@ -128,6 +136,8 @@ self.onmessage = async (event: MessageEvent<Request>) => {
       id: request.id,
       ok: false,
       error: error instanceof Error ? error.message : String(error),
+      localized:
+        error instanceof LocalizedError ? { key: error.key, params: error.params } : undefined,
     } satisfies NetcdfWorkerResponse);
   }
 };

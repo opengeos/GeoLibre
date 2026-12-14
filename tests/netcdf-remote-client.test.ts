@@ -4,6 +4,7 @@ import {
   isNetcdfFileUrl,
   openRemoteNetcdfFile,
 } from "../apps/geolibre-desktop/src/lib/netcdf-remote-client";
+import { setLocalizedErrorTranslator } from "../packages/plugins/src/localized-error";
 
 /**
  * Run `body` with a stub `Worker` and the `window` timer functions the client
@@ -306,6 +307,47 @@ describe("openRemoteNetcdfFile startup", () => {
         message: "The server answered 403 Forbidden for https://example.com/sst.nc?v=2.",
       });
     });
+  });
+
+  it("translates an error from the catalog, which the worker can only word in English", async () => {
+    // The real worker module, run in-process: it assigns `onmessage` on `self` and
+    // replies through `self.postMessage`.
+    const globals = globalThis as Record<string, unknown>;
+    const hadSelf = "self" in globals;
+    const previous = { self: globals.self, fetch: globalThis.fetch };
+    class InProcessWorker {
+      onmessage: ((event: { data: unknown }) => void) | null = null;
+      onerror: ((event: { message: string }) => void) | null = null;
+      scope = {
+        onmessage: null as ((event: { data: unknown }) => void) | null,
+        postMessage: (data: unknown) => void setTimeout(() => this.onmessage?.({ data }), 0),
+      };
+      constructor() {
+        globals.self = this.scope;
+        void import("../apps/geolibre-desktop/src/workers/netcdf-remote.worker");
+      }
+      postMessage(data: unknown): void {
+        this.scope.onmessage?.({ data });
+      }
+      terminate(): void {}
+    }
+    // A CDF-5 file, which the reader refuses by name.
+    globalThis.fetch = async () =>
+      new Response(new Uint8Array([0x43, 0x44, 0x46, 0x05]), { status: 206 });
+    setLocalizedErrorTranslator((key, _english, params) => `${key} für ${params?.url}`);
+    try {
+      await withWorkerStub(InProcessWorker, async () => {
+        await assert.rejects(openRemoteNetcdfFile("https://example.com/sst.nc?v=2&sig=5ecret"), {
+          name: "LocalizedError",
+          message: "addData.netcdf.errors.cdf5Unsupported für https://example.com/sst.nc?v=2",
+        });
+      });
+    } finally {
+      setLocalizedErrorTranslator(null);
+      globalThis.fetch = previous.fetch;
+      if (hadSelf) globals.self = previous.self;
+      else delete globals.self;
+    }
   });
 
   it("fails a read that starts after the file is closed", async () => {

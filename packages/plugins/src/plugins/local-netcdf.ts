@@ -920,8 +920,9 @@ class Netcdf3File implements LocalNetcdfFile {
     // A record holds one padded run of every variable over the dimension, and
     // netcdfjs adds those up as the step to the next. But the format leaves the
     // padding out when there is only one such variable.
-    const alone = this.variables().filter((other) => other.record).length === 1;
-    const step = alone ? size : (this.reader.recordDimension.recordStep ?? size);
+    const sharers = this.variables().filter((other) => other.record).length;
+    const step = sharers > 1 ? this.reader.recordDimension.recordStep : size;
+    if (step === undefined) throw new Error("netcdfjs did not report the size of a record.");
     for (let run = 0; run < runs; run++) {
       const read = this.reader.getDataVariable({
         ...v,

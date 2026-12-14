@@ -6,6 +6,7 @@ import type {
   LocalNetcdfVariable,
   LocalNetcdfWindow,
 } from "@geolibre/plugins";
+import { LocalizedError } from "@geolibre/plugins/localized-error";
 import type { NetcdfWorkerResponse } from "../workers/netcdf-remote.worker";
 import { h5wasmChunkUrl } from "./h5wasm-chunk-url";
 
@@ -37,6 +38,9 @@ export interface RemoteNetcdfFile {
   /** Terminate the worker, releasing the mount. */
   close(): void;
 }
+
+/** A reply to a request that failed. */
+type FailedReply = Extract<NetcdfWorkerResponse, { ok: false }>;
 
 /**
  * How long to wait for the worker to report that its module evaluated. Only a
@@ -139,6 +143,16 @@ export async function openRemoteNetcdfFile(
   const shownUrl = redactUrlCredentials(url);
   const withoutCredentials = (message: string): string =>
     redactUrlCredentials(message.split(url).join(shownUrl));
+  /** The error a failed reply describes, in the app's language if the catalog has it. */
+  const replyError = ({ error, localized }: FailedReply): Error => {
+    const message = withoutCredentials(error);
+    if (!localized) return new Error(message);
+    const params = Object.entries(localized.params ?? {}).map(([name, value]) => [
+      name,
+      typeof value === "string" ? withoutCredentials(value) : value,
+    ]);
+    return new LocalizedError(localized.key, message, Object.fromEntries(params));
+  };
 
   worker.onmessage = (event: MessageEvent<NetcdfWorkerResponse>) => {
     if ("ready" in event.data) {
@@ -149,7 +163,7 @@ export async function openRemoteNetcdfFile(
     if (!entry) return;
     pending.delete(event.data.id);
     if (event.data.ok) entry.resolve(event.data.result as never);
-    else entry.reject(new Error(withoutCredentials(event.data.error)));
+    else entry.reject(replyError(event.data));
   };
   /** Fail everything outstanding, refuse everything later, and let the worker go. */
   const shutDown = (error: Error): void => {
