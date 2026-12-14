@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import builtins
 import json
 import math
 import re
 import struct
+import sys
 import zlib
 from pathlib import Path
 
@@ -832,6 +832,19 @@ class TestCliRenderAndDiff:
         assert decode_png(encode_png(4, 4, buf))[2] == buf
 
 
+def _require_kml_driver(modes: str = "rw") -> None:
+    """Skip the calling test unless geopandas, pyogrio and GDAL's KML driver are usable.
+
+    Args:
+        modes: The KML driver modes the test needs, e.g. ``"r"`` or ``"rw"``.
+    """
+    pytest.importorskip("geopandas")
+    pyogrio = pytest.importorskip("pyogrio")
+    available = pyogrio.list_drivers().get("KML", "")
+    if not all(mode in available for mode in modes):
+        pytest.skip(f"GDAL KML driver lacks mode(s) {modes!r}")
+
+
 class TestCliConvert:
     def test_convert_detects_kml_but_rejects_kmz(self) -> None:
         assert _detect_format(Path("points.kml")) == "kml"
@@ -839,12 +852,14 @@ class TestCliConvert:
         with pytest.raises(ValueError, match=r"Unsupported geospatial file format: '\.kmz'"):
             _detect_format(Path("points.kmz"))
 
-    def test_convert_round_trips_geojson_through_kml(self, tmp_path: Path, monkeypatch) -> None:
+    def test_convert_round_trips_geojson_through_kml(self, tmp_path: Path, request) -> None:
+        _require_kml_driver()
         gpd = pytest.importorskip("geopandas")
-        pyogrio = pytest.importorskip("pyogrio")
-        if not {"r", "w"}.issubset(pyogrio.list_drivers().get("KML", "")):
-            pytest.skip("GDAL KML read/write driver is unavailable")
-        monkeypatch.setitem(gpd.options._config, "io_engine", "fiona")
+        # Pin the global default to fiona so the test proves the KML paths
+        # select pyogrio explicitly instead of relying on the default engine.
+        previous_engine = gpd.options.io_engine
+        gpd.options.io_engine = "fiona"
+        request.addfinalizer(lambda: setattr(gpd.options, "io_engine", previous_engine))
 
         geojson_in = tmp_path / "points.geojson"
         geojson_in.write_text(
@@ -915,10 +930,7 @@ class TestCliConvert:
         assert isinstance(point["properties"]["ratio"], float)
 
     def test_convert_kml_with_nullable_integer_property(self, tmp_path: Path) -> None:
-        pytest.importorskip("geopandas")
-        pyogrio = pytest.importorskip("pyogrio")
-        if not {"r", "w"}.issubset(pyogrio.list_drivers().get("KML", "")):
-            pytest.skip("GDAL KML read/write driver is unavailable")
+        _require_kml_driver()
 
         geojson_in = tmp_path / "nullable.geojson"
         geojson_in.write_text(
@@ -953,10 +965,8 @@ class TestCliConvert:
         assert roundtrip["features"][1]["properties"]["count"] is None
 
     def test_convert_kml_output_folder_name(self, tmp_path: Path) -> None:
-        pytest.importorskip("geopandas")
+        _require_kml_driver()
         pyogrio = pytest.importorskip("pyogrio")
-        if not {"r", "w"}.issubset(pyogrio.list_drivers().get("KML", "")):
-            pytest.skip("GDAL KML read/write driver is unavailable")
 
         geojson_in = tmp_path / "point.geojson"
         geojson_in.write_text(
@@ -983,14 +993,11 @@ class TestCliConvert:
         assert pyogrio.list_layers(default_out)[0][0] == "default_folder"
         assert pyogrio.list_layers(named_out)[0][0] == "Cities"
 
-    def test_convert_single_layer_kml_skips_layer_check_when_pyogrio_import_fails(
+    def test_convert_kml_without_pyogrio_raises_install_hint(
         self, tmp_path: Path, monkeypatch
     ) -> None:
-        """The layer check is skipped when pyogrio cannot be imported in convert."""
+        """KML conversion fails with an install hint instead of reading one folder."""
         pytest.importorskip("geopandas")
-        pyogrio = pytest.importorskip("pyogrio")
-        if "r" not in pyogrio.list_drivers().get("KML", ""):
-            pytest.skip("GDAL KML read driver is unavailable")
         kml_in = tmp_path / "point.kml"
         kml_in.write_text(
             """<kml xmlns="http://www.opengis.net/kml/2.2"><Document><Folder>
@@ -998,28 +1005,49 @@ class TestCliConvert:
 </Folder></Document></kml>""",
             encoding="utf-8",
         )
-        real_import = builtins.__import__
-        layer_check_import_hit = False
+        monkeypatch.setitem(sys.modules, "pyogrio", None)
 
-        def import_without_layer_check(name, globals_=None, locals_=None, fromlist=(), level=0):
-            nonlocal layer_check_import_hit
-            if name == "pyogrio" and (globals_ or {}).get("__name__") == "geolibre.cli.convert":
-                layer_check_import_hit = True
-                raise ImportError
-            return real_import(name, globals_, locals_, fromlist, level)
+        with pytest.raises(RuntimeError, match=r"requires pyogrio"):
+            convert_dataset(kml_in, tmp_path / "point.geojson")
 
-        monkeypatch.setattr(builtins, "__import__", import_without_layer_check)
+    def test_convert_kml_failed_write_keeps_existing_output(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        """A failed KML write leaves the previous output and no temp file behind."""
+        _require_kml_driver()
+        gpd = pytest.importorskip("geopandas")
+        geojson_in = tmp_path / "point.geojson"
+        geojson_in.write_text(
+            json.dumps(
+                {
+                    "type": "FeatureCollection",
+                    "features": [
+                        {
+                            "type": "Feature",
+                            "geometry": {"type": "Point", "coordinates": [-122, 37]},
+                            "properties": {},
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        kml_out = tmp_path / "point.kml"
+        kml_out.write_text("previous", encoding="utf-8")
 
-        report = convert_dataset(kml_in, tmp_path / "point.geojson")
+        def failing_to_file(self, *args, **kwargs):
+            raise OSError("disk full")
 
-        assert layer_check_import_hit
-        assert report.feature_count == 1
+        monkeypatch.setattr(gpd.GeoDataFrame, "to_file", failing_to_file)
+
+        with pytest.raises(OSError, match="disk full"):
+            convert_dataset(geojson_in, kml_out)
+
+        assert kml_out.read_text(encoding="utf-8") == "previous"
+        assert sorted(path.name for path in tmp_path.iterdir()) == ["point.geojson", "point.kml"]
 
     def test_convert_kml_requires_layer_for_multiple_folders(self, tmp_path: Path) -> None:
-        pytest.importorskip("geopandas")
-        pyogrio = pytest.importorskip("pyogrio")
-        if "r" not in pyogrio.list_drivers().get("KML", ""):
-            pytest.skip("GDAL KML read driver is unavailable")
+        _require_kml_driver("r")
 
         kml_in = tmp_path / "folders.kml"
         kml_in.write_text(
