@@ -209,6 +209,15 @@ def _numeric_style(style: dict[str, Any], key: str, default: float) -> float:
     return val if math.isfinite(val) else default
 
 
+def _stroke_width(style: dict[str, Any], default: float, *, maximum: float | None = None) -> float:
+    if style.get("strokeWidthUnit") == "meters":
+        return default
+    value = _numeric_style(style, "strokeWidth", default)
+    if value < 0.0:
+        return default
+    return min(value, maximum) if maximum is not None else value
+
+
 def _color_style(style: dict[str, Any], key: str, default: str) -> str:
     raw = style.get(key)
     return raw if isinstance(raw, str) and raw.strip() else default
@@ -390,6 +399,128 @@ def _draw_line(
             y0 += sy
 
 
+def _capsule_row_spans(
+    width: int,
+    height: int,
+    x0: int,
+    y0: int,
+    x1: int,
+    y1: int,
+    radius: float,
+) -> list[tuple[int, int, int]]:
+    """Return inclusive pixel spans for a round-capped segment.
+
+    Integer coordinates identify pixel centres, so pixel ``(x, y)`` is sampled at
+    ``(x + 0.5, y + 0.5)``. The tiny positive centreline offset is a tie-breaker:
+    inclusive boundary comparisons keep the bottom/right pixel and exclude the
+    top/left pixel. Thus an integer stroke width covers exactly that many rows or
+    columns without affecting non-boundary samples.
+    """
+    boundary_tie_break = 1e-6
+    cx0, cy0 = x0 + 0.5 + boundary_tie_break, y0 + 0.5 + boundary_tie_break
+    cx1, cy1 = x1 + 0.5 + boundary_tie_break, y1 + 0.5 + boundary_tie_break
+    canvas_min_x, canvas_max_x = 0.5, width - 0.5
+    canvas_min_y, canvas_max_y = 0.5, height - 0.5
+    if (
+        max(cx0, cx1) + radius < canvas_min_x
+        or min(cx0, cx1) - radius > canvas_max_x
+        or max(cy0, cy1) + radius < canvas_min_y
+        or min(cy0, cy1) - radius > canvas_max_y
+    ):
+        return []
+
+    min_y = max(0, math.ceil(min(cy0, cy1) - radius - 0.5))
+    max_y = min(height - 1, math.floor(max(cy0, cy1) + radius - 0.5))
+    if min_y > max_y:
+        return []
+
+    dx, dy = cx1 - cx0, cy1 - cy0
+    length_squared = dx * dx + dy * dy
+    length = math.sqrt(length_squared)
+    radius_squared = radius * radius
+    spans: list[tuple[int, int, int]] = []
+    for y in range(min_y, max_y + 1):
+        py = y + 0.5
+        intervals: list[tuple[float, float]] = []
+
+        # The two discs are the end caps.
+        for cx, cy in ((cx0, cy0), (cx1, cy1)):
+            disc_dx_squared = radius_squared - (py - cy) ** 2
+            if disc_dx_squared >= 0.0:
+                disc_dx = math.sqrt(max(0.0, disc_dx_squared))
+                intervals.append((cx - disc_dx, cx + disc_dx))
+
+        # Intersect this row with the swept rectangle. The capsule is convex, so
+        # the union of the rectangle and cap intervals is one contiguous span.
+        if length_squared > 0.0:
+            row_dy = py - cy0
+            left, right = -math.inf, math.inf
+            if dx == 0.0:
+                projection = dy * row_dy
+                if projection < 0.0 or projection > length_squared:
+                    left, right = 1.0, 0.0
+            else:
+                projection_bounds = sorted(
+                    (cx0 - dy * row_dy / dx, cx0 + (length_squared - dy * row_dy) / dx)
+                )
+                left, right = max(left, projection_bounds[0]), min(right, projection_bounds[1])
+
+            if dy == 0.0:
+                if abs(dx * row_dy) > radius * length:
+                    left, right = 1.0, 0.0
+            else:
+                strip_bounds = sorted(
+                    (
+                        cx0 + (dx * row_dy - radius * length) / dy,
+                        cx0 + (dx * row_dy + radius * length) / dy,
+                    )
+                )
+                left, right = max(left, strip_bounds[0]), min(right, strip_bounds[1])
+            if left <= right:
+                intervals.append((left, right))
+
+        if not intervals:
+            continue
+        left = min(interval[0] for interval in intervals)
+        right = max(interval[1] for interval in intervals)
+        start_x = max(0, math.ceil(left - 0.5))
+        end_x = min(width - 1, math.floor(right - 0.5))
+        if start_x <= end_x:
+            spans.append((y, start_x, end_x))
+    return spans
+
+
+def _draw_wide_paths(
+    buf: bytearray,
+    width: int,
+    height: int,
+    paths: list[list[tuple[int, int]]],
+    rgb: tuple[int, int, int],
+    alpha: float,
+    stroke_width: float,
+) -> None:
+    """Rasterize paths as merged capsule spans and blend each covered pixel once."""
+    radius = stroke_width / 2.0
+    row_spans: dict[int, list[tuple[int, int]]] = {}
+    for points in paths:
+        for (x0, y0), (x1, y1) in zip(points, points[1:]):
+            for y, start_x, end_x in _capsule_row_spans(width, height, x0, y0, x1, y1, radius):
+                row_spans.setdefault(y, []).append((start_x, end_x))
+
+    for y, spans in row_spans.items():
+        spans.sort()
+        start_x, end_x = spans[0]
+        for next_start, next_end in spans[1:]:
+            if next_start <= end_x + 1:
+                end_x = max(end_x, next_end)
+                continue
+            for x in range(start_x, end_x + 1):
+                _blend_pixel(buf, width, height, x, y, rgb, alpha)
+            start_x, end_x = next_start, next_end
+        for x in range(start_x, end_x + 1):
+            _blend_pixel(buf, width, height, x, y, rgb, alpha)
+
+
 def _fill_polygon(
     buf: bytearray,
     width: int,
@@ -472,6 +603,8 @@ def _render_png_bytes(
         opacity = float(layer.get("opacity", 1.0))
         fill_rgb = _hex_to_rgb(style.get("fillColor"), (37, 99, 235))
         stroke_rgb = _hex_to_rgb(style.get("strokeColor"), (15, 23, 42))
+        # Bound raster work for pathological project styles while preserving useful widths.
+        stroke_width = _stroke_width(style, 1.0, maximum=64.0)
         radius = max(2, min(16, int(round(_numeric_style(style, "circleRadius", 5.0)))))
 
         for feat in fc.get("features") or ():
@@ -485,33 +618,61 @@ def _render_png_bytes(
                     for ring in poly_rings
                 ]
                 _fill_polygon(buf, width, height, proj_rings, fill_rgb, opacity * 0.65)
-                for proj in proj_rings:
-                    for i in range(len(proj) - 1):
+                pixel_paths = [
+                    [(int(round(px)), int(round(py))) for px, py in proj] for proj in proj_rings
+                ]
+                if stroke_width > 1.0:
+                    _draw_wide_paths(
+                        buf,
+                        width,
+                        height,
+                        pixel_paths,
+                        stroke_rgb,
+                        opacity,
+                        stroke_width,
+                    )
+                elif stroke_width > 0.0:
+                    for pixel_path in pixel_paths:
+                        for (x0, y0), (x1, y1) in zip(pixel_path, pixel_path[1:]):
+                            _draw_line(
+                                buf,
+                                width,
+                                height,
+                                x0,
+                                y0,
+                                x1,
+                                y1,
+                                stroke_rgb,
+                                opacity,
+                            )
+            pixel_paths = []
+            for line in lines:
+                proj = [_project(lon, lat, bbox, width, height) for lon, lat in line]
+                pixel_paths.append([(int(round(px)), int(round(py))) for px, py in proj])
+            if stroke_width > 1.0:
+                _draw_wide_paths(
+                    buf,
+                    width,
+                    height,
+                    pixel_paths,
+                    stroke_rgb,
+                    opacity,
+                    stroke_width,
+                )
+            elif stroke_width > 0.0:
+                for pixel_path in pixel_paths:
+                    for (x0, y0), (x1, y1) in zip(pixel_path, pixel_path[1:]):
                         _draw_line(
                             buf,
                             width,
                             height,
-                            int(round(proj[i][0])),
-                            int(round(proj[i][1])),
-                            int(round(proj[i + 1][0])),
-                            int(round(proj[i + 1][1])),
+                            x0,
+                            y0,
+                            x1,
+                            y1,
                             stroke_rgb,
                             opacity,
                         )
-            for line in lines:
-                proj = [_project(lon, lat, bbox, width, height) for lon, lat in line]
-                for i in range(len(proj) - 1):
-                    _draw_line(
-                        buf,
-                        width,
-                        height,
-                        int(round(proj[i][0])),
-                        int(round(proj[i][1])),
-                        int(round(proj[i + 1][0])),
-                        int(round(proj[i + 1][1])),
-                        stroke_rgb,
-                        opacity,
-                    )
             for lon, lat in pts:
                 px, py = _project(lon, lat, bbox, width, height)
                 _draw_circle(
@@ -628,6 +789,7 @@ def _render_geopdf_bytes(
         if opacity <= 0.0:
             continue
         style = layer.get("style") if isinstance(layer.get("style"), dict) else {}
+        stroke_width = _stroke_width(style, 1.2, maximum=64.0)
         fr, fg, fb = _hex_to_rgb(style.get("fillColor"), (37, 99, 235))
         sr, sg, sb = _hex_to_rgb(style.get("strokeColor"), (15, 23, 42))
         gs_key = (round(opacity * 0.65, 3), round(opacity, 3))
@@ -638,7 +800,13 @@ def _render_geopdf_bytes(
         stream_lines.append("q")
         stream_lines.append(f"/{gs_name} gs")
         stream_lines.append(f"{fr / 255:.3f} {fg / 255:.3f} {fb / 255:.3f} rg")
-        stream_lines.append(f"{sr / 255:.3f} {sg / 255:.3f} {sb / 255:.3f} RG 1.2 w")
+        stroke_color = f"{sr / 255:.3f} {sg / 255:.3f} {sb / 255:.3f} RG"
+        if stroke_width == 1.2:
+            stream_lines.append(f"{stroke_color} 1.2 w")
+        elif stroke_width > 0.0:
+            stream_lines.append(f"{stroke_color} {max(stroke_width, 0.01):.2f} w")
+        else:
+            stream_lines.append(stroke_color)
         for feat in fc.get("features") or ():
             if not isinstance(feat, dict) or not isinstance(feat.get("geometry"), dict):
                 continue
@@ -655,21 +823,25 @@ def _render_geopdf_bytes(
                     cmds.extend(f"{px:.2f} {height - py:.2f} l" for px, py in proj[1:])
                     cmds.append("h")
                 if cmds:
-                    cmds.append("B*")
+                    cmds.append("B*" if stroke_width > 0.0 else "f*")
                     stream_lines.append(" ".join(cmds))
             for line in lines:
-                if len(line) < 2:
+                if len(line) < 2 or stroke_width <= 0.0:
                     continue
                 proj = [_project(lon, lat, bbox, width, height, margin) for lon, lat in line]
                 cmds = [f"{proj[0][0]:.2f} {height - proj[0][1]:.2f} m"]
                 cmds.extend(f"{px:.2f} {height - py:.2f} l" for px, py in proj[1:])
                 cmds.append("S")
                 stream_lines.append(" ".join(cmds))
+            if pts and stroke_width != 1.2:
+                stream_lines.append("1.2 w")
             for lon, lat in pts:
                 px, py = _project(lon, lat, bbox, width, height, margin)
                 pdf_y = height - py
                 r = 4.0
                 stream_lines.append(f"{px - r:.2f} {pdf_y - r:.2f} {2 * r:.2f} {2 * r:.2f} re B")
+            if pts and stroke_width > 0.0 and stroke_width != 1.2:
+                stream_lines.append(f"{max(stroke_width, 0.01):.2f} w")
         stream_lines.append("Q")
 
     content_bytes = ("\n".join(stream_lines) + "\n").encode("ascii")
