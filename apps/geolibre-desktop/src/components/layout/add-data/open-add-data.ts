@@ -86,6 +86,12 @@ export interface OpenAddDataDetail {
   layer?: string;
   /** Saved search term for the CSW source (only meaningful when `kind` is "csw"). */
   keyword?: string;
+  /**
+   * Access token for the ArcGIS source's Authentication field, such as one the
+   * Add Data hub took out of a pasted URL (only meaningful when `kind` is
+   * "arcgis" and `url` is set).
+   */
+  token?: string;
 }
 
 /**
@@ -96,7 +102,9 @@ export interface OpenAddDataDetail {
  * nodes.
  *
  * @param kind - The Add Data source to open (e.g. "wms", "wfs", "xyz").
- * @param options - Optional source-specific prefill (`postgres` or `mssql`).
+ * @param options - Optional prefill (see {@link OpenAddDataDetail}): a service
+ *   `url`, with an ArcGIS `token`, a `layer` or `keyword`, a `postgres` or
+ *   `mssql` connection, and a target `groupId`.
  */
 export function openAddData(
   kind: AddDataKind,
@@ -107,6 +115,7 @@ export function openAddData(
     url?: string;
     layer?: string;
     keyword?: string;
+    token?: string;
   },
 ): void {
   if (typeof window === "undefined") return;
@@ -120,6 +129,7 @@ export function openAddData(
         url: options?.url,
         layer: options?.layer,
         keyword: options?.keyword,
+        token: options?.token,
       },
     }),
   );
