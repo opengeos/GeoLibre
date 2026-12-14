@@ -150,7 +150,9 @@ export function singleImageImageryProvider(
       ? [corners[0][0], corners[2][1], corners[1][0], corners[0][1]].map(Number)
       : bounds;
   // Across the antimeridian the bounds run past ±180, which a Web Mercator
-  // rectangle cannot hold; such an image keeps the geographic placement.
+  // rectangle cannot hold. Such an image keeps the geographic placement, so on
+  // the globe its Mercator-spaced rows sit somewhat off their latitudes: a known
+  // limitation, which two Web Mercator tiles, one per side, would remove.
   if (
     layer.metadata?.[MERCATOR_ROWS_METADATA_KEY] === true &&
     [west, south, east, north].every(Number.isFinite) &&

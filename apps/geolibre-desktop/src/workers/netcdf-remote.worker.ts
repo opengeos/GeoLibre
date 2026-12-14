@@ -79,17 +79,45 @@ let file: LocalNetcdfFile | null = null;
 /** The least time between two progress messages, so a fast download does not flood the client. */
 const PROGRESS_INTERVAL_MS = 100;
 
-/** A download progress callback that posts at most one message per interval. */
-function reportProgress(): (received: number, total: number | null) => void {
+/**
+ * A download progress callback that posts at most one message per interval.
+ *
+ * A count that arrives too soon after the last post is held and posted when the
+ * interval is up, so the latest count always goes out, even for a file of
+ * unknown size whose last chunk lands within the interval. `flush` posts a held
+ * count at once and stops the timer; `open` calls it before replying, so no
+ * progress message can arrive after the file's variables.
+ */
+function reportProgress(): {
+  report: (received: number, total: number | null) => void;
+  flush: () => void;
+} {
   let last = -Infinity;
-  return (received, total) => {
-    const now = Date.now();
-    if (now - last < PROGRESS_INTERVAL_MS && received !== total) return;
-    last = now;
-    (self as DedicatedWorkerGlobalScope).postMessage({
-      progress: { received, total },
-    } satisfies NetcdfWorkerResponse);
+  let held: { received: number; total: number | null } | null = null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const post = (progress: { received: number; total: number | null }): void => {
+    last = Date.now();
+    (self as DedicatedWorkerGlobalScope).postMessage({ progress } satisfies NetcdfWorkerResponse);
   };
+  const flush = (): void => {
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
+    if (held) post(held);
+    held = null;
+  };
+  const report = (received: number, total: number | null): void => {
+    const wait = PROGRESS_INTERVAL_MS - (Date.now() - last);
+    if (wait <= 0 || received === total) {
+      if (timer !== null) clearTimeout(timer);
+      timer = null;
+      held = null;
+      post({ received, total });
+      return;
+    }
+    held = { received, total };
+    timer ??= setTimeout(flush, wait);
+  };
+  return { report, flush };
 }
 
 /** The open file, or a thrown explanation when `open` has not run. */
@@ -103,7 +131,12 @@ async function handle(request: Request): Promise<unknown> {
     case "open": {
       setH5wasmUrl(request.h5wasmUrl);
       file?.close();
-      file = await openRemoteNetcdf(request.url, undefined, reportProgress());
+      const progress = reportProgress();
+      try {
+        file = await openRemoteNetcdf(request.url, undefined, progress.report);
+      } finally {
+        progress.flush();
+      }
       const variables: LocalNetcdfVariable[] = file.listVariables();
       return variables;
     }

@@ -409,7 +409,7 @@ export function AddNetcdfDialog({
             minimumFractionDigits: 1,
             maximumFractionDigits: 1,
           });
-          const inMegabytes = (bytes: number) => megabytes.format(bytes / (1024 * 1024));
+          const inMegabytes = (bytes: number) => megabytes.format(bytes / 1_000_000);
           remote = await services.openRemoteNetcdfFile(target, {
             signal: pendingOpen.signal,
             onProgress: (received, total) => {
