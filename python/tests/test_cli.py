@@ -831,6 +831,69 @@ class TestCliRenderAndDiff:
 
 
 class TestCliConvert:
+    def test_convert_rejects_point_wkt_with_trailing_coordinates(self, tmp_path: Path) -> None:
+        csv_in = tmp_path / "invalid-point.csv"
+        csv_in.write_text('id,wkt\n1,"POINT (1 2, 99 88)"\n', encoding="utf-8")
+        output_path = tmp_path / "invalid-point.geojson"
+
+        with pytest.raises(
+            ValueError,
+            match="Unsupported or invalid WKT geometry at row 2",
+        ):
+            convert_dataset(csv_in, output_path)
+        assert not output_path.exists()
+
+    def test_convert_rejects_point_wkt_with_trailing_text(self, tmp_path: Path) -> None:
+        csv_in = tmp_path / "invalid-point.csv"
+        csv_in.write_text('id,wkt\n1,"POINT (1 2 junk)"\n', encoding="utf-8")
+        output_path = tmp_path / "invalid-point.geojson"
+
+        with pytest.raises(
+            ValueError,
+            match="Unsupported or invalid WKT geometry at row 2",
+        ):
+            convert_dataset(csv_in, output_path)
+        assert not output_path.exists()
+
+    @pytest.mark.parametrize("wkt", ["POINT (1 2 3 -)", "POINT (1 2 e)"])
+    def test_convert_rejects_point_wkt_with_malformed_ordinate(
+        self, tmp_path: Path, wkt: str
+    ) -> None:
+        csv_in = tmp_path / "invalid-point.csv"
+        csv_in.write_text(f'id,wkt\n1,"{wkt}"\n', encoding="utf-8")
+        output_path = tmp_path / "invalid-point.geojson"
+
+        with pytest.raises(
+            ValueError,
+            match="Unsupported or invalid WKT geometry at row 2",
+        ):
+            convert_dataset(csv_in, output_path)
+        assert not output_path.exists()
+
+    @pytest.mark.parametrize(
+        ("wkt", "coordinates"),
+        [
+            ("POINT (1 2)", [1.0, 2.0]),
+            ("POINT Z (1 2 3)", [1.0, 2.0, 3.0]),
+            ("POINT ZM (1 2 3 4)", [1.0, 2.0, 3.0]),
+            ("POINT ZM (1 2 3 1e999)", [1.0, 2.0, 3.0]),
+            ("POINT( 1   2 )", [1.0, 2.0]),
+        ],
+    )
+    def test_convert_accepts_valid_point_wkt(
+        self, tmp_path: Path, wkt: str, coordinates: list[float]
+    ) -> None:
+        csv_in = tmp_path / "point.csv"
+        csv_in.write_text(f'id,wkt\n1,"{wkt}"\n', encoding="utf-8")
+        output_path = tmp_path / "point.geojson"
+
+        assert convert_dataset(csv_in, output_path).feature_count == 1
+        converted = json.loads(output_path.read_text(encoding="utf-8"))
+        assert converted["features"][0]["geometry"] == {
+            "type": "Point",
+            "coordinates": coordinates,
+        }
+
     def test_convert_between_geojson_csv_tsv_and_ndjson(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
@@ -880,6 +943,61 @@ class TestCliConvert:
 
         # Unsupported extension errors cleanly
         assert main(["convert", str(csv_in), str(tmp_path / "out.xyz")]) == 2
+
+    @pytest.mark.parametrize("suffix", ["csv", "tsv"])
+    @pytest.mark.parametrize("property_name", ["wkt", "WKT"])
+    def test_convert_rejects_point_wkt_property_collision(
+        self, tmp_path: Path, suffix: str, property_name: str
+    ) -> None:
+        geojson_in = tmp_path / "point.geojson"
+        geojson_in.write_text(
+            json.dumps(
+                {
+                    "type": "FeatureCollection",
+                    "features": [
+                        {
+                            "type": "Feature",
+                            "geometry": {"type": "Point", "coordinates": [10, 20]},
+                            "properties": {property_name: "POINT (99 88)"},
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        output_path = tmp_path / f"point.{suffix}"
+        with pytest.raises(
+            ValueError,
+            match=(
+                "Cannot write tabular output: feature properties already contain a 'wkt' "
+                "column, which is reserved for the geometry. Rename the 'wkt' property and retry"
+            ),
+        ):
+            convert_dataset(geojson_in, output_path)
+        assert not output_path.exists()
+
+    def test_convert_reports_point_wkt_property_collision(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        geojson_in = tmp_path / "point.geojson"
+        geojson_in.write_text(
+            json.dumps(
+                {
+                    "type": "Feature",
+                    "geometry": {"type": "Point", "coordinates": [10, 20]},
+                    "properties": {"wkt": "POINT (99 88)"},
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        assert main(["convert", str(geojson_in), str(tmp_path / "point.csv")]) == 2
+        assert not (tmp_path / "point.csv").exists()
+        assert capsys.readouterr().err == (
+            "Error: Cannot write tabular output: feature properties already contain a 'wkt' "
+            "column, which is reserved for the geometry. Rename the 'wkt' property and retry.\n"
+        )
 
     @pytest.mark.parametrize(
         "invalid_member",

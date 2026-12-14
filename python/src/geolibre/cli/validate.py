@@ -71,6 +71,42 @@ def _is_finite_number(val: Any) -> bool:
         return False
 
 
+def _is_position(coords: Any) -> bool:
+    return (
+        isinstance(coords, list)
+        and len(coords) >= 2
+        and not any(isinstance(value, list) for value in coords)
+    )
+
+
+def _is_line(coords: Any) -> bool:
+    return isinstance(coords, list) and len(coords) >= 2 and all(map(_is_position, coords))
+
+
+def _is_ring(coords: Any) -> bool:
+    return isinstance(coords, list) and len(coords) >= 4 and all(map(_is_position, coords))
+
+
+def _is_polygon(coords: Any) -> bool:
+    return isinstance(coords, list) and bool(coords) and all(map(_is_ring, coords))
+
+
+def _has_valid_coordinate_structure(gtype: str, coords: Any) -> bool:
+    if gtype == "Point":
+        return _is_position(coords)
+    if gtype == "MultiPoint":
+        return isinstance(coords, list) and bool(coords) and all(map(_is_position, coords))
+    if gtype == "LineString":
+        return _is_line(coords)
+    if gtype == "MultiLineString":
+        return isinstance(coords, list) and bool(coords) and all(map(_is_line, coords))
+    if gtype == "Polygon":
+        return _is_polygon(coords)
+    if gtype == "MultiPolygon":
+        return isinstance(coords, list) and bool(coords) and all(map(_is_polygon, coords))
+    return False
+
+
 def _walk_coordinates(coords: Any, stats: dict[str, Any]) -> None:
     if not isinstance(coords, list) or not coords:
         stats["invalid_coords"] += 1
@@ -110,6 +146,8 @@ def _inspect_geometry(geom: Any, stats: dict[str, Any]) -> None:
     if not isinstance(coords, list) or len(coords) == 0:
         stats["invalid_geoms"] += 1
         return
+    if not _has_valid_coordinate_structure(gtype, coords):
+        stats["invalid_geoms"] += 1
     _walk_coordinates(coords, stats)
 
 

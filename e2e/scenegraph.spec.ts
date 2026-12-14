@@ -22,7 +22,7 @@ test("adds a glTF 3D model layer placed at a single coordinate", async ({ page }
   await waitForMap(page);
 
   // Open Add Data -> 3D Model (glTF).
-  await page.getByRole("button", { name: "Add data" }).click();
+  await page.getByRole("button", { name: "Add data", exact: true }).click();
   await page.getByRole("menuitem", { name: "3D model (glTF)" }).click();
 
   // The dialog opens pre-selected on the scenegraph layer type, pre-filled from
@@ -45,7 +45,7 @@ test("adds a glTF 3D model layer placed at a single coordinate", async ({ page }
 test("blocks single-location placement without a valid coordinate", async ({ page }) => {
   await waitForMap(page);
 
-  await page.getByRole("button", { name: "Add data" }).click();
+  await page.getByRole("button", { name: "Add data", exact: true }).click();
   await page.getByRole("menuitem", { name: "3D model (glTF)" }).click();
 
   const dialog = page.getByRole("dialog");
@@ -62,7 +62,7 @@ test("blocks single-location placement without a valid coordinate", async ({ pag
 
 test("imports an embedded local glTF and rejects missing companion files", async ({ page }) => {
   await waitForMap(page);
-  await page.getByRole("button", { name: "Add data" }).click();
+  await page.getByRole("button", { name: "Add data", exact: true }).click();
   await page.getByRole("menuitem", { name: "3D model (glTF)" }).click();
   const dialog = page.getByRole("dialog");
   const choose = async (name: string, model: object) => {
@@ -85,7 +85,7 @@ test("imports an embedded local glTF and rejects missing companion files", async
 
 test("Shanghai sample fills the geographic origin and meter-scale placement", async ({ page }) => {
   await waitForMap(page);
-  await page.getByRole("button", { name: "Add data" }).click();
+  await page.getByRole("button", { name: "Add data", exact: true }).click();
   await page.getByRole("menuitem", { name: "3D model (glTF)" }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("Sample dataset").selectOption("shanghai");
@@ -117,7 +117,7 @@ test("preserves scale edits made while a local model is being embedded", async (
     };
   });
   await waitForMap(page);
-  await page.getByRole("button", { name: "Add data" }).click();
+  await page.getByRole("button", { name: "Add data", exact: true }).click();
   await page.getByRole("menuitem", { name: "3D model (glTF)" }).click();
   const dialog = page.getByRole("dialog");
   const picker = page.waitForEvent("filechooser");

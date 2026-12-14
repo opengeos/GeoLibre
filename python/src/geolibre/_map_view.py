@@ -13,6 +13,9 @@ def validate_bounds(
     bounds: list[float] | tuple[float, float, float, float],
 ) -> list[float]:
     """Validate bounds, unwrapping RFC 7946 antimeridian crossings."""
+    # Keep in sync with backend/geolibre_server/notebook_client.py
+    # _validate_bounds, which is copied into standalone kernels. A parity test in
+    # backend/geolibre_server/tests/test_notebook_client.py enforces this.
     values = [float(b) for b in bounds]
     if len(values) != 4:
         raise ValueError("bounds must contain [west, south, east, north]")
@@ -22,6 +25,8 @@ def validate_bounds(
     if south > north:
         raise ValueError("bounds must satisfy south <= north")
     if west > east:
+        # The chain alone accepts [180, s, -180, n]; the extra clause rejects
+        # that zero-width box, so keep it.
         if not -180 <= east < west <= 180 or (west == 180 and east == -180):
             raise ValueError(
                 "bounds with west > east must cross the antimeridian with longitudes in [-180, 180]"

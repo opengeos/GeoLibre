@@ -189,6 +189,10 @@ jobs:
 
       - name: Start the projects-and-identity API
         run: |
+          # Storing the IdP client secret needs an encryption key; a fresh one per run is fine.
+          secret_key="$(python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())')"
+          test -n "$secret_key"
+          GEOLIBRE_SECRET_KEYS="$secret_key" \
           GEOLIBRE_DATABASE_URL=sqlite:////tmp/gl-e2e.db GEOLIBRE_STORAGE_PATH=/tmp/gl-e2e-objects \
           GEOLIBRE_PUBLIC_URL=http://localhost:8000 GEOLIBRE_CORS_ORIGINS=http://localhost:4173 \
           GEOLIBRE_OIDC_CA_BUNDLE=/tmp/idp/cert.pem GEOLIBRE_OIDC_ALLOWED_NETWORKS=127.0.0.1/32 \

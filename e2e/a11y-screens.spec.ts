@@ -4,11 +4,12 @@ import { bindMapLibreMap, dropGeoJson, layerRow, readFixture, waitForMap } from 
 
 /**
  * The axe sweep past the five screens `a11y.spec.ts` gates every pull request
- * on: the Add Data dialogs, the Processing toolbox, the Style panel for a
- * vector and a raster layer, the Settings sections, the Project dialogs,
- * Manage Plugins, and an error toast (#2858). It runs nightly in `features`,
- * because each screen is a full-document scan over a WebGL app and together
- * they would more than double the per-commit a11y cost.
+ * on: the Add Data dialogs, the Vector and Raster panels' drop zones on hover
+ * and drag-over, the Processing toolbox, the Style panel for a vector and a
+ * raster layer, the Settings sections, the Project dialogs, Manage Plugins,
+ * and an error toast (#2858). It runs nightly in `features`, because each
+ * screen is a full-document scan over a WebGL app and together they would
+ * more than double the per-commit a11y cost.
  *
  * Every network dependency is served by `page.route`, so a failure here is the
  * app's markup and not a flaky remote.
@@ -95,6 +96,61 @@ test("Add Data dialogs", async ({ page }, testInfo) => {
   }
 });
 
+test("Add Data drop zones on hover and drag-over", async ({ page }, testInfo) => {
+  // On hover and drag-over both panels color the drop zone's label with the
+  // accent over a tint of that accent, which misses 4.5:1 in most themes, so
+  // index.css keeps the label in the panel's text color. A maplibre-gl-vector
+  // or maplibre-gl-raster bump that renames what it selects fails here (see
+  // "drop-zone hover colors" in docs/maintenance.md). It scans the default
+  // theme only, on purpose: the rules use the panel's text color in every
+  // theme, and losing either rule, or its drag-over selector, already fails
+  // the default theme's scans.
+  test.setTimeout(240_000);
+  // An error thrown by a handler the drag reaches leaves the class and the
+  // scans intact, so collect uncaught page errors, from the first page load
+  // on. collectPageProblems in e2e/helpers.ts would also fail this test on a
+  // console error or a failed request unrelated to the drop zones; the smoke
+  // test checks those.
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await waitForMap(page);
+  await waitForStyleLoaded(page);
+
+  // Soft, so a scan or step that fails first still reports the page errors
+  // without them replacing its own failure.
+  try {
+    for (const [item, panelClass, zoneClass] of [
+      ["Vector layer", "geolibre-vector-panel", "vector-control-dropzone"],
+      ["Raster layer", "geolibre-raster-panel", "mlr-drop-zone"],
+    ] as const) {
+      await openMenuItem(page, "Add data", item);
+      const panel = page.locator(`.${panelClass}`);
+      const dropZone = panel.locator(`.${zoneClass}`);
+      await expect(dropZone).toBeVisible();
+
+      await dropZone.hover();
+      await expectAccessible(page, `${zoneClass}-hover`, testInfo);
+
+      // Off the drop zone first, so only the drag-over rule can recolor it. The
+      // drag carries a DataTransfer, as a real one does: the event bubbles to
+      // the shell's own drop handler, which reads it.
+      const box = await panel.boundingBox();
+      if (!box) throw new Error(`.${panelClass} has no layout box`);
+      await page.mouse.move(box.x + 4, box.y + 4);
+      await expect.poll(() => dropZone.evaluate((el) => el.matches(":hover"))).toBe(false);
+      const dataTransfer = await page.evaluateHandle(() => new DataTransfer());
+      await dropZone.dispatchEvent("dragover", { dataTransfer });
+      await expect(dropZone).toHaveClass(/(^|\s)dragover(\s|$)/);
+      await expectAccessible(page, `${zoneClass}-dragover`, testInfo);
+
+      await panel.getByRole("button", { name: "Close panel" }).click();
+      await expect(panel).toBeHidden();
+    }
+  } finally {
+    expect.soft(pageErrors, "uncaught page errors").toEqual([]);
+  }
+});
+
 test("Processing toolbox", async ({ page }, testInfo) => {
   test.setTimeout(240_000);
   await waitForMap(page);
@@ -125,7 +181,10 @@ test("Style panel for a vector and a raster layer", async ({ page }, testInfo) =
 
   await dropGeoJson(page, "smoke", FIXTURE_TEXT);
   await layerRow(page, "smoke").getByRole("button", { name: "Open Style panel" }).click();
-  await expect(stylePanel.getByRole("textbox", { name: "Fill color" })).toBeVisible();
+  // Smart auto-cartography styles the fixture's numeric `value` field as
+  // graduated classes on drop, so the form has no single "Fill color" field;
+  // wait for the panel itself, as the raster half below does.
+  await expect(stylePanel.getByText("Style - smoke")).toBeVisible();
   await expectAccessible(page, "style-vector", testInfo);
 
   await addXyzLayer(page, "tiles", `${TILE_HOST}/{z}/{x}/{y}.png`);
