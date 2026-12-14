@@ -12,6 +12,26 @@ async function closeProperties(page: Page) {
   }
 }
 
+/**
+ * Turn the GeoEditor on and wait for its toolbar.
+ *
+ * A toggle made in the first seconds after load can be undone by the startup
+ * plugin restore, which runs once external plugins load: the lazy editor is
+ * saved to the project only after it mounts, so the restore sees it as off.
+ * Retry the toggle until the editor stays on.
+ */
+async function openGeoEditor(page: Page) {
+  const geoEditor = page.getByRole("button", { name: "GeoEditor", exact: true });
+  await expect(async () => {
+    if ((await geoEditor.getAttribute("aria-pressed")) !== "true") await geoEditor.click();
+    await expect(page.locator(".geo-editor-toolbar")).toBeVisible({ timeout: 5000 });
+    // The restore runs once, about 2.5 s after load. Hold the check past that
+    // window so a restore landing just after the toolbar appears is retried.
+    await page.waitForTimeout(3000);
+    await expect(page.locator(".geo-editor-toolbar")).toBeVisible({ timeout: 1000 });
+  }).toPass({ timeout: 45000 });
+}
+
 /** Wait for Geoman's asynchronous mode activation before sending drawing clicks. */
 async function drawMode(page: Page, mode: "Rectangle" | "Polygon") {
   await bindMapLibreMap(page);
@@ -42,7 +62,7 @@ test("Sketches attribute saves preserve unfinished drawing and GeoEditor undo hi
   page,
 }) => {
   await waitForMap(page);
-  await page.getByRole("button", { name: "GeoEditor", exact: true }).click();
+  await openGeoEditor(page);
   await drawMode(page, "Rectangle");
   const rectangle = await vertices(page);
   for (const point of [rectangle[0], rectangle[2]]) await page.mouse.click(point.x, point.y);
@@ -157,8 +177,7 @@ test("existing vector feature properties commit on session Save and roll back on
   const row = layerRow(page, "Parcels");
   await expect(row).toBeVisible();
   await bindMapLibreMap(page);
-  await page.getByRole("button", { name: "GeoEditor", exact: true }).click();
-  await expect(page.locator(".geo-editor-toolbar")).toBeVisible({ timeout: 30000 });
+  await openGeoEditor(page);
   async function edit() {
     await row.getByRole("button", { name: "Layer actions" }).click();
     await page.getByRole("menuitem", { name: "Edit geometry", exact: true }).click();
@@ -215,7 +234,7 @@ test("existing vector feature properties commit on session Save and roll back on
 test("Sketches table edits survive another layer's edit session", async ({ page }) => {
   const { dropGeoJson } = await import("./helpers");
   await waitForMap(page);
-  await page.getByRole("button", { name: "GeoEditor", exact: true }).click();
+  await openGeoEditor(page);
   await drawMode(page, "Rectangle");
   let points = await vertices(page);
   for (const point of [points[0], points[2]]) await page.mouse.click(point.x, point.y);

@@ -181,7 +181,10 @@ test("Style panel for a vector and a raster layer", async ({ page }, testInfo) =
 
   await dropGeoJson(page, "smoke", FIXTURE_TEXT);
   await layerRow(page, "smoke").getByRole("button", { name: "Open Style panel" }).click();
-  await expect(stylePanel.getByRole("textbox", { name: "Fill color" })).toBeVisible();
+  // Smart auto-cartography styles the fixture's numeric `value` field as
+  // graduated classes on drop, so the form has no single "Fill color" field;
+  // wait for the panel itself, as the raster half below does.
+  await expect(stylePanel.getByText("Style - smoke")).toBeVisible();
   await expectAccessible(page, "style-vector", testInfo);
 
   await addXyzLayer(page, "tiles", `${TILE_HOST}/{z}/{x}/{y}.png`);

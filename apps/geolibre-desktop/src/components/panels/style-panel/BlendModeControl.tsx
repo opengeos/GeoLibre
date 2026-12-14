@@ -135,7 +135,9 @@ export function BlendModeControl({ layer, isPluginPaintedLayer }: BlendModeContr
             onClick={() => handleCommit(mode)}
             className={`rounded border px-1.5 py-0.5 text-[11px] transition-colors ${
               committedMode === mode
-                ? "border-primary bg-primary/10 font-medium text-primary"
+                ? // Accent text on its own 10% tint misses WCAG AA 4.5:1 (4.48:1 in the
+                  // default light theme); the accent border and tint mark the choice.
+                  "border-primary bg-primary/10 font-medium text-foreground"
                 : "border-border/70 bg-background text-muted-foreground hover:border-primary/40 hover:text-foreground"
             }`}
           >
