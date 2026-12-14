@@ -36,6 +36,10 @@ def _read_png_bytes(path: Path, *, max_bytes: int | None = None) -> bytes:
     return data
 
 
+DEFAULT_CHANNEL_THRESHOLD = 2
+"""Per-channel difference above which a pixel counts as changed by default."""
+
+
 @dataclass
 class LayerDiffEntry:
     """Summary of changes for a single layer between two project snapshots."""
@@ -59,7 +63,7 @@ class VisualDiffResult:
     tolerance: float
     passed: bool
     diff_image_path: str | None = None
-    channel_threshold: int = 2
+    channel_threshold: int = DEFAULT_CHANNEL_THRESHOLD
 
 
 @dataclass
@@ -228,7 +232,7 @@ def compare_png_images(
     *,
     diff_image_path: Path | None = None,
     tolerance: float = 0.01,
-    channel_threshold: int = 2,
+    channel_threshold: int = DEFAULT_CHANNEL_THRESHOLD,
 ) -> VisualDiffResult:
     """Compare PNGs and optionally emit a diff; reject invalid comparison settings."""
     tolerance = validate_tolerance(tolerance)
@@ -319,7 +323,7 @@ def diff_projects(
     image_after: Path | None = None,
     diff_image: Path | None = None,
     tolerance: float = 0.01,
-    channel_threshold: int = 2,
+    channel_threshold: int = DEFAULT_CHANNEL_THRESHOLD,
 ) -> DiffReport:
     """Compare two GeoLibre projects structurally and optionally compare rendered PNGs.
 

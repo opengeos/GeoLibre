@@ -12,7 +12,7 @@ from typing import Any, Sequence
 from .. import authoring as _authoring
 from .._html_export import render_project_html
 from .convert import convert_dataset
-from .diff import diff_projects
+from .diff import DEFAULT_CHANNEL_THRESHOLD, diff_projects
 from .render import render_project
 from .run import parse_param_overrides, run_workflow
 from .validate import validate_project
@@ -266,7 +266,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_diff.add_argument(
         "--channel-threshold",
         type=int,
-        default=2,
+        default=DEFAULT_CHANNEL_THRESHOLD,
         help=(
             "Per-channel difference (0-255) above which a pixel counts as changed "
             "in image comparisons."
