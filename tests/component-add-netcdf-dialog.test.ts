@@ -57,12 +57,12 @@ afterEach(() => {
   fitted.length = 0;
 });
 
-function renderDialog(services: Services) {
+function renderDialog(services: Services, api = appApi) {
   let open = true;
   render(
     createElement(AddNetcdfDialog, {
       open: true,
-      appApi,
+      appApi: api,
       onOpenChange: (next: boolean) => (open = next),
       services,
     }),
@@ -81,7 +81,7 @@ function useCloudSource(url: string) {
 }
 
 /**
- * A remote cube of three bands.
+ * A remote cube of three bands, covering the world.
  *
  * @param onRead - Runs as a band's pixels arrive, before a layer is made of them.
  * @returns The dialog's services, and how often the cube was closed.
@@ -100,8 +100,8 @@ function fakeCube(t: TestContext, onRead = () => {}) {
           ny: 2,
           nx: 2,
           values: new Float32Array([1, 2, 3, 4]),
-          lat: new Float32Array([50, 40]),
-          lon: new Float32Array([-10, 0]),
+          lat: new Float32Array([45, -45]),
+          lon: new Float32Array([-90, 90]),
           dataClim: [1, 4],
         };
       },
@@ -267,6 +267,25 @@ describe("AddNetcdfDialog", () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
       assert.equal(useAppStore.getState().layers.length, 0);
     });
+
+    for (const [map, crs, mercatorRows, north] of [
+      ["the default map", null, true, 85.0511287798066],
+      ["a map in another Mercator CRS", { id: "EPSG:3395" }, true, 85.0511287798066],
+      ["a plate carrée map", { id: "earth-cylindrical" }, false, 90],
+    ] as const) {
+      it(`spaces a ${kind} image's rows for ${map}`, async (t) => {
+        const { services } = fakeCube(t);
+        renderDialog(services, { ...appApi, getMapCrs: () => crs } as unknown as GeoLibreAppAPI);
+        useCloudSource("https://data.example.com/cube.nc");
+        await waitFor(() => assert.ok(text().includes("Found 1 variable.")), LOAD_TIMEOUT);
+        fireEvent.change(screen.getByLabelText("Band combination"), { target: { value: mode } });
+        fireEvent.click(screen.getByRole("button", { name: "Add layer" }));
+        await waitFor(() => assert.equal(useAppStore.getState().layers.length, 1));
+        const { metadata, source } = useAppStore.getState().layers[0]!;
+        assert.equal(metadata.mercatorRows, mercatorRows);
+        assert.deepEqual((source.coordinates as number[][])[0], [-180, north]);
+      });
+    }
   }
 
   it("adds a local file's time series as a Zarr layer that keeps the time axis", async () => {

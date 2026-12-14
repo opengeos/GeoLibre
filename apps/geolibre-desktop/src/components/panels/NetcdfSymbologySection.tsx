@@ -141,7 +141,6 @@ export function NetcdfSymbologySection({ layer }: { layer: GeoLibreLayer }) {
       // A sprite ramp the catalogue has not sampled yet would bake as viridis,
       // and nothing re-bakes when the sample lands, so wait for it first.
       await warmNetcdfColormap(next.colormap);
-      const image = bakeNetcdfImage(source, next);
       // Spread the layer as it stands *now*, not as it was at render: this runs a
       // tick later (longer, when a colormap had to be sampled first), and reusing
       // the captured record would silently revert any other edit to the same layer
@@ -151,6 +150,10 @@ export function NetcdfSymbologySection({ layer }: { layer: GeoLibreLayer }) {
         setPendingSymbology(null);
         return;
       }
+      // Only a layer added to a map in another CRS records false, and keeps its
+      // rows. Read from the layer as it stands now, like the spread below.
+      const mercatorRows = current.metadata[MERCATOR_ROWS_METADATA_KEY] !== false;
+      const image = bakeNetcdfImage(source, next, mercatorRows);
       // The corners and the flag come along with the pixels: a layer saved
       // before images were baked in Web Mercator rows is re-baked that way now.
       updateLayer(layer.id, {
@@ -162,7 +165,7 @@ export function NetcdfSymbologySection({ layer }: { layer: GeoLibreLayer }) {
         metadata: {
           ...current.metadata,
           netcdfSymbology: next,
-          [MERCATOR_ROWS_METADATA_KEY]: true,
+          [MERCATOR_ROWS_METADATA_KEY]: mercatorRows,
         },
       });
       setPendingSymbology(null);

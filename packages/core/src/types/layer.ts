@@ -865,7 +865,8 @@ export const NETCDF_IMAGE_SOURCE_KIND = "netcdf-image";
  * latitude. The 3-D globe reads it to place the image with a Web Mercator
  * tiling scheme instead of a geographic one. Images without it, including
  * NetCDF layers saved before the flag existed, are taken as evenly spaced in
- * latitude.
+ * latitude. A grid added to a map in another CRS is baked with rows evenly spaced
+ * in latitude and records `false`, so changing its colormap keeps them.
  */
 export const MERCATOR_ROWS_METADATA_KEY = "mercatorRows";
 

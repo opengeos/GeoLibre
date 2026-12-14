@@ -761,6 +761,97 @@ describe("composeColormappedImage", () => {
     assert.ok(reds.includes(128), `rows drew ${reds}`);
   });
 
+  it("keeps the grid's own rows and extent for a map drawn in another CRS", () => {
+    // South first, with a row centred on each pole, which the extent cuts in half.
+    const compose = (maxSize?: number) =>
+      composeColormappedImage({
+        ny: 6,
+        nx: 2,
+        values: Float32Array.from([0, 1, 2, 3, 4, 5].flatMap((row) => [row, row])),
+        lat: new Float64Array([-90, -54, -18, 18, 54, 90]),
+        lon: new Float64Array([-90, 90]),
+        colors: ["#000000", "#333333", "#666666", "#999999", "#cccccc", "#ffffff"],
+        clim: [0, 5],
+        maxSize,
+        mercatorRows: false,
+      });
+    const reds = ({ pixels, width, height }: ReturnType<typeof compose>) =>
+      Array.from({ length: height }, (_, row) => pixels[row * width * 4]);
+    assert.deepEqual(reds(compose()), [0xff, 0xcc, 0x99, 0x66, 0x33, 0]);
+    assert.deepEqual(compose().coordinates, [
+      [-180, 90],
+      [180, 90],
+      [180, -90],
+      [-180, -90],
+    ]);
+    // Decimated to two rows, centred on 45 and -45, which are in the 54 degree rows.
+    assert.deepEqual(reds(compose(2)), [0xcc, 0x33]);
+  });
+
+  it("keeps a thin row cut off at the map's edge on a map in another CRS", () => {
+    // The 80 degree row spans 70 to 90 once the extent clips it at the pole. Sized
+    // by whole rows alone, three output rows land in the 60, 60 and -60 degree rows
+    // and the 80 degree row never draws.
+    for (const south of [true, false]) {
+      const lat = south ? [-60, 60, 80] : [80, 60, -60];
+      const value = (latitude: number) => (latitude === 80 ? 2 : latitude === 60 ? 1 : 0);
+      const image = composeColormappedImage({
+        ny: 3,
+        nx: 2,
+        values: Float32Array.from(lat.flatMap((latitude) => [value(latitude), value(latitude)])),
+        lat: new Float64Array(lat),
+        lon: new Float64Array([-90, 90]),
+        colors: ["#000000", "#808080", "#ffffff"],
+        clim: [0, 2],
+        mercatorRows: false,
+      });
+      const reds = Array.from({ length: image.height }, (_, row) => image.pixels[row * 2 * 4]);
+      assert.equal(reds[0], 0xff, `rows drew ${reds}`);
+      assert.ok(reds.includes(0x80) && reds.includes(0), `rows drew ${reds}`);
+    }
+  });
+
+  for (const [map, mercatorRows] of [
+    ["the default map", undefined],
+    ["a map in another CRS", false],
+  ] as const) {
+    it(`draws unevenly spaced rows at their own latitudes on ${map}`, () => {
+      // Four degrees apart up to 40 and two past it, as HYCOM's are twice as fine there.
+      const half = Array.from({ length: 25 }, (_, i) => (i < 10 ? 4 * (i + 1) : 2 * (i + 11)));
+      const northward = [...half.map((latitude) => -latitude).reverse(), 0, ...half];
+      for (const lat of [northward, [...northward].reverse()]) {
+        const image = composeColormappedImage({
+          ny: lat.length,
+          nx: 2,
+          values: Float32Array.from(lat.flatMap((_, row) => [row, row])),
+          lat: new Float64Array(lat),
+          lon: new Float64Array([0, 1]),
+          // One color per value, so a pixel's red channel names its row.
+          colors: Array.from({ length: 256 }, (_, i) => `#${i.toString(16).padStart(2, "0")}0000`),
+          clim: [0, 255],
+          mercatorRows,
+        });
+        const radians = Math.PI / 180;
+        const y = (latitude: number) =>
+          mercatorRows === false ? latitude : Math.asinh(Math.tan(latitude * radians));
+        const latitudeAt = (at: number) =>
+          mercatorRows === false ? at : Math.atan(Math.sinh(at)) / radians;
+        const top = y(image.coordinates[0][1]);
+        const bottom = y(image.coordinates[2][1]);
+        const drawn = new Set<number>();
+        for (let row = 0; row < image.height; row++) {
+          const latitude = latitudeAt(top - ((row + 0.5) * (top - bottom)) / image.height);
+          const source = image.pixels[row * image.width * 4];
+          const distance = Math.abs(lat[source] - latitude);
+          const nearest = Math.min(...lat.map((centre) => Math.abs(centre - latitude)));
+          assert.equal(distance, nearest, `${latitude.toFixed(2)} drew the ${lat[source]} row`);
+          drawn.add(source);
+        }
+        assert.equal(drawn.size, lat.length, "every grid row is drawn");
+      }
+    });
+  }
+
   it("stops the corners at Web Mercator's limit for a grid reaching the poles", () => {
     const lat = new Float64Array([90, 0, -90]);
     const image = composeColormappedImage({
@@ -1087,6 +1178,20 @@ describe("gridPixelAt", () => {
     // The extent runs half a cell past the last centre, so the very edge of the
     // drawn image must still resolve rather than reporting a miss.
     assert.equal(gridPixelAt(grid(), 2.4, 20)?.column, 2);
+  });
+
+  it("finds the cell anywhere inside unevenly spaced rows, and nothing past their edges", () => {
+    // The southern cell reaches 5 degrees from its centre; the rows average 4 apart.
+    const uneven = {
+      ...grid(),
+      ny: 4,
+      values: new Float32Array([1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4]),
+      lat: new Float64Array([0, 10, 11, 12]),
+    };
+    const rowsAt = [-2.1, -1.9, 4.9, 5.1, 11.4, 13.9, 14.1].map(
+      (lat) => gridPixelAt(uneven, 1, lat)?.row ?? null,
+    );
+    assert.deepEqual(rowsAt, [null, 0, 0, 1, 2, 3, null]);
   });
 
   it("reads the same cell from a second grid without searching again", () => {

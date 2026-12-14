@@ -2382,6 +2382,11 @@ export interface RgbComposition {
   stretchPercent?: number;
   /** Longest output edge; a larger grid is decimated to fit (default 4096). */
   maxSize?: number;
+  /**
+   * False spaces the rows evenly in latitude over the grid's whole extent, for a
+   * map drawn in another CRS. By default they are evenly spaced in Web Mercator.
+   */
+  mercatorRows?: boolean;
 }
 
 /**
@@ -2489,6 +2494,11 @@ export interface ColormapComposition {
   stretchPercent?: number;
   /** Longest output edge; a larger grid is decimated to fit (default 4096). */
   maxSize?: number;
+  /**
+   * False spaces the rows evenly in latitude over the grid's whole extent, for a
+   * map drawn in another CRS. By default they are evenly spaced in Web Mercator.
+   */
+  mercatorRows?: boolean;
 }
 
 /**
@@ -2622,6 +2632,27 @@ function mercatorLatitude(y: number): number {
 }
 
 /**
+ * The latitudes where a grid's rows meet, from its north edge to its south one.
+ *
+ * Rows meet halfway between their centres, which need not be evenly spaced: an
+ * ocean model's can be finer toward the poles or near the equator. If a centre is
+ * missing or out of order, the rows share the extent evenly instead.
+ */
+function rowEdges(lat: TypedArrayLike, ny: number): Float64Array {
+  const [south, north] = centresToEdges(lat);
+  const descending = axisDescends(lat, ny);
+  const centres = Array.from({ length: ny }, (_, row) =>
+    Number(lat[descending ? row : ny - 1 - row]),
+  );
+  const ordered = centres.every((centre, row) => row === 0 || centre < centres[row - 1]);
+  return Float64Array.from({ length: ny + 1 }, (_, row) => {
+    if (row === ny) return south;
+    if (row > 0 && ordered) return (centres[row - 1] + centres[row]) / 2;
+    return north - (row * (north - south)) / ny;
+  });
+}
+
+/**
  * The output size and the source-index mapping shared by both image composers:
  * decimation to `maxSize`, the 0..360 longitude roll, and the row/column flips
  * that make the result north-up and west-first (an `image` source's corners are
@@ -2634,8 +2665,12 @@ function mercatorLatitude(y: number): number {
  * {@link MAX_MERCATOR_LATITUDE}, so a grid reaching the poles still draws, minus
  * the caps Web Mercator cannot show. `bounds` keeps the grid's full extent.
  *
- * The source rows are taken to be evenly spaced in latitude between the edges
- * {@link gridBounds} derives, as that extent already assumes.
+ * A map drawn in another CRS stretches the image evenly in that CRS instead, and
+ * can show the poles. With `mercatorRows` false the rows are evenly spaced in
+ * latitude over the whole extent, which is exact on a plate carrée map.
+ *
+ * Either way each image row draws the grid row it falls in, by the grid's own
+ * latitudes ({@link rowEdges}), so unevenly spaced rows land right too.
  */
 function imageLayout(input: {
   ny: number;
@@ -2643,6 +2678,7 @@ function imageLayout(input: {
   lat: TypedArrayLike;
   lon: TypedArrayLike;
   maxSize?: number;
+  mercatorRows?: boolean;
 }): {
   width: number;
   height: number;
@@ -2666,51 +2702,63 @@ function imageLayout(input: {
   );
   const width = Math.ceil(nx / step);
 
-  // The rows' own edges, unclamped, which place each source row in latitude.
-  const [southEdge, northEdge] = centresToEdges(input.lat);
-  const latSpan = northEdge - southEdge;
+  const edges = rowEdges(input.lat, ny);
   const bounds = gridBounds(input.lat, rolledLon);
-  // What Web Mercator can show of the grid. A grid entirely beyond its limit
-  // collapses to a zero-height band at the limit rather than inverting, which
+  // The axis the map stretches the image along, and the farthest it can show.
+  const mercator = input.mercatorRows !== false;
+  const toY = mercator ? mercatorY : (latitude: number) => latitude;
+  const toLatitude = mercator ? mercatorLatitude : (y: number) => y;
+  const limit = mercator ? MAX_MERCATOR_LATITUDE : 90;
+  // What the map can show of the grid. A grid entirely beyond Web Mercator's
+  // limit collapses to a zero-height band there rather than inverting, which
   // draws nothing: Web Mercator cannot show it.
-  const top = Math.min(Math.max(bounds[3], -MAX_MERCATOR_LATITUDE), MAX_MERCATOR_LATITUDE);
-  const bottom = Math.min(Math.max(bounds[1], -MAX_MERCATOR_LATITUDE), top);
-  const yTop = mercatorY(top);
-  const yBottom = mercatorY(bottom);
+  const top = Math.min(Math.max(bounds[3], -limit), limit);
+  const bottom = Math.min(Math.max(bounds[1], -limit), top);
+  const yTop = toY(top);
+  const extent = yTop - toY(bottom);
 
-  // As many rows as the shown latitudes hold at the decimated resolution, grown
-  // by how much Mercator stretches the rows nearest the equator relative to the
-  // average, so the finest row still gets a pixel of its own.
-  const shownRows = latSpan > 0 ? (Math.ceil(ny / step) * (top - bottom)) / latSpan : 1;
-  const toRadians = Math.PI / 180;
-  const closest = bottom <= 0 && top >= 0 ? 0 : Math.min(Math.abs(bottom), Math.abs(top));
-  const stretch =
-    top > bottom
-      ? ((yTop - yBottom) * Math.cos(closest * toRadians)) / ((top - bottom) * toRadians)
-      : 1;
+  // As many rows as give the thinnest grid row a pixel of its own, and at least
+  // one for every grid row in view: a row centred on a pole is half cut off.
+  let thinnest = extent;
+  let inView = 0;
+  // Every row that must get a pixel, north to south: one wholly in view, or one
+  // cut off at the edge with its centre still in view. `thinnestShown` measures a
+  // cut-off row by its visible part, for when rounding alone would lose it.
+  const shown = new Uint8Array(ny);
+  let thinnestShown = extent;
+  for (let row = 0; row < ny; row++) {
+    const centre = Number(input.lat[row]);
+    if (centre <= top && centre >= bottom) inView++;
+    const north = edges[row];
+    const south = edges[row + 1];
+    const whole = north <= top && south >= bottom;
+    if (whole) thinnest = Math.min(thinnest, toY(north) - toY(south));
+    // `edges` runs north to south, `input.lat` in file order.
+    const own = Number(input.lat[latDescending ? row : ny - 1 - row]);
+    if (!whole && !(own <= top && own >= bottom)) continue;
+    shown[row] = 1;
+    const visible = toY(Math.min(north, top)) - toY(Math.max(south, bottom));
+    if (visible > 0) thinnestShown = Math.min(thinnestShown, visible);
+  }
   const maxSize = input.maxSize ?? DEFAULT_MAX_IMAGE_SIZE;
-  const needed = shownRows * stretch;
+  const needed = thinnest > 0 ? Math.max(extent / thinnest, inView) / step : 1;
 
   /** The source row (counted from the north) under each of `count` output rows' centres. */
   const mapRows = (count: number): Int32Array => {
     const rows = new Int32Array(count);
+    let source = 0;
     for (let row = 0; row < count; row++) {
-      const latitude = mercatorLatitude(yTop - ((row + 0.5) * (yTop - yBottom)) / count);
-      const fraction = latSpan > 0 ? (northEdge - latitude) / latSpan : 0;
-      rows[row] = Math.min(ny - 1, Math.max(0, Math.floor(fraction * ny)));
+      const latitude = toLatitude(yTop - ((row + 0.5) * extent) / count);
+      while (source < ny - 1 && latitude < edges[source + 1]) source++;
+      rows[row] = source;
     }
     return rows;
   };
-  /** Whether some source row wholly inside the shown latitudes has no output row. */
+  /** Whether a shown source row has no output row centred in it. */
   const skipsARow = (rows: Int32Array): boolean => {
     const hit = new Uint8Array(ny);
-    for (const row of rows) hit[row] = 1;
-    const rowHeight = latSpan / ny;
-    for (let row = 0; row < ny; row++) {
-      const rowNorth = northEdge - row * rowHeight;
-      if (!hit[row] && rowNorth <= top && rowNorth - rowHeight >= bottom) return true;
-    }
-    return false;
+    for (const source of rows) hit[source] = 1;
+    return shown.some((isShown, row) => isShown === 1 && hit[row] === 0);
   };
 
   // Rounded, so a grid Mercator barely stretches keeps one output row per grid
@@ -2723,6 +2771,15 @@ function imageLayout(input: {
   if (step === 1 && roundedUp > height && skipsARow(rowFromNorth)) {
     height = roundedUp;
     rowFromNorth = mapRows(height);
+  }
+  // A thin row cut off at the map's edge can still miss every pixel centre:
+  // size by its visible part then, so it is not drawn over by its neighbour.
+  if (step === 1 && thinnestShown > 0 && skipsARow(rowFromNorth)) {
+    const byShown = Math.min(Math.ceil(extent / thinnestShown - 1e-9), maxSize);
+    if (byShown > height) {
+      height = byShown;
+      rowFromNorth = mapRows(height);
+    }
   }
 
   return {
@@ -2794,7 +2851,11 @@ export interface GridPixel {
  * @returns The cell, or null when the click is outside the grid.
  */
 export function gridPixelAt(grid: LocalNetcdfGrid, lng: number, lat: number): GridPixel | null {
-  const row = nearestIndex(grid.lat, lat);
+  // Rows are checked against the grid's edges rather than by distance: where they
+  // are unevenly spaced, a click can be far from the centre of the cell it is in.
+  const [south, north] = centresToEdges(grid.lat);
+  const row =
+    south === north || (lat >= south && lat <= north) ? closestIndex(grid.lat, lat) : null;
   // A grid written on a 0..360 axis keeps those longitudes even though the map
   // reports the click in -180..180, so try the wrapped value too.
   const column =
@@ -2846,12 +2907,9 @@ export function gridValueAt(grid: LocalNetcdfGrid, row: number, column: number):
   return Number.isFinite(value) ? value : null;
 }
 
-/**
- * Index of the coordinate nearest `target`, or null when `target` falls more
- * than half a cell outside the axis (the click missed the grid).
- */
-function nearestIndex(coordinates: ArrayLike<number>, target: number): number | null {
-  let best = -1;
+/** Index of the coordinate nearest `target`, or null when none is a number. */
+function closestIndex(coordinates: ArrayLike<number>, target: number): number | null {
+  let best: number | null = null;
   let bestDistance = Infinity;
   for (let i = 0; i < coordinates.length; i++) {
     const distance = Math.abs(Number(coordinates[i]) - target);
@@ -2860,7 +2918,16 @@ function nearestIndex(coordinates: ArrayLike<number>, target: number): number | 
       best = i;
     }
   }
-  if (best < 0) return null;
+  return best;
+}
+
+/**
+ * Index of the coordinate nearest `target`, or null when `target` falls more
+ * than half a cell outside the axis (the click missed the grid).
+ */
+function nearestIndex(coordinates: ArrayLike<number>, target: number): number | null {
+  const best = closestIndex(coordinates, target);
+  if (best === null) return null;
   // Half a cell of tolerance past the edge, so a click on the outermost row
   // still reads it while a click well outside reports a miss.
   const span =
@@ -2868,7 +2935,8 @@ function nearestIndex(coordinates: ArrayLike<number>, target: number): number | 
       ? Math.abs(Number(coordinates[coordinates.length - 1]) - Number(coordinates[0])) /
         (coordinates.length - 1)
       : 0;
-  return bestDistance <= span / 2 + Number.EPSILON || span === 0 ? best : null;
+  const distance = Math.abs(Number(coordinates[best]) - target);
+  return distance <= span / 2 + Number.EPSILON || span === 0 ? best : null;
 }
 
 /** Index of the leading dimension named `axis`, or a thrown explanation. */
