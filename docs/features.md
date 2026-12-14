@@ -169,7 +169,7 @@ kepler.gl, and Google Earth, see the [Comparison](comparison.md).
     - Identify reads a pixel's value off the map and, for a cube, walks the band axis to chart a spectral signature against wavelength — up to six sampled points, each drawn as a numbered dot in its chart color, compared in a draggable and resizable window over the map and exported as PNG or CSV
     - The same spectral profile works on any **multiband GeoTIFF or COG**, not just NetCDF/HDF — click a stacked Landsat or Sentinel scene to compare the response of water, vegetation, and asphalt across every band. Reads are range requests for the tile containing the pixel rather than the whole scene, the click is reprojected into the raster's own CRS, and the chart plots against wavelength when the file declares one per band and against band number otherwise
     - A **3D image cube** view renders the scene as its six exterior faces with draggable slice cuts, reading windowed and strided so a full EMIT reflectance variable stays within what the browser can hold
-- GPU raster shaders for COGs: spectral indices (NDVI, NDWI, NBR, EVI, SAVI, NDSI, NDBI), and custom band math computed per tile on WebGPU or WebGL2, with a CPU fallback, on the MapLibre, Cesium, and ArcGIS engines. (the same pipeline also evaluates hillshade, slope, and aspect specs stored in a project). COGs now default to nearest-neighbor resampling
+- GPU raster shaders for COGs: spectral indices (NDVI, NDWI, NBR, EVI, SAVI, NDSI, NDBI), and custom band math computed per tile on WebGPU or WebGL2, with a CPU fallback, on the MapLibre, Cesium, and ArcGIS engines.. COGs now default to nearest-neighbor resampling
 
 ## Indoor maps
 
