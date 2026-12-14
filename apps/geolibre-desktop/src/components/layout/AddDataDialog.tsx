@@ -78,6 +78,11 @@ interface AddDataDialogProps {
   initialStyleUrl?: string;
   /** Search term a saved CSW connection was stored with. */
   initialKeyword?: string;
+  /**
+   * Access token for the ArcGIS source's Authentication field, such as one the
+   * Add Data hub took out of a pasted URL.
+   */
+  initialToken?: string;
   /** Group this dialog session's layers are moved into, when opened via
    * "Add data to group". */
   targetGroupId?: string | null;
@@ -97,6 +102,7 @@ function renderSource(
   initialLayer: string | undefined,
   initialStyleUrl: string | undefined,
   initialKeyword: string | undefined,
+  initialToken: string | undefined,
 ) {
   switch (kind) {
     case "xyz":
@@ -162,7 +168,7 @@ function renderSource(
     case "polyline":
       return <PolylineSource />;
     case "arcgis":
-      return <ArcGISSource initialUrl={initialUrl} />;
+      return <ArcGISSource initialUrl={initialUrl} initialToken={initialToken} />;
     case "postgres":
       return <PostgresSource initialPostgres={initialPostgres} />;
     case "mssql":
@@ -198,6 +204,7 @@ export function AddDataDialog({
   initialLayer,
   initialStyleUrl,
   initialKeyword,
+  initialToken,
   targetGroupId = null,
 }: AddDataDialogProps) {
   const { t } = useTranslation();
@@ -280,6 +287,7 @@ export function AddDataDialog({
               initialLayer,
               initialStyleUrl,
               initialKeyword,
+              initialToken,
             )}
           </AddDataShellProvider>
         ) : null}

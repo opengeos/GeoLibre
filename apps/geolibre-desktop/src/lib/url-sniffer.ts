@@ -88,10 +88,16 @@ export interface SniffedUrlMatch {
   readonly alternatives: readonly SniffedTargetKind[];
   /**
    * Something the user still needs to know, as a note shown under the URL
-   * (`addDataHub.notice.<key>`): a part of the pasted URL the hub left out, or
-   * a kind of file the target can't read from a URL.
+   * (`addDataHub.notice.<key>`): where a part of the pasted URL went, or a kind
+   * of file the target can't read from a URL.
    */
   readonly noticeKey?: "arcgisToken" | "netcdfClassic";
+  /**
+   * The token the ArcGIS rule took out of the pasted URL, decoded, for the
+   * ArcGIS form's Authentication field. Set only with
+   * `noticeKey: "arcgisToken"`.
+   */
+  readonly token?: string;
 }
 
 const ALLOWED_PROTOCOLS = new Set(["http:", "https:", "ws:", "wss:"]);
@@ -163,8 +169,8 @@ function urlCutAfterSegment(parsed: URL, lastSegment: number): URL {
  * both are dropped. A `user:password@` part is kept. The form never reads a
  * pasted query: its loader drops a map or image service URL's query, token
  * included, and rejects a feature layer or vector tile URL that has one. The
- * form takes a token in its Authentication field instead, so the hub doesn't
- * carry one over, and the match says so (`noticeKey`).
+ * form takes a token in its Authentication field instead, so the match carries
+ * one there (`token`).
  *
  * @param parsed - The pasted URL.
  * @returns The root URL, or null when the URL is already a bare root, so it
@@ -216,9 +222,9 @@ function getParamCaseInsensitive(params: URLSearchParams, name: string): string 
 
 /**
  * An ArcGIS REST match. The form reads a token only from its Authentication
- * field, so the hub drops one from the URL, whether or not it cuts the URL back
- * to a root, and says where the token goes. The other targets still get the
- * URL as pasted.
+ * field, so the hub moves one from the URL to that field, whether or not it
+ * cuts the URL back to a root, and says so. The other targets still get the
+ * URL as pasted, token included.
  *
  * @param parsed - The pasted URL.
  * @param trimmed - The pasted URL, trimmed.
@@ -233,8 +239,8 @@ function arcgisMatch(
 ): SniffedUrlMatch {
   // A token with a value, read and dropped as ArcGIS reads one: its name in any
   // case or percent-encoding.
-  const token = urlTokenParam(parsed) !== undefined;
-  const withoutToken = token ? withoutUrlTokenParams(parsed) : null;
+  const token = urlTokenParam(parsed);
+  const withoutToken = token !== undefined ? withoutUrlTokenParams(parsed) : null;
   const normalizedUrl = arcgisServiceRootUrl(parsed) ?? withoutToken ?? trimmed;
   return {
     kind: "arcgis",
@@ -245,7 +251,7 @@ function arcgisMatch(
     // A medium match takes the place of the final fallback, so it keeps that
     // fallback's OGC API Features choice.
     alternatives: confidence === "high" ? ["wms", "wfs"] : ["wms", "wfs", "ogc-features"],
-    ...(token ? { noticeKey: "arcgisToken" as const } : {}),
+    ...(token !== undefined ? { noticeKey: "arcgisToken" as const, token } : {}),
   };
 }
 
