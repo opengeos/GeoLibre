@@ -14395,7 +14395,7 @@
     "urlManualCopyWithCredentialsForPanel": "This URL includes its credentials, so anyone who can see your screen can read them. Paste it into the panel or dialog that opened:",
     "noMatchingSources": "No matching data sources found.",
     "notice": {
-      "arcgisToken": "The token in this URL isn't carried over. Enter it under Authentication in the Add ArcGIS layer dialog."
+      "arcgisToken": "Open source moves the token in this URL to Authentication in the Add ArcGIS layer dialog. The other choices keep it in the URL."
     },
     "confidence": {
       "high": "Auto-detected",

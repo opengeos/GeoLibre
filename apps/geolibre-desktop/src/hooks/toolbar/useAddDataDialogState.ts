@@ -22,6 +22,7 @@ export interface AddDataDialogStateProps {
   initialLayer: string | undefined;
   initialStyleUrl: string | undefined;
   initialKeyword: string | undefined;
+  initialToken: string | undefined;
   targetGroupId: string | null;
   onOpenChange: (open: boolean) => void;
 }
@@ -37,8 +38,9 @@ export interface AddDataDialogState {
 
 /**
  * Owns the Add Data dialog's open kind and prefills: the `?service=` deep
- * link, the Browser panel's open-add-data event (URL, PostgreSQL/SQL Server
- * connection, target group), and the deck.gl layer type.
+ * link, the open-add-data event from the Browser panel or the Add Data hub
+ * (URL, ArcGIS token, PostgreSQL/SQL Server connection, target group), and the
+ * deck.gl layer type.
  *
  * @param viewer - True for the read-only viewer preset, which ignores both the
  *   deep link and the open-add-data event.
@@ -47,8 +49,11 @@ export interface AddDataDialogState {
 export function useAddDataDialogState(viewer: boolean): AddDataDialogState {
   // `keyword` has no deep-link parameter — only the Browser panel's saved CSW
   // entries carry one — so it widens the parsed shape rather than joining it.
+  // Nor does `token`, which a link must not carry: only the Add Data hub hands
+  // one over, taken out of a pasted ArcGIS URL. Like the rest of the prefill,
+  // it's dropped when the dialog closes.
   const [initialService, setInitialService] = useState<
-    (ServiceUrlParameter & { keyword?: string | null }) | null
+    (ServiceUrlParameter & { keyword?: string | null; token?: string | null }) | null
   >(() =>
     viewer || typeof window === "undefined" ? null : serviceUrlParameter(window.location.search),
   );
@@ -110,6 +115,7 @@ export function useAddDataDialogState(viewer: boolean): AddDataDialogState {
                 layer: detail.layer ?? null,
                 styleUrl: null,
                 keyword: detail.keyword ?? null,
+                token: detail.token ?? null,
               }
             : null,
         );
@@ -139,6 +145,7 @@ export function useAddDataDialogState(viewer: boolean): AddDataDialogState {
     initialLayer: prefill ? (prefill.layer ?? undefined) : undefined,
     initialStyleUrl: prefill ? (prefill.styleUrl ?? undefined) : undefined,
     initialKeyword: prefill ? (prefill.keyword ?? undefined) : undefined,
+    initialToken: prefill ? (prefill.token ?? undefined) : undefined,
     targetGroupId: addDataTargetGroupId,
     onOpenChange: (open: boolean) => {
       if (!open) {

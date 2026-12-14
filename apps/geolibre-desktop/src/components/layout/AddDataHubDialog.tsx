@@ -141,8 +141,10 @@ export function AddDataHubDialog({
     [t],
   );
 
+  // `token` is the one an ArcGIS match took out of the URL (`sniffed.token`),
+  // for the ArcGIS form's Authentication field.
   const dispatchTarget = useCallback(
-    (target: SniffedTargetKind | string, url?: string) => {
+    (target: SniffedTargetKind | string, url?: string, token?: string) => {
       if (effectivelyDisabled) return;
       setOpen(false);
       // Everything that opens empty: the panels and dialogs the hub opens
@@ -185,7 +187,7 @@ export function AddDataHubDialog({
         return;
       }
       if (url) {
-        openAddData(target as AddDataKind, { url });
+        openAddData(target as AddDataKind, { url, token });
       } else {
         onSelectAddDataKind(target as AddDataKind);
       }
@@ -247,7 +249,7 @@ export function AddDataHubDialog({
                   !sniffedUnsupportedKey
                 ) {
                   event.preventDefault();
-                  dispatchTarget(sniffed.kind, sniffed.normalizedUrl);
+                  dispatchTarget(sniffed.kind, sniffed.normalizedUrl, sniffed.token);
                 }
               }}
               placeholder={t("addDataHub.searchOrPastePlaceholder")}
@@ -279,7 +281,7 @@ export function AddDataHubDialog({
                   className="gap-1.5"
                   disabled={Boolean(sniffedUnsupportedKey)}
                   title={sniffedUnsupportedKey ? t(sniffedUnsupportedKey) : undefined}
-                  onClick={() => dispatchTarget(sniffed.kind, sniffed.normalizedUrl)}
+                  onClick={() => dispatchTarget(sniffed.kind, sniffed.normalizedUrl, sniffed.token)}
                 >
                   <span>{t("addDataHub.openDetected")}</span>
                   <ArrowRight className="h-3.5 w-3.5 rtl:rotate-180" />
