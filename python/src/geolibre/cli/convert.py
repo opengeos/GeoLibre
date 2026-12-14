@@ -72,6 +72,8 @@ def _detect_format(path: Path) -> str:
         return "gpkg"
     if name.endswith(".shp"):
         return "shapefile"
+    if name.endswith(".kml"):
+        return "kml"
     raise ValueError(f"Unsupported geospatial file format: '{path.suffix}'")
 
 
@@ -422,6 +424,18 @@ def _read_feature_collection(
         from .._datasets import safe_gdal_env
 
         with safe_gdal_env():
+            if fmt == "kml" and not layer_name:
+                try:
+                    import pyogrio  # type: ignore[import-untyped]
+                except ImportError:
+                    pass
+                else:
+                    layers = [str(row[0]) for row in pyogrio.list_layers(input_path)]
+                    if len(layers) > 1:
+                        raise ValueError(
+                            f"KML contains multiple layers: {', '.join(layers)}. "
+                            "Select one with --layer."
+                        )
             if layer_name:
                 gdf = gpd.read_file(input_path, layer=layer_name)
             else:
@@ -478,6 +492,20 @@ def convert_dataset(
             gdf.to_file(output_path, driver="GPKG", layer=layer_name or output_path.stem)
         elif out_fmt == "shapefile":
             gdf.to_file(output_path)
+        elif out_fmt == "kml":
+            from pandas.api.types import is_bool_dtype, is_integer_dtype
+
+            for column in gdf.columns:
+                values = gdf[column]
+                if is_integer_dtype(values.dtype) and not is_bool_dtype(values.dtype):
+                    in_int32_range = values.dropna().between(-(2**31), 2**31 - 1).all()
+                    if not values.isna().any() and in_int32_range:
+                        gdf[column] = values.astype("int32")
+            gdf.to_file(
+                output_path,
+                driver="KML",
+                layer=layer_name or output_path.stem,
+            )
 
     return ConvertReport(
         input_path=str(input_path),

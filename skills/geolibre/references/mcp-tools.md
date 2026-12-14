@@ -528,8 +528,8 @@ export_html(path, out_path, title="GeoLibre Map", width="100%", height="800px",
   top-level project field changes) and optionally compares two rendered PNG
   images within `tolerance`. Read-only; never exposes raw credential values.
 - `convert_dataset` converts a local vector file inside the workspace between
-  GeoJSON, NDJSON/GeoJSONL, CSV/TSV, GeoParquet, FlatGeobuf, GeoPackage, and
-  Shapefile. Refuses to overwrite an existing destination without
+  GeoJSON, NDJSON/GeoJSONL, CSV/TSV, GeoParquet, FlatGeobuf, GeoPackage,
+  Shapefile, and KML. Refuses to overwrite an existing destination without
   `overwrite=True`.
 - `inspect_dataset` inspects a local vector or raster file inside the workspace
   and returns bounded metadata (format, feature count, CRS, bounds, geometry
@@ -684,7 +684,7 @@ app loads it when the project opens.
   (live map captures), `.png`/`.svg`/`.pdf` (headless renders), `.las`/`.laz`
   (labeled point clouds), and supported vector formats for `convert_dataset`
   (`.geojson`, `.ndjson`, `.geojsonl`, `.csv`, `.tsv`, `.parquet`,
-  `.geoparquet`, `.fgb`, `.gpkg`, `.shp`). A bare `.json` with no name is refused.
+  `.geoparquet`, `.fgb`, `.gpkg`, `.shp`, `.kml`). A bare `.json` with no name is refused.
 - Existing files are never replaced without `overwrite=True`.
 - A tool that edits an existing project first checks the file really is one.
 - Reads are capped at 256 MB per project file.

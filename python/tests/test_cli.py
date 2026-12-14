@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import builtins
 import json
 import math
 import re
@@ -20,7 +21,7 @@ from geolibre.cli import (
     run_workflow,
     validate_project,
 )
-from geolibre.cli.convert import _parse_wkt_geometry
+from geolibre.cli.convert import _detect_format, _parse_wkt_geometry
 from geolibre.cli.diff import compare_png_images, decode_png
 from geolibre.cli.render import _compute_layers_bbox, _project, encode_png
 
@@ -832,6 +833,219 @@ class TestCliRenderAndDiff:
 
 
 class TestCliConvert:
+    def test_convert_detects_kml_but_rejects_kmz(self) -> None:
+        assert _detect_format(Path("points.kml")) == "kml"
+        assert _detect_format(Path("POINTS.KML")) == "kml"
+        with pytest.raises(ValueError, match=r"Unsupported geospatial file format: '\.kmz'"):
+            _detect_format(Path("points.kmz"))
+
+    def test_convert_round_trips_geojson_through_kml(self, tmp_path: Path) -> None:
+        pytest.importorskip("geopandas")
+        pyogrio = pytest.importorskip("pyogrio")
+        if not {"r", "w"}.issubset(pyogrio.list_drivers().get("KML", "")):
+            pytest.skip("GDAL KML read/write driver is unavailable")
+
+        geojson_in = tmp_path / "points.geojson"
+        geojson_in.write_text(
+            json.dumps(
+                {
+                    "type": "FeatureCollection",
+                    "features": [
+                        {
+                            "type": "Feature",
+                            "geometry": {
+                                "type": "Point",
+                                "coordinates": [-122.4194, 37.7749],
+                            },
+                            "properties": {
+                                "label": "San Francisco",
+                                "count": 3,
+                                "large_count": 2**31,
+                                "ratio": 1.5,
+                                "active": True,
+                                "missing": None,
+                            },
+                        },
+                        {
+                            "type": "Feature",
+                            "geometry": None,
+                            "properties": {
+                                "label": "No geometry",
+                                "count": 4,
+                                "large_count": 2**31 + 1,
+                                "ratio": 2.5,
+                                "active": False,
+                                "missing": None,
+                            },
+                        },
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        kml_out = tmp_path / "points.kml"
+        geojson_out = tmp_path / "roundtrip.geojson"
+
+        kml_report = convert_dataset(geojson_in, kml_out)
+        geojson_report = convert_dataset(kml_out, geojson_out)
+
+        assert kml_report.output_format == "kml"
+        assert kml_report.feature_count == 2
+        assert geojson_report.input_format == "kml"
+        assert geojson_report.feature_count == 2
+        roundtrip = json.loads(geojson_out.read_text(encoding="utf-8"))
+        assert len(roundtrip["features"]) == 2
+        assert sum(feature["geometry"] is None for feature in roundtrip["features"]) == 1
+        point = next(
+            feature for feature in roundtrip["features"] if feature["geometry"] is not None
+        )
+        assert point["geometry"]["type"] == "Point"
+        assert point["geometry"]["coordinates"][:2] == [-122.4194, 37.7749]
+        assert point["properties"]["label"] == "San Francisco"
+        assert isinstance(point["properties"]["label"], str)
+        assert point["properties"]["count"] == 3
+        assert isinstance(point["properties"]["count"], int)
+        assert point["properties"]["large_count"] == "2147483648"
+        assert sorted(feature["properties"]["active"] for feature in roundtrip["features"]) == [
+            0,
+            1,
+        ]
+        assert point["properties"]["ratio"] == 1.5
+        assert isinstance(point["properties"]["ratio"], float)
+
+    def test_convert_kml_with_nullable_integer_property(self, tmp_path: Path) -> None:
+        pytest.importorskip("geopandas")
+        pyogrio = pytest.importorskip("pyogrio")
+        if not {"r", "w"}.issubset(pyogrio.list_drivers().get("KML", "")):
+            pytest.skip("GDAL KML read/write driver is unavailable")
+
+        geojson_in = tmp_path / "nullable.geojson"
+        geojson_in.write_text(
+            json.dumps(
+                {
+                    "type": "FeatureCollection",
+                    "features": [
+                        {
+                            "type": "Feature",
+                            "geometry": {"type": "Point", "coordinates": [0, 0]},
+                            "properties": {"count": 1},
+                        },
+                        {
+                            "type": "Feature",
+                            "geometry": {"type": "Point", "coordinates": [1, 1]},
+                            "properties": {"count": None},
+                        },
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        kml_out = tmp_path / "nullable.kml"
+        geojson_out = tmp_path / "nullable-roundtrip.geojson"
+
+        convert_dataset(geojson_in, kml_out)
+        convert_dataset(kml_out, geojson_out)
+
+        roundtrip = json.loads(geojson_out.read_text(encoding="utf-8"))
+        assert roundtrip["features"][0]["properties"]["count"] == 1.0
+
+    def test_convert_kml_output_folder_name(self, tmp_path: Path) -> None:
+        pytest.importorskip("geopandas")
+        pyogrio = pytest.importorskip("pyogrio")
+        if not {"r", "w"}.issubset(pyogrio.list_drivers().get("KML", "")):
+            pytest.skip("GDAL KML read/write driver is unavailable")
+
+        geojson_in = tmp_path / "point.geojson"
+        geojson_in.write_text(
+            json.dumps(
+                {
+                    "type": "FeatureCollection",
+                    "features": [
+                        {
+                            "type": "Feature",
+                            "geometry": {"type": "Point", "coordinates": [-122, 37]},
+                            "properties": {},
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        default_out = tmp_path / "default_folder.kml"
+        named_out = tmp_path / "named-folder.kml"
+        convert_dataset(geojson_in, default_out)
+        convert_dataset(geojson_in, named_out, layer_name="Cities")
+
+        assert pyogrio.list_layers(default_out)[0][0] == "default_folder"
+        assert pyogrio.list_layers(named_out)[0][0] == "Cities"
+
+    def test_convert_single_layer_kml_without_pyogrio(self, tmp_path: Path, monkeypatch) -> None:
+        pytest.importorskip("geopandas")
+        kml_in = tmp_path / "point.kml"
+        kml_in.write_text(
+            """<kml xmlns="http://www.opengis.net/kml/2.2"><Document><Folder>
+<name>Point</name><Placemark><Point><coordinates>-122,37</coordinates></Point></Placemark>
+</Folder></Document></kml>""",
+            encoding="utf-8",
+        )
+        real_import = builtins.__import__
+        pyogrio_imports = 0
+
+        def import_without_layer_check(name, *args, **kwargs):
+            nonlocal pyogrio_imports
+            if name == "pyogrio":
+                pyogrio_imports += 1
+                if pyogrio_imports == 2:
+                    raise ImportError
+            return real_import(name, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, "__import__", import_without_layer_check)
+
+        report = convert_dataset(kml_in, tmp_path / "point.geojson")
+
+        assert report.feature_count == 1
+
+    def test_convert_kml_requires_layer_for_multiple_folders(self, tmp_path: Path) -> None:
+        pytest.importorskip("geopandas")
+        pyogrio = pytest.importorskip("pyogrio")
+        if "r" not in pyogrio.list_drivers().get("KML", ""):
+            pytest.skip("GDAL KML read driver is unavailable")
+
+        kml_in = tmp_path / "folders.kml"
+        kml_in.write_text(
+            """<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2">
+  <Document>
+    <Folder>
+      <name>Alpha</name>
+      <Placemark><name>A</name><Point><coordinates>-122,37</coordinates></Point></Placemark>
+    </Folder>
+    <Folder>
+      <name>Beta</name>
+      <Placemark><name>B</name><Point><coordinates>-121,38</coordinates></Point></Placemark>
+    </Folder>
+  </Document>
+</kml>
+""",
+            encoding="utf-8",
+        )
+
+        with pytest.raises(
+            ValueError,
+            match=r"KML contains multiple layers: Alpha, Beta\. Select one with --layer\.",
+        ):
+            convert_dataset(kml_in, tmp_path / "all.geojson")
+
+        report = convert_dataset(
+            kml_in,
+            tmp_path / "alpha.geojson",
+            layer_name="Alpha",
+        )
+        assert report.feature_count == 1
+        selected = json.loads((tmp_path / "alpha.geojson").read_text(encoding="utf-8"))
+        assert selected["features"][0]["properties"]["Name"] == "A"
+
     @pytest.mark.parametrize(
         "wkt",
         [

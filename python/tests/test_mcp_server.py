@@ -1695,6 +1695,27 @@ def test_convert_dataset_converts_formats_and_enforces_overwrite_and_workspace(s
     )
 
 
+def test_convert_dataset_accepts_kml_output(server, tmp_path):
+    pytest.importorskip("geopandas")
+    pyogrio = pytest.importorskip("pyogrio")
+    if "w" not in pyogrio.list_drivers().get("KML", ""):
+        pytest.skip("GDAL KML write driver is unavailable")
+
+    geojson_file = tmp_path / "points.geojson"
+    geojson_file.write_text(json.dumps(POINT_FC), encoding="utf-8")
+
+    result = call(
+        server,
+        "convert_dataset",
+        input_path="points.geojson",
+        output_path="points.kml",
+    )
+
+    assert result["output_format"] == "kml"
+    assert result["feature_count"] == 2
+    assert (tmp_path / "points.kml").is_file()
+
+
 def test_inspect_dataset_vector_field_bounds_crs_and_confinement(server, tmp_path):
     geojson_file = tmp_path / "points.geojson"
     long_text = "x" * 300

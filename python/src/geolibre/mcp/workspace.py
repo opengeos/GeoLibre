@@ -46,6 +46,7 @@ DATASET_SUFFIXES = (
     ".fgb",
     ".gpkg",
     ".shp",
+    ".kml",
 )
 
 
