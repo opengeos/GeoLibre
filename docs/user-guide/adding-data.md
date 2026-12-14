@@ -108,7 +108,8 @@ ArcGIS** or paste an access token; see
 ArcGIS REST URL with a `token` in it is pasted into **Quick add or paste
 URL…**, choosing **Open source** (or pressing Enter) opens this dialog with the
 token already entered under **Authentication**. An I3S scene layer URL opens
-the 3D Tiles panel instead and keeps its token in the URL.
+the 3D Tiles panel empty instead, with the URL, token included, copied to the
+clipboard to paste there.
 
 | Layer type | Service | How it loads |
 | --- | --- | --- |
