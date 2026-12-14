@@ -1157,6 +1157,20 @@ describe("gridPixelAt", () => {
     assert.equal(gridPixelAt(grid(), 2.4, 20)?.column, 2);
   });
 
+  it("finds the cell anywhere inside unevenly spaced rows, and nothing past their edges", () => {
+    // The southern cell reaches 5 degrees from its centre; the rows average 4 apart.
+    const uneven = {
+      ...grid(),
+      ny: 4,
+      values: new Float32Array([1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4]),
+      lat: new Float64Array([0, 10, 11, 12]),
+    };
+    const rowsAt = [-2.1, -1.9, 4.9, 5.1, 11.4, 13.9, 14.1].map(
+      (lat) => gridPixelAt(uneven, 1, lat)?.row ?? null,
+    );
+    assert.deepEqual(rowsAt, [null, 0, 0, 1, 2, 3, null]);
+  });
+
   it("reads the same cell from a second grid without searching again", () => {
     // What an RGB composite's identify does: the click locates the cell on one
     // channel, and the other two are read straight off those indices.

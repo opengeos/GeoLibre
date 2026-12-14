@@ -2827,7 +2827,11 @@ export interface GridPixel {
  * @returns The cell, or null when the click is outside the grid.
  */
 export function gridPixelAt(grid: LocalNetcdfGrid, lng: number, lat: number): GridPixel | null {
-  const row = nearestIndex(grid.lat, lat);
+  // Rows are checked against the grid's edges rather than by distance: where they
+  // are unevenly spaced, a click can be far from the centre of the cell it is in.
+  const [south, north] = centresToEdges(grid.lat);
+  const row =
+    south === north || (lat >= south && lat <= north) ? closestIndex(grid.lat, lat) : null;
   // A grid written on a 0..360 axis keeps those longitudes even though the map
   // reports the click in -180..180, so try the wrapped value too.
   const column =
@@ -2879,12 +2883,9 @@ export function gridValueAt(grid: LocalNetcdfGrid, row: number, column: number):
   return Number.isFinite(value) ? value : null;
 }
 
-/**
- * Index of the coordinate nearest `target`, or null when `target` falls more
- * than half a cell outside the axis (the click missed the grid).
- */
-function nearestIndex(coordinates: ArrayLike<number>, target: number): number | null {
-  let best = -1;
+/** Index of the coordinate nearest `target`, or null when none is a number. */
+function closestIndex(coordinates: ArrayLike<number>, target: number): number | null {
+  let best: number | null = null;
   let bestDistance = Infinity;
   for (let i = 0; i < coordinates.length; i++) {
     const distance = Math.abs(Number(coordinates[i]) - target);
@@ -2893,7 +2894,16 @@ function nearestIndex(coordinates: ArrayLike<number>, target: number): number | 
       best = i;
     }
   }
-  if (best < 0) return null;
+  return best;
+}
+
+/**
+ * Index of the coordinate nearest `target`, or null when `target` falls more
+ * than half a cell outside the axis (the click missed the grid).
+ */
+function nearestIndex(coordinates: ArrayLike<number>, target: number): number | null {
+  const best = closestIndex(coordinates, target);
+  if (best === null) return null;
   // Half a cell of tolerance past the edge, so a click on the outermost row
   // still reads it while a click well outside reports a miss.
   const span =
@@ -2901,7 +2911,8 @@ function nearestIndex(coordinates: ArrayLike<number>, target: number): number | 
       ? Math.abs(Number(coordinates[coordinates.length - 1]) - Number(coordinates[0])) /
         (coordinates.length - 1)
       : 0;
-  return bestDistance <= span / 2 + Number.EPSILON || span === 0 ? best : null;
+  const distance = Math.abs(Number(coordinates[best]) - target);
+  return distance <= span / 2 + Number.EPSILON || span === 0 ? best : null;
 }
 
 /** Index of the leading dimension named `axis`, or a thrown explanation. */
