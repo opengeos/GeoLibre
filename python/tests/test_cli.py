@@ -867,18 +867,19 @@ class TestCliConvert:
         )
         assert not output_path.exists()
 
-    def test_convert_rejects_long_whitespace_before_invalid_non_point_wkt_tag(
+    def test_convert_rejects_keyword_followed_by_long_whitespace_and_junk(
         self, tmp_path: Path
     ) -> None:
         wkt = "LINESTRING" + " " * 50000 + "x"
         csv_in = tmp_path / "invalid-shape.csv"
         csv_in.write_text(f'id,wkt\n1,"{wkt}"\n', encoding="utf-8")
 
-        with pytest.raises(
-            ValueError,
-            match="Unsupported or invalid WKT geometry at row 2",
-        ):
+        with pytest.raises(ValueError) as exc_info:
             convert_dataset(csv_in, tmp_path / "invalid-shape.geojson")
+
+        assert str(exc_info.value) == (
+            f"Unsupported or invalid WKT geometry at row 2 in invalid-shape.csv: {wkt!r}"
+        )
 
     @pytest.mark.parametrize(
         ("wkt", "reason"),

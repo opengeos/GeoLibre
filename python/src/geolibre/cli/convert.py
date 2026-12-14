@@ -132,6 +132,10 @@ def _parse_group_list(body: str) -> list[str] | None:
     return None
 
 
+def _has_parens(text: str) -> bool:
+    return "(" in text or ")" in text
+
+
 def _parse_wkt_geometry(wkt: str) -> dict[str, Any] | None:
     m = _POINT_WKT_RE.match(wkt)
     if m:
@@ -157,7 +161,7 @@ def _parse_wkt_geometry(wkt: str) -> dict[str, Any] | None:
             coords = _parse_coord_seq(inner)
         else:
             points = _parse_group_list(inner)
-            if points is None or any("(" in point or ")" in point for point in points):
+            if points is None or any(_has_parens(point) for point in points):
                 return None
             parsed_points = [_parse_coord_seq(point) for point in points]
             if any(len(point) != 1 for point in parsed_points):
@@ -166,14 +170,14 @@ def _parse_wkt_geometry(wkt: str) -> dict[str, Any] | None:
         return {"type": "MultiPoint", "coordinates": coords}
     if geometry_type == "MULTILINESTRING":
         lines = _parse_group_list(inner)
-        if lines is None or any("(" in line or ")" in line for line in lines):
+        if lines is None or any(_has_parens(line) for line in lines):
             return None
         return {
             "type": "MultiLineString",
             "coordinates": [_parse_coord_seq(line) for line in lines],
         }
     if geometry_type == "LINESTRING":
-        if "(" in inner or ")" in inner:
+        if _has_parens(inner):
             return None
         return {"type": "LineString", "coordinates": _parse_coord_seq(inner)}
     if geometry_type == "MULTIPOLYGON":
@@ -183,13 +187,13 @@ def _parse_wkt_geometry(wkt: str) -> dict[str, Any] | None:
         polys = []
         for polygon_group in polygon_groups:
             rings = _parse_group_list(polygon_group)
-            if rings is None or any("(" in ring or ")" in ring for ring in rings):
+            if rings is None or any(_has_parens(ring) for ring in rings):
                 return None
             polys.append([_parse_coord_seq(ring) for ring in rings])
         return {"type": "MultiPolygon", "coordinates": polys}
     if geometry_type == "POLYGON":
         ring_groups = _parse_group_list(inner)
-        if ring_groups is None or any("(" in ring or ")" in ring for ring in ring_groups):
+        if ring_groups is None or any(_has_parens(ring) for ring in ring_groups):
             return None
         rings = [_parse_coord_seq(ring) for ring in ring_groups]
         return {"type": "Polygon", "coordinates": rings}
