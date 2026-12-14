@@ -192,6 +192,122 @@ describe("openRemoteNetcdfFile startup", () => {
     });
   });
 
+  it("gives up on a file still opening when its signal aborts", async () => {
+    let worker: SilentWorker | undefined;
+    /** A worker that starts but never answers, as during a long download. */
+    class SilentWorker {
+      onmessage: ((event: { data: unknown }) => void) | null = null;
+      onerror: ((event: { message: string }) => void) | null = null;
+      terminated = false;
+      received: string[] = [];
+      constructor() {
+        worker = this;
+        setTimeout(() => this.onmessage?.({ data: { ready: true } }), 0);
+      }
+      postMessage(message: { type: string }): void {
+        this.received.push(message.type);
+      }
+      terminate(): void {
+        this.terminated = true;
+      }
+    }
+
+    await withWorkerStub(SilentWorker, async () => {
+      const controller = new AbortController();
+      const opening = openRemoteNetcdfFile("https://example.com/sst.nc", {
+        signal: controller.signal,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      assert.deepEqual(worker?.received, ["open"]);
+      controller.abort();
+      // The worker is what reads or downloads the file, so only ending it stops that.
+      assert.equal(worker?.terminated, true);
+      await assert.rejects(opening, /cancelled/);
+    });
+  });
+
+  it("gives up on a worker still starting when its signal aborts", async () => {
+    let worker: StartingWorker | undefined;
+    /** A worker that never reports ready. */
+    class StartingWorker {
+      onmessage: ((event: { data: unknown }) => void) | null = null;
+      onerror: ((event: { message: string }) => void) | null = null;
+      terminated = false;
+      constructor() {
+        worker = this;
+      }
+      postMessage(): void {}
+      terminate(): void {
+        this.terminated = true;
+      }
+    }
+
+    await withWorkerStub(StartingWorker, async (cleared) => {
+      const controller = new AbortController();
+      const opening = openRemoteNetcdfFile("https://example.com/sst.nc", {
+        signal: controller.signal,
+      });
+      controller.abort();
+      await assert.rejects(opening, /cancelled/);
+      assert.equal(worker?.terminated, true);
+      assert.equal(cleared.length, 1, "the readiness timer was left armed");
+
+      worker = undefined;
+      await assert.rejects(
+        openRemoteNetcdfFile("https://example.com/sst.nc", { signal: controller.signal }),
+      );
+      assert.equal(worker, undefined, "an aborted signal still started a worker");
+    });
+  });
+
+  it("leaves an open file alone when the signal that opened it aborts", async () => {
+    class AnsweringWorker {
+      onmessage: ((event: { data: unknown }) => void) | null = null;
+      onerror: ((event: { message: string }) => void) | null = null;
+      constructor() {
+        setTimeout(() => this.onmessage?.({ data: { ready: true } }), 0);
+      }
+      postMessage(message: { id: number }): void {
+        setTimeout(() => this.onmessage?.({ data: { id: message.id, ok: true, result: [] } }), 0);
+      }
+      terminate(): void {}
+    }
+
+    await withWorkerStub(AnsweringWorker, async () => {
+      const controller = new AbortController();
+      const file = await openRemoteNetcdfFile("https://example.com/sst.nc", {
+        signal: controller.signal,
+      });
+      controller.abort();
+      assert.deepEqual(await file.listAxes("sst"), []);
+      file.close();
+    });
+  });
+
+  it("keeps the URL's credentials out of the worker's error messages", async () => {
+    const url =
+      "https://reader:hunter2@example.com/sst.nc?v=2&X-Amz-Credential=AKIA1&X-Amz-Signature=5ig";
+    /** A worker that fails to open the file, naming the URL as the reader does. */
+    class RefusingWorker {
+      onmessage: ((event: { data: unknown }) => void) | null = null;
+      onerror: ((event: { message: string }) => void) | null = null;
+      constructor() {
+        setTimeout(() => this.onmessage?.({ data: { ready: true } }), 0);
+      }
+      postMessage(message: { id: number; url: string }): void {
+        const error = `The server answered 403 Forbidden for ${message.url}.`;
+        setTimeout(() => this.onmessage?.({ data: { id: message.id, ok: false, error } }), 0);
+      }
+      terminate(): void {}
+    }
+
+    await withWorkerStub(RefusingWorker, async () => {
+      await assert.rejects(openRemoteNetcdfFile(url), {
+        message: "The server answered 403 Forbidden for https://example.com/sst.nc?v=2.",
+      });
+    });
+  });
+
   it("fails a read that starts after the file is closed", async () => {
     /** A worker that answers `open` but never replies to anything after it. */
     class SilentWorker {

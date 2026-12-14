@@ -232,6 +232,10 @@ export function AddNetcdfDialog({
   // Holds the currently-open local file so it can be closed synchronously on
   // reset even if the latest setLocalFile has not flushed to state yet.
   const openFileRef = useRef<OpenDataset | null>(null);
+  // Gives up on a remote file that is still opening, so there is no file to
+  // close yet. Its worker would otherwise go on reading, or downloading a
+  // classic file whole, after the dialog closed or moved on to another source.
+  const pendingOpenRef = useRef<AbortController | null>(null);
   // A file handed to a layer for spectral profiles outlives this dialog, so
   // reset must not close it; the layer registry owns it from then on.
   const retainedFileRef = useRef<LocalNetcdfFile | RemoteNetcdfFile | null>(null);
@@ -272,6 +276,8 @@ export function AddNetcdfDialog({
   const useImagePath = dataset !== null && !rgbMode && (!hasTimeAxis || dataset.kind === "remote");
 
   const closeOpenFile = () => {
+    pendingOpenRef.current?.abort();
+    pendingOpenRef.current = null;
     const open = openFileRef.current;
     if (open && open.file !== retainedFileRef.current) open.file.close();
     openFileRef.current = null;
@@ -377,7 +383,11 @@ export function AddNetcdfDialog({
         closeOpenFile();
         setDataset(null);
         setStatus(t("addData.netcdf.readingRemote"));
-        const remote = await services.openRemoteNetcdfFile(target);
+        const pendingOpen = new AbortController();
+        pendingOpenRef.current = pendingOpen;
+        const remote = await services.openRemoteNetcdfFile(target, {
+          signal: pendingOpen.signal,
+        });
         if (gen !== opGen.current) {
           remote.close();
           return;

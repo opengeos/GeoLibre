@@ -70,6 +70,10 @@ interface Nc3Variable {
   attributes: Array<{ name: string; value: unknown }>;
   /** netcdfjs type tag: byte/char/short/int/float/double. */
   type: string;
+  /** Byte offset of the variable's values, or of its first record's. */
+  offset: number;
+  /** Whether the variable runs over the unlimited (record) dimension. */
+  record: boolean;
 }
 
 /** HDF5 datatype classes we can render (numeric grids only). */
@@ -892,10 +896,43 @@ class Netcdf3File implements LocalNetcdfFile {
   private fullVariable(v: Nc3Variable, info: (typeof NC3_DTYPES)[string]): TypedArrayLike {
     let cached = this.decoded.get(v.name);
     if (!cached) {
-      cached = info.make(this.reader.getDataVariable(v.name) as number[]);
+      cached = this.readValues(v, info);
       this.decoded.set(v.name, cached);
     }
     return cached;
+  }
+
+  /**
+   * Decode a whole variable into one flat array, in C order.
+   *
+   * Reading the variable by name does not do that. netcdfjs returns one over the
+   * unlimited dimension as an array per record, and it reads the bytes that pad
+   * byte or short data to a multiple of 4 as extra values. So this asks for
+   * exactly the values the shape calls for: a run per record, or a single run
+   * for a variable without records.
+   */
+  private readValues(v: Nc3Variable, info: (typeof NC3_DTYPES)[string]): TypedArrayLike {
+    const shape = this.shape(v);
+    const runs = v.record ? shape[0] : 1;
+    const runLength = shape.slice(v.record ? 1 : 0).reduce((count, size) => count * size, 1);
+    const values = makeLike(info.make([]), runs * runLength);
+    const size = runLength * values.BYTES_PER_ELEMENT;
+    // A record holds one padded run of every variable over the dimension, and
+    // netcdfjs adds those up as the step to the next. But the format leaves the
+    // padding out when there is only one such variable.
+    const alone = this.variables().filter((other) => other.record).length === 1;
+    const step = alone ? size : (this.reader.recordDimension.recordStep ?? size);
+    for (let run = 0; run < runs; run++) {
+      const read = this.reader.getDataVariable({
+        ...v,
+        attributes: [],
+        record: false,
+        size,
+        offset: v.offset + run * step,
+      });
+      values.set(read as number[], run * runLength);
+    }
+    return values;
   }
 
   static async open(buffer: ArrayBuffer): Promise<Netcdf3File> {
@@ -1170,7 +1207,7 @@ class Netcdf3File implements LocalNetcdfFile {
     if (shape.length !== 1 || shape[0] !== size) return null;
     const info = NC3_DTYPES[v.type];
     if (!info) return null;
-    const raw = info.make(this.reader.getDataVariable(v.name) as number[]);
+    const raw = this.readValues(v, info);
     const scale = nc3NumericAttr(v, "scale_factor");
     const offset = nc3NumericAttr(v, "add_offset");
     const scaled =
@@ -1200,7 +1237,7 @@ class Netcdf3File implements LocalNetcdfFile {
       ) {
         continue;
       }
-      const raw = info.make(this.reader.getDataVariable(v.name) as number[]);
+      const raw = this.readValues(v, info);
       const accepted = acceptCoordinate(
         raw,
         info.dtype,
@@ -1467,8 +1504,10 @@ async function readBodyStart(
  * `maxBytes`.
  *
  * `Content-Length`, which is readable cross-origin, refuses a declared oversize
- * before anything more streams. Counting the bytes as they arrive catches a body
- * that declares no length or understates it, as a compressed one does.
+ * before anything more streams. It also sizes the buffer, so the bytes are
+ * written straight into it and the file is never held twice. A body that declares
+ * no length or understates it, as a compressed one does, is counted as it arrives
+ * and joined at the end instead.
  *
  * @param url The file's URL, for the messages.
  * @param response The response the body belongs to.
@@ -1485,18 +1524,28 @@ async function downloadClassic(
   start: BodyStart,
   maxBytes: number,
 ): Promise<ArrayBuffer> {
-  const declaredTooLarge = Number(response.headers.get("content-length")) > maxBytes;
-  const chunks = [...start.chunks];
-  let length = start.length;
+  const declared = Number(response.headers.get("content-length"));
+  const declaredTooLarge = declared > maxBytes;
+  const bytes = new Uint8Array(declared > 0 && !declaredTooLarge ? declared : 0);
+  // The chunks that did not fit in `bytes`, and how much of it the others fill.
+  const excess: Uint8Array[] = [];
+  let filled = 0;
+  let length = 0;
+  const keep = (chunk: Uint8Array) => {
+    length += chunk.byteLength;
+    if (excess.length === 0 && length <= bytes.length) {
+      bytes.set(chunk, filled);
+      filled = length;
+    } else {
+      excess.push(chunk);
+    }
+  };
+  start.chunks.forEach(keep);
   let done = start.done;
   while (!declaredTooLarge && !done && length <= maxBytes) {
     const chunk = await readBodyChunk(url, reader);
-    if (chunk) {
-      chunks.push(chunk);
-      length += chunk.byteLength;
-    } else {
-      done = true;
-    }
+    if (chunk) keep(chunk);
+    else done = true;
   }
   if (declaredTooLarge || length > maxBytes) {
     cancelBody(reader);
@@ -1506,13 +1555,14 @@ async function downloadClassic(
       { url, limit: `${Math.round(maxBytes / (1024 * 1024))} MB` },
     );
   }
-  const bytes = new Uint8Array(length);
+  if (length === bytes.length) return bytes.buffer;
+  const joined = new Uint8Array(length);
   let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
+  for (const part of [bytes.subarray(0, filled), ...excess]) {
+    joined.set(part, offset);
+    offset += part.byteLength;
   }
-  return bytes.buffer;
+  return joined.buffer;
 }
 
 /**

@@ -287,6 +287,68 @@ describe("openLocalNetcdf (NetCDF-3)", () => {
   });
 });
 
+// Both fixtures come from the netCDF C library (`ncgen -k classic`), so how their
+// records are laid out is its reading of the format rather than ours. Both hold
+// `short temp(time, lat, lon)` = 100 * step + 1..9 on a 3x3 grid, an odd number
+// of shorts, with `time` unlimited. `sample-nc3-record.nc` has two more variables
+// over time, `short time(time)` and `byte flag(time, lat, lon)`, so its records
+// are padded; in `sample-nc3-lone-record.nc` temp is the only one, so they aren't.
+describe("openLocalNetcdf (NetCDF-3 with an unlimited dimension)", () => {
+  /** The 3x3 plane holding 1..9 above `base`. */
+  const plane = (base: number) => Array.from({ length: 9 }, (_, i) => base + i + 1);
+
+  it("reads every record of each variable", async () => {
+    const file = await openLocalNetcdf(fixture("sample-nc3-record.nc"));
+    try {
+      for (const time of [0, 1, 2]) {
+        const temp = file.readGrid("temp", { time });
+        assert.deepEqual(Array.from(temp.values), plane(100 * time), `temp at ${time}`);
+        const flag = file.readGrid("flag", { time });
+        assert.deepEqual(Array.from(flag.values), plane(10 * time), `flag at ${time}`);
+      }
+      assert.deepEqual(
+        file.readProfile("temp", { axis: "time", row: 1, column: 2 }).values,
+        [6, 106, 206],
+      );
+    } finally {
+      file.close();
+    }
+  });
+
+  it("reads the unlimited dimension's own coordinate values", async () => {
+    const file = await openLocalNetcdf(fixture("sample-nc3-record.nc"));
+    try {
+      assert.deepEqual(file.listAxes("temp"), [{ name: "time", size: 3, values: [5, 6, 7] }]);
+    } finally {
+      file.close();
+    }
+  });
+
+  it("reads unpadded records when one variable has all of them", async () => {
+    const file = await openLocalNetcdf(fixture("sample-nc3-lone-record.nc"));
+    try {
+      for (const time of [0, 1]) {
+        const temp = file.readGrid("temp", { time });
+        assert.deepEqual(Array.from(temp.values), plane(100 * time), `temp at ${time}`);
+      }
+    } finally {
+      file.close();
+    }
+  });
+
+  it("leaves the padding out of a variable with an odd number of shorts", async () => {
+    // `short lat(lat)` is three values and two bytes of padding. Read as a fourth
+    // value, they made it too long for its dimension, so the grid was refused as
+    // having no latitude.
+    const file = await openLocalNetcdf(fixture("sample-nc3-lone-record.nc"));
+    try {
+      assert.deepEqual(Array.from(file.readGrid("temp").lat), [37, 38, 39]);
+    } finally {
+      file.close();
+    }
+  });
+});
+
 describe("gridBounds", () => {
   it("expands cell centres by half a cell on every side", () => {
     // 3 columns spaced 1 degree apart -> half a cell is 0.5 degrees.
@@ -1173,6 +1235,25 @@ describe("probeRemoteNetcdf", () => {
           assert.equal(sent.length, 1);
         },
       );
+    });
+
+    it("keeps every byte whether or not the declared length is the body's", async () => {
+      // A compressed body declares its compressed length, which is usually short
+      // of what arrives, and the second read here straddles one such length.
+      for (const declared of [CLASSIC.length, 100, CLASSIC.length + 100]) {
+        const body = chunked([CLASSIC.slice(0, 60), CLASSIC.slice(60, 150), CLASSIC.slice(150)]);
+        await withFetch(
+          [
+            reply(206, CLASSIC.slice(0, 4)),
+            reply(200, body, { "content-length": String(declared) }),
+          ],
+          async () => {
+            const probe = await probeRemoteNetcdf(NC_URL);
+            assert.ok(probe.format === "netcdf3", `read as ${probe.format}`);
+            assert.deepEqual(new Uint8Array(probe.buffer), CLASSIC, `declared ${declared}`);
+          },
+        );
+      }
     });
 
     it("refuses a CDF-5 file before downloading it", async () => {
