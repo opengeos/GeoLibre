@@ -890,7 +890,14 @@ class Netcdf3File implements LocalNetcdfFile {
    */
   private readonly decoded = new Map<string, TypedArrayLike>();
 
-  private constructor(private readonly reader: NetCDFReader) {}
+  /**
+   * @param reader The parsed file.
+   * @param bytes The file's bytes, which `reader` reads from too.
+   */
+  private constructor(
+    private readonly reader: NetCDFReader,
+    private readonly bytes: Uint8Array,
+  ) {}
 
   /** The whole variable as a typed array, decoded at most once. */
   private fullVariable(v: Nc3Variable, info: (typeof NC3_DTYPES)[string]): TypedArrayLike {
@@ -924,6 +931,14 @@ class Netcdf3File implements LocalNetcdfFile {
     const step = sharers > 1 ? this.reader.recordDimension.recordStep : size;
     if (step === undefined) throw new Error("netcdfjs did not report the size of a record.");
     for (let run = 0; run < runs; run++) {
+      if (v.type === "byte") {
+        // netcdfjs wraps every byte in an array of its own, so a large byte grid
+        // would cost a JavaScript array per value. Bytes need no decoding: copy
+        // the run straight out of the file.
+        const start = this.bytes.byteOffset + v.offset + run * step;
+        values.set(new Int8Array(this.bytes.buffer, start, runLength), run * runLength);
+        continue;
+      }
       const read = this.reader.getDataVariable({
         ...v,
         attributes: [],
@@ -939,7 +954,8 @@ class Netcdf3File implements LocalNetcdfFile {
   static async open(buffer: ArrayBuffer): Promise<Netcdf3File> {
     const { NetCDFReader } = await import("netcdfjs");
     try {
-      return new Netcdf3File(new NetCDFReader(new Uint8Array(buffer)));
+      const bytes = new Uint8Array(buffer);
+      return new Netcdf3File(new NetCDFReader(bytes), bytes);
     } catch (err) {
       throw new Error(
         `Could not read the file as NetCDF-3. (${
