@@ -1295,6 +1295,25 @@ describe("probeRemoteNetcdf", () => {
       ]);
     });
 
+    it("reports no size for a compressed body, whose declared length is the encoded one", async () => {
+      const seen: Array<[number, number | null]> = [];
+      const body = chunked([CLASSIC.slice(0, 4), CLASSIC.slice(4)]);
+      await withFetch(
+        [
+          reply(200, body, {
+            "content-length": String(CLASSIC.length),
+            "content-encoding": "gzip",
+          }),
+        ],
+        async () => {
+          await probeRemoteNetcdf(NC_URL, undefined, (received, total) =>
+            seen.push([received, total]),
+          );
+        },
+      );
+      assert.deepEqual(seen, [[CLASSIC.length, null]]);
+    });
+
     it("reports no size when the body runs past the declared length", async () => {
       const seen: Array<[number, number | null]> = [];
       const body = chunked([CLASSIC.slice(0, 60), CLASSIC.slice(60)]);

@@ -409,6 +409,7 @@ export function AddNetcdfDialog({
             minimumFractionDigits: 1,
             maximumFractionDigits: 1,
           });
+          // Decimal megabytes, as file managers and servers report sizes.
           const inMegabytes = (bytes: number) => megabytes.format(bytes / 1_000_000);
           remote = await services.openRemoteNetcdfFile(target, {
             signal: pendingOpen.signal,

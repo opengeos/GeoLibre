@@ -124,6 +124,9 @@ export function arcgisMapServerImageryProvider(
 /** The WGS84 semi-major axis, in meters, that Web Mercator projects onto. */
 const WEB_MERCATOR_RADIUS = 6378137;
 
+/** The farthest latitude Web Mercator reaches; a pole itself projects to infinity. */
+const WEB_MERCATOR_MAX_LATITUDE = 85.0511287798066;
+
 /**
  * A georeferenced image as one tile stretched over its bounds.
  *
@@ -161,11 +164,14 @@ export function singleImageImageryProvider(
     west < east &&
     south < north
   ) {
-    const toMeters = (lon: number, lat: number) =>
-      new Cesium.Cartesian2(
+    // Clamped, so a hand-edited corner at a pole cannot make an infinite rectangle.
+    const toMeters = (lon: number, lat: number) => {
+      const clamped = Math.max(-WEB_MERCATOR_MAX_LATITUDE, Math.min(WEB_MERCATOR_MAX_LATITUDE, lat));
+      return new Cesium.Cartesian2(
         (WEB_MERCATOR_RADIUS * lon * Math.PI) / 180,
-        WEB_MERCATOR_RADIUS * Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360)),
+        WEB_MERCATOR_RADIUS * Math.log(Math.tan(Math.PI / 4 + (clamped * Math.PI) / 360)),
       );
+    };
     return Promise.resolve(
       new Cesium.UrlTemplateImageryProvider({
         url: resource,
