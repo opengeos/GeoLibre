@@ -1162,6 +1162,7 @@ pub(crate) async fn unrevoke_persisted_scope_path(
 /// widening Tauri's filesystem or asset scopes, verify enclosing/matching
 /// revocations (prompting native confirmation first if previously revoked),
 /// and ONLY THEN grant recursive filesystem and asset scope access.
+#[cfg(desktop)]
 #[tauri::command]
 pub(crate) async fn pick_and_authorize_folder(
     app: tauri::AppHandle,
@@ -1256,6 +1257,18 @@ pub(crate) async fn pick_and_authorize_folder(
     })
     .await
     .map_err(|error| format!("Could not pick and authorize folder: {error}"))?
+}
+
+/// Mobile stand-in for [`pick_and_authorize_folder`]: the dialog plugin has no
+/// folder picker on iOS or Android, so there is no folder to authorize.
+#[cfg(mobile)]
+#[tauri::command]
+pub(crate) async fn pick_and_authorize_folder(
+    _app: tauri::AppHandle,
+    _default_path: Option<String>,
+    _title: Option<String>,
+) -> Result<PickAuthorizeFolderResult, String> {
+    Err("Picking a folder is not supported on mobile.".to_string())
 }
 
 /// Pick images without adding them to Tauri's filesystem or asset scopes. The
