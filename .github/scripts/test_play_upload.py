@@ -332,5 +332,43 @@ class UploadTest(unittest.TestCase):
         self.assertIn("draft", out.getvalue())
 
 
+    def test_http_request_retries_idempotent_calls_but_not_post(self):
+        import email.message
+        import urllib.error
+        from unittest import mock
+
+        class FakeResponse:
+            def read(self) -> bytes:
+                return b'{"ok":1}'
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_exc):
+                return False
+
+        def unavailable():
+            return urllib.error.HTTPError(
+                "https://example.com", 503, "Unavailable", email.message.Message(), io.BytesIO(b"")
+            )
+
+        slept = []
+        with (
+            mock.patch("urllib.request.urlopen", side_effect=[unavailable(), FakeResponse()]),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            result = play_upload.http_request(
+                "PUT", "https://example.com/track", {}, b"{}", sleep=slept.append
+            )
+        self.assertEqual(result, {"ok": 1})
+        self.assertEqual(slept, [2.0])
+
+        with mock.patch("urllib.request.urlopen", side_effect=[unavailable(), FakeResponse()]):
+            with self.assertRaisesRegex(RuntimeError, "HTTP 503"):
+                play_upload.http_request(
+                    "POST", "https://example.com/edits", {}, b"{}", sleep=slept.append
+                )
+        self.assertEqual(slept, [2.0])
+
 if __name__ == "__main__":
     unittest.main()

@@ -653,6 +653,38 @@ class SubmitFlowTest(unittest.TestCase):
         self.assertEqual(res, {"ok": 1})
         self.assertEqual(sent, ["Bearer T1", "Bearer T2"])
 
+    def test_reuses_whichever_open_submission_already_holds_this_version(self):
+        calls = []
+
+        def request(method, url, headers, body):
+            calls.append((method, url.replace(appstore_submit.API, "")))
+            if "/reviewSubmissions?" in url:
+                return {"data": [{"id": "SUB_EMPTY"}, {"id": "SUB_MINE"}]}
+            if "/reviewSubmissions/SUB_EMPTY/items" in url:
+                return {"data": []}
+            if "/reviewSubmissions/SUB_MINE/items" in url:
+                return {
+                    "data": [
+                        {
+                            "id": "ITEM1",
+                            "relationships": {
+                                "appStoreVersion": {
+                                    "data": {"type": "appStoreVersions", "id": "V_MINE"}
+                                }
+                            },
+                        }
+                    ]
+                }
+            if method == "PATCH" and url.endswith("/reviewSubmissions/SUB_MINE"):
+                return {}
+            raise AssertionError(f"unexpected call: {method} {url}")
+
+        submission = appstore_submit.submit_version_for_review(
+            "6796039674", "IOS", "V_MINE", lambda: "JWT", request
+        )
+        self.assertEqual(submission, "SUB_MINE")
+        self.assertFalse(any(method == "POST" for method, _ in calls))
+
     def test_format_whats_new_truncates_at_limit(self):
         text = appstore_submit.format_whats_new("feature " * 1000)
         self.assertLessEqual(len(text), appstore_submit.WHATS_NEW_LIMIT)

@@ -37,6 +37,10 @@ API = "https://androidpublisher.googleapis.com/androidpublisher/v3/applications"
 UPLOAD_API = "https://androidpublisher.googleapis.com/upload/androidpublisher/v3/applications"
 # Release notes Play takes, per language.
 NOTES_LIMIT = 500
+# Retries for the calls that are safe to repeat.
+MAX_HTTP_ATTEMPTS = 4
+IDEMPOTENT_METHODS = frozenset({"GET", "PUT", "DELETE"})
+RETRYABLE_HTTP_CODES = frozenset({429, 500, 502, 503, 504})
 
 # (method, url, headers, body) -> parsed JSON response.
 Request = Callable[[str, str, dict, bytes | None], dict]
@@ -84,24 +88,51 @@ def openssl_sign(data: bytes, private_key_pem: str) -> bytes:
     return signed.stdout
 
 
-def http_request(method: str, url: str, headers: dict, body: bytes | None) -> dict:
-    """Sends one HTTPS request and returns its JSON response."""
-    request = urllib.request.Request(url, data=body, headers=headers, method=method)
-    try:
-        with urllib.request.urlopen(request, timeout=600) as response:
-            text = response.read().decode()
-    except urllib.error.HTTPError as error:
-        detail = error.read().decode(errors="replace")
-        raise RuntimeError(f"{method} {url.split('?')[0]}: HTTP {error.code}: {detail}") from None
-    if not text.strip():
-        return {}
-    try:
-        return json.loads(text)
-    except json.JSONDecodeError as error:
-        snippet = text.strip()[:200]
-        raise RuntimeError(
-            f"{method} {url.split('?')[0]}: invalid JSON response ({error}): {snippet}"
-        ) from None
+def http_request(
+    method: str,
+    url: str,
+    headers: dict,
+    body: bytes | None,
+    sleep: Callable[[float], None] = time.sleep,
+) -> dict:
+    """Sends one HTTPS request and returns its JSON response.
+
+    GET, PUT and DELETE are retried with backoff on HTTP 429/5xx and network errors; a POST
+    (a new edit, the bundle upload, the commit) is sent once, since repeating it isn't safe.
+    """
+    clean_url = url.split("?")[0]
+    attempts = MAX_HTTP_ATTEMPTS if method in IDEMPOTENT_METHODS else 1
+    for attempt in range(1, attempts + 1):
+        request = urllib.request.Request(url, data=body, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(request, timeout=600) as response:
+                text = response.read().decode()
+        except urllib.error.HTTPError as error:
+            detail = error.read().decode(errors="replace")
+            if error.code in RETRYABLE_HTTP_CODES and attempt < attempts:
+                print(
+                    f"play_upload: {method} {clean_url} returned HTTP {error.code}; retrying",
+                    file=sys.stderr,
+                )
+                sleep(float(2**attempt))
+                continue
+            raise RuntimeError(f"{method} {clean_url}: HTTP {error.code}: {detail}") from None
+        except (urllib.error.URLError, TimeoutError) as error:
+            if attempt < attempts:
+                print(f"play_upload: {method} {clean_url} failed ({error}); retrying", file=sys.stderr)
+                sleep(float(2**attempt))
+                continue
+            raise
+        if not text.strip():
+            return {}
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError as error:
+            snippet = text.strip()[:200]
+            raise RuntimeError(
+                f"{method} {clean_url}: invalid JSON response ({error}): {snippet}"
+            ) from None
+    raise RuntimeError(f"{method} {clean_url}: exhausted retries")
 
 
 def release_notes(text: str) -> str:

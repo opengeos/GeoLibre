@@ -566,25 +566,37 @@ def submit_version_for_review(
 
     already_linked = False
     if existing:
-        submission_id = existing[0]["id"]
-        items = _api_call(
-            "GET",
-            f"/reviewSubmissions/{urllib.parse.quote(submission_id)}"
-            "/items?limit=50&include=appStoreVersion",
-            token_provider,
-            request,
-        ).get("data", [])
-        for item in items:
-            rel = item.get("relationships", {}).get("appStoreVersion", {}).get("data") or {}
-            linked = rel.get("id")
-            if linked == version_id:
-                already_linked = True
-            elif linked:
-                # Submitting would also send a version this run did not prepare.
-                raise RuntimeError(
-                    f"{platform} review submission {submission_id} already holds another "
-                    f"App Store version ({linked}); resolve it in App Store Connect first"
+        # Read every open submission first: prefer the one already holding this version,
+        # so a retry never adds it to a second submission.
+        linked_ids: dict[str, list[str]] = {}
+        for submission in existing:
+            items = _api_call(
+                "GET",
+                f"/reviewSubmissions/{urllib.parse.quote(submission['id'])}"
+                "/items?limit=50&include=appStoreVersion",
+                token_provider,
+                request,
+            ).get("data", [])
+            linked_ids[submission["id"]] = [
+                linked
+                for item in items
+                if (
+                    linked := (
+                        item.get("relationships", {}).get("appStoreVersion", {}).get("data") or {}
+                    ).get("id")
                 )
+            ]
+        submission_id = next(
+            (sid for sid, ids in linked_ids.items() if version_id in ids), existing[0]["id"]
+        )
+        already_linked = version_id in linked_ids[submission_id]
+        others = [linked for linked in linked_ids[submission_id] if linked != version_id]
+        if others:
+            # Submitting would also send a version this run did not prepare.
+            raise RuntimeError(
+                f"{platform} review submission {submission_id} already holds another "
+                f"App Store version ({others[0]}); resolve it in App Store Connect first"
+            )
     else:
         created = _api_call(
             "POST",
