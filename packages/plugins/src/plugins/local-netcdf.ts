@@ -1571,8 +1571,8 @@ async function downloadClassic(
     cancelBody(reader);
     throw new LocalizedError(
       "addData.netcdf.errors.classicTooLarge",
-      "{{url}} is a classic NetCDF-3 file larger than {{limit}}, and a classic file has to be downloaded whole to be read. A NetCDF-4 file is read by range request instead, so convert it, for example with nccopy -k nc4.",
-      { url, limit: `${Math.round(maxBytes / (1024 * 1024))} MB` },
+      "{{url}} is a classic NetCDF-3 file larger than {{limit}} MB, and a classic file has to be downloaded whole to be read from a URL. Download it and open it with Local file (NetCDF / HDF5), or convert it to NetCDF-4, which is read by range request, for example with nccopy -k nc4.",
+      { url, limit: Math.round(maxBytes / (1024 * 1024)) },
     );
   }
   if (length === bytes.length) return bytes.buffer;
