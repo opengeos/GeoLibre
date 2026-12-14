@@ -788,6 +788,29 @@ describe("composeColormappedImage", () => {
     assert.deepEqual(reds(compose(2)), [0xcc, 0x33]);
   });
 
+  it("keeps a thin row cut off at the map's edge on a map in another CRS", () => {
+    // The 80 degree row spans 70 to 90 once the extent clips it at the pole. Sized
+    // by whole rows alone, three output rows land in the 60, 60 and -60 degree rows
+    // and the 80 degree row never draws.
+    for (const south of [true, false]) {
+      const lat = south ? [-60, 60, 80] : [80, 60, -60];
+      const value = (latitude: number) => (latitude === 80 ? 2 : latitude === 60 ? 1 : 0);
+      const image = composeColormappedImage({
+        ny: 3,
+        nx: 2,
+        values: Float32Array.from(lat.flatMap((latitude) => [value(latitude), value(latitude)])),
+        lat: new Float64Array(lat),
+        lon: new Float64Array([-90, 90]),
+        colors: ["#000000", "#808080", "#ffffff"],
+        clim: [0, 2],
+        mercatorRows: false,
+      });
+      const reds = Array.from({ length: image.height }, (_, row) => image.pixels[row * 2 * 4]);
+      assert.equal(reds[0], 0xff, `rows drew ${reds}`);
+      assert.ok(reds.includes(0x80) && reds.includes(0), `rows drew ${reds}`);
+    }
+  });
+
   for (const [map, mercatorRows] of [
     ["the default map", undefined],
     ["a map in another CRS", false],

@@ -2721,12 +2721,24 @@ function imageLayout(input: {
   // one for every grid row in view: a row centred on a pole is half cut off.
   let thinnest = extent;
   let inView = 0;
+  // Every row that must get a pixel, north to south: one wholly in view, or one
+  // cut off at the edge with its centre still in view. `thinnestShown` measures a
+  // cut-off row by its visible part, for when rounding alone would lose it.
+  const shown = new Uint8Array(ny);
+  let thinnestShown = extent;
   for (let row = 0; row < ny; row++) {
     const centre = Number(input.lat[row]);
     if (centre <= top && centre >= bottom) inView++;
-    if (edges[row] <= top && edges[row + 1] >= bottom) {
-      thinnest = Math.min(thinnest, toY(edges[row]) - toY(edges[row + 1]));
-    }
+    const north = edges[row];
+    const south = edges[row + 1];
+    const whole = north <= top && south >= bottom;
+    if (whole) thinnest = Math.min(thinnest, toY(north) - toY(south));
+    // `edges` runs north to south, `input.lat` in file order.
+    const own = Number(input.lat[latDescending ? row : ny - 1 - row]);
+    if (!whole && !(own <= top && own >= bottom)) continue;
+    shown[row] = 1;
+    const visible = toY(Math.min(north, top)) - toY(Math.max(south, bottom));
+    if (visible > 0) thinnestShown = Math.min(thinnestShown, visible);
   }
   const maxSize = input.maxSize ?? DEFAULT_MAX_IMAGE_SIZE;
   const needed = thinnest > 0 ? Math.max(extent / thinnest, inView) / step : 1;
@@ -2742,9 +2754,12 @@ function imageLayout(input: {
     }
     return rows;
   };
-  /** Whether two neighbouring output rows jump over a source row. */
-  const skipsARow = (rows: Int32Array): boolean =>
-    rows.some((source, row) => row > 0 && source > rows[row - 1] + 1);
+  /** Whether a shown source row has no output row centred in it. */
+  const skipsARow = (rows: Int32Array): boolean => {
+    const hit = new Uint8Array(ny);
+    for (const source of rows) hit[source] = 1;
+    return shown.some((isShown, row) => isShown === 1 && hit[row] === 0);
+  };
 
   // Rounded, so a grid Mercator barely stretches keeps one output row per grid
   // row. That can skip a row, though: the rounded-up count is the one that
@@ -2756,6 +2771,15 @@ function imageLayout(input: {
   if (step === 1 && roundedUp > height && skipsARow(rowFromNorth)) {
     height = roundedUp;
     rowFromNorth = mapRows(height);
+  }
+  // A thin row cut off at the map's edge can still miss every pixel centre:
+  // size by its visible part then, so it is not drawn over by its neighbour.
+  if (step === 1 && thinnestShown > 0 && skipsARow(rowFromNorth)) {
+    const byShown = Math.min(Math.ceil(extent / thinnestShown - 1e-9), maxSize);
+    if (byShown > height) {
+      height = byShown;
+      rowFromNorth = mapRows(height);
+    }
   }
 
   return {
