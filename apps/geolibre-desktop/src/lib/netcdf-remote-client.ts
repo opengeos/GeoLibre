@@ -1,3 +1,4 @@
+import { redactUrlCredentials } from "@geolibre/core";
 import type {
   LocalNetcdfAxis,
   LocalNetcdfGrid,
@@ -5,14 +6,16 @@ import type {
   LocalNetcdfVariable,
   LocalNetcdfWindow,
 } from "@geolibre/plugins";
+import { LocalizedError } from "@geolibre/plugins/localized-error";
 import type { NetcdfWorkerResponse } from "../workers/netcdf-remote.worker";
 import { h5wasmChunkUrl } from "./h5wasm-chunk-url";
 
 /**
- * A remote NetCDF/HDF file read over HTTP by range request, through a worker.
+ * A remote NetCDF/HDF file read over HTTP through a worker: by range request,
+ * or, for a classic NetCDF-3 file, downloaded whole.
  *
  * The same operations as the local reader, but asynchronous: every call is a
- * round trip to the worker that owns the mount. Reads are latency-bound (see
+ * round trip to the worker that holds the file. Reads are latency-bound (see
  * `openRemoteNetcdf`), so callers should show progress rather than assume these
  * return promptly.
  */
@@ -35,6 +38,9 @@ export interface RemoteNetcdfFile {
   /** Terminate the worker, releasing the mount. */
   close(): void;
 }
+
+/** A reply to a request that failed. */
+type FailedReply = Extract<NetcdfWorkerResponse, { ok: false }>;
 
 /**
  * How long to wait for the worker to report that its module evaluated. Only a
@@ -69,13 +75,20 @@ export function isNetcdfFileUrl(url: string): boolean {
 }
 
 /**
- * Open a remote NetCDF/HDF file for range-request reading.
+ * Open a remote NetCDF/HDF file in a worker.
  *
- * @param url - The file's URL. Its server must allow cross-origin range requests.
+ * @param url - The file's URL. Its server must allow cross-origin requests, and
+ *   range requests too unless the file is classic NetCDF-3.
+ * @param options.signal - Aborting it gives up on a file that is still opening,
+ *   and stops its reads or download. It does nothing to an open file.
  * @returns The open file; call {@link RemoteNetcdfFile.close} to release it.
- * @throws If the worker cannot open the URL as HDF5.
+ * @throws If the worker cannot open the URL as NetCDF/HDF, or `signal` aborts.
  */
-export async function openRemoteNetcdfFile(url: string): Promise<RemoteNetcdfFile> {
+export async function openRemoteNetcdfFile(
+  url: string,
+  { signal }: { signal?: AbortSignal } = {},
+): Promise<RemoteNetcdfFile> {
+  signal?.throwIfAborted();
   const worker = new Worker(new URL("../workers/netcdf-remote.worker.ts", import.meta.url), {
     type: "module",
   });
@@ -124,6 +137,25 @@ export async function openRemoteNetcdfFile(url: string): Promise<RemoteNetcdfFil
     failStartup = null;
   };
 
+  // Most of the reader's messages name the file's URL, which may carry a password
+  // or a signature. The redactor takes a full stop after a URL for part of it, so
+  // this swaps the file's own URL out whole first.
+  const shownUrl = redactUrlCredentials(url);
+  const withoutCredentials = (message: string): string =>
+    redactUrlCredentials(message.split(url).join(shownUrl));
+  /** The error a failed reply describes, in the app's language if the catalog has it. */
+  const replyError = ({ error, localized }: FailedReply): Error => {
+    const message = withoutCredentials(error);
+    if (!localized) return new Error(message);
+    const params = Object.entries(localized.params ?? {}).map(([name, value]) => [
+      name,
+      typeof value === "string" ? withoutCredentials(value) : value,
+    ]);
+    // Rebuilt from the template rather than `message`, which already has the URL
+    // filled in: read as a template again, any `{{...}}` in the URL would vanish.
+    return new LocalizedError(localized.key, localized.englishTemplate, Object.fromEntries(params));
+  };
+
   worker.onmessage = (event: MessageEvent<NetcdfWorkerResponse>) => {
     if ("ready" in event.data) {
       settleReady();
@@ -133,7 +165,7 @@ export async function openRemoteNetcdfFile(url: string): Promise<RemoteNetcdfFil
     if (!entry) return;
     pending.delete(event.data.id);
     if (event.data.ok) entry.resolve(event.data.result as never);
-    else entry.reject(new Error(event.data.error));
+    else entry.reject(replyError(event.data));
   };
   /** Fail everything outstanding, refuse everything later, and let the worker go. */
   const shutDown = (error: Error): void => {
@@ -165,6 +197,15 @@ export async function openRemoteNetcdfFile(url: string): Promise<RemoteNetcdfFil
       worker.postMessage({ ...message, id });
     });
   };
+
+  // Terminating the worker is what stops a read or download it is in the middle
+  // of: a synchronous range request leaves it no chance to handle a message.
+  const cancel = (): void => {
+    const error = new Error("Opening the NetCDF file was cancelled.");
+    settleReady(error);
+    shutDown(error);
+  };
+  signal?.addEventListener("abort", cancel, { once: true });
 
   try {
     await ready;
@@ -198,5 +239,7 @@ export async function openRemoteNetcdfFile(url: string): Promise<RemoteNetcdfFil
   } catch (error) {
     worker.terminate();
     throw error;
+  } finally {
+    signal?.removeEventListener("abort", cancel);
   }
 }

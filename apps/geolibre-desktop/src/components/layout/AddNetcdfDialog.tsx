@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { addCloudNetcdfLayer } from "@geolibre/plugins/component-helpers";
 import {
@@ -174,8 +174,10 @@ interface AddNetcdfDialogProps {
  * Dialog for adding a NetCDF/HDF5 layer, from any of three sources:
  *
  * - a local HDF5/NetCDF-4 or NetCDF-3 file, decoded in-browser;
- * - a direct NetCDF/HDF **URL**, read in place by HTTP range request in a
- *   worker, so a cube far larger than the slice wanted is not downloaded whole;
+ * - a direct NetCDF/HDF **URL**, read in a worker: in place by HTTP range
+ *   request, so a cube far larger than the slice wanted is not downloaded
+ *   whole, or downloaded whole for a classic NetCDF-3 file, which has no
+ *   partial reader;
  * - a kerchunk reference URL, streamed by the shared Zarr control.
  *
  * The first two share one code path once opened (see {@link OpenDataset}): the
@@ -230,6 +232,10 @@ export function AddNetcdfDialog({
   // Holds the currently-open local file so it can be closed synchronously on
   // reset even if the latest setLocalFile has not flushed to state yet.
   const openFileRef = useRef<OpenDataset | null>(null);
+  // Gives up on a remote file that is still opening, so there is no file to
+  // close yet. Its worker would otherwise go on reading, or downloading a
+  // classic file whole, after the dialog closed or moved on to another source.
+  const pendingOpenRef = useRef<AbortController | null>(null);
   // A file handed to a layer for spectral profiles outlives this dialog, so
   // reset must not close it; the layer registry owns it from then on.
   const retainedFileRef = useRef<LocalNetcdfFile | RemoteNetcdfFile | null>(null);
@@ -270,10 +276,28 @@ export function AddNetcdfDialog({
   const useImagePath = dataset !== null && !rgbMode && (!hasTimeAxis || dataset.kind === "remote");
 
   const closeOpenFile = () => {
+    pendingOpenRef.current?.abort();
+    pendingOpenRef.current = null;
     const open = openFileRef.current;
     if (open && open.file !== retainedFileRef.current) open.file.close();
     openFileRef.current = null;
   };
+
+  // The dialog can unmount without a reset (a layout switch across the mobile
+  // breakpoint remounts it), so give up on a pending open and release the open
+  // file then too, and stop any in-flight handler from writing back. Reads only
+  // refs, so the cleanup from the first render stays correct.
+  useEffect(
+    () => () => {
+      opGen.current += 1;
+      pendingOpenRef.current?.abort();
+      pendingOpenRef.current = null;
+      const open = openFileRef.current;
+      if (open && open.file !== retainedFileRef.current) open.file.close();
+      openFileRef.current = null;
+    },
+    [],
+  );
 
   const reset = () => {
     opGen.current += 1;
@@ -375,7 +399,17 @@ export function AddNetcdfDialog({
         closeOpenFile();
         setDataset(null);
         setStatus(t("addData.netcdf.readingRemote"));
-        const remote = await services.openRemoteNetcdfFile(target);
+        const pendingOpen = new AbortController();
+        pendingOpenRef.current = pendingOpen;
+        let remote: RemoteNetcdfFile;
+        try {
+          remote = await services.openRemoteNetcdfFile(target, {
+            signal: pendingOpen.signal,
+          });
+        } finally {
+          // Settled either way; a later open may already have replaced it.
+          if (pendingOpenRef.current === pendingOpen) pendingOpenRef.current = null;
+        }
         if (gen !== opGen.current) {
           remote.close();
           return;
@@ -499,6 +533,9 @@ export function AddNetcdfDialog({
               datasetGrid(dataset, variable, { ...selector, [rgbAxis.name]: index }),
             ),
           );
+          // Closed or unmounted while reading: the file may be closed already,
+          // and a layer must not be registered on it.
+          if (gen !== opGen.current) return;
           const image = composeRgbImage({
             ny: channels[0].ny,
             nx: channels[0].nx,
@@ -576,7 +613,7 @@ export function AddNetcdfDialog({
             });
             appApi.fitBounds?.(built.bounds);
           } else {
-            await addSingleBandImage(dataset, baseName, selector, clim);
+            await addSingleBandImage(dataset, baseName, selector, clim, gen);
           }
         }
       } else {
@@ -608,12 +645,15 @@ export function AddNetcdfDialog({
    * @param baseName - The file name the layer is named after.
    * @param selector - The index fixed on every leading dimension.
    * @param clim - The user's color limits, if they entered any.
+   * @param gen - The `opGen` the submission started in; the layer is not added
+   *   once the dialog has moved on, since reset or unmount may have closed the file.
    */
   const addSingleBandImage = async (
     dataset: OpenDataset,
     baseName: string,
     selector: Record<string, number>,
     clim: [number, number] | undefined,
+    gen: number,
   ): Promise<void> => {
     // The grid itself, not just its pixels, so the Style panel can
     // re-colormap the layer without re-reading the file.
@@ -627,6 +667,7 @@ export function AddNetcdfDialog({
     // ramps the catalogue is still sampling; baking before one resolves
     // would silently paint viridis under the chosen name.
     await warmNetcdfColormap(colormap);
+    if (gen !== opGen.current) return;
     const image = bakeNetcdfImage(grid, symbology);
     const layerId = addImageOverlayLayer(
       `${baseName} - ${variable}`,

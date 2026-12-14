@@ -68,6 +68,11 @@ export class LocalizedError extends Error {
   readonly key: string;
   /** The English message with `{{params}}` already filled in. */
   readonly englishMessage: string;
+  /**
+   * The English message with its `{{params}}` placeholders, so the error can be
+   * rebuilt elsewhere (from a worker) without filling in its text twice.
+   */
+  readonly englishTemplate: string;
   /** The values interpolated into the message. */
   readonly params?: PluginTranslateParams;
 
@@ -81,6 +86,7 @@ export class LocalizedError extends Error {
     this.name = "LocalizedError";
     this.key = key;
     this.englishMessage = interpolatePluginText(englishTemplate, params);
+    this.englishTemplate = englishTemplate;
     this.params = params;
   }
 }

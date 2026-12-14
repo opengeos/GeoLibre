@@ -12,6 +12,7 @@ import {
   type LocalNetcdfVariable,
   type LocalNetcdfWindow,
 } from "@geolibre/plugins/local-netcdf";
+import { LocalizedError } from "@geolibre/plugins/localized-error";
 import { setH5wasmUrl } from "./h5wasm-url";
 
 /**
@@ -21,6 +22,10 @@ import { setH5wasmUrl } from "./h5wasm-url";
  * browsers permit only in a worker, so this file exists to give it somewhere
  * legal to run. That also keeps the long latency-bound reads (a band plane of a
  * 1.1 GB cube is ~20 s of sequential range requests) off the UI thread.
+ *
+ * A classic NetCDF-3 file is downloaded whole instead and could open anywhere,
+ * but it opens here too, so every URL has one reader and its decoding stays off
+ * the UI thread as well.
  *
  * One file per worker: the caller creates a worker per remote dataset and
  * terminates it to release the mount.
@@ -58,7 +63,14 @@ type Request =
 export type NetcdfWorkerResponse =
   | { ready: true }
   | { id: number; ok: true; result: unknown }
-  | { id: number; ok: false; error: string };
+  | {
+      id: number;
+      ok: false;
+      /** The message in English: the app's translator is not in this worker. */
+      error: string;
+      /** Set when the message is in the catalog, for the client to translate. */
+      localized?: Pick<LocalizedError, "key" | "englishTemplate" | "params">;
+    };
 
 let file: LocalNetcdfFile | null = null;
 
@@ -124,6 +136,10 @@ self.onmessage = async (event: MessageEvent<Request>) => {
       id: request.id,
       ok: false,
       error: error instanceof Error ? error.message : String(error),
+      localized:
+        error instanceof LocalizedError
+          ? { key: error.key, englishTemplate: error.englishTemplate, params: error.params }
+          : undefined,
     } satisfies NetcdfWorkerResponse);
   }
 };

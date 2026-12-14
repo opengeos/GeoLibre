@@ -4,6 +4,7 @@ import {
   isNetcdfFileUrl,
   openRemoteNetcdfFile,
 } from "../apps/geolibre-desktop/src/lib/netcdf-remote-client";
+import { setLocalizedErrorTranslator } from "../packages/plugins/src/localized-error";
 
 /**
  * Run `body` with a stub `Worker` and the `window` timer functions the client
@@ -190,6 +191,198 @@ describe("openRemoteNetcdfFile startup", () => {
       file.close();
       await assert.rejects(inFlight, /closed/);
     });
+  });
+
+  it("gives up on a file still opening when its signal aborts", async () => {
+    let worker: SilentWorker | undefined;
+    /** A worker that starts but never answers, as during a long download. */
+    class SilentWorker {
+      onmessage: ((event: { data: unknown }) => void) | null = null;
+      onerror: ((event: { message: string }) => void) | null = null;
+      terminated = false;
+      received: string[] = [];
+      constructor() {
+        worker = this;
+        setTimeout(() => this.onmessage?.({ data: { ready: true } }), 0);
+      }
+      postMessage(message: { type: string }): void {
+        this.received.push(message.type);
+      }
+      terminate(): void {
+        this.terminated = true;
+      }
+    }
+
+    await withWorkerStub(SilentWorker, async () => {
+      const controller = new AbortController();
+      const opening = openRemoteNetcdfFile("https://example.com/sst.nc", {
+        signal: controller.signal,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      assert.deepEqual(worker?.received, ["open"]);
+      controller.abort();
+      // The worker is what reads or downloads the file, so only ending it stops that.
+      assert.equal(worker?.terminated, true);
+      await assert.rejects(opening, /cancelled/);
+    });
+  });
+
+  it("gives up on a worker still starting when its signal aborts", async () => {
+    let worker: StartingWorker | undefined;
+    /** A worker that never reports ready. */
+    class StartingWorker {
+      onmessage: ((event: { data: unknown }) => void) | null = null;
+      onerror: ((event: { message: string }) => void) | null = null;
+      terminated = false;
+      constructor() {
+        worker = this;
+      }
+      postMessage(): void {}
+      terminate(): void {
+        this.terminated = true;
+      }
+    }
+
+    await withWorkerStub(StartingWorker, async (cleared) => {
+      const controller = new AbortController();
+      const opening = openRemoteNetcdfFile("https://example.com/sst.nc", {
+        signal: controller.signal,
+      });
+      controller.abort();
+      await assert.rejects(opening, /cancelled/);
+      assert.equal(worker?.terminated, true);
+      assert.equal(cleared.length, 1, "the readiness timer was left armed");
+
+      worker = undefined;
+      await assert.rejects(
+        openRemoteNetcdfFile("https://example.com/sst.nc", { signal: controller.signal }),
+      );
+      assert.equal(worker, undefined, "an aborted signal still started a worker");
+    });
+  });
+
+  it("leaves an open file alone when the signal that opened it aborts", async () => {
+    class AnsweringWorker {
+      onmessage: ((event: { data: unknown }) => void) | null = null;
+      onerror: ((event: { message: string }) => void) | null = null;
+      constructor() {
+        setTimeout(() => this.onmessage?.({ data: { ready: true } }), 0);
+      }
+      postMessage(message: { id: number }): void {
+        setTimeout(() => this.onmessage?.({ data: { id: message.id, ok: true, result: [] } }), 0);
+      }
+      terminate(): void {}
+    }
+
+    await withWorkerStub(AnsweringWorker, async () => {
+      const controller = new AbortController();
+      const file = await openRemoteNetcdfFile("https://example.com/sst.nc", {
+        signal: controller.signal,
+      });
+      controller.abort();
+      assert.deepEqual(await file.listAxes("sst"), []);
+      file.close();
+    });
+  });
+
+  it("keeps the URL's credentials out of the worker's error messages", async () => {
+    const url =
+      "https://reader:hunter2@example.com/sst.nc?v=2&X-Amz-Credential=AKIA1&X-Amz-Signature=5ig";
+    /** A worker that fails to open the file, naming the URL as the reader does. */
+    class RefusingWorker {
+      onmessage: ((event: { data: unknown }) => void) | null = null;
+      onerror: ((event: { message: string }) => void) | null = null;
+      constructor() {
+        setTimeout(() => this.onmessage?.({ data: { ready: true } }), 0);
+      }
+      postMessage(message: { id: number; url: string }): void {
+        const error = `The server answered 403 Forbidden for ${message.url}.`;
+        setTimeout(() => this.onmessage?.({ data: { id: message.id, ok: false, error } }), 0);
+      }
+      terminate(): void {}
+    }
+
+    await withWorkerStub(RefusingWorker, async () => {
+      await assert.rejects(openRemoteNetcdfFile(url), {
+        message: "The server answered 403 Forbidden for https://example.com/sst.nc?v=2.",
+      });
+    });
+  });
+
+  it("rebuilds a catalog error from its template, keeping braces in the URL", async () => {
+    const url = "https://example.com/{{tile}}.nc?sig=5ecret";
+    const englishTemplate = "{{url}} is a CDF-5 (64-bit data) NetCDF file.";
+    /** A worker that refuses the file with a catalog error, as the reader does. */
+    class RefusingWorker {
+      onmessage: ((event: { data: unknown }) => void) | null = null;
+      onerror: ((event: { message: string }) => void) | null = null;
+      constructor() {
+        setTimeout(() => this.onmessage?.({ data: { ready: true } }), 0);
+      }
+      postMessage(message: { id: number; url: string }): void {
+        const data = {
+          id: message.id,
+          ok: false,
+          error: englishTemplate.replace("{{url}}", message.url),
+          localized: {
+            key: "addData.netcdf.errors.cdf5Unsupported",
+            englishTemplate,
+            params: { url: message.url },
+          },
+        };
+        setTimeout(() => this.onmessage?.({ data }), 0);
+      }
+      terminate(): void {}
+    }
+
+    await withWorkerStub(RefusingWorker, async () => {
+      await assert.rejects(openRemoteNetcdfFile(url), {
+        name: "LocalizedError",
+        message: "https://example.com/{{tile}}.nc is a CDF-5 (64-bit data) NetCDF file.",
+        englishMessage: "https://example.com/{{tile}}.nc is a CDF-5 (64-bit data) NetCDF file.",
+      });
+    });
+  });
+
+  it("translates an error from the catalog, which the worker can only word in English", async () => {
+    // The real worker module, run in-process: it assigns `onmessage` on `self` and
+    // replies through `self.postMessage`.
+    const globals = globalThis as Record<string, unknown>;
+    const hadSelf = "self" in globals;
+    const previous = { self: globals.self, fetch: globalThis.fetch };
+    class InProcessWorker {
+      onmessage: ((event: { data: unknown }) => void) | null = null;
+      onerror: ((event: { message: string }) => void) | null = null;
+      scope = {
+        onmessage: null as ((event: { data: unknown }) => void) | null,
+        postMessage: (data: unknown) => void setTimeout(() => this.onmessage?.({ data }), 0),
+      };
+      constructor() {
+        globals.self = this.scope;
+        void import("../apps/geolibre-desktop/src/workers/netcdf-remote.worker");
+      }
+      postMessage(data: unknown): void {
+        this.scope.onmessage?.({ data });
+      }
+      terminate(): void {}
+    }
+    // A CDF-5 file, which the reader refuses by name.
+    globalThis.fetch = async () =>
+      new Response(new Uint8Array([0x43, 0x44, 0x46, 0x05]), { status: 206 });
+    setLocalizedErrorTranslator((key, _english, params) => `${key} für ${params?.url}`);
+    try {
+      await withWorkerStub(InProcessWorker, async () => {
+        await assert.rejects(openRemoteNetcdfFile("https://example.com/sst.nc?v=2&sig=5ecret"), {
+          name: "LocalizedError",
+          message: "addData.netcdf.errors.cdf5Unsupported für https://example.com/sst.nc?v=2",
+        });
+      });
+    } finally {
+      setLocalizedErrorTranslator(null);
+      globalThis.fetch = previous.fetch;
+      if (hadSelf) globals.self = previous.self;
+      else delete globals.self;
+    }
   });
 
   it("fails a read that starts after the file is closed", async () => {
