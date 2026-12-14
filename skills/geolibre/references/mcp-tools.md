@@ -504,7 +504,7 @@ remove_app_parameter(path, param_id)
 ```text
 validate_project(path, strict=False, check_files=False)
 diff_projects(before_path, after_path, image_before=None, image_after=None,
-              tolerance=0.01)
+              tolerance=0.01, channel_threshold=2)
 convert_dataset(input_path, output_path, lon_field=None, lat_field=None,
                 layer_name=None, overwrite=False)
 inspect_dataset(path, layer_name=None, lon_field=None, lat_field=None,
@@ -526,7 +526,9 @@ export_html(path, out_path, title="GeoLibre Map", width="100%", height="800px",
 - `diff_projects` compares two `.geolibre.json` projects structurally (added,
   removed, and modified layers with feature deltas and changed field names, plus
   top-level project field changes) and optionally compares two rendered PNG
-  images within `tolerance`. Read-only; never exposes raw credential values.
+  images within `tolerance`. A pixel counts as changed when any channel differs
+  by more than `channel_threshold` (0 to 255, default 2). Read-only; never exposes
+  raw credential values.
 - `convert_dataset` converts a local vector file inside the workspace between
   GeoJSON, NDJSON/GeoJSONL, CSV/TSV, GeoParquet, FlatGeobuf, GeoPackage,
   Shapefile, and KML. Refuses to overwrite an existing destination without

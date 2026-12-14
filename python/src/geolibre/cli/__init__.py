@@ -12,7 +12,7 @@ from typing import Any, Sequence
 from .. import authoring as _authoring
 from .._html_export import render_project_html
 from .convert import convert_dataset
-from .diff import diff_projects
+from .diff import DEFAULT_CHANNEL_THRESHOLD, diff_projects
 from .render import render_project
 from .run import parse_param_overrides, run_workflow
 from .validate import validate_project
@@ -263,6 +263,15 @@ def build_parser() -> argparse.ArgumentParser:
         default=0.01,
         help="Max allowed changed-pixel ratio (0..1) for visual regression checks.",
     )
+    p_diff.add_argument(
+        "--channel-threshold",
+        type=int,
+        default=DEFAULT_CHANNEL_THRESHOLD,
+        help=(
+            "Per-channel difference (0-255) above which a pixel counts as changed "
+            "in image comparisons."
+        ),
+    )
     p_diff.add_argument("--json", action="store_true", dest="as_json", help="Print JSON output.")
 
     return parser
@@ -392,6 +401,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 image_after=args.image_after,
                 diff_image=args.diff_image,
                 tolerance=args.tolerance,
+                channel_threshold=args.channel_threshold,
             )
             if args.as_json:
                 print(json.dumps(report.to_dict(), indent=2))

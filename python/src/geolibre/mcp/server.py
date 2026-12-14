@@ -2814,6 +2814,7 @@ def build_server(workspace: Workspace) -> MCPServer:
         image_before: str | None = None,
         image_after: str | None = None,
         tolerance: float = 0.01,
+        channel_threshold: int = 2,
     ) -> dict[str, Any]:
         """Compare two GeoLibre projects structurally and optionally compare rendered PNGs.
 
@@ -2827,11 +2828,14 @@ def build_server(workspace: Workspace) -> MCPServer:
             image_before: Optional baseline rendered PNG path inside the workspace.
             image_after: Optional updated rendered PNG path inside the workspace.
             tolerance: Maximum allowed changed-pixel ratio (0 to 1) for visual diff.
+            channel_threshold: Per-channel difference (0 to 255) above which a pixel
+                counts as changed.
 
         Returns:
             Structured diff report matching ``geolibre diff --json``.
         """
         tolerance = _cli_diff.validate_tolerance(tolerance)
+        channel_threshold = _cli_diff.validate_channel_threshold(channel_threshold)
         before_file = workspace.resolve(before_path, must_exist=True)
         after_file = workspace.resolve(after_path, must_exist=True)
         _require_project(before_file, authoring.load_project(before_file))
@@ -2859,6 +2863,7 @@ def build_server(workspace: Workspace) -> MCPServer:
             image_before=img_before,
             image_after=img_after,
             tolerance=tolerance,
+            channel_threshold=channel_threshold,
         )
         return report.to_dict()
 

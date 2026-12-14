@@ -421,7 +421,8 @@ geolibre run project.geolibre.json -o output.geolibre.json --param min_score=80
 geolibre render project.geolibre.json -o map.png --width 1200 --height 800
 geolibre export-html project.geolibre.json -o map.html --title "Demo" --theme dark --no-toolbar
 geolibre convert data.csv data.geojson --lon-field lng --lat-field lat
-geolibre diff before.geolibre.json after.geolibre.json --json
+geolibre diff before.geolibre.json after.geolibre.json --image-before before.png \
+  --image-after after.png --tolerance 0.01 --channel-threshold 2 --json
 ```
 
 `geolibre run` executes both linear `steps` pipelines and directed

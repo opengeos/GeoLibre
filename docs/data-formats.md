@@ -45,7 +45,7 @@ see [vector import details](user-guide/adding-data.md#files).
 | PMTiles | `.pmtiles`, remote URL | PMTiles Layer | Vector and raster tile archives. Multiple vector source layers can be added separately. |
 | MBTiles | `.mbtiles` | MBTiles Layer | Local raster or vector tile archives; requires desktop filesystem access. |
 | Zarr | Remote store or local folder | Zarr Layer | Multidimensional arrays with variable and dimension selection; also supports Icechunk repositories. |
-| NetCDF-4 / HDF5 | Local scientific data files | NetCDF / HDF | Select variables and their spatial, time, and vertical dimensions. |
+| NetCDF / HDF5 | Local files or a remote URL; NetCDF-4, HDF5, or classic NetCDF-3 | NetCDF / HDF | Select variables and their spatial, time, and vertical dimensions. From a URL, NetCDF-4 and HDF5 files are read in place with range requests, and a classic NetCDF-3 file is downloaded whole, up to 256 MB. |
 | Cloud-Optimized NetCDF / HDF | Kerchunk references | NetCDF / HDF | Reads referenced chunks from remote data. |
 
 ## Web services and catalogs

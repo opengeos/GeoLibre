@@ -165,7 +165,7 @@ geoparquet, duckdb-query, deckgl-viz, video, image
 | 格式 | 支持范围 |
 |---|---|
 | **Zarr** | 远程 store URL，或本地文件夹。变量和维度选择器会显示真实坐标值。_本地文件夹在浏览器里需要 File System Access API，Firefox / Safari 用不了_ |
-| **NetCDF / HDF** | 两条路：远程走 **kerchunk 引用 JSON + HTTP Range**（云优化 NetCDF）；本地支持 `.nc .nc4 .cdf .h5 .hdf5`（NetCDF-3 走 netcdfjs，NetCDF-4/HDF5 走 h5wasm）。**HDF4 的 `.hdf` 明确不支持** |
+| **NetCDF / HDF** | 三条路：远程走 **kerchunk 引用 JSON + HTTP Range**（云优化 NetCDF）；直接给出远程文件的 URL（NetCDF-4/HDF5 通过 HTTP Range 按需读取，NetCDF-3 整个下载，上限 256 MB）；本地支持 `.nc .nc4 .cdf .h5 .hdf5`（NetCDF-3 走 netcdfjs，NetCDF-4/HDF5 走 h5wasm）。**HDF4 的 `.hdf` 明确不支持** |
 | **COG** | 见栅格一节 |
 
 **在线数据目录（打开就能浏览的）：**

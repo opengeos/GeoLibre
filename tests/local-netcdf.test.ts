@@ -275,6 +275,25 @@ describe("openLocalNetcdf (NetCDF-3)", () => {
     }
   });
 
+  it("reads every number type the format has", async () => {
+    // Written by the netCDF C library's `ncgen`, with each integer type's extremes.
+    const file = await openLocalNetcdf(fixture("sample-nc3-types.nc"));
+    const expected = {
+      b: [-128, -1, 0, 127],
+      s: [-32768, -1, 1, 32767],
+      i: [-2147483648, -1, 1, 2147483647],
+      f: [-1.5, 0.25, 1024.5, -3e8],
+      d: [-1.5, 0.1, 1e-300, 1e300],
+    };
+    try {
+      for (const [name, values] of Object.entries(expected)) {
+        assert.deepEqual(Array.from(file.readGrid(name).values), values, name);
+      }
+    } finally {
+      file.close();
+    }
+  });
+
   it("rejects generic x/y axes without geographic units", async () => {
     // data(y, x) with x/y pixel-index coords and no CF units: must not be
     // mis-read as WGS84 degrees.
