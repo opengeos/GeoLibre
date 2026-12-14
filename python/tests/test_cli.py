@@ -1021,11 +1021,13 @@ class TestCliConvert:
     @pytest.mark.parametrize(
         ("geometry_type", "expected_wkt"),
         [
+            ("MultiPoint", "MULTIPOINT ()"),
+            ("LineString", "LINESTRING ()"),
             ("MultiLineString", "MULTILINESTRING ()"),
             ("MultiPolygon", "MULTIPOLYGON ()"),
         ],
     )
-    def test_convert_round_trips_empty_multi_geometry_through_csv(
+    def test_convert_round_trips_empty_geometry_through_csv(
         self, tmp_path: Path, geometry_type: str, expected_wkt: str
     ) -> None:
         geojson_in = tmp_path / "empty.geojson"

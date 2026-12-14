@@ -157,7 +157,9 @@ def _parse_wkt_geometry(wkt: str) -> dict[str, Any] | None:
     inner = outer_group[0]
     geometry_type = geometry_type.upper()
     if geometry_type == "MULTIPOINT":
-        if "(" not in inner:
+        if not inner.strip():
+            coords = []
+        elif "(" not in inner:
             coords = _parse_coord_seq(inner)
         else:
             points = _parse_group_list(inner)
@@ -179,6 +181,8 @@ def _parse_wkt_geometry(wkt: str) -> dict[str, Any] | None:
     if geometry_type == "LINESTRING":
         if _has_parens(inner):
             return None
+        if not inner.strip():
+            return {"type": "LineString", "coordinates": []}
         return {"type": "LineString", "coordinates": _parse_coord_seq(inner)}
     if geometry_type == "MULTIPOLYGON":
         polygon_groups = _parse_group_list(inner)
