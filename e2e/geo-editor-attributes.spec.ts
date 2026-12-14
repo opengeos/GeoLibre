@@ -25,7 +25,11 @@ async function openGeoEditor(page: Page) {
   await expect(async () => {
     if ((await geoEditor.getAttribute("aria-pressed")) !== "true") await geoEditor.click();
     await expect(page.locator(".geo-editor-toolbar")).toBeVisible({ timeout: 5000 });
-  }).toPass({ timeout: 30000 });
+    // The restore runs once, about 2.5 s after load. Hold the check past that
+    // window so a restore landing just after the toolbar appears is retried.
+    await page.waitForTimeout(3000);
+    await expect(page.locator(".geo-editor-toolbar")).toBeVisible({ timeout: 1000 });
+  }).toPass({ timeout: 45000 });
 }
 
 /** Wait for Geoman's asynchronous mode activation before sending drawing clicks. */
