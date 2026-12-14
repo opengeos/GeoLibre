@@ -331,7 +331,6 @@ class UploadTest(unittest.TestCase):
         self.assertIn("::warning::", out.getvalue())
         self.assertIn("draft", out.getvalue())
 
-
     def test_http_request_retries_idempotent_calls_but_not_post(self):
         import email.message
         import urllib.error
@@ -369,6 +368,7 @@ class UploadTest(unittest.TestCase):
                     "POST", "https://example.com/edits", {}, b"{}", sleep=slept.append
                 )
         self.assertEqual(slept, [2.0])
+
 
 if __name__ == "__main__":
     unittest.main()

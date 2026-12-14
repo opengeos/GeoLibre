@@ -119,7 +119,9 @@ def http_request(
             raise RuntimeError(f"{method} {clean_url}: HTTP {error.code}: {detail}") from None
         except (urllib.error.URLError, TimeoutError) as error:
             if attempt < attempts:
-                print(f"play_upload: {method} {clean_url} failed ({error}); retrying", file=sys.stderr)
+                print(
+                    f"play_upload: {method} {clean_url} failed ({error}); retrying", file=sys.stderr
+                )
                 sleep(float(2**attempt))
                 continue
             raise
