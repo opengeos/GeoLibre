@@ -489,6 +489,53 @@ class SubmitFlowTest(unittest.TestCase):
                 request,
             )
 
+    def test_wait_for_build_prefers_valid_over_earlier_invalid_record(self):
+        def request(method, url, headers, body):
+            return {
+                "data": [
+                    {"id": "B_BAD", "attributes": {"processingState": "INVALID"}},
+                    {"id": "B_OK", "attributes": {"processingState": "VALID"}},
+                ]
+            }
+
+        self.assertEqual(
+            appstore_submit.wait_for_build(
+                "6796039674", "IOS", "3.13.0", "71", lambda: "JWT", request
+            ),
+            "B_OK",
+        )
+
+    def test_refuses_to_retarget_unrelated_editable_draft_version(self):
+        def request(method, url, headers, body):
+            if "/builds?" in url:
+                return {"data": [{"id": "B1", "attributes": {"processingState": "VALID"}}]}
+            if "/appStoreVersions?" in url:
+                return {
+                    "data": [
+                        {
+                            "id": "V_OTHER",
+                            "attributes": {
+                                "versionString": "3.14.0",
+                                "appVersionState": "PREPARE_FOR_SUBMISSION",
+                            },
+                        }
+                    ]
+                }
+            raise AssertionError(f"unexpected call: {method} {url}")
+
+        with self.assertRaisesRegex(RuntimeError, "unsubmitted draft version 3.14.0"):
+            appstore_submit.release_to_app_store(
+                app_id="6796039674",
+                platform="IOS",
+                version="3.13.0",
+                build_number="71",
+                release_type="AFTER_APPROVAL",
+                whats_new="",
+                submit=True,
+                token_provider=lambda: "JWT",
+                request=request,
+            )
+
     def test_format_whats_new_truncates_at_limit(self):
         text = appstore_submit.format_whats_new("feature " * 1000)
         self.assertLessEqual(len(text), appstore_submit.WHATS_NEW_LIMIT)

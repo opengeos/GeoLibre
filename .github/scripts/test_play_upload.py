@@ -286,6 +286,21 @@ class UploadTest(unittest.TestCase):
             notes_path.write_text("Curated changelog\n", encoding="utf-8")
             self.assertEqual(play_upload.resolve_notes("fallback", notes_path), "Curated changelog")
 
+    def test_main_rejects_malformed_service_account_json_cleanly(self):
+        import os
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as directory:
+            bundle = bundle_file(directory)
+            for payload in ("[]", '{"client_email": "only@example.com"}'):
+                with mock.patch.dict(os.environ, {"PLAY_SERVICE_ACCOUNT_JSON": payload}):
+                    with contextlib.redirect_stderr(io.StringIO()) as err:
+                        code = play_upload.main(
+                            [str(bundle), "--package", "org.geolibre.app", "--name", "3.13.0"]
+                        )
+                self.assertEqual(code, 1)
+                self.assertIn("client_email and private_key", err.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

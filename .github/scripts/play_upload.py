@@ -275,6 +275,17 @@ def main(argv: list[str]) -> int:
     except json.JSONDecodeError as error:
         print(f"play_upload: PLAY_SERVICE_ACCOUNT_JSON isn't a JSON key: {error}", file=sys.stderr)
         return 1
+    if (
+        not isinstance(account, dict)
+        or not account.get("client_email")
+        or not account.get("private_key")
+    ):
+        print(
+            "play_upload: PLAY_SERVICE_ACCOUNT_JSON must be a JSON object with "
+            "client_email and private_key",
+            file=sys.stderr,
+        )
+        return 1
     notes = resolve_notes(args.notes, args.notes_file)
     try:
         code, status = upload(
@@ -287,7 +298,7 @@ def main(argv: list[str]) -> int:
             access_token(account),
             args.version_code,
         )
-    except (RuntimeError, OSError) as error:
+    except (RuntimeError, OSError, KeyError, TypeError, AttributeError) as error:
         # OSError: openssl missing, or the network failing before an HTTP answer (URLError).
         print(f"play_upload: {error}", file=sys.stderr)
         return 1

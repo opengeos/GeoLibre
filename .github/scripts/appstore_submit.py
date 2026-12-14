@@ -323,17 +323,21 @@ def wait_for_build(
         attempt += 1
         data = _api_call("GET", f"/builds?{query}", token_provider, request).get("data", [])
         if data:
-            build = data[0]
-            state = build.get("attributes", {}).get("processingState", "UNKNOWN")
-            if state == "VALID":
-                return build["id"]
-            if state in FAILED_BUILD_STATES:
+            valid = next(
+                (b for b in data if b.get("attributes", {}).get("processingState") == "VALID"),
+                None,
+            )
+            if valid is not None:
+                return valid["id"]
+            states = [b.get("attributes", {}).get("processingState", "UNKNOWN") for b in data]
+            if all(state in FAILED_BUILD_STATES for state in states):
                 raise RuntimeError(
                     f"App Store Connect rejected build {version} ({build_number}) "
-                    f"with processingState={state}"
+                    f"with processingState={states[0]}"
                 )
             print(
-                f"appstore_submit: build {version} ({build_number}) is {state} (check {attempt})",
+                f"appstore_submit: build {version} ({build_number}) states={states} "
+                f"(check {attempt})",
                 file=sys.stderr,
             )
         else:
@@ -423,30 +427,17 @@ def ensure_app_store_version(
             "resolve it in App Store Connect before retrying"
         )
 
-    # App Store Connect allows only one editable draft version per platform at a time,
-    # so reuse an existing editable draft by updating its versionString and releaseType.
+    # Refuse to silently rename an unrelated editable draft for a different
+    # marketing version: stop and let a maintainer resolve it in App Store Connect.
     editable = next(
         (item for item in versions if _version_state(item) in EDITABLE_VERSION_STATES), None
     )
     if editable is not None:
-        version_id = editable["id"]
-        _api_call(
-            "PATCH",
-            f"/appStoreVersions/{urllib.parse.quote(version_id)}",
-            token_provider,
-            request,
-            payload={
-                "data": {
-                    "type": "appStoreVersions",
-                    "id": version_id,
-                    "attributes": {
-                        "versionString": version,
-                        "releaseType": release_type,
-                    },
-                }
-            },
+        other_version = editable.get("attributes", {}).get("versionString") or "unknown"
+        raise RuntimeError(
+            f"{platform} has an unsubmitted draft version {other_version}; "
+            f"resolve it in App Store Connect before submitting {version}"
         )
-        return version_id, "updated"
 
     created = _api_call(
         "POST",
@@ -505,6 +496,9 @@ def update_whats_new(
     if not locs:
         return []
 
+    # App Store Connect rejects an update submission if any localization has a
+    # blank whatsNew field; always update the primary locale and backfill empty
+    # secondary locales while preserving any already-translated release notes.
     has_en_us = any(loc.get("attributes", {}).get("locale") == "en-US" for loc in locs)
     updated_locales: list[str] = []
     for index, loc in enumerate(locs):
