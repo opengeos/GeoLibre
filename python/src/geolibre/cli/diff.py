@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import operator
 import os
 import struct
 import zlib
@@ -58,6 +59,7 @@ class VisualDiffResult:
     tolerance: float
     passed: bool
     diff_image_path: str | None = None
+    channel_threshold: int = 2
 
 
 @dataclass
@@ -89,6 +91,19 @@ def validate_tolerance(tolerance: object) -> float:
     ):
         raise ValueError("tolerance must be a finite number between 0 and 1.")
     return float(tolerance)
+
+
+def validate_channel_threshold(value: object) -> int:
+    """Return a visual-diff channel threshold after validating type and range."""
+    if isinstance(value, bool):
+        raise ValueError("channel_threshold must be an integer between 0 and 255.")
+    try:
+        threshold = operator.index(value)
+    except TypeError as exc:
+        raise ValueError("channel_threshold must be an integer between 0 and 255.") from exc
+    if not 0 <= threshold <= 255:
+        raise ValueError("channel_threshold must be an integer between 0 and 255.")
+    return int(threshold)
 
 
 def _reject_diff_image_input_collision(diff_image: Path | None, *inputs: Path) -> None:
@@ -215,8 +230,9 @@ def compare_png_images(
     tolerance: float = 0.01,
     channel_threshold: int = 2,
 ) -> VisualDiffResult:
-    """Compare PNGs and optionally emit a diff; raise ValueError for invalid tolerance."""
+    """Compare PNGs and optionally emit a diff; reject invalid comparison settings."""
     tolerance = validate_tolerance(tolerance)
+    channel_threshold = validate_channel_threshold(channel_threshold)
     _reject_diff_image_input_collision(diff_image_path, before_path, after_path)
     w1, h1, rgba1 = decode_png(_read_png_bytes(before_path))
     w2, h2, rgba2 = decode_png(_read_png_bytes(after_path))
@@ -261,6 +277,7 @@ def compare_png_images(
         diff_ratio=ratio,
         max_channel_delta=max_delta,
         tolerance=tolerance,
+        channel_threshold=channel_threshold,
         passed=ratio <= tolerance,
         diff_image_path=str(diff_image_path) if diff_image_path is not None else None,
     )
@@ -302,16 +319,19 @@ def diff_projects(
     image_after: Path | None = None,
     diff_image: Path | None = None,
     tolerance: float = 0.01,
+    channel_threshold: int = 2,
 ) -> DiffReport:
     """Compare two GeoLibre projects structurally and optionally compare rendered PNGs.
 
     When both ``image_before`` and ``image_after`` are provided, ``passed`` gates on
     whether the visual pixel-change ratio stays within ``tolerance`` while structural
-    changes are still reported in the returned :class:`DiffReport`. ``diff_image``
-    requires both input images. When no images are supplied, ``passed`` requires zero
-    structural changes.
+    changes are still reported in the returned :class:`DiffReport`. A pixel is changed
+    when any channel delta exceeds ``channel_threshold``. ``diff_image`` requires both
+    input images. When no images are supplied, ``passed`` requires zero structural
+    changes.
     """
     tolerance = validate_tolerance(tolerance)
+    channel_threshold = validate_channel_threshold(channel_threshold)
     before = json.loads(before_path.read_text(encoding="utf-8"))
     after = json.loads(after_path.read_text(encoding="utf-8"))
 
@@ -359,6 +379,7 @@ def diff_projects(
             image_after,
             diff_image_path=diff_image,
             tolerance=tolerance,
+            channel_threshold=channel_threshold,
         )
 
     has_structural = bool(added or removed or modified or project_changes)
