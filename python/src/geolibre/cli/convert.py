@@ -437,9 +437,16 @@ def _read_feature_collection(
                             "Select one with --layer."
                         )
             if layer_name:
-                gdf = gpd.read_file(input_path, layer=layer_name)
+                gdf = gpd.read_file(
+                    input_path,
+                    layer=layer_name,
+                    **({"engine": "pyogrio"} if fmt == "kml" else {}),
+                )
             else:
-                gdf = gpd.read_file(input_path)
+                gdf = gpd.read_file(
+                    input_path,
+                    **({"engine": "pyogrio"} if fmt == "kml" else {}),
+                )
     if gdf.crs is not None and gdf.crs.to_epsg() != 4326:
         gdf = gdf.to_crs(epsg=4326)
     return json.loads(gdf.to_json())
@@ -501,10 +508,13 @@ def convert_dataset(
                     in_int32_range = values.dropna().between(-(2**31), 2**31 - 1).all()
                     if not values.isna().any() and in_int32_range:
                         gdf[column] = values.astype("int32")
+            if output_path.exists():
+                output_path.unlink()
             gdf.to_file(
                 output_path,
                 driver="KML",
                 layer=layer_name or output_path.stem,
+                engine="pyogrio",
             )
 
     return ConvertReport(

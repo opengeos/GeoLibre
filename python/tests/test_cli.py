@@ -839,11 +839,12 @@ class TestCliConvert:
         with pytest.raises(ValueError, match=r"Unsupported geospatial file format: '\.kmz'"):
             _detect_format(Path("points.kmz"))
 
-    def test_convert_round_trips_geojson_through_kml(self, tmp_path: Path) -> None:
-        pytest.importorskip("geopandas")
+    def test_convert_round_trips_geojson_through_kml(self, tmp_path: Path, monkeypatch) -> None:
+        gpd = pytest.importorskip("geopandas")
         pyogrio = pytest.importorskip("pyogrio")
         if not {"r", "w"}.issubset(pyogrio.list_drivers().get("KML", "")):
             pytest.skip("GDAL KML read/write driver is unavailable")
+        monkeypatch.setitem(gpd.options._config, "io_engine", "fiona")
 
         geojson_in = tmp_path / "points.geojson"
         geojson_in.write_text(
@@ -947,7 +948,9 @@ class TestCliConvert:
         convert_dataset(kml_out, geojson_out)
 
         roundtrip = json.loads(geojson_out.read_text(encoding="utf-8"))
+        assert len(roundtrip["features"]) == 2
         assert roundtrip["features"][0]["properties"]["count"] == 1.0
+        assert roundtrip["features"][1]["properties"]["count"] is None
 
     def test_convert_kml_output_folder_name(self, tmp_path: Path) -> None:
         pytest.importorskip("geopandas")
@@ -985,6 +988,9 @@ class TestCliConvert:
     ) -> None:
         """The layer check is skipped when pyogrio cannot be imported in convert."""
         pytest.importorskip("geopandas")
+        pyogrio = pytest.importorskip("pyogrio")
+        if "r" not in pyogrio.list_drivers().get("KML", ""):
+            pytest.skip("GDAL KML read driver is unavailable")
         kml_in = tmp_path / "point.kml"
         kml_in.write_text(
             """<kml xmlns="http://www.opengis.net/kml/2.2"><Document><Folder>
