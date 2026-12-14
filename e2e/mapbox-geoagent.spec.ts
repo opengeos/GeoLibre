@@ -76,8 +76,14 @@ function watchFailedRequests(page: Page, failures: string[]): void {
  * list and nothing in the page holds it where a test can reach it. Rather than
  * ship a test seam, the GeoAgent chunk is rewritten on its way in so `onAdd`
  * records `this` — the chunk is served unminified, with a single `onAdd`.
+ *
+ * The plugin builds into several `maplibre-geoagent-*` chunks (a re-export
+ * stub, the plugin wrapper and the vendored control), and only the control's
+ * chunk has an `onAdd`. The others pass through untouched; the returned
+ * counter lets the test assert that the control's chunk was hooked.
  */
-async function captureAgentControls(page: Page) {
+async function captureAgentControls(page: Page): Promise<{ hooked: number }> {
+  const hooks = { hooked: 0 };
   await page.route(/\/assets\/maplibre-geoagent-[^/]+\.js$/, async (route) => {
     const response = await route.fetch();
     const body = await response.text();
@@ -85,9 +91,10 @@ async function captureAgentControls(page: Page) {
       /\bonAdd\((\w+)\)\s*\{/,
       (match) => `${match} (globalThis.agentControls ??= []).push(this);`,
     );
-    expect(patched, "the GeoAgent chunk still has the onAdd the spec hooks").not.toBe(body);
+    if (patched !== body) hooks.hooked += 1;
     await route.fulfill({ response, body: patched });
   });
+  return hooks;
 }
 
 /** Bind the live Mapbox map and the GeoAgent control mounted in the dock. */
@@ -181,7 +188,7 @@ for (const theme of ["light", "dark"] as const) {
     }
 
     async function run() {
-      await captureAgentControls(page);
+      const hooks = await captureAgentControls(page);
       await openMapboxProject(page, info.project.use.baseURL!, theme);
 
       // Plugins → GeoAgent docks the agent in the side panel. The entry was
@@ -193,6 +200,9 @@ for (const theme of ["light", "dark"] as const) {
       await expect(page.locator(".geolibre-docked-map-control .geoagent-panel")).toBeVisible();
       // The dock replaces the floating shell: no toolbar button on the map.
       await expect(page.locator(".geoagent-control")).toHaveCount(0);
+      expect(hooks.hooked, "a GeoAgent chunk still has the onAdd the spec hooks").toBeGreaterThan(
+        0,
+      );
       await bindAgent(page);
 
       // The tools were told which engine is drawing the map. Without this the
