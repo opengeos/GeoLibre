@@ -41,6 +41,15 @@ on:
   release:
     types: [published]
   workflow_dispatch:
+    inputs:
+      app_store:
+        description: "Upload the Mac App Store .pkg to App Store Connect"
+        type: boolean
+        default: false
+      submit_for_review:
+        description: "Submit the build for Mac App Store review (auto-release after approval)"
+        type: boolean
+        default: false
 
 # Least privilege at the workflow level; the build job below elevates to
 # contents: write only where it needs to attach the release asset.
@@ -123,6 +132,10 @@ jobs:
     # assets; workflow_dispatch runs never attach but the grant is harmless.
     permissions:
       contents: write
+    outputs:
+      version: ${{ steps.build_pkg.outputs.version }}
+      build_number: ${{ steps.build_pkg.outputs.build_number }}
+      pkg_path: ${{ steps.build_pkg.outputs.pkg_path }}
     steps:
       - name: Select the newest available Xcode
         # The image default moves under us on image updates, and an SDK below
@@ -228,7 +241,19 @@ jobs:
           NODE_OPTIONS: --max-old-space-size=4096
           VITE_GEE_OAUTH_CLIENT_ID: ${{ secrets.VITE_GEE_OAUTH_CLIENT_ID }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_MAS_SIGNING_IDENTITY }}
-        run: npm run tauri:build:mas -- --target universal-apple-darwin
+        run: |
+          set -euo pipefail
+          # App Store Connect permanently consumes a CFBundleVersion per
+          # marketing version. Use GITHUB_RUN_NUMBER (and GITHUB_RUN_ATTEMPT on
+          # retries), matching ios.yml, and pass it through Tauri's --config
+          # overlay so it is stamped before code signing.
+          build="$GITHUB_RUN_NUMBER"
+          if [ "${GITHUB_RUN_ATTEMPT:-1}" != "1" ]; then
+            build="$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
+          fi
+          echo "MAS_BUILD_NUMBER=$build" >> "$GITHUB_ENV"
+          npm run tauri:build:mas -- --target universal-apple-darwin \
+            --config "{\"bundle\":{\"macOS\":{\"bundleVersion\":\"$build\"}}}"
 
       - name: Build the signed installer package
         id: build_pkg
@@ -270,10 +295,18 @@ jobs:
             fi
           done
           echo "::notice::Built against macOS SDK $(echo "$sdks" | tr ' ' ',')"
+          plist="$app/Contents/Info.plist"
+          actual_build="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist")"
+          if [ "$actual_build" != "$MAS_BUILD_NUMBER" ]; then
+            echo "::error::$app has CFBundleVersion '$actual_build', expected '$MAS_BUILD_NUMBER'"
+            exit 1
+          fi
           version="$(node -p "require('./apps/geolibre-desktop/src-tauri/tauri.conf.json').version")"
           pkg="GeoLibre.Desktop_${version}_universal_mas.pkg"
           xcrun productbuild --sign "$APPLE_MAS_INSTALLER_IDENTITY" \
             --component "$app" /Applications "$pkg"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "build_number=$actual_build" >> "$GITHUB_OUTPUT"
           echo "pkg_path=$pkg" >> "$GITHUB_OUTPUT"
 
       - name: Upload MAS package artifact
@@ -302,3 +335,89 @@ jobs:
           if [[ -n "${MAS_KEYCHAIN:-}" && -f "$MAS_KEYCHAIN" ]]; then
             security delete-keychain "$MAS_KEYCHAIN"
           fi
+
+  # Separate job after signing and GitHub Release attachment: only this job
+  # holds the App Store Connect API key, and the GitHub Release still receives
+  # its .pkg regardless of App Store upload or review submission outcomes.
+  # Published releases upload to App Store Connect and submit for Mac App Store
+  # review with releaseType=AFTER_APPROVAL so Apple releases automatically once
+  # approved; pre-releases stop after upload; manual runs upload only when
+  # `app_store` is checked and submit only when `submit_for_review` is checked.
+  app-store:
+    name: Upload Mac App Store package to App Store Connect
+    needs: build
+    if: needs.build.result == 'success' && (github.event_name == 'release' || inputs.app_store)
+    runs-on: xcode-27
+    timeout-minutes: 45
+    environment: mobile-release
+    concurrency:
+      group: app-store-macos-upload
+      cancel-in-progress: false
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Download signed MAS package
+        uses: actions/download-artifact@v8
+        with:
+          name: geolibre-mas-pkg
+          path: pkg
+
+      - name: Select the newest available Xcode
+        run: |
+          set -euo pipefail
+          newest="$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -1 || true)"
+          [ -n "$newest" ] || { echo "::error::No Xcode found on the runner"; exit 1; }
+          sudo xcode-select -s "$newest/Contents/Developer"
+
+      - name: Upload package to App Store Connect
+        env:
+          KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
+          PKG_PATH: ${{ needs.build.outputs.pkg_path }}
+        run: |
+          set -euo pipefail
+          missing=()
+          [ -n "$KEY_ID" ] || missing+=(APP_STORE_CONNECT_API_KEY_ID)
+          [ -n "$ISSUER_ID" ] || missing+=(APP_STORE_CONNECT_API_ISSUER_ID)
+          [ -n "$KEY" ] || missing+=(APP_STORE_CONNECT_API_KEY)
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::error::No upload: the secrets ${missing[*]} are not set in the mobile-release environment."
+            exit 1
+          fi
+          umask 077
+          mkdir -p "$HOME/.appstoreconnect/private_keys"
+          printf '%s\n' "$KEY" > "$HOME/.appstoreconnect/private_keys/AuthKey_$KEY_ID.p8"
+          xcrun altool --upload-app --type macos --file "pkg/$PKG_PATH" --apiKey "$KEY_ID" --apiIssuer "$ISSUER_ID"
+
+      - name: Submit for Mac App Store review (auto-release after approval)
+        if: (github.event_name == 'release' && !github.event.release.prerelease) || inputs.submit_for_review
+        env:
+          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          APP_STORE_CONNECT_API_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
+          VERSION: ${{ needs.build.outputs.version }}
+          BUILD_NUMBER: ${{ needs.build.outputs.build_number }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          if [ -n "$TAG" ]; then
+            notes="GeoLibre Desktop $VERSION. What's new: https://github.com/opengeos/GeoLibre/releases/tag/$TAG"
+          else
+            notes="GeoLibre Desktop $VERSION, built from ${GITHUB_SHA::8}."
+          fi
+          python3 .github/scripts/appstore_submit.py \
+            --app-id 6796848769 \
+            --platform MAC_OS \
+            --version "$VERSION" \
+            --build-number "$BUILD_NUMBER" \
+            --release-type AFTER_APPROVAL \
+            --whats-new "$notes" \
+            --submit
+
+      - name: Remove API key
+        if: always()
+        run: rm -rf "$HOME/.appstoreconnect/private_keys"

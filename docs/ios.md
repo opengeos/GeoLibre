@@ -396,6 +396,35 @@ The `workflow_dispatch` `export_method` input picks the export path
 (`app-store-connect` for TestFlight/App Store, `release-testing` for ad-hoc
 registered devices, `debugging` for development).
 
+### Automatic App Store Connect upload and review submission
+
+After the signed `.ipa` is attached to the GitHub Release, a separate
+`app-store` job runs in the `mobile-release` GitHub environment (restricted to
+`main` and `v*` tags):
+
+1. Uploads the `.ipa` to App Store Connect via `xcrun altool --upload-app`.
+2. On published non-prerelease releases (or manual runs with `submit_for_review`
+   checked), runs `.github/scripts/appstore_submit.py` (standard-library Python
+   plus `openssl`, no third-party Action) to wait for build processing to finish,
+   create or update the `IOS` App Store version for Apple ID `6796039674` with
+   `releaseType: AFTER_APPROVAL` (automatic release once App Review passes),
+   attach the build, set the What's New text, and submit it for App Review.
+   Pre-releases and manual runs with only `app_store` checked stop after the
+   TestFlight upload.
+
+Required secrets in the `mobile-release` environment (shared with
+`mas-store.yml`):
+
+- `APP_STORE_CONNECT_API_KEY_ID`: App Store Connect API key ID (App Manager role).
+- `APP_STORE_CONNECT_API_ISSUER_ID`: App Store Connect Issuer ID.
+- `APP_STORE_CONNECT_API_KEY`: full text of the `AuthKey_<id>.p8` private key.
+
+```bash
+gh secret set APP_STORE_CONNECT_API_KEY_ID -e mobile-release
+gh secret set APP_STORE_CONNECT_API_ISSUER_ID -e mobile-release
+gh secret set APP_STORE_CONNECT_API_KEY -e mobile-release < AuthKey_XXXX.p8
+```
+
 ## Run and test a local build
 
 - **Simulator:** `npx tauri ios dev` and pick a simulator, or open the Xcode

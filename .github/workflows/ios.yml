@@ -29,6 +29,14 @@ on:
           - app-store-connect # TestFlight / App Store upload
           - release-testing # ad-hoc: registered UDIDs only
           - debugging # development devices
+      app_store:
+        description: "Upload the iOS build to App Store Connect / TestFlight"
+        type: boolean
+        default: false
+      submit_for_review:
+        description: "Submit the build for App Store review (auto-release after approval)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -76,6 +84,11 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: write
+    outputs:
+      signed: ${{ steps.signing.outputs.present }}
+      version: ${{ steps.stamp.outputs.short_version }}
+      build_number: ${{ steps.stamp.outputs.build_number }}
+      export_method: ${{ steps.export.outputs.export_method }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -392,6 +405,7 @@ jobs:
         run: npx tauri ios build --no-sign
 
       - name: Stamp a unique build number
+        id: stamp
         if: steps.signing.outputs.present == 'true'
         # App Store Connect permanently consumes a CFBundleVersion per marketing
         # version, so every upload needs a new one. CFBundleVersion here would
@@ -456,8 +470,11 @@ jobs:
           # stamped rather than recomputing it and agreeing with itself.
           echo "IOS_BUILD_NUMBER=$build" >> "$GITHUB_ENV"
           echo "IOS_SHORT_VERSION=$short" >> "$GITHUB_ENV"
+          echo "build_number=$build" >> "$GITHUB_OUTPUT"
+          echo "short_version=$short" >> "$GITHUB_OUTPUT"
 
       - name: Export signed IPA
+        id: export
         if: steps.signing.outputs.present == 'true'
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -466,6 +483,7 @@ jobs:
           EXPORT_METHOD: ${{ github.event.inputs.export_method || 'app-store-connect' }}
         run: |
           set -euo pipefail
+          echo "export_method=$EXPORT_METHOD" >> "$GITHUB_OUTPUT"
           gen="apps/geolibre-desktop/src-tauri/gen/apple"
 
           archive="$(find "$gen/build" -maxdepth 1 -name '*.xcarchive' | head -1)"
@@ -691,3 +709,95 @@ jobs:
           MISSING: ${{ steps.signing.outputs.missing }}
         run: |
           echo "::warning::This release run produced only a compile check and attached no .ipa — missing Apple iOS signing secrets: ${MISSING:-unknown}. Set them (and reuse the existing APPLE_TEAM_ID) to publish one."
+
+  # Separate job after signing and GitHub Release attachment: only this job
+  # holds the App Store Connect API key, and the GitHub Release still receives
+  # its .ipa regardless of App Store upload or review submission outcomes.
+  # Published releases upload to App Store Connect and submit for review with
+  # releaseType=AFTER_APPROVAL so Apple releases automatically once approved;
+  # pre-releases stop after the TestFlight upload; manual runs upload only when
+  # `app_store` is checked and submit only when `submit_for_review` is checked.
+  app-store:
+    name: Upload iOS app to App Store Connect
+    needs: build
+    if: >-
+      needs.build.result == 'success'
+      && (github.event_name == 'release' || inputs.app_store)
+      && needs.build.outputs.signed == 'true'
+      && needs.build.outputs.export_method == 'app-store-connect'
+    runs-on: xcode-27
+    timeout-minutes: 45
+    environment: mobile-release
+    concurrency:
+      group: app-store-ios-upload
+      cancel-in-progress: false
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Download signed IPA
+        uses: actions/download-artifact@v8
+        with:
+          name: geolibre-ios-ipa
+          path: ipa
+
+      - name: Select the newest available Xcode
+        run: |
+          set -euo pipefail
+          newest="$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -1 || true)"
+          [ -n "$newest" ] || { echo "::error::No Xcode found on the runner"; exit 1; }
+          sudo xcode-select -s "$newest/Contents/Developer"
+
+      - name: Upload IPA to App Store Connect
+        env:
+          KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
+        run: |
+          set -euo pipefail
+          missing=()
+          [ -n "$KEY_ID" ] || missing+=(APP_STORE_CONNECT_API_KEY_ID)
+          [ -n "$ISSUER_ID" ] || missing+=(APP_STORE_CONNECT_API_ISSUER_ID)
+          [ -n "$KEY" ] || missing+=(APP_STORE_CONNECT_API_KEY)
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::error::No upload: the secrets ${missing[*]} are not set in the mobile-release environment."
+            exit 1
+          fi
+          ipa="$(find ipa -maxdepth 2 -name '*.ipa' | head -1 || true)"
+          [ -n "$ipa" ] || { echo "::error::No .ipa found in downloaded artifact"; exit 1; }
+          umask 077
+          # Where altool looks for the key matching an API key ID.
+          mkdir -p "$HOME/.appstoreconnect/private_keys"
+          printf '%s\n' "$KEY" > "$HOME/.appstoreconnect/private_keys/AuthKey_$KEY_ID.p8"
+          xcrun altool --upload-app --type ios --file "$ipa" --apiKey "$KEY_ID" --apiIssuer "$ISSUER_ID"
+
+      - name: Submit for App Store review (auto-release after approval)
+        if: (github.event_name == 'release' && !github.event.release.prerelease) || inputs.submit_for_review
+        env:
+          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          APP_STORE_CONNECT_API_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
+          VERSION: ${{ needs.build.outputs.version }}
+          BUILD_NUMBER: ${{ needs.build.outputs.build_number }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          if [ -n "$TAG" ]; then
+            notes="GeoLibre $VERSION. What's new: https://github.com/opengeos/GeoLibre/releases/tag/$TAG"
+          else
+            notes="GeoLibre $VERSION, built from ${GITHUB_SHA::8}."
+          fi
+          python3 .github/scripts/appstore_submit.py \
+            --app-id 6796039674 \
+            --platform IOS \
+            --version "$VERSION" \
+            --build-number "$BUILD_NUMBER" \
+            --release-type AFTER_APPROVAL \
+            --whats-new "$notes" \
+            --submit
+
+      - name: Remove API key
+        if: always()
+        run: rm -rf "$HOME/.appstoreconnect/private_keys"

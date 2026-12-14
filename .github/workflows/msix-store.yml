@@ -13,9 +13,21 @@ permissions:
 
 jobs:
   build:
-    name: Build MSIX
-    runs-on: windows-2025
+    name: Build MSIX (${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            os: windows-2025
+            target: ""
+            args: --no-sign
+          - arch: arm64
+            os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            args: --target aarch64-pc-windows-msvc --bundles nsis --no-sign
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -30,6 +42,10 @@ jobs:
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
+      - name: Install Rust target
+        if: matrix.target != ''
+        run: rustup target add ${{ matrix.target }}
+
       - name: Install frontend dependencies
         run: npm ci
 
@@ -39,18 +55,21 @@ jobs:
           VITE_GEE_OAUTH_CLIENT_ID: ${{ secrets.VITE_GEE_OAUTH_CLIENT_ID }}
           # Strip the in-app "Check for updates" flow from this Store-only build
           # so the package updates solely through the Store (Microsoft policy
-          # 10.2.5). Set only here — the release.yml installers keep the updater.
+          # 10.2.5). Set only here -- the release.yml installers keep the updater.
           GEOLIBRE_STORE_BUILD: "1"
-        run: npm run tauri:build -- --no-sign
+        run: npm run tauri:build -- ${{ matrix.args }}
 
       - name: Build MSIX package
         id: build_msix
         shell: pwsh
-        run: ./packaging/msix/build-msix.ps1
+        env:
+          WIN_ARCH: ${{ matrix.arch }}
+          WIN_TARGET: ${{ matrix.target }}
+        run: ./packaging/msix/build-msix.ps1 -Architecture $env:WIN_ARCH -Target $env:WIN_TARGET
 
       - name: Upload MSIX artifact
         uses: actions/upload-artifact@v7
         with:
-          name: geolibre-store-msix
+          name: geolibre-store-msix-${{ matrix.arch }}
           path: ${{ steps.build_msix.outputs.msix_path }}
           if-no-files-found: error

@@ -32,6 +32,7 @@ Release builds are produced for:
 
 - Linux x64: Debian package, RPM package, and AppImage
 - Windows x64: unsigned `.msi` and `-setup.exe` installers, a portable `.zip`, and the bare `.exe`
+- Windows ARM64: unsigned `-arm64-setup.exe` installer, a portable `.zip`, and the bare `.exe`
 - macOS Apple Silicon: Developer ID signed and notarized DMG and app bundle (v1.4.1+)
 - macOS Intel: Developer ID signed and notarized DMG and app bundle (v1.4.1+)
 - Android: signed APKs, one per ABI (`geolibre-android-arm64.apk` and friends)
@@ -71,7 +72,8 @@ anyway** to proceed.
 
 ### Portable (no install)
 
-Prefer not to install? Download the `*-x64-portable.zip` asset from the latest
+Prefer not to install? Download the `*-x64-portable.zip` (or
+`*-arm64-portable.zip` for Windows on ARM) asset from the latest
 [release](https://github.com/opengeos/GeoLibre/releases), unzip it anywhere
 (including a USB drive), and run `geolibre-desktop.exe`. No installer or admin
 rights are involved. Each launch registers the app for the current user as the

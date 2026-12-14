@@ -136,6 +136,9 @@ jobs:
             exit 1
           fi
 
+      - name: Test store release upload scripts
+        run: python -m unittest discover -s .github/scripts -p 'test_*.py' -v
+
       - name: Install dependencies
         run: npm ci
 
