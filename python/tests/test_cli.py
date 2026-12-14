@@ -1383,6 +1383,111 @@ class TestCliConvert:
             "coordinates": coordinates,
         }
 
+    def test_convert_accepts_bom_csv_with_lon_lat(self, tmp_path: Path) -> None:
+        csv_in = tmp_path / "points.csv"
+        csv_in.write_text("lon,lat,name\n1,2,one\n", encoding="utf-8-sig")
+        output = tmp_path / "out.geojson"
+
+        convert_dataset(csv_in, output)
+
+        assert json.loads(output.read_text(encoding="utf-8"))["features"] == [
+            {
+                "type": "Feature",
+                "geometry": {"type": "Point", "coordinates": [1.0, 2.0]},
+                "properties": {"lon": 1, "lat": 2, "name": "one"},
+            }
+        ]
+
+    def test_convert_accepts_bom_csv_with_explicit_lon_lat_fields(self, tmp_path: Path) -> None:
+        csv_in = tmp_path / "points.csv"
+        csv_in.write_text("lon,lat,name\n1,2,one\n", encoding="utf-8-sig")
+        output = tmp_path / "out.geojson"
+
+        convert_dataset(csv_in, output, lon_field="lon", lat_field="lat")
+
+        assert json.loads(output.read_text(encoding="utf-8"))["features"] == [
+            {
+                "type": "Feature",
+                "geometry": {"type": "Point", "coordinates": [1.0, 2.0]},
+                "properties": {"lon": 1, "lat": 2, "name": "one"},
+            }
+        ]
+
+    def test_convert_accepts_bom_tsv(self, tmp_path: Path) -> None:
+        tsv_in = tmp_path / "points.tsv"
+        tsv_in.write_text("lon\tlat\tname\n3\t4\ttwo\n", encoding="utf-8-sig")
+        output = tmp_path / "out.geojson"
+
+        convert_dataset(tsv_in, output)
+
+        assert json.loads(output.read_text(encoding="utf-8"))["features"] == [
+            {
+                "type": "Feature",
+                "geometry": {"type": "Point", "coordinates": [3.0, 4.0]},
+                "properties": {"lon": 3, "lat": 4, "name": "two"},
+            }
+        ]
+
+    def test_convert_accepts_bom_csv_with_wkt(self, tmp_path: Path) -> None:
+        csv_in = tmp_path / "points.csv"
+        csv_in.write_text('WKT,name\n"POINT (5 6)",three\n', encoding="utf-8-sig")
+        output = tmp_path / "out.geojson"
+
+        convert_dataset(csv_in, output)
+
+        assert json.loads(output.read_text(encoding="utf-8"))["features"] == [
+            {
+                "type": "Feature",
+                "geometry": {"type": "Point", "coordinates": [5.0, 6.0]},
+                "properties": {"name": "three"},
+            }
+        ]
+
+    def test_convert_accepts_bom_geojson(self, tmp_path: Path) -> None:
+        feature = {
+            "type": "Feature",
+            "geometry": {"type": "Point", "coordinates": [7, 8]},
+            "properties": {"name": "four"},
+        }
+        geojson_in = tmp_path / "point.geojson"
+        geojson_in.write_text(
+            json.dumps({"type": "FeatureCollection", "features": [feature]}),
+            encoding="utf-8-sig",
+        )
+        output = tmp_path / "out.geojson"
+
+        convert_dataset(geojson_in, output)
+
+        assert json.loads(output.read_text(encoding="utf-8"))["features"] == [feature]
+
+    def test_convert_accepts_bom_ndjson(self, tmp_path: Path) -> None:
+        feature = {
+            "type": "Feature",
+            "geometry": {"type": "Point", "coordinates": [9, 10]},
+            "properties": {"name": "five"},
+        }
+        ndjson_in = tmp_path / "point.ndjson"
+        ndjson_in.write_text(json.dumps(feature) + "\n", encoding="utf-8-sig")
+        output = tmp_path / "out.geojson"
+
+        convert_dataset(ndjson_in, output)
+
+        assert json.loads(output.read_text(encoding="utf-8"))["features"] == [feature]
+
+    def test_dataset_loader_accepts_bom_csv(self, tmp_path: Path) -> None:
+        csv_in = tmp_path / "points.csv"
+        csv_in.write_text("lon,lat,name\n11,12,six\n", encoding="utf-8-sig")
+
+        collection = load_vector_file_collection(csv_in)
+
+        assert collection["features"] == [
+            {
+                "type": "Feature",
+                "geometry": {"type": "Point", "coordinates": [11.0, 12.0]},
+                "properties": {"lon": 11, "lat": 12, "name": "six"},
+            }
+        ]
+
     def test_convert_between_geojson_csv_tsv_and_ndjson(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:

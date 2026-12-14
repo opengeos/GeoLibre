@@ -259,7 +259,7 @@ def _read_tabular_geojson(
     lat_field: str | None = None,
 ) -> dict[str, Any]:
     features: list[dict[str, Any]] = []
-    with path.open("r", encoding="utf-8", newline="") as handle:
+    with path.open("r", encoding="utf-8-sig", newline="") as handle:
         reader = csv.DictReader(handle, delimiter=delimiter)
         fieldnames = reader.fieldnames or []
         lower_map = {name.lower(): name for name in fieldnames}
@@ -378,7 +378,7 @@ def _read_feature_collection(
     layer_name: str | None,
 ) -> dict[str, Any]:
     if fmt == "geojson":
-        loaded = json.loads(input_path.read_text(encoding="utf-8"))
+        loaded = json.loads(input_path.read_text(encoding="utf-8-sig"))
         if not isinstance(loaded, dict):
             raise ValueError(f"Expected a GeoJSON object, got {type(loaded).__name__}.")
         if loaded.get("type") == "FeatureCollection":
@@ -397,7 +397,7 @@ def _read_feature_collection(
     if fmt == "ndjson":
         feats = [
             json.loads(line)
-            for line in input_path.read_text(encoding="utf-8").splitlines()
+            for line in input_path.read_text(encoding="utf-8-sig").splitlines()
             if line.strip()
         ]
         if not all(isinstance(feat, dict) and feat.get("type") == "Feature" for feat in feats):
