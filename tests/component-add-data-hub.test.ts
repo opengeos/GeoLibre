@@ -133,12 +133,13 @@ describe("AddDataHubDialog", () => {
     }
   });
 
-  it("opens the Add ArcGIS layer dialog with that token filled in under Authentication", async () => {
+  it("opens the Add ArcGIS layer dialog with that token filled in under Authentication, and clears it when reopened from the menu", async () => {
     const { AddDataDialog } =
       await import("../apps/geolibre-desktop/src/components/layout/AddDataDialog");
     const { useAddDataDialogState } =
       await import("../apps/geolibre-desktop/src/hooks/toolbar/useAddDataDialogState");
-    // The dialog as the toolbar mounts it, and how the Add Data menu opens it.
+    // The dialog as the toolbar mounts it, and the hook call the Add Data menu
+    // makes to open it (the menu's own wiring is not exercised here).
     let openFromMenu: ReturnType<typeof useAddDataDialogState>["openAddDataKind"] = () => {};
     function ToolbarAddDataDialog() {
       const { openAddDataKind, dialogProps } = useAddDataDialogState(false);
