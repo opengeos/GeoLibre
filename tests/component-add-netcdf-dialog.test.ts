@@ -1,6 +1,6 @@
 import { fireEvent, mockFetch, render, screen, useAppStore, waitFor } from "./helpers/dom";
 import assert from "node:assert/strict";
-import { afterEach, describe, it } from "node:test";
+import { afterEach, describe, it, type TestContext } from "node:test";
 import { createElement } from "react";
 import type { GeoLibreAppAPI } from "@geolibre/plugins";
 
@@ -78,6 +78,42 @@ function useCloudSource(url: string) {
     target: { value: url },
   });
   fireEvent.click(screen.getByRole("button", { name: "Load variables" }));
+}
+
+/**
+ * A remote cube of three bands.
+ *
+ * @param onRead - Runs as a band's pixels arrive, before a layer is made of them.
+ * @returns The dialog's services, and how often the cube was closed.
+ */
+function fakeCube(t: TestContext, onRead = () => {}) {
+  // happy-dom has no 2-D canvas, which the layer's image is encoded with.
+  t.mock.method(HTMLCanvasElement.prototype, "getContext", () => ({ putImageData() {} }));
+  let closed = 0;
+  const { services } = fakeServices({
+    openRemoteNetcdfFile: async () => ({
+      variables: [{ name: "reflectance", dims: ["band", "lat", "lon"], shape: [3, 2, 2] }],
+      listAxes: async () => [{ name: "band", size: 3, values: [0, 1, 2] }],
+      readGrid: async () => {
+        onRead();
+        return {
+          ny: 2,
+          nx: 2,
+          values: new Float32Array([1, 2, 3, 4]),
+          lat: new Float32Array([50, 40]),
+          lon: new Float32Array([-10, 0]),
+          dataClim: [1, 4],
+        };
+      },
+      readProfile: async () => {
+        throw new Error("not used");
+      },
+      close: () => {
+        closed += 1;
+      },
+    }),
+  });
+  return { services, closed: () => closed };
 }
 
 describe("AddNetcdfDialog", () => {
@@ -201,6 +237,37 @@ describe("AddNetcdfDialog", () => {
     unmount();
     assert.equal(signals[0]!.aborted, true);
   });
+
+  it("adds a cube's band as an image and keeps the file open for its spectra", async (t) => {
+    const { services, closed } = fakeCube(t);
+    renderDialog(services);
+    useCloudSource("https://data.example.com/cube.nc");
+    await waitFor(() => assert.ok(text().includes("Found 1 variable.")), LOAD_TIMEOUT);
+    fireEvent.click(screen.getByRole("button", { name: "Add layer" }));
+    await waitFor(() => assert.equal(useAppStore.getState().layers.length, 1));
+    assert.equal(useAppStore.getState().layers[0]!.name, "cube.nc - reflectance");
+    assert.equal(closed(), 0);
+  });
+
+  for (const [mode, kind] of [
+    ["single", "single-band"],
+    ["rgb", "RGB"],
+  ]) {
+    it(`adds no layer when the dialog unmounts before a cube's ${kind} image is ready`, async (t) => {
+      const { services, closed } = fakeCube(t, () => unmount());
+      const { unmount } = render(
+        createElement(AddNetcdfDialog, { open: true, appApi, onOpenChange: () => {}, services }),
+      );
+      useCloudSource("https://data.example.com/cube.nc");
+      await waitFor(() => assert.ok(text().includes("Found 1 variable.")), LOAD_TIMEOUT);
+      fireEvent.change(screen.getByLabelText("Band combination"), { target: { value: mode } });
+      fireEvent.click(screen.getByRole("button", { name: "Add layer" }));
+      // Unmounting closes the file, so a layer could never read a spectrum from it.
+      await waitFor(() => assert.equal(closed(), 1));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      assert.equal(useAppStore.getState().layers.length, 0);
+    });
+  }
 
   it("adds a local file's time series as a Zarr layer that keeps the time axis", async () => {
     let closed = 0;
