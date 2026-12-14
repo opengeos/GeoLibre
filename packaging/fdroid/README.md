@@ -145,9 +145,10 @@ GMS-free geolocation plugin and `dependenciesInfo` changes has been published
   takes a few days after the tag.
 - **Changelogs:** Add `fastlane/metadata/android/en-US/changelogs/<versionCode>.txt`
   (plain text, 500 characters or fewer) for each release so F-Droid clients
-  display "What's new". `changelogs/3013000.txt` matches the target release in
-  `org.geolibre.app.yml`; update its highlights or rename it if the release
-  tag uses a different version code.
+  display "What's new". The file must be in the tagged commit, since
+  F-Droid builds each tag on its own. `CurrentVersion` and
+  `CurrentVersionCode` in `org.geolibre.app.yml` name the last confirmed
+  release and are bumped only after the new tag is out.
 - **SDK and NDK versions:** Keep the `ndk:` version and `pin-android-sdk.mjs`
   API level in `org.geolibre.app.yml` aligned with `.github/workflows/android.yml`.
 - **Multi-ABI builds:** The reference recipe builds `aarch64` (`arm64-v8a`),

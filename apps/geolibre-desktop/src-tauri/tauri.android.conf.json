@@ -4,7 +4,7 @@
   "identifier": "org.geolibre.app",
   "bundle": {
     "android": {
-      "versionCode": 3013000
+      "versionCode": 3014000
     },
     "resources": [],
     "fileAssociations": []
