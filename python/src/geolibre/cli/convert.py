@@ -261,20 +261,15 @@ def _write_tabular_geojson(fc: dict[str, Any], path: Path, *, delimiter: str) ->
                 seen.add(k)
                 prop_keys.append(k)
     seen_lower = {k.lower() for k in seen}
-    needs_wkt = any(
-        isinstance(feat.get("geometry"), dict) and feat["geometry"].get("type") != "Point"
-        for feat in features
-    )
-    if needs_wkt and "wkt" in seen_lower:
+    if "wkt" in seen_lower:
         raise ValueError(
-            "Cannot write non-point geometries to tabular WKT: feature properties "
-            "already contain a 'wkt' column."
+            "Cannot write tabular output: feature properties already contain a 'wkt' "
+            "column, which is reserved for the geometry. Rename the 'wkt' property and retry."
         )
     headers = list(prop_keys)
     if "lon" not in seen_lower and "lat" not in seen_lower:
         headers.extend(["lon", "lat"])
-    if "wkt" not in seen_lower:
-        headers.append("wkt")
+    headers.append("wkt")
 
     with path.open("w", encoding="utf-8", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=headers, delimiter=delimiter)
@@ -287,8 +282,7 @@ def _write_tabular_geojson(fc: dict[str, Any], path: Path, *, delimiter: str) ->
                 if len(coords) >= 2 and "lon" not in seen_lower and "lat" not in seen_lower:
                     row["lon"] = coords[0]
                     row["lat"] = coords[1]
-            if "wkt" not in seen_lower:
-                row["wkt"] = _geometry_to_wkt(geom) if geom is not None else ""
+            row["wkt"] = _geometry_to_wkt(geom) if geom is not None else ""
             writer.writerow(row)
 
 
