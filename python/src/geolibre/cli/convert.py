@@ -20,6 +20,11 @@ _POINT_WKT_RE = re.compile(
     r"^\s*POINT(?:\s+Z|\s+M|\s+ZM)?\s*\(\s*([-+0-9.eE]+)\s+([-+0-9.eE]+)(?:\s+([-+0-9.eE]+))?(?:\s+([-+0-9.eE]+))?\s*\)\s*$",
     re.IGNORECASE,
 )
+_NON_POINT_WKT_RE = re.compile(
+    r"^\s*(MULTIPOINT|MULTILINESTRING|LINESTRING|MULTIPOLYGON|POLYGON)"
+    r"(?:\s*(?:ZM|Z|M))?\s*(\(.*\))\s*$",
+    re.IGNORECASE | re.DOTALL,
+)
 
 
 def _coerce_csv_value(raw: str | None) -> Any:
@@ -86,21 +91,45 @@ def _parse_coord_seq(body: str) -> list[list[float]]:
     return coords
 
 
-def _split_top_level_groups(body: str) -> list[str]:
+def _parse_group_list(body: str) -> list[str] | None:
     groups: list[str] = []
-    depth = 0
-    start: int | None = None
-    for i, ch in enumerate(body):
-        if ch == "(":
-            if depth == 0:
-                start = i + 1
-            depth += 1
-        elif ch == ")":
-            depth -= 1
-            if depth == 0 and start is not None:
-                groups.append(body[start:i])
-                start = None
-    return groups
+    index = 0
+    length = len(body)
+
+    while index < length and body[index].isspace():
+        index += 1
+    if index == length:
+        return None
+
+    while index < length:
+        if body[index] != "(":
+            return None
+        start = index + 1
+        depth = 1
+        index += 1
+        while index < length and depth:
+            if body[index] == "(":
+                depth += 1
+            elif body[index] == ")":
+                depth -= 1
+            index += 1
+        if depth:
+            return None
+        groups.append(body[start : index - 1])
+
+        while index < length and body[index].isspace():
+            index += 1
+        if index == length:
+            return groups
+        if body[index] != ",":
+            return None
+        index += 1
+        while index < length and body[index].isspace():
+            index += 1
+        if index == length:
+            return None
+
+    return None
 
 
 def _parse_wkt_geometry(wkt: str) -> dict[str, Any] | None:
@@ -114,32 +143,62 @@ def _parse_wkt_geometry(wkt: str) -> dict[str, Any] | None:
         if not all(math.isfinite(coordinate) for coordinate in coordinates):
             return None
         return {"type": "Point", "coordinates": coordinates}
-    upper = wkt.strip().upper()
-    if "(" not in wkt or ")" not in wkt:
+    m = _NON_POINT_WKT_RE.match(wkt)
+    if not m:
         return None
-    inner = wkt[wkt.index("(") + 1 : wkt.rindex(")")]
-    if upper.startswith("MULTIPOINT"):
-        pts = _split_top_level_groups(inner)
-        if pts:
-            coords = [c[0] for grp in pts if (c := _parse_coord_seq(grp))]
-        else:
+    geometry_type, group = m.groups()
+    depth = 0
+    for index, char in enumerate(group):
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth < 0 or (depth == 0 and index != len(group) - 1):
+                return None
+    if depth != 0:
+        return None
+    inner = group[1:-1]
+    geometry_type = geometry_type.upper()
+    if geometry_type == "MULTIPOINT":
+        if "(" not in inner:
             coords = _parse_coord_seq(inner)
+        else:
+            points = _parse_group_list(inner)
+            if points is None or any("(" in point or ")" in point for point in points):
+                return None
+            parsed_points = [_parse_coord_seq(point) for point in points]
+            if any(len(point) != 1 for point in parsed_points):
+                return None
+            coords = [point[0] for point in parsed_points]
         return {"type": "MultiPoint", "coordinates": coords}
-    if upper.startswith("MULTILINESTRING"):
+    if geometry_type == "MULTILINESTRING":
+        lines = _parse_group_list(inner)
+        if lines is None or any("(" in line or ")" in line for line in lines):
+            return None
         return {
             "type": "MultiLineString",
-            "coordinates": [_parse_coord_seq(g) for g in _split_top_level_groups(inner)],
+            "coordinates": [_parse_coord_seq(line) for line in lines],
         }
-    if upper.startswith("LINESTRING"):
+    if geometry_type == "LINESTRING":
+        if "(" in inner or ")" in inner:
+            return None
         return {"type": "LineString", "coordinates": _parse_coord_seq(inner)}
-    if upper.startswith("MULTIPOLYGON"):
-        polys = [
-            [_parse_coord_seq(r) for r in _split_top_level_groups(poly_body)]
-            for poly_body in _split_top_level_groups(inner)
-        ]
+    if geometry_type == "MULTIPOLYGON":
+        polygon_groups = _parse_group_list(inner)
+        if polygon_groups is None:
+            return None
+        polys = []
+        for polygon_group in polygon_groups:
+            rings = _parse_group_list(polygon_group)
+            if rings is None or any("(" in ring or ")" in ring for ring in rings):
+                return None
+            polys.append([_parse_coord_seq(ring) for ring in rings])
         return {"type": "MultiPolygon", "coordinates": polys}
-    if upper.startswith("POLYGON"):
-        rings = [_parse_coord_seq(r) for r in _split_top_level_groups(inner)]
+    if geometry_type == "POLYGON":
+        ring_groups = _parse_group_list(inner)
+        if ring_groups is None or any("(" in ring or ")" in ring for ring in ring_groups):
+            return None
+        rings = [_parse_coord_seq(ring) for ring in ring_groups]
         return {"type": "Polygon", "coordinates": rings}
     return None
 
@@ -214,7 +273,13 @@ def _read_tabular_geojson(
             geom: dict[str, Any] | None = None
             raw_wkt = (row.get(wkt_col) or "").strip() if wkt_col else ""
             if wkt_col and raw_wkt:
-                geom = _parse_wkt_geometry(raw_wkt)
+                try:
+                    geom = _parse_wkt_geometry(raw_wkt)
+                except ValueError as exc:
+                    raise ValueError(
+                        f"Unsupported or invalid WKT geometry at row {row_idx} "
+                        f"in {path.name}: {row[wkt_col]!r} ({exc})"
+                    ) from exc
                 if geom is None:
                     raise ValueError(
                         f"Unsupported or invalid WKT geometry at row {row_idx} "
