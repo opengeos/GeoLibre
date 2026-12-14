@@ -1573,7 +1573,8 @@ async function downloadClassic(
   // A compressed body declares its encoded length, not the file's, so it gives
   // the progress no total. Cross-origin the encoding is usually unreadable; the
   // count passing the declared length then drops the total instead.
-  const encoded = (response.headers.get("content-encoding") ?? "identity").toLowerCase() !== "identity";
+  const encoded =
+    (response.headers.get("content-encoding") ?? "identity").toLowerCase() !== "identity";
   const declaredTooLarge = declared > maxBytes;
   const bytes = new Uint8Array(declared > 0 && !declaredTooLarge ? declared : 0);
   // The chunks that did not fit in `bytes`, and how much of it the others fill.
@@ -2670,7 +2671,8 @@ function imageLayout(input: {
   const latSpan = northEdge - southEdge;
   const bounds = gridBounds(input.lat, rolledLon);
   // What Web Mercator can show of the grid. A grid entirely beyond its limit
-  // keeps a sliver at the limit rather than inverting.
+  // collapses to a zero-height band at the limit rather than inverting, which
+  // draws nothing: Web Mercator cannot show it.
   const top = Math.min(Math.max(bounds[3], -MAX_MERCATOR_LATITUDE), MAX_MERCATOR_LATITUDE);
   const bottom = Math.min(Math.max(bounds[1], -MAX_MERCATOR_LATITUDE), top);
   const yTop = mercatorY(top);
@@ -2686,17 +2688,41 @@ function imageLayout(input: {
     top > bottom
       ? ((yTop - yBottom) * Math.cos(closest * toRadians)) / ((top - bottom) * toRadians)
       : 1;
-  const height = Math.max(
-    1,
-    Math.min(Math.round(shownRows * stretch), input.maxSize ?? DEFAULT_MAX_IMAGE_SIZE),
-  );
+  const maxSize = input.maxSize ?? DEFAULT_MAX_IMAGE_SIZE;
+  const needed = shownRows * stretch;
 
-  // The source row (counted from the north) under each output row's centre.
-  const rowFromNorth = new Int32Array(height);
-  for (let row = 0; row < height; row++) {
-    const latitude = mercatorLatitude(yTop - ((row + 0.5) * (yTop - yBottom)) / height);
-    const fraction = latSpan > 0 ? (northEdge - latitude) / latSpan : 0;
-    rowFromNorth[row] = Math.min(ny - 1, Math.max(0, Math.floor(fraction * ny)));
+  /** The source row (counted from the north) under each of `count` output rows' centres. */
+  const mapRows = (count: number): Int32Array => {
+    const rows = new Int32Array(count);
+    for (let row = 0; row < count; row++) {
+      const latitude = mercatorLatitude(yTop - ((row + 0.5) * (yTop - yBottom)) / count);
+      const fraction = latSpan > 0 ? (northEdge - latitude) / latSpan : 0;
+      rows[row] = Math.min(ny - 1, Math.max(0, Math.floor(fraction * ny)));
+    }
+    return rows;
+  };
+  /** Whether some source row wholly inside the shown latitudes has no output row. */
+  const skipsARow = (rows: Int32Array): boolean => {
+    const hit = new Uint8Array(ny);
+    for (const row of rows) hit[row] = 1;
+    const rowHeight = latSpan / ny;
+    for (let row = 0; row < ny; row++) {
+      const rowNorth = northEdge - row * rowHeight;
+      if (!hit[row] && rowNorth <= top && rowNorth - rowHeight >= bottom) return true;
+    }
+    return false;
+  };
+
+  // Rounded, so a grid Mercator barely stretches keeps one output row per grid
+  // row. That can skip a row, though: the rounded-up count is the one that
+  // gives every row a pixel centre, so it is used when rounding skips one and
+  // nothing is being decimated anyway.
+  let height = Math.max(1, Math.min(Math.round(needed), maxSize));
+  let rowFromNorth = mapRows(height);
+  const roundedUp = Math.max(1, Math.min(Math.ceil(needed - 1e-9), maxSize));
+  if (step === 1 && roundedUp > height && skipsARow(rowFromNorth)) {
+    height = roundedUp;
+    rowFromNorth = mapRows(height);
   }
 
   return {

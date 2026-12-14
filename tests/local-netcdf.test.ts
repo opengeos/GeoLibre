@@ -745,6 +745,22 @@ describe("composeColormappedImage", () => {
     }
   });
 
+  it("gives every grid row a pixel where rounding the Mercator row count would skip one", () => {
+    // Mercator needs about 4.1 rows here; four would map the rows as [0, 0, 2, 2]
+    // and lose the equator row's distinct value altogether.
+    const image = composeColormappedImage({
+      ny: 3,
+      nx: 2,
+      values: new Float32Array([0, 0, 1, 1, 2, 2]),
+      lat: new Float64Array([45, 0, -45]),
+      lon: new Float64Array([0, 1]),
+      colors: ["#000000", "#808080", "#ffffff"],
+      clim: [0, 2],
+    });
+    const reds = Array.from({ length: image.height }, (_, row) => image.pixels[row * 2 * 4]);
+    assert.ok(reds.includes(128), `rows drew ${reds}`);
+  });
+
   it("stops the corners at Web Mercator's limit for a grid reaching the poles", () => {
     const lat = new Float64Array([90, 0, -90]);
     const image = composeColormappedImage({
