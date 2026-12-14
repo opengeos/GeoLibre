@@ -34,7 +34,7 @@ on:
         type: boolean
         default: false
       submit_for_review:
-        description: "Submit the build for App Store review (auto-release after approval)"
+        description: "Upload and submit the build for App Store review (auto-release after approval)"
         type: boolean
         default: false
 
@@ -407,6 +407,8 @@ jobs:
       - name: Stamp a unique build number
         id: stamp
         if: steps.signing.outputs.present == 'true'
+        env:
+          TAG: ${{ github.event.release.tag_name }}
         # App Store Connect permanently consumes a CFBundleVersion per marketing
         # version, so every upload needs a new one. CFBundleVersion here would
         # otherwise be the tauri.conf.json version (2.4.0) on every run, and the
@@ -465,6 +467,10 @@ jobs:
             "$archive/Info.plist" 2>/dev/null || true
 
           short="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist")"
+          if [ -n "$TAG" ] && [ "${TAG#v}" != "$short" ]; then
+            echo "::error::Tag $TAG does not match CFBundleShortVersionString $short."
+            exit 1
+          fi
           echo "::notice::Version $short, build $build"
           # Handed to the verify step so it asserts against what was actually
           # stamped rather than recomputing it and agreeing with itself.
@@ -710,33 +716,28 @@ jobs:
         run: |
           echo "::warning::This release run produced only a compile check and attached no .ipa — missing Apple iOS signing secrets: ${MISSING:-unknown}. Set them (and reuse the existing APPLE_TEAM_ID) to publish one."
 
-  # Separate job after signing and GitHub Release attachment: only this job
-  # holds the App Store Connect API key, and the GitHub Release still receives
-  # its .ipa regardless of App Store upload or review submission outcomes.
-  # Published releases upload to App Store Connect and submit for review with
-  # releaseType=AFTER_APPROVAL so Apple releases automatically once approved;
-  # pre-releases stop after the TestFlight upload; manual runs upload only when
-  # `app_store` is checked and submit only when `submit_for_review` is checked.
-  app-store:
+  # Separate upload and submission jobs after signing and GitHub Release
+  # attachment: only these jobs hold the App Store Connect API key, the GitHub
+  # Release still receives its .ipa regardless of App Store outcomes, and
+  # splitting upload from submission lets "Re-run failed jobs" retry submission
+  # without re-uploading the same IPA and build number (which App Store Connect
+  # rejects as a duplicate).
+  app-store-upload:
     name: Upload iOS app to App Store Connect
     needs: build
     if: >-
       needs.build.result == 'success'
-      && (github.event_name == 'release' || inputs.app_store)
+      && (github.event_name == 'release' || inputs.app_store || inputs.submit_for_review)
       && needs.build.outputs.signed == 'true'
       && needs.build.outputs.export_method == 'app-store-connect'
     runs-on: xcode-27
-    timeout-minutes: 45
+    timeout-minutes: 30
     environment: mobile-release
     concurrency:
       group: app-store-ios-upload
       cancel-in-progress: false
+      queue: max
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
       - name: Download signed IPA
         uses: actions/download-artifact@v8
         with:
@@ -773,8 +774,33 @@ jobs:
           printf '%s\n' "$KEY" > "$HOME/.appstoreconnect/private_keys/AuthKey_$KEY_ID.p8"
           xcrun altool --upload-app --type ios --file "$ipa" --apiKey "$KEY_ID" --apiIssuer "$ISSUER_ID"
 
+      - name: Remove API key
+        if: always()
+        run: rm -rf "$HOME/.appstoreconnect/private_keys"
+
+  # Runs after the upload succeeds on non-prerelease releases (or manual runs
+  # with submit_for_review checked). Uses Ubuntu + stdlib Python so polling and
+  # review submission do not hold a macOS runner, and retries never re-upload.
+  app-store-submit:
+    name: Submit iOS app for App Store review
+    needs: [build, app-store-upload]
+    if: >-
+      needs.app-store-upload.result == 'success'
+      && ((github.event_name == 'release' && !github.event.release.prerelease) || inputs.submit_for_review)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    environment: mobile-release
+    concurrency:
+      group: app-store-ios-submit
+      cancel-in-progress: false
+      queue: max
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
       - name: Submit for App Store review (auto-release after approval)
-        if: (github.event_name == 'release' && !github.event.release.prerelease) || inputs.submit_for_review
         env:
           APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
           APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
@@ -784,6 +810,10 @@ jobs:
           TAG: ${{ github.event.release.tag_name }}
         run: |
           set -euo pipefail
+          if [ -n "$TAG" ] && [ "${TAG#v}" != "$VERSION" ]; then
+            echo "::error::Tag $TAG does not match built iOS version $VERSION."
+            exit 1
+          fi
           if [ -n "$TAG" ]; then
             notes="GeoLibre $VERSION. What's new: https://github.com/opengeos/GeoLibre/releases/tag/$TAG"
           else
@@ -797,7 +827,3 @@ jobs:
             --release-type AFTER_APPROVAL \
             --whats-new "$notes" \
             --submit
-
-      - name: Remove API key
-        if: always()
-        run: rm -rf "$HOME/.appstoreconnect/private_keys"

@@ -220,17 +220,19 @@ entitlement, produces the signed `.pkg`, and uploads it as the
 the release, so the exact submitted bytes for a tag remain available after the
 CI artifact's retention window.
 
-After the `.pkg` is attached, a separate `app-store` job runs in the
-`mobile-release` GitHub environment (restricted to `main` and `v*` tags): it
-uploads the `.pkg` with `xcrun altool --upload-app --type macos`, and on
-published non-prerelease releases (or manual runs with `submit_for_review`
-checked) runs `.github/scripts/appstore_submit.py` for Apple ID `6796848769`
+After the `.pkg` is attached, two sequential jobs run in the `mobile-release`
+GitHub environment (restricted to `main` and `v*` tags) so a failed submission
+can be retried without re-uploading the `.pkg`: `app-store-upload` uploads the
+`.pkg` with `xcrun altool --upload-app --type macos`, and on published
+non-prerelease releases (or manual runs with `submit_for_review` checked, which
+also triggers the upload job) `app-store-submit` runs
+`.github/scripts/appstore_submit.py` for Apple ID `6796848769`
 (`platform: MAC_OS`, `releaseType: AFTER_APPROVAL`) to attach the processed
 build and submit it for Mac App Store review with automatic release after
-approval. It uses the same `APP_STORE_CONNECT_API_KEY_ID`,
+approval. Both jobs use the same `APP_STORE_CONNECT_API_KEY_ID`,
 `APP_STORE_CONNECT_API_ISSUER_ID`, and `APP_STORE_CONNECT_API_KEY` secrets in
 the `mobile-release` environment as `ios.yml`. Manual runs upload only when
-`app_store` is checked.
+`app_store` or `submit_for_review` is checked.
 
 The job runs on GitHub's `xcode-27` runner, the same as `ios.yml`, and selects
 the newest Xcode on it. It fails before building if that Xcode is older than 27,

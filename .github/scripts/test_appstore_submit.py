@@ -2,13 +2,16 @@
 
 import base64
 import contextlib
+import email.message
 import io
 import json
 import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).parent))
 import appstore_submit  # noqa: E402
@@ -260,9 +263,179 @@ class SubmitFlowTest(unittest.TestCase):
         self.assertEqual(result["action"], "updated")
         self.assertEqual(result["version_id"], "V_DRAFT")
         self.assertEqual(result["submission_id"], "SUB_EXISTING")
+        # Must request include=appStoreVersion so relationships.appStoreVersion.data is returned.
+        items_call = next(c for c in calls if "/reviewSubmissions/SUB_EXISTING/items" in c[1])
+        self.assertIn("include=appStoreVersion", items_call[1])
         # Did not create a duplicate reviewSubmission or reviewSubmissionItem.
         self.assertFalse(any(c[0] == "POST" and c[1] == "/reviewSubmissions" for c in calls))
         self.assertFalse(any(c[0] == "POST" and c[1] == "/reviewSubmissionItems" for c in calls))
+
+    def test_resumes_staged_ready_for_review_version_without_recreating(self):
+        calls = []
+
+        def request(method, url, headers, body):
+            parsed_body = json.loads(body) if body else None
+            calls.append((method, url.replace(appstore_submit.API, ""), parsed_body))
+            if "/builds?" in url:
+                return {"data": [{"id": "B5", "attributes": {"processingState": "VALID"}}]}
+            if "/appStoreVersions?" in url:
+                return {
+                    "data": [
+                        {
+                            "id": "V_STAGED",
+                            "attributes": {
+                                "versionString": "3.13.0",
+                                "appVersionState": "READY_FOR_REVIEW",
+                            },
+                        }
+                    ]
+                }
+            if "/reviewSubmissions?" in url:
+                return {"data": [{"id": "SUB_STAGED"}]}
+            if "/reviewSubmissions/SUB_STAGED/items" in url:
+                return {
+                    "data": [
+                        {
+                            "id": "ITEM1",
+                            "relationships": {
+                                "appStoreVersion": {
+                                    "data": {"type": "appStoreVersions", "id": "V_STAGED"}
+                                }
+                            },
+                        }
+                    ]
+                }
+            return {}
+
+        with contextlib.redirect_stderr(io.StringIO()):
+            result = appstore_submit.release_to_app_store(
+                app_id="6796039674",
+                platform="IOS",
+                version="3.13.0",
+                build_number="71",
+                release_type="AFTER_APPROVAL",
+                whats_new="Notes",
+                submit=True,
+                token_provider=lambda: "JWT",
+                request=request,
+            )
+
+        self.assertEqual(result["action"], "ready_for_review")
+        self.assertEqual(result["version_id"], "V_STAGED")
+        self.assertEqual(result["submission_id"], "SUB_STAGED")
+        self.assertFalse(any(c[0] == "POST" and c[1] == "/appStoreVersions" for c in calls))
+        self.assertFalse(any("/relationships/build" in c[1] for c in calls))
+        submit_call = next(
+            c for c in calls if c[0] == "PATCH" and c[1] == "/reviewSubmissions/SUB_STAGED"
+        )
+        self.assertEqual(submit_call[2]["data"]["attributes"]["submitted"], True)
+
+    def test_processing_for_distribution_is_treated_as_already_submitted(self):
+        def request(method, url, headers, body):
+            if "/builds?" in url:
+                return {"data": [{"id": "B1", "attributes": {"processingState": "VALID"}}]}
+            if "/appStoreVersions?" in url:
+                return {
+                    "data": [
+                        {
+                            "id": "V_DIST",
+                            "attributes": {
+                                "versionString": "3.13.0",
+                                "appVersionState": "PROCESSING_FOR_DISTRIBUTION",
+                            },
+                        }
+                    ]
+                }
+            return {}
+
+        with contextlib.redirect_stderr(io.StringIO()):
+            result = appstore_submit.release_to_app_store(
+                app_id="6796039674",
+                platform="IOS",
+                version="3.13.0",
+                build_number="71",
+                release_type="AFTER_APPROVAL",
+                whats_new="",
+                submit=True,
+                token_provider=lambda: "JWT",
+                request=request,
+            )
+        self.assertEqual(result["action"], "already_submitted")
+        self.assertIsNone(result["submission_id"])
+
+    def test_unexpected_existing_version_state_raises_instead_of_recreating(self):
+        def request(method, url, headers, body):
+            if "/builds?" in url:
+                return {"data": [{"id": "B1", "attributes": {"processingState": "VALID"}}]}
+            if "/appStoreVersions?" in url:
+                return {
+                    "data": [
+                        {
+                            "id": "V_WEIRD",
+                            "attributes": {
+                                "versionString": "3.13.0",
+                                "appVersionState": "REMOVED_FROM_SALE",
+                            },
+                        }
+                    ]
+                }
+            raise AssertionError(f"unexpected call: {method} {url}")
+
+        with self.assertRaisesRegex(RuntimeError, "REMOVED_FROM_SALE"):
+            appstore_submit.release_to_app_store(
+                app_id="6796039674",
+                platform="IOS",
+                version="3.13.0",
+                build_number="71",
+                release_type="AFTER_APPROVAL",
+                whats_new="",
+                submit=True,
+                token_provider=lambda: "JWT",
+                request=request,
+            )
+
+    def test_http_request_retries_transient_429_and_wraps_non_json_200(self):
+        class FakeResponse:
+            def __init__(self, payload: bytes) -> None:
+                self._payload = payload
+
+            def read(self) -> bytes:
+                return self._payload
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_exc):
+                return False
+
+        headers = email.message.Message()
+        headers["Retry-After"] = "5"
+        http_429 = urllib.error.HTTPError(
+            "https://api.appstoreconnect.apple.com/v1/builds",
+            429,
+            "Too Many Requests",
+            headers,
+            io.BytesIO(b"rate limited"),
+        )
+        slept = []
+        side_effects = [http_429, urllib.error.URLError("temporary dns"), FakeResponse(b'{"ok":1}')]
+        with mock.patch("urllib.request.urlopen", side_effect=side_effects):
+            with contextlib.redirect_stderr(io.StringIO()):
+                res = appstore_submit.http_request(
+                    "GET",
+                    "https://api.appstoreconnect.apple.com/v1/builds",
+                    {},
+                    None,
+                    sleep=slept.append,
+                )
+        self.assertEqual(res, {"ok": 1})
+        self.assertEqual(slept, [5.0, 4.0])
+
+        with mock.patch("urllib.request.urlopen", return_value=FakeResponse(b"<html>oops</html>")):
+            with self.assertRaisesRegex(RuntimeError, "invalid JSON response"):
+                appstore_submit.http_request(
+                    "GET", "https://api.appstoreconnect.apple.com/v1/builds", {}, None
+                )
 
     def test_skips_when_version_is_already_in_review(self):
         calls = []

@@ -53,11 +53,16 @@ ALREADY_SUBMITTED_STATES = frozenset(
         "PENDING_DEVELOPER_RELEASE",
         "PENDING_APPLE_RELEASE",
         "PROCESSING_FOR_APP_STORE",
+        "PROCESSING_FOR_DISTRIBUTION",
         "READY_FOR_SALE",
         "READY_FOR_DISTRIBUTION",
     }
 )
+STAGED_SUBMISSION_STATE = "READY_FOR_REVIEW"
 FAILED_BUILD_STATES = frozenset({"FAILED", "INVALID"})
+RETRYABLE_HTTP_CODES = frozenset({429, 500, 502, 503, 504})
+IDEMPOTENT_METHODS = frozenset({"GET", "PATCH", "PUT", "DELETE"})
+MAX_HTTP_ATTEMPTS = 4
 
 # (method, url, headers, body) -> parsed JSON response.
 Request = Callable[[str, str, dict, bytes | None], dict]
@@ -188,16 +193,72 @@ class TokenProvider:
         return self._token
 
 
-def http_request(method: str, url: str, headers: dict, body: bytes | None) -> dict:
-    """Sends one HTTPS request and returns its JSON response (empty dict on 204)."""
-    request = urllib.request.Request(url, data=body, headers=headers, method=method)
+def _parse_retry_after(header_value: str | None) -> float | None:
+    if not header_value:
+        return None
     try:
-        with urllib.request.urlopen(request, timeout=120) as response:
-            text = response.read().decode()
-    except urllib.error.HTTPError as error:
-        detail = error.read().decode(errors="replace")
-        raise RuntimeError(f"{method} {url.split('?')[0]}: HTTP {error.code}: {detail}") from None
-    return json.loads(text) if text.strip() else {}
+        seconds = float(header_value.strip())
+    except ValueError:
+        return None
+    return max(0.0, min(seconds, 120.0))
+
+
+def http_request(
+    method: str,
+    url: str,
+    headers: dict,
+    body: bytes | None,
+    sleep: Callable[[float], None] = time.sleep,
+) -> dict:
+    """Sends one HTTPS request and returns its JSON response (empty dict on 204).
+
+    Retries transient HTTP 429/5xx and network errors with backoff for idempotent
+    methods so a temporary outage during long build polling does not abort submission.
+    """
+    attempts = MAX_HTTP_ATTEMPTS if method in IDEMPOTENT_METHODS else 1
+    clean_url = url.split("?")[0]
+    for attempt in range(1, attempts + 1):
+        request = urllib.request.Request(url, data=body, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(request, timeout=120) as response:
+                text = response.read().decode()
+        except urllib.error.HTTPError as error:
+            detail = error.read().decode(errors="replace")
+            if error.code in RETRYABLE_HTTP_CODES and attempt < attempts:
+                retry_after = _parse_retry_after(
+                    error.headers.get("Retry-After") if error.headers else None
+                )
+                delay = retry_after if retry_after is not None else float(2**attempt)
+                print(
+                    f"appstore_submit: {method} {clean_url} returned HTTP {error.code}; "
+                    f"retrying in {delay:.0f}s ({attempt}/{attempts})",
+                    file=sys.stderr,
+                )
+                sleep(delay)
+                continue
+            raise RuntimeError(f"{method} {clean_url}: HTTP {error.code}: {detail}") from None
+        except (urllib.error.URLError, TimeoutError, OSError) as error:
+            if attempt < attempts:
+                delay = float(2**attempt)
+                print(
+                    f"appstore_submit: {method} {clean_url} failed ({error}); "
+                    f"retrying in {delay:.0f}s ({attempt}/{attempts})",
+                    file=sys.stderr,
+                )
+                sleep(delay)
+                continue
+            raise RuntimeError(f"{method} {clean_url}: {error}") from None
+
+        if not text.strip():
+            return {}
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError as error:
+            snippet = text.strip()[:200]
+            raise RuntimeError(
+                f"{method} {clean_url}: invalid JSON response ({error}): {snippet}"
+            ) from None
+    raise RuntimeError(f"{method} {clean_url}: exhausted retries")
 
 
 def format_whats_new(text: str) -> str:
@@ -302,12 +363,13 @@ def ensure_app_store_version(
     token_provider: Callable[[], str],
     request: Request,
 ) -> tuple[str | None, str]:
-    """Finds an editable App Store version (or creates one) configured with `release_type`.
+    """Finds an existing App Store version (or creates one) configured with `release_type`.
 
-    Returns `(version_id, action)` where `action` is `"created"`, `"updated"`, or
+    Returns `(version_id, action)` where `action` is `"created"`, `"updated"`,
+    `"ready_for_review"` (already staged in a review submission; resume submission), or
     `"already_submitted"` (in which case `version_id` is None and submission is skipped).
     """
-    query = urllib.parse.urlencode({"filter[platform]": platform, "limit": "10"})
+    query = urllib.parse.urlencode({"filter[platform]": platform, "limit": "50"})
     versions = _api_call(
         "GET",
         f"/apps/{urllib.parse.quote(app_id)}/appStoreVersions?{query}",
@@ -315,17 +377,54 @@ def ensure_app_store_version(
         request,
     ).get("data", [])
 
-    for item in versions:
-        attrs = item.get("attributes", {})
-        state = _version_state(item)
-        if attrs.get("versionString") == version and state in ALREADY_SUBMITTED_STATES:
+    # Inspect an existing record for the requested marketing version first so retries
+    # never try to POST a duplicate version (or overwrite an unrelated draft).
+    matching = next(
+        (item for item in versions if item.get("attributes", {}).get("versionString") == version),
+        None,
+    )
+    if matching is not None:
+        state = _version_state(matching)
+        version_id = matching["id"]
+        if state in ALREADY_SUBMITTED_STATES:
             print(
                 f"appstore_submit: {platform} version {version} is already in state {state}; "
                 "nothing to submit",
                 file=sys.stderr,
             )
             return None, "already_submitted"
+        if state == STAGED_SUBMISSION_STATE:
+            print(
+                f"appstore_submit: {platform} version {version} is in {state}; "
+                "resuming existing review submission",
+                file=sys.stderr,
+            )
+            return version_id, "ready_for_review"
+        if state in EDITABLE_VERSION_STATES:
+            _api_call(
+                "PATCH",
+                f"/appStoreVersions/{urllib.parse.quote(version_id)}",
+                token_provider,
+                request,
+                payload={
+                    "data": {
+                        "type": "appStoreVersions",
+                        "id": version_id,
+                        "attributes": {
+                            "versionString": version,
+                            "releaseType": release_type,
+                        },
+                    }
+                },
+            )
+            return version_id, "updated"
+        raise RuntimeError(
+            f"{platform} version {version} already exists in unexpected state {state}; "
+            "resolve it in App Store Connect before retrying"
+        )
 
+    # App Store Connect allows only one editable draft version per platform at a time,
+    # so reuse an existing editable draft by updating its versionString and releaseType.
     editable = next(
         (item for item in versions if _version_state(item) in EDITABLE_VERSION_STATES), None
     )
@@ -460,7 +559,8 @@ def submit_version_for_review(
         submission_id = existing[0]["id"]
         items = _api_call(
             "GET",
-            f"/reviewSubmissions/{urllib.parse.quote(submission_id)}/items?limit=50",
+            f"/reviewSubmissions/{urllib.parse.quote(submission_id)}"
+            "/items?limit=50&include=appStoreVersion",
             token_provider,
             request,
         ).get("data", [])
@@ -556,8 +656,10 @@ def release_to_app_store(
     if version_id is None:
         return {"build_id": build_id, "version_id": None, "action": action, "submission_id": None}
 
-    attach_build(version_id, build_id, token_provider, request)
-    locales = update_whats_new(version_id, whats_new, token_provider, request)
+    locales: list[str] = []
+    if action != "ready_for_review":
+        attach_build(version_id, build_id, token_provider, request)
+        locales = update_whats_new(version_id, whats_new, token_provider, request)
 
     submission_id: str | None = None
     if submit:

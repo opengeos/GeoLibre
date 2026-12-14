@@ -93,7 +93,15 @@ def http_request(method: str, url: str, headers: dict, body: bytes | None) -> di
     except urllib.error.HTTPError as error:
         detail = error.read().decode(errors="replace")
         raise RuntimeError(f"{method} {url.split('?')[0]}: HTTP {error.code}: {detail}") from None
-    return json.loads(text) if text.strip() else {}
+    if not text.strip():
+        return {}
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as error:
+        snippet = text.strip()[:200]
+        raise RuntimeError(
+            f"{method} {url.split('?')[0]}: invalid JSON response ({error}): {snippet}"
+        ) from None
 
 
 def release_notes(text: str) -> str:

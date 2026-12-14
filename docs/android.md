@@ -234,11 +234,14 @@ expires.
 After the signed AAB is attached, a separate `play` job uploads it directly to
 Google Play via `.github/scripts/play_upload.py` (standard-library Python plus
 `openssl`, no third-party Action). Published releases roll out on the
-**production** track (`completed`, going live once Google's review passes),
-pre-releases go to **internal** testing as drafts, and manual runs upload only
-when the `play` input is checked (defaulting to an `internal` draft). Release
-notes come from `fastlane/metadata/android/en-US/changelogs/<versionCode>.txt`
-when present, falling back to the GitHub release URL.
+**production** track (`completed`, going live automatically once Google's
+review passes for published apps; if an app has never been published yet, Play
+refuses `completed` and the script falls back to a `draft` release while still
+exiting 0, requiring manual rollout in Play Console). Pre-releases go to
+**internal** testing as drafts, and manual runs upload only when the `play`
+input is checked (defaulting to an `internal` draft). Release notes come from
+`fastlane/metadata/android/en-US/changelogs/<versionCode>.txt` when present,
+falling back to the GitHub release URL.
 
 The `play` job runs in the `mobile-release` GitHub environment (restricted to
 `main` and `v*` tags) and requires one environment secret:

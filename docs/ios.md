@@ -398,19 +398,22 @@ registered devices, `debugging` for development).
 
 ### Automatic App Store Connect upload and review submission
 
-After the signed `.ipa` is attached to the GitHub Release, a separate
-`app-store` job runs in the `mobile-release` GitHub environment (restricted to
-`main` and `v*` tags):
+After the signed `.ipa` is attached to the GitHub Release, two sequential jobs
+run in the `mobile-release` GitHub environment (restricted to `main` and `v*`
+tags) so a retry of submission never re-uploads the same `.ipa`:
 
-1. Uploads the `.ipa` to App Store Connect via `xcrun altool --upload-app`.
-2. On published non-prerelease releases (or manual runs with `submit_for_review`
-   checked), runs `.github/scripts/appstore_submit.py` (standard-library Python
-   plus `openssl`, no third-party Action) to wait for build processing to finish,
-   create or update the `IOS` App Store version for Apple ID `6796039674` with
-   `releaseType: AFTER_APPROVAL` (automatic release once App Review passes),
-   attach the build, set the What's New text, and submit it for App Review.
-   Pre-releases and manual runs with only `app_store` checked stop after the
-   TestFlight upload.
+1. `app-store-upload` uploads the `.ipa` to App Store Connect via
+   `xcrun altool --upload-app`.
+2. `app-store-submit` runs on published non-prerelease releases (or manual runs
+   with `submit_for_review` checked and `export_method` set to
+   `app-store-connect`; checking `submit_for_review` also triggers the upload
+   job). It invokes `.github/scripts/appstore_submit.py` (standard-library
+   Python plus `openssl`, no third-party Action) to wait for build processing to
+   finish, create or update the `IOS` App Store version for Apple ID
+   `6796039674` with `releaseType: AFTER_APPROVAL` (automatic release once App
+   Review passes), attach the build, set the What's New text, and submit it for
+   App Review. Pre-releases and manual runs with only `app_store` checked (and
+   `export_method: app-store-connect`) stop after the TestFlight upload.
 
 Required secrets in the `mobile-release` environment (shared with
 `mas-store.yml`):
