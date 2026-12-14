@@ -980,7 +980,10 @@ class TestCliConvert:
         assert pyogrio.list_layers(default_out)[0][0] == "default_folder"
         assert pyogrio.list_layers(named_out)[0][0] == "Cities"
 
-    def test_convert_single_layer_kml_without_pyogrio(self, tmp_path: Path, monkeypatch) -> None:
+    def test_convert_single_layer_kml_skips_layer_check_when_pyogrio_import_fails(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        """The layer check is skipped when pyogrio cannot be imported in convert."""
         pytest.importorskip("geopandas")
         kml_in = tmp_path / "point.kml"
         kml_in.write_text(
@@ -990,20 +993,20 @@ class TestCliConvert:
             encoding="utf-8",
         )
         real_import = builtins.__import__
-        pyogrio_imports = 0
+        layer_check_import_hit = False
 
-        def import_without_layer_check(name, *args, **kwargs):
-            nonlocal pyogrio_imports
-            if name == "pyogrio":
-                pyogrio_imports += 1
-                if pyogrio_imports == 2:
-                    raise ImportError
-            return real_import(name, *args, **kwargs)
+        def import_without_layer_check(name, globals_=None, locals_=None, fromlist=(), level=0):
+            nonlocal layer_check_import_hit
+            if name == "pyogrio" and (globals_ or {}).get("__name__") == "geolibre.cli.convert":
+                layer_check_import_hit = True
+                raise ImportError
+            return real_import(name, globals_, locals_, fromlist, level)
 
         monkeypatch.setattr(builtins, "__import__", import_without_layer_check)
 
         report = convert_dataset(kml_in, tmp_path / "point.geojson")
 
+        assert layer_check_import_hit
         assert report.feature_count == 1
 
     def test_convert_kml_requires_layer_for_multiple_folders(self, tmp_path: Path) -> None:
