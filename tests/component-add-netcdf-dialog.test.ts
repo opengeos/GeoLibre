@@ -270,7 +270,8 @@ describe("AddNetcdfDialog", () => {
 
     for (const [map, crs, mercatorRows, north] of [
       ["the default map", null, true, 85.0511287798066],
-      ["a map in another CRS", { id: "earth-cylindrical" }, false, 90],
+      ["a map in another Mercator CRS", { id: "EPSG:3395" }, true, 85.0511287798066],
+      ["a plate carrée map", { id: "earth-cylindrical" }, false, 90],
     ] as const) {
       it(`spaces a ${kind} image's rows for ${map}`, async (t) => {
         const { services } = fakeCube(t);

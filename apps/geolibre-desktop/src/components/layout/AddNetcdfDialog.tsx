@@ -20,6 +20,7 @@ import {
   type LocalNetcdfProfile,
 } from "@geolibre/plugins";
 import { MERCATOR_ROWS_METADATA_KEY, useAppStore } from "@geolibre/core";
+import { resolveMapCrs } from "@geolibre/map";
 import {
   Button,
   ColorRampSelect,
@@ -150,11 +151,15 @@ function datasetGrid(
 /**
  * Whether a slice's image rows must follow Web Mercator on the map it is added to.
  *
- * A map drawn in another CRS stretches an image evenly in that CRS, so there the
- * rows stay evenly spaced in latitude, which is exact on a plate carrée map.
+ * A map stretches an image evenly in its own CRS. Web Mercator rows suit any
+ * Mercator CRS, and rows evenly spaced in latitude a plate carrée map. In other
+ * CRSs neither is exact, so a slice there is only roughly placed.
  */
-function needsMercatorRows(appApi: GeoLibreAppAPI): boolean {
-  return !appApi.getMapCrs?.();
+async function needsMercatorRows(appApi: GeoLibreAppAPI): Promise<boolean> {
+  const mapCrs = appApi.getMapCrs?.();
+  if (!mapCrs) return true;
+  const crs = await resolveMapCrs(mapCrs.id);
+  return /\+proj=merc\b/.test(crs?.definition ?? "");
 }
 
 /** The readers, file picker and layer helper the dialog drives; tests substitute their own. */
@@ -564,10 +569,10 @@ export function AddNetcdfDialog({
               datasetGrid(dataset, variable, { ...selector, [rgbAxis.name]: index }),
             ),
           );
+          const mercatorRows = await needsMercatorRows(appApi);
           // Closed or unmounted while reading: the file may be closed already,
           // and a layer must not be registered on it.
           if (gen !== opGen.current) return;
-          const mercatorRows = needsMercatorRows(appApi);
           const image = composeRgbImage({
             ny: channels[0].ny,
             nx: channels[0].nx,
@@ -704,8 +709,8 @@ export function AddNetcdfDialog({
     // ramps the catalogue is still sampling; baking before one resolves
     // would silently paint viridis under the chosen name.
     await warmNetcdfColormap(colormap);
+    const mercatorRows = await needsMercatorRows(appApi);
     if (gen !== opGen.current) return;
-    const mercatorRows = needsMercatorRows(appApi);
     const image = bakeNetcdfImage(grid, symbology, mercatorRows);
     const layerId = addImageOverlayLayer(
       `${baseName} - ${variable}`,
