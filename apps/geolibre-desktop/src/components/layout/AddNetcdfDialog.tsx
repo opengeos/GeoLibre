@@ -392,6 +392,7 @@ export function AddNetcdfDialog({
           remote.close();
           return;
         }
+        pendingOpenRef.current = null;
         if (remote.variables.length === 0) {
           remote.close();
           throw new Error(t("addData.netcdf.errorNoVariables"));

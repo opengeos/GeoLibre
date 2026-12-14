@@ -1283,9 +1283,10 @@ const SIGNATURE_LENGTH = 4;
  * The largest remote classic NetCDF-3 file {@link openRemoteNetcdf} downloads.
  *
  * netcdfjs reads a classic file from one buffer holding all of it, which stays
- * in memory beside every variable decoded from it, and decodes each variable
- * into a plain array first, at up to eight times its size on disk. A file much
- * larger than this would exhaust the tab rather than open.
+ * in memory beside every variable decoded from it. So a file with every variable
+ * read takes about twice its size for as long as it is open. Each variable is
+ * also decoded into a plain array first, at up to eight times its size on disk.
+ * A file much larger than this would exhaust the tab rather than open.
  */
 const MAX_REMOTE_CLASSIC_BYTES = 256 * 1024 * 1024;
 
@@ -1326,8 +1327,10 @@ const MAX_REMOTE_CLASSIC_BYTES = 256 * 1024 * 1024;
 export async function openRemoteNetcdf(url: string, name?: string): Promise<LocalNetcdfFile> {
   const probe = await probeRemoteNetcdf(url);
   if (probe.format === "netcdf3") return Netcdf3File.open(probe.buffer);
-  // `WorkerGlobalScope` is absent on the main thread, where the sync XHR below
-  // would abort the whole WASM module rather than throw something catchable.
+  // Checked after the probe, which is what tells whether the file needs a worker:
+  // a classic one doesn't. `WorkerGlobalScope` is absent on the main thread, where
+  // the sync XHR below would abort the whole WASM module rather than throw
+  // something catchable.
   if (typeof WorkerGlobalScope === "undefined") {
     throw new Error(
       "Reading a NetCDF/HDF file over HTTP without downloading it needs a Web Worker (it uses synchronous range requests).",
