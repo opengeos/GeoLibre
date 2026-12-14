@@ -1501,6 +1501,36 @@ describe("CesiumLayerSync", () => {
     });
   });
 
+  for (const [grid, west, east] of [
+    ["whole-world", -180, 180],
+    ["wide", -100, 100],
+  ] as const) {
+    it(`reads a ${grid} image's corners in order when its rows are evenly spaced in latitude`, async () => {
+      // As a grid added to a map in another CRS is baked.
+      const sync = newSync(f);
+      sync.sync([
+        mkLayer({
+          id: "nc-latitude",
+          type: "image",
+          source: {
+            url: "data:image/png;base64,AAA",
+            coordinates: [
+              [west, 90],
+              [east, 90],
+              [east, -90],
+              [west, -90],
+            ],
+          },
+          metadata: { sourceKind: "netcdf-image", mercatorRows: false },
+        }),
+      ]);
+      await f.flush();
+      assert.equal(f.calls.urlProviders.length, 0);
+      const { rectangle } = f.calls.singleTileProviders.at(-1)?.options ?? {};
+      assert.deepEqual(rectangle, { west, south: -90, east, north: 90 });
+    });
+  }
+
   it("renders an image layer via SingleTileImageryProvider from bounds or coordinates", async () => {
     const sync = newSync(f);
     sync.sync([

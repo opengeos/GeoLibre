@@ -144,14 +144,7 @@ export function singleImageImageryProvider(
   const bounds = imageBounds(layer);
   if (!bounds) throw new Error("the image layer has no usable bounds");
   const resource = makeResource(url);
-  // The corners a NetCDF image is baked with run NW, NE, SE, SW, so they are read
-  // in that order. imageBounds' min/max guess would take a whole-world image's
-  // west and east edges for an antimeridian crossing.
-  const corners = layer.source.coordinates;
-  const [west, south, east, north] =
-    Array.isArray(corners) && corners.length === 4 && corners.every(Array.isArray)
-      ? [corners[0][0], corners[2][1], corners[1][0], corners[0][1]].map(Number)
-      : bounds;
+  const [west, south, east, north] = bounds;
   // Across the antimeridian the bounds run past ±180, which a Web Mercator
   // rectangle cannot hold. Such an image takes the geographic tile below, redrawn
   // with its rows evenly spaced in latitude.
@@ -182,7 +175,7 @@ export function singleImageImageryProvider(
       }),
     );
   }
-  const rectangle = Cesium.Rectangle.fromDegrees(bounds[0], bounds[1], bounds[2], bounds[3]);
+  const rectangle = Cesium.Rectangle.fromDegrees(west, south, east, north);
   const options = { rectangle };
 
   // A flagged image the Web Mercator tile cannot hold (one across the
