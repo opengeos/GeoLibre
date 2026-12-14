@@ -500,9 +500,7 @@ def submit_version_for_review(
                         "reviewSubmission": {
                             "data": {"type": "reviewSubmissions", "id": submission_id}
                         },
-                        "appStoreVersion": {
-                            "data": {"type": "appStoreVersions", "id": version_id}
-                        },
+                        "appStoreVersion": {"data": {"type": "appStoreVersions", "id": version_id}},
                     },
                 }
             },
@@ -605,9 +603,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument(
         "--poll-interval", type=int, default=30, help="seconds between build checks"
     )
-    parser.add_argument(
-        "--timeout", type=int, default=1800, help="max seconds to wait for build"
-    )
+    parser.add_argument("--timeout", type=int, default=1800, help="max seconds to wait for build")
     args = parser.parse_args(argv)
 
     key_id = os.environ.get("APP_STORE_CONNECT_API_KEY_ID", "").strip()
