@@ -533,6 +533,9 @@ export function AddNetcdfDialog({
               datasetGrid(dataset, variable, { ...selector, [rgbAxis.name]: index }),
             ),
           );
+          // Closed or unmounted while reading: the file may be closed already,
+          // and a layer must not be registered on it.
+          if (gen !== opGen.current) return;
           const image = composeRgbImage({
             ny: channels[0].ny,
             nx: channels[0].nx,
@@ -610,7 +613,7 @@ export function AddNetcdfDialog({
             });
             appApi.fitBounds?.(built.bounds);
           } else {
-            await addSingleBandImage(dataset, baseName, selector, clim);
+            await addSingleBandImage(dataset, baseName, selector, clim, gen);
           }
         }
       } else {
@@ -642,12 +645,15 @@ export function AddNetcdfDialog({
    * @param baseName - The file name the layer is named after.
    * @param selector - The index fixed on every leading dimension.
    * @param clim - The user's color limits, if they entered any.
+   * @param gen - The `opGen` the submission started in; the layer is not added
+   *   once the dialog has moved on, since reset or unmount may have closed the file.
    */
   const addSingleBandImage = async (
     dataset: OpenDataset,
     baseName: string,
     selector: Record<string, number>,
     clim: [number, number] | undefined,
+    gen: number,
   ): Promise<void> => {
     // The grid itself, not just its pixels, so the Style panel can
     // re-colormap the layer without re-reading the file.
@@ -661,6 +667,7 @@ export function AddNetcdfDialog({
     // ramps the catalogue is still sampling; baking before one resolves
     // would silently paint viridis under the chosen name.
     await warmNetcdfColormap(colormap);
+    if (gen !== opGen.current) return;
     const image = bakeNetcdfImage(grid, symbology);
     const layerId = addImageOverlayLayer(
       `${baseName} - ${variable}`,
