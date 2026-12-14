@@ -1867,6 +1867,26 @@ def test_inspect_dataset_vector_field_bounds_crs_and_confinement(server, tmp_pat
     )
 
 
+def test_inspect_dataset_accepts_bom_ndjson(server, tmp_path):
+    feature = {
+        "type": "Feature",
+        "geometry": {"type": "Point", "coordinates": [9, 10]},
+        "properties": {"name": "five"},
+    }
+    ndjson_file = tmp_path / "point.ndjson"
+    ndjson_file.write_text(json.dumps(feature) + "\n", encoding="utf-8-sig")
+
+    info = call(server, "inspect_dataset", path="point.ndjson")
+
+    assert info["kind"] == "vector"
+    assert info["format"] == "ndjson"
+    assert info["featureCount"] == 1
+    assert info["crs"] == "EPSG:4326"
+    assert info["geometryTypes"] == ["Point"]
+    assert info["fields"] == [{"name": "name", "type": "string"}]
+    assert info["sampleProperties"] == [{"name": "five"}]
+
+
 def test_inspect_dataset_raster(server, tmp_path):
     rasterio = pytest.importorskip("rasterio")
     np = pytest.importorskip("numpy")
