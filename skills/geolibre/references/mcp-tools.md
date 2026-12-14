@@ -527,8 +527,9 @@ export_html(path, out_path, title="GeoLibre Map", width="100%", height="800px",
   removed, and modified layers with feature deltas and changed field names, plus
   top-level project field changes) and optionally compares two rendered PNG
   images within `tolerance`. A pixel counts as changed when any channel differs
-  by more than `channel_threshold` (0 to 255, default 2). Read-only; never exposes
-  raw credential values.
+  by more than `channel_threshold` (0 to 255, default 2). Pixels that are fully
+  transparent in both images count as unchanged, whatever RGB they store.
+  Read-only; never exposes raw credential values.
 - `convert_dataset` converts a local vector file inside the workspace between
   GeoJSON, NDJSON/GeoJSONL, CSV/TSV, GeoParquet, FlatGeobuf, GeoPackage,
   Shapefile, and KML. Refuses to overwrite an existing destination without
