@@ -20,6 +20,7 @@ from geolibre.cli import (
     run_workflow,
     validate_project,
 )
+from geolibre.cli.convert import _parse_wkt_geometry
 from geolibre.cli.diff import compare_png_images, decode_png
 from geolibre.cli.render import _compute_layers_bbox, _project, encode_png
 
@@ -846,9 +847,6 @@ class TestCliConvert:
             "MULTIPOINT ((0 0), junk)",
             "MULTILINESTRING ((0 0, 1 1) x (2 2, 3 3))",
             "MULTIPOLYGON (((0 0, 1 0, 0 0)) junk)",
-            "POLYGON ()",
-            "MULTILINESTRING ()",
-            "MULTIPOLYGON (())",
             "POLYGON (, (0 0, 1 0, 0 0))",
             "MULTILINESTRING ((0 0, 1 1),)",
             "MULTIPOLYGON (((0 0, 1 0, 0 0)),, ((2 2, 3 2, 2 2)))",
@@ -868,6 +866,19 @@ class TestCliConvert:
             f"Unsupported or invalid WKT geometry at row 2 in invalid-shape.csv: {wkt!r}"
         )
         assert not output_path.exists()
+
+    def test_convert_rejects_long_whitespace_before_invalid_non_point_wkt_tag(
+        self, tmp_path: Path
+    ) -> None:
+        wkt = "LINESTRING" + " " * 50000 + "x"
+        csv_in = tmp_path / "invalid-shape.csv"
+        csv_in.write_text(f'id,wkt\n1,"{wkt}"\n', encoding="utf-8")
+
+        with pytest.raises(
+            ValueError,
+            match="Unsupported or invalid WKT geometry at row 2",
+        ):
+            convert_dataset(csv_in, tmp_path / "invalid-shape.geojson")
 
     @pytest.mark.parametrize(
         ("wkt", "reason"),
@@ -993,6 +1004,55 @@ class TestCliConvert:
         assert convert_dataset(csv_in, output_path).feature_count == 1
         converted = json.loads(output_path.read_text(encoding="utf-8"))
         assert converted["features"][0]["geometry"] == expected_geometry
+
+    @pytest.mark.parametrize(
+        ("wkt", "expected_geometry"),
+        [
+            ("POLYGON ()", {"type": "Polygon", "coordinates": []}),
+            ("MULTIPOLYGON (())", {"type": "MultiPolygon", "coordinates": [[]]}),
+        ],
+    )
+    def test_parse_wkt_accepts_main_compatible_empty_group_lists(
+        self, wkt: str, expected_geometry: dict[str, object]
+    ) -> None:
+        assert _parse_wkt_geometry(wkt) == expected_geometry
+
+    @pytest.mark.parametrize(
+        ("geometry_type", "expected_wkt"),
+        [
+            ("MultiLineString", "MULTILINESTRING ()"),
+            ("MultiPolygon", "MULTIPOLYGON ()"),
+        ],
+    )
+    def test_convert_round_trips_empty_multi_geometry_through_csv(
+        self, tmp_path: Path, geometry_type: str, expected_wkt: str
+    ) -> None:
+        geojson_in = tmp_path / "empty.geojson"
+        geojson_in.write_text(
+            json.dumps(
+                {
+                    "type": "FeatureCollection",
+                    "features": [
+                        {
+                            "type": "Feature",
+                            "geometry": {"type": geometry_type, "coordinates": []},
+                            "properties": {},
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        csv_out = tmp_path / "empty.csv"
+        geojson_out = tmp_path / "round-trip.geojson"
+
+        convert_dataset(geojson_in, csv_out)
+        assert expected_wkt in csv_out.read_text(encoding="utf-8")
+        convert_dataset(csv_out, geojson_out)
+
+        converted = json.loads(geojson_out.read_text(encoding="utf-8"))
+        geometry = converted["features"][0]["geometry"]
+        assert geometry == {"type": geometry_type, "coordinates": []}
 
     def test_convert_rejects_point_wkt_with_trailing_coordinates(self, tmp_path: Path) -> None:
         csv_in = tmp_path / "invalid-point.csv"

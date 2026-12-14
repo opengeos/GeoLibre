@@ -22,7 +22,7 @@ _POINT_WKT_RE = re.compile(
 )
 _NON_POINT_WKT_RE = re.compile(
     r"^\s*(MULTIPOINT|MULTILINESTRING|LINESTRING|MULTIPOLYGON|POLYGON)"
-    r"(?:\s*(?:ZM|Z|M))?\s*(\(.*\))\s*$",
+    r"\s*(?:(?:ZM|Z|M)\s*)?(\(.*\))\s*$",
     re.IGNORECASE | re.DOTALL,
 )
 
@@ -99,7 +99,7 @@ def _parse_group_list(body: str) -> list[str] | None:
     while index < length and body[index].isspace():
         index += 1
     if index == length:
-        return None
+        return []
 
     while index < length:
         if body[index] != "(":
@@ -147,17 +147,10 @@ def _parse_wkt_geometry(wkt: str) -> dict[str, Any] | None:
     if not m:
         return None
     geometry_type, group = m.groups()
-    depth = 0
-    for index, char in enumerate(group):
-        if char == "(":
-            depth += 1
-        elif char == ")":
-            depth -= 1
-            if depth < 0 or (depth == 0 and index != len(group) - 1):
-                return None
-    if depth != 0:
+    outer_group = _parse_group_list(group)
+    if outer_group is None or len(outer_group) != 1:
         return None
-    inner = group[1:-1]
+    inner = outer_group[0]
     geometry_type = geometry_type.upper()
     if geometry_type == "MULTIPOINT":
         if "(" not in inner:
