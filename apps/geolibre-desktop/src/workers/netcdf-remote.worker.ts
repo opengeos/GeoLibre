@@ -69,7 +69,7 @@ export type NetcdfWorkerResponse =
       /** The message in English: the app's translator is not in this worker. */
       error: string;
       /** Set when the message is in the catalog, for the client to translate. */
-      localized?: Pick<LocalizedError, "key" | "params">;
+      localized?: Pick<LocalizedError, "key" | "englishTemplate" | "params">;
     };
 
 let file: LocalNetcdfFile | null = null;
@@ -137,7 +137,9 @@ self.onmessage = async (event: MessageEvent<Request>) => {
       ok: false,
       error: error instanceof Error ? error.message : String(error),
       localized:
-        error instanceof LocalizedError ? { key: error.key, params: error.params } : undefined,
+        error instanceof LocalizedError
+          ? { key: error.key, englishTemplate: error.englishTemplate, params: error.params }
+          : undefined,
     } satisfies NetcdfWorkerResponse);
   }
 };

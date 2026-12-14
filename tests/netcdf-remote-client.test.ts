@@ -309,6 +309,41 @@ describe("openRemoteNetcdfFile startup", () => {
     });
   });
 
+  it("rebuilds a catalog error from its template, keeping braces in the URL", async () => {
+    const url = "https://example.com/{{tile}}.nc?sig=5ecret";
+    const englishTemplate = "{{url}} is a CDF-5 (64-bit data) NetCDF file.";
+    /** A worker that refuses the file with a catalog error, as the reader does. */
+    class RefusingWorker {
+      onmessage: ((event: { data: unknown }) => void) | null = null;
+      onerror: ((event: { message: string }) => void) | null = null;
+      constructor() {
+        setTimeout(() => this.onmessage?.({ data: { ready: true } }), 0);
+      }
+      postMessage(message: { id: number; url: string }): void {
+        const data = {
+          id: message.id,
+          ok: false,
+          error: englishTemplate.replace("{{url}}", message.url),
+          localized: {
+            key: "addData.netcdf.errors.cdf5Unsupported",
+            englishTemplate,
+            params: { url: message.url },
+          },
+        };
+        setTimeout(() => this.onmessage?.({ data }), 0);
+      }
+      terminate(): void {}
+    }
+
+    await withWorkerStub(RefusingWorker, async () => {
+      await assert.rejects(openRemoteNetcdfFile(url), {
+        name: "LocalizedError",
+        message: "https://example.com/{{tile}}.nc is a CDF-5 (64-bit data) NetCDF file.",
+        englishMessage: "https://example.com/{{tile}}.nc is a CDF-5 (64-bit data) NetCDF file.",
+      });
+    });
+  });
+
   it("translates an error from the catalog, which the worker can only word in English", async () => {
     // The real worker module, run in-process: it assigns `onmessage` on `self` and
     // replies through `self.postMessage`.

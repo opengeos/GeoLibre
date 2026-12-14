@@ -151,7 +151,9 @@ export async function openRemoteNetcdfFile(
       name,
       typeof value === "string" ? withoutCredentials(value) : value,
     ]);
-    return new LocalizedError(localized.key, message, Object.fromEntries(params));
+    // Rebuilt from the template rather than `message`, which already has the URL
+    // filled in: read as a template again, any `{{...}}` in the URL would vanish.
+    return new LocalizedError(localized.key, localized.englishTemplate, Object.fromEntries(params));
   };
 
   worker.onmessage = (event: MessageEvent<NetcdfWorkerResponse>) => {
