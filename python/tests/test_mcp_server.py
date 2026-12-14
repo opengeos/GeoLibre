@@ -1673,6 +1673,15 @@ def test_diff_projects_channel_threshold_controls_visual_diff(server, tmp_path):
     assert identical["passed"] is True
 
 
+def test_diff_projects_mcp_default_matches_cli_default(server):
+    tools = {tool.name: tool for tool in asyncio.run(server.list_tools())}
+    schema = tools["diff_projects"].model_dump(by_alias=True)["inputSchema"]
+
+    assert schema["properties"]["channel_threshold"]["default"] == (
+        server_module._cli_diff.DEFAULT_CHANNEL_THRESHOLD
+    )
+
+
 @pytest.mark.parametrize("value", [2.5, -1, 256])
 def test_diff_projects_rejects_invalid_channel_threshold_before_reading(server, value):
     error = call_error(

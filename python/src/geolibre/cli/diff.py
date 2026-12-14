@@ -99,7 +99,10 @@ def validate_tolerance(tolerance: object) -> float:
 
 def validate_channel_threshold(value: object) -> int:
     """Return a visual-diff channel threshold after validating type and range."""
-    if isinstance(value, bool):
+    value_type = type(value)
+    if isinstance(value, bool) or (
+        value_type.__module__ == "numpy" and value_type.__name__ in {"bool", "bool_"}
+    ):
         raise ValueError("channel_threshold must be an integer between 0 and 255.")
     try:
         threshold = operator.index(value)

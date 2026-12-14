@@ -43,6 +43,13 @@ def test_validate_channel_threshold_accepts_numpy_integer() -> None:
     assert type(result) is int
 
 
+def test_validate_channel_threshold_rejects_numpy_boolean() -> None:
+    numpy = pytest.importorskip("numpy")
+
+    with pytest.raises(ValueError, match="channel_threshold.*0 and 255"):
+        cli_diff.validate_channel_threshold(numpy.bool_(True))
+
+
 def test_visual_diff_result_preserves_existing_positional_field_order() -> None:
     result = VisualDiffResult(1, 1, 1, 0, 0.0, 0, 0.01, True, "diff.png")
 
