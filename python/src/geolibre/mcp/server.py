@@ -2875,7 +2875,7 @@ def build_server(workspace: Workspace) -> MCPServer:
         """Convert a local vector dataset between supported geospatial formats.
 
         Supports GeoJSON, NDJSON, CSV/TSV, GeoParquet, FlatGeobuf, GeoPackage,
-        and Shapefile. Both ``input_path`` and ``output_path`` are confined to
+        Shapefile, and KML. Both ``input_path`` and ``output_path`` are confined to
         the server's configured workspace roots.
 
         Args:
@@ -2884,7 +2884,7 @@ def build_server(workspace: Workspace) -> MCPServer:
                 dataset extension.
             lon_field: Optional longitude column name for CSV/TSV inputs.
             lat_field: Optional latitude column name for CSV/TSV inputs.
-            layer_name: Optional layer name for GeoPackage inputs or outputs.
+            layer_name: Optional layer name for GeoPackage or KML inputs or outputs.
             overwrite: Replace ``output_path`` if it already exists.
 
         Returns:

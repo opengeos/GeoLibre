@@ -1695,6 +1695,51 @@ def test_convert_dataset_converts_formats_and_enforces_overwrite_and_workspace(s
     )
 
 
+def test_convert_dataset_accepts_and_overwrites_kml_output(server, tmp_path):
+    pytest.importorskip("geopandas")
+    pyogrio = pytest.importorskip("pyogrio")
+    if not {"r", "w"}.issubset(pyogrio.list_drivers().get("KML", "")):
+        pytest.skip("GDAL KML read/write driver is unavailable")
+
+    geojson_file = tmp_path / "points.geojson"
+    geojson_file.write_text(json.dumps(POINT_FC), encoding="utf-8")
+
+    result = call(
+        server,
+        "convert_dataset",
+        input_path="points.geojson",
+        output_path="points.kml",
+    )
+
+    assert result["output_format"] == "kml"
+    assert result["feature_count"] == 2
+    assert (tmp_path / "points.kml").is_file()
+
+    replacement = {
+        "type": "FeatureCollection",
+        "features": [
+            {
+                "type": "Feature",
+                "properties": {"name": "Replacement"},
+                "geometry": {"type": "Point", "coordinates": [-82, 34]},
+            }
+        ],
+    }
+    (tmp_path / "replacement.geojson").write_text(json.dumps(replacement), encoding="utf-8")
+
+    overwritten = call(
+        server,
+        "convert_dataset",
+        input_path="replacement.geojson",
+        output_path="points.kml",
+        layer_name="Replacement",
+        overwrite=True,
+    )
+
+    assert overwritten["feature_count"] == 1
+    assert pyogrio.list_layers(tmp_path / "points.kml")[:, 0].tolist() == ["Replacement"]
+
+
 def test_inspect_dataset_vector_field_bounds_crs_and_confinement(server, tmp_path):
     geojson_file = tmp_path / "points.geojson"
     long_text = "x" * 300

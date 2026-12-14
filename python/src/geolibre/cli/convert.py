@@ -6,6 +6,7 @@ import csv
 import json
 import math
 import re
+import uuid
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -72,6 +73,8 @@ def _detect_format(path: Path) -> str:
         return "gpkg"
     if name.endswith(".shp"):
         return "shapefile"
+    if name.endswith(".kml"):
+        return "kml"
     raise ValueError(f"Unsupported geospatial file format: '{path.suffix}'")
 
 
@@ -422,13 +425,47 @@ def _read_feature_collection(
         from .._datasets import safe_gdal_env
 
         with safe_gdal_env():
+            pyogrio = _require_pyogrio_for_kml() if fmt == "kml" else None
+            if pyogrio is not None and not layer_name:
+                layers = [str(row[0]) for row in pyogrio.list_layers(input_path)]
+                if len(layers) > 1:
+                    raise ValueError(
+                        f"KML contains multiple layers: {', '.join(layers)}. "
+                        "Select one with --layer."
+                    )
             if layer_name:
-                gdf = gpd.read_file(input_path, layer=layer_name)
+                gdf = gpd.read_file(
+                    input_path,
+                    layer=layer_name,
+                    **({"engine": "pyogrio"} if fmt == "kml" else {}),
+                )
             else:
-                gdf = gpd.read_file(input_path)
+                gdf = gpd.read_file(
+                    input_path,
+                    **({"engine": "pyogrio"} if fmt == "kml" else {}),
+                )
     if gdf.crs is not None and gdf.crs.to_epsg() != 4326:
         gdf = gdf.to_crs(epsg=4326)
     return json.loads(gdf.to_json())
+
+
+def _require_pyogrio_for_kml() -> Any:
+    """Import pyogrio, which the KML read and write paths need.
+
+    Returns:
+        The imported ``pyogrio`` module.
+
+    Raises:
+        RuntimeError: If pyogrio is not installed.
+    """
+    try:
+        import pyogrio  # type: ignore[import-untyped]
+    except ImportError as exc:
+        raise RuntimeError(
+            "Reading or writing KML files requires pyogrio from the optional vector extra: "
+            "pip install 'geolibre[vector]'"
+        ) from exc
+    return pyogrio
 
 
 def convert_dataset(
@@ -478,6 +515,29 @@ def convert_dataset(
             gdf.to_file(output_path, driver="GPKG", layer=layer_name or output_path.stem)
         elif out_fmt == "shapefile":
             gdf.to_file(output_path)
+        elif out_fmt == "kml":
+            from pandas.api.types import is_bool_dtype, is_integer_dtype
+
+            for column in gdf.columns:
+                values = gdf[column]
+                if is_integer_dtype(values.dtype) and not is_bool_dtype(values.dtype):
+                    in_int32_range = values.dropna().between(-(2**31), 2**31 - 1).all()
+                    if not values.isna().any() and in_int32_range:
+                        gdf[column] = values.astype("int32")
+            _require_pyogrio_for_kml()
+            # GDAL's KML driver will not replace an existing file, so write a
+            # sibling temp file and swap it in only once the write succeeds.
+            tmp_output = output_path.with_name(f".{output_path.stem}.{uuid.uuid4().hex}.kml")
+            try:
+                gdf.to_file(
+                    tmp_output,
+                    driver="KML",
+                    layer=layer_name or output_path.stem,
+                    engine="pyogrio",
+                )
+                tmp_output.replace(output_path)
+            finally:
+                tmp_output.unlink(missing_ok=True)
 
     return ConvertReport(
         input_path=str(input_path),
