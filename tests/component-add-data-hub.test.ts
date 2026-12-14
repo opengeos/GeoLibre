@@ -138,9 +138,11 @@ describe("AddDataHubDialog", () => {
       await import("../apps/geolibre-desktop/src/components/layout/AddDataDialog");
     const { useAddDataDialogState } =
       await import("../apps/geolibre-desktop/src/hooks/toolbar/useAddDataDialogState");
-    // The dialog as the toolbar mounts it.
+    // The dialog as the toolbar mounts it, and how the Add Data menu opens it.
+    let openFromMenu: ReturnType<typeof useAddDataDialogState>["openAddDataKind"] = () => {};
     function ToolbarAddDataDialog() {
-      const { dialogProps } = useAddDataDialogState(false);
+      const { openAddDataKind, dialogProps } = useAddDataDialogState(false);
+      openFromMenu = openAddDataKind;
       return createElement(AddDataDialog, {
         ...dialogProps,
         mapControllerRef: createRef<MapEngine>(),
@@ -149,10 +151,8 @@ describe("AddDataHubDialog", () => {
     render(createElement(ToolbarAddDataDialog));
     renderHub();
     const base = "https://gis.example.gov/server/rest/services";
-    /** Paste `url` into the hub, open the detected source, and read the form. */
-    const openArcgisForm = (url: string) => {
-      openHub(url);
-      fireEvent.click(openButton());
+    /** Read the open ArcGIS form, then close it. */
+    const readArcgisForm = () => {
       const dialog = screen.getByRole("dialog", { name: en.addData.kind.arcgis.label });
       const field = (label: string) =>
         within(dialog).queryByLabelText<HTMLInputElement | HTMLSelectElement>(label)?.value;
@@ -164,6 +164,12 @@ describe("AddDataHubDialog", () => {
       };
       fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
       return form;
+    };
+    /** Paste `url` into the hub, open the detected source, and read the form. */
+    const openArcgisForm = (url: string) => {
+      openHub(url);
+      fireEvent.click(openButton());
+      return readArcgisForm();
     };
     assert.deepEqual(openArcgisForm(`${base}/Roads/FeatureServer/0?token=abc`), {
       url: `${base}/Roads/FeatureServer/0`,
@@ -177,7 +183,14 @@ describe("AddDataHubDialog", () => {
       authentication: "token",
       token: "abc",
     });
-    // A token doesn't outlast the dialog it was handed to.
+    // The URL and token don't outlast the dialog they were handed to.
+    act(() => openFromMenu("arcgis"));
+    assert.deepEqual(readArcgisForm(), {
+      url: "",
+      layerType: "feature",
+      authentication: "none",
+      token: undefined,
+    });
     assert.deepEqual(openArcgisForm(`${base}/Parcels/MapServer?f=pjson`), {
       url: `${base}/Parcels/MapServer`,
       layerType: "map-service",
