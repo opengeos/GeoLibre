@@ -855,11 +855,17 @@ class TestCliConvert:
     def test_convert_round_trips_geojson_through_kml(self, tmp_path: Path, request) -> None:
         _require_kml_driver()
         gpd = pytest.importorskip("geopandas")
-        # Pin the global default to fiona so the test proves the KML paths
-        # select pyogrio explicitly instead of relying on the default engine.
-        previous_engine = gpd.options.io_engine
-        gpd.options.io_engine = "fiona"
-        request.addfinalizer(lambda: setattr(gpd.options, "io_engine", previous_engine))
+        # When fiona is installed, pin the global default to it so the test
+        # proves the KML paths select pyogrio explicitly instead of relying on
+        # the default engine. Without fiona the default is pyogrio anyway.
+        try:
+            import fiona  # noqa: F401  # type: ignore[import-untyped]
+        except ImportError:
+            pass
+        else:
+            previous_engine = gpd.options.io_engine
+            gpd.options.io_engine = "fiona"
+            request.addfinalizer(lambda: setattr(gpd.options, "io_engine", previous_engine))
 
         geojson_in = tmp_path / "points.geojson"
         geojson_in.write_text(
@@ -1035,7 +1041,8 @@ class TestCliConvert:
         kml_out = tmp_path / "point.kml"
         kml_out.write_text("previous", encoding="utf-8")
 
-        def failing_to_file(self, *args, **kwargs):
+        def failing_to_file(self, path, *args, **kwargs):
+            Path(path).write_text("partial", encoding="utf-8")
             raise OSError("disk full")
 
         monkeypatch.setattr(gpd.GeoDataFrame, "to_file", failing_to_file)
