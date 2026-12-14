@@ -28,7 +28,7 @@ import {
 } from "../lib/browser-folders";
 import { FAVORITES_CHANGED_EVENT, readBrowserFavorites } from "../lib/browser-favorites";
 import { IS_MAS_BUILD } from "../lib/build-flags";
-import { isTauri } from "../lib/tauri-io";
+import { isDesktopRuntime } from "../lib/is-mobile";
 import { buildBrowserTree, type BrowserNode } from "../lib/browser-tree";
 
 export interface BrowserTreeState {
@@ -122,8 +122,9 @@ export function useBrowserTree(): BrowserTreeState {
     // The Files section is desktop-only: directory reading uses the fs plugin's
     // readDir, which only works within the scope the OS folder dialog grants, so
     // the section lists the user's pinned folders (localStorage, MRU-first) that
-    // were added via the picker.
-    const files = isTauri()
+    // were added via the picker. iOS and Android have no folder picker, so the
+    // section (and its Add folder action) is hidden there.
+    const files = isDesktopRuntime()
       ? {
           folders: readPinnedFolders().map((path) => ({
             path,
