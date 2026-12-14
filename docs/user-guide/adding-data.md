@@ -104,9 +104,11 @@ Many IndoorGML files name no coordinate system. When the file has a `srsName` it
 Pick the **Layer type** that matches the service, then give it a service URL or a
 portal item ID. For a secured service, set **Authentication** to **Sign in with
 ArcGIS** or paste an access token; see
-[Signing in with ArcGIS](../arcgis-editing.md#signing-in-with-arcgis). An
-ArcGIS REST URL pasted into **Quick add or paste URL…** with a `token` in it
-opens this dialog with the token already entered under **Authentication**.
+[Signing in with ArcGIS](../arcgis-editing.md#signing-in-with-arcgis). When an
+ArcGIS REST URL with a `token` in it is pasted into **Quick add or paste
+URL…**, choosing **Open source** (or pressing Enter) opens this dialog with the
+token already entered under **Authentication**. An I3S scene layer URL opens
+the 3D Tiles panel instead and keeps its token in the URL.
 
 | Layer type | Service | How it loads |
 | --- | --- | --- |
