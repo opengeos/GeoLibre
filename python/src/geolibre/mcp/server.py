@@ -2829,7 +2829,8 @@ def build_server(workspace: Workspace) -> MCPServer:
             image_after: Optional updated rendered PNG path inside the workspace.
             tolerance: Maximum allowed changed-pixel ratio (0 to 1) for visual diff.
             channel_threshold: Per-channel difference (0 to 255) above which a pixel
-                counts as changed.
+                counts as changed. Pixels that are fully transparent in both images
+                count as unchanged, whatever RGB they store.
 
         Returns:
             Structured diff report matching ``geolibre diff --json``.

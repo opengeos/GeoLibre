@@ -253,11 +253,16 @@ def compare_png_images(
 
     for px in range(total):
         i = px * 4
-        dr = abs(rgba1[i] - rgba2[i])
-        dg = abs(rgba1[i + 1] - rgba2[i + 1])
-        db = abs(rgba1[i + 2] - rgba2[i + 2])
-        da = abs(rgba1[i + 3] - rgba2[i + 3])
-        delta = max(dr, dg, db, da)
+        alpha1 = rgba1[i + 3]
+        alpha2 = rgba2[i + 3]
+        if alpha1 == 0 and alpha2 == 0:
+            delta = 0
+        else:
+            dr = abs(rgba1[i] - rgba2[i])
+            dg = abs(rgba1[i + 1] - rgba2[i + 1])
+            db = abs(rgba1[i + 2] - rgba2[i + 2])
+            da = abs(alpha1 - alpha2)
+            delta = max(dr, dg, db, da)
         if delta > max_delta:
             max_delta = delta
         if delta > channel_threshold:
@@ -265,10 +270,11 @@ def compare_png_images(
             if diff_buf is not None:
                 diff_buf[i : i + 4] = b"\xef\x44\x44\xff"  # Highlight changed pixels in red
         elif diff_buf is not None:
-            # Dim unchanged pixels for visual context
-            diff_buf[i] = rgba2[i] // 2 + 128
-            diff_buf[i + 1] = rgba2[i + 1] // 2 + 128
-            diff_buf[i + 2] = rgba2[i + 2] // 2 + 128
+            # Composite over white, then dim unchanged pixels for visual context
+            white = 255 * (255 - alpha2) + 127
+            diff_buf[i] = ((rgba2[i] * alpha2 + white) // 255) // 2 + 128
+            diff_buf[i + 1] = ((rgba2[i + 1] * alpha2 + white) // 255) // 2 + 128
+            diff_buf[i + 2] = ((rgba2[i + 2] * alpha2 + white) // 255) // 2 + 128
             diff_buf[i + 3] = 255
 
     ratio = changed / total if total > 0 else 0.0
@@ -333,9 +339,10 @@ def diff_projects(
     When both ``image_before`` and ``image_after`` are provided, ``passed`` gates on
     whether the visual pixel-change ratio stays within ``tolerance`` while structural
     changes are still reported in the returned :class:`DiffReport`. A pixel is changed
-    when any channel delta exceeds ``channel_threshold``. ``diff_image`` requires both
-    input images. When no images are supplied, ``passed`` requires zero structural
-    changes.
+    when any channel delta exceeds ``channel_threshold``. Pixels that are fully
+    transparent in both images count as unchanged, whatever RGB they store.
+    ``diff_image`` requires both input images. When no images are supplied, ``passed``
+    requires zero structural changes.
     """
     tolerance = validate_tolerance(tolerance)
     channel_threshold = validate_channel_threshold(channel_threshold)

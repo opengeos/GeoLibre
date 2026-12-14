@@ -269,7 +269,8 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_CHANNEL_THRESHOLD,
         help=(
             "Per-channel difference (0-255) above which a pixel counts as changed "
-            "in image comparisons."
+            "in image comparisons. Pixels that are fully transparent in both images "
+            "count as unchanged, whatever RGB they store."
         ),
     )
     p_diff.add_argument("--json", action="store_true", dest="as_json", help="Print JSON output.")
