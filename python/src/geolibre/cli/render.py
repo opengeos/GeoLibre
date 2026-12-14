@@ -8,6 +8,7 @@ import struct
 import xml.sax.saxutils as saxutils
 import zlib
 from dataclasses import asdict, dataclass, field
+from fractions import Fraction
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -328,6 +329,10 @@ def _escape_attr(value: str) -> str:
     return saxutils.escape(value, {'"': "&quot;", "'": "&#39;"})
 
 
+# Beyond this many pixels, segment clipping switches to exact arithmetic.
+_EXACT_CLIP_THRESHOLD = 1e12
+
+
 def _clip_line_to_rect(
     x0: float,
     y0: float,
@@ -361,6 +366,49 @@ def _clip_line_to_rect(
         int(round(y0 + t0 * dy)),
         int(round(x0 + t1 * dx)),
         int(round(y0 + t1 * dy)),
+    )
+
+
+def _clip_segment_to_box(
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+    box: tuple[float, float, float, float],
+) -> tuple[float, float, float, float] | None:
+    """Clip a segment to ``box`` (min x, min y, max x, max y) using Liang-Barsky.
+
+    Far-off ends are clipped with exact fractions, since in floats the segment's
+    length can overflow and its clipped ends lose their precision.
+    """
+    coords: tuple[Any, ...] = (x0, y0, x1, y1, *box)
+    if max(abs(value) for value in coords) > _EXACT_CLIP_THRESHOLD:
+        coords = tuple(Fraction(value) for value in coords)
+    x0, y0, x1, y1, min_x, min_y, max_x, max_y = coords
+    dx = x1 - x0
+    dy = y1 - y0
+    t0, t1 = 0, 1
+    for p, q in ((-dx, x0 - min_x), (dx, max_x - x0), (-dy, y0 - min_y), (dy, max_y - y0)):
+        if p == 0:
+            if q < 0:
+                return None
+        else:
+            r = q / p
+            if p < 0:
+                if r > t1:
+                    return None
+                if r > t0:
+                    t0 = r
+            else:
+                if r < t0:
+                    return None
+                if r < t1:
+                    t1 = r
+    ends = (x0 + t0 * dx, y0 + t0 * dy, x0 + t1 * dx, y0 + t1 * dy)
+    lows = (min_x, min_y, min_x, min_y)
+    highs = (max_x, max_y, max_x, max_y)
+    return tuple(  # type: ignore[return-value]
+        float(min(max(value, low), high)) for value, low, high in zip(ends, lows, highs)
     )
 
 
@@ -419,15 +467,14 @@ def _capsule_row_spans(
     boundary_tie_break = 1e-6
     cx0, cy0 = x0 + 0.5 + boundary_tie_break, y0 + 0.5 + boundary_tie_break
     cx1, cy1 = x1 + 0.5 + boundary_tie_break, y1 + 0.5 + boundary_tie_break
-    canvas_min_x, canvas_max_x = 0.5, width - 0.5
-    canvas_min_y, canvas_max_y = 0.5, height - 0.5
-    if (
-        max(cx0, cx1) + radius < canvas_min_x
-        or min(cx0, cx1) - radius > canvas_max_x
-        or max(cy0, cy1) + radius < canvas_min_y
-        or min(cy0, cy1) - radius > canvas_max_y
-    ):
+    # Clip to the canvas widened by more than the radius. A cap at a clipped end
+    # then lies off the canvas, and far-off vertices can't overflow the math below.
+    pad = radius + 1.0
+    box = (0.5 - pad, 0.5 - pad, width - 0.5 + pad, height - 0.5 + pad)
+    clipped = _clip_segment_to_box(cx0, cy0, cx1, cy1, box)
+    if clipped is None:
         return []
+    cx0, cy0, cx1, cy1 = clipped
 
     min_y = max(0, math.ceil(min(cy0, cy1) - radius - 0.5))
     max_y = min(height - 1, math.floor(max(cy0, cy1) + radius - 0.5))

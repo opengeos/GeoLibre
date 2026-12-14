@@ -328,3 +328,21 @@ def test_custom_width_changes_geopdf_width_only_once_around_multipoint() -> None
     assert stream.count(b" w") == 4  # frame, layer, point override, layer restore
     assert stream.count(b"1.2 w") == 1
     assert stream.count(b"12.00 w") == 2
+
+
+def test_png_wide_line_with_far_off_vertices_renders() -> None:
+    horizontal = {"type": "LineString", "coordinates": [[-1e200, 0.0], [1e200, 0.0]]}
+    _, rgba = _png(_layer(horizontal, 2))
+    rows = [y for y in range(SIZE) if _pixel(rgba, 50, y) == (0, 0, 0, 255)]
+
+    assert rows == [50, 51]
+
+
+def test_png_far_off_diagonal_spans_match_a_near_segment_on_the_same_line() -> None:
+    from geolibre.cli.render import _capsule_row_spans
+
+    far = _capsule_row_spans(SIZE, SIZE, -(10**200), -(10**200), 10**200, 10**200, 3.0)
+    near = _capsule_row_spans(SIZE, SIZE, -50, -50, 150, 150, 3.0)
+
+    assert far == near
+    assert len(far) == SIZE
