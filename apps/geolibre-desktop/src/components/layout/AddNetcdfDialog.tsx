@@ -19,7 +19,7 @@ import {
   type LocalNetcdfGrid,
   type LocalNetcdfProfile,
 } from "@geolibre/plugins";
-import { useAppStore } from "@geolibre/core";
+import { MERCATOR_ROWS_METADATA_KEY, useAppStore } from "@geolibre/core";
 import {
   Button,
   ColorRampSelect,
@@ -190,7 +190,7 @@ export function AddNetcdfDialog({
   onOpenChange,
   services = DEFAULT_NETCDF_SERVICES,
 }: AddNetcdfDialogProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const addImageOverlayLayer = useAppStore((state) => state.addImageOverlayLayer);
   // The same catalogue the Style panel's Raster symbology offers, so the choice
   // made here and the choice made after the fact are drawn from one list.
@@ -403,8 +403,28 @@ export function AddNetcdfDialog({
         pendingOpenRef.current = pendingOpen;
         let remote: RemoteNetcdfFile;
         try {
+          // A classic file downloads whole before its metadata can be read, so
+          // show how much has arrived rather than one still status line.
+          const megabytes = new Intl.NumberFormat(i18n.resolvedLanguage, {
+            minimumFractionDigits: 1,
+            maximumFractionDigits: 1,
+          });
+          const inMegabytes = (bytes: number) => megabytes.format(bytes / (1024 * 1024));
           remote = await services.openRemoteNetcdfFile(target, {
             signal: pendingOpen.signal,
+            onProgress: (received, total) => {
+              if (gen !== opGen.current) return;
+              setStatus(
+                total === null
+                  ? t("addData.netcdf.downloadingRemoteUnknownSize", {
+                      received: inMegabytes(received),
+                    })
+                  : t("addData.netcdf.downloadingRemote", {
+                      received: inMegabytes(received),
+                      size: inMegabytes(total),
+                    }),
+              );
+            },
           });
         } finally {
           // Settled either way; a later open may already have replaced it.
@@ -559,7 +579,7 @@ export function AddNetcdfDialog({
               sourceKind: NETCDF_IMAGE_SOURCE_KIND,
               // Identify reads cell values, not features, exactly as the
               // single-band path does; a composite reports all three channels.
-              metadata: { variable, pixelIdentify: true },
+              metadata: { variable, pixelIdentify: true, [MERCATOR_ROWS_METADATA_KEY]: true },
             },
           );
           // A composite is by definition built on a band axis, so the file
@@ -685,6 +705,8 @@ export function AddNetcdfDialog({
           // tooltip should say so — the same marker COG-backed Time
           // Slider sources use.
           pixelIdentify: true,
+          // The baked rows follow Web Mercator, so the 3-D globe places them so.
+          [MERCATOR_ROWS_METADATA_KEY]: true,
         },
       },
     );

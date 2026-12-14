@@ -692,6 +692,61 @@ describe("composeColormappedImage", () => {
     ]);
   });
 
+  it("spaces rows evenly in Web Mercator, so each value lands at its own latitude", () => {
+    // A 15-75 degree grid of one-degree rows, each row's value its own latitude.
+    const ny = 60;
+    const lat = new Float64Array(Array.from({ length: ny }, (_, i) => 74.5 - i));
+    const image = composeColormappedImage({
+      ny,
+      nx: 2,
+      values: Float32Array.from(Array.from(lat).flatMap((latitude) => [latitude, latitude])),
+      lat,
+      lon: new Float64Array([0, 1]),
+      // One color per value, so a pixel's red channel names its row.
+      colors: Array.from({ length: 256 }, (_, i) => `#${i.toString(16).padStart(2, "0")}0000`),
+      clim: [0, 255],
+    });
+    assert.deepEqual(image.coordinates[0], [-0.5, 75]);
+    assert.deepEqual(image.coordinates[2], [1.5, 15]);
+    // Mercator stretches the northern rows, so the image needs more rows than the grid.
+    assert.ok(image.height > ny, `height ${image.height}`);
+    const y = (degrees: number) => Math.log(Math.tan(Math.PI / 4 + (degrees * Math.PI) / 360));
+    const top = y(75);
+    const bottom = y(15);
+    for (let row = 0; row < image.height; row++) {
+      const centre = top - ((row + 0.5) * (top - bottom)) / image.height;
+      const latitude = (Math.atan(Math.sinh(centre)) * 180) / Math.PI;
+      // The cell holding this latitude has its centre at floor(latitude) + 0.5,
+      // which the ramp rounds to the nearest whole red value.
+      const red = image.pixels[row * image.width * 4];
+      assert.ok(
+        Math.abs(red - (Math.floor(latitude) + 0.5)) <= 0.5,
+        `row ${row} at ${latitude.toFixed(2)} drew ${red}`,
+      );
+    }
+  });
+
+  it("stops the corners at Web Mercator's limit for a grid reaching the poles", () => {
+    const lat = new Float64Array([90, 0, -90]);
+    const image = composeColormappedImage({
+      ny: 3,
+      nx: 2,
+      values: new Float32Array([1, 1, 2, 2, 3, 3]),
+      lat,
+      lon: new Float64Array([-90, 90]),
+      colors: ["#000000", "#ffffff"],
+      clim: [1, 3],
+    });
+    // The extent still covers the whole grid, for zooming to it.
+    assert.deepEqual(image.bounds, [-180, -90, 180, 90]);
+    for (const [, latitude] of image.coordinates) {
+      assert.ok(Number.isFinite(latitude) && Math.abs(latitude) < 85.06, `corner at ${latitude}`);
+    }
+    // North-first still: the top row is the north pole's value, the bottom the south's.
+    assert.equal(image.pixels[0], 0);
+    assert.equal(image.pixels[(image.height - 1) * 2 * 4], 255);
+  });
+
   it("rejects an empty ramp", () => {
     assert.throws(
       () => composeColormappedImage({ ...composition(), colors: [] }),
@@ -1221,6 +1276,34 @@ describe("probeRemoteNetcdf", () => {
           assert.equal(sent[1].init?.headers, undefined);
         },
       );
+    });
+
+    it("reports the running byte count, and the size the server declared", async () => {
+      const seen: Array<[number, number | null]> = [];
+      const body = chunked([CLASSIC.slice(0, 4), CLASSIC.slice(4, 100), CLASSIC.slice(100)]);
+      await withFetch(
+        [reply(200, body, { "content-length": String(CLASSIC.length) })],
+        async () => {
+          await probeRemoteNetcdf(NC_URL, undefined, (received, total) =>
+            seen.push([received, total]),
+          );
+        },
+      );
+      assert.deepEqual(seen, [
+        [100, CLASSIC.length],
+        [CLASSIC.length, CLASSIC.length],
+      ]);
+    });
+
+    it("reports no size when the body runs past the declared length", async () => {
+      const seen: Array<[number, number | null]> = [];
+      const body = chunked([CLASSIC.slice(0, 60), CLASSIC.slice(60)]);
+      await withFetch([reply(200, body, { "content-length": "100" })], async () => {
+        await probeRemoteNetcdf(NC_URL, undefined, (received, total) =>
+          seen.push([received, total]),
+        );
+      });
+      assert.deepEqual(seen, [[CLASSIC.length, null]]);
     });
 
     it("keeps a whole answer to the signature's range rather than fetching again", async () => {

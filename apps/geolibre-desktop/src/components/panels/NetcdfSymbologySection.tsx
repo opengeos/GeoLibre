@@ -1,4 +1,4 @@
-import { useAppStore, type GeoLibreLayer } from "@geolibre/core";
+import { MERCATOR_ROWS_METADATA_KEY, useAppStore, type GeoLibreLayer } from "@geolibre/core";
 import { Button, ColorRampSelect, Input, Label, Separator } from "@geolibre/ui";
 import { Boxes } from "lucide-react";
 import { useState } from "react";
@@ -151,9 +151,19 @@ export function NetcdfSymbologySection({ layer }: { layer: GeoLibreLayer }) {
         setPendingSymbology(null);
         return;
       }
+      // The corners and the flag come along with the pixels: a layer saved
+      // before images were baked in Web Mercator rows is re-baked that way now.
       updateLayer(layer.id, {
-        source: { ...current.source, url: encodeImageOverlay(image) },
-        metadata: { ...current.metadata, netcdfSymbology: next },
+        source: {
+          ...current.source,
+          url: encodeImageOverlay(image),
+          coordinates: image.coordinates,
+        },
+        metadata: {
+          ...current.metadata,
+          netcdfSymbology: next,
+          [MERCATOR_ROWS_METADATA_KEY]: true,
+        },
       });
       setPendingSymbology(null);
     }, 0);

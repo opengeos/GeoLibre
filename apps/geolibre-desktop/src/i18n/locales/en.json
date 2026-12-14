@@ -1851,6 +1851,8 @@
       "chooseDifferentFile": "Choose a different file",
       "readingFile": "Reading…",
       "readingRemote": "Reading the file's metadata over HTTP…",
+      "downloadingRemote": "Downloading the file… {{received}} of {{size}} MB",
+      "downloadingRemoteUnknownSize": "Downloading the file… {{received}} MB",
       "localFileHelp": "Select a local NetCDF or HDF5 file (.nc, .nc4, .cdf, .h5, or .hdf5); classic NetCDF-3 and NetCDF-4/HDF5 are both supported. It is decoded in your browser; large files use more memory.",
       "errorNoVariables": "No renderable (2-D or higher) variables found in the file.",
       "errorNoFile": "No file loaded.",

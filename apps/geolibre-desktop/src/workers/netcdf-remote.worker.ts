@@ -62,6 +62,8 @@ type Request =
 /** A reply, carrying either the result or the failure's message. */
 export type NetcdfWorkerResponse =
   | { ready: true }
+  /** How much of a classic file has downloaded, while `open` is still running. */
+  | { progress: { received: number; total: number | null } }
   | { id: number; ok: true; result: unknown }
   | {
       id: number;
@@ -74,6 +76,22 @@ export type NetcdfWorkerResponse =
 
 let file: LocalNetcdfFile | null = null;
 
+/** The least time between two progress messages, so a fast download does not flood the client. */
+const PROGRESS_INTERVAL_MS = 100;
+
+/** A download progress callback that posts at most one message per interval. */
+function reportProgress(): (received: number, total: number | null) => void {
+  let last = -Infinity;
+  return (received, total) => {
+    const now = Date.now();
+    if (now - last < PROGRESS_INTERVAL_MS && received !== total) return;
+    last = now;
+    (self as DedicatedWorkerGlobalScope).postMessage({
+      progress: { received, total },
+    } satisfies NetcdfWorkerResponse);
+  };
+}
+
 /** The open file, or a thrown explanation when `open` has not run. */
 function requireFile(): LocalNetcdfFile {
   if (!file) throw new Error("No remote NetCDF file is open in this worker.");
@@ -85,7 +103,7 @@ async function handle(request: Request): Promise<unknown> {
     case "open": {
       setH5wasmUrl(request.h5wasmUrl);
       file?.close();
-      file = await openRemoteNetcdf(request.url);
+      file = await openRemoteNetcdf(request.url, undefined, reportProgress());
       const variables: LocalNetcdfVariable[] = file.listVariables();
       return variables;
     }

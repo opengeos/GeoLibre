@@ -1,4 +1,5 @@
 import {
+  MERCATOR_ROWS_METADATA_KEY,
   resolveProjectHeaderReferences,
   resolveLayerTileAddress,
   type GeoLibreLayer,
@@ -120,7 +121,17 @@ export function arcgisMapServerImageryProvider(
   return Cesium.ArcGisMapServerImageryProvider.fromUrl(resource, options);
 }
 
-/** A georeferenced image as one tile stretched over its bounds. */
+/** The WGS84 semi-major axis, in meters, that Web Mercator projects onto. */
+const WEB_MERCATOR_RADIUS = 6378137;
+
+/**
+ * A georeferenced image as one tile stretched over its bounds.
+ *
+ * The tile is stretched evenly in latitude, except for an image flagged with
+ * {@link MERCATOR_ROWS_METADATA_KEY}, whose rows are evenly spaced in Web Mercator
+ * as MapLibre draws them. That one is a single Web Mercator tile spanning its
+ * bounds, which Cesium reprojects onto the globe, so it lands where it does in 2-D.
+ */
 export function singleImageImageryProvider(
   Cesium: CesiumNs,
   layer: GeoLibreLayer,
@@ -130,6 +141,42 @@ export function singleImageImageryProvider(
   const bounds = imageBounds(layer);
   if (!bounds) throw new Error("the image layer has no usable bounds");
   const resource = makeResource(url);
+  // The corners a NetCDF image is baked with run NW, NE, SE, SW, so they are read
+  // in that order. imageBounds' min/max guess would take a whole-world image's
+  // west and east edges for an antimeridian crossing.
+  const corners = layer.source.coordinates;
+  const [west, south, east, north] =
+    Array.isArray(corners) && corners.length === 4 && corners.every(Array.isArray)
+      ? [corners[0][0], corners[2][1], corners[1][0], corners[0][1]].map(Number)
+      : bounds;
+  // Across the antimeridian the bounds run past ±180, which a Web Mercator
+  // rectangle cannot hold; such an image keeps the geographic placement.
+  if (
+    layer.metadata?.[MERCATOR_ROWS_METADATA_KEY] === true &&
+    [west, south, east, north].every(Number.isFinite) &&
+    west >= -180 &&
+    east <= 180 &&
+    west < east &&
+    south < north
+  ) {
+    const toMeters = (lon: number, lat: number) =>
+      new Cesium.Cartesian2(
+        (WEB_MERCATOR_RADIUS * lon * Math.PI) / 180,
+        WEB_MERCATOR_RADIUS * Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360)),
+      );
+    return Promise.resolve(
+      new Cesium.UrlTemplateImageryProvider({
+        url: resource,
+        tilingScheme: new Cesium.WebMercatorTilingScheme({
+          rectangleSouthwestInMeters: toMeters(west, south),
+          rectangleNortheastInMeters: toMeters(east, north),
+        }),
+        rectangle: Cesium.Rectangle.fromDegrees(west, south, east, north),
+        // The image is the one tile, at every zoom.
+        maximumLevel: 0,
+      }),
+    );
+  }
   const rectangle = Cesium.Rectangle.fromDegrees(bounds[0], bounds[1], bounds[2], bounds[3]);
   const options = { rectangle };
 
