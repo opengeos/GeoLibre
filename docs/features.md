@@ -164,12 +164,12 @@ kepler.gl, and Google Earth, see the [Comparison](comparison.md).
     - An interactive histogram of the band — one per channel for RGB — with the active stretch shaded and two draggable, keyboard-operable handles bound to the Min/Max inputs, so a contrast stretch can be set by eye against the data distribution
     - Per-class color and opacity controls for discrete raster classes
 - NetCDF and HDF grids are first-class raster layers rather than a single grey band
-- GPU raster shaders for COGs: spectral indices (NDVI, NDWI, NBR, EVI, SAVI, NDSI, NDBI), custom band math, and hillshade, slope, and aspect computed per tile on WebGPU or WebGL2, with a CPU fallback, on the MapLibre, Cesium, and ArcGIS engines. COGs now default to nearest-neighbor resampling
     - Local grids are colormapped in the browser from the same colormap catalog the Style panel uses, added as image overlays, and fitted to the camera on add, so Zoom to layer has a real extent to fly to
     - A hyperspectral cube gains an RGB band combination picked by wavelength
     - Identify reads a pixel's value off the map and, for a cube, walks the band axis to chart a spectral signature against wavelength — up to six sampled points, each drawn as a numbered dot in its chart color, compared in a draggable and resizable window over the map and exported as PNG or CSV
     - The same spectral profile works on any **multiband GeoTIFF or COG**, not just NetCDF/HDF — click a stacked Landsat or Sentinel scene to compare the response of water, vegetation, and asphalt across every band. Reads are range requests for the tile containing the pixel rather than the whole scene, the click is reprojected into the raster's own CRS, and the chart plots against wavelength when the file declares one per band and against band number otherwise
     - A **3D image cube** view renders the scene as its six exterior faces with draggable slice cuts, reading windowed and strided so a full EMIT reflectance variable stays within what the browser can hold
+- GPU raster shaders for COGs: spectral indices (NDVI, NDWI, NBR, EVI, SAVI, NDSI, NDBI), and custom band math computed per tile on WebGPU or WebGL2, with a CPU fallback, on the MapLibre, Cesium, and ArcGIS engines. (the same pipeline also evaluates hillshade, slope, and aspect specs stored in a project). COGs now default to nearest-neighbor resampling
 
 ## Indoor maps
 
@@ -360,7 +360,7 @@ kepler.gl, and Google Earth, see the [Comparison](comparison.md).
 ## Projects and sharing
 
 - Project menu to create, open, save, and Save As `.geolibre` projects, with legacy `.geolibre.json` support, desktop file association (double-clicking a project in the file manager opens it, using native project events on macOS) and drag-and-drop of a project file onto the map, which switches projects while keeping the unsaved-work prompt and reports a bad file as a project error rather than a failed layer, standalone interactive HTML export that needs no server of your own (it loads the hosted viewer), and a project gallery for browsing and opening shared projects, and public collections of them, with one click
-- Several projects open at once: **New window** (`Ctrl/Cmd+Shift+N` on the desktop), **Open in new window** on recent projects, and project files opened from the OS each get their own workspace window (a browser tab on the web), with titles that track the project name and unsaved state
+- Several projects open at once: **New window** (`Ctrl/Cmd+Shift+N` on the desktop) opens another workspace window, or a browser tab on the web; on the desktop, **Open in new window** on recent projects and project files opened from the OS also get their own window, with titles that track the project name and unsaved state
 - Reactive app parameters (number, select, boolean, date range, and area of interest) bound to derived layers built by a vector tool, a SQL query, or a Model Builder graph; a dependency graph recomputes only what a change affects, in authoring and in published `layout=viewer` apps. See [Project format](project-format.md)
 - **Project → Export → Export as lightweight HTML…** writes a page that draws the map with MapLibre GL JS directly, with the app's symbology, labels, popups, legend, filters, and zoom ranges, instead of embedding the whole app
 - A browser workspace cache in the Origin Private File System (Settings → Cloud storage) that keeps datasets, tiles, byte ranges of remote PMTiles and COG DEMs, and SAM model weights between visits within a size budget

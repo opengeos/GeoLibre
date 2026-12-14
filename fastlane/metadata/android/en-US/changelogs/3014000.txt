@@ -1,7 +1,7 @@
 GeoLibre v3.14.0:
 - CityGML 3.0 and textured city models from ZIP files
 - Coordinate system explorer: search EPSG/ESRI systems, browse by type or place, see the area of use
-- GPU raster shaders for spectral indices, band math, and terrain
+- GPU raster shaders for spectral indices and band math
 - Linked dashboard brushing, bivariate maps, and map recipes
 - Add Data Hub recognizes pasted URLs; live streaming and cloud warehouse layers
 - Explain this area, change detection, and embedding analytics
