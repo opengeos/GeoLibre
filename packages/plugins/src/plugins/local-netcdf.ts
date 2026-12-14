@@ -1573,7 +1573,8 @@ async function downloadClassic(
   // A compressed body declares its encoded length, not the file's, so it gives
   // the progress no total. Cross-origin the encoding is usually unreadable; the
   // count passing the declared length then drops the total instead.
-  const encoded = (response.headers.get("content-encoding") ?? "identity").toLowerCase() !== "identity";
+  const encoded =
+    (response.headers.get("content-encoding") ?? "identity").toLowerCase() !== "identity";
   const declaredTooLarge = declared > maxBytes;
   const bytes = new Uint8Array(declared > 0 && !declaredTooLarge ? declared : 0);
   // The chunks that did not fit in `bytes`, and how much of it the others fill.

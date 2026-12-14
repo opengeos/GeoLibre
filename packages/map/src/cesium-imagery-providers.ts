@@ -166,7 +166,10 @@ export function singleImageImageryProvider(
   ) {
     // Clamped, so a hand-edited corner at a pole cannot make an infinite rectangle.
     const toMeters = (lon: number, lat: number) => {
-      const clamped = Math.max(-WEB_MERCATOR_MAX_LATITUDE, Math.min(WEB_MERCATOR_MAX_LATITUDE, lat));
+      const clamped = Math.max(
+        -WEB_MERCATOR_MAX_LATITUDE,
+        Math.min(WEB_MERCATOR_MAX_LATITUDE, lat),
+      );
       return new Cesium.Cartesian2(
         (WEB_MERCATOR_RADIUS * lon * Math.PI) / 180,
         WEB_MERCATOR_RADIUS * Math.log(Math.tan(Math.PI / 4 + (clamped * Math.PI) / 360)),
