@@ -1331,7 +1331,7 @@ const MAX_REMOTE_CLASSIC_BYTES = 256 * 1024 * 1024;
  * A **classic NetCDF-3** file has no partial reader, so it is downloaded whole,
  * up to {@link MAX_REMOTE_CLASSIC_BYTES}, and opened exactly as a local file is.
  * That needs only CORS: neither byte serving nor a worker. It is decoded on the
- * calling thread, though, so the app reads it in a worker as well.
+ * calling thread, so the app opens it from its netcdf-remote worker.
  *
  * @param url The file's URL.
  * @param name A filesystem name for an HDF5 mount, unique per open.
