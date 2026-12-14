@@ -17,7 +17,7 @@ _WKT_CANDIDATES = ("wkt", "geometry", "geom")
 _INT_RE = re.compile(r"^-?(?:0|[1-9]\d*)$")
 _FLOAT_RE = re.compile(r"^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$")
 _POINT_WKT_RE = re.compile(
-    r"^\s*POINT(?:\s+Z|\s+M|\s+ZM)?\s*\(\s*([-+0-9.eE]+)\s+([-+0-9.eE]+)(?:\s+([-+0-9.eE]+))?.*\)\s*$",
+    r"^\s*POINT(?:\s+Z|\s+M|\s+ZM)?\s*\(\s*([-+0-9.eE]+)\s+([-+0-9.eE]+)(?:\s+([-+0-9.eE]+))?(?:\s+([-+0-9.eE]+))?\s*\)\s*$",
     re.IGNORECASE,
 )
 
@@ -106,12 +106,14 @@ def _split_top_level_groups(body: str) -> list[str]:
 def _parse_wkt_geometry(wkt: str) -> dict[str, Any] | None:
     m = _POINT_WKT_RE.match(wkt)
     if m:
-        coords = [float(m.group(1)), float(m.group(2))]
-        if m.group(3) is not None:
-            coords.append(float(m.group(3)))
-        if not all(math.isfinite(c) for c in coords):
+        try:
+            ordinates = [float(group) for group in m.groups() if group is not None]
+        except ValueError:
             return None
-        return {"type": "Point", "coordinates": coords}
+        coordinates = ordinates[:3]
+        if not all(math.isfinite(coordinate) for coordinate in coordinates):
+            return None
+        return {"type": "Point", "coordinates": coordinates}
     upper = wkt.strip().upper()
     if "(" not in wkt or ")" not in wkt:
         return None
