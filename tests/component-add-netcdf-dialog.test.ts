@@ -179,6 +179,29 @@ describe("AddNetcdfDialog", () => {
     assert.equal(isOpen(), false);
   });
 
+  it("gives up on a remote file still opening when the dialog unmounts", async () => {
+    const signals: AbortSignal[] = [];
+    const { services } = fakeServices({
+      openRemoteNetcdfFile: (_url, { signal } = {}) =>
+        new Promise((_resolve, reject) => {
+          assert.ok(signal);
+          signals.push(signal);
+          signal.addEventListener("abort", () => reject(new Error("open cancelled")));
+        }),
+    });
+    const { unmount } = render(
+      createElement(AddNetcdfDialog, { open: true, appApi, onOpenChange: () => {}, services }),
+    );
+    useCloudSource("https://data.example.com/sst.nc");
+    await waitFor(() => assert.equal(signals.length, 1));
+    assert.equal(signals[0]!.aborted, false);
+
+    // A layout switch across the mobile breakpoint remounts the dialog without
+    // closing it, and the old download must not go on.
+    unmount();
+    assert.equal(signals[0]!.aborted, true);
+  });
+
   it("adds a local file's time series as a Zarr layer that keeps the time axis", async () => {
     let closed = 0;
     const builds: unknown[] = [];

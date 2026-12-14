@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { addCloudNetcdfLayer } from "@geolibre/plugins/component-helpers";
 import {
@@ -283,6 +283,22 @@ export function AddNetcdfDialog({
     openFileRef.current = null;
   };
 
+  // The dialog can unmount without a reset (a layout switch across the mobile
+  // breakpoint remounts it), so give up on a pending open and release the open
+  // file then too, and stop any in-flight handler from writing back. Reads only
+  // refs, so the cleanup from the first render stays correct.
+  useEffect(
+    () => () => {
+      opGen.current += 1;
+      pendingOpenRef.current?.abort();
+      pendingOpenRef.current = null;
+      const open = openFileRef.current;
+      if (open && open.file !== retainedFileRef.current) open.file.close();
+      openFileRef.current = null;
+    },
+    [],
+  );
+
   const reset = () => {
     opGen.current += 1;
     closeOpenFile();
@@ -385,14 +401,19 @@ export function AddNetcdfDialog({
         setStatus(t("addData.netcdf.readingRemote"));
         const pendingOpen = new AbortController();
         pendingOpenRef.current = pendingOpen;
-        const remote = await services.openRemoteNetcdfFile(target, {
-          signal: pendingOpen.signal,
-        });
+        let remote: RemoteNetcdfFile;
+        try {
+          remote = await services.openRemoteNetcdfFile(target, {
+            signal: pendingOpen.signal,
+          });
+        } finally {
+          // Settled either way; a later open may already have replaced it.
+          if (pendingOpenRef.current === pendingOpen) pendingOpenRef.current = null;
+        }
         if (gen !== opGen.current) {
           remote.close();
           return;
         }
-        pendingOpenRef.current = null;
         if (remote.variables.length === 0) {
           remote.close();
           throw new Error(t("addData.netcdf.errorNoVariables"));
