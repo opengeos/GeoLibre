@@ -443,7 +443,7 @@ GeoLibre is **live on the
 [App Store](https://apps.apple.com/app/geolibre/id6796039674)**, so the one-time
 onboarding below is finished; each step it covers is marked _(Done.)_ and only
 needs revisiting when something it declares changes. Every subsequent release
-repeats step 3, upload a build and submit it for review, under the standing
+repeats step 3, upload a build and submit it for review (automated by CI), under the standing
 constraint in step 2. The build side is covered by the CI workflow; the rest is
 App Store Connect.
 
@@ -456,8 +456,14 @@ App Store Connect.
    handling — not a wrapper that loads a remote URL. Keep it that way: ship the
    web assets in the binary (the default here), don't point the webview at
    `geolibre.app`.
-3. **Upload** the `.ipa` (via Transporter or Xcode Organizer) to a TestFlight
-   build, then submit that build for App Store review. Take it from the
+3. **Upload** and submit. Normally the release workflow does both (see
+   [Automatic App Store Connect upload and review submission](#automatic-app-store-connect-upload-and-review-submission)):
+   `app-store-upload` sends the `.ipa` to TestFlight and `app-store-submit`
+   submits it for App Store review. If only the submission failed, re-run the
+   failed `app-store-submit` job (or finish the submission in App Store
+   Connect); don't upload the same `.ipa` again, since its build number is
+   already consumed. Upload by hand (Transporter or Xcode Organizer) only when
+   the build never reached App Store Connect: take the `.ipa` from the
    `geolibre-ios-ipa` CI artifact, or — for an older tag whose artifact has
    expired — from that release's `GeoLibre_<version>_ios_app-store.ipa` asset.
 

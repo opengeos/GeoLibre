@@ -560,9 +560,15 @@ def submit_version_for_review(
         ).get("data", [])
         for item in items:
             rel = item.get("relationships", {}).get("appStoreVersion", {}).get("data") or {}
-            if rel.get("id") == version_id:
+            linked = rel.get("id")
+            if linked == version_id:
                 already_linked = True
-                break
+            elif linked:
+                # Submitting would also send a version this run did not prepare.
+                raise RuntimeError(
+                    f"{platform} review submission {submission_id} already holds another "
+                    f"App Store version ({linked}); resolve it in App Store Connect first"
+                )
     else:
         created = _api_call(
             "POST",
@@ -736,7 +742,8 @@ def main(argv: list[str]) -> int:
             poll_interval=args.poll_interval,
             timeout=args.timeout,
         )
-    except (RuntimeError, OSError) as error:
+    except (RuntimeError, OSError, KeyError, TypeError, AttributeError) as error:
+        # KeyError/TypeError/AttributeError: an App Store Connect answer of an unexpected shape.
         print(f"appstore_submit: {error}", file=sys.stderr)
         return 1
 

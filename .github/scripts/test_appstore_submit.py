@@ -536,6 +536,35 @@ class SubmitFlowTest(unittest.TestCase):
                 request=request,
             )
 
+    def test_refuses_existing_review_submission_holding_another_version(self):
+        calls = []
+
+        def request(method, url, headers, body):
+            calls.append((method, url.replace(appstore_submit.API, "")))
+            if "/reviewSubmissions?" in url:
+                return {"data": [{"id": "SUB_OTHER"}]}
+            if "/reviewSubmissions/SUB_OTHER/items" in url:
+                return {
+                    "data": [
+                        {
+                            "id": "ITEM1",
+                            "relationships": {
+                                "appStoreVersion": {
+                                    "data": {"type": "appStoreVersions", "id": "V_UNRELATED"}
+                                }
+                            },
+                        }
+                    ]
+                }
+            raise AssertionError(f"unexpected call: {method} {url}")
+
+        with self.assertRaisesRegex(RuntimeError, "already holds another App Store version"):
+            appstore_submit.submit_version_for_review(
+                "6796039674", "IOS", "V_MINE", lambda: "JWT", request
+            )
+        # Neither linked this version nor submitted the unrelated one.
+        self.assertFalse(any(method in ("POST", "PATCH") for method, _ in calls))
+
     def test_format_whats_new_truncates_at_limit(self):
         text = appstore_submit.format_whats_new("feature " * 1000)
         self.assertLessEqual(len(text), appstore_submit.WHATS_NEW_LIMIT)

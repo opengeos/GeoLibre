@@ -70,7 +70,7 @@ def openssl_sign(data: bytes, private_key_pem: str) -> bytes:
     with tempfile.TemporaryDirectory() as directory:
         key = Path(directory) / "key.pem"
         key.touch(mode=0o600)
-        key.write_text(private_key_pem)
+        key.write_text(private_key_pem, encoding="utf-8")
         signed = subprocess.run(
             ["openssl", "dgst", "-sha256", "-sign", str(key)],
             input=data,
@@ -303,6 +303,12 @@ def main(argv: list[str]) -> int:
         print(f"play_upload: {error}", file=sys.stderr)
         return 1
     print(f"play_upload: version code {code} is on the {args.track} track as a {status} release")
+    if status != args.status:
+        # Surface the fallback in the job summary: nothing reached users yet.
+        print(
+            f"::warning::Play took version code {code} on the {args.track} track only as a "
+            "draft; roll it out by hand in Play Console"
+        )
     return 0
 
 

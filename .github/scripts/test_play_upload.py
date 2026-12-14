@@ -301,6 +301,36 @@ class UploadTest(unittest.TestCase):
                 self.assertEqual(code, 1)
                 self.assertIn("client_email and private_key", err.getvalue())
 
+    def test_main_warns_when_play_falls_back_to_a_draft(self):
+        import os
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as directory:
+            bundle = bundle_file(directory)
+            account = json.dumps({"client_email": "ci@example.com", "private_key": "KEY"})
+            with (
+                mock.patch.dict(os.environ, {"PLAY_SERVICE_ACCOUNT_JSON": account}),
+                mock.patch.object(play_upload, "access_token", return_value="TOKEN"),
+                mock.patch.object(play_upload, "upload", return_value=(42, "draft")),
+                contextlib.redirect_stdout(io.StringIO()) as out,
+            ):
+                code = play_upload.main(
+                    [
+                        str(bundle),
+                        "--package",
+                        "org.geolibre.app",
+                        "--name",
+                        "3.13.0",
+                        "--track",
+                        "production",
+                        "--status",
+                        "completed",
+                    ]
+                )
+        self.assertEqual(code, 0)
+        self.assertIn("::warning::", out.getvalue())
+        self.assertIn("draft", out.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()
