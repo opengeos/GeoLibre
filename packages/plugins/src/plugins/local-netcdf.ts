@@ -2631,12 +2631,25 @@ function mercatorLatitude(y: number): number {
   return (Math.atan(Math.sinh(y)) * 180) / Math.PI;
 }
 
-/** Where each pixel of an image comes from, and where the image goes. */
-interface ImageLayout {
-  width: number;
-  height: number;
-  sourceIndex: (row: number, col: number) => number;
-  frame: () => Pick<LocalNetcdfImage, "bounds" | "coordinates">;
+/**
+ * The latitudes where a grid's rows meet, from its north edge to its south one.
+ *
+ * Rows meet halfway between their centres, which need not be evenly spaced: an
+ * ocean model's can be finer toward the poles or near the equator. If a centre is
+ * missing or out of order, the rows share the extent evenly instead.
+ */
+function rowEdges(lat: TypedArrayLike, ny: number): Float64Array {
+  const [south, north] = centresToEdges(lat);
+  const descending = axisDescends(lat, ny);
+  const centres = Array.from({ length: ny }, (_, row) =>
+    Number(lat[descending ? row : ny - 1 - row]),
+  );
+  const ordered = centres.every((centre, row) => row === 0 || centre < centres[row - 1]);
+  return Float64Array.from({ length: ny + 1 }, (_, row) => {
+    if (row === ny) return south;
+    if (row > 0 && ordered) return (centres[row - 1] + centres[row]) / 2;
+    return north - (row * (north - south)) / ny;
+  });
 }
 
 /**
@@ -2653,11 +2666,11 @@ interface ImageLayout {
  * the caps Web Mercator cannot show. `bounds` keeps the grid's full extent.
  *
  * A map drawn in another CRS stretches the image evenly in that CRS instead, and
- * can show the poles. With `mercatorRows` false the image has the grid's own rows
- * and extent, which is exact on a plate carrée map.
+ * can show the poles. With `mercatorRows` false the rows are evenly spaced in
+ * latitude over the whole extent, which is exact on a plate carrée map.
  *
- * The source rows are taken to be evenly spaced in latitude between the edges
- * {@link gridBounds} derives, as that extent already assumes.
+ * Either way each image row draws the grid row it falls in, by the grid's own
+ * latitudes ({@link rowEdges}), so unevenly spaced rows land right too.
  */
 function imageLayout(input: {
   ny: number;
@@ -2666,7 +2679,12 @@ function imageLayout(input: {
   lon: TypedArrayLike;
   maxSize?: number;
   mercatorRows?: boolean;
-}): ImageLayout {
+}): {
+  width: number;
+  height: number;
+  sourceIndex: (row: number, col: number) => number;
+  frame: () => Pick<LocalNetcdfImage, "bounds" | "coordinates">;
+} {
   const { ny, nx } = input;
   // A 0..360 grid is rolled or shifted the same way the Zarr path does it, so
   // the image does not land in the wrong hemisphere (or nowhere at all).
@@ -2683,12 +2701,66 @@ function imageLayout(input: {
     Math.ceil(Math.max(ny, nx) / Math.max(1, input.maxSize ?? DEFAULT_MAX_IMAGE_SIZE)),
   );
   const width = Math.ceil(nx / step);
-  const bounds = gridBounds(input.lat, rolledLon);
 
-  /** The layout whose rows, from the north, draw `rowFromNorth` between two latitudes. */
-  const layoutOf = (rowFromNorth: Int32Array, top: number, bottom: number): ImageLayout => ({
+  const edges = rowEdges(input.lat, ny);
+  const bounds = gridBounds(input.lat, rolledLon);
+  // The axis the map stretches the image along, and the farthest it can show.
+  const mercator = input.mercatorRows !== false;
+  const toY = mercator ? mercatorY : (latitude: number) => latitude;
+  const toLatitude = mercator ? mercatorLatitude : (y: number) => y;
+  const limit = mercator ? MAX_MERCATOR_LATITUDE : 90;
+  // What the map can show of the grid. A grid entirely beyond Web Mercator's
+  // limit collapses to a zero-height band there rather than inverting, which
+  // draws nothing: Web Mercator cannot show it.
+  const top = Math.min(Math.max(bounds[3], -limit), limit);
+  const bottom = Math.min(Math.max(bounds[1], -limit), top);
+  const yTop = toY(top);
+  const extent = yTop - toY(bottom);
+
+  // As many rows as give the thinnest grid row a pixel of its own, and at least
+  // one for every grid row in view: a row centred on a pole is half cut off.
+  let thinnest = extent;
+  let inView = 0;
+  for (let row = 0; row < ny; row++) {
+    const centre = Number(input.lat[row]);
+    if (centre <= top && centre >= bottom) inView++;
+    if (edges[row] <= top && edges[row + 1] >= bottom) {
+      thinnest = Math.min(thinnest, toY(edges[row]) - toY(edges[row + 1]));
+    }
+  }
+  const maxSize = input.maxSize ?? DEFAULT_MAX_IMAGE_SIZE;
+  const needed = thinnest > 0 ? Math.max(extent / thinnest, inView) / step : 1;
+
+  /** The source row (counted from the north) under each of `count` output rows' centres. */
+  const mapRows = (count: number): Int32Array => {
+    const rows = new Int32Array(count);
+    let source = 0;
+    for (let row = 0; row < count; row++) {
+      const latitude = toLatitude(yTop - ((row + 0.5) * extent) / count);
+      while (source < ny - 1 && latitude < edges[source + 1]) source++;
+      rows[row] = source;
+    }
+    return rows;
+  };
+  /** Whether two neighbouring output rows jump over a source row. */
+  const skipsARow = (rows: Int32Array): boolean =>
+    rows.some((source, row) => row > 0 && source > rows[row - 1] + 1);
+
+  // Rounded, so a grid Mercator barely stretches keeps one output row per grid
+  // row. That can skip a row, though: the rounded-up count is the one that
+  // gives every row a pixel centre, so it is used when rounding skips one and
+  // nothing is being decimated anyway.
+  let height = Math.max(1, Math.min(Math.round(needed), maxSize));
+  let rowFromNorth = mapRows(height);
+  const roundedUp = Math.max(1, Math.min(Math.ceil(needed - 1e-9), maxSize));
+  if (step === 1 && roundedUp > height && skipsARow(rowFromNorth)) {
+    height = roundedUp;
+    rowFromNorth = mapRows(height);
+  }
+
+  return {
     width,
-    height: rowFromNorth.length,
+    height,
     sourceIndex: (row, col) => {
       const sourceRow = latDescending ? rowFromNorth[row] : ny - 1 - rowFromNorth[row];
       const sourceCol = lonDescending ? nx - 1 - col * step : col * step;
@@ -2707,72 +2779,7 @@ function imageLayout(input: {
         ],
       };
     },
-  });
-
-  if (input.mercatorRows === false) {
-    const rows = Int32Array.from({ length: Math.ceil(ny / step) }, (_, row) => row * step);
-    return layoutOf(rows, bounds[3], bounds[1]);
-  }
-
-  // The rows' own edges, unclamped, which place each source row in latitude.
-  const [southEdge, northEdge] = centresToEdges(input.lat);
-  const latSpan = northEdge - southEdge;
-  // What Web Mercator can show of the grid. A grid entirely beyond its limit
-  // collapses to a zero-height band at the limit rather than inverting, which
-  // draws nothing: Web Mercator cannot show it.
-  const top = Math.min(Math.max(bounds[3], -MAX_MERCATOR_LATITUDE), MAX_MERCATOR_LATITUDE);
-  const bottom = Math.min(Math.max(bounds[1], -MAX_MERCATOR_LATITUDE), top);
-  const yTop = mercatorY(top);
-  const yBottom = mercatorY(bottom);
-
-  // As many rows as the shown latitudes hold at the decimated resolution, grown
-  // by how much Mercator stretches the rows nearest the equator relative to the
-  // average, so the finest row still gets a pixel of its own.
-  const shownRows = latSpan > 0 ? (Math.ceil(ny / step) * (top - bottom)) / latSpan : 1;
-  const toRadians = Math.PI / 180;
-  const closest = bottom <= 0 && top >= 0 ? 0 : Math.min(Math.abs(bottom), Math.abs(top));
-  const stretch =
-    top > bottom
-      ? ((yTop - yBottom) * Math.cos(closest * toRadians)) / ((top - bottom) * toRadians)
-      : 1;
-  const maxSize = input.maxSize ?? DEFAULT_MAX_IMAGE_SIZE;
-  const needed = shownRows * stretch;
-
-  /** The source row (counted from the north) under each of `count` output rows' centres. */
-  const mapRows = (count: number): Int32Array => {
-    const rows = new Int32Array(count);
-    for (let row = 0; row < count; row++) {
-      const latitude = mercatorLatitude(yTop - ((row + 0.5) * (yTop - yBottom)) / count);
-      const fraction = latSpan > 0 ? (northEdge - latitude) / latSpan : 0;
-      rows[row] = Math.min(ny - 1, Math.max(0, Math.floor(fraction * ny)));
-    }
-    return rows;
   };
-  /** Whether some source row wholly inside the shown latitudes has no output row. */
-  const skipsARow = (rows: Int32Array): boolean => {
-    const hit = new Uint8Array(ny);
-    for (const row of rows) hit[row] = 1;
-    const rowHeight = latSpan / ny;
-    for (let row = 0; row < ny; row++) {
-      const rowNorth = northEdge - row * rowHeight;
-      if (!hit[row] && rowNorth <= top && rowNorth - rowHeight >= bottom) return true;
-    }
-    return false;
-  };
-
-  // Rounded, so a grid Mercator barely stretches keeps one output row per grid
-  // row. That can skip a row, though: the rounded-up count is the one that
-  // gives every row a pixel centre, so it is used when rounding skips one and
-  // nothing is being decimated anyway.
-  let height = Math.max(1, Math.min(Math.round(needed), maxSize));
-  let rowFromNorth = mapRows(height);
-  const roundedUp = Math.max(1, Math.min(Math.ceil(needed - 1e-9), maxSize));
-  if (step === 1 && roundedUp > height && skipsARow(rowFromNorth)) {
-    height = roundedUp;
-    rowFromNorth = mapRows(height);
-  }
-
-  return layoutOf(rowFromNorth, top, bottom);
 }
 
 /**
