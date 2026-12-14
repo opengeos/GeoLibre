@@ -65,7 +65,8 @@ IDEMPOTENT_METHODS = frozenset({"GET", "PATCH", "PUT", "DELETE"})
 MAX_HTTP_ATTEMPTS = 4
 
 # (method, url, headers, body) -> parsed JSON response.
-Request = Callable[[str, str, dict, bytes | None], dict]
+# Headers may be a dict or a callable returning one, so a retry can carry a refreshed token.
+Request = Callable[[str, str, "dict | Callable[[], dict]", bytes | None], dict]
 
 
 def b64url(data: bytes) -> str:
@@ -206,7 +207,7 @@ def _parse_retry_after(header_value: str | None) -> float | None:
 def http_request(
     method: str,
     url: str,
-    headers: dict,
+    headers: dict | Callable[[], dict],
     body: bytes | None,
     sleep: Callable[[float], None] = time.sleep,
 ) -> dict:
@@ -214,11 +215,14 @@ def http_request(
 
     Retries transient HTTP 429/5xx and network errors with backoff for idempotent
     methods so a temporary outage during long build polling does not abort submission.
+    `headers` may be a callable, read again on every attempt so a retry after a long
+    backoff gets a fresh token rather than one past its expiry.
     """
     attempts = MAX_HTTP_ATTEMPTS if method in IDEMPOTENT_METHODS else 1
     clean_url = url.split("?")[0]
     for attempt in range(1, attempts + 1):
-        request = urllib.request.Request(url, data=body, headers=headers, method=method)
+        current = headers() if callable(headers) else headers
+        request = urllib.request.Request(url, data=body, headers=current, method=method)
         try:
             with urllib.request.urlopen(request, timeout=120) as response:
                 text = response.read().decode()
@@ -287,11 +291,17 @@ def _api_call(
     request: Request,
     payload: dict | None = None,
 ) -> dict:
-    headers = {"Authorization": f"Bearer {token_provider()}"}
     body: bytes | None = None
     if payload is not None:
-        headers["Content-Type"] = "application/json"
         body = json.dumps(payload).encode()
+
+    def headers() -> dict:
+        # Built per attempt: the provider refreshes a token that is getting old.
+        current = {"Authorization": f"Bearer {token_provider()}"}
+        if body is not None:
+            current["Content-Type"] = "application/json"
+        return current
+
     return request(method, f"{API}{path}", headers, body)
 
 
@@ -398,6 +408,12 @@ def ensure_app_store_version(
             )
             return None, "already_submitted"
         if state == STAGED_SUBMISSION_STATE:
+            staged_type = matching.get("attributes", {}).get("releaseType")
+            if staged_type and staged_type != release_type:
+                raise RuntimeError(
+                    f"{platform} version {version} is staged for review with releaseType "
+                    f"{staged_type}, not {release_type}; fix it in App Store Connect first"
+                )
             print(
                 f"appstore_submit: {platform} version {version} is in {state}; "
                 "resuming existing review submission",
@@ -657,7 +673,24 @@ def release_to_app_store(
         return {"build_id": build_id, "version_id": None, "action": action, "submission_id": None}
 
     locales: list[str] = []
-    if action != "ready_for_review":
+    if action == "ready_for_review":
+        staged = (
+            _api_call(
+                "GET",
+                f"/appStoreVersions/{urllib.parse.quote(version_id)}/relationships/build",
+                token_provider,
+                request,
+            ).get("data")
+            or {}
+        )
+        if staged.get("id") != build_id:
+            # Resuming would submit whatever build the staged version holds, not this one.
+            raise RuntimeError(
+                f"{platform} version {version} is staged for review with build "
+                f"{staged.get('id') or 'none'}, not build {build_number} ({build_id}); "
+                "remove it from the review submission in App Store Connect and retry"
+            )
+    else:
         attach_build(version_id, build_id, token_provider, request)
         locales = update_whats_new(version_id, whats_new, token_provider, request)
 
@@ -748,9 +781,12 @@ def main(argv: list[str]) -> int:
         return 1
 
     if result["action"] == "already_submitted":
+        # Not an error (a re-run after a successful submission lands here), but build
+        # {build_number} was not attached, so say so in the job summary.
         print(
-            f"appstore_submit: {args.platform} {args.version} (build {args.build_number}) "
-            "was already submitted or live"
+            f"::warning::{args.platform} {args.version} was already submitted or live; "
+            f"build {args.build_number} was not attached or submitted. Bump the marketing "
+            "version to ship a new build."
         )
     elif result["submission_id"]:
         print(

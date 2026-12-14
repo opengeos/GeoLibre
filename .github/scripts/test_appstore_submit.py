@@ -290,6 +290,8 @@ class SubmitFlowTest(unittest.TestCase):
                         }
                     ]
                 }
+            if "/appStoreVersions/V_STAGED/relationships/build" in url:
+                return {"data": {"type": "builds", "id": "B5"}}
             if "/reviewSubmissions?" in url:
                 return {"data": [{"id": "SUB_STAGED"}]}
             if "/reviewSubmissions/SUB_STAGED/items" in url:
@@ -324,7 +326,8 @@ class SubmitFlowTest(unittest.TestCase):
         self.assertEqual(result["version_id"], "V_STAGED")
         self.assertEqual(result["submission_id"], "SUB_STAGED")
         self.assertFalse(any(c[0] == "POST" and c[1] == "/appStoreVersions" for c in calls))
-        self.assertFalse(any("/relationships/build" in c[1] for c in calls))
+        # Checked the staged build, but never re-attached one.
+        self.assertFalse(any(c[0] == "PATCH" and "/relationships/build" in c[1] for c in calls))
         submit_call = next(
             c for c in calls if c[0] == "PATCH" and c[1] == "/reviewSubmissions/SUB_STAGED"
         )
@@ -564,6 +567,91 @@ class SubmitFlowTest(unittest.TestCase):
             )
         # Neither linked this version nor submitted the unrelated one.
         self.assertFalse(any(method in ("POST", "PATCH") for method, _ in calls))
+
+    def staged_request(self, release_type: str, staged_build: str | None):
+        """Fakes App Store Connect with 3.13.0 staged for review, holding `staged_build`."""
+        calls = []
+
+        def request(method, url, headers, body):
+            calls.append((method, url.replace(appstore_submit.API, "")))
+            if "/builds?" in url:
+                return {"data": [{"id": "B_NEW", "attributes": {"processingState": "VALID"}}]}
+            if "/appStoreVersions?" in url:
+                return {
+                    "data": [
+                        {
+                            "id": "V_STAGED",
+                            "attributes": {
+                                "versionString": "3.13.0",
+                                "appVersionState": "READY_FOR_REVIEW",
+                                "releaseType": release_type,
+                            },
+                        }
+                    ]
+                }
+            if "/appStoreVersions/V_STAGED/relationships/build" in url:
+                return {"data": {"type": "builds", "id": staged_build} if staged_build else None}
+            raise AssertionError(f"unexpected call: {method} {url}")
+
+        return calls, request
+
+    def run_staged(self, request):
+        with contextlib.redirect_stderr(io.StringIO()):
+            appstore_submit.release_to_app_store(
+                app_id="6796039674",
+                platform="IOS",
+                version="3.13.0",
+                build_number="72",
+                release_type="AFTER_APPROVAL",
+                whats_new="",
+                submit=True,
+                token_provider=lambda: "JWT",
+                request=request,
+            )
+
+    def test_refuses_to_resume_a_staged_version_holding_an_older_build(self):
+        calls, request = self.staged_request("AFTER_APPROVAL", "B_OLD")
+        with self.assertRaisesRegex(RuntimeError, "staged for review with build B_OLD"):
+            self.run_staged(request)
+        self.assertFalse(any(method in ("POST", "PATCH") for method, _ in calls))
+
+    def test_refuses_to_resume_a_staged_version_with_another_release_type(self):
+        calls, request = self.staged_request("MANUAL", "B_NEW")
+        with self.assertRaisesRegex(RuntimeError, "releaseType MANUAL, not AFTER_APPROVAL"):
+            self.run_staged(request)
+        self.assertFalse(any(method in ("POST", "PATCH") for method, _ in calls))
+
+    def test_http_request_reads_callable_headers_again_on_each_retry(self):
+        class FakeResponse:
+            def read(self) -> bytes:
+                return b'{"ok":1}'
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_exc):
+                return False
+
+        tokens = iter(["T1", "T2"])
+        sent = []
+
+        def urlopen(request, timeout):
+            sent.append(request.get_header("Authorization"))
+            if len(sent) == 1:
+                raise urllib.error.URLError("temporary dns")
+            return FakeResponse()
+
+        with mock.patch("urllib.request.urlopen", side_effect=urlopen):
+            with contextlib.redirect_stderr(io.StringIO()):
+                res = appstore_submit.http_request(
+                    "GET",
+                    "https://api.appstoreconnect.apple.com/v1/builds",
+                    lambda: {"Authorization": f"Bearer {next(tokens)}"},
+                    None,
+                    sleep=lambda _s: None,
+                )
+        self.assertEqual(res, {"ok": 1})
+        self.assertEqual(sent, ["Bearer T1", "Bearer T2"])
 
     def test_format_whats_new_truncates_at_limit(self):
         text = appstore_submit.format_whats_new("feature " * 1000)
