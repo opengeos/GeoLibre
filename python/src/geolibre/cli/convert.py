@@ -92,6 +92,18 @@ def _parse_coord_seq(body: str) -> list[list[float]]:
 
 
 def _parse_group_list(body: str) -> list[str] | None:
+    """Split a comma-separated list of parenthesized WKT groups.
+
+    Args:
+        body: Text between a geometry's outer parentheses, such as
+            ``"(0 0, 1 1), (2 2, 3 3)"``.
+
+    Returns:
+        The inner text of each top-level group, an empty list when ``body``
+        is empty or whitespace (a valid empty geometry), or ``None`` when the
+        text is malformed (unbalanced parentheses, stray text, a missing or
+        trailing comma).
+    """
     groups: list[str] = []
     index = 0
     length = len(body)

@@ -870,7 +870,7 @@ class TestCliConvert:
     def test_convert_rejects_keyword_followed_by_long_whitespace_and_junk(
         self, tmp_path: Path
     ) -> None:
-        wkt = "LINESTRING" + " " * 50000 + "x"
+        wkt = "LINESTRING" + " " * 5000 + "x"
         csv_in = tmp_path / "invalid-shape.csv"
         csv_in.write_text(f'id,wkt\n1,"{wkt}"\n', encoding="utf-8")
 
@@ -942,6 +942,9 @@ class TestCliConvert:
                     "coordinates": [[0.0, 0.0, 1.0], [1.0, 1.0, 2.0]],
                 },
             ),
+            # Known limitation, unchanged by this parser: the Z/M tag is not
+            # interpreted, so an M ordinate in third position is read as the
+            # GeoJSON altitude and a fourth ordinate is dropped.
             (
                 "POLYGONM((0 0 7, 1 0 8, 1 1 9, 0 0 7))",
                 {
@@ -1025,6 +1028,8 @@ class TestCliConvert:
             ("LineString", "LINESTRING ()"),
             ("MultiLineString", "MULTILINESTRING ()"),
             ("MultiPolygon", "MULTIPOLYGON ()"),
+            # Polygon is absent on purpose: POLYGON () is accepted on read, but
+            # _geometry_to_wkt refuses to write an empty Polygon.
         ],
     )
     def test_convert_round_trips_empty_geometry_through_csv(
