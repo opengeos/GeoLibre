@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import struct
 import zlib
 from dataclasses import asdict, dataclass, field
@@ -88,6 +89,18 @@ def validate_tolerance(tolerance: object) -> float:
     ):
         raise ValueError("tolerance must be a finite number between 0 and 1.")
     return float(tolerance)
+
+
+def _reject_diff_image_input_collision(diff_image: Path | None, *inputs: Path) -> None:
+    """Reject a diff output path that refers to any input file."""
+    if diff_image is None:
+        return
+    resolved_output = diff_image.resolve()
+    for input_path in inputs:
+        if resolved_output == input_path.resolve() or (
+            diff_image.exists() and input_path.exists() and os.path.samefile(diff_image, input_path)
+        ):
+            raise ValueError("--diff-image must not refer to an input file.")
 
 
 def _paeth(a: int, b: int, c: int) -> int:
@@ -204,6 +217,7 @@ def compare_png_images(
 ) -> VisualDiffResult:
     """Compare PNGs and optionally emit a diff; raise ValueError for invalid tolerance."""
     tolerance = validate_tolerance(tolerance)
+    _reject_diff_image_input_collision(diff_image_path, before_path, after_path)
     w1, h1, rgba1 = decode_png(_read_png_bytes(before_path))
     w2, h2, rgba2 = decode_png(_read_png_bytes(after_path))
     if (w1, h1) != (w2, h2):
@@ -337,6 +351,7 @@ def diff_projects(
         raise ValueError(
             "Both --image-before and --image-after must be supplied when --diff-image is used."
         )
+    _reject_diff_image_input_collision(diff_image, before_path, after_path)
     visual: VisualDiffResult | None = None
     if image_before is not None and image_after is not None:
         visual = compare_png_images(
