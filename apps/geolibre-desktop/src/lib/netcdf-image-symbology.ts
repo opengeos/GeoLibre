@@ -121,11 +121,14 @@ export function rampRgb(name: string, reversed = false): Array<[number, number, 
  *
  * @param source - The retained slice.
  * @param symbology - The colormap, direction, and limits to draw with.
+ * @param mercatorRows - Whether the rows are evenly spaced in Web Mercator, as
+ *   every map but one drawn in another CRS needs.
  * @returns The composed image, ready to encode.
  */
 export function bakeNetcdfImage(
   source: NetcdfImageSource,
   symbology: NetcdfImageSymbology,
+  mercatorRows: boolean,
 ): LocalNetcdfImage {
   return composeColormappedImage({
     ny: source.ny,
@@ -138,6 +141,7 @@ export function bakeNetcdfImage(
     scaleFactor: source.scaleFactor,
     addOffset: source.addOffset,
     clim: symbology.clim,
+    mercatorRows,
   });
 }
 

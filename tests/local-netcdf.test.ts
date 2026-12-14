@@ -761,6 +761,29 @@ describe("composeColormappedImage", () => {
     assert.ok(reds.includes(128), `rows drew ${reds}`);
   });
 
+  it("keeps the grid's own rows and extent for a map drawn in another CRS", () => {
+    // South first and decimated to every other row, so both are taken into account.
+    const image = composeColormappedImage({
+      ny: 6,
+      nx: 2,
+      values: Float32Array.from([0, 1, 2, 3, 4, 5].flatMap((row) => [row, row])),
+      lat: new Float64Array([-90, -54, -18, 18, 54, 90]),
+      lon: new Float64Array([-90, 90]),
+      colors: ["#000000", "#333333", "#666666", "#999999", "#cccccc", "#ffffff"],
+      clim: [0, 5],
+      maxSize: 3,
+      mercatorRows: false,
+    });
+    const reds = Array.from({ length: image.height }, (_, row) => image.pixels[row * 4]);
+    assert.deepEqual([image.width, reds], [1, [0xff, 0x99, 0x33]]);
+    assert.deepEqual(image.coordinates, [
+      [-180, 90],
+      [180, 90],
+      [180, -90],
+      [-180, -90],
+    ]);
+  });
+
   it("stops the corners at Web Mercator's limit for a grid reaching the poles", () => {
     const lat = new Float64Array([90, 0, -90]);
     const image = composeColormappedImage({

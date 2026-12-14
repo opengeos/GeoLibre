@@ -62,7 +62,9 @@ another CRS:
   presets ask under the labels servers read rather than their IAU code:
   `EPSG:4326` for a simple-cylindrical grid, and the `EPSG:32661`/`EPSG:32761`
   labels USGS Astrogeology serves its polar grids under.
-- **Image and video overlays** are drawn from their corner coordinates.
+- **Image and video overlays** are drawn from their corner coordinates. A NetCDF/HDF
+  slice is baked for the map it is added to, so add it again after switching
+  CRS.
 - **XYZ, vector tile, MBTiles and Wayback layers** are not drawn, nor is the
   shared basemap, since their tiles are Web Mercator. Plugins that add their own
   tiles or deck.gl overlays are not adapted either; they can read the CRS, and

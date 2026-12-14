@@ -2382,6 +2382,11 @@ export interface RgbComposition {
   stretchPercent?: number;
   /** Longest output edge; a larger grid is decimated to fit (default 4096). */
   maxSize?: number;
+  /**
+   * False spaces the rows evenly in latitude over the grid's whole extent, for a
+   * map drawn in another CRS. By default they are evenly spaced in Web Mercator.
+   */
+  mercatorRows?: boolean;
 }
 
 /**
@@ -2489,6 +2494,11 @@ export interface ColormapComposition {
   stretchPercent?: number;
   /** Longest output edge; a larger grid is decimated to fit (default 4096). */
   maxSize?: number;
+  /**
+   * False spaces the rows evenly in latitude over the grid's whole extent, for a
+   * map drawn in another CRS. By default they are evenly spaced in Web Mercator.
+   */
+  mercatorRows?: boolean;
 }
 
 /**
@@ -2621,6 +2631,14 @@ function mercatorLatitude(y: number): number {
   return (Math.atan(Math.sinh(y)) * 180) / Math.PI;
 }
 
+/** Where each pixel of an image comes from, and where the image goes. */
+interface ImageLayout {
+  width: number;
+  height: number;
+  sourceIndex: (row: number, col: number) => number;
+  frame: () => Pick<LocalNetcdfImage, "bounds" | "coordinates">;
+}
+
 /**
  * The output size and the source-index mapping shared by both image composers:
  * decimation to `maxSize`, the 0..360 longitude roll, and the row/column flips
@@ -2634,6 +2652,10 @@ function mercatorLatitude(y: number): number {
  * {@link MAX_MERCATOR_LATITUDE}, so a grid reaching the poles still draws, minus
  * the caps Web Mercator cannot show. `bounds` keeps the grid's full extent.
  *
+ * A map drawn in another CRS stretches the image evenly in that CRS instead, and
+ * can show the poles. With `mercatorRows` false the image has the grid's own rows
+ * and extent, which is exact on a plate carrée map.
+ *
  * The source rows are taken to be evenly spaced in latitude between the edges
  * {@link gridBounds} derives, as that extent already assumes.
  */
@@ -2643,12 +2665,8 @@ function imageLayout(input: {
   lat: TypedArrayLike;
   lon: TypedArrayLike;
   maxSize?: number;
-}): {
-  width: number;
-  height: number;
-  sourceIndex: (row: number, col: number) => number;
-  frame: () => Pick<LocalNetcdfImage, "bounds" | "coordinates">;
-} {
+  mercatorRows?: boolean;
+}): ImageLayout {
   const { ny, nx } = input;
   // A 0..360 grid is rolled or shifted the same way the Zarr path does it, so
   // the image does not land in the wrong hemisphere (or nowhere at all).
@@ -2665,11 +2683,40 @@ function imageLayout(input: {
     Math.ceil(Math.max(ny, nx) / Math.max(1, input.maxSize ?? DEFAULT_MAX_IMAGE_SIZE)),
   );
   const width = Math.ceil(nx / step);
+  const bounds = gridBounds(input.lat, rolledLon);
+
+  /** The layout whose rows, from the north, draw `rowFromNorth` between two latitudes. */
+  const layoutOf = (rowFromNorth: Int32Array, top: number, bottom: number): ImageLayout => ({
+    width,
+    height: rowFromNorth.length,
+    sourceIndex: (row, col) => {
+      const sourceRow = latDescending ? rowFromNorth[row] : ny - 1 - rowFromNorth[row];
+      const sourceCol = lonDescending ? nx - 1 - col * step : col * step;
+      return sourceRow * nx + columnOf(sourceCol);
+    },
+    frame: () => {
+      const [west, , east] = bounds;
+      return {
+        bounds,
+        // MapLibre image-source order: top-left, top-right, bottom-right, bottom-left.
+        coordinates: [
+          [west, top],
+          [east, top],
+          [east, bottom],
+          [west, bottom],
+        ],
+      };
+    },
+  });
+
+  if (input.mercatorRows === false) {
+    const rows = Int32Array.from({ length: Math.ceil(ny / step) }, (_, row) => row * step);
+    return layoutOf(rows, bounds[3], bounds[1]);
+  }
 
   // The rows' own edges, unclamped, which place each source row in latitude.
   const [southEdge, northEdge] = centresToEdges(input.lat);
   const latSpan = northEdge - southEdge;
-  const bounds = gridBounds(input.lat, rolledLon);
   // What Web Mercator can show of the grid. A grid entirely beyond its limit
   // collapses to a zero-height band at the limit rather than inverting, which
   // draws nothing: Web Mercator cannot show it.
@@ -2725,28 +2772,7 @@ function imageLayout(input: {
     rowFromNorth = mapRows(height);
   }
 
-  return {
-    width,
-    height,
-    sourceIndex: (row, col) => {
-      const sourceRow = latDescending ? rowFromNorth[row] : ny - 1 - rowFromNorth[row];
-      const sourceCol = lonDescending ? nx - 1 - col * step : col * step;
-      return sourceRow * nx + columnOf(sourceCol);
-    },
-    frame: () => {
-      const [west, , east] = bounds;
-      return {
-        bounds,
-        // MapLibre image-source order: top-left, top-right, bottom-right, bottom-left.
-        coordinates: [
-          [west, top],
-          [east, top],
-          [east, bottom],
-          [west, bottom],
-        ],
-      };
-    },
-  };
+  return layoutOf(rowFromNorth, top, bottom);
 }
 
 /**

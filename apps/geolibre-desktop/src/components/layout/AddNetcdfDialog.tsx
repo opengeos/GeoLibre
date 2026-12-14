@@ -147,6 +147,16 @@ function datasetGrid(
     : dataset.file.readGrid(variable, selector);
 }
 
+/**
+ * Whether a slice's image rows must follow Web Mercator on the map it is added to.
+ *
+ * A map drawn in another CRS stretches an image evenly in that CRS, so there the
+ * rows stay evenly spaced in latitude, which is exact on a plate carrée map.
+ */
+function needsMercatorRows(appApi: GeoLibreAppAPI): boolean {
+  return !appApi.getMapCrs?.();
+}
+
 /** The readers, file picker and layer helper the dialog drives; tests substitute their own. */
 export interface AddNetcdfServices {
   addCloudNetcdfLayer: typeof addCloudNetcdfLayer;
@@ -557,6 +567,7 @@ export function AddNetcdfDialog({
           // Closed or unmounted while reading: the file may be closed already,
           // and a layer must not be registered on it.
           if (gen !== opGen.current) return;
+          const mercatorRows = needsMercatorRows(appApi);
           const image = composeRgbImage({
             ny: channels[0].ny,
             nx: channels[0].nx,
@@ -566,6 +577,7 @@ export function AddNetcdfDialog({
             fillValue: channels[0].fillValue,
             scaleFactor: channels[0].scaleFactor,
             addOffset: channels[0].addOffset,
+            mercatorRows,
           });
           const layerId = addImageOverlayLayer(
             `${baseName} - ${variable} (RGB)`,
@@ -580,7 +592,11 @@ export function AddNetcdfDialog({
               sourceKind: NETCDF_IMAGE_SOURCE_KIND,
               // Identify reads cell values, not features, exactly as the
               // single-band path does; a composite reports all three channels.
-              metadata: { variable, pixelIdentify: true, [MERCATOR_ROWS_METADATA_KEY]: true },
+              metadata: {
+                variable,
+                pixelIdentify: true,
+                [MERCATOR_ROWS_METADATA_KEY]: mercatorRows,
+              },
             },
           );
           // A composite is by definition built on a band axis, so the file
@@ -689,7 +705,8 @@ export function AddNetcdfDialog({
     // would silently paint viridis under the chosen name.
     await warmNetcdfColormap(colormap);
     if (gen !== opGen.current) return;
-    const image = bakeNetcdfImage(grid, symbology);
+    const mercatorRows = needsMercatorRows(appApi);
+    const image = bakeNetcdfImage(grid, symbology, mercatorRows);
     const layerId = addImageOverlayLayer(
       `${baseName} - ${variable}`,
       {
@@ -706,8 +723,8 @@ export function AddNetcdfDialog({
           // tooltip should say so — the same marker COG-backed Time
           // Slider sources use.
           pixelIdentify: true,
-          // The baked rows follow Web Mercator, so the 3-D globe places them so.
-          [MERCATOR_ROWS_METADATA_KEY]: true,
+          // How the baked rows are spaced, so the 3-D globe places them so.
+          [MERCATOR_ROWS_METADATA_KEY]: mercatorRows,
         },
       },
     );
