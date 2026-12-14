@@ -2814,7 +2814,7 @@ def build_server(workspace: Workspace) -> MCPServer:
         image_before: str | None = None,
         image_after: str | None = None,
         tolerance: float = 0.01,
-        channel_threshold: int = _cli_diff.DEFAULT_CHANNEL_THRESHOLD,
+        channel_threshold: int = 2,
     ) -> dict[str, Any]:
         """Compare two GeoLibre projects structurally and optionally compare rendered PNGs.
 
