@@ -231,6 +231,34 @@ release the `geolibre-android.aab` is attached to the release alongside the APKs
 so the exact bundle submitted for a tag stays recoverable after the CI artifact
 expires.
 
+After the signed AAB is attached, a separate `play` job uploads it directly to
+Google Play via `.github/scripts/play_upload.py` (standard-library Python plus
+`openssl`, no third-party Action). Published releases roll out on the
+**production** track (`completed`, going live automatically once Google's
+review passes for published apps, unless
+[managed publishing](https://support.google.com/googleplay/android-developer/answer/9859654)
+is turned on, in which case Google holds the approved release until someone
+publishes it in Play Console; if an app has never been published yet, Play
+refuses `completed` and the script falls back to a `draft` release while still
+exiting 0 with a warning, requiring manual rollout in Play Console). Pre-releases go to
+**internal** testing as drafts, and manual runs upload only when the `play`
+input is checked (defaulting to an `internal` draft). Release notes come from
+`fastlane/metadata/android/en-US/changelogs/<versionCode>.txt` when present
+and non-empty, falling back to the GitHub release URL on releases and to the
+version and commit SHA on manual runs.
+
+The `play` job runs in the `mobile-release` GitHub environment (restricted to
+`main` and `v*` tags) and requires one environment secret:
+
+- `PLAY_SERVICE_ACCOUNT_JSON`: JSON key of a Google Cloud service account with
+  the Google Play Android Developer API enabled and invited in Play Console
+  (**Users and permissions → Invite new users**, scoped to GeoLibre with
+  permissions to release to production and testing tracks).
+
+```bash
+gh secret set PLAY_SERVICE_ACCOUNT_JSON -e mobile-release < key.json
+```
+
 > Sideloading? Take an **`.apk`**. The `.aab` is the Google Play upload format
 > and cannot be installed on a device.
 

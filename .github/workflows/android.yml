@@ -8,6 +8,21 @@ on:
   release:
     types: [published]
   workflow_dispatch:
+    inputs:
+      play:
+        description: "Upload the App Bundle to Google Play"
+        type: boolean
+        default: false
+      play_track:
+        description: "Google Play track for the upload"
+        type: choice
+        options: [internal, alpha, beta, production]
+        default: internal
+      play_status:
+        description: "Google Play release: a draft to roll out in Play Console, or completed to roll it out"
+        type: choice
+        options: [draft, completed]
+        default: draft
 
 # Least privilege at the workflow level; the build job below elevates to
 # contents: write only where it needs to attach release assets.
@@ -64,11 +79,34 @@ jobs:
     # assets; workflow_dispatch runs never attach but the grant is harmless.
     permissions:
       contents: write
+    outputs:
+      signed: ${{ steps.sign.outputs.signed }}
+      version: ${{ steps.version.outputs.version }}
+      version_code: ${{ steps.version.outputs.version_code }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
           persist-credentials: false
+
+      - name: Read Android version
+        id: version
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          version="$(jq -r '.version' apps/geolibre-desktop/src-tauri/tauri.conf.json)"
+          version_code="$(jq -r '.bundle.android.versionCode' apps/geolibre-desktop/src-tauri/tauri.android.conf.json)"
+          if [ -n "$TAG" ] && [ "${TAG#v}" != "$version" ]; then
+            echo "::error::Tag $TAG does not match tauri.conf.json version $version."
+            exit 1
+          fi
+          if ! [[ "$version_code" =~ ^[0-9]+$ ]]; then
+            echo "::error::Invalid bundle.android.versionCode '$version_code' in tauri.android.conf.json."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "version_code=$version_code" >> "$GITHUB_OUTPUT"
 
       - name: Set up Node.js
         uses: actions/setup-node@v7
@@ -615,3 +653,65 @@ jobs:
         if: github.event_name == 'release' && steps.sign.outputs.signed != 'release'
         run: |
           echo "::warning::APKs were debug-signed (no ANDROID_KEYSTORE_BASE64 secret) and were NOT attached to the release; no AAB was built at all. The APKs are available as the CI artifact for testing only."
+
+  # Separate job after signing and GitHub Release attachment: only this job
+  # holds PLAY_SERVICE_ACCOUNT_JSON, and the GitHub Release still receives its
+  # APKs and AAB regardless of Play upload outcomes. Published releases roll out
+  # on the production track once Google's review passes; pre-releases go to
+  # internal testing as drafts; manual runs upload only when `play` is checked.
+  play:
+    name: Upload App Bundle to Google Play
+    needs: build
+    if: >-
+      needs.build.result == 'success'
+      && (github.event_name == 'release' || inputs.play)
+      && needs.build.outputs.signed == 'release'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    environment: mobile-release
+    # One upload at a time across runs: Play drops an open edit when the same
+    # account starts another. `queue: max` keeps waiting uploads instead of
+    # collapsing them.
+    concurrency:
+      group: google-play-upload
+      cancel-in-progress: false
+      queue: max
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Download signed Play AAB
+        uses: actions/download-artifact@v8
+        with:
+          name: geolibre-android-play-aab
+          path: bundle
+
+      - name: Upload to Google Play
+        env:
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          VERSION: ${{ needs.build.outputs.version }}
+          VERSION_CODE: ${{ needs.build.outputs.version_code }}
+          TAG: ${{ github.event.release.tag_name }}
+          TRACK: ${{ github.event_name == 'release' && (github.event.release.prerelease && 'internal' || 'production') || inputs.play_track }}
+          STATUS: ${{ github.event_name == 'release' && (github.event.release.prerelease && 'draft' || 'completed') || inputs.play_status }}
+        run: |
+          set -euo pipefail
+          if [ -z "$PLAY_SERVICE_ACCOUNT_JSON" ]; then
+            echo "::error::No upload: PLAY_SERVICE_ACCOUNT_JSON is not set in the mobile-release environment."
+            exit 1
+          fi
+          if [ -n "$TAG" ]; then
+            notes="GeoLibre $VERSION. What's new: https://github.com/opengeos/GeoLibre/releases/tag/$TAG"
+          else
+            notes="GeoLibre $VERSION, built from ${GITHUB_SHA::8}."
+          fi
+          python3 .github/scripts/play_upload.py "bundle/geolibre-android.aab" \
+            --package "$EXPECTED_PACKAGE" \
+            --track "$TRACK" \
+            --status "$STATUS" \
+            --name "$VERSION (${TAG:-${GITHUB_SHA::8}})" \
+            --notes "$notes" \
+            --notes-file "fastlane/metadata/android/en-US/changelogs/$VERSION_CODE.txt" \
+            --version-code "$VERSION_CODE"

@@ -396,6 +396,38 @@ The `workflow_dispatch` `export_method` input picks the export path
 (`app-store-connect` for TestFlight/App Store, `release-testing` for ad-hoc
 registered devices, `debugging` for development).
 
+### Automatic App Store Connect upload and review submission
+
+After the signed `.ipa` is attached to the GitHub Release, two sequential jobs
+run in the `mobile-release` GitHub environment (restricted to `main` and `v*`
+tags) so a retry of submission never re-uploads the same `.ipa`:
+
+1. `app-store-upload` uploads the `.ipa` to App Store Connect via
+   `xcrun altool --upload-app`.
+2. `app-store-submit` runs on published non-prerelease releases (or manual runs
+   with `submit_for_review` checked and `export_method` set to
+   `app-store-connect`; checking `submit_for_review` also triggers the upload
+   job). It invokes `.github/scripts/appstore_submit.py` (standard-library
+   Python plus `openssl`, no third-party Action) to wait for build processing to
+   finish, create or update the `IOS` App Store version for Apple ID
+   `6796039674` with `releaseType: AFTER_APPROVAL` (automatic release once App
+   Review passes), attach the build, set the What's New text, and submit it for
+   App Review. Pre-releases and manual runs with only `app_store` checked (and
+   `export_method: app-store-connect`) stop after the TestFlight upload.
+
+Required secrets in the `mobile-release` environment (shared with
+`mas-store.yml`):
+
+- `APP_STORE_CONNECT_API_KEY_ID`: App Store Connect API key ID (App Manager role).
+- `APP_STORE_CONNECT_API_ISSUER_ID`: App Store Connect Issuer ID.
+- `APP_STORE_CONNECT_API_KEY`: full text of the `AuthKey_<id>.p8` private key.
+
+```bash
+gh secret set APP_STORE_CONNECT_API_KEY_ID -e mobile-release
+gh secret set APP_STORE_CONNECT_API_ISSUER_ID -e mobile-release
+gh secret set APP_STORE_CONNECT_API_KEY -e mobile-release < AuthKey_XXXX.p8
+```
+
 ## Run and test a local build
 
 - **Simulator:** `npx tauri ios dev` and pick a simulator, or open the Xcode
@@ -411,7 +443,7 @@ GeoLibre is **live on the
 [App Store](https://apps.apple.com/app/geolibre/id6796039674)**, so the one-time
 onboarding below is finished; each step it covers is marked _(Done.)_ and only
 needs revisiting when something it declares changes. Every subsequent release
-repeats step 3, upload a build and submit it for review, under the standing
+repeats step 3, upload a build and submit it for review (automated by CI), under the standing
 constraint in step 2. The build side is covered by the CI workflow; the rest is
 App Store Connect.
 
@@ -424,8 +456,14 @@ App Store Connect.
    handling — not a wrapper that loads a remote URL. Keep it that way: ship the
    web assets in the binary (the default here), don't point the webview at
    `geolibre.app`.
-3. **Upload** the `.ipa` (via Transporter or Xcode Organizer) to a TestFlight
-   build, then submit that build for App Store review. Take it from the
+3. **Upload** and submit. Normally the release workflow does both (see
+   [Automatic App Store Connect upload and review submission](#automatic-app-store-connect-upload-and-review-submission)):
+   `app-store-upload` sends the `.ipa` to TestFlight and `app-store-submit`
+   submits it for App Store review. If only the submission failed, re-run the
+   failed `app-store-submit` job (or finish the submission in App Store
+   Connect); don't upload the same `.ipa` again, since its build number is
+   already consumed. Upload by hand (Transporter or Xcode Organizer) only when
+   the build never reached App Store Connect: take the `.ipa` from the
    `geolibre-ios-ipa` CI artifact, or — for an older tag whose artifact has
    expired — from that release's `GeoLibre_<version>_ios_app-store.ipa` asset.
 

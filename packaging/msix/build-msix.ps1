@@ -3,6 +3,9 @@ param(
   [string] $Configuration = "release",
   [ValidateSet("x64", "x86", "arm64", "arm", "neutral")]
   [string] $Architecture = "x64",
+  # Optional Cargo target triple (e.g. aarch64-pc-windows-msvc) when built with
+  # `tauri build --target <triple>`. Empty uses target\<Configuration>.
+  [string] $Target = "",
   # Identity/Publisher. The Microsoft Store validates this against the account's
   # publisher ID, so it must be the seller CN=<GUID> from Partner Center
   # (Product Identity), not a friendly name. Override for a self-signed sideload
@@ -40,13 +43,23 @@ function Get-MakeAppxPath {
     return $command.Source
   }
 
-  $windowsKits = Join-Path ${env:ProgramFiles(x86)} "Windows Kits\10\bin"
-  if (Test-Path $windowsKits) {
-    $candidate = Get-ChildItem -Path $windowsKits -Filter "makeappx.exe" -Recurse |
-      Sort-Object -Property FullName -Descending |
-      Select-Object -First 1
-    if ($candidate) {
-      return $candidate.FullName
+  $hostArch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
+  $kitRoots = @(${env:ProgramFiles(x86)}, $env:ProgramFiles) |
+    Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
+    ForEach-Object { Join-Path $_ "Windows Kits\10\bin" } |
+    Where-Object { Test-Path $_ } |
+    Select-Object -Unique
+
+  foreach ($windowsKits in $kitRoots) {
+    $candidates = Get-ChildItem -Path $windowsKits -Filter "makeappx.exe" -Recurse |
+      Sort-Object -Property FullName -Descending
+    $native = $candidates | Where-Object { $_.Directory.Name -ieq $hostArch } | Select-Object -First 1
+    if ($native) {
+      return $native.FullName
+    }
+    $fallback = $candidates | Select-Object -First 1
+    if ($fallback) {
+      return $fallback.FullName
     }
   }
 
@@ -69,7 +82,11 @@ function ConvertTo-XmlText([string] $Value) {
 $repoRoot = Resolve-Path (Join-Path $PSScriptRoot "..\..")
 $appRoot = Resolve-Path (Join-Path $repoRoot $AppDir)
 $tauriDir = Join-Path $appRoot "src-tauri"
-$targetDir = Join-Path $tauriDir "target\$Configuration"
+$targetDir = if ([string]::IsNullOrWhiteSpace($Target)) {
+  Join-Path $tauriDir "target\$Configuration"
+} else {
+  Join-Path $tauriDir "target\$Target\$Configuration"
+}
 $bundleDir = Join-Path $targetDir "bundle\msix"
 $stagingDir = Join-Path $targetDir "msix-package"
 $configPath = Join-Path $tauriDir "tauri.conf.json"

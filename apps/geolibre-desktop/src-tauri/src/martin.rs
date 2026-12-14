@@ -367,13 +367,19 @@ fn ensure_martin_binary_in_dir_with(
 
 #[cfg(not(feature = "mas"))]
 fn martin_release_asset(os: &str, arch: &str) -> Result<&'static str, String> {
+    let asset_arch = match (os, arch) {
+        // Upstream Martin does not publish a Windows ARM64 binary; Windows 11
+        // on ARM runs the pinned x86_64 binary under Prism x64 emulation.
+        ("windows", "aarch64") => "x86_64",
+        _ => arch,
+    };
     let target = match os {
         "linux" => "unknown-linux-musl.tar.gz",
         "macos" => "apple-darwin.tar.gz",
         "windows" => "pc-windows-msvc.zip",
         _ => "",
     };
-    let wanted = format!("martin-{arch}-{target}");
+    let wanted = format!("martin-{asset_arch}-{target}");
     MARTIN_RELEASE_SHA256
         .iter()
         .find(|(name, _)| *name == wanted)
@@ -835,12 +841,17 @@ mod tests {
             ("linux", "aarch64"),
             ("macos", "aarch64"),
             ("windows", "x86_64"),
+            ("windows", "aarch64"),
         ] {
             let asset = martin_release_asset(os, arch).unwrap();
             let digest = pinned_martin_sha256(asset).unwrap();
             assert_eq!(digest.len(), 64);
             assert!(digest.chars().all(|c| c.is_ascii_hexdigit()));
         }
+        assert_eq!(
+            martin_release_asset("windows", "aarch64").unwrap(),
+            "martin-x86_64-pc-windows-msvc.zip"
+        );
         assert!(martin_release_asset("macos", "x86_64").is_err());
         assert!(martin_release_asset("linux", "riscv64").is_err());
     }

@@ -2,7 +2,10 @@ param(
   [string] $AppDir = "apps/geolibre-desktop",
   [string] $Configuration = "release",
   [ValidateSet("x64", "x86", "arm64")]
-  [string] $Architecture = "x64"
+  [string] $Architecture = "x64",
+  # Optional Cargo target triple (e.g. aarch64-pc-windows-msvc) when built with
+  # `tauri build --target <triple>`. Empty uses target\<Configuration>.
+  [string] $Target = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -14,7 +17,11 @@ if (-not $IsWindows) {
 $repoRoot = Resolve-Path (Join-Path $PSScriptRoot "..\..")
 $appRoot = Resolve-Path (Join-Path $repoRoot $AppDir)
 $tauriDir = Join-Path $appRoot "src-tauri"
-$targetDir = Join-Path $tauriDir "target\$Configuration"
+$targetDir = if ([string]::IsNullOrWhiteSpace($Target)) {
+  Join-Path $tauriDir "target\$Configuration"
+} else {
+  Join-Path $tauriDir "target\$Target\$Configuration"
+}
 $bundleDir = Join-Path $targetDir "bundle\portable"
 $configPath = Join-Path $tauriDir "tauri.conf.json"
 $cargoPath = Join-Path $tauriDir "Cargo.toml"

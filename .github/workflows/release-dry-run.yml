@@ -16,12 +16,16 @@
 # event, so nothing here can write a release asset, push to npm or PyPI, or
 # touch Homebrew, AUR, COPR or winget:
 #
-#   Release Desktop App  - builds all four desktop targets, MSIX, portable zip,
-#                          and the Chrome extension; attaches none of them, and
-#                          its homebrew/aur/copr/winget jobs are skipped
-#   Android              - builds and signs the APKs and AAB, attaches nothing
-#   iOS                  - builds and signs the .ipa, attaches nothing
-#   Mac App Store        - builds the .pkg, attaches nothing
+#   Release Desktop App  - builds all five desktop targets (including Windows
+#                          arm64), MSIX, portable zip, and the Chrome extension;
+#                          attaches none of them, and its homebrew/aur/copr/winget
+#                          jobs are skipped
+#   Android              - builds and signs the APKs and AAB, attaches nothing,
+#                          and skips the Google Play upload (play defaults to false)
+#   iOS                  - builds and signs the .ipa, attaches nothing, and skips
+#                          App Store Connect upload (app_store defaults to false)
+#   Mac App Store        - builds the .pkg, attaches nothing, and skips App Store
+#                          Connect upload (app_store defaults to false)
 #   Store MSIX           - dispatch-only already
 #   Publish Python       - builds the wheel; the publish job is release-only
 #   Publish core and map - builds and prepares the manifests, publishes nothing

@@ -68,8 +68,21 @@ jobs:
 
           - name: Windows x64
             os: windows-2025
+            arch: x64
             args: --no-sign
             rust-targets: ""
+            target: ""
+
+          # Native Windows ARM64 (Snapdragon and other ARM64 PCs). Tauri v2's
+          # WiX v3 MSI bundler does not support aarch64-pc-windows-msvc, so
+          # build the NSIS installer (`*-arm64-setup.exe`) plus MSIX, portable
+          # zip, and plain binary.
+          - name: Windows arm64
+            os: windows-11-arm
+            arch: arm64
+            args: --target aarch64-pc-windows-msvc --bundles nsis --no-sign
+            rust-targets: aarch64-pc-windows-msvc
+            target: aarch64-pc-windows-msvc
 
           # macOS bundles are Developer ID signed and notarized via the
           # APPLE_* secrets wired into the tauri-action step below, so users can
@@ -98,7 +111,7 @@ jobs:
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
-      - name: Install macOS Rust target
+      - name: Install Rust target
         if: matrix.rust-targets != ''
         run: rustup target add ${{ matrix.rust-targets }}
 
@@ -184,7 +197,10 @@ jobs:
         id: build_msix
         if: runner.os == 'Windows'
         shell: pwsh
-        run: ./packaging/msix/build-msix.ps1
+        env:
+          WIN_ARCH: ${{ matrix.arch }}
+          WIN_TARGET: ${{ matrix.target }}
+        run: ./packaging/msix/build-msix.ps1 -Architecture $env:WIN_ARCH -Target $env:WIN_TARGET
 
       - name: Upload MSIX release asset
         if: runner.os == 'Windows' && github.event_name == 'release'
@@ -204,7 +220,10 @@ jobs:
         id: build_portable
         if: runner.os == 'Windows'
         shell: pwsh
-        run: ./packaging/portable/build-portable.ps1
+        env:
+          WIN_ARCH: ${{ matrix.arch }}
+          WIN_TARGET: ${{ matrix.target }}
+        run: ./packaging/portable/build-portable.ps1 -Architecture $env:WIN_ARCH -Target $env:WIN_TARGET
 
       - name: Upload portable zip release asset
         if: runner.os == 'Windows' && github.event_name == 'release'
@@ -437,6 +456,6 @@ jobs:
         uses: vedantmgoyal9/winget-releaser@b7370d4d152efdce803a26cc6ca9eee58cb2ad54 # v2
         with:
           identifier: OpenGeos.GeoLibre
-          installers-regex: '_x64-setup\.exe$'
+          installers-regex: '_(x64|arm64)-setup\.exe$'
           fork-user: giswqs
           token: ${{ env.WINGET_TOKEN }}

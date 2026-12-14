@@ -212,12 +212,27 @@ parameters, and check the app signature again for the missing
 ## CI: the `mas-store.yml` workflow
 
 Runs on each **published GitHub release** (matching `release.yml`, `android.yml`
-and `ios.yml`) and on demand via the "Run workflow" button: it builds the
-universal sandboxed app, signs it, verifies the sandbox entitlement, produces the
-signed `.pkg`, and uploads it as the `geolibre-mas-pkg` artifact. On a release
-run it also attaches that `.pkg` to the release, so the exact submitted bytes for
-a tag remain available after the CI artifact's retention window. It never uploads
-to App Store Connect — that step stays manual (see *Submitting* below).
+and `ios.yml`) and on demand via the "Run workflow" button: it stamps a unique
+`CFBundleVersion` (`$GITHUB_RUN_NUMBER`, or `$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT`
+on retries), builds the universal sandboxed app, signs it, verifies the sandbox
+entitlement, produces the signed `.pkg`, and uploads it as the
+`geolibre-mas-pkg` artifact. On a release run it also attaches that `.pkg` to
+the release, so the exact submitted bytes for a tag remain available after the
+CI artifact's retention window.
+
+After the `.pkg` is attached, two sequential jobs run in the `mobile-release`
+GitHub environment (restricted to `main` and `v*` tags) so a failed submission
+can be retried without re-uploading the `.pkg`: `app-store-upload` uploads the
+`.pkg` with `xcrun altool --upload-app --type macos`, and on published
+non-prerelease releases (or manual runs with `submit_for_review` checked, which
+also triggers the upload job) `app-store-submit` runs
+`.github/scripts/appstore_submit.py` for Apple ID `6796848769`
+(`platform: MAC_OS`, `releaseType: AFTER_APPROVAL`) to attach the processed
+build and submit it for Mac App Store review with automatic release after
+approval. Both jobs use the same `APP_STORE_CONNECT_API_KEY_ID`,
+`APP_STORE_CONNECT_API_ISSUER_ID`, and `APP_STORE_CONNECT_API_KEY` secrets in
+the `mobile-release` environment as `ios.yml`. Manual runs upload only when
+`app_store` or `submit_for_review` is checked.
 
 The job runs on GitHub's `xcode-27` runner, the same as `ios.yml`, and selects
 the newest Xcode on it. It fails before building if that Xcode is older than 27,
