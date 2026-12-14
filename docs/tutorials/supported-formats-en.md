@@ -163,7 +163,7 @@ This section is where GeoLibre pulls ahead of traditional desktop GIS.
 | Format | Support Scope |
 |---|---|
 | **Zarr** | Remote store URL, or local folder. Variable and dimension selectors display real coordinate values. _Local folders in browser require File System Access API — unavailable in Firefox / Safari_ |
-| **NetCDF / HDF** | Two paths: remote via **kerchunk reference JSON + HTTP Range** (cloud-optimized NetCDF); local supports `.nc .nc4 .cdf .h5 .hdf5` (NetCDF-3 via netcdfjs, NetCDF-4/HDF5 via h5wasm). **HDF4 `.hdf` is explicitly unsupported** |
+| **NetCDF / HDF** | Three paths: remote via **kerchunk reference JSON + HTTP Range** (cloud-optimized NetCDF); a remote file's own URL (NetCDF-4/HDF5 read through HTTP Range, NetCDF-3 downloaded whole, up to 256 MB); local supports `.nc .nc4 .cdf .h5 .hdf5` (NetCDF-3 via netcdfjs, NetCDF-4/HDF5 via h5wasm). **HDF4 `.hdf` is explicitly unsupported** |
 | **COG** | See raster section |
 
 **Online data catalogs (browsable directly):**

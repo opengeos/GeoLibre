@@ -880,13 +880,14 @@ class Hdf5NetcdfFile implements LocalNetcdfFile {
 }
 
 /**
- * A local classic NetCDF-3 file backed by netcdfjs (pure JS).
+ * A local classic NetCDF-3 file. netcdfjs (pure JS) parses its header, and
+ * `readValues` copies the values out.
  */
 class Netcdf3File implements LocalNetcdfFile {
   /**
    * Decoded variables, kept so repeated plane and profile reads decode once.
-   * netcdfjs has no hyperslab read, so every read otherwise decodes and copies
-   * the whole variable again — which the identify path would pay on each click.
+   * {@link readValues} decodes a whole variable, so every read would otherwise
+   * decode all of it again — which the identify path would pay on each click.
    */
   private readonly decoded = new Map<string, TypedArrayLike>();
 
@@ -912,41 +913,40 @@ class Netcdf3File implements LocalNetcdfFile {
   /**
    * Decode a whole variable into one flat array, in C order.
    *
-   * Reading the variable by name does not do that. netcdfjs returns one over the
-   * unlimited dimension as an array per record, and it reads the bytes that pad
-   * byte or short data to a multiple of 4 as extra values. So this asks for
-   * exactly the values the shape calls for: a run per record, or a single run
-   * for a variable without records.
+   * The values are copied out of the file rather than read with netcdfjs. As of
+   * 4.0.0 that fills a plain array first, which takes several times the variable's
+   * size and fails past 2^27 values in V8, and for a byte variable it builds an
+   * array per value. It also returns a variable over the unlimited dimension as an
+   * array per record, and reads the bytes that pad byte or short data to a multiple
+   * of 4 as extra values. So this copies exactly the values the shape calls for: a
+   * run per record, or a single run for a variable without records.
    */
   private readValues(v: Nc3Variable, info: (typeof NC3_DTYPES)[string]): TypedArrayLike {
     const shape = this.shape(v);
     const runs = v.record ? shape[0] : 1;
     const runLength = shape.slice(v.record ? 1 : 0).reduce((count, size) => count * size, 1);
     const values = makeLike(info.make([]), runs * runLength);
-    const size = runLength * values.BYTES_PER_ELEMENT;
+    const width = values.BYTES_PER_ELEMENT;
+    const size = runLength * width;
     // A record holds one padded run of every variable over the dimension, and
     // netcdfjs adds those up as the step to the next. But the format leaves the
     // padding out when there is only one such variable.
     const sharers = this.variables().filter((other) => other.record).length;
     const step = sharers > 1 ? this.reader.recordDimension.recordStep : size;
     if (step === undefined) throw new Error("netcdfjs did not report the size of a record.");
+    const out = new Uint8Array(values.buffer);
     for (let run = 0; run < runs; run++) {
-      if (v.type === "byte") {
-        // netcdfjs wraps every byte in an array of its own, so a large byte grid
-        // would cost a JavaScript array per value. Bytes need no decoding: copy
-        // the run straight out of the file.
-        const start = this.bytes.byteOffset + v.offset + run * step;
-        values.set(new Int8Array(this.bytes.buffer, start, runLength), run * runLength);
-        continue;
+      const start = this.bytes.byteOffset + v.offset + run * step;
+      out.set(new Uint8Array(this.bytes.buffer, start, size), run * size);
+    }
+    // The file is big-endian, while typed arrays are little-endian wherever the app
+    // runs (NC3_DTYPES relies on that too). So reverse the bytes of each value.
+    for (let at = 0; width > 1 && at < out.length; at += width) {
+      for (let low = at, high = at + width - 1; low < high; low++, high--) {
+        const byte = out[low];
+        out[low] = out[high];
+        out[high] = byte;
       }
-      const read = this.reader.getDataVariable({
-        ...v,
-        attributes: [],
-        record: false,
-        size,
-        offset: v.offset + run * step,
-      });
-      values.set(read as number[], run * runLength);
     }
     return values;
   }
@@ -1127,7 +1127,7 @@ class Netcdf3File implements LocalNetcdfFile {
     const row = clampIndex(options.row, ny);
     const column = clampIndex(options.column, nx);
 
-    // netcdfjs has no hyperslab read, so index the whole variable in JS.
+    // The variable is decoded whole, so index it in JS.
     const full = this.fullVariable(v, info);
     const size = shape[axisPosition];
     const raw = info.make(new Array(size).fill(0));
@@ -1186,7 +1186,7 @@ class Netcdf3File implements LocalNetcdfFile {
   ): TypedArrayLike {
     const ny = shape[shape.length - 2];
     const nx = shape[shape.length - 1];
-    // netcdfjs reads the whole variable; slice the selected 2-D plane in JS.
+    // The variable is decoded whole; slice the selected 2-D plane in JS.
     const full = this.fullVariable(v, info);
     let lead = 0; // C-order flattening of the leading (non-spatial) indices
     for (let i = 0; i < shape.length - 2; i++) {
@@ -1298,11 +1298,10 @@ const SIGNATURE_LENGTH = 4;
 /**
  * The largest remote classic NetCDF-3 file {@link openRemoteNetcdf} downloads.
  *
- * netcdfjs reads a classic file from one buffer holding all of it, which stays
- * in memory beside every variable decoded from it. So a file with every variable
- * read takes about twice its size for as long as it is open. Each variable is
- * also decoded into a plain array first, at up to eight times its size on disk.
- * A file much larger than this would exhaust the tab rather than open.
+ * A classic file is read from one buffer holding all of it, which stays in
+ * memory beside every variable decoded from it. So a file with every variable
+ * read takes about twice its size for as long as it is open, and one much larger
+ * than this could exhaust the tab rather than open.
  */
 const MAX_REMOTE_CLASSIC_BYTES = 256 * 1024 * 1024;
 
@@ -1331,7 +1330,8 @@ const MAX_REMOTE_CLASSIC_BYTES = 256 * 1024 * 1024;
  *
  * A **classic NetCDF-3** file has no partial reader, so it is downloaded whole,
  * up to {@link MAX_REMOTE_CLASSIC_BYTES}, and opened exactly as a local file is.
- * That needs only CORS: neither byte serving nor a worker.
+ * That needs only CORS: neither byte serving nor a worker. It is decoded on the
+ * calling thread, so the app opens it from its netcdf-remote worker.
  *
  * @param url The file's URL.
  * @param name A filesystem name for an HDF5 mount, unique per open.
@@ -1396,6 +1396,8 @@ export async function probeRemoteNetcdf(
   url: string,
   maxClassicBytes = MAX_REMOTE_CLASSIC_BYTES,
 ): Promise<RemoteNetcdfProbe> {
+  // A single range like this is a CORS-safelisted header, so the browser sends no
+  // preflight and the server doesn't have to allow `Range`.
   const response = await fetchRemoteFile(url, {
     headers: { Range: `bytes=0-${SIGNATURE_LENGTH - 1}` },
   });
