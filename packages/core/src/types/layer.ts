@@ -859,6 +859,17 @@ export const SQL_QUERY_SOURCE_KIND = "sql-query";
 export const NETCDF_IMAGE_SOURCE_KIND = "netcdf-image";
 
 /**
+ * Metadata key, set to `true` on an `image` layer whose rows are evenly spaced in
+ * Web Mercator y rather than in latitude, as MapLibre stretches an image source.
+ * NetCDF/HDF grids are baked that way so their values land at the right
+ * latitude. The 3-D globe reads it to place the image with a Web Mercator
+ * tiling scheme instead of a geographic one. Images without it, including
+ * NetCDF layers saved before the flag existed, are taken as evenly spaced in
+ * latitude.
+ */
+export const MERCATOR_ROWS_METADATA_KEY = "mercatorRows";
+
+/**
  * Metadata `sourceKind` marking an ArcGIS ImageServer drawn as a `raster` layer.
  *
  * Defined here so the plugin that adds these layers and `@geolibre/map` (whose

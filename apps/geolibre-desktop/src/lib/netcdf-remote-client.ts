@@ -81,12 +81,17 @@ export function isNetcdfFileUrl(url: string): boolean {
  *   range requests too unless the file is classic NetCDF-3.
  * @param options.signal - Aborting it gives up on a file that is still opening,
  *   and stops its reads or download. It does nothing to an open file.
+ * @param options.onProgress - Told the bytes received, and the file's size when
+ *   the server declared it, as a classic NetCDF-3 file downloads.
  * @returns The open file; call {@link RemoteNetcdfFile.close} to release it.
  * @throws If the worker cannot open the URL as NetCDF/HDF, or `signal` aborts.
  */
 export async function openRemoteNetcdfFile(
   url: string,
-  { signal }: { signal?: AbortSignal } = {},
+  {
+    signal,
+    onProgress,
+  }: { signal?: AbortSignal; onProgress?: (received: number, total: number | null) => void } = {},
 ): Promise<RemoteNetcdfFile> {
   signal?.throwIfAborted();
   const worker = new Worker(new URL("../workers/netcdf-remote.worker.ts", import.meta.url), {
@@ -159,6 +164,10 @@ export async function openRemoteNetcdfFile(
   worker.onmessage = (event: MessageEvent<NetcdfWorkerResponse>) => {
     if ("ready" in event.data) {
       settleReady();
+      return;
+    }
+    if ("progress" in event.data) {
+      onProgress?.(event.data.progress.received, event.data.progress.total);
       return;
     }
     const entry = pending.get(event.data.id);

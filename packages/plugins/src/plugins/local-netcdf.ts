@@ -220,7 +220,11 @@ export interface LocalNetcdfImage {
   pixels: Uint8ClampedArray<ArrayBuffer>;
   /** Geographic extent `[west, south, east, north]`. */
   bounds: [number, number, number, number];
-  /** Image-source corners in MapLibre order: NW, NE, SE, SW. */
+  /**
+   * Image-source corners in MapLibre order: NW, NE, SE, SW. Their latitudes stop
+   * at Web Mercator's limit, and the rows between them are evenly spaced in
+   * Mercator y.
+   */
   coordinates: [number, number][];
 }
 
@@ -1335,13 +1339,18 @@ const MAX_REMOTE_CLASSIC_BYTES = 256 * 1024 * 1024;
  *
  * @param url The file's URL.
  * @param name A filesystem name for an HDF5 mount, unique per open.
+ * @param onProgress Told how much of a classic file has arrived as it downloads.
  * @returns An open {@link LocalNetcdfFile}, identical in behaviour to a local one.
  * @throws If the URL is unreachable, the file is HDF5 and is opened outside a
  *   worker or from a server that does not serve byte ranges, the file is classic
  *   and cannot be downloaded, or it is not readable as either format.
  */
-export async function openRemoteNetcdf(url: string, name?: string): Promise<LocalNetcdfFile> {
-  const probe = await probeRemoteNetcdf(url);
+export async function openRemoteNetcdf(
+  url: string,
+  name?: string,
+  onProgress?: RemoteNetcdfProgress,
+): Promise<LocalNetcdfFile> {
+  const probe = await probeRemoteNetcdf(url, MAX_REMOTE_CLASSIC_BYTES, onProgress);
   if (probe.format === "netcdf3") return Netcdf3File.open(probe.buffer);
   // Checked after the probe, which is what tells whether the file needs a worker:
   // a classic one doesn't. `WorkerGlobalScope` is absent on the main thread, where
@@ -1354,6 +1363,15 @@ export async function openRemoteNetcdf(url: string, name?: string): Promise<Loca
   }
   return Hdf5NetcdfFile.openLazy(url, name ?? `geolibre-remote-${fileCounter++}.h5`);
 }
+
+/**
+ * Called as a classic file downloads, after each piece of it arrives.
+ *
+ * @param received The bytes downloaded so far.
+ * @param total The file's size from `Content-Length`, or null when the server
+ *   did not declare one or the body runs past it, as a compressed one can.
+ */
+export type RemoteNetcdfProgress = (received: number, total: number | null) => void;
 
 /** How {@link openRemoteNetcdf} reads a remote file, as its first bytes decided. */
 export type RemoteNetcdfProbe =
@@ -1386,6 +1404,7 @@ export type RemoteNetcdfProbe =
  *
  * @param url The file's URL.
  * @param maxClassicBytes The largest classic file to download.
+ * @param onProgress Told how much of a classic file has arrived as it downloads.
  * @returns A classic file's bytes, or that the file is to be read as HDF5.
  * @throws If the URL is unreachable or answers an error status; if the file is
  *   not classic and its server answers the range request whole or with another
@@ -1395,6 +1414,7 @@ export type RemoteNetcdfProbe =
 export async function probeRemoteNetcdf(
   url: string,
   maxClassicBytes = MAX_REMOTE_CLASSIC_BYTES,
+  onProgress?: RemoteNetcdfProgress,
 ): Promise<RemoteNetcdfProbe> {
   // A single range like this is a CORS-safelisted header, so the browser sends no
   // preflight and the server doesn't have to allow `Range`.
@@ -1418,7 +1438,7 @@ export async function probeRemoteNetcdf(
       // The server ignored the range, so this answer is already the whole file.
       return {
         format: "netcdf3",
-        buffer: await downloadClassic(url, response, reader, start, maxClassicBytes),
+        buffer: await downloadClassic(url, response, reader, start, maxClassicBytes, onProgress),
       };
     }
     cancelBody(reader);
@@ -1432,6 +1452,7 @@ export async function probeRemoteNetcdf(
         whole.body?.getReader() ?? null,
         nothingRead,
         maxClassicBytes,
+        onProgress,
       ),
     };
   }
@@ -1536,6 +1557,7 @@ async function readBodyStart(
  * @param reader The body's reader, or null for a response without a body.
  * @param start The part of the body already read.
  * @param maxBytes The largest file to accept.
+ * @param onProgress Told the running byte count after each chunk.
  * @returns The file's bytes.
  * @throws If the file is too large, or the body fails partway.
  */
@@ -1545,8 +1567,14 @@ async function downloadClassic(
   reader: ReadableStreamDefaultReader<Uint8Array> | null,
   start: BodyStart,
   maxBytes: number,
+  onProgress?: RemoteNetcdfProgress,
 ): Promise<ArrayBuffer> {
   const declared = Number(response.headers.get("content-length"));
+  // A compressed body declares its encoded length, not the file's, so it gives
+  // the progress no total. Cross-origin the encoding is usually unreadable; the
+  // count passing the declared length then drops the total instead.
+  const encoded =
+    (response.headers.get("content-encoding") ?? "identity").toLowerCase() !== "identity";
   const declaredTooLarge = declared > maxBytes;
   const bytes = new Uint8Array(declared > 0 && !declaredTooLarge ? declared : 0);
   // The chunks that did not fit in `bytes`, and how much of it the others fill.
@@ -1566,8 +1594,12 @@ async function downloadClassic(
   let done = start.done;
   while (!declaredTooLarge && !done && length <= maxBytes) {
     const chunk = await readBodyChunk(url, reader);
-    if (chunk) keep(chunk);
-    else done = true;
+    if (chunk) {
+      keep(chunk);
+      onProgress?.(length, !encoded && declared > 0 && length <= declared ? declared : null);
+    } else {
+      done = true;
+    }
   }
   if (declaredTooLarge || length > maxBytes) {
     cancelBody(reader);
@@ -2573,10 +2605,37 @@ function axisDescends(values: TypedArrayLike, count: number): boolean {
 }
 
 /**
+ * The farthest latitude Web Mercator reaches, where its square world ends. An
+ * `image` source corner past it projects to an infinite tile coordinate, and
+ * MapLibre then draws nothing at all.
+ */
+const MAX_MERCATOR_LATITUDE = 85.0511287798066;
+
+/** Web Mercator's y for a latitude in degrees, in radians of the unit sphere. */
+function mercatorY(latitude: number): number {
+  return Math.log(Math.tan(Math.PI / 4 + (latitude * Math.PI) / 360));
+}
+
+/** The latitude in degrees at a Web Mercator y; the inverse of {@link mercatorY}. */
+function mercatorLatitude(y: number): number {
+  return (Math.atan(Math.sinh(y)) * 180) / Math.PI;
+}
+
+/**
  * The output size and the source-index mapping shared by both image composers:
  * decimation to `maxSize`, the 0..360 longitude roll, and the row/column flips
  * that make the result north-up and west-first (an `image` source's corners are
  * fixed points and cannot express a flipped axis).
+ *
+ * MapLibre stretches an `image` source evenly in Web Mercator, so the rows are
+ * resampled to be evenly spaced in Mercator y, not in latitude. Otherwise a value
+ * would draw at the wrong latitude away from the equator: on a 15 to 75 degree
+ * grid the 43 degree row would land near 53.6. The corners stop at
+ * {@link MAX_MERCATOR_LATITUDE}, so a grid reaching the poles still draws, minus
+ * the caps Web Mercator cannot show. `bounds` keeps the grid's full extent.
+ *
+ * The source rows are taken to be evenly spaced in latitude between the edges
+ * {@link gridBounds} derives, as that extent already assumes.
  */
 function imageLayout(input: {
   ny: number;
@@ -2605,28 +2664,85 @@ function imageLayout(input: {
     1,
     Math.ceil(Math.max(ny, nx) / Math.max(1, input.maxSize ?? DEFAULT_MAX_IMAGE_SIZE)),
   );
-  const height = Math.ceil(ny / step);
   const width = Math.ceil(nx / step);
+
+  // The rows' own edges, unclamped, which place each source row in latitude.
+  const [southEdge, northEdge] = centresToEdges(input.lat);
+  const latSpan = northEdge - southEdge;
+  const bounds = gridBounds(input.lat, rolledLon);
+  // What Web Mercator can show of the grid. A grid entirely beyond its limit
+  // collapses to a zero-height band at the limit rather than inverting, which
+  // draws nothing: Web Mercator cannot show it.
+  const top = Math.min(Math.max(bounds[3], -MAX_MERCATOR_LATITUDE), MAX_MERCATOR_LATITUDE);
+  const bottom = Math.min(Math.max(bounds[1], -MAX_MERCATOR_LATITUDE), top);
+  const yTop = mercatorY(top);
+  const yBottom = mercatorY(bottom);
+
+  // As many rows as the shown latitudes hold at the decimated resolution, grown
+  // by how much Mercator stretches the rows nearest the equator relative to the
+  // average, so the finest row still gets a pixel of its own.
+  const shownRows = latSpan > 0 ? (Math.ceil(ny / step) * (top - bottom)) / latSpan : 1;
+  const toRadians = Math.PI / 180;
+  const closest = bottom <= 0 && top >= 0 ? 0 : Math.min(Math.abs(bottom), Math.abs(top));
+  const stretch =
+    top > bottom
+      ? ((yTop - yBottom) * Math.cos(closest * toRadians)) / ((top - bottom) * toRadians)
+      : 1;
+  const maxSize = input.maxSize ?? DEFAULT_MAX_IMAGE_SIZE;
+  const needed = shownRows * stretch;
+
+  /** The source row (counted from the north) under each of `count` output rows' centres. */
+  const mapRows = (count: number): Int32Array => {
+    const rows = new Int32Array(count);
+    for (let row = 0; row < count; row++) {
+      const latitude = mercatorLatitude(yTop - ((row + 0.5) * (yTop - yBottom)) / count);
+      const fraction = latSpan > 0 ? (northEdge - latitude) / latSpan : 0;
+      rows[row] = Math.min(ny - 1, Math.max(0, Math.floor(fraction * ny)));
+    }
+    return rows;
+  };
+  /** Whether some source row wholly inside the shown latitudes has no output row. */
+  const skipsARow = (rows: Int32Array): boolean => {
+    const hit = new Uint8Array(ny);
+    for (const row of rows) hit[row] = 1;
+    const rowHeight = latSpan / ny;
+    for (let row = 0; row < ny; row++) {
+      const rowNorth = northEdge - row * rowHeight;
+      if (!hit[row] && rowNorth <= top && rowNorth - rowHeight >= bottom) return true;
+    }
+    return false;
+  };
+
+  // Rounded, so a grid Mercator barely stretches keeps one output row per grid
+  // row. That can skip a row, though: the rounded-up count is the one that
+  // gives every row a pixel centre, so it is used when rounding skips one and
+  // nothing is being decimated anyway.
+  let height = Math.max(1, Math.min(Math.round(needed), maxSize));
+  let rowFromNorth = mapRows(height);
+  const roundedUp = Math.max(1, Math.min(Math.ceil(needed - 1e-9), maxSize));
+  if (step === 1 && roundedUp > height && skipsARow(rowFromNorth)) {
+    height = roundedUp;
+    rowFromNorth = mapRows(height);
+  }
 
   return {
     width,
     height,
     sourceIndex: (row, col) => {
-      const sourceRow = latDescending ? row * step : ny - 1 - row * step;
+      const sourceRow = latDescending ? rowFromNorth[row] : ny - 1 - rowFromNorth[row];
       const sourceCol = lonDescending ? nx - 1 - col * step : col * step;
       return sourceRow * nx + columnOf(sourceCol);
     },
     frame: () => {
-      const bounds = gridBounds(input.lat, rolledLon);
-      const [west, south, east, north] = bounds;
+      const [west, , east] = bounds;
       return {
         bounds,
         // MapLibre image-source order: top-left, top-right, bottom-right, bottom-left.
         coordinates: [
-          [west, north],
-          [east, north],
-          [east, south],
-          [west, south],
+          [west, top],
+          [east, top],
+          [east, bottom],
+          [west, bottom],
         ],
       };
     },

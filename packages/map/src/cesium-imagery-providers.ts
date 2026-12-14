@@ -1,4 +1,5 @@
 import {
+  MERCATOR_ROWS_METADATA_KEY,
   resolveProjectHeaderReferences,
   resolveLayerTileAddress,
   type GeoLibreLayer,
@@ -120,7 +121,20 @@ export function arcgisMapServerImageryProvider(
   return Cesium.ArcGisMapServerImageryProvider.fromUrl(resource, options);
 }
 
-/** A georeferenced image as one tile stretched over its bounds. */
+/** The WGS84 semi-major axis, in meters, that Web Mercator projects onto. */
+const WEB_MERCATOR_RADIUS = 6378137;
+
+/** The farthest latitude Web Mercator reaches; a pole itself projects to infinity. */
+const WEB_MERCATOR_MAX_LATITUDE = 85.0511287798066;
+
+/**
+ * A georeferenced image as one tile stretched over its bounds.
+ *
+ * The tile is stretched evenly in latitude, except for an image flagged with
+ * {@link MERCATOR_ROWS_METADATA_KEY}, whose rows are evenly spaced in Web Mercator
+ * as MapLibre draws them. That one is a single Web Mercator tile spanning its
+ * bounds, which Cesium reprojects onto the globe, so it lands where it does in 2-D.
+ */
 export function singleImageImageryProvider(
   Cesium: CesiumNs,
   layer: GeoLibreLayer,
@@ -130,10 +144,117 @@ export function singleImageImageryProvider(
   const bounds = imageBounds(layer);
   if (!bounds) throw new Error("the image layer has no usable bounds");
   const resource = makeResource(url);
+  // The corners a NetCDF image is baked with run NW, NE, SE, SW, so they are read
+  // in that order. imageBounds' min/max guess would take a whole-world image's
+  // west and east edges for an antimeridian crossing.
+  const corners = layer.source.coordinates;
+  const [west, south, east, north] =
+    Array.isArray(corners) && corners.length === 4 && corners.every(Array.isArray)
+      ? [corners[0][0], corners[2][1], corners[1][0], corners[0][1]].map(Number)
+      : bounds;
+  // Across the antimeridian the bounds run past ±180, which a Web Mercator
+  // rectangle cannot hold. Such an image takes the geographic tile below, redrawn
+  // with its rows evenly spaced in latitude.
+  if (
+    layer.metadata?.[MERCATOR_ROWS_METADATA_KEY] === true &&
+    [west, south, east, north].every(Number.isFinite) &&
+    west >= -180 &&
+    east <= 180 &&
+    west < east &&
+    south < north
+  ) {
+    // Clamped, so a hand-edited corner at a pole cannot make an infinite rectangle.
+    const toMeters = (lon: number, lat: number) =>
+      new Cesium.Cartesian2(
+        (WEB_MERCATOR_RADIUS * lon * Math.PI) / 180,
+        WEB_MERCATOR_RADIUS * mercatorY(lat),
+      );
+    return Promise.resolve(
+      new Cesium.UrlTemplateImageryProvider({
+        url: resource,
+        tilingScheme: new Cesium.WebMercatorTilingScheme({
+          rectangleSouthwestInMeters: toMeters(west, south),
+          rectangleNortheastInMeters: toMeters(east, north),
+        }),
+        rectangle: Cesium.Rectangle.fromDegrees(west, south, east, north),
+        // The image is the one tile, at every zoom.
+        maximumLevel: 0,
+      }),
+    );
+  }
   const rectangle = Cesium.Rectangle.fromDegrees(bounds[0], bounds[1], bounds[2], bounds[3]);
   const options = { rectangle };
 
+  // A flagged image the Web Mercator tile cannot hold (one across the
+  // antimeridian) is redrawn with its rows evenly spaced in latitude first, as the
+  // geographic tile stretches them.
+  if (
+    layer.metadata?.[MERCATOR_ROWS_METADATA_KEY] === true &&
+    Number.isFinite(south) &&
+    Number.isFinite(north) &&
+    south < north
+  ) {
+    return latitudeSpacedImage(url, south, north).then((redrawn) =>
+      Cesium.SingleTileImageryProvider.fromUrl(makeResource(redrawn), options),
+    );
+  }
   return Cesium.SingleTileImageryProvider.fromUrl(resource, options);
+}
+
+/** Web Mercator's y for a latitude in degrees, clamped to where Web Mercator ends. */
+function mercatorY(latitude: number): number {
+  const clamped = Math.max(
+    -WEB_MERCATOR_MAX_LATITUDE,
+    Math.min(WEB_MERCATOR_MAX_LATITUDE, latitude),
+  );
+  return Math.log(Math.tan(Math.PI / 4 + (clamped * Math.PI) / 360));
+}
+
+/**
+ * For each row of an image whose rows are evenly spaced in latitude, the row of
+ * the same image with its rows evenly spaced in Web Mercator y that lies under
+ * its centre.
+ *
+ * @param height The image's height in rows, the same for both spacings.
+ * @param south The image's southern edge, in degrees.
+ * @param north The image's northern edge, in degrees.
+ * @returns The Mercator-spaced source row of each latitude-spaced row, north first.
+ */
+export function latitudeRowSources(height: number, south: number, north: number): Int32Array {
+  const yTop = mercatorY(north);
+  const yBottom = mercatorY(south);
+  const rows = new Int32Array(height);
+  for (let row = 0; row < height; row++) {
+    const latitude = north - ((row + 0.5) * (north - south)) / height;
+    const fraction = (yTop - mercatorY(latitude)) / (yTop - yBottom);
+    rows[row] = Math.min(height - 1, Math.max(0, Math.floor(fraction * height)));
+  }
+  return rows;
+}
+
+/**
+ * Redraw an image whose rows are evenly spaced in Web Mercator y so they are
+ * evenly spaced in latitude instead, row by row on a canvas.
+ *
+ * @param url The image, as a URL the page can draw.
+ * @param south The image's southern edge, in degrees.
+ * @param north The image's northern edge, in degrees.
+ * @returns The redrawn image as a PNG data URL.
+ */
+async function latitudeSpacedImage(url: string, south: number, north: number): Promise<string> {
+  const image = new Image();
+  image.src = url;
+  await image.decode();
+  const canvas = document.createElement("canvas");
+  canvas.width = image.naturalWidth;
+  canvas.height = image.naturalHeight;
+  const context = canvas.getContext("2d");
+  if (!context) throw new Error("could not create a 2-D canvas to redraw the image");
+  const sources = latitudeRowSources(canvas.height, south, north);
+  for (let row = 0; row < canvas.height; row++) {
+    context.drawImage(image, 0, sources[row], canvas.width, 1, 0, row, canvas.width, 1);
+  }
+  return canvas.toDataURL("image/png");
 }
 
 /** A WMS endpoint queried directly (no tile template). */

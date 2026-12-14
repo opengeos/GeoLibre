@@ -132,6 +132,36 @@ describe("openRemoteNetcdfFile startup", () => {
     });
   });
 
+  it("passes the worker's download progress on while the file opens", async () => {
+    class DownloadingWorker {
+      onmessage: ((event: { data: unknown }) => void) | null = null;
+      onerror: ((event: { message: string }) => void) | null = null;
+      constructor() {
+        setTimeout(() => this.onmessage?.({ data: { ready: true } }), 0);
+      }
+      postMessage(message: { id: number }): void {
+        setTimeout(() => {
+          this.onmessage?.({ data: { progress: { received: 512, total: 2048 } } });
+          this.onmessage?.({ data: { progress: { received: 2048, total: null } } });
+          this.onmessage?.({ data: { id: message.id, ok: true, result: [] } });
+        }, 0);
+      }
+      terminate(): void {}
+    }
+
+    await withWorkerStub(DownloadingWorker, async () => {
+      const seen: Array<[number, number | null]> = [];
+      const file = await openRemoteNetcdfFile("https://example.com/sst.nc", {
+        onProgress: (received, total) => seen.push([received, total]),
+      });
+      assert.deepEqual(seen, [
+        [512, 2048],
+        [2048, null],
+      ]);
+      file.close();
+    });
+  });
+
   it("tells the worker where to load h5wasm from in the open request", async () => {
     // A production worker build has no h5wasm of its own; it imports the main
     // build's chunk from this URL (vite-plugins/shared-h5wasm.ts) and throws
