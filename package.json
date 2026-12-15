@@ -132,7 +132,7 @@
     }
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=22.19"
   },
   "allowScripts": {
     "@google/genai": true,
