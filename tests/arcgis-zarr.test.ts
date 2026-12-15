@@ -3,6 +3,7 @@ import { it } from "node:test";
 import { createArcgisZarrLayer, openArcgisZarrGrid } from "../packages/map/src/arcgis-zarr";
 import { compileArcgisLayer } from "../packages/map/src/arcgis-layers";
 import {
+  registerZarrHeaders,
   registerZarrStore,
   readNativeZarrDimensions,
   repositoryKey,
@@ -11,6 +12,26 @@ import {
 } from "../packages/map/src/zarr-source";
 import type { ArcgisSdk } from "../packages/map/src/arcgis-sdk";
 import { geojsonLayer } from "./helpers/layer-fixtures";
+
+it("validates authenticated headers for an already-open Zarr store", async () => {
+  const layer = geojsonLayer({
+    type: "zarr",
+    source: { url: "http://example.test/cube.zarr", variable: "air" },
+  });
+  registerZarrHeaders(layer.id, { Authorization: "Bearer token" });
+  try {
+    await assert.rejects(
+      readNativeZarrDimensions(layer, {
+        get: async () => {
+          throw new Error("the insecure store must not be read");
+        },
+      }),
+      /Authenticated Zarr requests require HTTPS/,
+    );
+  } finally {
+    registerZarrHeaders(layer.id, undefined);
+  }
+});
 
 it("compares kerchunk manifests by identity without serializing their contents", () => {
   const refs = {
