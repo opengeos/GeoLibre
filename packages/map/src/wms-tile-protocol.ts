@@ -189,7 +189,7 @@ export async function webWmsProtocolHandler(
           bitmap.close?.();
           throw createAbortError();
         }
-        // MapLibre GL JS (pinned at 6.21.0) handles `ImageBitmap` directly in
+        // MapLibre GL JS (pinned at 6.22.0) handles `ImageBitmap` directly in
         // `ImageRequest.doImageRequest` (`isImageBitmap(response.data)`) on the
         // main-thread raster tile loader without re-decoding or worker transfer.
         return { kind: "ok", data: bitmap, cacheControl, expires };
