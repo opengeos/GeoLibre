@@ -367,7 +367,8 @@ def video_layer(
     Raises:
         ValueError: If ``urls`` is empty, any URL is not ``https://`` (the
             browser's ``media-src`` CSP blocks ``http://``), or ``coordinates``
-            is not four ``[lng, lat]`` pairs. Embedded URL credentials are refused.
+            is not four renderer-valid ``[lng, lat]`` pairs. Embedded URL
+            credentials are refused.
     """
     if not urls:
         raise ValueError("video_layer requires at least one non-empty URL")
@@ -381,13 +382,26 @@ def video_layer(
         _assert_no_url_userinfo(url)
     if any(not u.lower().startswith("https://") for u in clean_urls):
         raise ValueError("Video URLs must start with https:// (the browser CSP blocks http://)")
-    if len(coordinates) != 4 or any(len(corner) != 2 for corner in coordinates):
+    if len(coordinates) != 4 or any(
+        not isinstance(corner, (list, tuple)) or len(corner) != 2 for corner in coordinates
+    ):
         raise ValueError(
             "coordinates must be four [lng, lat] corners (top-left, top-right, "
             "bottom-right, bottom-left)"
         )
-    lngs = [float(c[0]) for c in coordinates]
-    lats = [float(c[1]) for c in coordinates]
+    try:
+        lngs = [float(c[0]) for c in coordinates]
+        lats = [float(c[1]) for c in coordinates]
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("coordinates must contain finite [lng, lat] numbers") from exc
+    if not all(
+        math.isfinite(lng) and math.isfinite(lat) and -360 <= lng <= 360 and -90 <= lat <= 90
+        for lng, lat in zip(lngs, lats)
+    ):
+        raise ValueError("coordinates must contain finite [lng, lat] numbers within map bounds")
+    west, east = min(lngs), max(lngs)
+    if not -180 <= (west + east) / 2 <= 180 or east - west > 360:
+        raise ValueError("coordinates must span no more than one world with a center on the map")
     layer = _layer_base(name, "video", **style)
     layer["source"] = {
         "type": "video",
@@ -401,7 +415,7 @@ def video_layer(
         # The Add Data video form reads these back when the layer is edited.
         "sourceUrl": clean_urls[0],
         **({"fallbackSourceUrl": clean_urls[1]} if len(clean_urls) > 1 else {}),
-        "bounds": [min(lngs), min(lats), max(lngs), max(lats)],
+        "bounds": [west, min(lats), east, max(lats)],
     }
     layer["sourcePath"] = clean_urls[0]
     return layer

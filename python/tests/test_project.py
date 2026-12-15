@@ -604,6 +604,26 @@ def test_video_layer_rejects_non_string_url():
         project.video_layer("Vid", ["https://e/a.mp4", None], [[0, 0], [1, 0], [1, 1], [0, 1]])
 
 
+@pytest.mark.parametrize(
+    "coordinates",
+    [
+        [[-10, float("nan")], [10, 10], [10, 0], [-10, 0]],
+        [[-10, 91], [10, 91], [10, 80], [-10, 80]],
+        [[-400, 10], [-300, 10], [-300, 0], [-400, 0]],
+        [[137.5, 10], [262.5, 10], [262.5, 0], [137.5, 0]],
+    ],
+)
+def test_video_layer_rejects_corners_the_renderer_cannot_draw(coordinates):
+    with pytest.raises(ValueError, match="coordinates"):
+        project.video_layer("Vid", ["https://e/a.mp4"], coordinates)
+
+
+def test_video_layer_accepts_renderer_valid_antimeridian_corners():
+    corners = [[160, 10], [200, 10], [200, 0], [160, 0]]
+    layer = project.video_layer("Vid", ["https://e/a.mp4"], corners)
+    assert layer["source"]["coordinates"] == corners
+
+
 def test_load_featurecollection_passthrough():
     assert project.load_featurecollection(POINT_FC) is POINT_FC
 
