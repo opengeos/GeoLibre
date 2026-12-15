@@ -118,7 +118,7 @@ describe("gen-epsg-north-first", () => {
       "EPSG:3857": 'PROJCS["c",AXIS["Easting",EAST]]',
       "EPSG:5773": 'VERT_CS["d",AXIS["Up",UP]]',
     };
-    const { source, defaulted } = buildModule(
+    const { source, defaulted, errors } = buildModule(
       [
         { authority: "EPSG", code: 4326, kind: "geographic_2d" },
         { authority: "EPSG", code: 4327, kind: "geographic_3d" },
@@ -138,6 +138,7 @@ describe("gen-epsg-north-first", () => {
     assert.match(source, /"4326-4328";/);
     assert.match(source, /\(3 codes\)/);
     assert.deepEqual(defaulted, [4328, 9999]);
+    assert.deepEqual([...errors.keys()], [4328, 9999]);
   });
 
   it("matches the committed module", () => {

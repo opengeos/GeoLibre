@@ -38,14 +38,21 @@ const GEOGRAPHIC = new Set(["geographic_2d", "geographic_3d"]);
 const COMPOUND_KEYWORDS = new Set(["COMPD_CS", "COMPOUNDCRS"]);
 
 /**
- * Parse WKT (1 or 2) into a tree of `{ keyword, values, children }` nodes,
- * where `values` holds the quoted strings and bare words in order.
+ * A WKT node: its keyword, its quoted strings and bare words in order, and the
+ * nodes nested in it.
+ *
+ * @typedef {{keyword: string, values: string[], children: WktNode[]}} WktNode
+ */
+
+/**
+ * Parse WKT (1 or 2) into a tree of {@link WktNode}s.
  *
  * @param {string} wkt - The WKT text.
- * @returns {{keyword: string, values: string[], children: object[]} | null} The root node.
+ * @returns {WktNode | null} The root node, or null for unbalanced brackets.
  */
 export function parseWkt(wkt) {
   const re = /\s*(?:"((?:[^"]|"")*)"|([A-Za-z_][\w.+-]*)\s*([[(])|([\])])|(,)|([^,\])[("]+))/y;
+  /** @type {WktNode[]} */
   const stack = [{ keyword: "", values: [], children: [] }];
   re.lastIndex = 0;
   while (re.lastIndex < wkt.length) {
@@ -104,18 +111,22 @@ export function encodeRuns(codes) {
  * @param {{authority: string, code: number, kind: string}[]} catalog - `crs.json` rows.
  * @param {(crs: string) => string | undefined} wktFor - The CRS's WKT; may throw.
  * @param {{version?: string, epsg?: string}} info - Versions recorded in the header.
- * @returns {{source: string, defaulted: number[]}} The TypeScript module, and
- *   the codes whose WKT named no axis.
+ * @returns {{source: string, defaulted: number[], errors: Map<number, string>}}
+ *   The TypeScript module, the codes whose WKT named no axis, and why reading
+ *   a code's WKT failed.
  */
 export function buildModule(catalog, wktFor, info = {}) {
   const north = new Set();
   const defaulted = [];
+  /** @type {Map<number, string>} */
+  const errors = new Map();
   for (const row of catalog) {
     if (row.authority !== "EPSG" || !KINDS.has(row.kind)) continue;
     let wkt;
     try {
       wkt = wktFor(`EPSG:${row.code}`);
-    } catch {
+    } catch (error) {
+      errors.set(row.code, error instanceof Error ? error.message : String(error));
       wkt = undefined;
     }
     let first = northFirstFromWkt(wkt);
@@ -135,22 +146,30 @@ export function buildModule(catalog, wktFor, info = {}) {
 export const NORTH_FIRST_EPSG_RUNS =
   "${encodeRuns(codes)}";
 `;
-  return { source, defaulted };
+  return { source, defaulted, errors };
 }
 
 async function main() {
   const args = process.argv.slice(2);
   const check = args.includes("--check");
   const at = args.indexOf("--package");
+  if (at >= 0 && !args[at + 1]) {
+    console.error("--package needs the directory of an unpacked terrio-crs");
+    process.exit(2);
+  }
   const packageDir = at >= 0 ? path.resolve(args[at + 1]) : DEFAULT_PACKAGE_DIR;
   const pkg = JSON.parse(await readFile(path.join(packageDir, "package.json"), "utf8"));
   const terrio = await import(pathToFileURL(path.join(packageDir, "terrio_crs.js")).href);
   terrio.initSync({ module: await readFile(path.join(packageDir, "terrio_crs_bg.wasm")) });
   const catalog = JSON.parse(await readFile(path.join(packageDir, "crs.json"), "utf8"));
-  const { source, defaulted } = buildModule(catalog, (crs) => terrio.describeCrs(crs)?.wkt, {
-    version: pkg.version,
-    epsg: terrio.epsgVersion(),
-  });
+  const { source, defaulted, errors } = buildModule(
+    catalog,
+    (crs) => terrio.describeCrs(crs)?.wkt,
+    {
+      version: pkg.version,
+      epsg: terrio.epsgVersion(),
+    },
+  );
   if (check) {
     const current = await readFile(OUTPUT, "utf8").catch(() => "");
     if (current !== source) {
@@ -168,6 +187,10 @@ async function main() {
       ? `${defaulted.length} codes have no axes in their WKT and took their kind's default: ${defaulted.join(", ")}`
       : "Every code's order came from its WKT.",
   );
+  if (errors.size > 0) {
+    const sample = [...errors].slice(0, 5).map(([code, message]) => `EPSG:${code}: ${message}`);
+    console.log(`${errors.size} codes had no readable WKT, for example:\n  ${sample.join("\n  ")}`);
+  }
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

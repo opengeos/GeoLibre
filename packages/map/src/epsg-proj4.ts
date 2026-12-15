@@ -57,12 +57,13 @@ let northFirstRuns: Int32Array | null = null;
 export function isEpsgNorthFirst(code: number): boolean {
   if (!northFirstRuns) {
     const parts = NORTH_FIRST_EPSG_RUNS.split(",");
-    northFirstRuns = new Int32Array(parts.length * 2);
+    const runs = new Int32Array(parts.length * 2);
     parts.forEach((part, i) => {
       const [first, last = first] = part.split("-");
-      northFirstRuns![i * 2] = Number(first);
-      northFirstRuns![i * 2 + 1] = Number(last);
+      runs[i * 2] = Number(first);
+      runs[i * 2 + 1] = Number(last);
     });
+    northFirstRuns = runs;
   }
   // Binary search for the last run starting at or before `code`.
   let lo = 0;
