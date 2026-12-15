@@ -1031,16 +1031,22 @@ function beginProgrammaticZarrAdd(url: string): () => void {
 const ZARR_DIMENSION_POLL_MS = 250;
 const ZARR_DIMENSION_ATTEMPTS = 24;
 
+/** Where `@carbonplan/zarr-layer` keeps the coordinate values it loaded. */
+interface ZarrDimensionCache {
+  dimensionValues?: Record<string, (number | string)[]>;
+}
+
 /**
  * The raw non-spatial coordinate values `@carbonplan/zarr-layer` loaded for a
  * layer.
  *
- * `dimensionValues` is a real instance property but is **not** part of the
- * package's public type surface (it is declared `private`), so this reads it
- * through a structural cast. If the renderer ever renames it, Zarr layers
- * quietly stop offering a Time Slider binding rather than failing the build;
- * `tests/zarr-time-axis.test.ts` asserts the property still exists so the drift
- * shows up in CI instead.
+ * The cache is **not** part of the package's public type surface: since 0.13
+ * it lives on the layer's private `regionRenderer` (created when the layer
+ * loads), and before that on the layer itself, so this reads both through a
+ * structural cast. If the renderer moves it again, Zarr layers quietly stop
+ * offering a Time Slider binding rather than failing the build;
+ * `tests/zarr-time-axis.test.ts` checks the installed package still has it
+ * there so the drift shows up in CI instead.
  *
  * @param layerId - A live Zarr layer id.
  * @returns The coordinate values, or null when the layer went away or loaded none.
@@ -1054,10 +1060,10 @@ async function readZarrDimensionValues(
   }
   for (let attempt = 0; attempt < ZARR_DIMENSION_ATTEMPTS; attempt += 1) {
     const instance = zarrControl?.getLayersMap().get(layerId) as
-      | { dimensionValues?: Record<string, (number | string)[]> }
+      | (ZarrDimensionCache & { regionRenderer?: ZarrDimensionCache | null })
       | undefined;
     if (!instance) return null;
-    const values = instance.dimensionValues;
+    const values = instance.regionRenderer?.dimensionValues ?? instance.dimensionValues;
     if (values && Object.keys(values).length > 0) return values;
     await new Promise((resolve) => setTimeout(resolve, ZARR_DIMENSION_POLL_MS));
   }
