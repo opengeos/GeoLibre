@@ -151,6 +151,15 @@ describe("gen-epsg-north-first", () => {
     );
   });
 
+  it("rejects EPSG rows whose code is not a positive integer", () => {
+    for (const code of ["abc", "", 0]) {
+      assert.throws(
+        () => buildModule([{ authority: "EPSG", code, kind: "geographic_2d" }], () => undefined),
+        /invalid code/,
+      );
+    }
+  });
+
   it("matches the committed module", () => {
     const script = fileURLToPath(new URL("../scripts/gen-epsg-north-first.mjs", import.meta.url));
     execFileSync(process.execPath, [script, "--check"], {

@@ -351,7 +351,7 @@ describe("the @carbonplan/zarr-layer coordinate mirror", () => {
     });
     assert.ok(
       "dimensionValues" in layer,
-      "@carbonplan/zarr-layer 0.12 moved its coordinate cache; update readZarrDimensionValues",
+      "@carbonplan/zarr-layer moved its dimensionValues cache; update readZarrDimensionValues",
     );
     assert.ok(
       "regionRenderer" in layer,

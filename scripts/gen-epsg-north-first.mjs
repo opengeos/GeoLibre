@@ -132,6 +132,9 @@ export function buildModule(catalog, wktFor, info = {}) {
       continue;
     }
     const code = Number(row.code);
+    if (!Number.isInteger(code) || code <= 0) {
+      throw new Error(`EPSG row has an invalid code: ${JSON.stringify(row.code)}`);
+    }
     let wkt;
     try {
       wkt = wktFor(`EPSG:${code}`);
