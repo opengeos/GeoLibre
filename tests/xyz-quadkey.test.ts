@@ -16,7 +16,7 @@ import en from "../apps/geolibre-desktop/src/i18n/locales/en.json";
 
 /**
  * MapLibre's `CanonicalTileID`, which it doesn't export, from the installed
- * package's source, checked against maplibre-gl 6.21.0. Only the test that uses
+ * package's source, checked against maplibre-gl 6.22.0. Only the test that uses
  * it imports it, so if a bump moves the file, that test fails and says where to
  * look, and the file's other tests still run.
  */
