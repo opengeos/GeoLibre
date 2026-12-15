@@ -1031,6 +1031,10 @@ function beginProgrammaticZarrAdd(url: string): () => void {
 // dimension values land a moment later, so the read polls rather than assuming.
 const ZARR_DIMENSION_POLL_MS = 250;
 const ZARR_DIMENSION_ATTEMPTS = 24;
+// Store reads of the coordinates a layer may try before giving up: a failed
+// read is retried on the next poll, but a store that cannot be read (a
+// multiscale pyramid, say) should not be fetched on every one.
+const ZARR_DIMENSION_STORE_READS = 3;
 
 /** Where `@carbonplan/zarr-layer` keeps the coordinate values it loaded. */
 interface ZarrDimensionCache {
@@ -1063,6 +1067,7 @@ async function readZarrDimensionValues(
     const layer = useAppStore.getState().layers.find((layer) => layer.id === layerId);
     return layer ? readNativeZarrDimensions(layer) : null;
   }
+  let storeReads = 0;
   for (let attempt = 0; attempt < ZARR_DIMENSION_ATTEMPTS; attempt += 1) {
     const instance = zarrControl?.getLayersMap().get(layerId) as
       | (ZarrDimensionCache & {
@@ -1071,9 +1076,20 @@ async function readZarrDimensionValues(
         })
       | undefined;
     if (!instance) return null;
-    const values = instance.regionRenderer?.dimensionValues ?? instance.dimensionValues;
-    if (values && Object.keys(values).length > 0) return values;
-    if (instance.regionRenderer) {
+    const values = [instance.regionRenderer?.dimensionValues, instance.dimensionValues].find(
+      (cache) => cache && Object.keys(cache).length > 0,
+    );
+    if (values) return values;
+    // Up to 0.12 the layer fills its own cache as it loads (its renderer may
+    // exist first, with an empty one), so keep waiting for it. From 0.13 the
+    // layer has no cache of its own, and its renderer's fills only for
+    // selectors that name a value: read the store once the renderer exists.
+    if (
+      instance.regionRenderer &&
+      !("dimensionValues" in instance) &&
+      storeReads < ZARR_DIMENSION_STORE_READS
+    ) {
+      storeReads += 1;
       const layer = useAppStore.getState().layers.find((layer) => layer.id === layerId);
       if (!layer) return null;
       // The renderer's own store: a local folder, an Icechunk repository or
@@ -1084,7 +1100,7 @@ async function readZarrDimensionValues(
           return null;
         },
       );
-      return read && Object.keys(read).length > 0 ? read : null;
+      if (read && Object.keys(read).length > 0) return read;
     }
     await new Promise((resolve) => setTimeout(resolve, ZARR_DIMENSION_POLL_MS));
   }
