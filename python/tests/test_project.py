@@ -594,6 +594,11 @@ def test_video_layer_requires_four_corners():
         project.video_layer("Vid", ["https://e/a.mp4"], [[0, 0], [1, 1]])
 
 
+def test_video_layer_rejects_mapping_corners():
+    with pytest.raises(ValueError, match=r"four \[lng, lat\] corners"):
+        project.video_layer("Vid", ["https://e/a.mp4"], [{"lng": 0, "lat": 0}] * 4)
+
+
 def test_video_layer_rejects_non_https():
     with pytest.raises(ValueError, match="https://"):
         project.video_layer("Vid", ["http://e/a.mp4"], [[0, 0], [1, 0], [1, 1], [0, 1]])
@@ -602,6 +607,38 @@ def test_video_layer_rejects_non_https():
 def test_video_layer_rejects_non_string_url():
     with pytest.raises(ValueError, match="non-empty string"):
         project.video_layer("Vid", ["https://e/a.mp4", None], [[0, 0], [1, 0], [1, 1], [0, 1]])
+
+
+@pytest.mark.parametrize(
+    "coordinates",
+    [
+        [[-10, float("nan")], [10, 10], [10, 0], [-10, 0]],
+        [[-10, 91], [10, 91], [10, 80], [-10, 80]],
+        [[-400, 10], [-300, 10], [-300, 0], [-400, 0]],
+        [[137.5, 10], [262.5, 10], [262.5, 0], [137.5, 0]],
+    ],
+)
+def test_video_layer_rejects_corners_the_renderer_cannot_draw(coordinates):
+    with pytest.raises(ValueError, match="coordinates"):
+        project.video_layer("Vid", ["https://e/a.mp4"], coordinates)
+
+
+def test_video_layer_accepts_renderer_valid_antimeridian_corners():
+    corners = [[160, 10], [200, 10], [200, 0], [160, 0]]
+    layer = project.video_layer("Vid", ["https://e/a.mp4"], corners)
+    assert layer["source"]["coordinates"] == corners
+
+
+def test_video_layer_accepts_numpy_corners():
+    np = pytest.importorskip("numpy")
+    corners = np.array([[-10, 10], [10, 10], [10, 0], [-10, 0]], dtype=float)
+    layer = project.video_layer("Vid", ["https://e/a.mp4"], corners)
+    assert layer["metadata"]["bounds"] == [-10, 0, 10, 10]
+
+
+def test_video_layer_rejects_non_sequence_corners():
+    with pytest.raises(ValueError, match="coordinates"):
+        project.video_layer("Vid", ["https://e/a.mp4"], [1, 2, 3, 4])
 
 
 def test_load_featurecollection_passthrough():
