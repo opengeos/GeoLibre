@@ -113,7 +113,7 @@ method after a bump.
 
 ### `maplibre-gl`
 
-MapLibre is pinned to an exact version (6.21.0, style spec 27.1.0, both also
+MapLibre is pinned to an exact version (6.22.0, style spec 27.2.0, both also
 in the root `overrides`). Dependabot does not move the overrides, so a bump PR
 that leaves them behind nests a second `maplibre-gl` and fails the build with
 `... is not assignable to parameter of type 'IControl'`; move all of them
@@ -147,8 +147,9 @@ together.
   it fails once extrusions can composite and the caveat can be lifted.
 - **Print-capture pole visibility** uses public projection/unprojection in
   production. `tests/print-visible-poles.test.ts` also exercises the installed
-  package's private camera modules (`src/camera/*`: a globe camera view state,
-  `projectCamera`, `getCameraMath`) with a pitched southern camera that sees
+  package's private camera modules (a globe camera view state from
+  `src/store/camera_view_state.ts`, `projectCamera` and `getCameraMath` from
+  `src/camera/*`) with a pitched southern camera that sees
   only the North Pole. Keep this test aligned with the installed engine on
   upgrades. A pole projected inside the viewport can still be occluded;
   capture metadata requires an unprojection round trip and records image pixels
