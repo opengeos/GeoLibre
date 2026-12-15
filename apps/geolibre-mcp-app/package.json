@@ -15,7 +15,7 @@
     "@modelcontextprotocol/ext-apps": "^2.0.4",
     "geotiff": "^3.0.5",
     "i18next": "^27.2.12",
-    "lucide": "^1.90.0",
+    "lucide": "^1.91.0",
     "maplibre-gl": "6.22.0",
     "pmtiles": "^4.5.0",
     "zod": "^4.6.7"
