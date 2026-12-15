@@ -382,18 +382,24 @@ def video_layer(
         _assert_no_url_userinfo(url)
     if any(not u.lower().startswith("https://") for u in clean_urls):
         raise ValueError("Video URLs must start with https:// (the browser CSP blocks http://)")
-    if len(coordinates) != 4 or any(
-        not isinstance(corner, (list, tuple)) or len(corner) != 2 for corner in coordinates
-    ):
-        raise ValueError(
-            "coordinates must be four [lng, lat] corners (top-left, top-right, "
-            "bottom-right, bottom-left)"
-        )
+    corner_error = (
+        "coordinates must be four [lng, lat] corners (top-left, top-right, "
+        "bottom-right, bottom-left)"
+    )
+    try:
+        # Duck-typed so numpy rows (e.g. rasterio/xarray bounds) still pass.
+        valid_shape = len(coordinates) == 4 and all(len(corner) == 2 for corner in coordinates)
+    except TypeError as exc:
+        raise ValueError(corner_error) from exc
+    if not valid_shape:
+        raise ValueError(corner_error)
     try:
         lngs = [float(c[0]) for c in coordinates]
         lats = [float(c[1]) for c in coordinates]
     except (TypeError, ValueError, OverflowError) as exc:
         raise ValueError("coordinates must contain finite [lng, lat] numbers") from exc
+    # Keep in step with isCornerCoordinates in packages/map/src/layer-sync-tiles.ts:
+    # the renderer drops any quad that fails these range, centre and span rules.
     if not all(
         math.isfinite(lng) and math.isfinite(lat) and -360 <= lng <= 360 and -90 <= lat <= 90
         for lng, lat in zip(lngs, lats)

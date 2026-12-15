@@ -624,6 +624,18 @@ def test_video_layer_accepts_renderer_valid_antimeridian_corners():
     assert layer["source"]["coordinates"] == corners
 
 
+def test_video_layer_accepts_numpy_corners():
+    np = pytest.importorskip("numpy")
+    corners = np.array([[-10, 10], [10, 10], [10, 0], [-10, 0]], dtype=float)
+    layer = project.video_layer("Vid", ["https://e/a.mp4"], corners)
+    assert layer["metadata"]["bounds"] == [-10, 0, 10, 10]
+
+
+def test_video_layer_rejects_non_sequence_corners():
+    with pytest.raises(ValueError, match="coordinates"):
+        project.video_layer("Vid", ["https://e/a.mp4"], [1, 2, 3, 4])
+
+
 def test_load_featurecollection_passthrough():
     assert project.load_featurecollection(POINT_FC) is POINT_FC
 
