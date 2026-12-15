@@ -1695,6 +1695,36 @@ describe("CesiumLayerSync", () => {
     });
   });
 
+  it("takes a NetCDF image's corners past ±180 as they are, not as an antimeridian crossing", async () => {
+    // A grid over 100..360 is baked at -262..2. Swapping its edges, as for 179..-179,
+    // would squeeze it into 2..98, the part of the world it leaves out.
+    const sync = newSync(f);
+    sync.sync([
+      mkLayer({
+        id: "img",
+        type: "image",
+        source: {
+          url: "data:image/png;base64,AAA",
+          coordinates: [
+            [-262, 20],
+            [2, 20],
+            [2, 10],
+            [-262, 10],
+          ],
+        },
+        metadata: { sourceKind: "netcdf-image" },
+      }),
+    ]);
+    await f.flush();
+    assert.equal(f.calls.singleTileProviders.length, 1);
+    assert.deepEqual(f.calls.singleTileProviders[0].options?.rectangle, {
+      west: -262,
+      south: 10,
+      east: 2,
+      north: 20,
+    });
+  });
+
   it("rebuilds an image layer when url or bounds change", async () => {
     const sync = newSync(f);
     const base = mkLayer({
