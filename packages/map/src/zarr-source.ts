@@ -81,14 +81,22 @@ export function zarrRequestHeaders(
   );
 }
 
-/** Coordinate values for the renderer-neutral Time Slider registration. */
+/**
+ * Coordinate values for the renderer-neutral Time Slider registration.
+ *
+ * @param layer - The Zarr layer.
+ * @param openedStore - A store the renderer already opened for the layer, read
+ *   in place of one resolved from the layer record.
+ * @returns Numeric coordinate values keyed by non-spatial dimension name.
+ */
 export async function readNativeZarrDimensions(
   layer: import("@geolibre/core").GeoLibreLayer,
+  openedStore?: AsyncReadable,
 ): Promise<Record<string, number[]> | null> {
   const zarr = await import("zarrita");
   const source = layer.source;
   const headers = zarrRequestHeaders(layer);
-  const referenceStore = await resolveZarrStore(layer);
+  const referenceStore = openedStore ?? (await resolveZarrStore(layer));
   if (!referenceStore) assertSecureRequestHeaders(String(source.url), headers);
   const store =
     referenceStore ??

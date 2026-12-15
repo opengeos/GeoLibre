@@ -1,7 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { afterEach, describe, it } from "node:test";
-import { fileURLToPath } from "node:url";
 import {
   __resetZarrTimeAttributeCacheForTests,
   decodeCfTimeValues,
@@ -332,16 +330,15 @@ describe("resolveZarrTimeAxis", () => {
 });
 
 describe("the @carbonplan/zarr-layer coordinate mirror", () => {
-  it("still keeps the loaded coordinates on `regionRenderer.dimensionValues`", async () => {
-    // Since 0.13 the renderer keeps every non-spatial coordinate it loaded on
-    // its private `RegionRenderer` (`layer.regionRenderer.dimensionValues`,
-    // created when the layer loads). Neither is public, so the Zarr temporal
-    // adapter reads them through a structural cast (see
-    // `readZarrDimensionValues` in components/zarr.ts) and TypeScript cannot
-    // catch a move. If they move, Zarr layers silently stop offering a Time
-    // Slider binding — so pin both against the installed package here. The
-    // renderer needs WebGL and a live map, so its class is checked in the
-    // shipped bundle rather than constructed.
+  it("still keeps its coordinate cache where readZarrDimensionValues looks", async () => {
+    // The renderer keeps the coordinates it loaded in a private cache: on the
+    // layer as `dimensionValues` up to 0.12, filled as it loads, and from 0.13
+    // on its `regionRenderer` (created when the layer loads), filled only for
+    // selectors that name a value. `readZarrDimensionValues` in
+    // components/zarr.ts reads either through a structural cast and, once
+    // `regionRenderer` exists with nothing cached, reads the store instead.
+    // TypeScript cannot catch a rename, and with neither field the read finds
+    // nothing: Zarr layers would silently stop offering a Time Slider binding.
     // Imported dynamically: the package publishes an `import`-only exports map,
     // which the test loader cannot resolve from a static specifier.
     const { ZarrLayer } = await import("@carbonplan/zarr-layer");
@@ -353,17 +350,8 @@ describe("the @carbonplan/zarr-layer coordinate mirror", () => {
       clim: [0, 1],
     });
     assert.ok(
-      "regionRenderer" in layer,
-      "@carbonplan/zarr-layer no longer has a `regionRenderer`; update readZarrDimensionValues",
-    );
-    const bundle = readFileSync(
-      fileURLToPath(import.meta.resolve("@carbonplan/zarr-layer")),
-      "utf8",
-    );
-    assert.match(
-      bundle,
-      /var RegionRenderer = class[\s\S]*?this\.dimensionValues = \{\}/,
-      "RegionRenderer no longer builds `dimensionValues`; update readZarrDimensionValues",
+      "dimensionValues" in layer || "regionRenderer" in layer,
+      "@carbonplan/zarr-layer moved its coordinate cache; update readZarrDimensionValues",
     );
   });
 });

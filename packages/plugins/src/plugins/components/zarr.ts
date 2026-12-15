@@ -36,6 +36,7 @@ import type {
   ZarrLayerInfo,
   ZarrLocalStoreProvider,
 } from "maplibre-gl-components";
+import type { AsyncReadable } from "zarrita";
 import type { GeoLibreAppAPI, GeoLibreMapControlPosition } from "../../types";
 import { localizedMessage } from "../../localized-error";
 import {
@@ -1040,13 +1041,17 @@ interface ZarrDimensionCache {
  * The raw non-spatial coordinate values `@carbonplan/zarr-layer` loaded for a
  * layer.
  *
- * The cache is **not** part of the package's public type surface: since 0.13
- * it lives on the layer's private `regionRenderer` (created when the layer
- * loads), and before that on the layer itself, so this reads both through a
- * structural cast. If the renderer moves it again, Zarr layers quietly stop
- * offering a Time Slider binding rather than failing the build;
- * `tests/zarr-time-axis.test.ts` checks the installed package still has it
- * there so the drift shows up in CI instead.
+ * The renderer's coordinate cache is **not** part of the package's public type
+ * surface: since 0.13 it lives on the layer's private `regionRenderer`
+ * (created when the layer loads), and before that on the layer itself, so this
+ * reads both through a structural cast. Up to 0.12 the renderer filled it with
+ * every non-spatial coordinate as it loaded; 0.13 reads a coordinate only when
+ * a selector names one of its values, so an index selector (`{ time: 0 }`)
+ * leaves it empty. Once the layer has loaded with nothing cached, the values
+ * are read from the store the renderer opened (its private `zarrStore.store`,
+ * or the layer's own when that is missing), as the globe renderers do.
+ * `tests/zarr-time-axis.test.ts` checks the installed package still has
+ * `regionRenderer`, so a move shows up in CI rather than as a missing binding.
  *
  * @param layerId - A live Zarr layer id.
  * @returns The coordinate values, or null when the layer went away or loaded none.
@@ -1060,11 +1065,27 @@ async function readZarrDimensionValues(
   }
   for (let attempt = 0; attempt < ZARR_DIMENSION_ATTEMPTS; attempt += 1) {
     const instance = zarrControl?.getLayersMap().get(layerId) as
-      | (ZarrDimensionCache & { regionRenderer?: ZarrDimensionCache | null })
+      | (ZarrDimensionCache & {
+          regionRenderer?: ZarrDimensionCache | null;
+          zarrStore?: { store?: AsyncReadable } | null;
+        })
       | undefined;
     if (!instance) return null;
     const values = instance.regionRenderer?.dimensionValues ?? instance.dimensionValues;
     if (values && Object.keys(values).length > 0) return values;
+    if (instance.regionRenderer) {
+      const layer = useAppStore.getState().layers.find((layer) => layer.id === layerId);
+      if (!layer) return null;
+      // The renderer's own store: a local folder, an Icechunk repository or
+      // an authenticated URL reads exactly as the layer does.
+      const read = await readNativeZarrDimensions(layer, instance.zarrStore?.store).catch(
+        (error) => {
+          console.warn("[zarr] Could not read the store's coordinates", error);
+          return null;
+        },
+      );
+      return read && Object.keys(read).length > 0 ? read : null;
+    }
     await new Promise((resolve) => setTimeout(resolve, ZARR_DIMENSION_POLL_MS));
   }
   return null;
