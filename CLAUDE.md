@@ -8,7 +8,7 @@ GeoLibre is a single **npm workspaces monorepo** (`apps/*`, `packages/*`,
 `workers/*`) plus two non-npm components: a Python FastAPI sidecar
 (`backend/geolibre_server`) and a separate Python package (`python/`, the
 `geolibre` Jupyter anywidget). One `npm install` at the root wires up every JS
-workspace. Use **npm** (the repo tracks `package-lock.json`), Node **22+**.
+workspace. Use **npm** (the repo tracks `package-lock.json`), Node **22.19+**.
 
 The same React app ships three ways: native desktop via **Tauri v2**
 (`apps/geolibre-desktop/src-tauri`), a browser web build served by nginx

@@ -113,7 +113,7 @@ method after a bump.
 
 ### `maplibre-gl`
 
-MapLibre is pinned to an exact version (6.21.0, style spec 27.1.0, both also
+MapLibre is pinned to an exact version (6.22.0, style spec 27.2.0, both also
 in the root `overrides`). Dependabot does not move the overrides, so a bump PR
 that leaves them behind nests a second `maplibre-gl` and fails the build with
 `... is not assignable to parameter of type 'IControl'`; move all of them
@@ -147,8 +147,9 @@ together.
   it fails once extrusions can composite and the caveat can be lifted.
 - **Print-capture pole visibility** uses public projection/unprojection in
   production. `tests/print-visible-poles.test.ts` also exercises the installed
-  package's private camera modules (`src/camera/*`: a globe camera view state,
-  `projectCamera`, `getCameraMath`) with a pitched southern camera that sees
+  package's private camera modules (a globe camera view state from
+  `src/store/camera_view_state.ts`, `projectCamera` and `getCameraMath` from
+  `src/camera/*`) with a pitched southern camera that sees
   only the North Pole. Keep this test aligned with the installed engine on
   upgrades. A pole projected inside the viewport can still be occluded;
   capture metadata requires an unprojection round trip and records image pixels
@@ -1320,12 +1321,7 @@ and the document records that version. `--source <file>` reads another
 - **What it keeps:** active (not deprecated) geographic 2D and projected
   systems of EPSG and ESRI. A system the package does not list is not in the
   explorer (for example ESRI:54099, Spilhaus, is absent from `terrio-crs`
-  0.3.2).
-- **Known data error:** `terrio-crs` 0.3.2 gives ESRI:102404 (UTM zone 4N, CORS96)
-  the area of use of zone 3N, so the "covers this point" filter misses it in
-  162°W-156°W ([opengeos/terrio#1593](https://github.com/opengeos/terrio/issues/1593)).
-  The file is not patched by hand: bump the package when that is fixed and
-  remove this note.
+  0.3.3).
 - **`tests/crs-registry.test.ts`** pins a few well-known systems and the
   invariants the explorer relies on (unique ids, sane boxes, a method for every
   projected EPSG system), so a refresh that breaks one fails there.

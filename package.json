@@ -72,23 +72,23 @@
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.1",
-    "@playwright/test": "^1.65.2",
+    "@playwright/test": "^1.66.0",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/react": "^16.3.3",
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "ajv": "^8.20.0",
     "esbuild": "^0.28.2",
-    "eslint": "^10.16.0",
+    "eslint": "^10.17.0",
     "eslint-plugin-jsx-a11y": "^6.10.2",
     "eslint-plugin-react-hooks": "^7.1.1",
-    "fflate": "^0.8.3",
+    "fflate": "^0.8.4",
     "happy-dom": "^21.0.4",
     "linkedom": "^0.18.15",
-    "oxlint": "1.96.0",
+    "oxlint": "1.97.0",
     "oxlint-tsgolint": "7.0.2009",
-    "terrio-crs": "0.3.2",
+    "terrio-crs": "0.3.3",
     "tsx": "^4.23.15",
-    "typescript-eslint": "^8.74.0"
+    "typescript-eslint": "^8.75.0"
   },
   "overrides": {
     "@deck.gl/geo-layers": {
@@ -100,7 +100,7 @@
     "@loaders.gl/compression": {
       "fflate": "^0.8.3"
     },
-    "@maplibre/maplibre-gl-style-spec": "27.1.0",
+    "@maplibre/maplibre-gl-style-spec": "27.2.0",
     "@typescript-eslint/typescript-estree": {
       "minimatch": "^11.0.5"
     },
@@ -116,7 +116,7 @@
       ".": "^2.0.2",
       "minimatch": "^11.0.5"
     },
-    "maplibre-gl": "6.21.0",
+    "maplibre-gl": "6.22.0",
     "miniflare": {
       "undici": "^7.29.0",
       "ws": "^8.23.0"
@@ -132,7 +132,7 @@
     }
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=22.19"
   },
   "allowScripts": {
     "@google/genai": true,

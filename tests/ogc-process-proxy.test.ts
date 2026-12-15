@@ -195,7 +195,11 @@ test("process proxy preserves execution/job controls, redirect methods and respo
           for await (const chunk of options.body as AsyncIterable<Uint8Array>)
             chunks.push(Buffer.from(chunk));
           upstream.dispatch({ ...options, body: Buffer.concat(chunks).toString("utf8") }, handler);
-        })().catch((error: Error) => handler.onError?.(error));
+        })().catch((error: Error) =>
+          // undici's types dropped the legacy `onError` callback; keep calling
+          // it when the handler still has one.
+          (handler as { onError?: (error: Error) => void }).onError?.(error),
+        );
         return true;
       }
       return upstream.dispatch(...args);
