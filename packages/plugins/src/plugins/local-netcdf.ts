@@ -1962,6 +1962,7 @@ export function buildInlineZarrStore(grid: InlineZarrGrid): {
   const rolled = rollLongitude(grid);
   const data = rolled?.data ?? grid.data;
   const lon = rolled?.lon ?? grid.lon;
+  const nx = rolled?.lon.length ?? grid.nx;
   const lonDtype = rolled ? "<f8" : grid.lonDtype;
 
   const attrs: Record<string, unknown> = {
@@ -1971,8 +1972,8 @@ export function buildInlineZarrStore(grid: InlineZarrGrid): {
   if (grid.addOffset !== undefined) attrs.add_offset = grid.addOffset;
 
   writeZarrArray(refs, grid.variable, {
-    shape: axis ? [steps, grid.ny, grid.nx] : [grid.ny, grid.nx],
-    ...(axis ? { chunks: [1, grid.ny, grid.nx] } : {}),
+    shape: axis ? [steps, grid.ny, nx] : [grid.ny, nx],
+    ...(axis ? { chunks: [1, grid.ny, nx] } : {}),
     dtype: grid.dtype,
     data: typedArrayBytes(data),
     fillValue: grid.fillValue ?? null,
@@ -1993,7 +1994,7 @@ export function buildInlineZarrStore(grid: InlineZarrGrid): {
     attrs: { _ARRAY_DIMENSIONS: ["lat"] },
   });
   writeZarrArray(refs, "lon", {
-    shape: [grid.nx],
+    shape: [nx],
     dtype: lonDtype,
     data: typedArrayBytes(lon),
     attrs: { _ARRAY_DIMENSIONS: ["lon"] },
@@ -2074,12 +2075,12 @@ function centresToEdges(values: ArrayLike<number>): [number, number] {
 /**
  * Move a grid whose longitude runs 0..360 (or crosses the antimeridian) onto
  * the map's -180..180 layout — see {@link planLongitudeAxis} — rotating the
- * data columns of every plane when the plan calls for it. Returns null (no
- * change) for grids already drawable as they are.
+ * data columns of every plane, and leaving out repeated ones, when the plan
+ * calls for it. Returns null (no change) for grids already drawable as they are.
  *
  * @param grid The grid to inspect; `data` may hold several stacked planes.
- * @returns The (possibly rotated) data and new longitude, or null if no change
- *   is needed.
+ * @returns The (possibly rotated) data and new longitude, which gives the new
+ *   row length, or null if no change is needed.
  */
 function rollLongitude(grid: InlineZarrGrid): { data: TypedArrayLike; lon: Float64Array } | null {
   const { nx } = grid;
@@ -2088,17 +2089,19 @@ function rollLongitude(grid: InlineZarrGrid): { data: TypedArrayLike; lon: Float
   // A shift renames the columns without moving them.
   if (plan.split === 0) return { data: grid.data, lon: plan.lon };
 
-  const { split } = plan;
+  const { split, lon } = plan;
+  const columns = lon.length;
   const src = grid.data;
-  const dst = emptyLike(src);
   // Every row of every plane rotates the same way.
   const rows = Math.floor(src.length / nx);
+  const dst = makeLike(src, rows * columns);
   for (let r = 0; r < rows; r++) {
-    const row = r * nx;
-    for (let j = 0; j < nx - split; j++) dst[row + j] = src[row + split + j];
-    for (let j = 0; j < split; j++) dst[row + nx - split + j] = src[row + j];
+    const from = r * nx;
+    const to = r * columns;
+    for (let j = 0; j < columns - split; j++) dst[to + j] = src[from + split + j];
+    for (let j = 0; j < split; j++) dst[to + columns - split + j] = src[from + j];
   }
-  return { data: dst, lon: plan.lon };
+  return { data: dst, lon };
 }
 
 /**
@@ -2106,7 +2109,9 @@ function rollLongitude(grid: InlineZarrGrid): { data: TypedArrayLike; lon: Float
  * contiguous, evenly spaced quad on a -180..180 map.
  *
  * `split` is the column the data rotates about (0 for none) and `lon` the new
- * cell centres, in the rotated column order.
+ * cell centres, in the rotated column order. `lon` is shorter than the grid's
+ * axis when the last columns repeat the first: they are left out, and only the
+ * columns before them rotate.
  */
 interface LongitudePlan {
   split: number;
@@ -2123,7 +2128,8 @@ interface LongitudePlan {
  * - **0..360, wholly east of 180** (NCEP's 200E..330E): shifted by -360, no
  *   reordering. Before this, the west edge read 198.75 against an east edge
  *   clamped to 180, and the layer drew nothing at all.
- * - **0..360, global**: rotated about 180 so it runs -180..180.
+ * - **0..360, global**: rotated about 180 so it runs -180..180. Columns that
+ *   repeat the first ones (360 on an axis that starts at 0) are left out.
  * - **0..360, regional across 180** (150E..250E): kept contiguous. Rotating it
  *   would butt its two halves against opposite edges of the map with the gap
  *   between them painted over, so the quad keeps one run of longitudes that
@@ -2131,8 +2137,7 @@ interface LongitudePlan {
  * - **-180..180, across the antimeridian** (170..180, -180..-170): the columns
  *   after the jump get +360 so the axis is contiguous again, as above.
  *
- * Anything else (a non-finite entry, a decreasing axis, an inclusive 0..360
- * axis whose 0/360 seam column would need de-duplicating) is left untouched.
+ * Anything else (a non-finite entry, a decreasing axis) is left untouched.
  *
  * @param lon The longitude cell centres.
  * @param nx Their count.
@@ -2162,20 +2167,21 @@ function planLongitudeAxis(lon: ArrayLike<number>, nx: number): LongitudePlan | 
     if (min >= 180 && max <= 360) {
       return { split: 0, lon: Float64Array.from({ length: nx }, (_, i) => Number(lon[i]) - 360) };
     }
-    // Grids that reach exactly 360 (an inclusive 0..360 axis, sometimes with a
-    // duplicated 0/360 seam column) are left alone: placing them correctly
-    // needs seam handling that is out of scope here.
-    if (min < 0 || max <= 180 || max >= 360) return null;
+    if (min < 0 || max <= 180) return null;
     const step = (max - min) / (nx - 1);
-    // Global: the axis plus one cell closes the circle. Half a cell of slack
-    // absorbs float32 coordinate noise.
-    if (max - min + step >= 360 - step / 2) {
+    // Half a cell of slack absorbs float32 coordinate noise.
+    const fullCircle = 360 - step / 2;
+    // Global: the axis plus one cell closes the circle.
+    if (max - min + step >= fullCircle) {
+      // A column a full circle past the first one repeats it.
+      let columns = nx;
+      while (Number(lon[columns - 1]) - min >= fullCircle) columns--;
       let split = 0;
-      while (split < nx && Number(lon[split]) < 180) split++;
-      if (split === 0 || split >= nx) return null;
-      const rolled = new Float64Array(nx);
-      for (let j = 0; j < nx - split; j++) rolled[j] = Number(lon[split + j]) - 360;
-      for (let j = 0; j < split; j++) rolled[nx - split + j] = Number(lon[j]);
+      while (split < columns && Number(lon[split]) < 180) split++;
+      if (split === 0 || split >= columns) return null;
+      const rolled = new Float64Array(columns);
+      for (let j = 0; j < columns - split; j++) rolled[j] = Number(lon[split + j]) - 360;
+      for (let j = 0; j < split; j++) rolled[columns - split + j] = Number(lon[j]);
       return { split, lon: rolled };
     }
     // Regional across 180: already contiguous, so only its world copy can
@@ -2219,12 +2225,6 @@ function centredOnMap(lon: Float64Array): LongitudePlan {
     for (let i = 0; i < lon.length; i++) lon[i] -= 360;
   }
   return { split: 0, lon };
-}
-
-/** Allocate a new, zero-filled typed array of the same kind and length. */
-function emptyLike(a: TypedArrayLike): TypedArrayLike {
-  const Ctor = a.constructor as { new (length: number): TypedArrayLike };
-  return new Ctor(a.length);
 }
 
 interface ZarrArraySpec {
@@ -2690,17 +2690,19 @@ function imageLayout(input: {
   // the image does not land in the wrong hemisphere (or nowhere at all).
   const plan = planLongitudeAxis(input.lon, nx);
   const split = plan?.split ?? 0;
-  const columnOf = (x: number): number => (split === 0 ? x : (x + split) % nx);
+  // Fewer than the grid has when the plan leaves out repeated ones.
+  const columns = plan?.lon.length ?? nx;
+  const columnOf = (x: number): number => (split === 0 ? x : (x + split) % columns);
   const rolledLon = plan?.lon ?? input.lon;
 
   const latDescending = axisDescends(input.lat, ny);
-  const lonDescending = axisDescends(rolledLon, nx);
+  const lonDescending = axisDescends(rolledLon, columns);
 
   const step = Math.max(
     1,
-    Math.ceil(Math.max(ny, nx) / Math.max(1, input.maxSize ?? DEFAULT_MAX_IMAGE_SIZE)),
+    Math.ceil(Math.max(ny, columns) / Math.max(1, input.maxSize ?? DEFAULT_MAX_IMAGE_SIZE)),
   );
-  const width = Math.ceil(nx / step);
+  const width = Math.ceil(columns / step);
 
   const edges = rowEdges(input.lat, ny);
   const bounds = gridBounds(input.lat, rolledLon);
@@ -2787,7 +2789,7 @@ function imageLayout(input: {
     height,
     sourceIndex: (row, col) => {
       const sourceRow = latDescending ? rowFromNorth[row] : ny - 1 - rowFromNorth[row];
-      const sourceCol = lonDescending ? nx - 1 - col * step : col * step;
+      const sourceCol = lonDescending ? columns - 1 - col * step : col * step;
       return sourceRow * nx + columnOf(sourceCol);
     },
     frame: () => {
@@ -2857,10 +2859,12 @@ export function gridPixelAt(grid: LocalNetcdfGrid, lng: number, lat: number): Gr
   const row =
     south === north || (lat >= south && lat <= north) ? closestIndex(grid.lat, lat) : null;
   // A grid written on a 0..360 axis keeps those longitudes even though the map
-  // reports the click in -180..180, so try the wrapped value too.
+  // reports the click in -180..180, so try the wrapped values too. A click just
+  // east of 0 wraps forward as well: a column at 360 covers half a cell there.
   const column =
     nearestIndex(grid.lon, lng) ??
-    (lng < 0 ? nearestIndex(grid.lon, lng + 360) : nearestIndex(grid.lon, lng - 360));
+    nearestIndex(grid.lon, lng + 360) ??
+    nearestIndex(grid.lon, lng - 360);
   if (row === null || column === null) return null;
 
   return {

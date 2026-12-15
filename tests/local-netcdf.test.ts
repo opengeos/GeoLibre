@@ -1159,6 +1159,12 @@ describe("gridPixelAt", () => {
     assert.equal(gridPixelAt(grid(), 2, 10)?.value, 6);
   });
 
+  it("reads a column at 360 on both sides of the prime meridian", () => {
+    const reaching = { ...grid(), lon: new Float64Array([340, 350, 360]) };
+    assert.equal(gridPixelAt(reaching, -4, 20)?.column, 2);
+    assert.equal(gridPixelAt(reaching, 4, 20)?.column, 2);
+  });
+
   it("applies scale_factor and add_offset to the readout", () => {
     const pixel = gridPixelAt({ ...grid(), scaleFactor: 2, addOffset: 1 }, 0, 20);
     assert.equal(pixel?.value, 3);
@@ -1697,6 +1703,67 @@ describe("0..360 and antimeridian-crossing longitudes", () => {
     });
     assert.deepEqual(bounds, [-180, 5, 135, 25]);
   });
+
+  it("leaves out a column repeated at 360, in every step of a time cube", () => {
+    /** Two steps of two rows, each value naming its step, row and longitude. */
+    const cube = (longitudes: number[]): InlineZarrGrid => ({
+      ...sampleGrid(),
+      nx: longitudes.length,
+      data: Float32Array.from(
+        [0, 1000, 2000, 3000].flatMap((row) => longitudes.map((lng) => row + (lng % 360))),
+      ),
+      lon: Float64Array.from(longitudes),
+      leadingAxis: { name: "time", values: [0, 1] },
+    });
+    assert.deepEqual(
+      buildInlineZarrStore(cube([0, 90, 180, 270, 360])),
+      buildInlineZarrStore(cube([0, 90, 180, 270])),
+    );
+  });
+
+  // A grid that started west of 180 and reached 360 used to be left as it was: a
+  // global one was squeezed into 0..180, and a regional one never drew.
+  for (const [layout, first, last, step] of [
+    ["0..360, its first column repeated", 0, 360, 4],
+    ["0..360, its first column repeated and none on 180", 0, 360, 8],
+    ["0..361, two columns repeated", 0, 361, 1],
+    ["4..360, nothing repeated", 4, 360, 4],
+    ["100..360, regional", 100, 360, 4],
+    ["-180..180, its first column repeated", -180, 180, 4],
+  ] as const) {
+    it(`draws each column at its own longitude, where Identify reads it: ${layout}`, () => {
+      const nx = (last - first) / step + 1;
+      const lon = Float64Array.from({ length: nx }, (_, column) => first + column * step);
+      const grid = {
+        ny: 1,
+        nx,
+        values: Float32Array.from(lon.keys()),
+        lat: new Float64Array([0]),
+        lon,
+        fillValue: null,
+        dataClim: [0, nx - 1] as [number, number],
+      };
+      const image = composeColormappedImage({
+        ...grid,
+        // One color per column, so a pixel names the column it came from.
+        colors: Array.from(lon.keys(), (column) => `#${column.toString(16).padStart(6, "0")}`),
+        clim: grid.dataClim,
+        // Every layout fits once its repeated columns are left out.
+        maxSize: 360,
+      });
+      const [west, , east] = image.bounds;
+      // MapLibre never draws an image whose centre is off the map.
+      assert.ok(Math.abs(west + east) / 2 <= 180, `extent ${west}..${east}`);
+      for (let pixel = 0; pixel < image.width; pixel++) {
+        const centre = west + ((pixel + 0.5) * (east - west)) / image.width;
+        const lng = ((centre + 540) % 360) - 180;
+        const drawn = image.pixels[pixel * 4 + 1] * 256 + image.pixels[pixel * 4 + 2];
+        const off = Math.abs(((lon[drawn] - lng + 540) % 360) - 180);
+        assert.ok(off <= step / 2, `${lng.toFixed(2)} drew the column at ${lon[drawn]}`);
+        assert.equal(gridPixelAt(grid, lng, 0)?.column, drawn, `Identify at ${lng.toFixed(2)}`);
+      }
+    });
+  }
 });
 
 describe("buildLayerRefs with a kept time axis", () => {
