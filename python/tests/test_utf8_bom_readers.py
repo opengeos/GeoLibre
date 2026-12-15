@@ -93,7 +93,7 @@ def test_run_accepts_utf8_geojson_input(tmp_path: Path, utf8_encoding: str) -> N
 
 
 def test_fetch_accepts_bom_prefixed_geojson_text() -> None:
-    text = "﻿" + json.dumps(FEATURE_COLLECTION)
+    text = "\ufeff" + json.dumps(FEATURE_COLLECTION)
 
     assert fetch.load_featurecollection(text) == FEATURE_COLLECTION
 
