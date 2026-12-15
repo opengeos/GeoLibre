@@ -330,13 +330,15 @@ describe("resolveZarrTimeAxis", () => {
 });
 
 describe("the @carbonplan/zarr-layer coordinate mirror", () => {
-  it("still exposes the loaded coordinates as `dimensionValues`", async () => {
-    // The renderer keeps every non-spatial coordinate it loaded on a
-    // `dimensionValues` instance property. It is declared `private`, so the Zarr
-    // temporal adapter reads it through a structural cast (see
-    // `readZarrDimensionValues` in components/zarr.ts) and TypeScript cannot
-    // catch a rename. If the property moves, Zarr layers silently stop offering
-    // a Time Slider binding — so pin the name against the real class here.
+  it("still keeps its coordinate cache where readZarrDimensionValues looks", async () => {
+    // The renderer keeps the coordinates it loaded in a private cache: on the
+    // layer as `dimensionValues` up to 0.12, filled as it loads, and from 0.13
+    // on its `regionRenderer` (created when the layer loads), filled only for
+    // selectors that name a value. `readZarrDimensionValues` in
+    // components/zarr.ts reads either through a structural cast and, once
+    // `regionRenderer` exists with nothing cached, reads the store instead.
+    // TypeScript cannot catch a rename, and with neither field the read finds
+    // nothing: Zarr layers would silently stop offering a Time Slider binding.
     // Imported dynamically: the package publishes an `import`-only exports map,
     // which the test loader cannot resolve from a static specifier.
     const { ZarrLayer } = await import("@carbonplan/zarr-layer");
@@ -348,8 +350,8 @@ describe("the @carbonplan/zarr-layer coordinate mirror", () => {
       clim: [0, 1],
     });
     assert.ok(
-      "dimensionValues" in layer,
-      "@carbonplan/zarr-layer no longer exposes `dimensionValues`; update readZarrDimensionValues",
+      "dimensionValues" in layer || "regionRenderer" in layer,
+      "@carbonplan/zarr-layer moved its coordinate cache; update readZarrDimensionValues",
     );
   });
 });

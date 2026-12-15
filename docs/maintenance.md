@@ -787,6 +787,26 @@ also jumps the map to the minimum zoom before adding, which covers the common
 case). `tests/upstream-contracts.test.ts` checks the field and its use; on a
 bump, check whether the Zarr control now forwards `minzoom` so the write can go.
 
+### `@carbonplan/zarr-layer` — private coordinate cache, held at 0.12.1
+
+The Zarr Time Slider binding needs the time coordinate values. zarr-layer
+keeps the ones it loaded in a private cache: on the layer as `dimensionValues`
+up to 0.12, filled as the layer loads, and from 0.13 on its private
+`regionRenderer`, filled only for selectors that name a value (#4100).
+`readZarrDimensionValues` in `packages/plugins/src/plugins/components/zarr.ts`
+reads either through a structural cast and, once `regionRenderer` exists with
+nothing cached, reads the coordinates through the store the renderer opened.
+`tests/zarr-time-axis.test.ts` checks the installed package still has one of
+the two fields.
+
+The package is held at 0.12.1 because 0.13 also changed selectors: a bare
+number is now a coordinate value and throws when no coordinate matches, where
+0.12 fell back to reading it as an index. The Time Slider steps a layer with
+`{ time: <index> }`, and saved projects, samples and the Python API use bare
+numbers too, so on 0.13 stepping the slider blanks the layer. Taking 0.13 means
+choosing what a bare number means and passing `{ selected: n, type: "index" }`
+where GeoLibre means an index.
+
 ### `zarr-cesium` (`packages/map/package.json`) — private internals
 
 `packages/map/src/cesium-zarr-imagery.ts` draws Zarr layers on the globe and

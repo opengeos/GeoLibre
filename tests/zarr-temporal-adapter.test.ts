@@ -68,6 +68,24 @@ const selectorCalls: {
   selector: Record<string, number | string>;
 }[] = [];
 let dimensionValues: Record<string, (number | string)[]> = {};
+// How the stub's layer instance keeps its coordinates: on the layer (up to
+// zarr-layer 0.12) or on a loaded `regionRenderer` whose cache a selector by
+// index leaves empty (0.13).
+let instanceShape: "layer" | "layerWithRenderer" | "emptyRegionRenderer" = "layer";
+// Keys read through the renderer's own store, to tell it apart from the reader
+// registered under the layer id.
+const rendererStoreReads: string[] = [];
+
+/** Wrap a store so reads through it are recorded. */
+function spyStore(store: unknown) {
+  const inner = store as { get: (key: string) => Promise<Uint8Array | undefined> };
+  return {
+    get: (key: string) => {
+      rendererStoreReads.push(key);
+      return inner.get(key);
+    },
+  };
+}
 // The live stub, so a test can drive the control's own `layerremove` path.
 let controlInstance: ZarrLayerControlStub | null = null;
 // Adds inside `addLayer` right now, and the high-water mark across a test. The
@@ -116,7 +134,7 @@ class ZarrLayerControlStub {
   async addLayer(
     url?: string,
     variable?: string,
-    options?: { selector?: Record<string, number | string> },
+    options?: { selector?: Record<string, number | string>; store?: unknown },
   ) {
     // Real asynchrony wide enough that two adds fired together are both parked
     // here at once if the plugin does not serialize them -- which is when their
@@ -141,7 +159,21 @@ class ZarrLayerControlStub {
     // Mirrors the renderer: the loaded coordinates hang off the layer instance,
     // and the raw (undecoded) values are what the adapter has to work from.
     this.instances.set(id, {
-      dimensionValues,
+      // 0.12.1 keeps a filled cache on the layer and may have a renderer
+      // with an empty one; 0.13 caches nothing on the layer. The renderer
+      // opened the store it was handed.
+      ...(instanceShape === "layer"
+        ? { dimensionValues }
+        : instanceShape === "layerWithRenderer"
+          ? {
+              dimensionValues,
+              regionRenderer: { dimensionValues: {} },
+              zarrStore: { store: spyStore(options?.store) },
+            }
+          : {
+              regionRenderer: { dimensionValues: {} },
+              zarrStore: { store: spyStore(options?.store) },
+            }),
       setSelector: (selector: Record<string, number | string>) => {
         selectorCalls.push({ layerId: id, selector });
       },
@@ -218,6 +250,8 @@ async function waitForAdapter(layerId: string, attempts = 40) {
 
 beforeEach(() => {
   dimensionValues = { time: [...RAW_TIME_VALUES], lat: [0, 1], lon: [0, 1] };
+  instanceShape = "layer";
+  rendererStoreReads.length = 0;
   selectorCalls.length = 0;
   addsInFlight = 0;
   maxAddsInFlight = 0;
@@ -461,6 +495,44 @@ describe("a Zarr layer's temporal adapter", () => {
         Date.UTC(2020, 0, 4),
         Date.UTC(2020, 0, 5),
       ]);
+    } finally {
+      restoreFetch();
+    }
+  });
+
+  it("reads the time axis from the store when zarr-layer 0.13 cached none (#4100)", async () => {
+    instanceShape = "emptyRegionRenderer";
+    const id = await addZarrRasterLayer(app, {
+      url: STORE_URL,
+      variable: "air",
+      store: nativeTimeReader(),
+      readTimeAttributes: async () => ({ units: "days since 2020-01-01" }),
+    });
+    const adapter = await waitForAdapter(id);
+    assert.ok(adapter, "expected the store's time coordinate to register an adapter");
+    assert.equal(adapter.dimension, "time");
+    assert.deepEqual(adapter.getTimeValues(), [Date.UTC(2020, 0, 1), Date.UTC(2020, 0, 2)]);
+    assert.ok(
+      rendererStoreReads.some((key) => key.startsWith("/time/")),
+      "expected the coordinates to be read through the renderer's own store",
+    );
+  });
+
+  it("uses zarr-layer 0.12's own cache when its renderer's is empty, without reading the store", async () => {
+    instanceShape = "layerWithRenderer";
+    const restoreFetch = installFetchStub({ units: "days since 2020-01-01" });
+    try {
+      const id = await addZarrRasterLayer(app, {
+        url: STORE_URL,
+        variable: "air",
+        store: nativeTimeReader(),
+        readTimeAttributes: async () => ({ units: "days since 2020-01-01" }),
+      });
+      const adapter = await waitForAdapter(id);
+      assert.ok(adapter);
+      // RAW_TIME_VALUES from the layer's cache, not the store's two steps.
+      assert.equal(adapter.getTimeValues().length, RAW_TIME_VALUES.length);
+      assert.deepEqual(rendererStoreReads, []);
     } finally {
       restoreFetch();
     }
