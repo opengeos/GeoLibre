@@ -346,8 +346,8 @@ def diff_projects(
     """
     tolerance = validate_tolerance(tolerance)
     channel_threshold = validate_channel_threshold(channel_threshold)
-    before = json.loads(before_path.read_text(encoding="utf-8"))
-    after = json.loads(after_path.read_text(encoding="utf-8"))
+    before = json.loads(before_path.read_text(encoding="utf-8-sig"))
+    after = json.loads(after_path.read_text(encoding="utf-8-sig"))
 
     before_layers = _index_layers(before, before_path)
     after_layers = _index_layers(after, after_path)

@@ -737,7 +737,7 @@ def _load_geojson_input(
                 )
         if not resolved_input.exists():
             raise ValueError(f"Model input file not found: {resolved_input}")
-        loaded = json.loads(resolved_input.read_text(encoding="utf-8"))
+        loaded = json.loads(resolved_input.read_text(encoding="utf-8-sig"))
         if (
             not isinstance(loaded, dict)
             or loaded.get("type") != "FeatureCollection"
@@ -1178,7 +1178,7 @@ def run_workflow(
     desktop processing toolbox; pass ``perFeature: true`` (or ``per_feature: true``)
     to emit per-feature envelopes instead.
     """
-    payload = json.loads(target_path.read_text(encoding="utf-8"))
+    payload = json.loads(target_path.read_text(encoding="utf-8-sig"))
     if not isinstance(payload, dict):
         raise ValueError("Target file must be a JSON object (project or model).")
 
