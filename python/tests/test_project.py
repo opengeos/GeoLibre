@@ -594,6 +594,11 @@ def test_video_layer_requires_four_corners():
         project.video_layer("Vid", ["https://e/a.mp4"], [[0, 0], [1, 1]])
 
 
+def test_video_layer_rejects_mapping_corners():
+    with pytest.raises(ValueError, match=r"four \[lng, lat\] corners"):
+        project.video_layer("Vid", ["https://e/a.mp4"], [{"lng": 0, "lat": 0}] * 4)
+
+
 def test_video_layer_rejects_non_https():
     with pytest.raises(ValueError, match="https://"):
         project.video_layer("Vid", ["http://e/a.mp4"], [[0, 0], [1, 0], [1, 1], [0, 1]])

@@ -7,6 +7,7 @@ import copy
 import math
 import uuid
 import warnings
+from collections.abc import Mapping
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -388,7 +389,9 @@ def video_layer(
     )
     try:
         # Duck-typed so numpy rows (e.g. rasterio/xarray bounds) still pass.
-        valid_shape = len(coordinates) == 4 and all(len(corner) == 2 for corner in coordinates)
+        valid_shape = len(coordinates) == 4 and all(
+            not isinstance(corner, Mapping) and len(corner) == 2 for corner in coordinates
+        )
     except TypeError as exc:
         raise ValueError(corner_error) from exc
     if not valid_shape:
