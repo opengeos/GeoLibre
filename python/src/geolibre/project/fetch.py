@@ -98,7 +98,7 @@ def load_featurecollection(data: Any) -> dict[str, Any]:
         data = data.__geo_interface__
 
     if isinstance(data, (bytes, bytearray)):
-        data = data.decode("utf-8")
+        data = data.decode("utf-8-sig")
 
     if isinstance(data, str):
         text = data.strip()
@@ -119,7 +119,7 @@ def load_featurecollection(data: Any) -> dict[str, Any]:
                 raise ValueError(f"Could not load GeoJSON from URL: {_redact_url(text)}") from exc
             if len(raw) > _MAX_GEOJSON_BYTES:
                 raise ValueError("GeoJSON response exceeds the 50 MB size limit")
-            data = json.loads(raw.decode("utf-8"))
+            data = json.loads(raw.decode("utf-8-sig"))
         elif text.startswith(("{", "[")):
             # Literal text is capped like the URL and file forms. It arrives
             # already in memory, so this bounds the parse (and the copy the
@@ -133,7 +133,7 @@ def load_featurecollection(data: Any) -> dict[str, Any]:
                 raise ValueError(f"GeoJSON file not found: {text}")
             if path.stat().st_size > _MAX_GEOJSON_BYTES:
                 raise ValueError(f"GeoJSON file exceeds the 50 MB size limit: {text}")
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
 
     if not isinstance(data, dict) or "type" not in data:
         raise ValueError("Could not interpret input as GeoJSON")
