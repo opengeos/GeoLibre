@@ -104,7 +104,7 @@
     "maplibre-gl-vector": "^0.12.0",
     "maplibre-tilepackage-protocol": "^1.2.2",
     "mgrs": "^2.2.0",
-    "openai": "^7.73.0",
+    "openai": "^7.74.0",
     "pdfjs-dist": "^6.5.438",
     "proj4": "^2.23.0",
     "qrcode.react": "^4.2.0",
