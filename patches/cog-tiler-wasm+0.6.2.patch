@@ -16,7 +16,7 @@ index aa27d49..6278e2d 100644
 --- a/node_modules/cog-tiler-wasm/cog-tiler.js
 +++ b/node_modules/cog-tiler-wasm/cog-tiler.js
 @@ -760,6 +760,12 @@ export class CogSource {
- 
+
      const out = new Uint8ClampedArray(outW * outH * 4);
      const grid = !pal && !rgb ? new Float64Array(outW * outH).fill(NaN) : null;
 +    const sample = opts.resampling === "nearest"
