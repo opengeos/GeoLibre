@@ -54,8 +54,10 @@ export function parseWkt(wkt) {
   const re = /\s*(?:"((?:[^"]|"")*)"|([A-Za-z_][\w.+-]*)\s*([[(])|([\])])|(,)|([^,\])[("]+))/y;
   /** @type {WktNode[]} */
   const stack = [{ keyword: "", values: [], children: [] }];
+  // Trailing whitespace matches no token, so stop before it.
+  const end = wkt.trimEnd().length;
   re.lastIndex = 0;
-  while (re.lastIndex < wkt.trimEnd().length) {
+  while (re.lastIndex < end) {
     const m = re.exec(wkt);
     if (!m) return null;
     const top = stack.at(-1);
