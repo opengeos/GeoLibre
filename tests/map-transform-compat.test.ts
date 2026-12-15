@@ -14,7 +14,7 @@ import {
   setPitch,
   setZoom,
 } from "../node_modules/maplibre-gl/src/camera/camera_updates.ts";
-import { createCameraViewState } from "../node_modules/maplibre-gl/src/camera/camera_view_state.ts";
+import { createCameraViewState } from "../node_modules/maplibre-gl/src/store/camera_view_state.ts";
 import { projectCamera } from "../node_modules/maplibre-gl/src/camera/project_camera.ts";
 import { LngLat } from "../node_modules/maplibre-gl/src/geo/lng_lat.ts";
 
