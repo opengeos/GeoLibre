@@ -144,6 +144,7 @@ def decode_png(data: bytes) -> tuple[int, int, bytes]:
     pos = 8
     width = height = bit_depth = color_type = interlace = 0
     idat_chunks: list[bytes] = []
+    has_iend = False
     while pos + 8 <= len(data):
         length = struct.unpack(">I", data[pos : pos + 4])[0]
         if pos + 12 + length > len(data):
@@ -160,8 +161,11 @@ def decode_png(data: bytes) -> tuple[int, int, bytes]:
         elif ctype == b"IDAT":
             idat_chunks.append(payload)
         elif ctype == b"IEND":
+            has_iend = True
             break
 
+    if not has_iend:
+        raise ValueError("PNG is missing the IEND chunk.")
     if bit_depth != 8 or color_type not in (2, 6):
         raise ValueError(
             f"Unsupported PNG format (bit_depth={bit_depth}, color_type={color_type})."
