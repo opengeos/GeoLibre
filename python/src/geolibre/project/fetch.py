@@ -101,7 +101,8 @@ def load_featurecollection(data: Any) -> dict[str, Any]:
         data = data.decode("utf-8-sig")
 
     if isinstance(data, str):
-        text = data.strip()
+        # A caller may pass text read as plain UTF-8, BOM included.
+        text = data.removeprefix("\ufeff").strip()
         if text.startswith(("http://", "https://")):
             # Reject non-public hosts up front, then fetch through an opener that
             # re-checks every redirect hop, so a redirect to a private/metadata

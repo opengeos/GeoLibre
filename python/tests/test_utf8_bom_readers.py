@@ -7,7 +7,10 @@ from pathlib import Path
 
 import pytest
 
+from geolibre.authoring import parse_project_bytes
+from geolibre.cli.diff import diff_projects
 from geolibre.cli.run import run_workflow
+from geolibre.cli.validate import validate_project
 from geolibre.project import fetch
 
 FEATURE_COLLECTION = {
@@ -87,3 +90,22 @@ def test_run_accepts_utf8_geojson_input(tmp_path: Path, utf8_encoding: str) -> N
     )
 
     assert run_workflow(target).output_feature_count == 1
+
+
+def test_fetch_accepts_bom_prefixed_geojson_text() -> None:
+    text = "﻿" + json.dumps(FEATURE_COLLECTION)
+
+    assert fetch.load_featurecollection(text) == FEATURE_COLLECTION
+
+
+PROJECT = {"version": 1, "name": "BOM project", "layers": []}
+
+
+def test_project_readers_accept_utf8_project(tmp_path: Path, utf8_encoding: str) -> None:
+    path = tmp_path / "project.geolibre.json"
+    path.write_text(json.dumps(PROJECT), encoding=utf8_encoding)
+
+    assert parse_project_bytes(path.read_bytes())["name"] == "BOM project"
+    report = validate_project(path)
+    assert not any(issue.code == "invalid_json" for issue in report.errors)
+    assert not diff_projects(path, path).has_structural_changes

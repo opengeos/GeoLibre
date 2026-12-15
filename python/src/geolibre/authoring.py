@@ -96,7 +96,7 @@ def parse_project_bytes(raw: bytes, source: str | Path = "<memory>") -> dict[str
     if len(raw) > MAX_PROJECT_BYTES:
         raise ValueError(f"Project file exceeds the {MAX_PROJECT_BYTES // (1024 * 1024)} MB limit")
     try:
-        data = json.loads(raw.decode("utf-8"))
+        data = json.loads(raw.decode("utf-8-sig"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ValueError(f"Project file is not valid JSON: {source} ({exc})") from exc
     if not isinstance(data, dict):
