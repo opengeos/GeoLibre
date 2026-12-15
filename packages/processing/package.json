@@ -37,7 +37,7 @@
     "fflate": "^0.8.4",
     "geolibre-wasm": "^1.9.0",
     "geotiff": "^3.0.5",
-    "geotiff-geokeys-to-proj4": "^2026.11.15",
+    "geotiff-geokeys-to-proj4": "^2026.12.12",
     "onnxruntime-web": "1.31.1",
     "proj4": "^2.23.0",
     "s2js": "^1.44.0"

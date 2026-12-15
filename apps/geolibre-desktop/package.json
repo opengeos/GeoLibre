@@ -74,7 +74,7 @@
     "fflate": "^0.8.4",
     "gdal3.js": "^2.8.1",
     "geotiff": "^3.0.5",
-    "geotiff-geokeys-to-proj4": "^2026.11.15",
+    "geotiff-geokeys-to-proj4": "^2026.12.12",
     "h3-js": "^4.5.0",
     "html2canvas-pro": "^2.6.6",
     "i18next": "^27.2.12",
