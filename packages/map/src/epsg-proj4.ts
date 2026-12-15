@@ -6,12 +6,16 @@
 
 import { normalizeProj4Definition } from "@geolibre/core/worker-safe";
 import type proj4Type from "proj4";
+import { NORTH_FIRST_EPSG_RUNS } from "./epsg-north-first";
 
 /** A resolved EPSG CRS. */
 export interface EpsgProjection {
   /** The proj4 definition with any `+axis` term removed (x = east, y = north). */
   definition: string;
-  /** Whether the EPSG axis order is north-first (`+axis=ne` in the tables). */
+  /**
+   * Whether the EPSG axis order is north-first (latitude or northing first),
+   * from PROJ's database (see epsg-north-first.ts).
+   */
   northFirst: boolean;
   /** Whether the CRS is geographic (`+proj=longlat`), in degrees. */
   geographic: boolean;
@@ -40,6 +44,36 @@ const MAX_CRS_CACHE_ENTRIES = 128;
 
 const epsgCache = new Map<number, Promise<EpsgProjection | null>>();
 const crsCache = new Map<string, Promise<ResolvedCrs | null>>();
+
+let northFirstRuns: Int32Array | null = null;
+
+/**
+ * Whether an EPSG CRS lists its north axis first (latitude or northing), per
+ * PROJ's database. Unknown codes read as east-first.
+ *
+ * @param code - The numeric EPSG code, e.g. 2180.
+ * @returns True for a north-first CRS.
+ */
+export function isEpsgNorthFirst(code: number): boolean {
+  if (!northFirstRuns) {
+    const parts = NORTH_FIRST_EPSG_RUNS.split(",");
+    northFirstRuns = new Int32Array(parts.length * 2);
+    parts.forEach((part, i) => {
+      const [first, last = first] = part.split("-");
+      northFirstRuns![i * 2] = Number(first);
+      northFirstRuns![i * 2 + 1] = Number(last);
+    });
+  }
+  // Binary search for the last run starting at or before `code`.
+  let lo = 0;
+  let hi = northFirstRuns.length / 2 - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (northFirstRuns[mid * 2] <= code) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  return hi >= 0 && code <= northFirstRuns[hi * 2 + 1];
+}
 
 /**
  * Resolve an EPSG code from the bundled tables, or null when the tables do not
@@ -95,7 +129,10 @@ export function resolveEpsgProjection(code: number): Promise<EpsgProjection | nu
         : 1;
     return {
       definition,
-      northFirst: /\+axis=ne/.test(raw),
+      // geotiff-geokeys-to-proj4 stopped writing `+axis=ne` in 2026.12.12,
+      // so the order comes from the generated table; the flag still counts if
+      // the tables carry it again.
+      northFirst: isEpsgNorthFirst(code) || /\+axis=ne/.test(raw),
       geographic: /\+proj=longlat\b/.test(raw),
       conversionFactors: { x: xFactor, y: yFactor },
       proj4,

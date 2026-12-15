@@ -931,6 +931,19 @@ wrong rasters; nothing errors. `tests/upstream-contracts.test.ts` checks the
 installed `cog-tiler.js` for the constant. When it fails, update the copy and
 re-check that a raster just over the new ceiling still stays blank zoomed out.
 
+### EPSG axis order (`packages/map/src/epsg-north-first.ts`)
+
+`resolveEpsgProjection` reports `northFirst` (latitude or northing first) for
+WMS 1.3.0 bounding boxes and GML URN positions. `geotiff-geokeys-to-proj4`
+carried that as `+axis=ne` until 2026.12.12 dropped it (#4099), so the order now
+comes from a generated list of north-first EPSG codes.
+`scripts/gen-epsg-north-first.mjs` builds it from PROJ's database through the
+pinned `terrio-crs` package: the first axis of each CRS's PROJJSON (a compound
+CRS's horizontal part), with latitude first for the dynamic geographic CRSs
+PROJJSON refuses. Regenerate it when you bump `terrio-crs`, and
+`tests/epsg-north-first.test.ts` runs `--check` so a stale list fails there.
+A `+axis=ne` in the tables still counts, if upstream restores it.
+
 ### Datum shifts (`geotiff-geokeys-to-proj4`, `cog-tiler-wasm`, `maplibre-gl-raster`)
 
 The EPSG tables in `geotiff-geokeys-to-proj4` leave the datum shift
@@ -962,8 +975,7 @@ shift: it uses Czechia's EPSG:5239, which is within 3 m of Slovakia's EPSG:4836
 at the Slovak points checked (Bratislava, Zilina, Kosice, Humenne; the test
 asserts Kosice).
 
-One definition is replaced whole, not only shifted: EPSG:31300 (Belge Lambert
-72) uses Lambert Conic Conformal (2SP Belgium), which proj4 lacks and the tables
+One definition is replaced whole, not only shifted: EPSG:31300 (Belge Lambert 72) uses Lambert Conic Conformal (2SP Belgium), which proj4 lacks and the tables
 give as a plain LCC 2SP, about 745 m off. `REPLACED` in `datum-shift.ts` gives it
 the parameters of EPSG:31370, the same grid as a plain LCC 2SP. PROJ has the same
 gap (it uses the plain LCC 2SP formulas for that method), so check it against the
@@ -1185,14 +1197,14 @@ the old one. The packaged app then hits a CSP block that `tauri dev` never
 shows, because `tauri dev` does not apply the CSP. `tests/tauri-csp.test.ts`
 re-derives every path from its owner and fails when they disagree:
 
-| `script-src` path | Owner (bump this, then update the CSP) | Loaded by |
-| --- | --- | --- |
-| `pyodide/v<ver>/full/` | `PYODIDE_VERSION` in `pyodide-config.ts` | Pyodide's `import()` of `pyodide.asm.js` (Python Console) |
-| `npm/@electric-sql/pglite@<ver>/`, `npm/@electric-sql/pglite-postgis@<ver>/` | lockfile | `pglite-loader.cdn.ts` (SQL Workspace → PostGIS) |
-| `npm/onnxruntime-web@<ver>/dist/` | `ORT_VERSION` in `packages/processing/src/ort.ts` | onnxruntime's `import()` of its wasm glue (object detection, SAM) |
-| `npm/@duckdb/duckdb-wasm@<ver>/dist/` | lockfile (`apps/geolibre-desktop`) | `maplibre-gl-components`' DuckDB converter: a blob worker that calls `importScripts()` on the worker URL from `getJsDelivrBundles()` |
-| `npm/@duckdb/duckdb-wasm@1.31.0/`, `npm/sql.js@1.13.0/dist/`, `npm/geojson-vt@4.0.2/`, `npm/vt-pbf@3.1.3/` | URLs hard-coded in `maplibre-gl-vector` | Add Data → Vector Layer (DuckDB, the GeoPackage patch, the MVT fallback) |
-| `npm/apache-arrow@…`, `npm/tslib@…`, `npm/flatbuffers@…`, `npm/pbf@…`, `npm/ieee754@…`, `npm/@mapbox/point-geometry@…`, `npm/@mapbox/vector-tile@…` | jsDelivr's `/+esm` builds of the `maplibre-gl-vector` URLs above | the `import` statements inside those bundles |
+| `script-src` path                                                                                                                                   | Owner (bump this, then update the CSP)                           | Loaded by                                                                                                                            |
+| --------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `pyodide/v<ver>/full/`                                                                                                                              | `PYODIDE_VERSION` in `pyodide-config.ts`                         | Pyodide's `import()` of `pyodide.asm.js` (Python Console)                                                                            |
+| `npm/@electric-sql/pglite@<ver>/`, `npm/@electric-sql/pglite-postgis@<ver>/`                                                                        | lockfile                                                         | `pglite-loader.cdn.ts` (SQL Workspace → PostGIS)                                                                                     |
+| `npm/onnxruntime-web@<ver>/dist/`                                                                                                                   | `ORT_VERSION` in `packages/processing/src/ort.ts`                | onnxruntime's `import()` of its wasm glue (object detection, SAM)                                                                    |
+| `npm/@duckdb/duckdb-wasm@<ver>/dist/`                                                                                                               | lockfile (`apps/geolibre-desktop`)                               | `maplibre-gl-components`' DuckDB converter: a blob worker that calls `importScripts()` on the worker URL from `getJsDelivrBundles()` |
+| `npm/@duckdb/duckdb-wasm@1.31.0/`, `npm/sql.js@1.13.0/dist/`, `npm/geojson-vt@4.0.2/`, `npm/vt-pbf@3.1.3/`                                          | URLs hard-coded in `maplibre-gl-vector`                          | Add Data → Vector Layer (DuckDB, the GeoPackage patch, the MVT fallback)                                                             |
+| `npm/apache-arrow@…`, `npm/tslib@…`, `npm/flatbuffers@…`, `npm/pbf@…`, `npm/ieee754@…`, `npm/@mapbox/point-geometry@…`, `npm/@mapbox/vector-tile@…` | jsDelivr's `/+esm` builds of the `maplibre-gl-vector` URLs above | the `import` statements inside those bundles                                                                                         |
 
 Blob workers inherit the page's CSP, so `importScripts()` in one is checked
 against `script-src`. Workers started from the app's own files
@@ -1316,7 +1328,8 @@ and the document records that version. `--source <file>` reads another
 `crs.json`.
 
 - **Refresh it** by bumping `terrio-crs` in the root `package.json`, running
-  `npm install` and `node scripts/gen-crs-registry.mjs`, then committing the
+  `npm install`, `node scripts/gen-crs-registry.mjs` and
+  `node scripts/gen-epsg-north-first.mjs`, then committing the
   JSON. `--check` exits 1 when the committed JSON differs from a fresh build.
 - **What it keeps:** active (not deprecated) geographic 2D and projected
   systems of EPSG and ESRI. A system the package does not list is not in the
@@ -1445,11 +1458,11 @@ CI runs them so every build reports coverage. They are **gated on a floor**:
 `test:frontend:coverage` fails below 78% lines / 78% branches / 63% functions.
 The three Python suites are gated with pytest-cov:
 
-| Suite | Command | Floor | Where the floor lives | CI |
-| --- | --- | --- | --- | --- |
-| Sidecar (`backend/geolibre_server`) | `npm run test:backend:coverage` | 76% | `--cov-fail-under` in the root `package.json` | `ci.yml` "Backend tests" (`ci:backend`) |
-| Projects and identity server (`backend/geolibre_server_api`) | `npm run test:server-api:coverage` | 87% | `--cov-fail-under` in the root `package.json` | `ci.yml` "Backend tests" (`ci:backend`) |
-| Python package (`python/`) | `npm run test:python:coverage` | 88% | `fail_under` in `python/pyproject.toml` | `publish-python.yml` "Test Python package" |
+| Suite                                                        | Command                            | Floor | Where the floor lives                         | CI                                         |
+| ------------------------------------------------------------ | ---------------------------------- | ----- | --------------------------------------------- | ------------------------------------------ |
+| Sidecar (`backend/geolibre_server`)                          | `npm run test:backend:coverage`    | 76%   | `--cov-fail-under` in the root `package.json` | `ci.yml` "Backend tests" (`ci:backend`)    |
+| Projects and identity server (`backend/geolibre_server_api`) | `npm run test:server-api:coverage` | 87%   | `--cov-fail-under` in the root `package.json` | `ci.yml` "Backend tests" (`ci:backend`)    |
+| Python package (`python/`)                                   | `npm run test:python:coverage`     | 88%   | `fail_under` in `python/pyproject.toml`       | `publish-python.yml` "Test Python package" |
 
 The Python package's floor sits in its own `pyproject.toml` rather than in
 `package.json` because `publish-python.yml` only runs for changes under
@@ -1568,10 +1581,10 @@ A local comparison on 2026-11-24 used the original ESLint configuration and
 the new complete command sequentially on the same source snapshot (Linux,
 16 available CPUs, Node 26.10.0, one run each):
 
-| Lint command | Wall time | Largest child peak RSS |
-| --- | ---: | ---: |
-| Original type-aware ESLint | 95.79 s | 9.58 GiB |
-| Syntax ESLint + typed Oxlint | 52.28 s | 2.12 GiB |
+| Lint command                 | Wall time | Largest child peak RSS |
+| ---------------------------- | --------: | ---------------------: |
+| Original type-aware ESLint   |   95.79 s |               9.58 GiB |
+| Syntax ESLint + typed Oxlint |   52.28 s |               2.12 GiB |
 
 All 114 diagnostic locations and rules matched. The baseline used a 16 GiB
 Node heap limit; the new command used the default heap. RSS was measured with
@@ -1661,10 +1674,10 @@ output.
 in `apps/geolibre-desktop/boot-budget.json`, or when it contains Cesium. The
 check is `bootBundleBudgetPlugin` in `apps/geolibre-desktop/vite-chunking.ts`.
 
-| Budget      | Limit                     | Measured when set |
-| ----------- | ------------------------- | ----------------- |
-| `rawBytes`  | 3 MiB, minified           | ~2.2 MB           |
-| `gzipBytes` | 900 KiB, gzip level 9     | ~680 kB           |
+| Budget      | Limit                 | Measured when set |
+| ----------- | --------------------- | ----------------- |
+| `rawBytes`  | 3 MiB, minified       | ~2.2 MB           |
+| `gzipBytes` | 900 KiB, gzip level 9 | ~680 kB           |
 
 Gzip is the closer proxy for what a browser downloads; raw is what it parses.
 Most regressions trip both, because they come from a chunk-grouping change
