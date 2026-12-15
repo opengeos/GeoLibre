@@ -1054,8 +1054,9 @@ interface ZarrDimensionCache {
  * leaves it empty. Once the layer has loaded with nothing cached, the values
  * are read from the store the renderer opened (its private `zarrStore.store`,
  * or the layer's own when that is missing), as the globe renderers do.
- * `tests/zarr-time-axis.test.ts` checks the installed package still has
- * `regionRenderer`, so a move shows up in CI rather than as a missing binding.
+ * `tests/zarr-time-axis.test.ts` checks the installed package still has one of
+ * the two fields (0.12.1, pinned today, has both), so a move of both shows up
+ * in CI rather than as a missing binding.
  *
  * @param layerId - A live Zarr layer id.
  * @returns The coordinate values, or null when the layer went away or loaded none.
