@@ -33,7 +33,7 @@ before you invest time in a pull request.
 
 ## Prerequisites
 
-- **Node.js** 22 or newer (`.nvmrc` pins the major version, so `nvm use`
+- **Node.js** 22.19 or newer (`.nvmrc` pins the major version, so `nvm use`
   picks it up)
 - **Rust** toolchain ([rustup](https://rustup.rs/)) for Tauri desktop builds
   (`rust-toolchain.toml` selects the stable channel CI uses)

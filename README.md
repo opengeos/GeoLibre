@@ -60,7 +60,7 @@ It is built for researchers and students who need to inspect and analyze geospat
 | Android and iOS | Google Play and the App Store (links above). |
 | Python and Jupyter | `pip install geolibre` or `conda install -c conda-forge geolibre`; optional extras such as `geolibre[all]` are described in the [Python guide](https://geolibre.app/python/). |
 | R | See the [R package](https://r.geolibre.app/) website. |
-| From source | `git clone https://github.com/opengeos/GeoLibre.git && cd GeoLibre && npm install && npm run dev` (Node.js 22+; the desktop build also needs Rust). See [Run from source](https://geolibre.app/getting-started/#run-from-source). |
+| From source | `git clone https://github.com/opengeos/GeoLibre.git && cd GeoLibre && npm install && npm run dev` (Node.js 22.19+; the desktop build also needs Rust). See [Run from source](https://geolibre.app/getting-started/#run-from-source). |
 | Docker / self-hosting | See [Run with Docker](https://geolibre.app/getting-started/#run-with-docker) and [Self-hosting](https://geolibre.app/self-hosting/). |
 
 JavaScript dependencies are pinned in `package-lock.json` and installed by `npm install`; Python dependencies are declared in `python/pyproject.toml` and `backend/geolibre_server/pyproject.toml`.
