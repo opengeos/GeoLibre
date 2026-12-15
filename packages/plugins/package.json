@@ -106,7 +106,7 @@
     "./component-helpers": "./src/component-helpers.ts"
   },
   "dependencies": {
-    "@carbonplan/zarr-layer": "0.13.0",
+    "@carbonplan/zarr-layer": "0.12.1",
     "@deck.gl/aggregation-layers": "^9.4.2",
     "@deck.gl/core": "^9.4.2",
     "@deck.gl/geo-layers": "^9.4.2",
@@ -142,7 +142,7 @@
     "dggal": "^0.0.7",
     "fflate": "^0.8.4",
     "geotiff": "^3.0.5",
-    "geotiff-geokeys-to-proj4": "^2026.12.12",
+    "geotiff-geokeys-to-proj4": "^2026.11.15",
     "h3-js": "^4.5.0",
     "h5wasm": "^0.11.1",
     "hyparquet": "^1.35.1",
