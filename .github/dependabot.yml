@@ -44,9 +44,8 @@ updates:
           - "maplibre-gl"
           - "@maplibre/maplibre-gl-style-spec"
           - "mapbox-gl"
-          # Held until GeoLibre adapts: 2026.12.12 drops +axis=ne (#4099),
-          # zarr-layer 0.13 moves dimensionValues (#4100).
-          - "geotiff-geokeys-to-proj4"
+          # Held until GeoLibre adapts: zarr-layer 0.13 reads a bare number in a
+          # selector as a coordinate value, not an index (docs/maintenance.md).
           - "@carbonplan/zarr-layer"
 
   # Python — the FastAPI sidecar.

@@ -1,18 +1,23 @@
 #!/usr/bin/env node
 // Generates packages/map/src/epsg-north-first.ts, the list of EPSG codes whose
-// first axis points north (latitude or northing first), which epsg-proj4.ts
-// reports as `northFirst`. WMS 1.3.0 bounding boxes and GML URN positions are
-// written in that order.
+// first axis is a northing or a latitude, which epsg-proj4.ts reports as
+// `northFirst`. WMS 1.3.0 bounding boxes and GML URN positions are written in
+// that order.
 //
 // geotiff-geokeys-to-proj4 used to carry this as `+axis=ne` in its proj4
 // strings and dropped it in 2026.12.12 (GeoTIFF rasters are always east/north),
 // so the order now comes from PROJ's database through the `terrio-crs` npm
-// package (pinned in the root package.json, as for gen-crs-registry.mjs): the
-// first axis direction of each CRS's PROJJSON, or of a compound CRS's
-// horizontal part. PROJJSON is not available for dynamic CRSs (WGS 72, the
-// ITRF realizations...); geographic ones of those take EPSG's geographic order,
-// latitude first. EPSG's explicitly east-first geographic CRSs ("(lon-lat)")
-// all have PROJJSON.
+// package (pinned in the root package.json, as for gen-crs-registry.mjs). It
+// reads each CRS's WKT, which keeps EPSG's axis order: PROJJSON is not used,
+// because its writer puts some polar systems east first (UPS North is
+// "(N,E)" in EPSG) and has no output for dynamic CRSs (WGS 72, ITRF...).
+//
+// The first axis of the CRS itself (a compound CRS's horizontal part, never a
+// projected CRS's base geographic CRS) decides. Its name says which it is
+// (Northing, Latitude; UPS North's northing points south), and a generic name
+// such as "X" falls back to its direction. A CRS whose WKT has no axes takes
+// EPSG's default for its kind, latitude first for a geographic CRS; the script
+// prints how many did, so a terrio-crs bump that changes that is visible.
 //
 // Usage:
 //   node scripts/gen-epsg-north-first.mjs           write the module
@@ -30,24 +35,51 @@ const DEFAULT_PACKAGE_DIR = path.join(root, "node_modules/terrio-crs");
 /** `crs.json` kinds whose axis order can matter for a 2D position. */
 const KINDS = new Set(["geographic_2d", "geographic_3d", "projected", "compound"]);
 const GEOGRAPHIC = new Set(["geographic_2d", "geographic_3d"]);
+const COMPOUND_KEYWORDS = new Set(["COMPD_CS", "COMPOUNDCRS"]);
 
 /**
- * Whether a CRS's first axis points north.
+ * Parse WKT (1 or 2) into a tree of `{ keyword, values, children }` nodes,
+ * where `values` holds the quoted strings and bare words in order.
  *
- * @param {string} kind - The `crs.json` kind.
- * @param {(() => string)} projjson - Returns the CRS's PROJJSON text; may throw.
- * @returns {boolean} True when the first axis is north.
+ * @param {string} wkt - The WKT text.
+ * @returns {{keyword: string, values: string[], children: object[]} | null} The root node.
  */
-export function isNorthFirst(kind, projjson) {
-  let doc;
-  try {
-    doc = JSON.parse(projjson());
-  } catch {
-    return GEOGRAPHIC.has(kind);
+export function parseWkt(wkt) {
+  const re = /\s*(?:"((?:[^"]|"")*)"|([A-Za-z_][\w.+-]*)\s*([[(])|([\])])|(,)|([^,\])[("]+))/y;
+  const stack = [{ keyword: "", values: [], children: [] }];
+  re.lastIndex = 0;
+  while (re.lastIndex < wkt.length) {
+    const m = re.exec(wkt);
+    if (!m) return null;
+    const top = stack.at(-1);
+    if (m[1] !== undefined) top.values.push(m[1].replaceAll('""', '"'));
+    else if (m[2] !== undefined) {
+      const node = { keyword: m[2].toUpperCase(), values: [], children: [] };
+      top.children.push(node);
+      stack.push(node);
+    } else if (m[4] !== undefined) {
+      if (stack.length === 1) return null;
+      stack.pop();
+    } else if (m[6] !== undefined && m[6].trim()) top.values.push(m[6].trim());
   }
-  const axes = doc?.coordinate_system?.axis ?? doc?.components?.[0]?.coordinate_system?.axis;
-  if (!Array.isArray(axes) || axes.length === 0) return GEOGRAPHIC.has(kind);
-  return axes[0]?.direction === "north";
+  return stack[0].children[0] ?? null;
+}
+
+/**
+ * Whether a CRS's first axis is a northing or a latitude.
+ *
+ * @param {string | undefined} wkt - The CRS's WKT, in EPSG's axis order.
+ * @returns {boolean | null} The answer, or null when the WKT names no axis.
+ */
+export function northFirstFromWkt(wkt) {
+  let crs = wkt ? parseWkt(wkt) : null;
+  if (crs && COMPOUND_KEYWORDS.has(crs.keyword)) crs = crs.children[0] ?? null;
+  const axis = crs?.children.find((node) => node.keyword === "AXIS");
+  if (!axis) return null;
+  const [name = "", direction = ""] = axis.values;
+  if (/northing|latitude|\((?:N|Lat)\)/i.test(name)) return true;
+  if (/easting|longitude|westing|southing|\((?:E|Lon|Long|W|S)\)/i.test(name)) return false;
+  return direction.toLowerCase() === "north";
 }
 
 /**
@@ -70,40 +102,52 @@ export function encodeRuns(codes) {
  * Build the module source.
  *
  * @param {{authority: string, code: number, kind: string}[]} catalog - `crs.json` rows.
- * @param {(crs: string) => string} crsToProjjson - The terrio-crs function.
+ * @param {(crs: string) => string | undefined} wktFor - The CRS's WKT; may throw.
  * @param {{version?: string, epsg?: string}} info - Versions recorded in the header.
- * @returns {string} The TypeScript module.
+ * @returns {{source: string, defaulted: number[]}} The TypeScript module, and
+ *   the codes whose WKT named no axis.
  */
-export function buildModule(catalog, crsToProjjson, info = {}) {
-  const codes = [
-    ...new Set(
-      catalog
-        .filter((row) => row.authority === "EPSG" && KINDS.has(row.kind))
-        .filter((row) => isNorthFirst(row.kind, () => crsToProjjson(`EPSG:${row.code}`)))
-        .map((row) => row.code),
-    ),
-  ].sort((a, b) => a - b);
-  return `// Generated by scripts/gen-epsg-north-first.mjs from terrio-crs ${info.version ?? "?"} (EPSG ${info.epsg ?? "?"}). Do not edit.
+export function buildModule(catalog, wktFor, info = {}) {
+  const north = new Set();
+  const defaulted = [];
+  for (const row of catalog) {
+    if (row.authority !== "EPSG" || !KINDS.has(row.kind)) continue;
+    let wkt;
+    try {
+      wkt = wktFor(`EPSG:${row.code}`);
+    } catch {
+      wkt = undefined;
+    }
+    let first = northFirstFromWkt(wkt);
+    if (first === null) {
+      defaulted.push(row.code);
+      first = GEOGRAPHIC.has(row.kind);
+    }
+    if (first) north.add(row.code);
+  }
+  const codes = [...north].sort((a, b) => a - b);
+  const source = `// Generated by scripts/gen-epsg-north-first.mjs from terrio-crs ${info.version ?? "?"} (EPSG ${info.epsg ?? "?"}). Do not edit.
 
 /**
- * EPSG codes whose first axis points north, as comma-separated \`code\` or
- * \`first-last\` runs in ascending order (${codes.length} codes).
+ * EPSG codes whose first axis is a northing or a latitude, as comma-separated
+ * \`code\` or \`first-last\` runs in ascending order (${codes.length} codes).
  */
 export const NORTH_FIRST_EPSG_RUNS =
   "${encodeRuns(codes)}";
 `;
+  return { source, defaulted };
 }
 
 async function main() {
   const args = process.argv.slice(2);
   const check = args.includes("--check");
   const at = args.indexOf("--package");
-  const PACKAGE_DIR = at >= 0 ? path.resolve(args[at + 1]) : DEFAULT_PACKAGE_DIR;
-  const pkg = JSON.parse(await readFile(path.join(PACKAGE_DIR, "package.json"), "utf8"));
-  const terrio = await import(pathToFileURL(path.join(PACKAGE_DIR, "terrio_crs.js")).href);
-  terrio.initSync({ module: await readFile(path.join(PACKAGE_DIR, "terrio_crs_bg.wasm")) });
-  const catalog = JSON.parse(await readFile(path.join(PACKAGE_DIR, "crs.json"), "utf8"));
-  const source = buildModule(catalog, terrio.crsToProjjson, {
+  const packageDir = at >= 0 ? path.resolve(args[at + 1]) : DEFAULT_PACKAGE_DIR;
+  const pkg = JSON.parse(await readFile(path.join(packageDir, "package.json"), "utf8"));
+  const terrio = await import(pathToFileURL(path.join(packageDir, "terrio_crs.js")).href);
+  terrio.initSync({ module: await readFile(path.join(packageDir, "terrio_crs_bg.wasm")) });
+  const catalog = JSON.parse(await readFile(path.join(packageDir, "crs.json"), "utf8"));
+  const { source, defaulted } = buildModule(catalog, (crs) => terrio.describeCrs(crs)?.wkt, {
     version: pkg.version,
     epsg: terrio.epsgVersion(),
   });
@@ -119,6 +163,11 @@ async function main() {
   }
   await writeFile(OUTPUT, source);
   console.log(`Wrote ${path.relative(root, OUTPUT)}`);
+  console.log(
+    defaulted.length
+      ? `${defaulted.length} codes have no axes in their WKT and took their kind's default: ${defaulted.join(", ")}`
+      : "Every code's order came from its WKT.",
+  );
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

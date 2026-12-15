@@ -48,8 +48,8 @@ const crsCache = new Map<string, Promise<ResolvedCrs | null>>();
 let northFirstRuns: Int32Array | null = null;
 
 /**
- * Whether an EPSG CRS lists its north axis first (latitude or northing), per
- * PROJ's database. Unknown codes read as east-first.
+ * Whether an EPSG CRS lists a northing or a latitude first, per PROJ's
+ * database in EPSG's axis order. Unknown codes read as east-first.
  *
  * @param code - The numeric EPSG code, e.g. 2180.
  * @returns True for a north-first CRS.
@@ -73,6 +73,20 @@ export function isEpsgNorthFirst(code: number): boolean {
     else hi = mid - 1;
   }
   return hi >= 0 && code <= northFirstRuns[hi * 2 + 1];
+}
+
+/**
+ * Whether an EPSG CRS is north-first, given the proj4 string the tables built
+ * for it. geotiff-geokeys-to-proj4 stopped writing `+axis=ne` in 2026.12.12,
+ * so the generated table decides; the flag still counts if the tables carry it
+ * again.
+ *
+ * @param code - The numeric EPSG code.
+ * @param proj4Definition - The tables' proj4 string for it.
+ * @returns True for a north-first CRS.
+ */
+export function isNorthFirstDefinition(code: number, proj4Definition: string): boolean {
+  return isEpsgNorthFirst(code) || /\+axis=ne/.test(proj4Definition);
 }
 
 /**
@@ -129,10 +143,7 @@ export function resolveEpsgProjection(code: number): Promise<EpsgProjection | nu
         : 1;
     return {
       definition,
-      // geotiff-geokeys-to-proj4 stopped writing `+axis=ne` in 2026.12.12,
-      // so the order comes from the generated table; the flag still counts if
-      // the tables carry it again.
-      northFirst: isEpsgNorthFirst(code) || /\+axis=ne/.test(raw),
+      northFirst: isNorthFirstDefinition(code, raw),
       geographic: /\+proj=longlat\b/.test(raw),
       conversionFactors: { x: xFactor, y: yFactor },
       proj4,
