@@ -350,8 +350,12 @@ describe("the @carbonplan/zarr-layer coordinate mirror", () => {
       clim: [0, 1],
     });
     assert.ok(
-      "dimensionValues" in layer || "regionRenderer" in layer,
-      "@carbonplan/zarr-layer moved its coordinate cache; update readZarrDimensionValues",
+      "dimensionValues" in layer,
+      "@carbonplan/zarr-layer moved its dimensionValues cache; update readZarrDimensionValues",
+    );
+    assert.ok(
+      "regionRenderer" in layer,
+      "@carbonplan/zarr-layer moved its regionRenderer cache; update readZarrDimensionValues",
     );
   });
 });

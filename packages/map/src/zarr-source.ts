@@ -97,7 +97,7 @@ export async function readNativeZarrDimensions(
   const source = layer.source;
   const headers = zarrRequestHeaders(layer);
   const referenceStore = openedStore ?? (await resolveZarrStore(layer));
-  if (!referenceStore) assertSecureRequestHeaders(String(source.url), headers);
+  assertSecureRequestHeaders(String(source.url), headers);
   const store =
     referenceStore ??
     new zarr.FetchStore(String(source.url), {

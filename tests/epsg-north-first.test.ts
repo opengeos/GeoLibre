@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { describe, it } from "node:test";
 import {
   isEpsgNorthFirst,
@@ -66,7 +67,7 @@ describe("gen-epsg-north-first", () => {
   });
 
   it("parses WKT 1 and 2 into nested nodes", () => {
-    const tree = parseWkt('PROJCS["A ""quoted"" name",GEOGCS["B"],AXIS["Northing",NORTH]]');
+    const tree = parseWkt('PROJCS["A ""quoted"" name",GEOGCS["B"],AXIS["Northing",NORTH]] \n');
     assert.equal(tree?.keyword, "PROJCS");
     assert.deepEqual(tree?.values, ['A "quoted" name']);
     assert.deepEqual(
@@ -111,18 +112,20 @@ describe("gen-epsg-north-first", () => {
     assert.equal(northFirstFromWkt(undefined), null);
   });
 
-  it("keeps only EPSG rows of the kinds that carry a horizontal order, and lists defaults", () => {
+  it("normalizes EPSG codes and lists defaults and skipped kinds", () => {
     const wkt: Record<string, string> = {
       "EPSG:4326": 'GEOGCS["a",AXIS["Latitude",NORTH]]',
       "EPSG:4327": 'GEOGCRS["b",AXIS["geodetic latitude (Lat)",north]]',
       "EPSG:3857": 'PROJCS["c",AXIS["Easting",EAST]]',
       "EPSG:5773": 'VERT_CS["d",AXIS["Up",UP]]',
     };
-    const { source, defaulted, errors } = buildModule(
+    const { source, defaulted, errors, skipped } = buildModule(
       [
-        { authority: "EPSG", code: 4326, kind: "geographic_2d" },
-        { authority: "EPSG", code: 4327, kind: "geographic_3d" },
+        { authority: "EPSG", code: "4326", kind: "geographic_2d" },
+        { authority: "EPSG", code: "4327", kind: "geographic_3d" },
         { authority: "EPSG", code: 5773, kind: "vertical" },
+        { authority: "EPSG", code: 5703, kind: "vertical" },
+        { authority: "EPSG", code: 4978, kind: "geocentric" },
         { authority: "ESRI", code: 104000, kind: "geographic_2d" },
         { authority: "EPSG", code: 3857, kind: "projected" },
         // No WKT: a geographic CRS defaults to latitude first, a projected one does not.
@@ -139,11 +142,28 @@ describe("gen-epsg-north-first", () => {
     assert.match(source, /\(3 codes\)/);
     assert.deepEqual(defaulted, [4328, 9999]);
     assert.deepEqual([...errors.keys()], [4328, 9999]);
+    assert.deepEqual(
+      [...skipped],
+      [
+        ["vertical", 2],
+        ["geocentric", 1],
+      ],
+    );
+  });
+
+  it("rejects EPSG rows whose code is not a positive integer", () => {
+    for (const code of ["abc", "", 0]) {
+      assert.throws(
+        () => buildModule([{ authority: "EPSG", code, kind: "geographic_2d" }], () => undefined),
+        /invalid code/,
+      );
+    }
   });
 
   it("matches the committed module", () => {
-    execFileSync(process.execPath, ["scripts/gen-epsg-north-first.mjs", "--check"], {
-      stdio: "pipe",
+    const script = fileURLToPath(new URL("../scripts/gen-epsg-north-first.mjs", import.meta.url));
+    execFileSync(process.execPath, [script, "--check"], {
+      stdio: ["ignore", "pipe", "inherit"],
     });
   });
 });
