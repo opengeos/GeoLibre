@@ -134,7 +134,7 @@ This section is for contributors and developers who want to clone GeoLibre and r
 
 ### Prerequisites
 
-- Node.js 22 or newer
+- Node.js 22.19 or newer
 - Rust toolchain for desktop builds
 - Linux desktop build dependencies from the Tauri v2 prerequisites
 
