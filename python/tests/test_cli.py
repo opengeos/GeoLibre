@@ -1813,6 +1813,21 @@ class TestGeometryCollectionCentroid:
         else:
             assert actual == pytest.approx(expected)
 
+    def test_geometry_collection_centroid_skips_malformed_siblings(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setitem(sys.modules, "shapely", None)
+        monkeypatch.setitem(sys.modules, "shapely.geometry", None)
+        geom = {
+            "type": "GeometryCollection",
+            "geometries": [
+                {"type": "Point", "coordinates": [[100, 100]]},
+                {"type": "LineString", "coordinates": [[True, 0], [True, 0]]},
+                _point(4, 4),
+            ],
+        }
+        assert _feature_centroid({"geometry": geom}) == pytest.approx((4.0, 4.0))
+
     def test_geometry_collection_centroid_nesting_invariant(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -1870,6 +1885,11 @@ class TestGeometryCollectionCentroid:
             [{"type": "Point", "coordinates": [math.nan, 0]}],
             [{"type": "LineString", "coordinates": [[-1e308, 0], [1e308, 0]]}],
             [{"type": "Polygon", "coordinates": [[["bad", 0], [1, 0], [0, 1]]]}],
+            [{"type": "Point", "coordinates": [[4, 4]]}],
+            [{"type": "Point", "coordinates": [True, 0]}],
+            [{"type": "LineString", "coordinates": [[True, 0], [True, 0]]}],
+            [{"type": "Polygon", "coordinates": [[[0, 0], [True, 0], [1, 1], [0, 0]]]}],
+            [{"type": "MultiLineString", "coordinates": [[[True, 0], [2, 0]]]}],
         ],
     )
     def test_geometry_collection_centroid_ignores_malformed_members(

@@ -151,8 +151,38 @@ def _polygon_area_centroid(rings: list[Any]) -> tuple[float, float, float] | Non
     return (0.0, cx, cy)
 
 
+def _is_position(value: Any) -> bool:
+    """Return whether ``value`` is a flat GeoJSON position with numeric x and y.
+
+    Args:
+        value: A candidate GeoJSON position.
+
+    Returns:
+        True when ``value`` is a list whose first two items are real numbers
+        (booleans excluded), otherwise False.
+    """
+    return (
+        isinstance(value, list)
+        and len(value) >= 2
+        and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in value[:2])
+    )
+
+
 def _collection_centroid(geom: dict[str, Any]) -> tuple[float, float] | None:
-    """Compute a GeometryCollection centroid using GEOS accumulation order."""
+    """Compute a GeometryCollection centroid using GEOS accumulation order.
+
+    Members of the highest dimension present win, as in GEOS. Malformed
+    members (nested Point positions, boolean or non-numeric ordinates) are
+    skipped. Collections nested more than 32 levels deep are not followed
+    past that depth, and a contribution that would overflow the running sums
+    is skipped.
+
+    Args:
+        geom: A GeoJSON GeometryCollection mapping.
+
+    Returns:
+        The ``(x, y)`` centroid, or None when no member is usable.
+    """
     sums = [[0.0, 0.0, 0.0] for _ in range(3)]
 
     def accumulate(dimension: int, result: tuple[float, float, float] | None) -> None:
@@ -160,9 +190,13 @@ def _collection_centroid(geom: dict[str, Any]) -> tuple[float, float] | None:
             return
         weight, x, y = result
         if weight > 0.0:
-            sums[dimension][0] += weight
-            sums[dimension][1] += weight * x
-            sums[dimension][2] += weight * y
+            updated = [
+                sums[dimension][0] + weight,
+                sums[dimension][1] + weight * x,
+                sums[dimension][2] + weight * y,
+            ]
+            if all(math.isfinite(v) for v in updated):
+                sums[dimension] = updated
         elif dimension == 1:
             accumulate(0, (1.0, x, y))
 
@@ -173,19 +207,31 @@ def _collection_centroid(geom: dict[str, Any]) -> tuple[float, float] | None:
             gtype = member.get("type")
             coords = member.get("coordinates")
             if gtype == "Point":
-                pts: list[tuple[float, float]] = []
-                flatten_positions(coords, pts)
-                if len(pts) == 1:
-                    accumulate(0, (1.0, pts[0][0], pts[0][1]))
+                if _is_position(coords):
+                    pts: list[tuple[float, float]] = []
+                    flatten_positions(coords, pts)
+                    if len(pts) == 1:
+                        accumulate(0, (1.0, pts[0][0], pts[0][1]))
             elif gtype in {"MultiPoint", "MultiLineString", "MultiPolygon"} and isinstance(
                 coords, list
             ):
                 child_type = gtype.removeprefix("Multi")
                 for child in coords:
                     add({"type": child_type, "coordinates": child}, depth)
-            elif gtype == "LineString" and isinstance(coords, list):
+            elif (
+                gtype == "LineString"
+                and isinstance(coords, list)
+                and all(_is_position(c) for c in coords)
+            ):
                 accumulate(1, _line_centroid(coords))
-            elif gtype == "Polygon" and isinstance(coords, list) and coords:
+            elif (
+                gtype == "Polygon"
+                and isinstance(coords, list)
+                and coords
+                and all(
+                    isinstance(ring, list) and all(_is_position(c) for c in ring) for ring in coords
+                )
+            ):
                 area = _polygon_area_centroid(coords)
                 rings = [_line_centroid(ring) for ring in coords if isinstance(ring, list)]
                 if area is not None and area[0] > 0.0:
