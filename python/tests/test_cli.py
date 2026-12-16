@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 import struct
 import sys
@@ -847,6 +848,50 @@ def _require_kml_driver(modes: str = "rw") -> None:
 
 
 class TestCliConvert:
+    def test_convert_rejects_symlink_to_input_as_output(self, tmp_path: Path) -> None:
+        geojson_in = tmp_path / "points.geojson"
+        geojson_in.write_text(
+            json.dumps({"type": "FeatureCollection", "features": []}), encoding="utf-8"
+        )
+        output_alias = tmp_path / "points.ndjson"
+        output_alias.symlink_to(geojson_in)
+        original = geojson_in.read_bytes()
+
+        with pytest.raises(
+            ValueError,
+            match=re.escape(f"Refusing to overwrite input dataset in place: {geojson_in}"),
+        ):
+            convert_dataset(geojson_in, output_alias)
+
+        assert geojson_in.read_bytes() == original
+        assert output_alias.is_symlink()
+
+    def test_convert_cli_rejects_hardlink_to_input_as_output(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        geojson_in = tmp_path / "points.geojson"
+        geojson_in.write_text(
+            json.dumps({"type": "FeatureCollection", "features": []}), encoding="utf-8"
+        )
+        output_alias = tmp_path / "points.ndjson"
+        os.link(geojson_in, output_alias)
+        original = geojson_in.read_bytes()
+
+        assert main(["convert", str(geojson_in), str(output_alias)]) == 2
+        assert capsys.readouterr().err == (
+            f"Error: Refusing to overwrite input dataset in place: {geojson_in}\n"
+        )
+        assert geojson_in.read_bytes() == original
+        assert output_alias.read_bytes() == original
+
+    def test_convert_missing_in_place_input_still_reports_missing_file(
+        self, tmp_path: Path
+    ) -> None:
+        missing = tmp_path / "missing.geojson"
+
+        with pytest.raises(FileNotFoundError):
+            convert_dataset(missing, missing)
+
     def test_convert_detects_kml_but_rejects_kmz(self) -> None:
         assert _detect_format(Path("points.kml")) == "kml"
         assert _detect_format(Path("POINTS.KML")) == "kml"

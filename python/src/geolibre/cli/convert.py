@@ -479,6 +479,11 @@ def convert_dataset(
     """Convert a geospatial vector dataset between supported formats."""
     in_fmt = _detect_format(input_path)
     out_fmt = _detect_format(output_path)
+    if input_path.exists() and (
+        input_path.resolve() == output_path.resolve()
+        or (output_path.exists() and input_path.samefile(output_path))
+    ):
+        raise ValueError(f"Refusing to overwrite input dataset in place: {input_path}")
 
     fc = _read_feature_collection(
         input_path,
