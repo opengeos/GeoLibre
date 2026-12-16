@@ -85,8 +85,9 @@ def get_builtin_legend(name: str) -> _LegendPreset:
             Matching is case-insensitive and a small set of aliases is accepted.
 
     Returns:
-        A dict with ``"title"`` (str) and ``"items"`` (a list of
-        ``(label, color)`` pairs).
+        A fresh dict with ``"title"`` (str) and ``"items"`` (a list of
+        ``(label, color)`` pairs). Mutating it does not change the built-in
+        preset.
 
     Raises:
         ValueError: If no preset matches ``name``.
@@ -98,4 +99,4 @@ def get_builtin_legend(name: str) -> _LegendPreset:
         raise ValueError(
             f"Unknown built-in legend {name!r}. Available presets: {builtin_legend_names()}"
         )
-    return preset
+    return {"title": preset["title"], "items": list(preset["items"])}
