@@ -884,6 +884,21 @@ class TestCliConvert:
         assert geojson_in.read_bytes() == original
         assert output_alias.read_bytes() == original
 
+    def test_convert_cli_rejects_same_path_as_output(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        geojson_in = tmp_path / "points.geojson"
+        geojson_in.write_text(
+            json.dumps({"type": "FeatureCollection", "features": []}), encoding="utf-8"
+        )
+        original = geojson_in.read_bytes()
+
+        assert main(["convert", str(geojson_in), str(geojson_in)]) == 2
+        assert capsys.readouterr().err == (
+            f"Error: Refusing to overwrite input dataset in place: {geojson_in}\n"
+        )
+        assert geojson_in.read_bytes() == original
+
     def test_convert_missing_in_place_input_still_reports_missing_file(
         self, tmp_path: Path
     ) -> None:

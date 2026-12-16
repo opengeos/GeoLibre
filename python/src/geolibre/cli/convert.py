@@ -476,7 +476,12 @@ def convert_dataset(
     lat_field: str | None = None,
     layer_name: str | None = None,
 ) -> ConvertReport:
-    """Convert a geospatial vector dataset between supported formats."""
+    """Convert a geospatial vector dataset between supported formats.
+
+    Raises:
+        ValueError: If the output path is the input file itself, whether the
+            same path, a symlink to it, or a hardlink to it.
+    """
     in_fmt = _detect_format(input_path)
     out_fmt = _detect_format(output_path)
     if input_path.exists() and (
