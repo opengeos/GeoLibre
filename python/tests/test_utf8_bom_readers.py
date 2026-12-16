@@ -9,6 +9,7 @@ import pytest
 
 from geolibre.authoring import parse_project_bytes
 from geolibre.cli.diff import diff_projects
+from geolibre.cli.render import render_project
 from geolibre.cli.run import run_workflow
 from geolibre.cli.validate import validate_project
 from geolibre.project import fetch
@@ -109,3 +110,14 @@ def test_project_readers_accept_utf8_project(tmp_path: Path, utf8_encoding: str)
     report = validate_project(path)
     assert not any(issue.code == "invalid_json" for issue in report.errors)
     assert not diff_projects(path, path).has_structural_changes
+
+
+def test_render_accepts_bom_prefixed_project(tmp_path: Path) -> None:
+    project_path = tmp_path / "project.geolibre.json"
+    project_path.write_text(json.dumps(PROJECT), encoding="utf-8-sig")
+    output_path = tmp_path / "project.svg"
+
+    report = render_project(project_path, output_path, width=32, height=32)
+
+    assert report.format == "svg"
+    assert output_path.read_text(encoding="utf-8").startswith("<svg")

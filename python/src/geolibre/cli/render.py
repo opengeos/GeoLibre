@@ -980,7 +980,7 @@ def render_project(
     atlas_field: str | None = None,
 ) -> RenderReport:
     """Render a `.geolibre.json` project headlessly to PNG, SVG, GeoPDF, or Atlas."""
-    data = json.loads(project_path.read_text(encoding="utf-8"))
+    data = json.loads(project_path.read_text(encoding="utf-8-sig"))
     if not isinstance(data, dict) or not isinstance(data.get("layers"), list):
         raise ValueError("Project file must contain a JSON object with a layers list.")
 
