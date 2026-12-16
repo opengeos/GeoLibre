@@ -24,6 +24,7 @@ from geolibre.cli import (
 from geolibre.cli.convert import _detect_format, _parse_wkt_geometry
 from geolibre.cli.diff import compare_png_images, decode_png
 from geolibre.cli.render import _compute_layers_bbox, _project, encode_png
+from geolibre.cli.run import _feature_centroid
 
 
 def _sample_project(
@@ -1742,6 +1743,177 @@ class TestCliConvert:
 
         assert report.feature_count == 2
         assert json.loads(output.read_text(encoding="utf-8"))["features"] == features
+
+
+def _point(x: float, y: float) -> dict:
+    return {"type": "Point", "coordinates": [x, y]}
+
+
+def _line(*points: tuple[float, float]) -> dict:
+    return {"type": "LineString", "coordinates": [list(point) for point in points]}
+
+
+def _polygon(*points: tuple[float, float]) -> dict:
+    return {"type": "Polygon", "coordinates": [[list(point) for point in points]]}
+
+
+_COLLECTION_CASES = [
+    ([_point(0, 0), _point(2, 4)], (1.0, 2.0)),
+    (
+        [{"type": "MultiPoint", "coordinates": [[0, 0], [2, 4]]}],
+        (1.0, 2.0),
+    ),
+    ([_line((0, 0), (2, 0)), _line((0, 0), (0, 6))], (0.25, 2.25)),
+    (
+        [
+            {
+                "type": "MultiLineString",
+                "coordinates": [[[0, 0], [2, 0]], [[0, 0], [0, 6]]],
+            }
+        ],
+        (0.25, 2.25),
+    ),
+    (
+        [
+            {
+                "type": "MultiPolygon",
+                "coordinates": [
+                    [[[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]],
+                    [[[2, 0], [4, 0], [4, 2], [2, 2], [2, 0]]],
+                ],
+            }
+        ],
+        (2.5, 0.9),
+    ),
+    (
+        [
+            _polygon((0, 0), (4, 0), (4, 2), (0, 2), (0, 0)),
+            _line((0, 0), (20, 0)),
+            _point(100, 100),
+        ],
+        (2.0, 1.0),
+    ),
+    ([_polygon((0, 0), (1, 0), (2, 0), (0, 0)), _point(7, 8)], (1.0, 0.0)),
+    ([_line((0, 0), (0, 0)), _point(4, 4)], (2.0, 2.0)),
+    ([], None),
+]
+
+
+class TestGeometryCollectionCentroid:
+    @pytest.mark.parametrize(("geometry", "expected"), _COLLECTION_CASES)
+    def test_geometry_collection_centroid_fallback(
+        self, monkeypatch: pytest.MonkeyPatch, geometry: list, expected: tuple[float, float] | None
+    ) -> None:
+        monkeypatch.setitem(sys.modules, "shapely", None)
+        monkeypatch.setitem(sys.modules, "shapely.geometry", None)
+        collection = {"type": "GeometryCollection", "geometries": geometry}
+        actual = _feature_centroid({"geometry": collection})
+        if expected is None:
+            assert actual is None
+        else:
+            assert actual == pytest.approx(expected)
+
+    def test_geometry_collection_centroid_skips_malformed_siblings(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setitem(sys.modules, "shapely", None)
+        monkeypatch.setitem(sys.modules, "shapely.geometry", None)
+        geom = {
+            "type": "GeometryCollection",
+            "geometries": [
+                {"type": "Point", "coordinates": [[100, 100]]},
+                {"type": "LineString", "coordinates": [[True, 0], [True, 0]]},
+                _point(4, 4),
+            ],
+        }
+        assert _feature_centroid({"geometry": geom}) == pytest.approx((4.0, 4.0))
+
+    def test_geometry_collection_centroid_nesting_invariant(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setitem(sys.modules, "shapely", None)
+        monkeypatch.setitem(sys.modules, "shapely.geometry", None)
+        members = [
+            {"type": "Point", "coordinates": [0, 0]},
+            {"type": "Point", "coordinates": [4, 2]},
+            {"type": "Point", "coordinates": [2, 4]},
+        ]
+        flat = {"type": "GeometryCollection", "geometries": members}
+        nested = {
+            "type": "GeometryCollection",
+            "geometries": [{"type": "GeometryCollection", "geometries": members[:2]}, members[2]],
+        }
+        assert _feature_centroid({"geometry": nested}) == _feature_centroid({"geometry": flat})
+
+    def test_run_centroids_handles_geometry_collection_without_shapely(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setitem(sys.modules, "shapely", None)
+        monkeypatch.setitem(sys.modules, "shapely.geometry", None)
+        model = {
+            "geojson": {
+                "type": "FeatureCollection",
+                "features": [
+                    {
+                        "type": "Feature",
+                        "id": "collection",
+                        "geometry": {
+                            "type": "GeometryCollection",
+                            "geometries": [_line((0, 0), (0, 0)), _point(4, 4)],
+                        },
+                        "properties": {"kept": True},
+                    },
+                ],
+            },
+            "steps": [{"id": "centroids", "toolId": "centroids", "parameters": {}}],
+        }
+        model_path = tmp_path / "geometry-collections.json"
+        output_path = tmp_path / "centroids.geojson"
+        model_path.write_text(json.dumps(model), encoding="utf-8")
+
+        report = run_workflow(model_path, output_path=output_path)
+
+        assert report.output_feature_count == 1
+        output = json.loads(output_path.read_text(encoding="utf-8"))
+        assert output["features"][0]["geometry"]["coordinates"] == [2.0, 2.0]
+
+    @pytest.mark.parametrize(
+        "geometries",
+        [
+            [{"coordinates": [1, 2]}, None, []],
+            "not-a-list",
+            [{"type": "Point", "coordinates": [math.nan, 0]}],
+            [{"type": "LineString", "coordinates": [[-1e308, 0], [1e308, 0]]}],
+            [{"type": "Polygon", "coordinates": [[["bad", 0], [1, 0], [0, 1]]]}],
+            [{"type": "Point", "coordinates": [[4, 4]]}],
+            [{"type": "Point", "coordinates": [True, 0]}],
+            [{"type": "LineString", "coordinates": [[True, 0], [True, 0]]}],
+            [{"type": "Polygon", "coordinates": [[[0, 0], [True, 0], [1, 1], [0, 0]]]}],
+            [{"type": "MultiLineString", "coordinates": [[[True, 0], [2, 0]]]}],
+        ],
+    )
+    def test_geometry_collection_centroid_ignores_malformed_members(
+        self, monkeypatch: pytest.MonkeyPatch, geometries: object
+    ) -> None:
+        monkeypatch.setitem(sys.modules, "shapely", None)
+        monkeypatch.setitem(sys.modules, "shapely.geometry", None)
+        geom = {"type": "GeometryCollection", "geometries": geometries}
+        assert _feature_centroid({"geometry": geom}) is None
+
+    @pytest.mark.parametrize("members", [case[0] for case in _COLLECTION_CASES if case[1]])
+    def test_geometry_collection_fallback_matches_shapely(
+        self, monkeypatch: pytest.MonkeyPatch, members: list[dict]
+    ) -> None:
+        shapely_geometry = pytest.importorskip("shapely.geometry")
+        expected = shapely_geometry.shape(
+            {"type": "GeometryCollection", "geometries": members}
+        ).centroid
+        monkeypatch.setitem(sys.modules, "shapely", None)
+        monkeypatch.setitem(sys.modules, "shapely.geometry", None)
+        actual = _feature_centroid(
+            {"geometry": {"type": "GeometryCollection", "geometries": members}}
+        )
+        assert actual == pytest.approx((expected.x, expected.y))
 
 
 class TestCliSecurityAndEdgeCases:
