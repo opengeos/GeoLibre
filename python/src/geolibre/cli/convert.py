@@ -481,6 +481,7 @@ def convert_dataset(
     Raises:
         ValueError: If the output path is the input file itself, whether the
             same path, a symlink to it, or a hardlink to it.
+        FileNotFoundError: If the input file does not exist.
     """
     in_fmt = _detect_format(input_path)
     out_fmt = _detect_format(output_path)
