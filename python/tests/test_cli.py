@@ -1714,6 +1714,35 @@ class TestCliConvert:
         assert report.feature_count == 2
         assert json.loads(output.read_text(encoding="utf-8"))["features"] == features
 
+    @pytest.mark.parametrize("record_separator", ["\n", "\r\n"], ids=["lf", "crlf"])
+    def test_convert_preserves_unicode_separators_in_ndjson_strings(
+        self, tmp_path: Path, record_separator: str
+    ) -> None:
+        features = [
+            {
+                "type": "Feature",
+                "geometry": {"type": "Point", "coordinates": [1, 2]},
+                "properties": {"name": "north\u2028south"},
+            },
+            {
+                "type": "Feature",
+                "geometry": {"type": "Point", "coordinates": [3, 4]},
+                "properties": {"name": "east\u2029west"},
+            },
+        ]
+        ndjson_in = tmp_path / "unicode-separators.ndjson"
+        ndjson_in.write_text(
+            record_separator.join(json.dumps(feature, ensure_ascii=False) for feature in features)
+            + record_separator,
+            encoding="utf-8",
+        )
+
+        output = tmp_path / "out.geojson"
+        report = convert_dataset(ndjson_in, output)
+
+        assert report.feature_count == 2
+        assert json.loads(output.read_text(encoding="utf-8"))["features"] == features
+
 
 class TestCliSecurityAndEdgeCases:
     def test_validate_clean_preferences_and_third_party_plugin_settings(

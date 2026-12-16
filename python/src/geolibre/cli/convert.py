@@ -397,7 +397,7 @@ def _read_feature_collection(
     if fmt == "ndjson":
         feats = [
             json.loads(line)
-            for line in input_path.read_text(encoding="utf-8-sig").splitlines()
+            for line in input_path.read_text(encoding="utf-8-sig").split("\n")
             if line.strip()
         ]
         if not all(isinstance(feat, dict) and feat.get("type") == "Feature" for feat in feats):
