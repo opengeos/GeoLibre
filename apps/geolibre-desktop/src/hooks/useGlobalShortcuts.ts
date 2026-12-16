@@ -53,8 +53,14 @@ export function useGlobalShortcuts({
       // Respect anything that already handled the event (e.g. an open dialog's
       // own key handling) and skip while typing in inputs.
       if (event.defaultPrevented) return;
-      if (event.repeat) return;
       if (isEditableTarget(event.target)) return;
+      // Outside text fields, select-all would highlight the whole UI like a web
+      // page. Checked before `repeat` so holding the keys stays blocked.
+      if (matchesShortcut(event, { key: "a", mod: true }, isMac)) {
+        event.preventDefault();
+        return;
+      }
+      if (event.repeat) return;
 
       if (onOpenPaletteRef.current && matchesShortcut(event, PALETTE_SHORTCUT, isMac)) {
         event.preventDefault();
