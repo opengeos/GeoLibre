@@ -196,7 +196,8 @@ def _collection_centroid(geom: dict[str, Any]) -> tuple[float, float] | None:
                 for child in member["geometries"]:
                     add(child, depth + 1)
         except (ArithmeticError, TypeError, ValueError):
-            return
+            # Skip malformed collection members and continue with valid siblings.
+            pass
 
     add(geom)
     for weight, sx, sy in reversed(sums):

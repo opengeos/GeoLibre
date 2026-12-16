@@ -1759,7 +1759,32 @@ def _polygon(*points: tuple[float, float]) -> dict:
 
 _COLLECTION_CASES = [
     ([_point(0, 0), _point(2, 4)], (1.0, 2.0)),
+    (
+        [{"type": "MultiPoint", "coordinates": [[0, 0], [2, 4]]}],
+        (1.0, 2.0),
+    ),
     ([_line((0, 0), (2, 0)), _line((0, 0), (0, 6))], (0.25, 2.25)),
+    (
+        [
+            {
+                "type": "MultiLineString",
+                "coordinates": [[[0, 0], [2, 0]], [[0, 0], [0, 6]]],
+            }
+        ],
+        (0.25, 2.25),
+    ),
+    (
+        [
+            {
+                "type": "MultiPolygon",
+                "coordinates": [
+                    [[[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]],
+                    [[[2, 0], [4, 0], [4, 2], [2, 2], [2, 0]]],
+                ],
+            }
+        ],
+        (2.5, 0.9),
+    ),
     (
         [
             _polygon((0, 0), (4, 0), (4, 2), (0, 2), (0, 0)),
@@ -1774,7 +1799,7 @@ _COLLECTION_CASES = [
 ]
 
 
-class TestCliSecurityAndEdgeCases:
+class TestGeometryCollectionCentroid:
     @pytest.mark.parametrize(("geometry", "expected"), _COLLECTION_CASES)
     def test_geometry_collection_centroid_fallback(
         self, monkeypatch: pytest.MonkeyPatch, geometry: list, expected: tuple[float, float] | None
@@ -1783,7 +1808,10 @@ class TestCliSecurityAndEdgeCases:
         monkeypatch.setitem(sys.modules, "shapely.geometry", None)
         collection = {"type": "GeometryCollection", "geometries": geometry}
         actual = _feature_centroid({"geometry": collection})
-        assert actual == pytest.approx(expected) if expected else actual is None
+        if expected is None:
+            assert actual is None
+        else:
+            assert actual == pytest.approx(expected)
 
     def test_geometry_collection_centroid_nesting_invariant(
         self, monkeypatch: pytest.MonkeyPatch
@@ -1853,7 +1881,9 @@ class TestCliSecurityAndEdgeCases:
         assert _feature_centroid({"geometry": geom}) is None
 
     @pytest.mark.parametrize("members", [case[0] for case in _COLLECTION_CASES if case[1]])
-    def test_geometry_collection_fallback_matches_shapely(self, monkeypatch, members) -> None:
+    def test_geometry_collection_fallback_matches_shapely(
+        self, monkeypatch: pytest.MonkeyPatch, members: list[dict]
+    ) -> None:
         shapely_geometry = pytest.importorskip("shapely.geometry")
         expected = shapely_geometry.shape(
             {"type": "GeometryCollection", "geometries": members}
@@ -1865,6 +1895,8 @@ class TestCliSecurityAndEdgeCases:
         )
         assert actual == pytest.approx((expected.x, expected.y))
 
+
+class TestCliSecurityAndEdgeCases:
     def test_validate_clean_preferences_and_third_party_plugin_settings(
         self, tmp_path: Path
     ) -> None:
