@@ -407,7 +407,8 @@ html :is(.maplibregl-map, .mapboxgl-map) .maplibregl-ctrl-layer-control .layer-c
 }
 
 /* Forced-colours mode replaces background colours, which would blank a
-   mask-painted glyph; paint it in the system button-text colour instead. */
+   mask-painted glyph; paint it in the system button-text colour instead. The
+   button list must match the mask rule's (tests/map-control-icons.test.ts). */
 @media (forced-colors: active) {
   :is(.maplibregl-map, .mapboxgl-map)
     :is(.maplibregl-ctrl, .mapboxgl-ctrl)
@@ -3078,9 +3079,10 @@ select.geolibre-native-select:not([multiple]):not([size]) {
   color: var(--calcite-color-brand, #007ac2);
 }
 
-/* The map control glyphs are painted with CSS (masks over a background colour,
- * or MapLibre's background images for the compass). Chromium otherwise drops them when an embedded map is printed to PDF, even
- * though controls backed by inline SVG remain visible. */
+/* The map control glyphs are painted with CSS (masks over a background
+ * colour, or MapLibre's background images for the compass). Chromium otherwise
+ * drops them when an embedded map is printed to PDF, even though controls
+ * backed by inline SVG remain visible. */
 @media print {
   .maplibregl-ctrl button,
   .maplibregl-ctrl .maplibregl-ctrl-icon,

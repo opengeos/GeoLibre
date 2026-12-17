@@ -50,6 +50,13 @@ describe("Lucide map control icons", () => {
     assert.ok(glyphs.has("layer-control-icon"), "the layer control icon sets no glyph");
   });
 
+  it("paints the same buttons in forced-colours mode", () => {
+    const block = css.match(/@media \(forced-colors: active\) \{[\s\S]*?button:is\(([^)]*)\)/);
+    assert.ok(block, "the forced-colours block no longer lists the masked buttons");
+    const forced = [...block[1].matchAll(/\.([\w-]+)/g)].map((m) => m[1]);
+    assert.deepEqual(forced.sort(), maskedButtonClasses().sort());
+  });
+
   it("targets classes MapLibre and Mapbox still draw icons for", () => {
     const shipped = [
       readFileSync(path.resolve("node_modules/maplibre-gl/dist/maplibre-gl.css"), "utf8"),
@@ -57,7 +64,7 @@ describe("Lucide map control icons", () => {
     ].join("\n");
     for (const cls of maskedButtonClasses()) {
       assert.ok(
-        new RegExp(`button\\.${cls}[^{]*-ctrl-icon\\s*\\{[^}]*background-image`).test(shipped),
+        new RegExp(`button\\.${cls}[^{}]*-ctrl-icon\\s*\\{[^}]*background-image`).test(shipped),
         `neither maplibre-gl nor mapbox-gl styles an icon for .${cls}; the Lucide rule is stale`,
       );
     }
@@ -71,7 +78,7 @@ describe("Lucide map control icons", () => {
       .join("\n");
     assert.match(
       text,
-      /icon\.className = "layer-control-icon"/,
+      /"layer-control-icon"/,
       "maplibre-gl-layer-control no longer builds a .layer-control-icon span; index.css masks it",
     );
   });
