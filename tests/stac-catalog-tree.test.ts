@@ -61,6 +61,37 @@ function isChosen(row: HTMLElement): boolean {
   return row.getAttribute("aria-selected") === "true";
 }
 
+test("release name filters preserve matching branches and clear hidden selections", async () => {
+  await withDom(async () => {
+    const tree = buildCatalogTree({
+      labels: LABELS,
+      onError: (message) => assert.fail(message),
+      read: async (href) =>
+        href.includes("Maldives")
+          ? { kind: "container", children: [node("Imagery", "collection")] }
+          : { kind: "collection", children: [], items: 1 },
+    });
+    tree.reset([node("Cyclone Kaani, Maldives"), node("Floods, Ecuador", "collection")]);
+    const [maldives, ecuador] = rowsOf(tree);
+    click(ecuador);
+    await settle();
+
+    assert.equal(tree.filterRoots("  MALDIV  kaani "), 1);
+    assert.equal(ecuador.hidden, true);
+    assert.equal(maldives.getAttribute("tabindex"), "0");
+    assert.deepEqual(tree.selection(), []);
+    click(maldives);
+    await settle();
+    assert.equal(maldives.nextElementSibling?.hasAttribute("hidden"), false);
+
+    assert.equal(tree.filterRoots("no results"), 0);
+    assert.equal(maldives.nextElementSibling?.hasAttribute("hidden"), true);
+    assert.equal(tree.filterRoots(""), 2);
+    assert.equal(maldives.nextElementSibling?.hasAttribute("hidden"), false);
+    assert.equal(ecuador.hidden, false);
+  });
+});
+
 test("a row that leaves the selection stops being painted as selected", async () => {
   await withDom(async () => {
     const tree = buildCatalogTree({

@@ -282,6 +282,7 @@ export interface StacLabels {
   areaIgnored: (count: number) => string;
   addAsset: string;
   addAssetHint: string;
+  previewOnMap: string;
   addRendering: string;
   addRenderingHint: string;
   groupCombinations: string;
@@ -342,6 +343,9 @@ export interface StacLabels {
   loadingMore: string;
   noMatchesHere: string;
   treeEmpty: string;
+  releaseSearch: string;
+  noMatchingReleases: string;
+  catalogSource: string;
   treeOpenFailed: string;
   noResults: string;
   searchFailed: string;
@@ -451,6 +455,7 @@ let labels: StacLabels = {
   areaIgnored: (count) => `${count} lower-dimension shape(s) were left out.`,
   addAsset: "Assets",
   addAssetHint: "Add one of this item's assets to the map",
+  previewOnMap: "Preview on map",
   addRendering: "Bands",
   addRenderingHint: "Add a band combination or index of this item to the map",
   groupCombinations: "Band combinations",
@@ -522,6 +527,9 @@ let labels: StacLabels = {
   loadingMore: "Loading more items…",
   noMatchesHere: "Nothing matched in that part of the catalog. Load more to keep searching.",
   treeEmpty: "Empty",
+  releaseSearch: "Search releases by name",
+  noMatchingReleases: "No releases match your search.",
+  catalogSource: "Catalog source",
   treeOpenFailed: "Could not open this catalog",
   noResults: "No STAC items matched these filters.",
   searchFailed: "STAC search failed",
@@ -601,6 +609,7 @@ let initialCatalogUrl = "";
 // Which createStacPlugin() instance owns the shared state above, since they all share it.
 let activePluginId: string | null = null;
 interface CatalogBrowserOptions {
+  releaseSearch?: boolean;
   loadIndex?: typeof loadStacIndex;
   indexFromConnection?: (connection: StacConnection) => StacIndexCatalog[];
   catalogSearchLabel?: (app: GeoLibreAppAPI) => string;
@@ -1700,6 +1709,18 @@ function buildPanel(container: HTMLElement): () => void {
     onActivate: showCollection,
     signal: controller.signal,
   });
+  const releaseFilter = field(labels.releaseSearch, "search");
+  releaseFilter.wrap.style.display = "none";
+  const releaseStatus = el("div");
+  releaseStatus.style.cssText = style.status;
+  releaseStatus.setAttribute("role", "status");
+  releaseStatus.hidden = true;
+  releaseFilter.input.addEventListener("input", () => {
+    const hasMatches = tree.filterRoots(releaseFilter.input.value) > 0;
+    releaseStatus.hidden = hasMatches;
+    releaseStatus.textContent = hasMatches ? "" : labels.noMatchingReleases;
+    tree.element.scrollTop = 0;
+  });
   const extentRow = el("label");
   extentRow.style.cssText = style.row;
   const useExtent = el("input");
@@ -1853,7 +1874,9 @@ function buildPanel(container: HTMLElement): () => void {
   searchSection.append(
     catalogInfo,
     collectionSelect,
+    releaseFilter.wrap,
     tree.element,
+    releaseStatus,
     extentRow,
     areaWrap,
     bboxField.wrap,
@@ -1949,7 +1972,16 @@ function buildPanel(container: HTMLElement): () => void {
   loadMore.hidden = true;
   const controls = el("div");
   controls.style.cssText = style.controls;
-  controls.append(catalogSection, searchSection, renderSection);
+  if (browserOptions.releaseSearch) {
+    const source = el("details");
+    const summary = el("summary", labels.catalogSource);
+    summary.style.cursor = "pointer";
+    source.append(summary, catalogSection);
+    controls.append(source);
+  } else {
+    controls.append(catalogSection);
+  }
+  controls.append(searchSection, renderSection);
   container.append(controls, status, resultSplitter, results, loadMore);
 
   // The results pane neither grows nor shrinks once its basis is set, so the
@@ -2507,9 +2539,18 @@ function buildPanel(container: HTMLElement): () => void {
           return select;
         };
         const menus: HTMLSelectElement[] = [];
-        /** Disables every menu while one of them is working. */
+        const visual = item.assets?.visual;
+        const preview =
+          activePluginId === PLANET_OPEN_DATA_PLUGIN_ID &&
+          appRef?.addCogLayer &&
+          visual?.href &&
+          assetFormat(visual) === "cog"
+            ? el("button", labels.previewOnMap)
+            : null;
+        /** Disables asset actions while one of them is working. */
         const setBusy = (value: boolean): void => {
           busy = value;
+          if (preview) setDisabled(preview, value);
           for (const select of menus) select.disabled = value;
         };
 
@@ -2534,11 +2575,12 @@ function buildPanel(container: HTMLElement): () => void {
           }
         }
         menus.push(addSelect);
-        addSelect.addEventListener("change", async () => {
-          const entry = addEntries.get(addSelect.value);
-          addSelect.value = "";
-          if (!entry || busy) return;
-          const { key, asset, target } = entry;
+        const addAsset = async (
+          key: string,
+          asset: StacAsset,
+          target?: string,
+        ): Promise<boolean> => {
+          if (busy) return false;
           setBusy(true);
           setStatus(labels.adding(assetLabel(key, asset)));
           try {
@@ -2553,12 +2595,29 @@ function buildPanel(container: HTMLElement): () => void {
               target,
             );
             setStatus(labels.added(assetLabel(key, asset)));
+            return true;
           } catch (error) {
             setStatus(error instanceof Error ? error.message : labels.addFailed, true);
+            return false;
           } finally {
             setBusy(false);
           }
+        };
+        addSelect.addEventListener("change", () => {
+          const entry = addEntries.get(addSelect.value);
+          addSelect.value = "";
+          if (entry) void addAsset(entry.key, entry.asset, entry.target);
         });
+        if (preview && visual) {
+          preview.type = "button";
+          preview.style.cssText = style.primary;
+          preview.addEventListener("click", async () => {
+            if ((await addAsset("visual", visual)) && bbox && !controller.signal.aborted) {
+              appRef?.fitBounds?.(bbox);
+            }
+          });
+          actions.prepend(preview);
+        }
 
         // Add rendering: the band combinations and indices this item has the bands for.
         const bands = itemBands(item);
@@ -2831,6 +2890,11 @@ function buildPanel(container: HTMLElement): () => void {
       const children = connection.children ?? [];
       tree.reset(children);
       tree.element.hidden = connection.isApi || !children.length;
+      releaseFilter.input.value = "";
+      releaseStatus.textContent = "";
+      releaseStatus.hidden = true;
+      releaseFilter.wrap.style.display =
+        browserOptions.releaseSearch && !tree.element.hidden ? "flex" : "none";
       searchSection.hidden = false;
       renderSection.hidden = false;
       clearSearchResults(false);
@@ -3271,6 +3335,7 @@ export const maplibrePlanetOpenDataPlugin = defineBuiltInPlugin(
     PLANET_OPEN_DATA_PLUGIN_ID,
     builtInPluginMetadata("geolibre-planet-open-data").name,
     PLANET_DISASTER_DATA_CATALOG_URL,
+    { releaseSearch: true },
   ),
 );
 
