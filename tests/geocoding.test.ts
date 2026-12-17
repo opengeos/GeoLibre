@@ -898,6 +898,45 @@ describe("Mapricot", () => {
     }
   });
 
+  it("rejects Mapricot credentials paired with another provider before any request", async () => {
+    const globals = globalThis as { window?: unknown };
+    const previous = globals.window;
+    let dispatched = 0;
+    setGeocodingFetch(() => {
+      dispatched++;
+      return Promise.resolve(Response.json({}));
+    });
+    try {
+      for (const key of ["mapricot_sk_example", "mapricot_pk_example"]) {
+        // Simulate the merged Environment override used by Reverse Geocode:
+        // the provider changes but the device-stored Mapricot credential remains.
+        globals.window = {
+          __GEOLIBRE_RUNTIME_ENV__: {
+            VITE_GEOCODER_PROVIDER: "google",
+            VITE_GEOCODER_API_KEY: key,
+            VITE_GEOCODER_ENDPOINT: "https://example.invalid/search",
+            VITE_GEOCODER_REVERSE_ENDPOINT: "https://example.invalid/reverse",
+          },
+        };
+        const error = {
+          name: "GeocoderServiceError",
+          code: 401,
+          message: /Mapricot API key cannot be used with another geocoding provider/,
+        };
+        await assert.rejects(geocodeForward("Portland"), error);
+        await assert.rejects(geocodeReverse(-122.67, 45.52), error);
+
+        const explicit = { ...resolveGeocoderConfig({ providerId: "mapbox" }), apiKey: key };
+        await assert.rejects(geocodeForward("Portland", { config: explicit }), error);
+        await assert.rejects(geocodeReverse(-122.67, 45.52, { config: explicit }), error);
+      }
+      assert.equal(dispatched, 0);
+    } finally {
+      globals.window = previous;
+      setGeocodingFetch(null);
+    }
+  });
+
   it("uses a server key only with native transport", async () => {
     setGeocodingFetch((_input, init) => {
       assert.equal(new Headers(init?.headers).get("Authorization"), "Bearer mapricot_sk_example");

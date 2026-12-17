@@ -175,7 +175,11 @@ When a provider refuses a request during a batch (Geocode Addresses, or geocodin
 
 ### Configuring with environment variables
 
-The Geocoding settings panel is the easiest way to configure a provider, but the same values can also be set as runtime environment variables (the same `VITE_`-prefixed mechanism used for [imagery credentials](../getting-started.md#optional-imagery-credentials)). Explicit environment variables override the Settings panel.
+Use **Settings → Geocoding** to configure Mapricot or any other provider consistently across Place Search, Geocode Addresses, address import, and Reverse Geocode. Geocode Addresses also offers a per-run provider choice.
+
+The variables below are advanced overrides for Reverse Geocode in the app shell, not shared configuration for the other geocoding tools. Enabled entries in **Settings → Environment** take precedence over the Geocoding settings for Reverse Geocode. The Geocoding settings in turn override build-time or deployment environment values, including the default Nominatim selection. Place Search, address import, and Geocode Addresses do not read these overrides; setting only a provider or key in Environment does not configure those tools, even when that provider is selected for a batch.
+
+To avoid sending queries to a different provider than intended, leave geocoder-specific Environment overrides unset when configuring Mapricot in Geocoding settings. Do not rely on build-time Vite variables alone to select a geocoder.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
