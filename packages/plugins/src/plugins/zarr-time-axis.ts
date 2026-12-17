@@ -1,3 +1,4 @@
+import type { ZarrLayerSelector } from "@geolibre/core";
 import { parseTimeValue } from "./time-slider-binding";
 
 /**
@@ -199,10 +200,25 @@ export function pickTimeDimension(
     // Require every sampled value to read as a timestamp, so a numeric index
     // dimension that happens to hold a few four-digit entries is not adopted.
     const sample = values.slice(0, 32);
-    if (sample.every((value) => parseTimeValue(value) !== null)) return name;
+    // A string must also be written as a date: labels such as "1001" (an
+    // ensemble member) or "band 1" parse as one but are not a time axis.
+    if (
+      sample.every(
+        (value) =>
+          parseTimeValue(value) !== null &&
+          (typeof value !== "string" || DATE_STRING.test(value.trim())),
+      )
+    )
+      return name;
   }
   return null;
 }
+
+/**
+ * A string starting with a year and month (`2020-01`, `2020/01/31`), or a bare
+ * year from 1600 to 2399: earlier four-digit labels are likelier to be ids.
+ */
+const DATE_STRING = /^(?:[+-]?\d{4,6}[-/]\d{1,2}(?!\d)|(?:1[6-9]|2[0-3])\d{2}$)/;
 
 /** The `units`/`calendar` attributes of a store's time coordinate. */
 export interface ZarrTimeAttributes {
@@ -278,9 +294,15 @@ async function readZarrTimeAttributes(
   const fetchJson = async (path: string): Promise<unknown> => {
     const doFetch = options.fetchImpl ?? globalThis.fetch;
     if (typeof doFetch !== "function") return null;
+    // The dimension's name comes from the store, so a `..` in it would take the
+    // request, and its headers, out of the store.
+    if (/(?:^|[\\/])(?:\.|%2e){2}(?=[\\/]|$)/i.test(path)) return null;
     try {
       const response = await doFetch(`${base}/${path}`, {
-        ...(options.headers ? { headers: options.headers } : {}),
+        // As the store reads do, never carry the headers to a redirect target.
+        ...(options.headers && Object.keys(options.headers).length
+          ? { headers: options.headers, redirect: "error" as const }
+          : {}),
         // Bound each document, so an unresponsive store aborts the walk rather
         // than hanging it. `AbortSignal.timeout` is absent in older runtimes
         // (and in some test stubs), so its absence just means no timeout.
@@ -339,7 +361,7 @@ export async function readCoordinateTimeAttributes(
 }
 
 /** Pull `units`/`calendar` out of an attributes object, if it has either. */
-function pickTimeAttributes(attributes: unknown): ZarrTimeAttributes | null {
+export function pickTimeAttributes(attributes: unknown): ZarrTimeAttributes | null {
   if (!attributes || typeof attributes !== "object") return null;
   const record = attributes as Record<string, unknown>;
   const units = typeof record.units === "string" ? record.units : undefined;
@@ -466,7 +488,7 @@ export function __resetZarrTimeAttributeCacheForTests(): void {
 /** The outcome of {@link resolveZarrSelectorDates}. */
 export interface ZarrSelectorDateResolution {
   /** The selector with date strings swapped for indices, or null when nothing changed. */
-  selector: Record<string, number | string> | null;
+  selector: ZarrLayerSelector | null;
   /** Dimensions whose string value matched neither a coordinate nor a date on the axis. */
   unresolved: string[];
 }
@@ -492,15 +514,16 @@ export interface ZarrSelectorDateResolution {
  *   value could not be matched at all.
  */
 export function resolveZarrSelectorDates(
-  selector: Record<string, number | string> | null | undefined,
+  selector: ZarrLayerSelector | null | undefined,
   dimensionValues: Record<string, ReadonlyArray<number | string> | undefined> | null | undefined,
   axis: ZarrTimeAxis | null,
 ): ZarrSelectorDateResolution {
   const unresolved: string[] = [];
   if (!selector) return { selector: null, unresolved };
   let changed = false;
-  const next: Record<string, number | string> = { ...selector };
-  for (const [dimension, value] of Object.entries(selector)) {
+  const next: ZarrLayerSelector = { ...selector };
+  for (const [dimension, entry] of Object.entries(selector)) {
+    const value = typeof entry === "object" && entry?.type !== "index" ? entry?.selected : entry;
     if (typeof value !== "string") continue;
     const raw = dimensionValues?.[dimension];
     // The renderer only matches against values it loaded; with none loaded there
@@ -509,7 +532,7 @@ export function resolveZarrSelectorDates(
     if (raw.includes(value)) continue;
     const index = axis?.dimension === dimension ? dateIndexOnAxis(axis.values, value) : -1;
     if (index >= 0) {
-      next[dimension] = index;
+      next[dimension] = { selected: index, type: "index" };
       changed = true;
     } else {
       unresolved.push(dimension);

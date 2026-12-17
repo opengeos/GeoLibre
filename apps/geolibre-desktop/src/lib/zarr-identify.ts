@@ -1,4 +1,4 @@
-import { wrapLongitude, type GeoLibreLayer } from "@geolibre/core";
+import { wrapLongitude, zarrSelectorIndex, type GeoLibreLayer } from "@geolibre/core";
 import {
   getTemporalLayerAdapter,
   isSelectorTimeBinding,
@@ -46,8 +46,8 @@ export function zarrSliceDate(layer: GeoLibreLayer): { dimension: string; date: 
   const axis = toEpochMsAxis(adapter?.getTimeValues());
   if (!axis) return null;
   const selector = layer.source.selector as Record<string, unknown> | undefined;
-  const index = selector?.[binding.dimension];
-  if (typeof index !== "number" || !Number.isFinite(axis[index])) return null;
+  const index = zarrSelectorIndex(selector?.[binding.dimension]);
+  if (index === null || !Number.isFinite(axis[index])) return null;
   // A finite but out-of-range coordinate makes an Invalid Date, whose
   // toISOString() throws.
   const date = new Date(axis[index]);

@@ -562,20 +562,6 @@ export function defaultSliceIndex(dataset: DynamicalDataset, name: string, lengt
   return isTemporalDimension(dataset, name) ? length - 1 : 0;
 }
 
-/**
- * The selector value that names step `index` of a dimension.
- *
- * The renderer matches a number against the coordinate values first and falls back to reading it
- * as an index, so an index is passed — it survives a coordinate array the renderer cannot read —
- * unless it happens to equal a different step's coordinate, which would select that step instead.
- */
-export function sliceSelectorValue(index: number, coordinates: readonly number[]): number {
-  const collision = coordinates.indexOf(index);
-  if (collision < 0 || collision === index) return index;
-  const value = coordinates[index];
-  return Number.isFinite(value) ? value : index;
-}
-
 /** `2026-10-07 06:00 UTC`. */
 export function formatUtc(ms: number): string {
   if (!Number.isFinite(ms)) return "—";

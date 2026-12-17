@@ -2,6 +2,7 @@
  * Constants and default values shared across the Add Data dialog sources.
  */
 
+import { zarrIndexSelector, type ZarrLayerSelector } from "@geolibre/core";
 import type { ArcGISLayerType } from "@geolibre/plugins";
 import type { AddDataKind, DelimitedTextDelimiter } from "./types";
 
@@ -338,8 +339,8 @@ export interface ZarrSample {
   clim: [number, number];
   /** A GeoLibre ramp name (see `VECTOR_COLOR_RAMPS`). */
   colormap: string;
-  /** Array indices for the non-spatial dimensions, as the Time Slider writes them. */
-  selector?: Record<string, number>;
+  /** Slice of each non-spatial dimension, as the Time Slider writes it. */
+  selector?: ZarrLayerSelector;
 }
 
 // Samples for the Add Zarr Layer form on the 3D globe (opengeos/GeoLibre#2261).
@@ -366,7 +367,7 @@ export const ZARR_GLOBE_SAMPLES: readonly ZarrSample[] = [
     clim: [-20, 30],
     colormap: "coolwarm",
     // band 0 is `tavg` (band 1 is `prec`); month 0 is January.
-    selector: { band: 0, month: 0 },
+    selector: zarrIndexSelector({ band: 0, month: 0 }),
   },
   {
     label: "Precipitation, July climatology (CarbonPlan)",
@@ -374,7 +375,7 @@ export const ZARR_GLOBE_SAMPLES: readonly ZarrSample[] = [
     variable: "climate",
     clim: [0, 300],
     colormap: "blues",
-    selector: { band: 1, month: 6 },
+    selector: zarrIndexSelector({ band: 1, month: 6 }),
   },
   {
     label: "Ocean temperature at the surface, yearly (NOC NEMO eORCA025)",
@@ -382,7 +383,7 @@ export const ZARR_GLOBE_SAMPLES: readonly ZarrSample[] = [
     variable: "thetao_con",
     clim: [0, 30],
     colormap: "plasma",
-    selector: { deptht: 0, time: 0 },
+    selector: zarrIndexSelector({ deptht: 0, time: 0 }),
   },
   {
     label: "Sea surface salinity, daily (NOC NEMO eORCA1)",

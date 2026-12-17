@@ -137,7 +137,7 @@ describe("AddNetcdfDialog", () => {
     const options = added[0]!;
     assert.equal(options.url, KERCHUNK_URL);
     assert.equal(options.variable, "air");
-    assert.deepEqual(options.selector, { time: 2 });
+    assert.deepEqual(options.selector, { time: { selected: 2, type: "index" } });
     assert.deepEqual(options.clim, [230, 310]);
     assert.equal(options.colormap, "viridis");
     // The reference fetched for listing is handed over rather than fetched again.

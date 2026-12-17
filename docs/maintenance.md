@@ -801,11 +801,11 @@ the two fields.
 
 The package is held at 0.12.1 because 0.13 also changed selectors: a bare
 number is now a coordinate value and throws when no coordinate matches, where
-0.12 fell back to reading it as an index. The Time Slider steps a layer with
-`{ time: <index> }`, and saved projects, samples and the Python API use bare
-numbers too, so on 0.13 stepping the slider blanks the layer. Taking 0.13 means
-choosing what a bare number means and passing `{ selected: n, type: "index" }`
-where GeoLibre means an index.
+0.12 fell back to reading it as an index. GeoLibre now writes
+`{ selected: n, type: "index" }` (`zarrIndexSelector` in `@geolibre/core`)
+wherever it means an index, but projects saved before that, and numbers typed
+in the Zarr panel's Selector (JSON) box, are still bare. Taking 0.13 means
+resolving those first, or such a layer draws nothing (#4108).
 
 ### `zarr-cesium` (`packages/map/package.json`) — private internals
 
