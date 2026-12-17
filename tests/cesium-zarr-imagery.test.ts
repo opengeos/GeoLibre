@@ -170,12 +170,19 @@ describe("zarr layer translation", () => {
         depth: { selected: 12.5, type: "value" },
         bad: null,
         negative: -1,
+        explicitNegative: { selected: -1, type: "index" },
+        explicitFraction: { selected: 1.5, type: "index" },
+        explicitLabel: { selected: "prec", type: "index" },
+        month: { selected: 6, type: "index" },
+        member: { selected: 20 },
       }),
       {
         // Names zarr-cesium recognises are filed under its own keys.
         time: { selected: 4, type: "index" },
         band: { selected: "prec", type: "value" },
         elevation: { selected: 12.5, type: "value" },
+        month: { selected: 6, type: "index" },
+        member: { selected: 20, type: "value" },
       },
     );
   });

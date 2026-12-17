@@ -119,6 +119,15 @@ describe("pickTimeDimension", () => {
     assert.equal(pickTimeDimension({ epoch: ["2020-01-01", "2020-01-02"] }), "epoch");
   });
 
+  it("leaves string labels that merely parse as dates alone", () => {
+    assert.equal(pickTimeDimension({ member: ["1001", "1002"] }), null);
+    assert.equal(pickTimeDimension({ band: ["band 1", "band 2"] }), null);
+  });
+
+  it("accepts bare years on an unconventional name", () => {
+    assert.equal(pickTimeDimension({ epoch: ["2019", "2020"] }), "epoch");
+  });
+
   it("leaves a plain index dimension alone", () => {
     // A `month` of 1-12 or a `band` index is not a time axis on its own.
     assert.equal(pickTimeDimension({ month: [1, 2, 3], band: [0, 1] }), null);
@@ -234,6 +243,38 @@ describe("fetchZarrTimeAttributes", () => {
       null,
     );
   });
+});
+
+it("does not follow redirects with an authenticated store's headers", async () => {
+  const inits: (RequestInit | undefined)[] = [];
+  const fetchImpl = (async (_url: unknown, init?: RequestInit) => {
+    inits.push(init);
+    return new Response("{}", { status: 404 });
+  }) as typeof fetch;
+  await fetchZarrTimeAttributes("https://example.org/private.zarr", "time", {
+    headers: { "X-Api-Key": "k" },
+    fetchImpl,
+  });
+  assert.ok(inits.length > 0);
+  assert.ok(inits.every((init) => init?.redirect === "error"));
+});
+
+it("does not request metadata outside the store for a hostile dimension name", async () => {
+  const requested: string[] = [];
+  const fetchImpl = (async (url: unknown) => {
+    requested.push(String(url));
+    return new Response("{}", { status: 404 });
+  }) as typeof fetch;
+  for (const dimension of ["../other.zarr/time", "%2E%2e/other.zarr/time", "..\\other.zarr"])
+    await fetchZarrTimeAttributes("https://example.org/a/private.zarr", dimension, {
+      headers: { "X-Api-Key": "k" },
+      fetchImpl,
+    });
+  assert.ok(requested.length > 0);
+  assert.deepEqual(
+    requested.filter((url) => !new URL(url).pathname.startsWith("/a/private.zarr/")),
+    [],
+  );
 });
 
 describe("resolveZarrTimeAxis", () => {
@@ -420,12 +461,21 @@ describe("resolveZarrSelectorDates", () => {
 
   it("turns a date on a CF time axis into its index (#3470)", () => {
     const result = resolveZarrSelectorDates({ time: "2020-08-01" }, { time: days }, axis);
-    assert.deepEqual(result, { selector: { time: 1 }, unresolved: [] });
+    assert.deepEqual(result, {
+      selector: { time: { selected: 1, type: "index" } },
+      unresolved: [],
+    });
   });
 
   it("takes a date between steps to the nearest one", () => {
     const result = resolveZarrSelectorDates({ time: "2020-08-20" }, { time: days }, axis);
-    assert.deepEqual(result.selector, { time: 2 });
+    assert.deepEqual(result.selector, { time: { selected: 2, type: "index" } });
+  });
+
+  it("reads a date given in the explicit value form", () => {
+    const selector = { time: { selected: "2020-08-01", type: "value" as const } };
+    const result = resolveZarrSelectorDates(selector, { time: days }, axis);
+    assert.deepEqual(result.selector, { time: { selected: 1, type: "index" } });
   });
 
   it("reports a date far outside the axis rather than clamping it", () => {
@@ -435,7 +485,7 @@ describe("resolveZarrSelectorDates", () => {
 
   it("leaves indices and natively matching labels alone", () => {
     const result = resolveZarrSelectorDates(
-      { time: 1, band: "prec" },
+      { time: { selected: 1, type: "index" }, band: "prec" },
       { time: days, band: ["prec", "tavg"] },
       axis,
     );

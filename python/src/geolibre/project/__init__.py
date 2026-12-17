@@ -205,6 +205,7 @@ from .raster import (
     PLANETARY_COMPUTER_SOURCE_KIND,
     _finite_number,
     _format_number,
+    _is_zarr_selector_value,
     _planetary_computer_datetime,
     _resolve_bounds,
     cog_layer,

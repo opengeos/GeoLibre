@@ -182,6 +182,7 @@ const URL_CREDENTIAL_PARAMS = new Set(
     "access_key",
     "secret_key",
     "private_key",
+    "x-api-key",
   ].map(normalizeCredentialName),
 );
 /**

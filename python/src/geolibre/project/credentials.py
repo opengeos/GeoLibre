@@ -81,6 +81,7 @@ _CREDENTIAL_URL_PARAMS = _CREDENTIAL_FIELD_NAMES | {
         "access_key",
         "secret_key",
         "private_key",
+        "x-api-key",
     )
 }
 

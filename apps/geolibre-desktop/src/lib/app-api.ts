@@ -22,6 +22,7 @@ import {
   explainS3ReadError,
   isCredentialedS3Url,
   resolveReadableUrl,
+  type ZarrLayerSelector,
 } from "@geolibre/core";
 import type { CesiumEngine, getPrimaryCesiumControlHost, MapEngine } from "@geolibre/map";
 import type * as GeoLibrePlugins from "@geolibre/plugins";
@@ -572,7 +573,7 @@ export function createAppAPI(
         ...(options?.icechunk !== undefined ? { icechunk: options.icechunk } : {}),
         beforeLayerId: options?.beforeLayerId ?? null,
       }),
-    setZarrLayerSelector: (layerId: string, selector: Record<string, number | string>) =>
+    setZarrLayerSelector: (layerId: string, selector: ZarrLayerSelector) =>
       host.setZarrLayerSelector(layerId, selector),
     // Click-to-value and region statistics on a natively rendered cube: the
     // renderer owns the grid, so it reprojects the WGS84 geometry and masks fill

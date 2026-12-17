@@ -19,7 +19,7 @@ import {
   type LocalNetcdfGrid,
   type LocalNetcdfProfile,
 } from "@geolibre/plugins";
-import { MERCATOR_ROWS_METADATA_KEY, useAppStore } from "@geolibre/core";
+import { MERCATOR_ROWS_METADATA_KEY, useAppStore, zarrIndexSelector } from "@geolibre/core";
 import { resolveMapCrs } from "@geolibre/map";
 import {
   Button,
@@ -645,7 +645,7 @@ export function AddNetcdfDialog({
               // Names the kept time axis, or nothing at all; never the
               // per-dimension indices of the dialog, most of which the store
               // no longer has.
-              selector: built.selector,
+              selector: zarrIndexSelector(built.selector),
               // The renderer's stock 0-300 limits paint most real grids as a
               // flat wash, so fall back to the slice's own robust range when
               // the user left the fields blank.
@@ -664,7 +664,7 @@ export function AddNetcdfDialog({
           url: url.trim(),
           refs: loadedRefs ?? undefined,
           variable,
-          selector: leadingDims.length > 0 ? selector : undefined,
+          selector: leadingDims.length > 0 ? zarrIndexSelector(selector) : undefined,
           clim,
           colormap,
         });

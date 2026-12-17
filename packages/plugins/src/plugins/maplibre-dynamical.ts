@@ -1,7 +1,12 @@
 import { DYNAMICAL_PLUGIN_ID } from "../plugin-ids";
 export { DYNAMICAL_PLUGIN_ID } from "../plugin-ids";
 import { builtInPluginProperties } from "../builtin-plugin-metadata";
-import { useAppStore, VECTOR_COLOR_RAMPS } from "@geolibre/core";
+import {
+  useAppStore,
+  VECTOR_COLOR_RAMPS,
+  zarrIndexSelector,
+  type ZarrLayerSelector,
+} from "@geolibre/core";
 import proj4 from "proj4";
 import type { GeoLibreAppAPI, GeoLibrePlugin } from "../types";
 import { createPluginTranslator, pluginDisplayTitle } from "../plugin-i18n";
@@ -36,7 +41,6 @@ import {
   seriesDimension,
   seriesWindow,
   sliceDimensions,
-  sliceSelectorValue,
   stepForUtcDate,
   summarizeSeries,
   utcDateKey,
@@ -123,8 +127,6 @@ interface SliceAxis {
   name: string;
   /** What each step reads as. */
   labels: string[];
-  /** Raw numeric coordinates, for {@link sliceSelectorValue}; empty when the store has none. */
-  coordinates: number[];
   /** Epoch milliseconds for a timestamp axis, seconds for a lead-time axis. */
   values: number[];
   /** Whether `values` are timestamps, which also get a day and run picker. */
@@ -304,7 +306,6 @@ function readSliceAxes(
           const values = coordinates.map((value) => time.epochMs + value * time.unitMs);
           axes.push({
             name,
-            coordinates,
             values,
             labels: values.map(formatUtc),
             temporal: true,
@@ -314,7 +315,6 @@ function readSliceAxes(
           const values = coordinates.map((value) => (value * unitMs) / 1000);
           axes.push({
             name,
-            coordinates,
             values,
             labels: values.map(formatLeadTime),
             temporal: false,
@@ -322,7 +322,6 @@ function readSliceAxes(
         } else {
           axes.push({
             name,
-            coordinates,
             values: coordinates,
             labels: coordinates.map(String),
             temporal: false,
@@ -338,12 +337,10 @@ function readSliceAxes(
 }
 
 /** The renderer selector for the chosen steps. */
-function selectorFor(axes: SliceAxis[], indices: Record<string, number>): Record<string, number> {
-  const selector: Record<string, number> = {};
-  for (const axis of axes) {
-    selector[axis.name] = sliceSelectorValue(indices[axis.name] ?? 0, axis.coordinates);
-  }
-  return selector;
+function selectorFor(axes: SliceAxis[], indices: Record<string, number>): ZarrLayerSelector {
+  return zarrIndexSelector(
+    Object.fromEntries(axes.map((axis) => [axis.name, indices[axis.name] ?? 0])),
+  );
 }
 
 /** `init 2026-10-07 06:00 UTC +6 h`, or the analysis time; what a layer name says of its slice. */

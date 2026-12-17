@@ -363,3 +363,4 @@ export * from "./bivariate-cartography";
 export * from "./print-layout-tokens";
 export * from "./embedding-analytics";
 export * from "./change-detection";
+export * from "./zarr-selector";
