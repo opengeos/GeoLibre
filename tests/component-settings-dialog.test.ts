@@ -238,7 +238,7 @@ describe("SettingsDialog", () => {
     }
   });
 
-  it("describes header authentication for Mapricot in desktop geocoding settings", () => {
+  it("shows the URL credential warning only for providers that use it", () => {
     Object.defineProperty(window, "__TAURI_INTERNALS__", { configurable: true, value: {} });
     setProjectCredentialsWritable(true);
     try {
@@ -246,7 +246,6 @@ describe("SettingsDialog", () => {
       const dialog = openAt("geocoding");
       const provider = within(dialog).getByRole("combobox", { name: "Provider" });
       fireEvent.change(provider, { target: { value: "mapricot" } });
-      assert.match(dialog.textContent ?? "", /Mapricot key in the Authorization header/);
       assert.match(dialog.textContent ?? "", /stored in your system keychain/);
       assert.doesNotMatch(dialog.textContent ?? "", /sent as query parameters/);
 
