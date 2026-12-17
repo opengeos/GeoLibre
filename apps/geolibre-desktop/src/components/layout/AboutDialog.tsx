@@ -41,6 +41,11 @@ const LINKS = [
     labelKey: "about.thirdPartyLicenses",
     href: "https://github.com/opengeos/GeoLibre/blob/main/docs/third-party-licenses.md",
   },
+  {
+    labelKey: "toolbar.mapControl.attribution",
+    brand: "Mapricot",
+    href: "https://mapricot.com/docs/attribution/",
+  },
 ] as const;
 
 type UpdateStatus = "idle" | "checking" | "current" | "available" | "error";
@@ -392,7 +397,9 @@ export function AboutDialog({
                 rel="noreferrer"
                 target="_blank"
               >
-                <span className="shrink-0">{t(link.labelKey)}</span>
+                <span className="shrink-0">
+                  {"brand" in link ? `${link.brand} — ${t(link.labelKey)}` : t(link.labelKey)}
+                </span>
                 {/* Long URLs wrap anywhere so the dialog never scrolls sideways. */}
                 <span className="inline-flex min-w-0 items-center gap-2 text-end text-muted-foreground">
                   <span className="min-w-0 [overflow-wrap:anywhere]">
