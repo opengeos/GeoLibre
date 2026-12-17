@@ -5,6 +5,7 @@
  */
 
 import { OPENFREEMAP_BASEMAPS, type MapPreferences } from "@geolibre/core";
+import type { MapEngine } from "@geolibre/map";
 import type { ThemeMode } from "../hooks/useThemeMode";
 import type { ThemeScheme } from "./theme-schemes";
 
@@ -121,7 +122,7 @@ export interface ApplyMapRecipeTarget {
   updateMapPreferences: (patch: Partial<MapPreferences>) => void;
   setThemeMode: (mode: ThemeMode) => void;
   setThemeScheme: (scheme: ThemeScheme) => void;
-  setPitch?: (pitch: number) => void;
+  engine?: Pick<MapEngine, "readView" | "applyView" | "setTerrainExaggeration"> | null;
   supportsTerrain?: boolean;
 }
 
@@ -142,6 +143,18 @@ export function applyMapRecipe(
   }
   target.setThemeMode(recipe.themeMode);
   target.setThemeScheme(recipe.themeScheme);
-  target.setPitch?.(recipe.pitch);
+  const engine = target.engine;
+  if (engine) {
+    // The terrain restore hook only reapplies exaggeration on engine or project changes.
+    if (prefPatch.terrainExaggeration !== undefined) {
+      engine.setTerrainExaggeration(prefPatch.terrainExaggeration);
+    }
+    // Commit the pitch now. A deferred flight can outlive the selection that
+    // queued it, even when the next recipe already matches the current pitch.
+    const view = engine.readView();
+    if (view.pitch !== recipe.pitch) {
+      void engine.applyView({ ...view, pitch: recipe.pitch });
+    }
+  }
   return recipe;
 }

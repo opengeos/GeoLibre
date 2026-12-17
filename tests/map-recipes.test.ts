@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  type ApplyMapRecipeTarget,
   applyMapRecipe,
   buildRecipeMapPreferencesPatch,
   getMapRecipeById,
@@ -35,16 +36,46 @@ describe("map-recipes", () => {
       setThemeScheme: (scheme) => {
         applied.themeScheme = scheme;
       },
-      setPitch: (pitch) => {
-        applied.pitch = pitch;
+      engine: {
+        readView: () => ({ center: [113, 23], zoom: 7, bearing: 30, pitch: 0 }),
+        applyView: (view) => {
+          applied.view = view;
+        },
+        setTerrainExaggeration: (value) => {
+          applied.exaggeration = value;
+        },
       },
       supportsTerrain: true,
     });
     assert.equal(result?.id, "alpine-relief");
     assert.equal(applied.themeMode, "light");
     assert.equal(applied.themeScheme, "emerald");
-    assert.equal(applied.pitch, 45);
+    assert.deepEqual(applied.view, { center: [113, 23], zoom: 7, bearing: 30, pitch: 45 });
+    assert.equal(applied.exaggeration, 1.4);
     assert.deepEqual(applied.prefs, { terrainEnabled: true, terrainExaggeration: 1.4 });
+  });
+
+  it("switches from Alpine Relief to a flat recipe before the next frame", () => {
+    let pitch = 0;
+    const target: ApplyMapRecipeTarget = {
+      supportsTerrain: false,
+      setBasemapStyleUrl: () => {},
+      updateMapPreferences: () => {},
+      setThemeMode: () => {},
+      setThemeScheme: () => {},
+      engine: {
+        readView: () => ({ center: [113, 23], zoom: 7, bearing: 30, pitch }),
+        applyView: (view) => {
+          pitch = view.pitch;
+        },
+        setTerrainExaggeration: () => assert.fail("terrain is unsupported"),
+      },
+    };
+
+    applyMapRecipe("alpine-relief", target);
+    assert.equal(pitch, 45);
+    applyMapRecipe("editorial-print", target);
+    assert.equal(pitch, 0);
   });
 
   it("omits terrain preference patch when the active renderer lacks terrain support", () => {
