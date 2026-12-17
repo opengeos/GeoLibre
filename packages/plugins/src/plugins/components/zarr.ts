@@ -17,6 +17,7 @@ import {
   setExternalNativePaintBridge,
   useAppStore,
   wrapLongitude,
+  type ZarrLayerSelector,
 } from "@geolibre/core";
 import {
   DEFAULT_ICECHUNK_BRANCH,
@@ -149,6 +150,18 @@ const ZARR_OPTIONS = {
   fontColor: "hsl(var(--popover-foreground))",
 } satisfies ZarrLayerControlOptions;
 
+/**
+ * A selector as the Zarr control's types take it. They allow only bare values,
+ * but the control hands the selector to the renderer untouched, which reads
+ * the explicit `{ selected, type }` form.
+ *
+ * @param selector - The layer selector.
+ * @returns The same object, typed for the control.
+ */
+function controlSelector(selector: ZarrLayerSelector): Record<string, number | string> {
+  return selector as Record<string, number | string>;
+}
+
 let zarrControl: ZarrLayerControl | null = null;
 let zarrControlMounted = false;
 let zarrStoreUnsubscribe: (() => void) | null = null;
@@ -241,8 +254,8 @@ export interface CloudNetcdfLayerOptions {
   refs?: KerchunkRefs;
   /** Variable (array) to render. */
   variable: string;
-  /** Dimension selector for non-spatial dims, e.g. `{ time: 0 }`. */
-  selector?: Record<string, number | string>;
+  /** Slice of each non-spatial dim, e.g. `{ time: { selected: 0, type: "index" } }`. */
+  selector?: ZarrLayerSelector;
   /** Color limits `[min, max]`. */
   clim?: [number, number];
   /**
@@ -365,7 +378,7 @@ export async function addCloudNetcdfLayer(
         // the panel last used), which a NetCDF cube does not have: the renderer
         // then throws "selector 'band', 'month' does not name a dimension" and
         // the layer never draws.
-        selector: options.selector ?? {},
+        selector: controlSelector(options.selector ?? {}),
         clim: options.clim,
         colormap: resolveZarrColormap(options.colormap),
         opacity: options.opacity,
@@ -440,8 +453,8 @@ export interface ZarrRasterLayerOptions {
   name?: string;
   /** Array/variable to render. Required: the renderer cannot guess it. */
   variable: string;
-  /** Dimension selector for non-spatial dims, e.g. `{ time: 0 }`. */
-  selector?: Record<string, number | string>;
+  /** Slice of each non-spatial dim, e.g. `{ time: { selected: 0, type: "index" } }`. */
+  selector?: ZarrLayerSelector;
   /** Color limits `[min, max]`. */
   clim?: [number, number];
   /**
@@ -672,7 +685,7 @@ async function addNativeArcgisZarrLayer(
     url: options.url,
     variable: options.variable,
     name: options.name,
-    selector: options.selector,
+    selector: options.selector && controlSelector(options.selector),
     clim: options.clim ?? [0, 1],
     colormap: resolveZarrColormap(options.colormap) ?? interpolateRampColors("viridis", 256),
     opacity: options.opacity ?? 1,
@@ -816,7 +829,7 @@ async function addZarrLayerExclusively(
     // recorded above by the time this returns.
     await control.addLayer(url, variable, {
       // Never undefined: see addCloudNetcdfLayer.
-      selector: options.selector ?? {},
+      selector: controlSelector(options.selector ?? {}),
       clim: options.clim,
       colormap: resolveZarrColormap(options.colormap),
       opacity: options.opacity,
@@ -881,19 +894,19 @@ async function addZarrLayerExclusively(
  * so the Metadata panel and the project file show what is on screen.
  *
  * @param layerId A layer id returned by {@link addZarrRasterLayer}.
- * @param selector The dimension selector, e.g. `{ time: 3 }`.
+ * @param selector The dimension selector, e.g. `{ time: { selected: 3, type: "index" } }`.
  * @returns True when the current project layer accepted and saved the selector,
  *   false when that layer is absent or was replaced while the renderer updated.
  */
 export async function setZarrLayerSelector(
   layerId: string,
-  selector: Record<string, number | string>,
+  selector: ZarrLayerSelector,
 ): Promise<boolean> {
   const ownsLayer = zarrLayerOwnership(
     useAppStore.getState().layers.find((layer) => layer.id === layerId),
   );
   const instance = zarrControl?.getLayersMap().get(layerId) as
-    | { setSelector?: (selector: Record<string, number | string>) => Promise<void> | void }
+    | { setSelector?: (selector: ZarrLayerSelector) => Promise<void> | void }
     | undefined;
   const native =
     isNativeZarrRenderer(useAppStore.getState().primaryRenderer) &&
@@ -1032,8 +1045,8 @@ function beginProgrammaticZarrAdd(url: string): () => void {
 const ZARR_DIMENSION_POLL_MS = 250;
 const ZARR_DIMENSION_ATTEMPTS = 24;
 // Store reads of the coordinates a layer may try before giving up: a failed
-// read is retried on the next poll, but a store that cannot be read (a
-// multiscale pyramid, say) should not be fetched on every one.
+// read is retried on the next poll, but a store that cannot be read should not
+// be fetched on every one.
 const ZARR_DIMENSION_STORE_READS = 3;
 
 /** Where `@carbonplan/zarr-layer` keeps the coordinate values it loaded. */
@@ -1163,7 +1176,7 @@ async function applyZarrSelectorDates(
   removeIfUnmatched = false,
 ): Promise<boolean> {
   const layer = useAppStore.getState().layers.find((item) => item.id === layerId);
-  const selector = layer?.source.selector as Record<string, number | string> | undefined;
+  const selector = layer?.source.selector as ZarrLayerSelector | undefined;
   const { selector: resolved, unresolved } = resolveZarrSelectorDates(
     selector,
     dimensionValues,
@@ -1198,11 +1211,13 @@ async function applyZarrSelectorDates(
  * @param dimensions - The dimensions whose values matched nothing.
  * @param selector - The selector those values came from.
  */
-function reportZarrSelectorProblem(
-  dimensions: string[],
-  selector: Record<string, number | string>,
-): void {
-  const values = dimensions.map((dimension) => `${dimension}: "${selector[dimension]}"`).join(", ");
+function reportZarrSelectorProblem(dimensions: string[], selector: ZarrLayerSelector): void {
+  const values = dimensions
+    .map((dimension) => {
+      const entry = selector[dimension];
+      return `${dimension}: "${typeof entry === "object" ? entry.selected : entry}"`;
+    })
+    .join(", ");
   const message = localizedMessage(
     "zarrPanel.selectorUnmatched",
     "Selector value not found ({{values}}). Use a coordinate value, a date on the time axis, or an index.",
@@ -1303,8 +1318,9 @@ function registerZarrTemporalAdapter(
         if (index < 0) return;
         const current = useAppStore.getState().layers.find((layer) => layer.id === layerId);
         await setZarrLayerSelector(layerId, {
-          ...((current?.source.selector as Record<string, number | string>) ?? {}),
-          [axis.dimension]: index,
+          ...((current?.source.selector as ZarrLayerSelector) ?? {}),
+          // Explicit: a bare number may be read as a coordinate value (#4108).
+          [axis.dimension]: { selected: index, type: "index" },
         });
       },
       valueName: zarrLayerVariable(layerId),
@@ -1559,7 +1575,7 @@ async function restoreZarrLayerExclusively(
     await control.addLayer(url, String(source.variable), {
       // Never undefined: the control reads a missing selector as "use the
       // panel's", which names the CarbonPlan sample's dimensions.
-      selector: (source.selector as Record<string, number | string> | undefined) ?? {},
+      selector: controlSelector((source.selector as ZarrLayerSelector | undefined) ?? {}),
       clim: source.clim as [number, number] | undefined,
       colormap: resolveZarrColormap(source.colormap as string | string[] | undefined),
       opacity: layer.opacity,

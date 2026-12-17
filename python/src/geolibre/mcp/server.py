@@ -1015,8 +1015,9 @@ def build_server(workspace: Workspace) -> MCPServer:
             name: The layer's display name.
             url: An `https://`, `s3://`, or `gs://` Zarr store URL.
             variable: The array to draw, e.g. `tas`.
-            selector: Values for the non-spatial dimensions, e.g.
-                `{"time": 0}`.
+            selector: Slice of each non-spatial dimension: an array position
+                as `{"time": {"selected": 0, "type": "index"}}`, or a
+                coordinate value such as `{"band": "B04"}`.
             clim: `[min, max]` color range.
             colormap: Colormap name, e.g. `viridis`.
             bounds: `[west, south, east, north]` when the store has no

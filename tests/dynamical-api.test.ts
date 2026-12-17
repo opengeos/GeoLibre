@@ -35,7 +35,6 @@ import {
   timeTicks,
   wrapLongitude,
   sliceDimensions,
-  sliceSelectorValue,
   slicesPerChunk,
   stepForUtcDate,
   stepsOnUtcDate,
@@ -429,15 +428,6 @@ describe("slice dimensions", () => {
     assert.equal(defaultSliceIndex(dataset, "init_time", 7942), 7941);
     assert.equal(defaultSliceIndex(dataset, "lead_time", 209), 0);
     assert.equal(defaultSliceIndex(dataset, "init_time", 0), 0);
-  });
-
-  it("passes an index unless it names another step's coordinate", () => {
-    // Lead times in seconds never collide with an index.
-    assert.equal(sliceSelectorValue(3, [0, 3600, 7200, 10800]), 3);
-    // Members numbered from zero: the index is the value.
-    assert.equal(sliceSelectorValue(2, [0, 1, 2, 3]), 2);
-    // Numbered from one: index 2 would select member 2 at index 1, so pass the value.
-    assert.equal(sliceSelectorValue(2, [1, 2, 3, 4]), 3);
   });
 });
 

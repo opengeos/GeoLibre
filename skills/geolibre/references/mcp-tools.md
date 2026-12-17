@@ -191,8 +191,9 @@ add_streaming_layer(path, name, protocol, url, topic=None, entity_id_field=None,
   pixel of the standard XYZ grid over each full zoom-level extent.
   Connection, redirects and headers use the socket inactivity timeout; elapsed
   time is checked only around body reads, without hard wall-clock cancellation.
-- `add_zarr_layer`: `selector` fixes the non-spatial dimensions
-  (`{"time": 0}`), `clim` is the `[min, max]` color range. The app re-adds
+- `add_zarr_layer`: `selector` fixes the non-spatial dimensions, by
+  array position (`{"time": {"selected": 0, "type": "index"}}`) or coordinate
+  value (`{"band": "B04"}`); `clim` is the `[min, max]` color range. The app re-adds
   the layer through its Zarr control on open and gives it a new id.
 
 ### Editing

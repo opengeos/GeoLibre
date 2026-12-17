@@ -115,6 +115,37 @@ def test_zarr_selector_rejects_nonfinite_values(value):
         _project.zarr_layer("Cube", "https://example.com/a.zarr", "tas", selector={"time": value})
 
 
+@pytest.mark.parametrize(
+    "value",
+    [{"selected": 6, "type": "index"}, {"selected": "prec", "type": "value"}, {"selected": 7.5}],
+)
+def test_zarr_selector_accepts_explicit_form(value):
+    """Save an explicit index or coordinate value as given."""
+    layer = _project.zarr_layer(
+        "Cube", "https://example.com/a.zarr", "tas", selector={"month": value}
+    )
+    assert layer["source"]["selector"] == {"month": value}
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        {},
+        {"selected": -1, "type": "index"},
+        {"selected": "a", "type": "index"},
+        {"selected": True, "type": "index"},
+        {"selected": float("nan")},
+        {"selected": 1, "type": "nearest"},
+        {"selected": {"selected": 1}},
+        {"selected": 1, "extra": 2},
+    ],
+)
+def test_zarr_selector_rejects_malformed_explicit_form(value):
+    """Refuse an explicit entry the app cannot read."""
+    with pytest.raises(ValueError, match="selector"):
+        _project.zarr_layer("Cube", "https://example.com/a.zarr", "tas", selector={"month": value})
+
+
 def test_zarr_accepts_explicit_fill_opacity():
     """Allow caller style overrides of the default cube opacity."""
     layer = _project.zarr_layer("Cube", "https://example.com/a.zarr", "tas", fillOpacity=0.4)

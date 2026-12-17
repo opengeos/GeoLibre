@@ -1,3 +1,4 @@
+import type { ZarrLayerSelector } from "@geolibre/core";
 import { parseTimeValue } from "./time-slider-binding";
 
 /**
@@ -466,7 +467,7 @@ export function __resetZarrTimeAttributeCacheForTests(): void {
 /** The outcome of {@link resolveZarrSelectorDates}. */
 export interface ZarrSelectorDateResolution {
   /** The selector with date strings swapped for indices, or null when nothing changed. */
-  selector: Record<string, number | string> | null;
+  selector: ZarrLayerSelector | null;
   /** Dimensions whose string value matched neither a coordinate nor a date on the axis. */
   unresolved: string[];
 }
@@ -492,15 +493,16 @@ export interface ZarrSelectorDateResolution {
  *   value could not be matched at all.
  */
 export function resolveZarrSelectorDates(
-  selector: Record<string, number | string> | null | undefined,
+  selector: ZarrLayerSelector | null | undefined,
   dimensionValues: Record<string, ReadonlyArray<number | string> | undefined> | null | undefined,
   axis: ZarrTimeAxis | null,
 ): ZarrSelectorDateResolution {
   const unresolved: string[] = [];
   if (!selector) return { selector: null, unresolved };
   let changed = false;
-  const next: Record<string, number | string> = { ...selector };
-  for (const [dimension, value] of Object.entries(selector)) {
+  const next: ZarrLayerSelector = { ...selector };
+  for (const [dimension, entry] of Object.entries(selector)) {
+    const value = typeof entry === "object" && entry?.type !== "index" ? entry?.selected : entry;
     if (typeof value !== "string") continue;
     const raw = dimensionValues?.[dimension];
     // The renderer only matches against values it loaded; with none loaded there
@@ -509,7 +511,7 @@ export function resolveZarrSelectorDates(
     if (raw.includes(value)) continue;
     const index = axis?.dimension === dimension ? dateIndexOnAxis(axis.values, value) : -1;
     if (index >= 0) {
-      next[dimension] = index;
+      next[dimension] = { selected: index, type: "index" };
       changed = true;
     } else {
       unresolved.push(dimension);

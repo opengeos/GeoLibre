@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { useAppStore } from "@geolibre/core";
+import { useAppStore, type ZarrLayerSelector } from "@geolibre/core";
 import {
   __setComponentsModuleLoaderForTests,
   addCloudNetcdfLayer,
@@ -65,7 +65,7 @@ const STORE_URL = "https://example.org/era5.zarr";
 const RAW_TIME_VALUES = [0, 1, 2, 3, 4];
 const selectorCalls: {
   layerId: string;
-  selector: Record<string, number | string>;
+  selector: ZarrLayerSelector;
 }[] = [];
 let dimensionValues: Record<string, (number | string)[]> = {};
 // How the stub's layer instance keeps its coordinates: on the layer (up to
@@ -103,7 +103,7 @@ class ZarrLayerControlStub {
     colormap: string[];
     clim: [number, number];
     opacity: number;
-    selector?: Record<string, number | string>;
+    selector?: ZarrLayerSelector;
   }[] = [];
   private instances = new Map<string, unknown>();
   private counter = 0;
@@ -134,7 +134,7 @@ class ZarrLayerControlStub {
   async addLayer(
     url?: string,
     variable?: string,
-    options?: { selector?: Record<string, number | string>; store?: unknown },
+    options?: { selector?: ZarrLayerSelector; store?: unknown },
   ) {
     // Real asynchrony wide enough that two adds fired together are both parked
     // here at once if the plugin does not serialize them -- which is when their
@@ -174,7 +174,7 @@ class ZarrLayerControlStub {
               regionRenderer: { dimensionValues: {} },
               zarrStore: { store: spyStore(options?.store) },
             }),
-      setSelector: (selector: Record<string, number | string>) => {
+      setSelector: (selector: ZarrLayerSelector) => {
         selectorCalls.push({ layerId: id, selector });
       },
     });
@@ -553,20 +553,20 @@ describe("a Zarr layer's temporal adapter", () => {
       await adapter.setTime(new Date(Date.UTC(2020, 0, 3, 20)));
       assert.deepEqual(selectorCalls.at(-1), {
         layerId: id,
-        selector: { time: 3 },
+        selector: { time: { selected: 3, type: "index" } },
       });
 
       // A date past the end of the axis clamps rather than failing.
       await adapter.setTime(new Date(Date.UTC(2030, 0, 1)));
       assert.deepEqual(selectorCalls.at(-1), {
         layerId: id,
-        selector: { time: 4 },
+        selector: { time: { selected: 4, type: "index" } },
       });
 
       // The selector is written back to the store, so the Metadata panel and the
       // project file show the slice on screen.
       const layer = useAppStore.getState().layers.find((item) => item.id === id);
-      assert.deepEqual(layer?.metadata.selector, { time: 4 });
+      assert.deepEqual(layer?.metadata.selector, { time: { selected: 4, type: "index" } });
     } finally {
       restoreFetch();
     }
@@ -707,7 +707,7 @@ describe("a Zarr layer's temporal adapter", () => {
       });
       assert.ok(await waitForAdapter(id));
       assert.ok(useAppStore.getState().layers.some((layer) => layer.id === id));
-      assert.deepEqual(selectorCalls.at(-1)?.selector, { time: 2 });
+      assert.deepEqual(selectorCalls.at(-1)?.selector, { time: { selected: 2, type: "index" } });
     } finally {
       restoreFetch();
     }

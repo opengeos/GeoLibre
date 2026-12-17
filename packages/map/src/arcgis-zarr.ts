@@ -1,4 +1,9 @@
-import { interpolateRampColors, withDatumShift, type GeoLibreLayer } from "@geolibre/core";
+import {
+  interpolateRampColors,
+  withDatumShift,
+  zarrSelectorIndex,
+  type GeoLibreLayer,
+} from "@geolibre/core";
 import proj4 from "proj4";
 import type { ArcgisRasterLayer, ArcgisSdk } from "./arcgis-sdk";
 import { assertSecureRequestHeaders } from "./kerchunk-reference-store";
@@ -154,13 +159,8 @@ export async function openArcgisZarrGrid(layer: GeoLibreLayer, signal: AbortSign
     const selection: (number | import("zarrita").Slice)[] = names!.map(() => 0);
     for (let i = 0; i < names!.length; i++) {
       if (i === xDim || i === yDim) continue;
-      const value = selector[names![i]] ?? 0;
-      if (
-        typeof value !== "number" ||
-        !Number.isInteger(value) ||
-        value < 0 ||
-        value >= array.shape[i]
-      )
+      const value = zarrSelectorIndex(selector[names![i]] ?? 0);
+      if (value === null || value >= array.shape[i])
         throw new Error(`Zarr selector ${names![i]} must be an in-range integer index`);
       selection[i] = value;
     }

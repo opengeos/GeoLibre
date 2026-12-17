@@ -1324,7 +1324,7 @@ Do not bundle `@carbonplan/zarr-layer` in a plugin: a second copy ships a duplic
 ```typescript
 export interface GeoLibreZarrLayerOptions {
   variable: string; // array to render (required)
-  selector?: Record<string, number | string>; // non-spatial dims, e.g. { time: 0 }
+  selector?: ZarrLayerSelector; // non-spatial dims, see "Selectors" below
   clim?: [number, number];
   colormap?: string | string[]; // named ramp ("viridis") or hex stops
   opacity?: number;
@@ -1348,7 +1348,7 @@ const layerId = await app.addZarrLayer?.(
   "https://example.no/senorge.zarr",
   {
     variable: "tmax",
-    selector: { time: 0 },
+    selector: { time: { selected: 0, type: "index" } },
     clim: [-30, 30],
     colormap: "viridis",
     crs: "EPSG:32633",
@@ -1358,7 +1358,7 @@ const layerId = await app.addZarrLayer?.(
 // Drive a time slider without rebuilding the layer: the renderer keeps the
 // chunks it already fetched. (`addZarrLayer` is optional, so guard the id.)
 if (layerId) {
-  await app.setZarrLayerSelector?.(layerId, { time: 12 });
+  await app.setZarrLayerSelector?.(layerId, { time: { selected: 12, type: "index" } });
 }
 ```
 
@@ -1370,12 +1370,19 @@ With `icechunk` set, the URL names an Icechunk repository rather than a plain Za
 await app.addZarrLayer?.("Precipitation", "https://example.org/stac/rasters/precip/precip.icechunk/", {
   variable: "precip",
   icechunk: { branch: "main" },
-  selector: { t: 0 },
+  selector: { t: { selected: 0, type: "index" } },
   clim: [0, 500],
 });
 ```
 
-`selector` picks a slice by coordinate **value**, not by index: on a `month` axis of 1-12, December is `{ month: 12 }`. The panel's Selector (JSON) field means the same thing, and editing it now re-slices the layers already on the map.
+### Selectors
+
+`selector` picks one slice of each non-spatial dimension. On a `month` axis of 1-12, December is either of these:
+
+- `{ month: { selected: 11, type: "index" } }`: by array position. The Time Slider and GeoLibre's own panels write this form.
+- `{ month: { selected: 12, type: "value" } }`: by coordinate value. A string such as `{ band: "prec" }` is shorthand for it. The ArcGIS renderer reads positions only.
+
+Avoid a bare number (`{ month: 12 }`): MapLibre matches it against the coordinate values first and falls back to a position, while the 3D globe and ArcGIS read it as a position. The panel's Selector (JSON) field takes the same forms, and editing it re-slices the layers already on the map.
 
 ### Click-to-value and region statistics
 
@@ -1427,7 +1434,9 @@ map.on("click", async (event) => {
 });
 
 // Zonal statistics: every pixel inside a polygon, on another time slice.
-const region = await app.queryZarrLayer?.(layerId, aoi.geometry, { time: 12 });
+const region = await app.queryZarrLayer?.(layerId, aoi.geometry, {
+  time: { selected: 12, type: "index" },
+});
 ```
 
 The renderer already holds the store's grid, so it does the reprojection and fill-value masking: pass a WGS84 `[lng, lat]` straight from a map click rather than opening the store again with your own zarrita point read. Note the returned `coordinates` are in the store's **source** CRS (Web Mercator meters for EPSG:3857, degrees for EPSG:4326, source units for a custom-proj4 dataset), not WGS84.
