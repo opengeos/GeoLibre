@@ -117,6 +117,15 @@ def test_validate_rejects_invalid_nested_trailing_position_ordinate(tmp_path: Pa
     assert errors[0].message.endswith("0 invalid geometries and 1 non-finite coordinates.")
 
 
+def test_validate_does_not_double_count_nested_trailing_ordinate(tmp_path: Path) -> None:
+    passed, errors = _validate_geometry(tmp_path, {"type": "Point", "coordinates": [1, 2, [3]]})
+
+    assert passed is False
+    assert len(errors) == 1
+    assert errors[0].code == "invalid_geometry"
+    assert errors[0].message.endswith("1 invalid geometries and 0 non-finite coordinates.")
+
+
 def test_validate_accepts_finite_trailing_position_ordinates(tmp_path: Path) -> None:
     passed, errors = _validate_geometry(
         tmp_path, {"type": "Point", "coordinates": [1, 2, -1e308, 0.0]}
