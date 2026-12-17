@@ -408,9 +408,12 @@ html :is(.maplibregl-map, .mapboxgl-map) .maplibregl-ctrl-layer-control .layer-c
 
 /* Forced-colours mode replaces background colours, which would blank a
    mask-painted glyph; paint it in the system button-text colour instead. The
-   button list must match the mask rule's (tests/map-control-icons.test.ts). */
+   button list must match the mask rule's (tests/map-control-icons.test.ts),
+   and the leading `html` keeps these selectors as specific as the mask rule's
+   so the later declarations win. */
 @media (forced-colors: active) {
-  :is(.maplibregl-map, .mapboxgl-map)
+  html
+    :is(.maplibregl-map, .mapboxgl-map)
     :is(.maplibregl-ctrl, .mapboxgl-ctrl)
     button:is(
       .maplibregl-ctrl-zoom-in,
@@ -429,7 +432,7 @@ html :is(.maplibregl-map, .mapboxgl-map) .maplibregl-ctrl-layer-control .layer-c
       .mapboxgl-ctrl-geolocate
     )
     :is(.maplibregl-ctrl-icon, .mapboxgl-ctrl-icon),
-  :is(.maplibregl-map, .mapboxgl-map) .maplibregl-ctrl-layer-control .layer-control-icon {
+  html :is(.maplibregl-map, .mapboxgl-map) .maplibregl-ctrl-layer-control .layer-control-icon {
     forced-color-adjust: none;
     background-color: ButtonText;
   }

@@ -58,14 +58,19 @@ describe("Lucide map control icons", () => {
   });
 
   it("targets classes MapLibre and Mapbox still draw icons for", () => {
-    const shipped = [
-      readFileSync(path.resolve("node_modules/maplibre-gl/dist/maplibre-gl.css"), "utf8"),
-      readFileSync(path.resolve("node_modules/mapbox-gl/dist/mapbox-gl.css"), "utf8"),
-    ].join("\n");
+    const stylesheet = (pkg: string) =>
+      readFileSync(path.resolve("node_modules", pkg, "dist", `${pkg}.css`), "utf8");
+    const shipped = {
+      "maplibre-gl": stylesheet("maplibre-gl"),
+      "mapbox-gl": stylesheet("mapbox-gl"),
+    };
     for (const cls of maskedButtonClasses()) {
+      const pkg = cls.startsWith("mapboxgl-") ? "mapbox-gl" : "maplibre-gl";
       assert.ok(
-        new RegExp(`button\\.${cls}[^{}]*-ctrl-icon\\s*\\{[^}]*background-image`).test(shipped),
-        `neither maplibre-gl nor mapbox-gl styles an icon for .${cls}; the Lucide rule is stale`,
+        new RegExp(`button\\.${cls}[^{}]*-ctrl-icon\\s*\\{[^}]*background-image`).test(
+          shipped[pkg],
+        ),
+        `${pkg} no longer styles an icon for .${cls}; the Lucide rule is stale`,
       );
     }
   });
