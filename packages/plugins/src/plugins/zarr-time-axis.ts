@@ -294,6 +294,9 @@ async function readZarrTimeAttributes(
   const fetchJson = async (path: string): Promise<unknown> => {
     const doFetch = options.fetchImpl ?? globalThis.fetch;
     if (typeof doFetch !== "function") return null;
+    // The dimension's name comes from the store, so a `..` in it would take the
+    // request, and its headers, out of the store.
+    if (/(?:^|[\\/])(?:\.|%2e){2}(?=[\\/]|$)/i.test(path)) return null;
     try {
       const response = await doFetch(`${base}/${path}`, {
         // As the store reads do, never carry the headers to a redirect target.

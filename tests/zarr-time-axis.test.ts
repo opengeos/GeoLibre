@@ -259,6 +259,24 @@ it("does not follow redirects with an authenticated store's headers", async () =
   assert.ok(inits.every((init) => init?.redirect === "error"));
 });
 
+it("does not request metadata outside the store for a hostile dimension name", async () => {
+  const requested: string[] = [];
+  const fetchImpl = (async (url: unknown) => {
+    requested.push(String(url));
+    return new Response("{}", { status: 404 });
+  }) as typeof fetch;
+  for (const dimension of ["../other.zarr/time", "%2E%2e/other.zarr/time", "..\\other.zarr"])
+    await fetchZarrTimeAttributes("https://example.org/a/private.zarr", dimension, {
+      headers: { "X-Api-Key": "k" },
+      fetchImpl,
+    });
+  assert.ok(requested.length > 0);
+  assert.deepEqual(
+    requested.filter((url) => !new URL(url).pathname.startsWith("/a/private.zarr/")),
+    [],
+  );
+});
+
 describe("resolveZarrTimeAxis", () => {
   it("decodes a CF-encoded numeric axis with the store's units", async () => {
     const { fetchImpl } = stubFetch({

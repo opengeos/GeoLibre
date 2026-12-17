@@ -1033,9 +1033,9 @@ export interface GeoLibreAppAPI {
   /**
    * Re-select the non-spatial dimensions of a layer added by
    * {@link addZarrLayer}, e.g. to drive a plugin's own time slider with
-   * `{ time: { selected: n, type: "index" } }`. The renderer keeps its fetched chunks, so this is much
-   * cheaper than removing and re-adding the layer. Resolves to false when there
-   * is no live Zarr layer with that id.
+   * `{ time: { selected: n, type: "index" } }`. The renderer keeps its fetched
+   * chunks, so this is much cheaper than removing and re-adding the layer.
+   * Resolves to false when there is no live Zarr layer with that id.
    */
   setZarrLayerSelector?: (layerId: string, selector: ZarrLayerSelector) => Promise<boolean>;
   /**

@@ -209,7 +209,8 @@ export function zarrGlobeSelectors(
       result[name] = { selected: value, type: "value" };
     } else if (value && typeof value === "object" && "selected" in value) {
       const { selected, type } = value as { selected: unknown; type?: unknown };
-      // An index must be a position, as the bare form above requires.
+      // An index must be a position, as the bare form above requires. A pair is
+      // an index range and is left to zarr-cesium.
       if (type === "index" && !Array.isArray(selected) && zarrSelectorIndex(selected) === null)
         continue;
       if (
