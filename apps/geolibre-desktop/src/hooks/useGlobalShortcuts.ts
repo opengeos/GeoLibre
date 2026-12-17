@@ -27,9 +27,10 @@ interface UseGlobalShortcutsOptions {
  * Centralized global hotkey layer. Attaches a single window keydown listener
  * that opens the command palette, opens the cheat sheet, and runs any command
  * whose `shortcut` matches. Shortcuts are ignored while the user is typing in a
- * text field. Cmd/Ctrl-A is cancelled unless the target has its own select-all. Bare-letter shortcuts (e.g. "N"/"R" for the camera resets) only
- * use keys MapLibre does not bind, so its own arrow/zoom key handling on the
- * focused canvas is left untouched.
+ * text field. Cmd/Ctrl-A is cancelled unless the target has its own select-all.
+ * Bare-letter shortcuts (e.g. "N"/"R" for the camera resets) only use keys
+ * MapLibre does not bind, so its own arrow/zoom key handling on the focused
+ * canvas is left untouched.
  */
 export function useGlobalShortcuts({
   commands,
@@ -56,10 +57,11 @@ export function useGlobalShortcuts({
       if (event.defaultPrevented) return;
       // Without its own select-all, the target would let the whole UI highlight
       // like a web page. Checked before `repeat` so holding the keys stays blocked.
-      if (
-        !isSelectAllTarget(event.target) &&
-        matchesShortcut(event, { key: "a", mod: true, shift: false }, isMac)
-      ) {
+      // Non-Latin layouts report their own letter (e.g. "ф") for the physical A,
+      // yet the browser still selects all. Latin layouts go by `key` (AZERTY).
+      const nonLatinA = event.code === "KeyA" && event.key.charCodeAt(0) > 127;
+      const selectAll = { key: nonLatinA ? event.key : "a", mod: true, shift: false };
+      if (!isSelectAllTarget(event.target) && matchesShortcut(event, selectAll, isMac)) {
         event.preventDefault();
         return;
       }

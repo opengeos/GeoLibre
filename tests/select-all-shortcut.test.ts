@@ -28,6 +28,8 @@ describe("useGlobalShortcuts select-all", () => {
     try {
       assert.equal(cancelled("<div></div>"), true);
       assert.equal(cancelled("<div></div>", { repeat: true }), true);
+      assert.equal(cancelled("<div></div>", { key: "ф", code: "KeyA" }), true);
+      assert.equal(cancelled("<div></div>", { key: "q", code: "KeyA" }), false);
       assert.equal(cancelled('<input type="checkbox">'), true);
       assert.equal(cancelled("<select></select>"), true);
       assert.equal(cancelled("<select multiple></select>"), false);
