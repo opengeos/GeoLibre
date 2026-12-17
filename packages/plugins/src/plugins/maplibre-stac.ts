@@ -2610,11 +2610,18 @@ function buildPanel(container: HTMLElement): () => void {
         });
         if (preview && visual) {
           preview.type = "button";
-          preview.style.cssText = style.primary;
+          // A line of its own, so the menus beside Zoom keep room for their names.
+          preview.style.cssText = `${style.primary}flex:1 0 100%;`;
           preview.addEventListener("click", async () => {
-            if ((await addAsset("visual", visual)) && bbox && !controller.signal.aborted) {
-              appRef?.fitBounds?.(bbox);
-            }
+            // A remote scene can take a while to draw; a repeat click shows the layer already
+            // added instead of stacking another copy of it.
+            const { layers, setLayerVisibility } = useAppStore.getState();
+            const existing = layers.find(
+              (layer) => layer.type === "cog" && layer.sourcePath === visual.href,
+            );
+            if (existing) setLayerVisibility(existing.id, true);
+            else if (!(await addAsset("visual", visual))) return;
+            if (bbox && !controller.signal.aborted) appRef?.fitBounds?.(bbox);
           });
           actions.prepend(preview);
         }
