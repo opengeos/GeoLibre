@@ -132,6 +132,10 @@ A STAC explorer for [Vantor's](https://www.vantor.com/) open disaster imagery re
 
 The same panel as [STAC Catalogs](#stac-catalogs), pinned to [Planet Labs PBC's](https://www.planet.com/disasterdata/) continuously updated disaster data releases so the catalog is already selected when it opens. Everything below about searching, filtering, and adding assets applies here too.
 
+Use **Search releases by name** to narrow the release list as you type. For example, enter `Maldives` to find releases with that name in the title. Clear the field to see all releases again. Open **Catalog source** to browse or connect to a different catalog.
+
+On a pre-event or post-event scene with a visual COG, choose **Preview on map** to stream the imagery and zoom to the scene when its extent is available.
+
 ## Portolan
 
 The same panel as [STAC Catalogs](#stac-catalogs), opened on the public [Portolan Registry](https://github.com/portolan-sdi/portolan-registry) of catalogs. Pick a registered catalog, or enter a publisher's catalog URL to connect to it directly, then add assets as in STAC Catalogs.

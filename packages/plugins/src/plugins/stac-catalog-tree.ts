@@ -29,6 +29,9 @@ const CSS = `
   background: hsl(var(--primary));
   color: hsl(var(--primary-foreground));
 }
+.${ROW_CLASS}[hidden] {
+  display: none;
+}
 `;
 
 const style = {
@@ -63,12 +66,15 @@ export interface CatalogTree {
   element: HTMLElement;
   /** Replaces the tree with a new catalog's top-level children. */
   reset: (nodes: StacCatalogNode[]) => void;
+  /** Filters top-level names while leaving matching branches browsable. Returns the match count. */
+  filterRoots: (query: string) => number;
   /** Documents of the collections the user has picked, as search entry points. */
   selection: () => string[];
 }
 
 /** One row of the tree, and the branch hanging off it. */
 interface Row {
+  title: string;
   element: HTMLButtonElement;
   box: HTMLDivElement;
   parent?: Row;
@@ -119,7 +125,9 @@ export function buildCatalogTree(options: CatalogTreeOptions): CatalogTree {
 
   /** The rows a reader can reach: a closed folder hides everything under it. */
   const reachable = (within: Row[] = roots): Row[] =>
-    within.flatMap((row) => (row.open ? [row, ...reachable(row.children)] : [row]));
+    within.flatMap((row) =>
+      row.element.hidden ? [] : row.open ? [row, ...reachable(row.children)] : [row],
+    );
 
   /** One tab stop for the whole tree: a catalog of hundreds of rows is not hundreds of stops. */
   const focusRow = (row: Row | undefined): void => {
@@ -176,7 +184,14 @@ export function buildCatalogTree(options: CatalogTreeOptions): CatalogTree {
     row.setAttribute("aria-owns", childrenBox.id);
     (parent?.box ?? element).append(row, childrenBox);
 
-    const self: Row = { element: row, box: childrenBox, parent, children: [], open: false };
+    const self: Row = {
+      title: node.title,
+      element: row,
+      box: childrenBox,
+      parent,
+      children: [],
+      open: false,
+    };
     (parent?.children ?? roots).push(self);
 
     let kind = node.kind;
@@ -189,7 +204,7 @@ export function buildCatalogTree(options: CatalogTreeOptions): CatalogTree {
     const expand = (wanted: boolean): void => {
       if (!wanted) forget(childrenBox);
       self.open = wanted;
-      childrenBox.hidden = !wanted;
+      childrenBox.hidden = row.hidden || !wanted;
       row.setAttribute("aria-expanded", String(wanted));
       glyph.textContent = wanted ? GLYPH.open : closedGlyph();
     };
@@ -224,7 +239,9 @@ export function buildCatalogTree(options: CatalogTreeOptions): CatalogTree {
         // sub-catalogs, and one with nothing to open at all — including the empty node, which
         // can then be chosen like any other and simply searches to nothing.
         if (opened.items || !opened.children.length) kind = "collection";
-        if (kind === "collection" && choose) select(node.href, row, additive);
+        if (kind === "collection" && choose && reachable().includes(self)) {
+          select(node.href, row, additive);
+        }
         if (opened.children.length) return expand(true);
         glyph.textContent = GLYPH.leaf;
         row.removeAttribute("aria-expanded");
@@ -232,7 +249,7 @@ export function buildCatalogTree(options: CatalogTreeOptions): CatalogTree {
         const empty = el("div", labels.empty);
         empty.style.cssText = `${style.empty}padding-inline-start:${16 + depth * 12}px;`;
         childrenBox.append(empty);
-        childrenBox.hidden = false;
+        childrenBox.hidden = row.hidden;
       } catch (error) {
         if (scope.aborted) return;
         glyph.textContent = closedGlyph();
@@ -279,7 +296,9 @@ export function buildCatalogTree(options: CatalogTreeOptions): CatalogTree {
       await reading;
       // Neither a newer request nor a catalog the user has left: either would search one thing
       // and send the map to another.
-      if (request.aborted || mine.aborted || kind !== "collection") return;
+      if (request.aborted || mine.aborted || kind !== "collection" || !reachable().includes(self)) {
+        return;
+      }
       if (!selected.has(row)) select(node.href, row, false);
       onActivate?.(node.href, bbox);
     };
@@ -338,6 +357,27 @@ export function buildCatalogTree(options: CatalogTreeOptions): CatalogTree {
       selected.clear();
       roots.length = 0;
       for (const node of nodes) addNode(node, undefined, 0);
+    },
+    filterRoots(query) {
+      const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+      let matches = 0;
+      for (const root of roots) {
+        const title = root.title.toLowerCase();
+        const match = terms.every((term) => title.includes(term));
+        root.element.hidden = !match;
+        const showsGroup = root.open || (!root.children.length && root.box.hasChildNodes());
+        root.box.hidden = !match || !showsGroup;
+        if (match) {
+          matches++;
+        } else {
+          if (selected.delete(root.element)) mark(root.element, false);
+          forget(root.box);
+        }
+      }
+      const visible = reachable();
+      const tabStop = visible.find((row) => row.element.tabIndex === 0) ?? visible[0];
+      for (const row of everyRow()) row.element.tabIndex = row === tabStop ? 0 : -1;
+      return matches;
     },
     selection: () => [...new Set(selected.values())],
   };

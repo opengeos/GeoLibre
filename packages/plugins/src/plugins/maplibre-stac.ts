@@ -282,6 +282,7 @@ export interface StacLabels {
   areaIgnored: (count: number) => string;
   addAsset: string;
   addAssetHint: string;
+  previewOnMap: string;
   addRendering: string;
   addRenderingHint: string;
   groupCombinations: string;
@@ -342,6 +343,9 @@ export interface StacLabels {
   loadingMore: string;
   noMatchesHere: string;
   treeEmpty: string;
+  releaseSearch: string;
+  noMatchingReleases: string;
+  catalogSource: string;
   treeOpenFailed: string;
   noResults: string;
   searchFailed: string;
@@ -451,6 +455,7 @@ let labels: StacLabels = {
   areaIgnored: (count) => `${count} lower-dimension shape(s) were left out.`,
   addAsset: "Assets",
   addAssetHint: "Add one of this item's assets to the map",
+  previewOnMap: "Preview on map",
   addRendering: "Bands",
   addRenderingHint: "Add a band combination or index of this item to the map",
   groupCombinations: "Band combinations",
@@ -522,6 +527,9 @@ let labels: StacLabels = {
   loadingMore: "Loading more items…",
   noMatchesHere: "Nothing matched in that part of the catalog. Load more to keep searching.",
   treeEmpty: "Empty",
+  releaseSearch: "Search releases by name",
+  noMatchingReleases: "No releases match your search.",
+  catalogSource: "Catalog source",
   treeOpenFailed: "Could not open this catalog",
   noResults: "No STAC items matched these filters.",
   searchFailed: "STAC search failed",
@@ -601,6 +609,7 @@ let initialCatalogUrl = "";
 // Which createStacPlugin() instance owns the shared state above, since they all share it.
 let activePluginId: string | null = null;
 interface CatalogBrowserOptions {
+  releaseSearch?: boolean;
   loadIndex?: typeof loadStacIndex;
   indexFromConnection?: (connection: StacConnection) => StacIndexCatalog[];
   catalogSearchLabel?: (app: GeoLibreAppAPI) => string;
@@ -1184,6 +1193,30 @@ function rememberAssetAccess(layerId: string, access: StacAssetAccess | null): v
   });
 }
 
+/**
+ * Shows the COG layer already on the map for `href`, along with any hidden group it sits in, since
+ * a hidden group keeps its layers hidden whatever their own setting.
+ *
+ * @returns Whether there was such a layer.
+ */
+export function revealCogLayer(href: string): boolean {
+  const { layers, layerGroups, setLayerVisibility, setLayerGroupVisibility } =
+    useAppStore.getState();
+  const layer = layers.find((entry) => entry.type === "cog" && entry.sourcePath === href);
+  if (!layer) return false;
+  setLayerVisibility(layer.id, true);
+  // The visited set ends the walk if a damaged project has groups that contain each other.
+  const visited = new Set<string>();
+  let groupId = layer.groupId;
+  while (groupId && !visited.has(groupId)) {
+    visited.add(groupId);
+    const group = layerGroups.find((entry) => entry.id === groupId);
+    if (group && !group.visible) setLayerGroupVisibility(group.id, true);
+    groupId = group?.parentId;
+  }
+  return true;
+}
+
 function readableHref(
   connection: StacConnection,
   item: StacItem,
@@ -1700,6 +1733,17 @@ function buildPanel(container: HTMLElement): () => void {
     onActivate: showCollection,
     signal: controller.signal,
   });
+  const releaseFilter = field(labels.releaseSearch, "search");
+  releaseFilter.wrap.style.display = "none";
+  const releaseStatus = el("div");
+  releaseStatus.style.cssText = style.status;
+  // Never hidden on its own: a live region that appears with its text may go unannounced.
+  releaseStatus.setAttribute("role", "status");
+  releaseFilter.input.addEventListener("input", () => {
+    const hasMatches = tree.filterRoots(releaseFilter.input.value) > 0;
+    releaseStatus.textContent = hasMatches ? "" : labels.noMatchingReleases;
+    tree.element.scrollTop = 0;
+  });
   const extentRow = el("label");
   extentRow.style.cssText = style.row;
   const useExtent = el("input");
@@ -1853,7 +1897,9 @@ function buildPanel(container: HTMLElement): () => void {
   searchSection.append(
     catalogInfo,
     collectionSelect,
+    releaseFilter.wrap,
     tree.element,
+    releaseStatus,
     extentRow,
     areaWrap,
     bboxField.wrap,
@@ -1949,7 +1995,16 @@ function buildPanel(container: HTMLElement): () => void {
   loadMore.hidden = true;
   const controls = el("div");
   controls.style.cssText = style.controls;
-  controls.append(catalogSection, searchSection, renderSection);
+  if (browserOptions.releaseSearch) {
+    const source = el("details");
+    const summary = el("summary", labels.catalogSource);
+    summary.style.cursor = "pointer";
+    source.append(summary, catalogSection);
+    controls.append(source);
+  } else {
+    controls.append(catalogSection);
+  }
+  controls.append(searchSection, renderSection);
   container.append(controls, status, resultSplitter, results, loadMore);
 
   // The results pane neither grows nor shrinks once its basis is set, so the
@@ -2507,9 +2562,18 @@ function buildPanel(container: HTMLElement): () => void {
           return select;
         };
         const menus: HTMLSelectElement[] = [];
-        /** Disables every menu while one of them is working. */
+        const visual = item.assets?.visual;
+        const preview =
+          activePluginId === PLANET_OPEN_DATA_PLUGIN_ID &&
+          appRef?.addCogLayer &&
+          visual?.href &&
+          assetFormat(visual) === "cog"
+            ? el("button", labels.previewOnMap)
+            : null;
+        /** Disables asset actions while one of them is working. */
         const setBusy = (value: boolean): void => {
           busy = value;
+          if (preview) setDisabled(preview, value);
           for (const select of menus) select.disabled = value;
         };
 
@@ -2534,31 +2598,53 @@ function buildPanel(container: HTMLElement): () => void {
           }
         }
         menus.push(addSelect);
-        addSelect.addEventListener("change", async () => {
-          const entry = addEntries.get(addSelect.value);
-          addSelect.value = "";
-          if (!entry || busy) return;
-          const { key, asset, target } = entry;
+        const addAsset = async (
+          key: string,
+          asset: StacAsset,
+          target?: string,
+          options: GeoLibreCogLayerOptions = cogOptions(),
+        ): Promise<boolean> => {
+          if (busy) return false;
           setBusy(true);
           setStatus(labels.adding(assetLabel(key, asset)));
           try {
             if (!connection) throw new Error(labels.addFailed);
-            await visualizeAsset(
-              connection,
-              item,
-              key,
-              asset,
-              cogOptions(),
-              controller.signal,
-              target,
-            );
+            await visualizeAsset(connection, item, key, asset, options, controller.signal, target);
             setStatus(labels.added(assetLabel(key, asset)));
+            return true;
           } catch (error) {
             setStatus(error instanceof Error ? error.message : labels.addFailed, true);
+            return false;
           } finally {
             setBusy(false);
           }
+        };
+        addSelect.addEventListener("change", () => {
+          const entry = addEntries.get(addSelect.value);
+          addSelect.value = "";
+          if (entry) void addAsset(entry.key, entry.asset, entry.target);
         });
+        if (preview && visual) {
+          preview.type = "button";
+          // A line of its own, so the menus beside Zoom keep room for their names.
+          preview.style.cssText = `${style.primary}flex:1 0 100%;`;
+          preview.addEventListener("click", async () => {
+            const search = searchGeneration;
+            // A remote scene can take a while to draw; a repeat click shows the layer already
+            // added instead of stacking another copy of it.
+            // With an extent to go to, the zoom is this handler's alone: the one a new raster gets
+            // would also pull the map back after the user has opened another release.
+            const options = bbox ? { ...cogOptions(), zoomTo: false } : cogOptions();
+            if (
+              !revealCogLayer(visual.href) &&
+              !(await addAsset("visual", visual, undefined, options))
+            ) {
+              return;
+            }
+            if (bbox && search === searchGeneration) appRef?.fitBounds?.(bbox);
+          });
+          actions.prepend(preview);
+        }
 
         // Add rendering: the band combinations and indices this item has the bands for.
         const bands = itemBands(item);
@@ -2831,6 +2917,10 @@ function buildPanel(container: HTMLElement): () => void {
       const children = connection.children ?? [];
       tree.reset(children);
       tree.element.hidden = connection.isApi || !children.length;
+      releaseFilter.input.value = "";
+      releaseStatus.textContent = "";
+      releaseFilter.wrap.style.display =
+        browserOptions.releaseSearch && !tree.element.hidden ? "flex" : "none";
       searchSection.hidden = false;
       renderSection.hidden = false;
       clearSearchResults(false);
@@ -3271,6 +3361,7 @@ export const maplibrePlanetOpenDataPlugin = defineBuiltInPlugin(
     PLANET_OPEN_DATA_PLUGIN_ID,
     builtInPluginMetadata("geolibre-planet-open-data").name,
     PLANET_DISASTER_DATA_CATALOG_URL,
+    { releaseSearch: true },
   ),
 );
 
