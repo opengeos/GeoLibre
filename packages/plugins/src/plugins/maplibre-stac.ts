@@ -1737,11 +1737,10 @@ function buildPanel(container: HTMLElement): () => void {
   releaseFilter.wrap.style.display = "none";
   const releaseStatus = el("div");
   releaseStatus.style.cssText = style.status;
+  // Never hidden on its own: a live region that appears with its text may go unannounced.
   releaseStatus.setAttribute("role", "status");
-  releaseStatus.hidden = true;
   releaseFilter.input.addEventListener("input", () => {
     const hasMatches = tree.filterRoots(releaseFilter.input.value) > 0;
-    releaseStatus.hidden = hasMatches;
     releaseStatus.textContent = hasMatches ? "" : labels.noMatchingReleases;
     tree.element.scrollTop = 0;
   });
@@ -2603,21 +2602,14 @@ function buildPanel(container: HTMLElement): () => void {
           key: string,
           asset: StacAsset,
           target?: string,
+          options: GeoLibreCogLayerOptions = cogOptions(),
         ): Promise<boolean> => {
           if (busy) return false;
           setBusy(true);
           setStatus(labels.adding(assetLabel(key, asset)));
           try {
             if (!connection) throw new Error(labels.addFailed);
-            await visualizeAsset(
-              connection,
-              item,
-              key,
-              asset,
-              cogOptions(),
-              controller.signal,
-              target,
-            );
+            await visualizeAsset(connection, item, key, asset, options, controller.signal, target);
             setStatus(labels.added(assetLabel(key, asset)));
             return true;
           } catch (error) {
@@ -2637,10 +2629,19 @@ function buildPanel(container: HTMLElement): () => void {
           // A line of its own, so the menus beside Zoom keep room for their names.
           preview.style.cssText = `${style.primary}flex:1 0 100%;`;
           preview.addEventListener("click", async () => {
+            const search = searchGeneration;
             // A remote scene can take a while to draw; a repeat click shows the layer already
             // added instead of stacking another copy of it.
-            if (!revealCogLayer(visual.href) && !(await addAsset("visual", visual))) return;
-            if (bbox && !controller.signal.aborted) appRef?.fitBounds?.(bbox);
+            // With an extent to go to, the zoom is this handler's alone: the one a new raster gets
+            // would also pull the map back after the user has opened another release.
+            const options = bbox ? { ...cogOptions(), zoomTo: false } : cogOptions();
+            if (
+              !revealCogLayer(visual.href) &&
+              !(await addAsset("visual", visual, undefined, options))
+            ) {
+              return;
+            }
+            if (bbox && search === searchGeneration) appRef?.fitBounds?.(bbox);
           });
           actions.prepend(preview);
         }
@@ -2918,7 +2919,6 @@ function buildPanel(container: HTMLElement): () => void {
       tree.element.hidden = connection.isApi || !children.length;
       releaseFilter.input.value = "";
       releaseStatus.textContent = "";
-      releaseStatus.hidden = true;
       releaseFilter.wrap.style.display =
         browserOptions.releaseSearch && !tree.element.hidden ? "flex" : "none";
       searchSection.hidden = false;
