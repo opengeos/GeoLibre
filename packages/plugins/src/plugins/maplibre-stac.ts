@@ -1193,6 +1193,30 @@ function rememberAssetAccess(layerId: string, access: StacAssetAccess | null): v
   });
 }
 
+/**
+ * Shows the COG layer already on the map for `href`, along with any hidden group it sits in, since
+ * a hidden group keeps its layers hidden whatever their own setting.
+ *
+ * @returns Whether there was such a layer.
+ */
+export function revealCogLayer(href: string): boolean {
+  const { layers, layerGroups, setLayerVisibility, setLayerGroupVisibility } =
+    useAppStore.getState();
+  const layer = layers.find((entry) => entry.type === "cog" && entry.sourcePath === href);
+  if (!layer) return false;
+  setLayerVisibility(layer.id, true);
+  // The visited set ends the walk if a damaged project has groups that contain each other.
+  const visited = new Set<string>();
+  let groupId = layer.groupId;
+  while (groupId && !visited.has(groupId)) {
+    visited.add(groupId);
+    const group = layerGroups.find((entry) => entry.id === groupId);
+    if (group && !group.visible) setLayerGroupVisibility(group.id, true);
+    groupId = group?.parentId;
+  }
+  return true;
+}
+
 function readableHref(
   connection: StacConnection,
   item: StacItem,
@@ -2615,12 +2639,7 @@ function buildPanel(container: HTMLElement): () => void {
           preview.addEventListener("click", async () => {
             // A remote scene can take a while to draw; a repeat click shows the layer already
             // added instead of stacking another copy of it.
-            const { layers, setLayerVisibility } = useAppStore.getState();
-            const existing = layers.find(
-              (layer) => layer.type === "cog" && layer.sourcePath === visual.href,
-            );
-            if (existing) setLayerVisibility(existing.id, true);
-            else if (!(await addAsset("visual", visual))) return;
+            if (!revealCogLayer(visual.href) && !(await addAsset("visual", visual))) return;
             if (bbox && !controller.signal.aborted) appRef?.fitBounds?.(bbox);
           });
           actions.prepend(preview);
