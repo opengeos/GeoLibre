@@ -200,10 +200,22 @@ export function pickTimeDimension(
     // Require every sampled value to read as a timestamp, so a numeric index
     // dimension that happens to hold a few four-digit entries is not adopted.
     const sample = values.slice(0, 32);
-    if (sample.every((value) => parseTimeValue(value) !== null)) return name;
+    // A string must also be written as a date: labels such as "1001" (an
+    // ensemble member) or "band 1" parse as one but are not a time axis.
+    if (
+      sample.every(
+        (value) =>
+          parseTimeValue(value) !== null &&
+          (typeof value !== "string" || DATE_STRING.test(value.trim())),
+      )
+    )
+      return name;
   }
   return null;
 }
+
+/** A string starting with a year and month, e.g. `2020-01` or `2020/01/31`. */
+const DATE_STRING = /^[+-]?\d{4,6}[-/]\d{1,2}(?!\d)/;
 
 /** The `units`/`calendar` attributes of a store's time coordinate. */
 export interface ZarrTimeAttributes {
@@ -281,7 +293,10 @@ async function readZarrTimeAttributes(
     if (typeof doFetch !== "function") return null;
     try {
       const response = await doFetch(`${base}/${path}`, {
-        ...(options.headers ? { headers: options.headers } : {}),
+        // As the store reads do, never carry the headers to a redirect target.
+        ...(options.headers && Object.keys(options.headers).length
+          ? { headers: options.headers, redirect: "error" as const }
+          : {}),
         // Bound each document, so an unresponsive store aborts the walk rather
         // than hanging it. `AbortSignal.timeout` is absent in older runtimes
         // (and in some test stubs), so its absence just means no timeout.
@@ -340,7 +355,7 @@ export async function readCoordinateTimeAttributes(
 }
 
 /** Pull `units`/`calendar` out of an attributes object, if it has either. */
-function pickTimeAttributes(attributes: unknown): ZarrTimeAttributes | null {
+export function pickTimeAttributes(attributes: unknown): ZarrTimeAttributes | null {
   if (!attributes || typeof attributes !== "object") return null;
   const record = attributes as Record<string, unknown>;
   const units = typeof record.units === "string" ? record.units : undefined;

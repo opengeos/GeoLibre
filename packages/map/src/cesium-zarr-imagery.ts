@@ -1,4 +1,4 @@
-import { interpolateRampColors, type GeoLibreLayer } from "@geolibre/core";
+import { interpolateRampColors, zarrSelectorIndex, type GeoLibreLayer } from "@geolibre/core";
 import type { ImageryProvider } from "@cesium/engine";
 import { resolveEpsgProjection } from "./epsg-proj4";
 import { assertSecureRequestHeaders } from "./kerchunk-reference-store";
@@ -208,6 +208,9 @@ export function zarrGlobeSelectors(
       result[name] = { selected: value, type: "value" };
     } else if (value && typeof value === "object" && "selected" in value) {
       const { selected, type } = value as { selected: unknown; type?: unknown };
+      // An index must be a position, as the bare form above requires.
+      if (type === "index" && !Array.isArray(selected) && zarrSelectorIndex(selected) === null)
+        continue;
       if (
         typeof selected === "number" ||
         typeof selected === "string" ||

@@ -127,13 +127,26 @@ def test_zarr_selector_accepts_explicit_form(value):
     assert layer["source"]["selector"] == {"month": value}
 
 
+def test_zarr_selector_is_copied():
+    """Keep a saved selector apart from the caller's own entries."""
+    entry = {"selected": 0, "type": "index"}
+    layer = _project.zarr_layer(
+        "Cube", "https://example.com/a.zarr", "tas", selector={"time": entry}
+    )
+    entry["selected"] = 5
+    for part in ("source", "metadata"):
+        assert layer[part]["selector"] == {"time": {"selected": 0, "type": "index"}}
+
+
 @pytest.mark.parametrize(
     "value",
     [
         {},
         {"selected": -1, "type": "index"},
         {"selected": "a", "type": "index"},
+        True,
         {"selected": True, "type": "index"},
+        {"selected": True, "type": "value"},
         {"selected": float("nan")},
         {"selected": 1, "type": "nearest"},
         {"selected": {"selected": 1}},

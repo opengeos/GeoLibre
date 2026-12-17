@@ -7,7 +7,7 @@ import {
 import proj4 from "proj4";
 import type { ArcgisRasterLayer, ArcgisSdk } from "./arcgis-sdk";
 import { assertSecureRequestHeaders } from "./kerchunk-reference-store";
-import { resolveZarrStore, zarrRequestHeaders } from "./zarr-source";
+import { createZarrFetchStore, resolveZarrStore, zarrRequestHeaders } from "./zarr-source";
 import { cssToArcgisColor } from "./arcgis-layers";
 
 async function projectionFromWgs84(crs: string, signal: AbortSignal) {
@@ -41,14 +41,7 @@ export async function openArcgisZarrGrid(layer: GeoLibreLayer, signal: AbortSign
   const headers = zarrRequestHeaders(layer);
   const referenceStore = await resolveZarrStore(layer);
   if (!referenceStore) assertSecureRequestHeaders(String(source.url), headers);
-  const base =
-    referenceStore ??
-    new zarr.FetchStore(String(source.url), {
-      overrides: {
-        headers,
-        ...(headers && Object.keys(headers).length ? { redirect: "error" } : {}),
-      },
-    });
+  const base = referenceStore ?? createZarrFetchStore(zarr, String(source.url), headers);
   const store = zarr.withByteCaching(base, {
     cache: {
       has: (key) => cache.has(key),

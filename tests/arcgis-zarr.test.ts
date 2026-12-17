@@ -445,3 +445,75 @@ for (const [form, multiscales] of [
     }
   });
 }
+
+/** Serve an authenticated pyramid whose metadata carries the given names, and record the requests. */
+async function readHostilePyramid(level: string, dimension: string) {
+  const documents: Record<string, unknown> = {
+    ".zgroup": { zarr_format: 2 },
+    ".zattrs": { multiscales: [{ datasets: [{ path: level }] }] },
+  };
+  const array = {
+    zarr_format: 2,
+    shape: [1, 1, 1],
+    chunks: [1, 1, 1],
+    dtype: "<f4",
+    fill_value: null,
+    order: "C",
+    filters: null,
+    compressor: null,
+  };
+  const prefix = level === "0" ? "0/" : "";
+  if (level === "0" || level === "") {
+    documents[`${prefix}climate/.zarray`] = array;
+    documents[`${prefix}climate/.zattrs`] = { _ARRAY_DIMENSIONS: [dimension, "y", "x"] };
+  }
+  const base = "https://data.example/cube.zarr/";
+  const requested: string[] = [];
+  const previousFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = input instanceof Request ? input.url : String(input);
+    requested.push(url);
+    const document = url.startsWith(base) ? documents[url.slice(base.length)] : undefined;
+    return document
+      ? new Response(JSON.stringify(document))
+      : new Response("Not found", { status: 404 });
+  }) as typeof fetch;
+  const layer = geojsonLayer({
+    id: "hostile-zarr",
+    type: "zarr",
+    source: { url: base.slice(0, -1), variable: "climate" },
+  });
+  registerZarrHeaders(layer.id, { Authorization: "Bearer token" });
+  try {
+    const error = await readNativeZarrDimensions(layer).then(
+      () => null,
+      (reason: unknown) => reason,
+    );
+    return { error, requested };
+  } finally {
+    registerZarrHeaders(layer.id, undefined);
+    globalThis.fetch = previousFetch;
+  }
+}
+
+for (const [name, level, dimension] of [
+  ["an encoded authority as a level", "%2F%2Fattacker.example/level", "month"],
+  ["a parent folder as a level", "../other", "month"],
+  ["an encoded authority as a dimension", "", "%2F%2Fattacker.example%2Fmonth"],
+] as const) {
+  it(`keeps authenticated reads inside the store given ${name} (#4136)`, async () => {
+    const { error, requested } = await readHostilePyramid(level, dimension);
+    assert.ok(error instanceof Error);
+    assert.ok(requested.length > 0);
+    assert.deepEqual(
+      requested.filter((url) => !url.startsWith("https://data.example/cube.zarr/")),
+      [],
+    );
+  });
+}
+
+it("still reads an ordinary authenticated pyramid (#4136)", async () => {
+  const { error, requested } = await readHostilePyramid("0", "month");
+  assert.equal(error, null);
+  assert.ok(requested.includes("https://data.example/cube.zarr/0/month/.zarray"));
+});

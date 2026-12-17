@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import math
 import re
 from typing import Any
@@ -316,6 +317,9 @@ def _is_zarr_selector_value(value: Any) -> bool:
         return (
             kind == "value" and not isinstance(selected, dict) and _is_zarr_selector_value(selected)
         )
+    # bool is an int subclass, but True names neither a position nor a value.
+    if isinstance(value, bool):
+        return False
     return isinstance(value, (int, float, str)) and (
         not isinstance(value, float) or math.isfinite(value)
     )
@@ -371,7 +375,7 @@ def zarr_layer(
     variable: str,
     *,
     icechunk_branch: str | None = None,
-    selector: dict[str, int | float | str] | None = None,
+    selector: dict[str, int | float | str | dict[str, Any]] | None = None,
     clim: list[float] | None = None,
     colormap: str | None = None,
     bounds: list[float] | None = None,
@@ -398,8 +402,9 @@ def zarr_layer(
             URLs from saved projects are also accepted.
         selector: Slice of each non-spatial dimension: an array position as
             ``{"time": {"selected": 0, "type": "index"}}``, or a coordinate
-            value such as ``{"band": "B04"}``. Renderers read a bare number
-            differently, so prefer the explicit form for numbers.
+            value such as ``{"band": "B04"}``, which the ArcGIS renderer does
+            not support. Renderers read a bare number differently, so prefer
+            the explicit form for numbers.
         clim: ``[min, max]`` color range.
         colormap: Colormap name (e.g. ``"viridis"``).
         bounds: ``[west, south, east, north]`` when the store lacks coordinates.
@@ -483,14 +488,14 @@ def zarr_layer(
         "type": "raster",
         "url": store_url,
         "variable": variable.strip(),
-        "selector": dict(selector or {}),
+        "selector": copy.deepcopy(selector or {}),
     }
     metadata: dict[str, Any] = {
         "externalNativeLayer": True,
         "identifiable": False,
         "nativeLayerIds": [layer["id"]],
         "paintMode": "plugin",
-        "selector": dict(selector or {}),
+        "selector": copy.deepcopy(selector or {}),
         "sourceKind": "zarr-url",
         "tileType": "raster",
         "variable": variable.strip(),

@@ -780,7 +780,7 @@ class _MapRasterMixin:
             icechunk_branch: Branch of a public HTTP(S) Icechunk repository.
             selector: Slice of each non-spatial dimension: an array position as
                 ``{"time": {"selected": 0, "type": "index"}}``, or a coordinate
-                value such as ``{"band": "B04"}``.
+                value such as ``{"band": "B04"}`` (not on ArcGIS).
             clim: ``[min, max]`` color range.
             colormap: Colormap name.
             bounds: ``[west, south, east, north]`` when the store lacks coordinates.

@@ -119,6 +119,11 @@ describe("pickTimeDimension", () => {
     assert.equal(pickTimeDimension({ epoch: ["2020-01-01", "2020-01-02"] }), "epoch");
   });
 
+  it("leaves string labels that merely parse as dates alone", () => {
+    assert.equal(pickTimeDimension({ member: ["1001", "1002"] }), null);
+    assert.equal(pickTimeDimension({ band: ["band 1", "band 2"] }), null);
+  });
+
   it("leaves a plain index dimension alone", () => {
     // A `month` of 1-12 or a `band` index is not a time axis on its own.
     assert.equal(pickTimeDimension({ month: [1, 2, 3], band: [0, 1] }), null);
@@ -234,6 +239,20 @@ describe("fetchZarrTimeAttributes", () => {
       null,
     );
   });
+});
+
+it("does not follow redirects with an authenticated store's headers", async () => {
+  const inits: (RequestInit | undefined)[] = [];
+  const fetchImpl = (async (_url: unknown, init?: RequestInit) => {
+    inits.push(init);
+    return new Response("{}", { status: 404 });
+  }) as typeof fetch;
+  await fetchZarrTimeAttributes("https://example.org/private.zarr", "time", {
+    headers: { "X-Api-Key": "k" },
+    fetchImpl,
+  });
+  assert.ok(inits.length > 0);
+  assert.ok(inits.every((init) => init?.redirect === "error"));
 });
 
 describe("resolveZarrTimeAxis", () => {

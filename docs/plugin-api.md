@@ -237,7 +237,8 @@ export interface GeoLibreAppAPI {
   ) => Promise<string>;
   setZarrLayerSelector?: (
     layerId: string,
-    selector: Record<string, number | string>
+    // import type { ZarrLayerSelector } from "@geolibre/core";
+    selector: ZarrLayerSelector
   ) => Promise<boolean>;
   // Click-to-value / region statistics on a Zarr layer (see "Zarr layers").
   queryZarrLayer?: (

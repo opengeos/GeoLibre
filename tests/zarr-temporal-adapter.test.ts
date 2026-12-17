@@ -477,6 +477,46 @@ it("registers ArcGIS kerchunk time units once without an attribute-less HTTP fal
   }
 });
 
+it("decodes a pyramid's time axis with the units of the level it was read from (#4136)", async () => {
+  const array = (shape: number[]) =>
+    JSON.stringify({
+      zarr_format: 2,
+      shape,
+      chunks: shape,
+      dtype: "<f8",
+      fill_value: null,
+      order: "C",
+      filters: null,
+      compressor: null,
+    });
+  const refs: Record<string, string> = {
+    ".zgroup": JSON.stringify({ zarr_format: 2 }),
+    ".zattrs": JSON.stringify({ multiscales: [{ datasets: [{ path: "2" }] }] }),
+    "2/air/.zarray": array([2, 2, 2]),
+    "2/air/.zattrs": JSON.stringify({ _ARRAY_DIMENSIONS: ["time", "lat", "lon"] }),
+    "2/time/.zarray": array([2]),
+    "2/time/.zattrs": JSON.stringify({
+      _ARRAY_DIMENSIONS: ["time"],
+      units: "days since 2020-01-01",
+    }),
+    "2/time/0": `base64:${Buffer.from(new Float64Array([0, 1]).buffer).toString("base64")}`,
+  };
+  const previousRenderer = useAppStore.getState().primaryRenderer;
+  useAppStore.setState({ primaryRenderer: "arcgis" });
+  try {
+    await addCloudNetcdfLayer(
+      { ...app, getMapRenderer: () => "arcgis" },
+      { url: "https://example.org/pyramid.json", variable: "air", refs },
+    );
+    const layer = useAppStore.getState().layers.at(-1)!;
+    const adapter = await waitForAdapter(layer.id);
+    assert.deepEqual(adapter?.getTimeValues(), [Date.UTC(2020, 0, 1), Date.UTC(2020, 0, 2)]);
+    useAppStore.getState().removeLayer(layer.id);
+  } finally {
+    useAppStore.setState({ primaryRenderer: previousRenderer });
+  }
+});
+
 describe("a Zarr layer's temporal adapter", () => {
   it("registers an adapter whose axis is decoded with the store's CF units", async () => {
     const restoreFetch = installFetchStub({ units: "days since 2020-01-01" });

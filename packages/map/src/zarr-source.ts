@@ -82,12 +82,45 @@ export function zarrRequestHeaders(
 }
 
 /**
+ * Open a plain Zarr URL, keeping every read on the store's own origin.
+ *
+ * Array, level and dimension names come from the store's metadata, and zarrita
+ * percent-decodes them into the key it resolves against the store URL, so a
+ * name like `%2F%2Fother.example%2Fx` would otherwise send the request, with
+ * the user's headers, to another host.
+ *
+ * @param zarr - The loaded zarrita module.
+ * @param url - The store's URL.
+ * @param headers - Request headers for an authenticated store.
+ * @returns The store.
+ */
+export function createZarrFetchStore(
+  zarr: Pick<typeof import("zarrita"), "FetchStore">,
+  url: string,
+  headers: Record<string, string> | undefined,
+): AsyncReadable {
+  const { origin } = new URL(url);
+  return new zarr.FetchStore(url, {
+    overrides: {
+      headers,
+      ...(headers && Object.keys(headers).length ? { redirect: "error" } : {}),
+    },
+    fetch: async (request) => {
+      if (new URL(request.url).origin !== origin)
+        throw new Error("The Zarr store's metadata points outside the store");
+      return fetch(request);
+    },
+  });
+}
+
+/**
  * The path of the first level a store's `multiscales` attribute lists, in
  * either form zarr-layer reads: ndpyramid's `[{ datasets: [{ path }] }]` or the
  * zarr-conventions `{ layout: [{ asset }] }`.
  *
  * @param multiscales - The root group's `multiscales` attribute.
- * @returns The level's path without slashes at either end, or null.
+ * @returns The level's path without slashes at either end, or null when there
+ *   is none or it is not a plain path below the root (`..`, percent-encoding).
  */
 function firstPyramidLevel(multiscales: unknown): string | null {
   const attribute = multiscales as
@@ -95,7 +128,11 @@ function firstPyramidLevel(multiscales: unknown): string | null {
     | null
     | undefined;
   const path = attribute?.layout?.[0]?.asset ?? attribute?.[0]?.datasets?.[0]?.path;
-  return typeof path === "string" ? path.replace(/^\/+|\/+$/g, "") || null : null;
+  if (typeof path !== "string") return null;
+  const segments = path.replace(/^\/+|\/+$/g, "").split("/");
+  return segments.every((name) => /^[\w.=+~-]+$/.test(name) && !/^\.+$/.test(name))
+    ? segments.join("/")
+    : null;
 }
 
 /**
@@ -104,25 +141,21 @@ function firstPyramidLevel(multiscales: unknown): string | null {
  * @param layer - The Zarr layer.
  * @param openedStore - A store the renderer already opened for the layer, read
  *   in place of one resolved from the layer record.
+ * @param onAttributes - Receives the attributes of each coordinate returned,
+ *   from the same node as its values (a pyramid level's, not the root's).
  * @returns Numeric or string coordinate values keyed by non-spatial dimension name.
  */
 export async function readNativeZarrDimensions(
   layer: import("@geolibre/core").GeoLibreLayer,
   openedStore?: AsyncReadable,
+  onAttributes?: (dimension: string, attributes: Record<string, unknown>) => void,
 ): Promise<Record<string, (number | string)[]> | null> {
   const zarr = await import("zarrita");
   const source = layer.source;
   const headers = zarrRequestHeaders(layer);
   const referenceStore = openedStore ?? (await resolveZarrStore(layer));
   assertSecureRequestHeaders(String(source.url), headers);
-  const store =
-    referenceStore ??
-    new zarr.FetchStore(String(source.url), {
-      overrides: {
-        headers,
-        ...(headers && Object.keys(headers).length ? { redirect: "error" } : {}),
-      },
-    });
+  const store = referenceStore ?? createZarrFetchStore(zarr, String(source.url), headers);
   const root = zarr.root(store),
     variable = String(source.variable);
   let parent = variable.includes("/") ? variable.slice(0, variable.lastIndexOf("/") + 1) : "";
@@ -173,6 +206,7 @@ export async function readNativeZarrDimensions(
       )
         continue;
       result[name] = raw.map((value) => (typeof value === "string" ? value : Number(value)));
+      onAttributes?.(name, coordinate.attrs);
     } catch (error) {
       if (!(error instanceof zarr.NotFoundError)) throw error;
     }

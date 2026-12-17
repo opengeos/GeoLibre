@@ -59,6 +59,7 @@ import {
   ZarrDirectoryStore,
 } from "../zarr-directory-store";
 import {
+  pickTimeAttributes,
   pickTimeDimension,
   pointSeriesFromQueryResult,
   readCoordinateTimeAttributes,
@@ -1072,14 +1073,17 @@ interface ZarrDimensionCache {
  * in CI rather than as a missing binding.
  *
  * @param layerId - A live Zarr layer id.
+ * @param onAttributes - Receives each coordinate's attributes when the values
+ *   are read from the store rather than from the renderer's cache.
  * @returns The coordinate values, or null when the layer went away or loaded none.
  */
 async function readZarrDimensionValues(
   layerId: string,
+  onAttributes?: (dimension: string, attributes: Record<string, unknown>) => void,
 ): Promise<Record<string, (number | string)[]> | null> {
   if (isNativeZarrRenderer(useAppStore.getState().primaryRenderer)) {
     const layer = useAppStore.getState().layers.find((layer) => layer.id === layerId);
-    return layer ? readNativeZarrDimensions(layer) : null;
+    return layer ? readNativeZarrDimensions(layer, undefined, onAttributes) : null;
   }
   let storeReads = 0;
   for (let attempt = 0; attempt < ZARR_DIMENSION_ATTEMPTS; attempt += 1) {
@@ -1108,12 +1112,14 @@ async function readZarrDimensionValues(
       if (!layer) return null;
       // The renderer's own store: a local folder, an Icechunk repository or
       // an authenticated URL reads exactly as the layer does.
-      const read = await readNativeZarrDimensions(layer, instance.zarrStore?.store).catch(
-        (error) => {
-          console.warn("[zarr] Could not read the store's coordinates", error);
-          return null;
-        },
-      );
+      const read = await readNativeZarrDimensions(
+        layer,
+        instance.zarrStore?.store,
+        onAttributes,
+      ).catch((error) => {
+        console.warn("[zarr] Could not read the store's coordinates", error);
+        return null;
+      });
       if (read && Object.keys(read).length > 0) return read;
     }
     await new Promise((resolve) => setTimeout(resolve, ZARR_DIMENSION_POLL_MS));
@@ -1271,17 +1277,26 @@ function registerZarrTemporalAdapter(
       readAttributes = icechunkTimeAttributesReader(reader);
     }
     if (!ownsLayer()) return true;
-    const dimensionValues = await readZarrDimensionValues(layerId);
+    const nodeAttributes = new Map<string, Record<string, unknown>>();
+    const dimensionValues = await readZarrDimensionValues(layerId, (name, attrs) =>
+      nodeAttributes.set(name, attrs),
+    );
     if (!ownsLayer()) return true;
     if (!dimensionValues) return true;
     const dimension = pickTimeDimension(dimensionValues) ?? "time";
-    // Either source of attributes replaces the HTTP metadata walk, which for
-    // these layers would only produce a run of failed requests.
-    const attributes = refs
-      ? zarrTimeAttributesFromRefs(refs, dimension)
-      : readAttributes
-        ? await readAttributes(dimension).catch(() => null)
-        : undefined;
+    // Attributes read with the values come from the same node, so they win: the
+    // other readers only look at the root and level 0. Any source replaces the
+    // HTTP metadata walk, which for a manifest, a folder or a repository would
+    // only produce a run of failed requests.
+    const attributes =
+      pickTimeAttributes(nodeAttributes.get(dimension)) ??
+      (refs
+        ? zarrTimeAttributesFromRefs(refs, dimension)
+        : readAttributes
+          ? await readAttributes(dimension).catch(() => null)
+          : nodeAttributes.has(dimension)
+            ? null
+            : undefined);
     const axis = await resolveZarrTimeAxis(storeUrl ?? "", dimensionValues, {
       ...(headers ? { headers } : {}),
       ...(attributes !== undefined ? { attributes } : {}),
