@@ -108,8 +108,12 @@ def test_interpolate_ramp_colors_count_and_ends():
     assert len(colors) == 5
     assert colors[0] == "#440154"
     assert colors[-1] == "#fde725"
-    # count <= 1 returns the single end color.
     assert interpolate_ramp_colors("viridis", 1) == ["#fde725"]
+
+
+@pytest.mark.parametrize("count", [0, -1, 0.5])
+def test_interpolate_ramp_colors_returns_empty_below_one(count):
+    assert interpolate_ramp_colors("viridis", count) == []
 
 
 @pytest.mark.parametrize(

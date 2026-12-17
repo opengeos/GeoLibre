@@ -121,10 +121,13 @@ def interpolate_ramp_colors(name: str, count: int) -> list[str]:
         count: Number of colors to produce.
 
     Returns:
-        ``count`` hex colors (a single end color when ``count <= 1``).
+        ``count`` hex colors (empty when ``count < 1`` and a single end color
+        when ``count == 1``).
     """
     colors = get_color_ramp(name)
-    if count <= 1:
+    if count < 1:
+        return []
+    if count == 1:
         return [colors[-1]]
     result = []
     for index in range(count):
