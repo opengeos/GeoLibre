@@ -104,7 +104,11 @@ function makeFakeMap(): FakeMap {
  * Mount a control on a fresh fake map and return the pieces a test drives: the
  * control, the map spy, and the button whose click events we simulate.
  */
-function mount(options?: { onOpenSettings?: () => void; exaggeration?: number }) {
+function mount(options?: {
+  onOpenSettings?: () => void;
+  exaggeration?: number;
+  isStyleReady?: () => boolean;
+}) {
   const created: FakeElement[] = [];
   (globalThis as { document?: unknown }).document = {
     createElement: () => {
@@ -118,6 +122,7 @@ function mount(options?: { onOpenSettings?: () => void; exaggeration?: number })
     source: TERRAIN_SOURCE,
     exaggeration: options?.exaggeration,
     onOpenSettings: options?.onOpenSettings,
+    isStyleReady: options?.isStyleReady,
   });
   control.onAdd(fake.map);
   // created[0] is the container div, created[1] the button, created[2] the icon.
@@ -191,6 +196,25 @@ describe("TerrainControl", () => {
     button.emit("click");
     t.mock.timers.tick(DOUBLE_CLICK_MS);
     assert.equal(control.isEnabled(), false);
+  });
+
+  it("leaves terrain alone while the style loads, keeping the exaggeration (#4138)", () => {
+    let ready = true;
+    const { control, fake } = mount({ isStyleReady: () => ready });
+    control.setEnabled(true);
+    const calls = fake.setTerrainCalls.length;
+
+    // MapLibre throws from setTerrain while a new basemap style loads.
+    ready = false;
+    control.setExaggeration(1.4);
+    control.setEnabled(false);
+    assert.equal(fake.setTerrainCalls.length, calls);
+
+    // The next enable applies the exaggeration set meanwhile.
+    ready = true;
+    control.setEnabled(false);
+    control.setEnabled(true);
+    assert.deepEqual(fake.setTerrainCalls.at(-1), { source: TERRAIN_SOURCE, exaggeration: 1.4 });
   });
 
   it("applies a new exaggeration live only while terrain is enabled", () => {

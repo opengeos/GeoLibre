@@ -45,6 +45,9 @@ describe("map-recipes", () => {
           applied.exaggeration = value;
         },
       },
+      publishView: (view) => {
+        applied.published = view;
+      },
       supportsTerrain: true,
     });
     assert.equal(result?.id, "alpine-relief");
@@ -52,6 +55,8 @@ describe("map-recipes", () => {
     assert.equal(applied.themeScheme, "emerald");
     assert.deepEqual(applied.view, { center: [113, 23], zoom: 7, bearing: 30, pitch: 45 });
     assert.equal(applied.exaggeration, 1.4);
+    // The shared camera gets the recipe's view, so synchronized panes follow.
+    assert.deepEqual(applied.published, applied.view);
     assert.deepEqual(applied.prefs, { terrainEnabled: true, terrainExaggeration: 1.4 });
   });
 

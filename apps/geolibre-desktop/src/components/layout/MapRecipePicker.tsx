@@ -61,6 +61,11 @@ export function MapRecipePicker({
         setDesktopSettings({ ...current, theme: { ...current.theme, scheme } });
       },
       engine: mapControllerRef.current,
+      publishView: (view) => {
+        const store = useAppStore.getState();
+        // MapLibre has already reported the jump through its own moveend.
+        if (store.mapView.pitch !== view.pitch) store.setMapView(view, true);
+      },
       supportsTerrain: capabilities.terrain,
     });
     if (applied) {

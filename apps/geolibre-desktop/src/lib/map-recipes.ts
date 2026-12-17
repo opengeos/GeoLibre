@@ -4,7 +4,7 @@
  * camera pitch so any map looks publication-ready in a single click.
  */
 
-import { OPENFREEMAP_BASEMAPS, type MapPreferences } from "@geolibre/core";
+import { OPENFREEMAP_BASEMAPS, type MapPreferences, type MapViewState } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
 import type { ThemeMode } from "../hooks/useThemeMode";
 import type { ThemeScheme } from "./theme-schemes";
@@ -123,6 +123,12 @@ export interface ApplyMapRecipeTarget {
   setThemeMode: (mode: ThemeMode) => void;
   setThemeScheme: (scheme: ThemeScheme) => void;
   engine?: Pick<MapEngine, "readView" | "applyView" | "setTerrainExaggeration"> | null;
+  /**
+   * Record the recipe's camera in the shared map view. A renderer that places
+   * the camera itself (the Cesium globe) treats its own placement as an echo
+   * and never reports it, so synchronized panes would keep the old pitch.
+   */
+  publishView?: (view: MapViewState) => void;
   supportsTerrain?: boolean;
 }
 
@@ -153,7 +159,10 @@ export function applyMapRecipe(
     // queued it, even when the next recipe already matches the current pitch.
     const view = engine.readView();
     if (view.pitch !== recipe.pitch) {
-      void engine.applyView({ ...view, pitch: recipe.pitch });
+      const next = { ...view, pitch: recipe.pitch };
+      // ArcGIS places asynchronously and reports its own failures.
+      void engine.applyView(next);
+      target.publishView?.(next);
     }
   }
   return recipe;

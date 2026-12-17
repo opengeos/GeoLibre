@@ -431,6 +431,19 @@ describe("CesiumEngine camera publishing", () => {
     } as never);
   });
 
+  it("cancels a running native flight when it places the camera", () => {
+    const fakes = makeViewer();
+    let cancelled = 0;
+    fakes.viewer.camera.cancelFlight = () => {
+      cancelled++;
+    };
+    const engine = new CesiumEngine(makeCesium(), fakes.viewer);
+    engine.applyView(VIEW);
+    // Otherwise a zoom flight still in the air carries the old tilt back.
+    assert.equal(cancelled, 1);
+    engine.destroy();
+  });
+
   it("suppresses the echo of its own applyView", () => {
     const fakes = makeViewer();
     const engine = new CesiumEngine(makeCesium(), fakes.viewer);

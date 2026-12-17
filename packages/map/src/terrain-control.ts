@@ -27,6 +27,13 @@ export interface TerrainControlOptions {
    * immediately visible on the map.
    */
   onOpenSettings?: () => void;
+  /**
+   * Whether the map's style has finished loading. MapLibre throws from
+   * `setTerrain` while a new basemap style loads, and that style clears the
+   * old terrain itself when it lands, so terrain changes are skipped until
+   * then. Defaults to always ready.
+   */
+  isStyleReady?: () => boolean;
 }
 
 /**
@@ -46,6 +53,7 @@ export class TerrainControl implements maplibregl.IControl {
   private exaggeration: number;
   private label: string;
   private readonly onOpenSettings?: () => void;
+  private readonly isStyleReady: () => boolean;
   private clickTimer: ReturnType<typeof setTimeout> | null = null;
   // Set briefly after a double-click opens the dialog so a 3rd+ rapid click
   // can't re-arm a single-click toggle and flatten terrain under the open dialog.
@@ -65,6 +73,7 @@ export class TerrainControl implements maplibregl.IControl {
     // controlLabel` string in the app's en.json — keep the two in sync.
     this.label = options.label ?? "Toggle terrain (double-click for exaggeration)";
     this.onOpenSettings = options.onOpenSettings;
+    this.isStyleReady = options.isStyleReady ?? (() => true);
   }
 
   /** Keep the active (enabled) styling in sync when terrain changes elsewhere. */
@@ -155,7 +164,7 @@ export class TerrainControl implements maplibregl.IControl {
   }
 
   setEnabled(enabled: boolean): void {
-    if (!this.map) return;
+    if (!this.map || !this.isStyleReady()) return;
     if (enabled) {
       if (!this.isEnabled()) {
         // The map center stays clamped to the terrain surface (MapLibre's
@@ -189,7 +198,8 @@ export class TerrainControl implements maplibregl.IControl {
     if (!Number.isFinite(exaggeration)) return;
     const safe = Math.max(0, exaggeration);
     this.exaggeration = safe;
-    if (this.map && this.isEnabled()) {
+    // The cached value above is what the next enable applies.
+    if (this.map && this.isStyleReady() && this.isEnabled()) {
       this.map.setTerrain({ source: this.source, exaggeration: safe });
     }
   }

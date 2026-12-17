@@ -527,6 +527,9 @@ export class CesiumEngine implements MapEngine {
     this.placementSuperseded = false;
     this.flightPending = false;
     this.runningReset = null;
+    // A native flight still running would carry on from this placement and
+    // land where it was going instead, as MapLibre's jumpTo stops one.
+    viewer.camera.cancelFlight();
     this.lastGroundHeight = groundHeightAt(this.Cesium, viewer, view.center[0], view.center[1]);
     applyMapViewToCamera(this.Cesium, viewer, view);
     return new Promise((resolve) => {
