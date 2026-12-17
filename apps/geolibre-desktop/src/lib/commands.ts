@@ -70,6 +70,16 @@ export function isEditableTarget(target: EventTarget | null): boolean {
   return target.isContentEditable;
 }
 
+const TEXT_INPUT_TYPES = new Set(["text", "search", "url", "tel", "email", "password", "number"]);
+
+/** Whether the focused element has a native select-all of its own to keep. */
+export function isSelectAllTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target instanceof HTMLInputElement) return TEXT_INPUT_TYPES.has(target.type);
+  if (target instanceof HTMLSelectElement) return target.multiple;
+  return target.tagName === "TEXTAREA" || target.isContentEditable;
+}
+
 /**
  * Test a keyboard event against a shortcut definition for the given platform.
  * Requires the exact modifier combination so e.g. ⌘S and ⇧⌘S stay distinct,
