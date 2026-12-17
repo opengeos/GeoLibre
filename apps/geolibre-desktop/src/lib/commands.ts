@@ -70,14 +70,12 @@ export function isEditableTarget(target: EventTarget | null): boolean {
   return target.isContentEditable;
 }
 
-const NON_TEXT_INPUT_TYPES = new Set(
-  "button checkbox color file hidden image radio range reset submit".split(" "),
-);
+const TEXT_INPUT_TYPES = new Set("text search url tel email password number".split(" "));
 
 /** Whether the focused element has a native select-all of its own to keep. */
 export function isSelectAllTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
-  if (target instanceof HTMLInputElement) return !NON_TEXT_INPUT_TYPES.has(target.type);
+  if (target instanceof HTMLInputElement) return TEXT_INPUT_TYPES.has(target.type);
   if (target instanceof HTMLSelectElement) return target.multiple;
   return target.tagName === "TEXTAREA" || target.isContentEditable;
 }
