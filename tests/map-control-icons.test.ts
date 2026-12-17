@@ -67,7 +67,7 @@ describe("Lucide map control icons", () => {
     for (const cls of maskedButtonClasses()) {
       const pkg = cls.startsWith("mapboxgl-") ? "mapbox-gl" : "maplibre-gl";
       assert.ok(
-        new RegExp(`button\\.${cls}[^{}]*-ctrl-icon\\s*\\{[^}]*background-image`).test(
+        new RegExp(`button\\.${cls}(?![\\w-])[^{}]*-ctrl-icon\\s*\\{[^}]*background-image`).test(
           shipped[pkg],
         ),
         `${pkg} no longer styles an icon for .${cls}; the Lucide rule is stale`,
