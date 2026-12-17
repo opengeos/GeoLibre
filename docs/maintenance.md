@@ -689,6 +689,11 @@ an open control open. The compiler checks all of it. Rebuild semantics are not
 visible to it, so still drive the control in the app on a bump: toggle a
 grouped layer, reorder inside a group, and hide a group.
 
+`index.css` also hides the control's own toggle icon and paints Lucide's
+`layers` glyph on its `.layer-control-icon` span, as it does for MapLibre's and
+Mapbox's built-in control icons (`tests/map-control-icons.test.ts` checks the
+span and the upstream class names).
+
 ### `maplibre-gl-splat` (`packages/plugins/package.json`)
 
 `packages/plugins/src/plugins/components/splatting.ts` drives
