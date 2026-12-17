@@ -129,7 +129,7 @@ All three send coordinates or addresses to a third-party service, so the first t
 
 ### Providers
 
-Choose a backend in **Settings → Geocoding**. The selection, per-provider API keys, optional endpoint overrides, and contact email are saved with the project.
+Choose a backend in **Settings → Geocoding**. The provider selection, optional endpoint overrides, and contact email are saved with the project.
 
 | Provider | API key | Notes |
 | --- | --- | --- |
@@ -142,13 +142,13 @@ Choose a backend in **Settings → Geocoding**. The selection, per-provider API 
 | **[Mapricot](https://mapricot.com/)** | Yes | Global forward and reverse geocoding; requires a user-supplied key. |
 | **Google** | Yes | Google Maps Geocoding API key. Google does not officially allow browser cross-origin requests to this API, so a same-origin proxy may be required. |
 
-API keys are stored in plain text in the `.geolibre.json` project file, so avoid sharing a project that carries them (the Project → Share flow can strip environment variables, but provider keys live under Geocoding settings).
+GeoLibre normally stores geocoding keys in the desktop system keychain or in the web app's browser local storage. The same provider key can be used by projects on that device or in that browser. If local credential storage is unavailable and GeoLibre offers to keep credentials in a saved project file, choose **Strip credentials** to keep API keys out of the file.
 
 ### Mapricot
 
 Create a geocoding-scoped key in your Mapricot account. In the native desktop app, use a dedicated server key (`mapricot_sk_…`) with a request cap; in hosted or self-hosted web builds, use a browser key (`mapricot_pk_…`) restricted to the exact deployment origin (scheme, host, and port). Never put a server key into a web build or share it in a project file. See [Mapricot API keys](https://mapricot.com/docs/api-keys/) for setup. Keys are sent only to the official HTTPS geocoding endpoints in an Authorization header; authenticated redirects are refused.
 
-Mapricot geocoding uses open data from multiple sources, including OpenStreetMap and Overture Maps. See [Mapricot data attribution](https://mapricot.com/docs/attribution/) for the applicable dataset credits and licenses. The same link is available in About GeoLibre for forward and reverse geocoding. Before opening a project configured for Mapricot in an older GeoLibre version that does not support it, disable geocoding or select a provider supported by that version to avoid unintended requests to the default Nominatim service.
+Mapricot geocoding uses open data from multiple sources, including OpenStreetMap and Overture Maps. Before opening a project configured for Mapricot in an older GeoLibre version that does not support it, disable geocoding or select a provider supported by that version to avoid unintended requests to the default Nominatim service.
 
 ### Organization locators
 

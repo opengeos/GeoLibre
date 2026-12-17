@@ -126,15 +126,28 @@ export function GeocodingSection() {
                     )}
                   </Button>
                 </div>
-                <p className="text-xs text-amber-600 dark:text-amber-500">
-                  {projectKeychainWritable
-                    ? t("settings.geocoding.secretsWarningKeychain")
-                    : keychainStorage
-                      ? t("settings.geocoding.secretsWarningUnavailable")
-                      : projectLocalWritable
-                        ? t("settings.geocoding.secretsWarningBrowser")
-                        : t("settings.geocoding.secretsWarning")}
-                </p>
+                {provider.id === "mapricot" ? (
+                  <>
+                    <p className="text-xs text-muted-foreground">
+                      {t("settings.geocoding.mapricotAuthNotice")}
+                    </p>
+                    {!projectLocalWritable ? (
+                      <p className="text-xs text-amber-600 dark:text-amber-500">
+                        {t("settings.geocoding.mapricotFileWarning")}
+                      </p>
+                    ) : null}
+                  </>
+                ) : (
+                  <p className="text-xs text-amber-600 dark:text-amber-500">
+                    {projectKeychainWritable
+                      ? t("settings.geocoding.secretsWarningKeychain")
+                      : keychainStorage
+                        ? t("settings.geocoding.secretsWarningUnavailable")
+                        : projectLocalWritable
+                          ? t("settings.geocoding.secretsWarningBrowser")
+                          : t("settings.geocoding.secretsWarning")}
+                  </p>
+                )}
               </div>
             ) : null}
 

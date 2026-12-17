@@ -238,6 +238,26 @@ describe("SettingsDialog", () => {
     }
   });
 
+  it("describes header authentication for Mapricot in desktop geocoding settings", () => {
+    Object.defineProperty(window, "__TAURI_INTERNALS__", { configurable: true, value: {} });
+    setProjectCredentialsWritable(true);
+    try {
+      renderSettings();
+      const dialog = openAt("geocoding");
+      const provider = within(dialog).getByRole("combobox", { name: "Provider" });
+      fireEvent.change(provider, { target: { value: "mapricot" } });
+      assert.match(dialog.textContent ?? "", /Mapricot key in the Authorization header/);
+      assert.match(dialog.textContent ?? "", /stored in your system keychain/);
+      assert.doesNotMatch(dialog.textContent ?? "", /sent as query parameters/);
+
+      fireEvent.change(provider, { target: { value: "mapbox" } });
+      assert.match(dialog.textContent ?? "", /sent as query parameters/);
+    } finally {
+      setProjectCredentialsWritable(false);
+      delete (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+    }
+  });
+
   it("persists geocoding API keys to browser local storage and restores them on reopen", () => {
     hydrateBrowserProjectCredentials();
     try {

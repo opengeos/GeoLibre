@@ -4328,6 +4328,8 @@
       "secretsWarningBrowser": "Keys are kept in this browser's local storage and shared across sessions on this device, not saved in the project file. Scripts running on this site can read local storage, and keys are sent as query parameters, so they appear in geocoding request URLs visible in browser DevTools and any proxy logs.",
       "secretsWarningKeychain": "Keys are kept in your system keychain and shared by every project on this computer, not saved in the project file. They are sent as query parameters, so they appear in geocoding request URLs visible in browser DevTools and any proxy logs.",
       "secretsWarningUnavailable": "Project credential storage in the system keychain is unavailable. Saving a local project asks whether to keep API keys in the file or strip them; sharing and exporting strip them. Keys are sent in geocoding request URLs visible in browser DevTools and proxy logs.",
+      "mapricotAuthNotice": "GeoLibre sends your Mapricot key in the Authorization header of requests to the official HTTPS geocoding API.",
+      "mapricotFileWarning": "Device credential storage is unavailable. Strip the Mapricot key when saving a local project file to keep it out of the file.",
       "corsNote": "Google does not officially allow browser requests to its Geocoding API, so requests may be blocked unless served through a same-origin proxy.",
       "locatorHint": "Use your organization's own ArcGIS GeocodeServer locators, such as address, parcel or asset locators. Public locators need no key; a secured locator uses your ArcGIS portal sign-in.",
       "locators": {
