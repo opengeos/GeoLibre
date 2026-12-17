@@ -90,6 +90,8 @@ def interpolate_hex(start: str, end: str, ratio: float) -> str:
     if isinstance(ratio, decimal.Decimal):
         invalid_ratio = not ratio.is_finite() or ratio < 0 or ratio > 1
     else:
+        # Range-check before math.isfinite: it converts to float and raises
+        # OverflowError for huge ints such as 10**1000.
         invalid_ratio = ratio < 0 or ratio > 1 or not math.isfinite(ratio)
     if invalid_ratio:
         raise ValueError(f"ratio must be a finite number between 0 and 1, got {ratio!r}")

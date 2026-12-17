@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from decimal import Decimal
+from fractions import Fraction
 
 import pytest
 
@@ -53,6 +54,12 @@ def test_interpolate_hex_rejects_invalid_ratio(ratio):
 def test_interpolate_hex_accepts_decimal_ratios():
     assert interpolate_hex("#000000", "#ffffff", Decimal("0.5")) == "#808080"
     assert interpolate_hex("#000000", "#ffffff", Decimal("1")) == "#ffffff"
+
+
+def test_interpolate_hex_accepts_fraction_ratios():
+    assert interpolate_hex("#000000", "#ffffff", Fraction(1, 2)) == "#808080"
+    with pytest.raises(ValueError, match="ratio must be a finite number between 0 and 1"):
+        interpolate_hex("#000000", "#ffffff", Fraction(3, 2))
 
 
 @pytest.mark.parametrize(
