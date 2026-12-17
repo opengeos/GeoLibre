@@ -140,7 +140,16 @@ async function verifyCFSlice(backing: "session" | "saved-icechunk") {
     const earlier = await grid.renderTile(0, 0, 0, abort.signal, { time: 0 });
     assert.notDeepEqual(earlier, rgba);
     assert.equal(reads.length, previousReads, "time stepping reuses axes and cached chunks");
+    assert.deepEqual(
+      await grid.renderTile(0, 0, 0, abort.signal, { time: { selected: 0, type: "index" } }),
+      earlier,
+      "an explicit index reads the slice a bare one does",
+    );
     await assert.rejects(grid.renderTile(0, 0, 0, abort.signal, { time: 2 }), /in-range/);
+    await assert.rejects(
+      grid.renderTile(0, 0, 0, abort.signal, { time: { selected: 1, type: "value" } }),
+      /in-range/,
+    );
     array("nj", [2], ["nj"], [-45, 45]);
     array("ni", [2], ["ni"], [-90, 90]);
     array("custom", [2, 2, 2], ["time", "nj", "ni"], [1, 2, 3, 4, 5, 6, 7, 8]);
@@ -386,4 +395,126 @@ it("leaves out an int64 axis whose values cannot survive Number()", async () => 
   } finally {
     dispose();
   }
+});
+
+for (const [form, multiscales] of [
+  ["ndpyramid datasets", [{ datasets: [{ path: "0" }, { path: "1" }] }]],
+  ["a zarr-conventions layout", { layout: [{ asset: "0" }, { asset: "1" }] }],
+] as const) {
+  it(`reads a pyramid's coordinates from its first level: ${form} (#4108)`, async () => {
+    const bytes = new Map<string, Uint8Array>();
+    const json = (path: string, value: unknown) =>
+      bytes.set(path, new TextEncoder().encode(JSON.stringify(value)));
+    const meta = (dtype: string, shape: number[]) => ({
+      zarr_format: 2,
+      shape,
+      chunks: shape,
+      dtype,
+      fill_value: null,
+      order: "C",
+      filters: null,
+      compressor: null,
+    });
+    json("/.zgroup", { zarr_format: 2 });
+    json("/.zattrs", { multiscales });
+    json("/0/month/.zarray", meta("<i4", [2]));
+    json("/0/month/.zattrs", { _ARRAY_DIMENSIONS: ["month"] });
+    bytes.set("/0/month/0", new Uint8Array(new Int32Array([1, 2]).buffer));
+    json("/0/band/.zarray", meta("<U4", [2]));
+    json("/0/band/.zattrs", { _ARRAY_DIMENSIONS: ["band"] });
+    const labels = ["tavg", "prec"].flatMap((label) => [...label].map((c) => c.charCodeAt(0)));
+    bytes.set("/0/band/0", new Uint8Array(new Int32Array(labels).buffer));
+    json("/0/climate/.zarray", meta("<f4", [2, 2, 1, 1]));
+    json("/0/climate/.zattrs", { _ARRAY_DIMENSIONS: ["band", "month", "y", "x"] });
+    const layer = geojsonLayer({
+      type: "zarr",
+      source: { url: "local-zarr://pyramid", variable: "climate" },
+    });
+    const dispose = registerZarrStore(layer.id, { get: async (key) => bytes.get(key) });
+    try {
+      assert.deepEqual(await readNativeZarrDimensions(layer), {
+        band: ["tavg", "prec"],
+        month: [1, 2],
+      });
+      await assert.rejects(
+        readNativeZarrDimensions({ ...layer, source: { ...layer.source, variable: "missing" } }),
+        /Not found/,
+      );
+    } finally {
+      dispose();
+    }
+  });
+}
+
+/** Serve an authenticated pyramid whose metadata carries the given names, and record the requests. */
+async function readHostilePyramid(level: string, dimension: string) {
+  const documents: Record<string, unknown> = {
+    ".zgroup": { zarr_format: 2 },
+    ".zattrs": { multiscales: [{ datasets: [{ path: level }] }] },
+  };
+  const array = {
+    zarr_format: 2,
+    shape: [1, 1, 1],
+    chunks: [1, 1, 1],
+    dtype: "<f4",
+    fill_value: null,
+    order: "C",
+    filters: null,
+    compressor: null,
+  };
+  const prefix = level === "0" ? "0/" : "";
+  if (level === "0" || level === "") {
+    documents[`${prefix}climate/.zarray`] = array;
+    documents[`${prefix}climate/.zattrs`] = { _ARRAY_DIMENSIONS: [dimension, "y", "x"] };
+  }
+  const base = "https://data.example/cube.zarr/";
+  const requested: string[] = [];
+  const previousFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = input instanceof Request ? input.url : String(input);
+    requested.push(url);
+    const document = url.startsWith(base) ? documents[url.slice(base.length)] : undefined;
+    return document
+      ? new Response(JSON.stringify(document))
+      : new Response("Not found", { status: 404 });
+  }) as typeof fetch;
+  const layer = geojsonLayer({
+    id: "hostile-zarr",
+    type: "zarr",
+    source: { url: base.slice(0, -1), variable: "climate" },
+  });
+  registerZarrHeaders(layer.id, { Authorization: "Bearer token" });
+  try {
+    const error = await readNativeZarrDimensions(layer).then(
+      () => null,
+      (reason: unknown) => reason,
+    );
+    return { error, requested };
+  } finally {
+    registerZarrHeaders(layer.id, undefined);
+    globalThis.fetch = previousFetch;
+  }
+}
+
+for (const [name, level, dimension] of [
+  ["an encoded authority as a level", "%2F%2Fattacker.example/level", "month"],
+  ["a parent folder as a level", "../other", "month"],
+  ["an encoded authority as a dimension", "", "%2F%2Fattacker.example%2Fmonth"],
+  ["a doubly encoded parent folder as a dimension", "", "..%252Fother.zarr%252Fmonth"],
+] as const) {
+  it(`keeps authenticated reads inside the store given ${name} (#4136)`, async () => {
+    const { error, requested } = await readHostilePyramid(level, dimension);
+    assert.ok(error instanceof Error);
+    assert.ok(requested.length > 0);
+    assert.deepEqual(
+      requested.filter((url) => !url.startsWith("https://data.example/cube.zarr/")),
+      [],
+    );
+  });
+}
+
+it("still reads an ordinary authenticated pyramid (#4136)", async () => {
+  const { error, requested } = await readHostilePyramid("0", "month");
+  assert.equal(error, null);
+  assert.ok(requested.includes("https://data.example/cube.zarr/0/month/.zarray"));
 });

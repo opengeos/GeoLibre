@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import math
 import re
 from typing import Any
@@ -297,6 +298,33 @@ def cog_layer(
     return layer
 
 
+def _is_zarr_selector_value(value: Any) -> bool:
+    """Check one dimension's entry of a Zarr selector.
+
+    Args:
+        value: The entry: a finite number, a string, or the explicit
+            ``{"selected": ..., "type": "index" | "value"}`` form.
+
+    Returns:
+        Whether the app can read the entry.
+    """
+    if isinstance(value, dict):
+        if not set(value) <= {"selected", "type"}:
+            return False
+        selected, kind = value.get("selected"), value.get("type", "value")
+        if kind == "index":
+            return isinstance(selected, int) and not isinstance(selected, bool) and selected >= 0
+        return (
+            kind == "value" and not isinstance(selected, dict) and _is_zarr_selector_value(selected)
+        )
+    # bool is an int subclass, but True names neither a position nor a value.
+    if isinstance(value, bool):
+        return False
+    return isinstance(value, (int, float, str)) and (
+        not isinstance(value, float) or math.isfinite(value)
+    )
+
+
 def _resolve_bounds(bounds: list[float] | None) -> list[float] | None:
     """Validate optional layer bounds and coerce them to floats.
 
@@ -347,7 +375,7 @@ def zarr_layer(
     variable: str,
     *,
     icechunk_branch: str | None = None,
-    selector: dict[str, int | float | str] | None = None,
+    selector: dict[str, int | float | str | dict[str, Any]] | None = None,
     clim: list[float] | None = None,
     colormap: str | None = None,
     bounds: list[float] | None = None,
@@ -372,8 +400,11 @@ def zarr_layer(
         icechunk_branch: Branch of a public HTTP(S) Icechunk repository, e.g.
             ``"main"``. Omit for a plain Zarr store. Encoded ``#icechunk=``
             URLs from saved projects are also accepted.
-        selector: Non-spatial dimension values to slice, e.g.
-            ``{"time": 0}`` or ``{"band": "B04"}``.
+        selector: Slice of each non-spatial dimension: an array position as
+            ``{"time": {"selected": 0, "type": "index"}}``, or a coordinate
+            value such as ``{"band": "B04"}``, which only the MapLibre
+            renderer matches reliably. Renderers read a bare number
+            differently, so prefer the explicit form for numbers.
         clim: ``[min, max]`` color range.
         colormap: Colormap name (e.g. ``"viridis"``).
         bounds: ``[west, south, east, north]`` when the store lacks coordinates.
@@ -429,13 +460,14 @@ def zarr_layer(
     if selector is not None and (
         not isinstance(selector, dict)
         or not all(
-            isinstance(key, str)
-            and isinstance(value, (int, float, str))
-            and (not isinstance(value, float) or math.isfinite(value))
+            isinstance(key, str) and _is_zarr_selector_value(value)
             for key, value in selector.items()
         )
     ):
-        raise ValueError("zarr_layer: selector must map dimension names to numbers or strings")
+        raise ValueError(
+            "zarr_layer: selector must map dimension names to numbers, strings, or "
+            '{"selected": ..., "type": "index" | "value"}'
+        )
     if clim is not None:
         try:
             clim = [float(clim[0]), float(clim[1])] if len(clim) == 2 else None
@@ -456,14 +488,14 @@ def zarr_layer(
         "type": "raster",
         "url": store_url,
         "variable": variable.strip(),
-        "selector": dict(selector or {}),
+        "selector": copy.deepcopy(selector or {}),
     }
     metadata: dict[str, Any] = {
         "externalNativeLayer": True,
         "identifiable": False,
         "nativeLayerIds": [layer["id"]],
         "paintMode": "plugin",
-        "selector": dict(selector or {}),
+        "selector": copy.deepcopy(selector or {}),
         "sourceKind": "zarr-url",
         "tileType": "raster",
         "variable": variable.strip(),

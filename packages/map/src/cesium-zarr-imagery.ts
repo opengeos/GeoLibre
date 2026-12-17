@@ -1,4 +1,4 @@
-import { interpolateRampColors, type GeoLibreLayer } from "@geolibre/core";
+import { interpolateRampColors, zarrSelectorIndex, type GeoLibreLayer } from "@geolibre/core";
 import type { ImageryProvider } from "@cesium/engine";
 import { resolveEpsgProjection } from "./epsg-proj4";
 import { assertSecureRequestHeaders } from "./kerchunk-reference-store";
@@ -184,10 +184,11 @@ export function zarrGlobeMinimumTerrainLevel(layer: GeoLibreLayer): number | und
 /**
  * Translate the layer's selector into zarr-cesium's form.
  *
- * GeoLibre stores a Zarr selector as `{ [dimension]: value }`. A number is an
- * array index, as the Time Slider writes it and the ArcGIS renderer reads it; a
- * string is a coordinate value (a band name, an ISO date); an object already in
- * `{ selected, type }` form passes through.
+ * GeoLibre stores a Zarr selector as `{ [dimension]: value }`. An object in
+ * `{ selected, type }` form, which the Time Slider writes, passes through, with
+ * an omitted type meaning a coordinate value as `ZarrSelectorSpec` defines; a
+ * string is a coordinate value (a band name, an ISO date); a bare number is
+ * read as an array index, as the ArcGIS renderer does.
  *
  * @param selector - The layer's `source.selector`.
  * @returns Selectors keyed as zarr-cesium reads them: `"time"`/`"elevation"`
@@ -208,6 +209,10 @@ export function zarrGlobeSelectors(
       result[name] = { selected: value, type: "value" };
     } else if (value && typeof value === "object" && "selected" in value) {
       const { selected, type } = value as { selected: unknown; type?: unknown };
+      // An index must be a position, as the bare form above requires. A pair is
+      // an index range and is left to zarr-cesium.
+      if (type === "index" && !Array.isArray(selected) && zarrSelectorIndex(selected) === null)
+        continue;
       if (
         typeof selected === "number" ||
         typeof selected === "string" ||
@@ -217,7 +222,7 @@ export function zarrGlobeSelectors(
       ) {
         result[name] = {
           selected: selected as ZarrSelectorsProps["selected"],
-          ...(type === "index" || type === "value" ? { type } : {}),
+          type: type === "index" ? "index" : "value",
         };
       }
     }

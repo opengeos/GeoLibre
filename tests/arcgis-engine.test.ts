@@ -2038,7 +2038,22 @@ describe("ArcgisEngine 3D scenes", () => {
     assert.equal(globe.engine.readDisplayWkid(), null);
   });
 
-  it("writes heading and tilt through goTo, clamped to the project's pitch limit", () => {
+  it("finishes a running orientation reset when the other one starts (#4137)", async () => {
+    const { engine, goTo } = makeSceneEngine();
+    const last = () => goTo.at(-1) as { target: unknown; options: unknown };
+    engine.resetNorth();
+    assert.deepEqual(last(), { target: { heading: 0 }, options: { duration: 300 } });
+    engine.resetPitch();
+    assert.deepEqual(last().target, { heading: 0, tilt: 0 });
+    // The goTo settling ends the reset, and with it what is carried over.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    engine.resetPitch();
+    assert.deepEqual(last().target, { tilt: 0 });
+    engine.resetNorth();
+    assert.deepEqual(last().target, { heading: 0, tilt: 0 });
+  });
+
+  it("writes heading and tilt through goTo, clamped to the project's pitch limit", async () => {
     const { engine, goTo, rawView } = makeSceneEngine();
     engine.applyMapPreferences(PREFERENCES);
     assert.equal((rawView.constraints as { tilt: { max: number } }).tilt.max, 60);
@@ -2051,6 +2066,7 @@ describe("ArcgisEngine 3D scenes", () => {
     assert.equal(goTo.length, count + 1);
     engine.resetNorthPitch();
     assert.deepEqual((goTo.at(-1) as { target: unknown }).target, { heading: 0, tilt: 0 });
+    await new Promise((resolve) => setTimeout(resolve, 0));
     engine.resetPitch();
     assert.deepEqual((goTo.at(-1) as { target: unknown }).target, { tilt: 0 });
     engine.flyTo({ bearing: 10, pitch: 30 });

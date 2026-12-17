@@ -763,7 +763,7 @@ class _MapRasterMixin:
         name: str | None = None,
         *,
         icechunk_branch: str | None = None,
-        selector: dict[str, int | float | str] | None = None,
+        selector: dict[str, int | float | str | dict[str, Any]] | None = None,
         clim: list[float] | None = None,
         colormap: str | None = None,
         bounds: list[float] | None = None,
@@ -778,7 +778,9 @@ class _MapRasterMixin:
             variable: The array to draw.
             name: Layer display name; defaults to the variable name.
             icechunk_branch: Branch of a public HTTP(S) Icechunk repository.
-            selector: Non-spatial dimension values to slice, e.g. ``{"time": 0}``.
+            selector: Slice of each non-spatial dimension: an array position as
+                ``{"time": {"selected": 0, "type": "index"}}``, or a coordinate
+                value such as ``{"band": "B04"}`` (MapLibre only).
             clim: ``[min, max]`` color range.
             colormap: Colormap name.
             bounds: ``[west, south, east, north]`` when the store lacks coordinates.

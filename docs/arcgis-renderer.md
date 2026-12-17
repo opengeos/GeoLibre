@@ -363,7 +363,8 @@ source; enable only the layers needed for the current view.
 **Add Data → Zarr** loads numeric Zarr v2/v3 variables through native tiled
 imagery. The reader supports regularly spaced, one-dimensional spatial axes,
 ascending or descending latitude, 0–360° longitude, CF scale/offset and fill
-values, and integer selectors for other dimensions. The Time Slider uses the
+values, and index selectors for other dimensions
+(`{ selected: 0, type: "index" }` or a bare integer). The Time Slider uses the
 same selector path. Projected grids require a CRS or proj4 definition through
 the import API. Curvilinear coordinates and automatic multiscale selection are
 not supported; a pyramid level can be selected by its variable path. The plugin

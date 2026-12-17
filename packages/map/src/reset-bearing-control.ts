@@ -1,4 +1,5 @@
 import type * as maplibregl from "maplibre-gl";
+import { resetOrientation } from "./orientation-reset";
 
 /**
  * Bearing/pitch below this magnitude is treated as "north-up and flat", so a
@@ -65,9 +66,9 @@ export class ResetBearingControl implements maplibregl.IControl {
     button.type = "button";
     button.className = "geolibre-reset-bearing-button";
     button.addEventListener("click", () => {
-      // resetNorthPitch animates bearing and pitch back to 0 together while
-      // leaving center and zoom untouched, matching the menu command.
-      this.map?.resetNorthPitch();
+      // Animates bearing and pitch back to 0 together while leaving center and
+      // zoom untouched, matching the menu command.
+      if (this.map) resetOrientation(this.map, { bearing: 0, pitch: 0, roll: 0 });
     });
 
     const needle = document.createElementNS("http://www.w3.org/2000/svg", "svg");

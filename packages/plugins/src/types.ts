@@ -6,6 +6,7 @@ import type {
   GeoLibreProject,
   LayerStyle,
   MapRendererKind,
+  ZarrLayerSelector,
 } from "@geolibre/core";
 import type {
   QueryGeometry as ZarrQueryGeometry,
@@ -477,8 +478,11 @@ export interface GeoLibreZarrLayerOptions {
    * the renderer guesses which array of a store to draw.
    */
   variable: string;
-  /** Dimension selector for the non-spatial dims, e.g. `{ time: 0 }`. */
-  selector?: Record<string, number | string>;
+  /**
+   * Slice of each non-spatial dimension: `{ time: { selected: 0, type: "index" } }`
+   * by array position, or a coordinate value such as `{ band: "prec" }`.
+   */
+  selector?: ZarrLayerSelector;
   /** Color limits `[min, max]` mapped to the colormap. */
   clim?: [number, number];
   /**
@@ -1029,14 +1033,11 @@ export interface GeoLibreAppAPI {
   /**
    * Re-select the non-spatial dimensions of a layer added by
    * {@link addZarrLayer}, e.g. to drive a plugin's own time slider with
-   * `{ time: n }`. The renderer keeps its fetched chunks, so this is much
-   * cheaper than removing and re-adding the layer. Resolves to false when there
-   * is no live Zarr layer with that id.
+   * `{ time: { selected: n, type: "index" } }`. The renderer keeps its fetched
+   * chunks, so this is much cheaper than removing and re-adding the layer.
+   * Resolves to false when there is no live Zarr layer with that id.
    */
-  setZarrLayerSelector?: (
-    layerId: string,
-    selector: Record<string, number | string>,
-  ) => Promise<boolean>;
+  setZarrLayerSelector?: (layerId: string, selector: ZarrLayerSelector) => Promise<boolean>;
   /**
    * Read the values of a layer added by {@link addZarrLayer} under a GeoJSON
    * geometry: a `Point` for click-to-value (Identify), a `Polygon` /
