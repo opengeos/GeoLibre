@@ -95,6 +95,7 @@ export class MapControllerTerrain extends MapControllerBase {
       source: TERRAIN_SOURCE_ID,
       exaggeration: this.terrainExaggeration,
       label: this.terrainLabel,
+      isStyleReady: () => this.isStyleReady(),
       // Double-clicking the button asks the React layer to open the
       // vertical-exaggeration dialog (see TERRAIN_SETTINGS_EVENT).
       onOpenSettings: () => {
@@ -305,7 +306,10 @@ export class MapControllerTerrain extends MapControllerBase {
     // Any deferred auto-enable is void once terrain is being turned off, so a
     // late style load can't re-enable a control the user just hid.
     this.terrainEnablePending = false;
-    if (this.map?.getTerrain()?.source === TERRAIN_SOURCE_ID) {
+    // MapLibre throws from setTerrain while a basemap style loads, which is
+    // when a map recipe turns terrain off (#4138). The style that lands clears
+    // the old terrain itself.
+    if (this.isStyleReady() && this.map?.getTerrain()?.source === TERRAIN_SOURCE_ID) {
       this.map.setTerrain(null);
     }
     if (!this.terrainControl) return;

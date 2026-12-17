@@ -60,23 +60,11 @@ export function MapRecipePicker({
         const current = useDesktopSettingsStore.getState().desktopSettings;
         setDesktopSettings({ ...current, theme: { ...current.theme, scheme } });
       },
-      setPitch: (pitch) => {
-        const engine = mapControllerRef.current;
-        if (!engine) return;
-        const current = engine.readView();
-        if (Math.abs(current.pitch - pitch) < 0.5) return;
-        // Defer one frame so any renderer/terrain transition settles first.
-        requestAnimationFrame(() => {
-          const liveEngine = mapControllerRef.current;
-          if (!liveEngine) return;
-          const liveView = liveEngine.readView();
-          liveEngine.flyTo({
-            center: liveView.center,
-            zoom: liveView.zoom,
-            bearing: liveView.bearing,
-            pitch,
-          });
-        });
+      engine: mapControllerRef.current,
+      publishView: (view) => {
+        const store = useAppStore.getState();
+        // MapLibre has already reported the jump through its own moveend.
+        if (store.mapView.pitch !== view.pitch) store.setMapView(view, true);
       },
       supportsTerrain: capabilities.terrain,
     });

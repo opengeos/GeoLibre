@@ -3037,6 +3037,63 @@ describe("MapController terrain auto-enable", () => {
       else (globalThis as { document?: unknown }).document = prevDoc;
     }
   });
+
+  it("turns the Terrain control off while a basemap style loads without throwing (#4138)", () => {
+    const prevDoc = (globalThis as { document?: unknown }).document;
+    (globalThis as { document?: unknown }).document = makeTerrainDomStub();
+    try {
+      let terrain = null as maplibregl.TerrainSpecification | null;
+      const sources = new Set<string>();
+      const internal = createMapController() as unknown as {
+        map: unknown;
+        styleReady: boolean;
+        setBuiltInControlVisible(control: "terrain", visible: boolean): boolean;
+        removeTerrainControl(): void;
+      };
+      const map = {
+        addControl: (control: maplibregl.IControl) =>
+          control.onAdd(map as unknown as maplibregl.Map),
+        removeControl: (control: maplibregl.IControl) => control.onRemove(map as never),
+        getSource: (id: string) => (sources.has(id) ? {} : undefined),
+        addSource: (id: string) => {
+          sources.add(id);
+        },
+        getTerrain: () => terrain,
+        // MapLibre's Style._checkLoaded.
+        setTerrain: (spec: maplibregl.TerrainSpecification | null) => {
+          if (!internal.styleReady) throw new Error("Style is not done loading.");
+          terrain = spec;
+        },
+        on() {},
+        off() {},
+      };
+      internal.map = map;
+      internal.styleReady = true;
+      internal.setBuiltInControlVisible("terrain", true);
+      assert.equal(terrain?.source, "geolibre-terrain-dem");
+
+      // A map recipe swaps the basemap and turns terrain off in the same commit:
+      // the new style is still loading when the terrain effect runs.
+      internal.styleReady = false;
+      // An enable deferred to the style load must not outlive the removal.
+      (internal as unknown as { terrainEnablePending: boolean }).terrainEnablePending = true;
+      // The hide path, minus its window event: removing the control.
+      assert.doesNotThrow(() => internal.removeTerrainControl());
+
+      // MapLibre's Style._load then resets terrain to the new style's own
+      // (none); nothing of ours turns it back on.
+      terrain = null;
+      internal.styleReady = true;
+      assert.equal((internal as unknown as MapController).isTerrainEnabled(), false);
+      assert.equal(
+        (internal as unknown as { terrainEnablePending: boolean }).terrainEnablePending,
+        false,
+      );
+    } finally {
+      if (prevDoc === undefined) delete (globalThis as { document?: unknown }).document;
+      else (globalThis as { document?: unknown }).document = prevDoc;
+    }
+  });
 });
 
 describe("MapController Mapbox descriptor requests", () => {

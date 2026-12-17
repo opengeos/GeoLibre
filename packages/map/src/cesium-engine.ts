@@ -361,6 +361,12 @@ export class CesiumEngine implements MapEngine {
    * so a reset pressed during another finishes both (#4137).
    */
   private runningReset: OrientationTarget | null = null;
+  /**
+   * The arrival callback of the animated flight in the air. Cancelling a
+   * Cesium flight drops its `complete`, so a placement that cuts one short
+   * runs this instead, as MapLibre's interrupted move still ends in `moveend`.
+   */
+  private flightArrive: (() => void) | null = null;
   /** Invalidates a story arrival callback when playback is paused or replaced. */
   private storyCameraToken = 0;
 
@@ -527,8 +533,15 @@ export class CesiumEngine implements MapEngine {
     this.placementSuperseded = false;
     this.flightPending = false;
     this.runningReset = null;
+    // A native flight still running would carry on from this placement and
+    // land where it was going instead, as MapLibre's jumpTo stops one.
+    const interrupted = this.flightArrive;
+    this.flightArrive = null;
+    viewer.camera.cancelFlight();
     this.lastGroundHeight = groundHeightAt(this.Cesium, viewer, view.center[0], view.center[1]);
     applyMapViewToCamera(this.Cesium, viewer, view);
+    // A story chapter's arrival is token-guarded, so a stale one is a no-op.
+    interrupted?.();
     return new Promise((resolve) => {
       const remove = viewer.scene.postRender.addEventListener(() => {
         remove();
@@ -809,7 +822,9 @@ export class CesiumEngine implements MapEngine {
   private clampCameraToZoomRange(): void {
     const view = this.readView();
     const zoom = Math.min(this.maxZoom, Math.max(this.minZoom, view.zoom));
-    if (zoom !== view.zoom) void this.applyView({ ...view, zoom });
+    // Not mid-flight: the placement would cancel it (a plugin's fly-to), and
+    // the flight lands inside the new limits, which bound its target.
+    if (zoom !== view.zoom && !this.flightPending) void this.applyView({ ...view, zoom });
   }
 
   // ------------------------------------------------------------------- layers
@@ -1202,6 +1217,7 @@ export class CesiumEngine implements MapEngine {
   stopStoryCamera(): void {
     this.storyCameraToken++;
     this.runningReset = null;
+    this.flightArrive = null;
     this.live()?.camera.cancelFlight();
     this.settleStillFlight();
   }
@@ -1761,6 +1777,8 @@ export class CesiumEngine implements MapEngine {
     this.supersedePlacement();
     this.flightPending = true;
     this.runningReset = null;
+    // The new flight replaces the old one, whose arrival Cesium drops too.
+    this.flightArrive = null;
   }
 
   /**
@@ -1813,6 +1831,8 @@ export class CesiumEngine implements MapEngine {
       return;
     }
     this.startFlight();
+    const arrive = onArrive ?? null;
+    this.flightArrive = arrive;
     // Cesium has no "ease to a MapLibre view" primitive, so the flight is
     // expressed the same way applyView expresses a placement — a lookAt in the
     // target's local frame — with `flyTo`'s duration doing the animating.
@@ -1858,6 +1878,7 @@ export class CesiumEngine implements MapEngine {
         ),
         duration: seconds ?? EASE_SECONDS,
         complete: () => {
+          if (this.flightArrive === arrive) this.flightArrive = null;
           this.settleStillFlight();
           onArrive?.();
         },

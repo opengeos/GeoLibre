@@ -4,7 +4,8 @@
  * camera pitch so any map looks publication-ready in a single click.
  */
 
-import { OPENFREEMAP_BASEMAPS, type MapPreferences } from "@geolibre/core";
+import { OPENFREEMAP_BASEMAPS, type MapPreferences, type MapViewState } from "@geolibre/core";
+import type { MapEngine } from "@geolibre/map";
 import type { ThemeMode } from "../hooks/useThemeMode";
 import type { ThemeScheme } from "./theme-schemes";
 
@@ -121,7 +122,13 @@ export interface ApplyMapRecipeTarget {
   updateMapPreferences: (patch: Partial<MapPreferences>) => void;
   setThemeMode: (mode: ThemeMode) => void;
   setThemeScheme: (scheme: ThemeScheme) => void;
-  setPitch?: (pitch: number) => void;
+  engine?: Pick<MapEngine, "readView" | "applyView" | "setTerrainExaggeration"> | null;
+  /**
+   * Record the recipe's camera in the shared map view. A renderer that places
+   * the camera itself (the Cesium globe) treats its own placement as an echo
+   * and never reports it, so synchronized panes would keep the old pitch.
+   */
+  publishView?: (view: MapViewState) => void;
   supportsTerrain?: boolean;
 }
 
@@ -142,6 +149,24 @@ export function applyMapRecipe(
   }
   target.setThemeMode(recipe.themeMode);
   target.setThemeScheme(recipe.themeScheme);
-  target.setPitch?.(recipe.pitch);
+  const engine = target.engine;
+  if (engine) {
+    // The terrain restore hook only reapplies exaggeration on engine or project changes.
+    if (prefPatch.terrainExaggeration !== undefined) {
+      engine.setTerrainExaggeration(prefPatch.terrainExaggeration);
+    }
+    // Commit the pitch now. A deferred flight can outlive the selection that
+    // queued it, even when the next recipe already matches the current pitch.
+    const view = engine.readView();
+    if (view.pitch !== recipe.pitch) {
+      const next = { ...view, pitch: recipe.pitch };
+      // ArcGIS places asynchronously and reports its own failures.
+      void engine.applyView(next);
+      // An engine can decline the placement (mid-drag, mid-morph); publish
+      // only a pitch the camera reached, so the store and map agree. The
+      // globe's readback is close to, not exactly, the pitch it was given.
+      if (Math.abs(engine.readView().pitch - recipe.pitch) < 0.01) target.publishView?.(next);
+    }
+  }
   return recipe;
 }
