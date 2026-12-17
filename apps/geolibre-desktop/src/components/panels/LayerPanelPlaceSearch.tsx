@@ -715,7 +715,9 @@ export function LayerPanelPlaceSearch({
               </div>
             ) : status === "error" || status === "auth-error" ? (
               <div className="px-3 py-2 text-xs text-destructive">
-                {status === "auth-error" ? t("geocode.authRequired") : t("layers.searchPlacesError")}
+                {status === "auth-error"
+                  ? t("geocode.authRequired")
+                  : t("layers.searchPlacesError")}
               </div>
             ) : status === "empty" ? (
               <div className="px-3 py-2 text-xs text-muted-foreground">
