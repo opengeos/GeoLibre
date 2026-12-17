@@ -5,6 +5,7 @@ import {
   __setComponentsModuleLoaderForTests,
   addCloudNetcdfLayer,
   addZarrRasterLayer,
+  setZarrLayerSelector,
   type ComponentsModules,
 } from "../packages/plugins/src/plugins/maplibre-components.ts";
 import {
@@ -518,6 +519,29 @@ it("decodes a pyramid's time axis with the units of the level it was read from (
 });
 
 describe("a Zarr layer's temporal adapter", () => {
+  it("keeps a caller's later edits out of the layer's selector (#4136)", async () => {
+    const restoreFetch = installFetchStub({ units: "days since 2020-01-01" });
+    try {
+      const initial = { selected: 0, type: "index" as const };
+      const id = await addZarrRasterLayer(app, {
+        url: STORE_URL,
+        variable: "t2m",
+        selector: { time: initial },
+      });
+      const saved = () =>
+        useAppStore.getState().layers.find((layer) => layer.id === id)?.source.selector;
+      await waitForAdapter(id);
+      initial.selected = 4;
+      assert.deepEqual(saved(), { time: { selected: 0, type: "index" } });
+      const next = { selected: 1, type: "index" as const };
+      assert.equal(await setZarrLayerSelector(id, { time: next }), true);
+      next.selected = 3;
+      assert.deepEqual(saved(), { time: { selected: 1, type: "index" } });
+    } finally {
+      restoreFetch();
+    }
+  });
+
   it("registers an adapter whose axis is decoded with the store's CF units", async () => {
     const restoreFetch = installFetchStub({ units: "days since 2020-01-01" });
     try {

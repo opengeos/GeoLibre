@@ -214,8 +214,11 @@ export function pickTimeDimension(
   return null;
 }
 
-/** A string starting with a year and month, e.g. `2020-01` or `2020/01/31`. */
-const DATE_STRING = /^[+-]?\d{4,6}[-/]\d{1,2}(?!\d)/;
+/**
+ * A string starting with a year and month (`2020-01`, `2020/01/31`), or a bare
+ * year from 1600 to 2399: earlier four-digit labels are likelier to be ids.
+ */
+const DATE_STRING = /^(?:[+-]?\d{4,6}[-/]\d{1,2}(?!\d)|(?:1[6-9]|2[0-3])\d{2}$)/;
 
 /** The `units`/`calendar` attributes of a store's time coordinate. */
 export interface ZarrTimeAttributes {

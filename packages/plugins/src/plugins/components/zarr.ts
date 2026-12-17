@@ -156,11 +156,13 @@ const ZARR_OPTIONS = {
  * but the control hands the selector to the renderer untouched, which reads
  * the explicit `{ selected, type }` form.
  *
+ * The copy keeps a caller's later edits to its own entries out of the layer.
+ *
  * @param selector - The layer selector.
  * @returns The same object, typed for the control.
  */
 function controlSelector(selector: ZarrLayerSelector): Record<string, number | string> {
-  return selector as Record<string, number | string>;
+  return structuredClone(selector) as Record<string, number | string>;
 }
 
 let zarrControl: ZarrLayerControl | null = null;
@@ -914,15 +916,17 @@ export async function setZarrLayerSelector(
     useAppStore.getState().layers.some((layer) => layer.id === layerId && layer.type === "zarr");
   if (!native && (!instance || typeof instance.setSelector !== "function")) return false;
 
-  await instance?.setSelector?.(selector);
+  // Keep the caller's own entries out of the renderer and the project record.
+  const applied = structuredClone(selector);
+  await instance?.setSelector?.(applied);
   if (!ownsLayer()) return false;
 
   const store = useAppStore.getState();
   const layer = store.layers.find((item) => item.id === layerId);
   if (layer) {
     store.updateLayer(layerId, {
-      source: { ...layer.source, selector },
-      metadata: { ...layer.metadata, selector },
+      source: { ...layer.source, selector: applied },
+      metadata: { ...layer.metadata, selector: applied },
     });
   }
   return true;
@@ -1284,19 +1288,18 @@ function registerZarrTemporalAdapter(
     if (!ownsLayer()) return true;
     if (!dimensionValues) return true;
     const dimension = pickTimeDimension(dimensionValues) ?? "time";
-    // Attributes read with the values come from the same node, so they win: the
-    // other readers only look at the root and level 0. Any source replaces the
-    // HTTP metadata walk, which for a manifest, a folder or a repository would
-    // only produce a run of failed requests.
-    const attributes =
-      pickTimeAttributes(nodeAttributes.get(dimension)) ??
-      (refs
-        ? zarrTimeAttributesFromRefs(refs, dimension)
-        : readAttributes
-          ? await readAttributes(dimension).catch(() => null)
-          : nodeAttributes.has(dimension)
-            ? null
-            : undefined);
+    // Units read with the values come from the same node, so they win: the other
+    // sources look the coordinate up by name, at the root and level 0 only. A
+    // store's own reader may still fill in what the node leaves out. Any source
+    // replaces the HTTP metadata walk, which for a manifest, a folder or a
+    // repository would only produce a run of failed requests.
+    const nodeRead = nodeAttributes.has(dimension);
+    const own = pickTimeAttributes(nodeAttributes.get(dimension));
+    let attributes: ZarrTimeAttributes | null | undefined;
+    if (own?.units !== undefined || (nodeRead && (refs || !readAttributes))) attributes = own;
+    else if (refs) attributes = zarrTimeAttributesFromRefs(refs, dimension);
+    else if (readAttributes)
+      attributes = { ...own, ...(await readAttributes(dimension).catch(() => null)) };
     const axis = await resolveZarrTimeAxis(storeUrl ?? "", dimensionValues, {
       ...(headers ? { headers } : {}),
       ...(attributes !== undefined ? { attributes } : {}),

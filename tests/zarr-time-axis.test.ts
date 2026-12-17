@@ -124,6 +124,10 @@ describe("pickTimeDimension", () => {
     assert.equal(pickTimeDimension({ band: ["band 1", "band 2"] }), null);
   });
 
+  it("accepts bare years on an unconventional name", () => {
+    assert.equal(pickTimeDimension({ epoch: ["2019", "2020"] }), "epoch");
+  });
+
   it("leaves a plain index dimension alone", () => {
     // A `month` of 1-12 or a `band` index is not a time axis on its own.
     assert.equal(pickTimeDimension({ month: [1, 2, 3], band: [0, 1] }), null);
