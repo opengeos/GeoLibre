@@ -61,7 +61,10 @@ export function useGlobalShortcuts({
       // yet the browser still selects all. Latin layouts go by `key` (AZERTY).
       const nonLatinA = event.code === "KeyA" && event.key.charCodeAt(0) > 127;
       const selectAll = { key: nonLatinA ? event.key : "a", mod: true, shift: false };
-      if (!isSelectAllTarget(event.target) && matchesShortcut(event, selectAll, isMac)) {
+      // A window listener sees a shadow-DOM field retargeted to its host, so
+      // test the innermost target (a field inside a web component keeps it).
+      const target = event.composedPath()[0] ?? event.target;
+      if (!isSelectAllTarget(target) && matchesShortcut(event, selectAll, isMac)) {
         event.preventDefault();
         return;
       }

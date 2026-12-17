@@ -70,7 +70,7 @@ export function isEditableTarget(target: EventTarget | null): boolean {
   return target.isContentEditable;
 }
 
-const TEXT_INPUT_TYPES = new Set("text search url tel email password number".split(" "));
+const TEXT_INPUT_TYPES = new Set(["text", "search", "url", "tel", "email", "password", "number"]);
 
 /** Whether the focused element has a native select-all of its own to keep. */
 export function isSelectAllTarget(target: EventTarget | null): boolean {
