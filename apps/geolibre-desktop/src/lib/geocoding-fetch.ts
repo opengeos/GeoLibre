@@ -64,7 +64,15 @@ export async function installNativeGeocodingFetch(): Promise<void> {
     }
     const headers = new Headers(init?.headers);
     headers.set("User-Agent", GEOCODER_USER_AGENT);
+    if (init?.redirect === "error") {
+      return tauriFetch(input, { ...init, headers, maxRedirections: 0 }).then((response) => {
+        if (response.status >= 300 && response.status < 400) {
+          throw new TypeError("Redirect refused for authenticated geocoding request");
+        }
+        return response;
+      });
+    }
     return tauriFetch(input, { ...init, headers });
   };
-  setGeocodingFetch(nativeFetch);
+  setGeocodingFetch(nativeFetch, true);
 }

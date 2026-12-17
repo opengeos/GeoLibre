@@ -80,6 +80,7 @@ export type GeocodingProviderId =
   | "arcgis"
   | "arcgis-locator"
   | "mapbox"
+  | "mapricot"
   | "google"
   | "cartociudad";
 
@@ -283,11 +284,24 @@ export interface GeocodingProvider {
    * when true. Only set for Google's Geocoding API today.
    */
   browserCorsRestricted?: boolean;
+  /**
+   * Whether the provider only works with its own default endpoints. Endpoint
+   * overrides (which may be left over from another provider, or inherited from
+   * the deployment) are then ignored and the Settings UI hides their fields.
+   */
+  fixedEndpoints?: boolean;
+  /**
+   * Page listing the data credits the provider's results carry. The Settings UI
+   * links to it when set.
+   */
+  attributionUrl?: string;
   /** Default forward endpoint used when the project does not override it. */
   defaultForwardEndpoint: string;
   /** Default reverse endpoint used when the project does not override it. */
   defaultReverseEndpoint: string;
   buildForwardUrl(config: GeocoderConfig, query: string, options: ForwardRequestOptions): string;
+  /** Optional header authentication, validated against the actual request URL. */
+  requestHeaders?(config: GeocoderConfig, url: string): Record<string, string>;
   parseForward(data: unknown): GeocodeMatch[];
   buildReverseUrl(
     config: GeocoderConfig,
@@ -1421,6 +1435,99 @@ const cartociudadProvider: GeocodingProvider = {
   },
 };
 
+const MAPRICOT_BASE = "https://api.mapricot.com/geocoding/v1";
+
+function mapricotResults(data: unknown): Record<string, unknown>[] {
+  if (!data || typeof data !== "object") return [];
+  const results = (data as { results?: unknown }).results;
+  if (!Array.isArray(results)) return [];
+  return results.filter(
+    (result): result is Record<string, unknown> =>
+      !!result && typeof result === "object" && !Array.isArray(result),
+  );
+}
+
+const mapricotProvider: GeocodingProvider = {
+  id: "mapricot",
+  label: "Mapricot",
+  forward: true,
+  reverse: true,
+  requiresApiKey: true,
+  acceptsApiKey: true,
+  fixedEndpoints: true,
+  attributionUrl: "https://mapricot.com/docs/attribution/",
+  defaultForwardEndpoint: `${MAPRICOT_BASE}/search`,
+  defaultReverseEndpoint: `${MAPRICOT_BASE}/reverse`,
+  buildForwardUrl: (config, query, options) => {
+    const url = new URL(config.forwardEndpoint);
+    url.searchParams.set("q", query);
+    url.searchParams.set("limit", String(options.limit ?? 1));
+    return url.toString();
+  },
+  buildReverseUrl: (config, lon, lat) => {
+    const url = new URL(config.reverseEndpoint);
+    url.searchParams.set("lat", String(lat));
+    url.searchParams.set("lon", String(lon));
+    url.searchParams.set("limit", "1");
+    return url.toString();
+  },
+  requestHeaders: (config, requestUrl) => {
+    const url = new URL(requestUrl);
+    // Do not send credentials to project-configured endpoints or redirectors.
+    if (
+      url.origin !== "https://api.mapricot.com" ||
+      url.username ||
+      url.password ||
+      ![`${MAPRICOT_BASE}/search`, `${MAPRICOT_BASE}/reverse`].includes(
+        `${url.origin}${url.pathname}`,
+      )
+    ) {
+      throw new Error("Mapricot requires its official HTTPS geocoding endpoints.");
+    }
+    const key = config.apiKey?.trim();
+    if (!key) throw new GeocoderServiceError("Mapricot requires an API key.", 401);
+    if (nativeGeocodingFetch ? !key.startsWith("mapricot_sk_") : !key.startsWith("mapricot_pk_")) {
+      throw new GeocoderServiceError(
+        nativeGeocodingFetch
+          ? "Mapricot desktop geocoding requires a server key."
+          : "Mapricot web geocoding requires an origin-restricted browser key.",
+        401,
+      );
+    }
+    return { Authorization: `Bearer ${key}` };
+  },
+  parseForward: (data) =>
+    mapricotResults(data).flatMap((result) => {
+      const { lat, lon, label } = result;
+      if (
+        typeof lat !== "number" ||
+        typeof lon !== "number" ||
+        !Number.isFinite(lat) ||
+        !Number.isFinite(lon) ||
+        Math.abs(lat) > 90 ||
+        Math.abs(lon) > 180 ||
+        typeof label !== "string" ||
+        !label.trim()
+      )
+        return [];
+      return [{ lat, lon, displayName: label, score: null }];
+    }),
+  parseReverse: (data) => {
+    const result = mapricotResults(data)[0];
+    if (!result) return null;
+    const displayName = readString(result, "label")?.trim();
+    if (!displayName) return null;
+    const address = result.address;
+    return {
+      displayName,
+      parts:
+        address && typeof address === "object" && !Array.isArray(address)
+          ? stringifyParts(address as Record<string, unknown>)
+          : {},
+    };
+  },
+};
+
 /** All selectable geocoding providers, Nominatim first (the default). */
 export const GEOCODING_PROVIDERS: readonly GeocodingProvider[] = [
   nominatimProvider,
@@ -1428,6 +1535,7 @@ export const GEOCODING_PROVIDERS: readonly GeocodingProvider[] = [
   arcgisProvider,
   arcgisLocatorProvider,
   mapboxProvider,
+  mapricotProvider,
   googleProvider,
   cartociudadProvider,
 ];
@@ -1474,7 +1582,7 @@ export function getGeocoderConfig(): GeocoderConfig {
   const endpoints = locator ? locatorEndpoints(locator) : provider;
   // A locator's endpoints always come from its own URL: an override would send
   // its requests, and the portal token they may carry, somewhere else.
-  const overrides = provider.id === "arcgis-locator" ? {} : env;
+  const overrides = provider.id === "arcgis-locator" || provider.fixedEndpoints ? {} : env;
   return {
     providerId: provider.id,
     forwardEndpoint: overrides.VITE_GEOCODER_ENDPOINT?.trim() || endpoints.defaultForwardEndpoint,
@@ -1538,6 +1646,7 @@ export function usesBuiltInGeocoderEndpoints(
 ): boolean {
   const provider = getGeocodingProvider(providerIdOverride ?? input.providerId);
   if (provider.id === "arcgis-locator") return false;
+  if (provider.fixedEndpoints) return true;
   const forwardEndpoint = input.forwardEndpoint?.trim() || provider.defaultForwardEndpoint;
   const reverseEndpoint = input.reverseEndpoint?.trim() || provider.defaultReverseEndpoint;
   return (
@@ -1569,8 +1678,9 @@ export function resolveGeocoderConfig(
       ...(locator ? { locator } : {}),
     };
   }
-  const forwardEndpoint = input.forwardEndpoint?.trim() || provider.defaultForwardEndpoint;
-  const reverseEndpoint = input.reverseEndpoint?.trim() || provider.defaultReverseEndpoint;
+  const overrides = provider.fixedEndpoints ? {} : input;
+  const forwardEndpoint = overrides.forwardEndpoint?.trim() || provider.defaultForwardEndpoint;
+  const reverseEndpoint = overrides.reverseEndpoint?.trim() || provider.defaultReverseEndpoint;
   // Only fall back to a device-stored provider API key when requests target the
   // provider's built-in endpoints, so a loaded project with a custom endpoint
   // cannot exfiltrate the user's stored key to an arbitrary host. Inline keys
@@ -2003,6 +2113,7 @@ export function csvRowsToStructuredGeocodeRequests(
  * embedded builds).
  */
 let geocodingFetch: typeof globalThis.fetch | null = null;
+let nativeGeocodingFetch = false;
 
 /**
  * Override the fetch used for geocoding requests, or pass null to restore the
@@ -2020,8 +2131,9 @@ let geocodingFetch: typeof globalThis.fetch | null = null;
  *
  * Safe to call multiple times; only the most recent implementation is used.
  */
-export function setGeocodingFetch(fetchImpl: typeof globalThis.fetch | null): void {
+export function setGeocodingFetch(fetchImpl: typeof globalThis.fetch | null, native = false): void {
   geocodingFetch = fetchImpl;
+  nativeGeocodingFetch = fetchImpl !== null && native;
 }
 
 /**
@@ -2252,6 +2364,24 @@ function wrapLongitude(lon: number): number | null {
 }
 
 /**
+ * A Mapricot key must not be serialized into another provider's request URL.
+ * Providers that take no key never send one, so a leftover key is harmless there.
+ */
+function assertGeocoderCredentialBinding(config: GeocoderConfig): void {
+  const key = config.apiKey?.trim();
+  if (
+    config.providerId !== "mapricot" &&
+    getGeocodingProvider(config.providerId).acceptsApiKey &&
+    (key?.startsWith("mapricot_sk_") || key?.startsWith("mapricot_pk_"))
+  ) {
+    throw new GeocoderServiceError(
+      "A Mapricot API key cannot be used with another geocoding provider.",
+      401,
+    );
+  }
+}
+
+/**
  * Forward-geocode a single query through the configured provider, returning
  * normalized matches.
  */
@@ -2270,6 +2400,7 @@ export async function geocodeForward(
   } = {},
 ): Promise<GeocodeMatch[]> {
   const config = options.config ?? getGeocoderConfig();
+  assertGeocoderCredentialBinding(config);
   const provider = getGeocodingProvider(config.providerId);
   const request = await withLocatorToken(
     provider.buildForwardUrl(config, query, {
@@ -2281,10 +2412,11 @@ export async function geocodeForward(
     }),
     config,
   );
+  const authHeaders = provider.requestHeaders?.(config, request.url);
   const response = await geocodeFetch()(request.url, {
     signal: options.signal,
-    headers: { Accept: "application/json" },
-    ...(request.token ? { redirect: "error" as const } : {}),
+    headers: { Accept: "application/json", ...authHeaders },
+    ...(request.token || authHeaders ? { redirect: "error" as const } : {}),
   });
   if (!response.ok) {
     throw httpStatusError(response);
@@ -2307,6 +2439,7 @@ export async function geocodeReverse(
     return null;
   }
   const config = options.config ?? getGeocoderConfig();
+  assertGeocoderCredentialBinding(config);
   const provider = getGeocodingProvider(config.providerId);
   if (!geocoderSupportsReverse(config)) {
     throw new GeocoderUnsupportedError("The selected geocoder does not support reverse geocoding.");
@@ -2318,10 +2451,11 @@ export async function geocodeReverse(
     }),
     config,
   );
+  const authHeaders = provider.requestHeaders?.(config, request.url);
   const response = await geocodeFetch()(request.url, {
     signal: options.signal,
-    headers: { Accept: "application/json" },
-    ...(request.token ? { redirect: "error" as const } : {}),
+    headers: { Accept: "application/json", ...authHeaders },
+    ...(request.token || authHeaders ? { redirect: "error" as const } : {}),
   });
   if (!response.ok) {
     throw httpStatusError(response);

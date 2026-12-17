@@ -129,7 +129,7 @@ All three send coordinates or addresses to a third-party service, so the first t
 
 ### Providers
 
-Choose a backend in **Settings → Geocoding**. The selection, per-provider API keys, optional endpoint overrides, and contact email are saved with the project.
+Choose a backend in **Settings → Geocoding**. The provider selection, optional endpoint overrides, and contact email are saved with the project.
 
 | Provider | API key | Notes |
 | --- | --- | --- |
@@ -139,9 +139,10 @@ Choose a backend in **Settings → Geocoding**. The selection, per-provider API 
 | **ArcGIS World Geocoder** | Yes | Esri token / API key. |
 | **ArcGIS GeocodeServer (organization)** | No | Your organization's own locators. See [Organization locators](#organization-locators). |
 | **Mapbox** | Yes | Mapbox access token (`pk.…`). |
+| **[Mapricot](https://mapricot.com/)** | Yes | Capped server key (`mapricot_sk_…`) on desktop or origin-restricted browser key (`mapricot_pk_…`) on web. Endpoint overrides do not apply. If you publish results, include the [data credits](https://mapricot.com/docs/attribution/) their sources require. |
 | **Google** | Yes | Google Maps Geocoding API key. Google does not officially allow browser cross-origin requests to this API, so a same-origin proxy may be required. |
 
-API keys are stored in plain text in the `.geolibre.json` project file, so avoid sharing a project that carries them (the Project → Share flow can strip environment variables, but provider keys live under Geocoding settings).
+GeoLibre normally stores geocoding keys in the desktop system keychain or in the web app's browser local storage. The same provider key can be used by projects on that device or in that browser. If local credential storage is unavailable and GeoLibre offers to keep credentials in a saved project file, choose **Strip credentials** to keep API keys out of the file.
 
 ### Organization locators
 
@@ -168,17 +169,21 @@ Requests to the public Nominatim endpoint are paced to one per second and a sing
 
 The public CartoCiudad endpoint is paced to roughly five requests per second and is not row-capped. IGN publishes no rate limit, so this is a courtesy default rather than their policy: it keeps a large batch from bursting at a free public service without borrowing Nominatim's much stricter numbers.
 
-Self-hosted Nominatim and the keyed providers (Mapbox, ArcGIS, Google, hosted Pelias) are not paced or capped by GeoLibre; their own quotas apply.
+Self-hosted Nominatim and the keyed providers (Mapbox, Mapricot, ArcGIS, Google, hosted Pelias) are not paced or capped by GeoLibre; their own quotas apply.
 
 When a provider refuses a request during a batch (Geocode Addresses, or geocoding while adding delimited text) with HTTP 429 (too many requests) or 503 (unavailable), GeoLibre waits and sends that row again rather than recording it as a miss. It waits as long as the provider's `Retry-After` header asks, but never less than the usual pause between requests. Without one, it waits about 2, 4, 8 and then 16 seconds. The log says when it is waiting and for how long. If the provider still refuses after four retries, or asks for a wait longer than a minute, the batch stops instead of sending the rest of the rows into the same refusal. The rows matched so far are kept, and the log says how many were not sent. When adding delimited text, the rows not sent are added without a location, the same as rows with no match, and a notification says how many. In the web build a cross-origin provider has to expose `Retry-After` for the browser to read it; otherwise the fixed waits apply.
 
 ### Configuring with environment variables
 
-The Geocoding settings panel is the easiest way to configure a provider, but the same values can also be set as runtime environment variables (the same `VITE_`-prefixed mechanism used for [imagery credentials](../getting-started.md#optional-imagery-credentials)). Explicit environment variables override the Settings panel.
+Use **Settings → Geocoding** to configure Mapricot or any other provider consistently across Place Search, Geocode Addresses, address import, and Reverse Geocode. Geocode Addresses also offers a per-run provider choice.
+
+The variables below are advanced overrides for Reverse Geocode in the app shell, not shared configuration for the other geocoding tools. Enabled entries in **Settings → Environment** take precedence over the Geocoding settings for Reverse Geocode. The Geocoding settings in turn override build-time or deployment environment values, including the default Nominatim selection. Place Search, address import, and Geocode Addresses do not read these overrides; setting only a provider or key in Environment does not configure those tools, even when that provider is selected for a batch.
+
+To avoid sending queries to a different provider than intended, leave geocoder-specific Environment overrides unset when configuring Mapricot in Geocoding settings. Do not rely on build-time Vite variables alone to select a geocoder.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `VITE_GEOCODER_PROVIDER` | `nominatim` | Provider id: `nominatim`, `cartociudad`, `pelias`, `arcgis`, `arcgis-locator`, `mapbox`, or `google`. |
+| `VITE_GEOCODER_PROVIDER` | `nominatim` | Provider id: `nominatim`, `cartociudad`, `pelias`, `arcgis`, `arcgis-locator`, `mapbox`, `mapricot`, or `google`. |
 | `VITE_GEOCODER_API_KEY` | unset | API key / access token for the selected provider. |
 | `VITE_GEOCODER_ENDPOINT` | provider default | Forward (address to point) search endpoint override. |
 | `VITE_GEOCODER_REVERSE_ENDPOINT` | provider default | Reverse (point to address) endpoint override. |

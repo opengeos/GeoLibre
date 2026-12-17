@@ -71,6 +71,12 @@ def _to_hex(r: int, g: int, b: int) -> str:
     return "#" + "".join(f"{channel:02x}" for channel in (r, g, b))
 
 
+def _js_round(value: float) -> int:
+    """Round like JavaScript ``Math.round`` for finite channel values."""
+    lower = math.floor(value)
+    return int(lower + 1 if value - lower >= 0.5 else lower)
+
+
 def interpolate_hex(start: str, end: str, ratio: float) -> str:
     """Linearly interpolate between two ``#rrggbb`` colors.
 
@@ -95,12 +101,15 @@ def interpolate_hex(start: str, end: str, ratio: float) -> str:
         invalid_ratio = ratio < 0 or ratio > 1 or not math.isfinite(ratio)
     if invalid_ratio:
         raise ValueError(f"ratio must be a finite number between 0 and 1, got {ratio!r}")
+    # TS computes in float64; keeping np.float32/Decimal/Fraction arithmetic can
+    # land on the other side of .5.
+    ratio = float(ratio)
     sr, sg, sb = _parse_hex(start)
     er, eg, eb = _parse_hex(end)
     return _to_hex(
-        round(sr + (er - sr) * ratio),
-        round(sg + (eg - sg) * ratio),
-        round(sb + (eb - sb) * ratio),
+        _js_round(sr + (er - sr) * ratio),
+        _js_round(sg + (eg - sg) * ratio),
+        _js_round(sb + (eb - sb) * ratio),
     )
 
 

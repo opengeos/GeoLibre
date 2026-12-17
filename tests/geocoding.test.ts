@@ -12,6 +12,7 @@ import {
   geocoderNeedsApiKey,
   geocodeReverse,
   GEOCODING_PROVIDERS,
+  getGeocoderConfig,
   getGeocodingProvider,
   nextDelayMs,
   setGeocodingFetch,
@@ -24,6 +25,7 @@ import {
   rowCap,
   shouldThrottle,
   unmatchedGeocodeFeature,
+  usesBuiltInGeocoderEndpoints,
   type GeocoderConfig,
   type NominatimForwardResult,
 } from "@geolibre/core";
@@ -265,6 +267,7 @@ describe("provider registry", () => {
       "cartociudad",
       "google",
       "mapbox",
+      "mapricot",
       "nominatim",
       "pelias",
     ]);
@@ -810,5 +813,212 @@ describe("CartoCiudad provider", () => {
     assert.equal(await geocodeReverse(-3.7, Infinity), null);
     assert.equal(await geocodeReverse(-3.7, -95), null);
     assert.equal(await geocodeReverse(-3.7, 95), null);
+  });
+});
+
+describe("Mapricot", () => {
+  const config = resolveGeocoderConfig({
+    providerId: "mapricot",
+    apiKeys: { mapricot: "mapricot_pk_example" },
+  });
+  const data = {
+    results: [
+      {
+        lat: 45.52,
+        lon: -122.67,
+        label: "Portland, Oregon, United States",
+        address: { locality: "Portland", countryCode: "US" },
+      },
+    ],
+  };
+
+  it("uses bearer authentication, encodes queries and normalizes both responses", async () => {
+    const urls: URL[] = [];
+    setGeocodingFetch((input, init) => {
+      urls.push(new URL(String(input)));
+      assert.equal(new Headers(init?.headers).get("Authorization"), "Bearer mapricot_pk_example");
+      assert.equal(init?.redirect, "error");
+      return Promise.resolve(Response.json(data));
+    });
+    try {
+      assert.deepEqual(await geocodeForward("Portland & vicinity", { config, limit: 3 }), [
+        {
+          lat: 45.52,
+          lon: -122.67,
+          displayName: data.results[0].label,
+          score: null,
+        },
+      ]);
+      assert.deepEqual(await geocodeReverse(-122.67, 45.52, { config }), {
+        displayName: data.results[0].label,
+        parts: { locality: "Portland", countryCode: "US" },
+      });
+      assert.equal(urls[0].searchParams.get("q"), "Portland & vicinity");
+      assert.equal(urls[0].searchParams.get("limit"), "3");
+      assert.equal(urls[1].searchParams.get("lat"), "45.52");
+      assert.equal(urls[1].searchParams.get("lon"), "-122.67");
+      assert.ok(urls.every((url) => !url.href.includes("mapricot_pk_example")));
+    } finally {
+      setGeocodingFetch(null);
+    }
+  });
+
+  it("rejects missing keys, server keys in web builds, and custom endpoints before fetching", async () => {
+    setGeocodingFetch(() => {
+      throw new Error("Unexpected fetch");
+    });
+    try {
+      await assert.rejects(
+        geocodeForward("Portland", {
+          config: { ...config, apiKey: undefined },
+        }),
+        { name: "GeocoderServiceError", code: 401, message: /requires an API key/ },
+      );
+      await assert.rejects(
+        geocodeReverse(-122.67, 45.52, {
+          config: { ...config, apiKey: "mapricot_sk_example" },
+        }),
+        { name: "GeocoderServiceError", code: 401, message: /browser key/ },
+      );
+      await assert.rejects(
+        geocodeForward("Portland", {
+          config: { ...config, forwardEndpoint: "https://evil.example/search" },
+        }),
+        /official HTTPS/,
+      );
+      await assert.rejects(
+        geocodeReverse(0, 0, {
+          config: {
+            ...config,
+            reverseEndpoint: "https://api.mapricot.com.example.org/reverse",
+          },
+        }),
+        /official HTTPS/,
+      );
+    } finally {
+      setGeocodingFetch(null);
+    }
+  });
+
+  it("rejects Mapricot credentials paired with another provider before any request", async () => {
+    const globals = globalThis as { window?: unknown };
+    const previous = globals.window;
+    let dispatched = 0;
+    setGeocodingFetch(() => {
+      dispatched++;
+      return Promise.resolve(Response.json({}));
+    });
+    try {
+      for (const key of ["mapricot_sk_example", "mapricot_pk_example"]) {
+        // Simulate the merged Environment override used by Reverse Geocode:
+        // the provider changes but the device-stored Mapricot credential remains.
+        globals.window = {
+          __GEOLIBRE_RUNTIME_ENV__: {
+            VITE_GEOCODER_PROVIDER: "google",
+            VITE_GEOCODER_API_KEY: key,
+            VITE_GEOCODER_ENDPOINT: "https://example.invalid/search",
+            VITE_GEOCODER_REVERSE_ENDPOINT: "https://example.invalid/reverse",
+          },
+        };
+        const error = {
+          name: "GeocoderServiceError",
+          code: 401,
+          message: /Mapricot API key cannot be used with another geocoding provider/,
+        };
+        await assert.rejects(geocodeForward("Portland"), error);
+        await assert.rejects(geocodeReverse(-122.67, 45.52), error);
+
+        const explicit = { ...resolveGeocoderConfig({ providerId: "mapbox" }), apiKey: key };
+        await assert.rejects(geocodeForward("Portland", { config: explicit }), error);
+        await assert.rejects(geocodeReverse(-122.67, 45.52, { config: explicit }), error);
+      }
+      assert.equal(dispatched, 0);
+    } finally {
+      globals.window = previous;
+      setGeocodingFetch(null);
+    }
+  });
+
+  it("ignores endpoint overrides left over from another provider", () => {
+    const globals = globalThis as { window?: unknown };
+    const previous = globals.window;
+    const custom = {
+      providerId: "mapricot",
+      forwardEndpoint: "https://photon.example/search",
+      reverseEndpoint: "https://photon.example/reverse",
+    };
+    globals.window = {
+      __GEOLIBRE_RUNTIME_ENV__: {
+        VITE_GEOCODER_PROVIDER: "mapricot",
+        VITE_GEOCODER_ENDPOINT: custom.forwardEndpoint,
+        VITE_GEOCODER_REVERSE_ENDPOINT: custom.reverseEndpoint,
+      },
+    };
+    try {
+      for (const resolved of [resolveGeocoderConfig(custom), getGeocoderConfig()]) {
+        assert.equal(resolved.forwardEndpoint, "https://api.mapricot.com/geocoding/v1/search");
+        assert.equal(resolved.reverseEndpoint, "https://api.mapricot.com/geocoding/v1/reverse");
+      }
+      assert.equal(usesBuiltInGeocoderEndpoints(custom), true);
+    } finally {
+      globals.window = previous;
+    }
+  });
+
+  it("lets a keyless provider run with a leftover Mapricot key, without sending it", async () => {
+    const urls: string[] = [];
+    setGeocodingFetch((input, init) => {
+      urls.push(`${String(input)} ${JSON.stringify(init?.headers)}`);
+      return Promise.resolve(Response.json({ display_name: "Portland" }));
+    });
+    try {
+      const nominatim = {
+        ...resolveGeocoderConfig({ providerId: "nominatim" }),
+        apiKey: "mapricot_sk_example",
+      };
+      assert.equal(
+        (await geocodeReverse(-122.67, 45.52, { config: nominatim }))?.displayName,
+        "Portland",
+      );
+      assert.equal(urls.length, 1);
+      assert.doesNotMatch(urls[0], /mapricot/);
+    } finally {
+      setGeocodingFetch(null);
+    }
+  });
+
+  it("uses a server key only with native transport", async () => {
+    setGeocodingFetch((_input, init) => {
+      assert.equal(new Headers(init?.headers).get("Authorization"), "Bearer mapricot_sk_example");
+      return Promise.resolve(Response.json(data));
+    }, true);
+    try {
+      await assert.rejects(geocodeForward("Portland", { config }), {
+        name: "GeocoderServiceError",
+        code: 401,
+        message: /server key/,
+      });
+      assert.equal(
+        (
+          await geocodeForward("Portland", {
+            config: { ...config, apiKey: "mapricot_sk_example" },
+          })
+        ).length,
+        1,
+      );
+    } finally {
+      setGeocodingFetch(null);
+    }
+  });
+
+  it("handles empty and malformed results without inventing coordinates", () => {
+    const provider = getGeocodingProvider("mapricot");
+    assert.deepEqual(
+      provider.parseForward({
+        results: [null, { lat: null, lon: 0 }, { lat: 99, lon: 0, label: "Bad" }],
+      }),
+      [],
+    );
+    assert.equal(provider.parseReverse({ results: [] }), null);
   });
 });
