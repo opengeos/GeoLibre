@@ -7,6 +7,7 @@ import {
   isMacPlatform,
   matchesShortcut,
 } from "../lib/commands";
+import { isEditingSpaceTarget } from "../lib/assistant/voice-policy";
 
 interface UseGlobalShortcutsOptions {
   /** The current command registry; commands with a `shortcut` are bound. */
@@ -53,13 +54,17 @@ export function useGlobalShortcuts({
       // Respect anything that already handled the event (e.g. an open dialog's
       // own key handling) and skip while typing in inputs.
       if (event.defaultPrevented) return;
-      if (isEditableTarget(event.target)) return;
-      // Outside text fields, select-all would highlight the whole UI like a web
-      // page. Checked before `repeat` so holding the keys stays blocked.
-      if (matchesShortcut(event, { key: "a", mod: true }, isMac)) {
+      // Outside text entry, select-all would highlight the whole UI like a web
+      // page (checkboxes and selects included). Checked before `repeat` so
+      // holding the keys stays blocked.
+      if (
+        !isEditingSpaceTarget(event.target) &&
+        matchesShortcut(event, { key: "a", mod: true, shift: false }, isMac)
+      ) {
         event.preventDefault();
         return;
       }
+      if (isEditableTarget(event.target)) return;
       if (event.repeat) return;
 
       if (onOpenPaletteRef.current && matchesShortcut(event, PALETTE_SHORTCUT, isMac)) {
