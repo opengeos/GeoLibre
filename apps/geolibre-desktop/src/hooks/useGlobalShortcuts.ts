@@ -62,13 +62,14 @@ export function useGlobalShortcuts({
       const nonLatinA = event.code === "KeyA" && event.key.charCodeAt(0) > 127;
       const selectAll = { key: nonLatinA ? event.key : "a", mod: true, shift: false };
       // A window listener sees a shadow-DOM field retargeted to its host, so
-      // test the innermost target (a field inside a web component keeps it).
+      // test the innermost target. That works for open shadow roots only; a
+      // closed root reports its host here.
       const target = event.composedPath()[0] ?? event.target;
       if (!isSelectAllTarget(target) && matchesShortcut(event, selectAll, isMac)) {
         event.preventDefault();
         return;
       }
-      if (isEditableTarget(event.target)) return;
+      if (isEditableTarget(target)) return;
       if (event.repeat) return;
 
       if (onOpenPaletteRef.current && matchesShortcut(event, PALETTE_SHORTCUT, isMac)) {

@@ -52,6 +52,8 @@ describe("useGlobalShortcuts select-all", () => {
       assert.equal(cancelled("<select multiple></select>"), false);
       assert.equal(cancelled('<div contenteditable="false"></div>'), true);
       assert.equal(cancelled("<input>"), false);
+      assert.equal(cancelled("<input>", { key: "ф", code: "KeyA" }), false);
+      assert.equal(cancelled("<div></div>", { key: "a", code: "KeyQ" }), true);
       assert.equal(cancelled('<input type="date">'), true);
       assert.equal(cancelled('<input type="number">'), false);
       assert.equal(cancelled("<textarea></textarea>"), false);
