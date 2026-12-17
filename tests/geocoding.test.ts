@@ -12,6 +12,7 @@ import {
   geocoderNeedsApiKey,
   geocodeReverse,
   GEOCODING_PROVIDERS,
+  getGeocoderConfig,
   getGeocodingProvider,
   nextDelayMs,
   setGeocodingFetch,
@@ -24,6 +25,7 @@ import {
   rowCap,
   shouldThrottle,
   unmatchedGeocodeFeature,
+  usesBuiltInGeocoderEndpoints,
   type GeocoderConfig,
   type NominatimForwardResult,
 } from "@geolibre/core";
@@ -933,6 +935,54 @@ describe("Mapricot", () => {
       assert.equal(dispatched, 0);
     } finally {
       globals.window = previous;
+      setGeocodingFetch(null);
+    }
+  });
+
+  it("ignores endpoint overrides left over from another provider", () => {
+    const globals = globalThis as { window?: unknown };
+    const previous = globals.window;
+    const custom = {
+      providerId: "mapricot",
+      forwardEndpoint: "https://photon.example/search",
+      reverseEndpoint: "https://photon.example/reverse",
+    };
+    globals.window = {
+      __GEOLIBRE_RUNTIME_ENV__: {
+        VITE_GEOCODER_PROVIDER: "mapricot",
+        VITE_GEOCODER_ENDPOINT: custom.forwardEndpoint,
+        VITE_GEOCODER_REVERSE_ENDPOINT: custom.reverseEndpoint,
+      },
+    };
+    try {
+      for (const resolved of [resolveGeocoderConfig(custom), getGeocoderConfig()]) {
+        assert.equal(resolved.forwardEndpoint, "https://api.mapricot.com/geocoding/v1/search");
+        assert.equal(resolved.reverseEndpoint, "https://api.mapricot.com/geocoding/v1/reverse");
+      }
+      assert.equal(usesBuiltInGeocoderEndpoints(custom), true);
+    } finally {
+      globals.window = previous;
+    }
+  });
+
+  it("lets a keyless provider run with a leftover Mapricot key, without sending it", async () => {
+    const urls: string[] = [];
+    setGeocodingFetch((input, init) => {
+      urls.push(`${String(input)} ${JSON.stringify(init?.headers)}`);
+      return Promise.resolve(Response.json({ display_name: "Portland" }));
+    });
+    try {
+      const nominatim = {
+        ...resolveGeocoderConfig({ providerId: "nominatim" }),
+        apiKey: "mapricot_sk_example",
+      };
+      assert.equal(
+        (await geocodeReverse(-122.67, 45.52, { config: nominatim }))?.displayName,
+        "Portland",
+      );
+      assert.equal(urls.length, 1);
+      assert.doesNotMatch(urls[0], /mapricot/);
+    } finally {
       setGeocodingFetch(null);
     }
   });

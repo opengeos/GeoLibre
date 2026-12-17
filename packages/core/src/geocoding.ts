@@ -284,6 +284,17 @@ export interface GeocodingProvider {
    * when true. Only set for Google's Geocoding API today.
    */
   browserCorsRestricted?: boolean;
+  /**
+   * Whether the provider only works with its own default endpoints. Endpoint
+   * overrides (which may be left over from another provider, or inherited from
+   * the deployment) are then ignored and the Settings UI hides their fields.
+   */
+  fixedEndpoints?: boolean;
+  /**
+   * Page listing the data credits the provider's results carry. The Settings UI
+   * links to it when set.
+   */
+  attributionUrl?: string;
   /** Default forward endpoint used when the project does not override it. */
   defaultForwardEndpoint: string;
   /** Default reverse endpoint used when the project does not override it. */
@@ -1443,6 +1454,8 @@ const mapricotProvider: GeocodingProvider = {
   reverse: true,
   requiresApiKey: true,
   acceptsApiKey: true,
+  fixedEndpoints: true,
+  attributionUrl: "https://mapricot.com/docs/attribution/",
   defaultForwardEndpoint: `${MAPRICOT_BASE}/search`,
   defaultReverseEndpoint: `${MAPRICOT_BASE}/reverse`,
   buildForwardUrl: (config, query, options) => {
@@ -1569,7 +1582,7 @@ export function getGeocoderConfig(): GeocoderConfig {
   const endpoints = locator ? locatorEndpoints(locator) : provider;
   // A locator's endpoints always come from its own URL: an override would send
   // its requests, and the portal token they may carry, somewhere else.
-  const overrides = provider.id === "arcgis-locator" ? {} : env;
+  const overrides = provider.id === "arcgis-locator" || provider.fixedEndpoints ? {} : env;
   return {
     providerId: provider.id,
     forwardEndpoint: overrides.VITE_GEOCODER_ENDPOINT?.trim() || endpoints.defaultForwardEndpoint,
@@ -1633,6 +1646,7 @@ export function usesBuiltInGeocoderEndpoints(
 ): boolean {
   const provider = getGeocodingProvider(providerIdOverride ?? input.providerId);
   if (provider.id === "arcgis-locator") return false;
+  if (provider.fixedEndpoints) return true;
   const forwardEndpoint = input.forwardEndpoint?.trim() || provider.defaultForwardEndpoint;
   const reverseEndpoint = input.reverseEndpoint?.trim() || provider.defaultReverseEndpoint;
   return (
@@ -1664,8 +1678,9 @@ export function resolveGeocoderConfig(
       ...(locator ? { locator } : {}),
     };
   }
-  const forwardEndpoint = input.forwardEndpoint?.trim() || provider.defaultForwardEndpoint;
-  const reverseEndpoint = input.reverseEndpoint?.trim() || provider.defaultReverseEndpoint;
+  const overrides = provider.fixedEndpoints ? {} : input;
+  const forwardEndpoint = overrides.forwardEndpoint?.trim() || provider.defaultForwardEndpoint;
+  const reverseEndpoint = overrides.reverseEndpoint?.trim() || provider.defaultReverseEndpoint;
   // Only fall back to a device-stored provider API key when requests target the
   // provider's built-in endpoints, so a loaded project with a custom endpoint
   // cannot exfiltrate the user's stored key to an arbitrary host. Inline keys
@@ -2348,11 +2363,15 @@ function wrapLongitude(lon: number): number | null {
   return ((((lon + 180) % 360) + 360) % 360) - 180;
 }
 
-/** A Mapricot key must not be serialized into another provider's request URL. */
+/**
+ * A Mapricot key must not be serialized into another provider's request URL.
+ * Providers that take no key never send one, so a leftover key is harmless there.
+ */
 function assertGeocoderCredentialBinding(config: GeocoderConfig): void {
   const key = config.apiKey?.trim();
   if (
     config.providerId !== "mapricot" &&
+    getGeocodingProvider(config.providerId).acceptsApiKey &&
     (key?.startsWith("mapricot_sk_") || key?.startsWith("mapricot_pk_"))
   ) {
     throw new GeocoderServiceError(

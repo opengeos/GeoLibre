@@ -238,7 +238,7 @@ describe("SettingsDialog", () => {
     }
   });
 
-  it("shows the URL credential warning only for providers that use it", () => {
+  it("keeps the key storage warning but drops the URL one for header-auth providers", () => {
     Object.defineProperty(window, "__TAURI_INTERNALS__", { configurable: true, value: {} });
     setProjectCredentialsWritable(true);
     try {
@@ -246,11 +246,20 @@ describe("SettingsDialog", () => {
       const dialog = openAt("geocoding");
       const provider = within(dialog).getByRole("combobox", { name: "Provider" });
       fireEvent.change(provider, { target: { value: "mapricot" } });
-      assert.match(dialog.textContent ?? "", /stored in your system keychain/);
+      assert.match(dialog.textContent ?? "", /Keys are kept in your system keychain/);
       assert.doesNotMatch(dialog.textContent ?? "", /sent as query parameters/);
+      assert.equal(within(dialog).queryByLabelText(/Forward endpoint/), null);
+      assert.equal(
+        within(dialog)
+          .getByRole("link", { name: "data sources and licenses" })
+          .getAttribute("href"),
+        "https://mapricot.com/docs/attribution/",
+      );
 
       fireEvent.change(provider, { target: { value: "mapbox" } });
       assert.match(dialog.textContent ?? "", /sent as query parameters/);
+      assert.ok(within(dialog).getByLabelText(/Forward endpoint/));
+      assert.equal(within(dialog).queryByRole("link", { name: "data sources and licenses" }), null);
     } finally {
       setProjectCredentialsWritable(false);
       delete (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;

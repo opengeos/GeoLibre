@@ -1,7 +1,7 @@
 import { GEOCODING_PROVIDERS, getGeocodingProvider, type ProjectPreferences } from "@geolibre/core";
 import { Button, Input, Label, Select } from "@geolibre/ui";
 import { Eye, EyeOff } from "lucide-react";
-import { useTranslation } from "react-i18next";
+import { Trans, useTranslation } from "react-i18next";
 import { credentialStorageLocation } from "../../../lib/credential-store";
 import {
   projectCredentialsInKeychain,
@@ -10,6 +10,22 @@ import {
 import { CredentialStorageNotice } from "../CredentialStorageNotice";
 import { GeocodingLocatorsEditor } from "./GeocodingLocatorsEditor";
 import { useSettingsDraft } from "./SettingsDraftContext";
+
+/** Where keys live, for providers that receive the key as a query parameter. */
+const URL_KEY_WARNINGS = {
+  keychain: "settings.geocoding.secretsWarningKeychain",
+  unavailable: "settings.geocoding.secretsWarningUnavailable",
+  browser: "settings.geocoding.secretsWarningBrowser",
+  project: "settings.geocoding.secretsWarning",
+} as const;
+
+/** Where keys live, for providers that receive the key in a request header. */
+const HEADER_KEY_WARNINGS = {
+  keychain: "settings.geocoding.headerKeyWarningKeychain",
+  unavailable: "settings.geocoding.headerKeyWarningUnavailable",
+  browser: "settings.geocoding.headerKeyWarningBrowser",
+  project: "settings.geocoding.headerKeyWarning",
+} as const;
 
 /**
  * The Geocoding section: provider, API key and endpoint overrides.
@@ -95,6 +111,25 @@ export function GeocodingSection() {
                   {t("settings.geocoding.corsNote")}
                 </p>
               ) : null}
+              {provider.attributionUrl ? (
+                <p className="text-xs text-muted-foreground">
+                  <Trans
+                    i18nKey="settings.geocoding.attribution"
+                    values={{ provider: provider.label }}
+                    components={{
+                      creditsLink: (
+                        // eslint-disable-next-line jsx-a11y/control-has-associated-label -- react-i18next Trans injects localized link text
+                        <a
+                          className="underline"
+                          href={provider.attributionUrl}
+                          target="_blank"
+                          rel="noreferrer noopener"
+                        />
+                      ),
+                    }}
+                  />
+                </p>
+              ) : null}
             </div>
 
             {provider.acceptsApiKey ? (
@@ -126,17 +161,19 @@ export function GeocodingSection() {
                     )}
                   </Button>
                 </div>
-                {!provider.requestHeaders ? (
-                  <p className="text-xs text-amber-600 dark:text-amber-500">
-                    {projectKeychainWritable
-                      ? t("settings.geocoding.secretsWarningKeychain")
-                      : keychainStorage
-                        ? t("settings.geocoding.secretsWarningUnavailable")
-                        : projectLocalWritable
-                          ? t("settings.geocoding.secretsWarningBrowser")
-                          : t("settings.geocoding.secretsWarning")}
-                  </p>
-                ) : null}
+                <p className="text-xs text-amber-600 dark:text-amber-500">
+                  {t(
+                    (provider.requestHeaders ? HEADER_KEY_WARNINGS : URL_KEY_WARNINGS)[
+                      projectKeychainWritable
+                        ? "keychain"
+                        : keychainStorage
+                          ? "unavailable"
+                          : projectLocalWritable
+                            ? "browser"
+                            : "project"
+                    ],
+                  )}
+                </p>
               </div>
             ) : null}
 
@@ -144,37 +181,41 @@ export function GeocodingSection() {
 
             {provider.id === "arcgis-locator" ? null : (
               <>
-                <div className="space-y-1.5">
-                  <Label className="text-xs" htmlFor="geocoding-forward">
-                    {t("settings.geocoding.forwardEndpoint")}
-                  </Label>
-                  <Input
-                    id="geocoding-forward"
-                    value={draftPreferences.geocoding.forwardEndpoint ?? ""}
-                    onChange={(event) =>
-                      updateGeocoding({
-                        forwardEndpoint: event.target.value,
-                      })
-                    }
-                    placeholder={provider.defaultForwardEndpoint}
-                  />
-                </div>
+                {provider.fixedEndpoints ? null : (
+                  <>
+                    <div className="space-y-1.5">
+                      <Label className="text-xs" htmlFor="geocoding-forward">
+                        {t("settings.geocoding.forwardEndpoint")}
+                      </Label>
+                      <Input
+                        id="geocoding-forward"
+                        value={draftPreferences.geocoding.forwardEndpoint ?? ""}
+                        onChange={(event) =>
+                          updateGeocoding({
+                            forwardEndpoint: event.target.value,
+                          })
+                        }
+                        placeholder={provider.defaultForwardEndpoint}
+                      />
+                    </div>
 
-                <div className="space-y-1.5">
-                  <Label className="text-xs" htmlFor="geocoding-reverse">
-                    {t("settings.geocoding.reverseEndpoint")}
-                  </Label>
-                  <Input
-                    id="geocoding-reverse"
-                    value={draftPreferences.geocoding.reverseEndpoint ?? ""}
-                    onChange={(event) =>
-                      updateGeocoding({
-                        reverseEndpoint: event.target.value,
-                      })
-                    }
-                    placeholder={provider.defaultReverseEndpoint}
-                  />
-                </div>
+                    <div className="space-y-1.5">
+                      <Label className="text-xs" htmlFor="geocoding-reverse">
+                        {t("settings.geocoding.reverseEndpoint")}
+                      </Label>
+                      <Input
+                        id="geocoding-reverse"
+                        value={draftPreferences.geocoding.reverseEndpoint ?? ""}
+                        onChange={(event) =>
+                          updateGeocoding({
+                            reverseEndpoint: event.target.value,
+                          })
+                        }
+                        placeholder={provider.defaultReverseEndpoint}
+                      />
+                    </div>
+                  </>
+                )}
 
                 <div className="space-y-1.5">
                   <Label className="text-xs" htmlFor="geocoding-email">
