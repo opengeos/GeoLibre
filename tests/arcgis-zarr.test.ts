@@ -500,6 +500,7 @@ for (const [name, level, dimension] of [
   ["an encoded authority as a level", "%2F%2Fattacker.example/level", "month"],
   ["a parent folder as a level", "../other", "month"],
   ["an encoded authority as a dimension", "", "%2F%2Fattacker.example%2Fmonth"],
+  ["a doubly encoded parent folder as a dimension", "", "..%252Fother.zarr%252Fmonth"],
 ] as const) {
   it(`keeps authenticated reads inside the store given ${name} (#4136)`, async () => {
     const { error, requested } = await readHostilePyramid(level, dimension);

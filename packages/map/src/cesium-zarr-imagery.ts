@@ -185,7 +185,8 @@ export function zarrGlobeMinimumTerrainLevel(layer: GeoLibreLayer): number | und
  * Translate the layer's selector into zarr-cesium's form.
  *
  * GeoLibre stores a Zarr selector as `{ [dimension]: value }`. An object in
- * `{ selected, type }` form, which the Time Slider writes, passes through; a
+ * `{ selected, type }` form, which the Time Slider writes, passes through, with
+ * an omitted type meaning a coordinate value as `ZarrSelectorSpec` defines; a
  * string is a coordinate value (a band name, an ISO date); a bare number is
  * read as an array index, as the ArcGIS renderer does.
  *
@@ -220,7 +221,7 @@ export function zarrGlobeSelectors(
       ) {
         result[name] = {
           selected: selected as ZarrSelectorsProps["selected"],
-          ...(type === "index" || type === "value" ? { type } : {}),
+          type: type === "index" ? "index" : "value",
         };
       }
     }

@@ -82,12 +82,12 @@ export function zarrRequestHeaders(
 }
 
 /**
- * Open a plain Zarr URL, keeping every read on the store's own origin.
+ * Open a plain Zarr URL, keeping every read below the store's own URL.
  *
  * Array, level and dimension names come from the store's metadata, and zarrita
  * percent-decodes them into the key it resolves against the store URL, so a
- * name like `%2F%2Fother.example%2Fx` would otherwise send the request, with
- * the user's headers, to another host.
+ * name like `%2F%2Fother.example%2Fx` or `..%252Fother` would otherwise send the
+ * request, with the user's headers, to another host or another store on it.
  *
  * @param zarr - The loaded zarrita module.
  * @param url - The store's URL.
@@ -99,14 +99,16 @@ export function createZarrFetchStore(
   url: string,
   headers: Record<string, string> | undefined,
 ): AsyncReadable {
-  const { origin } = new URL(url);
+  const base = new URL(url);
+  const prefix = base.pathname.endsWith("/") ? base.pathname : `${base.pathname}/`;
   return new zarr.FetchStore(url, {
     overrides: {
       headers,
       ...(headers && Object.keys(headers).length ? { redirect: "error" } : {}),
     },
     fetch: async (request) => {
-      if (new URL(request.url).origin !== origin)
+      const target = new URL(request.url);
+      if (target.origin !== base.origin || !target.pathname.startsWith(prefix))
         throw new Error("The Zarr store's metadata points outside the store");
       return fetch(request);
     },

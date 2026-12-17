@@ -174,6 +174,7 @@ describe("zarr layer translation", () => {
         explicitFraction: { selected: 1.5, type: "index" },
         explicitLabel: { selected: "prec", type: "index" },
         month: { selected: 6, type: "index" },
+        member: { selected: 20 },
       }),
       {
         // Names zarr-cesium recognises are filed under its own keys.
@@ -181,6 +182,7 @@ describe("zarr layer translation", () => {
         band: { selected: "prec", type: "value" },
         elevation: { selected: 12.5, type: "value" },
         month: { selected: 6, type: "index" },
+        member: { selected: 20, type: "value" },
       },
     );
   });
