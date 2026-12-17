@@ -1381,7 +1381,7 @@ await app.addZarrLayer?.("Precipitation", "https://example.org/stac/rasters/prec
 `selector` picks one slice of each non-spatial dimension. On a `month` axis of 1-12, December is either of these:
 
 - `{ month: { selected: 11, type: "index" } }`: by array position. The Time Slider and GeoLibre's own panels write this form.
-- `{ month: { selected: 12, type: "value" } }`: by coordinate value. A string such as `{ band: "prec" }` is shorthand for it. The ArcGIS renderer reads positions only.
+- `{ month: { selected: 12, type: "value" } }`: by coordinate value. A string such as `{ band: "prec" }` is shorthand for it. The ArcGIS renderer reads positions only, and the 3D globe matches numbers and dates but draws the first slice for a text label.
 
 Avoid a bare number (`{ month: 12 }`): MapLibre matches it against the coordinate values first and falls back to a position, while the 3D globe and ArcGIS read it as a position. The panel's Selector (JSON) field takes the same forms, and editing it re-slices the layers already on the map.
 

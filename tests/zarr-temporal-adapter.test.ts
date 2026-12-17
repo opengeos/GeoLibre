@@ -25,7 +25,7 @@ import {
 } from "../packages/map/src/zarr-source";
 
 /** Small CF grid whose time axis is read through the real Zarrita path. */
-function nativeTimeReader() {
+function nativeTimeReader(timeAttributes: Record<string, string> = {}) {
   const bytes = new Map<string, Uint8Array>();
   for (const [name, shape, dimensions] of [
     ["air", [2, 2, 2], ["time", "lat", "lon"]],
@@ -48,7 +48,12 @@ function nativeTimeReader() {
     );
     bytes.set(
       `/${name}/.zattrs`,
-      new TextEncoder().encode(JSON.stringify({ _ARRAY_DIMENSIONS: dimensions })),
+      new TextEncoder().encode(
+        JSON.stringify({
+          _ARRAY_DIMENSIONS: dimensions,
+          ...(name === "time" ? timeAttributes : {}),
+        }),
+      ),
     );
   }
   bytes.set("/time/0", new Uint8Array(new Float64Array([0, 1]).buffer));
@@ -581,6 +586,28 @@ describe("a Zarr layer's temporal adapter", () => {
       "expected the coordinates to be read through the renderer's own store",
     );
   });
+
+  for (const [name, node, expected] of [
+    ["uses a plugin's units when the store's cannot be decoded", { units: "steps" }, true],
+    ["keeps the store's unsupported calendar over a plugin's", { calendar: "360_day" }, false],
+  ] as const) {
+    it(`${name} (#4136)`, async () => {
+      instanceShape = "emptyRegionRenderer";
+      let asked = 0;
+      const id = await addZarrRasterLayer(app, {
+        url: STORE_URL,
+        variable: "air",
+        store: nativeTimeReader(node),
+        readTimeAttributes: async () => {
+          asked += 1;
+          return { units: "days since 2020-01-01", calendar: "standard" };
+        },
+      });
+      const adapter = await waitForAdapter(id);
+      assert.equal(asked, 1);
+      assert.equal(Boolean(adapter), expected);
+    });
+  }
 
   it("uses zarr-layer 0.12's own cache when its renderer's is empty, without reading the store", async () => {
     instanceShape = "layerWithRenderer";

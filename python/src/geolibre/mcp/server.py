@@ -1017,7 +1017,7 @@ def build_server(workspace: Workspace) -> MCPServer:
             variable: The array to draw, e.g. `tas`.
             selector: Slice of each non-spatial dimension: an array position
                 as `{"time": {"selected": 0, "type": "index"}}`, or a
-                coordinate value such as `{"band": "B04"}` (not on ArcGIS).
+                coordinate value such as `{"band": "B04"}` (MapLibre only).
             clim: `[min, max]` color range.
             colormap: Colormap name, e.g. `viridis`.
             bounds: `[west, south, east, north]` when the store has no

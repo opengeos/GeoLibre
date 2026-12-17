@@ -402,9 +402,9 @@ def zarr_layer(
             URLs from saved projects are also accepted.
         selector: Slice of each non-spatial dimension: an array position as
             ``{"time": {"selected": 0, "type": "index"}}``, or a coordinate
-            value such as ``{"band": "B04"}``, which the ArcGIS renderer does
-            not support. Renderers read a bare number differently, so prefer
-            the explicit form for numbers.
+            value such as ``{"band": "B04"}``, which only the MapLibre
+            renderer matches reliably. Renderers read a bare number
+            differently, so prefer the explicit form for numbers.
         clim: ``[min, max]`` color range.
         colormap: Colormap name (e.g. ``"viridis"``).
         bounds: ``[west, south, east, north]`` when the store lacks coordinates.

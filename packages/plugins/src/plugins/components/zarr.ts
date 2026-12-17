@@ -59,6 +59,7 @@ import {
   ZarrDirectoryStore,
 } from "../zarr-directory-store";
 import {
+  parseCfTimeUnits,
   pickTimeAttributes,
   pickTimeDimension,
   pointSeriesFromQueryResult,
@@ -1290,16 +1291,19 @@ function registerZarrTemporalAdapter(
     const dimension = pickTimeDimension(dimensionValues) ?? "time";
     // Units read with the values come from the same node, so they win: the other
     // sources look the coordinate up by name, at the root and level 0 only. A
-    // store's own reader may still fill in what the node leaves out. Any source
+    // store's own reader may still supply units the node lacks or writes in a form
+    // that cannot be decoded, but the node's calendar stands. Any source
     // replaces the HTTP metadata walk, which for a manifest, a folder or a
     // repository would only produce a run of failed requests.
     const nodeRead = nodeAttributes.has(dimension);
     const own = pickTimeAttributes(nodeAttributes.get(dimension));
     let attributes: ZarrTimeAttributes | null | undefined;
-    if (own?.units !== undefined || (nodeRead && (refs || !readAttributes))) attributes = own;
+    if (parseCfTimeUnits(own?.units) || (nodeRead && (refs || !readAttributes))) attributes = own;
     else if (refs) attributes = zarrTimeAttributesFromRefs(refs, dimension);
-    else if (readAttributes)
-      attributes = { ...own, ...(await readAttributes(dimension).catch(() => null)) };
+    else if (readAttributes) {
+      const read = await readAttributes(dimension).catch(() => null);
+      attributes = { ...read, ...own, units: read?.units ?? own?.units };
+    }
     const axis = await resolveZarrTimeAxis(storeUrl ?? "", dimensionValues, {
       ...(headers ? { headers } : {}),
       ...(attributes !== undefined ? { attributes } : {}),
