@@ -75,16 +75,44 @@ def test_validate_rejects_wrong_coordinate_structure(
     assert errors[0].message.endswith("1 invalid geometries and 0 non-finite coordinates.")
 
 
-def test_validate_preserves_existing_position_scalar_checks(tmp_path: Path) -> None:
-    passed, errors = _validate_geometry(tmp_path, {"type": "Point", "coordinates": [1, 2, None]})
-    assert passed is True
-    assert errors == []
-
+def test_validate_preserves_existing_xy_scalar_checks(tmp_path: Path) -> None:
     passed, errors = _validate_geometry(tmp_path, {"type": "Point", "coordinates": [1, "x"]})
     assert passed is False
     assert len(errors) == 1
     assert errors[0].code == "invalid_geometry"
     assert errors[0].message.endswith("0 invalid geometries and 1 non-finite coordinates.")
+
+    passed, errors = _validate_geometry(tmp_path, {"type": "Point", "coordinates": [1, [2]]})
+    assert passed is False
+    assert len(errors) == 1
+    assert errors[0].code == "invalid_geometry"
+    assert errors[0].message.endswith("1 invalid geometries and 1 non-finite coordinates.")
+
+
+@pytest.mark.parametrize(
+    "invalid_ordinate",
+    [None, "high", True, float("nan"), float("inf"), 10**400],
+)
+def test_validate_rejects_invalid_trailing_position_ordinates(
+    tmp_path: Path, invalid_ordinate: object
+) -> None:
+    passed, errors = _validate_geometry(
+        tmp_path, {"type": "Point", "coordinates": [1, 2, invalid_ordinate]}
+    )
+
+    assert passed is False
+    assert len(errors) == 1
+    assert errors[0].code == "invalid_geometry"
+    assert errors[0].message.endswith("0 invalid geometries and 1 non-finite coordinates.")
+
+
+def test_validate_accepts_finite_trailing_position_ordinates(tmp_path: Path) -> None:
+    passed, errors = _validate_geometry(
+        tmp_path, {"type": "Point", "coordinates": [1, 2, -1e308, 0.0]}
+    )
+
+    assert passed is True
+    assert errors == []
 
 
 def test_validate_still_scans_coordinates_of_malformed_geometries(tmp_path: Path) -> None:
