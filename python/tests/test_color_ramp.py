@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
+
 import pytest
 
 from geolibre.color_ramp import (
@@ -24,6 +26,55 @@ def test_interpolate_hex_endpoints_and_midpoint():
     assert interpolate_hex("#000000", "#ffffff", 0) == "#000000"
     assert interpolate_hex("#000000", "#ffffff", 1) == "#ffffff"
     assert interpolate_hex("#000000", "#ffffff", 0.5) == "#808080"
+
+
+@pytest.mark.parametrize(
+    "ratio",
+    [
+        None,
+        True,
+        "0.5",
+        [],
+        {},
+        0.5j,
+        float("nan"),
+        float("inf"),
+        float("-inf"),
+        -0.1,
+        1.1,
+        10**1000,
+    ],
+)
+def test_interpolate_hex_rejects_invalid_ratio(ratio):
+    with pytest.raises(ValueError, match="ratio must be a finite number between 0 and 1"):
+        interpolate_hex("#000000", "#ffffff", ratio)
+
+
+def test_interpolate_hex_accepts_decimal_ratios():
+    assert interpolate_hex("#000000", "#ffffff", Decimal("0.5")) == "#808080"
+    assert interpolate_hex("#000000", "#ffffff", Decimal("1")) == "#ffffff"
+
+
+@pytest.mark.parametrize(
+    "ratio",
+    [Decimal("NaN"), Decimal("Infinity"), Decimal("-0.1"), Decimal("1.5")],
+)
+def test_interpolate_hex_rejects_invalid_decimal_ratio(ratio):
+    with pytest.raises(ValueError) as error:
+        interpolate_hex("#000000", "#ffffff", ratio)
+    assert str(error.value) == f"ratio must be a finite number between 0 and 1, got {ratio!r}"
+
+
+def test_interpolate_hex_accepts_numpy_real_scalars_and_rejects_invalid_ones():
+    np = pytest.importorskip("numpy")
+
+    assert interpolate_hex("#000000", "#ffffff", np.float32(0.5)) == "#808080"
+    assert interpolate_hex("#000000", "#ffffff", np.float64(1.0)) == "#ffffff"
+    assert interpolate_hex("#000000", "#ffffff", np.int64(0)) == "#000000"
+
+    for ratio in (np.bool_(True), np.float64("nan")):
+        with pytest.raises(ValueError, match="ratio must be a finite number between 0 and 1"):
+            interpolate_hex("#000000", "#ffffff", ratio)
 
 
 def test_interpolate_ramp_colors_count_and_ends():
