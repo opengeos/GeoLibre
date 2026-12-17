@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import type { MapViewState } from "@geolibre/core";
 import {
   type ApplyMapRecipeTarget,
   applyMapRecipe,
@@ -37,7 +38,13 @@ describe("map-recipes", () => {
         applied.themeScheme = scheme;
       },
       engine: {
-        readView: () => ({ center: [113, 23], zoom: 7, bearing: 30, pitch: 0 }),
+        readView: () =>
+          (applied.view as MapViewState | undefined) ?? {
+            center: [113, 23],
+            zoom: 7,
+            bearing: 30,
+            pitch: 0,
+          },
         applyView: (view) => {
           applied.view = view;
         },
@@ -81,6 +88,27 @@ describe("map-recipes", () => {
     assert.equal(pitch, 45);
     applyMapRecipe("editorial-print", target);
     assert.equal(pitch, 0);
+  });
+
+  it("does not publish a camera the engine declined to place", () => {
+    let published = false;
+    applyMapRecipe("alpine-relief", {
+      supportsTerrain: false,
+      setBasemapStyleUrl: () => {},
+      updateMapPreferences: () => {},
+      setThemeMode: () => {},
+      setThemeScheme: () => {},
+      // MapLibre skips the jump while the user is dragging the map.
+      engine: {
+        readView: () => ({ center: [113, 23], zoom: 7, bearing: 30, pitch: 0 }),
+        applyView: () => {},
+        setTerrainExaggeration: () => {},
+      },
+      publishView: () => {
+        published = true;
+      },
+    });
+    assert.equal(published, false);
   });
 
   it("omits terrain preference patch when the active renderer lacks terrain support", () => {

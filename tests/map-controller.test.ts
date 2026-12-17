@@ -3077,6 +3077,16 @@ describe("MapController terrain auto-enable", () => {
       internal.styleReady = false;
       // The hide path, minus its window event: removing the control.
       assert.doesNotThrow(() => internal.removeTerrainControl());
+
+      // MapLibre's Style._load then resets terrain to the new style's own
+      // (none); nothing of ours turns it back on.
+      terrain = null;
+      internal.styleReady = true;
+      assert.equal((internal as unknown as MapController).isTerrainEnabled(), false);
+      assert.equal(
+        (internal as unknown as { terrainEnablePending: boolean }).terrainEnablePending,
+        false,
+      );
     } finally {
       if (prevDoc === undefined) delete (globalThis as { document?: unknown }).document;
       else (globalThis as { document?: unknown }).document = prevDoc;

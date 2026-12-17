@@ -162,7 +162,10 @@ export function applyMapRecipe(
       const next = { ...view, pitch: recipe.pitch };
       // ArcGIS places asynchronously and reports its own failures.
       void engine.applyView(next);
-      target.publishView?.(next);
+      // An engine can decline the placement (mid-drag, mid-morph); publish
+      // only a pitch the camera reached, so the store and map agree. ArcGIS
+      // places asynchronously and reports its own settled view.
+      if (engine.readView().pitch === recipe.pitch) target.publishView?.(next);
     }
   }
   return recipe;
