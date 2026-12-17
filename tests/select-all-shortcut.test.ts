@@ -30,6 +30,8 @@ describe("useGlobalShortcuts select-all", () => {
       assert.equal(cancelled("<div></div>", { repeat: true }), true);
       assert.equal(cancelled('<input type="checkbox">'), true);
       assert.equal(cancelled("<select></select>"), true);
+      assert.equal(cancelled("<select multiple></select>"), false);
+      assert.equal(cancelled('<div contenteditable="false"></div>'), true);
       assert.equal(cancelled("<input>"), false);
       assert.equal(cancelled('<input type="number">'), false);
       assert.equal(cancelled("<textarea></textarea>"), false);
@@ -37,6 +39,20 @@ describe("useGlobalShortcuts select-all", () => {
       assert.equal(cancelled("<div></div>", { shiftKey: true }), false);
     } finally {
       unmount();
+    }
+  });
+
+  it("uses Cmd+A on macOS", () => {
+    const platform = Object.getOwnPropertyDescriptor(navigator, "platform");
+    Object.defineProperty(navigator, "platform", { value: "MacIntel", configurable: true });
+    const { unmount } = renderHook(() => useGlobalShortcuts({ commands: [] }));
+    try {
+      assert.equal(cancelled("<div></div>", { ctrlKey: false, metaKey: true }), true);
+      assert.equal(cancelled("<div></div>"), false);
+    } finally {
+      unmount();
+      if (platform) Object.defineProperty(navigator, "platform", platform);
+      else delete (navigator as { platform?: string }).platform;
     }
   });
 });

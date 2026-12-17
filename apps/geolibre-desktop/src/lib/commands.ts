@@ -70,6 +70,18 @@ export function isEditableTarget(target: EventTarget | null): boolean {
   return target.isContentEditable;
 }
 
+const NON_TEXT_INPUT_TYPES = new Set(
+  "button checkbox color file hidden image radio range reset submit".split(" "),
+);
+
+/** Whether the focused element has a native select-all of its own to keep. */
+export function isSelectAllTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target instanceof HTMLInputElement) return !NON_TEXT_INPUT_TYPES.has(target.type);
+  if (target instanceof HTMLSelectElement) return target.multiple;
+  return target.tagName === "TEXTAREA" || target.isContentEditable;
+}
+
 /**
  * Test a keyboard event against a shortcut definition for the given platform.
  * Requires the exact modifier combination so e.g. ⌘S and ⇧⌘S stay distinct,
