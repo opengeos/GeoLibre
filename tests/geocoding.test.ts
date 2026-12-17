@@ -824,6 +824,35 @@ describe("CartoCiudad provider", () => {
   });
 });
 
+describe("Mapricot credential binding", () => {
+  it("does not dispatch Mapricot keys if the runtime provider has been overridden", async () => {
+    const globals = globalThis as { window?: unknown };
+    const previous = globals.window;
+    let dispatched = 0;
+    setGeocodingFetch(() => {
+      dispatched++;
+      return Promise.resolve(Response.json({}));
+    });
+    try {
+      for (const key of ["mapricot_sk_example", "mapricot_pk_example"]) {
+        globals.window = {
+          __GEOLIBRE_RUNTIME_ENV__: {
+            VITE_GEOCODER_PROVIDER: "mapbox",
+            VITE_GEOCODER_API_KEY: key,
+            VITE_GEOCODER_REVERSE_ENDPOINT: "https://example.invalid/geocoder",
+          },
+        };
+        await assert.rejects(geocodeForward("Portland"), /Mapricot API key/);
+        await assert.rejects(geocodeReverse(-122.67, 45.52), /Mapricot API key/);
+      }
+      assert.equal(dispatched, 0);
+    } finally {
+      globals.window = previous;
+      setGeocodingFetch(null);
+    }
+  });
+});
+
 describe("Mapricot", () => {
   const config = resolveGeocoderConfig({
     providerId: "mapricot",
