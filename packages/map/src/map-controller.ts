@@ -61,6 +61,7 @@ import {
 import { MapControllerHighlight } from "./map-controller-highlight";
 export { storyScaledPaintValue } from "./map-controller-layers";
 export { geolocateControlFactory, TERRAIN_SETTINGS_CLOSE_EVENT } from "./map-controller-controls";
+import { resetOrientation } from "./orientation-reset";
 export { TERRAIN_SETTINGS_EVENT } from "./map-controller-terrain";
 
 // Before any `Map` is constructed: re-expose `map.transform` for the packages
@@ -983,10 +984,11 @@ export class MapController extends MapControllerHighlight implements MapEngine {
 
   /**
    * Animate the map back to north-up (bearing 0), leaving the center, zoom, and
-   * pitch untouched. Mirrors MapLibre's compass-control click.
+   * pitch untouched, unless a pitch reset is still running: that one is finished
+   * too (see {@link resetOrientation}).
    */
   resetNorth(): void {
-    this.map?.resetNorth();
+    if (this.map) resetOrientation(this.map, { bearing: 0 });
   }
 
   /**
@@ -994,18 +996,17 @@ export class MapController extends MapControllerHighlight implements MapEngine {
    * the center and zoom untouched.
    */
   resetNorthPitch(): void {
-    this.map?.resetNorthPitch();
+    if (this.map) resetOrientation(this.map, { bearing: 0, pitch: 0, roll: 0 });
   }
 
   /**
    * Animate the map back to flat (pitch 0), leaving the center, zoom, and
    * bearing untouched. The pitch counterpart to {@link resetNorth}, so the
-   * heading and tilt can be reset independently.
+   * heading and tilt can be reset independently; it likewise finishes a bearing
+   * reset that is still running.
    */
   resetPitch(): void {
-    // Match MapLibre's native resetNorth/resetNorthPitch 1s animation so the
-    // sibling orientation resets feel consistent (easeTo defaults to 300ms).
-    this.map?.easeTo({ pitch: 0, duration: 1000 });
+    if (this.map) resetOrientation(this.map, { pitch: 0 });
   }
 }
 
