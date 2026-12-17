@@ -148,7 +148,7 @@ API keys are stored in plain text in the `.geolibre.json` project file, so avoid
 
 Create a geocoding-scoped key in your Mapricot account. In the native desktop app, use a dedicated server key (`mapricot_sk_…`) with a request cap; in hosted or self-hosted web builds, use a browser key (`mapricot_pk_…`) restricted to the exact deployment origin (scheme, host, and port). Never put a server key into a web build or share it in a project file. See [Mapricot API keys](https://mapricot.com/docs/api-keys/) for setup. Keys are sent only to the official HTTPS geocoding endpoints in an Authorization header; authenticated redirects are refused.
 
-Mapricot geocoding uses open data from multiple sources, including OpenStreetMap and Overture Maps. See [Mapricot data attribution](https://mapricot.com/docs/attribution/) for the applicable dataset credits and licenses.
+Mapricot geocoding uses open data from multiple sources, including OpenStreetMap and Overture Maps. See [Mapricot data attribution](https://mapricot.com/docs/attribution/) for the applicable dataset credits and licenses. The same link is available in About GeoLibre for forward and reverse geocoding. Before opening a project configured for Mapricot in an older GeoLibre version that does not support it, disable geocoding or select a provider supported by that version to avoid unintended requests to the default Nominatim service.
 
 ### Organization locators
 
