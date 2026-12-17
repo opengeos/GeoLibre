@@ -7,6 +7,7 @@ import type { FlyToCamera, MapExtent } from "./map-engine";
 import { scaleToZoom, zoomToScale } from "./arcgis-layers";
 import type { ArcgisSceneView, ArcgisView } from "./arcgis-sdk";
 import { getLayerBounds } from "./geojson-loader";
+import { ORIENTATION_RESET_MS, type OrientationTarget } from "./orientation-reset";
 import { safeProject, normalizeBearing } from "./arcgis-engine-base";
 import { ArcgisEngineTerrain } from "./arcgis-engine-terrain";
 
@@ -55,6 +56,13 @@ export abstract class ArcgisEngineCamera extends ArcgisEngineTerrain {
    * domain, and the shared camera must not jump to [0, 0] when it does.
    */
   private lastCenter: [number, number] = [0, 0];
+
+  /**
+   * The orientation reset still animating, and the view it runs on. A new
+   * `goTo` holds every angle it is not given where the interrupted one left it,
+   * so a reset pressed during another finishes both (#4137).
+   */
+  private runningReset: { view: ArcgisView; target: OrientationTarget } | null = null;
 
   /** Whether the camera move in progress is a story chapter's or preview's. */
   protected storyMove = false;
@@ -252,18 +260,32 @@ export abstract class ArcgisEngineCamera extends ArcgisEngineTerrain {
   }
 
   resetNorth(): void {
-    void this.view
-      ?.goTo(this.orientation(0, undefined), { duration: 1000 })
-      .catch(reportGoToFailure);
+    this.resetOrientation({ bearing: 0 });
   }
 
   resetNorthPitch(): void {
-    void this.view?.goTo(this.orientation(0, 0), { duration: 1000 }).catch(reportGoToFailure);
+    this.resetOrientation({ bearing: 0, pitch: 0 });
   }
 
   resetPitch(): void {
-    if (this.view?.type === "3d")
-      void this.view.goTo({ tilt: 0 }, { duration: 1000 }).catch(reportGoToFailure);
+    if (this.view?.type === "3d") this.resetOrientation({ pitch: 0 });
+  }
+
+  private resetOrientation(target: OrientationTarget): void {
+    const view = this.view;
+    if (!view) return;
+    const carried = this.runningReset?.view === view ? this.runningReset.target : undefined;
+    const reset = { view, target: { ...carried, ...target } };
+    this.runningReset = reset;
+    // The promise settles when the move lands or anything interrupts it.
+    void view
+      .goTo(this.orientation(reset.target.bearing, reset.target.pitch), {
+        duration: ORIENTATION_RESET_MS,
+      })
+      .catch(reportGoToFailure)
+      .finally(() => {
+        if (this.runningReset === reset) this.runningReset = null;
+      });
   }
 
   fitBounds(bounds: MapExtent): void {
