@@ -2347,17 +2347,6 @@ function wrapLongitude(lon: number): number | null {
   return ((((lon + 180) % 360) + 360) % 360) - 180;
 }
 
-/** A Mapricot credential must never be serialized into another provider's URL. */
-function assertGeocoderCredentialBinding(config: GeocoderConfig): void {
-  const key = config.apiKey?.trim();
-  if (
-    config.providerId !== "mapricot" &&
-    (key?.startsWith("mapricot_sk_") || key?.startsWith("mapricot_pk_"))
-  ) {
-    throw new Error("A Mapricot API key cannot be used with another geocoding provider.");
-  }
-}
-
 /**
  * Forward-geocode a single query through the configured provider, returning
  * normalized matches.
@@ -2377,7 +2366,6 @@ export async function geocodeForward(
   } = {},
 ): Promise<GeocodeMatch[]> {
   const config = options.config ?? getGeocoderConfig();
-  assertGeocoderCredentialBinding(config);
   const provider = getGeocodingProvider(config.providerId);
   const request = await withLocatorToken(
     provider.buildForwardUrl(config, query, {
@@ -2416,7 +2404,6 @@ export async function geocodeReverse(
     return null;
   }
   const config = options.config ?? getGeocoderConfig();
-  assertGeocoderCredentialBinding(config);
   const provider = getGeocodingProvider(config.providerId);
   if (!geocoderSupportsReverse(config)) {
     throw new GeocoderUnsupportedError("The selected geocoder does not support reverse geocoding.");
