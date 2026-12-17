@@ -4328,6 +4328,11 @@
       "secretsWarningBrowser": "Keys are kept in this browser's local storage and shared across sessions on this device, not saved in the project file. Scripts running on this site can read local storage, and keys are sent as query parameters, so they appear in geocoding request URLs visible in browser DevTools and any proxy logs.",
       "secretsWarningKeychain": "Keys are kept in your system keychain and shared by every project on this computer, not saved in the project file. They are sent as query parameters, so they appear in geocoding request URLs visible in browser DevTools and any proxy logs.",
       "secretsWarningUnavailable": "Project credential storage in the system keychain is unavailable. Saving a local project asks whether to keep API keys in the file or strip them; sharing and exporting strip them. Keys are sent in geocoding request URLs visible in browser DevTools and proxy logs.",
+      "headerKeyWarning": "Keys are stored in plain text in the project file and may be exposed when the project is shared.",
+      "headerKeyWarningBrowser": "Keys are kept in this browser's local storage and shared across sessions on this device, not saved in the project file. Scripts running on this site can read local storage.",
+      "headerKeyWarningKeychain": "Keys are kept in your system keychain and shared by every project on this computer, not saved in the project file.",
+      "headerKeyWarningUnavailable": "Project credential storage in the system keychain is unavailable. Saving a local project asks whether to keep API keys in the file or strip them; sharing and exporting strip them.",
+      "attribution": "{{provider}} results come from open data that must be credited. See its <creditsLink>data sources and licenses</creditsLink>.",
       "corsNote": "Google does not officially allow browser requests to its Geocoding API, so requests may be blocked unless served through a same-origin proxy.",
       "locatorHint": "Use your organization's own ArcGIS GeocodeServer locators, such as address, parcel or asset locators. Public locators need no key; a secured locator uses your ArcGIS portal sign-in.",
       "locators": {
