@@ -22,7 +22,13 @@ import {
   mercatorYFromLat,
   normalizeMapBounds,
 } from "./map-bounds";
-import { resolveMapStyle } from "./basemap-style";
+import {
+  BLANK_BACKGROUND_LAYER_ID,
+  createBlankMapStyle,
+  defaultBlankBackgroundColor,
+  resolveMapStyle,
+} from "./basemap-style";
+import { isAbortError } from "./identify-sources";
 import {
   notifyMapDisplayCrsChange,
   requestInitialMapCrsFrame,
@@ -36,6 +42,22 @@ import { MapControllerControls } from "./map-controller-controls";
 const DEFAULT_PROJECTION: maplibregl.ProjectionSpecification = {
   type: "globe",
 };
+
+/**
+ * Bounded backoff delays (ms) when a basemap retry immediately after the
+ * browser's `online` event fails (e.g. OS NIC up before DNS/DHCP settles).
+ */
+const BASEMAP_RECOVERY_RETRY_DELAYS_MS = [2_000, 5_000] as const;
+
+/** Whether `style` is a remote HTTP(S) style document URL that requires network fetch. */
+function isRemoteStyleDocumentUrl(style: string | maplibregl.StyleSpecification): style is string {
+  return typeof style === "string" && /^https?:\/\//i.test(style);
+}
+
+/** Whether the browser/runtime currently reports connectivity (defaults true off-browser). */
+function isBrowserOnline(): boolean {
+  return typeof navigator === "undefined" || navigator.onLine !== false;
+}
 
 /** Edge margin, in CSS pixels, kept free when fitting the camera to an extent. */
 export const FIT_BOUNDS_PADDING = 40;
@@ -154,6 +176,45 @@ export class MapControllerStyle extends MapControllerControls {
   // Aborts the in-flight Mapbox descriptor request, so a superseded basemap
   // change (or destroy) does not leave the fetch running.
   private pendingMapboxStyleAbort: AbortController | null = null;
+
+  /**
+   * Remote basemap URL that failed to load (e.g. while offline) and should be
+   * retried automatically when connectivity returns.
+   */
+  protected pendingBasemapRecoveryUrl: string | null = null;
+
+  /**
+   * True while the map is showing the local blank fallback style because a
+   * remote basemap style failed to load. Keeps local layers rendering offline
+   * without overwriting the project's saved `basemapStyleUrl`.
+   */
+  protected usingOfflineBasemapFallback = false;
+
+  /** Basemap source IDs whose tiles or TileJSON failed while the style was loaded. */
+  protected failedBasemapSources = new Set<string>();
+
+  /** True when a loaded remote basemap hit a style-level asset error (sprites/glyphs). */
+  protected basemapStyleAssetFailed = false;
+
+  /** True when the in-flight style swap was triggered by reconnect recovery. */
+  protected awaitingRecoveredStyleLoad = false;
+
+  /** True during an `online`-driven recovery cycle (bounds backoff retries). */
+  private basemapRecoveryActive = false;
+
+  /** Number of reconnect attempts made since the latest `online` event. */
+  private basemapRecoveryAttempt = 0;
+
+  /** Pending retry timer after a post-`online` DNS/handshake race. */
+  private basemapRecoveryRetryTimer: ReturnType<typeof setTimeout> | null = null;
+
+  /** Bound listeners cleaned up in `destroy()`. */
+  private basemapMapErrorHandler: ((event: maplibregl.ErrorEvent) => void) | null = null;
+  private networkOnlineHandler: (() => void) | null = null;
+  private networkOfflineHandler: (() => void) | null = null;
+
+  /** Optional host callback fired when a recovered basemap style finishes loading. */
+  protected onBasemapStyleRecovered: (() => void) | null = null;
 
   /** The page-side converter for `activeCrs`, used to frame extents in it. */
   protected activeCrsConverter: MapCrsConverter | null = null;
@@ -277,12 +338,15 @@ export class MapControllerStyle extends MapControllerControls {
     // A map in a custom CRS draws its own basemap (or none): Web Mercator
     // basemaps would land in the wrong place. The URL is kept for the way back.
     if (this.activeCrs) {
+      this.usingOfflineBasemapFallback = false;
+      this.clearBasemapRecoveryState();
       this.beginStyleSwap();
       map.setStyle(createMapCrsStyle(this.activeCrs), { diff: false });
       return;
     }
 
     if (!isMapboxStyleUrl(url)) {
+      this.usingOfflineBasemapFallback = false;
       this.beginStyleSwap();
       // GeoLibre deliberately rebuilds every style-owned control and layer in
       // style.load, so diffing cannot preserve any work for us. Disabling it
@@ -297,11 +361,17 @@ export class MapControllerStyle extends MapControllerControls {
     void loadMapboxStyle(url, pending.signal)
       .then((style) => {
         if (this.map !== map || this.styleGeneration !== generation) return;
+        this.usingOfflineBasemapFallback = false;
         this.beginStyleSwap();
         map.setStyle(style, { diff: false, validate: false });
       })
       .catch((error: unknown) => {
         if (this.map !== map || this.styleGeneration !== generation) return;
+        // Record the failed Mapbox descriptor so connectivity return retries it
+        // automatically without blanking the currently rendered style.
+        this.awaitingRecoveredStyleLoad = false;
+        this.pendingBasemapRecoveryUrl = url;
+        this.scheduleBasemapRecoveryRetry();
         // Nothing was torn down (beginStyleSwap runs only on success), so the
         // controller stays fully live over the style it already had — better
         // than blanking the map. The basemap control watches its own parallel
@@ -318,6 +388,230 @@ export class MapControllerStyle extends MapControllerControls {
           this.pendingMapboxStyleAbort = null;
         }
       });
+  }
+
+  /** Cancel any scheduled reconnect retry timer. */
+  protected cancelBasemapRecoveryTimer(): void {
+    if (this.basemapRecoveryRetryTimer !== null) {
+      clearTimeout(this.basemapRecoveryRetryTimer);
+      this.basemapRecoveryRetryTimer = null;
+    }
+  }
+
+  /** Reset all offline-fallback and reconnect-recovery bookkeeping. */
+  protected clearBasemapRecoveryState(): void {
+    this.cancelBasemapRecoveryTimer();
+    this.pendingBasemapRecoveryUrl = null;
+    this.failedBasemapSources.clear();
+    this.basemapStyleAssetFailed = false;
+    this.awaitingRecoveredStyleLoad = false;
+    this.basemapRecoveryActive = false;
+    this.basemapRecoveryAttempt = 0;
+  }
+
+  /**
+   * Called from `style.load` once the active style finishes loading.
+   * Clears pending recovery state when a real (non-fallback) style loads, and
+   * returns whether this load completed an automatic reconnect recovery.
+   */
+  protected markBasemapStyleLoaded(): boolean {
+    if (this.usingOfflineBasemapFallback) return false;
+    const recovered = this.awaitingRecoveredStyleLoad;
+    this.clearBasemapRecoveryState();
+    return recovered;
+  }
+
+  /**
+   * Swap to a local blank style when a remote basemap style JSON fails to load
+   * (e.g. while offline), so `style.load` still fires and local project layers
+   * render immediately. Preserves `this.basemapStyleUrl` for automatic recovery
+   * once connectivity returns.
+   */
+  protected applyOfflineBasemapFallback(failedUrl: string): void {
+    const map = this.map;
+    if (!map || this.activeCrs) return;
+    this.pendingBasemapRecoveryUrl = failedUrl;
+    this.usingOfflineBasemapFallback = true;
+    this.awaitingRecoveredStyleLoad = false;
+    this.beginStyleSwap();
+    const fallback = createBlankMapStyle();
+    const bgLayer = fallback.layers.find((layer) => layer.id === BLANK_BACKGROUND_LAYER_ID);
+    if (bgLayer && bgLayer.type === "background") {
+      bgLayer.paint = { ...bgLayer.paint, "background-color": defaultBlankBackgroundColor() };
+    }
+    map.setStyle(fallback, { diff: false });
+    this.scheduleBasemapRecoveryRetry();
+  }
+
+  /**
+   * If we are in an active post-`online` recovery cycle and still have attempts
+   * left, schedule a bounded backoff retry (handles OS reconnects where `online`
+   * fires slightly before DNS/routing is ready).
+   */
+  private scheduleBasemapRecoveryRetry(): void {
+    if (!this.basemapRecoveryActive || !isBrowserOnline()) return;
+    const delayIndex = this.basemapRecoveryAttempt - 1;
+    if (delayIndex < 0 || delayIndex >= BASEMAP_RECOVERY_RETRY_DELAYS_MS.length) {
+      this.basemapRecoveryActive = false;
+      return;
+    }
+    this.cancelBasemapRecoveryTimer();
+    const delay = BASEMAP_RECOVERY_RETRY_DELAYS_MS[delayIndex];
+    this.basemapRecoveryRetryTimer = setTimeout(() => {
+      this.basemapRecoveryRetryTimer = null;
+      if (!this.map || !isBrowserOnline()) return;
+      this.recoverBasemapAfterReconnect();
+    }, delay);
+  }
+
+  /** Whether `sourceId` belongs to a synced user layer rather than the basemap. */
+  private isUserSourceId(id: string): boolean {
+    for (const layer of this.syncedLayers) {
+      if (this.getLayerSourceIds(layer).includes(id)) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Handle MapLibre `error` events for offline resilience:
+   * - Style-level failure before `styleReady` on a remote basemap URL: fall
+   *   back to a local blank style so local project layers still render.
+   * - Basemap source/tile or style-asset failure after `styleReady`: remember
+   *   it so connectivity return reloads the missing basemap tiles/style.
+   */
+  protected handleBasemapMapError(event: maplibregl.ErrorEvent): void {
+    if (!this.map || this.activeCrs || isAbortError(event.error)) return;
+    const record = event as unknown as { sourceId?: unknown; tile?: unknown };
+    const sourceId = typeof record.sourceId === "string" ? record.sourceId : null;
+    const hasTile = record.tile !== undefined;
+
+    if (!this.styleReady) {
+      if (this.usingOfflineBasemapFallback || sourceId !== null || hasTile) return;
+      const resolved = resolveMapStyle(this.basemapStyleUrl);
+      if (isRemoteStyleDocumentUrl(resolved)) {
+        this.applyOfflineBasemapFallback(this.basemapStyleUrl);
+      }
+      return;
+    }
+
+    if (this.usingOfflineBasemapFallback) return;
+
+    if (sourceId !== null) {
+      if (this.isUserSourceId(sourceId)) return;
+      const styleSources = this.map.getStyle?.()?.sources;
+      if (styleSources && Object.prototype.hasOwnProperty.call(styleSources, sourceId)) {
+        this.failedBasemapSources.add(sourceId);
+      }
+      return;
+    }
+
+    if (!hasTile) {
+      const resolved = resolveMapStyle(this.basemapStyleUrl);
+      if (isMapboxStyleUrl(this.basemapStyleUrl) || isRemoteStyleDocumentUrl(resolved)) {
+        this.basemapStyleAssetFailed = true;
+      }
+    }
+  }
+
+  /**
+   * Re-attempt loading a failed remote basemap style or refresh basemap tile
+   * sources whose requests failed while offline.
+   */
+  protected recoverBasemapAfterReconnect(): void {
+    const map = this.map;
+    if (!map || this.activeCrs) return;
+
+    if (
+      this.pendingBasemapRecoveryUrl !== null &&
+      this.pendingBasemapRecoveryUrl === this.basemapStyleUrl
+    ) {
+      this.basemapRecoveryActive = true;
+      this.basemapRecoveryAttempt += 1;
+      this.awaitingRecoveredStyleLoad = true;
+      this.applyStyleToMap(this.basemapStyleUrl);
+      return;
+    }
+
+    if (!this.isStyleReady() || this.usingOfflineBasemapFallback) return;
+    if (this.failedBasemapSources.size === 0 && !this.basemapStyleAssetFailed) return;
+
+    const failedSources = [...this.failedBasemapSources];
+    const assetFailed = this.basemapStyleAssetFailed;
+    this.failedBasemapSources.clear();
+    this.basemapStyleAssetFailed = false;
+
+    const styleSources = map.getStyle?.()?.sources;
+    const liveFailedSources = failedSources.filter((id) =>
+      styleSources
+        ? Object.prototype.hasOwnProperty.call(styleSources, id)
+        : Boolean(map.getSource(id)),
+    );
+    const hasUnloadedSource = liveFailedSources.some((id) => {
+      const source = map.getSource(id) as { loaded?: () => boolean } | undefined;
+      return typeof source?.loaded === "function" && !source.loaded();
+    });
+
+    if (assetFailed || hasUnloadedSource) {
+      this.basemapRecoveryActive = true;
+      this.basemapRecoveryAttempt += 1;
+      this.awaitingRecoveredStyleLoad = true;
+      this.applyStyleToMap(this.basemapStyleUrl);
+      return;
+    }
+
+    for (const id of liveFailedSources) {
+      if (typeof map.refreshTiles !== "function") continue;
+      try {
+        map.refreshTiles(id);
+      } catch {
+        // Ignore sources without a tile manager (e.g. removed mid-recovery).
+      }
+    }
+  }
+
+  /** Wire map error and browser online/offline listeners for basemap recovery. */
+  protected installBasemapRecoveryListeners(map: maplibregl.Map): void {
+    this.removeBasemapRecoveryListeners();
+    const onError = (event: maplibregl.ErrorEvent) => {
+      this.handleBasemapMapError(event);
+    };
+    this.basemapMapErrorHandler = onError;
+    map.on("error", onError);
+
+    if (typeof window !== "undefined") {
+      const onOnline = () => {
+        this.cancelBasemapRecoveryTimer();
+        this.basemapRecoveryAttempt = 0;
+        this.recoverBasemapAfterReconnect();
+      };
+      const onOffline = () => {
+        this.cancelBasemapRecoveryTimer();
+        this.basemapRecoveryActive = false;
+      };
+      this.networkOnlineHandler = onOnline;
+      this.networkOfflineHandler = onOffline;
+      window.addEventListener("online", onOnline);
+      window.addEventListener("offline", onOffline);
+    }
+  }
+
+  /** Detach basemap error and browser online/offline listeners. */
+  protected removeBasemapRecoveryListeners(): void {
+    this.cancelBasemapRecoveryTimer();
+    if (this.basemapMapErrorHandler) {
+      this.map?.off("error", this.basemapMapErrorHandler);
+      this.basemapMapErrorHandler = null;
+    }
+    if (typeof window !== "undefined") {
+      if (this.networkOnlineHandler) {
+        window.removeEventListener("online", this.networkOnlineHandler);
+        this.networkOnlineHandler = null;
+      }
+      if (this.networkOfflineHandler) {
+        window.removeEventListener("offline", this.networkOfflineHandler);
+        this.networkOfflineHandler = null;
+      }
+    }
   }
 
   /**

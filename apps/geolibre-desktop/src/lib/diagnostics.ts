@@ -489,6 +489,28 @@ function emitNetworkResponse(observation: NetworkResponseObservation): void {
   }
 }
 
+/** Whether `installDiagnosticsCapture` is currently wrapping `window.fetch`. */
+export function isDiagnosticsCaptureInstalled(): boolean {
+  return captureCleanup !== null;
+}
+
+/**
+ * Whether `url` targets a Tauri custom/local protocol (`ipc://`, `tauri://`,
+ * `asset://`, `*.localhost`, or a relative app asset) rather than an external
+ * internet host. Used to keep the Tauri custom-protocol warm-up downgrade from
+ * mislabeling offline failures to external APIs (issue #4141).
+ */
+function isTauriCustomProtocolUrl(url: string): boolean {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url, "http://tauri.localhost");
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return true;
+    return parsed.hostname === "localhost" || parsed.hostname.endsWith(".localhost");
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Capture the app's fetch requests, console errors and warnings, and uncaught
  * errors into Diagnostics. Calls are reference-counted, so nested installs
@@ -578,7 +600,11 @@ export function installDiagnosticsCapture(): () => void {
       // alarming failure to a user inspecting the panel at launch (issue #657).
       // It mirrors the unhandled-rejection downgrade below; genuine failures
       // outside the window are still flagged as errors.
-      const benignStartup = !isAbort && !optional && isBenignStartupFetch(error);
+      // Only Tauri custom-protocol / local URLs hit the IPC warm-up race; an
+      // external URL failing during launch (e.g. while offline) is a real
+      // network failure and must not be mislabeled as a Tauri warm-up (#4141).
+      const benignStartup =
+        !isAbort && !optional && isBenignStartupFetch(error) && isTauriCustomProtocolUrl(url);
       // Classify a genuine failure (network/TLS/CORS vs. timeout) so the panel
       // record interprets the otherwise-opaque browser error and carries an
       // actionable hint (issue #1175). Aborts, optional-resource failures, and

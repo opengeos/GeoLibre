@@ -109,9 +109,18 @@ export class MapController extends MapControllerHighlight implements MapEngine {
        * layer/basemap state back to the global store.
        */
       controlVisibility?: Partial<Record<BuiltInMapControl, boolean>>;
+      /**
+       * Called after an automatic reconnect recovery finishes loading the
+       * previously unreachable remote basemap style, so the host can re-mount
+       * plugin layers and highlights onto the recovered style.
+       */
+      onBasemapStyleRecovered?: () => void;
     },
   ): maplibregl.Map {
     const view = options.mapView;
+    this.clearBasemapRecoveryState();
+    this.usingOfflineBasemapFallback = false;
+    this.onBasemapStyleRecovered = options.onBasemapStyleRecovered ?? null;
     if (options.controlVisibility) {
       this.controlVisibility = {
         ...this.controlVisibility,
@@ -187,6 +196,7 @@ export class MapController extends MapControllerHighlight implements MapEngine {
     // redundant jumpTo that can interrupt the initial camera.
     const handleStyleReady = () => {
       this.styleReady = true;
+      const recovered = this.markBasemapStyleLoaded();
       this.resetLayerSyncCache();
       // Retried here because the constructor call above is a no-op if the
       // painter does not exist yet: it leaves support undecided rather than
@@ -208,9 +218,11 @@ export class MapController extends MapControllerHighlight implements MapEngine {
       this.setBlankBackgroundColor(this.blankBackgroundColor);
       this.addLayerControl();
       this.restoreHighlight();
+      if (recovered) this.onBasemapStyleRecovered?.();
     };
     this.map.on("style.load", handleStyleReady);
     this.map.once("load", handleStyleReady);
+    this.installBasemapRecoveryListeners(this.map);
     this.map.once("idle", () => this.enforceProjection());
     // Keep the Map CRS indicator aligned when projection changes directly via
     // map.setProjection (for example from scripting/plugins) outside store preferences.
@@ -389,6 +401,10 @@ export class MapController extends MapControllerHighlight implements MapEngine {
     // be restored onto it.
     this.basemapOriginalTextFields.clear();
     this.abortPendingMapboxStyle();
+    this.removeBasemapRecoveryListeners();
+    this.clearBasemapRecoveryState();
+    this.usingOfflineBasemapFallback = false;
+    this.onBasemapStyleRecovered = null;
     this.removeClusterZoomListener();
     this.removeBasemapOcclusionZoomListener();
     this.removePendingNativeFilterListener();
@@ -415,6 +431,7 @@ export class MapController extends MapControllerHighlight implements MapEngine {
 
   setStyle(url: string): void {
     if (!this.map) return;
+    this.clearBasemapRecoveryState();
     this.basemapStyleUrl = url;
     this.applyStyleToMap(url);
     // Switching to/from a planetary basemap changes the active body (the store's
@@ -447,12 +464,17 @@ export class MapController extends MapControllerHighlight implements MapEngine {
 
   setBlankBackgroundColor(color: string | null): void {
     this.blankBackgroundColor = color;
-    if (this.basemapStyleUrl !== BLANK_BASEMAP || !this.map?.getLayer(BLANK_BACKGROUND_LAYER_ID))
+    if (
+      (this.basemapStyleUrl !== BLANK_BASEMAP && !this.usingOfflineBasemapFallback) ||
+      !this.map?.getLayer(BLANK_BACKGROUND_LAYER_ID)
+    )
       return;
     this.map.setPaintProperty(
       BLANK_BACKGROUND_LAYER_ID,
       "background-color",
-      color ?? defaultBlankBackgroundColor(),
+      this.usingOfflineBasemapFallback
+        ? defaultBlankBackgroundColor()
+        : (color ?? defaultBlankBackgroundColor()),
     );
   }
 

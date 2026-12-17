@@ -155,4 +155,18 @@ describe("fetchLatestRelease", () => {
       return true;
     });
   });
+
+  it("does not attach the diagnostics optional header when diagnostics capture is not installed", async () => {
+    let seenHeaders: HeadersInit | undefined;
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      seenHeaders = init?.headers;
+      return new Response(JSON.stringify({ tag_name: "v1.6.0" }), { status: 200 });
+    }) as typeof fetch;
+    const release = await fetchLatestRelease(undefined, { optional: true });
+    assert.equal(release.version, "v1.6.0");
+    assert.equal(
+      (seenHeaders as Record<string, string>)["x-geolibre-optional-resource"],
+      undefined,
+    );
+  });
 });
