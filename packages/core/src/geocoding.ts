@@ -37,10 +37,8 @@ import type { GeocodingLocator } from "./types";
  * docs/user-guide/data-integrations.md#geocoding.
  */
 
-export const DEFAULT_FORWARD_GEOCODE_ENDPOINT =
-  "https://nominatim.openstreetmap.org/search";
-export const DEFAULT_REVERSE_GEOCODE_ENDPOINT =
-  "https://nominatim.openstreetmap.org/reverse";
+export const DEFAULT_FORWARD_GEOCODE_ENDPOINT = "https://nominatim.openstreetmap.org/search";
+export const DEFAULT_REVERSE_GEOCODE_ENDPOINT = "https://nominatim.openstreetmap.org/reverse";
 
 /** Host whose public usage policy (1 req/sec, bulk limits) we must respect. */
 export const NOMINATIM_PUBLIC_HOST = "nominatim.openstreetmap.org";
@@ -130,12 +128,7 @@ export class GeocoderServiceError extends Error {
 
   /** Whether the service asked for a token or rejected the one it got. */
   get isAuthError(): boolean {
-    return (
-      this.code === 401 ||
-      this.code === 403 ||
-      this.code === 498 ||
-      this.code === 499
-    );
+    return this.code === 401 || this.code === 403 || this.code === 498 || this.code === 499;
   }
 
   /**
@@ -216,10 +209,7 @@ export type GeocodeBbox = [number, number, number, number];
  * or a one-element array into a coordinate, so those are rejected first.
  */
 function isCoordinateValue(value: unknown): value is number | string {
-  return (
-    typeof value === "number" ||
-    (typeof value === "string" && value.trim() !== "")
-  );
+  return typeof value === "number" || (typeof value === "string" && value.trim() !== "");
 }
 
 /**
@@ -237,15 +227,10 @@ export function normalizeGeocodeBbox(
   west: unknown,
   south: unknown,
   east: unknown,
-  north: unknown
+  north: unknown,
 ): GeocodeBbox | null {
   if (![west, south, east, north].every(isCoordinateValue)) return null;
-  const box = [
-    Number(west),
-    Number(south),
-    Number(east),
-    Number(north),
-  ] as GeocodeBbox;
+  const box = [Number(west), Number(south), Number(east), Number(north)] as GeocodeBbox;
   if (!box.every(Number.isFinite)) return null;
   const [w, s, e, n] = box;
   if (w < -180 || w > 180 || e < -180 || e > 180) return null;
@@ -254,9 +239,7 @@ export function normalizeGeocodeBbox(
 }
 
 /** A GeoJSON feature's own `bbox` member (`[west, south, east, north]`), or null. */
-function geojsonFeatureBbox(
-  feature: Record<string, unknown>
-): GeocodeBbox | null {
+function geojsonFeatureBbox(feature: Record<string, unknown>): GeocodeBbox | null {
   const bbox = feature.bbox;
   if (!Array.isArray(bbox) || bbox.length !== 4) return null;
   return normalizeGeocodeBbox(bbox[0], bbox[1], bbox[2], bbox[3]);
@@ -305,11 +288,7 @@ export interface GeocodingProvider {
   defaultForwardEndpoint: string;
   /** Default reverse endpoint used when the project does not override it. */
   defaultReverseEndpoint: string;
-  buildForwardUrl(
-    config: GeocoderConfig,
-    query: string,
-    options: ForwardRequestOptions
-  ): string;
+  buildForwardUrl(config: GeocoderConfig, query: string, options: ForwardRequestOptions): string;
   /** Optional header authentication, validated against the actual request URL. */
   requestHeaders?(config: GeocoderConfig, url: string): Record<string, string>;
   parseForward(data: unknown): GeocodeMatch[];
@@ -317,7 +296,7 @@ export interface GeocodingProvider {
     config: GeocoderConfig,
     lon: number,
     lat: number,
-    options: ReverseRequestOptions
+    options: ReverseRequestOptions,
   ): string;
   parseReverse(data: unknown): ReverseGeocodeDisplay | null;
 }
@@ -407,7 +386,7 @@ function readString(obj: unknown, key: string): string | undefined {
 export function buildForwardGeocodeUrl(
   endpoint: string,
   query: string,
-  options: { email?: string; limit?: number } = {}
+  options: { email?: string; limit?: number } = {},
 ): string {
   const url = new URL(endpoint);
   url.searchParams.set("q", query);
@@ -423,32 +402,26 @@ export function buildReverseGeocodeUrl(
   endpoint: string,
   lon: number,
   lat: number,
-  options: { email?: string; zoom?: number } = {}
+  options: { email?: string; zoom?: number } = {},
 ): string {
   const url = new URL(endpoint);
   url.searchParams.set("lat", String(lat));
   url.searchParams.set("lon", String(lon));
   url.searchParams.set("format", "jsonv2");
   url.searchParams.set("addressdetails", "1");
-  if (options.zoom !== undefined)
-    url.searchParams.set("zoom", String(options.zoom));
+  if (options.zoom !== undefined) url.searchParams.set("zoom", String(options.zoom));
   if (options.email) url.searchParams.set("email", options.email);
   return url.toString();
 }
 
 /** Map one Nominatim forward result onto a normalized match, or null. */
-function nominatimForwardResultToMatch(
-  result: NominatimForwardResult
-): GeocodeMatch | null {
+function nominatimForwardResultToMatch(result: NominatimForwardResult): GeocodeMatch | null {
   const lat = Number(result.lat);
   const lon = Number(result.lon);
   if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
   const box = Array.isArray(result.boundingbox) ? result.boundingbox : null;
   // Nominatim orders its box south, north, west, east.
-  const bbox =
-    box?.length === 4
-      ? normalizeGeocodeBbox(box[2], box[0], box[3], box[1])
-      : null;
+  const bbox = box?.length === 4 ? normalizeGeocodeBbox(box[2], box[0], box[3], box[1]) : null;
   return {
     lat,
     lon,
@@ -475,7 +448,7 @@ function nominatimForwardResultToMatch(
 export function geocodeMatchToFeature(
   match: GeocodeMatch,
   originalRow: Record<string, string> = {},
-  extra?: { providerId?: GeocodingProviderId; attributes?: boolean }
+  extra?: { providerId?: GeocodingProviderId; attributes?: boolean },
 ): Feature<Point> | null {
   if (!Number.isFinite(match.lat) || !Number.isFinite(match.lon)) return null;
 
@@ -515,7 +488,7 @@ export function geocodeMatchToFeature(
  */
 export function unmatchedGeocodeFeature(
   originalRow: Record<string, string>,
-  providerId: GeocodingProviderId
+  providerId: GeocodingProviderId,
 ): Feature<null> {
   const properties: Record<string, unknown> = { ...originalRow };
   const added: Record<string, unknown> = {
@@ -537,7 +510,7 @@ export function unmatchedGeocodeFeature(
  */
 export function nominatimResultToFeature(
   result: NominatimForwardResult,
-  originalRow: Record<string, string> = {}
+  originalRow: Record<string, string> = {},
 ): Feature<Point> | null {
   const match = nominatimForwardResultToMatch(result);
   return match ? geocodeMatchToFeature(match, originalRow) : null;
@@ -548,7 +521,7 @@ export function nominatimResultToFeature(
  * null when the point could not be reverse-geocoded.
  */
 export function nominatimReverseResultToDisplay(
-  result: NominatimReverseResult | null
+  result: NominatimReverseResult | null,
 ): ReverseGeocodeDisplay | null {
   if (!result || result.error) return null;
   const displayName = result.display_name?.trim();
@@ -585,7 +558,7 @@ const nominatimProvider: GeocodingProvider = {
     }),
   parseReverse: (data) =>
     nominatimReverseResultToDisplay(
-      data && typeof data === "object" ? (data as NominatimReverseResult) : null
+      data && typeof data === "object" ? (data as NominatimReverseResult) : null,
     ),
 };
 
@@ -597,16 +570,14 @@ function geojsonFeatures(data: unknown): Record<string, unknown>[] {
     Array.isArray((data as { features?: unknown }).features)
   ) {
     return (data as { features: unknown[] }).features.filter(
-      (f): f is Record<string, unknown> => !!f && typeof f === "object"
+      (f): f is Record<string, unknown> => !!f && typeof f === "object",
     );
   }
   return [];
 }
 
 /** Pull `[lon, lat]` from a GeoJSON Point geometry, or null. */
-function pointCoords(
-  feature: Record<string, unknown>
-): [number, number] | null {
+function pointCoords(feature: Record<string, unknown>): [number, number] | null {
   const geometry = feature.geometry as { coordinates?: unknown } | undefined;
   const coords = geometry?.coordinates;
   if (Array.isArray(coords) && coords.length >= 2) {
@@ -683,8 +654,7 @@ const arcgisProvider: GeocodingProvider = {
     url.searchParams.set("SingleLine", query);
     url.searchParams.set("f", "json");
     url.searchParams.set("outFields", "Match_addr");
-    if (options.limit)
-      url.searchParams.set("maxLocations", String(options.limit));
+    if (options.limit) url.searchParams.set("maxLocations", String(options.limit));
     if (config.apiKey) url.searchParams.set("token", config.apiKey);
     return url.toString();
   },
@@ -706,23 +676,15 @@ const WEB_MERCATOR_WKIDS = new Set([102100, 102113, 3857, 900913]);
 /** Earth radius of the Web Mercator sphere, in meters. */
 const WEB_MERCATOR_RADIUS = 6378137;
 /** The operations a pasted GeocodeServer URL may already end in. */
-const LOCATOR_OPERATION =
-  /\/(findAddressCandidates|reverseGeocode|suggest|geocodeAddresses)$/i;
+const LOCATOR_OPERATION = /\/(findAddressCandidates|reverseGeocode|suggest|geocodeAddresses)$/i;
 
 /** The ArcGIS `error` envelope in a response body, as a {@link GeocoderServiceError}. */
 function arcgisServiceError(data: unknown): GeocoderServiceError | null {
-  const error =
-    data && typeof data === "object"
-      ? (data as { error?: unknown }).error
-      : undefined;
+  const error = data && typeof data === "object" ? (data as { error?: unknown }).error : undefined;
   if (!error || typeof error !== "object") return null;
   const code = Number((error as { code?: unknown }).code);
-  const message =
-    readString(error, "message") ?? "ArcGIS geocoding service error";
-  return new GeocoderServiceError(
-    message,
-    Number.isFinite(code) ? code : undefined
-  );
+  const message = readString(error, "message") ?? "ArcGIS geocoding service error";
+  return new GeocoderServiceError(message, Number.isFinite(code) ? code : undefined);
 }
 
 /** The well-known ID of an ArcGIS `spatialReference`, preferring `latestWkid`. */
@@ -749,19 +711,17 @@ function spatialReferenceWkid(spatialReference: unknown): number | null {
 function arcgisCandidatePosition(
   x: number,
   y: number,
-  wkid: number | null
+  wkid: number | null,
 ): { lon: number; lat: number } | null {
   if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
   let lon = x;
   let lat = y;
   if (wkid !== null && WEB_MERCATOR_WKIDS.has(wkid)) {
     lon = (x / WEB_MERCATOR_RADIUS) * (180 / Math.PI);
-    lat =
-      (2 * Math.atan(Math.exp(y / WEB_MERCATOR_RADIUS)) - Math.PI / 2) *
-      (180 / Math.PI);
+    lat = (2 * Math.atan(Math.exp(y / WEB_MERCATOR_RADIUS)) - Math.PI / 2) * (180 / Math.PI);
   } else if (wkid !== null && wkid !== 4326) {
     throw new GeocoderServiceError(
-      `The geocoder returned coordinates in spatial reference ${wkid}, which GeoLibre cannot place on the map.`
+      `The geocoder returned coordinates in spatial reference ${wkid}, which GeoLibre cannot place on the map.`,
     );
   }
   if (lon < -180 || lon > 180 || lat < -90 || lat > 90) return null;
@@ -777,10 +737,7 @@ function arcgisCandidatePosition(
  * @param wkid - The response's spatial reference, or null when it reports none.
  * @returns The extent in degrees, or null.
  */
-function arcgisCandidateExtent(
-  extent: unknown,
-  wkid: number | null
-): GeocodeBbox | null {
+function arcgisCandidateExtent(extent: unknown, wkid: number | null): GeocodeBbox | null {
   if (!extent || typeof extent !== "object") return null;
   const e = extent as {
     xmin?: unknown;
@@ -806,13 +763,12 @@ function arcgisCandidateExtent(
  * The shape and the location fields the match already carries are dropped.
  */
 function candidateAttributes(
-  value: unknown
+  value: unknown,
 ): Record<string, string | number | boolean> | undefined {
   if (!value || typeof value !== "object") return undefined;
   const kept: Record<string, string | number | boolean> = {};
   for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-    if (/^(shape|x|y|displayx|displayy|xmin|xmax|ymin|ymax)$/i.test(key))
-      continue;
+    if (/^(shape|x|y|displayx|displayy|xmin|xmax|ymin|ymax)$/i.test(key)) continue;
     if (
       typeof entry === "string"
         ? entry.trim() === ""
@@ -841,14 +797,8 @@ function parseArcGISCandidates(data: unknown): GeocodeMatch[] {
   const wkid = spatialReferenceWkid(body.spatialReference);
   return (body.candidates as Record<string, unknown>[])
     .map((candidate) => {
-      const location = candidate.location as
-        | { x?: unknown; y?: unknown }
-        | undefined;
-      const position = arcgisCandidatePosition(
-        Number(location?.x),
-        Number(location?.y),
-        wkid
-      );
+      const location = candidate.location as { x?: unknown; y?: unknown } | undefined;
+      const position = arcgisCandidatePosition(Number(location?.x), Number(location?.y), wkid);
       if (!position) return null;
       const attributes = candidateAttributes(candidate.attributes);
       const bbox = arcgisCandidateExtent(candidate.extent, wkid);
@@ -871,9 +821,7 @@ function parseArcGISCandidates(data: unknown): GeocodeMatch[] {
 function isNoAddressError(data: unknown, error: GeocoderServiceError): boolean {
   if (error.code !== 400) return false;
   const envelope = (data as { error?: { details?: unknown } }).error;
-  const details = Array.isArray(envelope?.details)
-    ? envelope.details.join(" ")
-    : "";
+  const details = Array.isArray(envelope?.details) ? envelope.details.join(" ") : "";
   return /unable to find address/i.test(`${error.message} ${details}`);
 }
 
@@ -889,9 +837,7 @@ function parseArcGISReverse(data: unknown): ReverseGeocodeDisplay | null {
   const error = arcgisServiceError(data);
   if (error && !isNoAddressError(data, error)) throw error;
   const address =
-    data && typeof data === "object"
-      ? (data as { address?: unknown }).address
-      : undefined;
+    data && typeof data === "object" ? (data as { address?: unknown }).address : undefined;
   if (!address || typeof address !== "object") return null;
   const displayName = (
     readString(address, "LongLabel") ??
@@ -911,9 +857,7 @@ function parseArcGISReverse(data: unknown): ReverseGeocodeDisplay | null {
  * @param input - The URL as typed.
  * @returns The base URL ending in `/GeocodeServer`, or null when it is not one.
  */
-export function normalizeArcGISLocatorUrl(
-  input: string | undefined | null
-): string | null {
+export function normalizeArcGISLocatorUrl(input: string | undefined | null): string | null {
   let url: URL;
   try {
     url = new URL((input ?? "").trim());
@@ -939,14 +883,12 @@ export function normalizeArcGISLocatorUrl(
  * @param value - The stored value.
  * @returns The locator, or null.
  */
-export function normalizeGeocodingLocator(
-  value: unknown
-): GeocodingLocator | null {
+export function normalizeGeocodingLocator(value: unknown): GeocodingLocator | null {
   if (!value || typeof value !== "object") return null;
   const candidate = value as Record<string, unknown>;
   const id = typeof candidate.id === "string" ? candidate.id.trim() : "";
   const url = normalizeArcGISLocatorUrl(
-    typeof candidate.url === "string" ? candidate.url : undefined
+    typeof candidate.url === "string" ? candidate.url : undefined,
   );
   if (!id || !url) return null;
   const text = (key: string) =>
@@ -954,13 +896,10 @@ export function normalizeGeocodingLocator(
       ? (candidate[key] as string).trim()
       : undefined;
   const flag = (key: string) =>
-    typeof candidate[key] === "boolean"
-      ? (candidate[key] as boolean)
-      : undefined;
+    typeof candidate[key] === "boolean" ? (candidate[key] as boolean) : undefined;
   const addressFields = Array.isArray(candidate.addressFields)
     ? candidate.addressFields.filter(
-        (field): field is string =>
-          typeof field === "string" && field.trim() !== ""
+        (field): field is string => typeof field === "string" && field.trim() !== "",
       )
     : undefined;
   const locator: GeocodingLocator = { id, name: text("name") ?? id, url };
@@ -979,9 +918,7 @@ export function normalizeGeocodingLocator(
 }
 
 /** What a GeocodeServer's `?f=json` metadata says it supports. */
-export type ArcGISLocatorCapabilities = Required<
-  Pick<GeocodingLocator, "reverse" | "suggest">
-> &
+export type ArcGISLocatorCapabilities = Required<Pick<GeocodingLocator, "reverse" | "suggest">> &
   Pick<GeocodingLocator, "singleLineField" | "addressFields">;
 
 /**
@@ -995,42 +932,28 @@ export type ArcGISLocatorCapabilities = Required<
  *   GeocodeServer's.
  * @throws GeocoderUnsupportedError When the service does not geocode.
  */
-export function parseArcGISLocatorInfo(
-  data: unknown
-): ArcGISLocatorCapabilities {
+export function parseArcGISLocatorInfo(data: unknown): ArcGISLocatorCapabilities {
   const error = arcgisServiceError(data);
   if (error) throw error;
   if (!data || typeof data !== "object") {
-    throw new GeocoderServiceError(
-      "The service did not return GeocodeServer metadata."
-    );
+    throw new GeocoderServiceError("The service did not return GeocodeServer metadata.");
   }
   const info = data as Record<string, unknown>;
   const fieldName = (field: unknown) =>
-    field && typeof field === "object"
-      ? readString(field, "name")?.trim() || undefined
-      : undefined;
+    field && typeof field === "object" ? readString(field, "name")?.trim() || undefined : undefined;
   const addressFields = Array.isArray(info.addressFields)
     ? info.addressFields.map(fieldName).filter((name): name is string => !!name)
     : [];
   const singleLineField = fieldName(info.singleLineAddressField);
   if (!singleLineField && !addressFields.length) {
-    throw new GeocoderServiceError(
-      "The service did not return GeocodeServer metadata."
-    );
+    throw new GeocoderServiceError("The service did not return GeocodeServer metadata.");
   }
   const listed =
     typeof info.capabilities === "string"
-      ? new Set(
-          info.capabilities
-            .split(",")
-            .map((entry) => entry.trim().toLowerCase())
-        )
+      ? new Set(info.capabilities.split(",").map((entry) => entry.trim().toLowerCase()))
       : null;
   if (listed && !listed.has("geocode")) {
-    throw new GeocoderUnsupportedError(
-      "This locator does not support geocoding."
-    );
+    throw new GeocoderUnsupportedError("This locator does not support geocoding.");
   }
   return {
     singleLineField,
@@ -1061,9 +984,7 @@ const RESERVED_ARCGIS_QUERY_PARAMS = new Set([
  * @param locator - The locator, if one is selected.
  * @returns The published structured input field names, or `[]`.
  */
-export function arcgisLocatorStructuredFields(
-  locator: GeocodingLocator | undefined
-): string[] {
+export function arcgisLocatorStructuredFields(locator: GeocodingLocator | undefined): string[] {
   const fields = locator?.addressFields;
   if (!fields || fields.length <= 1) return [];
   const seen = new Set<string>();
@@ -1087,7 +1008,7 @@ export function arcgisLocatorStructuredFields(
  * @returns True when single-line search has no published field to target.
  */
 export function arcgisLocatorRequiresStructuredInput(
-  locator: GeocodingLocator | undefined
+  locator: GeocodingLocator | undefined,
 ): boolean {
   if (!locator) return false;
   if (locator.singleLineField) return false;
@@ -1103,21 +1024,14 @@ export function arcgisLocatorRequiresStructuredInput(
  */
 export function sanitizeArcGISStructuredFields(
   locator: GeocodingLocator,
-  values: Readonly<Record<string, string>> | undefined
+  values: Readonly<Record<string, string>> | undefined,
 ): Record<string, string> {
   if (!values || !locator.addressFields?.length) return {};
-  const allowed = new Set(
-    locator.addressFields.map((field) => field.trim()).filter(Boolean)
-  );
+  const allowed = new Set(locator.addressFields.map((field) => field.trim()).filter(Boolean));
   const kept: Record<string, string> = {};
   for (const [rawKey, rawValue] of Object.entries(values)) {
     const key = rawKey.trim();
-    if (
-      !key ||
-      !allowed.has(key) ||
-      RESERVED_ARCGIS_QUERY_PARAMS.has(key.toLowerCase())
-    )
-      continue;
+    if (!key || !allowed.has(key) || RESERVED_ARCGIS_QUERY_PARAMS.has(key.toLowerCase())) continue;
     const value = typeof rawValue === "string" ? rawValue.trim() : "";
     if (!value) continue;
     kept[key] = value;
@@ -1137,8 +1051,7 @@ export function sanitizeArcGISStructuredFields(
 export function arcgisLocatorInputField(locator: GeocodingLocator): string {
   // The user's choice, while the service still publishes that field.
   const published = [locator.singleLineField, ...(locator.addressFields ?? [])];
-  if (locator.searchField && published.includes(locator.searchField))
-    return locator.searchField;
+  if (locator.searchField && published.includes(locator.searchField)) return locator.searchField;
   if (locator.singleLineField) return locator.singleLineField;
   if (locator.addressFields?.length === 1) return locator.addressFields[0];
   return "SingleLine";
@@ -1147,9 +1060,7 @@ export function arcgisLocatorInputField(locator: GeocodingLocator): string {
 /** The config's locator, or an error naming what is missing. */
 function requireLocator(config: GeocoderConfig): GeocodingLocator {
   if (!config.locator) {
-    throw new GeocoderUnsupportedError(
-      "No ArcGIS GeocodeServer locator is selected."
-    );
+    throw new GeocoderUnsupportedError("No ArcGIS GeocodeServer locator is selected.");
   }
   return config.locator;
 }
@@ -1168,13 +1079,8 @@ const arcgisLocatorProvider: GeocodingProvider = {
   defaultReverseEndpoint: "",
   buildForwardUrl: (config, query, options) => {
     const locator = requireLocator(config);
-    const url = new URL(
-      config.forwardEndpoint || `${locator.url}/findAddressCandidates`
-    );
-    const structured = sanitizeArcGISStructuredFields(
-      locator,
-      options.structuredFields
-    );
+    const url = new URL(config.forwardEndpoint || `${locator.url}/findAddressCandidates`);
+    const structured = sanitizeArcGISStructuredFields(locator, options.structuredFields);
     const structuredEntries = Object.entries(structured);
     if (structuredEntries.length > 0) {
       for (const [field, value] of structuredEntries) {
@@ -1182,7 +1088,7 @@ const arcgisLocatorProvider: GeocodingProvider = {
       }
     } else if (arcgisLocatorRequiresStructuredInput(locator)) {
       throw new GeocoderUnsupportedError(
-        "This locator uses structured input fields. Use the structured search form or choose a search field in Settings → Geocoding."
+        "This locator uses structured input fields. Use the structured search form or choose a search field in Settings → Geocoding.",
       );
     } else {
       url.searchParams.set(arcgisLocatorInputField(locator), query);
@@ -1197,19 +1103,16 @@ const arcgisLocatorProvider: GeocodingProvider = {
     if (options.magicKey && structuredEntries.length === 0) {
       url.searchParams.set("magicKey", options.magicKey);
     }
-    if (options.limit)
-      url.searchParams.set("maxLocations", String(options.limit));
+    if (options.limit) url.searchParams.set("maxLocations", String(options.limit));
     return url.toString();
   },
   parseForward: parseArcGISCandidates,
   buildReverseUrl: (config, lon, lat) => {
     const locator = requireLocator(config);
-    const url = new URL(
-      config.reverseEndpoint || `${locator.url}/reverseGeocode`
-    );
+    const url = new URL(config.reverseEndpoint || `${locator.url}/reverseGeocode`);
     url.searchParams.set(
       "location",
-      JSON.stringify({ x: lon, y: lat, spatialReference: { wkid: 4326 } })
+      JSON.stringify({ x: lon, y: lat, spatialReference: { wkid: 4326 } }),
     );
     url.searchParams.set("outSR", "4326");
     url.searchParams.set("f", "json");
@@ -1269,9 +1172,7 @@ const mapboxProvider: GeocodingProvider = {
     return displayName
       ? {
           displayName,
-          parts: stringifyParts(
-            (feature.properties as Record<string, unknown>) ?? {}
-          ),
+          parts: stringifyParts((feature.properties as Record<string, unknown>) ?? {}),
         }
       : null;
   },
@@ -1326,13 +1227,8 @@ const googleProvider: GeocodingProvider = {
     const error = googleErrorMessage(data);
     if (error) throw new Error(error);
     const results =
-      data &&
-      typeof data === "object" &&
-      Array.isArray((data as { results?: unknown }).results)
-        ? ((data as { results: unknown[] }).results as Record<
-            string,
-            unknown
-          >[])
+      data && typeof data === "object" && Array.isArray((data as { results?: unknown }).results)
+        ? ((data as { results: unknown[] }).results as Record<string, unknown>[])
         : [];
     const displayName = readString(results[0], "formatted_address")?.trim();
     return displayName ? { displayName, parts: {} } : null;
@@ -1342,33 +1238,25 @@ const googleProvider: GeocodingProvider = {
 /** Map a Google Geocoding API `results` array onto normalized matches. */
 function parseGoogleResults(data: unknown): GeocodeMatch[] {
   const results =
-    data &&
-    typeof data === "object" &&
-    Array.isArray((data as { results?: unknown }).results)
+    data && typeof data === "object" && Array.isArray((data as { results?: unknown }).results)
       ? ((data as { results: unknown[] }).results as Record<string, unknown>[])
       : [];
   return results
     .map((result): GeocodeMatch | null => {
-      const geometry = result.geometry as
-        | { location?: unknown; viewport?: unknown }
-        | undefined;
-      const location = geometry?.location as
-        | { lat?: unknown; lng?: unknown }
-        | undefined;
+      const geometry = result.geometry as { location?: unknown; viewport?: unknown } | undefined;
+      const location = geometry?.location as { lat?: unknown; lng?: unknown } | undefined;
       const lat = Number(location?.lat);
       const lon = Number(location?.lng);
       if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
       // The recommended viewport for the result, which Google always returns.
       type Corner = { lat?: unknown; lng?: unknown } | undefined;
-      const viewport = geometry?.viewport as
-        | { northeast?: Corner; southwest?: Corner }
-        | undefined;
+      const viewport = geometry?.viewport as { northeast?: Corner; southwest?: Corner } | undefined;
       const bbox = viewport
         ? normalizeGeocodeBbox(
             viewport.southwest?.lng,
             viewport.southwest?.lat,
             viewport.northeast?.lng,
-            viewport.northeast?.lat
+            viewport.northeast?.lat,
           )
         : null;
       return {
@@ -1429,9 +1317,7 @@ function cartociudadCoordinate(value: unknown): number | null {
 }
 
 /** Validated WGS84 position for a result, or null when it carries none. */
-function cartociudadCoords(
-  r: CartoCiudadResult
-): { lat: number; lon: number } | null {
+function cartociudadCoords(r: CartoCiudadResult): { lat: number; lon: number } | null {
   const lat = cartociudadCoordinate(r.lat);
   const lon = cartociudadCoordinate(r.lng);
   if (lat === null || lon === null) return null;
@@ -1440,8 +1326,7 @@ function cartociudadCoords(
 }
 
 /** Default endpoints for the public CartoCiudad REST API (no auth required). */
-const CARTOCIUDAD_FORWARD_ENDPOINT =
-  "https://www.cartociudad.es/geocoder/api/geocoder/find";
+const CARTOCIUDAD_FORWARD_ENDPOINT = "https://www.cartociudad.es/geocoder/api/geocoder/find";
 const CARTOCIUDAD_REVERSE_ENDPOINT =
   "https://www.cartociudad.es/geocoder/api/geocoder/reverseGeocode";
 
@@ -1457,9 +1342,7 @@ function cartociudadDisplayName(r: CartoCiudadResult): string {
   if (streetParts.length) {
     let street = streetParts.join(" ");
     const portalNumber =
-      r.portalNumber === undefined || r.portalNumber === null
-        ? ""
-        : String(r.portalNumber).trim();
+      r.portalNumber === undefined || r.portalNumber === null ? "" : String(r.portalNumber).trim();
     if (portalNumber) street += ` ${portalNumber}`;
     parts.push(street);
   }
@@ -1540,8 +1423,7 @@ const cartociudadProvider: GeocodingProvider = {
       comunidadAutonoma: r.comunidadAutonoma,
       refCatastral: r.refCatastral,
     })) {
-      if (value !== undefined && value !== null && value !== "")
-        parts[key] = String(value);
+      if (value !== undefined && value !== null && value !== "") parts[key] = String(value);
     }
     return { displayName, parts };
   },
@@ -1555,7 +1437,7 @@ function mapricotResults(data: unknown): Record<string, unknown>[] {
   if (!Array.isArray(results)) return [];
   return results.filter(
     (result): result is Record<string, unknown> =>
-      !!result && typeof result === "object" && !Array.isArray(result)
+      !!result && typeof result === "object" && !Array.isArray(result),
   );
 }
 
@@ -1589,24 +1471,18 @@ const mapricotProvider: GeocodingProvider = {
       url.username ||
       url.password ||
       ![`${MAPRICOT_BASE}/search`, `${MAPRICOT_BASE}/reverse`].includes(
-        `${url.origin}${url.pathname}`
+        `${url.origin}${url.pathname}`,
       )
     ) {
-      throw new Error(
-        "Mapricot requires its official HTTPS geocoding endpoints."
-      );
+      throw new Error("Mapricot requires its official HTTPS geocoding endpoints.");
     }
     const key = config.apiKey?.trim();
     if (!key) throw new Error("Mapricot requires an API key.");
-    if (
-      nativeGeocodingFetch
-        ? !key.startsWith("mapricot_sk_")
-        : !key.startsWith("mapricot_pk_")
-    ) {
+    if (nativeGeocodingFetch ? !key.startsWith("mapricot_sk_") : !key.startsWith("mapricot_pk_")) {
       throw new Error(
         nativeGeocodingFetch
           ? "Mapricot desktop geocoding requires a server key."
-          : "Mapricot web geocoding requires an origin-restricted browser key."
+          : "Mapricot web geocoding requires an origin-restricted browser key.",
       );
     }
     return { Authorization: `Bearer ${key}` };
@@ -1656,24 +1532,20 @@ export const GEOCODING_PROVIDERS: readonly GeocodingProvider[] = [
 ];
 
 const PROVIDERS_BY_ID = new Map<GeocodingProviderId, GeocodingProvider>(
-  GEOCODING_PROVIDERS.map((provider) => [provider.id, provider])
+  GEOCODING_PROVIDERS.map((provider) => [provider.id, provider]),
 );
 
 /** Coerce an arbitrary string to a known provider id, defaulting to Nominatim. */
 export function normalizeGeocodingProviderId(
-  value: string | undefined | null
+  value: string | undefined | null,
 ): GeocodingProviderId {
   const id = value?.trim() as GeocodingProviderId | undefined;
   return id && PROVIDERS_BY_ID.has(id) ? id : DEFAULT_GEOCODING_PROVIDER_ID;
 }
 
 /** Look up a provider by id, falling back to Nominatim for unknown ids. */
-export function getGeocodingProvider(
-  id: string | undefined | null
-): GeocodingProvider {
-  return (
-    PROVIDERS_BY_ID.get(normalizeGeocodingProviderId(id)) ?? nominatimProvider
-  );
+export function getGeocodingProvider(id: string | undefined | null): GeocodingProvider {
+  return PROVIDERS_BY_ID.get(normalizeGeocodingProviderId(id)) ?? nominatimProvider;
 }
 
 /**
@@ -1693,9 +1565,7 @@ export function getGeocoderConfig(): GeocoderConfig {
   let locator: GeocodingLocator | undefined;
   if (provider.id === "arcgis-locator" && env.VITE_GEOCODER_LOCATOR) {
     try {
-      locator =
-        normalizeGeocodingLocator(JSON.parse(env.VITE_GEOCODER_LOCATOR)) ??
-        undefined;
+      locator = normalizeGeocodingLocator(JSON.parse(env.VITE_GEOCODER_LOCATOR)) ?? undefined;
     } catch {
       locator = undefined;
     }
@@ -1706,12 +1576,9 @@ export function getGeocoderConfig(): GeocoderConfig {
   const overrides = provider.id === "arcgis-locator" ? {} : env;
   return {
     providerId: provider.id,
-    forwardEndpoint:
-      overrides.VITE_GEOCODER_ENDPOINT?.trim() ||
-      endpoints.defaultForwardEndpoint,
+    forwardEndpoint: overrides.VITE_GEOCODER_ENDPOINT?.trim() || endpoints.defaultForwardEndpoint,
     reverseEndpoint:
-      overrides.VITE_GEOCODER_REVERSE_ENDPOINT?.trim() ||
-      endpoints.defaultReverseEndpoint,
+      overrides.VITE_GEOCODER_REVERSE_ENDPOINT?.trim() || endpoints.defaultReverseEndpoint,
     email: env.VITE_GEOCODER_EMAIL?.trim() || undefined,
     apiKey: env.VITE_GEOCODER_API_KEY?.trim() || undefined,
     ...(locator ? { locator } : {}),
@@ -1737,12 +1604,10 @@ function locatorEndpoints(locator: GeocodingLocator): {
  * @returns The locator, or undefined when none is configured.
  */
 export function selectedGeocodingLocator(
-  input: Pick<GeocodingPreferenceInput, "locators" | "locatorId">
+  input: Pick<GeocodingPreferenceInput, "locators" | "locatorId">,
 ): GeocodingLocator | undefined {
   const locators = input.locators ?? [];
-  return (
-    locators.find((locator) => locator.id === input.locatorId) ?? locators[0]
-  );
+  return locators.find((locator) => locator.id === input.locatorId) ?? locators[0];
 }
 
 /** Inputs to {@link resolveGeocoderConfig}, mirroring the project preference. */
@@ -1767,18 +1632,13 @@ export interface GeocodingPreferenceInput {
  * overwritten by) custom endpoints configured in a loaded project.
  */
 export function usesBuiltInGeocoderEndpoints(
-  input: Pick<
-    GeocodingPreferenceInput,
-    "providerId" | "forwardEndpoint" | "reverseEndpoint"
-  >,
-  providerIdOverride?: string
+  input: Pick<GeocodingPreferenceInput, "providerId" | "forwardEndpoint" | "reverseEndpoint">,
+  providerIdOverride?: string,
 ): boolean {
   const provider = getGeocodingProvider(providerIdOverride ?? input.providerId);
   if (provider.id === "arcgis-locator") return false;
-  const forwardEndpoint =
-    input.forwardEndpoint?.trim() || provider.defaultForwardEndpoint;
-  const reverseEndpoint =
-    input.reverseEndpoint?.trim() || provider.defaultReverseEndpoint;
+  const forwardEndpoint = input.forwardEndpoint?.trim() || provider.defaultForwardEndpoint;
+  const reverseEndpoint = input.reverseEndpoint?.trim() || provider.defaultReverseEndpoint;
   return (
     forwardEndpoint === provider.defaultForwardEndpoint &&
     reverseEndpoint === provider.defaultReverseEndpoint
@@ -1792,7 +1652,7 @@ export function usesBuiltInGeocoderEndpoints(
  */
 export function resolveGeocoderConfig(
   input: GeocodingPreferenceInput,
-  lookup: ProjectCredentialLookup = lookupProjectCredential
+  lookup: ProjectCredentialLookup = lookupProjectCredential,
 ): GeocoderConfig {
   const provider = getGeocodingProvider(input.providerId);
   if (provider.id === "arcgis-locator") {
@@ -1808,10 +1668,8 @@ export function resolveGeocoderConfig(
       ...(locator ? { locator } : {}),
     };
   }
-  const forwardEndpoint =
-    input.forwardEndpoint?.trim() || provider.defaultForwardEndpoint;
-  const reverseEndpoint =
-    input.reverseEndpoint?.trim() || provider.defaultReverseEndpoint;
+  const forwardEndpoint = input.forwardEndpoint?.trim() || provider.defaultForwardEndpoint;
+  const reverseEndpoint = input.reverseEndpoint?.trim() || provider.defaultReverseEndpoint;
   // Only fall back to a device-stored provider API key when requests target the
   // provider's built-in endpoints, so a loaded project with a custom endpoint
   // cannot exfiltrate the user's stored key to an arbitrary host. Inline keys
@@ -1840,10 +1698,7 @@ function geocoderHostname(endpoint: string): string | null {
 /** Whether `hostname` is the public CartoCiudad service or a subdomain of it. */
 function isCartociudadHost(hostname: string | null): boolean {
   if (hostname === null) return false;
-  return (
-    hostname === CARTOCIUDAD_PUBLIC_HOST ||
-    hostname.endsWith(`.${CARTOCIUDAD_PUBLIC_HOST}`)
-  );
+  return hostname === CARTOCIUDAD_PUBLIC_HOST || hostname.endsWith(`.${CARTOCIUDAD_PUBLIC_HOST}`);
 }
 
 /**
@@ -1869,9 +1724,7 @@ export function shouldThrottle(endpoint: string): boolean {
  * {@link geocoderMinIntervalMs}.
  */
 export function rowCap(endpoint: string): number {
-  return shouldThrottle(endpoint)
-    ? PUBLIC_GEOCODE_ROW_CAP
-    : Number.POSITIVE_INFINITY;
+  return shouldThrottle(endpoint) ? PUBLIC_GEOCODE_ROW_CAP : Number.POSITIVE_INFINITY;
 }
 
 /**
@@ -1890,9 +1743,7 @@ export function rowCap(endpoint: string): number {
  */
 export function geocoderMinIntervalMs(endpoint: string): number {
   if (shouldThrottle(endpoint)) return NOMINATIM_MIN_INTERVAL_MS;
-  return isCartociudadHost(geocoderHostname(endpoint))
-    ? CARTOCIUDAD_MIN_INTERVAL_MS
-    : 0;
+  return isCartociudadHost(geocoderHostname(endpoint)) ? CARTOCIUDAD_MIN_INTERVAL_MS : 0;
 }
 
 /** Hosted Pelias service that rejects keyless requests. */
@@ -1910,10 +1761,7 @@ export function geocoderNeedsApiKey(config: GeocoderConfig): boolean {
   if (provider.id === "pelias") {
     try {
       const host = new URL(config.forwardEndpoint).hostname;
-      return (
-        host === GEOCODE_EARTH_HOST_SUFFIX ||
-        host.endsWith(`.${GEOCODE_EARTH_HOST_SUFFIX}`)
-      );
+      return host === GEOCODE_EARTH_HOST_SUFFIX || host.endsWith(`.${GEOCODE_EARTH_HOST_SUFFIX}`);
     } catch {
       return false;
     }
@@ -1927,11 +1775,7 @@ export function geocoderNeedsApiKey(config: GeocoderConfig): boolean {
  * request's start time (not its completion) so a slow network does not double
  * the wait. Returns 0 for the first request or when enough time has elapsed.
  */
-export function nextDelayMs(
-  lastStartedAt: number | null,
-  now: number,
-  intervalMs: number
-): number {
+export function nextDelayMs(lastStartedAt: number | null, now: number, intervalMs: number): number {
   if (lastStartedAt === null) return 0;
   return Math.max(0, intervalMs - (now - lastStartedAt));
 }
@@ -1957,7 +1801,7 @@ const GEOCODE_RETRY_MAX_MS = 60_000;
  */
 export function parseRetryAfterMs(
   value: string | null | undefined,
-  now: number = Date.now()
+  now: number = Date.now(),
 ): number | undefined {
   const trimmed = value?.trim();
   if (!trimmed) return undefined;
@@ -1967,7 +1811,7 @@ export function parseRetryAfterMs(
   // lenient Date.parse would otherwise accept.
   if (
     !/^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)(?:,|\s)/i.test(
-      trimmed
+      trimmed,
     )
   ) {
     return undefined;
@@ -2025,7 +1869,7 @@ export interface GeocodeRetryOptions {
  */
 export async function withGeocodeRetry<T>(
   request: () => Promise<T>,
-  options: GeocodeRetryOptions = {}
+  options: GeocodeRetryOptions = {},
 ): Promise<T> {
   const retries = options.retries ?? GEOCODE_RETRY_LIMIT;
   const random = options.random ?? Math.random;
@@ -2034,26 +1878,16 @@ export async function withGeocodeRetry<T>(
     try {
       return await request();
     } catch (error) {
-      if (
-        !(error instanceof GeocoderServiceError) ||
-        !error.isRetryable ||
-        attempt > retries
-      ) {
+      if (!(error instanceof GeocoderServiceError) || !error.isRetryable || attempt > retries) {
         throw error;
       }
-      if (
-        error.retryAfterMs !== undefined &&
-        error.retryAfterMs > GEOCODE_RETRY_MAX_MS
-      ) {
+      if (error.retryAfterMs !== undefined && error.retryAfterMs > GEOCODE_RETRY_MAX_MS) {
         throw error;
       }
-      const step = Math.min(
-        GEOCODE_RETRY_BASE_MS * 2 ** (attempt - 1),
-        GEOCODE_RETRY_MAX_MS
-      );
+      const step = Math.min(GEOCODE_RETRY_BASE_MS * 2 ** (attempt - 1), GEOCODE_RETRY_MAX_MS);
       const delayMs = Math.max(
         options.minDelayMs ?? 0,
-        error.retryAfterMs ?? Math.round(step * (1 - 0.25 * random()))
+        error.retryAfterMs ?? Math.round(step * (1 - 0.25 * random())),
       );
       options.onRetry?.({ attempt, delayMs, error });
       await sleep(delayMs, options.signal);
@@ -2119,7 +1953,7 @@ export interface GeocodeBatchOptions<R, T> {
 export async function runGeocodeBatch<R, T>(
   requests: readonly R[],
   send: (request: R) => Promise<T>,
-  options: GeocodeBatchOptions<R, T>
+  options: GeocodeBatchOptions<R, T>,
 ): Promise<GeocodeBatchStop<R> | null> {
   const { signal, intervalMs } = options;
   const sleep = options.sleep ?? abortableDelay;
@@ -2145,18 +1979,13 @@ export async function runGeocodeBatch<R, T>(
           onRetry: options.onRetry,
           sleep,
           random: options.random,
-        }
+        },
       );
       options.onResult(request, result);
     } catch (error) {
-      if (error instanceof DOMException && error.name === "AbortError")
-        throw error;
+      if (error instanceof DOMException && error.name === "AbortError") throw error;
       options.onError(request, error);
-      if (
-        error instanceof GeocoderServiceError &&
-        error.isRetryable &&
-        i + 1 < requests.length
-      ) {
+      if (error instanceof GeocoderServiceError && error.isRetryable && i + 1 < requests.length) {
         return { error, notSent: requests.slice(i + 1) };
       }
     }
@@ -2194,7 +2023,7 @@ function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
  */
 export function csvRowsToGeocodeRequests(
   rows: Record<string, string>[],
-  addressColumns: string[]
+  addressColumns: string[],
 ): GeocodeRequest[] {
   const requests: GeocodeRequest[] = [];
   rows.forEach((row, index) => {
@@ -2224,7 +2053,7 @@ function normalizeFieldMatchKey(name: string): string {
  */
 export function matchCsvColumnsToLocatorFields(
   locatorFields: readonly string[],
-  csvColumns: readonly string[]
+  csvColumns: readonly string[],
 ): Record<string, string> {
   const byNormalized = new Map<string, string>();
   for (const column of csvColumns) {
@@ -2253,16 +2082,14 @@ export function matchCsvColumnsToLocatorFields(
 export function csvRowsToStructuredGeocodeRequests(
   rows: Record<string, string>[],
   locatorFields: readonly string[],
-  columnByField: Readonly<Record<string, string>>
+  columnByField: Readonly<Record<string, string>>,
 ): GeocodeRequest[] {
   const requests: GeocodeRequest[] = [];
   rows.forEach((row, index) => {
     const structuredFields: Record<string, string> = {};
     const parts: string[] = [];
     for (const field of locatorFields) {
-      const column = Object.hasOwn(columnByField, field)
-        ? columnByField[field]
-        : "";
+      const column = Object.hasOwn(columnByField, field) ? columnByField[field] : "";
       if (!column) continue;
       const value = (Object.hasOwn(row, column) ? row[column] : "").trim();
       if (!value) continue;
@@ -2299,10 +2126,7 @@ let nativeGeocodingFetch = false;
  *
  * Safe to call multiple times; only the most recent implementation is used.
  */
-export function setGeocodingFetch(
-  fetchImpl: typeof globalThis.fetch | null,
-  native = false
-): void {
+export function setGeocodingFetch(fetchImpl: typeof globalThis.fetch | null, native = false): void {
   geocodingFetch = fetchImpl;
   nativeGeocodingFetch = fetchImpl !== null && native;
 }
@@ -2311,9 +2135,7 @@ export function setGeocodingFetch(
  * Resolves the access token for a secured locator, or undefined to send the
  * request without one. See {@link setGeocodingTokenProvider}.
  */
-export type GeocodingTokenProvider = (
-  locator: GeocodingLocator
-) => Promise<string | undefined>;
+export type GeocodingTokenProvider = (locator: GeocodingLocator) => Promise<string | undefined>;
 
 let geocodingTokenProvider: GeocodingTokenProvider | null = null;
 
@@ -2327,18 +2149,13 @@ let geocodingTokenProvider: GeocodingTokenProvider | null = null;
  *
  * @param provider - The token provider, or null.
  */
-export function setGeocodingTokenProvider(
-  provider: GeocodingTokenProvider | null
-): void {
+export function setGeocodingTokenProvider(provider: GeocodingTokenProvider | null): void {
   geocodingTokenProvider = provider;
 }
 
 /** The token to send with a request for `config`, when its locator is secured. */
-async function locatorToken(
-  config: GeocoderConfig
-): Promise<string | undefined> {
-  const locator =
-    config.providerId === "arcgis-locator" ? config.locator : undefined;
+async function locatorToken(config: GeocoderConfig): Promise<string | undefined> {
+  const locator = config.providerId === "arcgis-locator" ? config.locator : undefined;
   if (!locator?.portalUrl || !geocodingTokenProvider) return undefined;
   return geocodingTokenProvider(locator);
 }
@@ -2353,7 +2170,7 @@ async function locatorToken(
  */
 async function withLocatorToken(
   url: string,
-  config: GeocoderConfig
+  config: GeocoderConfig,
 ): Promise<{ url: string; token: boolean }> {
   const token = await locatorToken(config);
   if (!token) return { url, token: false };
@@ -2361,7 +2178,7 @@ async function withLocatorToken(
   const base = `${config.locator?.url}/`;
   if (!`${withToken.origin}${withToken.pathname}`.startsWith(base)) {
     throw new GeocoderServiceError(
-      "The geocoding request does not go to the locator's own server, so its sign-in is not sent."
+      "The geocoding request does not go to the locator's own server, so its sign-in is not sent.",
     );
   }
   withToken.searchParams.set("token", token);
@@ -2390,8 +2207,7 @@ export function geocoderSupportsReverse(config: GeocoderConfig): boolean {
  * @returns Whether {@link geocodeSuggest} can be used.
  */
 export function geocoderSupportsSuggest(config: GeocoderConfig): boolean {
-  const locator =
-    config.providerId === "arcgis-locator" ? config.locator : undefined;
+  const locator = config.providerId === "arcgis-locator" ? config.locator : undefined;
   if (!locator?.suggest || !locator.singleLineField) return false;
   return arcgisLocatorInputField(locator) === locator.singleLineField;
 }
@@ -2407,15 +2223,12 @@ export function parseArcGISSuggestions(data: unknown): GeocodeSuggestion[] {
   const error = arcgisServiceError(data);
   if (error) throw error;
   const suggestions =
-    data && typeof data === "object"
-      ? (data as { suggestions?: unknown }).suggestions
-      : undefined;
+    data && typeof data === "object" ? (data as { suggestions?: unknown }).suggestions : undefined;
   if (!Array.isArray(suggestions)) return [];
   return suggestions.flatMap((entry) => {
     const text = readString(entry, "text")?.trim();
     const magicKey = readString(entry, "magicKey");
-    const collection =
-      (entry as { isCollection?: unknown } | null)?.isCollection === true;
+    const collection = (entry as { isCollection?: unknown } | null)?.isCollection === true;
     return text && magicKey && !collection ? [{ text, magicKey }] : [];
   });
 }
@@ -2436,19 +2249,16 @@ export async function geocodeSuggest(
     signal?: AbortSignal;
     config?: GeocoderConfig;
     limit?: number;
-  } = {}
+  } = {},
 ): Promise<GeocodeSuggestion[]> {
   const config = options.config ?? getGeocoderConfig();
   if (!geocoderSupportsSuggest(config)) {
-    throw new GeocoderUnsupportedError(
-      "The selected geocoder does not offer suggestions."
-    );
+    throw new GeocoderUnsupportedError("The selected geocoder does not offer suggestions.");
   }
   const url = new URL(`${requireLocator(config).url}/suggest`);
   url.searchParams.set("text", text);
   url.searchParams.set("f", "json");
-  if (options.limit)
-    url.searchParams.set("maxSuggestions", String(options.limit));
+  if (options.limit) url.searchParams.set("maxSuggestions", String(options.limit));
   const request = await withLocatorToken(url.toString(), config);
   const response = await geocodeFetch()(request.url, {
     signal: options.signal,
@@ -2472,7 +2282,7 @@ export async function geocodeSuggest(
  */
 export async function fetchArcGISLocatorInfo(
   url: string,
-  options: { signal?: AbortSignal; token?: string } = {}
+  options: { signal?: AbortSignal; token?: string } = {},
 ): Promise<ArcGISLocatorCapabilities> {
   const base = normalizeArcGISLocatorUrl(url);
   if (!base) throw new GeocoderServiceError("Not an ArcGIS GeocodeServer URL.");
@@ -2501,10 +2311,7 @@ function httpStatusError(response: Response): GeocoderServiceError {
   return new GeocoderServiceError(
     `Geocoder returned HTTP ${response.status}`,
     response.status,
-    parseRetryAfterMs(
-      response.headers.get("Retry-After"),
-      responseSentAt(response)
-    )
+    parseRetryAfterMs(response.headers.get("Retry-After"), responseSentAt(response)),
   );
 }
 
@@ -2571,7 +2378,7 @@ export async function geocodeForward(
     attributes?: boolean;
     /** Structured field values for an ArcGIS GeocodeServer locator. */
     structuredFields?: Record<string, string>;
-  } = {}
+  } = {},
 ): Promise<GeocodeMatch[]> {
   const config = options.config ?? getGeocoderConfig();
   const provider = getGeocodingProvider(config.providerId);
@@ -2583,7 +2390,7 @@ export async function geocodeForward(
       attributes: options.attributes,
       structuredFields: options.structuredFields,
     }),
-    config
+    config,
   );
   const authHeaders = provider.requestHeaders?.(config, request.url);
   const response = await geocodeFetch()(request.url, {
@@ -2605,7 +2412,7 @@ export async function geocodeForward(
 export async function geocodeReverse(
   lon: number,
   lat: number,
-  options: { signal?: AbortSignal; config?: GeocoderConfig; zoom?: number } = {}
+  options: { signal?: AbortSignal; config?: GeocoderConfig; zoom?: number } = {},
 ): Promise<ReverseGeocodeDisplay | null> {
   const wrappedLon = wrapLongitude(lon);
   if (wrappedLon === null || !Number.isFinite(lat) || lat < -90 || lat > 90) {
@@ -2614,16 +2421,14 @@ export async function geocodeReverse(
   const config = options.config ?? getGeocoderConfig();
   const provider = getGeocodingProvider(config.providerId);
   if (!geocoderSupportsReverse(config)) {
-    throw new GeocoderUnsupportedError(
-      "The selected geocoder does not support reverse geocoding."
-    );
+    throw new GeocoderUnsupportedError("The selected geocoder does not support reverse geocoding.");
   }
   const request = await withLocatorToken(
     provider.buildReverseUrl(config, wrappedLon, lat, {
       email: config.email,
       zoom: options.zoom,
     }),
-    config
+    config,
   );
   const authHeaders = provider.requestHeaders?.(config, request.url);
   const response = await geocodeFetch()(request.url, {

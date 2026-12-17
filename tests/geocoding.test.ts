@@ -34,9 +34,7 @@ const SELF_HOSTED = "https://geocoder.example.org/search";
 
 describe("buildForwardGeocodeUrl", () => {
   it("encodes the query and sets jsonv2 defaults", () => {
-    const url = new URL(
-      buildForwardGeocodeUrl(PUBLIC_FORWARD, "1600 Pennsylvania Ave, DC")
-    );
+    const url = new URL(buildForwardGeocodeUrl(PUBLIC_FORWARD, "1600 Pennsylvania Ave, DC"));
     assert.equal(url.searchParams.get("q"), "1600 Pennsylvania Ave, DC");
     assert.equal(url.searchParams.get("format"), "jsonv2");
     assert.equal(url.searchParams.get("addressdetails"), "1");
@@ -49,7 +47,7 @@ describe("buildForwardGeocodeUrl", () => {
       buildForwardGeocodeUrl(SELF_HOSTED, "Paris", {
         email: "me@example.org",
         limit: 5,
-      })
+      }),
     );
     assert.equal(url.hostname, "geocoder.example.org");
     assert.equal(url.searchParams.get("email"), "me@example.org");
@@ -70,7 +68,7 @@ describe("buildReverseGeocodeUrl", () => {
       buildReverseGeocodeUrl(PUBLIC_REVERSE, 0, 0, {
         zoom: 14,
         email: "me@example.org",
-      })
+      }),
     );
     assert.equal(url.searchParams.get("zoom"), "14");
     assert.equal(url.searchParams.get("email"), "me@example.org");
@@ -93,10 +91,7 @@ describe("nominatimResultToFeature", () => {
     assert.equal(feature.properties?.id, "1");
     assert.equal(feature.properties?.geocode_lat, 38.8977);
     assert.equal(feature.properties?.geocode_lon, -77.0365);
-    assert.equal(
-      feature.properties?.geocode_display_name,
-      "White House, Washington, DC"
-    );
+    assert.equal(feature.properties?.geocode_display_name, "White House, Washington, DC");
     // importance is coerced from string to number.
     assert.equal(feature.properties?.geocode_importance, 0.85);
   });
@@ -134,10 +129,7 @@ describe("nominatimReverseResultToDisplay", () => {
   });
 
   it("returns null on an error result, null input, or empty name", () => {
-    assert.equal(
-      nominatimReverseResultToDisplay({ error: "Unable to geocode" }),
-      null
-    );
+    assert.equal(nominatimReverseResultToDisplay({ error: "Unable to geocode" }), null);
     assert.equal(nominatimReverseResultToDisplay(null), null);
     assert.equal(nominatimReverseResultToDisplay({ display_name: "  " }), null);
   });
@@ -156,7 +148,7 @@ describe("csvRowsToGeocodeRequests", () => {
     assert.equal(requests.length, 2);
     assert.deepEqual(
       requests.map((r) => r.index),
-      [0, 3]
+      [0, 3],
     );
     assert.equal(requests[0].address, "1 Main St");
     assert.deepEqual(requests[0].row, rows[0]);
@@ -204,22 +196,16 @@ describe("geocoderMinIntervalMs", () => {
   const CARTOCIUDAD = "https://www.cartociudad.es/geocoder/api/geocoder/find";
 
   it("paces by hostname: only the public Nominatim host", () => {
-    assert.equal(
-      geocoderMinIntervalMs(PUBLIC_FORWARD),
-      NOMINATIM_MIN_INTERVAL_MS
-    );
+    assert.equal(geocoderMinIntervalMs(PUBLIC_FORWARD), NOMINATIM_MIN_INTERVAL_MS);
     assert.equal(geocoderMinIntervalMs(SELF_HOSTED), 0);
     assert.equal(geocoderMinIntervalMs("https://api.mapbox.com/x"), 0);
   });
 
   it("paces the public CartoCiudad host gently, without Nominatim's row cap", () => {
-    assert.equal(
-      geocoderMinIntervalMs(CARTOCIUDAD),
-      CARTOCIUDAD_MIN_INTERVAL_MS
-    );
+    assert.equal(geocoderMinIntervalMs(CARTOCIUDAD), CARTOCIUDAD_MIN_INTERVAL_MS);
     assert.equal(
       geocoderMinIntervalMs(`https://${CARTOCIUDAD_PUBLIC_HOST}/x`),
-      CARTOCIUDAD_MIN_INTERVAL_MS
+      CARTOCIUDAD_MIN_INTERVAL_MS,
     );
     assert.ok(CARTOCIUDAD_MIN_INTERVAL_MS < NOMINATIM_MIN_INTERVAL_MS);
     // Paced, but not subject to Nominatim's published policy gate.
@@ -229,10 +215,7 @@ describe("geocoderMinIntervalMs", () => {
 
   it("paces any provider pointed at the public Nominatim host (matches rowCap)", () => {
     // A non-Nominatim provider aimed at the public host must still be paced.
-    assert.equal(
-      geocoderMinIntervalMs(PUBLIC_FORWARD),
-      NOMINATIM_MIN_INTERVAL_MS
-    );
+    assert.equal(geocoderMinIntervalMs(PUBLIC_FORWARD), NOMINATIM_MIN_INTERVAL_MS);
     assert.equal(rowCap(PUBLIC_FORWARD), PUBLIC_GEOCODE_ROW_CAP);
   });
 });
@@ -240,19 +223,14 @@ describe("geocoderMinIntervalMs", () => {
 describe("geocoderNeedsApiKey", () => {
   it("requires a key for the keyed providers", () => {
     for (const providerId of ["arcgis", "mapbox", "google"] as const) {
-      assert.equal(
-        geocoderNeedsApiKey(resolveGeocoderConfig({ providerId, apiKeys: {} })),
-        true
-      );
+      assert.equal(geocoderNeedsApiKey(resolveGeocoderConfig({ providerId, apiKeys: {} })), true);
     }
   });
 
   it("requires a key for hosted Pelias but not a self-hosted endpoint", () => {
     assert.equal(
-      geocoderNeedsApiKey(
-        resolveGeocoderConfig({ providerId: "pelias", apiKeys: {} })
-      ),
-      true
+      geocoderNeedsApiKey(resolveGeocoderConfig({ providerId: "pelias", apiKeys: {} })),
+      true,
     );
     assert.equal(
       geocoderNeedsApiKey(
@@ -260,18 +238,16 @@ describe("geocoderNeedsApiKey", () => {
           providerId: "pelias",
           apiKeys: {},
           forwardEndpoint: "https://pelias.internal.example.org/v1/search",
-        })
+        }),
       ),
-      false
+      false,
     );
   });
 
   it("never requires a key for Nominatim", () => {
     assert.equal(
-      geocoderNeedsApiKey(
-        resolveGeocoderConfig({ providerId: "nominatim", apiKeys: {} })
-      ),
-      false
+      geocoderNeedsApiKey(resolveGeocoderConfig({ providerId: "nominatim", apiKeys: {} })),
+      false,
     );
   });
 });
@@ -314,10 +290,7 @@ describe("resolveGeocoderConfig", () => {
     });
     assert.equal(config.providerId, "mapbox");
     assert.equal(config.apiKey, "pk.test");
-    assert.equal(
-      config.forwardEndpoint,
-      "https://api.mapbox.com/geocoding/v5/mapbox.places"
-    );
+    assert.equal(config.forwardEndpoint, "https://api.mapbox.com/geocoding/v5/mapbox.places");
   });
 
   it("lets a custom endpoint override the default", () => {
@@ -336,10 +309,7 @@ describe("resolveGeocoderConfig", () => {
   });
 });
 
-function configFor(
-  providerId: GeocoderConfig["providerId"],
-  apiKey?: string
-): GeocoderConfig {
+function configFor(providerId: GeocoderConfig["providerId"], apiKey?: string): GeocoderConfig {
   const provider = getGeocodingProvider(providerId);
   return {
     providerId,
@@ -354,9 +324,7 @@ describe("ArcGIS provider", () => {
   const config = configFor("arcgis", "tok");
 
   it("builds a SingleLine forward URL with a token", () => {
-    const url = new URL(
-      provider.buildForwardUrl(config, "Paris", { limit: 2 })
-    );
+    const url = new URL(provider.buildForwardUrl(config, "Paris", { limit: 2 }));
     assert.equal(url.searchParams.get("SingleLine"), "Paris");
     assert.equal(url.searchParams.get("f"), "json");
     assert.equal(url.searchParams.get("maxLocations"), "2");
@@ -376,13 +344,8 @@ describe("ArcGIS provider", () => {
     });
     assert.equal(matches.length, 1);
     assert.deepEqual(
-      [
-        matches[0].lon,
-        matches[0].lat,
-        matches[0].displayName,
-        matches[0].score,
-      ],
-      [2.35, 48.85, "Paris, France", 99]
+      [matches[0].lon, matches[0].lat, matches[0].displayName, matches[0].score],
+      [2.35, 48.85, "Paris, France", 99],
     );
   });
 
@@ -394,7 +357,7 @@ describe("ArcGIS provider", () => {
       {
         displayName: "1 Infinite Loop",
         parts: { LongLabel: "1 Infinite Loop", Score: "100" },
-      }
+      },
     );
     assert.equal(provider.parseReverse({}), null);
   });
@@ -405,9 +368,7 @@ describe("Mapbox provider", () => {
   const config = configFor("mapbox", "pk.tok");
 
   it("builds a path-style forward URL with the access token", () => {
-    const url = new URL(
-      provider.buildForwardUrl(config, "San Francisco, CA", { limit: 1 })
-    );
+    const url = new URL(provider.buildForwardUrl(config, "San Francisco, CA", { limit: 1 }));
     assert.ok(url.pathname.endsWith("/San%20Francisco%2C%20CA.json"));
     assert.equal(url.searchParams.get("access_token"), "pk.tok");
     assert.equal(url.searchParams.get("limit"), "1");
@@ -424,13 +385,8 @@ describe("Mapbox provider", () => {
       ],
     });
     assert.deepEqual(
-      [
-        matches[0].lon,
-        matches[0].lat,
-        matches[0].displayName,
-        matches[0].score,
-      ],
-      [-122.42, 37.77, "San Francisco", 0.9]
+      [matches[0].lon, matches[0].lat, matches[0].displayName, matches[0].score],
+      [-122.42, 37.77, "San Francisco", 0.9],
     );
   });
 
@@ -467,19 +423,14 @@ describe("Google provider", () => {
       ],
     });
     assert.deepEqual(
-      [
-        matches[0].lon,
-        matches[0].lat,
-        matches[0].displayName,
-        matches[0].score,
-      ],
-      [13.4, 52.52, "Berlin, Germany", null]
+      [matches[0].lon, matches[0].lat, matches[0].displayName, matches[0].score],
+      [13.4, 52.52, "Berlin, Germany", null],
     );
     assert.deepEqual(
       provider.parseReverse({
         results: [{ formatted_address: "Berlin, Germany" }],
       }),
-      { displayName: "Berlin, Germany", parts: {} }
+      { displayName: "Berlin, Germany", parts: {} },
     );
   });
 
@@ -490,12 +441,9 @@ describe("Google provider", () => {
           status: "REQUEST_DENIED",
           error_message: "The provided API key is invalid.",
         }),
-      /REQUEST_DENIED/
+      /REQUEST_DENIED/,
     );
-    assert.deepEqual(
-      provider.parseForward({ status: "ZERO_RESULTS", results: [] }),
-      []
-    );
+    assert.deepEqual(provider.parseForward({ status: "ZERO_RESULTS", results: [] }), []);
   });
 });
 
@@ -539,13 +487,8 @@ describe("Pelias provider", () => {
       ],
     });
     assert.deepEqual(
-      [
-        matches[0].lon,
-        matches[0].lat,
-        matches[0].displayName,
-        matches[0].score,
-      ],
-      [10.74, 59.91, "Oslo, Norway", 0.95]
+      [matches[0].lon, matches[0].lat, matches[0].displayName, matches[0].score],
+      [10.74, 59.91, "Oslo, Norway", 0.95],
     );
   });
 });
@@ -554,7 +497,7 @@ describe("geocodeMatchToFeature", () => {
   it("builds a [lon, lat] point carrying the original row", () => {
     const feature = geocodeMatchToFeature(
       { lat: 48.85, lon: 2.35, displayName: "Paris", score: 0.9 },
-      { id: "1" }
+      { id: "1" },
     );
     assert.ok(feature);
     assert.deepEqual(feature.geometry.coordinates, [2.35, 48.85]);
@@ -564,16 +507,13 @@ describe("geocodeMatchToFeature", () => {
   });
 
   it("returns null for non-finite coordinates", () => {
-    assert.equal(
-      geocodeMatchToFeature({ lat: NaN, lon: 0, displayName: "", score: null }),
-      null
-    );
+    assert.equal(geocodeMatchToFeature({ lat: NaN, lon: 0, displayName: "", score: null }), null);
   });
 
   it("stamps provider and matched status only when extra.providerId is passed", () => {
     const withoutExtra = geocodeMatchToFeature(
       { lat: 48.85, lon: 2.35, displayName: "Paris", score: 0.9 },
-      { id: "1" }
+      { id: "1" },
     );
     assert.ok(withoutExtra);
     assert.equal(withoutExtra.properties?.geocode_provider, undefined);
@@ -582,7 +522,7 @@ describe("geocodeMatchToFeature", () => {
     const withExtra = geocodeMatchToFeature(
       { lat: 48.85, lon: 2.35, displayName: "Paris", score: 0.9 },
       { id: "1" },
-      { providerId: "nominatim" }
+      { providerId: "nominatim" },
     );
     assert.ok(withExtra);
     assert.equal(withExtra.properties?.geocode_provider, "nominatim");
@@ -592,10 +532,7 @@ describe("geocodeMatchToFeature", () => {
 
 describe("unmatchedGeocodeFeature", () => {
   it("builds a null-geometry feature flagged unmatched, keeping the original row", () => {
-    const feature = unmatchedGeocodeFeature(
-      { id: "2", address: "nowhere" },
-      "nominatim"
-    );
+    const feature = unmatchedGeocodeFeature({ id: "2", address: "nowhere" }, "nominatim");
     assert.equal(feature.geometry, null);
     assert.equal(feature.properties?.id, "2");
     assert.equal(feature.properties?.address, "nowhere");
@@ -604,10 +541,7 @@ describe("unmatchedGeocodeFeature", () => {
   });
 
   it("de-duplicates against an existing geocode_status column instead of clobbering it", () => {
-    const feature = unmatchedGeocodeFeature(
-      { geocode_status: "original value" },
-      "mapbox"
-    );
+    const feature = unmatchedGeocodeFeature({ geocode_status: "original value" }, "mapbox");
     assert.equal(feature.properties?.geocode_status, "original value");
     assert.equal(feature.properties?.geocode_status_2, "unmatched");
   });
@@ -625,14 +559,9 @@ describe("setGeocodingFetch", () => {
     const fake: typeof globalThis.fetch = (input) => {
       seen.push(String(input));
       return Promise.resolve(
-        new Response(
-          JSON.stringify([
-            { lat: "48.85", lon: "2.35", display_name: "Paris" },
-          ]),
-          {
-            status: 200,
-          }
-        )
+        new Response(JSON.stringify([{ lat: "48.85", lon: "2.35", display_name: "Paris" }]), {
+          status: 200,
+        }),
       );
     };
     setGeocodingFetch(fake);
@@ -652,12 +581,9 @@ describe("setGeocodingFetch", () => {
     const fake: typeof globalThis.fetch = (input) => {
       seen.push(String(input));
       return Promise.resolve(
-        new Response(
-          JSON.stringify({ display_name: "Paris, France", address: {} }),
-          {
-            status: 200,
-          }
-        )
+        new Response(JSON.stringify({ display_name: "Paris, France", address: {} }), {
+          status: 200,
+        }),
       );
     };
     setGeocodingFetch(fake);
@@ -672,14 +598,9 @@ describe("setGeocodingFetch", () => {
   });
 
   it("propagates a non-ok response from the injected fetch as an error", async () => {
-    setGeocodingFetch(() =>
-      Promise.resolve(new Response("nope", { status: 429 }))
-    );
+    setGeocodingFetch(() => Promise.resolve(new Response("nope", { status: 429 })));
     try {
-      await assert.rejects(
-        () => geocodeForward("Paris", { config: NOMINATIM }),
-        /HTTP 429/
-      );
+      await assert.rejects(() => geocodeForward("Paris", { config: NOMINATIM }), /HTTP 429/);
     } finally {
       setGeocodingFetch(null);
     }
@@ -688,33 +609,17 @@ describe("setGeocodingFetch", () => {
   it("treats an HTTP 204 or empty body as no results rather than a parse error", async () => {
     // CartoCiudad answers an unmatched query this way; `response.json()` on an
     // empty body would throw and surface as "Search failed" instead of no match.
-    setGeocodingFetch(() =>
-      Promise.resolve(new Response(null, { status: 204 }))
-    );
+    setGeocodingFetch(() => Promise.resolve(new Response(null, { status: 204 })));
     try {
-      assert.deepEqual(
-        await geocodeForward("zzzqqq", { config: NOMINATIM }),
-        []
-      );
-      assert.equal(
-        await geocodeReverse(2.35, 48.85, { config: NOMINATIM }),
-        null
-      );
+      assert.deepEqual(await geocodeForward("zzzqqq", { config: NOMINATIM }), []);
+      assert.equal(await geocodeReverse(2.35, 48.85, { config: NOMINATIM }), null);
     } finally {
       setGeocodingFetch(null);
     }
-    setGeocodingFetch(() =>
-      Promise.resolve(new Response("   ", { status: 200 }))
-    );
+    setGeocodingFetch(() => Promise.resolve(new Response("   ", { status: 200 })));
     try {
-      assert.deepEqual(
-        await geocodeForward("zzzqqq", { config: NOMINATIM }),
-        []
-      );
-      assert.equal(
-        await geocodeReverse(2.35, 48.85, { config: NOMINATIM }),
-        null
-      );
+      assert.deepEqual(await geocodeForward("zzzqqq", { config: NOMINATIM }), []);
+      assert.equal(await geocodeReverse(2.35, 48.85, { config: NOMINATIM }), null);
     } finally {
       setGeocodingFetch(null);
     }
@@ -727,10 +632,7 @@ describe("setGeocodingFetch", () => {
     setGeocodingFetch((input) => {
       seen.push(String(input));
       return Promise.resolve(
-        new Response(
-          JSON.stringify({ display_name: "Somewhere", address: {} }),
-          { status: 200 }
-        )
+        new Response(JSON.stringify({ display_name: "Somewhere", address: {} }), { status: 200 }),
       );
     });
     try {
@@ -763,9 +665,7 @@ describe("CartoCiudad provider", () => {
 
   it("builds a forward URL with q param", () => {
     const config = configFor("cartociudad");
-    const url = new URL(
-      provider.buildForwardUrl(config, "Calle Mayor 1, Madrid", {})
-    );
+    const url = new URL(provider.buildForwardUrl(config, "Calle Mayor 1, Madrid", {}));
     assert.equal(url.searchParams.get("q"), "Calle Mayor 1, Madrid");
     assert.ok(url.hostname.includes("cartociudad"));
     assert.ok(url.pathname.includes("find"));
@@ -801,46 +701,22 @@ describe("CartoCiudad provider", () => {
 
   it("returns empty array when lat/lng are missing, null, or blank", () => {
     assert.deepEqual(provider.parseForward({ address: "No coords" }), []);
-    assert.deepEqual(
-      provider.parseForward({ lat: null, lng: null, address: "Null coords" }),
-      []
-    );
-    assert.deepEqual(
-      provider.parseForward({ lat: "", lng: "", address: "Empty coords" }),
-      []
-    );
+    assert.deepEqual(provider.parseForward({ lat: null, lng: null, address: "Null coords" }), []);
+    assert.deepEqual(provider.parseForward({ lat: "", lng: "", address: "Empty coords" }), []);
   });
 
   it("returns empty array for non-finite or out-of-range forward coordinates", () => {
-    assert.deepEqual(
-      provider.parseForward({ lat: NaN, lng: -3.7, address: "NaN lat" }),
-      []
-    );
-    assert.deepEqual(
-      provider.parseForward({ lat: 40.4, lng: Infinity, address: "Inf lng" }),
-      []
-    );
-    assert.deepEqual(
-      provider.parseForward({ lat: "NaN", lng: "invalid", address: "Junk" }),
-      []
-    );
-    assert.deepEqual(
-      provider.parseForward({ lat: 95, lng: -3.7, address: "Lat too high" }),
-      []
-    );
-    assert.deepEqual(
-      provider.parseForward({ lat: 40.4, lng: 200, address: "Lng too high" }),
-      []
-    );
+    assert.deepEqual(provider.parseForward({ lat: NaN, lng: -3.7, address: "NaN lat" }), []);
+    assert.deepEqual(provider.parseForward({ lat: 40.4, lng: Infinity, address: "Inf lng" }), []);
+    assert.deepEqual(provider.parseForward({ lat: "NaN", lng: "invalid", address: "Junk" }), []);
+    assert.deepEqual(provider.parseForward({ lat: 95, lng: -3.7, address: "Lat too high" }), []);
+    assert.deepEqual(provider.parseForward({ lat: 40.4, lng: 200, address: "Lng too high" }), []);
   });
 
   it("returns empty array when the response is an array rather than an object", () => {
     // `find` answers with one object even for an ambiguous query; an array is a
     // shape we do not understand, not a candidate list to pick the first of.
-    assert.deepEqual(
-      provider.parseForward([{ lat: 40.4, lng: -3.7, address: "MAYOR" }]),
-      []
-    );
+    assert.deepEqual(provider.parseForward([{ lat: 40.4, lng: -3.7, address: "MAYOR" }]), []);
   });
 
   it("omits a blank portal number instead of appending a trailing space", () => {
@@ -870,9 +746,7 @@ describe("CartoCiudad provider", () => {
       type: "portal",
     });
     assert.equal(matches.length, 1);
-    assert.ok(
-      matches[0].displayName.includes("05296 Espinosa de los Caballeros")
-    );
+    assert.ok(matches[0].displayName.includes("05296 Espinosa de los Caballeros"));
   });
 
   it("prefers poblacion over muni when both are present", () => {
@@ -927,30 +801,16 @@ describe("CartoCiudad provider", () => {
 
   it("returns null for non-finite or out-of-range reverse coordinates", () => {
     assert.equal(provider.parseReverse({ address: "No coords" }), null);
-    assert.equal(
-      provider.parseReverse({ lat: null, lng: null, address: "Null" }),
-      null
-    );
-    assert.equal(
-      provider.parseReverse({ lat: "NaN", lng: "invalid", address: "Junk" }),
-      null
-    );
-    assert.equal(
-      provider.parseReverse({ lat: 95, lng: -3.7, address: "Lat too high" }),
-      null
-    );
-    assert.equal(
-      provider.parseReverse({ lat: 40.4, lng: -200, address: "Lng too low" }),
-      null
-    );
+    assert.equal(provider.parseReverse({ lat: null, lng: null, address: "Null" }), null);
+    assert.equal(provider.parseReverse({ lat: "NaN", lng: "invalid", address: "Junk" }), null);
+    assert.equal(provider.parseReverse({ lat: 95, lng: -3.7, address: "Lat too high" }), null);
+    assert.equal(provider.parseReverse({ lat: 40.4, lng: -200, address: "Lng too low" }), null);
   });
 
   it("does not require an API key", () => {
     assert.equal(
-      geocoderNeedsApiKey(
-        resolveGeocoderConfig({ providerId: "cartociudad", apiKeys: {} })
-      ),
-      false
+      geocoderNeedsApiKey(resolveGeocoderConfig({ providerId: "cartociudad", apiKeys: {} })),
+      false,
     );
   });
 
@@ -984,25 +844,19 @@ describe("Mapricot", () => {
     const urls: URL[] = [];
     setGeocodingFetch((input, init) => {
       urls.push(new URL(String(input)));
-      assert.equal(
-        new Headers(init?.headers).get("Authorization"),
-        "Bearer mapricot_pk_example"
-      );
+      assert.equal(new Headers(init?.headers).get("Authorization"), "Bearer mapricot_pk_example");
       assert.equal(init?.redirect, "error");
       return Promise.resolve(Response.json(data));
     });
     try {
-      assert.deepEqual(
-        await geocodeForward("Portland & vicinity", { config, limit: 3 }),
-        [
-          {
-            lat: 45.52,
-            lon: -122.67,
-            displayName: data.results[0].label,
-            score: null,
-          },
-        ]
-      );
+      assert.deepEqual(await geocodeForward("Portland & vicinity", { config, limit: 3 }), [
+        {
+          lat: 45.52,
+          lon: -122.67,
+          displayName: data.results[0].label,
+          score: null,
+        },
+      ]);
       assert.deepEqual(await geocodeReverse(-122.67, 45.52, { config }), {
         displayName: data.results[0].label,
         parts: { locality: "Portland", countryCode: "US" },
@@ -1026,19 +880,19 @@ describe("Mapricot", () => {
         geocodeForward("Portland", {
           config: { ...config, apiKey: undefined },
         }),
-        /requires an API key/
+        /requires an API key/,
       );
       await assert.rejects(
         geocodeForward("Portland", {
           config: { ...config, apiKey: "mapricot_sk_example" },
         }),
-        /browser key/
+        /browser key/,
       );
       await assert.rejects(
         geocodeForward("Portland", {
           config: { ...config, forwardEndpoint: "https://evil.example/search" },
         }),
-        /official HTTPS/
+        /official HTTPS/,
       );
       await assert.rejects(
         geocodeReverse(0, 0, {
@@ -1047,7 +901,7 @@ describe("Mapricot", () => {
             reverseEndpoint: "https://api.mapricot.com.example.org/reverse",
           },
         }),
-        /official HTTPS/
+        /official HTTPS/,
       );
     } finally {
       setGeocodingFetch(null);
@@ -1056,24 +910,18 @@ describe("Mapricot", () => {
 
   it("uses a server key only with native transport", async () => {
     setGeocodingFetch((_input, init) => {
-      assert.equal(
-        new Headers(init?.headers).get("Authorization"),
-        "Bearer mapricot_sk_example"
-      );
+      assert.equal(new Headers(init?.headers).get("Authorization"), "Bearer mapricot_sk_example");
       return Promise.resolve(Response.json(data));
     }, true);
     try {
-      await assert.rejects(
-        geocodeForward("Portland", { config }),
-        /server key/
-      );
+      await assert.rejects(geocodeForward("Portland", { config }), /server key/);
       assert.equal(
         (
           await geocodeForward("Portland", {
             config: { ...config, apiKey: "mapricot_sk_example" },
           })
         ).length,
-        1
+        1,
       );
     } finally {
       setGeocodingFetch(null);
@@ -1084,13 +932,9 @@ describe("Mapricot", () => {
     const provider = getGeocodingProvider("mapricot");
     assert.deepEqual(
       provider.parseForward({
-        results: [
-          null,
-          { lat: null, lon: 0 },
-          { lat: 99, lon: 0, label: "Bad" },
-        ],
+        results: [null, { lat: null, lon: 0 }, { lat: 99, lon: 0, label: "Bad" }],
       }),
-      []
+      [],
     );
     assert.equal(provider.parseReverse({ results: [] }), null);
   });
