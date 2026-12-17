@@ -119,6 +119,12 @@ def _walk_coordinates(coords: Any, stats: dict[str, Any]) -> None:
         if _is_finite_number(x) and _is_finite_number(y):
             if abs(x) > 180 or abs(y) > 90:
                 stats["out_of_wgs84"] = True
+            # Nested arrays in trailing slots are reported as invalid geometries
+            # by _has_valid_coordinate_structure, so only scalars are checked here.
+            if any(
+                not isinstance(value, list) and not _is_finite_number(value) for value in coords[2:]
+            ):
+                stats["invalid_coords"] += 1
         else:
             stats["invalid_coords"] += 1
         return
