@@ -739,12 +739,7 @@ function arcgisCandidatePosition(
  */
 function arcgisCandidateExtent(extent: unknown, wkid: number | null): GeocodeBbox | null {
   if (!extent || typeof extent !== "object") return null;
-  const e = extent as {
-    xmin?: unknown;
-    ymin?: unknown;
-    xmax?: unknown;
-    ymax?: unknown;
-  };
+  const e = extent as { xmin?: unknown; ymin?: unknown; xmax?: unknown; ymax?: unknown };
   // Checked before `Number()`, which reads a null extent as a box at 0, 0.
   if (![e.xmin, e.ymin, e.xmax, e.ymax].every(isCoordinateValue)) return null;
   try {
@@ -1973,13 +1968,7 @@ export async function runGeocodeBatch<R, T>(
           lastStartedAt = now();
           return send(request);
         },
-        {
-          signal,
-          minDelayMs: intervalMs,
-          onRetry: options.onRetry,
-          sleep,
-          random: options.random,
-        },
+        { signal, minDelayMs: intervalMs, onRetry: options.onRetry, sleep, random: options.random },
       );
       options.onResult(request, result);
     } catch (error) {
@@ -2245,11 +2234,7 @@ export function parseArcGISSuggestions(data: unknown): GeocodeSuggestion[] {
  */
 export async function geocodeSuggest(
   text: string,
-  options: {
-    signal?: AbortSignal;
-    config?: GeocoderConfig;
-    limit?: number;
-  } = {},
+  options: { signal?: AbortSignal; config?: GeocoderConfig; limit?: number } = {},
 ): Promise<GeocodeSuggestion[]> {
   const config = options.config ?? getGeocoderConfig();
   if (!geocoderSupportsSuggest(config)) {

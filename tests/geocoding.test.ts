@@ -334,11 +334,7 @@ describe("ArcGIS provider", () => {
   it("parses candidates into matches", () => {
     const matches = provider.parseForward({
       candidates: [
-        {
-          address: "Paris, France",
-          location: { x: 2.35, y: 48.85 },
-          score: 99,
-        },
+        { address: "Paris, France", location: { x: 2.35, y: 48.85 }, score: 99 },
         { address: "bad", location: { x: "nan", y: 1 } },
       ],
     });
@@ -376,13 +372,7 @@ describe("Mapbox provider", () => {
 
   it("parses features using center coordinates and relevance", () => {
     const matches = provider.parseForward({
-      features: [
-        {
-          place_name: "San Francisco",
-          center: [-122.42, 37.77],
-          relevance: 0.9,
-        },
-      ],
+      features: [{ place_name: "San Francisco", center: [-122.42, 37.77], relevance: 0.9 }],
     });
     assert.deepEqual(
       [matches[0].lon, matches[0].lat, matches[0].displayName, matches[0].score],

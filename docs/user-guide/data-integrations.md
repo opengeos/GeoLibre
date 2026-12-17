@@ -139,16 +139,10 @@ Choose a backend in **Settings → Geocoding**. The provider selection, optional
 | **ArcGIS World Geocoder** | Yes | Esri token / API key. |
 | **ArcGIS GeocodeServer (organization)** | No | Your organization's own locators. See [Organization locators](#organization-locators). |
 | **Mapbox** | Yes | Mapbox access token (`pk.…`). |
-| **[Mapricot](https://mapricot.com/)** | Yes | Global forward and reverse geocoding; requires a user-supplied key. |
+| **[Mapricot](https://mapricot.com/)** | Yes | Capped server key (`mapricot_sk_…`) on desktop or origin-restricted browser key (`mapricot_pk_…`) on web. Uses official HTTPS endpoints and data from OpenStreetMap and Overture Maps. |
 | **Google** | Yes | Google Maps Geocoding API key. Google does not officially allow browser cross-origin requests to this API, so a same-origin proxy may be required. |
 
 GeoLibre normally stores geocoding keys in the desktop system keychain or in the web app's browser local storage. The same provider key can be used by projects on that device or in that browser. If local credential storage is unavailable and GeoLibre offers to keep credentials in a saved project file, choose **Strip credentials** to keep API keys out of the file.
-
-### Mapricot
-
-Create a geocoding-scoped key in your Mapricot account. In the native desktop app, use a dedicated server key (`mapricot_sk_…`) with a request cap; in hosted or self-hosted web builds, use a browser key (`mapricot_pk_…`) restricted to the exact deployment origin (scheme, host, and port). Never put a server key into a web build or share it in a project file. See [Mapricot API keys](https://mapricot.com/docs/api-keys/) for setup. Keys are sent only to the official HTTPS geocoding endpoints in an Authorization header; authenticated redirects are refused.
-
-Mapricot geocoding uses open data from multiple sources, including OpenStreetMap and Overture Maps. Before opening a project configured for Mapricot in an older GeoLibre version that does not support it, disable geocoding or select a provider supported by that version to avoid unintended requests to the default Nominatim service.
 
 ### Organization locators
 
@@ -175,7 +169,7 @@ Requests to the public Nominatim endpoint are paced to one per second and a sing
 
 The public CartoCiudad endpoint is paced to roughly five requests per second and is not row-capped. IGN publishes no rate limit, so this is a courtesy default rather than their policy: it keeps a large batch from bursting at a free public service without borrowing Nominatim's much stricter numbers.
 
-Self-hosted Nominatim and the keyed providers (Mapbox, ArcGIS, Google, hosted Pelias) are not paced or capped by GeoLibre; their own quotas apply.
+Self-hosted Nominatim and the keyed providers (Mapbox, Mapricot, ArcGIS, Google, hosted Pelias) are not paced or capped by GeoLibre; their own quotas apply.
 
 When a provider refuses a request during a batch (Geocode Addresses, or geocoding while adding delimited text) with HTTP 429 (too many requests) or 503 (unavailable), GeoLibre waits and sends that row again rather than recording it as a miss. It waits as long as the provider's `Retry-After` header asks, but never less than the usual pause between requests. Without one, it waits about 2, 4, 8 and then 16 seconds. The log says when it is waiting and for how long. If the provider still refuses after four retries, or asks for a wait longer than a minute, the batch stops instead of sending the rest of the rows into the same refusal. The rows matched so far are kept, and the log says how many were not sent. When adding delimited text, the rows not sent are added without a location, the same as rows with no match, and a notification says how many. In the web build a cross-origin provider has to expose `Retry-After` for the browser to read it; otherwise the fixed waits apply.
 
