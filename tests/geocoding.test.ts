@@ -870,13 +870,13 @@ describe("Mapricot", () => {
         geocodeForward("Portland", {
           config: { ...config, apiKey: undefined },
         }),
-        /requires an API key/,
+        { name: "GeocoderServiceError", code: 401, message: /requires an API key/ },
       );
       await assert.rejects(
-        geocodeForward("Portland", {
+        geocodeReverse(-122.67, 45.52, {
           config: { ...config, apiKey: "mapricot_sk_example" },
         }),
-        /browser key/,
+        { name: "GeocoderServiceError", code: 401, message: /browser key/ },
       );
       await assert.rejects(
         geocodeForward("Portland", {
@@ -904,7 +904,11 @@ describe("Mapricot", () => {
       return Promise.resolve(Response.json(data));
     }, true);
     try {
-      await assert.rejects(geocodeForward("Portland", { config }), /server key/);
+      await assert.rejects(geocodeForward("Portland", { config }), {
+        name: "GeocoderServiceError",
+        code: 401,
+        message: /server key/,
+      });
       assert.equal(
         (
           await geocodeForward("Portland", {

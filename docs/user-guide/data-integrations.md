@@ -139,7 +139,7 @@ Choose a backend in **Settings → Geocoding**. The provider selection, optional
 | **ArcGIS World Geocoder** | Yes | Esri token / API key. |
 | **ArcGIS GeocodeServer (organization)** | No | Your organization's own locators. See [Organization locators](#organization-locators). |
 | **Mapbox** | Yes | Mapbox access token (`pk.…`). |
-| **[Mapricot](https://mapricot.com/)** | Yes | Capped server key (`mapricot_sk_…`) on desktop or origin-restricted browser key (`mapricot_pk_…`) on web. Uses official HTTPS endpoints and data from OpenStreetMap and Overture Maps. |
+| **[Mapricot](https://mapricot.com/)** | Yes | Capped server key (`mapricot_sk_…`) on desktop or origin-restricted browser key (`mapricot_pk_…`) on web. |
 | **Google** | Yes | Google Maps Geocoding API key. Google does not officially allow browser cross-origin requests to this API, so a same-origin proxy may be required. |
 
 GeoLibre normally stores geocoding keys in the desktop system keychain or in the web app's browser local storage. The same provider key can be used by projects on that device or in that browser. If local credential storage is unavailable and GeoLibre offers to keep credentials in a saved project file, choose **Strip credentials** to keep API keys out of the file.

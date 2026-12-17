@@ -1472,12 +1472,13 @@ const mapricotProvider: GeocodingProvider = {
       throw new Error("Mapricot requires its official HTTPS geocoding endpoints.");
     }
     const key = config.apiKey?.trim();
-    if (!key) throw new Error("Mapricot requires an API key.");
+    if (!key) throw new GeocoderServiceError("Mapricot requires an API key.", 401);
     if (nativeGeocodingFetch ? !key.startsWith("mapricot_sk_") : !key.startsWith("mapricot_pk_")) {
-      throw new Error(
+      throw new GeocoderServiceError(
         nativeGeocodingFetch
           ? "Mapricot desktop geocoding requires a server key."
           : "Mapricot web geocoding requires an origin-restricted browser key.",
+        401,
       );
     }
     return { Authorization: `Bearer ${key}` };

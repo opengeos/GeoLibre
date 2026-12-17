@@ -15,6 +15,7 @@ import {
   type GeocodeMatch,
   type GeocodeSuggestion,
   type GeocoderConfig,
+  GeocoderServiceError,
   geocodeForward,
   geocodeSuggest,
   geocoderMinIntervalMs,
@@ -76,7 +77,11 @@ const MAX_RESULTS = 6;
  */
 const MIN_QUERY_LENGTH = 2;
 
-type SearchStatus = "idle" | "loading" | "error" | "empty";
+type SearchStatus = "idle" | "loading" | "error" | "auth-error" | "empty";
+
+function searchFailureStatus(error: unknown): "error" | "auth-error" {
+  return error instanceof GeocoderServiceError && error.isAuthError ? "auth-error" : "error";
+}
 
 /**
  * One selectable row of the dropdown. Place, coordinate, and H3 rows come from
@@ -224,10 +229,10 @@ export function LayerPanelPlaceSearch({
         if (controller.signal.aborted) return;
         setPlaceRows(rows);
         setStatus(rows.length ? "idle" : "empty");
-      } catch {
+      } catch (error) {
         if (controller.signal.aborted) return;
         setPlaceRows([]);
-        setStatus("error");
+        setStatus(searchFailureStatus(error));
       }
     },
     [geocodingPrefs],
@@ -483,9 +488,9 @@ export function LayerPanelPlaceSearch({
               setOpen(true);
             }
           },
-          () => {
+          (error: unknown) => {
             if (controller.signal.aborted) return;
-            setStatus("error");
+            setStatus(searchFailureStatus(error));
             setOpen(true);
           },
         );
@@ -708,9 +713,9 @@ export function LayerPanelPlaceSearch({
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 {t("layers.searchPlacesSearching")}
               </div>
-            ) : status === "error" ? (
+            ) : status === "error" || status === "auth-error" ? (
               <div className="px-3 py-2 text-xs text-destructive">
-                {t("layers.searchPlacesError")}
+                {status === "auth-error" ? t("geocode.authRequired") : t("layers.searchPlacesError")}
               </div>
             ) : status === "empty" ? (
               <div className="px-3 py-2 text-xs text-muted-foreground">
