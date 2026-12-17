@@ -444,6 +444,19 @@ describe("CesiumEngine camera publishing", () => {
     engine.destroy();
   });
 
+  it("still reports a story chapter's arrival when a placement cuts its flight short", () => {
+    const fakes = makeViewer();
+    const engine = new CesiumEngine(makeCesium(), fakes.viewer);
+    let arrived = 0;
+    engine.applyStoryChapterCamera({ center: [30, 10], zoom: 8 }, "flyTo", false, () => arrived++);
+    // Cesium's cancelFlight drops the flight's complete callback.
+    engine.applyView(VIEW);
+    assert.equal(arrived, 1);
+    (fakes.flights.at(-1) as { complete: () => void }).complete();
+    assert.equal(arrived, 1);
+    engine.destroy();
+  });
+
   it("suppresses the echo of its own applyView", () => {
     const fakes = makeViewer();
     const engine = new CesiumEngine(makeCesium(), fakes.viewer);

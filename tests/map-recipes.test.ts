@@ -90,6 +90,30 @@ describe("map-recipes", () => {
     assert.equal(pitch, 0);
   });
 
+  it("publishes a placement whose readback is only close to the recipe pitch", () => {
+    let pitch = 0;
+    let published: MapViewState | undefined;
+    applyMapRecipe("alpine-relief", {
+      supportsTerrain: false,
+      setBasemapStyleUrl: () => {},
+      updateMapPreferences: () => {},
+      setThemeMode: () => {},
+      setThemeScheme: () => {},
+      engine: {
+        readView: () => ({ center: [113, 23], zoom: 7, bearing: 30, pitch }),
+        // The Cesium globe reads a placed pitch back through its camera.
+        applyView: (view) => {
+          pitch = view.pitch - 1e-6;
+        },
+        setTerrainExaggeration: () => {},
+      },
+      publishView: (view) => {
+        published = view;
+      },
+    });
+    assert.equal(published?.pitch, 45);
+  });
+
   it("does not publish a camera the engine declined to place", () => {
     let published = false;
     applyMapRecipe("alpine-relief", {

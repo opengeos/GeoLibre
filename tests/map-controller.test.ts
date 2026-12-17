@@ -3075,6 +3075,8 @@ describe("MapController terrain auto-enable", () => {
       // A map recipe swaps the basemap and turns terrain off in the same commit:
       // the new style is still loading when the terrain effect runs.
       internal.styleReady = false;
+      // An enable deferred to the style load must not outlive the removal.
+      (internal as unknown as { terrainEnablePending: boolean }).terrainEnablePending = true;
       // The hide path, minus its window event: removing the control.
       assert.doesNotThrow(() => internal.removeTerrainControl());
 
