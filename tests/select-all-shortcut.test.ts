@@ -17,8 +17,11 @@ function cancelled(html: string, init: KeyboardEventInit = {}): boolean {
     cancelable: true,
     ...init,
   });
-  host.firstElementChild!.dispatchEvent(event);
-  host.remove();
+  try {
+    host.firstElementChild!.dispatchEvent(event);
+  } finally {
+    host.remove();
+  }
   return event.defaultPrevented;
 }
 
@@ -26,8 +29,9 @@ function cancelled(html: string, init: KeyboardEventInit = {}): boolean {
 function withPlatform(value: string, fn: () => void): void {
   const platform = Object.getOwnPropertyDescriptor(navigator, "platform");
   Object.defineProperty(navigator, "platform", { value, configurable: true });
-  const { unmount } = renderHook(() => useGlobalShortcuts({ commands: [] }));
+  let unmount = () => {};
   try {
+    unmount = renderHook(() => useGlobalShortcuts({ commands: [] })).unmount;
     fn();
   } finally {
     unmount();
