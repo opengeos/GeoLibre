@@ -136,6 +136,7 @@
   },
   "allowScripts": {
     "@google/genai": true,
+    "browser-tabs-lock": false,
     "core-js": true,
     "esbuild": true,
     "protobufjs": true,
