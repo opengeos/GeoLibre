@@ -312,6 +312,14 @@ export function claimGpsRecordingOwnership(
 ): boolean {
   if (!storage) return false;
   try {
+    const existing = parseOwnerClaim(storage.getItem(GPS_TRACK_OWNER_KEY));
+    if (
+      existing &&
+      existing.tabId !== tabId &&
+      now - existing.claimedAt <= GPS_OWNER_LEASE_TTL_MS
+    ) {
+      return false;
+    }
     storage.setItem(GPS_TRACK_OWNER_KEY, JSON.stringify({ tabId, claimedAt: now }));
     const confirmed = parseOwnerClaim(storage.getItem(GPS_TRACK_OWNER_KEY));
     return confirmed?.tabId === tabId;
@@ -362,7 +370,13 @@ export function readOtherGpsRecordingOwner(
  * broadcast active/inactive transitions so sibling tabs stay synchronized.
  */
 export function announceLiveGpsRecording(tabId: string = DOCUMENT_GPS_TAB_ID): () => void {
-  claimGpsRecordingOwnership(defaultOwnerStorage(), tabId);
+  const refreshLease = (): boolean => {
+    const storage = defaultOwnerStorage();
+    if (!storage) return true;
+    if (claimGpsRecordingOwnership(storage, tabId)) return true;
+    return readOtherGpsRecordingOwner(storage, tabId) === null;
+  };
+  let ownsLease = refreshLease();
   let channel: BroadcastChannel | null = null;
   if (typeof BroadcastChannel !== "undefined") {
     try {
@@ -382,14 +396,20 @@ export function announceLiveGpsRecording(tabId: string = DOCUMENT_GPS_TAB_ID): (
   if (channel) {
     channel.onmessage = (event: MessageEvent<{ type?: string } | null>) => {
       if (event.data?.type === "ping") {
-        claimGpsRecordingOwnership(defaultOwnerStorage(), tabId);
-        post("active");
+        ownsLease = refreshLease();
+        if (ownsLease) post("active");
       }
     };
   }
   const refreshTimer = setInterval(() => {
-    claimGpsRecordingOwnership(defaultOwnerStorage(), tabId);
-    post("active");
+    const stillOwns = refreshLease();
+    if (stillOwns) {
+      ownsLease = true;
+      post("active");
+    } else if (ownsLease) {
+      ownsLease = false;
+      post("inactive");
+    }
   }, GPS_OWNER_REFRESH_MS);
   const onPageHide = () => {
     releaseGpsRecordingOwnership(defaultOwnerStorage(), tabId);
@@ -398,7 +418,7 @@ export function announceLiveGpsRecording(tabId: string = DOCUMENT_GPS_TAB_ID): (
   if (typeof window !== "undefined") {
     window.addEventListener("pagehide", onPageHide);
   }
-  post("active");
+  if (ownsLease) post("active");
   return () => {
     clearInterval(refreshTimer);
     if (typeof window !== "undefined") {

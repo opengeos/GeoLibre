@@ -12,8 +12,10 @@ import {
 } from "../apps/geolibre-desktop/src/lib/gps-wake-lock";
 import {
   announceLiveGpsRecording,
+  claimGpsRecordingOwnership,
   clearPendingGpsTrackRecovery,
   exportGpsTrackFile,
+  GPS_OWNER_LEASE_TTL_MS,
   GPS_TRACK_OWNER_KEY,
   onGpsTrackRecoveryRequest,
   requestGpsTrackRecovery,
@@ -1039,5 +1041,190 @@ describe("GpsTrackingDialog persistence and recovery integration", () => {
     assert.ok(persisted);
     assert.equal(persisted.receiverLabel, "Bad Elf Flex");
     assert.deepEqual(persisted.settings, { minDistanceM: 8, minTimeS: 3, maxAccuracyM: 15 });
+  });
+
+  it("retries startup recovery automatically after a stale foreign owner lease expires", async () => {
+    saveGpsTrackCheckpoint([[makeFix(0), makeFix(1)]], window.localStorage, {
+      recordingState: "recording",
+      source: "device",
+    });
+    // Simulate a crashed tab whose lease expires in ~80 ms.
+    claimGpsRecordingOwnership(
+      window.localStorage,
+      "crashed-tab",
+      Date.now() - (GPS_OWNER_LEASE_TTL_MS - 80),
+    );
+
+    render(createElement(RecoveryHarness, { enabled: true }));
+    // Initially suppressed while the foreign lease is still fresh.
+    assert.equal(screen.queryByText(i18n.t("gps.recoveryTitle")) === null, true);
+
+    // Once the lease expires, startup recovery retries and opens automatically.
+    await waitFor(() => assert.ok(screen.getByText(i18n.t("gps.recoveryTitle"))));
+  });
+
+  it("does not add duplicate layers when retrying Save as layer after a storage removal failure", async () => {
+    useAppStore.getState().newProject();
+    saveGpsTrackCheckpoint([[makeFix(0), makeFix(1)]], window.localStorage, {
+      recordingState: "paused",
+      source: "device",
+    });
+
+    render(createElement(RecoveryHarness, { enabled: true }));
+    await waitFor(() => assert.ok(screen.getByText(i18n.t("gps.recoveryTitle"))));
+
+    const backing = window.localStorage;
+    const ownDesc = Object.getOwnPropertyDescriptor(window, "localStorage");
+    Object.defineProperty(window, "localStorage", {
+      configurable: true,
+      value: {
+        getItem: (key: string) => backing.getItem(key),
+        setItem: (key: string, value: string) => backing.setItem(key, value),
+        removeItem: () => {
+          throw new Error("storage locked");
+        },
+        clear: () => backing.clear(),
+        key: (index: number) => backing.key(index),
+        get length() {
+          return backing.length;
+        },
+      },
+    });
+    try {
+      act(() => {
+        fireEvent.click(screen.getByRole("button", { name: i18n.t("gps.saveTrack") }));
+      });
+      await waitFor(() => assert.ok(screen.getByText(i18n.t("gps.recoveryStorageUpdateFailed"))));
+      assert.equal(
+        useAppStore.getState().layers.filter((l) => l.metadata[GPS_TRACK_FLAG]).length,
+        1,
+      );
+    } finally {
+      if (ownDesc) {
+        Object.defineProperty(window, "localStorage", ownDesc);
+      } else {
+        delete (window as unknown as { localStorage?: Storage }).localStorage;
+      }
+    }
+
+    // Retrying Save as layer reconciles storage without creating a second layer.
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: i18n.t("gps.saveTrack") }));
+    });
+    await waitFor(() =>
+      assert.equal(screen.queryByText(i18n.t("gps.recoveryTitle")) === null, true),
+    );
+    assert.equal(useAppStore.getState().layers.filter((l) => l.metadata[GPS_TRACK_FLAG]).length, 1);
+    assert.equal(loadGpsTrackCheckpointRecord(), null);
+  });
+
+  it("invalidates a pending Record probe if the user switches from device GPS to disconnected NMEA", async () => {
+    const device = installDevice();
+    // Seed a foreign lease that is fresh when Record is clicked (so the 350 ms probe starts)
+    // and expires before the probe resolves.
+    claimGpsRecordingOwnership(
+      window.localStorage,
+      "stale-tab",
+      Date.now() - (GPS_OWNER_LEASE_TTL_MS - 200),
+    );
+
+    render(
+      createElement(GpsTrackingDialog, {
+        open: true,
+        onOpenChange: () => {},
+        mapControllerRef,
+      }),
+    );
+
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: i18n.t("gps.record") }));
+    });
+    const sourceSelect = screen.getByLabelText(i18n.t("gps.source")) as HTMLSelectElement;
+    act(() => {
+      fireEvent.change(sourceSelect, { target: { value: "nmea" } });
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 420));
+    assert.equal(device.watches(), 0);
+    assert.equal(screen.queryByRole("button", { name: i18n.t("gps.pause") }) === null, true);
+  });
+
+  it("blocks Record and adoption when a fresh foreign lease exists even without BroadcastChannel", async () => {
+    const device = installDevice();
+    saveGpsTrackCheckpoint([[makeFix(0), makeFix(1)]], window.localStorage, {
+      recordingState: "recording",
+      source: "device",
+    });
+    claimGpsRecordingOwnership(window.localStorage, "foreign-no-bc-tab", Date.now());
+
+    render(
+      createElement(GpsTrackingDialog, {
+        open: true,
+        onOpenChange: () => {},
+        mapControllerRef,
+      }),
+    );
+
+    await waitFor(() => assert.ok(screen.getByText(i18n.t("gps.otherTabRecording"))));
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: i18n.t("gps.record") }));
+    });
+    await new Promise((resolve) => setTimeout(resolve, 420));
+    assert.equal(device.watches(), 0);
+    assert.equal(screen.queryByRole("button", { name: i18n.t("gps.resume") }) === null, true);
+    assert.ok(screen.getByText(i18n.t("gps.otherTabRecording")));
+  });
+
+  it("surfaces storage removal failure on in-dialog discard and keeps the track in memory", async () => {
+    const device = installDevice();
+    render(
+      createElement(GpsTrackingDialog, {
+        open: true,
+        onOpenChange: () => {},
+        mapControllerRef,
+      }),
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: i18n.t("gps.record") }));
+    });
+    act(() => {
+      device.fix(0);
+      device.fix(1);
+    });
+    assert.ok(loadGpsTrackCheckpointRecord());
+
+    const backing = window.localStorage;
+    const ownDesc = Object.getOwnPropertyDescriptor(window, "localStorage");
+    Object.defineProperty(window, "localStorage", {
+      configurable: true,
+      value: {
+        getItem: (key: string) => backing.getItem(key),
+        setItem: (key: string, value: string) => backing.setItem(key, value),
+        removeItem: () => {
+          throw new Error("storage locked");
+        },
+        clear: () => backing.clear(),
+        key: (index: number) => backing.key(index),
+        get length() {
+          return backing.length;
+        },
+      },
+    });
+    try {
+      act(() => {
+        fireEvent.click(screen.getByRole("button", { name: i18n.t("gps.discard") }));
+      });
+      assert.ok(screen.getByText(i18n.t("gps.recoveryStorageUpdateFailed")));
+      // Track remains active/in-memory so the user can retry instead of losing fixes.
+      assert.ok(screen.getByRole("button", { name: i18n.t("gps.discard") }));
+      assert.ok(loadGpsTrackCheckpointRecord());
+    } finally {
+      if (ownDesc) {
+        Object.defineProperty(window, "localStorage", ownDesc);
+      } else {
+        delete (window as unknown as { localStorage?: Storage }).localStorage;
+      }
+    }
   });
 });

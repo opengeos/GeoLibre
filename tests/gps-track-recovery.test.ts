@@ -456,10 +456,22 @@ describe("gps-track-recovery utilities", () => {
     assert.equal(claimGpsRecordingOwnership(storage, "tab-1", now), true);
     assert.equal(readOtherGpsRecordingOwner(storage, "tab-1", now + 1_000), null);
     assert.equal(readOtherGpsRecordingOwner(storage, "tab-2", now + 1_000)?.tabId, "tab-1");
+    // A second tab cannot overwrite a fresh foreign lease, while the owner can refresh it.
+    assert.equal(claimGpsRecordingOwnership(storage, "tab-2", now + 1_000), false);
+    assert.equal(readOtherGpsRecordingOwner(storage, "tab-2", now + 1_000)?.tabId, "tab-1");
+    assert.equal(claimGpsRecordingOwnership(storage, "tab-1", now + 2_000), true);
+    // Once the foreign lease expires, another tab can reclaim ownership.
     assert.equal(
-      readOtherGpsRecordingOwner(storage, "tab-2", now + GPS_OWNER_LEASE_TTL_MS + 1),
+      readOtherGpsRecordingOwner(storage, "tab-2", now + 2_000 + GPS_OWNER_LEASE_TTL_MS + 1),
       null,
     );
+    assert.equal(
+      claimGpsRecordingOwnership(storage, "tab-2", now + 2_000 + GPS_OWNER_LEASE_TTL_MS + 1),
+      true,
+    );
+    // Re-claim for tab-1 after expiry to verify release checks tab identity.
+    const t2 = now + 2_000 + GPS_OWNER_LEASE_TTL_MS * 2 + 2;
+    assert.equal(claimGpsRecordingOwnership(storage, "tab-1", t2), true);
     // Another tab cannot release tab-1's claim.
     releaseGpsRecordingOwnership(storage, "tab-2");
     assert.ok(storage.getItem(GPS_TRACK_OWNER_KEY));

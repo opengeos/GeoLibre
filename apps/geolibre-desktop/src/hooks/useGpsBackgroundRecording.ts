@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, type MutableRefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, type MutableRefObject } from "react";
 import i18next from "i18next";
 import type { GpsTrackSegments } from "../lib/gps-tracking";
 import {
@@ -10,7 +10,7 @@ import {
   type GpsWakeLockController,
   type ThrottledCheckpointSaver,
 } from "../lib/gps-wake-lock";
-import { announceLiveGpsRecording } from "../lib/gps-track-recovery";
+import { announceLiveGpsRecording, readOtherGpsRecordingOwner } from "../lib/gps-track-recovery";
 import { notify } from "../lib/notify";
 
 /**
@@ -66,8 +66,8 @@ export function useGpsBackgroundRecording(
 ): {
   scheduleCheckpoint: (segments: GpsTrackSegments) => void;
   flushCheckpoint: (segments: GpsTrackSegments) => void;
-  clearCheckpoint: () => void;
-  reconcileAfterExport: (unchangedSinceExport: boolean) => void;
+  clearCheckpoint: () => boolean;
+  reconcileAfterExport: (unchangedSinceExport: boolean) => boolean;
 } {
   const wakeLockRef = useRef<GpsWakeLockController | null>(null);
   const saverRef = useRef<ThrottledCheckpointSaver | null>(null);
@@ -78,7 +78,9 @@ export function useGpsBackgroundRecording(
   const lastSavedSignatureRef = useRef<string | null>(null);
   const lastSavedAtRef = useRef<number>(-Infinity);
   const getMetaRef = useRef(getMeta);
-  getMetaRef.current = getMeta;
+  useLayoutEffect(() => {
+    getMetaRef.current = getMeta;
+  }, [getMeta]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -133,7 +135,13 @@ export function useGpsBackgroundRecording(
     const controller = wakeLockRef.current;
     const saver = getSaver();
     const flushIfDirty = () => {
-      if (checkpointClearedRef.current || !fixesRef.current.some((seg) => seg.length > 0)) return;
+      if (
+        checkpointClearedRef.current ||
+        !fixesRef.current.some((seg) => seg.length > 0) ||
+        readOtherGpsRecordingOwner() !== null
+      ) {
+        return;
+      }
       const meta = readMeta();
       const signature = computeCheckpointSignature(fixesRef.current, meta);
       const needsHeartbeat = Date.now() - lastSavedAtRef.current >= GPS_CHECKPOINT_HEARTBEAT_MS;
@@ -142,9 +150,16 @@ export function useGpsBackgroundRecording(
     };
     // Page-exit and backgrounding flushes always write non-empty unsaved tracks
     // regardless of the in-memory signature so the track can still be restored
-    // even if a sibling tab transiently modified or cleared the shared slot.
+    // even if a sibling tab transiently modified or cleared the shared slot,
+    // while yielding if another tab actively holds the ownership lease.
     const flushOnExit = () => {
-      if (checkpointClearedRef.current || !fixesRef.current.some((seg) => seg.length > 0)) return;
+      if (
+        checkpointClearedRef.current ||
+        !fixesRef.current.some((seg) => seg.length > 0) ||
+        readOtherGpsRecordingOwner() !== null
+      ) {
+        return;
+      }
       saver.flush(fixesRef.current, readMeta());
     };
     if (recording === "recording") {
@@ -182,6 +197,7 @@ export function useGpsBackgroundRecording(
 
   const scheduleCheckpoint = useCallback(
     (segments: GpsTrackSegments) => {
+      if (readOtherGpsRecordingOwner() !== null) return;
       checkpointClearedRef.current = false;
       getSaver().schedule(segments, readMeta());
     },
@@ -190,18 +206,23 @@ export function useGpsBackgroundRecording(
 
   const flushCheckpoint = useCallback(
     (segments: GpsTrackSegments) => {
+      if (readOtherGpsRecordingOwner() !== null) return;
       checkpointClearedRef.current = false;
       getSaver().flush(segments, readMeta());
     },
     [getSaver, readMeta],
   );
 
-  const clearCheckpoint = useCallback(() => {
+  const clearCheckpoint = useCallback((): boolean => {
     checkpointClearedRef.current = true;
     lastSavedSignatureRef.current = null;
     lastSavedAtRef.current = -Infinity;
     getSaver().reset();
-    clearGpsTrackCheckpoint();
+    const cleared = clearGpsTrackCheckpoint();
+    if (!cleared) {
+      checkpointClearedRef.current = false;
+    }
+    return cleared;
   }, [getSaver]);
 
   // `lineSegments()` only exports segments with >= 2 points; keep or flush the
@@ -209,15 +230,16 @@ export function useGpsBackgroundRecording(
   // the async save dialog. Skip once unmounted so a stale save completion can
   // never clear or overwrite a newer dialog instance's shared checkpoint.
   const reconcileAfterExport = useCallback(
-    (unchangedSinceExport: boolean) => {
-      if (!mountedRef.current) return;
+    (unchangedSinceExport: boolean): boolean => {
+      if (!mountedRef.current) return true;
       const segments = fixesRef.current;
       const hasUnexportedFixes = segments.some((seg) => seg.length === 1);
       if (unchangedSinceExport && !hasUnexportedFixes) {
-        clearCheckpoint();
+        return clearCheckpoint();
       } else if (segments.some((seg) => seg.length > 0)) {
         flushCheckpoint(segments);
       }
+      return true;
     },
     [fixesRef, clearCheckpoint, flushCheckpoint],
   );

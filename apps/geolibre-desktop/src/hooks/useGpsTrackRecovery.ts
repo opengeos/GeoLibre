@@ -11,6 +11,7 @@ import {
   checkpointMatchesStored,
   claimGpsRecordingOwnership,
   exportGpsTrackFile,
+  GPS_OWNER_LEASE_TTL_MS,
   hasOtherLiveGpsRecordingTab,
   readOtherGpsRecordingOwner,
   reconcileCheckpointAfterOutput,
@@ -70,6 +71,9 @@ export function useGpsTrackRecovery({
   // the user triggers another action, dismisses, or unmounts.
   const actionGenerationRef = useRef(0);
   const mountedRef = useRef(true);
+  // Tracks the exact checkpoint whose layer was already added to the store so
+  // retrying after a storage reconciliation failure does not add a duplicate.
+  const savedLayerCheckpointRef = useRef<GpsTrackCheckpoint | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -81,26 +85,48 @@ export function useGpsTrackRecovery({
 
   useEffect(() => {
     if (!enabled) return;
-    const candidate = loadGpsTrackCheckpointRecord();
-    if (!candidate) return;
     let cancelled = false;
-    void hasOtherLiveGpsRecordingTab()
-      .then((otherLive) => {
-        if (!cancelled && !otherLive && readOtherGpsRecordingOwner() === null) {
-          setCheckpoint(candidate);
-        }
-      })
-      .catch(() => {
-        if (!cancelled && readOtherGpsRecordingOwner() === null) {
-          setCheckpoint(candidate);
-        }
-      });
+    let retryTimer: number | null = null;
+    const scheduleLeaseRetry = (claimedAt: number) => {
+      const remainingMs = Math.max(0, claimedAt + GPS_OWNER_LEASE_TTL_MS - Date.now());
+      retryTimer = window.setTimeout(probeStartup, remainingMs + 50);
+    };
+    const probeStartup = () => {
+      const candidate = loadGpsTrackCheckpointRecord();
+      if (!candidate) return;
+      void hasOtherLiveGpsRecordingTab()
+        .then((otherLive) => {
+          if (cancelled || otherLive) return;
+          const foreignOwner = readOtherGpsRecordingOwner();
+          if (foreignOwner) {
+            // A crashed tab can leave a lease behind for up to GPS_OWNER_LEASE_TTL_MS.
+            // Recheck liveness and ownership right after it expires.
+            scheduleLeaseRetry(foreignOwner.claimedAt);
+            return;
+          }
+          const latest = loadGpsTrackCheckpointRecord();
+          if (latest) setCheckpoint(latest);
+        })
+        .catch(() => {
+          if (cancelled) return;
+          const foreignOwner = readOtherGpsRecordingOwner();
+          if (foreignOwner) {
+            scheduleLeaseRetry(foreignOwner.claimedAt);
+            return;
+          }
+          const latest = loadGpsTrackCheckpointRecord();
+          if (latest) setCheckpoint(latest);
+        });
+    };
+    probeStartup();
     return () => {
       cancelled = true;
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
     };
   }, [enabled]);
 
   const resetLocalState = useCallback(() => {
+    savedLayerCheckpointRef.current = null;
     setCheckpoint(null);
     setNotice(null);
     setExported(false);
@@ -108,6 +134,7 @@ export function useGpsTrackRecovery({
   }, []);
 
   const handleStaleCheckpoint = useCallback(() => {
+    savedLayerCheckpointRef.current = null;
     const refreshed = loadGpsTrackCheckpointRecord();
     if (refreshed) {
       setCheckpoint(refreshed);
@@ -123,6 +150,7 @@ export function useGpsTrackRecovery({
     if (!checkpoint) return;
     const target = checkpoint;
     const gen = ++actionGenerationRef.current;
+    setExporting(false);
     void verifyCheckpointOwnership(target).then((status) => {
       if (!mountedRef.current || gen !== actionGenerationRef.current) return;
       if (status === "other-tab") {
@@ -136,7 +164,15 @@ export function useGpsTrackRecovery({
       }
       // Reserve storage ownership before handing off so another tab racing on
       // Resume sees this tab's claim before GpsTrackingDialog mounts.
-      claimGpsRecordingOwnership();
+      if (!claimGpsRecordingOwnership()) {
+        if (readOtherGpsRecordingOwner() !== null) {
+          notify.warning(t("gps.otherTabRecording"), { dedupeKey: "gps-other-tab-recording" });
+          resetLocalState();
+        } else {
+          setNotice(t("gps.recoveryStorageUpdateFailed"));
+        }
+        return;
+      }
       requestGpsTrackRecovery(target, "resume");
       resetLocalState();
     });
@@ -146,6 +182,7 @@ export function useGpsTrackRecovery({
     if (!checkpoint) return;
     const target = checkpoint;
     const gen = ++actionGenerationRef.current;
+    setExporting(false);
     void verifyCheckpointOwnership(target).then((status) => {
       if (!mountedRef.current || gen !== actionGenerationRef.current) return;
       if (status === "other-tab") {
@@ -157,14 +194,23 @@ export function useGpsTrackRecovery({
         handleStaleCheckpoint();
         return;
       }
+      const alreadySaved = savedLayerCheckpointRef.current === target;
       const name = formatTrackName(target.segments, t("gps.trackLayerName"));
-      const id = saveGpsTrackLayer(target.segments, name, useAppStore.getState());
-      if (!id) return;
+      if (!alreadySaved) {
+        const id = saveGpsTrackLayer(target.segments, name, useAppStore.getState());
+        if (!id) return;
+        savedLayerCheckpointRef.current = target;
+      }
       const reconciled = reconcileCheckpointAfterOutput(target);
-      notify.success(t("gps.trackSaved", { name }));
+      if (!alreadySaved) {
+        notify.success(t("gps.trackSaved", { name }));
+      }
       if (reconciled.status === "cleared") {
         resetLocalState();
         return;
+      }
+      if (reconciled.status === "narrowed") {
+        savedLayerCheckpointRef.current = null;
       }
       setCheckpoint(reconciled.checkpoint);
       setExported(false);
@@ -235,6 +281,7 @@ export function useGpsTrackRecovery({
     if (!checkpoint) return;
     const target = checkpoint;
     const gen = ++actionGenerationRef.current;
+    setExporting(false);
     void verifyCheckpointOwnership(target).then((status) => {
       if (!mountedRef.current || gen !== actionGenerationRef.current) return;
       if (status === "other-tab") {

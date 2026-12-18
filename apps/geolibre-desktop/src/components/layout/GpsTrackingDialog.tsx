@@ -1,5 +1,5 @@
 import { updateGeoJsonSourceData } from "@geolibre/map/geojson-source-data";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { Feature, FeatureCollection, Position } from "geojson";
 import * as maplibregl from "maplibre-gl";
@@ -304,6 +304,9 @@ export function GpsTrackingDialog({
   // Set when resuming a device checkpoint while the dialog was previously on NMEA,
   // so handleStart() runs on the render after changeSource("device") takes effect.
   const pendingDeviceResumeRef = useRef(false);
+  // One-shot guard consumed by the tracking-stop effect so an NMEA-to-device
+  // resume transition does not pause the recording on the same effect flush.
+  const suppressResumePauseRef = useRef(false);
   const startRecordingGenRef = useRef(0);
   const followRef = useRef(true);
   const settingsRef = useRef(settings);
@@ -402,23 +405,33 @@ export function GpsTrackingDialog({
       // depend on whether the map object happens to be available right now.
       let logged = false;
       if (recordingRef.current === "recording") {
-        // Before writing the very first fix of a new recording, verify that
-        // no sibling tab claimed storage ownership during the startup race.
-        if (!ownsCheckpointRef.current && readOtherGpsRecordingOwner() !== null) {
+        // Verify that no sibling tab holds the storage ownership lease before
+        // logging fixes or writing to the shared checkpoint slot.
+        if (readOtherGpsRecordingOwner() !== null) {
           otherTabRecordingRef.current = true;
+          ownsCheckpointRef.current = false;
           changeRecording("off");
           setNotice(t("gps.otherTabRecording"));
         } else {
           const segment = fixesRef.current[fixesRef.current.length - 1];
           const prev = segment[segment.length - 1] ?? null;
           if (shouldLogFix(prev, fix, settingsRef.current)) {
-            segment.push(fix);
-            trackRevisionRef.current += 1;
-            ownsCheckpointRef.current = true;
-            claimGpsRecordingOwnership();
-            scheduleCheckpoint(fixesRef.current);
-            setFixCount((n) => n + 1);
-            logged = true;
+            if (!claimGpsRecordingOwnership()) {
+              const foreign = readOtherGpsRecordingOwner() !== null;
+              otherTabRecordingRef.current = foreign;
+              if (foreign) {
+                ownsCheckpointRef.current = false;
+                changeRecording("off");
+              }
+              setNotice(t(foreign ? "gps.otherTabRecording" : "gps.recoveryStorageUpdateFailed"));
+            } else {
+              segment.push(fix);
+              trackRevisionRef.current += 1;
+              ownsCheckpointRef.current = true;
+              scheduleCheckpoint(fixesRef.current);
+              setFixCount((n) => n + 1);
+              logged = true;
+            }
           }
         }
       }
@@ -537,18 +550,29 @@ export function GpsTrackingDialog({
     disconnectNmea,
   } = useGpsPositionSource({ onFix: handleFix, onError: setError, onActivity: clearNotice });
 
+  const canTrackRef = useRef(canTrack);
   useEffect(() => {
     sourceRef.current = source;
+    startRecordingGenRef.current += 1;
   }, [source]);
+  useEffect(() => {
+    canTrackRef.current = canTrack;
+    if (!canTrack) startRecordingGenRef.current += 1;
+  }, [canTrack]);
   // If resuming a device checkpoint while switching from NMEA, start tracking
-  // as soon as the source flip commits so canTrack is true.
+  // as soon as the source flip commits; if device geolocation is unavailable,
+  // pause explicitly so the dialog never stays stuck in "recording" with no source.
   useEffect(() => {
     if (!pendingDeviceResumeRef.current) return;
-    if (source === "device" && canTrack) {
-      pendingDeviceResumeRef.current = false;
+    if (source !== "device") return;
+    pendingDeviceResumeRef.current = false;
+    if (canTrack) {
+      suppressResumePauseRef.current = true;
       if (!tracking) handleStart();
+    } else if (recordingRef.current === "recording") {
+      changeRecording("paused");
     }
-  }, [source, canTrack, tracking, handleStart]);
+  }, [source, canTrack, tracking, handleStart, changeRecording]);
   // Preserve the recording's saved receiver label across disconnects; only
   // update when an NMEA receiver actively connects.
   useEffect(() => {
@@ -746,6 +770,8 @@ export function GpsTrackingDialog({
   useEffect(() => {
     const wasTracking = wasTrackingRef.current;
     wasTrackingRef.current = tracking;
+    const suppressPause = suppressResumePauseRef.current;
+    suppressResumePauseRef.current = false;
     if (tracking) return;
     if (recordingRef.current === "off" || lineSegments(fixesRef.current).length === 0) {
       clearMapArtifacts();
@@ -755,7 +781,12 @@ export function GpsTrackingDialog({
     setGpsStatus(null);
     setLastFix(null);
     lastFixRef.current = null;
-    if (wasTracking && !pendingDeviceResumeRef.current && recordingRef.current === "recording") {
+    if (
+      wasTracking &&
+      !suppressPause &&
+      !pendingDeviceResumeRef.current &&
+      recordingRef.current === "recording"
+    ) {
       changeRecording("paused");
     }
   }, [tracking, clearMapArtifacts, clearPositionArtifacts, setGpsStatus, changeRecording]);
@@ -767,12 +798,17 @@ export function GpsTrackingDialog({
       // Invalidate any in-flight Record probe so it cannot later wipe this
       // adopted track.
       startRecordingGenRef.current += 1;
+      if (readOtherGpsRecordingOwner() !== null || !claimGpsRecordingOwnership()) {
+        const foreign = readOtherGpsRecordingOwner() !== null;
+        otherTabRecordingRef.current = foreign;
+        setNotice(t(foreign ? "gps.otherTabRecording" : "gps.recoveryStorageUpdateFailed"));
+        return;
+      }
       const cloned = checkpoint.segments.map((seg) => [...seg]);
       const count = trackPointCount(cloned);
       fixesRef.current = cloned.length > 0 ? cloned : [[]];
       trackRevisionRef.current += 1;
       ownsCheckpointRef.current = true;
-      claimGpsRecordingOwnership();
       startedAtRef.current = checkpoint.startedAt;
       sourceRef.current = checkpoint.source;
       recordingReceiverLabelRef.current = checkpoint.receiverLabel;
@@ -831,7 +867,9 @@ export function GpsTrackingDialog({
   );
 
   const applyRecoveryRef = useRef(applyRecovery);
-  applyRecoveryRef.current = applyRecovery;
+  useLayoutEffect(() => {
+    applyRecoveryRef.current = applyRecovery;
+  }, [applyRecovery]);
 
   useEffect(() => {
     let cancelled = false;
@@ -899,56 +937,69 @@ export function GpsTrackingDialog({
   }, []);
 
   const clearTrack = useCallback(
-    (options?: { clearStorage?: boolean }) => {
+    (options?: { clearStorage?: boolean; releaseOwnership?: boolean }): boolean => {
       const shouldClearStorage = options?.clearStorage ?? ownsCheckpointRef.current;
+      const shouldReleaseOwnership = options?.releaseOwnership ?? shouldClearStorage;
       pendingDeviceResumeRef.current = false;
+      suppressResumePauseRef.current = false;
       fixesRef.current = [[]];
       startedAtRef.current = null;
       recordingReceiverLabelRef.current = null;
       trackRevisionRef.current += 1;
       setIsRecoveredTrack(false);
       setConfirmingDiscard(false);
+      let storageCleared = true;
       if (shouldClearStorage) {
-        ownsCheckpointRef.current = false;
-        clearCheckpoint();
+        storageCleared = clearCheckpoint();
+        ownsCheckpointRef.current = !storageCleared;
+      }
+      if (shouldReleaseOwnership) {
         releaseGpsRecordingOwnership();
       }
       setFixCount(0);
       const map = getMap();
       if (map) setSourceData(map, TRACK_SOURCE, EMPTY_FC);
       neutralOverlayRef.current?.setTrack([]);
+      return storageCleared;
     },
     [getMap, clearCheckpoint],
   );
 
   const beginRecording = useCallback(() => {
-    clearTrack();
-    claimGpsRecordingOwnership();
+    if (readOtherGpsRecordingOwner() !== null || !claimGpsRecordingOwnership()) {
+      const foreign = readOtherGpsRecordingOwner() !== null;
+      otherTabRecordingRef.current = foreign;
+      setNotice(t(foreign ? "gps.otherTabRecording" : "gps.recoveryStorageUpdateFailed"));
+      return;
+    }
+    clearTrack({ clearStorage: ownsCheckpointRef.current, releaseOwnership: false });
     startedAtRef.current = Date.now();
     recordingReceiverLabelRef.current = sourceRef.current === "nmea" ? nmeaLabel : null;
     changeRecording("recording");
     setNotice(null);
     if (!tracking) handleStart();
-  }, [clearTrack, nmeaLabel, changeRecording, tracking, handleStart]);
+  }, [clearTrack, nmeaLabel, changeRecording, tracking, handleStart, t]);
 
   const handleStartRecording = useCallback(() => {
     if (!canTrack) return;
     // Re-probe whenever another tab was reported active or holds an ownership
-    // claim (recovering cleanly if that tab closed/crashed without sending
-    // `inactive`), or when an unowned checkpoint exists in storage.
+    // claim, or when an unowned checkpoint exists in storage.
     const hasOtherOwner = readOtherGpsRecordingOwner() !== null;
     const hasUnownedCheckpoint = !ownsCheckpointRef.current && loadGpsTrackCheckpointRecord();
     if (otherTabRecordingRef.current || hasOtherOwner || hasUnownedCheckpoint) {
       const gen = ++startRecordingGenRef.current;
       const startRevision = trackRevisionRef.current;
+      const startSource = sourceRef.current;
       const isStale = () =>
         gen !== startRecordingGenRef.current ||
         recordingRef.current !== "off" ||
-        trackRevisionRef.current !== startRevision;
+        trackRevisionRef.current !== startRevision ||
+        sourceRef.current !== startSource ||
+        !canTrackRef.current;
       void hasOtherLiveGpsRecordingTab(GPS_RECORD_LIVE_PROBE_MS)
         .then((otherLive) => {
           if (isStale()) return;
-          if (otherLive) {
+          if (otherLive || readOtherGpsRecordingOwner() !== null) {
             otherTabRecordingRef.current = true;
             setNotice(t("gps.otherTabRecording"));
             return;
@@ -976,10 +1027,17 @@ export function GpsTrackingDialog({
   }, [canTrack, beginRecording, t]);
 
   const handleDiscardTrack = useCallback(() => {
-    clearTrack();
+    if (ownsCheckpointRef.current && !clearCheckpoint()) {
+      setConfirmingDiscard(false);
+      setNotice(t("gps.recoveryStorageUpdateFailed"));
+      return;
+    }
+    const releaseOwnership = ownsCheckpointRef.current;
+    ownsCheckpointRef.current = false;
+    clearTrack({ clearStorage: false, releaseOwnership });
     changeRecording("off");
     setNotice(null);
-  }, [clearTrack, changeRecording]);
+  }, [clearCheckpoint, clearTrack, changeRecording, t]);
 
   const handleResumeRecording = useCallback(() => {
     if (!canTrack) return;
@@ -1016,9 +1074,9 @@ export function GpsTrackingDialog({
       setNotice(t("gps.recoveryRemainingSingletons", { count: remainingCount }));
       return;
     }
-    clearTrack();
+    const cleared = clearTrack();
     changeRecording("off");
-    setNotice(t("gps.trackSaved", { name }));
+    setNotice(cleared ? t("gps.trackSaved", { name }) : t("gps.recoveryStorageUpdateFailed"));
   }, [
     trackName,
     addGeoJsonLayer,
@@ -1037,8 +1095,8 @@ export function GpsTrackingDialog({
       const name = trackName();
       const result = await exportGpsTrackFile(fixesRef.current, name, format);
       if (result === "exported") {
-        reconcileAfterExport(trackRevisionRef.current === exportRevision);
-        setNotice(t("gps.trackExported"));
+        const reconciled = reconcileAfterExport(trackRevisionRef.current === exportRevision);
+        setNotice(reconciled ? t("gps.trackExported") : t("gps.recoveryStorageUpdateFailed"));
       } else if (result === "downloaded") {
         setNotice(t("gps.trackDownloaded"));
       } else if (result === "cancelled") {
