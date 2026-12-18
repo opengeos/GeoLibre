@@ -158,7 +158,11 @@ def _popup_pixel_size(name: str, value: Any, bounds: tuple[int, int]) -> int:
 def _popup_boolean(name: str, value: Any) -> bool | None:
     """Follow ``cli/run.py::_boolean_param`` spellings for an explicit popup option.
 
-    Unlike the CLI helper, ``None`` means unset and ``""`` is rejected.
+    Unlike the CLI helper, ``None`` means unset and ``""`` is rejected (the CLI
+    reads both as false); any :class:`numbers.Real` that ``math.isfinite`` accepts
+    as finite (so not NaN, infinity, or an integer too large for a float) is
+    accepted, not only ``int``/``float`` (for example, ``Fraction`` or NumPy
+    ``longdouble``); and zero-dimensional NumPy values are unwrapped first.
     """
     if value is None:
         return None
