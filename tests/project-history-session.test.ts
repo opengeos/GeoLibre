@@ -2,14 +2,30 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { DEFAULT_PROJECT_NAME } from "@geolibre/core";
 import {
+  acknowledgeCrashedDesktopSessions,
   announceLiveProjectSession,
+  beginProjectSession,
+  cancelProjectSessionCloseForExit,
+  explicitSaveProjectKeys,
+  findCrashedDesktopSessions,
+  formatProjectHistoryKey,
+  isProjectSessionClosing,
   liveProjectSessionTabs,
+  markProjectSession,
+  markProjectSessionClosedForExit,
+  parseLastExplicitProjectSaves,
   parseProjectSessions,
+  projectPathFromHistoryKey,
   projectSessionState,
   pruneStaleProjectSessions,
+  readLastExplicitProjectSave,
+  readLastExplicitProjectSaves,
+  readStoredProjectSessions,
+  recordExplicitProjectSave,
   SESSION_HEARTBEAT_MS,
   shouldOfferProjectRecovery,
   type ProjectRecoveryCandidate,
+  type ProjectSessionRecord,
 } from "../apps/geolibre-desktop/src/lib/project-history-session";
 
 const NOW = Date.parse("2026-01-02T12:00:00.000Z");
@@ -243,6 +259,326 @@ describe("announceLiveProjectSession where storage is blocked", () => {
     } finally {
       if (original) Object.defineProperty(globalThis, "sessionStorage", original);
       else Reflect.deleteProperty(globalThis, "sessionStorage");
+    }
+  });
+});
+
+describe("project history key helpers", () => {
+  it("formats and parses saved and unsaved project keys", () => {
+    assert.equal(
+      formatProjectHistoryKey("/tmp/site.geolibre.json", "Site"),
+      "path:/tmp/site.geolibre.json",
+    );
+    assert.equal(formatProjectHistoryKey(null, "Site"), "unsaved:Site");
+    assert.equal(formatProjectHistoryKey(null, "Site", "workspace-2"), "unsaved:workspace-2:Site");
+
+    assert.equal(
+      projectPathFromHistoryKey("path:/tmp/site.geolibre.json"),
+      "/tmp/site.geolibre.json",
+    );
+    assert.equal(projectPathFromHistoryKey("path:"), null);
+    assert.equal(projectPathFromHistoryKey("unsaved:Site"), null);
+    assert.equal(projectPathFromHistoryKey(undefined), null);
+  });
+
+  it("scopes explicit save keys per desktop window without overwriting main's unsaved cutoff", () => {
+    // Standalone web keeps unscoped unsaved key.
+    assert.deepEqual(
+      explicitSaveProjectKeys("/tmp/site.geolibre.json", "Site", null, {
+        desktop: false,
+        windowLabel: null,
+      }),
+      ["path:/tmp/site.geolibre.json", "unsaved:Site"],
+    );
+
+    // Main desktop window updates destination and unscoped unsaved key.
+    assert.deepEqual(
+      explicitSaveProjectKeys("/tmp/site.geolibre.json", "Site", null, {
+        desktop: true,
+        windowLabel: "main",
+      }),
+      ["path:/tmp/site.geolibre.json", "unsaved:Site"],
+    );
+
+    // Secondary desktop window updates ONLY its destination and its own scoped unsaved key.
+    assert.deepEqual(
+      explicitSaveProjectKeys("/tmp/other.geolibre.json", "Site", null, {
+        desktop: true,
+        windowLabel: "workspace-1",
+      }),
+      ["path:/tmp/other.geolibre.json", "unsaved:workspace-1:Site"],
+    );
+
+    // Secondary desktop window saving an unsaved shared project also stays scoped.
+    assert.deepEqual(
+      explicitSaveProjectKeys(null, "Site", null, {
+        desktop: true,
+        windowLabel: "workspace-1",
+      }),
+      ["unsaved:workspace-1:Site"],
+    );
+
+    // Unresolved desktop window never writes unscoped unsaved key.
+    assert.deepEqual(
+      explicitSaveProjectKeys("/tmp/other.geolibre.json", "Site", null, {
+        desktop: true,
+        windowLabel: null,
+      }),
+      ["path:/tmp/other.geolibre.json"],
+    );
+  });
+});
+
+describe("desktop session parsing and crash detection", () => {
+  it("preserves valid desktop metadata fields while dropping invalid ones", () => {
+    const stored = JSON.stringify({
+      win1: {
+        state: "open",
+        at: stamp(0),
+        runtime: "desktop",
+        windowLabel: "main",
+        projectKey: "path:/a.geolibre.json",
+        projectName: "Alpha",
+        projectPath: "/a.geolibre.json",
+        isDirty: true,
+        dirtySince: stamp(1000),
+        lastSnapshotId: "snap-1",
+        autosavePaused: true,
+        autosaveUnavailable: false,
+        autosaveFailed: false,
+        lastExplicitSaveAt: null,
+      },
+      badFields: {
+        state: "open",
+        at: stamp(0),
+        runtime: "unknown",
+        isDirty: "yes",
+        projectPath: 123,
+      },
+    });
+    const parsed = parseProjectSessions(stored);
+    assert.deepEqual(parsed.win1, {
+      state: "open",
+      at: stamp(0),
+      runtime: "desktop",
+      windowLabel: "main",
+      projectKey: "path:/a.geolibre.json",
+      projectName: "Alpha",
+      projectPath: "/a.geolibre.json",
+      isDirty: true,
+      dirtySince: stamp(1000),
+      lastSnapshotId: "snap-1",
+      autosavePaused: true,
+      autosaveUnavailable: false,
+      autosaveFailed: false,
+      lastExplicitSaveAt: null,
+    });
+    assert.deepEqual(parsed.badFields, { state: "open", at: stamp(0) });
+  });
+
+  it("finds crashed desktop sessions regardless of age and discounts live sibling windows", () => {
+    const sessions: ProjectSessionRecord = {
+      // Crashed 24 hours ago: desktop recovery must still detect it.
+      crashedOld: {
+        state: "open",
+        at: stamp(24 * 60 * 60_000),
+        runtime: "desktop",
+        windowLabel: "main",
+        isDirty: true,
+      },
+      // Live sibling window: must be discounted.
+      liveSibling: {
+        state: "open",
+        at: stamp(0),
+        runtime: "desktop",
+        windowLabel: "workspace-1",
+        isDirty: true,
+      },
+      // Cleanly closed desktop window: ignored.
+      cleanClosed: {
+        state: "closed",
+        at: stamp(10_000),
+        runtime: "desktop",
+        windowLabel: "workspace-2",
+        isDirty: false,
+      },
+      // Web session: ignored by desktop detector.
+      webTab: {
+        state: "open",
+        at: stamp(0),
+        runtime: "web",
+      },
+      // Crashed desktop session whose tab id answered via BroadcastChannel.
+      liveByChannel: {
+        state: "open",
+        at: stamp(0),
+        runtime: "desktop",
+        isDirty: true,
+      },
+    };
+
+    const crashed = findCrashedDesktopSessions(
+      sessions,
+      new Set(["workspace-1"]),
+      new Set(["liveByChannel"]),
+    );
+    assert.deepEqual(
+      crashed.map((item) => item.id),
+      ["crashedOld"],
+    );
+  });
+});
+
+describe("per-project explicit save storage and exit close guard", () => {
+  function withMemoryStorage(): () => void {
+    const local = new Map<string, string>();
+    const session = new Map<string, string>();
+    const origLocal = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    const origSession = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
+    const makeStore = (map: Map<string, string>) => ({
+      getItem: (key: string) => map.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        map.set(key, String(value));
+      },
+      removeItem: (key: string) => {
+        map.delete(key);
+      },
+      clear: () => map.clear(),
+    });
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      value: makeStore(local),
+    });
+    Object.defineProperty(globalThis, "sessionStorage", {
+      configurable: true,
+      value: makeStore(session),
+    });
+    return () => {
+      if (origLocal) Object.defineProperty(globalThis, "localStorage", origLocal);
+      else Reflect.deleteProperty(globalThis, "localStorage");
+      if (origSession) Object.defineProperty(globalThis, "sessionStorage", origSession);
+      else Reflect.deleteProperty(globalThis, "sessionStorage");
+    };
+  }
+
+  it("parses valid per-project save timestamps and rejects malformed input", () => {
+    assert.deepEqual(parseLastExplicitProjectSaves(null), {});
+    assert.deepEqual(parseLastExplicitProjectSaves("{bad"), {});
+    assert.deepEqual(parseLastExplicitProjectSaves("[]"), {});
+    assert.deepEqual(
+      parseLastExplicitProjectSaves(
+        JSON.stringify({
+          "path:/a.geolibre.json": "2026-01-02T10:00:00.000Z",
+          invalid: "not-a-date",
+          num: 42,
+        }),
+      ),
+      { "path:/a.geolibre.json": "2026-01-02T10:00:00.000Z" },
+    );
+  });
+
+  it("tracks per-project explicit saves independently while keeping the legacy global timestamp", () => {
+    const restore = withMemoryStorage();
+    try {
+      recordExplicitProjectSave(["path:/a.geolibre.json", "unsaved:Alpha"]);
+      const savedA = readLastExplicitProjectSave("path:/a.geolibre.json");
+      const savedUnsaved = readLastExplicitProjectSave("unsaved:Alpha");
+      const globalSave = readLastExplicitProjectSave();
+      assert.ok(savedA);
+      assert.equal(savedA, savedUnsaved);
+      assert.equal(savedA, globalSave);
+      assert.equal(readLastExplicitProjectSave("path:/b.geolibre.json"), null);
+      assert.equal(readLastExplicitProjectSaves()["path:/a.geolibre.json"], savedA);
+    } finally {
+      restore();
+    }
+  });
+
+  it("records a caller-supplied capture timestamp without regressing a newer cutoff", () => {
+    const restore = withMemoryStorage();
+    try {
+      const capturedAt = "2026-01-02T10:00:05.000Z";
+      recordExplicitProjectSave(["path:/a.geolibre.json"], capturedAt);
+      assert.equal(readLastExplicitProjectSave("path:/a.geolibre.json"), capturedAt);
+      // An older timestamp must not move the cutoff backward.
+      recordExplicitProjectSave(["path:/a.geolibre.json"], "2026-01-02T09:59:00.000Z");
+      assert.equal(readLastExplicitProjectSave("path:/a.geolibre.json"), capturedAt);
+    } finally {
+      restore();
+    }
+  });
+
+  it("secondary window first save leaves main window's unsaved cutoff untouched", () => {
+    const restore = withMemoryStorage();
+    try {
+      const secondaryKeys = explicitSaveProjectKeys(
+        "/tmp/secondary.geolibre.json",
+        DEFAULT_PROJECT_NAME,
+        null,
+        { desktop: true, windowLabel: "workspace-1" },
+      );
+      recordExplicitProjectSave(secondaryKeys, "2026-01-02T10:05:00.000Z");
+      assert.equal(
+        readLastExplicitProjectSave(`unsaved:workspace-1:${DEFAULT_PROJECT_NAME}`),
+        "2026-01-02T10:05:00.000Z",
+      );
+      assert.equal(readLastExplicitProjectSave(`unsaved:${DEFAULT_PROJECT_NAME}`), null);
+    } finally {
+      restore();
+    }
+  });
+
+  it("blocks late open writes during intentional desktop exit and restores on cancel", () => {
+    const restore = withMemoryStorage();
+    try {
+      beginProjectSession({
+        runtime: "desktop",
+        windowLabel: "main",
+        projectKey: "path:/a.geolibre.json",
+        isDirty: true,
+      });
+      assert.equal(isProjectSessionClosing(), false);
+
+      markProjectSessionClosedForExit();
+      assert.equal(isProjectSessionClosing(), true);
+      // Late autosave write must not flip the closing session back to open.
+      markProjectSession("open", { lastSnapshotId: "late-snap" });
+      const entriesAfterClose = Object.values(readStoredProjectSessions());
+      assert.equal(entriesAfterClose.length, 1);
+      assert.equal(entriesAfterClose[0].state, "closed");
+      assert.equal(entriesAfterClose[0].windowLabel, "main");
+      assert.equal(entriesAfterClose[0].lastSnapshotId, undefined);
+
+      // Cancelling close restores open state.
+      cancelProjectSessionCloseForExit();
+      assert.equal(isProjectSessionClosing(), false);
+      const entriesAfterCancel = Object.values(readStoredProjectSessions());
+      assert.equal(entriesAfterCancel[0].state, "open");
+    } finally {
+      beginProjectSession();
+      restore();
+    }
+  });
+
+  it("acknowledges only evaluated crashed desktop sessions while preserving live siblings", () => {
+    const restore = withMemoryStorage();
+    try {
+      localStorage.setItem(
+        "geolibre-project-session",
+        JSON.stringify({
+          dead1: { state: "open", at: stamp(10_000), runtime: "desktop", windowLabel: "main" },
+          live1: {
+            state: "open",
+            at: stamp(0),
+            runtime: "desktop",
+            windowLabel: "workspace-1",
+          },
+        }),
+      );
+      acknowledgeCrashedDesktopSessions(["dead1"]);
+      assert.deepEqual(Object.keys(readStoredProjectSessions()), ["live1"]);
+    } finally {
+      restore();
     }
   });
 });
