@@ -138,6 +138,11 @@ export interface OverviewMapConfig {
   basemapStyleUrl?: string;
 }
 
+/** Shared bounds for the overview map dimensions and zoom offset. */
+export const OVERVIEW_MAP_WIDTH_BOUNDS = Object.freeze({ min: 140, max: 600 });
+export const OVERVIEW_MAP_HEIGHT_BOUNDS = Object.freeze({ min: 100, max: 480 });
+export const OVERVIEW_MAP_ZOOM_OFFSET_BOUNDS = Object.freeze({ min: -12, max: 4 });
+
 export const DEFAULT_OVERVIEW_MAP_CONFIG: OverviewMapConfig = Object.freeze({
   visible: false,
   collapsed: false,

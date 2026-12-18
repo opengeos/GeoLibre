@@ -94,6 +94,7 @@ export const SecondaryMapCanvas = memo(function SecondaryMapCanvas({
       // No layer control: the shared layers/basemap are owned by the primary
       // map and the global store, so a second control here would fight them.
       controlVisibility: { "layer-control": false },
+      allowExternalBridge: false,
     });
     controller.current = mc;
 

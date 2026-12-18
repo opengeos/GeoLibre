@@ -54,35 +54,35 @@ export function scrubSecondaryPaneLayerVisibility(
   let anyChanged = false;
   const next = panes.map((pane) => {
     let changed = false;
-    const layerVisibility: Record<string, boolean> = {};
+    const visEntries: Array<[string, boolean]> = [];
     for (const [id, visible] of Object.entries(pane.layerVisibility)) {
       if (removed.has(id)) {
         changed = true;
         continue;
       }
-      layerVisibility[id] = visible;
+      visEntries.push([id, visible]);
     }
     let layerStyles = pane.layerStyles;
     if (pane.layerStyles) {
       let stylesChanged = false;
-      const nextStyles: Record<string, SecondaryLayerStyleOverride> = {};
+      const styleEntries: Array<[string, SecondaryLayerStyleOverride]> = [];
       for (const [id, style] of Object.entries(pane.layerStyles)) {
         if (removed.has(id)) {
           stylesChanged = true;
           continue;
         }
-        nextStyles[id] = style;
+        styleEntries.push([id, style]);
       }
       if (stylesChanged) {
         changed = true;
-        layerStyles = Object.keys(nextStyles).length > 0 ? nextStyles : undefined;
+        layerStyles = styleEntries.length > 0 ? Object.fromEntries(styleEntries) : undefined;
       }
     }
     if (!changed) return pane;
     anyChanged = true;
     return {
       ...pane,
-      layerVisibility,
+      layerVisibility: Object.fromEntries(visEntries),
       ...(layerStyles ? { layerStyles } : { layerStyles: undefined }),
     };
   });

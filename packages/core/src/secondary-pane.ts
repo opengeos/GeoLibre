@@ -26,8 +26,18 @@ const VECTOR_COLOR_LAYER_TYPES = new Set<GeoLibreLayer["type"]>([
 ]);
 
 /** Whether a layer supports fill/stroke color overrides in the compact split-view controls. */
-export function supportsSecondaryColorOverride(layer: Pick<GeoLibreLayer, "type">): boolean {
-  return VECTOR_COLOR_LAYER_TYPES.has(layer.type);
+export function supportsSecondaryColorOverride(
+  layer: Pick<GeoLibreLayer, "type" | "source" | "metadata">,
+): boolean {
+  if (!VECTOR_COLOR_LAYER_TYPES.has(layer.type)) return false;
+  // MBTiles and PMTiles archives can contain raster tiles (PNG/JPG/WebP) as
+  // well as vector tiles; raster archives ignore fillColor/strokeColor.
+  if (layer.type === "mbtiles" || layer.type === "pmtiles") {
+    const tileType = layer.metadata?.tileType;
+    const sourceType = layer.source?.type;
+    if (tileType === "raster" || sourceType === "raster") return false;
+  }
+  return true;
 }
 
 /** Validate and normalize a hex color string (`#rgb` or `#rrggbb`), or return `undefined`. */

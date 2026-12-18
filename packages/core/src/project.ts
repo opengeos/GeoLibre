@@ -18,6 +18,9 @@ import {
   DEFAULT_MAP_GRID_LAYOUT,
   DEFAULT_OVERVIEW_MAP_CONFIG,
   DEFAULT_PRIMARY_RENDERER,
+  OVERVIEW_MAP_HEIGHT_BOUNDS,
+  OVERVIEW_MAP_WIDTH_BOUNDS,
+  OVERVIEW_MAP_ZOOM_OFFSET_BOUNDS,
   DEFAULT_STORY_MAP,
   LAYER_TYPES,
   MAX_DASHBOARD_COLUMNS,
@@ -2082,11 +2085,11 @@ export function normalizeSecondaryMapViews(value: unknown): SecondaryMapView[] |
 /** Coerce an untrusted per-layer visibility map into `Record<string, boolean>`. */
 function normalizeLayerVisibility(value: unknown): Record<string, boolean> {
   if (!value || typeof value !== "object") return {};
-  const result: Record<string, boolean> = {};
+  const entries: Array<[string, boolean]> = [];
   for (const [key, raw] of Object.entries(value as Record<string, unknown>)) {
-    if (typeof raw === "boolean") result[key] = raw;
+    if (typeof raw === "boolean") entries.push([key, raw]);
   }
-  return result;
+  return Object.fromEntries(entries);
 }
 
 /** Coerce an untrusted per-layer style override map into `Record<string, SecondaryLayerStyleOverride>`. */
@@ -2094,12 +2097,12 @@ function normalizeLayerStyles(
   value: unknown,
 ): Record<string, SecondaryLayerStyleOverride> | undefined {
   if (!value || typeof value !== "object") return undefined;
-  const result: Record<string, SecondaryLayerStyleOverride> = {};
+  const entries: Array<[string, SecondaryLayerStyleOverride]> = [];
   for (const [key, raw] of Object.entries(value as Record<string, unknown>)) {
     const normalized = normalizeSecondaryLayerStyleOverride(raw);
-    if (normalized) result[key] = normalized;
+    if (normalized) entries.push([key, normalized]);
   }
-  return Object.keys(result).length > 0 ? result : undefined;
+  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
 }
 
 const OVERVIEW_POSITIONS = new Set<OverviewMapPosition>([
@@ -2125,15 +2128,23 @@ export function normalizeOverviewMapConfig(value: unknown): OverviewMapConfig | 
       ? (candidate.datasetMode as OverviewMapDatasetMode)
       : DEFAULT_OVERVIEW_MAP_CONFIG.datasetMode;
   const width = Math.round(
-    clamp(normalizeNumber(candidate.width, DEFAULT_OVERVIEW_MAP_CONFIG.width), 140, 600),
+    clamp(
+      normalizeNumber(candidate.width, DEFAULT_OVERVIEW_MAP_CONFIG.width),
+      OVERVIEW_MAP_WIDTH_BOUNDS.min,
+      OVERVIEW_MAP_WIDTH_BOUNDS.max,
+    ),
   );
   const height = Math.round(
-    clamp(normalizeNumber(candidate.height, DEFAULT_OVERVIEW_MAP_CONFIG.height), 100, 480),
+    clamp(
+      normalizeNumber(candidate.height, DEFAULT_OVERVIEW_MAP_CONFIG.height),
+      OVERVIEW_MAP_HEIGHT_BOUNDS.min,
+      OVERVIEW_MAP_HEIGHT_BOUNDS.max,
+    ),
   );
   const zoomOffset = clamp(
     normalizeNumber(candidate.zoomOffset, DEFAULT_OVERVIEW_MAP_CONFIG.zoomOffset),
-    -12,
-    4,
+    OVERVIEW_MAP_ZOOM_OFFSET_BOUNDS.min,
+    OVERVIEW_MAP_ZOOM_OFFSET_BOUNDS.max,
   );
   const seen = new Set<string>();
   const layerIds: string[] = [];

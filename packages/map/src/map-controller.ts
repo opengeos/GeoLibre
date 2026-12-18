@@ -109,8 +109,15 @@ export class MapController extends MapControllerHighlight implements MapEngine {
        * layer/basemap state back to the global store.
        */
       controlVisibility?: Partial<Record<BuiltInMapControl, boolean>>;
+      /**
+       * Whether this controller may write to the global external-native paint
+       * bridge and deck order handler. Secondary panes and overview maps pass
+       * `false` so pane-scoped edits never leak onto the primary map's plugins.
+       */
+      allowExternalBridge?: boolean;
     },
   ): maplibregl.Map {
+    this.allowExternalBridge = options.allowExternalBridge ?? true;
     const view = options.mapView;
     if (options.controlVisibility) {
       this.controlVisibility = {

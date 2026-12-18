@@ -117,6 +117,14 @@ export class MapControllerBase {
 
   protected styleReady = false;
 
+  /**
+   * Whether this controller owns the global plugin paint/deck bridges.
+   * Secondary panes and overview maps set this to `false` so their per-pane
+   * visibility and opacity overrides never mutate the primary map's plugin
+   * controls (such as Zarr).
+   */
+  protected allowExternalBridge = true;
+
   protected resetLayerSyncCache(): void {
     this.syncedLayerSnapshots.clear();
   }

@@ -9,14 +9,23 @@ import {
   DEFAULT_PROJECT_PREFERENCES,
   hasSecondaryLayerOverride,
   hasSecondaryPaneOverrides,
+  normalizeOverviewMapConfig,
+  normalizeSecondaryMapViews,
+  OVERVIEW_MAP_HEIGHT_BOUNDS,
+  OVERVIEW_MAP_WIDTH_BOUNDS,
+  OVERVIEW_MAP_ZOOM_OFFSET_BOUNDS,
   parseProject,
   projectFromStore,
   resolveOverviewMapLayers,
   serializeProject,
+  setExternalNativePaintBridge,
   supportsSecondaryColorOverride,
   useAppStore,
   type GeoLibreLayer,
 } from "../packages/core/src/index";
+import { scrubSecondaryPaneLayerVisibility } from "../packages/core/src/store/layer-removal";
+import { syncLayer } from "../packages/map/src/layer-sync";
+import { restoreLayerReferencesFromSnapshot } from "../apps/geolibre-desktop/src/lib/snapshot-layer-restore";
 import {
   closeOverviewMapPanel,
   isOverviewMapPanelVisible,
@@ -76,9 +85,74 @@ describe("split-view layer styling parity and lock/mirror sync (#4139)", () => {
     // When syncLayers is locked on, per-pane overrides are ignored so every pane matches primary.
     assert.equal(applySecondaryPaneOverrides(layers, pane, true), layers);
 
-    // Vector layers support color override; raster layers do not.
+    // Vector layers support color override; raster layers and raster archives do not.
     assert.equal(supportsSecondaryColorOverride(a), true);
     assert.equal(supportsSecondaryColorOverride(b), false);
+    assert.equal(
+      supportsSecondaryColorOverride(
+        makeLayer("mbt-raster", {
+          type: "mbtiles",
+          source: { type: "raster" },
+          metadata: { tileType: "raster" },
+        }),
+      ),
+      false,
+    );
+    assert.equal(
+      supportsSecondaryColorOverride(
+        makeLayer("mbt-vector", {
+          type: "mbtiles",
+          source: { type: "vector" },
+          metadata: { tileType: "vector" },
+        }),
+      ),
+      true,
+    );
+  });
+
+  it("preserves __proto__ layer keys and prevents secondary sync from mutating primary paint bridges", () => {
+    const rawStyleMap = Object.fromEntries([
+      ["__proto__", { opacity: 0.4, fillColor: "#112233" }],
+      ["drop", { opacity: 0.7 }],
+    ]);
+    const normalized = normalizeSecondaryMapViews([
+      {
+        id: "pane-proto",
+        view: { center: [0, 0], zoom: 2, bearing: 0, pitch: 0 },
+        layerVisibility: Object.fromEntries([["__proto__", false]]),
+        layerStyles: rawStyleMap,
+      },
+    ]);
+    assert.ok(normalized);
+    assert.equal(Object.hasOwn(normalized[0].layerVisibility, "__proto__"), true);
+    assert.equal(Object.hasOwn(normalized[0].layerStyles!, "__proto__"), true);
+
+    const scrubbed = scrubSecondaryPaneLayerVisibility(normalized, "drop");
+    assert.equal(Object.hasOwn(scrubbed[0].layerStyles!, "__proto__"), true);
+    assert.equal(Object.hasOwn(scrubbed[0].layerStyles!, "drop"), false);
+
+    // Secondary-pane sync (`allowExternalBridge = false`) must not invoke the primary paint bridge.
+    const bridgedOpacities: number[] = [];
+    setExternalNativePaintBridge("zarr-1", {
+      setOpacity: (opacity) => bridgedOpacities.push(opacity),
+    });
+    try {
+      const fakeMap = { getLayer: () => undefined, getSource: () => undefined };
+      const zarrLayer = makeLayer("zarr-1", {
+        type: "zarr",
+        opacity: 0.25,
+        metadata: {
+          externalNativeLayer: true,
+          nativeLayerIds: ["zarr-native-1"],
+          customLayerType: "zarr",
+          paintMode: "plugin",
+        },
+      });
+      syncLayer(fakeMap as never, zarrLayer, undefined, false);
+      assert.deepEqual(bridgedOpacities, []);
+    } finally {
+      setExternalNativePaintBridge("zarr-1", undefined);
+    }
   });
 
   it("supports per-pane style edits, single-layer reset, mirror-primary, and lock toggle in the store", () => {
@@ -298,9 +372,70 @@ describe("data-aware overview map / minimap (#4139)", () => {
       /boolean/,
     );
     assert.throws(() => validateMinimapOptions({ datasetMode: "other" as "same" }), /datasetMode/);
+
+    // Clamping bounds match normalizeOverviewMapConfig so plugin values survive save/reload.
+    const clampedFromOptions = validateMinimapOptions({
+      width: 50,
+      height: 550,
+      zoomOffset: -20,
+    });
+    assert.equal(clampedFromOptions.width, OVERVIEW_MAP_WIDTH_BOUNDS.min);
+    assert.equal(clampedFromOptions.height, OVERVIEW_MAP_HEIGHT_BOUNDS.max);
+    assert.equal(clampedFromOptions.zoomOffset, OVERVIEW_MAP_ZOOM_OFFSET_BOUNDS.min);
+
+    const normalizedFromProject = normalizeOverviewMapConfig({
+      width: 50,
+      height: 550,
+      zoomOffset: -20,
+      position: "nowhere" as "bottom-left",
+      datasetMode: "unknown" as "same",
+      layerIds: ["a", 42 as unknown as string, "a", " "],
+    });
+    assert.ok(normalizedFromProject);
+    assert.equal(normalizedFromProject.width, OVERVIEW_MAP_WIDTH_BOUNDS.min);
+    assert.equal(normalizedFromProject.height, OVERVIEW_MAP_HEIGHT_BOUNDS.max);
+    assert.equal(normalizedFromProject.zoomOffset, OVERVIEW_MAP_ZOOM_OFFSET_BOUNDS.min);
+    assert.equal(normalizedFromProject.position, DEFAULT_OVERVIEW_MAP_CONFIG.position);
+    assert.equal(normalizedFromProject.datasetMode, DEFAULT_OVERVIEW_MAP_CONFIG.datasetMode);
+    assert.deepEqual(normalizedFromProject.layerIds, ["a"]);
   });
 
-  it("projects viewport extent bounds and falls back to center marker when tiny or missing", () => {
+  it("restores overviewMap custom layerIds and secondary pane styles from a project snapshot", () => {
+    const store = useAppStore.getState();
+    const l1 = makeLayer("l1");
+    store.addLayer(l1);
+    store.setMapGrid(1, 2);
+    const paneId = useAppStore.getState().secondaryMapViews[0].id;
+    useAppStore.getState().setSecondaryLayerStyle(paneId, "l1", { fillColor: "#224466" });
+    useAppStore.getState().setOverviewMap({
+      visible: true,
+      datasetMode: "custom",
+      layerIds: ["l1"],
+    });
+
+    const snapshot = projectFromStore({
+      projectName: "Snap",
+      mapView: useAppStore.getState().mapView,
+      basemapStyleUrl: DEFAULT_BASEMAP,
+      basemapVisible: true,
+      basemapOpacity: 1,
+      layers: useAppStore.getState().layers,
+      preferences: DEFAULT_PROJECT_PREFERENCES,
+      mapLayout: useAppStore.getState().mapLayout,
+      secondaryMapViews: useAppStore.getState().secondaryMapViews,
+      overviewMap: useAppStore.getState().overviewMap,
+      metadata: {},
+    });
+
+    useAppStore.getState().removeLayer("l1");
+    assert.deepEqual(useAppStore.getState().overviewMap.layerIds, []);
+
+    const patch = restoreLayerReferencesFromSnapshot(useAppStore.getState(), snapshot, "l1");
+    assert.deepEqual(patch.overviewMap?.layerIds, ["l1"]);
+    assert.deepEqual(patch.secondaryMapViews?.[0].layerStyles?.l1, { fillColor: "#224466" });
+  });
+
+  it("projects viewport extent bounds, antimeridian wrap, and falls back to center marker when tiny or missing", () => {
     const project = ([lng, lat]: [number, number]) => ({
       x: 125 + lng * 5,
       y: 90 - lat * 5,
@@ -318,6 +453,18 @@ describe("data-aware overview map / minimap (#4139)", () => {
     assert.equal(box.y, 65);
     assert.equal(box.width, 100);
     assert.equal(box.height, 50);
+
+    // Antimeridian crossing (east < west) spans the full horizontal overview width.
+    const antimeridian = projectOverviewViewportRect(
+      [170, -10, -170, 10],
+      [180, 0],
+      { width: 250, height: 180 },
+      project,
+    );
+    assert.ok(antimeridian);
+    assert.equal(antimeridian.pointFallback, false);
+    assert.equal(antimeridian.x, 0);
+    assert.equal(antimeridian.width, 250);
 
     // Very small extent falls back to a center point marker.
     const tiny = projectOverviewViewportRect(
@@ -338,5 +485,14 @@ describe("data-aware overview map / minimap (#4139)", () => {
     );
     assert.ok(noBounds);
     assert.equal(noBounds.pointFallback, true);
+  });
+
+  it("blocks regional basemap overrides on overviewMap when regional policy is block", () => {
+    useAppStore.getState().setRegionalBasemapPolicy("block");
+    useAppStore.getState().setOverviewMap({
+      visible: true,
+      basemapStyleUrl: "geolibre://regional-basemap/amap-street",
+    });
+    assert.equal(useAppStore.getState().overviewMap.basemapStyleUrl, undefined);
   });
 });

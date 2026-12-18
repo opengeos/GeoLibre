@@ -544,9 +544,26 @@ export const createMapViewSlice: SliceCreator<MapViewSlice> = (set, get) => ({
     }),
   setOverviewMap: (patch, markDirty = true) =>
     set((s) => {
+      let basemapStyleUrl =
+        "basemapStyleUrl" in patch ? patch.basemapStyleUrl : s.overviewMap.basemapStyleUrl;
+      if (basemapStyleUrl) {
+        const gated = gateRegionalBasemap(
+          basemapStyleUrl,
+          s.regionalBasemapPolicy,
+          DEFAULT_BASEMAP,
+          true,
+        );
+        if (gated.held) {
+          console.warn(
+            `Regional basemaps are disabled by this deployment; ignoring overview basemap "${basemapStyleUrl}".`,
+          );
+          basemapStyleUrl = undefined;
+        }
+      }
       const next: OverviewMapConfig = {
         ...s.overviewMap,
         ...patch,
+        basemapStyleUrl,
         layerIds: patch.layerIds !== undefined ? [...patch.layerIds] : s.overviewMap.layerIds,
       };
       if (

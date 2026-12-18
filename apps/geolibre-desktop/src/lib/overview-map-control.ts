@@ -4,6 +4,9 @@
  */
 import {
   DEFAULT_OVERVIEW_MAP_CONFIG,
+  OVERVIEW_MAP_HEIGHT_BOUNDS,
+  OVERVIEW_MAP_WIDTH_BOUNDS,
+  OVERVIEW_MAP_ZOOM_OFFSET_BOUNDS,
   useAppStore,
   type OverviewMapConfig,
   type OverviewMapDatasetMode,
@@ -49,10 +52,20 @@ export function validateMinimapOptions(
         `Minimap ${key} must be a finite ${key === "zoomOffset" ? "number" : "positive number"}`,
       );
     }
-    patch[key] =
-      key === "zoomOffset"
-        ? Math.max(-12, Math.min(4, value))
-        : Math.round(Math.max(100, Math.min(600, value)));
+    if (key === "zoomOffset") {
+      patch.zoomOffset = Math.max(
+        OVERVIEW_MAP_ZOOM_OFFSET_BOUNDS.min,
+        Math.min(OVERVIEW_MAP_ZOOM_OFFSET_BOUNDS.max, value),
+      );
+    } else if (key === "width") {
+      patch.width = Math.round(
+        Math.max(OVERVIEW_MAP_WIDTH_BOUNDS.min, Math.min(OVERVIEW_MAP_WIDTH_BOUNDS.max, value)),
+      );
+    } else {
+      patch.height = Math.round(
+        Math.max(OVERVIEW_MAP_HEIGHT_BOUNDS.min, Math.min(OVERVIEW_MAP_HEIGHT_BOUNDS.max, value)),
+      );
+    }
   }
 
   if (options.position !== undefined) {
@@ -179,10 +192,11 @@ export function projectOverviewViewportRect(
     return null;
   }
 
-  // Handle antimeridian wrap or inverted horizontal projection gracefully by
-  // falling back to a full-width band if the span exceeds the canvas.
-  const rawLeft = Math.min(nw.x, se.x);
-  const rawRight = Math.max(nw.x, se.x);
+  // When the viewport crosses the antimeridian (east < west), span the full
+  // overview width horizontally while keeping the projected latitude band.
+  const crossesAntimeridian = east < west;
+  const rawLeft = crossesAntimeridian ? 0 : Math.min(nw.x, se.x);
+  const rawRight = crossesAntimeridian ? canvasSize.width : Math.max(nw.x, se.x);
   const rawTop = Math.min(nw.y, se.y);
   const rawBottom = Math.max(nw.y, se.y);
 

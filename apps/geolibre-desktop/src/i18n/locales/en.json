@@ -3535,6 +3535,7 @@
     "modeBasemap": "Basemap",
     "modeBasemapShort": "Basemap",
     "selectLayers": "Layers to display",
+    "mainMapOnly": "Main map only",
     "basemapLabel": "Overview basemap",
     "followMainBasemap": "Follow main map",
     "zoomOffset": "Zoom offset",

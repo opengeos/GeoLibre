@@ -4,6 +4,7 @@ import {
   hydrateProjectLayer,
   normalizeGroupContiguity,
   normalizeLegendConfig,
+  normalizeOverviewMapConfig,
   normalizePrintLayoutConfig,
   normalizeProjectComments,
   normalizeSecondaryMapViews,
@@ -15,6 +16,7 @@ import {
   type GeoLibreProject,
   type LayerGroup,
   type LegendConfig,
+  type OverviewMapConfig,
   type PrintLayoutConfig,
   type ProjectComment,
   type SecondaryMapView,
@@ -87,6 +89,7 @@ export interface LayerReferenceState {
   storymap: StoryMap | null;
   secondaryMapViews: SecondaryMapView[];
   printLayout: PrintLayoutConfig;
+  overviewMap?: OverviewMapConfig;
 }
 
 /**
@@ -168,6 +171,19 @@ export function restoreLayerReferencesFromSnapshot(
     layerId,
   );
   if (printLayout !== current.printLayout) patch.printLayout = printLayout;
+
+  if (current.overviewMap) {
+    const snapOverview = normalizeOverviewMapConfig(snapshot.overviewMap);
+    if (
+      snapOverview?.layerIds.includes(layerId) &&
+      !current.overviewMap.layerIds.includes(layerId)
+    ) {
+      patch.overviewMap = {
+        ...current.overviewMap,
+        layerIds: [...current.overviewMap.layerIds, layerId],
+      };
+    }
+  }
 
   return patch;
 }

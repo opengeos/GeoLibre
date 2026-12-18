@@ -10,7 +10,10 @@
  * standalone overview basemap.
  */
 import {
+  controlRendersLayer,
+  gateRegionalBasemap,
   OPENFREEMAP_BASEMAPS,
+  OVERVIEW_MAP_ZOOM_OFFSET_BOUNDS,
   resolveOverviewMapLayers,
   useAppStore,
   type OverviewMapDatasetMode,
@@ -74,6 +77,8 @@ export function OverviewMapPanel({ mapControllerRef, mapReadyGeneration }: Overv
   const basemapVisible = useAppStore((s) => s.basemapVisible);
   const basemapOpacity = useAppStore((s) => s.basemapOpacity);
   const blankBackgroundColor = useAppStore((s) => s.blankBackgroundColor);
+  const regionalBasemapPolicy = useAppStore((s) => s.regionalBasemapPolicy);
+  const regionalBasemapAnswers = useAppStore((s) => s.regionalBasemapAnswers);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
 
@@ -92,9 +97,26 @@ export function OverviewMapPanel({ mapControllerRef, mapReadyGeneration }: Overv
     }
   }, [overviewMap.visible, overviewMap.collapsed]);
 
-  const effectiveStyleUrl = overviewMap.basemapStyleUrl ?? basemapStyleUrl;
+  // Apply the regional-basemap policy to any overview override so an untrusted
+  // project cannot fire location-dependent regional tile requests without
+  // user consent or while regional basemaps are blocked (CWE-863).
+  const gatedOverviewBasemap = overviewMap.basemapStyleUrl
+    ? gateRegionalBasemap(
+        overviewMap.basemapStyleUrl,
+        regionalBasemapPolicy,
+        basemapStyleUrl,
+        Boolean(regionalBasemapAnswers[overviewMap.basemapStyleUrl]),
+      )
+    : null;
+  const usingCustomBasemap = Boolean(gatedOverviewBasemap && !gatedOverviewBasemap.held);
+  const effectiveStyleUrl = usingCustomBasemap ? gatedOverviewBasemap!.styleUrl : basemapStyleUrl;
+  // Filter out control-managed custom layers (COG, Zarr, LiDAR, 3D Tiles)
+  // that depend on primary-map plugin adapters not mounted on the overview.
   const overviewLayers = useMemo(
-    () => resolveOverviewMapLayers(layers, layerGroups, overviewMap),
+    () =>
+      resolveOverviewMapLayers(layers, layerGroups, overviewMap).filter(
+        (layer) => !controlRendersLayer(layer),
+      ),
     [layers, layerGroups, overviewMap],
   );
 
@@ -225,14 +247,16 @@ export function OverviewMapPanel({ mapControllerRef, mapReadyGeneration }: Overv
                 ) : (
                   <div className="max-h-28 space-y-0.5 overflow-y-auto rounded border border-input bg-background p-1">
                     {layers.map((layer) => {
-                      const selected = overviewMap.layerIds.includes(layer.id);
+                      const unsupported = controlRendersLayer(layer);
+                      const selected = !unsupported && overviewMap.layerIds.includes(layer.id);
                       return (
                         <button
                           key={layer.id}
                           type="button"
                           role="checkbox"
                           aria-checked={selected}
-                          className="flex w-full items-center gap-1.5 rounded px-1 py-0.5 text-start text-[11px] hover:bg-accent"
+                          disabled={unsupported}
+                          className="flex w-full items-center gap-1.5 rounded px-1 py-0.5 text-start text-[11px] hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
                           onClick={() => toggleCustomLayer(layer.id)}
                         >
                           <span
@@ -245,6 +269,11 @@ export function OverviewMapPanel({ mapControllerRef, mapReadyGeneration }: Overv
                             {selected ? <Check className="h-2.5 w-2.5" /> : null}
                           </span>
                           <span className="truncate">{layer.name}</span>
+                          {unsupported ? (
+                            <span className="ms-auto shrink-0 text-[10px] text-muted-foreground">
+                              {t("overviewMap.mainMapOnly")}
+                            </span>
+                          ) : null}
                         </button>
                       );
                     })}
@@ -291,8 +320,8 @@ export function OverviewMapPanel({ mapControllerRef, mapReadyGeneration }: Overv
               </div>
               <Slider
                 aria-label={t("overviewMap.zoomOffset")}
-                min={-8}
-                max={0}
+                min={OVERVIEW_MAP_ZOOM_OFFSET_BOUNDS.min}
+                max={OVERVIEW_MAP_ZOOM_OFFSET_BOUNDS.max}
                 step={1}
                 value={[overviewMap.zoomOffset]}
                 onValueChange={([value]: number[]) =>
@@ -334,8 +363,8 @@ export function OverviewMapPanel({ mapControllerRef, mapReadyGeneration }: Overv
           height={overviewMap.height}
           zoomOffset={overviewMap.zoomOffset}
           styleUrl={effectiveStyleUrl}
-          basemapVisible={overviewMap.basemapStyleUrl ? true : basemapVisible}
-          basemapOpacity={overviewMap.basemapStyleUrl ? 1 : basemapOpacity}
+          basemapVisible={usingCustomBasemap ? true : basemapVisible}
+          basemapOpacity={usingCustomBasemap ? 1 : basemapOpacity}
           blankBackgroundColor={blankBackgroundColor}
           layers={overviewLayers}
         />
@@ -356,6 +385,23 @@ interface OverviewMapViewportProps {
   basemapOpacity: number;
   blankBackgroundColor: string | null;
   layers: ReturnType<typeof resolveOverviewMapLayers>;
+}
+
+function sameProjectedRect(
+  a: ProjectedOverviewRect | null,
+  b: ProjectedOverviewRect | null,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.pointFallback === b.pointFallback &&
+    Math.abs(a.x - b.x) < 0.25 &&
+    Math.abs(a.y - b.y) < 0.25 &&
+    Math.abs(a.width - b.width) < 0.25 &&
+    Math.abs(a.height - b.height) < 0.25 &&
+    Math.abs(a.centerX - b.centerX) < 0.25 &&
+    Math.abs(a.centerY - b.centerY) < 0.25
+  );
 }
 
 function OverviewMapViewport({
@@ -380,6 +426,8 @@ function OverviewMapViewport({
   zoomOffsetRef.current = zoomOffset;
   const sizeRef = useRef({ width, height });
   sizeRef.current = { width, height };
+  const basemapAppearanceRef = useRef({ visible: basemapVisible, opacity: basemapOpacity });
+  basemapAppearanceRef.current = { visible: basemapVisible, opacity: basemapOpacity };
 
   const syncFromPrimary = useCallback(() => {
     const primary = mapControllerRef.current;
@@ -388,19 +436,25 @@ function OverviewMapViewport({
     if (!primary || !overview || !overviewMap) return;
 
     const primaryView = primary.readView();
-    const overviewZoom = Math.max(0, Math.min(20, primaryView.zoom + zoomOffsetRef.current));
-    overview.applyView({
-      center: primaryView.center,
-      zoom: overviewZoom,
-      bearing: 0,
-      pitch: 0,
-    });
+    // Freeze overview camera recentering while the user drags across the
+    // overview canvas so pointer unprojection does not chase a moving frame;
+    // the viewport extent rectangle still updates live and the overview
+    // recenters when the drag completes.
+    if (!draggingRef.current) {
+      const overviewZoom = Math.max(0, Math.min(20, primaryView.zoom + zoomOffsetRef.current));
+      overview.applyView({
+        center: primaryView.center,
+        zoom: overviewZoom,
+        bearing: 0,
+        pitch: 0,
+      });
+    }
 
     const bounds = primary.getViewBounds();
     const rect = projectOverviewViewportRect(bounds, primaryView.center, sizeRef.current, (ll) =>
       overviewMap.project(ll),
     );
-    setViewportRect(rect);
+    setViewportRect((prev) => (sameProjectedRect(prev, rect) ? prev : rect));
   }, [mapControllerRef]);
 
   // Mount the lightweight overview MapLibre instance once while expanded.
@@ -422,6 +476,7 @@ function OverviewMapViewport({
         pitch: 0,
       },
       controlVisibility: NO_CONTROLS,
+      allowExternalBridge: false,
     });
     // Navigation is driven by clicking/dragging the overview overlay to move
     // the primary map rather than panning the overview canvas independently.
@@ -435,8 +490,9 @@ function OverviewMapViewport({
 
     overviewControllerRef.current = mc;
     map.on("load", () => {
-      mc.setBasemapVisible(basemapVisible);
-      mc.setBasemapOpacity(basemapOpacity);
+      const appearance = basemapAppearanceRef.current;
+      mc.setBasemapVisible(appearance.visible);
+      mc.setBasemapOpacity(appearance.opacity);
       syncFromPrimary();
     });
     map.on("render", () => {
@@ -444,9 +500,10 @@ function OverviewMapViewport({
       if (!livePrimary) return;
       const view = livePrimary.readView();
       const bounds = livePrimary.getViewBounds();
-      setViewportRect(
-        projectOverviewViewportRect(bounds, view.center, sizeRef.current, (ll) => map.project(ll)),
+      const rect = projectOverviewViewportRect(bounds, view.center, sizeRef.current, (ll) =>
+        map.project(ll),
       );
+      setViewportRect((prev) => (sameProjectedRect(prev, rect) ? prev : rect));
     });
     syncFromPrimary();
 
@@ -548,9 +605,12 @@ function OverviewMapViewport({
         if (event.currentTarget.hasPointerCapture(event.pointerId)) {
           event.currentTarget.releasePointerCapture(event.pointerId);
         }
+        syncFromPrimary();
       }}
       onPointerCancel={() => {
+        if (!draggingRef.current) return;
         draggingRef.current = false;
+        syncFromPrimary();
       }}
     >
       <div ref={containerRef} className="h-full w-full" />
