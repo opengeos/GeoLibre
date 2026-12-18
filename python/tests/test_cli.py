@@ -899,6 +899,22 @@ class TestCliConvert:
         )
         assert geojson_in.read_bytes() == original
 
+    def test_convert_tabular_tilde_output_remains_literal(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        home = tmp_path / "home"
+        home.mkdir()
+        csv_in = home / "points.csv"
+        csv_in.write_text("lon,lat\n-122,37\n", encoding="utf-8")
+        original = csv_in.read_bytes()
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.chdir(tmp_path)
+
+        convert_dataset(csv_in, Path("~/points.csv"))
+
+        assert csv_in.read_bytes() == original
+        assert (tmp_path / "~" / "points.csv").exists()
+
     def test_convert_missing_in_place_input_still_reports_missing_file(
         self, tmp_path: Path
     ) -> None:
@@ -1115,7 +1131,7 @@ class TestCliConvert:
         assert sorted(path.name for path in tmp_path.iterdir()) == ["point.geojson", "point.kml"]
 
     @pytest.mark.parametrize("suffix", ["csv", "tsv"])
-    def test_convert_tabular_failed_write_keeps_existing_output(
+    def test_convert_tabular_late_geometry_error_keeps_existing_output(
         self, tmp_path: Path, suffix: str
     ) -> None:
         """A failed tabular write leaves the previous output and no temp file behind."""
@@ -1153,6 +1169,44 @@ class TestCliConvert:
         assert sorted(path.name for path in tmp_path.iterdir()) == sorted(
             ["features.geojson", f"features.{suffix}"]
         )
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes only")
+    def test_convert_tabular_existing_output_mode_used_for_temp_file(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from geolibre import authoring
+
+        geojson_in = tmp_path / "point.geojson"
+        geojson_in.write_text(
+            json.dumps(
+                {
+                    "type": "FeatureCollection",
+                    "features": [
+                        {
+                            "type": "Feature",
+                            "geometry": {"type": "Point", "coordinates": [-122, 37]},
+                            "properties": {},
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        output = tmp_path / "point.csv"
+        output.write_text("previous", encoding="utf-8")
+        output.chmod(0o600)
+        original_open = authoring.os.open
+        create_modes: list[int] = []
+
+        def recording_open(path: Path, flags: int, mode: int = 0o777) -> int:
+            create_modes.append(mode)
+            return original_open(path, flags, mode)
+
+        monkeypatch.setattr(authoring.os, "open", recording_open)
+
+        convert_dataset(geojson_in, output)
+
+        assert create_modes == [0o600]
 
     def test_convert_kml_requires_layer_for_multiple_folders(self, tmp_path: Path) -> None:
         _require_kml_driver("r")
