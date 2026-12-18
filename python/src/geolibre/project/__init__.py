@@ -254,6 +254,7 @@ from .services import (
     _ARCGIS_STYLE_LIMIT,
     _ENCODE_URI_SAFE,
     _EPSG_CODE,
+    _WFS_OPERATION_KEYS,
     _WMS_GETMAP_KEYS,
     ARCGIS_SERVICES,
     WMS_CRS,

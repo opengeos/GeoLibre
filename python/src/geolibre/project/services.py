@@ -77,6 +77,24 @@ _WMS_GETMAP_KEYS = frozenset(
     }
 )
 
+# Mirrors WFS_OPERATION_PARAMS in the desktop app; keep this set in sync with
+# apps/geolibre-desktop/src/components/layout/add-data/helpers.ts.
+_WFS_OPERATION_KEYS = frozenset(
+    {
+        "service",
+        "request",
+        "version",
+        "typename",
+        "typenames",
+        "outputformat",
+        "srsname",
+        "bbox",
+        "count",
+        "maxfeatures",
+        "resulttype",
+    }
+)
+
 
 def _drop_query_keys(endpoint: str, keys: frozenset[str]) -> str:
     """Remove query parameters named in ``keys`` (case-insensitive) from a URL.
@@ -347,24 +365,7 @@ def wfs_getfeature_url(
         params.append(("srsName", srs_name))
     if max_features is not None:
         params.append(("count" if is_wfs2 else "maxFeatures", str(max_features)))
-    # Mirrors WFS_OPERATION_PARAMS in the desktop app; keep this set in sync with
-    # apps/geolibre-desktop/src/components/layout/add-data/helpers.ts.
-    operation_keys = frozenset(
-        {
-            "service",
-            "request",
-            "version",
-            "typename",
-            "typenames",
-            "outputformat",
-            "srsname",
-            "bbox",
-            "count",
-            "maxfeatures",
-            "resulttype",
-        }
-    )
-    return _append_query(_drop_query_keys(endpoint, operation_keys), params)
+    return _append_query(_drop_query_keys(endpoint, _WFS_OPERATION_KEYS), params)
 
 
 def wfs_layer(
