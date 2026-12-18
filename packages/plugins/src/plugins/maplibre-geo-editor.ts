@@ -132,6 +132,47 @@ export function setGeoEditorLabels(next: Partial<GeoEditorLabels>): void {
 
 let geoEditorPosition: GeoLibreMapControlPosition = "top-left";
 
+/**
+ * The editor's tool keys claim the keydown (preventDefault on `document`), so
+ * a default that matches an app bare-letter shortcut would swallow it while
+ * the toolbar is open. Plain N, R and U reset the view (toolbar-commands.ts),
+ * so Rectangle and Union, which default to R and U, move to Shift.
+ */
+const GEO_EDITOR_TOOL_SHORTCUTS = { rectangle: "shift+r", union: "shift+u" } as const;
+
+/**
+ * Find GeoLibre's tool-shortcut overrides that a shortcut change undid.
+ *
+ * The help panel's "Reset defaults" reloads the upstream defaults without the
+ * `toolShortcuts` option, which puts Rectangle and Union back on plain R and
+ * U. Any other rebinding the user picks is left alone, and an override is not
+ * reapplied while another tool holds its key, since upstream would unbind that
+ * tool to make room.
+ *
+ * Args:
+ *   shortcuts: The editor's current bindings, keyed by tool mode, as
+ *     `onShortcutsChange` reports them (upstream normalizes them to lowercase;
+ *     compared case-insensitively anyway).
+ *
+ * Returns:
+ *   The overrides to reapply, or null when none was undone.
+ */
+export function geoEditorShortcutsToRestore(
+  shortcuts: Partial<Record<string, string>>,
+): Partial<Record<keyof typeof GEO_EDITOR_TOOL_SHORTCUTS, string>> | null {
+  const restore: Partial<Record<keyof typeof GEO_EDITOR_TOOL_SHORTCUTS, string>> = {};
+  for (const [mode, override] of Object.entries(GEO_EDITOR_TOOL_SHORTCUTS) as Array<
+    [keyof typeof GEO_EDITOR_TOOL_SHORTCUTS, string]
+  >) {
+    if (shortcuts[mode]?.toLowerCase() !== override.replace(/^shift\+/, "")) continue;
+    const taken = Object.entries(shortcuts).some(
+      ([other, key]) => other !== mode && key?.toLowerCase() === override,
+    );
+    if (!taken) restore[mode] = override;
+  }
+  return Object.keys(restore).length ? restore : null;
+}
+
 const GEO_EDITOR_OPTIONS = {
   collapsed: false,
   toolbarOrientation: "vertical",
@@ -170,6 +211,7 @@ const GEO_EDITOR_OPTIONS = {
   attributePanelSideOffset: 54,
   // Avoid zoom/fit on Sketches restore — it retriggers style churn and races with draw.
   fitBoundsOnLoad: false,
+  toolShortcuts: { ...GEO_EDITOR_TOOL_SHORTCUTS },
 } satisfies Omit<
   GeoEditorOptions,
   | "position"
@@ -183,6 +225,7 @@ const GEO_EDITOR_OPTIONS = {
   | "onHistoryChange"
   | "onModeChange"
   | "onSelectionChange"
+  | "onShortcutsChange"
 >;
 
 /**
@@ -630,6 +673,11 @@ export function getGeoEditorOptions(
     },
     onHistoryChange: () => syncSketchesToStore(),
     onModeChange: () => applySketchesMapDisplay(),
+    onShortcutsChange: (shortcuts) => {
+      // Reapplying notifies again, but by then nothing is left to restore.
+      const restore = geoEditorShortcutsToRestore(shortcuts);
+      if (restore) geoEditorControl?.setToolShortcuts(restore);
+    },
     onSelectionChange: (features) => {
       // Geoman renames reserved user columns on import. Restore their public
       // values before the form reads them, retaining any edits already saved
