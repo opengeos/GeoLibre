@@ -134,6 +134,37 @@ describe("offline-map-status", () => {
       ),
       false,
     );
+    // Genuine local errors without a URL must not be swallowed while offline.
+    assert.equal(
+      isOfflineNetworkMapEvent(
+        {
+          message: "Layer load failed: invalid GeoJSON",
+        },
+        true,
+      ),
+      false,
+    );
+    assert.equal(
+      isOfflineNetworkMapEvent(
+        {
+          message: "Tile decode error",
+          tiles: { loaded: 0, failed: 3 },
+          detail: '{"tile":{"z":5,"x":1,"y":2}}',
+        },
+        true,
+      ),
+      false,
+    );
+    // Anchored browser network rejections without a URL (e.g. sprite/glyph fetch) still match.
+    assert.equal(
+      isOfflineNetworkMapEvent(
+        {
+          message: "TypeError: Load failed",
+        },
+        true,
+      ),
+      true,
+    );
   });
 
   it("notifies subscribers at most once when offline tiles become unavailable and clears on reconnect", () => {

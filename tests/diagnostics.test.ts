@@ -692,8 +692,8 @@ describe("diagnostics startup transient suppression", () => {
       get: () => ({ onLine: false }),
     });
     try {
-      win.fetch = (() =>
-        Promise.reject(new TypeError("Failed to fetch"))) as unknown as typeof fetch;
+      let rejectError = new TypeError("Failed to fetch");
+      win.fetch = (() => Promise.reject(rejectError)) as unknown as typeof fetch;
       install();
       await (win.fetch as typeof fetch)(
         "https://tiles.openfreemap.org/natural_earth/5/1/2.png",
@@ -704,11 +704,19 @@ describe("diagnostics startup transient suppression", () => {
       await (win.fetch as typeof fetch)(
         "https://tiles.openfreemap.org/natural_earth/5/1/4.png",
       ).catch(() => {});
+      // Firefox rejects offline fetches with "NetworkError when attempting to fetch resource."
+      rejectError = new TypeError("NetworkError when attempting to fetch resource.");
+      await (win.fetch as typeof fetch)(
+        "https://tiles.openfreemap.org/natural_earth/5/1/5.png",
+      ).catch(() => {});
+      await (win.fetch as typeof fetch)("https://api.example.com/tiles/1/0/0.png").catch(() => {});
+      await (win.fetch as typeof fetch)("https://api.example.com/tiles/1/0/1.png").catch(() => {});
       const snap = getDiagnosticsSnapshot();
       assert.equal(snap.errorCount, 0);
-      assert.equal(snap.warningCount, 1);
-      assert.equal(snap.totalCount, 1);
+      assert.equal(snap.warningCount, 2);
+      assert.equal(snap.totalCount, 2);
       assert.equal(snap.records[0]?.message, "GET request failed (offline)");
+      assert.equal(snap.records[1]?.message, "GET request failed (offline)");
       // Must not be mislabeled as a CORS rejection while offline.
       assert.ok(!snap.records[0]?.detail?.includes("CORS"));
     } finally {

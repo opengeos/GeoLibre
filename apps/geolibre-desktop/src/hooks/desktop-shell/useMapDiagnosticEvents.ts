@@ -55,7 +55,7 @@ export function useMapDiagnosticEvents(t: TFunction): (event: MapDiagnosticEvent
           appendDiagnostic({
             category: "map",
             level: "warning",
-            message: String(translateRef.current("diagnostics.offlineTilesUnavailable" as never)),
+            message: translateRef.current("diagnostics.offlineTilesUnavailable"),
             detail: event.detail,
             source: event.source,
             status: event.status,

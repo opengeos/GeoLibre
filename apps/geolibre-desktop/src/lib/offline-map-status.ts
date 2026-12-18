@@ -21,8 +21,8 @@ export interface OfflineMapStatusSnapshot {
   readonly dismissed: boolean;
 }
 
-const OFFLINE_NETWORK_ERROR_RE =
-  /failed to fetch|load failed|networkerror|err_internet_disconnected|ajaxerror|network request failed/i;
+const BROWSER_FETCH_NETWORK_ERROR_RE =
+  /^(?:(?:TypeError|Error):\s*)?(?:failed to fetch|load failed|networkerror\b|ajaxerror:|network request failed)|err_internet_disconnected/i;
 
 /** Whether the browser/runtime currently reports being offline. */
 export function isNavigatorOffline(): boolean {
@@ -52,8 +52,18 @@ export function isLocalOrCustomUrl(url: string | undefined): boolean {
   }
 }
 
+/** Extract a remote HTTP(S) origin (excluding localhost/loopback), or null. */
+export function remoteHttpOrigin(url: string | undefined): string | null {
+  if (!url || !/^https?:\/\//i.test(url) || isLocalOrCustomUrl(url)) return null;
+  try {
+    return new URL(url).origin;
+  } catch {
+    return null;
+  }
+}
+
 function isRemoteHttpUrl(url: string | undefined): boolean {
-  return Boolean(url && /^https?:\/\//i.test(url) && !isLocalOrCustomUrl(url));
+  return remoteHttpOrigin(url) !== null;
 }
 
 function hasTileDetail(event: MapDiagnosticEvent): boolean {
@@ -72,10 +82,18 @@ export function isOfflineNetworkMapEvent(
 ): boolean {
   if (!offline) return false;
   if (event.status !== undefined && event.status !== 0) return false;
-  if (event.url && isLocalOrCustomUrl(event.url)) return false;
-  if (isRemoteHttpUrl(event.url)) return true;
-  if (hasTileDetail(event)) return true;
-  return OFFLINE_NETWORK_ERROR_RE.test(event.message);
+  if (event.url !== undefined) {
+    if (!isRemoteHttpUrl(event.url)) return false;
+    return (
+      event.status === 0 ||
+      hasTileDetail(event) ||
+      BROWSER_FETCH_NETWORK_ERROR_RE.test(event.message)
+    );
+  }
+  // Without a URL, only match anchored browser fetch/network rejection messages
+  // so local tile or layer errors (e.g. "Layer load failed: invalid GeoJSON")
+  // are never swallowed while offline.
+  return BROWSER_FETCH_NETWORK_ERROR_RE.test(event.message);
 }
 
 const listeners = new Set<() => void>();
@@ -170,21 +188,8 @@ export function subscribeOfflineMapStatus(listener: () => void): () => void {
   };
 }
 
-/** Read the current offline map status snapshot outside React. */
+/** Read the current offline map status snapshot (pure read for `useSyncExternalStore`). */
 export function getOfflineMapStatusSnapshot(): OfflineMapStatusSnapshot {
-  const offline = isNavigatorOffline();
-  if (offline !== snapshot.offline) {
-    if (!offline) {
-      loggedOfflineSources.clear();
-      snapshot = { offline: false, unavailable: false, dismissed: false };
-    } else {
-      snapshot = {
-        offline: true,
-        unavailable: snapshot.unavailable,
-        dismissed: snapshot.dismissed,
-      };
-    }
-  }
   return snapshot;
 }
 

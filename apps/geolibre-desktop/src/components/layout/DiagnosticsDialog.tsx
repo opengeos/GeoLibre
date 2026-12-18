@@ -17,13 +17,10 @@ import {
   useDiagnosticsSnapshot,
   type DiagnosticRecord,
   type DiagnosticLevel,
-  type DiagnosticsSnapshot,
 } from "../../lib/diagnostics";
 import { reportIssue } from "../../lib/report-issue";
 
 interface DiagnosticsDialogProps {
-  /** Optional snapshot override (primarily for tests); live callers subscribe when open. */
-  diagnostics?: DiagnosticsSnapshot;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }
@@ -73,30 +70,21 @@ function recordLevelClass(record: DiagnosticRecord): string {
   return "bg-muted text-muted-foreground";
 }
 
-export function DiagnosticsDialog({ diagnostics, open, onOpenChange }: DiagnosticsDialogProps) {
+export function DiagnosticsDialog({ open, onOpenChange }: DiagnosticsDialogProps) {
   // Only mount and subscribe to live diagnostic bursts while the dialog is open,
   // avoiding O(N) list formatting and re-renders during background tile/network errors.
   if (!open) return null;
-  return (
-    <DiagnosticsDialogOpenBody
-      diagnosticsOverride={diagnostics}
-      open={open}
-      onOpenChange={onOpenChange}
-    />
-  );
+  return <DiagnosticsDialogOpenBody open={open} onOpenChange={onOpenChange} />;
 }
 
 function DiagnosticsDialogOpenBody({
-  diagnosticsOverride,
   open,
   onOpenChange,
 }: {
-  diagnosticsOverride?: DiagnosticsSnapshot;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
-  const liveDiagnostics = useDiagnosticsSnapshot();
-  const diagnostics = diagnosticsOverride ?? liveDiagnostics;
+  const diagnostics = useDiagnosticsSnapshot();
   const { t } = useTranslation();
   const [copyState, setCopyState] = useState<"copied" | "idle">("idle");
   const copyResetTimerRef = useRef<number | null>(null);

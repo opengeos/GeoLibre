@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { classifyFetchFailure } from "./fetch-error";
 import { isTauri } from "./is-tauri";
+import { remoteHttpOrigin } from "./offline-map-status";
 
 /**
  * Where a record came from. `"app"` is a handled failure the app reported to
@@ -60,6 +61,10 @@ const CAPTURE_NETWORK_INFO_STORAGE_KEY = "geolibre.diagnostics.captureNetworkInf
 // because the window is short and the event is still recorded in diagnostics.
 const STARTUP_FETCH_GRACE_MS = 15_000;
 const FETCH_FAILURE_MESSAGES = ["Failed to fetch", "Load failed"];
+const OFFLINE_FETCH_FAILURE_MESSAGES = [
+  ...FETCH_FAILURE_MESSAGES,
+  "NetworkError when attempting to fetch resource",
+];
 // Logged verbatim by Tauri's runtime-injected ipc-protocol.js (tauri 2.x) the
 // first time the custom-protocol IPC falls back to postMessage.
 const TAURI_IPC_FALLBACK_WARNING =
@@ -197,6 +202,12 @@ function looksLikeFetchFailure(reason: unknown): boolean {
   const message =
     reason instanceof Error ? reason.message : typeof reason === "string" ? reason : "";
   return FETCH_FAILURE_MESSAGES.some((needle) => message.includes(needle));
+}
+
+function looksLikeOfflineFetchFailure(reason: unknown): boolean {
+  const message =
+    reason instanceof Error ? reason.message : typeof reason === "string" ? reason : "";
+  return OFFLINE_FETCH_FAILURE_MESSAGES.some((needle) => message.includes(needle));
 }
 
 // Note: called once at module import, so the initial value is frozen for the
@@ -555,27 +566,6 @@ function isTauriCustomProtocolUrl(url: string): boolean {
   }
 }
 
-/** Extract a remote HTTP(S) origin (excluding localhost/loopback), or null. */
-function remoteHttpOrigin(url: string): string | null {
-  if (!url || !/^https?:\/\//i.test(url)) return null;
-  try {
-    const parsed = new URL(url);
-    const host = parsed.hostname.toLowerCase();
-    if (
-      host === "localhost" ||
-      host === "127.0.0.1" ||
-      host === "[::1]" ||
-      host === "::1" ||
-      host.endsWith(".localhost")
-    ) {
-      return null;
-    }
-    return parsed.origin;
-  } catch {
-    return null;
-  }
-}
-
 /**
  * Capture the app's fetch requests, console errors and warnings, and uncaught
  * errors into Diagnostics. Calls are reference-counted, so nested installs
@@ -680,7 +670,7 @@ export function installDiagnosticsCapture(): () => void {
         !benignStartup &&
         typeof navigator !== "undefined" &&
         navigator.onLine === false &&
-        looksLikeFetchFailure(error)
+        looksLikeOfflineFetchFailure(error)
           ? remoteHttpOrigin(url)
           : null;
       if (remoteOrigin !== null) {
