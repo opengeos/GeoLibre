@@ -322,8 +322,10 @@ describe("browser session-only service credentials (issue #4183)", () => {
     assert.deepEqual(readSavedPostgresConnections(), []);
   });
 
-  it("clears all in-memory credentials on pagehide when session-only mode is active", async () => {
+  it("clears all in-memory credentials on pagehide without registering unload or dropping non-secret runtime env", async () => {
     disposeLifecycle = installSessionOnlyUnloadCleanup();
+    assert.equal(listeners.get("unload")?.size ?? 0, 0);
+    assert.equal(listeners.get("pagehide")?.size ?? 0, 1);
     switchBrowserCredentialStorageMode("session");
 
     useDesktopSettingsStore.getState().setDesktopSettings(
@@ -367,7 +369,16 @@ describe("browser session-only service credentials (issue #4183)", () => {
     rememberPostgresConnection("postgresql://u:p@host/db");
     setKeychainMssqlSecrets({ "id-1": { password: "mssql-password" } });
     (mockWindow as { __GEOLIBRE_RUNTIME_ENV__?: Record<string, string> }).__GEOLIBRE_RUNTIME_ENV__ =
-      { VITE_MAPBOX_ACCESS_TOKEN: "pk.ephemeral" };
+      {
+        VITE_MAPBOX_ACCESS_TOKEN: "pk.ephemeral",
+        VITE_GEOCODER_API_KEY: "geo-ephemeral",
+        ANTHROPIC_API_KEY: "sk-ant-ephemeral",
+        MY_KEY: "my-secret",
+        SECRET_VAR: "inline-env-secret",
+        VITE_GEOCODER_PROVIDER: "nominatim",
+        NON_SECRET: "keep-me",
+        OLLAMA_BASE_URL: "http://localhost:11434",
+      };
 
     // Simulate pagehide (navigation / tab close / bfcache).
     mockWindow.dispatchEvent(new Event("pagehide"));
@@ -385,9 +396,15 @@ describe("browser session-only service credentials (issue #4183)", () => {
     assert.equal(pluginCredentialHost.get("token", "maplibre-gl-huggingface"), "");
     assert.deepEqual(readSavedPostgresConnections(), []);
     assert.equal(savedMssqlSecret("id-1"), undefined);
-    assert.equal(
-      (mockWindow as { __GEOLIBRE_RUNTIME_ENV__?: unknown }).__GEOLIBRE_RUNTIME_ENV__,
-      undefined,
+    // Secret runtime env entries are wiped while non-secret values survive for bfcache restore.
+    assert.deepEqual(
+      (mockWindow as { __GEOLIBRE_RUNTIME_ENV__?: Record<string, string> })
+        .__GEOLIBRE_RUNTIME_ENV__,
+      {
+        VITE_GEOCODER_PROVIDER: "nominatim",
+        NON_SECRET: "keep-me",
+        OLLAMA_BASE_URL: "http://localhost:11434",
+      },
     );
   });
 
@@ -542,7 +559,7 @@ describe("browser session-only service credentials (issue #4183)", () => {
     assert.equal(useBrowserCredentialStorageMode.getState().purgeFailed, false);
   });
 
-  it("syncs mode across tabs on storage events", () => {
+  it("syncs mode across tabs on storage events and flushes this tab's session credentials when another tab restores browser mode", async () => {
     disposeLifecycle = installSessionOnlyUnloadCleanup();
     assert.equal(credentialStorageLocation(), "browser");
 
@@ -554,6 +571,12 @@ describe("browser session-only service credentials (issue #4183)", () => {
     mockWindow.dispatchEvent(event);
     assert.equal(credentialStorageLocation(), "session");
 
+    // Enter session-only credentials in this tab while another tab has a separate key in localStorage.
+    await rememberProjectCredentials({ "project.geocoding.apiKey.pelias": "pelias-this-tab" });
+    pluginCredentialHost.set("tok", "plugin-this-tab", "cross-tab-plugin");
+    rememberPostgresConnection("postgresql://u:p@host/this-tab");
+    localStore.set(browserProjectCredentialKey("project.geocoding.apiKey.mapbox"), "mapbox-other");
+
     localStore.set(BROWSER_CREDENTIAL_STORAGE_MODE_KEY, "browser");
     const backEvent = Object.assign(new Event("storage"), {
       key: BROWSER_CREDENTIAL_STORAGE_MODE_KEY,
@@ -561,6 +584,18 @@ describe("browser session-only service credentials (issue #4183)", () => {
     });
     mockWindow.dispatchEvent(backEvent);
     assert.equal(credentialStorageLocation(), "browser");
+    // This tab's in-memory session credentials are flushed and preserved alongside other-tab entries.
+    assert.equal(lookupProjectCredential("project.geocoding.apiKey.pelias"), "pelias-this-tab");
+    assert.equal(lookupProjectCredential("project.geocoding.apiKey.mapbox"), "mapbox-other");
+    assert.equal(
+      localStore.get(browserProjectCredentialKey("project.geocoding.apiKey.pelias")),
+      "pelias-this-tab",
+    );
+    assert.equal(
+      localStore.get(`${PLUGIN_CREDENTIAL_BROWSER_KEY_PREFIX}cross-tab-plugin.tok`),
+      "plugin-this-tab",
+    );
+    assert.deepEqual(readSavedPostgresConnections(), ["postgresql://u:p@host/this-tab"]);
   });
 
   it("keeps desktop Tauri keychain behavior unchanged even when session mode is set in localStorage", () => {

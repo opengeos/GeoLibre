@@ -5,7 +5,7 @@
  * module. In browser builds, switching to `"session"` mode holds every
  * supported service credential strictly in memory, removes previously
  * persisted copies from `localStorage` and `sessionStorage`, and clears
- * in-memory credentials when the page session ends (`pagehide` / `unload`).
+ * in-memory credentials when the page session ends (`pagehide`).
  */
 import { isSecretEnvironmentVariable, useAppStore } from "@geolibre/core";
 import {
@@ -20,7 +20,10 @@ import {
   syncBrowserCredentialStorageModeFromStorage,
   type BrowserCredentialStorageMode,
 } from "./credential-store";
-import { stripDesktopSettingsSecretsForSession } from "./desktop-settings-secrets";
+import {
+  isSecretAssistantField,
+  stripDesktopSettingsSecretsForSession,
+} from "./desktop-settings-secrets";
 import { isTauri } from "./is-tauri";
 import {
   clearSessionPluginCredentials,
@@ -32,9 +35,9 @@ import {
 import {
   clearSessionProjectCredentials,
   flushSessionProjectCredentialsToBrowserStorage,
-  hydrateBrowserProjectCredentials,
   purgeBrowserProjectCredentialsFromStorage,
   snapshotBrowserProjectCredentialsToMemory,
+  useProjectCredentialStore,
 } from "./project-credentials";
 import { clearS3SignerCaches } from "./s3-signer";
 import { setKeychainMssqlSecrets } from "./saved-mssql-connections";
@@ -130,17 +133,49 @@ export function purgePersistedBrowserCredentialsOnStartup(): boolean {
 
 /**
  * Clears every in-memory service credential when a session-only browser page
- * ends (`pagehide` / `unload`), including pages that enter bfcache.
+ * ends (`pagehide`), including pages that enter bfcache. Non-secret runtime
+ * environment variables are preserved in `window.__GEOLIBRE_RUNTIME_ENV__` so
+ * a page restored from bfcache keeps its non-secret configuration intact.
  */
 export function clearSessionOnlyCredentials(): void {
   if (isTauri() || credentialStorageLocation() !== "session") return;
 
   const { desktopSettings, setDesktopSettings } = useDesktopSettingsStore.getState();
+  const { preferences } = useAppStore.getState();
+  const projectCredentialValues = useProjectCredentialStore.getState().values;
+
+  const secretRuntimeEnvKeys = new Set<string>([
+    "VITE_GEOCODER_API_KEY",
+    "VITE_CESIUM_TOKEN",
+    "VITE_MAPBOX_ACCESS_TOKEN",
+    "VITE_ARCGIS_API_KEY",
+    "VITE_PROTOMAPS_API_KEY",
+  ]);
+  for (const profile of desktopSettings.aiProfiles) {
+    for (const key of Object.keys(profile.fieldValues)) {
+      const trimmed = key.trim();
+      if (trimmed && isSecretAssistantField(profile.provider, trimmed)) {
+        secretRuntimeEnvKeys.add(trimmed);
+      }
+    }
+  }
+  for (const variable of preferences.environmentVariables) {
+    const trimmed = variable.key.trim();
+    if (trimmed && isSecretEnvironmentVariable(variable)) {
+      secretRuntimeEnvKeys.add(trimmed);
+    }
+  }
+  for (const account of Object.keys(projectCredentialValues)) {
+    if (account.startsWith("project.env.")) {
+      const name = account.slice("project.env.".length).trim();
+      if (name) secretRuntimeEnvKeys.add(name);
+    }
+  }
+
   setDesktopSettings(stripDesktopSettingsSecretsForSession(desktopSettings));
 
   clearSessionProjectCredentials();
 
-  const { preferences } = useAppStore.getState();
   const hasInlineGeoKeys = Object.keys(preferences.geocoding.apiKeys).length > 0;
   const hasSecretEnvValues = preferences.environmentVariables.some(
     (variable) => isSecretEnvironmentVariable(variable) && variable.value !== "",
@@ -170,17 +205,34 @@ export function clearSessionOnlyCredentials(): void {
   clearS3SignerCaches();
 
   if (typeof window !== "undefined") {
-    delete (window as Window & { __GEOLIBRE_RUNTIME_ENV__?: Record<string, string> })
-      .__GEOLIBRE_RUNTIME_ENV__;
+    const runtimeWindow = window as Window & {
+      __GEOLIBRE_RUNTIME_ENV__?: Record<string, string>;
+    };
+    const existingEnv = runtimeWindow.__GEOLIBRE_RUNTIME_ENV__;
+    if (existingEnv && typeof existingEnv === "object") {
+      const filteredEnv: Record<string, string> = {};
+      let removedAny = false;
+      for (const [key, value] of Object.entries(existingEnv)) {
+        if (secretRuntimeEnvKeys.has(key)) {
+          removedAny = true;
+        } else {
+          filteredEnv[key] = value;
+        }
+      }
+      if (removedAny) {
+        runtimeWindow.__GEOLIBRE_RUNTIME_ENV__ = filteredEnv;
+      }
+    }
   }
 }
 
 let lifecycleListenersInstalled = false;
 
 /**
- * Installs page-session-end cleanup (`pagehide` / `unload`) and cross-tab mode
- * synchronization (`storage`) for browser builds. Idempotent; returns a
- * disposer primarily for unit tests.
+ * Installs page-session-end cleanup (`pagehide`) and cross-tab mode
+ * synchronization (`storage`) for browser builds. Avoids `unload` listeners,
+ * which Chromium blocks under Permissions-Policy and which disqualify bfcache.
+ * Idempotent; returns a disposer primarily for unit tests.
  */
 export function installSessionOnlyUnloadCleanup(): () => void {
   if (
@@ -207,20 +259,23 @@ export function installSessionOnlyUnloadCleanup(): () => void {
     if (next === "session") {
       usePluginCredentialRevision.setState((state) => ({ revision: state.revision + 1 }));
     } else if (next === "browser") {
-      hydrateBrowserProjectCredentials();
+      // Flush this tab's in-memory session credentials instead of overwriting
+      // them with localStorage so keys entered in this tab are not lost.
+      flushSessionProjectCredentialsToBrowserStorage();
+      flushSessionPluginCredentialsToBrowserStorage();
+      flushSessionPostgresConnectionsToBrowserStorage();
+      flushSessionShareSessionsToStorage();
       usePluginCredentialRevision.setState((state) => ({ revision: state.revision + 1 }));
     }
   };
 
   window.addEventListener("pagehide", handleSessionEnd);
-  window.addEventListener("unload", handleSessionEnd);
   window.addEventListener("storage", handleStorage);
 
   return () => {
     lifecycleListenersInstalled = false;
     if (typeof window.removeEventListener === "function") {
       window.removeEventListener("pagehide", handleSessionEnd);
-      window.removeEventListener("unload", handleSessionEnd);
       window.removeEventListener("storage", handleStorage);
     }
   };
