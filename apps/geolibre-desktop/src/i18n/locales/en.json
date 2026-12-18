@@ -14773,6 +14773,13 @@
     "openError": "Could not open offline package: {{message}}",
     "deleteError": "Could not delete offline package: {{message}}",
     "defaultProjectName": "Untitled Project",
+    "confirmCancelOnClose": "An offline package is currently being created. Close this panel and cancel the download?",
+    "savedActiveBadge": "Active",
+    "savedDeleteActiveWarning": "This package is open in the current project. Deleting it will stop uncached tiles from loading.",
+    "savedFailedLayers_one": "{{count}} requested layer failed to package",
+    "savedFailedLayers_other": "{{count}} requested layers failed to package",
+    "activeFailedHeading_one": "{{count}} layer failed to package",
+    "activeFailedHeading_other": "{{count}} layers failed to package",
     "errors": {
       "noLayersSelected": "Select at least one supported layer to package.",
       "noTileTemplate": "No tile URL template was available for this layer.",

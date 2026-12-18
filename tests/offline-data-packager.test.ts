@@ -479,6 +479,12 @@ describe("offline-data-packager, store, protocol, and coverage", () => {
     assert.equal(result.summary.layerCount, 2);
     assert.equal(result.failures.length, 2);
     assert.ok(result.failures.some((f) => f.layerId === "broken-remote"));
+    assert.equal(result.summary.failedLayers?.length, 1);
+    assert.equal(result.summary.failedLayers?.[0].id, "broken-remote");
+    const storedPartial = await storage.getPackage(result.summary.id);
+    const partialCoverage = readOfflinePackageCoverage(storedPartial?.project.metadata);
+    assert.equal(partialCoverage?.failedLayers?.length, 1);
+    assert.equal(partialCoverage?.failedLayers?.[0].id, "broken-remote");
     const tileFailure = result.failures.find((f) => f.layerId === "flaky-xyz");
     assert.ok(tileFailure);
     assert.ok((tileFailure.failedTileCount ?? 0) > 0);
@@ -642,27 +648,39 @@ describe("offline-data-packager, store, protocol, and coverage", () => {
       "inside",
     );
 
-    // View-scoped missing-tile tracking persists while tile stays in view and clears on
-    // tile load or when panning outside the missing tile's bounds.
+    // View-scoped + zoom-aware missing-tile tracking:
     const sfTile = { layerId: "xyz", z: 10, x: 163, y: 395 };
     recordOfflinePackageMissingTile("odpkg-1", sfTile);
     const snap = getOfflinePackageMissingTileSnapshot();
     assert.equal(snap.packageId, "odpkg-1");
     assert.equal(snap.count, 1);
-    assert.equal(hasMissingTileInViewport(snap, "odpkg-1", [-122.5, 37.7, -122.3, 37.9]), true);
-    assert.equal(hasMissingTileInViewport(snap, "odpkg-1", [10, 10, 12, 12]), false);
+    assert.equal(
+      hasMissingTileInViewport(snap, "odpkg-1", [-122.5, 37.7, -122.3, 37.9], 10, 14),
+      true,
+    );
+    // Zooming into healthy z11 children excludes the stale z10 parent when maxZoom >= 11.
+    assert.equal(
+      hasMissingTileInViewport(snap, "odpkg-1", [-122.5, 37.7, -122.3, 37.9], 11, 14),
+      false,
+    );
+    // Overzooming past package maxZoom=10 still reports the missing z10 tile.
+    assert.equal(
+      hasMissingTileInViewport(snap, "odpkg-1", [-122.5, 37.7, -122.3, 37.9], 12, 10),
+      true,
+    );
+    assert.equal(hasMissingTileInViewport(snap, "odpkg-1", [10, 10, 12, 12], 10, 14), false);
 
-    // Pruning while still viewing SF keeps the missing tile.
-    pruneMissingTilesOutsideView("odpkg-1", [-122.5, 37.7, -122.3, 37.9]);
+    // Pruning while still viewing SF at z10 keeps the missing tile.
+    pruneMissingTilesOutsideView("odpkg-1", [-122.5, 37.7, -122.3, 37.9], 10, 14);
     assert.equal(getOfflinePackageMissingTileSnapshot().count, 1);
 
     // Loading the tile clears its missing evidence.
     recordOfflinePackageTileLoaded("odpkg-1", sfTile);
     assert.equal(getOfflinePackageMissingTileSnapshot().count, 0);
 
-    // Re-recording and panning away prunes it.
+    // Re-recording and zooming away prunes it.
     recordOfflinePackageMissingTile("odpkg-1", sfTile);
-    pruneMissingTilesOutsideView("odpkg-1", [10, 10, 12, 12]);
+    pruneMissingTilesOutsideView("odpkg-1", [-122.5, 37.7, -122.3, 37.9], 11, 14);
     assert.equal(getOfflinePackageMissingTileSnapshot().count, 0);
 
     // Unscoped missing tile clears on explicit clearOfflinePackageMissingTiles.
@@ -1321,5 +1339,190 @@ describe("offline-data-packager, store, protocol, and coverage", () => {
       (err: Error) => err.name === "AbortError",
     );
     assert.equal((await storage.listSummaries()).length, 0);
+  });
+
+  it("rejects internal protocol schemes advertised by remote TileJSON documents", async () => {
+    const storage = createMemoryOfflineDataPackageStorage();
+    const project: GeoLibreProject = {
+      ...createEmptyProject("Untrusted TileJSON"),
+      layers: [
+        makeLayer({
+          id: "vt-evil",
+          name: "Untrusted VT",
+          type: "vector-tiles",
+          source: { type: "vector", url: "https://untrusted.example.com/tilejson.json" },
+        }),
+      ],
+    };
+
+    const fetchStub: typeof fetch = async () =>
+      fakeResponse(
+        JSON.stringify({
+          tiles: ["geolibre-offline-pkg://tile/other-pkg/other-layer/{z}/{x}/{y}"],
+          minzoom: 0,
+          maxzoom: 4,
+        }),
+      );
+
+    await assert.rejects(
+      () =>
+        createOfflineDataPackage({
+          project,
+          packageName: "Evil TileJSON",
+          selectedLayerIds: ["vt-evil"],
+          bbox: [-1, -1, 1, 1],
+          minZoom: 0,
+          maxZoom: 0,
+          fetchImpl: fetchStub,
+          storage,
+        }),
+      (err: unknown) => err instanceof OfflinePackageError && err.code === "noTileTemplate",
+    );
+  });
+
+  it("unwraps dev-proxy geolibre-web-wms URLs and verifies WMS image decoding via createImageBitmap", async () => {
+    const storage = createMemoryOfflineDataPackageStorage();
+    const proxyInner =
+      "/__geolibre_wms_proxy?url=https%3A%2F%2Fwms.example.com%2Fows&BBOX={bbox-epsg-3857}";
+    const wrapped = `geolibre-web-wms://tile?url=${encodeURIComponent(proxyInner).replaceAll(
+      encodeURIComponent("{bbox-epsg-3857}"),
+      "{bbox-epsg-3857}",
+    )}`;
+    const project: GeoLibreProject = {
+      ...createEmptyProject("Web WMS Proxy"),
+      layers: [
+        makeLayer({
+          id: "wms-proxy",
+          name: "Web WMS Proxy",
+          type: "wms",
+          source: { type: "raster", tiles: [wrapped] },
+        }),
+      ],
+    };
+
+    const validPng = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+      0x52, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ]);
+    const fetchedUrls: string[] = [];
+    const fetchStub: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      fetchedUrls.push(url);
+      return fakeResponse(validPng, { headers: { "content-type": "image/png" } });
+    };
+
+    // First verify corrupt image decode rejection when createImageBitmap rejects.
+    const prevDecode = globalThis.createImageBitmap;
+    (globalThis as unknown as { createImageBitmap: typeof createImageBitmap }).createImageBitmap =
+      async () => {
+        throw new Error("The image could not be decoded.");
+      };
+    try {
+      await assert.rejects(
+        () =>
+          createOfflineDataPackage({
+            project,
+            packageName: "Corrupt WMS",
+            selectedLayerIds: ["wms-proxy"],
+            bbox: [-1, -1, 1, 1],
+            minZoom: 0,
+            maxZoom: 0,
+            fetchImpl: fetchStub,
+            storage,
+          }),
+        (err: unknown) => err instanceof OfflinePackageError && err.code === "invalidWmsTile",
+      );
+      assert.ok(fetchedUrls[0]?.startsWith("/__geolibre_wms_proxy?"));
+    } finally {
+      (
+        globalThis as unknown as { createImageBitmap?: typeof createImageBitmap }
+      ).createImageBitmap = prevDecode;
+    }
+
+    // With valid decoding, the unwrapped proxy URL packages cleanly.
+    const result = await createOfflineDataPackage({
+      project,
+      packageName: "Good Proxy WMS",
+      selectedLayerIds: ["wms-proxy"],
+      bbox: [-1, -1, 1, 1],
+      minZoom: 0,
+      maxZoom: 0,
+      fetchImpl: fetchStub,
+      storage,
+    });
+    assert.equal(result.failures.length, 0);
+    assert.equal(result.summary.totalTiles, 1);
+  });
+
+  it("marks OGC layer truncated when a cross-origin JSON next continuation link is rejected and preserves truncation on repackaging", async () => {
+    const storage = createMemoryOfflineDataPackageStorage();
+    const project: GeoLibreProject = {
+      ...createEmptyProject("Cross-Origin Next"),
+      layers: [
+        makeLayer({
+          id: "ogc-xorigin",
+          name: "OGC Cross Origin",
+          type: "geojson",
+          source: {
+            type: "geojson",
+            service: "ogc-features",
+            baseUrl: "https://ogc.example.com/api",
+            collectionId: "sites",
+          },
+          metadata: { sourceKind: "ogc-features", truncated: true },
+        }),
+      ],
+    };
+
+    const fetchStub: typeof fetch = async () =>
+      fakeResponse(
+        JSON.stringify({
+          type: "FeatureCollection",
+          features: [
+            {
+              type: "Feature",
+              geometry: { type: "Point", coordinates: [-122.4, 37.8] },
+              properties: { s: 1 },
+            },
+          ],
+          links: [
+            {
+              rel: "next",
+              type: "application/geo+json",
+              href: "https://other-host.example.org/collections/sites/items?offset=1",
+            },
+          ],
+        }),
+      );
+
+    const first = await createOfflineDataPackage({
+      project,
+      packageName: "First OGC Pkg",
+      selectedLayerIds: ["ogc-xorigin"],
+      bbox: [-122.5, 37.7, -122.3, 37.9],
+      minZoom: 0,
+      maxZoom: 0,
+      fetchImpl: fetchStub,
+      storage,
+    });
+
+    assert.equal(first.truncatedLayers.length, 1);
+    assert.equal(first.truncatedLayers[0].id, "ogc-xorigin");
+    assert.equal(first.summary.truncatedLayerCount, 1);
+
+    // Repackaging the opened truncated package carries its truncation metadata forward.
+    const repackaged = await createOfflineDataPackage({
+      project: first.project,
+      packageName: "Repackaged Truncated",
+      selectedLayerIds: ["ogc-xorigin"],
+      bbox: [-122.5, 37.7, -122.3, 37.9],
+      minZoom: 0,
+      maxZoom: 0,
+      storage,
+    });
+    assert.equal(repackaged.truncatedLayers.length, 1);
+    assert.equal(repackaged.summary.truncatedLayerCount, 1);
+    const repackagedCoverage = readOfflinePackageCoverage(repackaged.project.metadata);
+    assert.equal(repackagedCoverage?.truncatedLayers?.length, 1);
   });
 });

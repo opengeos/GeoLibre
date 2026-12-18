@@ -12,6 +12,8 @@ import {
   filterFeatureCollectionToBbox,
   formatAreaKm2,
   geometryIntersectsBbox,
+  isPackageableTileTemplate,
+  isRemoteTileJsonTemplate,
   MAX_OFFLINE_PACKAGE_TILES,
   mercatorBboxForTile,
 } from "../apps/geolibre-desktop/src/lib/offline-data-package-planner";
@@ -446,9 +448,15 @@ describe("offline-data-package-planner", () => {
         expandOfflineTileUrl("https://bing.example/tiles/a{quadkey}.jpeg", { z: 2, x: 1, y: 3 }),
         "https://bing.example/tiles/a23.jpeg",
       );
-      assert.equal(formatAreaKm2(0.456), "0.46");
-      assert.equal(formatAreaKm2(12.34), "12.3");
-      assert.equal(formatAreaKm2(-5), "0");
+      assert.equal(formatAreaKm2(0.456, "en-US"), "0.46");
+      assert.equal(formatAreaKm2(12.34, "en-US"), "12.3");
+      assert.equal(formatAreaKm2(0.456, "de-DE"), "0,46");
+      assert.equal(formatAreaKm2(12.34, "de-DE"), "12,3");
+      assert.equal(formatAreaKm2(-5, "en-US"), "0");
+      assert.equal(isPackageableTileTemplate("geolibre-offline-pkg://tile/p/l/{z}/{x}/{y}"), true);
+      assert.equal(isRemoteTileJsonTemplate("https://tiles.example.com/{z}/{x}/{y}.pbf"), true);
+      assert.equal(isRemoteTileJsonTemplate("geolibre-offline-pkg://tile/p/l/{z}/{x}/{y}"), false);
+      assert.equal(isRemoteTileJsonTemplate("pmtiles://https://example.com/a.pmtiles"), false);
     });
   });
 

@@ -41,6 +41,12 @@ export interface OfflinePackageSkippedLayer {
   reason: OfflinePackageUnsupportedReason;
 }
 
+export interface OfflinePackageFailedLayerSummary {
+  id: string;
+  name: string;
+  message: string;
+}
+
 export interface OfflineDataPackageSummary {
   id: string;
   name: string;
@@ -53,6 +59,8 @@ export interface OfflineDataPackageSummary {
   layerCount: number;
   layers: OfflinePackageLayerRecord[];
   skippedLayers: OfflinePackageSkippedLayer[];
+  /** Requested layers that failed outright and could not be packaged. */
+  failedLayers?: OfflinePackageFailedLayerSummary[];
   totalBytes: number;
   totalTiles: number;
   failedTileCount: number;

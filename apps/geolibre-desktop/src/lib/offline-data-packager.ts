@@ -29,6 +29,7 @@ import {
   computeBboxAreaKm2,
   expandOfflineTileUrl,
   filterFeatureCollectionToBbox,
+  isRemoteTileJsonTemplate,
   isValidOrderedBbox,
   MAX_OFFLINE_PACKAGE_BYTES,
   MAX_OFFLINE_PACKAGE_TILES,
@@ -46,6 +47,7 @@ import {
   saveOfflineDataPackage,
   type OfflineDataPackageStorageBackend,
   type OfflineDataPackageSummary,
+  type OfflinePackageFailedLayerSummary,
   type OfflinePackageLayerRecord,
   type OfflinePackageSkippedLayer,
   type OfflinePackageTileEntry,
@@ -464,6 +466,19 @@ function buildOgcFeaturesBboxUrl(layer: GeoLibreLayer, bbox: Bbox): string {
   return parsed.toString();
 }
 
+function hasRawOgcJsonNextLink(doc: unknown): boolean {
+  const links = (doc as { links?: unknown } | null)?.links;
+  if (!Array.isArray(links)) return false;
+  for (const entry of links) {
+    if (!entry || typeof entry !== "object") continue;
+    const link = entry as { rel?: unknown; href?: unknown; type?: unknown };
+    if (link.rel !== "next" || typeof link.href !== "string" || !link.href.trim()) continue;
+    if (typeof link.type === "string" && link.type && !/\bjson\b/i.test(link.type)) continue;
+    return true;
+  }
+  return false;
+}
+
 async function fetchOgcFeaturesForBbox(
   layer: GeoLibreLayer,
   bbox: Bbox,
@@ -493,7 +508,11 @@ async function fetchOgcFeaturesForBbox(
       break;
     }
     if (!resolvedNext) {
-      // Service confirmed no further page.
+      // Distinguish a genuinely final page from a JSON rel="next" continuation
+      // rejected by origin or URL validation rules in nextItemsPageUrl.
+      if (hasRawOgcJsonNextLink(payload)) {
+        truncated = true;
+      }
       break;
     }
     if (features.length >= maxFeatures || page === MAX_FEATURE_SERVICE_PAGES - 1) {
@@ -624,15 +643,53 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
+const WEB_WMS_PROXY_PREFIX = "/__geolibre_wms_proxy?";
+
 function unwrapWebWmsUrl(url: string): string {
   if (!url.startsWith("geolibre-web-wms://")) return url;
   try {
     const inner = new URL(url).searchParams.get("url");
-    if (inner && /^https?:\/\//i.test(inner)) return inner;
+    if (inner && (/^https?:\/\//i.test(inner) || inner.startsWith(WEB_WMS_PROXY_PREFIX))) {
+      return inner;
+    }
   } catch {
     // Fall through to protocol handler.
   }
   return url;
+}
+
+async function verifyDecodableWmsImage(
+  data: ArrayBuffer,
+  contentType: string | null,
+): Promise<void> {
+  if (typeof createImageBitmap !== "function" || typeof Blob === "undefined") return;
+  const mime = contentType?.split(";")[0]?.trim() || "image/png";
+  let bitmap: ImageBitmap | null = null;
+  try {
+    bitmap = await createImageBitmap(new Blob([data], { type: mime }));
+  } catch (err) {
+    const detail =
+      err instanceof Error && err.message ? err.message : "WMS response could not be decoded.";
+    throw new OfflinePackageError("invalidWmsTile", detail);
+  } finally {
+    bitmap?.close();
+  }
+}
+
+async function imageBitmapToPngBuffer(bitmap: ImageBitmap): Promise<ArrayBuffer> {
+  try {
+    if (typeof OffscreenCanvas !== "undefined") {
+      const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new OfflinePackageError("invalidWmsTile", "Canvas 2D context unavailable.");
+      ctx.drawImage(bitmap, 0, 0);
+      const blob = await canvas.convertToBlob({ type: "image/png" });
+      return await blob.arrayBuffer();
+    }
+    throw new OfflinePackageError("invalidWmsTile", "Cannot encode ImageBitmap tile offline.");
+  } finally {
+    bitmap.close();
+  }
 }
 
 async function fetchSingleTileBytes(
@@ -682,7 +739,7 @@ async function fetchSingleTileBytes(
   const effectiveUrl = unwrapWebWmsUrl(expandedUrl);
   const validateWmsImage = isWms || expandedUrl.startsWith("geolibre-web-wms://");
 
-  if (/^https?:\/\//i.test(effectiveUrl)) {
+  if (/^https?:\/\//i.test(effectiveUrl) || effectiveUrl.startsWith(WEB_WMS_PROXY_PREFIX)) {
     const req = createRequestSignal(signal, timeoutMs);
     try {
       const response = await fetchImpl(effectiveUrl, {
@@ -695,12 +752,15 @@ async function fetchSingleTileBytes(
       }
       const data = await response.arrayBuffer();
       if (data.byteLength === 0) return null;
-      if (validateWmsImage && !looksLikeImageBytes(data)) {
-        const detail = describeWmsTileFailure(data);
-        throw new OfflinePackageError(
-          "invalidWmsTile",
-          detail || "WMS response was not a valid image.",
-        );
+      if (validateWmsImage) {
+        if (!looksLikeImageBytes(data)) {
+          const detail = describeWmsTileFailure(data);
+          throw new OfflinePackageError(
+            "invalidWmsTile",
+            detail || "WMS response was not a valid image.",
+          );
+        }
+        await verifyDecodableWmsImage(data, response.headers.get("content-type"));
       }
       return {
         data,
@@ -753,13 +813,28 @@ async function fetchSingleTileBytes(
     reqSignal.addEventListener("abort", onAbort, { once: true });
     try {
       const response = await handler({ url: effectiveUrl, type: "image" }, controller);
-      const result = response?.data as ArrayBuffer | Uint8Array | null | undefined;
-      if (!result || result.byteLength === 0) return null;
-      const buffer =
-        result instanceof ArrayBuffer
-          ? result
-          : result.buffer.slice(result.byteOffset, result.byteOffset + result.byteLength);
-      return { data: buffer as ArrayBuffer };
+      const rawResult = response?.data;
+      if (!rawResult) return null;
+      if (typeof ImageBitmap !== "undefined" && rawResult instanceof ImageBitmap) {
+        const data = await imageBitmapToPngBuffer(rawResult);
+        return { data, contentType: "image/png" };
+      }
+      if (rawResult instanceof ArrayBuffer) {
+        if (rawResult.byteLength === 0) return null;
+        return { data: rawResult };
+      }
+      if (ArrayBuffer.isView(rawResult)) {
+        if (rawResult.byteLength === 0) return null;
+        const buffer = rawResult.buffer.slice(
+          rawResult.byteOffset,
+          rawResult.byteOffset + rawResult.byteLength,
+        );
+        return { data: buffer as ArrayBuffer };
+      }
+      throw new OfflinePackageError(
+        "invalidWmsTile",
+        "Protocol returned an unsupported tile payload.",
+      );
     } finally {
       reqSignal.removeEventListener("abort", onAbort);
     }
@@ -911,9 +986,9 @@ export async function createOfflineDataPackage(
           vector_layers?: Array<{ id?: string }>;
         };
         if (templates.length === 0 && Array.isArray(tilejson.tiles)) {
-          templates = tilejson.tiles.filter(
-            (t): t is string => typeof t === "string" && t.length > 0,
-          );
+          templates = tilejson.tiles
+            .filter((t): t is string => isRemoteTileJsonTemplate(t))
+            .map((t) => t.trim());
         }
         const tjBounds = normalizeSourceZoomBounds(tilejson.minzoom, tilejson.maxzoom);
         if (!tjBounds.valid) {
@@ -1038,8 +1113,10 @@ export async function createOfflineDataPackage(
     if (kind === "inline-vector" || kind === "remote-geojson" || kind === "feature-service") {
       try {
         let collection: FeatureCollection;
-        let layerTruncated = false;
-        const loaded = materializeLayerGeoJson(layer);
+        // Preserve prior truncation markers when repackaging a layer that came
+        // from an earlier truncated offline package.
+        let layerTruncated = layer.metadata?.offlinePackageTruncated === true;
+        const loaded = materializeLayerGeoJson(layer, { cache: true });
         if (kind === "inline-vector") {
           if (!loaded) {
             throw new OfflinePackageError(
@@ -1422,6 +1499,15 @@ export async function createOfflineDataPackage(
     );
   }
 
+  const packagedLayerIds = new Set(packagedLayers.map((layer) => layer.id));
+  const failedLayers: OfflinePackageFailedLayerSummary[] = failures
+    .filter((failure) => !packagedLayerIds.has(failure.layerId))
+    .map((failure) => ({
+      id: failure.layerId,
+      name: failure.layerName,
+      message: failure.message,
+    }));
+
   const coverageMetadata: OfflinePackageCoverageMetadata = {
     packageId,
     name: trimmedName,
@@ -1431,6 +1517,7 @@ export async function createOfflineDataPackage(
     ...(maxPackagedTileZoom !== undefined ? { maxZoom: maxPackagedTileZoom } : {}),
     layerIds: packagedLayers.map((layer) => layer.id),
     ...(truncatedLayers.length > 0 ? { truncatedLayers } : {}),
+    ...(failedLayers.length > 0 ? { failedLayers } : {}),
   };
 
   const keptGroups = preserveReferencedGroups(project.layerGroups, packagedLayers);
@@ -1479,6 +1566,7 @@ export async function createOfflineDataPackage(
     layerCount: packagedLayers.length,
     layers: layerRecords,
     skippedLayers,
+    ...(failedLayers.length > 0 ? { failedLayers } : {}),
     totalBytes: projectBytes + tileBytes,
     totalTiles: storedTiles.length,
     failedTileCount: totalFailedTiles,

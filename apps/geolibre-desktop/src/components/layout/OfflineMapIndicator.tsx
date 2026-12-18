@@ -8,7 +8,6 @@ import {
   clearOfflinePackageMissingTiles,
   evaluateOfflinePackageCoverage,
   hasMissingTileInViewport,
-  pruneMissingTilesOutsideView,
   readOfflinePackageCoverage,
   useOfflinePackageMissingTiles,
   type OfflinePackageCoverageStatus,
@@ -39,40 +38,42 @@ export function OfflineMapIndicator({
   const [packageStatus, setPackageStatus] = useState<OfflinePackageCoverageStatus>("inside");
   const [packageDismissed, setPackageDismissed] = useState(false);
   const [truncatedDismissed, setTruncatedDismissed] = useState(false);
+  const [failedDismissed, setFailedDismissed] = useState(false);
 
-  const evaluateCurrentView = useCallback(
-    (options?: { pruneOutOfViewMissing?: boolean }) => {
-      if (!coverage) {
-        setPackageStatus("inside");
-        return;
-      }
-      const engine = mapControllerRef?.current;
-      const viewportBbox = engine?.getViewBounds() ?? null;
-      const view = engine?.readView();
-      if (options?.pruneOutOfViewMissing && viewportBbox) {
-        pruneMissingTilesOutsideView(coverage.packageId, viewportBbox);
-      }
-      const missingInView = hasMissingTileInViewport(missingTile, coverage.packageId, viewportBbox);
-      const next = evaluateOfflinePackageCoverage({
-        viewportBbox,
-        viewportCenter: view?.center ?? null,
-        viewportZoom: view?.zoom ?? null,
-        coverage,
-        missingTileObserved: missingInView,
-      });
-      setPackageStatus(next);
-      if (next === "inside") {
-        setPackageDismissed(false);
-      }
-    },
-    [coverage, mapControllerRef, missingTile],
-  );
+  const evaluateCurrentView = useCallback(() => {
+    if (!coverage) {
+      setPackageStatus("inside");
+      return;
+    }
+    const engine = mapControllerRef?.current;
+    const viewportBbox = engine?.getViewBounds() ?? null;
+    const view = engine?.readView();
+    const missingInView = hasMissingTileInViewport(
+      missingTile,
+      coverage.packageId,
+      viewportBbox,
+      view?.zoom ?? null,
+      coverage.maxZoom,
+    );
+    const next = evaluateOfflinePackageCoverage({
+      viewportBbox,
+      viewportCenter: view?.center ?? null,
+      viewportZoom: view?.zoom ?? null,
+      coverage,
+      missingTileObserved: missingInView,
+    });
+    setPackageStatus(next);
+    if (next === "inside") {
+      setPackageDismissed(false);
+    }
+  }, [coverage, mapControllerRef, missingTile]);
 
   // Reset dismissal and missing-tile state whenever the active package changes.
   const activePackageId = coverage?.packageId ?? null;
   useEffect(() => {
     setPackageDismissed(false);
     setTruncatedDismissed(false);
+    setFailedDismissed(false);
     if (!activePackageId) {
       setPackageStatus("inside");
       clearOfflinePackageMissingTiles();
@@ -89,7 +90,7 @@ export function OfflineMapIndicator({
     const engine = mapControllerRef?.current;
     if (!engine) return;
     return engine.onCameraIdle(() => {
-      evaluateCurrentView({ pruneOutOfViewMissing: true });
+      evaluateCurrentView();
     });
   }, [coverage, evaluateCurrentView, mapControllerRef, mapReadyGeneration]);
 
@@ -104,8 +105,10 @@ export function OfflineMapIndicator({
     Boolean(coverage) && packageStatus !== "inside" && !packageDismissed;
   const truncatedLayers = coverage?.truncatedLayers ?? [];
   const showTruncatedPill = Boolean(coverage) && truncatedLayers.length > 0 && !truncatedDismissed;
+  const failedLayers = coverage?.failedLayers ?? [];
+  const showFailedPill = Boolean(coverage) && failedLayers.length > 0 && !failedDismissed;
 
-  if (!showOfflineTilePill && !showPackageCoveragePill && !showTruncatedPill) {
+  if (!showOfflineTilePill && !showPackageCoveragePill && !showTruncatedPill && !showFailedPill) {
     return null;
   }
 
@@ -175,6 +178,38 @@ export function OfflineMapIndicator({
           <button
             type="button"
             onClick={() => setTruncatedDismissed(true)}
+            aria-label={t("common.close")}
+            title={t("common.close")}
+            className="ms-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground"
+          >
+            <X className="h-3 w-3" aria-hidden="true" />
+          </button>
+        </div>
+      ) : null}
+      {showFailedPill && coverage ? (
+        <div
+          role="status"
+          data-testid="offline-package-failed-indicator"
+          title={failedLayers
+            .map((item) =>
+              t("offlineDataPackage.failureLayerError", {
+                layer: item.name,
+                message: item.message,
+              }),
+            )
+            .join(", ")}
+          className="pointer-events-auto flex max-w-[min(92vw,32rem)] items-center gap-1.5 rounded-full border map-glass px-3 py-1 text-xs font-medium text-foreground shadow-sm"
+        >
+          <AlertTriangle
+            className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400"
+            aria-hidden="true"
+          />
+          <span className="truncate">
+            {t("offlineDataPackage.activeFailedHeading", { count: failedLayers.length })}
+          </span>
+          <button
+            type="button"
+            onClick={() => setFailedDismissed(true)}
             aria-label={t("common.close")}
             title={t("common.close")}
             className="ms-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground"

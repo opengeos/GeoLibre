@@ -20,6 +20,12 @@ export interface OfflinePackageTruncatedLayerInfo {
   featureCount: number;
 }
 
+export interface OfflinePackageFailedLayerInfo {
+  id: string;
+  name: string;
+  message: string;
+}
+
 export interface OfflinePackageCoverageMetadata {
   packageId: string;
   name: string;
@@ -29,6 +35,7 @@ export interface OfflinePackageCoverageMetadata {
   maxZoom?: number;
   layerIds: string[];
   truncatedLayers?: OfflinePackageTruncatedLayerInfo[];
+  failedLayers?: OfflinePackageFailedLayerInfo[];
 }
 
 export type OfflinePackageCoverageStatus = "inside" | "partial" | "outside";
@@ -64,6 +71,16 @@ export function readOfflinePackageCoverage(
           Number.isFinite((item as Record<string, unknown>).featureCount),
       )
     : undefined;
+  const failedLayers = Array.isArray(record.failedLayers)
+    ? record.failedLayers.filter(
+        (item): item is OfflinePackageFailedLayerInfo =>
+          Boolean(item) &&
+          typeof item === "object" &&
+          typeof (item as Record<string, unknown>).id === "string" &&
+          typeof (item as Record<string, unknown>).name === "string" &&
+          typeof (item as Record<string, unknown>).message === "string",
+      )
+    : undefined;
   return {
     packageId: record.packageId,
     name: record.name,
@@ -77,6 +94,7 @@ export function readOfflinePackageCoverage(
       : {}),
     layerIds,
     ...(truncatedLayers && truncatedLayers.length > 0 ? { truncatedLayers } : {}),
+    ...(failedLayers && failedLayers.length > 0 ? { failedLayers } : {}),
   };
 }
 
@@ -231,6 +249,10 @@ export function recordOfflinePackageMissingTile(
     const key = missingTileId(tile);
     if (missingSnapshot.packageId === packageId && missingMap.has(key)) return;
     missingMap.set(key, tile);
+    if (missingMap.size > MAX_TRACKED_MISSING_TILES) {
+      const oldest = missingMap.keys().next().value;
+      if (oldest !== undefined) missingMap.delete(oldest);
+    }
     const tiles = [...missingMap.values()];
     emitMissingSnapshot({
       packageId,
@@ -267,16 +289,49 @@ export function recordOfflinePackageTileLoaded(packageId: string, tile: MissingP
   });
 }
 
+const MAX_TRACKED_MISSING_TILES = 512;
+
+function isTileRelevantToView(
+  tile: MissingPackageTile,
+  viewportBbox: Bbox,
+  viewportZoom?: number | null,
+  maxZoom?: number,
+): boolean {
+  if (!bboxesIntersect(viewportBbox, tileToBbox(tile.z, tile.x, tile.y))) {
+    return false;
+  }
+  if (typeof viewportZoom === "number" && Number.isFinite(viewportZoom)) {
+    const rawMinZ = Math.floor(viewportZoom);
+    const rawMaxZ = Math.ceil(viewportZoom);
+    const relevantMinZ =
+      typeof maxZoom === "number" && Number.isFinite(maxZoom)
+        ? Math.min(rawMinZ, maxZoom)
+        : rawMinZ;
+    const relevantMaxZ =
+      typeof maxZoom === "number" && Number.isFinite(maxZoom)
+        ? Math.min(rawMaxZ, maxZoom)
+        : rawMaxZ;
+    if (tile.z < relevantMinZ || tile.z > relevantMaxZ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
- * Remove tracked missing tiles that no longer intersect `viewportBbox`.
- * Missing tiles that remain visible inside `viewportBbox` are kept so an
- * in-bounds pan or rotation never hides an active missing-tile warning.
+ * Remove tracked missing tiles that no longer contribute to the current view
+ * (either outside `viewportBbox` or outside the active zoom level band).
  */
-export function pruneMissingTilesOutsideView(packageId: string, viewportBbox: Bbox | null): void {
+export function pruneMissingTilesOutsideView(
+  packageId: string,
+  viewportBbox: Bbox | null,
+  viewportZoom?: number | null,
+  maxZoom?: number,
+): void {
   if (missingSnapshot.packageId !== packageId || !viewportBbox) return;
   let changed = false;
   for (const [key, tile] of [...missingMap.entries()]) {
-    if (!bboxesIntersect(viewportBbox, tileToBbox(tile.z, tile.x, tile.y))) {
+    if (!isTileRelevantToView(tile, viewportBbox, viewportZoom, maxZoom)) {
       missingMap.delete(key);
       changed = true;
     }
@@ -292,16 +347,22 @@ export function pruneMissingTilesOutsideView(packageId: string, viewportBbox: Bb
   });
 }
 
-/** Whether any tracked missing tile for `packageId` currently intersects `viewportBbox`. */
+/**
+ * Whether any tracked missing tile for `packageId` currently contributes to
+ * the active map view (both geographic intersection and active zoom band,
+ * preserving overzoom when `viewportZoom` exceeds `maxZoom`).
+ */
 export function hasMissingTileInViewport(
   snapshot: MissingTileSnapshot,
   packageId: string,
   viewportBbox: Bbox | null,
+  viewportZoom?: number | null,
+  maxZoom?: number,
 ): boolean {
   if (snapshot.packageId !== packageId || snapshot.count === 0) return false;
   if (snapshot.unscoped || !viewportBbox) return true;
   return snapshot.tiles.some((tile) =>
-    bboxesIntersect(viewportBbox, tileToBbox(tile.z, tile.x, tile.y)),
+    isTileRelevantToView(tile, viewportBbox, viewportZoom, maxZoom),
   );
 }
 

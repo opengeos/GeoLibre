@@ -8,6 +8,7 @@ import { formatBytes } from "../../lib/offline-regions";
 
 export interface OfflineDataPackageSavedListProps {
   packages: readonly OfflineDataPackageSummary[];
+  activePackageId?: string | null;
   openingId: string | null;
   deletingId: string | null;
   onOpenPackage: (entry: OfflineDataPackageSummary) => void;
@@ -32,6 +33,7 @@ function formatCreatedDate(iso: string): string {
  */
 export function OfflineDataPackageSavedList({
   packages,
+  activePackageId = null,
   openingId,
   deletingId,
   onOpenPackage,
@@ -53,6 +55,7 @@ export function OfflineDataPackageSavedList({
       {packages.map((entry) => {
         const isOpening = openingId === entry.id;
         const isDeleting = deletingId === entry.id;
+        const isActive = activePackageId === entry.id;
         const confirming = confirmDeleteId === entry.id;
         return (
           <div
@@ -62,8 +65,15 @@ export function OfflineDataPackageSavedList({
           >
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0 flex-1">
-                <div className="truncate font-medium text-foreground" title={entry.name}>
-                  {entry.name}
+                <div className="flex items-center gap-1.5">
+                  <div className="truncate font-medium text-foreground" title={entry.name}>
+                    {entry.name}
+                  </div>
+                  {isActive ? (
+                    <span className="shrink-0 rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                      {t("offlineDataPackage.savedActiveBadge")}
+                    </span>
+                  ) : null}
                 </div>
                 <div className="mt-0.5 text-[11px] text-muted-foreground">
                   {t("offlineDataPackage.savedMeta", {
@@ -97,6 +107,24 @@ export function OfflineDataPackageSavedList({
                         count: entry.truncatedLayerCount ?? 0,
                       })}
                     </span>
+                  </div>
+                ) : null}
+                {(entry.failedLayers?.length ?? 0) > 0 ? (
+                  <div className="mt-1 flex items-center gap-1 text-[11px] text-amber-600 dark:text-amber-400">
+                    <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span>
+                      {t("offlineDataPackage.savedFailedLayers", {
+                        count: entry.failedLayers?.length ?? 0,
+                      })}
+                    </span>
+                  </div>
+                ) : null}
+                {confirming && isActive ? (
+                  <div
+                    data-testid="offline-package-delete-active-warning"
+                    className="mt-1.5 rounded border border-destructive/40 bg-destructive/10 p-1.5 text-[11px] text-destructive"
+                  >
+                    {t("offlineDataPackage.savedDeleteActiveWarning")}
                   </div>
                 ) : null}
               </div>

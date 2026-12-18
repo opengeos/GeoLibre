@@ -187,7 +187,7 @@ The dialog warns even before a share token is configured, because uploading a sa
 | --- | --- | --- |
 | Supported | Inline vector / GeoJSON layers (including loaded local vector files, CSV/delimited text, GPX, SQL query results, and GeoArrow-backed vector layers) | Features intersecting the chosen bounding box are bundled directly into the package (geometry-less attribute tables are kept intact). |
 | Supported | Remote GeoJSON URL layers | Fetched, filtered to the chosen bounding box, and bundled as self-contained offline GeoJSON. |
-| Supported | OGC API Features, WFS, and ArcGIS Feature Service layers | Features for the chosen bounding box (or the loaded snapshot when complete) are bundled as offline GeoJSON with remote endpoints stripped. |
+| Supported | OGC API Features, WFS, and ArcGIS Feature Service layers | ArcGIS Feature Services and OGC API Features query the chosen bounding box (or snapshot loaded features when complete); WFS layers snapshot loaded features or fetch the configured WFS URL and clip features to the chosen bounding box. All are bundled as offline GeoJSON with remote endpoints stripped. |
 | Supported | XYZ, WMS, WMTS, and raster tile layers | Tiles covering the bounding box and clamped zoom range are downloaded into managed local storage and served offline through the `geolibre-offline-pkg://` protocol. |
 | Supported | Vector tile layers (`vector-tiles`) | TileJSON metadata (when used) and MVT tiles covering the bounding box and clamped zoom range are downloaded into managed local storage and served offline. |
 | Supported | Georeferenced image overlays (`image`) | Inline `data:` images are preserved; remote HTTP(S) images are fetched and embedded as data URLs. |
@@ -197,7 +197,7 @@ The dialog warns even before a share token is configured, because uploading a sa
 
 - **Layer fidelity**: Packaged projects preserve layer names, styles, opacity, visibility, layer groups, popups, filters, attribute forms, joins, and virtual fields.
 - **No credentials saved**: All credentials, API keys, tokens, passwords, and authentication headers are stripped via GeoLibre's project credential redaction pass before writing the package to local storage.
-- **Coverage indication**: Opening a packaged project loads its packaged layer data locally without network requests. The basemap is not part of the data package and continues to use its saved style unless you pre-cached it with **Project → Offline Basemap…** or chose a blank basemap. When you pan or zoom outside the package's stored coverage area (or into tiles that were not cached), GeoLibre displays a non-blocking indicator pill on the map canvas with a **Zoom to area** action to return to the packaged extent.
+- **Coverage indication**: Opening a packaged project loads its packaged layer data locally without network requests. The basemap is not included in the data package: a saved remote basemap style still requires network access when opened, while switching to a blank basemap avoids basemap network requests. When you pan or zoom outside the package's stored coverage area (or into tiles that were not cached), GeoLibre displays a non-blocking indicator pill on the map canvas with a **Zoom to area** action to return to the packaged extent.
 
 ## Print
 

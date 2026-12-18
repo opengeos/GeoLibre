@@ -55,6 +55,7 @@ import {
   type OfflinePackageProgress,
 } from "../../lib/offline-data-packager";
 import { formatBytes } from "../../lib/offline-regions";
+import { readOfflinePackageCoverage } from "../../lib/offline-package-coverage";
 import { confirmUnsavedProjectBeforeOpen } from "../../lib/unsaved-project-prompt";
 import { MAX_OVERLAY_SPAN_DEG } from "./basemap-extract/basemap-extract-helpers";
 import { OfflineDataPackageSavedList } from "./OfflineDataPackageSavedList";
@@ -90,10 +91,15 @@ export function OfflineDataPackagePanel({
   tRef.current = t;
   const layers = useAppStore((s) => s.layers);
   const projectName = useAppStore((s) => s.projectName);
+  const projectMetadata = useAppStore((s) => s.metadata);
   const loadProject = useAppStore((s) => s.loadProject);
   const deploymentCapabilities = useAppStore((s) => s.deploymentCapabilities);
   const exportDataCapability = useAppCapability("export:data");
   const canExportData = deploymentCapabilities.has("export:data") && exportDataCapability.granted;
+  const activePackageId = useMemo(
+    () => (open ? (readOfflinePackageCoverage(projectMetadata)?.packageId ?? null) : null),
+    [open, projectMetadata],
+  );
 
   const [activeTab, setActiveTab] = useState<"create" | "saved">("create");
   const [packageName, setPackageName] = useState("");
@@ -245,6 +251,7 @@ export function OfflineDataPackagePanel({
     if (!open || !planBbox || effectiveSelectedIds.size === 0 || zoomInvalid) return null;
     return estimateOfflinePackagePlan({
       layers,
+      classified,
       selectedLayerIds: effectiveSelectedIds,
       bbox: planBbox,
       minZoom: selectedHasTileLayers ? Number(minZoom) : 0,
@@ -255,6 +262,7 @@ export function OfflineDataPackagePanel({
     planBbox,
     effectiveSelectedIds,
     layers,
+    classified,
     maxZoom,
     minZoom,
     selectedHasTileLayers,
@@ -500,6 +508,13 @@ export function OfflineDataPackagePanel({
     [refreshSavedPackages, t],
   );
 
+  const handleRequestClose = useCallback(() => {
+    if (running && !window.confirm(t("offlineDataPackage.confirmCancelOnClose"))) {
+      return;
+    }
+    onClose();
+  }, [onClose, running, t]);
+
   if (!open) return null;
 
   const canCreate =
@@ -577,7 +592,7 @@ export function OfflineDataPackagePanel({
             size="icon"
             className="h-6 w-6"
             aria-label={t("common.close")}
-            onClick={onClose}
+            onClick={handleRequestClose}
           >
             <X className="h-3.5 w-3.5" />
           </Button>
@@ -640,6 +655,7 @@ export function OfflineDataPackagePanel({
           {activeTab === "saved" ? (
             <OfflineDataPackageSavedList
               packages={savedPackages}
+              activePackageId={activePackageId}
               openingId={openingId}
               deletingId={deletingId}
               onOpenPackage={(entry) => void handleOpenSavedPackage(entry)}

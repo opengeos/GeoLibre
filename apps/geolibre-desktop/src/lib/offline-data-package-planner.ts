@@ -142,7 +142,8 @@ function isHttpUrl(value: unknown): value is string {
   return /^https?:\/\//i.test(value.trim());
 }
 
-function isPackageableTileTemplate(value: unknown): value is string {
+/** Whether a layer-configured tile template uses a scheme the packager can fetch. */
+export function isPackageableTileTemplate(value: unknown): value is string {
   if (typeof value !== "string") return false;
   const trimmed = value.trim();
   if (!trimmed) return false;
@@ -152,6 +153,17 @@ function isPackageableTileTemplate(value: unknown): value is string {
     trimmed.startsWith("geolibre-wmts://") ||
     trimmed.startsWith("geolibre-offline-pkg://")
   );
+}
+
+/**
+ * Whether a tile template advertised by a remote TileJSON document is safe to
+ * fetch. Remote TileJSON must only supply HTTP(S) URLs, never internal
+ * MapLibre protocol schemes such as `geolibre-offline-pkg://`.
+ */
+export function isRemoteTileJsonTemplate(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  const trimmed = value.trim();
+  return /^https?:\/\//i.test(trimmed);
 }
 
 /**
@@ -228,12 +240,24 @@ export function isValidOrderedBbox(value: unknown): value is Bbox {
   );
 }
 
-/** Human-readable square-kilometer display shared by the package panel and saved list. */
-export function formatAreaKm2(areaKm2: number): string {
-  if (!Number.isFinite(areaKm2) || areaKm2 <= 0) return "0";
-  if (areaKm2 < 1) return areaKm2.toFixed(2);
-  if (areaKm2 < 100) return areaKm2.toFixed(1);
-  return Math.round(areaKm2).toLocaleString();
+/** Locale-aware square-kilometer display shared by the package panel and saved list. */
+export function formatAreaKm2(areaKm2: number, locale?: string): string {
+  if (!Number.isFinite(areaKm2) || areaKm2 <= 0) {
+    return new Intl.NumberFormat(locale, { maximumFractionDigits: 0 }).format(0);
+  }
+  if (areaKm2 < 1) {
+    return new Intl.NumberFormat(locale, {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(areaKm2);
+  }
+  if (areaKm2 < 100) {
+    return new Intl.NumberFormat(locale, {
+      minimumFractionDigits: 1,
+      maximumFractionDigits: 1,
+    }).format(areaKm2);
+  }
+  return new Intl.NumberFormat(locale, { maximumFractionDigits: 0 }).format(Math.round(areaKm2));
 }
 
 function readOptionalStringArray(value: unknown): string[] | undefined {
@@ -284,7 +308,7 @@ export function classifyLayerForOfflinePackage(layer: GeoLibreLayer): Classified
       return { supported: false, layer, reason: "videoOverlay" };
     case "flatgeobuf":
     case "geoparquet": {
-      const loaded = materializeLayerGeoJson(layer);
+      const loaded = materializeLayerGeoJson(layer, { cache: true });
       if (loaded) {
         return {
           supported: true,
@@ -296,7 +320,7 @@ export function classifyLayerForOfflinePackage(layer: GeoLibreLayer): Classified
       return { supported: false, layer, reason: "cloudVector" };
     }
     case "arcgis": {
-      const loaded = materializeLayerGeoJson(layer);
+      const loaded = materializeLayerGeoJson(layer, { cache: true });
       if (loaded) {
         return {
           supported: true,
@@ -308,7 +332,7 @@ export function classifyLayerForOfflinePackage(layer: GeoLibreLayer): Classified
       return { supported: false, layer, reason: "pluginManaged" };
     }
     case "geojson": {
-      const loaded = materializeLayerGeoJson(layer);
+      const loaded = materializeLayerGeoJson(layer, { cache: true });
       if (isHttpUrl(source.arcgisQueryUrl)) {
         return {
           supported: true,
@@ -623,7 +647,7 @@ export function computeLayerExtent(layer: GeoLibreLayer): Bbox | null {
       ];
     }
   }
-  const collection = materializeLayerGeoJson(layer);
+  const collection = materializeLayerGeoJson(layer, { cache: true });
   if (collection && collection.features.length > 0) {
     const bounds: [number, number, number, number] = [Infinity, Infinity, -Infinity, -Infinity];
     for (const feature of collection.features) {
@@ -672,9 +696,14 @@ export function estimateOfflinePackagePlan(params: {
   bbox: Bbox;
   minZoom: number;
   maxZoom: number;
+  /** Optional pre-classified layers so UI memos avoid re-classifying unselected layers. */
+  classified?: {
+    supported: readonly SupportedOfflineLayer[];
+    unsupported: readonly UnsupportedOfflineLayer[];
+  };
 }): OfflinePackagePlan {
   const { layers, selectedLayerIds, bbox, minZoom, maxZoom } = params;
-  const { supported, unsupported } = classifyProjectLayers(layers);
+  const { supported, unsupported } = params.classified ?? classifyProjectLayers(layers);
 
   const selectedLayers: OfflinePackageLayerEstimate[] = [];
   let totalTileCount = 0;
@@ -689,7 +718,7 @@ export function estimateOfflinePackagePlan(params: {
     const { layer, kind } = entry;
 
     if (kind === "inline-vector" || kind === "remote-geojson" || kind === "feature-service") {
-      const loaded = materializeLayerGeoJson(layer);
+      const loaded = materializeLayerGeoJson(layer, { cache: true });
       const isViewportOrTruncated =
         layer.metadata?.viewportLoading === true || layer.metadata?.truncated === true;
       if (loaded && !isViewportOrTruncated) {

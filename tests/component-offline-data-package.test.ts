@@ -175,11 +175,13 @@ describe("OfflineDataPackagePanel and OfflineMapIndicator components", () => {
     assert.equal(coverage.name, "Campus Map (Offline)");
     assert.equal(fake.fittedBounds.length, 1);
 
-    // Switch to Saved tab and delete the package with confirmation.
+    // Switch to Saved tab: opened package shows Active badge and warns before deletion.
     const savedTab = screen.getByRole("button", { name: /Saved \(1\)/ });
     fireEvent.click(savedTab);
     await screen.findByTestId("offline-data-package-saved-list");
+    assert.ok(screen.getByText("Active"));
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    assert.ok(screen.getByTestId("offline-package-delete-active-warning"));
     fireEvent.click(screen.getByRole("button", { name: "Confirm delete" }));
     await waitFor(() =>
       assert.ok(screen.getByText("No offline data packages saved on this device yet.")),
@@ -241,9 +243,10 @@ describe("OfflineDataPackagePanel and OfflineMapIndicator components", () => {
       assert.equal(screen.queryByTestId("offline-package-coverage-indicator") === null, true),
     );
 
-    // Missing tile inside the viewport triggers partial coverage pill and stays visible
-    // across identical in-bounds camera idle events until the tile loads or leaves view.
-    const sfTile = { layerId: "tiles", z: 10, x: 163, y: 395 };
+    // Missing tile inside the viewport at the active zoom triggers partial coverage pill
+    // and stays visible across identical in-bounds idle events; zooming into healthy
+    // children or loading the tile clears it.
+    const sfTile = { layerId: "tiles", z: 12, x: 655, y: 1582 };
     recordOfflinePackageMissingTile("odpkg-demo", sfTile);
     const partialPill = await screen.findByTestId("offline-package-coverage-indicator");
     assert.ok(partialPill.textContent?.includes("Data outside packaged area is unavailable"));
@@ -254,6 +257,24 @@ describe("OfflineDataPackagePanel and OfflineMapIndicator components", () => {
     });
     assert.equal(screen.queryByTestId("offline-package-coverage-indicator") !== null, true);
 
+    // Zooming to z13 where no z13 tile is missing clears the stale z12 warning.
+    fake.moveTo({
+      bounds: [-122.45, 37.75, -122.35, 37.85],
+      center: [-122.4, 37.8],
+      zoom: 13,
+    });
+    await waitFor(() =>
+      assert.equal(screen.queryByTestId("offline-package-coverage-indicator") === null, true),
+    );
+
+    // Returning to z12 restores the warning until the tile actually loads.
+    fake.moveTo({
+      bounds: [-122.5, 37.7, -122.3, 37.9],
+      center: [-122.4, 37.8],
+      zoom: 12,
+    });
+    await screen.findByTestId("offline-package-coverage-indicator");
+
     // Tile successfully loading clears its missing evidence.
     recordOfflinePackageTileLoaded("odpkg-demo", sfTile);
     await waitFor(() =>
@@ -261,7 +282,7 @@ describe("OfflineDataPackagePanel and OfflineMapIndicator components", () => {
     );
   });
 
-  it("shows truncated-layer indicator when an active offline package has truncated feature layers", () => {
+  it("shows truncated-layer and failed-layer indicators when an active offline package is incomplete", () => {
     const project = {
       ...createEmptyProject("Truncated Pkg"),
       metadata: {
@@ -272,6 +293,7 @@ describe("OfflineDataPackagePanel and OfflineMapIndicator components", () => {
           createdAt: "2026-12-18T00:00:00.000Z",
           layerIds: ["roads"],
           truncatedLayers: [{ id: "roads", name: "Roads", featureCount: 5000 }],
+          failedLayers: [{ id: "hydrants", name: "Hydrants", message: "HTTP 500" }],
         },
       },
     };
@@ -289,6 +311,8 @@ describe("OfflineDataPackagePanel and OfflineMapIndicator components", () => {
     );
     const truncPill = screen.getByTestId("offline-package-truncated-indicator");
     assert.ok(truncPill.textContent?.includes("1 layer was truncated at the download limit"));
+    const failedPill = screen.getByTestId("offline-package-failed-indicator");
+    assert.ok(failedPill.textContent?.includes("1 layer failed to package"));
   });
 
   it("prompts before discarding unsaved edits when opening an offline package", async () => {
