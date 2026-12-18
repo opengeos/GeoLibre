@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { parseHTML } from "linkedom";
 import {
   layerFileName,
+  maplibreHuggingFacePlugin,
   rasterFileName,
   repaintPreservingScroll,
 } from "../packages/plugins/src/plugins/maplibre-huggingface";
+import type { GeoLibreAppAPI } from "../packages/plugins/src/types";
 
 describe("layerFileName", () => {
   it("slugs a layer name into a .geojson filename", () => {
@@ -114,5 +117,120 @@ describe("repaintPreservingScroll", () => {
     });
     assert.deepEqual(seen, [120]);
     assert.equal(list.scrollTop, 120);
+  });
+});
+
+describe("Hugging Face session-only credential expiry", () => {
+  it("clears the cached token and verified identity when session credentials expire and refreshes hint on mode change", async () => {
+    const { document, window: domWindow } = parseHTML(
+      '<html><body><div id="hf-panel"></div></body></html>',
+    );
+    const container = document.getElementById("hf-panel") as unknown as HTMLElement;
+    const originalDocument = globalThis.document;
+    const originalWindow = globalThis.window;
+    const originalFetch = globalThis.fetch;
+
+    const authHeaders: Array<string | null> = [];
+    globalThis.document = document as unknown as Document;
+    globalThis.window = domWindow as unknown as Window & typeof globalThis;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const headers = new Headers(init?.headers);
+      authHeaders.push(headers.get("authorization"));
+      if (url.includes("/api/whoami-v2")) {
+        return new Response(
+          JSON.stringify({ name: "alice", orgs: [], auth: { accessToken: { role: "write" } } }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify([]), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as typeof fetch;
+
+    let currentToken = "hf_session_secret";
+    let currentLocation: "browser" | "session" = "browser";
+    let unmountPanel: (() => void) | null = null;
+    const app = {
+      getMap: () => null,
+      registerRightPanel: (options: { render: (host: HTMLElement) => () => void }) => {
+        unmountPanel = options.render(container);
+        return () => {
+          unmountPanel?.();
+          unmountPanel = null;
+        };
+      },
+      openRightPanel: () => {},
+      credentials: {
+        get: (name: string) => (name === "token" ? currentToken : ""),
+        set: (name: string, value: string) => {
+          if (name === "token") currentToken = value;
+          return currentLocation === "browser";
+        },
+        location: () => currentLocation,
+      },
+    } as unknown as GeoLibreAppAPI;
+
+    try {
+      maplibreHuggingFacePlugin.activate(app);
+      // Let initial whoAmI verification settle.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      // Switch to the Upload tab.
+      const uploadTab = [...container.querySelectorAll("button")].find(
+        (btn) => btn.textContent === "Upload",
+      );
+      assert.ok(uploadTab);
+      uploadTab.click();
+
+      assert.match(container.textContent ?? "", /Signed in as alice/);
+      const hintNode = container.querySelector<HTMLElement>("[data-hf-token-hint='true']");
+      assert.ok(hintNode);
+      assert.match(hintNode.textContent ?? "", /stored in this browser only/i);
+
+      // Switching to session-only mode refreshes the token hint copy in place.
+      currentLocation = "session";
+      domWindow.dispatchEvent(new domWindow.Event("geolibre:credential-storage-mode-changed"));
+      assert.match(hintNode.textContent ?? "", /memory for this page session only/i);
+
+      // Session expiry clears the host credential and notifies the mounted panel.
+      currentToken = "";
+      domWindow.dispatchEvent(new domWindow.Event("geolibre:session-credentials-cleared"));
+
+      assert.doesNotMatch(container.textContent ?? "", /Signed in as alice/);
+      const tokenInput = container.querySelector<HTMLInputElement>("input[type='password']");
+      assert.ok(tokenInput);
+      assert.equal(tokenInput.value, "");
+
+      // Subsequent requests after session clear must NOT send the old bearer token.
+      authHeaders.length = 0;
+      const browseTab = [...container.querySelectorAll("button")].find(
+        (btn) => btn.textContent === "Browse",
+      );
+      assert.ok(browseTab);
+      browseTab.click();
+      const searchInput = container.querySelector<HTMLInputElement>("input[type='search']");
+      assert.ok(searchInput);
+      searchInput.value = "giswqs";
+      searchInput.dispatchEvent(new domWindow.Event("input"));
+      const searchButton = [...container.querySelectorAll("button")].find(
+        (btn) => btn.textContent === "Search",
+      );
+      assert.ok(searchButton);
+      searchButton.click();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      assert.ok(authHeaders.length > 0);
+      assert.equal(
+        authHeaders.some((header) => header?.includes("hf_session_secret")),
+        false,
+      );
+    } finally {
+      maplibreHuggingFacePlugin.deactivate?.(app);
+      globalThis.document = originalDocument;
+      globalThis.window = originalWindow;
+      globalThis.fetch = originalFetch;
+    }
   });
 });

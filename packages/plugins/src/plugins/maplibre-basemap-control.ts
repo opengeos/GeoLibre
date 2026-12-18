@@ -293,11 +293,18 @@ function attachCredentialStorageNote(
   // unit tests, so also re-check right after a view toggle click.
   const handleClick = () => syncNote();
   container.addEventListener("click", handleClick);
+  const handleModeChange = () => syncNote();
+  if (typeof window !== "undefined") {
+    window.addEventListener("geolibre:credential-storage-mode-changed", handleModeChange);
+  }
   const stopLocale = app.onLocaleChange?.(() => syncNote());
   return {
     dispose: () => {
       observer?.disconnect();
       container.removeEventListener("click", handleClick);
+      if (typeof window !== "undefined") {
+        window.removeEventListener("geolibre:credential-storage-mode-changed", handleModeChange);
+      }
       stopLocale?.();
     },
     setSessionOnly: (next) => {

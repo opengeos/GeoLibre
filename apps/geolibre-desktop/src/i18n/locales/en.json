@@ -3931,7 +3931,8 @@
       "browserModeSessionDescription": "Keep supported service credentials in memory for this page session only, never in browser storage or project files. They are cleared when the page session ends and must be re-entered next session. Scripts running in the same page can still access values held in memory.",
       "browserModeScopeNote": "Applies to all supported service credentials in this browser: API keys, tokens, AI profiles, S3 secrets, saved database connections, and plugin keys. Switching to session-only mode removes previously saved credentials from browser storage.",
       "browserPurgeFailed": "Some previously saved credentials could not be removed from browser storage. New credentials stay in memory for this session only.",
-      "browserModePersistFailed": "Could not save the session-only preference in browser storage. Credentials stay in memory for this page session only, but you will need to re-select session-only mode next session."
+      "browserModePersistFailed": "Could not save the session-only preference in browser storage. Previously saved credentials were not removed, and you will need to re-select session-only mode next session; new credentials entered now stay in memory for this page session only.",
+      "browserModeSwitchBackFailed": "Could not save the browser storage preference. Credentials remain in memory for this page session only."
     },
     "section": {
       "language": "Language",
@@ -4467,12 +4468,12 @@
       "secretsWarning": "Keys are stored in plain text in the project file and may be exposed when the project is shared. They are also sent as query parameters, so they appear in geocoding request URLs visible in browser DevTools and any proxy logs.",
       "secretsWarningBrowser": "Keys are kept in this browser's local storage and shared across sessions on this device, not saved in the project file. Scripts running on this site can read local storage, and keys are sent as query parameters, so they appear in geocoding request URLs visible in browser DevTools and any proxy logs.",
       "secretsWarningKeychain": "Keys are kept in your system keychain and shared by every project on this computer, not saved in the project file. They are sent as query parameters, so they appear in geocoding request URLs visible in browser DevTools and any proxy logs.",
-      "secretsWarningSession": "Keys are kept in memory for this page session only, not saved in browser storage or the project file, and must be re-entered next session. They are sent as query parameters, so they appear in geocoding request URLs visible in browser DevTools and any proxy logs.",
+      "secretsWarningSession": "Keys for built-in providers are kept in memory for this page session only, not saved in browser storage or the project file, and must be re-entered next session. Keys for custom endpoints stay in the project only if you choose Keep when saving. Keys are sent as query parameters, so they appear in geocoding request URLs visible in browser DevTools and any proxy logs.",
       "secretsWarningUnavailable": "Project credential storage in the system keychain is unavailable. Saving a local project asks whether to keep API keys in the file or strip them; sharing and exporting strip them. Keys are sent in geocoding request URLs visible in browser DevTools and proxy logs.",
       "headerKeyWarning": "Keys are stored in plain text in the project file and may be exposed when the project is shared.",
       "headerKeyWarningBrowser": "Keys are kept in this browser's local storage and shared across sessions on this device, not saved in the project file. Scripts running on this site can read local storage.",
       "headerKeyWarningKeychain": "Keys are kept in your system keychain and shared by every project on this computer, not saved in the project file.",
-      "headerKeyWarningSession": "Keys are kept in memory for this page session only, not saved in browser storage or the project file, and must be re-entered next session.",
+      "headerKeyWarningSession": "Keys for built-in providers are kept in memory for this page session only, not saved in browser storage or the project file, and must be re-entered next session. Keys for custom endpoints stay in the project only if you choose Keep when saving.",
       "headerKeyWarningUnavailable": "Project credential storage in the system keychain is unavailable. Saving a local project asks whether to keep API keys in the file or strip them; sharing and exporting strip them.",
       "attribution": "{{provider}} results come from open data that must be credited. See its <creditsLink>data sources and licenses</creditsLink>.",
       "corsNote": "Google does not officially allow browser requests to its Geocoding API, so requests may be blocked unless served through a same-origin proxy.",

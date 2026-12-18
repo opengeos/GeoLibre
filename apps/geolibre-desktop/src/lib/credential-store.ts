@@ -25,16 +25,29 @@ export type BrowserCredentialStorageMode = "browser" | "session";
 
 export type CredentialStorageLocation = "keychain" | BrowserCredentialStorageMode;
 
+/** Dispatched on `window` whenever the browser credential storage mode changes. */
+export const CREDENTIAL_STORAGE_MODE_CHANGED_EVENT = "geolibre:credential-storage-mode-changed";
+
+/** Dispatched on `window` after session-only in-memory credentials are cleared on `pagehide`. */
+export const SESSION_CREDENTIALS_CLEARED_EVENT = "geolibre:session-credentials-cleared";
+
+export type BrowserCredentialStorageModePersistError = "session" | "browser" | null;
+
+/** Reads the raw browser credential storage mode value, or null when absent/unreadable. */
+export function readRawBrowserCredentialStorageModeFromStorage(): BrowserCredentialStorageMode | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(BROWSER_CREDENTIAL_STORAGE_MODE_KEY);
+    if (raw === "session" || raw === "browser") return raw;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 /** Reads the non-secret browser credential storage mode preference safely. */
 export function readBrowserCredentialStorageModeFromStorage(): BrowserCredentialStorageMode {
-  if (typeof window === "undefined") return "browser";
-  try {
-    return window.localStorage.getItem(BROWSER_CREDENTIAL_STORAGE_MODE_KEY) === "session"
-      ? "session"
-      : "browser";
-  } catch {
-    return "browser";
-  }
+  return readRawBrowserCredentialStorageModeFromStorage() === "session" ? "session" : "browser";
 }
 
 interface BrowserCredentialStorageModeState {
@@ -43,17 +56,29 @@ interface BrowserCredentialStorageModeState {
   purgeFailed: boolean;
   /** True when switching to session-only mode could not persist the mode preference itself. */
   modePersistFailed: boolean;
+  /** Which mode transition's preference write failed, or null when none. */
+  modePersistError: BrowserCredentialStorageModePersistError;
+  /** True when flushing session credentials back to browser storage failed. */
+  flushFailed: boolean;
 }
 
 export const useBrowserCredentialStorageMode = create<BrowserCredentialStorageModeState>(() => ({
   mode: isTauri() ? "browser" : readBrowserCredentialStorageModeFromStorage(),
   purgeFailed: false,
   modePersistFailed: false,
+  modePersistError: null,
+  flushFailed: false,
 }));
 
 export function credentialStorageLocation(): CredentialStorageLocation {
   if (isTauri()) return "keychain";
-  return useBrowserCredentialStorageMode.getState().mode;
+  const current = useBrowserCredentialStorageMode.getState().mode;
+  if (current === "session") return "session";
+  // Write-boundary fence: if another tab already activated session-only mode
+  // before its async `storage` event reached this tab, honor `"session"`
+  // immediately without mutating React/Zustand state during render.
+  if (readRawBrowserCredentialStorageModeFromStorage() === "session") return "session";
+  return "browser";
 }
 
 /** Reactive credential storage location for React components. */
@@ -64,18 +89,41 @@ export function useCredentialStorageLocation(): CredentialStorageLocation {
 
 /**
  * Re-reads the browser mode preference from localStorage into the store.
- * Useful when handling cross-tab `storage` events or resetting test environments.
+ * While this tab is in `"session"` mode, a missing preference (`null`) never
+ * reverts it to persistent `"browser"` mode; only an explicit `"browser"` value
+ * does.
  */
 export function syncBrowserCredentialStorageModeFromStorage(): BrowserCredentialStorageMode {
   if (isTauri()) return "browser";
-  const mode = readBrowserCredentialStorageModeFromStorage();
-  if (useBrowserCredentialStorageMode.getState().mode !== mode) {
+  const raw = readRawBrowserCredentialStorageModeFromStorage();
+  const current = useBrowserCredentialStorageMode.getState().mode;
+  const next: BrowserCredentialStorageMode =
+    raw === "session" ? "session" : raw === "browser" ? "browser" : current;
+  if (current !== next) {
     useBrowserCredentialStorageMode.setState({
-      mode,
-      ...(mode === "browser" ? { purgeFailed: false, modePersistFailed: false } : {}),
+      mode: next,
+      ...(next === "browser"
+        ? { purgeFailed: false, modePersistFailed: false, modePersistError: null }
+        : {}),
     });
   }
-  return mode;
+  return next;
+}
+
+/**
+ * Persists only the non-secret browser credential storage mode preference to
+ * localStorage without mutating the in-memory store. Returns true when stored.
+ */
+export function persistBrowserCredentialStorageModePreference(
+  mode: BrowserCredentialStorageMode,
+): boolean {
+  if (isTauri() || typeof window === "undefined") return false;
+  try {
+    window.localStorage.setItem(BROWSER_CREDENTIAL_STORAGE_MODE_KEY, mode);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -87,15 +135,11 @@ export function setStoredBrowserCredentialStorageMode(mode: BrowserCredentialSto
   if (isTauri()) return false;
   useBrowserCredentialStorageMode.setState({
     mode,
-    ...(mode === "browser" ? { purgeFailed: false, modePersistFailed: false } : {}),
+    ...(mode === "browser"
+      ? { purgeFailed: false, modePersistFailed: false, modePersistError: null, flushFailed: false }
+      : { flushFailed: false }),
   });
-  if (typeof window === "undefined") return false;
-  try {
-    window.localStorage.setItem(BROWSER_CREDENTIAL_STORAGE_MODE_KEY, mode);
-    return true;
-  } catch {
-    return false;
-  }
+  return persistBrowserCredentialStorageModePreference(mode);
 }
 
 export function setBrowserCredentialStoragePurgeFailed(purgeFailed: boolean): void {
@@ -103,9 +147,14 @@ export function setBrowserCredentialStoragePurgeFailed(purgeFailed: boolean): vo
   useBrowserCredentialStorageMode.setState({ purgeFailed });
 }
 
-export function setBrowserCredentialStorageModePersistFailed(modePersistFailed: boolean): void {
+export function setBrowserCredentialStorageModePersistError(
+  modePersistError: BrowserCredentialStorageModePersistError,
+): void {
   if (isTauri()) return;
-  useBrowserCredentialStorageMode.setState({ modePersistFailed });
+  useBrowserCredentialStorageMode.setState({
+    modePersistError,
+    modePersistFailed: modePersistError === "session",
+  });
 }
 
 /** Whether this document has used or closed its one credential read. */

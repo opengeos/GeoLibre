@@ -16,7 +16,6 @@ import {
   credentialStorageLocation,
   queueCredentialChanges,
   reportCredentialStorageError,
-  syncBrowserCredentialStorageModeFromStorage,
 } from "../lib/credential-store";
 import {
   isSecretAssistantField,
@@ -951,7 +950,6 @@ export function useDesktopSettingsPersistence() {
     // preserving this window's keychain-hydrated secrets and any group policy UI override.
     const handleStorage = (event: StorageEvent) => {
       if (event.key !== DESKTOP_SETTINGS_STORAGE_KEY) return;
-      syncBrowserCredentialStorageModeFromStorage();
       applyingStorageSync = true;
       try {
         const reconciled = reconcileIncomingDesktopSettingsSync({

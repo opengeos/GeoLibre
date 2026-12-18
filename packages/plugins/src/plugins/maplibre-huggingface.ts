@@ -80,6 +80,12 @@ import {
 /** The `app.credentials` name the user's access token is saved under. */
 const TOKEN_CREDENTIAL_NAME = "token";
 
+/** Window event fired when browser credential storage mode changes. */
+const CREDENTIAL_STORAGE_MODE_CHANGED_EVENT = "geolibre:credential-storage-mode-changed";
+
+/** Window event fired when in-memory session-only credentials are cleared. */
+const SESSION_CREDENTIALS_CLEARED_EVENT = "geolibre:session-credentials-cleared";
+
 /** Where the panel sends a user who has no token yet. */
 const TOKEN_SETTINGS_URL = `${HF_SITE}/settings/tokens`;
 
@@ -993,9 +999,24 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI | null): () => v
     return { signal: inflight.signal, token: generation };
   }
 
+  /** Read the live credential from `app.credentials` when wired, falling back to local state. */
+  function activeToken(): string {
+    return app?.credentials ? app.credentials.get(TOKEN_CREDENTIAL_NAME).trim() : token;
+  }
+
   /** Read options. The token is passed so the user's own repos are listed too. */
   function readOptions(signal?: AbortSignal): HfClientOptions {
-    return { signal, ...(token ? { token } : {}) };
+    const currentToken = activeToken();
+    return { signal, ...(currentToken ? { token: currentToken } : {}) };
+  }
+
+  function tokenHintText(): string {
+    const credentialLocation = app?.credentials?.location();
+    return credentialLocation === "keychain"
+      ? labels.tokenHintKeychain
+      : credentialLocation === "session"
+        ? labels.tokenHintSession
+        : labels.tokenHint;
   }
 
   /**
@@ -1500,25 +1521,30 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI | null): () => v
   // -------------------------------------------------------------------------
 
   async function verifyToken(next: string): Promise<void> {
-    token = next.trim();
+    const candidateToken = next.trim();
+    token = candidateToken;
     // The result is ignored: on a failed write the host keeps the token for
     // this session and raises the credential-storage warning on desktop.
-    app?.credentials?.set(TOKEN_CREDENTIAL_NAME, token);
+    app?.credentials?.set(TOKEN_CREDENTIAL_NAME, candidateToken);
     identity = null;
     tokenError = "";
-    if (!token) {
+    if (!candidateToken) {
       render();
       return;
     }
     tokenBusy = true;
     render();
     try {
-      identity = await whoAmI({ token });
+      const verified = await whoAmI({ token: candidateToken });
+      // Ignore the result if the session cleared or another token replaced it while in flight.
+      if (activeToken() !== candidateToken) return;
+      identity = verified;
       // Default the create form's namespace to the token's own account, which
       // is the one namespace every token can write to.
       createOwner ||= identity.name;
     } catch (caught) {
-      // A bad token is a user-correctable mistake, not a panel failure — keep
+      if (activeToken() !== candidateToken) return;
+      // A bad token is a user-correctable mistake, not a panel failure: keep
       // it saved so the field still shows what was entered and can be edited.
       tokenError = labels.tokenError(errorMessage(caught));
     } finally {
@@ -1528,6 +1554,13 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI | null): () => v
   }
 
   async function handleCreate(): Promise<void> {
+    const currentToken = activeToken();
+    if (!currentToken) {
+      token = "";
+      identity = null;
+      render();
+      return;
+    }
     createBusy = true;
     createMessage = "";
     tokenError = "";
@@ -1541,7 +1574,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI | null): () => v
           ...(createOwner && createOwner !== identity?.name ? { owner: createOwner } : {}),
           private: createPrivate,
         },
-        { token },
+        { token: currentToken },
       );
       createMessage = labels.createdRepo(repoId);
       // Point the upload form at what was just created — creating a repo and
@@ -1584,6 +1617,13 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI | null): () => v
   }
 
   async function handleUpload(): Promise<void> {
+    const currentToken = activeToken();
+    if (!currentToken) {
+      token = "";
+      identity = null;
+      render();
+      return;
+    }
     const target = uploadTarget.trim();
     const ref = parseRepoId(target);
     if (!ref) {
@@ -1638,7 +1678,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI | null): () => v
             renderCurrentView();
           },
         },
-        { token },
+        { token: currentToken },
       );
       uploadStatus = labels.uploadDone(payload.length);
       // Land on what was just uploaded, not the repo's front page: a single
@@ -1659,28 +1699,22 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI | null): () => v
   }
 
   function renderUpload(): void {
+    const currentToken = activeToken();
+    token = currentToken;
+    if (!currentToken) identity = null;
     const form = el("div", CSS.form);
     root.appendChild(form);
 
     // --- Token ---
     const tokenSection = el("div", CSS.section);
     tokenSection.appendChild(el("div", CSS.sectionTitle, labels.tokenLabel));
-    const credentialLocation = app?.credentials?.location();
-    tokenSection.appendChild(
-      el(
-        "div",
-        CSS.hint,
-        credentialLocation === "keychain"
-          ? labels.tokenHintKeychain
-          : credentialLocation === "session"
-            ? labels.tokenHintSession
-            : labels.tokenHint,
-      ),
-    );
-    // A token is a secret, so the field is masked — a previously saved token
+    const tokenHintNode = el("div", CSS.hint, tokenHintText());
+    tokenHintNode.dataset.hfTokenHint = "true";
+    tokenSection.appendChild(tokenHintNode);
+    // A token is a secret, so the field is masked; a previously saved token
     // reopened in a shared screen share should not be readable.
     const tokenField = field(labels.tokenLabel, {
-      value: token,
+      value: currentToken,
       placeholder: labels.tokenPlaceholder,
       type: "password",
     });
@@ -1693,7 +1727,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI | null): () => v
     tokenActions.appendChild(saveToken);
 
     const clearToken = button(labels.tokenClear, CSS.action);
-    clearToken.disabled = tokenBusy || !token;
+    clearToken.disabled = tokenBusy || !currentToken;
     clearToken.addEventListener("click", () => void verifyToken(""));
     tokenActions.appendChild(clearToken);
 
@@ -2144,7 +2178,28 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI | null): () => v
     if (state.layers !== previous.layers) renderCurrentView();
   });
 
+  const handleSessionCleared = () => {
+    token = "";
+    identity = null;
+    tokenBusy = false;
+    tokenError = "";
+    createMessage = "";
+    render();
+  };
+  const handleStorageModeChanged = () => {
+    const hintNode = root.querySelector<HTMLElement>("[data-hf-token-hint='true']");
+    if (hintNode) hintNode.textContent = tokenHintText();
+  };
+  if (typeof window !== "undefined") {
+    window.addEventListener(SESSION_CREDENTIALS_CLEARED_EVENT, handleSessionCleared);
+    window.addEventListener(CREDENTIAL_STORAGE_MODE_CHANGED_EVENT, handleStorageModeChanged);
+  }
+
   return () => {
+    if (typeof window !== "undefined") {
+      window.removeEventListener(SESSION_CREDENTIALS_CLEARED_EVENT, handleSessionCleared);
+      window.removeEventListener(CREDENTIAL_STORAGE_MODE_CHANGED_EVENT, handleStorageModeChanged);
+    }
     inflight?.abort();
     inflight = null;
     unsubscribe?.();

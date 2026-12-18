@@ -21,14 +21,16 @@ export function CredentialStorageNotice() {
   const groupName = useId();
   const location = useCredentialStorageLocation();
   const purgeFailed = useBrowserCredentialStorageMode((s) => s.purgeFailed);
-  const modePersistFailed = useBrowserCredentialStorageMode((s) => s.modePersistFailed);
+  const modePersistError = useBrowserCredentialStorageMode((s) => s.modePersistError);
+  const flushFailed = useBrowserCredentialStorageMode((s) => s.flushFailed);
   const error = useCredentialStorageStatus((s) => s.error);
   const failedAccounts = useProjectCredentialStore((s) => s.failedAccounts);
   const browserWritable = useProjectCredentialStore((s) => s.browserWritable);
   const hasFailedWrite = Object.keys(failedAccounts).length > 0;
   const isKeychain = location === "keychain";
   const isSessionOnly = location === "session";
-  const showBrowserUnavailable = location === "browser" && (!browserWritable || hasFailedWrite);
+  const showBrowserUnavailable =
+    location === "browser" && (!browserWritable || hasFailedWrite || flushFailed);
 
   if (isKeychain) {
     return (
@@ -111,9 +113,13 @@ export function CredentialStorageNotice() {
           {t("settings.credentials.browserPurgeFailed")}
         </p>
       ) : null}
-      {modePersistFailed ? (
+      {modePersistError ? (
         <p role="alert" className="text-xs text-destructive">
-          {t("settings.credentials.browserModePersistFailed")}
+          {t(
+            modePersistError === "browser"
+              ? "settings.credentials.browserModeSwitchBackFailed"
+              : "settings.credentials.browserModePersistFailed",
+          )}
         </p>
       ) : null}
       {showBrowserUnavailable ? (

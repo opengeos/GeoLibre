@@ -426,10 +426,13 @@ function readSession(issuer: string): StoredSession | null {
   if (isDesktopRuntime()) {
     return desktopRefresh?.issuer === issuer ? { refreshToken: desktopRefresh.refreshToken } : null;
   }
+  const inMemory = browserSessionRefresh.get(issuer);
   if (credentialStorageLocation() === "session") {
-    const refreshToken = browserSessionRefresh.get(issuer);
-    return refreshToken ? { refreshToken } : null;
+    return inMemory ? { refreshToken: inMemory } : null;
   }
+  // If a flush or browser write failed earlier, the retained in-memory token
+  // stays authoritative and readable until replaced, cleared, or persisted.
+  if (inMemory) return { refreshToken: inMemory };
   try {
     const raw = window.sessionStorage.getItem(SESSION_PREFIX + issuer);
     if (!raw) return null;
@@ -466,8 +469,12 @@ function writeSession(issuer: string, refreshToken: string): void {
       SESSION_PREFIX + issuer,
       JSON.stringify({ refreshToken } satisfies StoredSession),
     );
+    // Browser persistence succeeded: retire any older failed-flush memory copy.
+    browserSessionRefresh.delete(issuer);
   } catch {
-    // Quota/disabled storage: the session simply does not survive a reload.
+    // Quota/disabled storage: keep the newer token authoritative in memory so
+    // refresh keeps working for this page session and never reverts to an older token.
+    browserSessionRefresh.set(issuer, refreshToken);
   }
 }
 

@@ -23,9 +23,9 @@ const {
   setProjectCredentialsWritable,
   useProjectCredentialStore,
 } = await import("../apps/geolibre-desktop/src/lib/project-credentials");
-const { credentialStorageLocation, useCredentialStorageStatus } =
+const { credentialStorageLocation, useBrowserCredentialStorageMode, useCredentialStorageStatus } =
   await import("../apps/geolibre-desktop/src/lib/credential-store");
-const { switchBrowserCredentialStorageMode } =
+const { clearSessionOnlyCredentials, switchBrowserCredentialStorageMode } =
   await import("../apps/geolibre-desktop/src/lib/browser-credential-mode");
 const { BROWSER_CREDENTIAL_STORAGE_MODE_KEY } =
   await import("../apps/geolibre-desktop/src/lib/storage-keys");
@@ -691,6 +691,71 @@ describe("Browser session-only credential storage choice", () => {
     } finally {
       delete (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
       setProjectCredentialsWritable(false);
+    }
+  });
+
+  it("reseeds open Settings drafts when session-only credentials are cleared so Save cannot restore them", () => {
+    switchBrowserCredentialStorageMode("session");
+    useDesktopSettingsStore.getState().setDesktopSettings({
+      ...useDesktopSettingsStore.getState().desktopSettings,
+      mapboxAccessToken: "pk.session-draft",
+    });
+    useProjectCredentialStore.setState({
+      values: { "project.geocoding.apiKey.pelias": "pelias-draft" },
+      failedAccounts: {},
+      browserWritable: true,
+    });
+    try {
+      renderSettings();
+      const dialog = openAt("geocoding");
+      fireEvent.change(within(dialog).getByRole("combobox"), { target: { value: "pelias" } });
+      const apiKeyInput = dialog.querySelector("#geocoding-key") as HTMLInputElement;
+      assert.equal(apiKeyInput.value, "pelias-draft");
+
+      // Simulate pagehide clearing session-only credentials while Settings stays open (bfcache).
+      act(() => {
+        clearSessionOnlyCredentials();
+      });
+
+      // Re-select Pelias (the draft reset to the stored geocoder) and confirm the key is empty.
+      fireEvent.change(within(dialog).getByRole("combobox"), { target: { value: "pelias" } });
+      const clearedInput = dialog.querySelector("#geocoding-key") as HTMLInputElement;
+      assert.equal(clearedInput.value, "");
+
+      // Clicking Save must NOT write back the cleared session credentials.
+      fireEvent.click(within(dialog).getByRole("button", { name: "Save settings" }));
+      assert.equal(useDesktopSettingsStore.getState().desktopSettings.mapboxAccessToken, "");
+      assert.equal(
+        useProjectCredentialStore.getState().values["project.geocoding.apiKey.pelias"],
+        undefined,
+      );
+    } finally {
+      switchBrowserCredentialStorageMode("browser");
+      window.localStorage.clear();
+      hydrateBrowserProjectCredentials();
+    }
+  });
+
+  it("shows a warning when switching back to persistent browser storage fails to save the preference", () => {
+    switchBrowserCredentialStorageMode("session");
+    try {
+      renderSettings();
+      const dialog = openAt("environment");
+      act(() => {
+        useBrowserCredentialStorageMode.setState({
+          modePersistFailed: true,
+          modePersistError: "browser",
+        });
+      });
+      const alert = within(dialog).getByRole("alert");
+      assert.match(
+        alert.textContent ?? "",
+        /Could not save the browser storage preference\. Credentials remain in memory/i,
+      );
+    } finally {
+      switchBrowserCredentialStorageMode("browser");
+      window.localStorage.clear();
+      hydrateBrowserProjectCredentials();
     }
   });
 });
