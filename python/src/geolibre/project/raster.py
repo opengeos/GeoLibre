@@ -61,6 +61,10 @@ def _planetary_computer_datetime(value: str | tuple[str, str] | list[str]) -> st
             normalized = f"{normalized[:-1]}+00:00"
         return _dt.datetime.fromisoformat(normalized)
 
+    def submicrosecond_tail(text: str) -> str:
+        match = re.search(r"\.([0-9]+)(?:[Zz]|[+-])", text)
+        return match.group(1)[6:] if match else ""
+
     def bound(text: str, end: bool) -> str:
         if text == "..":
             return text
@@ -92,7 +96,15 @@ def _planetary_computer_datetime(value: str | tuple[str, str] | list[str]) -> st
     if start != ".." and end != "..":
         start_instant = instant(start)
         end_instant = instant(end)
-        if start_instant > end_instant:
+        start_tail = submicrosecond_tail(start)
+        end_tail = submicrosecond_tail(end)
+        tail_width = max(len(start_tail), len(end_tail))
+        submicrosecond_reversed = start_tail.ljust(tail_width, "0") > end_tail.ljust(
+            tail_width, "0"
+        )
+        if start_instant > end_instant or (
+            start_instant == end_instant and submicrosecond_reversed
+        ):
             raise ValueError(f"datetime range start {parts[0]!r} is after its end {parts[1]!r}")
     return f"{start}/{end}"
 
