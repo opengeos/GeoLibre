@@ -85,10 +85,10 @@ export function normalizeLayerConnection(
     Number.isFinite(candidate.interval) &&
     candidate.interval > 0
   ) {
-    const ms = candidate.interval * 1_000;
-    if (Number.isFinite(ms)) {
-      interval = clampLayerRefreshIntervalMs(ms) / 1_000;
-    }
+    // Clamp in seconds before multiplying to milliseconds so huge finite values
+    // (e.g. 1e308) clamp to the maximum bound instead of overflowing to Infinity.
+    const clampedSeconds = Math.min(candidate.interval, MAX_LAYER_REFRESH_INTERVAL_SECONDS);
+    interval = clampLayerRefreshIntervalMs(clampedSeconds * 1_000) / 1_000;
   }
 
   const lastSyncedAt =

@@ -19,6 +19,7 @@ import {
 import type { FeatureCollection } from "geojson";
 import type { PropertyValueSpecification } from "maplibre-gl";
 import type { VectorLayerInfo, VectorLayerOptions, VectorLayerStyle } from "maplibre-gl-vector";
+import { getGeometryEditTargetLayerId } from "../geo-editor-state";
 import { stacAssetAccessFromLayer, STAC_ASSET_ACCESS_METADATA_KEY } from "./stac-signing";
 
 export const VECTOR_SOURCE_KIND = "maplibre-gl-vector";
@@ -287,7 +288,10 @@ const declinedAdoptions = new Map<string, string>();
  */
 export async function adoptVectorControlLayers(
   control: VectorAdoptionControl,
-  options: { skip?: (id: string) => boolean } = {},
+  options: {
+    skip?: (id: string) => boolean;
+    canAdopt?: (layer: GeoLibreLayer) => boolean;
+  } = {},
 ): Promise<string[]> {
   const candidates = control
     .getLayers()
@@ -317,6 +321,14 @@ export async function adoptVectorControlLayers(
         }
         const layer = findAdoptionTarget(info.id);
         if (!layer) return;
+        if (hasAdoptionBlockingEdits(layer) || options.canAdopt?.(layer) === false) {
+          if (isAdoptedVectorLayer(layer)) {
+            runWithVectorStoreSyncSuspended(() => {
+              control.removeLayer(info.id);
+            });
+          }
+          return;
+        }
         runQuietly(() => {
           runWithVectorStoreSyncSuspended(() => {
             // Drop the control's copy first: if its cleanup throws, the record
@@ -339,6 +351,19 @@ export async function adoptVectorControlLayers(
     }),
   );
   return adopted;
+}
+
+/**
+ * True when an adopted vector layer currently has local or in-progress edits
+ * that a replayed adoption must not overwrite.
+ */
+function hasAdoptionBlockingEdits(layer: GeoLibreLayer): boolean {
+  if (!isAdoptedVectorLayer(layer)) return false;
+  return (
+    layer.metadata.geometryEdited === true ||
+    getGeometryEditTargetLayerId() === layer.id ||
+    Boolean(useAppStore.getState().ui.attributeTableDrafts[layer.id])
+  );
 }
 
 /**

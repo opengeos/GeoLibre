@@ -63,7 +63,6 @@ const TILE_REFRESH_LAYER_TYPES: ReadonlySet<GeoLibreLayer["type"]> = new Set([
   "wms",
   "wmts",
   "xyz",
-  "arcgis",
   "raster",
   "vector-tiles",
 ]);
@@ -632,14 +631,17 @@ async function refreshOgcFeaturesLayer(
     typeof source.maxFeatures === "number" && Number.isFinite(source.maxFeatures)
       ? source.maxFeatures
       : DEFAULT_OGC_FEATURES_REFRESH_MAX;
-  const result = await fetchOgcFeatureItems({
-    baseUrl,
-    collectionId,
-    extraQuery: typeof source.extraQuery === "string" ? source.extraQuery : undefined,
-    maxFeatures,
-    bbox: typeof source.bbox === "string" ? source.bbox : undefined,
-    datetime: typeof source.datetime === "string" ? source.datetime : undefined,
-  });
+  const result = await fetchOgcFeatureItems(
+    {
+      baseUrl,
+      collectionId,
+      extraQuery: typeof source.extraQuery === "string" ? source.extraQuery : undefined,
+      maxFeatures,
+      bbox: typeof source.bbox === "string" ? source.bbox : undefined,
+      datetime: typeof source.datetime === "string" ? source.datetime : undefined,
+    },
+    { signal },
+  );
   return {
     geojson: result.data,
     featureCount: result.data.features.length,
@@ -700,9 +702,9 @@ export function isVectorControlRefreshLayer(layer: GeoLibreLayer): boolean {
 
 /**
  * True when the layer is a dynamic remote tile or map-service layer (WMS, WMTS,
- * XYZ, ArcGIS MapServer/ImageServer, remote raster tiles, or HTTP vector tiles)
- * that refreshes by bumping `metadata.sourceReloadRevision` so MapLibre clears
- * cached tiles and re-fetches the current viewport from the server.
+ * XYZ, remote raster tiles, or HTTP vector tiles) that refreshes by bumping
+ * `metadata.sourceReloadRevision` so MapLibre clears cached tiles and
+ * re-fetches the current viewport from the server.
  */
 export function isTileRefreshLayer(layer: GeoLibreLayer): boolean {
   if (!TILE_REFRESH_LAYER_TYPES.has(layer.type)) return false;
@@ -856,10 +858,10 @@ export function supportsAutoRefresh(layer: GeoLibreLayer): boolean {
 export function getLayerRefreshConfig(layer: GeoLibreLayer): LayerRefreshConfig {
   if (layer.connection) {
     const seconds = layer.connection.interval;
-    const converted =
-      typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 0;
     const intervalMs =
-      converted > 0 && Number.isFinite(converted) ? clampLayerRefreshIntervalMs(converted) : 0;
+      typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0
+        ? clampLayerRefreshIntervalMs(Math.min(seconds, MAX_REFRESH_INTERVAL_SECONDS) * 1_000)
+        : 0;
     return { enabled: intervalMs > 0, intervalMs };
   }
   const refresh = layer.metadata.refresh;

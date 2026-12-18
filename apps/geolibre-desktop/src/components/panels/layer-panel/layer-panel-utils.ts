@@ -52,7 +52,7 @@ export const ADD_DATA_DIALOG_SOURCES = DATA_SOURCE_CATALOG.filter(
 );
 
 export type LayerRefreshStatus = {
-  type: "refreshing" | "success" | "error" | "warning";
+  type: "refreshing" | "success" | "info" | "error" | "warning";
   message: string;
 };
 

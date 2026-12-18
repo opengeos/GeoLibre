@@ -19,6 +19,11 @@ import {
   type LayerGroup,
 } from "@geolibre/core";
 import { syncRasterTileLayer } from "../packages/map/src/layer-sync-tiles";
+import {
+  ADOPTED_VECTOR_SOURCE_KIND,
+  adoptVectorControlLayers,
+  type VectorAdoptionControl,
+} from "../packages/plugins/src/plugins/vector-layer-sync";
 import { act, fireEvent, render, screen, useAppStore, waitFor } from "./helpers/dom";
 import { geojsonLayer } from "./helpers/layer-fixtures";
 
@@ -34,6 +39,7 @@ const {
   isRefreshableLayer,
   isTileRefreshLayer,
   layerHasPendingEdits,
+  refreshGeoJsonLayer,
   setLayerRefreshConfig,
   supportsAutoRefresh,
   supportsRefreshFailurePolicy,
@@ -203,7 +209,7 @@ describe("layer refresh interval validation and project normalization", () => {
     assert.equal(parsed.layers[1].connection?.interval, null);
   });
 
-  it("clamps oversized intervals in getLayerRefreshConfig and setLayerRefreshConfig", () => {
+  it("clamps oversized and huge finite intervals (e.g. 1e308) without overflowing", () => {
     const layer = makeDynamicGeoJsonLayer();
     const patch = setLayerRefreshConfig(layer, {
       enabled: true,
@@ -214,6 +220,47 @@ describe("layer refresh interval validation and project normalization", () => {
       enabled: true,
       intervalMs: MAX_LAYER_REFRESH_INTERVAL_MS,
     });
+
+    const normalizedHuge = normalizeLayerConnection(
+      {
+        layerId: "huge",
+        interval: 1e308,
+        lastSyncedAt: null,
+        lastError: null,
+        onFailure: "keep-last",
+      },
+      "huge",
+    );
+    assert.equal(normalizedHuge?.interval, MAX_LAYER_REFRESH_INTERVAL_SECONDS);
+
+    assert.deepEqual(
+      getLayerRefreshConfig(
+        makeDynamicGeoJsonLayer({
+          connection: {
+            layerId: "huge",
+            interval: 1e308,
+            lastSyncedAt: null,
+            lastError: null,
+            onFailure: "keep-last",
+          },
+        }),
+      ),
+      { enabled: true, intervalMs: MAX_LAYER_REFRESH_INTERVAL_MS },
+    );
+
+    assert.equal(
+      normalizeLayerConnection(
+        {
+          layerId: "inf",
+          interval: Number.POSITIVE_INFINITY,
+          lastSyncedAt: null,
+          lastError: null,
+          onFailure: "keep-last",
+        },
+        "inf",
+      )?.interval,
+      null,
+    );
   });
 
   it("wraps source reload revisions cleanly", () => {
@@ -252,6 +299,14 @@ describe("dynamic tile sources, visibility, and pending edits detection", () => 
         tiles: ["https://example.test/arcgis/rest/services/Live/MapServer/tile/{z}/{y}/{x}"],
       },
     };
+    const arcgisFeatureServer = makeDynamicGeoJsonLayer({
+      id: "dyn-arcgis-features",
+      source: {
+        type: "geojson",
+        url: "https://example.test/arcgis/rest/services/Live/FeatureServer/0/query?where=1%3D1&f=geojson",
+      },
+      metadata: { sourceKind: "arcgis-feature-query" },
+    });
     const vectorTiles: GeoLibreLayer = {
       ...wms,
       id: "dyn-vt",
@@ -271,7 +326,7 @@ describe("dynamic tile sources, visibility, and pending edits detection", () => 
       metadata: { sourceKind: "maplibre-basemap-control", externalNativeLayer: true },
     };
 
-    for (const candidate of [wms, wmts, xyz, arcgisMapServer, vectorTiles]) {
+    for (const candidate of [wms, wmts, xyz, vectorTiles]) {
       assert.equal(isTileRefreshLayer(candidate), true, `${candidate.type} is tile-refreshable`);
       assert.equal(isRefreshableLayer(candidate), true, `${candidate.type} is refreshable`);
       assert.equal(supportsAutoRefresh(candidate), true, `${candidate.type} supports auto-refresh`);
@@ -282,10 +337,115 @@ describe("dynamic tile sources, visibility, and pending edits detection", () => 
       );
     }
 
+    // ArcGIS tile layers are drawn by a plugin that does not read sourceReloadRevision;
+    // ArcGIS FeatureServer layers refresh via the paged feature query path instead.
+    assert.equal(isTileRefreshLayer(arcgisMapServer), false);
+    assert.equal(isRefreshableLayer(arcgisMapServer), false);
+    assert.equal(isRefreshableLayer(arcgisFeatureServer), true);
+    assert.equal(supportsAutoRefresh(arcgisFeatureServer), true);
+
     assert.equal(isTileRefreshLayer(localRaster), false);
     assert.equal(isRefreshableLayer(localRaster), false);
     assert.equal(isTileRefreshLayer(basemapOverlay), false);
     assert.equal(isRefreshableLayer(basemapOverlay), false);
+  });
+
+  it("forwards abort signals into paged OGC API Features refreshes", async () => {
+    const controller = new AbortController();
+    let seenSignal: AbortSignal | undefined;
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      seenSignal = init?.signal ?? undefined;
+      return new Response(JSON.stringify(makeCollection("ogc")), {
+        headers: { "content-type": "application/json" },
+      });
+    }) as typeof fetch;
+
+    const ogcLayer = makeDynamicGeoJsonLayer({
+      source: {
+        type: "geojson",
+        url: "https://example.test/ogc/collections/roads/items",
+        baseUrl: "https://example.test/ogc",
+        collectionId: "roads",
+        maxFeatures: 50,
+      },
+      metadata: { sourceKind: "ogc-features-items" },
+    });
+
+    await refreshGeoJsonLayer(ogcLayer, { signal: controller.signal });
+    assert.ok(seenSignal, "fetch received an abort signal");
+    assert.equal(seenSignal.aborted, false);
+    controller.abort();
+    assert.equal(seenSignal.aborted, true, "caller abort propagates to OGC fetch signal");
+  });
+
+  it("refuses to overwrite edited features when adopting a replayed vector-control layer", async () => {
+    useAppStore.getState().newProject({ name: "Adopted pending edit guard" });
+    const edited = makeDynamicGeoJsonLayer({
+      id: "adopted-1",
+      geojson: makeCollection("user-edit"),
+      metadata: { sourceKind: ADOPTED_VECTOR_SOURCE_KIND, geometryEdited: true },
+    });
+    useAppStore.getState().addLayer(edited);
+
+    const removedFromControl: string[] = [];
+    const control: VectorAdoptionControl = {
+      getLayers: () => [
+        {
+          id: "adopted-1",
+          name: "Adopted",
+          sourceId: "src-1",
+          format: "geojson",
+          renderMode: "geojson",
+          featureCount: 1,
+          fields: ["label"],
+          bbox: [10, 45, 10, 45],
+          geometryType: "point",
+          visible: true,
+          opacity: 1,
+          picker: false,
+          ingestMode: "table",
+          source: { kind: "url", url: "https://example.test/live.geojson" },
+          style: {
+            fillColor: "#3388ff",
+            fillOpacity: 0.4,
+            lineColor: "#3388ff",
+            lineWidth: 2,
+            circleColor: "#3388ff",
+            circleRadius: 5,
+            circleOpacity: 0.85,
+          },
+          layerIds: ["adopted-1-circle"],
+        },
+      ],
+      getLayerGeoJSON: async () => makeCollection("remote-overwrite"),
+      removeLayer: (id) => {
+        removedFromControl.push(id);
+      },
+    };
+
+    const adopted = await adoptVectorControlLayers(control);
+    assert.deepEqual(adopted, []);
+    assert.deepEqual(removedFromControl, ["adopted-1"]);
+    assert.equal(
+      useAppStore.getState().layers[0]?.geojson?.features[0]?.properties?.label,
+      "user-edit",
+      "edited adopted layer keeps local features",
+    );
+
+    // Also respects caller-provided canAdopt guard (e.g. outbox or visibility check).
+    useAppStore.getState().updateLayer("adopted-1", {
+      metadata: { sourceKind: ADOPTED_VECTOR_SOURCE_KIND },
+    });
+    removedFromControl.length = 0;
+    const blockedByCallback = await adoptVectorControlLayers(control, {
+      canAdopt: () => false,
+    });
+    assert.deepEqual(blockedByCallback, []);
+    assert.deepEqual(removedFromControl, ["adopted-1"]);
+    assert.equal(
+      useAppStore.getState().layers[0]?.geojson?.features[0]?.properties?.label,
+      "user-edit",
+    );
   });
 
   it("detects every pending-edit signal without false positives on other layers", () => {
@@ -689,7 +849,7 @@ describe("useLayerRefresh dynamic interval lifecycle and safeguards", () => {
     }
   });
 
-  it("refreshes a dynamic WMS tile layer on interval ticks via sourceReloadRevision", async () => {
+  it("schedules WMS tile reloads monotonically across undo without claiming verified sync success", async () => {
     const intervals = createFakeIntervals();
     intervals.install();
     try {
@@ -700,9 +860,13 @@ describe("useLayerRefresh dynamic interval lifecycle and safeguards", () => {
           connection: {
             layerId: "live-wms",
             interval: 30,
-            lastSyncedAt: new Date().toISOString(),
+            lastSyncedAt: null,
             lastError: null,
             onFailure: "keep-last",
+          },
+          metadata: {
+            service: "wms",
+            lastReloadRequestedAt: new Date().toISOString(),
           },
         }),
       );
@@ -717,11 +881,84 @@ describe("useLayerRefresh dynamic interval lifecycle and safeguards", () => {
       await waitFor(() => {
         assert.equal(useAppStore.getState().layers[0]?.metadata.sourceReloadRevision, 1);
       });
-      assert.equal(useAppStore.getState().layers[0]?.connection?.lastError, null);
-      assert.ok(useAppStore.getState().layers[0]?.connection?.lastSyncedAt);
+      // Does not claim verified HTTP sync success.
+      assert.equal(useAppStore.getState().layers[0]?.connection?.lastSyncedAt, null);
+      assert.equal(
+        typeof useAppStore.getState().layers[0]?.metadata.lastReloadRequestedAt,
+        "string",
+      );
+      assert.match(
+        screen.getByTestId("refresh-status").textContent ?? "",
+        /^info:Reload requested/,
+      );
+
+      // Second tick advances to revision 2.
+      await act(async () => {
+        intervals.tickAll();
+      });
+      await waitFor(() => {
+        assert.equal(useAppStore.getState().layers[0]?.metadata.sourceReloadRevision, 2);
+      });
+
+      // Simulate undo snapping metadata.sourceReloadRevision back to 1.
+      act(() => {
+        const current = useAppStore.getState().layers[0]!;
+        useAppStore.getState().updateLayer("live-wms", {
+          metadata: { ...current.metadata, sourceReloadRevision: 1 },
+        });
+      });
+
+      // Next tick must issue revision 3 (ahead of ledger 2), not re-issue 2.
+      await act(async () => {
+        intervals.tickAll();
+      });
+      await waitFor(() => {
+        assert.equal(useAppStore.getState().layers[0]?.metadata.sourceReloadRevision, 3);
+      });
     } finally {
       intervals.restore();
     }
+  });
+
+  it("does not let an aborted old-project request clear a new project's refreshing status", async () => {
+    const rejections: Array<(error: unknown) => void> = [];
+    globalThis.fetch = ((_input: RequestInfo | URL, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        rejections.push(reject);
+        init?.signal?.addEventListener("abort", () => {
+          // Reject asynchronously so project B can start its own refresh first.
+        });
+      })) as typeof fetch;
+
+    useAppStore.getState().newProject({ name: "Project A" });
+    useAppStore.getState().addLayer(makeDynamicGeoJsonLayer({ id: "shared-id" }));
+
+    const { Host, api } = createHost("shared-id");
+    render(createElement(Host));
+
+    // Start refresh in Project A.
+    void api().handleRefreshLayer(useAppStore.getState().layers[0]!);
+    await waitFor(() => assert.equal(rejections.length, 1));
+    assert.match(screen.getByTestId("refresh-status").textContent ?? "", /^refreshing:/);
+
+    // Switch to Project B reusing the same layer ID, and start a fresh refresh before A's rejection lands.
+    act(() => {
+      useAppStore.getState().newProject({ name: "Project B" });
+      useAppStore.getState().addLayer(makeDynamicGeoJsonLayer({ id: "shared-id" }));
+    });
+    void api().handleRefreshLayer(useAppStore.getState().layers[0]!);
+    await waitFor(() => assert.equal(rejections.length, 2));
+    assert.match(screen.getByTestId("refresh-status").textContent ?? "", /^refreshing:/);
+
+    // Now Project A's aborted request rejects: it must NOT clear Project B's refreshing status.
+    await act(async () => {
+      rejections[0](new DOMException("Aborted", "AbortError"));
+    });
+    assert.match(
+      screen.getByTestId("refresh-status").textContent ?? "",
+      /^refreshing:/,
+      "old project's aborted request must not wipe the new project's status",
+    );
   });
 });
 
@@ -840,5 +1077,18 @@ describe("RefreshSettingsDialog", () => {
     });
     rerender(createElement(DialogHarness, { layer: succeeded }));
     assert.match(screen.getByTestId("layer-refresh-last-result").textContent ?? "", /Succeeded/);
+
+    const tileRequested = makeWmsLayer({
+      id: "clean-1",
+      metadata: {
+        service: "wms",
+        lastReloadRequestedAt: "2026-08-01T12:00:00.000Z",
+      },
+    });
+    rerender(createElement(DialogHarness, { layer: tileRequested }));
+    assert.match(
+      screen.getByTestId("layer-refresh-last-result").textContent ?? "",
+      /Reload requested/,
+    );
   });
 });

@@ -736,10 +736,9 @@ export function AttributeTable({
     });
 
   /**
-   * Refresh a layer, then drop the row copy this table cached for a tiled
-   * vector-control layer. Its reload keeps the source unchanged, so the store
-   * sync leaves that copy in place and the table would keep showing the old
-   * rows; clearing it makes the loading effect above re-read the control.
+   * Refresh a layer through the shared layer-refresh handler (which also drops
+   * any cached row snapshot on a tiles-mode vector-control layer when the
+   * refresh succeeds, so the table re-reads the reloaded control).
    *
    * @param target - The layer to refresh.
    */
@@ -758,18 +757,7 @@ export function AttributeTable({
     ) {
       return;
     }
-    const syncedBefore = target.connection?.lastSyncedAt;
     await refresh.handleRefreshLayer(target);
-    if (!isVectorControlAttributeSource(target)) return;
-    const current = useAppStore.getState().layers.find((l) => l.id === target.id);
-    // The handler reports failure through the layer, not by throwing: only a
-    // new sync stamp with no error means the control actually reloaded. A
-    // failed, deduped, or skipped refresh keeps the rows the table has.
-    const synced =
-      current?.connection?.lastSyncedAt !== syncedBefore && !current?.connection?.lastError;
-    if (synced && current?.type === "vector-tiles" && current.geojson) {
-      updateLayer(target.id, { geojson: undefined });
-    }
   };
   useEffect(() => {
     if (attributeTableEditLayerId === null) return;

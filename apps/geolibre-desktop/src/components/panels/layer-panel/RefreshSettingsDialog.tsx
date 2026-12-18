@@ -130,6 +130,10 @@ export function RefreshSettingsDialog({
   const numberFormatter = new Intl.NumberFormat(i18n.language);
   const lastSyncedAt = refreshSettingsLayer?.connection?.lastSyncedAt ?? null;
   const lastError = refreshSettingsLayer?.connection?.lastError ?? null;
+  const lastReloadRequestedAt =
+    typeof refreshSettingsLayer?.metadata.lastReloadRequestedAt === "string"
+      ? refreshSettingsLayer.metadata.lastReloadRequestedAt
+      : null;
   return (
     <Dialog
       open={!!refreshSettingsLayerId}
@@ -267,6 +271,13 @@ export function RefreshSettingsDialog({
                   {t("layers.lastRefreshSucceededAt", {
                     relative: relativeSyncTime(lastSyncedAt, i18n.language),
                     timestamp: formatSyncTimestamp(lastSyncedAt, i18n.language),
+                  })}
+                </p>
+              ) : lastReloadRequestedAt ? (
+                <p className="text-muted-foreground">
+                  {t("layers.lastReloadRequestedAt", {
+                    relative: relativeSyncTime(lastReloadRequestedAt, i18n.language),
+                    timestamp: formatSyncTimestamp(lastReloadRequestedAt, i18n.language),
                   })}
                 </p>
               ) : (

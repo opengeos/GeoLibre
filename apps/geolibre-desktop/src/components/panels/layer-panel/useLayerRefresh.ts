@@ -7,9 +7,11 @@ import {
   extractDerivationDependencies,
   hasDisallowedAutomaticSqlAccess,
   nextSourceReloadRevision,
+  normalizeSourceReloadRevision,
   useAppStore,
   useLayerIds,
   useLayerSlices,
+  withoutHistory,
 } from "@geolibre/core";
 import type { GeoLibreLayer } from "@geolibre/core";
 import {
@@ -153,7 +155,11 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
   // while the panel is open and at least one layer carries a sync timestamp.
   const [, setSyncClockTick] = useState(0);
   const hasSyncTimestamps = useAppStore((s) =>
-    s.layers.some((layer) => Boolean(layer.connection?.lastSyncedAt)),
+    s.layers.some(
+      (layer) =>
+        Boolean(layer.connection?.lastSyncedAt) ||
+        typeof layer.metadata.lastReloadRequestedAt === "string",
+    ),
   );
   const layerIds = useLayerIds();
   const layerGroups = useAppStore((s) => s.layerGroups);
@@ -180,6 +186,11 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
   }, [isCollapsed, hasSyncTimestamps]);
   const refreshingLayerIdsRef = useRef(new Set<string>());
   const inFlightControllersRef = useRef(new Map<string, InFlightRefresh>());
+  const activeStatusOwnerRef = useRef(new Map<string, AbortController>());
+  // Tracks the highest sourceReloadRevision issued per (projectGeneration, layerId)
+  // so an undo that restores an older metadata snapshot cannot cause the next
+  // tile refresh to reissue a revision the renderer ledger already applied.
+  const lastIssuedReloadRevisionRef = useRef(new Map<string, number>());
   const observedWfsSourceUrlsRef = useRef(new Map<string, unknown>());
   const observedWfsGenerationRef = useRef(projectGeneration);
   const refreshTimersRef = useRef(new Map<string, LayerRefreshTimer>());
@@ -262,6 +273,7 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
         automatic,
         controller: abortController,
       });
+      activeStatusOwnerRef.current.set(layer.id, abortController);
       clearRefreshStatusTimer(layer.id);
       setRefreshStatuses((current) => ({
         ...current,
@@ -278,13 +290,22 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
         geojson: unknown;
         datasetId: unknown;
       }> | null = null;
+      const ownsLayerStatus = () => activeStatusOwnerRef.current.get(layer.id) === abortController;
       const clearLayerRefreshStatus = () => {
+        if (!ownsLayerStatus()) return;
+        activeStatusOwnerRef.current.delete(layer.id);
         setRefreshStatuses((current) => {
           if (!(layer.id in current)) return current;
           const next = { ...current };
           delete next[layer.id];
           return next;
         });
+      };
+      // Pure commit predicate passed into async plugin replay/adoption paths.
+      const canCommitSilently = (latest: GeoLibreLayer): boolean => {
+        if (mssqlRecoveryRefresh) return true;
+        if (automatic && !isLiveLayerVisible(latest)) return false;
+        return !hasLivePendingEdits(latest);
       };
       // Guard right before writing refreshed data so edits started while a
       // request was in flight (or hiding the layer during an automatic tick)
@@ -565,22 +586,35 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
           const latest = getCurrentRequestLayer();
           if (!latest || !canCommitRefreshResult(latest)) return;
 
-          updateLayer(layer.id, {
-            ...setLayerConnectionResult(latest, {
-              syncedAt: new Date().toISOString(),
-              error: null,
-            }),
-            metadata: {
-              ...latest.metadata,
-              sourceReloadRevision: nextSourceReloadRevision(latest.metadata.sourceReloadRevision),
-            },
+          const currentRev = normalizeSourceReloadRevision(latest.metadata.sourceReloadRevision);
+          const issuedKey = `${requestGeneration}:${layer.id}`;
+          const lastIssued = lastIssuedReloadRevisionRef.current.get(issuedKey) ?? 0;
+          const baseRev =
+            lastIssued === Number.MAX_SAFE_INTEGER && currentRev < lastIssued
+              ? lastIssued
+              : Math.max(currentRev, lastIssued);
+          const nextRev = nextSourceReloadRevision(baseRev);
+          lastIssuedReloadRevisionRef.current.set(issuedKey, nextRev);
+
+          // Scheduling a tile reload does not wait for MapLibre's HTTP tile
+          // fetches, so record when the reload was requested rather than
+          // overwriting connection.lastSyncedAt or clearing connection.lastError.
+          // Run outside undo history so periodic refreshes do not pollute undo.
+          withoutHistory(() => {
+            updateLayer(layer.id, {
+              metadata: {
+                ...latest.metadata,
+                sourceReloadRevision: nextRev,
+                lastReloadRequestedAt: new Date().toISOString(),
+              },
+            });
           });
 
           setRefreshStatuses((current) => ({
             ...current,
             [layer.id]: {
-              type: "success",
-              message: t("layers.refreshed"),
+              type: "info",
+              message: t("layers.tileReloadRequested"),
             },
           }));
           scheduleStatusClear(layer.id);
@@ -593,7 +627,12 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
           // which is why refresh (manual and automatic) tries that second.
           const info =
             (await reloadVectorControlLayer(layer.id)) ??
-            (await replayVectorControlLayerById(layer.id));
+            (await replayVectorControlLayerById(layer.id, {
+              canCommit: () => {
+                const live = getCurrentRequestLayer();
+                return Boolean(live && canCommitSilently(live));
+              },
+            }));
           const latest = getCurrentRequestLayer();
           if (!latest || !canCommitRefreshResult(latest)) return;
           if (!info) {
@@ -603,32 +642,24 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
             // skip silently and clear the transient note instead of surfacing
             // an error every interval until the control comes back.
             if (automatic) {
-              setRefreshStatuses((current) => {
-                if (!current[layer.id]) return current;
-                const next = { ...current };
-                delete next[layer.id];
-                return next;
-              });
+              clearLayerRefreshStatus();
               return;
             }
             throw new Error(t("layers.refreshVectorControlError"));
           }
           // reloadLayer fires `layerupdated`, which drives
           // syncVectorLayersToStore to persist the refreshed featureCount (and
-          // bounds) into the store. We intentionally don't call updateLayer
-          // here: the metadata write is handled by that event, and a second
-          // write would risk clobbering the synced values. `info` feeds only
-          // the toast below.
+          // bounds) into the store. We keep metadata untouched here so we do not
+          // clobber synced values, but drop any cached attribute-table `geojson`
+          // snapshot on a tiles-mode layer so open tables reload fresh rows.
           const featureCount = typeof info.featureCount === "number" ? info.featureCount : null;
-          if (latest) {
-            updateLayer(
-              layer.id,
-              setLayerConnectionResult(latest, {
-                syncedAt: new Date().toISOString(),
-                error: null,
-              }),
-            );
-          }
+          updateLayer(layer.id, {
+            ...setLayerConnectionResult(latest, {
+              syncedAt: new Date().toISOString(),
+              error: null,
+            }),
+            ...(latest.type === "vector-tiles" && latest.geojson ? { geojson: undefined } : {}),
+          });
           setRefreshStatuses((current) => ({
             ...current,
             [layer.id]: {
@@ -679,7 +710,7 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
         scheduleStatusClear(layer.id);
       } catch (error) {
         if (abortController.signal.aborted) {
-          clearLayerRefreshStatus();
+          if (ownsLayerStatus()) clearLayerRefreshStatus();
           return;
         }
         const latest = getCurrentRequestLayer();
@@ -738,11 +769,17 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
         window.clearTimeout(timer);
       }
       refreshStatusTimersRef.current.clear();
+      activeStatusOwnerRef.current.clear();
       setRefreshStatuses({});
       const generationPrefix = `${projectGeneration}:`;
       for (const requestKey of refreshingLayerIdsRef.current) {
         if (!requestKey.startsWith(generationPrefix)) {
           refreshingLayerIdsRef.current.delete(requestKey);
+        }
+      }
+      for (const issuedKey of lastIssuedReloadRevisionRef.current.keys()) {
+        if (!issuedKey.startsWith(generationPrefix)) {
+          lastIssuedReloadRevisionRef.current.delete(issuedKey);
         }
       }
       for (const [key, entry] of inFlightControllersRef.current) {
@@ -786,6 +823,13 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
     const currentIds = new Set(layerIds);
     for (const id of refreshStatusTimersRef.current.keys()) {
       if (!currentIds.has(id)) clearRefreshStatusTimer(id);
+    }
+    for (const id of activeStatusOwnerRef.current.keys()) {
+      if (!currentIds.has(id)) activeStatusOwnerRef.current.delete(id);
+    }
+    for (const issuedKey of lastIssuedReloadRevisionRef.current.keys()) {
+      const layerId = issuedKey.slice(issuedKey.indexOf(":") + 1);
+      if (!currentIds.has(layerId)) lastIssuedReloadRevisionRef.current.delete(issuedKey);
     }
     for (const [key, entry] of inFlightControllersRef.current) {
       if (!currentIds.has(entry.layerId)) {
@@ -860,9 +904,12 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
         const config = getLayerRefreshConfig(layer);
         if (!config.enabled || !isRefreshableLayer(layer) || !supportsAutoRefresh(layer)) continue;
         if (!isLiveLayerVisible(layer) || hasLivePendingEdits(layer)) continue;
-        const lastSynced = layer.connection?.lastSyncedAt
-          ? new Date(layer.connection.lastSyncedAt).getTime()
-          : 0;
+        const lastActivityIso =
+          layer.connection?.lastSyncedAt ??
+          (typeof layer.metadata.lastReloadRequestedAt === "string"
+            ? layer.metadata.lastReloadRequestedAt
+            : null);
+        const lastSynced = lastActivityIso ? new Date(lastActivityIso).getTime() : 0;
         if (!Number.isFinite(lastSynced) || now - lastSynced >= config.intervalMs) {
           void handleRefreshLayerRef.current(layer, true);
         }
@@ -961,6 +1008,8 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
     const refreshTimers = refreshTimersRef.current;
     const refreshStatusTimers = refreshStatusTimersRef.current;
     const inFlightControllers = inFlightControllersRef.current;
+    const activeStatusOwners = activeStatusOwnerRef.current;
+    const lastIssuedReloadRevisions = lastIssuedReloadRevisionRef.current;
     return () => {
       for (const entry of watchers.values()) {
         entry.unwatch();
@@ -978,6 +1027,8 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
         entry.controller.abort();
       }
       inFlightControllers.clear();
+      activeStatusOwners.clear();
+      lastIssuedReloadRevisions.clear();
     };
   }, []);
 

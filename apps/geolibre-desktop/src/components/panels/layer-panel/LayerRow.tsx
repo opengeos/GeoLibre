@@ -325,6 +325,10 @@ export function LayerRow({
     ? t("collaborate.layerLockedHint")
     : t("collaborate.viewOnlyHint");
   const refreshConfig = getLayerRefreshConfig(layer);
+  const lastReloadRequestedAt =
+    typeof layer.metadata.lastReloadRequestedAt === "string"
+      ? layer.metadata.lastReloadRequestedAt
+      : null;
   const refreshStatus: LayerRefreshStatus | undefined =
     transientRefreshStatus ??
     (layer.connection?.lastError
@@ -341,7 +345,14 @@ export function LayerRow({
               time: relativeSyncTime(layer.connection.lastSyncedAt, i18n.language),
             }),
           }
-        : undefined);
+        : lastReloadRequestedAt
+          ? {
+              type: "info",
+              message: t("layers.reloadRequestedAt", {
+                time: relativeSyncTime(lastReloadRequestedAt, i18n.language),
+              }),
+            }
+          : undefined);
   const isRefreshing = refreshStatus?.type === "refreshing";
   // Compact rows keep only the header line; the selected row (and any row
   // mid-rename or mid-edit) still shows its slider and actions.
@@ -625,7 +636,12 @@ export function LayerRow({
         )}
       {refreshStatus && (
         <p
-          title={layer.connection?.lastError ?? layer.connection?.lastSyncedAt ?? ""}
+          title={
+            layer.connection?.lastError ??
+            layer.connection?.lastSyncedAt ??
+            lastReloadRequestedAt ??
+            ""
+          }
           className={`mt-1 text-[10px] ${
             refreshStatus.type === "error"
               ? "text-destructive"
