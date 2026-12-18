@@ -619,6 +619,7 @@
       "bearing": "Bearing (°)",
       "pitch": "Pitch (°)",
       "resolvingCrs": "Loading {{crs}}…",
+      "orientationUnavailable": "Bearing and pitch cannot be edited in 2D scene mode.",
       "apply": "Apply",
       "errors": {
         "invalidLongitude": "Enter a longitude between -180 and 180.",
@@ -629,6 +630,8 @@
         "invalidZoom": "Enter a zoom between {{min}} and {{max}}.",
         "invalidAltitude": "Enter a positive eye altitude.",
         "altitudeOutOfRange": "Eye altitude is outside the supported range.",
+        "terrainElevationUnavailable": "Terrain elevation at this location is still loading. Try again in a moment.",
+        "cameraMorphing": "Wait for the scene mode transition to finish before applying camera changes.",
         "invalidBearing": "Enter a finite bearing in degrees.",
         "invalidPitch": "Enter a pitch between 0° and {{max}}°."
       }

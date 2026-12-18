@@ -305,6 +305,22 @@ export function resetPrimaryCesiumBuiltInControlState(): void {
   primaryBuiltInControlState.clear();
 }
 
+/**
+ * Tighter view comparison for explicit programmatic edits (such as status-bar
+ * camera edits) so small adjustments that visibly change the status readout
+ * (e.g. a 0.06 deg bearing edit rounding to 0.1 deg) still publish to the
+ * store, while `isSameView` remains coarse for suppressing renderer echoes.
+ */
+function isSameReadoutView(a: MapViewState, b: MapViewState): boolean {
+  return (
+    Math.abs(a.center[0] - b.center[0]) < 1e-6 &&
+    Math.abs(a.center[1] - b.center[1]) < 1e-6 &&
+    Math.abs(a.zoom - b.zoom) < 1e-4 &&
+    Math.abs(normalizeBearing(a.bearing - b.bearing)) < 1e-3 &&
+    Math.abs(a.pitch - b.pitch) < 1e-3
+  );
+}
+
 export class CesiumEngine implements MapEngine {
   readonly kind = "cesium" as const;
   /**
@@ -353,6 +369,14 @@ export class CesiumEngine implements MapEngine {
    * {@link supersedePlacement}.
    */
   private placementSuperseded = false;
+  /**
+   * Monotonic token incremented whenever a new placement, flight, user gesture,
+   * external `setCameraView`, morph completion, or destroy takes ownership of
+   * the camera. Guards Columbus-view arrival orientation placement and deferred
+   * `postRender` publication so a superseded operation never writes over a
+   * newer camera owner.
+   */
+  private placementGen = 0;
   /**
    * Whether an animated flight from {@link startFlight} has not landed yet.
    * The `moveEnd` that ends it hands the landed view back to the terrain
@@ -498,14 +522,21 @@ export class CesiumEngine implements MapEngine {
    * have to stand down and let the morph finish. {@link installMorphHandling}
    * re-applies the stored view once it does.
    */
-  private isMorphing(): boolean {
+  isMorphing(): boolean {
     const viewer = this.live();
     return viewer?.scene.mode === this.Cesium.SceneMode.MORPHING;
+  }
+
+  /** Cesium's 2D scene ignores heading/pitch edits; 3D and Columbus view honor them. */
+  supportsOrientation(): boolean {
+    const viewer = this.live();
+    return viewer?.scene.mode !== this.Cesium.SceneMode.SCENE2D;
   }
 
   // ---------------------------------------------------------------- lifecycle
 
   destroy(): void {
+    this.placementGen += 1;
     this.stopStoryCamera();
     this.terrainRequest++;
     this.cogTerrainRequest++;
@@ -533,6 +564,7 @@ export class CesiumEngine implements MapEngine {
   applyView(view: MapViewState): void | Promise<void> {
     const viewer = this.live();
     if (!viewer || this.isMorphing()) return;
+    this.placementGen += 1;
     this.lastApplied = view;
     // This placement is ours, so the terrain correction may adjust it.
     this.placementSuperseded = false;
@@ -658,7 +690,7 @@ export class CesiumEngine implements MapEngine {
         this.placeProgrammaticView(target);
         return;
       }
-      this.animateTo(target, durationSeconds, () => {
+      this.animateTo(target, durationSeconds, undefined, () => {
         this.placeProgrammaticView(target);
       });
       return;
@@ -673,6 +705,7 @@ export class CesiumEngine implements MapEngine {
   private placeProgrammaticView(view: MapViewState): void {
     const viewer = this.live();
     if (!viewer || this.isMorphing()) return;
+    const gen = ++this.placementGen;
     const clampedZoom = Math.min(this.maxZoom, Math.max(this.minZoom, view.zoom));
     const target: MapViewState = { ...view, zoom: clampedZoom };
     this.placementSuperseded = false;
@@ -687,6 +720,7 @@ export class CesiumEngine implements MapEngine {
     this.publishSettledProgrammaticView();
     const remove = viewer.scene.postRender.addEventListener(() => {
       remove();
+      if (gen !== this.placementGen) return;
       this.publishSettledProgrammaticView();
     });
     viewer.scene.requestRender();
@@ -701,17 +735,17 @@ export class CesiumEngine implements MapEngine {
     const store = useAppStore.getState();
     if (store.ui.storymapPresenting) return;
     if (this.isPrimary) {
-      if (!isSameView(actual, store.mapView)) store.setMapView(actual, false);
+      if (!isSameReadoutView(actual, store.mapView)) store.setMapView(actual, false);
       store.setCameraAltitude(this.readCameraAltitude());
       return;
     }
-    if (store.mapLayout.syncView && !isSameView(actual, store.mapView)) {
+    if (store.mapLayout.syncView && !isSameReadoutView(actual, store.mapView)) {
       store.setMapView(actual, false);
     }
     const paneId = this.viewId;
     if (paneId === undefined) return;
     const paneView = store.secondaryMapViews.find((pane) => pane.id === paneId)?.view;
-    if (!paneView || !isSameView(actual, paneView)) {
+    if (!paneView || !isSameReadoutView(actual, paneView)) {
       store.setSecondaryMapView(paneId, actual, false);
     }
   }
@@ -1879,6 +1913,7 @@ export class CesiumEngine implements MapEngine {
    */
   private supersedePlacement(): void {
     this.placementSuperseded = true;
+    this.placementGen += 1;
   }
 
   /**
@@ -1936,13 +1971,19 @@ export class CesiumEngine implements MapEngine {
    * clicks behave differently depending on which renderer is drawing, which is
    * precisely what #2260 exists to prevent.
    */
-  private animateTo(view: MapViewState, seconds?: number, onArrive?: () => void): void {
+  private animateTo(
+    view: MapViewState,
+    seconds?: number,
+    onArrive?: () => void,
+    onNativeComplete?: () => void,
+  ): void {
     const viewer = this.live();
     if (!viewer || this.isMorphing()) {
       onArrive?.();
       return;
     }
     this.startFlight();
+    const flightGen = this.placementGen;
     const arrive = onArrive ?? null;
     this.flightArrive = arrive;
     // Cesium has no "ease to a MapLibre view" primitive, so the flight is
@@ -1993,6 +2034,9 @@ export class CesiumEngine implements MapEngine {
           if (this.flightArrive === arrive) this.flightArrive = null;
           this.settleStillFlight();
           onArrive?.();
+          if (onNativeComplete && flightGen === this.placementGen) {
+            onNativeComplete();
+          }
         },
       },
     );

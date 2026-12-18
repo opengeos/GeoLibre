@@ -93,7 +93,7 @@ export interface ProjectedReadout {
    * Native-unit to proj4-unit coordinate scale factors (e.g. `0.9` for grads
    * to degrees in EPSG:4807, or `1` for degree/metre CRSs).
    */
-  conversionFactors?: { x: number; y: number };
+  conversionFactors: { x: number; y: number };
   /** Project a WGS84 lng/lat to the CRS's native x/y (easting/northing order). */
   forward: (lng: number, lat: number) => [number, number];
   /** Unproject a CRS native x/y (easting/northing order) back to WGS84 lng/lat. */

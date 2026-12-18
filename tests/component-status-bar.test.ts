@@ -13,33 +13,51 @@ interface FakeEngineOptions {
   pitch?: number;
   altitude?: number | null;
   mapCrs?: { id: string; code: string } | null;
+  supportsOrientation?: boolean;
+  isMorphing?: boolean;
 }
 
 function createFakeEngine(options: FakeEngineOptions = {}) {
   const flights: FlyToCamera[] = [];
-  const center: [number, number] = options.center ?? [-0.12775, 51.507351];
-  const zoom = options.zoom ?? 10;
-  const bearing = options.bearing ?? -15;
-  const pitch = options.pitch ?? 30;
-  const altitude = options.altitude === undefined ? 12_000 : options.altitude;
+  const state = {
+    center: (options.center ?? [-0.12775, 51.507351]) as [number, number],
+    zoom: options.zoom ?? 10,
+    bearing: options.bearing ?? -15,
+    pitch: options.pitch ?? 30,
+    altitude: options.altitude === undefined ? 12_000 : options.altitude,
+    supportsOrientation: options.supportsOrientation ?? true,
+    isMorphing: options.isMorphing ?? false,
+  };
 
   const engine = {
-    readView: () => ({ center, zoom, bearing, pitch }),
-    readCameraAltitude: () => altitude,
+    readView: () => ({
+      center: state.center,
+      zoom: state.zoom,
+      bearing: state.bearing,
+      pitch: state.pitch,
+    }),
+    readCameraAltitude: () => state.altitude,
     readProjection: () => "mercator",
     getMapCrs: () => options.mapCrs ?? null,
+    supportsOrientation: () => state.supportsOrientation,
+    isMorphing: () => state.isMorphing,
     flyTo: (camera: FlyToCamera) => {
       flights.push(camera);
     },
   } as unknown as MapEngine;
 
   useAppStore.setState({
-    mapView: { center, zoom, bearing, pitch },
-    pointerCoords: [center[0], center[1]],
-    cameraAltitude: altitude,
+    mapView: {
+      center: state.center,
+      zoom: state.zoom,
+      bearing: state.bearing,
+      pitch: state.pitch,
+    },
+    pointerCoords: [state.center[0], state.center[1]],
+    cameraAltitude: state.altitude,
   });
 
-  return { engine, flights };
+  return { engine, flights, state };
 }
 
 function renderStatusBar(engine: MapEngine) {
@@ -616,5 +634,106 @@ describe("StatusBar editable readout", () => {
     await flushAsync();
 
     assert.deepEqual(flights, [{ center: [0, 60], zoom: 11 }]);
+  });
+
+  it("uses live camera pitch when applying an altitude-only edit after pitch changes", async () => {
+    const { engine, flights, state } = createFakeEngine({
+      center: [0, 0],
+      zoom: 10,
+      pitch: 0,
+      altitude: 12_000,
+    });
+    renderStatusBar(engine);
+
+    fireEvent.click(screen.getByTestId("status-bar-edit-altitude"));
+    const altInput = screen.getByTestId("status-edit-altitude") as HTMLInputElement;
+    // User edits eye altitude from 12 km to 10 km without touching pitch.
+    fireEvent.change(altInput, { target: { value: "10" } });
+
+    // Simulate keyboard/programmatic camera tilt to 60 deg (altitude halves to 6 km at zoom 10).
+    state.pitch = 60;
+    state.altitude = 6_000;
+
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await flushAsync();
+
+    assert.equal(flights.length, 1);
+    const expectedZoom = 10 + Math.log2(6_000 / 10_000);
+    assert.ok(Math.abs((flights[0].zoom ?? 0) - expectedZoom) < 1e-6, String(flights[0].zoom));
+    assert.equal(flights[0].pitch, undefined);
+  });
+
+  it("disables orientation editing in 2D scenes while preserving live readouts", async () => {
+    const { engine, flights } = createFakeEngine({
+      zoom: 10,
+      bearing: 0,
+      pitch: 0,
+      supportsOrientation: false,
+    });
+    renderStatusBar(engine);
+
+    // Live bearing and pitch readouts stay visible in the status bar.
+    assert.ok(screen.getByTestId("status-bar-edit-bearing").textContent?.includes("0.0°"));
+    assert.ok(screen.getByTestId("status-bar-edit-pitch").textContent?.includes("0.0°"));
+
+    fireEvent.click(screen.getByTestId("status-bar-edit-bearing"));
+    const bearingInput = screen.getByTestId("status-edit-bearing") as HTMLInputElement;
+    const pitchInput = screen.getByTestId("status-edit-pitch") as HTMLInputElement;
+    assert.equal(bearingInput.disabled, true);
+    assert.equal(pitchInput.disabled, true);
+    assert.equal(document.activeElement?.getAttribute("data-testid"), "status-edit-zoom");
+
+    fireEvent.change(screen.getByTestId("status-edit-zoom"), { target: { value: "12" } });
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await flushAsync();
+
+    assert.deepEqual(flights, [{ zoom: 12 }]);
+  });
+
+  it("keeps the editor open with an error when Apply is clicked during a scene-mode morph", async () => {
+    const { engine, flights } = createFakeEngine({
+      zoom: 10,
+      isMorphing: true,
+    });
+    renderStatusBar(engine);
+
+    fireEvent.click(screen.getByTestId("status-bar-edit-zoom"));
+    fireEvent.change(screen.getByTestId("status-edit-zoom"), { target: { value: "12" } });
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await flushAsync();
+
+    assert.equal(flights.length, 0);
+    assert.ok(screen.getByTestId("status-readout-editor"));
+    assert.ok(screen.getByTestId("status-edit-submit-error"));
+  });
+
+  it("disables Apply while a user-requested format switch is still pending", async () => {
+    const { engine } = createFakeEngine({
+      center: [7.438632, 46.951083],
+      mapCrs: { id: "epsg:2056", code: "EPSG:2056" },
+    });
+    useAppStore.setState((s) => ({
+      preferences: {
+        ...s.preferences,
+        map: {
+          ...s.preferences.map,
+          coordinateFormat: "dd",
+          coordinateEpsgCode: 3857,
+        },
+      },
+    }));
+    renderStatusBar(engine);
+
+    fireEvent.click(screen.getByTestId("status-bar-edit-coords"));
+    const applyBtn = screen.getByRole("button", { name: "Apply" }) as HTMLButtonElement;
+    assert.equal(applyBtn.disabled, false);
+
+    // Clicking "Use EPSG:2056" begins an async format transition; Apply stays
+    // disabled until the transition settles, then switches the draft to EPSG:2056.
+    fireEvent.click(screen.getByTestId("status-edit-use-map-crs"));
+    assert.equal(applyBtn.disabled, true);
+    await flushAsync();
+    assert.equal(applyBtn.disabled, false);
+    assert.equal((screen.getByTestId("status-edit-epsg-code") as HTMLInputElement).value, "2056");
   });
 });

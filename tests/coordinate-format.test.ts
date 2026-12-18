@@ -20,6 +20,7 @@ import {
   type CoordinateFormat,
   type ProjectedReadout,
 } from "../apps/geolibre-desktop/src/lib/coordinate-format";
+import { parseProjectedCoordinate } from "../apps/geolibre-desktop/src/lib/projected-coordinate";
 import { lngLatToUtm } from "../packages/plugins/src/plugins/maplibre-graticule";
 import { createEmptyProject, parseProject, serializeProject } from "../packages/core/src/project";
 
@@ -257,12 +258,14 @@ describe("formatCoordinate — EPSG (#2858)", () => {
     const nonFinite: ProjectedReadout = {
       code: 1,
       geographic: false,
+      conversionFactors: { x: 1, y: 1 },
       forward: () => [Number.POSITIVE_INFINITY, Number.NaN],
       inverse: () => [0, 0],
     };
     const throwing: ProjectedReadout = {
       code: 2,
       geographic: false,
+      conversionFactors: { x: 1, y: 1 },
       forward: () => {
         throw new Error("outside the projection's domain");
       },
@@ -289,6 +292,14 @@ describe("formatCoordinate — EPSG (#2858)", () => {
     const [lonBack, latBack] = ntfParis.inverse(x, y);
     assert.ok(Math.abs(lonBack - 2.337229) < 1e-4, String(lonBack));
     assert.ok(Math.abs(latBack - 45) < 1e-4, String(latBack));
+
+    // Pasting the formatted EPSG:4807 readout text back through
+    // parseProjectedCoordinate applies the same grad conversion factors.
+    const formatted = formatCoordinate(2.337229, 45, "epsg", { projected: ntfParis });
+    const parsed = await parseProjectedCoordinate(formatted);
+    assert.ok(parsed !== null);
+    assert.ok(Math.abs(parsed.lon - 2.337229) < 1e-3, String(parsed.lon));
+    assert.ok(Math.abs(parsed.lat - 45) < 1e-3, String(parsed.lat));
   });
 });
 

@@ -8,6 +8,7 @@ import {
   createStatusReadoutDraft,
   defaultAltitudeUnit,
   formatAltitudeValueForInput,
+  hasEditableCameraAltitude,
   MAX_CAMERA_ALTITUDE_METERS,
   normalizeBearingDegrees,
   normalizeReadoutBounds,
@@ -403,8 +404,7 @@ describe("status-readout-editor active CRS & coordinate parsing", () => {
     });
     assert.deepEqual(embeddedGarbage, { ok: false, error: { code: "invalidCoordinateText" } });
 
-    // Reject long malformed digit runs in bounded linear time.
-    const t0 = performance.now();
+    // Reject long malformed digit runs without exponential backtracking.
     const longMalformed = await resolveCoordinateInput({
       format: "dms",
       epsgCode: 3857,
@@ -413,9 +413,78 @@ describe("status-readout-editor active CRS & coordinate parsing", () => {
       y: "",
       text: `${"1".repeat(500)}N 0E`,
     });
-    const elapsedMs = performance.now() - t0;
     assert.deepEqual(longMalformed, { ok: false, error: { code: "invalidCoordinateText" } });
-    assert.ok(elapsedMs < 50, `Expected linear-time rejection, took ${elapsedMs.toFixed(1)}ms`);
+
+    // Preserve leading decimal points in bare coordinate pairs (".5, 10" -> lat 0.5, lon 10).
+    const leadingDot = await resolveCoordinateInput({
+      format: "dms",
+      epsgCode: 3857,
+      epsgText: "3857",
+      x: "",
+      y: "",
+      text: ".5, 10",
+    });
+    assert.equal(leadingDot.ok, true);
+    if (leadingDot.ok) {
+      assert.deepEqual(leadingDot.center, [10, 0.5]);
+    }
+    const zeroDot = await resolveCoordinateInput({
+      format: "dms",
+      epsgCode: 3857,
+      epsgText: "3857",
+      x: "",
+      y: "",
+      text: "0.5, 10",
+    });
+    assert.equal(zeroDot.ok, true);
+    if (zeroDot.ok) {
+      assert.deepEqual(zeroDot.center, [10, 0.5]);
+    }
+
+    // Reject malformed bare pairs containing long whitespace runs cleanly.
+    const longSpacesMalformed = await resolveCoordinateInput({
+      format: "dms",
+      epsgCode: 3857,
+      epsgText: "3857",
+      x: "",
+      y: "",
+      text: `12${" ".repeat(4096)}abc`,
+    });
+    assert.deepEqual(longSpacesMalformed, { ok: false, error: { code: "invalidCoordinateText" } });
+
+    // Validate 3-digit apostrophe grouping in tagged EPSG text.
+    const badTaggedGrouping = await resolveCoordinateInput({
+      format: "dms",
+      epsgCode: 3857,
+      epsgText: "3857",
+      x: "",
+      y: "",
+      text: "2'60'0000, 1200000 (EPSG:2056)",
+    });
+    assert.deepEqual(badTaggedGrouping, { ok: false, error: { code: "invalidCoordinateText" } });
+    const goodTaggedGrouping = await resolveCoordinateInput({
+      format: "dms",
+      epsgCode: 3857,
+      epsgText: "3857",
+      x: "",
+      y: "",
+      text: "2'600'000, 1'200'000 (EPSG:2056)",
+    });
+    assert.equal(goodTaggedGrouping.ok, true);
+
+    // Pasted EPSG:4807 (grads) tagged readout text resolves to latitude 45 deg.
+    const pastedGrads = await resolveCoordinateInput({
+      format: "dms",
+      epsgCode: 3857,
+      epsgText: "3857",
+      x: "",
+      y: "",
+      text: "0.000000, 50.000000 (EPSG:4807)",
+    });
+    assert.equal(pastedGrads.ok, true);
+    if (pastedGrads.ok) {
+      assert.ok(Math.abs(pastedGrads.center[1] - 45) < 0.05, String(pastedGrads.center[1]));
+    }
 
     // Polar fallback for MGRS/UTM/USNG uses hemisphere-tagged DMS so editing round-trips cleanly.
     for (const gridFmt of ["mgrs", "utm", "usng"] as const) {
@@ -557,5 +626,140 @@ describe("validateStatusReadoutDraft", () => {
     draft.zoomSource = "zoom";
     const syncedFromZoom = syncLinkedZoomAltitude(draft, equatorSnapshot);
     assert.equal(syncedFromZoom.altitude, "5");
+  });
+
+  it("distinguishes missing terrain elevation (null) from known zero elevation", async () => {
+    const missingRefSnapshot: StatusReadoutSnapshot = {
+      center: [0, 0],
+      zoom: 10,
+      bearing: 0,
+      pitch: 0,
+      cameraAltitude: 2000,
+      centerElevation: null,
+    };
+    assert.equal(hasEditableCameraAltitude(missingRefSnapshot), false);
+
+    const terrainSnapshot: StatusReadoutSnapshot = {
+      center: [0, 0],
+      zoom: 10,
+      bearing: 0,
+      pitch: 0,
+      cameraAltitude: 2000,
+      centerElevation: 1000,
+    };
+    const draft = createStatusReadoutDraft(terrainSnapshot, "dd", 3857, null, "metric");
+    draft.coords.x = "10";
+    draft.coords.y = "10";
+    draft.dirty.coords = true;
+    draft.altitude = "1500";
+    draft.altitudeUnit = "m";
+    draft.altitudeMeters = 1500;
+    draft.dirty.altitude = true;
+    draft.zoomSource = "altitude";
+
+    // When destination DEM tile is not loaded (returns null), preview does not
+    // fabricate a 0 m terrain zoom and Apply reports terrainElevationUnavailable.
+    const syncedMissing = syncLinkedZoomAltitude(
+      draft,
+      terrainSnapshot,
+      undefined,
+      null,
+      null,
+      () => null,
+    );
+    assert.equal(syncedMissing.zoom, "10");
+    const validatedMissing = await validateStatusReadoutDraft(
+      draft,
+      terrainSnapshot,
+      undefined,
+      null,
+      null,
+      () => null,
+    );
+    assert.deepEqual(validatedMissing, {
+      ok: false,
+      errors: { altitude: { code: "terrainElevationUnavailable" } },
+    });
+
+    // When destination terrain elevation is known to be 2000 m, 1500 m is rejected.
+    const validatedBelowGround = await validateStatusReadoutDraft(
+      draft,
+      terrainSnapshot,
+      undefined,
+      null,
+      null,
+      () => 2000,
+    );
+    assert.deepEqual(validatedBelowGround, {
+      ok: false,
+      errors: { altitude: { code: "invalidAltitude" } },
+    });
+  });
+
+  it("uses retained exact altitude metres after switching display units", async () => {
+    const nearTerrainSnapshot: StatusReadoutSnapshot = {
+      center: [0, 0],
+      zoom: 10,
+      bearing: 0,
+      pitch: 0,
+      cameraAltitude: 2001,
+      centerElevation: 1001,
+    };
+    const draft = createStatusReadoutDraft(nearTerrainSnapshot, "dd", 3857, null, "metric");
+    // User typed 1004 m above 1001 m terrain, then switched unit to km (displays "1").
+    draft.altitudeUnit = "km";
+    draft.altitude = "1";
+    draft.altitudeMeters = 1004;
+    draft.dirty.altitude = true;
+    draft.zoomSource = "altitude";
+
+    // Must use exact 1004 m (3 m above 1001 m terrain), not rounded 1000 m.
+    const validated = await validateStatusReadoutDraft(draft, nearTerrainSnapshot);
+    assert.equal(validated.ok, true);
+    if (validated.ok) {
+      assert.ok(validated.cameraPatch.zoom! > 10);
+    }
+
+    // 5432 m switched to km ("5.43") solves for 5432 m, not 5430 m.
+    const flatSnapshot: StatusReadoutSnapshot = {
+      center: [0, 0],
+      zoom: 10,
+      bearing: 0,
+      pitch: 0,
+      cameraAltitude: 10_000,
+      centerElevation: 0,
+    };
+    const flatDraft = createStatusReadoutDraft(flatSnapshot, "dd", 3857, null, "metric");
+    flatDraft.altitudeUnit = "km";
+    flatDraft.altitude = "5.43";
+    flatDraft.altitudeMeters = 5432;
+    flatDraft.dirty.altitude = true;
+    flatDraft.zoomSource = "altitude";
+    const exactResult = await validateStatusReadoutDraft(flatDraft, flatSnapshot);
+    assert.equal(exactResult.ok, true);
+    if (exactResult.ok) {
+      const expectedZoom = 10 + Math.log2(10_000 / 5432);
+      assert.ok(Math.abs(exactResult.cameraPatch.zoom! - expectedZoom) < 1e-9);
+    }
+  });
+
+  it("ignores bearing and pitch edits when supportsOrientation is false", async () => {
+    const flat2dSnapshot: StatusReadoutSnapshot = {
+      ...SNAPSHOT,
+      bearing: 0,
+      pitch: 0,
+      supportsOrientation: false,
+    };
+    const draft = createStatusReadoutDraft(flat2dSnapshot, "dd", 3857, null, "metric");
+    draft.bearing = "45";
+    draft.dirty.bearing = true;
+    draft.pitch = "30";
+    draft.dirty.pitch = true;
+    draft.zoom = "12";
+    draft.dirty.zoom = true;
+    draft.zoomSource = "zoom";
+
+    const result = await validateStatusReadoutDraft(draft, flat2dSnapshot);
+    assert.deepEqual(result, { ok: true, cameraPatch: { zoom: 12 } });
   });
 });

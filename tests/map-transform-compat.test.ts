@@ -359,7 +359,10 @@ describe("projectedCameraTerrainOffset and MapController.readTerrainElevation", 
     // Terrain disabled returns known 0.
     terrainOn = false;
     assert.equal(controller.readTerrainElevation([8.5, 47.3]), 0);
-    // Nonzero globeness renders vertical-perspective -> offset 0.
+    // Re-enable terrain with a nonzero sample so vertical-perspective returns 0
+    // due to projection mode rather than disabled terrain.
+    terrainOn = true;
+    queryResult = 850;
     projectedCamera = {
       projection: "globe",
       globeness: 1,
@@ -367,5 +370,6 @@ describe("projectedCameraTerrainOffset and MapController.readTerrainElevation", 
       verticalPerspective: { projection: "vertical-perspective", cameraPosition: [0, 0, 2] },
     };
     assert.equal(controller.readTerrainElevation(), 0);
+    assert.equal(controller.readTerrainElevation([8.5, 47.3]), 0);
   });
 });

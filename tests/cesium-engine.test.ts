@@ -2067,12 +2067,74 @@ it("routes flyTo orientation edits in Columbus view cleanly, clamps zoom, and pu
     (f.flights[f.flights.length - 1] as { complete?: () => void }).complete?.();
     assert.equal(f.placements, placementsBeforeCombined + 1);
     assert.ok(Math.abs(f.viewer.camera.heading - C.Math.toRadians(-30)) < 1e-6);
-    assert.ok(useAppStore.getState().mapView.zoom <= 12.05);
+    const settledCombined = useAppStore.getState().mapView;
+    assert.ok(Math.abs(settledCombined.center[0] - 10) < 0.05, String(settledCombined.center[0]));
+    assert.ok(Math.abs(settledCombined.center[1] - 20) < 0.05, String(settledCombined.center[1]));
+    assert.ok(Math.abs(settledCombined.zoom - 12) < 0.25, String(settledCombined.zoom));
+    assert.ok(Math.abs(settledCombined.bearing - -30) < 0.5, String(settledCombined.bearing));
+    assert.ok(Math.abs(settledCombined.pitch - 25) < 0.5, String(settledCombined.pitch));
 
-    // Mercator Columbus view does not scale altitude by cos(latitude); 3D globe does.
+    // Interrupting a combined Columbus flight with a newer applyView or flyTo
+    // must NOT replay the interrupted flight's old destination placement.
+    engine.flyTo({ center: [-50, -20], zoom: 6, bearing: 120, pitch: 40, duration: 500 });
+    const interruptedFlight = f.flights[f.flights.length - 1] as { complete?: () => void };
+    void engine.applyView({ center: [5, 10], zoom: 8, bearing: 15, pitch: 10 });
+    // Even if a stale complete callback fires, placementGen rejects it.
+    interruptedFlight.complete?.();
+    assert.ok(Math.abs(f.viewer.camera.heading - C.Math.toRadians(15)) < 1e-6);
+    assert.ok(Math.abs(f.viewer.camera.pitch - C.Math.toRadians(10 - 90)) < 1e-6);
+
+    // Small explicit bearing edit (0 -> 0.06 deg) that changes the status bar
+    // readout (0.0 -> 0.1) still publishes to mapView even though isSameView
+    // treats deltas under 0.1 deg as equal.
+    void engine.applyView({ center: [0, 0], zoom: 4, bearing: 0, pitch: 0 });
+    useAppStore.setState({ mapView: { center: [0, 0], zoom: 4, bearing: 0, pitch: 0 } });
+    engine.flyTo({ bearing: 0.06 });
+    assert.ok(
+      Math.abs(useAppStore.getState().mapView.bearing - 0.06) < 0.01,
+      String(useAppStore.getState().mapView.bearing),
+    );
+
+    // A pending postRender callback from a programmatic placement must NOT
+    // publish a later camera pose after setCameraView supersedes ownership.
+    const postRenderListeners: Array<() => void> = [];
+    const origAddPostRender = f.viewer.scene.postRender.addEventListener;
+    (
+      f.viewer.scene.postRender as { addEventListener: (fn: () => void) => () => void }
+    ).addEventListener = (fn: () => void) => {
+      postRenderListeners.push(fn);
+      return () => {};
+    };
+    try {
+      engine.flyTo({ bearing: 20 });
+      const beforeSupersede = useAppStore.getState().mapView;
+      engine.getCesiumScene()?.setCameraView?.({
+        center: [30, 40],
+        zoom: 7,
+        bearing: 75,
+        pitch: 15,
+      });
+      for (const listener of postRenderListeners.splice(0)) listener();
+      assert.deepEqual(useAppStore.getState().mapView, beforeSupersede);
+    } finally {
+      (
+        f.viewer.scene.postRender as { addEventListener: typeof origAddPostRender }
+      ).addEventListener = origAddPostRender;
+    }
+
+    // Scene capability helpers: Columbus view supports orientation without
+    // latitude-scaled altitude; 2D disables orientation; morphing reports busy.
     assert.equal(engine.usesLatitudeScaledAltitude(), false);
+    assert.equal(engine.supportsOrientation(), true);
+    assert.equal(engine.isMorphing(), false);
+    f.setSceneMode(C.SceneMode.SCENE2D);
+    assert.equal(engine.supportsOrientation(), false);
+    f.setSceneMode(C.SceneMode.MORPHING);
+    assert.equal(engine.isMorphing(), true);
     f.setSceneMode(C.SceneMode.SCENE3D);
     assert.equal(engine.usesLatitudeScaledAltitude(), true);
+    assert.equal(engine.supportsOrientation(), true);
+    assert.equal(engine.isMorphing(), false);
   } finally {
     useAppStore.setState({ setMapView: originalSetMapView });
     engine.destroy();
