@@ -24,9 +24,9 @@ import {
   getRefreshFailureLayerPatch,
   isLayerEffectivelyVisible,
   isRefreshableLayer,
+  isRefreshBlockedByPendingEdits,
   isTileRefreshLayer,
   isVectorControlRefreshLayer,
-  layerHasPendingEdits,
   refreshGeoJsonLayer,
   setLayerConnectionResult,
   setLayerRefreshConfig,
@@ -106,9 +106,9 @@ function currentLayer(layerId: string): GeoLibreLayer | undefined {
   return useAppStore.getState().layers.find((candidate) => candidate.id === layerId);
 }
 
-/** Whether a layer currently has any unsaved or in-progress edits. */
-function hasLivePendingEdits(layer: GeoLibreLayer): boolean {
-  return layerHasPendingEdits(layer, {
+/** Whether pending edits currently block refreshing `layer`. */
+function isLiveRefreshBlockedByPendingEdits(layer: GeoLibreLayer): boolean {
+  return isRefreshBlockedByPendingEdits(layer, {
     geometryEditLayerId: getGeometryEditTargetLayerId(),
     attributeTableDrafts: useAppStore.getState().ui.attributeTableDrafts,
     hasArcGisPendingEdits: arcGISLayerHasPendingEdits(layer.id),
@@ -143,6 +143,8 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
   const projectGeneration = useAppStore((s) => s.projectGeneration);
   const updateLayer = useAppStore((s) => s.updateLayer);
   const [refreshStatuses, setRefreshStatuses] = useState<Record<string, LayerRefreshStatus>>({});
+  const [tileReloadRequestedAt, setTileReloadRequestedAt] = useState<Record<string, string>>({});
+  const tileReloadRequestedAtRef = useRef<Record<string, string>>({});
   const markMssqlRefreshRequired = useCallback(
     (layerId: string) => {
       updateLayer(layerId, { mssqlWritebackPending: true });
@@ -154,13 +156,11 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
   // until an unrelated re-render happened to recompute it. Tick once a minute
   // while the panel is open and at least one layer carries a sync timestamp.
   const [, setSyncClockTick] = useState(0);
-  const hasSyncTimestamps = useAppStore((s) =>
-    s.layers.some(
-      (layer) =>
-        Boolean(layer.connection?.lastSyncedAt) ||
-        typeof layer.metadata.lastReloadRequestedAt === "string",
-    ),
+  const hasStoredSyncTimestamps = useAppStore((s) =>
+    s.layers.some((layer) => Boolean(layer.connection?.lastSyncedAt)),
   );
+  const hasSyncTimestamps =
+    hasStoredSyncTimestamps || Object.keys(tileReloadRequestedAt).length > 0;
   const layerIds = useLayerIds();
   const layerGroups = useAppStore((s) => s.layerGroups);
   const wfsLayers = useLayerSlices(useMemo(selectWfsLayers, []));
@@ -235,7 +235,7 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
       const mssqlRecoveryRefresh = layer.mssqlWritebackPending === true;
       if (!mssqlRecoveryRefresh) {
         if (automatic && !isLiveLayerVisible(layer)) return;
-        if (hasLivePendingEdits(layer)) {
+        if (isLiveRefreshBlockedByPendingEdits(layer)) {
           if (automatic) return;
           clearRefreshStatusTimer(layer.id);
           setRefreshStatuses((current) => ({
@@ -305,7 +305,7 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
       const canCommitSilently = (latest: GeoLibreLayer): boolean => {
         if (mssqlRecoveryRefresh) return true;
         if (automatic && !isLiveLayerVisible(latest)) return false;
-        return !hasLivePendingEdits(latest);
+        return !isLiveRefreshBlockedByPendingEdits(latest);
       };
       // Guard right before writing refreshed data so edits started while a
       // request was in flight (or hiding the layer during an automatic tick)
@@ -316,7 +316,7 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
           clearLayerRefreshStatus();
           return false;
         }
-        if (hasLivePendingEdits(latest)) {
+        if (isLiveRefreshBlockedByPendingEdits(latest)) {
           if (automatic) {
             clearLayerRefreshStatus();
           } else {
@@ -589,26 +589,33 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
           const currentRev = normalizeSourceReloadRevision(latest.metadata.sourceReloadRevision);
           const issuedKey = `${requestGeneration}:${layer.id}`;
           const lastIssued = lastIssuedReloadRevisionRef.current.get(issuedKey) ?? 0;
-          const baseRev =
-            lastIssued === Number.MAX_SAFE_INTEGER && currentRev < lastIssued
-              ? lastIssued
-              : Math.max(currentRev, lastIssued);
+          const baseRev = Math.max(currentRev, lastIssued);
           const nextRev = nextSourceReloadRevision(baseRev);
           lastIssuedReloadRevisionRef.current.set(issuedKey, nextRev);
 
+          const requestedAt = new Date().toISOString();
+          tileReloadRequestedAtRef.current = {
+            ...tileReloadRequestedAtRef.current,
+            [layer.id]: requestedAt,
+          };
+          setTileReloadRequestedAt((current) => ({
+            ...current,
+            [layer.id]: requestedAt,
+          }));
+
           // Scheduling a tile reload does not wait for MapLibre's HTTP tile
-          // fetches, so record when the reload was requested rather than
-          // overwriting connection.lastSyncedAt or clearing connection.lastError.
-          // Run outside undo history so periodic refreshes do not pollute undo.
+          // fetches, so keep the timestamp in transient UI state instead of
+          // persisting it or marking a clean project dirty / polluting undo.
+          const wasDirty = useAppStore.getState().isDirty;
           withoutHistory(() => {
             updateLayer(layer.id, {
               metadata: {
                 ...latest.metadata,
                 sourceReloadRevision: nextRev,
-                lastReloadRequestedAt: new Date().toISOString(),
               },
             });
           });
+          if (!wasDirty) useAppStore.setState({ isDirty: false });
 
           setRefreshStatuses((current) => ({
             ...current,
@@ -735,7 +742,7 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
             latest,
             message,
             mssqlRecoveryRefresh,
-            hasLivePendingEdits(latest),
+            isLiveRefreshBlockedByPendingEdits(latest),
           ),
         );
         setRefreshStatuses((current) => ({
@@ -770,6 +777,8 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
       }
       refreshStatusTimersRef.current.clear();
       activeStatusOwnerRef.current.clear();
+      tileReloadRequestedAtRef.current = {};
+      setTileReloadRequestedAt({});
       setRefreshStatuses({});
       const generationPrefix = `${projectGeneration}:`;
       for (const requestKey of refreshingLayerIdsRef.current) {
@@ -848,6 +857,18 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
       }
       return changed ? next : current;
     });
+    setTileReloadRequestedAt((current) => {
+      let changed = false;
+      const next = { ...current };
+      for (const id of Object.keys(next)) {
+        if (!currentIds.has(id)) {
+          delete next[id];
+          changed = true;
+        }
+      }
+      if (changed) tileReloadRequestedAtRef.current = next;
+      return changed ? next : current;
+    });
   }, [clearRefreshStatusTimer, layerIds]);
 
   useEffect(() => {
@@ -866,7 +887,7 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
         const latest = currentLayer(layerId);
         if (!latest) return;
         if (!isLiveLayerVisible(latest)) return;
-        if (hasLivePendingEdits(latest)) return;
+        if (isLiveRefreshBlockedByPendingEdits(latest)) return;
 
         const latestConfig = getLayerRefreshConfig(latest);
         if (!latestConfig.enabled || !isRefreshableLayer(latest)) return;
@@ -897,27 +918,36 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
   // Timers pause while the tab is hidden. On return, immediately catch up any
   // visible connection whose last successful sync is older than its configured cadence.
   useEffect(() => {
-    const catchUp = () => {
+    const catchUp = (isInitialMount: boolean) => {
       if (document.hidden) return;
       const now = Date.now();
       for (const layer of useAppStore.getState().layers) {
         const config = getLayerRefreshConfig(layer);
         if (!config.enabled || !isRefreshableLayer(layer) || !supportsAutoRefresh(layer)) continue;
-        if (!isLiveLayerVisible(layer) || hasLivePendingEdits(layer)) continue;
-        const lastActivityIso =
-          layer.connection?.lastSyncedAt ??
-          (typeof layer.metadata.lastReloadRequestedAt === "string"
-            ? layer.metadata.lastReloadRequestedAt
-            : null);
-        const lastSynced = lastActivityIso ? new Date(lastActivityIso).getTime() : 0;
+        if (!isLiveLayerVisible(layer) || isLiveRefreshBlockedByPendingEdits(layer)) continue;
+        if (isTileRefreshLayer(layer)) {
+          // MapLibre fetches fresh tiles on initial mount; only catch up tile
+          // layers after returning from a hidden tab.
+          if (isInitialMount) continue;
+          const lastRequested = tileReloadRequestedAtRef.current[layer.id];
+          const lastMs = lastRequested ? new Date(lastRequested).getTime() : 0;
+          if (!Number.isFinite(lastMs) || now - lastMs >= config.intervalMs) {
+            void handleRefreshLayerRef.current(layer, true);
+          }
+          continue;
+        }
+        const lastSynced = layer.connection?.lastSyncedAt
+          ? new Date(layer.connection.lastSyncedAt).getTime()
+          : 0;
         if (!Number.isFinite(lastSynced) || now - lastSynced >= config.intervalMs) {
           void handleRefreshLayerRef.current(layer, true);
         }
       }
     };
-    document.addEventListener("visibilitychange", catchUp);
-    catchUp();
-    return () => document.removeEventListener("visibilitychange", catchUp);
+    const onVisibilityChange = () => catchUp(false);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    catchUp(true);
+    return () => document.removeEventListener("visibilitychange", onVisibilityChange);
   }, [projectGeneration]);
 
   // Watch-mode lifecycle: for each local-file layer with watch enabled, register
@@ -1081,6 +1111,7 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
 
   return {
     refreshStatuses,
+    tileReloadRequestedAt,
     setRefreshStatuses,
     clearRefreshStatusTimer,
     scheduleStatusClear,

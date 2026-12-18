@@ -118,7 +118,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { isTauri } from "../../lib/tauri-io";
-import { isRefreshableLayer, layerHasPendingEdits } from "../../lib/layer-refresh";
+import { isRefreshableLayer, isRefreshBlockedByPendingEdits } from "../../lib/layer-refresh";
 import { getOutboxSnapshot, subscribeOutbox } from "../../lib/edit-sync/edit-outbox-store";
 import { isLocalFileLayer } from "../../lib/local-file-watch";
 import type { LayerRefreshStatus } from "./layer-panel/layer-panel-utils";
@@ -727,8 +727,7 @@ export function AttributeTable({
   const refreshBlockedByEdits =
     canRefreshLayer &&
     layer != null &&
-    layer.mssqlWritebackPending !== true &&
-    layerHasPendingEdits(layer, {
+    isRefreshBlockedByPendingEdits(layer, {
       geometryEditLayerId,
       attributeTableDrafts,
       hasArcGisPendingEdits: arcGISLayerHasPendingEdits(layer.id),
@@ -747,13 +746,12 @@ export function AttributeTable({
     // render-time check above is not subscribed to.
     if (
       !refresh ||
-      (target.mssqlWritebackPending !== true &&
-        layerHasPendingEdits(target, {
-          geometryEditLayerId: getGeometryEditTargetLayerId(),
-          attributeTableDrafts: useAppStore.getState().ui.attributeTableDrafts,
-          hasArcGisPendingEdits: arcGISLayerHasPendingEdits(target.id),
-          outboxEntries: getOutboxSnapshot().entries,
-        }))
+      isRefreshBlockedByPendingEdits(target, {
+        geometryEditLayerId: getGeometryEditTargetLayerId(),
+        attributeTableDrafts: useAppStore.getState().ui.attributeTableDrafts,
+        hasArcGisPendingEdits: arcGISLayerHasPendingEdits(target.id),
+        outboxEntries: getOutboxSnapshot().entries,
+      })
     ) {
       return;
     }

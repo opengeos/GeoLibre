@@ -37,6 +37,7 @@ const {
   getRefreshFailureLayerPatch,
   isLayerEffectivelyVisible,
   isRefreshableLayer,
+  isRefreshBlockedByPendingEdits,
   isTileRefreshLayer,
   layerHasPendingEdits,
   refreshGeoJsonLayer,
@@ -158,16 +159,16 @@ describe("layer refresh interval validation and project normalization", () => {
     assert.deepEqual(
       normalizeLayerConnection(
         {
-          layerId: "",
+          layerId: "stale-other-id",
           interval: 200_000,
           lastSyncedAt: "2026-08-01T12:00:00.000Z",
           lastError: "",
           onFailure: "unknown",
         },
-        "fallback-id",
+        "owner-id",
       ),
       {
-        layerId: "fallback-id",
+        layerId: "owner-id",
         interval: MAX_LAYER_REFRESH_INTERVAL_SECONDS,
         lastSyncedAt: "2026-08-01T12:00:00.000Z",
         lastError: null,
@@ -471,6 +472,15 @@ describe("dynamic tile sources, visibility, and pending edits detection", () => 
     );
     assert.equal(layerHasPendingEdits(layer, { hasArcGisPendingEdits: true }), true);
     assert.equal(layerHasPendingEdits(layer, { outboxEntries: [{ layerId: "target" }] }), true);
+    assert.equal(
+      isRefreshBlockedByPendingEdits({
+        ...layer,
+        mssqlWritebackPending: true,
+        metadata: { ...layer.metadata, geometryEdited: true },
+      }),
+      false,
+      "MSSQL writeback recovery layers remain refreshable even when geometryEdited is set",
+    );
   });
 
   it("folds layer and ancestor group visibility for auto-refresh eligibility", () => {
@@ -849,7 +859,7 @@ describe("useLayerRefresh dynamic interval lifecycle and safeguards", () => {
     }
   });
 
-  it("schedules WMS tile reloads monotonically across undo without claiming verified sync success", async () => {
+  it("schedules WMS tile reloads monotonically across undo without claiming verified sync success or dirtying the project", async () => {
     const intervals = createFakeIntervals();
     intervals.install();
     try {
@@ -866,14 +876,15 @@ describe("useLayerRefresh dynamic interval lifecycle and safeguards", () => {
           },
           metadata: {
             service: "wms",
-            lastReloadRequestedAt: new Date().toISOString(),
           },
         }),
       );
+      useAppStore.setState({ isDirty: false });
 
-      const { Host } = createHost("live-wms");
+      const { Host, api } = createHost("live-wms");
       render(createElement(Host));
       assert.equal(intervals.activeCount(), 1);
+      assert.equal(useAppStore.getState().isDirty, false);
 
       await act(async () => {
         intervals.tickAll();
@@ -881,12 +892,11 @@ describe("useLayerRefresh dynamic interval lifecycle and safeguards", () => {
       await waitFor(() => {
         assert.equal(useAppStore.getState().layers[0]?.metadata.sourceReloadRevision, 1);
       });
-      // Does not claim verified HTTP sync success.
+      // Does not claim verified HTTP sync success, persist lastReloadRequestedAt, or mark clean projects dirty.
       assert.equal(useAppStore.getState().layers[0]?.connection?.lastSyncedAt, null);
-      assert.equal(
-        typeof useAppStore.getState().layers[0]?.metadata.lastReloadRequestedAt,
-        "string",
-      );
+      assert.equal(useAppStore.getState().layers[0]?.metadata.lastReloadRequestedAt, undefined);
+      assert.equal(typeof api().tileReloadRequestedAt["live-wms"], "string");
+      assert.equal(useAppStore.getState().isDirty, false);
       assert.match(
         screen.getByTestId("refresh-status").textContent ?? "",
         /^info:Reload requested/,
@@ -965,12 +975,14 @@ describe("useLayerRefresh dynamic interval lifecycle and safeguards", () => {
 describe("RefreshSettingsDialog", () => {
   function DialogHarness({
     layer,
+    lastReloadRequestedAt,
     isLayerHidden = false,
     hasPendingEdits = false,
     onSetInterval = () => {},
     onRefreshNow = () => {},
   }: {
     layer: GeoLibreLayer;
+    lastReloadRequestedAt?: string;
     isLayerHidden?: boolean;
     hasPendingEdits?: boolean;
     onSetInterval?: (target: GeoLibreLayer, intervalMs: number) => void;
@@ -984,6 +996,7 @@ describe("RefreshSettingsDialog", () => {
       settings,
       setRefreshInterval: onSetInterval,
       setRefreshFailurePolicy: () => {},
+      lastReloadRequestedAt,
       isLayerHidden,
       hasPendingEdits,
       onRefreshNow,
@@ -1082,10 +1095,14 @@ describe("RefreshSettingsDialog", () => {
       id: "clean-1",
       metadata: {
         service: "wms",
-        lastReloadRequestedAt: "2026-08-01T12:00:00.000Z",
       },
     });
-    rerender(createElement(DialogHarness, { layer: tileRequested }));
+    rerender(
+      createElement(DialogHarness, {
+        layer: tileRequested,
+        lastReloadRequestedAt: "2026-08-01T12:00:00.000Z",
+      }),
+    );
     assert.match(
       screen.getByTestId("layer-refresh-last-result").textContent ?? "",
       /Reload requested/,

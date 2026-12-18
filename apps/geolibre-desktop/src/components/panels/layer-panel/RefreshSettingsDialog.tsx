@@ -95,6 +95,8 @@ interface RefreshSettingsDialogProps {
   setRefreshFailurePolicy: (layer: GeoLibreLayer, onFailure: "keep-last" | "clear") => void;
   /** Transient status for the open layer, if a refresh is in flight or just finished. */
   refreshStatus?: LayerRefreshStatus;
+  /** Session-local ISO timestamp of the latest tile reload request, if any. */
+  lastReloadRequestedAt?: string;
   /** True when the layer is hidden directly or via an ancestor group. */
   isLayerHidden?: boolean;
   /** True when the layer has unsaved or in-progress edits that block refresh. */
@@ -109,6 +111,7 @@ export function RefreshSettingsDialog({
   setRefreshInterval,
   setRefreshFailurePolicy,
   refreshStatus,
+  lastReloadRequestedAt,
   isLayerHidden = false,
   hasPendingEdits = false,
   onRefreshNow,
@@ -130,10 +133,6 @@ export function RefreshSettingsDialog({
   const numberFormatter = new Intl.NumberFormat(i18n.language);
   const lastSyncedAt = refreshSettingsLayer?.connection?.lastSyncedAt ?? null;
   const lastError = refreshSettingsLayer?.connection?.lastError ?? null;
-  const lastReloadRequestedAt =
-    typeof refreshSettingsLayer?.metadata.lastReloadRequestedAt === "string"
-      ? refreshSettingsLayer.metadata.lastReloadRequestedAt
-      : null;
   return (
     <Dialog
       open={!!refreshSettingsLayerId}

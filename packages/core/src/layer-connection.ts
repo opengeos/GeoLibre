@@ -65,19 +65,15 @@ export function clampLayerRefreshIntervalMs(intervalMs: number): number {
  * fall back to `null` (manual refresh only).
  *
  * @param raw - Unknown value read from a project file or store patch.
- * @param fallbackLayerId - Owning layer's id, used when `raw.layerId` is missing.
+ * @param layerId - Authoritative id of the owning layer.
  * @returns A normalized connection record, or `undefined` when `raw` is not an object.
  */
 export function normalizeLayerConnection(
   raw: unknown,
-  fallbackLayerId: string,
+  layerId: string,
 ): LayerConnection | undefined {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
   const candidate = raw as Record<string, unknown>;
-  const rawLayerId =
-    typeof candidate.layerId === "string" && candidate.layerId.trim()
-      ? candidate.layerId.trim()
-      : fallbackLayerId;
 
   let interval: number | null = null;
   if (
@@ -102,7 +98,7 @@ export function normalizeLayerConnection(
   const onFailure = candidate.onFailure === "clear" ? "clear" : "keep-last";
 
   return {
-    layerId: rawLayerId,
+    layerId,
     interval,
     lastSyncedAt,
     lastError,

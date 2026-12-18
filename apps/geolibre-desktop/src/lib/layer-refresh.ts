@@ -814,6 +814,20 @@ export function layerHasPendingEdits(
 }
 
 /**
+ * True when pending edits should block refreshing `layer`.
+ * MSSQL writeback recovery layers (`mssqlWritebackPending === true`) are
+ * exempt because reloading from the database is required to recover uncertain
+ * writes.
+ */
+export function isRefreshBlockedByPendingEdits(
+  layer: GeoLibreLayer,
+  context: PendingEditContext = {},
+): boolean {
+  if (layer.mssqlWritebackPending === true) return false;
+  return layerHasPendingEdits(layer, context);
+}
+
+/**
  * True when the layer is visible on the map after folding ancestor group
  * visibility. Hidden layers stop their auto-refresh timers.
  */

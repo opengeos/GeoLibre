@@ -44,7 +44,7 @@ import { useDesktopSettingsStore } from "../../hooks/useDesktopSettings";
 import { useLayoutOptions } from "../../hooks/useLayoutOptions";
 import { entryMenuOffered } from "../../lib/deployment-gates";
 import { getOutboxSnapshot, subscribeOutbox } from "../../lib/edit-sync/edit-outbox-store";
-import { isLayerEffectivelyVisible, layerHasPendingEdits } from "../../lib/layer-refresh";
+import { isLayerEffectivelyVisible, isRefreshBlockedByPendingEdits } from "../../lib/layer-refresh";
 import { isMobile } from "../../lib/is-mobile";
 import { masHidesDataSource } from "../../lib/mas-build";
 import { shouldSuppressNativeContextMenu } from "../../lib/webview-context-guard";
@@ -927,6 +927,7 @@ export function LayerPanel({
                     commitRename={rename.commitRename}
                     cancelRename={rename.cancelRename}
                     transientRefreshStatus={refresh.refreshStatuses[layer.id]}
+                    lastReloadRequestedAt={refresh.tileReloadRequestedAt[layer.id]}
                     identifyLayerId={identifyLayerId}
                     geometryEditLayerId={geometryEditLayerId}
                     onToggleGeometryEdit={onToggleGeometryEdit}
@@ -982,6 +983,11 @@ export function LayerPanel({
             ? refresh.refreshStatuses[refreshSettings.refreshSettingsLayer.id]
             : undefined
         }
+        lastReloadRequestedAt={
+          refreshSettings.refreshSettingsLayer
+            ? refresh.tileReloadRequestedAt[refreshSettings.refreshSettingsLayer.id]
+            : undefined
+        }
         isLayerHidden={
           refreshSettings.refreshSettingsLayer
             ? !isLayerEffectivelyVisible(refreshSettings.refreshSettingsLayer, groupById)
@@ -989,7 +995,7 @@ export function LayerPanel({
         }
         hasPendingEdits={
           refreshSettings.refreshSettingsLayer
-            ? layerHasPendingEdits(refreshSettings.refreshSettingsLayer, {
+            ? isRefreshBlockedByPendingEdits(refreshSettings.refreshSettingsLayer, {
                 geometryEditLayerId,
                 attributeTableDrafts,
                 hasArcGisPendingEdits: arcGISLayerHasPendingEdits(

@@ -145,6 +145,8 @@ interface LayerRowProps {
   cancelRename: () => void;
   /** A transient status note (refresh, export, …) for this layer, if any. */
   transientRefreshStatus: LayerRefreshStatus | undefined;
+  /** Session-local ISO timestamp of the latest tile reload request, if any. */
+  lastReloadRequestedAt?: string;
   identifyLayerId: string | null;
   geometryEditLayerId: string | null;
   onToggleGeometryEdit: (layerId: string) => void;
@@ -186,6 +188,7 @@ export function LayerRow({
   commitRename,
   cancelRename,
   transientRefreshStatus,
+  lastReloadRequestedAt,
   identifyLayerId,
   geometryEditLayerId,
   onToggleGeometryEdit,
@@ -325,10 +328,6 @@ export function LayerRow({
     ? t("collaborate.layerLockedHint")
     : t("collaborate.viewOnlyHint");
   const refreshConfig = getLayerRefreshConfig(layer);
-  const lastReloadRequestedAt =
-    typeof layer.metadata.lastReloadRequestedAt === "string"
-      ? layer.metadata.lastReloadRequestedAt
-      : null;
   const refreshStatus: LayerRefreshStatus | undefined =
     transientRefreshStatus ??
     (layer.connection?.lastError
