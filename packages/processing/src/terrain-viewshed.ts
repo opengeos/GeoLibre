@@ -78,7 +78,11 @@ export interface TerrainDem {
   };
   /** Slippy-map zoom used to fetch the terrain tiles. */
   terrainZoom?: number;
-  /** Effective spacing of the cropped grid, in metres per cell. */
+  /**
+   * Nominal grid spacing the analysis assumes (`2R / (n - 1)`), in metres per cell.
+   * Crop edges snap to the nearest source pixel, so true ground spacing can differ by
+   * up to about one source pixel at each edge.
+   */
   samplingResolutionMeters?: {
     x: number;
     y: number;
@@ -511,9 +515,9 @@ export async function assembleTerrainDem(
     values.set(mosaic.subarray(source, source + width), row * width);
   }
 
-  // Report the effective spacing of the grid that is actually analysed, not
-  // the nominal source-tile pixel size. The requested square spans 2 * radius
-  // in each local ground axis and the cropped grid includes both endpoints.
+  // Report the nominal grid spacing the analysis assumes. computeViewshed uses
+  // the same 2R / (n - 1); crop edges snap to the nearest source pixel, so true
+  // ground spacing can differ by up to about one source pixel at each edge.
   const samplingResolutionMeters = {
     x: (radiusMeters * 2) / (width - 1),
     y: (radiusMeters * 2) / (height - 1),

@@ -169,6 +169,12 @@ export interface ViewshedTerrainMetadata {
   samplingResolutionMeters: { x: number; y: number } | null;
 }
 
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
 /** Format a terrain cell size without hiding useful sub-metre precision. */
 export function formatViewshedResolutionMeters(
   value: number,
@@ -186,21 +192,12 @@ export function formatViewshedResolutionMeters(
  */
 export function viewshedTerrainMetadata(layer: GeoLibreLayer): ViewshedTerrainMetadata | null {
   if (layer.metadata.sourceKind !== "viewshed") return null;
-  const raw = layer.metadata.viewshed;
-  const viewshed = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
-  const rawSource = (viewshed as Record<string, unknown>).elevationSource;
-  const source =
-    rawSource && typeof rawSource === "object" && !Array.isArray(rawSource)
-      ? (rawSource as Record<string, unknown>)
-      : {};
+  const viewshed = asRecord(layer.metadata.viewshed);
+  const source = asRecord(viewshed.elevationSource);
   const identifier = source.identifier;
   const urlTemplate = source.urlTemplate;
-  const rawZoom = (viewshed as Record<string, unknown>).terrainZoom;
-  const rawResolution = (viewshed as Record<string, unknown>).samplingResolutionMeters;
-  const resolution =
-    rawResolution && typeof rawResolution === "object" && !Array.isArray(rawResolution)
-      ? (rawResolution as Record<string, unknown>)
-      : {};
+  const rawZoom = viewshed.terrainZoom;
+  const resolution = asRecord(viewshed.samplingResolutionMeters);
   const x = resolution.x;
   const y = resolution.y;
   return {
