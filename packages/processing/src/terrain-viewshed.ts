@@ -71,6 +71,18 @@ export interface TerrainDem {
   values: Float32Array;
   /** Geographic bounds as [west, south, east, north]. */
   bbox: [number, number, number, number];
+  /** Terrain encoding and tile template used to assemble this grid. */
+  elevationSource?: {
+    identifier: "terrarium";
+    urlTemplate: string;
+  };
+  /** Slippy-map zoom used to fetch the terrain tiles. */
+  terrainZoom?: number;
+  /** Effective spacing of the cropped grid, in metres per cell. */
+  samplingResolutionMeters?: {
+    x: number;
+    y: number;
+  };
 }
 
 /** Metres per degree of latitude, near enough for a local viewshed. */
@@ -499,7 +511,23 @@ export async function assembleTerrainDem(
     values.set(mosaic.subarray(source, source + width), row * width);
   }
 
-  return { width, height, values, bbox: [west, south, east, north] };
+  // Report the effective spacing of the grid that is actually analysed, not
+  // the nominal source-tile pixel size. The requested square spans 2 * radius
+  // in each local ground axis and the cropped grid includes both endpoints.
+  const samplingResolutionMeters = {
+    x: (radiusMeters * 2) / (width - 1),
+    y: (radiusMeters * 2) / (height - 1),
+  };
+
+  return {
+    width,
+    height,
+    values,
+    bbox: [west, south, east, north],
+    elevationSource: { identifier: "terrarium", urlTemplate: tileUrl },
+    terrainZoom: zoom,
+    samplingResolutionMeters,
+  };
 }
 
 // --- Off-main-thread execution ---------------------------------------------

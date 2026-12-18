@@ -12335,6 +12335,12 @@
     "metadataEdit": {
       "sectionDescription": "Description",
       "sectionSource": "Source details",
+      "elevationSource": "Elevation source",
+      "tileUrlTemplate": "Tile URL template",
+      "terrainZoom": "Terrain zoom",
+      "samplingResolution": "Sampling resolution",
+      "samplingResolutionValue": "{{x}} × {{y}} m/cell",
+      "notRecorded": "Not recorded",
       "discardPrompt": "Discard your unsaved metadata edits?",
       "keepEditing": "Keep editing",
       "discardAndClose": "Discard and close",

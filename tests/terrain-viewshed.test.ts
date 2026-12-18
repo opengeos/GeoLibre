@@ -161,6 +161,72 @@ describe("computeViewshed", () => {
 });
 
 describe("assembleTerrainDem bounds", () => {
+  it("reports the source, zoom, and effective cropped-grid resolution", async () => {
+    const globals = globalThis as unknown as Record<string, unknown>;
+    const original = {
+      fetch: globalThis.fetch,
+      createImageBitmap: globals.createImageBitmap,
+      OffscreenCanvas: globals.OffscreenCanvas,
+    };
+    const pixels = new Uint8ClampedArray(256 * 256 * 4);
+    for (let i = 0; i < pixels.length; i += 4) {
+      pixels[i] = 128;
+      pixels[i + 3] = 255;
+    }
+    const requestedUrls: string[] = [];
+    const tileUrl = "https://terrain.example/{z}/{x}/{y}.png";
+
+    try {
+      globalThis.fetch = (async (url: string | URL | Request) => {
+        requestedUrls.push(String(url));
+        return new Response(new Uint8Array([1]), { status: 200 });
+      }) as typeof fetch;
+      globals.createImageBitmap = async () => ({
+        width: 256,
+        height: 256,
+        close() {},
+      });
+      globals.OffscreenCanvas = class {
+        getContext() {
+          return {
+            drawImage() {},
+            getImageData: () => ({ data: pixels }),
+          };
+        }
+      };
+
+      const radiusMeters = 2_000;
+      const dem = await assembleTerrainDem({
+        lng: 0,
+        lat: 0,
+        radiusMeters,
+        tileUrl,
+      });
+
+      assert.ok(dem);
+      assert.deepEqual(dem.elevationSource, {
+        identifier: "terrarium",
+        urlTemplate: tileUrl,
+      });
+      assert.equal(dem.terrainZoom, zoomForRadius(radiusMeters, 0));
+      assert.deepEqual(dem.samplingResolutionMeters, {
+        x: (radiusMeters * 2) / (dem.width - 1),
+        y: (radiusMeters * 2) / (dem.height - 1),
+      });
+      assert.ok(dem.samplingResolutionMeters.x > 0);
+      assert.ok(dem.samplingResolutionMeters.y > 0);
+      assert.ok(requestedUrls.length > 0);
+      assert.ok(requestedUrls.every((url) => !url.includes("{") && !url.includes("}")));
+    } finally {
+      if (original.fetch === undefined) delete globalThis.fetch;
+      else globalThis.fetch = original.fetch;
+      if (original.createImageBitmap === undefined) delete globals.createImageBitmap;
+      else globals.createImageBitmap = original.createImageBitmap;
+      if (original.OffscreenCanvas === undefined) delete globals.OffscreenCanvas;
+      else globals.OffscreenCanvas = original.OffscreenCanvas;
+    }
+  });
+
   it("rejects positions beyond the Web Mercator limit", async () => {
     // The tile grid is undefined past ~85 degrees; a request there would
     // otherwise be left to fail as 404s partway through the assembly.

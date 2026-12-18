@@ -162,6 +162,68 @@ export type RasterInfoState = { layerId: string } & (
   | { status: "error" }
 );
 
+export interface ViewshedTerrainMetadata {
+  elevationSourceIdentifier: string | null;
+  elevationSourceUrlTemplate: string | null;
+  terrainZoom: number | null;
+  samplingResolutionMeters: { x: number; y: number } | null;
+}
+
+/** Format a terrain cell size without hiding useful sub-metre precision. */
+export function formatViewshedResolutionMeters(
+  value: number,
+  locales?: Intl.LocalesArgument,
+): string {
+  return new Intl.NumberFormat(locales, { maximumSignificantDigits: 4 }).format(value);
+}
+
+/**
+ * Read terrain provenance from a viewshed layer, retaining missing values so
+ * the metadata dialog can label older saved results explicitly.
+ *
+ * @param layer - The layer whose metadata is shown.
+ * @returns Terrain provenance for a viewshed, or null for another layer kind.
+ */
+export function viewshedTerrainMetadata(layer: GeoLibreLayer): ViewshedTerrainMetadata | null {
+  if (layer.metadata.sourceKind !== "viewshed") return null;
+  const raw = layer.metadata.viewshed;
+  const viewshed = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  const rawSource = (viewshed as Record<string, unknown>).elevationSource;
+  const source =
+    rawSource && typeof rawSource === "object" && !Array.isArray(rawSource)
+      ? (rawSource as Record<string, unknown>)
+      : {};
+  const identifier = source.identifier;
+  const urlTemplate = source.urlTemplate;
+  const rawZoom = (viewshed as Record<string, unknown>).terrainZoom;
+  const rawResolution = (viewshed as Record<string, unknown>).samplingResolutionMeters;
+  const resolution =
+    rawResolution && typeof rawResolution === "object" && !Array.isArray(rawResolution)
+      ? (rawResolution as Record<string, unknown>)
+      : {};
+  const x = resolution.x;
+  const y = resolution.y;
+  return {
+    elevationSourceIdentifier:
+      typeof identifier === "string" && identifier.trim() ? identifier : null,
+    elevationSourceUrlTemplate:
+      typeof urlTemplate === "string" && urlTemplate.trim()
+        ? redactConfigurationCredentials(urlTemplate)
+        : null,
+    terrainZoom:
+      typeof rawZoom === "number" && Number.isInteger(rawZoom) && rawZoom >= 0 ? rawZoom : null,
+    samplingResolutionMeters:
+      typeof x === "number" &&
+      Number.isFinite(x) &&
+      x > 0 &&
+      typeof y === "number" &&
+      Number.isFinite(y) &&
+      y > 0
+        ? { x, y }
+        : null,
+  };
+}
+
 /**
  * Whether a layer's metadata can be enriched with GeoTIFF header facts: a
  * raster layer whose bytes are reachable as a single file (a remote COG or a

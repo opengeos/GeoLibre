@@ -1,4 +1,9 @@
-import { PROCESSING_OUTPUT_METADATA_KEY, shouldZoomToNewLayers, useAppStore } from "@geolibre/core";
+import {
+  PROCESSING_OUTPUT_METADATA_KEY,
+  redactConfigurationCredentials,
+  shouldZoomToNewLayers,
+  useAppStore,
+} from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
 import {
   assembleTerrainDem,
@@ -8,6 +13,8 @@ import {
   MIN_VIEWSHED_RADIUS_METERS,
   resolveCurvature,
   type CurvatureOptions,
+  type ResolvedCurvature,
+  type TerrainDem,
 } from "@geolibre/processing";
 import { getTerrainVisibility } from "./terrain-visibility-settings";
 
@@ -54,6 +61,47 @@ export interface ViewshedRunResult {
   /** Share of the analysed area that is visible, 0-1. */
   visibleFraction: number;
   observerGroundMeters: number;
+}
+
+interface ViewshedLayerMetadataOptions {
+  lng: number;
+  lat: number;
+  radiusMeters: number;
+  observerHeightMeters: number;
+  observerGroundMeters: number;
+  curvature: ResolvedCurvature;
+  dem: TerrainDem;
+}
+
+/** Build the persisted provenance for an interactive viewshed result. */
+export function viewshedLayerMetadata(options: ViewshedLayerMetadataOptions) {
+  const { dem, curvature } = options;
+  return {
+    [PROCESSING_OUTPUT_METADATA_KEY]: true,
+    viewshed: {
+      lng: options.lng,
+      lat: options.lat,
+      radiusMeters: options.radiusMeters,
+      observerHeightMeters: options.observerHeightMeters,
+      observerGroundMeters: options.observerGroundMeters,
+      // Recorded so a saved result says which Earth model produced it.
+      curvature: curvature.curvature,
+      refractionCoefficient: curvature.refractionCoefficient,
+      earthRadiusMeters: curvature.earthRadiusMeters,
+      ...(dem.elevationSource
+        ? {
+            elevationSource: {
+              ...dem.elevationSource,
+              urlTemplate: redactConfigurationCredentials(dem.elevationSource.urlTemplate),
+            },
+          }
+        : {}),
+      ...(dem.terrainZoom !== undefined ? { terrainZoom: dem.terrainZoom } : {}),
+      ...(dem.samplingResolutionMeters
+        ? { samplingResolutionMeters: dem.samplingResolutionMeters }
+        : {}),
+    },
+  };
 }
 
 /** Encode an RGBA grid as a PNG data URL. */
@@ -158,20 +206,15 @@ export async function runViewshed(options: RunViewshedOptions): Promise<Viewshed
       // so without this the Layers panel's zoom-to button does nothing.
       bounds: result.bbox,
       sourceKind: VIEWSHED_SOURCE_KIND,
-      metadata: {
-        [PROCESSING_OUTPUT_METADATA_KEY]: true,
-        viewshed: {
-          lng: options.lng,
-          lat: options.lat,
-          radiusMeters,
-          observerHeightMeters: options.observerHeightMeters ?? DEFAULT_OBSERVER_HEIGHT_METERS,
-          observerGroundMeters: result.observerGroundMeters,
-          // Recorded so a saved result says which Earth model produced it.
-          curvature: curvature.curvature,
-          refractionCoefficient: curvature.refractionCoefficient,
-          earthRadiusMeters: curvature.earthRadiusMeters,
-        },
-      },
+      metadata: viewshedLayerMetadata({
+        lng: options.lng,
+        lat: options.lat,
+        radiusMeters,
+        observerHeightMeters: options.observerHeightMeters ?? DEFAULT_OBSERVER_HEIGHT_METERS,
+        observerGroundMeters: result.observerGroundMeters,
+        curvature,
+        dem,
+      }),
     },
   );
 
