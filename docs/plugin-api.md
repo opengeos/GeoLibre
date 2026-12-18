@@ -29,6 +29,12 @@ export interface GeoLibrePlugin {
   id: string;
   name: string;
   version: string;
+  /**
+   * Plugin API version or SemVer range this plugin supports (for example
+   * `"^1.0.0"` or `">=1.0.0 <2.0.0"`), checked separately from the GeoLibre
+   * application version before activation. Optional for backwards compatibility.
+   */
+  pluginApiVersion?: string;
   activeByDefault?: boolean;
   /**
    * Renderers this plugin supports. Defaults to `["maplibre"]`.
@@ -134,6 +140,9 @@ export interface GeoLibreRasterWindowReading {
 // An excerpt: the full interface, with every optional method, is in
 // packages/plugins/src/types.ts.
 export interface GeoLibreAppAPI {
+  // Canonical host plugin API version (for example "1.0.0"), independent of the
+  // GeoLibre application version. See "API versioning and deprecation policy".
+  getPluginApiVersion?: () => string;
   setBasemap: (styleUrl: string) => void;
   addGeoJsonLayer: (
     name: string,
@@ -2152,6 +2161,7 @@ If instead you want a plugin compiled into the main JS bundle (no `plugin.json`,
   "name": "Example Plugin",
   "version": "0.1.0",
   "entry": "dist/index.js",
+  "pluginApiVersion": "^1.0.0",
   "description": "Optional short description",
   "style": "dist/style.css",
   "engines": ["maplibre", "cesium"],
@@ -2159,7 +2169,7 @@ If instead you want a plugin compiled into the main JS bundle (no `plugin.json`,
 }
 ```
 
-The `entry` file must export a `GeoLibrePlugin` as either the default export or a named `plugin` export. The exported plugin `id`, `name`, and `version` must match `plugin.json`. The entry must be a self-contained `.js` or `.mjs` bundle because relative module imports inside the zip are not resolved by this first loader. The optional `engines` array declares which of GeoLibre's four map renderers the plugin supports (`"maplibre" | "mapbox" | "cesium" | "arcgis"`, defaulting to `["maplibre"]`). Plugins supporting the native globe add `"cesium"`: either with a globe-native branch, or by staying on the store and the Style Spec surface the globe's control host records (see "Plugin controls" in [the Cesium renderer](cesium-renderer.md)); plugins that stay on the Style Spec surface can add `"mapbox"` (see [Supporting the Mapbox renderer](#supporting-the-mapbox-renderer)); and plugins with an ArcGIS-native adapter can add `"arcgis"` (see the [ArcGIS renderer](arcgis-renderer.md)). The host suspends a plugin when the selected engine is not in this list and restores it when a compatible engine becomes active.
+The `entry` file must export a `GeoLibrePlugin` as either the default export or a named `plugin` export. The exported plugin `id`, `name`, and `version` must match `plugin.json`. If both `plugin.json` and the exported plugin declare `pluginApiVersion`, they must match; otherwise `plugin.json`'s value is copied onto the loaded plugin. The optional `pluginApiVersion` field declares the plugin API version or SemVer range the plugin supports (for example `"^1.0.0"` or `">=1.0.0 <2.0.0"`), separate from the marketplace's `minGeoLibreVersion` application version check. Before loading or activating the plugin, GeoLibre compares `pluginApiVersion` against the host's `PLUGIN_API_VERSION` and refuses incompatible plugins with an error naming the plugin, its declared API version or range, and the host's plugin API version. See [API versioning and deprecation policy](#api-versioning-and-deprecation-policy) for details. The entry must be a self-contained `.js` or `.mjs` bundle because relative module imports inside the zip are not resolved by this first loader. The optional `engines` array declares which of GeoLibre's four map renderers the plugin supports (`"maplibre" | "mapbox" | "cesium" | "arcgis"`, defaulting to `["maplibre"]`). Plugins supporting the native globe add `"cesium"`: either with a globe-native branch, or by staying on the store and the Style Spec surface the globe's control host records (see "Plugin controls" in [the Cesium renderer](cesium-renderer.md)); plugins that stay on the Style Spec surface can add `"mapbox"` (see [Supporting the Mapbox renderer](#supporting-the-mapbox-renderer)); and plugins with an ArcGIS-native adapter can add `"arcgis"` (see the [ArcGIS renderer](arcgis-renderer.md)). The host suspends a plugin when the selected engine is not in this list and restores it when a compatible engine becomes active.
 
 External plugin entries are executed with `import(URL.createObjectURL(...))`, which is why the desktop CSP in `tauri.conf.json` includes `blob:` in `script-src`. Removing `blob:` from `script-src` breaks external plugin loading. Combined with `'unsafe-eval'`, this means code that can create a blob URL can execute scripts, which is acceptable because external plugins are trusted local files installed by the user.
 
@@ -2208,6 +2218,7 @@ a `plugins` array, of entries:
       "manifestUrl": "https://example.com/example-plugin/plugin.json",
       "categories": ["Example"],
       "minGeoLibreVersion": "1.0.0",
+      "pluginApiVersion": "^1.0.0",
       "publishableSettings": ["search"],
       "bundleSha256": "3f5c…(64 hex characters)"
     }
@@ -2215,7 +2226,7 @@ a `plugins` array, of entries:
 }
 ```
 
-`id`, `name`, `version`, and `manifestUrl` are required; the rest are optional. A relative `manifestUrl` is resolved against the registry location, so a plugin hosted alongside the registry (e.g. `sample/plugin.json`) can be listed with a relative path. `minGeoLibreVersion` gates installation against the running app version. `publishableSettings` is optional and lets a plugin's project state (`getProjectState()`) survive "Strip credentials" and shared or exported projects. By default an external plugin's whole state is dropped there and counted as credential-bearing, because it can hold anything. List the top-level state keys that are safe to publish (`["search", "filters"]`), or use `true` to keep the whole state. The declaration is reviewed with the registry entry and is never read from a project file. What is kept is still scrubbed for credential-named fields and credentialed URLs, and a registry entry cannot widen a built-in plugin's list. Keep secrets out of those keys; use `app.credentials` for them.
+`id`, `name`, `version`, and `manifestUrl` are required; the rest are optional. A relative `manifestUrl` is resolved against the registry location, so a plugin hosted alongside the registry (e.g. `sample/plugin.json`) can be listed with a relative path. `minGeoLibreVersion` gates installation against the running GeoLibre application version, while `pluginApiVersion` gates installation, updates, and activation independently against the host plugin API version (`PLUGIN_API_VERSION`). Both checks must pass when both fields are declared. `publishableSettings` is optional and lets a plugin's project state (`getProjectState()`) survive "Strip credentials" and shared or exported projects. By default an external plugin's whole state is dropped there and counted as credential-bearing, because it can hold anything. List the top-level state keys that are safe to publish (`["search", "filters"]`), or use `true` to keep the whole state. The declaration is reviewed with the registry entry and is never read from a project file. What is kept is still scrubbed for credential-named fields and credentialed URLs, and a registry entry cannot widen a built-in plugin's list. Keep secrets out of those keys; use `app.credentials` for them.
 
 `bundleSha256` is optional: the lowercase hex SHA-256 of the published bundle, computed the way `computePluginBundleHash` in `plugin-integrity.ts` does (SHA-256 of the entry, SHA-256 of the style or of an empty string, then SHA-256 of the two digests). The hosted registry generates it for every plugin it serves. When an entry has one, installing it from the marketplace or a `?plugin=` deep link pins that hash before the URL is installed, so the first load checks the downloaded code against the reviewed hash instead of trusting whatever the URL serves first; a mismatch is held back like any changed bundle. The Update action likewise refuses a download that doesn't match, before evaluating it. An entry without `bundleSha256` keeps the trust-on-first-use pin.
 
@@ -2226,6 +2237,54 @@ Curate the registry and host plugin bundles in the [opengeos/geolibre-plugins](h
 Externally loaded plugins (registry installs, zips, manifest URLs, and bundled drop-ins) are listed together in a **Plugins → Installed** submenu at the bottom of the Plugins menu, sorted alphabetically by display name, rather than mixed into the built-in entries. The submenu appears only when at least one external plugin is loaded and ends with a **Manage Plugins…** shortcut. A plugin that also registers its own top-level menu (see [Toolbar menus](#toolbar-menus)) keeps its Installed entry too.
 
 Uninstalling prompts for confirmation, then unregisters the plugin at runtime (deactivating any active map control) so the Plugins menu updates without a reload. When a registry entry advertises a newer `version` than the loaded plugin, the marketplace shows an Update action that re-fetches the manifest URL and re-registers the published version in place; the new version is fetched and validated before the old one is removed, so a failed update leaves the installed plugin intact.
+
+### API versioning and deprecation policy
+
+GeoLibre versions its plugin API contract independently from the GeoLibre application version. The host exports the canonical SemVer constant `PLUGIN_API_VERSION` (currently `"1.0.0"`) from `@geolibre/plugins` and `@geolibre/plugins/runtime`, and exposes it to plugins at runtime via `app.getPluginApiVersion?.()`.
+
+#### Why plugin API versioning is separate from `minGeoLibreVersion`
+
+- `minGeoLibreVersion` sets a minimum GeoLibre application release (for example when a plugin relies on an app-level renderer improvement or bug fix).
+- `pluginApiVersion` declares which plugin API contract version or SemVer range the plugin supports (for example `"^1.0.0"` or `">=1.0.0 <2.0.0"`).
+- Application releases frequently add UI or processing features without breaking plugins, while a future breaking plugin API change cannot be inferred reliably from a minimum app version alone.
+- Both fields are evaluated independently. When both are declared, both must be satisfied. Omitting `pluginApiVersion` remains allowed for backwards compatibility with legacy plugins, though external plugins are strongly encouraged to declare it.
+
+#### Supported `pluginApiVersion` range syntax
+
+`pluginApiVersion` accepts a trimmed SemVer 2.0.0 version or range (up to 128 characters):
+
+- Exact version: `"1.0.0"`, `"=1.0.0"`
+- Caret range (recommended): `"^1.0.0"` (compatible within the same major version, `>=1.0.0 <2.0.0`)
+- Tilde range: `"~1.2.0"` (patch updates within a minor version, `>=1.2.0 <1.3.0`)
+- Comparators and space-separated AND sets: `">=1.0.0 <2.0.0"`
+- Wildcards and partial versions: `"1.x"`, `"1.2.*"`, `"*"`
+- Hyphen ranges: `"1.0.0 - 1.5.0"`
+- OR ranges: `"^1.0.0 || ^2.0.0"`
+
+Malformed declarations are rejected during manifest validation and flagged in the plugin marketplace.
+
+#### Compatibility enforcement
+
+GeoLibre checks `pluginApiVersion` against the host `PLUGIN_API_VERSION` at three points:
+
+1. **Marketplace and `?plugin=` deep links:** incompatible registry entries are flagged in Manage Plugins (with Install and Update disabled) and skipped in `?plugin=` links, naming the plugin, its declared API version or range, and the host plugin API version.
+2. **External plugin installation and loading:** `.zip` archive installs, manifest URL loads, directory scans, and in-place updates verify `pluginApiVersion` before evaluating plugin code or spawning a sandboxed worker/iframe.
+3. **Before activation:** `PluginManager.activate()` and project-state restore compare `plugin.pluginApiVersion` against `app.getPluginApiVersion?.() ?? PLUGIN_API_VERSION` before invoking `plugin.activate(app)`. Incompatible plugins are never activated and fail with `PluginApiIncompatibleError` (a localized error naming the plugin, its declared API version or range, and the host plugin API version).
+
+#### Semantic versioning guarantees
+
+`PLUGIN_API_VERSION` follows SemVer 2.0.0:
+
+- **Major (`X.0.0`):** Breaking changes to `GeoLibreAppAPI`, `GeoLibrePlugin`, manifest semantics, or sandbox RPC contracts (such as removing deprecated members, changing required parameter or return types, or altering lifecycle invariants).
+- **Minor (`1.X.0`):** Backwards-compatible additions (new optional methods on `GeoLibreAppAPI`, new optional manifest fields, or new optional hooks). Plugins declaring `"^1.0.0"` keep running unchanged; plugins that rely on an API added in `1.2.0` should declare `"^1.2.0"` (or feature-detect optional methods on older hosts).
+- **Patch (`1.0.X`):** Backwards-compatible bug fixes and documentation or behavioral clarifications that preserve the public contract.
+
+#### Deprecation policy
+
+1. **Notice before removal:** Any public plugin API member or manifest field scheduled for removal or an incompatible change is marked `@deprecated` in `packages/plugins/src/types.ts` and documented in `docs/plugin-api.md` together with its replacement.
+2. **Deprecation window:** Deprecated members remain functional for the remainder of the current major `PLUGIN_API_VERSION` series, spanning at least one minor API release and a minimum of 6 months before removal.
+3. **Removal only on major bumps:** Deprecated members are removed only when incrementing the major component of `PLUGIN_API_VERSION` (for example `1.x` to `2.0.0`). On a major bump, plugins declaring `"^1.0.0"` are refused cleanly before activation with an explicit compatibility error rather than failing mid-execution.
+4. **No automated migration:** GeoLibre does not automatically rewrite or migrate external plugin code across major API versions; plugin authors update their plugins and `pluginApiVersion` declarations when targeting a new major plugin API release.
 
 ## Assistant tools
 

@@ -73,9 +73,9 @@ export function DesktopShellDialogs({
         getCurrentProjectContent={projectHistory.currentProjectContent}
       />
       <ProjectRecoveryDialog
-        snapshot={projectHistory.recoverySnapshot}
+        recovery={projectHistory.recovery}
         restoreError={projectHistory.restoreError}
-        onRestore={projectHistory.restore}
+        onRestore={projectHistory.restoreRecovery}
         onDiscard={() => {
           projectHistory.clearRestoreError();
           projectHistory.discardRecovery();

@@ -93,6 +93,13 @@ export interface CogDemSourceRegistration {
   bounds?: [number, number, number, number];
   /** Render one terrain tile. Exposed for diagnostics and integration tests. */
   renderTile: (z: number, x: number, y: number) => Promise<Uint8ClampedArray>;
+  /**
+   * Read raw Float32 elevations in metres for one 256 x 256 Web Mercator tile,
+   * preserving `NaN` for nodata and pixels outside the DEM (after applying any
+   * configured fallback). Used by Quick Analysis tools reusing the 3D terrain
+   * model or sampling a COG DEM directly.
+   */
+  readElevationTile?: (z: number, x: number, y: number) => Promise<Float32Array>;
   /** Release the COG reader after this terrain source is replaced. */
   dispose: () => void;
   /**
@@ -102,6 +109,16 @@ export interface CogDemSourceRegistration {
    * registration (tests, other engines) need not implement it.
    */
   setFallback?: (fallback: CogDemFallback | null) => void;
+}
+
+/** Human-readable identifier for a COG terrain source (URL or File name). */
+export function terrainSourceDisplayName(source: string | Blob | null): string | null {
+  if (typeof source === "string") return source.trim() || null;
+  if (source && typeof source === "object" && "name" in source) {
+    const name = (source as { name?: unknown }).name;
+    if (typeof name === "string" && name.trim()) return name.trim();
+  }
+  return source ? "local-cog" : null;
 }
 
 const datasets = new Map<string, CogDemDataset>();
@@ -148,12 +165,35 @@ export function fillMissingElevations(
   return elevations;
 }
 
-/** Whether any pixel of a tile is missing, so a fallback read is worth making. */
-function hasMissing(elevations: ArrayLike<number>, nodata: number | null): boolean {
+/**
+ * Read one tile's raw elevations in metres, normalizing declared nodata to NaN
+ * and applying the configured fallback (when present). A failed fallback read
+ * leaves the tile as the COG alone rather than failing it.
+ */
+async function sampleDatasetElevations(
+  dataset: CogDemDataset,
+  z: number,
+  x: number,
+  y: number,
+): Promise<Float64Array> {
+  const elevations = Float64Array.from(await readTileHoldingReader(dataset, z, x, y));
+  let missingAny = false;
+  // Normalize declared nodata to NaN so downstream consumers and fallback
+  // merging never confuse a real elevation with the COG's nodata sentinel.
   for (let index = 0; index < elevations.length; index += 1) {
-    if (isMissing(Number(elevations[index]), nodata)) return true;
+    if (isMissing(elevations[index], dataset.nodata)) {
+      elevations[index] = Number.NaN;
+      missingAny = true;
+    }
   }
-  return false;
+  const fallback = dataset.fallback;
+  if (fallback && missingAny) {
+    const filler = await fallback(z, x, y).catch(() => null);
+    if (filler && filler.length === elevations.length) {
+      fillMissingElevations(elevations, null, filler);
+    }
+  }
+  return elevations;
 }
 
 /**
@@ -167,22 +207,17 @@ async function renderDatasetTile(
   x: number,
   y: number,
 ): Promise<Uint8ClampedArray> {
-  const elevations = Float64Array.from(await readTileHoldingReader(dataset, z, x, y));
-  const fallback = dataset.fallback;
-  if (!fallback || !hasMissing(elevations, dataset.nodata)) {
-    return encodeTerrariumDem(elevations, dataset.nodata);
-  }
-  // The COG's nodata becomes NaN before the merge and the merged tile is
-  // encoded without it: a fallback elevation that happens to equal the COG's
-  // sentinel (255 m against nodata 255) is real ground, not a gap.
-  for (let index = 0; index < elevations.length; index += 1) {
-    if (isMissing(elevations[index], dataset.nodata)) elevations[index] = Number.NaN;
-  }
-  const filler = await fallback(z, x, y).catch(() => null);
-  if (filler && filler.length === elevations.length) {
-    fillMissingElevations(elevations, null, filler);
-  }
+  const elevations = await sampleDatasetElevations(dataset, z, x, y);
   return encodeTerrariumDem(elevations, null);
+}
+
+async function readDatasetElevationTile(
+  dataset: CogDemDataset,
+  z: number,
+  x: number,
+  y: number,
+): Promise<Float32Array> {
+  return Float32Array.from(await sampleDatasetElevations(dataset, z, x, y));
 }
 
 /** Read one tile, holding the reader open for as long as the read needs it. */
@@ -1210,6 +1245,7 @@ export async function registerCogDemSource(
     tiles: [`${PROTOCOL}://${key}/{z}/{x}/{y}`],
     bounds,
     renderTile: (z, x, y) => renderDatasetTile(dataset, z, x, y),
+    readElevationTile: (z, x, y) => readDatasetElevationTile(dataset, z, x, y),
     dispose: () => {
       datasets.delete(key);
       dataset.disposed = true;

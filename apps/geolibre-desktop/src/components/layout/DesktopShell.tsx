@@ -63,6 +63,7 @@ import { OfflineMapIndicator } from "./OfflineMapIndicator";
 import { OffscreenFeatureArrows } from "../map/OffscreenFeatureArrows";
 import { CollaborationStatusBadge } from "./CollaborationStatusBadge";
 import { CollaborateDialog } from "./CollaborateDialog";
+import { CollabFeatureConflictsDialog } from "./CollabFeatureConflictsDialog";
 import { useCollaboration } from "../../hooks/useCollaboration";
 import { MapModeBanner } from "./MapModeBanner";
 import { QuickAnalysisBanner } from "./QuickAnalysisBanner";
@@ -204,7 +205,10 @@ export function DesktopShell({
   useReactiveDataflow(mapControllerRef);
   useStreamingLayers();
 
-  const projectHistory = useProjectHistory(mapControllerRef);
+  const projectHistory = useProjectHistory(mapControllerRef, {
+    suppressRecoveryPrompt: layoutOptions.viewer,
+    startupProjectSettled,
+  });
   const [projectHistoryOpen, setProjectHistoryOpen] = useState(false);
   const {
     knowledgePlace,
@@ -586,6 +590,7 @@ export function DesktopShell({
             onToggleThemeMode={onToggleThemeMode}
             onOpenBasemapExtract={() => setBasemapExtractOpen(true)}
             onAddComment={commentTool.toggleTool}
+            onAddFilePath={addFilePath}
             viewer={layoutOptions.viewer}
             mobileShell={mobileShell}
             activeMobileTab={mobile.activeMobileTab}
@@ -1077,11 +1082,19 @@ export function DesktopShell({
             {/* Rendered here (not in TopToolbar) so the dialog the status badge
               reopens stays mounted even in toolbar-hidden layouts (#754). */}
             {collaboration.enabled && (
-              <CollaborateDialog
-                open={collaborateDialogOpen}
-                onOpenChange={setCollaborateDialogOpen}
-                api={collaboration}
-              />
+              <>
+                <CollaborateDialog
+                  open={collaborateDialogOpen}
+                  onOpenChange={setCollaborateDialogOpen}
+                  api={collaboration}
+                />
+                <CollabFeatureConflictsDialog
+                  open={collaboration.conflictsDialogOpen ?? false}
+                  onOpenChange={(open) => collaboration.setConflictsDialogOpen?.(open)}
+                  api={collaboration}
+                  mapControllerRef={mapControllerRef}
+                />
+              </>
             )}
             {touchUi ? <MobileMapOverlays mapControllerRef={mapControllerRef} /> : null}
           </main>

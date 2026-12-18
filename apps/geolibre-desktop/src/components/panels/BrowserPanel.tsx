@@ -671,8 +671,15 @@ export function BrowserPanel({
         // found among the newly-added ids by matching the path this add used.
         // That stays correct if an unrelated layer lands concurrently, and
         // patches nothing rather than the wrong layer if none matches.
+        const requestProjectGen = useAppStore.getState().projectGeneration;
         const idsBefore = new Set(useAppStore.getState().layers.map((l) => l.id));
         const addError = await onAddFilePath(plan.path);
+        // If the user switched projects while the file was loading, the import
+        // was discarded; do not patch any layer in the new project or surface a
+        // stale configuration warning.
+        if (useAppStore.getState().projectGeneration !== requestProjectGen) {
+          return;
+        }
         if (addError) {
           setError(addError);
         } else {
@@ -717,8 +724,10 @@ export function BrowserPanel({
       // the vector/raster/MBTiles store add-paths); it resolves to an error
       // message or null, surfaced inline like the recent-project open.
       beginBusy(node.id);
+      const requestProjectGen = useAppStore.getState().projectGeneration;
       try {
         const addError = await onAddFilePath(node.path);
+        if (useAppStore.getState().projectGeneration !== requestProjectGen) return;
         if (addError) setError(addError);
       } finally {
         endBusy();
