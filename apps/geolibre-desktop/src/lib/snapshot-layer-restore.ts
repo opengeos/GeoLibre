@@ -151,16 +151,37 @@ export function restoreLayerReferencesFromSnapshot(
   let panesChanged = false;
   const secondaryMapViews = current.secondaryMapViews.map((pane) => {
     const snapPane = snapshotPanes.get(pane.id);
-    const visible = snapPane?.layerVisibility[layerId];
-    const style = snapPane?.layerStyles?.[layerId];
-    const restoreVis = visible !== undefined && !(layerId in pane.layerVisibility);
-    const restoreStyle = style !== undefined && !(pane.layerStyles && layerId in pane.layerStyles);
+    const visible =
+      snapPane && Object.hasOwn(snapPane.layerVisibility, layerId)
+        ? snapPane.layerVisibility[layerId]
+        : undefined;
+    const style =
+      snapPane?.layerStyles && Object.hasOwn(snapPane.layerStyles, layerId)
+        ? snapPane.layerStyles[layerId]
+        : undefined;
+    const restoreVis = visible !== undefined && !Object.hasOwn(pane.layerVisibility, layerId);
+    const restoreStyle =
+      style !== undefined && !(pane.layerStyles && Object.hasOwn(pane.layerStyles, layerId));
     if (!restoreVis && !restoreStyle) return pane;
     panesChanged = true;
     return {
       ...pane,
-      ...(restoreVis ? { layerVisibility: { ...pane.layerVisibility, [layerId]: visible } } : {}),
-      ...(restoreStyle ? { layerStyles: { ...(pane.layerStyles ?? {}), [layerId]: style } } : {}),
+      ...(restoreVis
+        ? {
+            layerVisibility: Object.fromEntries([
+              ...Object.entries(pane.layerVisibility),
+              [layerId, visible],
+            ]),
+          }
+        : {}),
+      ...(restoreStyle
+        ? {
+            layerStyles: Object.fromEntries([
+              ...Object.entries(pane.layerStyles ?? {}),
+              [layerId, style],
+            ]),
+          }
+        : {}),
     };
   });
   if (panesChanged) patch.secondaryMapViews = secondaryMapViews;

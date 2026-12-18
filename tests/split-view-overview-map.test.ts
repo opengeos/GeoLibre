@@ -454,17 +454,22 @@ describe("data-aware overview map / minimap (#4139)", () => {
     assert.equal(box.width, 100);
     assert.equal(box.height, 50);
 
-    // Antimeridian crossing (east < west) spans the full horizontal overview width.
-    const antimeridian = projectOverviewViewportRect(
-      [170, -10, -170, 10],
-      [180, 0],
+    // Unwrapped Cesium antimeridian bounds (170..200) shift into center -175's world copy (-190..-160).
+    const shiftedProject = ([lng, lat]: [number, number]) => ({
+      x: 125 + (lng - -175) * 2,
+      y: 90 - lat * 2,
+    });
+    const unwrapped = projectOverviewViewportRect(
+      [170, -10, 200, 10],
+      [-175, 0],
       { width: 250, height: 180 },
-      project,
+      shiftedProject,
     );
-    assert.ok(antimeridian);
-    assert.equal(antimeridian.pointFallback, false);
-    assert.equal(antimeridian.x, 0);
-    assert.equal(antimeridian.width, 250);
+    assert.ok(unwrapped);
+    assert.equal(unwrapped.pointFallback, false);
+    // -190 -> 125 - 30 = 95, -160 -> 125 + 30 = 155, width = 60.
+    assert.equal(unwrapped.x, 95);
+    assert.equal(unwrapped.width, 60);
 
     // Very small extent falls back to a center point marker.
     const tiny = projectOverviewViewportRect(

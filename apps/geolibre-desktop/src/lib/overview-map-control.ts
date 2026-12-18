@@ -114,16 +114,14 @@ export function openOverviewMapPanel(options?: GeoLibreMinimapOptions): void {
   store.setOverviewMap({ ...patch, visible: true, collapsed }, false);
 }
 
-/** Close the native Overview Map and restore default dimensions/offset. */
+/** Close the native Overview Map and restore default options (matching docs/plugin-api.md). */
 export function closeOverviewMapPanel(): void {
   const store = useAppStore.getState();
   store.setOverviewMap(
     {
       ...DEFAULT_OVERVIEW_MAP_CONFIG,
       visible: false,
-      layerIds: store.overviewMap.layerIds,
-      datasetMode: store.overviewMap.datasetMode,
-      basemapStyleUrl: store.overviewMap.basemapStyleUrl,
+      layerIds: [],
     },
     false,
   );
@@ -181,8 +179,19 @@ export function projectOverviewViewportRect(
 
   const clampedNorth = Math.max(-85, Math.min(85, north));
   const clampedSouth = Math.max(-85, Math.min(85, south));
-  const nw = project([west, clampedNorth]);
-  const se = project([east, clampedSouth]);
+  // Unwrap antimeridian-crossing bounds (east < west) and shift both longitude
+  // endpoints into the camera center's world copy so unwrapped engines like
+  // Cesium (e.g. bounds 170..200 with center -175) project around the overview
+  // center rather than a world copy away.
+  const unwrappedEast = east < west ? east + 360 : east;
+  const spanDeg = unwrappedEast - west;
+  const midLng = (west + unwrappedEast) / 2;
+  const worldShift = Math.round((center[0] - midLng) / 360) * 360;
+  const shiftedWest = west + worldShift;
+  const shiftedEast = unwrappedEast + worldShift;
+
+  const nw = project([shiftedWest, clampedNorth]);
+  const se = project([shiftedEast, clampedSouth]);
   if (
     !Number.isFinite(nw.x) ||
     !Number.isFinite(nw.y) ||
@@ -192,11 +201,9 @@ export function projectOverviewViewportRect(
     return null;
   }
 
-  // When the viewport crosses the antimeridian (east < west), span the full
-  // overview width horizontally while keeping the projected latitude band.
-  const crossesAntimeridian = east < west;
-  const rawLeft = crossesAntimeridian ? 0 : Math.min(nw.x, se.x);
-  const rawRight = crossesAntimeridian ? canvasSize.width : Math.max(nw.x, se.x);
+  const fullWorldSpan = spanDeg >= 359;
+  const rawLeft = fullWorldSpan ? 0 : Math.min(nw.x, se.x);
+  const rawRight = fullWorldSpan ? canvasSize.width : Math.max(nw.x, se.x);
   const rawTop = Math.min(nw.y, se.y);
   const rawBottom = Math.max(nw.y, se.y);
 

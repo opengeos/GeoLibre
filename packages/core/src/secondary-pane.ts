@@ -118,8 +118,11 @@ export function applySecondaryPaneOverrides(
 
   let anyChanged = false;
   const next = layers.map((layer) => {
-    const visOverride = layerVisibility[layer.id];
-    const styleOverride = layerStyles?.[layer.id];
+    const visOverride = Object.hasOwn(layerVisibility, layer.id)
+      ? layerVisibility[layer.id]
+      : undefined;
+    const styleOverride =
+      layerStyles && Object.hasOwn(layerStyles, layer.id) ? layerStyles[layer.id] : undefined;
     const nextVisible = visOverride !== undefined ? visOverride : layer.visible;
     const nextOpacity =
       styleOverride?.opacity !== undefined ? styleOverride.opacity : layer.opacity;

@@ -247,8 +247,8 @@ export interface MapViewSlice {
   mirrorPrimaryLayersToAllPanes: () => void;
   /** Patch the on-map overview / minimap configuration. */
   setOverviewMap: (patch: Partial<OverviewMapConfig>, markDirty?: boolean) => void;
-  /** Reset the overview / minimap configuration to defaults. */
-  resetOverviewMap: () => void;
+  /** Record a user's session consent decision for an overview regional basemap URL. */
+  answerRegionalBasemapPrompt: (styleUrl: string, allow: boolean) => void;
   /** Set the primary pane's custom label. */
   setPrimaryMapLabel: (label: string) => void;
   /**
@@ -421,7 +421,12 @@ export const createMapViewSlice: SliceCreator<MapViewSlice> = (set, get) => ({
       let changed = false;
       const secondaryMapViews = s.secondaryMapViews.map((pane) => {
         if (pane.id !== id) return pane;
-        if (pane.layerVisibility[layerId] === visible) return pane;
+        if (
+          Object.hasOwn(pane.layerVisibility, layerId) &&
+          pane.layerVisibility[layerId] === visible
+        ) {
+          return pane;
+        }
         changed = true;
         return {
           ...pane,
@@ -437,7 +442,7 @@ export const createMapViewSlice: SliceCreator<MapViewSlice> = (set, get) => ({
       const secondaryMapViews = s.secondaryMapViews.map((pane) => {
         if (pane.id !== id) return pane;
         const prevMap = pane.layerStyles ?? {};
-        const prevEntry = prevMap[layerId];
+        const prevEntry = Object.hasOwn(prevMap, layerId) ? prevMap[layerId] : undefined;
         if (patch === null) {
           if (!prevEntry) return pane;
           const nextMap = { ...prevMap };
@@ -546,7 +551,10 @@ export const createMapViewSlice: SliceCreator<MapViewSlice> = (set, get) => ({
     set((s) => {
       let basemapStyleUrl =
         "basemapStyleUrl" in patch ? patch.basemapStyleUrl : s.overviewMap.basemapStyleUrl;
-      if (basemapStyleUrl) {
+      let regionalBasemapAnswers = s.regionalBasemapAnswers;
+      if ("basemapStyleUrl" in patch && basemapStyleUrl) {
+        // Explicit user/script selection: honor block policy, and record
+        // session consent for a regional basemap (matching explicitBasemapChoice).
         const gated = gateRegionalBasemap(
           basemapStyleUrl,
           s.regionalBasemapPolicy,
@@ -558,6 +566,8 @@ export const createMapViewSlice: SliceCreator<MapViewSlice> = (set, get) => ({
             `Regional basemaps are disabled by this deployment; ignoring overview basemap "${basemapStyleUrl}".`,
           );
           basemapStyleUrl = undefined;
+        } else if (getRegionalBasemapByStyleUrl(basemapStyleUrl) !== undefined) {
+          regionalBasemapAnswers = { ...s.regionalBasemapAnswers, [basemapStyleUrl]: true };
         }
       }
       const next: OverviewMapConfig = {
@@ -567,6 +577,7 @@ export const createMapViewSlice: SliceCreator<MapViewSlice> = (set, get) => ({
         layerIds: patch.layerIds !== undefined ? [...patch.layerIds] : s.overviewMap.layerIds,
       };
       if (
+        regionalBasemapAnswers === s.regionalBasemapAnswers &&
         next.visible === s.overviewMap.visible &&
         next.collapsed === s.overviewMap.collapsed &&
         next.position === s.overviewMap.position &&
@@ -580,13 +591,22 @@ export const createMapViewSlice: SliceCreator<MapViewSlice> = (set, get) => ({
       ) {
         return s;
       }
-      return { overviewMap: next, isDirty: markDirty || s.isDirty };
+      return { overviewMap: next, regionalBasemapAnswers, isDirty: markDirty || s.isDirty };
     }),
-  resetOverviewMap: () =>
-    set((s) => ({
-      overviewMap: { ...DEFAULT_OVERVIEW_MAP_CONFIG, layerIds: [] },
-      isDirty: s.isDirty,
-    })),
+  answerRegionalBasemapPrompt: (styleUrl, allow) =>
+    set((s) => {
+      if (s.regionalBasemapPolicy === "block") return s;
+      const regionalBasemapAnswers = { ...s.regionalBasemapAnswers, [styleUrl]: allow };
+      return allow
+        ? { regionalBasemapAnswers }
+        : {
+            regionalBasemapAnswers,
+            overviewMap:
+              s.overviewMap.basemapStyleUrl === styleUrl
+                ? { ...s.overviewMap, basemapStyleUrl: undefined }
+                : s.overviewMap,
+          };
+    }),
   setPrimaryMapLabel: (label) => set({ primaryMapLabel: label, isDirty: true }),
   setPrimaryRenderer: (renderer) =>
     set((s) => (s.primaryRenderer === renderer ? s : { primaryRenderer: renderer, isDirty: true })),

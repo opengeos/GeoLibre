@@ -79,6 +79,7 @@ export function OverviewMapPanel({ mapControllerRef, mapReadyGeneration }: Overv
   const blankBackgroundColor = useAppStore((s) => s.blankBackgroundColor);
   const regionalBasemapPolicy = useAppStore((s) => s.regionalBasemapPolicy);
   const regionalBasemapAnswers = useAppStore((s) => s.regionalBasemapAnswers);
+  const answerRegionalBasemapPrompt = useAppStore((s) => s.answerRegionalBasemapPrompt);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
 
@@ -109,15 +110,22 @@ export function OverviewMapPanel({ mapControllerRef, mapReadyGeneration }: Overv
       )
     : null;
   const usingCustomBasemap = Boolean(gatedOverviewBasemap && !gatedOverviewBasemap.held);
+  const pendingRegionalConsentUrl =
+    gatedOverviewBasemap?.held === "prompt" &&
+    regionalBasemapPolicy === "prompt" &&
+    overviewMap.basemapStyleUrl
+      ? overviewMap.basemapStyleUrl
+      : null;
   const effectiveStyleUrl = usingCustomBasemap ? gatedOverviewBasemap!.styleUrl : basemapStyleUrl;
+  const { datasetMode, layerIds } = overviewMap;
   // Filter out control-managed custom layers (COG, Zarr, LiDAR, 3D Tiles)
   // that depend on primary-map plugin adapters not mounted on the overview.
   const overviewLayers = useMemo(
     () =>
-      resolveOverviewMapLayers(layers, layerGroups, overviewMap).filter(
+      resolveOverviewMapLayers(layers, layerGroups, { datasetMode, layerIds }).filter(
         (layer) => !controlRendersLayer(layer),
       ),
-    [layers, layerGroups, overviewMap],
+    [layers, layerGroups, datasetMode, layerIds],
   );
 
   if (!overviewMap.visible || !host) return null;
@@ -200,6 +208,31 @@ export function OverviewMapPanel({ mapControllerRef, mapReadyGeneration }: Overv
             </button>
           </div>
         </div>
+
+        {/* Regional basemap consent bar when a loaded project names a regional overview basemap under the prompt policy */}
+        {pendingRegionalConsentUrl ? (
+          <div className="flex items-center justify-between gap-1.5 border-b border-border/70 bg-amber-500/10 px-2 py-1 text-[11px]">
+            <span className="truncate text-foreground">
+              {t("overviewMap.regionalBasemapPrompt")}
+            </span>
+            <div className="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                className="rounded border border-input bg-background px-1.5 py-0.5 text-[10px] hover:bg-accent"
+                onClick={() => answerRegionalBasemapPrompt(pendingRegionalConsentUrl, true)}
+              >
+                {t("overviewMap.regionalBasemapAllow")}
+              </button>
+              <button
+                type="button"
+                className="rounded px-1 py-0.5 text-[10px] text-muted-foreground hover:bg-accent hover:text-foreground"
+                onClick={() => answerRegionalBasemapPrompt(pendingRegionalConsentUrl, false)}
+              >
+                {t("overviewMap.regionalBasemapDecline")}
+              </button>
+            </div>
+          </div>
+        ) : null}
 
         {/* Settings drawer */}
         {settingsOpen ? (
