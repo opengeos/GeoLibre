@@ -51,8 +51,19 @@ import {
   TOUCH_UI_MODES,
   type TouchUiMode,
 } from "../lib/touch-ui";
+import {
+  DEFAULT_QUICK_ANALYSIS_DEM_SETTINGS,
+  normalizeQuickAnalysisDemSettings,
+  type QuickAnalysisDemSettings,
+} from "../lib/quick-analysis-dem-settings";
 
-export { DEFAULT_TOUCH_UI_MODE, TOUCH_UI_MODES, type TouchUiMode };
+export {
+  DEFAULT_QUICK_ANALYSIS_DEM_SETTINGS,
+  DEFAULT_TOUCH_UI_MODE,
+  TOUCH_UI_MODES,
+  type QuickAnalysisDemSettings,
+  type TouchUiMode,
+};
 
 /** Notification-granularity options, in order. Single source of truth. */
 export const UPDATE_NOTIFICATION_LEVELS: readonly UpdateNotificationLevel[] = [
@@ -151,6 +162,8 @@ export interface DesktopSettings {
   updates: UpdateSettings;
   /** Native-app project restoration policy. Browser builds ignore this setting. */
   startup: StartupSettings;
+  /** Configurable elevation-data source used by Quick Analysis tools (issue #4166). */
+  quickAnalysisDem: QuickAnalysisDemSettings;
 }
 
 export type StartupProjectMode = "default" | "last" | "specific";
@@ -420,6 +433,7 @@ const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
   uiProfile: DEFAULT_UI_PROFILE_SETTINGS,
   updates: DEFAULT_UPDATE_SETTINGS,
   startup: DEFAULT_STARTUP_SETTINGS,
+  quickAnalysisDem: DEFAULT_QUICK_ANALYSIS_DEM_SETTINGS,
 };
 
 /** The experience-level presets, in order. Single source of truth. */
@@ -465,6 +479,7 @@ export function normalizeDesktopSettings(settings: unknown): DesktopSettings {
     uiProfile: normalizeUiProfileSettings(candidate.uiProfile),
     updates: normalizeUpdateSettings(candidate.updates),
     startup: normalizeStartupSettings(candidate.startup),
+    quickAnalysisDem: normalizeQuickAnalysisDemSettings(candidate.quickAnalysisDem),
   };
 }
 

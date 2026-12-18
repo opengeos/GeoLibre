@@ -797,6 +797,12 @@ export interface GeoLibrePluginCredentials {
 }
 
 export interface GeoLibreAppAPI {
+  /**
+   * The semantic version of the GeoLibre plugin API provided by this host
+   * (for example `"1.0.0"`), independent of the GeoLibre application version.
+   * Typed optional for compatibility with older hosts.
+   */
+  getPluginApiVersion?: () => string;
   /** Replace this plugin's declared URL parameters, removing omitted names.
    * Other plugins' parameters and host parameters are preserved. Web only;
    * inactive or stale plugin instances cannot write. Older hosts may omit it.
@@ -2270,6 +2276,13 @@ export interface GeoLibrePlugin {
   id: string;
   name: string;
   version: string;
+  /**
+   * Plugin API version or SemVer range this plugin supports (for example
+   * `"^1.0.0"` or `">=1.0.0 <2.0.0"`), checked separately from the GeoLibre
+   * application version before activation. Omit for backwards compatibility
+   * with legacy plugins.
+   */
+  pluginApiVersion?: string;
   activeByDefault?: boolean;
   /**
    * Renderers this plugin supports. Defaults to `["maplibre"]`.
@@ -2390,6 +2403,13 @@ export interface GeoLibreExternalPluginManifest {
   name: string;
   version: string;
   entry: string;
+  /**
+   * Plugin API version or SemVer range this plugin supports (for example
+   * `"^1.0.0"` or `">=1.0.0 <2.0.0"`), separate from the registry's
+   * `minGeoLibreVersion` application version check. Validated when loading the
+   * manifest and checked against the host plugin API version before activation.
+   */
+  pluginApiVersion?: string;
   description?: string;
   style?: string;
   /**

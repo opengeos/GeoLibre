@@ -490,6 +490,7 @@ pub fn run() {
             s3_media_protocol::s3_signed_xml_request,
             s3_media_protocol::s3_set_ambient_custom_endpoint_allowed,
             s3_media_protocol::s3_list_ambient_custom_endpoints,
+            plugins_io::read_external_plugin_archive_manifest,
             plugins_io::install_external_plugin_archive,
             plugins_io::list_installed_plugin_archives,
             plugins_io::uninstall_external_plugin_archive,

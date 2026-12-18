@@ -39,6 +39,7 @@ import {
   LayoutPanelTop,
   Locate,
   MapPinned,
+  Mountain,
   PackageCheck,
   Palette,
   Puzzle,
@@ -116,7 +117,14 @@ import { LayoutSection } from "./settings/LayoutSection";
 import { GeoEditorSection } from "./settings/GeoEditorSection";
 import { MapSection } from "./settings/MapSection";
 import { StartupSection } from "./settings/StartupSection";
+import { TerrainAnalysisSection } from "./settings/TerrainAnalysisSection";
 import { UpdatesSection } from "./settings/UpdatesSection";
+import {
+  getSessionDemCogFile,
+  normalizeQuickAnalysisDemSettings,
+  setSessionDemCogFile,
+  validateQuickAnalysisDemSettings,
+} from "../../lib/quick-analysis-dem-settings";
 import {
   clonePreferences,
   cloneDesktopSettings,
@@ -280,6 +288,8 @@ export function SettingsDialog({
     ...preferences.geocoding.apiKeys,
   });
   const [error, setError] = useState<string | null>(null);
+  const [stagedDemCogFile, setStagedDemCogFile] = useState<File | null | undefined>(undefined);
+  const initialQuickAnalysisDemRef = useRef(desktopSettings.quickAnalysisDem);
   // Live map projection, captured when the dialog opens. The Globe projection
   // lets the map drift slightly past restricted bounds, so we warn users to
   // switch to Mercator before capturing the current view (see #505).
@@ -345,13 +355,14 @@ export function SettingsDialog({
     syncedUiProfilePolicyRevisionRef.current = getUiProfilePolicyRevision();
     syncedDeploymentPolicyRevisionRef.current = getDeploymentPolicyRevision();
     setDraftPreferences(clonePreferences(storePreferences));
-    setDraftDesktopSettings(
-      cloneDesktopSettings(useDesktopSettingsStore.getState().desktopSettings, storePreferences),
-    );
+    const currentDesktopSettings = useDesktopSettingsStore.getState().desktopSettings;
+    initialQuickAnalysisDemRef.current = currentDesktopSettings.quickAnalysisDem;
+    setDraftDesktopSettings(cloneDesktopSettings(currentDesktopSettings, storePreferences));
     // Show the profile list by default (do not auto-select a profile for editing).
     setEditingProfileId(null);
     setIsCreatingProfile(false);
     setRevealedValueIds(new Set());
+    setStagedDemCogFile(undefined);
     setError(null);
     setLiveProjection(mapControllerRef.current?.readProjection() ?? null);
   }, [open, mapControllerRef]);
@@ -533,6 +544,30 @@ export function SettingsDialog({
       );
       setSection("environment");
       return;
+    }
+
+    const effectiveSessionCogFile =
+      stagedDemCogFile !== undefined ? stagedDemCogFile : getSessionDemCogFile();
+    const demDraftChanged =
+      stagedDemCogFile !== undefined ||
+      JSON.stringify(draftDesktopSettings.quickAnalysisDem) !==
+        JSON.stringify(initialQuickAnalysisDemRef.current);
+    // Validate DEM settings only when edited or when saving from Terrain / Analysis,
+    // so an expired browser-session local COG never blocks unrelated Settings saves
+    // or jumps into a section hidden by the active UI profile.
+    if (
+      isSectionVisible("terrainAnalysis") &&
+      (demDraftChanged || effectiveSection === "terrainAnalysis")
+    ) {
+      const demValidationError = validateQuickAnalysisDemSettings(
+        draftDesktopSettings.quickAnalysisDem,
+        { hasSessionCogFile: Boolean(effectiveSessionCogFile) },
+      );
+      if (demValidationError) {
+        setError(t(`settings.terrainAnalysis.errors.${demValidationError}`));
+        setSection("terrainAnalysis");
+        return;
+      }
     }
 
     if (isTauri()) {
@@ -762,7 +797,22 @@ export function SettingsDialog({
         if (!stored) showStorageWarning();
       }, showStorageWarning);
     }
-    setPreferences(preferencesToCommit);
+    // Preserve live 3D terrain preferences managed by TerrainSettingsDialog /
+    // the map terrain control so opening Terrain settings from Settings ->
+    // Terrain / Analysis and then saving Settings never overwrites them with
+    // the stale snapshot taken when Settings opened.
+    const liveMapPreferences = useAppStore.getState().preferences.map;
+    setPreferences({
+      ...preferencesToCommit,
+      map: {
+        ...preferencesToCommit.map,
+        terrainEnabled: liveMapPreferences.terrainEnabled,
+        terrainExaggeration: liveMapPreferences.terrainExaggeration,
+        terrainSource: liveMapPreferences.terrainSource,
+        terrainFillOutside: liveMapPreferences.terrainFillOutside,
+        terrainIonAssetId: liveMapPreferences.terrainIonAssetId,
+      },
+    });
     commitLocatorPortalApprovals(normalized.geocoding.locators ?? []);
     // When a level preset is still active, recompute its hidden lists from the
     // current plugin registry at save time. The draft was snapshotted when the
@@ -805,7 +855,11 @@ export function SettingsDialog({
       uiProfile: committedUiProfile,
       updates: draftDesktopSettings.updates,
       startup: draftDesktopSettings.startup,
+      quickAnalysisDem: normalizeQuickAnalysisDemSettings(draftDesktopSettings.quickAnalysisDem),
     });
+    if (stagedDemCogFile !== undefined) {
+      setSessionDemCogFile(stagedDemCogFile);
+    }
     // On Android the project behind the preference just saved is reachable only
     // until this process ends, so keep a copy the next launch can open
     // (GeoLibre#1948). A no-op on every other platform.
@@ -830,6 +884,8 @@ export function SettingsDialog({
     setError,
     revealedValueIds,
     toggleValueVisibility,
+    stagedDemCogFile,
+    setStagedDemCogFile,
   };
 
   const renderSectionButton = (item: (typeof SECTION_ITEMS)[number]) => {
@@ -908,6 +964,17 @@ export function SettingsDialog({
               >
                 <MapPinned className="me-2 h-3.5 w-3.5" />
                 {t("settings.menu.mapPreferences")}
+              </DropdownMenuItem>
+            )}
+            {showSettingsItem("settings.mapPreferences") && (
+              <DropdownMenuItem
+                onSelect={() => {
+                  setSection("terrainAnalysis");
+                  setOpen(true);
+                }}
+              >
+                <Mountain className="me-2 h-3.5 w-3.5" />
+                {t("settings.menu.terrainAnalysis")}
               </DropdownMenuItem>
             )}
             {showSettingsItem("settings.mapPreferences") && (
@@ -1245,6 +1312,9 @@ export function SettingsDialog({
                 ) : null}
                 {effectiveSection === "map" ? (
                   <MapSection mapControllerRef={mapControllerRef} liveProjection={liveProjection} />
+                ) : null}
+                {effectiveSection === "terrainAnalysis" ? (
+                  <TerrainAnalysisSection mapControllerRef={mapControllerRef} />
                 ) : null}
                 {effectiveSection === "geoEditor" ? <GeoEditorSection /> : null}
                 {effectiveSection === "layout" ? <LayoutSection /> : null}

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { Feature, FeatureCollection } from "geojson";
-import type { GeoLibreLayer } from "@geolibre/core";
+import type { Feature, FeatureCollection, Geometry } from "geojson";
+import { featureCollectionToGeoArrow, type GeoLibreLayer } from "@geolibre/core";
 import {
   holdsOwnedSelection,
   isSearchableLayer,
@@ -23,10 +23,13 @@ function point(properties: Record<string, unknown>, id?: string | number): Featu
 function layer(
   id: string,
   name: string,
-  features: Feature[],
+  features: Feature<Geometry | null>[],
   overrides: Partial<GeoLibreLayer> = {},
 ): GeoLibreLayer {
-  const geojson: FeatureCollection = { type: "FeatureCollection", features };
+  const geojson: FeatureCollection = {
+    type: "FeatureCollection",
+    features: features as Feature[],
+  };
   return {
     id,
     name,
@@ -376,5 +379,247 @@ describe("searchLayerFeatures — caps", () => {
       ["big", "small"],
     );
     assert.equal(groups[1].truncated, false);
+  });
+});
+
+describe("searchLayerFeatures: spatial extent filter", () => {
+  const placed = layer("places", "Placed Sites", [
+    {
+      type: "Feature",
+      id: "knox",
+      properties: { name: "Station Knoxville" },
+      geometry: { type: "Point", coordinates: [-83.92, 35.96] },
+    },
+    {
+      type: "Feature",
+      id: "nyc",
+      properties: { name: "Station New York" },
+      geometry: { type: "Point", coordinates: [-74.01, 40.71] },
+    },
+    {
+      type: "Feature",
+      id: "region",
+      properties: { name: "Station Regional Polygon" },
+      geometry: {
+        type: "Polygon",
+        coordinates: [
+          [
+            [-86, 35],
+            [-83.8, 35],
+            [-83.8, 36.1],
+            [-86, 36.1],
+            [-86, 35],
+          ],
+        ],
+      },
+    },
+    {
+      type: "Feature",
+      id: "null-geom",
+      properties: { name: "Station Unlocated" },
+      geometry: null,
+    },
+  ]);
+
+  it("limits matches to features intersecting bounds and excludes null-geometry rows", () => {
+    const knoxville = [-84.5, 35.8, -83.5, 36.2];
+    const [group] = searchLayerFeatures([placed], "station", { bounds: knoxville });
+    assert.ok(group);
+    assert.deepEqual(group.matches.map((m) => m.featureId).sort(), ["knox", "region"]);
+
+    // Without bounds, every matching feature (including null-geometry) is returned.
+    const [unfiltered] = searchLayerFeatures([placed], "station");
+    assert.equal(unfiltered.matches.length, 4);
+  });
+
+  it("supports antimeridian-crossing extents in unwrapped and RFC 7946 forms", () => {
+    const pacific = layer("pacific", "Pacific", [
+      {
+        type: "Feature",
+        id: "suva",
+        properties: { name: "Harbor Suva" },
+        geometry: { type: "Point", coordinates: [178.44, -18.14] },
+      },
+      {
+        type: "Feature",
+        id: "apia",
+        properties: { name: "Harbor Apia" },
+        geometry: { type: "Point", coordinates: [-171.76, -13.83] },
+      },
+      {
+        type: "Feature",
+        id: "london",
+        properties: { name: "Harbor London" },
+        geometry: { type: "Point", coordinates: [-0.12, 51.5] },
+      },
+    ]);
+
+    const [unwrapped] = searchLayerFeatures([pacific], "harbor", { bounds: [170, -25, 195, -10] });
+    assert.deepEqual(unwrapped.matches.map((m) => m.featureId).sort(), ["apia", "suva"]);
+
+    const [rfc] = searchLayerFeatures([pacific], "harbor", { bounds: [170, -25, -165, -10] });
+    assert.deepEqual(rfc.matches.map((m) => m.featureId).sort(), ["apia", "suva"]);
+  });
+
+  it("spatially filters GeoArrow-backed layers", () => {
+    const fc: FeatureCollection = {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          id: "in",
+          properties: { name: "Gauge Alpha" },
+          geometry: { type: "Point", coordinates: [-83.92, 35.96] },
+        },
+        {
+          type: "Feature",
+          id: "out",
+          properties: { name: "Gauge Beta" },
+          geometry: { type: "Point", coordinates: [-74.01, 40.71] },
+        },
+      ],
+    };
+    const batch = featureCollectionToGeoArrow(fc)!;
+    const arrowLayer: GeoLibreLayer = {
+      id: "arrow",
+      name: "Arrow Gauges",
+      type: "geojson",
+      source: {},
+      visible: true,
+      opacity: 1,
+      style: {},
+      metadata: {},
+      geoarrow: batch,
+    } as GeoLibreLayer;
+
+    const [group] = searchLayerFeatures([arrowLayer], "gauge", {
+      bounds: [-84.5, 35.8, -83.5, 36.2],
+    });
+    assert.ok(group);
+    assert.deepEqual(
+      group.matches.map((m) => m.value),
+      ["Gauge Alpha"],
+    );
+  });
+
+  it("tests actual geometry intersection rather than bounding box alone", () => {
+    const sparse = layer("sparse", "Sparse Geometries", [
+      {
+        type: "Feature",
+        id: "mp-straddle",
+        properties: { name: "Marker Straddle" },
+        geometry: {
+          type: "MultiPoint",
+          coordinates: [
+            [-2, -2],
+            [2, 2],
+          ],
+        },
+      },
+      {
+        type: "Feature",
+        id: "mp-inside",
+        properties: { name: "Marker Inside" },
+        geometry: {
+          type: "MultiPoint",
+          coordinates: [
+            [-2, -2],
+            [0, 0],
+          ],
+        },
+      },
+      {
+        type: "Feature",
+        id: "line-cross",
+        properties: { name: "Marker Crossing Line" },
+        geometry: {
+          type: "LineString",
+          coordinates: [
+            [-2, -2],
+            [2, 2],
+          ],
+        },
+      },
+      {
+        type: "Feature",
+        id: "line-miss",
+        properties: { name: "Marker Missing Line" },
+        geometry: {
+          type: "LineString",
+          coordinates: [
+            [-2, 1],
+            [2, 2],
+          ],
+        },
+      },
+      {
+        type: "Feature",
+        id: "donut-hole",
+        properties: { name: "Marker Donut Hole" },
+        geometry: {
+          type: "Polygon",
+          coordinates: [
+            [
+              [-5, -5],
+              [5, -5],
+              [5, 5],
+              [-5, 5],
+              [-5, -5],
+            ],
+            [
+              [-1, -1],
+              [1, -1],
+              [1, 1],
+              [-1, 1],
+              [-1, -1],
+            ],
+          ],
+        },
+      },
+    ]);
+
+    const [group] = searchLayerFeatures([sparse], "marker", {
+      bounds: [-0.1, -0.1, 0.1, 0.1],
+    });
+    assert.ok(group);
+    assert.deepEqual(group.matches.map((m) => m.featureId).sort(), ["line-cross", "mp-inside"]);
+  });
+
+  it("skips malformed inline geometries with non-array coordinates without throwing", () => {
+    const malformed = layer("bad", "Malformed", [
+      {
+        type: "Feature",
+        id: "bad-mp",
+        properties: { name: "Beacon Bad MultiPoint" },
+        geometry: { type: "MultiPoint", coordinates: 5 } as unknown as Geometry,
+      },
+      {
+        type: "Feature",
+        id: "bad-poly",
+        properties: { name: "Beacon Bad Polygon" },
+        geometry: { type: "Polygon", coordinates: [5] } as unknown as Geometry,
+      },
+      {
+        type: "Feature",
+        id: "bad-gc",
+        properties: { name: "Beacon Bad Collection" },
+        geometry: { type: "GeometryCollection", geometries: "bad" } as unknown as Geometry,
+      },
+      {
+        type: "Feature",
+        id: "good-pt",
+        properties: { name: "Beacon Good" },
+        geometry: { type: "Point", coordinates: [-83.92, 35.96] },
+      },
+    ]);
+
+    const [group] = searchLayerFeatures([malformed], "beacon", {
+      bounds: [-84.5, 35.8, -83.5, 36.2],
+    });
+    assert.ok(group);
+    assert.deepEqual(
+      group.matches.map((m) => m.featureId),
+      ["good-pt"],
+    );
   });
 });

@@ -1,4 +1,5 @@
 import {
+  deleteVectorDataset,
   hasSimpleStyleProperties,
   initialLayerStyle,
   pinVectorDataset,
@@ -21,10 +22,12 @@ import { groupKmlLayersBySourceFile } from "../../lib/kml-file-group";
 import { buildKmlModelLayer } from "../../lib/kml-model-layer";
 import { computeSmartAutoCartography } from "../../lib/smart-auto-cartography";
 import { useSmartDropCardStore } from "../../lib/smart-drop-card-store";
+import { unregisterLoadedKmlSuperOverlays } from "../../lib/file-io/loaded-layer";
 import {
   isLoadedImageOverlay,
   isLoadedKmlSuperOverlay,
   isLoadedModel,
+  isLoadedVectorLayer,
   isRasterFileName,
   loadDroppedRasterPaths,
   loadDroppedVectorFiles,
@@ -451,61 +454,116 @@ export function useLayerImport({
   );
 
   const addDroppedRasters = useCallback(
-    async (rasters: DroppedRaster[]): Promise<number> => {
+    async (rasters: DroppedRaster[], options?: { signal?: AbortSignal }): Promise<number> => {
       if (!rasters.length) return 0;
       const appAPI = createAppAPI(mapControllerRef);
+      let addedCount = 0;
       for (const raster of rasters) {
+        if (options?.signal?.aborted) break;
         try {
           // `path` is present only for a desktop pick/drop; it is what lets a saved
           // project reload the raster instead of dropping it (issue #1463).
           await addRasterToMap(appAPI, raster.source, {
             name: raster.name,
             ...(raster.path ? { localPath: raster.path } : {}),
+            ...(options?.signal ? { signal: options.signal } : {}),
           });
+          addedCount += 1;
         } catch (error) {
           // A striped GeoTIFF is handed to the convert-to-COG offer, which owns
           // its layer from here. It is not a failed drop, and must not abort the
           // files dropped with it (a KMZ dropped beside one was skipped).
           if (!isRecoverableNonTiledRasterError(error)) throw error;
+          addedCount += 1;
         }
       }
-      return rasters.length;
+      return addedCount;
     },
     [mapControllerRef],
   );
 
-  // Add a single local file (clicked in the Browser panel's Files tree) as a
-  // layer, reusing the same loaders + store dispatch as the drag-and-drop path.
-  // Resolves to an inline error message, or null on success. Vector/raster only
-  // (the Files tree filters to those); MBTiles go through the Add Data dialog.
+  // Add a single local file (from the Browser panel's Files tree or Quick Data)
+  // as a layer, reusing the same loaders + store dispatch as drag-and-drop.
+  // Resolves to an inline error message, or null on success. Vector/raster only;
+  // MBTiles go through the Add Data dialog. Bound to the originating
+  // projectGeneration so switching projects while a file loads discards stale
+  // vector/raster results and cleans up temporary resources.
   const addFilePath = useCallback(
-    async (path: string): Promise<string | null> => {
+    async (path: string, options?: { layerName?: string }): Promise<string | null> => {
+      const customName = options?.layerName?.trim() || undefined;
+      const requestProjectGen = useAppStore.getState().projectGeneration;
+      const isProjectStale = () => useAppStore.getState().projectGeneration !== requestProjectGen;
       try {
         if (isRasterFileName(path)) {
-          const count = await addDroppedRasters(await loadDroppedRasterPaths([path]));
-          return count > 0 ? null : t("browser.addFileFailed");
+          const abortController = new AbortController();
+          const unsubscribe = useAppStore.subscribe((state) => {
+            if (state.projectGeneration !== requestProjectGen && !abortController.signal.aborted) {
+              abortController.abort(new DOMException("Project changed", "AbortError"));
+            }
+          });
+          try {
+            const rasters = await loadDroppedRasterPaths([path]);
+            if (isProjectStale() || abortController.signal.aborted) return null;
+            const namedRasters = customName
+              ? rasters.map((raster) => ({ ...raster, name: customName }))
+              : rasters;
+            const count = await addDroppedRasters(namedRasters, {
+              signal: abortController.signal,
+            });
+            if (isProjectStale() || abortController.signal.aborted) return null;
+            return count > 0 ? null : t("browser.addFileFailed");
+          } catch (error) {
+            if (abortController.signal.aborted || isProjectStale()) return null;
+            throw error;
+          } finally {
+            unsubscribe();
+          }
         }
         let cancelled = false;
         const importedLayers = await loadDroppedVectorPaths([path], {
           // Same large-dataset confirmation the drag-and-drop / Open Vector File
           // paths use, so clicking a big file in the tree can't silently hang.
           onLargeDataset: (dataset) => {
+            if (isProjectStale()) {
+              cancelled = true;
+              return false;
+            }
             const accepted = confirmLargeVectorDataset(dataset);
             cancelled = !accepted;
             return accepted;
           },
         });
-        // A declined large-file prompt is a cancellation, not a failure — but
+        if (isProjectStale()) {
+          unregisterLoadedKmlSuperOverlays(importedLayers, useAppStore.getState().layers);
+          for (const layer of importedLayers) {
+            if ("datasetId" in layer && layer.datasetId) {
+              deleteVectorDataset(layer.datasetId);
+            }
+          }
+          return null;
+        }
+        // A declined large-file prompt is a cancellation, not a failure;
         // loadDroppedVectorPaths can still return valid layers (e.g. KML ground
         // overlays / models) alongside a declined placemark-vector load, so only
-        // treat an *empty* result as a cancel/no-op; otherwise add what loaded.
+        // treat an empty result as a cancel/no-op; otherwise add what loaded.
         if (!importedLayers.length) {
           return cancelled ? null : t("browser.addFileFailed");
         }
-        addImportedVectorLayers(importedLayers);
+        const namedLayers =
+          customName && importedLayers.length === 1 && isLoadedVectorLayer(importedLayers[0])
+            ? [{ ...importedLayers[0], name: customName }]
+            : importedLayers;
+        addImportedVectorLayers(namedLayers);
         return null;
       } catch (error) {
-        return error instanceof Error ? error.message : t("browser.addFileFailed");
+        if (isProjectStale()) return null;
+        const message =
+          error instanceof Error
+            ? error.message.trim()
+            : typeof error === "string"
+              ? error.trim()
+              : "";
+        return message || t("browser.addFileFailed");
       }
     },
     [addDroppedRasters, addImportedVectorLayers, t],
