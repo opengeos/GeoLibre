@@ -55,15 +55,43 @@ export interface FeatureConflict {
   currentFeature: Record<string, unknown> | null;
 }
 
+/** Maximum absolute epoch-ms value supported by ECMAScript `Date` (±8.64e15 ms). */
+export const MAX_VALID_TIMESTAMP_MS = 8_640_000_000_000_000;
+
+/** True when `timestamp` is a finite epoch-ms number representable as a valid JS `Date`. */
+export function isValidRevisionTimestamp(timestamp: unknown): timestamp is number {
+  return (
+    typeof timestamp === "number" &&
+    Number.isFinite(timestamp) &&
+    Math.abs(timestamp) <= MAX_VALID_TIMESTAMP_MS
+  );
+}
+
 /** Explicit user resolution choice for a feature conflict. */
 export type FeatureConflictResolution =
-  | { mode: "choose"; versionId: string }
-  | { mode: "keep-both"; primaryVersionId: string; duplicateVersionId: string };
+  | {
+      mode: "choose";
+      versionId: string;
+      /**
+       * Optional frontier of head version IDs the participant saw when choosing.
+       * When provided, resolution returns `{ resolved: false, reason: "stale" }`
+       * if concurrent heads changed in the meantime, preventing unseen edits
+       * from being silently discarded.
+       */
+      observedVersionIds?: string[];
+    }
+  | {
+      mode: "keep-both";
+      primaryVersionId: string;
+      duplicateVersionId: string;
+      /** Optional observed head frontier guard (same as `mode: "choose"`). */
+      observedVersionIds?: string[];
+    };
 
 /** Result of applying an explicit conflict resolution. */
 export interface FeatureConflictResolutionResult {
   resolved: boolean;
-  reason?: "not-found" | "already-resolved" | "invalid-choice";
+  reason?: "not-found" | "already-resolved" | "invalid-choice" | "stale";
 }
 
 /**
@@ -118,7 +146,7 @@ export function isFeatureRevision(value: unknown): value is FeatureRevision {
   ) {
     return false;
   }
-  if (typeof value.timestamp !== "number" || !Number.isFinite(value.timestamp)) return false;
+  if (!isValidRevisionTimestamp(value.timestamp)) return false;
   if (value.isResolution !== undefined && typeof value.isResolution !== "boolean") return false;
   return true;
 }

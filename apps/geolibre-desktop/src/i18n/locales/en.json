@@ -2680,7 +2680,9 @@
     "conflictsChooseDelete": "Delete feature",
     "conflictsKeepBoth": "Keep both as separate features",
     "conflictsReadOnlyHint": "Only participants with edit permission on this layer can resolve this conflict.",
-    "conflictsAlreadyResolved": "This conflict was already resolved by another participant."
+    "conflictsAlreadyResolved": "This conflict was already resolved by another participant.",
+    "conflictsUpdatedRetry": "Another edit arrived for this feature. Review the updated versions and choose again.",
+    "unknownParticipant": "Collaborator"
   },
   "share": {
     "title": "Share project",

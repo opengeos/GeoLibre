@@ -59,7 +59,32 @@ export const ROOT_LAYER_ORDER = "layerOrder";
 const FC_META = "meta";
 const FC_FEATURES = "features";
 const FC_ORDER = "order";
-const FC_REVISIONS = "revisions";
+/**
+ * Prefix for revision entries stored directly on a FeatureCollection's `geojson`
+ * `Y.Map`. Storing each revision as an independent key on the pre-existing
+ * `geojson` map avoids any concurrent child-map creation race on legacy
+ * collections while keeping revisions inside `project.layers` for locked-layer
+ * enforcement (#4184).
+ */
+const FC_REV_PREFIX = "rev:";
+
+function revEntryKey(versionId: string): string {
+  return `${FC_REV_PREFIX}${versionId}`;
+}
+
+function hasOwnKey(target: object, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(target, key);
+}
+
+function createNullProtoRecord<T>(source?: Record<string, T>): Record<string, T> {
+  const out = Object.create(null) as Record<string, T>;
+  if (source) {
+    for (const key of Object.keys(source)) {
+      if (hasOwnKey(source, key)) out[key] = source[key];
+    }
+  }
+  return out;
+}
 
 type JsonObject = Record<string, unknown>;
 
@@ -310,33 +335,28 @@ interface FeatureCollectionParts {
   meta: Y.Map<unknown>;
   features: Y.Map<unknown>;
   order: Y.Array<string>;
-  revisions: Y.Map<unknown> | null;
 }
 
 function featureCollectionParts(map: Y.Map<unknown>): FeatureCollectionParts {
-  const rev = map.get(FC_REVISIONS);
   return {
     meta: map.get(FC_META) as Y.Map<unknown>,
     features: map.get(FC_FEATURES) as Y.Map<unknown>,
     order: map.get(FC_ORDER) as Y.Array<string>,
-    revisions: rev instanceof Y.Map ? rev : null,
   };
 }
 
-function ensureRevisionsMap(map: Y.Map<unknown>): Y.Map<unknown> {
-  const existing = map.get(FC_REVISIONS);
-  if (existing instanceof Y.Map) return existing;
-  const fresh = new Y.Map<unknown>();
-  map.set(FC_REVISIONS, fresh);
-  return fresh;
+function setRevisionEntry(geojson: Y.Map<unknown>, rev: FeatureRevision): void {
+  geojson.set(revEntryKey(rev.versionId), rev);
 }
 
-function readRevisionsByFeatureKey(
-  revisions: Y.Map<unknown> | null,
-): Map<string, FeatureRevision[]> {
+function deleteRevisionEntry(geojson: Y.Map<unknown>, versionId: string): void {
+  geojson.delete(revEntryKey(versionId));
+}
+
+function readRevisionsByFeatureKey(geojson: Y.Map<unknown>): Map<string, FeatureRevision[]> {
   const grouped = new Map<string, FeatureRevision[]>();
-  if (!revisions || revisions.size === 0) return grouped;
-  revisions.forEach((raw) => {
+  geojson.forEach((raw, key) => {
+    if (!key.startsWith(FC_REV_PREFIX)) return;
     const clean = safeJson(raw);
     if (!isFeatureRevision(clean)) return;
     const list = grouped.get(clean.featureKey);
@@ -346,17 +366,18 @@ function readRevisionsByFeatureKey(
   return grouped;
 }
 
-function captureObservedLayer(map: Y.Map<unknown>): ObservedLayerFeatures {
-  const { features, order, revisions } = featureCollectionParts(map);
+function captureObservedLayer(
+  map: Y.Map<unknown>,
+  precomputedRevisions?: Map<string, FeatureRevision[]>,
+): ObservedLayerFeatures {
+  const { features, order } = featureCollectionParts(map);
   const featureKeys = liveKeys(order, features);
-  const featureVersions: Record<string, string[]> = {};
-  if (revisions && revisions.size > 0) {
-    const grouped = readRevisionsByFeatureKey(revisions);
-    for (const [key, list] of grouped) {
-      const heads = extractFeatureHeads(list);
-      if (heads.length > 0) {
-        featureVersions[key] = normalizeVersionFrontier(heads.map((h) => h.versionId));
-      }
+  const featureVersions = createNullProtoRecord<string[]>();
+  const grouped = precomputedRevisions ?? readRevisionsByFeatureKey(map);
+  for (const [key, list] of grouped) {
+    const heads = extractFeatureHeads(list);
+    if (heads.length > 0) {
+      featureVersions[key] = normalizeVersionFrontier(heads.map((h) => h.versionId));
     }
   }
   return { featureKeys, featureVersions };
@@ -447,7 +468,6 @@ function writeFeatureCollection(
     fresh.set(FC_META, new Y.Map<unknown>());
     fresh.set(FC_FEATURES, new Y.Map<unknown>());
     fresh.set(FC_ORDER, new Y.Array<string>());
-    fresh.set(FC_REVISIONS, new Y.Map<unknown>());
   }
   // A peer may have removed or replaced `meta`; recreate it rather than fail.
   if (!((map as Y.Map<unknown>).get(FC_META) instanceof Y.Map)) {
@@ -774,13 +794,10 @@ function patchFeatureCollection(
   const resolveBaseKey = (baseIndex: number): string | undefined =>
     observedKeys ? observedKeys[baseIndex] : keyOf(baseFeatures[baseIndex]);
 
-  const revisionsMap = author ? ensureRevisionsMap(map) : null;
-  const revisionsByKey = revisionsMap
-    ? readRevisionsByFeatureKey(revisionsMap)
+  const revisionsByKey = author
+    ? readRevisionsByFeatureKey(map)
     : new Map<string, FeatureRevision[]>();
-  const nextFeatureVersions: Record<string, string[]> = observedLayer
-    ? { ...observedLayer.featureVersions }
-    : {};
+  const nextFeatureVersions = createNullProtoRecord<string[]>(observedLayer?.featureVersions);
   let conflictsDetected = 0;
 
   /**
@@ -798,21 +815,28 @@ function patchFeatureCollection(
     orderIndex: number,
   ): "apply" | "conflict" | "noop" => {
     const normalizedNext = nextFeature === null ? null : (cloneJson(nextFeature) as JsonObject);
-    if (!author || !revisionsMap || !options) {
+    if (!author || !options) {
       return features.has(key) ? "apply" : "noop";
     }
     const rawRevs = revisionsByKey.get(key) ?? [];
     const currentHeads = extractFeatureHeads(rawRevs);
     const currentHeadIds = currentHeads.map((h) => h.versionId);
-    const observedIds = observedLayer?.featureVersions[key] ?? [];
+    const observedIds =
+      observedLayer && hasOwnKey(observedLayer.featureVersions, key)
+        ? observedLayer.featureVersions[key]
+        : [];
     const hasExistingConflict = hasDistinctFeatureVersions(currentHeads, deepEqual);
     const versionsMatch = sameVersionFrontier(currentHeadIds, observedIds);
     const docHasKey = features.has(key);
     const docFeature = docHasKey ? safeJson(features.get(key)) : null;
-    const docChangedWithoutRev = currentHeads.length === 0 && !deepEqual(docFeature, baseFeature);
+    // Detect unversioned peer edits both before the first tracked revision AND
+    // after a tracked revision head already exists.
+    const expectedDocFeature = currentHeads.length === 1 ? currentHeads[0].feature : baseFeature;
+    const docChangedWithoutRev =
+      !hasExistingConflict && versionsMatch && !deepEqual(docFeature, expectedDocFeature);
 
     if (!hasExistingConflict && versionsMatch && !docChangedWithoutRev) {
-      for (const oldId of currentHeadIds) revisionsMap.delete(oldId);
+      for (const oldId of currentHeadIds) deleteRevisionEntry(map, oldId);
       const rev: FeatureRevision = {
         versionId: options.newVersionId(),
         featureKey: key,
@@ -823,7 +847,7 @@ function patchFeatureCollection(
         author: { ...author },
         timestamp: options.now,
       };
-      revisionsMap.set(rev.versionId, rev);
+      setRevisionEntry(map, rev);
       revisionsByKey.set(key, [rev]);
       if (normalizedNext === null) delete nextFeatureVersions[key];
       else nextFeatureVersions[key] = [rev.versionId];
@@ -832,6 +856,7 @@ function patchFeatureCollection(
 
     // Convergent concurrent edit/delete: peer already reached the exact same result.
     if (
+      !docChangedWithoutRev &&
       currentHeads.length > 0 &&
       currentHeads.every((head) => deepEqual(head.feature, normalizedNext))
     ) {
@@ -841,29 +866,36 @@ function patchFeatureCollection(
       return "noop";
     }
 
-    const updatedHeads = [...currentHeads];
+    let updatedHeads = [...currentHeads];
+    let priorSupersededIds: string[] = [];
     if (docChangedWithoutRev) {
-      // A legacy peer changed or deleted the feature without writing a revision:
-      // capture the current shared value so both pre-resolution versions survive.
+      // A legacy peer changed or deleted the feature without advancing the
+      // revision frontier: replace any stale tracked head with a synthetic peer
+      // revision (empty displayName so UI renders a localized fallback) so both
+      // pre-resolution versions survive.
+      priorSupersededIds = normalizeVersionFrontier(currentHeadIds);
+      for (const oldId of priorSupersededIds) deleteRevisionEntry(map, oldId);
       const peerRev: FeatureRevision = {
         versionId: options.newVersionId(),
         featureKey: key,
-        baseVersion: null,
-        supersedes: [],
+        baseVersion: priorSupersededIds[0] ?? null,
+        supersedes: priorSupersededIds,
         feature: docFeature === null ? null : (cloneJson(docFeature) as JsonObject),
         orderIndex,
-        author: { clientId: "peer", displayName: "Collaborator", color: "#888888" },
+        author: { clientId: "peer", displayName: "", color: "#888888" },
         timestamp: Math.max(0, options.now - 1),
       };
-      revisionsMap.set(peerRev.versionId, peerRev);
-      updatedHeads.push(peerRev);
+      setRevisionEntry(map, peerRev);
+      updatedHeads = [peerRev];
     }
 
     const currentHeadSet = new Set(updatedHeads.map((h) => h.versionId));
-    const ownSupersededIds = hasExistingConflict
-      ? updatedHeads.filter((h) => h.author.clientId === author.clientId).map((h) => h.versionId)
-      : observedIds.filter((id) => !currentHeadSet.has(id));
-    for (const oldId of ownSupersededIds) revisionsMap.delete(oldId);
+    const ownSupersededIds = docChangedWithoutRev
+      ? priorSupersededIds
+      : hasExistingConflict
+        ? updatedHeads.filter((h) => h.author.clientId === author.clientId).map((h) => h.versionId)
+        : observedIds.filter((id) => !currentHeadSet.has(id));
+    for (const oldId of ownSupersededIds) deleteRevisionEntry(map, oldId);
 
     const competingRev: FeatureRevision = {
       versionId: options.newVersionId(),
@@ -875,22 +907,26 @@ function patchFeatureCollection(
       author: { ...author },
       timestamp: options.now,
     };
-    revisionsMap.set(competingRev.versionId, competingRev);
+    setRevisionEntry(map, competingRev);
     const remainingHeads = updatedHeads.filter((h) => !ownSupersededIds.includes(h.versionId));
     remainingHeads.push(competingRev);
     revisionsByKey.set(key, remainingHeads);
+
+    // If updating this author's candidate made all competing heads converge to
+    // the exact same value, apply that agreed value to the shared feature in
+    // the same transaction so the map never stays stuck on an outdated value.
+    if (!hasDistinctFeatureVersions(remainingHeads, deepEqual)) {
+      if (normalizedNext === null) delete nextFeatureVersions[key];
+      else {
+        nextFeatureVersions[key] = normalizeVersionFrontier(remainingHeads.map((h) => h.versionId));
+      }
+      return "apply";
+    }
+
     conflictsDetected += 1;
     return "conflict";
   };
 
-  /** The key of the nearest base feature at or before `index` still in the document. */
-  const anchorBefore = (index: number): string | undefined => {
-    for (let i = index; i >= 0; i -= 1) {
-      const key = resolveBaseKey(i);
-      if (key !== undefined && features.has(key)) return key;
-    }
-    return undefined;
-  };
   // Ids of base features a peer deleted: a move of one of them must not bring
   // it back.
   const goneIds = new Set<string>();
@@ -910,8 +946,18 @@ function patchFeatureCollection(
     }
   }
 
-  const removed = new Set<string>();
-  const insertions: { after: string | undefined; keys: string[] }[] = [];
+  interface RawRemoval {
+    oldIdx: number;
+    key: string | undefined;
+    id: string | null;
+  }
+  interface RawInsertionRun {
+    afterBaseIdx: number;
+    newIndexes: number[];
+  }
+  const rawRemovals: RawRemoval[] = [];
+  const rawInsertions: RawInsertionRun[] = [];
+
   for (const { oldStart, oldStop, newStart, newStop, anchor } of segments) {
     if (anchor) {
       const key = resolveBaseKey(anchor[0]);
@@ -941,30 +987,121 @@ function patchFeatureCollection(
       }
     }
     for (let i = oldStart + paired; i < oldStop; i += 1) {
+      rawRemovals.push({
+        oldIdx: i,
+        key: resolveBaseKey(i),
+        id: featureId(baseFeatures[i]),
+      });
+    }
+    if (newStop - newStart > paired) {
+      const newIndexes: number[] = [];
+      for (let i = newStart + paired; i < newStop; i += 1) newIndexes.push(i);
+      rawInsertions.push({ afterBaseIdx: oldStart + paired - 1, newIndexes });
+    }
+  }
+
+  // Recognize reordered features (an unmatched removal paired with an unmatched
+  // insertion of the same GeoJSON id or identical content) BEFORE recording
+  // deletions so a stale reorder preserves the peer's edited feature without
+  // creating a fake deletion conflict or duplicate feature.
+  const movedOldIndexes = new Set<number>();
+  const movedNewToOld = new Map<number, RawRemoval>();
+  if (rawRemovals.length > 0 && rawInsertions.length > 0) {
+    const removalsById = new Map<string, RawRemoval[]>();
+    const removalsByJson = new Map<string, RawRemoval[]>();
+    for (const rem of rawRemovals) {
+      if (rem.id !== null) {
+        const bucket = removalsById.get(rem.id);
+        if (bucket) bucket.push(rem);
+        else removalsById.set(rem.id, [rem]);
+      } else {
+        const json = JSON.stringify(baseFeatures[rem.oldIdx]);
+        const bucket = removalsByJson.get(json);
+        if (bucket) bucket.push(rem);
+        else removalsByJson.set(json, [rem]);
+      }
+    }
+    for (const run of rawInsertions) {
+      for (const newIdx of run.newIndexes) {
+        const id = featureId(nextFeatures[newIdx]);
+        let matched: RawRemoval | undefined;
+        if (id !== null) {
+          const bucket = removalsById.get(id);
+          if (bucket && bucket.length > 0) matched = bucket.shift();
+        } else {
+          const json = JSON.stringify(nextFeatures[newIdx]);
+          const bucket = removalsByJson.get(json);
+          if (bucket && bucket.length > 0) matched = bucket.shift();
+        }
+        if (matched) {
+          movedOldIndexes.add(matched.oldIdx);
+          movedNewToOld.set(newIdx, matched);
+        }
+      }
+    }
+  }
+
+  const removed = new Set<string>();
+  const orderRemoved = new Set<string>();
+  for (const rem of rawRemovals) {
+    if (movedOldIndexes.has(rem.oldIdx)) continue;
+    const { key, oldIdx, id } = rem;
+    if (key === undefined || !features.has(key)) {
+      if (id) goneIds.add(id);
+      if (key !== undefined) {
+        recordFeatureWrite(key, null, baseFeatures[oldIdx], oldIdx);
+      }
+      continue;
+    }
+    const outcome = recordFeatureWrite(key, null, baseFeatures[oldIdx], oldIdx);
+    if (outcome === "apply") {
+      removed.add(key);
+      orderRemoved.add(key);
+    }
+  }
+
+  /** The key of the nearest base feature at or before `index` still live in order. */
+  const anchorBefore = (index: number): string | undefined => {
+    for (let i = index; i >= 0; i -= 1) {
       const key = resolveBaseKey(i);
-      if (key === undefined || !features.has(key)) {
-        const id = featureId(baseFeatures[i]);
-        if (id) goneIds.add(id);
-        if (key !== undefined) {
-          recordFeatureWrite(key, null, baseFeatures[i], i);
+      if (key !== undefined && features.has(key) && !orderRemoved.has(key)) return key;
+    }
+    return undefined;
+  };
+
+  const insertions: { after: string | undefined; keys: string[] }[] = [];
+  for (const run of rawInsertions) {
+    const keys: string[] = [];
+    for (const newIdx of run.newIndexes) {
+      const move = movedNewToOld.get(newIdx);
+      if (move) {
+        const { oldIdx, key } = move;
+        if (key !== undefined && features.has(key)) {
+          if (!deepEqual(baseFeatures[oldIdx], nextFeatures[newIdx])) {
+            const outcome = recordFeatureWrite(
+              key,
+              nextFeatures[newIdx],
+              baseFeatures[oldIdx],
+              oldIdx,
+            );
+            if (outcome === "apply") features.set(key, cloneJson(nextFeatures[newIdx]));
+          }
+          orderRemoved.add(key);
+          keys.push(key);
+          if (nextFeatureKeys) nextFeatureKeys[newIdx] = key;
+        } else if (key !== undefined && !deepEqual(baseFeatures[oldIdx], nextFeatures[newIdx])) {
+          recordFeatureWrite(key, nextFeatures[newIdx], baseFeatures[oldIdx], oldIdx);
         }
         continue;
       }
-      const outcome = recordFeatureWrite(key, null, baseFeatures[i], i);
-      if (outcome === "apply") removed.add(key);
+      const id = featureId(nextFeatures[newIdx]);
+      if (id && goneIds.has(id)) continue;
+      const featureKey = newKey();
+      features.set(featureKey, cloneJson(nextFeatures[newIdx]));
+      keys.push(featureKey);
+      if (nextFeatureKeys) nextFeatureKeys[newIdx] = featureKey;
     }
-    if (newStop - newStart > paired) {
-      const keys: string[] = [];
-      for (let i = newStart + paired; i < newStop; i += 1) {
-        const id = featureId(nextFeatures[i]);
-        if (id && goneIds.has(id)) continue;
-        const featureKey = newKey();
-        features.set(featureKey, cloneJson(nextFeatures[i]));
-        keys.push(featureKey);
-        if (nextFeatureKeys) nextFeatureKeys[i] = featureKey;
-      }
-      if (keys.length) insertions.push({ after: anchorBefore(oldStart + paired - 1), keys });
-    }
+    if (keys.length) insertions.push({ after: anchorBefore(run.afterBaseIdx), keys });
   }
   // A moved feature with an id shows up as a removal plus an insertion; if
   // its removal came after the insertion was planned, drop that insertion.
@@ -982,19 +1119,19 @@ function patchFeatureCollection(
       });
     }
   }
-  // Removals in one backward pass over the order (runs merged).
-  if (removed.size) {
+  // Order removals (true deletes + moved keys) in one backward pass (runs merged).
+  if (orderRemoved.size) {
     const keys = order.toArray();
     for (let i = keys.length - 1; i >= 0; i -= 1) {
-      if (!removed.has(keys[i])) continue;
+      if (!orderRemoved.has(keys[i])) continue;
       let start = i;
-      while (start > 0 && removed.has(keys[start - 1])) start -= 1;
+      while (start > 0 && orderRemoved.has(keys[start - 1])) start -= 1;
       order.delete(start, i - start + 1);
       i = start;
     }
     for (const key of removed) features.delete(key);
   }
-  // Insertions after their anchors, last position first so indexes hold.
+  // Insertions (and moved keys at their new positions) after their anchors.
   if (insertions.length) {
     const index = new Map<string, number>();
     order.toArray().forEach((key, i) => index.set(key, i));
@@ -1120,6 +1257,8 @@ export class ProjectDoc {
   private readonly fieldCache = new Map<string, unknown>();
   /** Per layer, the FeatureCollection object known to equal the document's. */
   private readonly geojsonCache = new Map<string, unknown>();
+  /** Per layer, cached revision entries indexed by featureKey; dropped when geojson changes. */
+  private readonly revisionIndexCache = new Map<string, Map<string, FeatureRevision[]>>();
   private readonly onLayers: (
     events: Y.YEvent<Y.AbstractType<unknown>>[],
     t: Y.Transaction,
@@ -1164,6 +1303,7 @@ export class ProjectDoc {
     this.layerCache.clear();
     this.fieldCache.clear();
     this.geojsonCache.clear();
+    this.revisionIndexCache.clear();
   }
 
   /**
@@ -1181,7 +1321,10 @@ export class ProjectDoc {
       } else {
         this.layerCache.delete(key);
         // A style edit leaves the layer's collection as it was.
-        if (geojson) this.geojsonCache.delete(key);
+        if (geojson) {
+          this.geojsonCache.delete(key);
+          this.revisionIndexCache.delete(key);
+        }
       }
       for (const frame of this.writeFrames) {
         if (transaction !== frame.transaction) frame.foreign[root].add(key);
@@ -1341,9 +1484,9 @@ export class ProjectDoc {
     this.assertLive();
     const ignore = options.ignore;
     const now = options.now ?? Date.now();
-    const nextObservedVersions: ObservedFeatureVersions = options.observedVersions
-      ? { ...options.observedVersions }
-      : {};
+    const nextObservedVersions = createNullProtoRecord<ObservedLayerFeatures>(
+      options.observedVersions,
+    );
     let conflictsDetected = 0;
     this.doc.transact(() => {
       const keys = new Set([...Object.keys(base), ...Object.keys(project)]);
@@ -1366,9 +1509,13 @@ export class ProjectDoc {
         const existing = this.layers.get(id);
         if (existing instanceof Y.Map) {
           if (before) {
+            const observedLayer =
+              options.observedVersions && hasOwnKey(options.observedVersions, id)
+                ? options.observedVersions[id]
+                : undefined;
             const patchResult = patchLayer(existing, layer, before, this.newFeatureKey, {
               author: options.author,
-              observedLayer: options.observedVersions?.[id],
+              observedLayer,
               now,
               newVersionId: this.newVersionId,
             });
@@ -1403,18 +1550,29 @@ export class ProjectDoc {
     return { conflictsDetected, nextObservedVersions };
   }
 
+  private getLayerRevisionIndex(
+    layerId: string,
+    geojson: Y.Map<unknown>,
+  ): Map<string, FeatureRevision[]> {
+    const cached = this.revisionIndexCache.get(layerId);
+    if (cached) return cached;
+    const built = readRevisionsByFeatureKey(geojson);
+    this.revisionIndexCache.set(layerId, built);
+    return built;
+  }
+
   /**
    * Capture each GeoJSON layer's current feature keys (aligned to `read()`'s
    * feature array order) and observed revision frontiers (#4184).
    */
   captureObservedFeatureVersions(): ObservedFeatureVersions {
     this.assertLive();
-    const observed: ObservedFeatureVersions = {};
+    const observed = createNullProtoRecord<ObservedLayerFeatures>();
     this.layers.forEach((layerMap, id) => {
       if (!(layerMap instanceof Y.Map)) return;
       const geojson = layerMap.get("geojson");
       if (geojson instanceof Y.Map && isFeatureCollectionMap(geojson)) {
-        observed[id] = captureObservedLayer(geojson);
+        observed[id] = captureObservedLayer(geojson, this.getLayerRevisionIndex(id, geojson));
       }
     });
     return observed;
@@ -1437,11 +1595,11 @@ export class ProjectDoc {
       const layerMap = this.layers.get(layerId) as Y.Map<unknown>;
       const geojson = layerMap.get("geojson");
       if (!(geojson instanceof Y.Map) || !isFeatureCollectionMap(geojson)) continue;
-      const { features, revisions } = featureCollectionParts(geojson);
-      if (!revisions || revisions.size < 2) continue;
+      const grouped = this.getLayerRevisionIndex(layerId, geojson);
+      if (grouped.size === 0) continue;
+      const { features } = featureCollectionParts(geojson);
       const rawName = layerMap.get("name");
       const layerName = typeof rawName === "string" && rawName.trim() ? rawName : layerId;
-      const grouped = readRevisionsByFeatureKey(revisions);
       const featureKeys = Array.from(grouped.keys()).sort();
       for (const featureKey of featureKeys) {
         const heads = extractFeatureHeads(grouped.get(featureKey) ?? []);
@@ -1492,22 +1650,26 @@ export class ProjectDoc {
     if (!(geojson instanceof Y.Map) || !isFeatureCollectionMap(geojson)) {
       return { resolved: false, reason: "not-found" };
     }
-    const { features, order, revisions } = featureCollectionParts(geojson);
-    if (!revisions) {
-      return { resolved: false, reason: "already-resolved" };
-    }
-    const grouped = readRevisionsByFeatureKey(revisions);
+    const { features, order } = featureCollectionParts(geojson);
+    const grouped = this.getLayerRevisionIndex(layerId, geojson);
     const heads = extractFeatureHeads(grouped.get(featureKey) ?? []);
     if (!hasDistinctFeatureVersions(heads, deepEqual)) {
       return { resolved: false, reason: "already-resolved" };
+    }
+    const currentHeadIds = normalizeVersionFrontier(heads.map((h) => h.versionId));
+    if (
+      resolution.observedVersionIds !== undefined &&
+      !sameVersionFrontier(currentHeadIds, resolution.observedVersionIds)
+    ) {
+      return { resolved: false, reason: "stale" };
     }
 
     if (resolution.mode === "choose") {
       const chosen = heads.find((h) => h.versionId === resolution.versionId);
       if (!chosen) return { resolved: false, reason: "already-resolved" };
-      const supersededIds = normalizeVersionFrontier(heads.map((h) => h.versionId));
+      const supersededIds = currentHeadIds;
       this.doc.transact(() => {
-        for (const id of supersededIds) revisions.delete(id);
+        for (const id of supersededIds) deleteRevisionEntry(geojson, id);
         const resolvedRev: FeatureRevision = {
           versionId: this.newVersionId(),
           featureKey,
@@ -1519,7 +1681,7 @@ export class ProjectDoc {
           timestamp: now,
           isResolution: true,
         };
-        revisions.set(resolvedRev.versionId, resolvedRev);
+        setRevisionEntry(geojson, resolvedRev);
         if (chosen.feature === null) {
           features.delete(featureKey);
           const keys = order.toArray();
@@ -1550,13 +1712,15 @@ export class ProjectDoc {
     if (primary.feature === null || duplicate.feature === null) {
       return { resolved: false, reason: "invalid-choice" };
     }
-    const supersededIds = normalizeVersionFrontier(heads.map((h) => h.versionId));
+    // Supersede ONLY the two chosen heads so any third concurrent head stays
+    // preserved in the revision map instead of being silently discarded.
+    const supersededIds = normalizeVersionFrontier([primary.versionId, duplicate.versionId]);
     this.doc.transact(() => {
-      for (const id of supersededIds) revisions.delete(id);
+      for (const id of supersededIds) deleteRevisionEntry(geojson, id);
       const primaryCopy = cloneJson(primary.feature) as JsonObject;
       const duplicateCopy = cloneJson(duplicate.feature) as JsonObject;
       // Avoid duplicate GeoJSON feature IDs on the same layer.
-      if (Object.prototype.hasOwnProperty.call(duplicateCopy, "id")) {
+      if (hasOwnKey(duplicateCopy, "id")) {
         delete duplicateCopy.id;
       }
       features.set(featureKey, primaryCopy);
@@ -1595,8 +1759,8 @@ export class ProjectDoc {
         timestamp: now,
         isResolution: true,
       };
-      revisions.set(primaryRev.versionId, primaryRev);
-      revisions.set(dupRev.versionId, dupRev);
+      setRevisionEntry(geojson, primaryRev);
+      setRevisionEntry(geojson, dupRev);
     }, origin);
     return { resolved: true };
   }

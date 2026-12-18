@@ -30,6 +30,7 @@ import type {
 import {
   computeConflictBounds,
   computeFeatureVersionComparison,
+  formatConflictIsoTimestamp,
   formatConflictTimestamp,
   formatPropertyPreview,
   getFeatureConflictLabel,
@@ -159,6 +160,8 @@ describe("feature-conflicts pure helpers", () => {
     assert.equal(isFeatureRevision({ ...valid, orderIndex: -1 }), false);
     assert.equal(isFeatureRevision({ ...valid, author: { clientId: "a" } }), false);
     assert.equal(isFeatureRevision({ ...valid, timestamp: Number.NaN }), false);
+    assert.equal(isFeatureRevision({ ...valid, timestamp: 1e20 }), false);
+    assert.equal(isFeatureRevision({ ...valid, timestamp: -1e20 }), false);
     assert.equal(isFeatureRevision({ ...valid, isResolution: "yes" }), false);
   });
 
@@ -829,17 +832,340 @@ describe("ProjectDoc feature conflict detection and resolution (#4184)", () => {
     assert.equal(resA.conflictsDetected, 1);
     assert.equal(readFeatures(a)[0].properties.status, "legacy-peer");
 
-    // Smuggle malformed entries into revisions map; getFeatureConflicts must ignore them safely.
+    // Smuggle malformed entries into geojson revision keys; getFeatureConflicts must ignore them safely.
     const geojson = a.layers.get("parcels")!.get("geojson") as Y.Map<unknown>;
-    const revisions = geojson.get("revisions") as Y.Map<unknown>;
     a.doc.transact(() => {
-      revisions.set("bad-1", { versionId: 123 });
-      revisions.set("bad-2", "not-an-object");
+      geojson.set("rev:bad-1", { versionId: 123 });
+      geojson.set("rev:bad-2", "not-an-object");
     }, "remote");
 
     const conflicts = a.getFeatureConflicts();
     assert.equal(conflicts.length, 1);
     assert.equal(conflicts[0].versions.length, 2);
+  });
+
+  it("preserves both concurrent first edits on a legacy FeatureCollection without a revisions child map", () => {
+    const a = new ProjectDoc(new Y.Doc());
+    const b = new ProjectDoc(new Y.Doc());
+    // Build a legacy FeatureCollection with ONLY meta, features, and order.
+    a.doc.transact(() => {
+      const layer = new Y.Map<unknown>();
+      layer.set("name", "Legacy Parcels");
+      const geojson = new Y.Map<unknown>();
+      geojson.set("meta", new Y.Map<unknown>());
+      const features = new Y.Map<unknown>();
+      features.set("k0", makeFeature(0, {}, "legacy-1"));
+      geojson.set("features", features);
+      const order = new Y.Array<string>();
+      order.insert(0, ["k0"]);
+      geojson.set("order", order);
+      layer.set("geojson", geojson);
+      a.layers.set("parcels", layer);
+      a.layerOrder.insert(0, ["parcels"]);
+    }, "seed");
+    Y.applyUpdate(b.doc, Y.encodeStateAsUpdate(a.doc), "remote");
+
+    const baseA = a.read();
+    const obsA = a.captureObservedFeatureVersions();
+    const baseB = b.read();
+    const obsB = b.captureObservedFeatureVersions();
+
+    a.writeChanges(
+      editFeatures(baseA, (fs) => [
+        { ...fs[0], properties: { ...fs[0].properties, status: "alice-legacy" } },
+      ]),
+      baseA,
+      "local",
+      { author: ALICE, observedVersions: obsA, now: 1000 },
+    );
+    b.writeChanges(
+      editFeatures(baseB, (fs) => [
+        { ...fs[0], properties: { ...fs[0].properties, status: "bob-legacy" } },
+      ]),
+      baseB,
+      "local",
+      { author: BOB, observedVersions: obsB, now: 2000 },
+    );
+
+    const toB = Y.encodeStateAsUpdate(a.doc, Y.encodeStateVector(b.doc));
+    const toA = Y.encodeStateAsUpdate(b.doc, Y.encodeStateVector(a.doc));
+    Y.applyUpdate(b.doc, toB, "remote");
+    Y.applyUpdate(a.doc, toA, "remote");
+
+    assert.equal(a.getFeatureConflicts().length, 1);
+    assert.equal(b.getFeatureConflicts().length, 1);
+    assert.equal(a.getFeatureConflicts()[0].versions.length, 2);
+    assert.equal(b.getFeatureConflicts()[0].versions.length, 2);
+  });
+
+  it("guards resolution against unseen third heads and keeps third versions intact on keep-both", () => {
+    const a = new ProjectDoc(new Y.Doc());
+    const b = new ProjectDoc(new Y.Doc());
+    const c = new ProjectDoc(new Y.Doc());
+    a.write(makeProject([makeFeature(0, {}, "f0")]), "seed");
+    Y.applyUpdate(b.doc, Y.encodeStateAsUpdate(a.doc), "remote");
+    Y.applyUpdate(c.doc, Y.encodeStateAsUpdate(a.doc), "remote");
+
+    const baseA = a.read();
+    const obsA = a.captureObservedFeatureVersions();
+    const baseB = b.read();
+    const obsB = b.captureObservedFeatureVersions();
+    const baseC = c.read();
+    const obsC = c.captureObservedFeatureVersions();
+
+    a.writeChanges(
+      editFeatures(baseA, (fs) => [
+        { ...fs[0], properties: { ...fs[0].properties, status: "alice" } },
+      ]),
+      baseA,
+      "local",
+      { author: ALICE, observedVersions: obsA, now: 1000 },
+    );
+    b.writeChanges(
+      editFeatures(baseB, (fs) => [
+        { ...fs[0], properties: { ...fs[0].properties, status: "bob" } },
+      ]),
+      baseB,
+      "local",
+      { author: BOB, observedVersions: obsB, now: 2000 },
+    );
+    c.writeChanges(
+      editFeatures(baseC, (fs) => [
+        { ...fs[0], properties: { ...fs[0].properties, status: "charlie" } },
+      ]),
+      baseC,
+      "local",
+      { author: CHARLIE, observedVersions: obsC, now: 3000 },
+    );
+
+    // Sync all three into doc A.
+    Y.applyUpdate(a.doc, Y.encodeStateAsUpdate(b.doc), "remote");
+    const twoHeadConflict = a.getFeatureConflicts()[0];
+    const observedBeforeCharlie = twoHeadConflict.versions.map((v) => v.versionId);
+
+    // Charlie's third edit arrives before Alice's dialog click commits.
+    Y.applyUpdate(a.doc, Y.encodeStateAsUpdate(c.doc), "remote");
+    assert.equal(a.getFeatureConflicts()[0].versions.length, 3);
+
+    // Stale resolution passing only the 2 previously observed heads is rejected.
+    const staleResult = a.resolveFeatureConflict(
+      twoHeadConflict.layerId,
+      twoHeadConflict.featureKey,
+      {
+        mode: "choose",
+        versionId: observedBeforeCharlie[0],
+        observedVersionIds: observedBeforeCharlie,
+      },
+      ALICE,
+      "conflict-resolve",
+      4000,
+    );
+    assert.deepEqual(staleResult, { resolved: false, reason: "stale" });
+    assert.equal(a.getFeatureConflicts()[0].versions.length, 3);
+
+    // Even direct keep-both on two of three heads preserves Charlie's third head.
+    const threeConflict = a.getFeatureConflicts()[0];
+    const aliceVer = threeConflict.versions.find((v) => v.author.clientId === "alice")!;
+    const bobVer = threeConflict.versions.find((v) => v.author.clientId === "bob")!;
+    const keepTwo = a.resolveFeatureConflict(
+      threeConflict.layerId,
+      threeConflict.featureKey,
+      {
+        mode: "keep-both",
+        primaryVersionId: aliceVer.versionId,
+        duplicateVersionId: bobVer.versionId,
+      },
+      ALICE,
+      "conflict-resolve",
+      5000,
+    );
+    assert.deepEqual(keepTwo, { resolved: true });
+    // Charlie's version was NOT discarded and remains conflicted against the kept primary.
+    const remaining = a.getFeatureConflicts();
+    assert.equal(remaining.length, 1);
+    assert.ok(
+      remaining[0].versions.some((v) => v.author.clientId === "charlie"),
+      "third author's competing version remains preserved",
+    );
+  });
+
+  it("handles peer feature keys named constructor without hitting Object.prototype", () => {
+    const doc = new ProjectDoc(new Y.Doc());
+    doc.doc.transact(() => {
+      const layer = new Y.Map<unknown>();
+      layer.set("name", "Parcels");
+      const geojson = new Y.Map<unknown>();
+      geojson.set("meta", new Y.Map<unknown>());
+      const features = new Y.Map<unknown>();
+      features.set("constructor", makeFeature(0, {}, "ctor-1"));
+      geojson.set("features", features);
+      const order = new Y.Array<string>();
+      order.insert(0, ["constructor"]);
+      geojson.set("order", order);
+      layer.set("geojson", geojson);
+      doc.layers.set("parcels", layer);
+      doc.layerOrder.insert(0, ["parcels"]);
+    }, "remote");
+
+    const base = doc.read();
+    const obs = doc.captureObservedFeatureVersions();
+    const res = doc.writeChanges(
+      editFeatures(base, (fs) => [
+        { ...fs[0], properties: { ...fs[0].properties, status: "updated" } },
+      ]),
+      base,
+      "local",
+      { author: ALICE, observedVersions: obs, now: 1000 },
+    );
+    assert.equal(res.conflictsDetected, 0);
+    assert.equal(readFeatures(doc)[0].properties.status, "updated");
+  });
+
+  it("detects an unversioned peer edit even after a tracked revision head exists", () => {
+    const { a, b, sync } = makePair();
+    a.write(makeProject([makeFeature(0, {}, "f0")]), "seed");
+    sync();
+
+    // First tracked edit by Alice establishes head v1.
+    const base1 = a.read();
+    const obs1 = a.captureObservedFeatureVersions();
+    a.writeChanges(
+      editFeatures(base1, (fs) => [
+        { ...fs[0], properties: { ...fs[0].properties, status: "tracked-1" } },
+      ]),
+      base1,
+      "local",
+      { author: ALICE, observedVersions: obs1, now: 1000 },
+    );
+    sync();
+
+    const base2 = a.read();
+    const obs2 = a.captureObservedFeatureVersions();
+
+    // Legacy peer B modifies f0 without author metadata (no revision head advance).
+    const baseB = b.read();
+    b.writeChanges(
+      editFeatures(baseB, (fs) => [
+        { ...fs[0], properties: { ...fs[0].properties, status: "unversioned-peer" } },
+      ]),
+      baseB,
+      "local",
+    );
+    sync();
+
+    // Alice writes against obs2 (which matches the revision head, but NOT the live doc feature).
+    const res = a.writeChanges(
+      editFeatures(base2, (fs) => [
+        { ...fs[0], properties: { ...fs[0].properties, status: "alice-2" } },
+      ]),
+      base2,
+      "local",
+      { author: ALICE, observedVersions: obs2, now: 2000 },
+    );
+    assert.equal(res.conflictsDetected, 1);
+    assert.equal(readFeatures(a)[0].properties.status, "unversioned-peer");
+    const conflicts = a.getFeatureConflicts();
+    assert.equal(conflicts.length, 1);
+    assert.equal(conflicts[0].versions.length, 2);
+    const peerVer = conflicts[0].versions.find((v) => v.author.clientId === "peer")!;
+    assert.equal(peerVer.author.displayName, "", "no hardcoded English author name in CRDT");
+    assert.equal(
+      (peerVer.feature?.properties as Record<string, unknown>).status,
+      "unversioned-peer",
+    );
+  });
+
+  it("updates the shared feature when a second edit converges an active conflict", () => {
+    const { a, b, sync } = makePair();
+    a.write(makeProject([makeFeature(0, {}, "f0")]), "seed");
+    sync();
+
+    // Create a stale-base conflict where shared value is Bob's and Alice has a competing head.
+    const staleA = a.read();
+    const staleObsA = a.captureObservedFeatureVersions();
+    const baseB = b.read();
+    const obsB = b.captureObservedFeatureVersions();
+    b.writeChanges(
+      editFeatures(baseB, (fs) => [
+        { ...fs[0], properties: { ...fs[0].properties, status: "bob-val" } },
+      ]),
+      baseB,
+      "local",
+      { author: BOB, observedVersions: obsB, now: 1000 },
+    );
+    sync();
+    a.writeChanges(
+      editFeatures(staleA, (fs) => [
+        { ...fs[0], properties: { ...fs[0].properties, status: "alice-val" } },
+      ]),
+      staleA,
+      "local",
+      { author: ALICE, observedVersions: staleObsA, now: 2000 },
+    );
+    sync();
+    assert.equal(b.getFeatureConflicts().length, 1);
+    assert.equal(readFeatures(b)[0].properties.status, "bob-val");
+
+    // Bob now edits f0 to match Alice's value; conflict clears AND shared value updates to alice-val.
+    const bBase = b.read();
+    const bObs = b.captureObservedFeatureVersions();
+    const conv = b.writeChanges(
+      editFeatures(bBase, (fs) => [
+        { ...fs[0], properties: { ...fs[0].properties, status: "alice-val" } },
+      ]),
+      bBase,
+      "local",
+      { author: BOB, observedVersions: bObs, now: 3000 },
+    );
+    assert.equal(conv.conflictsDetected, 0);
+    sync();
+    assert.equal(a.getFeatureConflicts().length, 0);
+    assert.equal(b.getFeatureConflicts().length, 0);
+    assert.equal(readFeatures(a)[0].properties.status, "alice-val");
+    assert.equal(readFeatures(b)[0].properties.status, "alice-val");
+  });
+
+  it("preserves a peer's edited feature on a stale reorder without fake delete conflicts or duplicates", () => {
+    const { a, b, sync } = makePair();
+    a.write(makeProject([makeFeature(0, {}, "A"), makeFeature(1, {}, "B")]), "seed");
+    sync();
+
+    const staleA = a.read();
+    const staleObsA = a.captureObservedFeatureVersions();
+
+    // Bob edits A and syncs into Alice's doc.
+    const baseB = b.read();
+    const obsB = b.captureObservedFeatureVersions();
+    b.writeChanges(
+      editFeatures(baseB, (fs) => [
+        { ...fs[0], properties: { ...fs[0].properties, status: "bob-edited-A" } },
+        fs[1],
+      ]),
+      baseB,
+      "local",
+      { author: BOB, observedVersions: obsB, now: 1000 },
+    );
+    sync();
+
+    // Alice submits a pure reorder [B, A] from her stale snapshot.
+    const res = a.writeChanges(
+      editFeatures(staleA, (fs) => [fs[1], fs[0]]),
+      staleA,
+      "local",
+      { author: ALICE, observedVersions: staleObsA, now: 2000 },
+    );
+    assert.equal(res.conflictsDetected, 0);
+    sync();
+
+    assert.equal(a.getFeatureConflicts().length, 0);
+    assert.equal(b.getFeatureConflicts().length, 0);
+    const features = readFeatures(b);
+    assert.equal(features.length, 2, "no duplicate feature inserted");
+    assert.deepEqual(
+      features.map((f) => f.id),
+      ["B", "A"],
+    );
+    assert.equal(features[1].properties.status, "bob-edited-A");
   });
 });
 
@@ -1200,5 +1526,8 @@ describe("collab-feature-conflicts presentation helpers", () => {
 
     assert.ok(formatConflictTimestamp(1_700_000_000_000, "en-US").length > 0);
     assert.equal(formatConflictTimestamp(Number.NaN, "en-US"), "");
+    assert.equal(formatConflictTimestamp(1e20, "en-US"), "");
+    assert.equal(formatConflictIsoTimestamp(1e20), undefined);
+    assert.equal(formatConflictIsoTimestamp(1_700_000_000_000), "2023-11-14T22:13:20.000Z");
   });
 });

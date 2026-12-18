@@ -245,7 +245,7 @@ export class CollabDocSync {
     }
     const author = this.host.getAuthor?.() ?? {
       clientId: "local",
-      displayName: "You",
+      displayName: "",
       color: "#2563eb",
     };
     const result = this.project.resolveFeatureConflict(
@@ -260,7 +260,7 @@ export class CollabDocSync {
       if (this.host.isLocalPending?.()) this.scheduleApply(0);
       else this.applyNow();
     } else {
-      this.emitConflicts();
+      this.emitConflicts(true);
     }
     return result;
   }

@@ -1,19 +1,25 @@
-import { fireEvent, render, screen, useAppStore } from "./helpers/dom";
+import { act, fireEvent, render, screen, useAppStore } from "./helpers/dom";
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { createElement } from "react";
+import { renderHook } from "@testing-library/react";
+import { createEmptyProject } from "@geolibre/core";
+import { geojsonLayer } from "./helpers/layer-fixtures";
 import type {
   FeatureConflict,
   FeatureConflictResolution,
   FeatureConflictResolutionResult,
 } from "@geolibre/collab-core";
+import * as crdt from "../packages/collab-core/src/crdt";
 import type { MapEngine } from "@geolibre/map";
 import type { CollaborationApi } from "../apps/geolibre-desktop/src/hooks/useCollaboration";
+import type { ServerMessage } from "../apps/geolibre-desktop/src/lib/collab-protocol";
 
 const { CollabFeatureConflictsDialog } =
   await import("../apps/geolibre-desktop/src/components/layout/CollabFeatureConflictsDialog");
 const { CollaborationStatusBadge } =
   await import("../apps/geolibre-desktop/src/components/layout/CollaborationStatusBadge");
+const { useCollaboration } = await import("../apps/geolibre-desktop/src/hooks/useCollaboration");
 
 function makeEditConflict(): FeatureConflict {
   return {
@@ -189,14 +195,70 @@ describe("CollabFeatureConflictsDialog (#4184)", () => {
     fireEvent.click(screen.getByRole("button", { name: /Keep both as separate features/ }));
 
     assert.deepEqual(resolvedCalls, [
-      ["parcels", "k1", { mode: "choose", versionId: "v-alice" }],
-      ["parcels", "k1", { mode: "choose", versionId: "v-bob" }],
       [
         "parcels",
         "k1",
-        { mode: "keep-both", primaryVersionId: "v-alice", duplicateVersionId: "v-bob" },
+        { mode: "choose", versionId: "v-alice", observedVersionIds: ["v-alice", "v-bob"] },
+      ],
+      [
+        "parcels",
+        "k1",
+        { mode: "choose", versionId: "v-bob", observedVersionIds: ["v-alice", "v-bob"] },
+      ],
+      [
+        "parcels",
+        "k1",
+        {
+          mode: "keep-both",
+          primaryVersionId: "v-alice",
+          duplicateVersionId: "v-bob",
+          observedVersionIds: ["v-alice", "v-bob"],
+        },
       ],
     ]);
+  });
+
+  it("hides Keep both for 3-way conflicts and safely renders out-of-range timestamps and blank author names", () => {
+    const base = makeEditConflict();
+    const threeWay: FeatureConflict = {
+      ...base,
+      versions: [
+        {
+          ...base.versions[0],
+          timestamp: 1e20,
+        },
+        {
+          ...base.versions[1],
+          author: { clientId: "peer", displayName: "", color: "#888888" },
+        },
+        {
+          ...base.versions[1],
+          versionId: "v-charlie",
+          author: { clientId: "charlie", displayName: "Charlie", color: "#16a34a" },
+          feature: {
+            type: "Feature",
+            id: "p-1",
+            geometry: { type: "Point", coordinates: [-83.9, 35.98] },
+            properties: { name: "Oak Lot", zoning: "Industrial" },
+          },
+        },
+      ],
+    };
+
+    assert.doesNotThrow(() => {
+      render(
+        createElement(CollabFeatureConflictsDialog, {
+          open: true,
+          onOpenChange: () => {},
+          api: makeApi({ featureConflicts: [threeWay] }),
+          mapControllerRef: { current: null },
+        }),
+      );
+    });
+
+    assert.equal(screen.queryByRole("button", { name: /Keep both as separate features/ }), null);
+    assert.ok(screen.getByText("Collaborator"));
+    assert.ok(screen.getByText("Charlie"));
   });
 
   it("renders edit-vs-delete conflicts and respects view-only / locked layer permissions", () => {
@@ -267,5 +329,222 @@ describe("CollaborationStatusBadge conflict banner (#4184)", () => {
       }),
     );
     assert.equal(screen.queryByTestId("collab-conflicts-banner"), null);
+  });
+});
+
+describe("useCollaboration snapshot downgrade conflict teardown (#4184)", () => {
+  const originalWebSocket = globalThis.WebSocket;
+  let socket: FakeSocket;
+
+  class FakeSocket {
+    static readonly OPEN = 1;
+    readyState = 0;
+    closed = false;
+    sent: string[] = [];
+    listeners: Record<string, ((event: unknown) => void)[]> = {};
+    constructor() {
+      socket = this;
+    }
+    addEventListener(type: string, callback: (event: unknown) => void) {
+      (this.listeners[type] ??= []).push(callback);
+    }
+    send(data: string) {
+      this.sent.push(data);
+    }
+    close() {
+      this.closed = true;
+    }
+    open() {
+      this.readyState = FakeSocket.OPEN;
+      for (const callback of this.listeners.open ?? []) callback({});
+    }
+    message(message: ServerMessage) {
+      for (const callback of this.listeners.message ?? []) {
+        callback({ data: JSON.stringify(message) });
+      }
+    }
+  }
+
+  afterEach(() => {
+    Object.defineProperty(globalThis, "WebSocket", {
+      configurable: true,
+      writable: true,
+      value: originalWebSocket,
+    });
+    Reflect.deleteProperty(window, "__GEOLIBRE_DEPLOYMENT_ENV__");
+    useAppStore.getState().resetCollaboration();
+  });
+
+  it("clears CRDT conflicts and blocks resolution when a reconnect downgrades to snapshots", async () => {
+    Object.defineProperty(globalThis, "WebSocket", {
+      configurable: true,
+      writable: true,
+      value: FakeSocket,
+    });
+    Object.assign(window, {
+      __GEOLIBRE_DEPLOYMENT_ENV__: { VITE_GEOLIBRE_COLLAB_URL: "wss://relay.example" },
+    });
+
+    // Build a Yjs document update containing a real feature conflict.
+    const docA = new crdt.ProjectDoc(new crdt.Y.Doc());
+    const docB = new crdt.ProjectDoc(new crdt.Y.Doc());
+    const baseProj = {
+      ...createEmptyProject("Shared"),
+      layers: [
+        geojsonLayer({
+          id: "parcels",
+          name: "Parcels",
+          geojson: {
+            type: "FeatureCollection",
+            features: [
+              {
+                type: "Feature",
+                id: "p1",
+                geometry: { type: "Point", coordinates: [0, 0] },
+                properties: { status: "open" },
+              },
+            ],
+          },
+        }),
+      ],
+    };
+    docA.write(baseProj, "seed");
+    crdt.Y.applyUpdate(docB.doc, crdt.Y.encodeStateAsUpdate(docA.doc), "remote");
+    const aBase = docA.read();
+    const aObs = docA.captureObservedFeatureVersions();
+    const bBase = docB.read();
+    const bObs = docB.captureObservedFeatureVersions();
+    docA.writeChanges(
+      {
+        ...aBase,
+        layers: [
+          {
+            ...(aBase.layers as Record<string, unknown>[])[0],
+            geojson: {
+              type: "FeatureCollection",
+              features: [
+                {
+                  type: "Feature",
+                  id: "p1",
+                  geometry: { type: "Point", coordinates: [0, 0] },
+                  properties: { status: "alice" },
+                },
+              ],
+            },
+          },
+        ],
+      },
+      aBase,
+      "local",
+      {
+        author: { clientId: "alice", displayName: "Alice", color: "#2563eb" },
+        observedVersions: aObs,
+        now: 1000,
+      },
+    );
+    docB.writeChanges(
+      {
+        ...bBase,
+        layers: [
+          {
+            ...(bBase.layers as Record<string, unknown>[])[0],
+            geojson: {
+              type: "FeatureCollection",
+              features: [
+                {
+                  type: "Feature",
+                  id: "p1",
+                  geometry: { type: "Point", coordinates: [0, 0] },
+                  properties: { status: "bob" },
+                },
+              ],
+            },
+          },
+        ],
+      },
+      bBase,
+      "local",
+      {
+        author: { clientId: "bob", displayName: "Bob", color: "#dc2626" },
+        observedVersions: bObs,
+        now: 2000,
+      },
+    );
+    crdt.Y.applyUpdate(docA.doc, crdt.Y.encodeStateAsUpdate(docB.doc), "remote");
+    const conflictUpdate = crdt.encodeBase64(crdt.Y.encodeStateAsUpdate(docA.doc));
+    const stateVector = crdt.encodeBase64(crdt.Y.encodeStateVector(docA.doc));
+    const snapshot = createEmptyProject("Downgraded");
+
+    const hook = renderHook(() => useCollaboration({ current: null }, 0));
+    // Ensure the lazy @geolibre/collab-core/crdt import inside useCollaboration has resolved.
+    await import("@geolibre/collab-core/crdt");
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    });
+
+    try {
+      const joinPromise = hook.result.current.join("ABC", "Alice", "#2563eb");
+      await act(async () => {
+        socket.open();
+        socket.message({
+          type: "welcome",
+          clientId: "alice",
+          role: "guest",
+          mode: "co-edit",
+          participants: [],
+          presence: {},
+          chat: [],
+          snapshot: null,
+          features: ["crdt-v1"],
+          rev: 1,
+        });
+        socket.message({
+          type: "doc-update",
+          update: conflictUpdate,
+          origin: "relay",
+          rev: 1,
+        });
+        socket.message({
+          type: "doc-synced",
+          stateVector,
+          rev: 1,
+        });
+        await joinPromise;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      });
+
+      assert.equal(hook.result.current.featureConflicts?.length, 1);
+      const conflict = hook.result.current.featureConflicts![0];
+      act(() => {
+        hook.result.current.setConflictsDialogOpen?.(true);
+      });
+      assert.equal(hook.result.current.conflictsDialogOpen, true);
+
+      // Reconnect welcome omits crdt-v1 (snapshot fallback).
+      act(() => {
+        socket.message({
+          type: "welcome",
+          clientId: "alice",
+          role: "guest",
+          mode: "co-edit",
+          participants: [],
+          presence: {},
+          chat: [],
+          snapshot,
+          rev: 2,
+        });
+      });
+
+      assert.deepEqual(hook.result.current.featureConflicts, []);
+      assert.equal(hook.result.current.conflictsDialogOpen, false);
+      const result = hook.result.current.resolveFeatureConflict?.(
+        conflict.layerId,
+        conflict.featureKey,
+        { mode: "choose", versionId: conflict.versions[0].versionId },
+      );
+      assert.deepEqual(result, { resolved: false, reason: "not-found" });
+    } finally {
+      hook.unmount();
+    }
   });
 });

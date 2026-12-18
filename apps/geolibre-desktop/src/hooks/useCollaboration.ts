@@ -344,7 +344,7 @@ export function useCollaboration(
         if (!c.clientId) return null;
         return {
           clientId: c.clientId,
-          displayName: c.selfName || i18n.t("collaborate.guest"),
+          displayName: c.selfName,
           color: c.selfColor || "#2563eb",
         };
       },
@@ -501,7 +501,15 @@ export function useCollaboration(
           docSync.start();
         } else {
           // Snapshot fallback (e.g. a reconnect landed on an older relay):
-          // the store's own history applies again.
+          // tear down any prior CRDT document, clear CRDT conflict UI state,
+          // and let the store's own history apply again.
+          if (docSyncRef.current) {
+            docSyncRef.current.destroy();
+            docSyncRef.current = null;
+          }
+          setFeatureConflicts([]);
+          setConflictsDialogOpen(false);
+          notifiedConflictIdsRef.current.clear();
           releaseHistoryDelegate();
           if (message.snapshot) applyRemoteSnapshot(message.snapshot, true);
           else if (message.role === "host") void sendSnapshot();
@@ -1008,11 +1016,15 @@ export function useCollaboration(
         return { resolved: false, reason: "invalid-choice" };
       }
       const docSync = docSyncRef.current;
-      if (!docSync) return { resolved: false, reason: "not-found" };
+      if (!crdtActiveRef.current || !docSync) return { resolved: false, reason: "not-found" };
       const result = docSync.resolveFeatureConflict(layerId, featureKey, resolution);
       if (!result.resolved && result.reason === "already-resolved") {
         notify.info(i18n.t("collaborate.conflictsAlreadyResolved"), {
           dedupeKey: `collab-conflict-resolved-${layerId}-${featureKey}`,
+        });
+      } else if (!result.resolved && result.reason === "stale") {
+        notify.info(i18n.t("collaborate.conflictsUpdatedRetry"), {
+          dedupeKey: `collab-conflict-stale-${layerId}-${featureKey}`,
         });
       }
       return result;

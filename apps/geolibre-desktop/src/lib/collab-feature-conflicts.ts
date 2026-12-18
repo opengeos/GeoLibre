@@ -4,6 +4,7 @@
 
 import type { FeatureConflict, FeatureRevision } from "@geolibre/collab-core";
 
+const MAX_VALID_TIMESTAMP_MS = 8_640_000_000_000_000;
 const LABEL_PROPERTY_KEYS = ["name", "Name", "NAME", "title", "Title", "label", "Label"] as const;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -216,9 +217,20 @@ export function computeConflictBounds(
   return bounds;
 }
 
+/** True when `timestamp` can be safely passed to `new Date(timestamp)`. */
+function isValidDateMs(timestamp: number): boolean {
+  return Number.isFinite(timestamp) && Math.abs(timestamp) <= MAX_VALID_TIMESTAMP_MS;
+}
+
+/** Return an ISO-8601 string for a valid epoch-ms timestamp, or `undefined` when out of range. */
+export function formatConflictIsoTimestamp(timestamp: number): string | undefined {
+  if (!isValidDateMs(timestamp)) return undefined;
+  return new Date(timestamp).toISOString();
+}
+
 /** Format a revision epoch-ms timestamp using the user's locale. */
 export function formatConflictTimestamp(timestamp: number, locale?: string): string {
-  if (!Number.isFinite(timestamp)) return "";
+  if (!isValidDateMs(timestamp)) return "";
   try {
     return new Intl.DateTimeFormat(locale || undefined, {
       dateStyle: "short",

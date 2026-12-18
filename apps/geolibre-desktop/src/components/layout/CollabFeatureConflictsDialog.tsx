@@ -16,6 +16,7 @@ import type { CollaborationApi } from "../../hooks/useCollaboration";
 import {
   computeConflictBounds,
   computeFeatureVersionComparison,
+  formatConflictIsoTimestamp,
   formatConflictTimestamp,
   formatPropertyPreview,
   getFeatureConflictLabel,
@@ -81,7 +82,11 @@ export function CollabFeatureConflictsDialog({
               const bounds = computeConflictBounds(conflict);
               const canResolve = api.canEditLayer(conflict.layerId);
               const nonDeleted = conflict.versions.filter((v) => v.feature !== null);
-              const canKeepBoth = canResolve && nonDeleted.length >= 2;
+              const observedVersionIds = conflict.versions.map((v) => v.versionId);
+              // Only offer Keep both when there are exactly two competing non-deleted
+              // versions so a third version is never silently discarded.
+              const canKeepBoth =
+                canResolve && conflict.versions.length === 2 && nonDeleted.length === 2;
               const visibleKeys = comparison.changedPropertyKeys.slice(0, MAX_DISPLAYED_PROPERTIES);
               const hiddenKeyCount = Math.max(
                 0,
@@ -128,6 +133,7 @@ export function CollabFeatureConflictsDialog({
                           api.resolveFeatureConflict?.(conflict.layerId, conflict.featureKey, {
                             mode: "choose",
                             versionId: version.versionId,
+                            observedVersionIds,
                           })
                         }
                       />
@@ -151,6 +157,7 @@ export function CollabFeatureConflictsDialog({
                               mode: "keep-both",
                               primaryVersionId: nonDeleted[0].versionId,
                               duplicateVersionId: nonDeleted[1].versionId,
+                              observedVersionIds,
                             })
                           }
                         >
@@ -195,6 +202,10 @@ function ConflictVersionCard({
   const isDeleted = version.feature === null;
   const geomSummary = summarizeFeatureGeometry(version.feature);
   const formattedTime = formatConflictTimestamp(version.timestamp, locale);
+  const isoTime = formatConflictIsoTimestamp(version.timestamp);
+  const authorName =
+    version.author.displayName.trim() ||
+    (isSelf ? t("collaborate.you") : t("collaborate.unknownParticipant"));
   const props =
     version.feature &&
     typeof version.feature.properties === "object" &&
@@ -207,7 +218,7 @@ function ConflictVersionCard({
     ? t("collaborate.conflictsChooseDelete")
     : isSelf
       ? t("collaborate.conflictsKeepMine")
-      : t("collaborate.conflictsKeepTheirs", { name: version.author.displayName });
+      : t("collaborate.conflictsKeepTheirs", { name: authorName });
 
   return (
     <div
@@ -223,19 +234,19 @@ function ConflictVersionCard({
                 style={{ backgroundColor: version.author.color }}
                 aria-hidden="true"
               />
-              <span className="truncate text-xs font-semibold text-foreground">
-                {version.author.displayName}
-              </span>
+              <span className="truncate text-xs font-semibold text-foreground">{authorName}</span>
               {isSelf && (
                 <span className="shrink-0 rounded bg-muted px-1 py-0.5 text-[10px] text-muted-foreground">
                   {t("collaborate.you")}
                 </span>
               )}
             </div>
-            <div className="mt-0.5 flex items-center gap-1 text-[11px] text-muted-foreground">
-              <Clock className="h-3 w-3 shrink-0" aria-hidden="true" />
-              <time dateTime={new Date(version.timestamp).toISOString()}>{formattedTime}</time>
-            </div>
+            {formattedTime && (
+              <div className="mt-0.5 flex items-center gap-1 text-[11px] text-muted-foreground">
+                <Clock className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <time dateTime={isoTime}>{formattedTime}</time>
+              </div>
+            )}
           </div>
           <span
             className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
