@@ -8,11 +8,13 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@geolibre/ui";
-import { CheckCircle2, ExternalLink, Info, Map, RefreshCw } from "lucide-react";
+import { CheckCircle2, ChevronDown, ExternalLink, Info, Map, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@geolibre/core";
 import { openExternalLink } from "../../lib/open-external";
+import type { ThirdPartyLicenseTextLoadResult } from "../../lib/third-party-license-texts";
+import { THIRD_PARTY_NOTICES } from "../../lib/third-party-notices";
 import {
   APP_VERSION,
   checkDesktopSignedUpdate,
@@ -37,13 +39,18 @@ const LINKS = [
     labelKey: "about.githubRepository",
     href: "https://github.com/opengeos/GeoLibre",
   },
-  {
-    labelKey: "about.thirdPartyLicenses",
-    href: "https://github.com/opengeos/GeoLibre/blob/main/docs/third-party-licenses.md",
-  },
 ] as const;
 
+const THIRD_PARTY_LICENSES_DOCUMENTATION_URL =
+  "https://github.com/opengeos/GeoLibre/blob/main/docs/third-party-licenses.md";
+
 type UpdateStatus = "idle" | "checking" | "current" | "available" | "error";
+type LoadLicenseTexts = () => Promise<ThirdPartyLicenseTextLoadResult>;
+
+const defaultLoadLicenseTexts: LoadLicenseTexts = () =>
+  import("../../lib/third-party-license-texts").then(({ loadThirdPartyLicenseTexts }) =>
+    loadThirdPartyLicenseTexts(),
+  );
 
 interface AboutDialogProps {
   checkForUpdatesRequest?: number;
@@ -54,6 +61,7 @@ interface AboutDialogProps {
   buttonSize?: ButtonProps["size"];
   iconClassName?: string;
   showLabels?: boolean;
+  loadLicenseTexts?: LoadLicenseTexts;
 }
 
 export function AboutDialog({
@@ -65,6 +73,7 @@ export function AboutDialog({
   buttonSize = "sm",
   iconClassName,
   showLabels = true,
+  loadLicenseTexts = defaultLoadLicenseTexts,
 }: AboutDialogProps) {
   const { t } = useTranslation();
   const [internalOpen, setInternalOpen] = useState(false);
@@ -74,6 +83,9 @@ export function AboutDialog({
   const [latestUrl, setLatestUrl] = useState<string>(UPDATE_URL);
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [signedUpdateAvailable, setSignedUpdateAvailable] = useState(false);
+  const [licenseTexts, setLicenseTexts] = useState<
+    ThirdPartyLicenseTextLoadResult | { status: "loading" } | null
+  >(null);
   const [installingSignedUpdate, setInstallingSignedUpdate] = useState(() =>
     isDesktopSignedUpdateInstalling(),
   );
@@ -228,6 +240,21 @@ export function AboutDialog({
   const handleOpenChange = (nextOpen: boolean) => {
     setInternalOpen(nextOpen);
     onOpenChange?.(nextOpen);
+  };
+
+  const handleLicensesToggle = (event: React.SyntheticEvent<HTMLDetailsElement>) => {
+    if (
+      !event.currentTarget.open ||
+      licenseTexts?.status === "loading" ||
+      licenseTexts?.status === "loaded"
+    ) {
+      return;
+    }
+    setLicenseTexts({ status: "loading" });
+    void Promise.resolve()
+      .then(loadLicenseTexts)
+      .then(setLicenseTexts)
+      .catch(() => setLicenseTexts({ status: "failed" }));
   };
 
   return (
@@ -402,6 +429,82 @@ export function AboutDialog({
                 </span>
               </a>
             ))}
+            <details className="group rounded-md border" onToggle={handleLicensesToggle}>
+              <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-3 py-2 text-foreground transition-colors hover:bg-accent hover:text-accent-foreground [&::-webkit-details-marker]:hidden">
+                <span>{t("about.thirdPartyLicenses")}</span>
+                <ChevronDown
+                  aria-hidden="true"
+                  className="h-3.5 w-3.5 shrink-0 transition-transform group-open:rotate-180"
+                />
+              </summary>
+              <div className="max-h-64 space-y-3 overflow-y-auto border-t px-3 py-2">
+                <p className="text-xs text-muted-foreground">
+                  {t("about.thirdPartyLicensesDescription")}
+                </p>
+                <a
+                  className="inline-flex items-center gap-1 text-xs text-primary underline-offset-4 hover:underline"
+                  href={THIRD_PARTY_LICENSES_DOCUMENTATION_URL}
+                  onClick={(event) => {
+                    event.preventDefault();
+                    void openExternalLink(THIRD_PARTY_LICENSES_DOCUMENTATION_URL);
+                  }}
+                  rel="noreferrer"
+                  target="_blank"
+                >
+                  {t("about.thirdPartyLicensesDocumentation")}
+                  <ExternalLink className="h-3 w-3" />
+                </a>
+                {licenseTexts === null || licenseTexts.status === "loading" ? (
+                  <p className="text-xs text-muted-foreground">
+                    {t("about.thirdPartyLicensesLoading")}
+                  </p>
+                ) : licenseTexts.status === "failed" ? (
+                  <p className="text-xs text-destructive">{t("about.thirdPartyLicensesFailed")}</p>
+                ) : null}
+                {THIRD_PARTY_NOTICES.map((notice) => (
+                  <section className="space-y-1" key={notice.name}>
+                    <div className="font-medium text-foreground">{notice.name}</div>
+                    <div className="text-xs text-muted-foreground">
+                      {t("about.license", { license: t(notice.licenseKey) })}
+                    </div>
+                    <p className="text-xs text-foreground/80">{t(notice.noticeKey)}</p>
+                    {licenseTexts?.status === "loaded"
+                      ? licenseTexts.texts[notice.id].map((document) => (
+                          <div className="space-y-1" key={document.title}>
+                            <div
+                              className="text-start text-xs font-medium text-foreground"
+                              dir="ltr"
+                            >
+                              {document.title}
+                            </div>
+                            <pre
+                              tabIndex={0}
+                              className="max-h-48 overflow-auto whitespace-pre-wrap rounded bg-muted p-2 text-start font-mono text-[10px] leading-relaxed text-foreground"
+                              dir="ltr"
+                            >
+                              {document.text}
+                            </pre>
+                          </div>
+                        ))
+                      : null}
+                    <a
+                      className="inline-flex items-center gap-1 text-xs text-primary underline-offset-4 hover:underline"
+                      href={notice.sourceUrl}
+                      onClick={(event) => {
+                        event.preventDefault();
+                        void openExternalLink(notice.sourceUrl);
+                      }}
+                      rel="noreferrer"
+                      target="_blank"
+                      aria-label={t("about.sourceFor", { name: notice.name })}
+                    >
+                      {t("about.source")}
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                  </section>
+                ))}
+              </div>
+            </details>
           </div>
         </div>
       </DialogContent>
