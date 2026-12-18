@@ -147,6 +147,18 @@ describe("annotation-image helpers (#4155)", () => {
       normalizeAnnotationImageUrl("https://example.com/icon.png"),
       "https://example.com/icon.png",
     );
+
+    // Data-URL decoding: base64 with %3D padding and unencoded literal 100% in SVG.
+    const svgWithPercent =
+      'data:image/svg+xml;charset=utf-8,<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%"><rect width="100%" height="100%"/></svg>';
+    assert.ok(normalizeAnnotationImageUrl(svgWithPercent));
+    const b64 = Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><circle cx="4" cy="4" r="3"/></svg>',
+      "utf8",
+    )
+      .toString("base64")
+      .replace(/=/g, "%3D");
+    assert.ok(normalizeAnnotationImageUrl(`data:image/svg+xml;base64,${b64}`));
   });
 
   it("rejects non-SVG markup in sanitizeSvgToDataUrl", () => {

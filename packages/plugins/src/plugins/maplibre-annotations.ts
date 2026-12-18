@@ -996,10 +996,23 @@ function createCornerResizeHandle(
   const label = labels.dragToResize || "Drag to resize";
   handle.title = label;
   handle.setAttribute("aria-label", label);
-  handle.addEventListener("click", (e) => e.stopPropagation());
-  handle.addEventListener("mousedown", (e) => e.stopPropagation());
+  handle.addEventListener("click", (e) => {
+    if (activeTool !== null || movingAnnotationId !== null) return;
+    e.stopPropagation();
+  });
+  handle.addEventListener("mousedown", (e) => {
+    if (activeTool !== null || movingAnnotationId !== null) return;
+    e.stopPropagation();
+  });
   handle.addEventListener("pointerdown", (e) => {
-    if (e.button !== 0 || activeMarkerGestures.has(container)) return;
+    if (
+      e.button !== 0 ||
+      activeTool !== null ||
+      movingAnnotationId !== null ||
+      activeMarkerGestures.has(container)
+    ) {
+      return;
+    }
     e.stopPropagation();
     e.preventDefault();
     const activePointerId = e.pointerId;
@@ -1446,10 +1459,10 @@ function renderPlacedImageVisual(
   visualHost.innerHTML = "";
   if (isExtent) {
     if (hasLabel) {
-      visualHost.hidden = true;
+      visualHost.style.display = "none";
       return;
     }
-    visualHost.hidden = false;
+    visualHost.style.display = "flex";
     const handle = document.createElement("div");
     handle.className = "geolibre-extent-anchor-handle";
     handle.innerHTML =
@@ -1457,7 +1470,7 @@ function renderPlacedImageVisual(
     visualHost.appendChild(handle);
     return;
   }
-  visualHost.hidden = false;
+  visualHost.style.display = "flex";
 
   const wrap = document.createElement("div");
   wrap.className = "placed-image-wrap";
@@ -1752,12 +1765,15 @@ interface ImageUploadWidgetOptions {
   labelText: string;
   initialUrl?: string;
   initialFileName?: string;
+  initialError?: string | null;
+  generationRef?: { current: number };
   maxSide: number;
   allowUrlInput?: boolean;
   urlPlaceholder?: string;
   allowRemove?: boolean;
   onChange?: (nextUrl: string, fileName?: string) => void;
   onPendingChange?: (pending: boolean) => void;
+  onErrorChange?: (message: string | null) => void;
 }
 
 interface ImageUploadWidget {
@@ -1783,7 +1799,7 @@ function createImageUploadWidget(options: ImageUploadWidgetOptions): ImageUpload
       urlValue = trimmed;
     }
   }
-  let uploadGeneration = 0;
+  const generationRef = options.generationRef ?? { current: 0 };
 
   const setPending = (nextPending: boolean): void => {
     if (pending === nextPending) return;
@@ -1885,7 +1901,14 @@ function createImageUploadWidget(options: ImageUploadWidgetOptions): ImageUpload
       errorEl.hidden = true;
       if (urlInput) urlInput.style.borderColor = "";
     }
+    options.onErrorChange?.(message);
   };
+
+  if (options.initialError) {
+    errorEl.textContent = options.initialError;
+    errorEl.hidden = false;
+    if (urlInput) urlInput.style.borderColor = "hsl(var(--destructive))";
+  }
 
   const syncUi = (): void => {
     const active = getValue();
@@ -1913,25 +1936,25 @@ function createImageUploadWidget(options: ImageUploadWidgetOptions): ImageUpload
 
   removeBtn.onclick = (e) => {
     e.stopPropagation();
-    uploadGeneration += 1;
+    generationRef.current += 1;
+    setError(null);
     setPending(false);
     uploadedUrl = "";
     uploadedName = "";
     urlValue = "";
     if (urlInput) urlInput.value = "";
-    setError(null);
     syncUi();
     options.onChange?.("");
   };
 
   if (urlInput) {
     urlInput.oninput = () => {
-      uploadGeneration += 1;
+      generationRef.current += 1;
+      setError(null);
       setPending(false);
       uploadedUrl = "";
       uploadedName = "";
       urlValue = urlInput!.value.trim();
-      setError(null);
       syncUi();
       options.onChange?.(getValue());
     };
@@ -1941,24 +1964,24 @@ function createImageUploadWidget(options: ImageUploadWidgetOptions): ImageUpload
     const file = fileInput.files?.[0];
     fileInput.value = "";
     if (!file) return;
-    const generation = ++uploadGeneration;
+    const generation = ++generationRef.current;
     setError(null);
     setPending(true);
     void readAnnotationImageFile(file, { maxSide: options.maxSide })
       .then((dataUrl) => {
-        if (generation !== uploadGeneration) return;
+        if (generation !== generationRef.current) return;
         uploadedUrl = dataUrl;
         uploadedName = file.name;
         urlValue = "";
         if (urlInput) urlInput.value = "";
         syncUi();
-        setPending(false);
         options.onChange?.(dataUrl, file.name);
+        setPending(false);
       })
       .catch(() => {
-        if (generation !== uploadGeneration) return;
-        setPending(false);
+        if (generation !== generationRef.current) return;
         setError(labels.imageUploadError || "Unsupported or invalid image file.");
+        setPending(false);
       });
   };
 
@@ -3269,6 +3292,8 @@ export function renderElementsPanel(container: HTMLElement): () => void {
     iconSizeDirty: boolean;
     overlayScale: number;
     uploadPending: boolean;
+    uploadGenerationRef: { current: number };
+    errorMessage: string | null;
     savingAsync: boolean;
     color: string;
     width: string;
@@ -3492,6 +3517,8 @@ export function renderElementsPanel(container: HTMLElement): () => void {
             iconSizeDirty: false,
             overlayScale: storedScale,
             uploadPending: false,
+            uploadGenerationRef: { current: 0 },
+            errorMessage: null,
             savingAsync: false,
             color: String(
               firstProps.pinColor ||
@@ -3599,9 +3626,15 @@ export function renderElementsPanel(container: HTMLElement): () => void {
             labelText: labels.customIconPrompt || "Custom icon (optional)",
             initialUrl: draft.iconUrl,
             initialFileName: draft.iconFileName || undefined,
+            initialError: draft.errorMessage,
+            generationRef: draft.uploadGenerationRef,
             maxSide: PIN_ICON_MAX_SIDE,
             allowUrlInput: false,
             allowRemove: true,
+            onErrorChange: (message) => {
+              if (activeSessionId !== editSessionId) return;
+              draft.errorMessage = message;
+            },
             onPendingChange: (isPending) => {
               if (activeSessionId !== editSessionId) return;
               draft.uploadPending = isPending;
@@ -3628,10 +3661,16 @@ export function renderElementsPanel(container: HTMLElement): () => void {
             labelText: labels.imageUrlPrompt,
             initialUrl: draft.imageUrl,
             initialFileName: draft.imageFileName || undefined,
+            initialError: draft.errorMessage,
+            generationRef: draft.uploadGenerationRef,
             maxSide: PLACED_IMAGE_MAX_SIDE,
             allowUrlInput: true,
             urlPlaceholder: "https://example.com/image.png",
             allowRemove: true,
+            onErrorChange: (message) => {
+              if (activeSessionId !== editSessionId) return;
+              draft.errorMessage = message;
+            },
             onPendingChange: (isPending) => {
               if (activeSessionId !== editSessionId) return;
               draft.uploadPending = isPending;
@@ -3787,9 +3826,11 @@ export function renderElementsPanel(container: HTMLElement): () => void {
               .then((rasterUrl) => {
                 if (activeSessionId !== editSessionId) return;
                 draft.savingAsync = false;
-                syncSaveState();
-                if (overlayImageEditGenerations.get(el.id) !== generation) return;
-                if (editingId !== el.id) return;
+                if (overlayImageEditGenerations.get(el.id) !== generation || editingId !== el.id) {
+                  if (titleContainer.isConnected) syncSaveState();
+                  else update();
+                  return;
+                }
                 const overlayId = firstProps.overlayLayerId;
                 const hasOverlay =
                   typeof overlayId === "string" &&
@@ -3800,9 +3841,14 @@ export function renderElementsPanel(container: HTMLElement): () => void {
                         candidate.id === overlayId && candidate.source.type === "image",
                     );
                 if (!hasOverlay) {
-                  editImageWidget?.setError(
-                    labels.overlayMissing || "Linked image overlay layer was removed.",
-                  );
+                  const errMsg = labels.overlayMissing || "Linked image overlay layer was removed.";
+                  draft.errorMessage = errMsg;
+                  if (titleContainer.isConnected) {
+                    syncSaveState();
+                    editImageWidget?.setError(errMsg);
+                  } else {
+                    update();
+                  }
                   return;
                 }
                 finalizeCommit(rasterUrl);
@@ -3810,11 +3856,19 @@ export function renderElementsPanel(container: HTMLElement): () => void {
               .catch(() => {
                 if (activeSessionId !== editSessionId) return;
                 draft.savingAsync = false;
-                syncSaveState();
-                if (overlayImageEditGenerations.get(el.id) !== generation) return;
-                editImageWidget?.setError(
-                  labels.imageUploadError || "Unsupported or invalid image file.",
-                );
+                if (overlayImageEditGenerations.get(el.id) !== generation) {
+                  if (titleContainer.isConnected) syncSaveState();
+                  else update();
+                  return;
+                }
+                const errMsg = labels.imageUploadError || "Unsupported or invalid image file.";
+                draft.errorMessage = errMsg;
+                if (titleContainer.isConnected) {
+                  syncSaveState();
+                  editImageWidget?.setError(errMsg);
+                } else {
+                  update();
+                }
               });
             return;
           }

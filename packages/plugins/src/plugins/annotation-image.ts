@@ -131,19 +131,49 @@ export function isSvgDataUrl(value: string): boolean {
   return INLINE_SVG_DATA_URL.test(value.trim());
 }
 
+const NORMALIZED_IMAGE_URL_CACHE_MAX = 128;
+const normalizedImageUrlCache = new Map<string, string | null>();
+
+function percentDecodeBytes(input: string): Uint8Array {
+  const out: number[] = [];
+  const encoder = new TextEncoder();
+  for (let i = 0; i < input.length; i += 1) {
+    const code = input.charCodeAt(i);
+    if (code === 0x25 && i + 2 < input.length) {
+      const hex = input.slice(i + 1, i + 3);
+      if (/^[0-9a-fA-F]{2}$/.test(hex)) {
+        out.push(parseInt(hex, 16));
+        i += 2;
+        continue;
+      }
+    }
+    if (code < 0x80) {
+      out.push(code);
+    } else {
+      const cp = input.codePointAt(i)!;
+      const char = String.fromCodePoint(cp);
+      if (cp > 0xffff) i += 1;
+      for (const b of encoder.encode(char)) out.push(b);
+    }
+  }
+  return Uint8Array.from(out);
+}
+
 function decodeSvgDataUrlPayload(dataUrl: string): string | null {
   const commaIdx = dataUrl.indexOf(",");
   if (commaIdx < 0) return null;
   const header = dataUrl.slice(0, commaIdx).toLowerCase();
   const payload = dataUrl.slice(commaIdx + 1);
   try {
+    const percentDecodedBytes = percentDecodeBytes(payload);
+    const decodedText = new TextDecoder("utf-8", { fatal: false }).decode(percentDecodedBytes);
     if (header.includes(";base64")) {
       if (typeof atob !== "function") return null;
-      const binary = atob(payload.trim());
+      const binary = atob(decodedText.replace(/\s+/g, ""));
       const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
       return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
     }
-    return decodeURIComponent(payload);
+    return decodedText;
   } catch {
     return null;
   }
@@ -152,15 +182,26 @@ function decodeSvgDataUrlPayload(dataUrl: string): string | null {
 /**
  * Validate an annotation image URL and sanitize any inline SVG data URL so
  * typed, pasted, or imported SVG data URLs satisfy the same sanitization
- * guarantee as uploaded SVG files.
+ * guarantee as uploaded SVG files. Results for SVG data URLs are memoized in
+ * a bounded cache so frequent map marker syncs do not re-parse unchanged SVGs.
  */
 export function normalizeAnnotationImageUrl(value: unknown): string | null {
   if (!isSafeAnnotationImageUrl(value)) return null;
   const trimmed = value.trim();
   if (!isSvgDataUrl(trimmed)) return trimmed;
+  if (normalizedImageUrlCache.has(trimmed)) {
+    return normalizedImageUrlCache.get(trimmed) ?? null;
+  }
   const decoded = decodeSvgDataUrlPayload(trimmed);
-  if (!decoded) return null;
-  return sanitizeSvgToDataUrl(decoded);
+  const sanitized = decoded ? sanitizeSvgToDataUrl(decoded) : null;
+  if (typeof DOMParser !== "undefined") {
+    if (normalizedImageUrlCache.size >= NORMALIZED_IMAGE_URL_CACHE_MAX) {
+      const oldest = normalizedImageUrlCache.keys().next().value;
+      if (oldest !== undefined) normalizedImageUrlCache.delete(oldest);
+    }
+    normalizedImageUrlCache.set(trimmed, sanitized);
+  }
+  return sanitized;
 }
 
 function sanitizeSvgStyleText(css: string): string {
