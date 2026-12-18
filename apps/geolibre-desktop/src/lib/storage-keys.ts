@@ -42,3 +42,11 @@ export const UPDATE_LAST_CHECK_STORAGE_KEY = "geolibre.lastUpdateCheck";
  * directory. See `lib/startup-project-snapshot.ts`.
  */
 export const STARTUP_SNAPSHOTS_STORAGE_KEY = "geolibre.startupProjectSnapshots";
+
+/**
+ * Browser-only preference controlling whether supported service credentials are
+ * saved in browser localStorage (`"browser"`) or kept in memory for the current
+ * page session only (`"session"`). Non-secret; ignored on Tauri builds, which
+ * always use the OS credential store.
+ */
+export const BROWSER_CREDENTIAL_STORAGE_MODE_KEY = "geolibre.credentialStorageMode";

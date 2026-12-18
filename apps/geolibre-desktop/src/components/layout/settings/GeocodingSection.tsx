@@ -2,7 +2,7 @@ import { GEOCODING_PROVIDERS, getGeocodingProvider, type ProjectPreferences } fr
 import { Button, Input, Label, Select } from "@geolibre/ui";
 import { Eye, EyeOff } from "lucide-react";
 import { Trans, useTranslation } from "react-i18next";
-import { credentialStorageLocation } from "../../../lib/credential-store";
+import { useCredentialStorageLocation } from "../../../lib/credential-store";
 import {
   projectCredentialsInKeychain,
   projectCredentialsStoredLocally,
@@ -15,6 +15,7 @@ import { useSettingsDraft } from "./SettingsDraftContext";
 const URL_KEY_WARNINGS = {
   keychain: "settings.geocoding.secretsWarningKeychain",
   unavailable: "settings.geocoding.secretsWarningUnavailable",
+  session: "settings.geocoding.secretsWarningSession",
   browser: "settings.geocoding.secretsWarningBrowser",
   project: "settings.geocoding.secretsWarning",
 } as const;
@@ -23,6 +24,7 @@ const URL_KEY_WARNINGS = {
 const HEADER_KEY_WARNINGS = {
   keychain: "settings.geocoding.headerKeyWarningKeychain",
   unavailable: "settings.geocoding.headerKeyWarningUnavailable",
+  session: "settings.geocoding.headerKeyWarningSession",
   browser: "settings.geocoding.headerKeyWarningBrowser",
   project: "settings.geocoding.headerKeyWarning",
 } as const;
@@ -42,7 +44,9 @@ export function GeocodingSection() {
     revealedValueIds,
     toggleValueVisibility,
   } = useSettingsDraft();
-  const keychainStorage = credentialStorageLocation() === "keychain";
+  const credentialLocation = useCredentialStorageLocation();
+  const keychainStorage = credentialLocation === "keychain";
+  const sessionStorageOnly = credentialLocation === "session";
   const projectKeychainWritable = projectCredentialsInKeychain();
   const projectLocalWritable = projectCredentialsStoredLocally();
 
@@ -168,9 +172,11 @@ export function GeocodingSection() {
                         ? "keychain"
                         : keychainStorage
                           ? "unavailable"
-                          : projectLocalWritable
-                            ? "browser"
-                            : "project"
+                          : sessionStorageOnly
+                            ? "session"
+                            : projectLocalWritable
+                              ? "browser"
+                              : "project"
                     ],
                   )}
                 </p>

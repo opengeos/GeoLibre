@@ -1554,4 +1554,70 @@ describe("God's Eye View keyed feeds", () => {
       globalThis.WebSocket = originalWebSocket;
     }
   });
+
+  it("refreshes API key storage copy in place on mode change and clears inputs when session credentials expire", () => {
+    const globe = makeGlobe();
+    const originalWindow = globalThis.window;
+    const windowTarget = new EventTarget();
+    (globalThis as { window?: unknown }).window = windowTarget;
+    let currentLocation: "browser" | "session" = "browser";
+    const appWithMode = {
+      ...globe.app,
+      credentials: {
+        get: (name: string) => globe.credentialValues.get(name) ?? "",
+        set: (name: string, value: string) => {
+          if (value) globe.credentialValues.set(name, value);
+          else globe.credentialValues.delete(name);
+          return true;
+        },
+        location: () => currentLocation,
+      },
+    } as unknown as GeoLibreAppAPI;
+
+    globe.credentialValues.set("aisstream", "ais-live-key");
+    try {
+      godsEyeViewPlugin.activate(appWithMode);
+
+      const note = globe.panel.querySelector<HTMLElement>(".geolibre-gods-eye-view-keys-note");
+      const status = globe.panel.querySelector<HTMLElement>(
+        '[data-key-provider="aisstream"] .geolibre-gods-eye-view-key-status',
+      );
+      const tomtomInput = globe.panel.querySelector<HTMLInputElement>("#gods-eye-view-key-tomtom");
+      assert.ok(note);
+      assert.ok(status);
+      assert.ok(tomtomInput);
+      assert.match(note.textContent ?? "", /kept in this browser only/i);
+      assert.equal(status.textContent, "Saved in this browser");
+
+      // Typing an unsaved key in another input must survive a storage mode change.
+      tomtomInput.value = "unsaved-tomtom-draft";
+      currentLocation = "session";
+      windowTarget.dispatchEvent(new Event("geolibre:credential-storage-mode-changed"));
+
+      assert.match(note.textContent ?? "", /memory for this page session only/i);
+      assert.equal(status.textContent, "Kept in memory for this session");
+      assert.equal(
+        globe.panel.querySelector<HTMLInputElement>("#gods-eye-view-key-tomtom"),
+        tomtomInput,
+      );
+      assert.equal(tomtomInput.value, "unsaved-tomtom-draft");
+
+      // Session clear removes stored keys and refreshes inputs/status so bfcache does not keep them.
+      globe.credentialValues.clear();
+      windowTarget.dispatchEvent(new Event("geolibre:session-credentials-cleared"));
+      assert.equal(
+        globe.panel.querySelector<HTMLInputElement>("#gods-eye-view-key-aisstream")?.value,
+        "",
+      );
+      assert.equal(
+        globe.panel.querySelector<HTMLElement>(
+          '[data-key-provider="aisstream"] .geolibre-gods-eye-view-key-status',
+        )?.textContent,
+        "Not set",
+      );
+    } finally {
+      godsEyeViewPlugin.deactivate?.(appWithMode);
+      (globalThis as { window?: unknown }).window = originalWindow;
+    }
+  });
 });

@@ -111,6 +111,7 @@ import {
   rememberProjectCredentials,
   rollbackProjectCredentials,
 } from "../lib/project-credentials";
+import { credentialStorageLocation } from "../lib/credential-store";
 import { isReloadableLocalFileLayer } from "./project-file-actions/import-helpers";
 import {
   LARGE_EMBED_WARNING_BYTES,
@@ -1906,10 +1907,16 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
     if (redacted.redactedPaths.length > 0) {
       const remembered = saveChoicesForProject(saveChoicesRef.current, saveProjectGeneration);
       saveChoicesRef.current = remembered;
-      const rememberedCredentialChoice = reusableCredentialChoice(remembered, {
+      const rawRememberedChoice = reusableCredentialChoice(remembered, {
         fingerprints: redacted.redactedFingerprints,
         hasUnfingerprintable: redacted.hasUnfingerprintableCredential,
       });
+      // In browser session-only mode, never silently reuse an earlier "keep"
+      // decision (e.g. one made before switching modes); require fresh consent.
+      const rememberedCredentialChoice =
+        credentialStorageLocation() === "session" && rawRememberedChoice === "keep"
+          ? undefined
+          : rawRememberedChoice;
       const choice =
         rememberedCredentialChoice ??
         (await askStripCredentials(redacted.redactedCount, saveProjectGeneration));

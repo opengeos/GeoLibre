@@ -775,8 +775,12 @@ export interface GeoLibreWriteFileResult {
   size: number;
 }
 
-/** Where `app.credentials` keeps values: the OS credential store on desktop, localStorage elsewhere. */
-export type GeoLibreCredentialLocation = "keychain" | "browser";
+/**
+ * Where `app.credentials` keeps values: the OS credential store on desktop/native,
+ * browser localStorage on the web by default, or memory only for the current page
+ * session when browser session-only credential storage is selected.
+ */
+export type GeoLibreCredentialLocation = "keychain" | "browser" | "session";
 
 export interface GeoLibrePluginCredentials {
   /** The saved value for `name`, or "" when none. Synchronous. */
@@ -784,7 +788,8 @@ export interface GeoLibrePluginCredentials {
   /**
    * Saves `value` under `name`; "" deletes. Returns true when the value is
    * persisted (desktop: queued for the keychain; web: written to localStorage),
-   * false when it lasts only for this session. Throws TypeError for an invalid name.
+   * false when it lasts only for this session (including browser session-only
+   * mode or a failed write). Throws TypeError for an invalid name.
    */
   set(name: string, value: string): boolean;
   /** Where values are kept, for storage-accurate UI copy. */

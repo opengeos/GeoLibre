@@ -40,7 +40,10 @@ import {
   withOllamaOriginHint,
 } from "../../lib/assistant/ollama";
 import { classifyFetchFailure } from "../../lib/fetch-error";
-import { credentialStorageLocation } from "../../lib/credential-store";
+import {
+  SESSION_CREDENTIALS_CLEARED_EVENT,
+  useCredentialStorageLocation,
+} from "../../lib/credential-store";
 import { bedrockAuthFromConfig, hasModelPicker } from "../../lib/assistant/model-discovery";
 import { ProviderModelPicker } from "../ProviderModelPicker";
 import { ChatGptAccount } from "../ChatGptAccount";
@@ -322,6 +325,7 @@ export function AiSectionContent({
   onOpenStartupSettings,
 }: AiSectionContentProps) {
   const { t } = useTranslation();
+  const credentialLocation = useCredentialStorageLocation();
 
   // ── New profile form state (includes credential fields) ──
   const [newProfileName, setNewProfileName] = useState("");
@@ -330,6 +334,20 @@ export function AiSectionContent({
   /** Draft field values keyed by env var name for the new profile. */
   const [newProfileFieldValues, setNewProfileFieldValues] = useState<Record<string, string>>({});
   const ollamaDiscovery = useOllamaModels();
+
+  // Clear child-owned new-profile credential drafts when session-only
+  // credentials expire on `pagehide` so a bfcache restore cannot commit them.
+  useEffect(() => {
+    const handleSessionCleared = () => {
+      setNewProfileFieldValues({});
+      setNewProfileName("");
+      setEditingProfileId(null);
+      setIsCreatingProfile(false);
+    };
+    window.addEventListener(SESSION_CREDENTIALS_CLEARED_EVENT, handleSessionCleared);
+    return () =>
+      window.removeEventListener(SESSION_CREDENTIALS_CLEARED_EVENT, handleSessionCleared);
+  }, [setEditingProfileId, setIsCreatingProfile]);
 
   /** Update a single credential field value in the new-profile draft. */
   const updateNewFieldValue = (envKey: string, value: string) => {
@@ -573,9 +591,11 @@ export function AiSectionContent({
               <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" />
               <span>
                 {t(
-                  credentialStorageLocation() === "keychain"
+                  credentialLocation === "keychain"
                     ? "settings.ai.secretsNoteKeychain"
-                    : "settings.ai.secretsNote",
+                    : credentialLocation === "session"
+                      ? "settings.ai.secretsNoteSession"
+                      : "settings.ai.secretsNote",
                 )}
               </span>
             </div>
@@ -769,6 +789,7 @@ function ProfileEditor({
   onOpenStartupSettings,
 }: ProfileEditorProps) {
   const { t } = useTranslation();
+  const credentialLocation = useCredentialStorageLocation();
   const ollamaDiscovery = useOllamaModels();
 
   const updateName = (name: string) => {
@@ -937,9 +958,11 @@ function ProfileEditor({
           <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" />
           <span>
             {t(
-              credentialStorageLocation() === "keychain"
+              credentialLocation === "keychain"
                 ? "settings.ai.secretsNoteKeychain"
-                : "settings.ai.secretsNote",
+                : credentialLocation === "session"
+                  ? "settings.ai.secretsNoteSession"
+                  : "settings.ai.secretsNote",
             )}
           </span>
         </div>

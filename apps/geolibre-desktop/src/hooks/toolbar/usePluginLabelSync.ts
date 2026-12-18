@@ -532,6 +532,7 @@ export function usePluginLabelSync(): void {
           tokenLabel: t("huggingFace.tokenLabel"),
           tokenHint: t("huggingFace.tokenHint"),
           tokenHintKeychain: t("huggingFace.tokenHintKeychain"),
+          tokenHintSession: t("huggingFace.tokenHintSession"),
           tokenPlaceholder: t("huggingFace.tokenPlaceholder"),
           tokenSave: t("huggingFace.tokenSave"),
           tokenClear: t("huggingFace.tokenClear"),

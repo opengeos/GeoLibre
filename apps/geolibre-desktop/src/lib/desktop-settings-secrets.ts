@@ -85,6 +85,22 @@ export function splitDesktopSettingsSecrets(settings: DesktopSettings): {
   return { publicSettings, secrets };
 }
 
+/**
+ * Removes every secret field AND `configuredSecretKeys` metadata from
+ * `settings` for browser session-only storage (issue #4183), so neither secret
+ * values nor configured-key names are written to localStorage.
+ */
+export function stripDesktopSettingsSecretsForSession(settings: DesktopSettings): DesktopSettings {
+  const { publicSettings } = splitDesktopSettingsSecrets(settings);
+  return {
+    ...publicSettings,
+    aiProfiles: publicSettings.aiProfiles.map((profile) => {
+      const { configuredSecretKeys: _ignored, ...rest } = profile;
+      return rest;
+    }),
+  };
+}
+
 /** Restores `secrets` into `settings`; secrets for unknown profiles are ignored. */
 export function mergeDesktopSettingsSecrets(
   settings: DesktopSettings,

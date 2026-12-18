@@ -627,7 +627,11 @@ let appRef: GeoLibreAppAPI | null = null;
 let credentials: GeoLibrePluginCredentials | undefined;
 let cesiumRef: CesiumSceneHandle | null = null;
 let unregisterPanel: (() => void) | null = null;
+const CREDENTIAL_STORAGE_MODE_CHANGED_EVENT = "geolibre:credential-storage-mode-changed";
+const SESSION_CREDENTIALS_CLEARED_EVENT = "geolibre:session-credentials-cleared";
+
 let unsubscribeLocale: (() => void) | null = null;
+let removeCredentialListeners: (() => void) | null = null;
 let refreshTimer: ReturnType<typeof setInterval> | null = null;
 let viewportRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 let removeViewportListener: (() => void) | null = null;
@@ -1286,9 +1290,12 @@ function onKeyChanged(provider: GodsEyeViewKeyProvider, notice?: string): void {
 function keyStatusText(provider: GodsEyeViewKeyProvider): string {
   const resolved = resolveGodsEyeViewKey(credentials, provider);
   if (resolved?.source === "panel") {
-    return credentials?.location() === "keychain"
+    const location = credentials?.location();
+    return location === "keychain"
       ? translate("panel.godsEyeView.apiKeys.fromPanelKeychain", "Saved in your system keychain")
-      : translate("panel.godsEyeView.apiKeys.fromPanel", "Saved in this browser");
+      : location === "session"
+        ? translate("panel.godsEyeView.apiKeys.fromPanelSession", "Kept in memory for this session")
+        : translate("panel.godsEyeView.apiKeys.fromPanel", "Saved in this browser");
   }
   if (resolved?.source === "environment") {
     return translate(
@@ -1343,11 +1350,12 @@ function keyRow(provider: GodsEyeViewKeyProvider, notice?: string): HTMLElement 
   signup.style.cssText = "font-size:11px;color:hsl(var(--primary))";
   const store = (value: string) => {
     const persisted = writeStoredGodsEyeViewKey(credentials, provider, value);
+    const location = credentials?.location();
     onKeyChanged(
       provider,
-      persisted
+      persisted || location === "session"
         ? undefined
-        : credentials?.location() === "keychain"
+        : location === "keychain"
           ? translate(
               "panel.godsEyeView.apiKeys.saveFailedKeychain",
               "Could not save the key in your system keychain. It works until GeoLibre closes.",
@@ -1368,6 +1376,38 @@ function keyRow(provider: GodsEyeViewKeyProvider, notice?: string): HTMLElement 
   return row;
 }
 
+function keysDescriptionText(): string {
+  const location = credentials?.location();
+  return location === "keychain"
+    ? translate(
+        "panel.godsEyeView.apiKeys.descriptionKeychain",
+        "Keys are kept in your system keychain and are never saved with the project.",
+      )
+    : location === "session"
+      ? translate(
+          "panel.godsEyeView.apiKeys.descriptionSession",
+          "Keys are kept in memory for this page session only, never in browser storage or the project, and must be re-entered next session.",
+        )
+      : translate(
+          "panel.godsEyeView.apiKeys.description",
+          "Keys are kept in this browser only and are never saved with the project.",
+        );
+}
+
+function refreshKeysStorageCopy(): void {
+  const host = panelFrame?.keys;
+  if (!host) return;
+  const note = host.querySelector<HTMLElement>(".geolibre-gods-eye-view-keys-note");
+  if (note) note.textContent = keysDescriptionText();
+  for (const provider of GODS_EYE_VIEW_KEY_PROVIDERS) {
+    const row = host.querySelector<HTMLElement>(`[data-key-provider="${provider}"]`);
+    const status = row?.querySelector<HTMLElement>(".geolibre-gods-eye-view-key-status");
+    if (status) status.textContent = keyStatusText(provider);
+    const clearButton = row?.querySelector<HTMLButtonElement>("button:last-of-type");
+    if (clearButton) clearButton.disabled = !readStoredGodsEyeViewKey(credentials, provider);
+  }
+}
+
 function renderKeysSection(): void {
   const host = panelFrame?.keys;
   if (!host) return;
@@ -1382,16 +1422,8 @@ function renderKeysSection(): void {
   const body = document.createElement("div");
   body.style.cssText = "display:flex;flex-direction:column;gap:10px;margin-top:8px";
   const note = document.createElement("p");
-  note.textContent =
-    credentials?.location() === "keychain"
-      ? translate(
-          "panel.godsEyeView.apiKeys.descriptionKeychain",
-          "Keys are kept in your system keychain and are never saved with the project.",
-        )
-      : translate(
-          "panel.godsEyeView.apiKeys.description",
-          "Keys are kept in this browser only and are never saved with the project.",
-        );
+  note.className = "geolibre-gods-eye-view-keys-note";
+  note.textContent = keysDescriptionText();
   note.style.cssText = "margin:0;color:hsl(var(--muted-foreground))";
   body.append(note, ...GODS_EYE_VIEW_KEY_PROVIDERS.map((provider) => keyRow(provider)));
   section.append(summary, body);
@@ -1534,6 +1566,8 @@ function resetRuntime(): void {
   for (const feed of FEED_IDS) feeds[feed].retryAfter = 0;
   unsubscribeLocale?.();
   unsubscribeLocale = null;
+  removeCredentialListeners?.();
+  removeCredentialListeners = null;
   unregisterPanel?.();
   unregisterPanel = null;
   panelContainer = null;
@@ -1587,6 +1621,34 @@ function activate(app: GeoLibreAppAPI): void {
       renderKeysSection();
       renderPanel();
     }) ?? null;
+  removeCredentialListeners?.();
+  if (typeof window !== "undefined") {
+    const handleStorageModeChanged = () => refreshKeysStorageCopy();
+    const handleSessionCleared = () => {
+      // Stop any live keyed stream (e.g. AISStream WebSocket and reconnect
+      // timer) immediately so cleared session credentials are dropped right away.
+      trafficFlowStatus = null;
+      for (const feed of FEED_IDS) {
+        const descriptor: FeedDescriptor = FEED_DESCRIPTORS[feed];
+        if (descriptor.requiresKey || descriptor.usesKeys?.length) {
+          descriptor.dispose?.();
+          feeds[feed].lastUpdated = null;
+          feeds[feed].failed = false;
+          feeds[feed].retryAfter = 0;
+        }
+      }
+      renderKeysSection();
+      renderPanel();
+    };
+    window.addEventListener(CREDENTIAL_STORAGE_MODE_CHANGED_EVENT, handleStorageModeChanged);
+    window.addEventListener(SESSION_CREDENTIALS_CLEARED_EVENT, handleSessionCleared);
+    removeCredentialListeners = () => {
+      window.removeEventListener(CREDENTIAL_STORAGE_MODE_CHANGED_EVENT, handleStorageModeChanged);
+      window.removeEventListener(SESSION_CREDENTIALS_CLEARED_EVENT, handleSessionCleared);
+    };
+  } else {
+    removeCredentialListeners = null;
+  }
   app.openRightPanel?.(GODS_EYE_VIEW_PLUGIN_ID);
 
   if (cesiumRef) startRefreshing();

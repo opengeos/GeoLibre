@@ -289,6 +289,24 @@ describe("Basemap control API keys", () => {
       getPanel().querySelector(".basemap-control-settings-storage-note")?.textContent ?? "",
       /saved in your system keychain, never in project files/i,
     );
+
+    plugin.deactivate?.(app);
+    app.credentials = {
+      ...app.credentials!,
+      location: () => "session",
+      set: (name, value) => {
+        if (value) saved.set(name, value);
+        else saved.delete(name);
+        return false;
+      },
+    };
+    plugin.activate(app);
+    getPanel().querySelector<HTMLElement>("[aria-label='API keys']")?.click();
+    typeInto(getPanel(), "basemap-control-protomaps-key", "pm-session");
+    assert.match(
+      getPanel().querySelector(".basemap-control-settings-storage-note")?.textContent ?? "",
+      /kept in memory for this page session only.*re-entered next session/i,
+    );
   });
 
   it("switches the storage note to session-only when credential persistence fails", () => {
