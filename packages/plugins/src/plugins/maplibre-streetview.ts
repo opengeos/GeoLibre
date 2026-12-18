@@ -7,11 +7,7 @@ import {
 } from "maplibre-gl-streetview";
 import type { GeoLibreAppAPI, GeoLibreMapControlPosition, GeoLibrePlugin } from "../types";
 import { createCesiumDomMarker } from "./cesium-dom-marker";
-import {
-  attachStreetViewMapSync,
-  type StreetViewMapSyncHandle,
-  type StreetViewSyncMap,
-} from "./streetview-map-sync";
+import { attachStreetViewMapSync, type StreetViewMapSyncHandle } from "./streetview-map-sync";
 
 const streetViewEnv = (
   import.meta as ImportMeta & {
@@ -123,7 +119,7 @@ function attachMapSyncLifecycle(app: GeoLibreAppAPI, control: StreetViewControl)
     syncHandle = attachStreetViewMapSync({
       app,
       control,
-      map: map as unknown as StreetViewSyncMap,
+      map,
       initialFollow: streetViewFollowEnabled,
       onFollowChange: (enabled) => {
         streetViewFollowEnabled = enabled;

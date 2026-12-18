@@ -80,8 +80,8 @@ export interface StreetViewSyncMap {
   getBearing?: () => number;
   easeTo?: (options: { center?: [number, number]; bearing?: number; duration?: number }) => unknown;
   jumpTo?: (options: { center?: [number, number]; bearing?: number }) => unknown;
-  on?: (event: string, listener: () => void) => unknown;
-  off?: (event: string, listener: () => void) => unknown;
+  on?: (event: "rotate", listener: () => void) => unknown;
+  off?: (event: "rotate", listener: () => void) => unknown;
 }
 
 /** Minimal `StreetViewControl` surface needed by the sync controller. */
@@ -128,9 +128,12 @@ function extractLocation(
 
 function extractInitialHeading(state: StreetViewState): number | null {
   // When imagery loads from a map click without explicit ViewOptions,
-  // `state.heading` starts at 0 while `state.imagery.heading` holds the
-  // panorama's compass heading. Keep a non-zero `state.heading` (explicitly
-  // requested view heading) over the image's default compass heading.
+  // `StreetViewControl` initializes `state.heading` to 0 while
+  // `state.imagery.heading` holds the panorama's compass heading. Keep a
+  // non-zero `state.heading` (explicitly requested view heading) over the
+  // image's default compass heading. A literal requested heading of 0 also
+  // falls back to `state.imagery.heading` briefly on `load` until the provider
+  // emits its live `headingchange(0)` event.
   if (Number.isFinite(state.heading) && state.heading !== 0) {
     return normalizeDegrees(state.heading);
   }
@@ -174,9 +177,15 @@ export function attachStreetViewMapSync(
 
   let disposed = false;
   let syncingMap = false;
-  let followRequested = Boolean(options.initialFollow);
+  let markerDirectionCompensated = false;
 
   const initialState = control.getState();
+  const initialCapabilities = resolveCapabilities(initialState.activeProvider);
+  let followRequested =
+    Boolean(options.initialFollow) && (initialCapabilities.location || initialCapabilities.heading);
+  if (options.initialFollow && !followRequested) {
+    onFollowChange?.(false);
+  }
   let currentLocation: LngLatPair | null = extractLocation(
     initialState.imagery?.location ?? initialState.location,
   );
@@ -276,14 +285,30 @@ export function attachStreetViewMapSync(
   };
 
   /**
-   * Compensate the upstream marker's direction arrow for the map's current
-   * bearing so the arrow continues to point in the true geographic direction
-   * when the map rotates to match the panorama heading.
+   * Restore the upstream marker direction transform (`rotate(heading)`) after
+   * Follow on map is disabled or torn down so Follow-off retains upstream
+   * default marker behavior.
+   */
+  const restoreMarkerDirection = (): void => {
+    if (!markerDirectionCompensated) return;
+    markerDirectionCompensated = false;
+    if (currentHeading === null) return;
+    const mapContainer = map.getContainer();
+    const directionEl = mapContainer?.querySelector<HTMLElement>(".streetview-marker-direction");
+    if (!directionEl) return;
+    directionEl.style.transform = `translateX(-50%) rotate(${normalizeDegrees(currentHeading)}deg)`;
+  };
+
+  /**
+   * While Follow on map is active, compensate the upstream marker's direction
+   * arrow for the map's current bearing so the arrow continues to point in the
+   * true geographic direction when the map rotates to match the panorama
+   * heading. When Follow is off, leave the upstream marker transform intact.
    */
   const syncMarkerDirection = (): void => {
     if (disposed) return;
     const state = control.getState();
-    if (state.collapsed || !hasActivePanorama || !state.imagery) return;
+    if (!followRequested || state.collapsed || !hasActivePanorama || !state.imagery) return;
     const capabilities = resolveCapabilities(state.activeProvider);
     if (!capabilities.heading || currentHeading === null) return;
 
@@ -295,27 +320,33 @@ export function attachStreetViewMapSync(
     const mapBearing = Number.isFinite(rawBearing) ? rawBearing : 0;
     const screenHeading = normalizeDegrees(currentHeading - mapBearing);
     directionEl.style.transform = `translateX(-50%) rotate(${screenHeading}deg)`;
+    markerDirectionCompensated = true;
   };
 
-  const applyCameraSync = (reason: "load" | "location" | "heading" | "toggle"): void => {
+  const applyCameraSync = (reason: "load" | "location" | "heading" | "toggle" | "expand"): void => {
     if (disposed || syncingMap) return;
     const state = control.getState();
     if (state.collapsed || state.loading || !hasActivePanorama || !state.imagery) return;
     const capabilities = resolveCapabilities(state.activeProvider);
     if (!followRequested || (!capabilities.location && !capabilities.heading)) return;
 
-    const targetCenter = capabilities.location ? currentLocation : null;
+    const timestamp = now();
+    const locationEaseInFlight = timestamp < locationEaseUntilMs;
+    // Recenter on load, location navigation, panel expansion, or enabling
+    // Follow. On standalone heading changes (after any location ease settles),
+    // rotate bearing only so manual map pans are not undone.
+    const shouldSyncCenter = reason !== "heading" || locationEaseInFlight;
+
+    const targetCenter = shouldSyncCenter && capabilities.location ? currentLocation : null;
     const targetBearing =
       capabilities.heading && currentHeading !== null ? normalizeDegrees(currentHeading) : null;
     if (!targetCenter && targetBearing === null) return;
 
-    const timestamp = now();
     const easeInFlight = timestamp < easeUntilMs;
 
     // Compare against the in-flight ease target if one is running (to avoid
     // restarting an identical animation on back-to-back load/location events),
-    // otherwise compare against the live map camera (so manual map panning
-    // before the next panorama step is corrected).
+    // otherwise compare against the live map camera.
     const refCenter = easeInFlight
       ? lastSyncedCenter
       : (extractLocation(map.getCenter?.()) ?? lastSyncedCenter);
@@ -338,19 +369,18 @@ export function attachStreetViewMapSync(
       return;
     }
 
-    // Always include both supported target fields when available so a heading
-    // event arriving right after a location move never cancels an in-flight
-    // center transition.
     const cameraTarget: { center?: LngLatPair; bearing?: number } = {};
-    if (targetCenter) cameraTarget.center = targetCenter;
+    if (targetCenter && (centerNeedsUpdate || locationEaseInFlight)) {
+      cameraTarget.center = targetCenter;
+    }
     if (targetBearing !== null) cameraTarget.bearing = targetBearing;
 
     let duration: number;
-    if (reason === "location" || reason === "load" || reason === "toggle") {
+    if (reason === "location" || reason === "load" || reason === "toggle" || reason === "expand") {
       duration = LOCATION_EASE_MS;
       locationEaseUntilMs = timestamp + duration;
       easeUntilMs = timestamp + duration;
-    } else if (timestamp < locationEaseUntilMs) {
+    } else if (locationEaseInFlight) {
       duration = Math.max(80, locationEaseUntilMs - timestamp);
       easeUntilMs = Math.max(easeUntilMs, timestamp + duration);
       lastHeadingSyncMs = timestamp;
@@ -364,8 +394,12 @@ export function attachStreetViewMapSync(
       lastHeadingSyncMs = timestamp;
     }
 
-    lastSyncedCenter = targetCenter ? [targetCenter[0], targetCenter[1]] : lastSyncedCenter;
-    lastSyncedBearing = targetBearing !== null ? targetBearing : lastSyncedBearing;
+    if (cameraTarget.center) {
+      lastSyncedCenter = [cameraTarget.center[0], cameraTarget.center[1]];
+    }
+    if (cameraTarget.bearing !== undefined) {
+      lastSyncedBearing = cameraTarget.bearing;
+    }
 
     syncingMap = true;
     try {
@@ -387,12 +421,20 @@ export function attachStreetViewMapSync(
     const state = control.getState();
     const capabilities = resolveCapabilities(state.activeProvider);
     if (!capabilities.location && !capabilities.heading) {
+      if (followRequested) {
+        followRequested = false;
+        restoreMarkerDirection();
+        onFollowChange?.(false);
+      }
       renderUi();
       return;
     }
     if (followRequested !== enabled) {
       followRequested = enabled;
       onFollowChange?.(enabled);
+    }
+    if (!enabled) {
+      restoreMarkerDirection();
     }
     renderUi();
     if (enabled) {
@@ -510,6 +552,12 @@ export function attachStreetViewMapSync(
     lastSyncedBearing = null;
     easeUntilMs = 0;
     locationEaseUntilMs = 0;
+    const capabilities = resolveCapabilities(event.state.activeProvider);
+    if (!capabilities.location && !capabilities.heading && followRequested) {
+      followRequested = false;
+      restoreMarkerDirection();
+      onFollowChange?.(false);
+    }
     if (!event.state.imagery) {
       hasActivePanorama = false;
       currentLocation = null;
@@ -535,6 +583,7 @@ export function attachStreetViewMapSync(
   const handleExpand: StreetViewEventHandler = () => {
     if (disposed) return;
     syncMarkerDirection();
+    applyCameraSync("expand");
     renderUi();
   };
 
@@ -560,6 +609,7 @@ export function attachStreetViewMapSync(
   return {
     dispose: () => {
       if (disposed) return;
+      restoreMarkerDirection();
       disposed = true;
       control.off("load", handleLoad);
       control.off("locationchange", handleLocationChange);

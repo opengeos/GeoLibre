@@ -471,7 +471,7 @@ describe("Street View map synchronization", () => {
   it("is opt-in by default and follows Mapillary location, bearing, and marker direction when enabled", () => {
     let clock = 1000;
     const { control, panel, emit } = makeFakeControl({ activeProvider: "mapillary" });
-    const { map, direction, calls, setBearing } = makeFakeMap([-122.42, 37.77], 0);
+    const { map, direction, calls, setBearing, setCenter } = makeFakeMap([-122.42, 37.77], 0);
     const handle = attachStreetViewMapSync({
       app: null,
       control,
@@ -490,7 +490,7 @@ describe("Street View map synchronization", () => {
       assert.equal(checkbox.checked, false);
       assert.equal(status.textContent, "Syncs marker, center, and bearing");
 
-      // Load initial panorama while Follow is OFF: map stays still.
+      // Load initial panorama while Follow is OFF: map and upstream marker arrow stay untouched.
       const loc1 = makeLngLat(-122.4194, 37.7749);
       emit("load", {
         location: loc1,
@@ -499,7 +499,12 @@ describe("Street View map synchronization", () => {
         loading: false,
       });
       assert.equal(calls.length, 0);
-      assert.equal(direction.style.transform, "translateX(-50%) rotate(90deg)");
+      assert.equal(direction.style.transform, "");
+
+      // Rotating the map while Follow is OFF also leaves the upstream marker arrow untouched.
+      setBearing(30);
+      assert.equal(direction.style.transform, "");
+      setBearing(0);
 
       // Turn Follow on map ON: immediately eases map to the active panorama.
       checkbox.checked = true;
@@ -532,15 +537,19 @@ describe("Street View map synchronization", () => {
       assert.equal(calls[2].bearing, 135);
       assert.equal(direction.style.transform, "translateX(-50%) rotate(0deg)");
 
-      // After location ease completes, rapid continuous heading drags switch to jumpTo.
+      // After location ease completes, manual map pans are preserved on standalone headingchange
+      // (bearing rotates without snapping center back), and rapid drags switch to jumpTo.
       clock += 500;
+      setCenter([-122.5, 37.85]);
       emit("headingchange", { heading: 150 });
       assert.equal(calls[3].kind, "easeTo");
+      assert.equal(calls[3].center, undefined);
       assert.equal(calls[3].bearing, 150);
 
       clock += 30;
       emit("headingchange", { heading: 165 });
       assert.equal(calls[4].kind, "jumpTo");
+      assert.equal(calls[4].center, undefined);
       assert.equal(calls[4].bearing, 165);
 
       // Duplicate equivalent heading (-195 == 165) does not trigger another map call.
@@ -551,15 +560,32 @@ describe("Street View map synchronization", () => {
       // Manually rotating the map back to North-up updates the marker arrow to compass heading.
       setBearing(0);
       assert.equal(direction.style.transform, "translateX(-50%) rotate(165deg)");
+
+      // Turning Follow back OFF restores upstream's uncompensated heading transform and stops
+      // reacting to map rotation.
+      setBearing(45);
+      assert.equal(direction.style.transform, "translateX(-50%) rotate(120deg)");
+      checkbox.checked = false;
+      checkbox.dispatchEvent(new dom.window.Event("change"));
+      assert.equal(handle.isFollowEnabled(), false);
+      assert.equal(direction.style.transform, "translateX(-50%) rotate(165deg)");
+      setBearing(90);
+      assert.equal(direction.style.transform, "translateX(-50%) rotate(165deg)");
     } finally {
       handle.dispose();
     }
   });
 
   it("disables follow and states the limitation honestly for Google Street View", () => {
+    const followEvents: boolean[] = [];
     const { control, panel, emit } = makeFakeControl({ activeProvider: "google" });
     const { map, direction, calls } = makeFakeMap([-122.42, 37.77], 25);
-    const handle = attachStreetViewMapSync({ app: null, control, map });
+    const handle = attachStreetViewMapSync({
+      app: null,
+      control,
+      map,
+      onFollowChange: (enabled) => followEvents.push(enabled),
+    });
 
     try {
       const bar = panel.querySelector<HTMLElement>(".streetview-sync-bar");
@@ -589,19 +615,31 @@ describe("Street View map synchronization", () => {
       assert.equal(calls.length, 0);
       assert.equal(direction.style.transform, "");
 
-      // Switching to Mapillary enables the toggle; switching back to Google disables it cleanly.
+      // Switching Mapillary (Follow ON) -> Google clears followRequested and notifies host,
+      // so returning to Mapillary keeps Follow OFF until the user opts in again.
       emit("providerchange", { activeProvider: "mapillary", imagery: null });
       assert.equal(bar.dataset.syncMode, "full");
       assert.equal(checkbox.disabled, false);
 
       handle.setFollowEnabled(true);
+      assert.equal(handle.isFollowEnabled(), true);
       assert.equal(checkbox.checked, true);
       assert.equal(bar.dataset.syncActive, "true");
+      assert.deepEqual(followEvents, [true]);
 
       emit("providerchange", { activeProvider: "google", imagery: null });
       assert.equal(bar.dataset.syncMode, "unsupported");
       assert.equal(checkbox.disabled, true);
       assert.equal(checkbox.checked, false);
+      assert.equal(bar.dataset.syncActive, "false");
+      assert.equal(handle.isFollowEnabled(), false);
+      assert.deepEqual(followEvents, [true, false]);
+
+      emit("providerchange", { activeProvider: "mapillary", imagery: null });
+      assert.equal(bar.dataset.syncMode, "full");
+      assert.equal(checkbox.disabled, false);
+      assert.equal(checkbox.checked, false);
+      assert.equal(handle.isFollowEnabled(), false);
       assert.equal(bar.dataset.syncActive, "false");
     } finally {
       handle.dispose();
@@ -701,7 +739,7 @@ describe("Street View map synchronization", () => {
       handle.setFollowEnabled(true);
       assert.equal(calls.length, 1, "toggling follow on after no-data does not jump to stale pano");
 
-      // Events while collapsed do not move the map.
+      // Events while collapsed do not move the map, but expanding syncs to the retained panorama.
       emit("load", {
         collapsed: true,
         location: makeLngLat(-122.38, 37.8),
@@ -711,9 +749,16 @@ describe("Street View map synchronization", () => {
           provider: "mapillary",
           heading: 90,
         },
+        heading: 0,
         loading: false,
       });
       assert.equal(calls.length, 1);
+
+      emit("expand", { collapsed: false });
+      assert.equal(calls.length, 2);
+      assert.equal(calls[1].kind, "easeTo");
+      assert.deepEqual(calls[1].center, [-122.38, 37.8]);
+      assert.equal(calls[1].bearing, 90);
     } finally {
       handle.dispose();
     }
