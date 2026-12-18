@@ -4161,7 +4161,16 @@
         "titan-cylindrical": "Titan Simple Cylindrical",
         "pluto-cylindrical": "Pluto Simple Cylindrical",
         "charon-cylindrical": "Charon Simple Cylindrical"
-      }
+      },
+      "crsTransformThreshold": "CRS transform accuracy threshold",
+      "crsTransformThresholdExact": "Exact transforms only (0 m)",
+      "crsTransformThresholdDefault": "{{meters}} m (default)",
+      "crsTransformThresholdMeters": "{{meters}} m",
+      "crsTransformThresholdCustom": "Custom threshold…",
+      "crsTransformThresholdOff": "Allow approximate transforms without warning",
+      "crsTransformThresholdHint": "Warn before placing data when the CRS transformation is unavailable or less accurate than this threshold. Unavailable transforms always warn.",
+      "crsTransformThresholdCustomLabel": "Custom accuracy threshold (metres)",
+      "crsTransformThresholdCustomHint": "Enter 0 to require exact transforms only, or a maximum acceptable approximation error in metres."
     },
     "layout": {
       "title": "Layout",
@@ -14656,5 +14665,66 @@
     "similarLayerName": "{{name}} (Similar)",
     "fewShotLayerName": "{{name}} (Few-Shot)",
     "classifiedLayerName": "{{name}} (Classified)"
+  },
+  "crsTransform": {
+    "warning": {
+      "titleApproximate": "Approximate CRS transformation",
+      "titleUnavailable": "CRS transformation unavailable",
+      "descriptionApproximate": "Placing \"{{name}}\" requires an approximate coordinate transformation that is below the selected accuracy threshold.",
+      "descriptionUnavailable": "\"{{name}}\" cannot be transformed with the coordinate operations or grids available in this runtime.",
+      "retainChoiceNote": "If you continue, the selected operation, accuracy, and your approval are saved in the layer's metadata.",
+      "continueWithApproximation": "Continue with approximation",
+      "continueAnyway": "Continue anyway",
+      "cancelledLog": "Reprojection cancelled after CRS transformation warning."
+    },
+    "fields": {
+      "sourceCrs": "Source CRS",
+      "targetCrs": "Target CRS",
+      "operation": "Selected operation",
+      "accuracy": "Known accuracy",
+      "missingGrid": "Unavailable grid",
+      "threshold": "Accuracy threshold",
+      "decision": "Placement choice",
+      "limitation": "Limitation"
+    },
+    "operation": {
+      "none": "None available"
+    },
+    "accuracy": {
+      "exact": "Exact (0 m)",
+      "approxMeters": "~{{meters}} m",
+      "ballpark": "Unknown (ballpark)",
+      "unknown": "Unknown",
+      "unavailable": "Unavailable"
+    },
+    "threshold": {
+      "exactOnly": "Exact only (0 m)",
+      "meters": "{{meters}} m",
+      "off": "Off (allow approximations)"
+    },
+    "decision": {
+      "automaticExact": "Placed automatically (exact)",
+      "automaticWithinThreshold": "Placed automatically (within threshold)",
+      "continuedApproximate": "Continued with approximation",
+      "continuedUnavailable": "Continued despite unavailable transform"
+    },
+    "limitation": {
+      "gridUnavailableHelmert": "Grid transformation ({{grid}}) is not available in this runtime. Using {{operation}} (~{{meters}} m accuracy).",
+      "helmert7Param": "Uses a 7-parameter Helmert approximation (~{{meters}} m typical accuracy) instead of a local datum shift grid.",
+      "helmert3Param": "Uses a 3-parameter geocentric translation (~{{meters}} m typical accuracy) instead of a higher-accuracy datum shift grid.",
+      "geocentricNullShift": "Uses a null datum shift between a GRS80-based geocentric datum and WGS 84 (~{{meters}} m accuracy).",
+      "ballparkNoDatumShift": "No datum shift parameters or grid are available for this datum. Placement may be displaced by tens to hundreds of metres.",
+      "missingGridBallpark": "Grid transformation ({{grid}}) is not available in this runtime. Falling back to an unshifted ballpark transformation.",
+      "gridRequiredUnavailableNamed": "Required transformation grid ({{grid}}) is not available in this runtime.",
+      "gridRequiredUnavailable": "A required transformation grid is not available in this runtime.",
+      "crsNotFound": "This coordinate reference system was not found in the bundled CRS tables.",
+      "projectionUnsupported": "This projection method is not supported by the in-browser transformation engine.",
+      "planetaryBodyMismatch": "The source CRS belongs to a different celestial body than the target map CRS.",
+      "invalidCrsDefinition": "The coordinate reference system definition could not be parsed."
+    },
+    "metadata": {
+      "heading": "CRS transformation",
+      "approvedBadge": "Approximation accepted"
+    }
   }
 }

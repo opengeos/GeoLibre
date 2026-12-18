@@ -188,6 +188,7 @@ export function CityJsonSource() {
     try {
       await addCityModel(controller.signal);
     } catch (error) {
+      if (error instanceof Error && error.name === "VectorLoadCancelledError") return;
       // Cancelling isn't a failure to report.
       if (!controller.signal.aborted) throw error;
     } finally {

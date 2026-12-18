@@ -3,6 +3,7 @@ import { FileUp, Layers } from "lucide-react";
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { CrsField } from "../../../crs/CrsField";
+import { confirmCrsTransformPlacement } from "../../../../hooks/useCrsTransformWarning";
 import type { CadLayerInfo, DuckDbVectorFile } from "../../../../lib/duckdb-vector-loader";
 import { openLocalDataFileWithFallback } from "../../../../lib/tauri-io";
 import { COMMON_CRS_PRESETS, CAD_SAMPLES } from "../constants";
@@ -163,6 +164,15 @@ export function CadSource() {
     const name = source.layerName.trim() || defaultName;
     const overrideSourceCrs = normalizeCrs(crs);
 
+    let crsTransformRecord = null;
+    if (overrideSourceCrs) {
+      const crsCheck = await confirmCrsTransformPlacement(overrideSourceCrs, {
+        layerName: name,
+      });
+      if (!crsCheck.proceed) return;
+      crsTransformRecord = crsCheck.record;
+    }
+
     let featureCollection;
     try {
       const { loadDuckDbVectorFile } = await import("../../../../lib/duckdb-vector-loader");
@@ -187,6 +197,7 @@ export function CadSource() {
         sourceKind: "cad",
         cadLayer: selectedLayer,
         sourceCrs: overrideSourceCrs || null,
+        ...(crsTransformRecord ? { crsTransform: crsTransformRecord } : {}),
         featureCount: featureCollection.features.length,
       },
       { geojson: featureCollection },

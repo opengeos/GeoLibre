@@ -59,14 +59,14 @@ import {
   SHAPEFILE_SIDECAR_EXTENSIONS,
   VECTOR_FILE_DIALOG_EXTENSIONS,
 } from "./paths";
-import { loadShapefileZip } from "./shapefile-zip";
+import { loadShapefileZipWithMetadata } from "./shapefile-zip";
 import { notifyFileReadFailed } from "./notify-read-failure";
 import { toArrayBuffer } from "./shared";
 import { notifyNativeDataCopies, pickNativeDataFiles } from "./native-data-copy";
 import {
   isDelimitedTextFileName,
   parseDelimitedTextFile,
-  parseGeoJsonText,
+  parseGeoJsonTextWithMetadata,
   parseGpxText,
   parseGpxTextLayers,
   parsePolylineFileLayers,
@@ -403,11 +403,17 @@ async function loadBrowserVectorFile(
 
   if (!streamViaDuckDb && (extension === "geojson" || extension === "json")) {
     try {
+      const parsed = await parseGeoJsonTextWithMetadata(await file.text(), {
+        onCrsTransform: options?.onCrsTransform,
+        name: file.name,
+      });
       return {
-        data: await parseGeoJsonText(await file.text()),
+        data: parsed.data,
+        ...(parsed.crsTransform ? { crsTransform: parsed.crsTransform } : {}),
         path: file.name,
       };
     } catch (error) {
+      if (isVectorLoadCancelled(error)) throw error;
       // A malformed .geojson cannot be repaired by GDAL. Surface its parse
       // error immediately instead of loading DuckDB and its spatial extension.
       if (extension === "geojson" && error instanceof SyntaxError) throw error;
@@ -417,8 +423,10 @@ async function loadBrowserVectorFile(
   }
 
   if (extension === "zip") {
+    const loaded = await loadShapefileZipWithMetadata(await file.arrayBuffer(), options);
     return {
-      data: await loadShapefileZip(await file.arrayBuffer(), options),
+      data: loaded.data,
+      ...(loaded.crsTransform ? { crsTransform: loaded.crsTransform } : {}),
       path: file.name,
     };
   }
@@ -493,6 +501,7 @@ async function loadBrowserVectorFile(
   return {
     data: loaded.geojson,
     ...(loaded.datasetId ? { datasetId: loaded.datasetId } : {}),
+    ...(loaded.crsTransform ? { crsTransform: loaded.crsTransform } : {}),
     path: file.name,
   };
 }
@@ -645,11 +654,7 @@ async function tryLoadPickedNativeVectorPath(
 async function loadTauriVectorFile(
   path: string,
   options?: DuckDbVectorLoadOptions,
-): Promise<{
-  data: FeatureCollection;
-  path: string;
-  datasetId?: string;
-}> {
+): Promise<LoadedVectorLayer> {
   const extension = fileExtension(path);
   // Decided from filesystem metadata, before the first byte is read, so an
   // oversized file never starts a text parse that would freeze the UI.
@@ -666,11 +671,17 @@ async function loadTauriVectorFile(
 
   if (!streamViaDuckDb && (extension === "geojson" || extension === "json")) {
     try {
+      const parsed = await parseGeoJsonTextWithMetadata(await readLocalFileText(path), {
+        onCrsTransform: options?.onCrsTransform,
+        name: browserSafeFileName(path),
+      });
       return {
-        data: await parseGeoJsonText(await readLocalFileText(path)),
+        data: parsed.data,
+        ...(parsed.crsTransform ? { crsTransform: parsed.crsTransform } : {}),
         path,
       };
     } catch (error) {
+      if (isVectorLoadCancelled(error)) throw error;
       // Match the browser path: malformed GeoJSON needs no DuckDB fallback.
       if (extension === "geojson" && error instanceof SyntaxError) throw error;
       // Some GDAL-backed vector formats use .json but are not GeoJSON
@@ -679,8 +690,10 @@ async function loadTauriVectorFile(
   }
 
   if (extension === "zip") {
+    const loaded = await loadShapefileZipWithMetadata(await readLocalFileBytes(path), options);
     return {
-      data: await loadShapefileZip(await readLocalFileBytes(path), options),
+      data: loaded.data,
+      ...(loaded.crsTransform ? { crsTransform: loaded.crsTransform } : {}),
       path,
     };
   }
@@ -780,6 +793,7 @@ async function loadTauriVectorFile(
     return {
       data: loaded.geojson,
       ...(loaded.datasetId ? { datasetId: loaded.datasetId } : {}),
+      ...(loaded.crsTransform ? { crsTransform: loaded.crsTransform } : {}),
       path,
     };
   } catch (error) {

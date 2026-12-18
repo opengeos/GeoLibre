@@ -10,6 +10,7 @@ import type { useProjectHistory } from "../../../hooks/useProjectHistory";
 import type { useProjectPluginTrust } from "../../../hooks/usePlugins";
 import type { usePluginDeepLink } from "../../../hooks/desktop-shell/usePluginDeepLink";
 import { AddCommentDialog } from "../../comments/AddCommentDialog";
+import { CrsTransformWarningDialog } from "../../crs/CrsTransformWarningDialog";
 import { StoryMapPanel } from "../../storymap/StoryMapPanel";
 import { StoryMapPresenter } from "../../storymap/StoryMapPresenter";
 import { CreationTemplateDialog } from "../CreationTemplateDialog";
@@ -84,6 +85,7 @@ export function DesktopShellDialogs({
       {/* Mounted in the always-rendered shell (not the toolbar) so the bookmark
           export name prompt works even when the toolbar is hidden (`?maponly`). */}
       <FileNamePromptDialog />
+      <CrsTransformWarningDialog />
       <CreationTemplateDialog />
       {/* Trust prompt for plugin URLs carried by an opened project (#1062);
           inert unless the project references an untrusted plugin URL. */}

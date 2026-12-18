@@ -3,6 +3,10 @@ import { addRasterToMap } from "@geolibre/plugins/maplibre-raster";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { createAppAPI } from "../../../../hooks/usePlugins";
+import {
+  attachCrsTransformMetadata,
+  confirmRasterCrsBeforePlace,
+} from "../../../../lib/raster-crs-guard";
 import { isTauri, openLocalDataFileWithFallback } from "../../../../lib/tauri-io";
 import { fileNameFromPath, layerNameFromPath } from "../helpers";
 import { AddDataSourceForm, useAddDataSource } from "../shared";
@@ -56,11 +60,15 @@ export function RasterSource({ initialUrl }: RasterSourceProps) {
         throw new Error(t("addData.raster.errorSource"));
       }
     }
-    await addRasterToMap(createAppAPI(source.shell.mapControllerRef), input, {
-      name: source.layerName.trim() || defaultName,
+    const layerName = source.layerName.trim() || defaultName;
+    const crsCheck = await confirmRasterCrsBeforePlace(input, layerName);
+    if (!crsCheck.proceed) return;
+    const layerId = await addRasterToMap(createAppAPI(source.shell.mapControllerRef), input, {
+      name: layerName,
       localPath: file?.localPath,
       beforeId: source.beforeLayer ?? undefined,
     });
+    attachCrsTransformMetadata(layerId, crsCheck.record);
     source.shell.closeDialog();
   });
   return (

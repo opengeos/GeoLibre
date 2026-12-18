@@ -3,6 +3,7 @@ import { resolveEpsgProjection } from "@geolibre/map/epsg-proj4";
 import { Button, Label, Select } from "@geolibre/ui";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { confirmCrsTransformPlacement } from "../../../../hooks/useCrsTransformWarning";
 import { primaryViewport } from "../../../../lib/geopdf/georef";
 import { subscribePendingGeoPdf, takePendingGeoPdf } from "../../../../lib/geopdf/pending";
 import { PdfReadError } from "../../../../lib/geopdf/pdf-objects";
@@ -147,6 +148,10 @@ export function GeoPdfSource() {
       if (openedRef.current !== opened) void opened.destroy();
     }
     const name = source.layerName.trim() || t("addData.geopdf.defaultName");
+    const crsCheck = rendered.crsLabel
+      ? await confirmCrsTransformPlacement(rendered.crsLabel, { layerName: name })
+      : null;
+    if (crsCheck && !crsCheck.proceed) return;
     const layer = createBaseLayer(
       name,
       "image",
@@ -156,6 +161,7 @@ export function GeoPdfSource() {
         sourceFileName: fileName,
         bounds: rendered.bounds,
         geopdfCrs: rendered.crsLabel,
+        ...(crsCheck?.record ? { crsTransform: crsCheck.record } : {}),
         geopdfPage: pageIndex + 1,
         ...(hidden.size
           ? { geopdfHiddenLayers: opened.layers.filter((l) => hidden.has(l.id)).map((l) => l.name) }

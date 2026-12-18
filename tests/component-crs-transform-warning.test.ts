@@ -1,0 +1,400 @@
+import { fireEvent, render, screen, useAppStore, waitFor } from "./helpers/dom";
+import assert from "node:assert/strict";
+import { beforeEach, describe, it } from "node:test";
+import { createElement, useState } from "react";
+import {
+  analyzeProj4Transform,
+  buildCrsTransformRecord,
+  DEFAULT_LAYER_STYLE,
+  DEFAULT_PROJECT_PREFERENCES,
+  type GeoLibreLayer,
+} from "@geolibre/core";
+
+const { CrsTransformWarningDialog } =
+  await import("../apps/geolibre-desktop/src/components/crs/CrsTransformWarningDialog");
+const { confirmCrsTransformPlacement, useCrsTransformWarning } =
+  await import("../apps/geolibre-desktop/src/hooks/useCrsTransformWarning");
+const { LayerMetadataDialog, useLayerMetadataDialog } =
+  await import("../apps/geolibre-desktop/src/components/panels/layer-panel/LayerMetadataDialog");
+const { MapSection } =
+  await import("../apps/geolibre-desktop/src/components/layout/settings/MapSection");
+const { SettingsDraftProvider } =
+  await import("../apps/geolibre-desktop/src/components/layout/settings/SettingsDraftContext");
+const { clonePreferences, cloneDesktopSettings } =
+  await import("../apps/geolibre-desktop/src/components/layout/settings/settings-draft");
+const { normalizeDesktopSettings } =
+  await import("../apps/geolibre-desktop/src/hooks/useDesktopSettings");
+const {
+  formatCrsTransformAccuracy,
+  formatCrsTransformDecision,
+  formatCrsTransformLimitation,
+  formatCrsTransformOperation,
+  formatCrsTransformThreshold,
+} = await import("../apps/geolibre-desktop/src/lib/crs-transform-format");
+const { attachCrsTransformMetadata, confirmRasterCrsBeforePlace } =
+  await import("../apps/geolibre-desktop/src/lib/raster-crs-guard");
+const { default: i18n } = await import("../apps/geolibre-desktop/src/i18n");
+
+beforeEach(() => {
+  useCrsTransformWarning.getState().reset();
+});
+
+describe("CrsTransformWarningDialog and confirmCrsTransformPlacement", () => {
+  it("shows source/target CRS, operation, accuracy, missing grid, and retains approval on continue", async () => {
+    render(createElement(CrsTransformWarningDialog));
+
+    const pending = confirmCrsTransformPlacement("EPSG:27700", {
+      layerName: "uk-parcels.shp",
+    });
+
+    await waitFor(() => {
+      assert.ok(screen.getByText("Approximate CRS transformation"));
+    });
+
+    assert.ok(screen.getByText(/uk-parcels\.shp/));
+    assert.ok(screen.getByText(/EPSG:27700/));
+    assert.ok(screen.getByText(/EPSG:4326/));
+    assert.ok(screen.getByText("OSGB36 to WGS 84 (6) (7-parameter Helmert) (EPSG:1314)"));
+    assert.ok(screen.getByText("~2 m"));
+    assert.ok(screen.getByText("OSTN15"));
+    assert.ok(screen.getByText("1 m"));
+
+    fireEvent.click(screen.getByRole("button", { name: "Continue with approximation" }));
+    const outcome = await pending;
+
+    assert.equal(outcome.proceed, true);
+    assert.ok(outcome.record);
+    assert.equal(outcome.record.sourceCrs, "EPSG:27700");
+    assert.equal(outcome.record.targetCrs, "EPSG:4326");
+    assert.equal(outcome.record.operationCode, "EPSG:1314");
+    assert.equal(outcome.record.accuracyMeters, 2);
+    assert.equal(outcome.record.missingGrid, "OSTN15");
+    assert.equal(outcome.record.decision, "continued-approximate");
+    assert.equal(outcome.record.userApprovedApproximation, true);
+  });
+
+  it("cancels placement cleanly when user clicks Cancel", async () => {
+    render(createElement(CrsTransformWarningDialog));
+
+    const pending = confirmCrsTransformPlacement("EPSG:26717", {
+      layerName: "nad27.geojson",
+    });
+
+    await waitFor(() => {
+      assert.ok(screen.getByText("Approximate CRS transformation"));
+    });
+    assert.ok(screen.getByText("NADCON"));
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    const outcome = await pending;
+
+    assert.equal(outcome.proceed, false);
+    assert.equal(outcome.record, null);
+  });
+
+  it("blocks continuation for unavailable transforms and shows Cancel only", async () => {
+    render(createElement(CrsTransformWarningDialog));
+
+    const pending = confirmCrsTransformPlacement("EPSG:999999", {
+      layerName: "unknown-crs.shp",
+    });
+
+    await waitFor(() => {
+      assert.ok(screen.getByText("CRS transformation unavailable"));
+    });
+    assert.ok(screen.getByText("None available"));
+    assert.equal(screen.queryByRole("button", { name: "Continue with approximation" }), null);
+    assert.equal(screen.queryByRole("button", { name: "Continue anyway" }), null);
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    const outcome = await pending;
+    assert.equal(outcome.proceed, false);
+    assert.equal(outcome.record, null);
+  });
+
+  it("respects the project accuracy threshold and skips prompting when within threshold", async () => {
+    useAppStore.getState().setPreferences({
+      ...useAppStore.getState().preferences,
+      map: {
+        ...useAppStore.getState().preferences.map,
+        crsTransformAccuracyThresholdMeters: 5,
+      },
+    });
+    render(createElement(CrsTransformWarningDialog));
+
+    const outcome = await confirmCrsTransformPlacement("EPSG:27700", {
+      layerName: "uk-within-5m.shp",
+    });
+    assert.equal(outcome.proceed, true);
+    assert.ok(outcome.record);
+    assert.equal(outcome.record.decision, "automatic");
+    assert.equal(outcome.record.userApprovedApproximation, false);
+    assert.equal(outcome.record.thresholdMeters, 5);
+    assert.equal(screen.queryByText("Approximate CRS transformation"), null);
+  });
+
+  it("queues concurrent prompts cleanly for multi-file imports", async () => {
+    render(createElement(CrsTransformWarningDialog));
+
+    const first = confirmCrsTransformPlacement("EPSG:27700", { layerName: "first.shp" });
+    const second = confirmCrsTransformPlacement("EPSG:31467", { layerName: "second.shp" });
+
+    await waitFor(() => {
+      assert.ok(screen.getByText(/first\.shp/));
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    const firstOutcome = await first;
+    assert.equal(firstOutcome.proceed, false);
+
+    await waitFor(() => {
+      assert.ok(screen.getByText(/second\.shp/));
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Continue with approximation" }));
+    const secondOutcome = await second;
+    assert.equal(secondOutcome.proceed, true);
+    assert.equal(secondOutcome.record?.missingGrid, "BETA2007");
+  });
+});
+
+describe("LayerMetadataDialog CRS transformation section", () => {
+  it("displays retained CRS transformation details and approval badge", async () => {
+    const evaluation = analyzeProj4Transform({
+      sourceCrs: "EPSG:27700",
+      sourceCrsLabel: "OSGB36 / British National Grid (EPSG:27700)",
+      targetCrs: "EPSG:4326",
+      targetCrsLabel: "WGS 84 (EPSG:4326)",
+      epsgCode: 27700,
+      proj4Definition:
+        "+proj=tmerc +lat_0=49 +lon_0=-2 +k=0.9996012717 +x_0=400000 +y_0=-100000 +ellps=airy +towgs84=446.448,-125.157,542.06,0.15,0.247,0.842,-20.489 +no_defs",
+      thresholdMeters: 1,
+    });
+    const record = buildCrsTransformRecord(evaluation, "continued-approximate");
+    const layer: GeoLibreLayer = {
+      id: "layer-crs-meta",
+      name: "UK Grid Layer",
+      type: "geojson",
+      source: { type: "geojson" },
+      visible: true,
+      opacity: 1,
+      style: { ...DEFAULT_LAYER_STYLE },
+      metadata: { crsTransform: record },
+      geojson: { type: "FeatureCollection", features: [] },
+    };
+    useAppStore.getState().addLayer(layer);
+
+    function Harness() {
+      const metadata = useLayerMetadataDialog();
+      return createElement(
+        "div",
+        null,
+        createElement(
+          "button",
+          { type: "button", onClick: () => metadata.openMetadata(layer) },
+          "Open metadata",
+        ),
+        createElement(LayerMetadataDialog, { metadata }),
+      );
+    }
+
+    render(createElement(Harness));
+    fireEvent.click(screen.getByRole("button", { name: "Open metadata" }));
+
+    await waitFor(() => {
+      assert.ok(screen.getByText("CRS transformation"));
+    });
+    assert.ok(screen.getByText("Approximation accepted"));
+    assert.ok(screen.getByText("OSGB36 / British National Grid (EPSG:27700)"));
+    assert.ok(screen.getByText("WGS 84 (EPSG:4326)"));
+    assert.ok(screen.getByText("Continued with approximation"));
+    assert.ok(screen.getByText("OSTN15"));
+  });
+});
+
+describe("MapSection CRS transform accuracy threshold setting", () => {
+  it("updates preset, custom, off, and reset threshold values", () => {
+    let latestThreshold: number | null | undefined = undefined;
+
+    function Harness() {
+      const [draftPreferences, setDraftPreferences] = useState(() =>
+        clonePreferences(DEFAULT_PROJECT_PREFERENCES),
+      );
+      const [draftDesktopSettings, setDraftDesktopSettings] = useState(() =>
+        cloneDesktopSettings(normalizeDesktopSettings({}), DEFAULT_PROJECT_PREFERENCES),
+      );
+      latestThreshold = draftPreferences.map.crsTransformAccuracyThresholdMeters;
+
+      return createElement(
+        SettingsDraftProvider,
+        {
+          value: {
+            draftPreferences,
+            setDraftPreferences,
+            draftDesktopSettings,
+            setDraftDesktopSettings,
+            setError: () => undefined,
+            revealedValueIds: new Set<string>(),
+            toggleValueVisibility: () => undefined,
+          },
+        },
+        createElement(MapSection, {
+          mapControllerRef: { current: null },
+          liveProjection: "mercator",
+        }),
+      );
+    }
+
+    render(createElement(Harness));
+    const select = screen.getByLabelText("CRS transform accuracy threshold") as HTMLSelectElement;
+    assert.equal(select.value, "1");
+
+    fireEvent.change(select, { target: { value: "0" } });
+    assert.equal(latestThreshold, 0);
+
+    fireEvent.change(select, { target: { value: "off" } });
+    assert.equal(latestThreshold, null);
+
+    fireEvent.change(select, { target: { value: "custom" } });
+    const customInput = screen.getByLabelText("Custom accuracy threshold (metres)");
+    fireEvent.change(customInput, { target: { value: "3.5" } });
+    assert.equal(latestThreshold, 3.5);
+
+    fireEvent.click(screen.getByRole("button", { name: "Reset" }));
+    assert.equal(latestThreshold, undefined);
+  });
+});
+
+describe("CRS transform formatting and raster guard helpers", () => {
+  it("formats all accuracy, threshold, limitation, decision, and operation variants", () => {
+    const t = i18n.t.bind(i18n);
+    assert.equal(
+      formatCrsTransformAccuracy(
+        { status: "exact", accuracyMeters: 0, isBallpark: false },
+        t,
+        "en",
+      ),
+      "Exact (0 m)",
+    );
+    assert.equal(
+      formatCrsTransformAccuracy(
+        { status: "approximate", accuracyMeters: 2.5, isBallpark: false },
+        t,
+        "en",
+      ),
+      "~2.5 m",
+    );
+    assert.equal(
+      formatCrsTransformAccuracy(
+        { status: "approximate", accuracyMeters: null, isBallpark: true },
+        t,
+        "en",
+      ),
+      "Unknown (ballpark)",
+    );
+    assert.equal(
+      formatCrsTransformAccuracy(
+        { status: "approximate", accuracyMeters: null, isBallpark: false },
+        t,
+        "en",
+      ),
+      "Unknown",
+    );
+    assert.equal(
+      formatCrsTransformAccuracy(
+        { status: "unavailable", accuracyMeters: null, isBallpark: false },
+        t,
+        "en",
+      ),
+      "Unavailable",
+    );
+
+    assert.equal(formatCrsTransformThreshold(null, t, "en"), "Off (allow approximations)");
+    assert.equal(formatCrsTransformThreshold(0, t, "en"), "Exact only (0 m)");
+    assert.equal(formatCrsTransformThreshold(2, t, "en"), "2 m");
+
+    assert.equal(formatCrsTransformOperation({ operationName: null }, t), "None available");
+    assert.equal(
+      formatCrsTransformOperation({ operationName: "Helmert", operationCode: "EPSG:1314" }, t),
+      "Helmert (EPSG:1314)",
+    );
+
+    assert.equal(
+      formatCrsTransformDecision({ status: "exact", decision: "automatic" }, t),
+      "Placed automatically (exact)",
+    );
+    assert.equal(
+      formatCrsTransformDecision({ status: "approximate", decision: "automatic" }, t),
+      "Placed automatically (within threshold)",
+    );
+    assert.equal(
+      formatCrsTransformDecision({ status: "approximate", decision: "continued-approximate" }, t),
+      "Continued with approximation",
+    );
+    assert.equal(
+      formatCrsTransformDecision({ status: "unavailable", decision: "continued-unavailable" }, t),
+      "Continued despite unavailable transform",
+    );
+
+    const reasonCodes = [
+      "same-crs",
+      "exact-wgs84-projection",
+      "grid-unavailable-helmert-fallback",
+      "helmert-7param",
+      "helmert-3param",
+      "geocentric-null-shift",
+      "ballpark-no-datum-shift",
+      "missing-grid-ballpark",
+      "grid-required-unavailable",
+      "crs-not-found",
+      "projection-unsupported",
+      "planetary-body-mismatch",
+      "invalid-crs-definition",
+    ] as const;
+    for (const reasonCode of reasonCodes) {
+      const text = formatCrsTransformLimitation(
+        {
+          reasonCode,
+          accuracyMeters: 2,
+          missingGrid: "OSTN15",
+          operationName: "Helmert",
+          limitation: null,
+        },
+        t,
+        "en",
+      );
+      if (reasonCode === "same-crs" || reasonCode === "exact-wgs84-projection") {
+        assert.equal(text, null);
+      } else {
+        assert.ok(typeof text === "string" && text.length > 0, reasonCode);
+      }
+    }
+  });
+
+  it("attaches CRS transform metadata to a raster layer and falls back safely on non-GeoTIFF sources", async () => {
+    const fallback = await confirmRasterCrsBeforePlace("s3://example-bucket/dem.tif", "dem.tif");
+    assert.deepEqual(fallback, { proceed: true, record: null });
+
+    const layer: GeoLibreLayer = {
+      id: "raster-1",
+      name: "UK DEM",
+      type: "cog",
+      source: { type: "raster" },
+      visible: true,
+      opacity: 1,
+      style: { ...DEFAULT_LAYER_STYLE },
+      metadata: { bandCount: 1 },
+    };
+    useAppStore.getState().addLayer(layer);
+    const evalOsgb = analyzeProj4Transform({
+      sourceCrs: "EPSG:27700",
+      epsgCode: 27700,
+      proj4Definition:
+        "+proj=tmerc +ellps=airy +towgs84=446.448,-125.157,542.06,0.15,0.247,0.842,-20.489",
+      thresholdMeters: 1,
+    });
+    const record = buildCrsTransformRecord(evalOsgb, "continued-approximate");
+    attachCrsTransformMetadata("raster-1", record);
+    const updated = useAppStore.getState().layers.find((l) => l.id === "raster-1");
+    assert.deepEqual(updated?.metadata.crsTransform, record);
+    assert.equal(updated?.metadata.bandCount, 1);
+  });
+});

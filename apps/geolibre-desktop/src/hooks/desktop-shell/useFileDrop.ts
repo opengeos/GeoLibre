@@ -58,7 +58,11 @@ import {
 import type { LayoutOptions } from "../useLayoutOptions";
 import { createAppAPI } from "../usePlugins";
 import type { useProjectFileActions } from "../useProjectFileActions";
-import { confirmLargeVectorDataset, type ImportedVectorLayer } from "./file-import";
+import {
+  confirmLargeVectorDataset,
+  confirmVectorCrsTransform,
+  type ImportedVectorLayer,
+} from "./file-import";
 
 function hasDroppedFiles(event: DragEvent<HTMLElement>): boolean {
   return Array.from(event.dataTransfer.types).includes("Files");
@@ -333,6 +337,7 @@ export function useFileDrop({
               });
               const importedLayers = await loadDroppedVectorPaths(containers.remaining, {
                 onLargeDataset: confirmLargeVectorDataset,
+                onCrsTransform: confirmVectorCrsTransform,
               });
               // See the browser handler: skip finishDrop's empty-input error
               // when PBF or photo files were present (even if rejected/failed).
@@ -576,6 +581,7 @@ export function useFileDrop({
           });
           const importedLayers = await loadDroppedVectorFiles(containers.remaining, {
             onLargeDataset: confirmLargeVectorDataset,
+            onCrsTransform: confirmVectorCrsTransform,
           });
           // Call finishDrop (which reports success or throws the empty-input
           // error) only when the other files produced something, or when the

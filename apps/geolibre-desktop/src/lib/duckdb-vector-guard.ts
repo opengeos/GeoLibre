@@ -7,12 +7,22 @@
  * `node --test` without pulling the WASM engine into the bundle/test.
  */
 
-import { DUCKDB_VECTOR_FEATURE_WARN_COUNT, DUCKDB_VECTOR_ROUTE_BYTES } from "@geolibre/core";
+import {
+  DUCKDB_VECTOR_FEATURE_WARN_COUNT,
+  DUCKDB_VECTOR_ROUTE_BYTES,
+  type CrsTransformMetadataRecord,
+} from "@geolibre/core";
 
 // Both thresholds live in `@geolibre/core` so the desktop loaders here and the
 // Add Vector Layer panel (`@geolibre/plugins`) switch strategy at the same
 // numbers; re-exported so callers keep importing them from the guard module.
 export { DUCKDB_VECTOR_FEATURE_WARN_COUNT, DUCKDB_VECTOR_ROUTE_BYTES };
+
+/** Outcome returned by {@link DuckDbVectorLoadOptions.onCrsTransform}. */
+export interface CrsTransformGuardResult {
+  proceed: boolean;
+  record?: CrsTransformMetadataRecord | null;
+}
 
 /** Details passed to {@link DuckDbVectorLoadOptions.onLargeDataset}. */
 export interface LargeVectorDataset {
@@ -34,6 +44,16 @@ export interface DuckDbVectorLoadOptions {
    * single-pass (the extra `COUNT(*)` is only run when a guard is attached).
    */
   onLargeDataset?: (dataset: LargeVectorDataset) => boolean | Promise<boolean>;
+  /**
+   * Invoked once a non-WGS84 source CRS is identified, before transforming or
+   * placing the layer (issue #4169). Returning `{ proceed: false }` aborts the
+   * load with {@link VectorLoadCancelledError}; returning `{ proceed: true, record }`
+   * continues and attaches `record` to the loaded layer's metadata.
+   */
+  onCrsTransform?: (
+    sourceCrs: string,
+    context: { name: string },
+  ) => CrsTransformGuardResult | Promise<CrsTransformGuardResult>;
   /**
    * Read a specific OGR layer from a multi-layer source (e.g. a CAD DWG with
    * several layers) by passing its name to `ST_Read(..., layer=...)`. When
@@ -91,6 +111,23 @@ export async function confirmLargeDataset(
   if (dataset.featureCount < DUCKDB_VECTOR_FEATURE_WARN_COUNT) return;
   const proceed = await onLargeDataset(dataset);
   if (!proceed) throw new VectorLoadCancelledError();
+}
+
+/**
+ * Run the CRS transform guard: when a source CRS and `onCrsTransform` callback
+ * are supplied, evaluate/prompt before transforming and throw
+ * {@link VectorLoadCancelledError} if the user cancels. Returns the operation
+ * details record to retain on the layer, if any.
+ */
+export async function confirmCrsTransformGuard(
+  sourceCrs: string | null | undefined,
+  name: string,
+  onCrsTransform: DuckDbVectorLoadOptions["onCrsTransform"],
+): Promise<CrsTransformMetadataRecord | undefined> {
+  if (!onCrsTransform || !sourceCrs || !sourceCrs.trim()) return undefined;
+  const outcome = await onCrsTransform(sourceCrs, { name });
+  if (!outcome.proceed) throw new VectorLoadCancelledError("CRS transformation cancelled by user.");
+  return outcome.record ?? undefined;
 }
 
 /**

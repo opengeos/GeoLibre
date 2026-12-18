@@ -54,5 +54,13 @@ export {
   type SunPosition,
 } from "./solar-position";
 // CRS helpers the browser raster tools run in their worker (issue #3701).
-export { normalizeProj4Definition, withGeoKeysDatumShift } from "./datum-shift";
+export {
+  datumShiftInfoFor,
+  datumShiftInfoForWkt,
+  normalizeProj4Definition,
+  withGeoKeysDatumShift,
+  withWktDatumShift,
+  type DatumShiftInfo,
+} from "./datum-shift";
+export * from "./crs-transform";
 export { readZipCentralDirectoryInfo, type ZipCentralDirectoryInfo } from "./zip-directory";

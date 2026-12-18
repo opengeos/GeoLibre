@@ -17,6 +17,7 @@ import { Columns3, FileUp, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { CrsField } from "../../../crs/CrsField";
+import { confirmCrsTransformPlacement } from "../../../../hooks/useCrsTransformWarning";
 import { isGeographicCrs } from "../../../../lib/crs-utils";
 import {
   detectCoordinateFields,
@@ -535,12 +536,20 @@ export function DelimitedTextSource() {
     // A projected source CRS leaves the parsed coordinates in their native units
     // (e.g. UTM metres), so reproject them to WGS84 before the map renders them.
     // Attribute tables (null geometry) have nothing to reproject.
-    const geojson =
-      result.isTable || isGeographicCrs(sourceCrs)
-        ? result.data
-        : await (
-            await import("../../../../lib/duckdb-vector-loader")
-          ).reprojectFeatureCollectionToWgs84(result.data, sourceCrs);
+    const needsReprojection = !result.isTable && !isGeographicCrs(sourceCrs);
+    let crsTransformRecord = null;
+    if (needsReprojection) {
+      const crsCheck = await confirmCrsTransformPlacement(sourceCrs, {
+        layerName: name,
+      });
+      if (!crsCheck.proceed) return;
+      crsTransformRecord = crsCheck.record;
+    }
+    const geojson = needsReprojection
+      ? await (
+          await import("../../../../lib/duckdb-vector-loader")
+        ).reprojectFeatureCollectionToWgs84(result.data, sourceCrs)
+      : result.data;
     source.addAndClose(
       {
         ...createBaseLayer(
@@ -561,6 +570,7 @@ export function DelimitedTextSource() {
             // A non-spatial attribute table has no geometry, so a source CRS is
             // meaningless there; only record it for point layers.
             sourceCrs: result.isTable ? null : sourceCrs || null,
+            ...(crsTransformRecord ? { crsTransform: crsTransformRecord } : {}),
             sourceKind: "delimited-text",
             totalRows: result.totalRows,
           },

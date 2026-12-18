@@ -31,9 +31,14 @@ import {
   loadDroppedVectorPaths,
   type DroppedRaster,
 } from "../../lib/tauri-io";
+import {
+  attachCrsTransformMetadata,
+  confirmRasterCrsBeforePlace,
+} from "../../lib/raster-crs-guard";
 import { createAppAPI, usePluginRegistry } from "../usePlugins";
 import {
   confirmLargeVectorDataset,
+  confirmVectorCrsTransform,
   type ImportedVectorLayer,
   layerNameFromPath,
 } from "./file-import";
@@ -228,6 +233,7 @@ export function useLayerImport({
           }
           lastLayerId = addGeoJsonLayer(layerName, layer.data, layer.path, null, {
             ...(layer.datasetId ? { datasetId: layer.datasetId } : {}),
+            ...(layer.crsTransform ? { metadata: { crsTransform: layer.crsTransform } } : {}),
             ...(smartDropPlan ? { style: smartDropPlan.stylePatch } : {}),
             deferGeojson: true,
           });
@@ -262,9 +268,9 @@ export function useLayerImport({
           // the same `metadata.timeSpan` visibility toggling as ground overlays.
           if (layer.timeSpan) {
             const frameId = lastLayerId;
-            // `addGeoJsonLayer` starts every layer with empty metadata.
+            const added = useAppStore.getState().layers.find((item) => item.id === frameId);
             useAppStore.getState().updateLayer(frameId, {
-              metadata: { timeSpan: layer.timeSpan },
+              metadata: { ...added?.metadata, timeSpan: layer.timeSpan },
               ...(layer.visible === false ? { visible: false } : {}),
             });
             hasVectorTimeFrames = true;
@@ -416,11 +422,13 @@ export function useLayerImport({
           paths.length === imports.length
             ? await loadDroppedVectorPaths(paths, {
                 onLargeDataset: confirmLargeVectorDataset,
+                onCrsTransform: confirmVectorCrsTransform,
               })
             : await loadDroppedVectorFiles(
                 imports.map(({ file }) => file),
                 {
                   onLargeDataset: confirmLargeVectorDataset,
+                  onCrsTransform: confirmVectorCrsTransform,
                 },
               );
         addImportedVectorLayers(layers);
@@ -454,22 +462,28 @@ export function useLayerImport({
     async (rasters: DroppedRaster[]): Promise<number> => {
       if (!rasters.length) return 0;
       const appAPI = createAppAPI(mapControllerRef);
+      let addedCount = 0;
       for (const raster of rasters) {
         try {
+          const crsCheck = await confirmRasterCrsBeforePlace(raster.source, raster.name);
+          if (!crsCheck.proceed) continue;
           // `path` is present only for a desktop pick/drop; it is what lets a saved
           // project reload the raster instead of dropping it (issue #1463).
-          await addRasterToMap(appAPI, raster.source, {
+          const layerId = await addRasterToMap(appAPI, raster.source, {
             name: raster.name,
             ...(raster.path ? { localPath: raster.path } : {}),
           });
+          attachCrsTransformMetadata(layerId, crsCheck.record);
+          addedCount += 1;
         } catch (error) {
           // A striped GeoTIFF is handed to the convert-to-COG offer, which owns
           // its layer from here. It is not a failed drop, and must not abort the
           // files dropped with it (a KMZ dropped beside one was skipped).
           if (!isRecoverableNonTiledRasterError(error)) throw error;
+          addedCount += 1;
         }
       }
-      return rasters.length;
+      return addedCount;
     },
     [mapControllerRef],
   );
@@ -493,6 +507,11 @@ export function useLayerImport({
             const accepted = confirmLargeVectorDataset(dataset);
             cancelled = !accepted;
             return accepted;
+          },
+          onCrsTransform: async (sourceCrs, context) => {
+            const result = await confirmVectorCrsTransform(sourceCrs, context);
+            if (!result.proceed) cancelled = true;
+            return result;
           },
         });
         // A declined large-file prompt is a cancellation, not a failure — but

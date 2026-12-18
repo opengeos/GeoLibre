@@ -14,9 +14,23 @@
  * AGD84, Tokyo, NZGD49, TM75 and others) are not listed.
  */
 
-interface DatumShift {
+/** Metadata describing a bundled datum transformation approximation. */
+export interface DatumShiftInfo {
   /** Datum name, for the record. */
   datum: string;
+  /** Human-readable name of the Helmert / geocentric translation operation. */
+  operationName: string;
+  /** Optional EPSG transformation code (e.g. "EPSG:1314"). */
+  operationCode?: string;
+  /** Known accuracy of this approximation in metres. */
+  accuracyMeters: number;
+  /** Higher-accuracy grid transformation unavailable in the browser runtime, if any. */
+  preferredGrid?: string;
+  /** proj4 `+towgs84` parameter list. */
+  towgs84: string;
+}
+
+interface DatumShift extends DatumShiftInfo {
   /** EPSG datum codes (`GeogGeodeticDatumGeoKey`). */
   datums: number[];
   /**
@@ -26,7 +40,6 @@ interface DatumShift {
   names: string[];
   /** EPSG geographic and projected CRS codes on the datum. */
   crs: number[];
-  towgs84: string;
 }
 
 /** Inclusive ranges of codes, as a list. */
@@ -36,6 +49,10 @@ const range = (from: number, to: number) =>
 const SHIFTS: DatumShift[] = [
   {
     datum: "OSGB 1936",
+    operationName: "OSGB36 to WGS 84 (6) (7-parameter Helmert)",
+    operationCode: "EPSG:1314",
+    accuracyMeters: 2,
+    preferredGrid: "OSTN15",
     datums: [6277],
     names: ["OSGB_1936", "Ordnance_Survey_of_Great_Britain_1936"],
     crs: [4277, 27700],
@@ -43,6 +60,10 @@ const SHIFTS: DatumShift[] = [
   },
   {
     datum: "TM65 (Ireland)",
+    operationName: "TM65 to WGS 84 (2) (7-parameter Helmert)",
+    operationCode: "EPSG:1641",
+    accuracyMeters: 1,
+    preferredGrid: "NTv2",
     datums: [6299],
     names: ["TM65"],
     crs: [4299, 29902],
@@ -50,6 +71,10 @@ const SHIFTS: DatumShift[] = [
   },
   {
     datum: "DHDN",
+    operationName: "DHDN to WGS 84 (2) (7-parameter Helmert)",
+    operationCode: "EPSG:1777",
+    accuracyMeters: 3,
+    preferredGrid: "BETA2007",
     datums: [6314],
     names: ["Deutsches_Hauptdreiecksnetz"],
     // 5676-5679: the Gauss-Kruger zones 2 to 5 with east-north axes.
@@ -58,6 +83,10 @@ const SHIFTS: DatumShift[] = [
   },
   {
     datum: "Amersfoort",
+    operationName: "Amersfoort to WGS 84 (4) (7-parameter Helmert)",
+    operationCode: "EPSG:15934",
+    accuracyMeters: 1,
+    preferredGrid: "RDTRANS",
     datums: [6289],
     names: ["Amersfoort"],
     crs: [4289, 28991, 28992],
@@ -65,6 +94,10 @@ const SHIFTS: DatumShift[] = [
   },
   {
     datum: "CH1903",
+    operationName: "CH1903 to WGS 84 (1) (3-parameter geocentric translation)",
+    operationCode: "EPSG:1753",
+    accuracyMeters: 1.5,
+    preferredGrid: "CHENyx06",
     datums: [6149],
     names: ["CH1903"],
     crs: [4149, 21781, 21782],
@@ -72,6 +105,10 @@ const SHIFTS: DatumShift[] = [
   },
   {
     datum: "CH1903+",
+    operationName: "CH1903+ to WGS 84 (1) (3-parameter geocentric translation)",
+    operationCode: "EPSG:1676",
+    accuracyMeters: 1,
+    preferredGrid: "CHENyx06",
     datums: [6150],
     names: ["CH1903+"],
     crs: [4150, 2056],
@@ -79,6 +116,10 @@ const SHIFTS: DatumShift[] = [
   },
   {
     datum: "Belge 1972",
+    operationName: "BD72 to WGS 84 (3) (7-parameter Helmert)",
+    operationCode: "EPSG:15929",
+    accuracyMeters: 1,
+    preferredGrid: "BD72LB72",
     datums: [6313],
     names: ["Belge_1972", "Reseau_National_Belge_1972"],
     crs: [4313, 31300, 31370],
@@ -86,6 +127,9 @@ const SHIFTS: DatumShift[] = [
   },
   {
     datum: "S-JTSK",
+    operationName: "S-JTSK to WGS 84 (5) (7-parameter Helmert)",
+    operationCode: "EPSG:5239",
+    accuracyMeters: 1,
     datums: [6156],
     names: ["S_JTSK", "System_of_the_Unified_Trigonometrical_Cadastral_Network"],
     crs: [4156, 5514],
@@ -98,6 +142,10 @@ const SHIFTS: DatumShift[] = [
   },
   {
     datum: "Monte Mario",
+    operationName: "Monte Mario to WGS 84 (4) (7-parameter Helmert)",
+    operationCode: "EPSG:1660",
+    accuracyMeters: 4,
+    preferredGrid: "IGM",
     datums: [6265],
     names: ["Monte_Mario"],
     // 5659: TM Emilia-Romagna, the region's own grid.
@@ -106,6 +154,10 @@ const SHIFTS: DatumShift[] = [
   },
   {
     datum: "HD72",
+    operationName: "HD72 to WGS 84 (1) (3-parameter geocentric translation)",
+    operationCode: "EPSG:1442",
+    accuracyMeters: 2,
+    preferredGrid: "EHT",
     datums: [6237],
     names: ["Hungarian_1972", "Hungarian_Datum_1972"],
     crs: [4237, 23700],
@@ -113,6 +165,9 @@ const SHIFTS: DatumShift[] = [
   },
   {
     datum: "GGRS87",
+    operationName: "GGRS87 to WGS 84 (1) (3-parameter geocentric translation)",
+    operationCode: "EPSG:1272",
+    accuracyMeters: 2,
     datums: [6121],
     names: ["GGRS_1987", "Greek_Geodetic_Reference_System_1987"],
     crs: [4121, 2100],
@@ -120,6 +175,9 @@ const SHIFTS: DatumShift[] = [
   },
   {
     datum: "Hong Kong 1980",
+    operationName: "Hong Kong 1980 to WGS 84 (1) (7-parameter Helmert)",
+    operationCode: "EPSG:1825",
+    accuracyMeters: 1,
     datums: [6611],
     names: ["Hong_Kong_1980"],
     crs: [4611, 2326],
@@ -132,6 +190,9 @@ const SHIFTS: DatumShift[] = [
     // written here in proj4's position-vector signs. Not IG05 (6984), a
     // different datum.
     datum: "Israel 1993 / IG05/12 Intermediate",
+    operationName: "Israel 1993 to WGS 84 (2) (7-parameter Helmert)",
+    operationCode: "EPSG:9676",
+    accuracyMeters: 0.5,
     datums: [6141, 1144],
     names: ["Israel", "Israel_1993", "IG05(2012)_Intermediate_Datum", "IG05_12_Intermediate_Datum"],
     crs: [4141, 2039, 6990, 6991],
@@ -141,6 +202,10 @@ const SHIFTS: DatumShift[] = [
     // A conterminous-US mean, so only the UTM zones over it (10 N to 19 N),
     // not the geographic CRS or the datum, which span all of North America.
     datum: "NAD27 (conterminous US mean)",
+    operationName: "NAD27 to WGS 84 (4) (3-parameter CONUS mean)",
+    operationCode: "EPSG:1173",
+    accuracyMeters: 10,
+    preferredGrid: "NADCON",
     datums: [],
     names: [],
     crs: range(26710, 26719),
@@ -148,13 +213,53 @@ const SHIFTS: DatumShift[] = [
   },
 ];
 
-const BY_CRS = new Map<number, string>();
-const BY_DATUM = new Map<number, string>();
-const BY_NAME = new Map<string, string>();
+const BY_CRS = new Map<number, DatumShift>();
+const BY_DATUM = new Map<number, DatumShift>();
+const BY_NAME = new Map<string, DatumShift>();
 for (const shift of SHIFTS) {
-  for (const code of shift.crs) BY_CRS.set(code, shift.towgs84);
-  for (const code of shift.datums) BY_DATUM.set(code, shift.towgs84);
-  for (const name of shift.names) BY_NAME.set(name.toLowerCase(), shift.towgs84);
+  for (const code of shift.crs) BY_CRS.set(code, shift);
+  for (const code of shift.datums) BY_DATUM.set(code, shift);
+  for (const name of shift.names) BY_NAME.set(name.toLowerCase(), shift);
+}
+
+function toDatumShiftInfo(shift: DatumShift): DatumShiftInfo {
+  return {
+    datum: shift.datum,
+    operationName: shift.operationName,
+    ...(shift.operationCode ? { operationCode: shift.operationCode } : {}),
+    accuracyMeters: shift.accuracyMeters,
+    ...(shift.preferredGrid ? { preferredGrid: shift.preferredGrid } : {}),
+    towgs84: shift.towgs84,
+  };
+}
+
+/**
+ * Full operation metadata for a bundled datum shift by EPSG CRS or datum code,
+ * or null when the code is not one whose shift GeoLibre adds.
+ *
+ * @param crs An EPSG geographic or projected CRS code.
+ * @param datum An EPSG datum code, used when the CRS code is unknown.
+ */
+export function datumShiftInfoFor(
+  crs: number | null | undefined,
+  datum?: number | null,
+): DatumShiftInfo | null {
+  const shift =
+    (crs != null ? BY_CRS.get(crs) : undefined) ??
+    (datum != null ? BY_DATUM.get(datum) : undefined);
+  return shift ? toDatumShiftInfo(shift) : null;
+}
+
+/**
+ * Full operation metadata for a bundled datum shift matched from a WKT 1 CRS
+ * datum name, or null when the datum is not in GeoLibre's shift table.
+ *
+ * @param wkt A WKT 1 CRS string, as in a `.prj` file.
+ */
+export function datumShiftInfoForWkt(wkt: string): DatumShiftInfo | null {
+  const datum = /\bDATUM\s*\[\s*"([^"]*)"/i.exec(wkt);
+  const shift = datum && BY_NAME.get(datum[1].replace(/^D_/i, "").toLowerCase());
+  return shift ? toDatumShiftInfo(shift) : null;
 }
 
 /**
@@ -168,11 +273,7 @@ export function datumShiftFor(
   crs: number | null | undefined,
   datum?: number | null,
 ): string | null {
-  return (
-    (crs != null ? BY_CRS.get(crs) : undefined) ??
-    (datum != null ? BY_DATUM.get(datum) : undefined) ??
-    null
-  );
+  return datumShiftInfoFor(crs, datum)?.towgs84 ?? null;
 }
 
 /**
@@ -276,7 +377,7 @@ function closingBracket(text: string, open: number): number {
 export function withWktDatumShift(wkt: string): string {
   if (/\bTOWGS84\s*\[/i.test(wkt)) return wkt;
   const datum = /\bDATUM\s*\[\s*"([^"]*)"/i.exec(wkt);
-  const shift = datum && BY_NAME.get(datum[1].replace(/^D_/i, "").toLowerCase());
+  const shift = datum && BY_NAME.get(datum[1].replace(/^D_/i, "").toLowerCase())?.towgs84;
   if (!datum || !shift) return wkt;
   const spheroid = /\bSPHEROID\s*\[/i.exec(wkt.slice(datum.index));
   if (!spheroid) return wkt;

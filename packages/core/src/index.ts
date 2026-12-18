@@ -340,12 +340,16 @@ export {
 export { localFileName, uniqueImportedLayerName } from "./file-name";
 export {
   datumShiftFor,
+  datumShiftInfoFor,
+  datumShiftInfoForWkt,
   installCogTilerDatumShift,
   withDatumShift,
   normalizeProj4Definition,
   withGeoKeysDatumShift,
   withWktDatumShift,
+  type DatumShiftInfo,
 } from "./datum-shift";
+export * from "./crs-transform";
 
 export {
   convertTiffYCbCrToRgb,

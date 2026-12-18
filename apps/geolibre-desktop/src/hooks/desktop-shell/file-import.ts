@@ -1,7 +1,23 @@
 import { localFileName } from "@geolibre/core";
 import i18n from "../../i18n";
-import type { LargeVectorDataset } from "../../lib/duckdb-vector-guard";
+import type { CrsTransformGuardResult, LargeVectorDataset } from "../../lib/duckdb-vector-guard";
 import type { loadDroppedVectorFiles } from "../../lib/tauri-io";
+import { confirmCrsTransformPlacement } from "../useCrsTransformWarning";
+
+/**
+ * Evaluate a vector file's CRS transformation before placing it on the map and
+ * prompt via {@link CrsTransformWarningDialog} when unavailable or below the
+ * active accuracy threshold (issue #4169).
+ */
+export async function confirmVectorCrsTransform(
+  sourceCrs: string,
+  context: { name: string },
+): Promise<CrsTransformGuardResult> {
+  const outcome = await confirmCrsTransformPlacement(sourceCrs, {
+    layerName: context.name,
+  });
+  return { proceed: outcome.proceed, record: outcome.record };
+}
 
 /**
  * Confirm loading a vector source whose feature count tripped the loader's

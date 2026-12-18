@@ -33,6 +33,8 @@ import {
   type CityJsonImportOptions,
 } from "../../../lib/cityjson-import";
 import { cityJsonEpsgCode } from "../../../lib/cityjson-crs";
+import { VectorLoadCancelledError } from "../../../lib/duckdb-vector-guard";
+import { confirmCrsTransformPlacement } from "../../../hooks/useCrsTransformWarning";
 import { notify } from "../../../lib/notify";
 import { createBaseLayer, layerNameFromPath } from "./helpers";
 
@@ -114,6 +116,12 @@ export async function buildCityJsonLayers(
     }
     throw error;
   }
+  const crsCheck = await confirmCrsTransformPlacement(`EPSG:${built.code}`, {
+    layerName: name,
+  });
+  if (!crsCheck.proceed) {
+    throw new VectorLoadCancelledError("CRS transformation cancelled by user.");
+  }
   const layers: GeoLibreLayer[] = [];
   for (const { kind, geojson, style, metadata } of built.layers) {
     const base = createBaseLayer(
@@ -125,6 +133,7 @@ export async function buildCityJsonLayers(
         cityModelFormat: model.format ?? "cityjson",
         cityJsonVersion: model.version,
         sourceCrs: `EPSG:${built.code}`,
+        ...(crsCheck.record ? { crsTransform: crsCheck.record } : {}),
         featureCount: geojson.features.length,
         ...metadata,
       },
@@ -283,6 +292,7 @@ export async function importCityJsonDrops(
       added.push(...layers);
       if (warnings.length) notes.push({ name, warnings });
     } catch (error) {
+      if (error instanceof VectorLoadCancelledError) continue;
       failures.push(`${fileName}: ${error instanceof Error ? error.message : String(error)}`);
     }
   }

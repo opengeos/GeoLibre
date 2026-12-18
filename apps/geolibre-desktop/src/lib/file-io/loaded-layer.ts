@@ -1,6 +1,6 @@
 /** The layer records a vector-file load produces, and their type guards. */
 
-import type { LayerLevelFilter, LayerStyle } from "@geolibre/core";
+import type { CrsTransformMetadataRecord, LayerLevelFilter, LayerStyle } from "@geolibre/core";
 import type { FeatureCollection } from "geojson";
 import { unregisterKmlSuperOverlay } from "../kml-super-overlay";
 
@@ -37,6 +37,8 @@ export interface LoadedVectorLayer {
    * when its display name was translated or renamed.
    */
   sourceEntry?: string;
+  /** CRS transformation details recorded at import time (issue #4169). */
+  crsTransform?: CrsTransformMetadataRecord;
 }
 
 /**
