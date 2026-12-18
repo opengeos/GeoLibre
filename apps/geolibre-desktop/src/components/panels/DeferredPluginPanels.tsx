@@ -18,7 +18,7 @@ const LoadedFlightSimulatorPanel = lazy(() =>
 );
 
 /** Import the simulation UI only after its provider opens the panel. */
-export function SunPanel() {
+export function SunPanel(props: ComponentProps<typeof LoadedSunPanel> = {}) {
   const visible = useSyncExternalStore(
     sunPanelStore.subscribe,
     sunPanelStore.getSnapshot,
@@ -26,7 +26,7 @@ export function SunPanel() {
   );
   return visible ? (
     <Suspense fallback={null}>
-      <LoadedSunPanel />
+      <LoadedSunPanel {...props} />
     </Suspense>
   ) : null;
 }
@@ -59,8 +59,15 @@ export function FlightSimulatorPanel() {
   ) : null;
 }
 
+export interface DeferredPluginPanelsProps extends ComponentProps<typeof RouteAnimationPanel> {
+  mapReadyGeneration?: number;
+}
+
 /** Compose the independent simulation boundaries without loading their hidden interfaces. */
-export function DeferredPluginPanels(props: ComponentProps<typeof RouteAnimationPanel>) {
+export function DeferredPluginPanels({
+  mapReadyGeneration,
+  ...routeProps
+}: DeferredPluginPanelsProps) {
   const { t } = useTranslation();
   return (
     <>
@@ -68,13 +75,16 @@ export function DeferredPluginPanels(props: ComponentProps<typeof RouteAnimation
         label="Sun simulation panel"
         displayName={t("shell.section.sunSimulationPanel")}
       >
-        <SunPanel />
+        <SunPanel
+          mapControllerRef={routeProps.mapControllerRef}
+          mapReadyGeneration={mapReadyGeneration}
+        />
       </SectionErrorBoundary>
       <SectionErrorBoundary
         label="Route animation panel"
         displayName={t("shell.section.routeAnimationPanel")}
       >
-        <RouteAnimationPanel {...props} />
+        <RouteAnimationPanel {...routeProps} />
       </SectionErrorBoundary>
       <SectionErrorBoundary
         label="Flight simulator panel"

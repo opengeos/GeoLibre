@@ -258,6 +258,14 @@ or blur resets only GeoLibre's own value. Without `getOwnLayer` nothing is
 owned and dashes on plugin layers stop resetting to solid, silently;
 `tests/upstream-contracts.test.ts` checks both halves in the bundle.
 
+`MapboxEngine.readTerrainElevation` (`packages/map/src/mapbox-engine.ts`) falls
+back to the private `map.transform._centerAltitude` field when querying the
+current camera center with terrain enabled and `queryTerrainElevation` returns
+`null` (no DEM tile loaded yet). If a Mapbox bump renames or removes
+`_centerAltitude`, the guard falls through cleanly to `null` (which the status
+readout editor surfaces as temporarily unavailable terrain elevation) and
+`tests/mapbox-engine.test.ts` covers both paths.
+
 ### `@deck.gl/mapbox` and `@deck.gl/maplibre`
 
 `bridgeArcgisDeckControl` (`packages/plugins/src/plugins/arcgis-deck/control-adapter.ts`)

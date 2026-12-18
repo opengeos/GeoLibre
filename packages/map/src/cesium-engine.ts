@@ -23,6 +23,7 @@ import {
   normalizeBearing,
   canvasHeight,
   groundHeightAt,
+  isSameReadoutView,
   isSameView,
   pickGlobeHit,
   readMapViewFromCamera,
@@ -354,6 +355,14 @@ export class CesiumEngine implements MapEngine {
    */
   private placementSuperseded = false;
   /**
+   * Monotonic token incremented whenever a new placement, flight, user gesture,
+   * external `setCameraView`, morph completion, or destroy takes ownership of
+   * the camera. Guards Columbus-view arrival orientation placement and deferred
+   * `postRender` publication so a superseded operation never writes over a
+   * newer camera owner.
+   */
+  private placementGen = 0;
+  /**
    * Whether an animated flight from {@link startFlight} has not landed yet.
    * The `moveEnd` that ends it hands the landed view back to the terrain
    * correction (see {@link adoptLandedFlight}).
@@ -498,14 +507,21 @@ export class CesiumEngine implements MapEngine {
    * have to stand down and let the morph finish. {@link installMorphHandling}
    * re-applies the stored view once it does.
    */
-  private isMorphing(): boolean {
+  isMorphing(): boolean {
     const viewer = this.live();
     return viewer?.scene.mode === this.Cesium.SceneMode.MORPHING;
+  }
+
+  /** Cesium's 2D scene ignores heading/pitch edits; 3D and Columbus view honor them. */
+  supportsOrientation(): boolean {
+    const viewer = this.live();
+    return viewer?.scene.mode !== this.Cesium.SceneMode.SCENE2D;
   }
 
   // ---------------------------------------------------------------- lifecycle
 
   destroy(): void {
+    this.placementGen += 1;
     this.stopStoryCamera();
     this.terrainRequest++;
     this.cogTerrainRequest++;
@@ -533,6 +549,7 @@ export class CesiumEngine implements MapEngine {
   applyView(view: MapViewState): void | Promise<void> {
     const viewer = this.live();
     if (!viewer || this.isMorphing()) return;
+    this.placementGen += 1;
     this.lastApplied = view;
     // This placement is ours, so the terrain correction may adjust it.
     this.placementSuperseded = false;
@@ -625,15 +642,97 @@ export class CesiumEngine implements MapEngine {
 
   flyTo(camera: FlyToCamera): void {
     const current = this.readView();
-    this.animateTo(
-      {
-        center: camera.center ?? current.center,
-        zoom: camera.zoom ?? current.zoom,
-        bearing: camera.bearing ?? current.bearing,
-        pitch: camera.pitch ?? current.pitch,
-      },
-      camera.duration === undefined ? FLY_SECONDS : camera.duration / 1000,
-    );
+    const clampedZoom = Math.min(this.maxZoom, Math.max(this.minZoom, camera.zoom ?? current.zoom));
+    const target: MapViewState = {
+      center: camera.center ?? current.center,
+      zoom: clampedZoom,
+      bearing: camera.bearing ?? current.bearing,
+      pitch: camera.pitch ?? current.pitch,
+    };
+    const durationSeconds = camera.duration === undefined ? FLY_SECONDS : camera.duration / 1000;
+    // Cesium's animated flyToBoundingSphere ignores heading/pitch offsets in
+    // Columbus view, while direct placement honors them. When not morphing:
+    // - Orientation-only edits (or zero-duration moves) place immediately and
+    //   publish the settled camera readback to mapView.
+    // - Combined position + orientation moves animate the position for the
+    //   requested duration and apply orientation on arrival.
+    const viewer = this.live();
+    const orientationRequested =
+      (camera.bearing !== undefined &&
+        Math.abs(normalizeBearing(target.bearing - current.bearing)) > 1e-4) ||
+      (camera.pitch !== undefined && Math.abs(target.pitch - current.pitch) > 1e-4);
+    if (
+      viewer?.scene.mode === this.Cesium.SceneMode.COLUMBUS_VIEW &&
+      !this.isMorphing() &&
+      orientationRequested
+    ) {
+      const positionChanged =
+        (camera.center !== undefined &&
+          (Math.abs(normalizeBearing(target.center[0] - current.center[0])) > 1e-6 ||
+            Math.abs(target.center[1] - current.center[1]) > 1e-6)) ||
+        (camera.zoom !== undefined && Math.abs(target.zoom - current.zoom) > 1e-4);
+      if (!positionChanged || durationSeconds <= 0) {
+        this.placeProgrammaticView(target);
+        return;
+      }
+      this.animateTo(target, durationSeconds, undefined, () => {
+        this.placeProgrammaticView(target);
+      });
+      return;
+    }
+    this.animateTo(target, durationSeconds);
+  }
+
+  /**
+   * Place the camera programmatically (without suppressing store publication as
+   * a store-originated echo) and publish the actual settled readback to `mapView`.
+   */
+  private placeProgrammaticView(view: MapViewState): void {
+    const viewer = this.live();
+    if (!viewer || this.isMorphing()) return;
+    const gen = ++this.placementGen;
+    const clampedZoom = Math.min(this.maxZoom, Math.max(this.minZoom, view.zoom));
+    const target: MapViewState = { ...view, zoom: clampedZoom };
+    this.placementSuperseded = false;
+    this.flightPending = false;
+    this.runningReset = null;
+    const interrupted = this.flightArrive;
+    this.flightArrive = null;
+    viewer.camera.cancelFlight();
+    this.lastGroundHeight = groundHeightAt(this.Cesium, viewer, target.center[0], target.center[1]);
+    applyMapViewToCamera(this.Cesium, viewer, target);
+    interrupted?.();
+    this.publishSettledProgrammaticView();
+    const remove = viewer.scene.postRender.addEventListener(() => {
+      remove();
+      if (gen !== this.placementGen) return;
+      this.publishSettledProgrammaticView();
+    });
+    viewer.scene.requestRender();
+  }
+
+  /** Publish the actual camera readback after a programmatic placement. */
+  private publishSettledProgrammaticView(): void {
+    const live = this.live();
+    if (!live || this.isMorphing()) return;
+    const actual = readMapViewFromCamera(this.Cesium, live);
+    this.lastApplied = actual;
+    const store = useAppStore.getState();
+    if (store.ui.storymapPresenting) return;
+    if (this.isPrimary) {
+      if (!isSameReadoutView(actual, store.mapView)) store.setMapView(actual, false);
+      store.setCameraAltitude(this.readCameraAltitude());
+      return;
+    }
+    if (store.mapLayout.syncView && !isSameReadoutView(actual, store.mapView)) {
+      store.setMapView(actual, false);
+    }
+    const paneId = this.viewId;
+    if (paneId === undefined) return;
+    const paneView = store.secondaryMapViews.find((pane) => pane.id === paneId)?.view;
+    if (!paneView || !isSameReadoutView(actual, paneView)) {
+      store.setSecondaryMapView(paneId, actual, false);
+    }
   }
 
   zoomIn(): void {
@@ -777,6 +876,21 @@ export class CesiumEngine implements MapEngine {
     return mode === this.Cesium.SceneMode.SCENE2D || mode === this.Cesium.SceneMode.COLUMBUS_VIEW
       ? "mercator"
       : "globe";
+  }
+
+  /**
+   * Mercator Columbus view computes camera range at equator scale (no cos(lat)
+   * factor), while 3D globe and geographic flat views scale with cos(lat).
+   */
+  usesLatitudeScaledAltitude(): boolean {
+    const viewer = this.live();
+    if (!viewer) return true;
+    return !(
+      viewer.scene.mode === this.Cesium.SceneMode.COLUMBUS_VIEW &&
+      !!viewer.scene.mapProjection &&
+      typeof this.Cesium.WebMercatorProjection === "function" &&
+      viewer.scene.mapProjection instanceof this.Cesium.WebMercatorProjection
+    );
   }
 
   applyMapPreferences(preferences: MapPreferences): void {
@@ -1784,6 +1898,7 @@ export class CesiumEngine implements MapEngine {
    */
   private supersedePlacement(): void {
     this.placementSuperseded = true;
+    this.placementGen += 1;
   }
 
   /**
@@ -1841,13 +1956,19 @@ export class CesiumEngine implements MapEngine {
    * clicks behave differently depending on which renderer is drawing, which is
    * precisely what #2260 exists to prevent.
    */
-  private animateTo(view: MapViewState, seconds?: number, onArrive?: () => void): void {
+  private animateTo(
+    view: MapViewState,
+    seconds?: number,
+    onArrive?: () => void,
+    onNativeComplete?: () => void,
+  ): void {
     const viewer = this.live();
     if (!viewer || this.isMorphing()) {
       onArrive?.();
       return;
     }
     this.startFlight();
+    const flightGen = this.placementGen;
     const arrive = onArrive ?? null;
     this.flightArrive = arrive;
     // Cesium has no "ease to a MapLibre view" primitive, so the flight is
@@ -1898,6 +2019,9 @@ export class CesiumEngine implements MapEngine {
           if (this.flightArrive === arrive) this.flightArrive = null;
           this.settleStillFlight();
           onArrive?.();
+          if (onNativeComplete && flightGen === this.placementGen) {
+            onNativeComplete();
+          }
         },
       },
     );

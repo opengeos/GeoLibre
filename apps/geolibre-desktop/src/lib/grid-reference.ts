@@ -33,8 +33,10 @@ export interface GridReferenceMatch {
  * accepted, so `18S 323394mE 4307395mN` reads back as well as
  * `18N 323394 4307395`.
  */
+// Non-overlapping suffix/separator alternation avoids quadratic backtracking on
+// malformed inputs containing long whitespace runs.
 const UTM_RE =
-  /^(\d{1,2})\s*([A-Z])[\s,]+(\d{1,7}(?:\.\d+)?)\s*(?:M?E)?[\s,]+(\d{1,8}(?:\.\d+)?)\s*(?:M?N)?$/;
+  /^(\d{1,2})\s*([A-Z])[\s,]+(\d{1,7}(?:\.\d+)?)(?:\s*M?E[\s,]+|[\s,]+)(\d{1,8}(?:\.\d+)?)\s*(?:M?N)?$/;
 
 /** Plausible UTM eastings: a zone is ~668 km wide around the 500 km false easting. */
 const MIN_EASTING = 100_000;

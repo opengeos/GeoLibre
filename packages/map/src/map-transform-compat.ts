@@ -191,6 +191,35 @@ function projectedCameraView(camera: CameraLike): object {
 }
 
 /**
+ * Resolve which camera projection is actively rendering and any Mercator
+ * terrain elevation offset included in {@link cameraAltitudeFromProjectedCamera}.
+ * A globe style at zero globeness renders its Mercator camera (so terrain
+ * elevation is included), while nonzero globeness renders vertical perspective.
+ */
+export function projectedCameraTerrainOffset(
+  projectedCamera: ProjectedCameraLike | undefined,
+): { mode: "vertical-perspective" } | { mode: "mercator"; elevation: number | null } | null {
+  let camera = projectedCamera;
+  if (camera?.projection === "globe") {
+    camera = (camera.globeness ?? 0) > 0 ? camera.verticalPerspective : camera.mercator;
+  }
+  if (!camera) return null;
+  if (camera.projection === "vertical-perspective") {
+    return { mode: "vertical-perspective" };
+  }
+  if (camera.projection === "mercator") {
+    return {
+      mode: "mercator",
+      elevation:
+        typeof camera.elevation === "number" && Number.isFinite(camera.elevation)
+          ? camera.elevation
+          : null,
+    };
+  }
+  return null;
+}
+
+/**
  * The camera's height above sea level in metres from a MapLibre 6.19+
  * projected camera, mirroring the unexported `getCameraAltitude` of its camera
  * math: a globe uses whichever camera it currently draws with, the vertical
