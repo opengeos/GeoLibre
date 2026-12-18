@@ -183,6 +183,12 @@ describe("split-view layer styling parity and lock/mirror sync (#4139)", () => {
     // Opacity is clamped to [0, 1] and invalid colors are dropped.
     assert.deepEqual(pane.layerStyles?.l2, { opacity: 1 });
 
+    // Passing null clears style overrides for that layer while preserving visibility override.
+    useAppStore.getState().setSecondaryLayerStyle(paneId, "l1", null);
+    pane = useAppStore.getState().secondaryMapViews[0];
+    assert.equal(pane.layerStyles?.l1, undefined);
+    assert.equal(pane.layerVisibility.l1, false);
+
     // Single-layer reset clears both visibility and style overrides for that layer only.
     useAppStore.getState().clearSecondaryLayerOverride(paneId, "l1");
     pane = useAppStore.getState().secondaryMapViews[0];

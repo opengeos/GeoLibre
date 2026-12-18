@@ -333,6 +333,12 @@ export function OverviewMapPanel({ mapControllerRef, mapReadyGeneration }: Overv
                 }
               >
                 <option value="">{t("overviewMap.followMainBasemap")}</option>
+                {overviewMap.basemapStyleUrl &&
+                !OVERVIEW_BASEMAP_OPTIONS.some(
+                  (entry) => entry.styleUrl === overviewMap.basemapStyleUrl,
+                ) ? (
+                  <option value={overviewMap.basemapStyleUrl}>{overviewMap.basemapStyleUrl}</option>
+                ) : null}
                 {OVERVIEW_BASEMAP_OPTIONS.map((entry) => (
                   <option key={entry.styleUrl} value={entry.styleUrl}>
                     {entry.name}

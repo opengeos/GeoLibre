@@ -379,6 +379,8 @@ export function ViewMenu({
             checked={overviewMapVisible}
             onCheckedChange={(checked: boolean) => {
               if (checked) setOverviewMap({ visible: true, collapsed: false });
+              // Closing resets overview options to match docs/plugin-api.md;
+              // use the overview's Collapse button to hide it while keeping settings.
               else closeOverviewMapPanel(true);
             }}
           >

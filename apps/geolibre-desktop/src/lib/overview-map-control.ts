@@ -115,7 +115,7 @@ export function openOverviewMapPanel(options?: GeoLibreMinimapOptions): void {
 }
 
 /** Close the native Overview Map and restore default options (matching docs/plugin-api.md). */
-export function closeOverviewMapPanel(markDirty = false): void {
+export function closeOverviewMapPanel(markDirty = true): void {
   const store = useAppStore.getState();
   store.setOverviewMap(
     {
