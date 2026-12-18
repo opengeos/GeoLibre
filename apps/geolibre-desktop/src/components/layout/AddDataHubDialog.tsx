@@ -29,6 +29,7 @@ import {
   unsupportedAddDataTitleKey,
   unsupportedDetectedUrlTitleKey,
 } from "../../lib/add-data-renderer";
+import { IS_MAS_BUILD } from "../../lib/build-flags";
 import { isTauri } from "../../lib/is-tauri";
 import { masHidesDataSource } from "../../lib/mas-build";
 import { notify } from "../../lib/notify";
@@ -42,7 +43,7 @@ import {
   QUICK_DATA_STORAGE_KEY,
   readQuickDataEntries,
   removeQuickDataEntry,
-  upsertQuickDataEntry,
+  tryUpsertQuickDataEntry,
   writeQuickDataEntries,
   type QuickDataEntry,
 } from "../../lib/quick-data-sources";
@@ -98,13 +99,15 @@ interface AddDataHubDialogProps {
   onPickLocalFile?: () => Promise<string | null>;
   /** Optional override for desktop-runtime detection (defaults to `isTauri()`). */
   desktopRuntime?: boolean;
+  /** Optional override for Mac App Store build detection (defaults to `IS_MAS_BUILD`). */
+  masBuild?: boolean;
 }
 
 /**
  * Universal URL/path-sniffing and searchable Add Data Hub modal.
- * Lets users paste any geospatial URL or local/network file path for instant
- * client-side detection, save recurring URLs and file paths as Quick Data
- * entries across projects, or search across all supported data sources.
+ * Lets users paste any geospatial URL or local/mounted-network file path for
+ * instant client-side detection, save recurring URLs and file paths as Quick
+ * Data entries across projects, or search across all supported data sources.
  */
 export function AddDataHubDialog({
   addLayer,
@@ -116,6 +119,7 @@ export function AddDataHubDialog({
   onAddFilePath,
   onPickLocalFile,
   desktopRuntime,
+  masBuild,
 }: AddDataHubDialogProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -126,20 +130,36 @@ export function AddDataHubDialog({
   const [draftSeed, setDraftSeed] = useState<QuickDataDraftSeed | null>(null);
   const busyRef = useRef<string | null>(null);
   const seedNonceRef = useRef(0);
+  const dialogSessionRef = useRef(0);
+  const quickEntriesRef = useRef<QuickDataEntry[]>(quickEntries);
+  quickEntriesRef.current = quickEntries;
   const layerCount = useAppStore((s) => s.layers.length);
   const renderer = useAppStore((s) => s.primaryRenderer);
   const canAddData = useAppStore((s) => s.deploymentCapabilities.has("data:add"));
   const capabilities = useMapCapabilities();
   const effectivelyDisabled = disabled || !canAddData;
   const isDesktop = desktopRuntime ?? isTauri();
+  const isMas = masBuild ?? IS_MAS_BUILD;
+
+  const handleOpenChange = useCallback((nextOpen: boolean) => {
+    dialogSessionRef.current += 1;
+    if (!nextOpen) {
+      setDraftSeed(null);
+    }
+    setOpen(nextOpen);
+  }, []);
 
   useEffect(() => {
     if (effectivelyDisabled) return;
     const handleOpen = (event: Event) => {
       const detail = (event as CustomEvent<OpenAddDataHubDetail>).detail;
+      dialogSessionRef.current += 1;
       setQuery(detail?.initialQuery ?? "");
       setLoadError(null);
-      setQuickEntries(readQuickDataEntries());
+      setDraftSeed(null);
+      const latestEntries = readQuickDataEntries();
+      quickEntriesRef.current = latestEntries;
+      setQuickEntries(latestEntries);
       setOpen(true);
     };
     window.addEventListener(OPEN_ADD_DATA_HUB_EVENT, handleOpen);
@@ -147,7 +167,11 @@ export function AddDataHubDialog({
   }, [effectivelyDisabled]);
 
   useEffect(() => {
-    const syncEntries = () => setQuickEntries(readQuickDataEntries());
+    const syncEntries = () => {
+      const latestEntries = readQuickDataEntries();
+      quickEntriesRef.current = latestEntries;
+      setQuickEntries(latestEntries);
+    };
     const handleStorage = (event: StorageEvent) => {
       if (event.key === null || event.key === QUICK_DATA_STORAGE_KEY) {
         syncEntries();
@@ -163,8 +187,8 @@ export function AddDataHubDialog({
 
   const sniffed = useMemo(() => sniffDataUrl(query), [query]);
   const detectedLocalFile = useMemo(
-    () => (sniffed ? null : detectLocalFilePathInput(query)),
-    [query, sniffed],
+    () => (sniffed ? null : detectLocalFilePathInput(query, { masBuild: isMas })),
+    [isMas, query, sniffed],
   );
   // Why the active engine can't open the detected source, or null when it can.
   const sniffedUnsupportedKey =
@@ -219,7 +243,7 @@ export function AddDataHubDialog({
   const dispatchTarget = useCallback(
     (target: SniffedTargetKind | string, url?: string, token?: string) => {
       if (effectivelyDisabled) return;
-      setOpen(false);
+      handleOpenChange(false);
       // Everything that opens empty: the panels and dialogs the hub opens
       // itself, and the Add Data dialog forms that take no URL. A detected URL
       // goes on the clipboard instead, for pasting there. The table is built
@@ -267,6 +291,7 @@ export function AddDataHubDialog({
     },
     [
       effectivelyDisabled,
+      handleOpenChange,
       copyUrlForManualPanel,
       addLayer,
       onAddGltfModel,
@@ -317,10 +342,16 @@ export function AddDataHubDialog({
         return;
       }
       const tokenId = entryId ?? "__detected_local__";
+      const sessionId = dialogSessionRef.current;
+      const startedProjectGen = useAppStore.getState().projectGeneration;
+      const isCurrentSession = () =>
+        dialogSessionRef.current === sessionId &&
+        useAppStore.getState().projectGeneration === startedProjectGen;
       busyRef.current = tokenId;
       setBusyEntryId(tokenId);
       try {
         const resultError = await onAddFilePath(path, { layerName: displayName });
+        if (!isCurrentSession()) return;
         if (resultError) {
           setLoadError({
             entryId,
@@ -329,48 +360,53 @@ export function AddDataHubDialog({
           });
           return;
         }
-        setOpen(false);
+        handleOpenChange(false);
       } catch (error) {
+        if (!isCurrentSession()) return;
         setLoadError({
           entryId,
           name: displayName,
           message: formatLocalFileError(error, path),
         });
       } finally {
-        busyRef.current = null;
-        setBusyEntryId(null);
+        if (busyRef.current === tokenId) {
+          busyRef.current = null;
+          setBusyEntryId(null);
+        }
       }
     },
-    [effectivelyDisabled, formatLocalFileError, isDesktop, onAddFilePath, t],
+    [effectivelyDisabled, formatLocalFileError, handleOpenChange, isDesktop, onAddFilePath, t],
   );
 
   const handleSaveQuickEntry = useCallback(
-    (entry: QuickDataEntry) => {
-      setQuickEntries((previous) => {
-        const next = upsertQuickDataEntry(previous, entry);
-        if (!writeQuickDataEntries(next)) {
-          notify.warning(t("addDataHub.quickData.storageSaveFailed"), {
-            dedupeKey: "quick-data-storage-failed",
-          });
-        }
-        return next;
-      });
+    (entry: QuickDataEntry): boolean => {
+      const result = tryUpsertQuickDataEntry(quickEntriesRef.current, entry);
+      if (!result.ok) {
+        return false;
+      }
+      quickEntriesRef.current = result.entries;
+      setQuickEntries(result.entries);
+      if (!writeQuickDataEntries(result.entries)) {
+        notify.warning(t("addDataHub.quickData.storageSaveFailed"), {
+          dedupeKey: "quick-data-storage-failed",
+        });
+      }
       setLoadError((current) => (current?.entryId === entry.id ? null : current));
+      return true;
     },
     [t],
   );
 
   const handleRemoveQuickEntry = useCallback(
     (id: string) => {
-      setQuickEntries((previous) => {
-        const next = removeQuickDataEntry(previous, id);
-        if (!writeQuickDataEntries(next)) {
-          notify.warning(t("addDataHub.quickData.storageSaveFailed"), {
-            dedupeKey: "quick-data-storage-failed",
-          });
-        }
-        return next;
-      });
+      const next = removeQuickDataEntry(quickEntriesRef.current, id);
+      quickEntriesRef.current = next;
+      setQuickEntries(next);
+      if (!writeQuickDataEntries(next)) {
+        notify.warning(t("addDataHub.quickData.storageSaveFailed"), {
+          dedupeKey: "quick-data-storage-failed",
+        });
+      }
     },
     [t],
   );
@@ -442,19 +478,25 @@ export function AddDataHubDialog({
     detectedLocalFile && detectedLocalFile.supported && isDesktop && onAddFilePath,
   );
   const localFileLabelKey = detectedLocalFile
-    ? !detectedLocalFile.supported
-      ? "addDataHub.localFile.unsupportedLabel"
-      : detectedLocalFile.isNetworkPath
-        ? detectedLocalFile.kind === "raster"
-          ? "addDataHub.localFile.networkRasterLabel"
-          : "addDataHub.localFile.networkVectorLabel"
-        : detectedLocalFile.kind === "raster"
-          ? "addDataHub.localFile.rasterLabel"
-          : "addDataHub.localFile.vectorLabel"
+    ? detectedLocalFile.blockedReason === "uncPathBlocked"
+      ? "addDataHub.localFile.uncBlockedLabel"
+      : detectedLocalFile.blockedReason === "masLooseShapefile"
+        ? "addDataHub.localFile.masLooseShapefileLabel"
+        : !detectedLocalFile.supported
+          ? "addDataHub.localFile.unsupportedLabel"
+          : detectedLocalFile.kind === "raster"
+            ? "addDataHub.localFile.rasterLabel"
+            : "addDataHub.localFile.vectorLabel"
     : null;
+  const localFileBlockedHintKey =
+    detectedLocalFile?.blockedReason === "uncPathBlocked"
+      ? "addDataHub.localFile.uncBlockedHint"
+      : detectedLocalFile?.blockedReason === "masLooseShapefile"
+        ? "addDataHub.localFile.masLooseShapefileHint"
+        : "addDataHub.localFile.unsupportedHint";
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="max-w-2xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
@@ -636,7 +678,7 @@ export function AddDataHubDialog({
                     disabled={!canOpenDetectedLocal || busyEntryId !== null}
                     title={
                       !detectedLocalFile.supported
-                        ? t("addDataHub.localFile.unsupportedHint")
+                        ? t(localFileBlockedHintKey)
                         : !isDesktop
                           ? t("addDataHub.localFile.desktopOnlyHint")
                           : undefined
@@ -664,7 +706,7 @@ export function AddDataHubDialog({
               </div>
               {!detectedLocalFile.supported ? (
                 <p className="mt-1.5 ps-6 text-[11px] text-muted-foreground">
-                  {t("addDataHub.localFile.unsupportedHint")}
+                  {t(localFileBlockedHintKey)}
                 </p>
               ) : !isDesktop ? (
                 <p className="mt-1.5 ps-6 text-[11px] text-muted-foreground">
@@ -680,9 +722,11 @@ export function AddDataHubDialog({
                 entries={quickEntries}
                 visibleEntries={visibleQuickEntries}
                 desktopRuntime={isDesktop}
+                masBuild={isMas}
                 busyEntryId={busyEntryId}
                 loadError={loadError}
                 draftSeed={draftSeed}
+                onDraftSeedConsumed={() => setDraftSeed(null)}
                 onSaveEntry={handleSaveQuickEntry}
                 onRemoveEntry={handleRemoveQuickEntry}
                 onOpenEntry={handleOpenQuickEntry}

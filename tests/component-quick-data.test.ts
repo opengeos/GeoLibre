@@ -1,11 +1,14 @@
-import { act, fireEvent, render, screen, waitFor, within } from "./helpers/dom";
+import { act, fireEvent, render, screen, useAppStore, waitFor, within } from "./helpers/dom";
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import { createElement } from "react";
 import en from "../apps/geolibre-desktop/src/i18n/locales/en.json";
 import {
+  MAX_QUICK_DATA_ENTRIES,
   QUICK_DATA_STORAGE_KEY,
   readQuickDataEntries,
+  resetQuickDataSessionFallbackForTests,
+  writeQuickDataEntries,
 } from "../apps/geolibre-desktop/src/lib/quick-data-sources";
 import type { OpenAddDataDetail } from "../apps/geolibre-desktop/src/components/layout/add-data/open-add-data";
 import type { AddLayerHandlers } from "../apps/geolibre-desktop/src/components/layout/toolbar/constants";
@@ -17,6 +20,7 @@ const { OPEN_ADD_DATA_EVENT, openAddDataHub } =
 
 interface RenderOptions {
   desktopRuntime?: boolean;
+  masBuild?: boolean;
   onAddFilePath?: (path: string, options?: { layerName?: string }) => Promise<string | null>;
   onPickLocalFile?: () => Promise<string | null>;
 }
@@ -34,6 +38,7 @@ function renderHub(options: RenderOptions = {}) {
       onOpenOsmPbfDialog: () => opened.push("osm-pbf"),
       onOpenTilePackageDialog: () => opened.push("vtpk"),
       desktopRuntime: options.desktopRuntime ?? true,
+      masBuild: options.masBuild ?? false,
       onAddFilePath: options.onAddFilePath,
       onPickLocalFile: options.onPickLocalFile,
     }),
@@ -45,6 +50,7 @@ const openHub = (initialQuery?: string) => act(() => openAddDataHub(initialQuery
 
 describe("AddDataHubDialog Quick Data local file paths", () => {
   afterEach(() => {
+    resetQuickDataSessionFallbackForTests();
     window.localStorage.removeItem(QUICK_DATA_STORAGE_KEY);
   });
 
@@ -140,7 +146,7 @@ describe("AddDataHubDialog Quick Data local file paths", () => {
     assert.equal(readQuickDataEntries().length, 0);
   });
 
-  it("registers network file paths alongside URL-based Quick Data entries and opens URL entries", () => {
+  it("registers mounted network drive paths alongside URL entries, blocks raw UNC paths, and clears consumed draft seeds on close", () => {
     const forms: Array<{ kind: string; url?: string }> = [];
     const onOpenAddData = (event: Event) => {
       const { kind, url } = (event as CustomEvent<OpenAddDataDetail>).detail;
@@ -151,10 +157,22 @@ describe("AddDataHubDialog Quick Data local file paths", () => {
       renderHub({ desktopRuntime: true });
       openHub();
 
-      // Add a UNC network file path.
+      // Pasting a raw UNC path explains the security block and does not offer Save/Add.
+      fireEvent.change(
+        screen.getByRole("textbox", { name: en.addDataHub.searchOrPastePlaceholder }),
+        { target: { value: "\\\\fileserver\\gis\\shared_parcels.geojson" } },
+      );
+      assert.ok(screen.getByText(en.addDataHub.localFile.uncBlockedLabel));
+      assert.ok(screen.getByText(en.addDataHub.localFile.uncBlockedHint));
+      assert.equal(
+        screen.queryByRole("button", { name: en.addDataHub.localFile.saveToQuickData }),
+        null,
+      );
+
+      // Register a mounted network drive path (Z:\...) cleanly.
       fireEvent.click(screen.getByRole("button", { name: en.addDataHub.quickData.addButton }));
       fireEvent.change(screen.getByLabelText(en.addDataHub.quickData.locationLabel), {
-        target: { value: "\\\\fileserver\\gis\\shared_parcels.geojson" },
+        target: { value: "Z:\\gis\\shared_parcels.geojson" },
       });
       fireEvent.change(screen.getByLabelText(en.addDataHub.quickData.nameLabel), {
         target: { value: "Shared Parcels" },
@@ -172,16 +190,20 @@ describe("AddDataHubDialog Quick Data local file paths", () => {
       fireEvent.click(screen.getByRole("button", { name: en.addDataHub.quickData.saveButton }));
 
       const quickSection = screen.getByTestId("quick-data-section");
-      assert.ok(within(quickSection).getByText(en.addDataHub.quickData.badgeNetworkFile));
+      assert.ok(within(quickSection).getByText(en.addDataHub.quickData.badgeLocalFile));
       assert.ok(within(quickSection).getByText(en.addDataHub.quickData.badgeUrl));
       assert.ok(within(quickSection).getByText("Shared Parcels"));
       assert.ok(within(quickSection).getByText("buildings"));
 
-      // Clicking the URL Quick Data entry dispatches to the PMTiles form.
+      // Clicking the URL Quick Data entry dispatches to the PMTiles form and closes the hub.
       fireEvent.click(within(quickSection).getByText("buildings"));
       assert.deepEqual(forms, [
         { kind: "pmtiles", url: "https://data.example.com/city/buildings.pmtiles" },
       ]);
+
+      // Reopening the hub must NOT replay the previously consumed Save to Quick Data draft form.
+      openHub();
+      assert.equal(screen.queryByTestId("quick-data-form"), null);
     } finally {
       window.removeEventListener(OPEN_ADD_DATA_EVENT, onOpenAddData);
     }
@@ -232,7 +254,6 @@ describe("AddDataHubDialog Quick Data local file paths", () => {
     assert.equal(browseBtn.disabled, true);
     assert.equal(browseBtn.title, en.addDataHub.quickData.browseDesktopOnlyTitle);
 
-    // Users can still save a path entry, and clicking it explains desktop requirement cleanly.
     fireEvent.change(screen.getByLabelText(en.addDataHub.quickData.locationLabel), {
       target: { value: "/data/local_parks.geojson" },
     });
@@ -275,8 +296,8 @@ describe("AddDataHubDialog Quick Data local file paths", () => {
     assert.equal(screen.queryByText(en.addDataHub.noMatchingSources), null);
   });
 
-  it("validates empty, traversal, and unsupported file entries cleanly in the Quick Data form", () => {
-    renderHub({ desktopRuntime: true });
+  it("validates empty, traversal, UNC, MAS loose shapefile, unsupported file, and limit-reached states", () => {
+    renderHub({ desktopRuntime: true, masBuild: true });
     openHub();
 
     fireEvent.click(screen.getByRole("button", { name: en.addDataHub.quickData.addButton }));
@@ -290,9 +311,122 @@ describe("AddDataHubDialog Quick Data local file paths", () => {
     assert.ok(screen.getByText(en.addDataHub.quickData.validation.pathTraversal));
 
     fireEvent.change(screen.getByLabelText(en.addDataHub.quickData.locationLabel), {
+      target: { value: "\\\\fileserver\\gis\\roads.geojson" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: en.addDataHub.quickData.saveButton }));
+    assert.ok(screen.getByText(en.addDataHub.quickData.validation.uncPathBlocked));
+
+    fireEvent.change(screen.getByLabelText(en.addDataHub.quickData.locationLabel), {
+      target: { value: "/data/roads.shp" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: en.addDataHub.quickData.saveButton }));
+    assert.ok(screen.getByText(en.addDataHub.quickData.validation.masLooseShapefile));
+
+    fireEvent.change(screen.getByLabelText(en.addDataHub.quickData.locationLabel), {
       target: { value: "/data/notes.txt" },
     });
     fireEvent.click(screen.getByRole("button", { name: en.addDataHub.quickData.saveButton }));
     assert.ok(screen.getByText(en.addDataHub.quickData.validation.unsupportedFileType));
+  });
+
+  it("blocks adding a 101st Quick Data source without evicting saved entries, while still allowing edits", () => {
+    const fullEntries = Array.from({ length: MAX_QUICK_DATA_ENTRIES }, (_, idx) => ({
+      id: `item-${idx}`,
+      name: `Dataset ${idx}`,
+      type: "file" as const,
+      location: `/data/dataset_${idx}.geojson`,
+    }));
+    writeQuickDataEntries(fullEntries);
+
+    renderHub({ desktopRuntime: true });
+    openHub();
+
+    fireEvent.click(screen.getByRole("button", { name: en.addDataHub.quickData.addButton }));
+    fireEvent.change(screen.getByLabelText(en.addDataHub.quickData.locationLabel), {
+      target: { value: "/data/extra.geojson" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: en.addDataHub.quickData.saveButton }));
+
+    const alert = screen.getByRole("alert");
+    assert.ok(alert.textContent?.includes(String(MAX_QUICK_DATA_ENTRIES)));
+    assert.equal(readQuickDataEntries().length, MAX_QUICK_DATA_ENTRIES);
+    assert.equal(
+      readQuickDataEntries()[MAX_QUICK_DATA_ENTRIES - 1].id,
+      `item-${MAX_QUICK_DATA_ENTRIES - 1}`,
+    );
+
+    // Editing an existing entry at the limit succeeds.
+    fireEvent.click(screen.getByRole("button", { name: "Edit Dataset 0" }));
+    fireEvent.change(screen.getByLabelText(en.addDataHub.quickData.nameLabel), {
+      target: { value: "Dataset Zero" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: en.addDataHub.quickData.updateButton }));
+    assert.equal(readQuickDataEntries()[0].name, "Dataset Zero");
+  });
+
+  it("preserves session-only entries across hub close and reopen when localStorage writes fail", () => {
+    const originalSetItem = window.localStorage.setItem.bind(window.localStorage);
+    window.localStorage.setItem = () => {
+      throw new Error("QuotaExceededError");
+    };
+    try {
+      renderHub({ desktopRuntime: true });
+      openHub();
+
+      fireEvent.click(screen.getByRole("button", { name: en.addDataHub.quickData.addButton }));
+      fireEvent.change(screen.getByLabelText(en.addDataHub.quickData.locationLabel), {
+        target: { value: "/data/session_only.geojson" },
+      });
+      fireEvent.change(screen.getByLabelText(en.addDataHub.quickData.nameLabel), {
+        target: { value: "Session Only" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: en.addDataHub.quickData.saveButton }));
+      assert.ok(screen.getByText("Session Only"));
+
+      // Close and reopen the hub: the session-only entry must still be visible.
+      fireEvent.click(screen.getByRole("button", { name: "Close" }));
+      openHub();
+      assert.ok(screen.getByText("Session Only"));
+    } finally {
+      window.localStorage.setItem = originalSetItem;
+    }
+  });
+
+  it("ignores stale load completions after the hub is dismissed/reopened or the project changes", async () => {
+    let resolveLoad: ((value: string | null) => void) | null = null;
+    renderHub({
+      desktopRuntime: true,
+      onAddFilePath: () =>
+        new Promise<string | null>((resolve) => {
+          resolveLoad = resolve;
+        }),
+    });
+    openHub("/data/slow_layer.geojson");
+
+    // Start loading, then dismiss and reopen the hub before the load settles.
+    fireEvent.click(screen.getByRole("button", { name: en.addDataHub.localFile.addFile }));
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    openHub();
+
+    // Even when the earlier load settles with an error or success, the newly
+    // reopened hub stays open and receives no stale error alert.
+    await act(async () => {
+      resolveLoad?.("Could not read local file: No such file or directory (os error 2)");
+    });
+    assert.ok(screen.getByRole("dialog"));
+    assert.equal(screen.queryByRole("alert"), null);
+
+    // Repeat with a project switch while another load is in flight.
+    resolveLoad = null;
+    openHub("/data/slow_layer_2.geojson");
+    fireEvent.click(screen.getByRole("button", { name: en.addDataHub.localFile.addFile }));
+    act(() => {
+      useAppStore.setState({ projectGeneration: useAppStore.getState().projectGeneration + 1 });
+    });
+    await act(async () => {
+      resolveLoad?.(null);
+    });
+    // Dialog stayed open (stale success did not close it across the project switch).
+    assert.ok(screen.getByRole("dialog"));
   });
 });

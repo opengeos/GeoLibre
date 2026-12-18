@@ -6,6 +6,7 @@ import { useMemo, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { useDesktopSettingsStore } from "../../hooks/useDesktopSettings";
 import type { ThemeMode } from "../../hooks/useThemeMode";
+import { IS_MAS_BUILD } from "../../lib/build-flags";
 import { detectLocalFilePathInput } from "../../lib/quick-data-sources";
 import { sniffDataUrl } from "../../lib/url-sniffer";
 import { openAddDataHub, openProjectGallery } from "./add-data/open-add-data";
@@ -49,7 +50,7 @@ export function EmptyCanvasLauncher({
 
   const sniffed = useMemo(() => sniffDataUrl(quickUrl), [quickUrl]);
   const detectedLocalFile = useMemo(
-    () => (sniffed ? null : detectLocalFilePathInput(quickUrl)),
+    () => (sniffed ? null : detectLocalFilePathInput(quickUrl, { masBuild: IS_MAS_BUILD })),
     [quickUrl, sniffed],
   );
 
@@ -160,15 +161,15 @@ export function EmptyCanvasLauncher({
               <HardDrive className="h-3 w-3 shrink-0" />
               <span>
                 {t(
-                  !detectedLocalFile.supported
-                    ? "addDataHub.localFile.unsupportedLabel"
-                    : detectedLocalFile.isNetworkPath
-                      ? detectedLocalFile.kind === "raster"
-                        ? "addDataHub.localFile.networkRasterLabel"
-                        : "addDataHub.localFile.networkVectorLabel"
-                      : detectedLocalFile.kind === "raster"
-                        ? "addDataHub.localFile.rasterLabel"
-                        : "addDataHub.localFile.vectorLabel",
+                  detectedLocalFile.blockedReason === "uncPathBlocked"
+                    ? "addDataHub.localFile.uncBlockedLabel"
+                    : detectedLocalFile.blockedReason === "masLooseShapefile"
+                      ? "addDataHub.localFile.masLooseShapefileLabel"
+                      : !detectedLocalFile.supported
+                        ? "addDataHub.localFile.unsupportedLabel"
+                        : detectedLocalFile.kind === "raster"
+                          ? "addDataHub.localFile.rasterLabel"
+                          : "addDataHub.localFile.vectorLabel",
                 )}
               </span>
             </div>

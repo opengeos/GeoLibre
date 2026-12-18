@@ -7,7 +7,6 @@ import {
   Globe2,
   HardDrive,
   Loader2,
-  Network,
   Pencil,
   Plus,
   Trash2,
@@ -15,12 +14,14 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
+import { IS_MAS_BUILD } from "../../lib/build-flags";
 import { pickQuickDataFilePath } from "../../lib/quick-data-picker";
 import {
   classifyQuickDataLocation,
   createQuickDataEntry,
   defaultQuickDataName,
-  isUncNetworkPath,
+  isQuickDataLimitReached,
+  MAX_QUICK_DATA_ENTRIES,
   type QuickDataEntry,
   type QuickDataValidationError,
 } from "../../lib/quick-data-sources";
@@ -41,10 +42,12 @@ interface QuickDataSectionProps {
   entries: readonly QuickDataEntry[];
   visibleEntries: readonly QuickDataEntry[];
   desktopRuntime: boolean;
+  masBuild?: boolean;
   busyEntryId: string | null;
   loadError: QuickDataLoadError | null;
   draftSeed: QuickDataDraftSeed | null;
-  onSaveEntry: (entry: QuickDataEntry) => void;
+  onDraftSeedConsumed?: () => void;
+  onSaveEntry: (entry: QuickDataEntry) => boolean;
   onRemoveEntry: (id: string) => void;
   onOpenEntry: (entry: QuickDataEntry) => void;
   onClearLoadError: () => void;
@@ -53,16 +56,18 @@ interface QuickDataSectionProps {
 
 /**
  * Saved Quick Data section rendered inside the Add Data Hub. Allows users to
- * register, edit, remove, and open frequently used local/network file paths and
- * geospatial URLs across projects and application restarts.
+ * register, edit, remove, and open frequently used local/mounted-network file
+ * paths and geospatial URLs across projects and application restarts.
  */
 export function QuickDataSection({
   entries,
   visibleEntries,
   desktopRuntime,
+  masBuild = IS_MAS_BUILD,
   busyEntryId,
   loadError,
   draftSeed,
+  onDraftSeedConsumed,
   onSaveEntry,
   onRemoveEntry,
   onOpenEntry,
@@ -89,11 +94,12 @@ export function QuickDataSection({
     lastAutoNameRef.current = derivedName;
     setValidationError(null);
     setFormOpen(true);
-  }, [draftSeed]);
+    onDraftSeedConsumed?.();
+  }, [draftSeed, onDraftSeedConsumed]);
 
   const previewClassification = useMemo(
-    () => (locationInput.trim() ? classifyQuickDataLocation(locationInput) : null),
-    [locationInput],
+    () => (locationInput.trim() ? classifyQuickDataLocation(locationInput, { masBuild }) : null),
+    [locationInput, masBuild],
   );
 
   const suggestedName = useMemo(() => {
@@ -151,7 +157,11 @@ export function QuickDataSection({
 
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
-    const classified = classifyQuickDataLocation(locationInput);
+    if (isQuickDataLimitReached(entries, editingId)) {
+      setValidationError("limitReached");
+      return;
+    }
+    const classified = classifyQuickDataLocation(locationInput, { masBuild });
     if (!classified.ok) {
       setValidationError(classified.error);
       return;
@@ -162,7 +172,10 @@ export function QuickDataSection({
       type: classified.type,
       location: classified.location,
     });
-    onSaveEntry(entry);
+    if (!onSaveEntry(entry)) {
+      setValidationError("limitReached");
+      return;
+    }
     closeForm();
   };
 
@@ -175,6 +188,12 @@ export function QuickDataSection({
   const errorEntry = loadError?.entryId
     ? entries.find((candidate) => candidate.id === loadError.entryId)
     : undefined;
+
+  const validationMessage = validationError
+    ? validationError === "limitReached"
+      ? t("addDataHub.quickData.validation.limitReached", { max: MAX_QUICK_DATA_ENTRIES })
+      : t(`addDataHub.quickData.validation.${validationError}`)
+    : null;
 
   return (
     <div className="space-y-2" data-testid="quick-data-section">
@@ -310,9 +329,9 @@ export function QuickDataSection({
               </p>
             )}
 
-          {validationError && (
+          {validationMessage && (
             <p role="alert" className="text-[11px] text-destructive">
-              {t(`addDataHub.quickData.validation.${validationError}`)}
+              {validationMessage}
             </p>
           )}
 
@@ -343,13 +362,10 @@ export function QuickDataSection({
         <div className="space-y-1.5">
           {visibleEntries.map((entry) => {
             const isFile = entry.type === "file";
-            const isNetwork = isFile && isUncNetworkPath(entry.location);
             const isBusy = busyEntryId === entry.id;
             const displayLocation = isFile ? entry.location : redactUrlCredentials(entry.location);
             const badgeLabel = isFile
-              ? isNetwork
-                ? t("addDataHub.quickData.badgeNetworkFile")
-                : t("addDataHub.quickData.badgeLocalFile")
+              ? t("addDataHub.quickData.badgeLocalFile")
               : t("addDataHub.quickData.badgeUrl");
 
             return (
@@ -365,8 +381,6 @@ export function QuickDataSection({
                 >
                   {isBusy ? (
                     <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-primary" />
-                  ) : isNetwork ? (
-                    <Network className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                   ) : isFile ? (
                     <HardDrive className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                   ) : (

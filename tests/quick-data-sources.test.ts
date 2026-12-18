@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
+import { quickDataPickerExtensions } from "../apps/geolibre-desktop/src/lib/quick-data-picker";
 import {
   classifyLocalFileLoadError,
   classifyQuickDataLocation,
@@ -7,6 +8,7 @@ import {
   defaultQuickDataName,
   detectLocalFilePathInput,
   filterQuickDataEntries,
+  isQuickDataLimitReached,
   isUncNetworkPath,
   MAX_QUICK_DATA_ENTRIES,
   normalizeQuickDataEntries,
@@ -16,13 +18,15 @@ import {
   QUICK_DATA_STORAGE_KEY,
   readQuickDataEntries,
   removeQuickDataEntry,
+  resetQuickDataSessionFallbackForTests,
   stripSurroundingQuotes,
+  tryUpsertQuickDataEntry,
   upsertQuickDataEntry,
   writeQuickDataEntries,
   type QuickDataEntry,
 } from "../apps/geolibre-desktop/src/lib/quick-data-sources";
 
-function installMockWindow() {
+function installMockWindow(options?: { throwOnSet?: boolean }) {
   const storage = new Map<string, string>();
   const events: string[] = [];
   const listeners = new Map<string, Set<() => void>>();
@@ -30,6 +34,9 @@ function installMockWindow() {
     localStorage: {
       getItem: (key: string) => storage.get(key) ?? null,
       setItem: (key: string, value: string) => {
+        if (options?.throwOnSet) {
+          throw new Error("QuotaExceededError");
+        }
         storage.set(key, value);
       },
       removeItem: (key: string) => {
@@ -57,6 +64,7 @@ function installMockWindow() {
 
 describe("quick-data-sources", () => {
   afterEach(() => {
+    resetQuickDataSessionFallbackForTests();
     delete (globalThis as { window?: unknown }).window;
   });
 
@@ -67,15 +75,16 @@ describe("quick-data-sources", () => {
     assert.equal(stripSurroundingQuotes("  /plain/path.tif  "), "/plain/path.tif");
   });
 
-  it("detects UNC network share paths", () => {
+  it("detects raw UNC network share prefixes without flagging mounted drives", () => {
     assert.equal(isUncNetworkPath("\\\\fileserver\\gis\\parcels.geojson"), true);
     assert.equal(isUncNetworkPath("//fileserver/gis/parcels.geojson"), true);
+    assert.equal(isUncNetworkPath("/\\fileserver\\gis\\parcels.geojson"), true);
     assert.equal(isUncNetworkPath("/mnt/nas/parcels.geojson"), false);
-    assert.equal(isUncNetworkPath("C:\\GIS\\parcels.geojson"), false);
-    assert.equal(isUncNetworkPath("\\\\onlyhost"), false);
+    assert.equal(isUncNetworkPath("/Volumes/gis/parcels.geojson"), false);
+    assert.equal(isUncNetworkPath("Z:\\GIS\\parcels.geojson"), false);
   });
 
-  it("converts file:// URIs for POSIX, Windows drives, localhost, and UNC network shares", () => {
+  it("converts file:// URIs including file://C:/... drive paths without treating them as UNC", () => {
     assert.equal(
       parseFileUrlToPath("file:///Users/alice/My%20Data/parcels.geojson"),
       "/Users/alice/My Data/parcels.geojson",
@@ -84,6 +93,11 @@ describe("quick-data-sources", () => {
     assert.equal(
       parseFileUrlToPath("file:///C:/GIS/My%20Layers/dem.tif"),
       "C:/GIS/My Layers/dem.tif",
+    );
+    assert.equal(parseFileUrlToPath("file://C:/data/roads.tif"), "C:/data/roads.tif");
+    assert.equal(
+      parseFileUrlToPath("file://C:/My%20Data/roads.geojson"),
+      "C:/My Data/roads.geojson",
     );
     assert.equal(
       parseFileUrlToPath("file://fileserver/gis/shared%20data/roads.geojson"),
@@ -95,60 +109,87 @@ describe("quick-data-sources", () => {
     assert.equal(parseFileUrlToPath("https://example.com/a.geojson"), null);
   });
 
-  it("normalizes POSIX, Windows drive, UNC, quoted, and file:// paths while rejecting unsafe paths", () => {
+  it("normalizes POSIX, Windows drive, mounted-share, quoted, and file:// paths while rejecting UNC and unsafe paths", () => {
     assert.equal(normalizeQuickDataFilePath("/data/parcels.geojson"), "/data/parcels.geojson");
+    assert.equal(
+      normalizeQuickDataFilePath("/mnt/nas/parcels.geojson"),
+      "/mnt/nas/parcels.geojson",
+    );
     assert.equal(normalizeQuickDataFilePath('"C:\\GIS\\roads.gpkg"'), "C:\\GIS\\roads.gpkg");
     assert.equal(
-      normalizeQuickDataFilePath("\\\\fileserver\\gis\\counties.parquet"),
-      "\\\\fileserver\\gis\\counties.parquet",
-    );
-    assert.equal(
-      normalizeQuickDataFilePath("//fileserver/gis/counties.parquet"),
-      "//fileserver/gis/counties.parquet",
+      normalizeQuickDataFilePath("Z:\\team\\counties.parquet"),
+      "Z:\\team\\counties.parquet",
     );
     assert.equal(normalizeQuickDataFilePath("file:///home/user/dem.tif"), "/home/user/dem.tif");
-    // Reject relative, directory-only, traversal, control-char, and bare-root paths.
+    assert.equal(normalizeQuickDataFilePath("file://C:/data/roads.tif"), "C:/data/roads.tif");
+
+    // Reject raw UNC, relative, directory-only, traversal, control-char, and bare-root paths.
+    assert.equal(normalizeQuickDataFilePath("\\\\fileserver\\gis\\counties.parquet"), null);
+    assert.equal(normalizeQuickDataFilePath("//fileserver/gis/counties.parquet"), null);
+    assert.equal(normalizeQuickDataFilePath("file://fileserver/gis/counties.parquet"), null);
     assert.equal(normalizeQuickDataFilePath("data/parcels.geojson"), null);
     assert.equal(normalizeQuickDataFilePath("./parcels.geojson"), null);
     assert.equal(normalizeQuickDataFilePath("/data/folder/"), null);
     assert.equal(normalizeQuickDataFilePath("C:\\"), null);
-    assert.equal(normalizeQuickDataFilePath("\\\\fileserver\\share"), null);
     assert.equal(normalizeQuickDataFilePath("/data/../secret.json"), null);
     assert.equal(normalizeQuickDataFilePath("file:///data/%2e%2e/secret.json"), null);
     assert.equal(normalizeQuickDataFilePath("/data/bad\u0000name.geojson"), null);
   });
 
-  it("classifies valid URLs, local files, network files, and specific validation errors", () => {
+  it("classifies valid URLs and local/mounted paths, and rejects raw UNC and MAS loose shapefiles", () => {
     assert.deepEqual(classifyQuickDataLocation("https://data.example.com/buildings.pmtiles"), {
       ok: true,
       type: "url",
       location: "https://data.example.com/buildings.pmtiles",
-      isNetworkPath: false,
     });
     assert.deepEqual(classifyQuickDataLocation("/data/parcels.geojson"), {
       ok: true,
       type: "file",
       location: "/data/parcels.geojson",
-      isNetworkPath: false,
     });
-    assert.deepEqual(classifyQuickDataLocation("C:\\GIS\\elevation.tif"), {
+    assert.deepEqual(classifyQuickDataLocation("Z:\\GIS\\elevation.tif"), {
       ok: true,
       type: "file",
-      location: "C:\\GIS\\elevation.tif",
-      isNetworkPath: false,
+      location: "Z:\\GIS\\elevation.tif",
     });
+    assert.deepEqual(classifyQuickDataLocation("file://C:/data/roads.tif"), {
+      ok: true,
+      type: "file",
+      location: "C:/data/roads.tif",
+    });
+
+    // Direct UNC network paths are explicitly blocked with a clear validation code.
     assert.deepEqual(classifyQuickDataLocation("\\\\fileserver\\gis\\roads.gpkg"), {
-      ok: true,
-      type: "file",
-      location: "\\\\fileserver\\gis\\roads.gpkg",
-      isNetworkPath: true,
+      ok: false,
+      error: "uncPathBlocked",
+    });
+    assert.deepEqual(classifyQuickDataLocation("//fileserver/gis/roads.gpkg"), {
+      ok: false,
+      error: "uncPathBlocked",
     });
     assert.deepEqual(classifyQuickDataLocation("file://fileserver/gis/roads.geojson"), {
+      ok: false,
+      error: "uncPathBlocked",
+    });
+
+    // MAS build rejects loose .shp files while accepting zipped shapefiles (.zip).
+    assert.deepEqual(classifyQuickDataLocation("/data/roads.shp", { masBuild: false }), {
       ok: true,
       type: "file",
-      location: "\\\\fileserver\\gis\\roads.geojson",
-      isNetworkPath: true,
+      location: "/data/roads.shp",
     });
+    assert.deepEqual(classifyQuickDataLocation("/data/roads.shp", { masBuild: true }), {
+      ok: false,
+      error: "masLooseShapefile",
+    });
+    assert.deepEqual(classifyQuickDataLocation("/data/roads.zip", { masBuild: true }), {
+      ok: true,
+      type: "file",
+      location: "/data/roads.zip",
+    });
+    assert.equal(quickDataPickerExtensions(false).includes("shp"), true);
+    assert.equal(quickDataPickerExtensions(true).includes("shp"), false);
+    assert.equal(quickDataPickerExtensions(true).includes("zip"), true);
 
     assert.deepEqual(classifyQuickDataLocation("   "), { ok: false, error: "empty" });
     assert.deepEqual(classifyQuickDataLocation("/data/../etc/hosts.json"), {
@@ -181,7 +222,7 @@ describe("quick-data-sources", () => {
     });
   });
 
-  it("detects pasted local and network file paths without false positives on search text or URLs", () => {
+  it("detects pasted local paths, blocked UNC paths, and MAS loose shapefiles without false positives", () => {
     assert.equal(detectLocalFilePathInput("wms"), null);
     assert.equal(detectLocalFilePathInput("parcels"), null);
     assert.equal(detectLocalFilePathInput("https://data.example.com/roads.geojson"), null);
@@ -193,8 +234,8 @@ describe("quick-data-sources", () => {
       isNetworkPath: false,
       supported: true,
     });
-    assert.deepEqual(detectLocalFilePathInput("C:\\GIS\\dem.tiff"), {
-      path: "C:\\GIS\\dem.tiff",
+    assert.deepEqual(detectLocalFilePathInput("file://C:/GIS/dem.tiff"), {
+      path: "C:/GIS/dem.tiff",
       fileName: "dem.tiff",
       kind: "raster",
       isNetworkPath: false,
@@ -205,7 +246,16 @@ describe("quick-data-sources", () => {
       fileName: "roads.gpkg",
       kind: "vector",
       isNetworkPath: true,
-      supported: true,
+      supported: false,
+      blockedReason: "uncPathBlocked",
+    });
+    assert.deepEqual(detectLocalFilePathInput("/data/roads.shp", { masBuild: true }), {
+      path: "/data/roads.shp",
+      fileName: "roads.shp",
+      kind: "vector",
+      isNetworkPath: false,
+      supported: false,
+      blockedReason: "masLooseShapefile",
     });
     assert.deepEqual(detectLocalFilePathInput("/data/readme.txt"), {
       path: "/data/readme.txt",
@@ -213,6 +263,7 @@ describe("quick-data-sources", () => {
       kind: "vector",
       isNetworkPath: false,
       supported: false,
+      blockedReason: "unsupportedFileType",
     });
   });
 
@@ -220,7 +271,6 @@ describe("quick-data-sources", () => {
     assert.equal(defaultQuickDataName("/data/us_counties.geojson", "file"), "us_counties");
     assert.equal(defaultQuickDataName("/data/buildings.geoparquet", "file"), "buildings");
     assert.equal(defaultQuickDataName("C:\\GIS\\dem_2025.tif", "file"), "dem_2025");
-    assert.equal(defaultQuickDataName("\\\\srv\\share\\roads.gpkg", "file"), "roads");
     assert.equal(defaultQuickDataName("/data/.geojson", "file"), ".geojson");
 
     assert.equal(
@@ -240,16 +290,26 @@ describe("quick-data-sources", () => {
     );
   });
 
-  it("classifies local file load errors clearly across runtime and filesystem failures", () => {
+  it("classifies local file load errors without letting path directory names hijack the reason", () => {
     assert.equal(
       classifyLocalFileLoadError(new Error("anything"), "/data/a.geojson", { isDesktop: false })
         .kind,
       "desktopOnly",
     );
+    // Directory name contains "not found", but the actual error is permission/scope denial.
     assert.equal(
       classifyLocalFileLoadError(
-        "Could not read local file: No such file or directory (os error 2)",
-        "/data/missing.geojson",
+        'Refusing to expose "/data/not found/dem.tif": path is not authorized or could not be resolved',
+        "/data/not found/dem.tif",
+        { isDesktop: true },
+      ).kind,
+      "permissionDenied",
+    );
+    // Directory name contains "permission denied", but the actual error is missing file.
+    assert.equal(
+      classifyLocalFileLoadError(
+        'Could not read local file "/data/permission denied/missing.geojson": No such file or directory (os error 2)',
+        "/data/permission denied/missing.geojson",
         { isDesktop: true },
       ).kind,
       "notFound",
@@ -269,22 +329,6 @@ describe("quick-data-sources", () => {
         { isDesktop: true, isNetworkPath: true },
       ).kind,
       "networkPathBlocked",
-    );
-    assert.equal(
-      classifyLocalFileLoadError(
-        "path not allowed on the configured scope",
-        "\\\\srv\\share\\a.geojson",
-        { isDesktop: true, isNetworkPath: true },
-      ).kind,
-      "networkPathBlocked",
-    );
-    assert.equal(
-      classifyLocalFileLoadError(
-        'Refusing to expose "/data/dem.tif": path is not authorized or could not be resolved',
-        "/data/dem.tif",
-        { isDesktop: true },
-      ).kind,
-      "permissionDenied",
     );
     assert.equal(
       classifyLocalFileLoadError(
@@ -312,6 +356,68 @@ describe("quick-data-sources", () => {
     );
   });
 
+  it("refuses silent eviction at MAX_QUICK_DATA_ENTRIES while still permitting edits", () => {
+    const fullList: QuickDataEntry[] = Array.from({ length: MAX_QUICK_DATA_ENTRIES }, (_, idx) => ({
+      id: `item-${idx}`,
+      name: `Layer ${idx}`,
+      type: "file",
+      location: `/data/layer_${idx}.geojson`,
+    }));
+
+    assert.equal(isQuickDataLimitReached(fullList), true);
+    assert.equal(isQuickDataLimitReached(fullList, "item-0"), false);
+
+    const extra = createQuickDataEntry({
+      id: "item-new",
+      name: "New Layer",
+      type: "file",
+      location: "/data/new.geojson",
+    });
+    assert.deepEqual(tryUpsertQuickDataEntry(fullList, extra), {
+      ok: false,
+      error: "limitReached",
+    });
+    // Non-throwing helper also preserves all existing entries without eviction.
+    const unchanged = upsertQuickDataEntry(fullList, extra);
+    assert.equal(unchanged.length, MAX_QUICK_DATA_ENTRIES);
+    assert.equal(unchanged[MAX_QUICK_DATA_ENTRIES - 1].id, `item-${MAX_QUICK_DATA_ENTRIES - 1}`);
+
+    // Editing an existing entry at the limit updates it in place.
+    const edited = createQuickDataEntry({
+      id: "item-5",
+      name: "Renamed Layer 5",
+      type: "file",
+      location: "/data/layer_5_v2.geojson",
+    });
+    const editResult = tryUpsertQuickDataEntry(fullList, edited);
+    assert.equal(editResult.ok, true);
+    if (editResult.ok) {
+      assert.equal(editResult.entries.length, MAX_QUICK_DATA_ENTRIES);
+      assert.equal(editResult.entries[5].name, "Renamed Layer 5");
+    }
+  });
+
+  it("preserves session-only entries in memory when localStorage.setItem fails", () => {
+    const { storage, events } = installMockWindow({ throwOnSet: true });
+    storage.set(
+      QUICK_DATA_STORAGE_KEY,
+      JSON.stringify([
+        { id: "old", name: "Old Entry", type: "file", location: "/data/old.geojson" },
+      ]),
+    );
+
+    const added = createQuickDataEntry({
+      id: "session-1",
+      name: "Session Parcels",
+      type: "file",
+      location: "/data/session.geojson",
+    });
+    assert.equal(writeQuickDataEntries([added]), false);
+    assert.deepEqual(events, [QUICK_DATA_CHANGED_EVENT]);
+    // Reading back returns the in-memory session list, not stale localStorage.
+    assert.deepEqual(readQuickDataEntries(), [added]);
+  });
+
   it("normalizes, persists, updates in place, removes, and filters Quick Data entries", () => {
     const { storage, events } = installMockWindow();
 
@@ -337,7 +443,6 @@ describe("quick-data-sources", () => {
       ["entry-2", "entry-1"],
     );
 
-    // Editing an existing entry preserves its position in the list.
     const renamed = createQuickDataEntry({
       id: "entry-1",
       name: "Updated Parcels",
@@ -357,7 +462,6 @@ describe("quick-data-sources", () => {
     assert.deepEqual(events, [QUICK_DATA_CHANGED_EVENT]);
     assert.deepEqual(readQuickDataEntries(), list);
 
-    // Filtering matches by name or location (case-insensitive).
     assert.deepEqual(
       filterQuickDataEntries(list, "parcels_v2").map((e) => e.id),
       ["entry-1"],
@@ -367,21 +471,19 @@ describe("quick-data-sources", () => {
       ["entry-2"],
     );
 
-    // Removing deletes cleanly.
     const remaining = removeQuickDataEntry(list, "entry-1");
     assert.deepEqual(
       remaining.map((e) => e.id),
       ["entry-2"],
     );
 
-    // Corrupt storage falls back to empty list without throwing.
     storage.set(QUICK_DATA_STORAGE_KEY, "{not valid json");
     assert.deepEqual(readQuickDataEntries(), []);
 
-    // Normalization drops invalid records, deduplicates ids, and caps at MAX_QUICK_DATA_ENTRIES.
     const raw = [
       null,
       { id: "bad", type: "file", location: "/data/../escape.geojson", name: "Bad" },
+      { id: "unc", type: "file", location: "\\\\server\\share\\a.geojson", name: "UNC" },
       { id: "mismatch", type: "url", location: "/data/local.geojson", name: "Mismatch" },
       { id: "dup", type: "file", location: "/data/a.geojson", name: "First" },
       { id: "dup", type: "file", location: "/data/b.geojson", name: "Second" },
@@ -390,13 +492,5 @@ describe("quick-data-sources", () => {
     assert.equal(normalized.length, 2);
     assert.equal(normalized[0].id, "dup");
     assert.notEqual(normalized[1].id, "dup");
-
-    const overflow = Array.from({ length: MAX_QUICK_DATA_ENTRIES + 10 }, (_, idx) => ({
-      id: `item-${idx}`,
-      type: "file",
-      location: `/data/layer_${idx}.geojson`,
-      name: `Layer ${idx}`,
-    }));
-    assert.equal(normalizeQuickDataEntries(overflow).length, MAX_QUICK_DATA_ENTRIES);
   });
 });

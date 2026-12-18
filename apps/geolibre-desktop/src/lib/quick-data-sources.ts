@@ -1,13 +1,14 @@
 /**
- * Cross-project Quick Data sources: local/network file paths and geospatial URLs
- * registered by the user for one-click access from the Add Data Hub.
+ * Cross-project Quick Data sources: local/mounted-network file paths and
+ * geospatial URLs registered by the user for one-click access from the Add Data
+ * Hub.
  *
  * Pure string/validation logic and localStorage persistence with no Tauri or
  * React dependencies so it unit-tests cleanly in Node.
  */
 
 import { hasPathTraversal } from "@geolibre/core";
-import { fileBaseName, isLoadableFilePath, isRasterFileName } from "./file-io/paths";
+import { fileBaseName, fileExtension, isLoadableFilePath, isRasterFileName } from "./file-io/paths";
 import { isSniffableDataUrl } from "./url-sniffer";
 
 export const QUICK_DATA_STORAGE_KEY = "geolibre.quickData.sources";
@@ -21,29 +22,36 @@ export interface QuickDataEntry {
   id: string;
   /** User-facing display name (custom or derived from filename/URL). */
   name: string;
-  /** Whether this entry opens a remote URL or a local/network file path. */
+  /** Whether this entry opens a remote URL or a local file path. */
   type: QuickDataSourceType;
-  /** Normalized URL (`http(s)`/`ws(s)`) or local/network file path. */
+  /** Normalized URL (`http(s)`/`ws(s)`) or absolute local file path. */
   location: string;
 }
 
 export type QuickDataValidationError =
   | "empty"
   | "pathTraversal"
+  | "uncPathBlocked"
+  | "masLooseShapefile"
   | "unsupportedFileType"
-  | "invalidLocation";
+  | "invalidLocation"
+  | "limitReached";
 
 export type QuickDataLocationClassification =
   | {
       ok: true;
       type: QuickDataSourceType;
       location: string;
-      isNetworkPath: boolean;
     }
   | {
       ok: false;
       error: QuickDataValidationError;
     };
+
+export interface QuickDataPathOptions {
+  /** Whether running in the sandboxed Mac App Store build. */
+  masBuild?: boolean;
+}
 
 export interface SniffedLocalFileMatch {
   readonly path: string;
@@ -51,6 +59,7 @@ export interface SniffedLocalFileMatch {
   readonly kind: "vector" | "raster";
   readonly isNetworkPath: boolean;
   readonly supported: boolean;
+  readonly blockedReason?: "uncPathBlocked" | "masLooseShapefile" | "unsupportedFileType";
 }
 
 export type QuickDataLoadErrorKind =
@@ -63,8 +72,8 @@ export type QuickDataLoadErrorKind =
   | "generic";
 
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
-const UNC_SHARE_FILE_PATH = /^(?:\\\\|\/\/)[^\\/\s]+[\\/][^\\/]+[\\/].+/;
-const UNC_PREFIX = /^(?:\\\\|\/\/)[^\\/\s]+[\\/][^\\/]+/;
+const UNC_PREFIX = /^(?:\\\\|\/\/|\/\\|\\\/)/;
+const UNC_SHARE_FILE_PATH = /^(?:\\\\|\/\/|\/\\|\\\/)[^\\/\s]+[\\/][^\\/]+[\\/].+/;
 const WINDOWS_DRIVE_FILE_PATH = /^[A-Za-z]:[\\/].+/;
 
 const URL_FILE_EXTENSIONS = [
@@ -113,6 +122,18 @@ const URL_FILE_EXTENSIONS = [
 const ARCGIS_SERVICE_SEGMENT =
   /^(?:MapServer|FeatureServer|ImageServer|VectorTileServer|SceneServer)$/i;
 
+/**
+ * In-memory fallback populated only when `localStorage.setItem` throws (quota
+ * exceeded or private mode), so session-only edits survive closing and
+ * reopening the Add Data Hub without being clobbered by stale storage reads.
+ */
+let sessionFallbackEntries: QuickDataEntry[] | null = null;
+
+/** Reset the in-memory session fallback (intended for unit/component tests). */
+export function resetQuickDataSessionFallbackForTests(): void {
+  sessionFallbackEntries = null;
+}
+
 function createQuickDataId(): string {
   return typeof crypto !== "undefined" && "randomUUID" in crypto
     ? crypto.randomUUID()
@@ -144,16 +165,19 @@ export function stripSurroundingQuotes(raw: string): string {
 }
 
 /**
- * Whether `path` is a UNC network share path (`\\server\share\...` or
- * `//server/share/...`).
+ * Whether `path` uses a raw UNC network share prefix (`\\server\share...`,
+ * `//server/share...`, or mixed `/\server\share...`). GeoLibre's backend
+ * intentionally blocks raw UNC reads for NTLM hash-capture protection; mounted
+ * network drives (`Z:\...`, `/mnt/...`, `/Volumes/...`) are normal local paths.
  */
 export function isUncNetworkPath(path: string): boolean {
-  return UNC_PREFIX.test(path.trim());
+  const trimmed = stripSurroundingQuotes(path);
+  return UNC_PREFIX.test(trimmed);
 }
 
 /**
- * Convert a `file://` URI into a POSIX, Windows drive, or UNC network path.
- * Returns `null` when the URI is malformed or carries no path.
+ * Convert a `file://` URI into a POSIX, Windows drive, or raw UNC path string.
+ * Returns `null` when the URI is malformed or carries no file path.
  */
 export function parseFileUrlToPath(raw: string): string | null {
   const trimmed = stripSurroundingQuotes(raw);
@@ -161,7 +185,6 @@ export function parseFileUrlToPath(raw: string): string | null {
   const rest = trimmed.slice("file://".length);
   if (!rest || CONTROL_CHARS.test(rest)) return null;
 
-  // Strip optional query/hash from a file URL.
   const withoutHash = rest.split(/[?#]/, 1)[0];
   if (!withoutHash) return null;
 
@@ -170,8 +193,11 @@ export function parseFileUrlToPath(raw: string): string | null {
     pathPart = withoutHash;
   } else if (/^localhost\//i.test(withoutHash)) {
     pathPart = withoutHash.slice("localhost".length);
+  } else if (/^[A-Za-z]:[\\/]/.test(withoutHash)) {
+    // Windows drive-letter form `file://C:/data/roads.tif` (two slashes instead of three).
+    pathPart = `/${withoutHash}`;
   } else {
-    // file://server/share/path -> UNC \\server\share\path
+    // `file://server/share/path` -> UNC `\\server\share\path` (explicitly blocked as UNC).
     const slashIndex = withoutHash.indexOf("/");
     if (slashIndex <= 0) return null;
     const host = safeDecodeUriComponent(withoutHash.slice(0, slashIndex));
@@ -186,18 +212,18 @@ export function parseFileUrlToPath(raw: string): string | null {
   const decoded = safeDecodeUriComponent(pathPart);
   if (!decoded || CONTROL_CHARS.test(decoded)) return null;
 
-  // file:///C:/data/file.geojson -> C:/data/file.geojson
+  // `file:///C:/data/file.geojson` or `file://C:/data/file.geojson` -> `C:/data/file.geojson`
   if (/^\/[A-Za-z]:[\\/]/.test(decoded)) {
     const winPath = decoded.slice(1);
-    return !/[\\/]$/.test(winPath) ? winPath : null;
+    return winPath.length > 3 && !/[\\/]$/.test(winPath) ? winPath : null;
   }
   return decoded.length > 1 && !/[\\/]$/.test(decoded) ? decoded : null;
 }
 
 /**
- * Normalize a raw local or network file path (POSIX, Windows drive-letter, UNC
- * share, or `file://` URI). Rejects relative paths, directory-only paths,
- * control characters, and `..` traversal segments.
+ * Normalize a raw local or mounted-network file path (POSIX, Windows
+ * drive-letter, or `file://` URI). Rejects raw UNC network paths, relative
+ * paths, directory-only paths, control characters, and `..` traversal segments.
  */
 export function normalizeQuickDataFilePath(raw: string): string | null {
   const candidate = stripSurroundingQuotes(raw);
@@ -207,25 +233,29 @@ export function normalizeQuickDataFilePath(raw: string): string | null {
   if (!resolved || CONTROL_CHARS.test(resolved)) return null;
   if (hasPathTraversal(resolved)) return null;
   if (/[\\/]$/.test(resolved)) return null;
+  if (UNC_PREFIX.test(resolved)) return null;
 
-  if (UNC_SHARE_FILE_PATH.test(resolved)) {
-    return resolved;
-  }
   if (WINDOWS_DRIVE_FILE_PATH.test(resolved)) {
-    // Reject bare drive roots like `C:\` (already excluded above) and ensure a filename segment exists.
     return resolved.length > 3 ? resolved : null;
   }
-  if (resolved.startsWith("/") && !/^(\/\/|\/\\)/.test(resolved) && resolved.length > 1) {
+  if (resolved.startsWith("/") && resolved.length > 1) {
     return resolved;
   }
   return null;
 }
 
+function isMasBlockedLooseShapefile(path: string, options?: QuickDataPathOptions): boolean {
+  return Boolean(options?.masBuild) && fileExtension(path) === "shp";
+}
+
 /**
- * Validate and classify a user-entered Quick Data location (URL or local/network
- * file path).
+ * Validate and classify a user-entered Quick Data location (URL or local /
+ * mounted-network file path).
  */
-export function classifyQuickDataLocation(raw: string): QuickDataLocationClassification {
+export function classifyQuickDataLocation(
+  raw: string,
+  options?: QuickDataPathOptions,
+): QuickDataLocationClassification {
   const trimmed = stripSurroundingQuotes(raw);
   if (!trimmed) {
     return { ok: false, error: "empty" };
@@ -238,7 +268,6 @@ export function classifyQuickDataLocation(raw: string): QuickDataLocationClassif
       ok: true,
       type: "url",
       location: trimmed,
-      isNetworkPath: false,
     };
   }
   if (/^file:/i.test(trimmed)) {
@@ -246,8 +275,14 @@ export function classifyQuickDataLocation(raw: string): QuickDataLocationClassif
     if (!parsed) {
       return { ok: false, error: "invalidLocation" };
     }
+    if (UNC_PREFIX.test(parsed)) {
+      return { ok: false, error: "uncPathBlocked" };
+    }
     if (hasPathTraversal(parsed)) {
       return { ok: false, error: "pathTraversal" };
+    }
+    if (isMasBlockedLooseShapefile(parsed, options)) {
+      return { ok: false, error: "masLooseShapefile" };
     }
     if (!isLoadableFilePath(parsed)) {
       return { ok: false, error: "unsupportedFileType" };
@@ -256,8 +291,10 @@ export function classifyQuickDataLocation(raw: string): QuickDataLocationClassif
       ok: true,
       type: "file",
       location: parsed,
-      isNetworkPath: isUncNetworkPath(parsed),
     };
+  }
+  if (UNC_PREFIX.test(trimmed)) {
+    return { ok: false, error: "uncPathBlocked" };
   }
   if (hasPathTraversal(trimmed)) {
     return { ok: false, error: "pathTraversal" };
@@ -266,6 +303,9 @@ export function classifyQuickDataLocation(raw: string): QuickDataLocationClassif
   if (!normalized) {
     return { ok: false, error: "invalidLocation" };
   }
+  if (isMasBlockedLooseShapefile(normalized, options)) {
+    return { ok: false, error: "masLooseShapefile" };
+  }
   if (!isLoadableFilePath(normalized)) {
     return { ok: false, error: "unsupportedFileType" };
   }
@@ -273,7 +313,6 @@ export function classifyQuickDataLocation(raw: string): QuickDataLocationClassif
     ok: true,
     type: "file",
     location: normalized,
-    isNetworkPath: isUncNetworkPath(normalized),
   };
 }
 
@@ -281,18 +320,48 @@ export function classifyQuickDataLocation(raw: string): QuickDataLocationClassif
  * Detect whether a search/paste box input looks like a local or network file
  * path. Returns `null` for regular search queries and `http(s)`/`ws(s)` URLs.
  */
-export function detectLocalFilePathInput(raw: string): SniffedLocalFileMatch | null {
-  const trimmed = raw.trim();
-  if (!trimmed || isSniffableDataUrl(trimmed)) return null;
-  const normalized = normalizeQuickDataFilePath(trimmed);
+export function detectLocalFilePathInput(
+  raw: string,
+  options?: QuickDataPathOptions,
+): SniffedLocalFileMatch | null {
+  const candidate = stripSurroundingQuotes(raw);
+  if (!candidate || CONTROL_CHARS.test(candidate) || isSniffableDataUrl(candidate)) return null;
+
+  // Detect raw UNC paths (direct or via `file://server/share/...`) so the hub
+  // can explain why UNC shares are blocked instead of silently ignoring them.
+  const maybeFileUrl = /^file:/i.test(candidate) ? parseFileUrlToPath(candidate) : candidate;
+  if (maybeFileUrl && UNC_SHARE_FILE_PATH.test(maybeFileUrl) && !/[\\/]$/.test(maybeFileUrl)) {
+    return {
+      path: maybeFileUrl,
+      fileName: fileBaseName(maybeFileUrl),
+      kind: isRasterFileName(maybeFileUrl) ? "raster" : "vector",
+      isNetworkPath: true,
+      supported: false,
+      blockedReason: "uncPathBlocked",
+    };
+  }
+
+  const normalized = normalizeQuickDataFilePath(candidate);
   if (!normalized) return null;
   const fileName = fileBaseName(normalized);
+  if (isMasBlockedLooseShapefile(normalized, options)) {
+    return {
+      path: normalized,
+      fileName,
+      kind: "vector",
+      isNetworkPath: false,
+      supported: false,
+      blockedReason: "masLooseShapefile",
+    };
+  }
+  const supported = isLoadableFilePath(normalized);
   return {
     path: normalized,
     fileName,
     kind: isRasterFileName(normalized) ? "raster" : "vector",
-    isNetworkPath: isUncNetworkPath(normalized),
-    supported: isLoadableFilePath(normalized),
+    isNetworkPath: false,
+    supported,
+    ...(supported ? {} : { blockedReason: "unsupportedFileType" as const }),
   };
 }
 
@@ -346,9 +415,26 @@ export function defaultQuickDataName(location: string, type: QuickDataSourceType
 }
 
 /**
- * Classify a local/network file load failure into an actionable error category
- * so the UI can explain missing files, permission/scope denials, network-share
- * blocks, and browser-runtime limits clearly.
+ * Strip occurrences of `path` (and its slash/backslash variants) from an error
+ * message before matching reason patterns so directory names like
+ * `/data/not found/dem.tif` cannot misclassify a permission denial as not-found.
+ */
+function stripPathFromErrorDetail(detail: string, path: string): string {
+  if (!detail || !path) return detail;
+  const variants = new Set([path, path.replace(/\\/g, "/"), path.replace(/\//g, "\\")]);
+  let sanitized = detail;
+  for (const variant of variants) {
+    if (!variant) continue;
+    const escaped = variant.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    sanitized = sanitized.replace(new RegExp(escaped, "gi"), "");
+  }
+  return sanitized;
+}
+
+/**
+ * Classify a local file load failure into an actionable error category so the
+ * UI can explain missing files, permission/scope denials, UNC blocks, and
+ * browser-runtime limits clearly.
  */
 export function classifyLocalFileLoadError(
   error: unknown,
@@ -360,7 +446,7 @@ export function classifyLocalFileLoadError(
   if (!context.isDesktop) {
     return { kind: "desktopOnly", detail };
   }
-  const lower = detail.toLowerCase();
+  const lower = stripPathFromErrorDetail(detail, path).toLowerCase();
   const isNetwork = context.isNetworkPath ?? isUncNetworkPath(path);
 
   if (
@@ -443,8 +529,11 @@ export function normalizeQuickDataEntries(value: unknown): QuickDataEntry[] {
   return entries;
 }
 
-/** Read saved Quick Data entries from localStorage (best-effort). */
+/** Read saved Quick Data entries from session fallback or localStorage (best-effort). */
 export function readQuickDataEntries(): QuickDataEntry[] {
+  if (sessionFallbackEntries !== null) {
+    return [...sessionFallbackEntries];
+  }
   if (typeof window === "undefined") return [];
   try {
     const raw = window.localStorage.getItem(QUICK_DATA_STORAGE_KEY);
@@ -455,15 +544,26 @@ export function readQuickDataEntries(): QuickDataEntry[] {
   }
 }
 
-/** Persist Quick Data entries to localStorage and announce the update. */
+/**
+ * Persist Quick Data entries to localStorage and announce the update. When
+ * `localStorage.setItem` fails (quota or private mode), keeps the updated list
+ * in a session-scoped in-memory fallback so reopening the hub preserves the
+ * user's changes for the current session.
+ */
 export function writeQuickDataEntries(entries: readonly QuickDataEntry[]): boolean {
   const sanitized = normalizeQuickDataEntries(entries).slice(0, MAX_QUICK_DATA_ENTRIES);
-  if (typeof window === "undefined") return true;
+  if (typeof window === "undefined") {
+    sessionFallbackEntries = null;
+    return true;
+  }
   try {
     window.localStorage.setItem(QUICK_DATA_STORAGE_KEY, JSON.stringify(sanitized));
+    sessionFallbackEntries = null;
     window.dispatchEvent(new Event(QUICK_DATA_CHANGED_EVENT));
     return true;
   } catch {
+    sessionFallbackEntries = sanitized;
+    window.dispatchEvent(new Event(QUICK_DATA_CHANGED_EVENT));
     return false;
   }
 }
@@ -485,20 +585,52 @@ export function createQuickDataEntry(input: {
 }
 
 /**
+ * Whether adding a new entry is blocked because {@link MAX_QUICK_DATA_ENTRIES}
+ * are already stored. Editing an existing entry (`editingId` present in
+ * `entries`) is always allowed.
+ */
+export function isQuickDataLimitReached(
+  entries: readonly QuickDataEntry[],
+  editingId?: string | null,
+): boolean {
+  if (editingId && entries.some((existing) => existing.id === editingId)) {
+    return false;
+  }
+  return entries.length >= MAX_QUICK_DATA_ENTRIES;
+}
+
+/**
  * Insert a new entry at the top of the list, or replace an existing entry in
- * place when its `id` already exists.
+ * place when its `id` already exists. Refuses to silently evict existing
+ * entries once {@link MAX_QUICK_DATA_ENTRIES} is reached.
+ */
+export function tryUpsertQuickDataEntry(
+  entries: readonly QuickDataEntry[],
+  entry: QuickDataEntry,
+): { ok: true; entries: QuickDataEntry[] } | { ok: false; error: "limitReached" } {
+  const index = entries.findIndex((existing) => existing.id === entry.id);
+  if (index >= 0) {
+    const next = [...entries];
+    next[index] = entry;
+    return { ok: true, entries: next };
+  }
+  if (entries.length >= MAX_QUICK_DATA_ENTRIES) {
+    return { ok: false, error: "limitReached" };
+  }
+  return { ok: true, entries: [entry, ...entries] };
+}
+
+/**
+ * Insert a new entry at the top of the list or update an existing entry in
+ * place. When {@link MAX_QUICK_DATA_ENTRIES} is already full for a new entry,
+ * returns a shallow copy of the existing list without evicting any entry.
  */
 export function upsertQuickDataEntry(
   entries: readonly QuickDataEntry[],
   entry: QuickDataEntry,
 ): QuickDataEntry[] {
-  const index = entries.findIndex((existing) => existing.id === entry.id);
-  if (index >= 0) {
-    const next = [...entries];
-    next[index] = entry;
-    return next.slice(0, MAX_QUICK_DATA_ENTRIES);
-  }
-  return [entry, ...entries].slice(0, MAX_QUICK_DATA_ENTRIES);
+  const result = tryUpsertQuickDataEntry(entries, entry);
+  return result.ok ? result.entries : [...entries];
 }
 
 /** Remove the entry with the given id. */
