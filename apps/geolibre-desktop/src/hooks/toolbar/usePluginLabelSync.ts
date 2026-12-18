@@ -75,6 +75,7 @@ export function usePluginLabelSync(): void {
           imageUrlPrompt: t("annotations.imageUrlPrompt"),
           customIconPrompt: t("annotations.customIconPrompt"),
           uploadImage: t("annotations.uploadImage"),
+          uploadedImage: t("annotations.uploadedImage"),
           replaceImage: t("annotations.replaceImage"),
           removeImage: t("annotations.removeImage"),
           imageUploadError: t("annotations.imageUploadError"),

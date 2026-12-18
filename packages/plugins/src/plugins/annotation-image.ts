@@ -39,6 +39,10 @@ const DISALLOWED_SVG_ELEMENTS = new Set([
   "object",
   "embed",
   "applet",
+  "set",
+  "animate",
+  "animatemotion",
+  "animatetransform",
 ]);
 
 /**
@@ -128,7 +132,13 @@ function sanitizeSvgStyleText(css: string): string {
   return css
     .replace(/@import\b[^;]*;?/gi, "")
     .replace(/expression\s*\([^)]*\)/gi, "")
-    .replace(/url\s*\(\s*(['"]?)(?!#)[^)]*\1\s*\)/gi, "none");
+    .replace(/url\s*\(\s*([^)]*)\s*\)/gi, (match, rawTarget: string) => {
+      const unquoted = rawTarget
+        .trim()
+        .replace(/^(['"])(.*)\1$/, "$2")
+        .trim();
+      return unquoted.startsWith("#") ? match : "none";
+    });
 }
 
 function sanitizeSvgNodeTree(root: Element): void {
@@ -170,6 +180,21 @@ function sanitizeSvgNodeTree(root: Element): void {
   }
 }
 
+function svgRootLocalName(root: Element): string {
+  const raw = root.localName || root.tagName || "";
+  const colonIdx = raw.indexOf(":");
+  return (colonIdx >= 0 ? raw.slice(colonIdx + 1) : raw).toLowerCase();
+}
+
+function hasSvgRootNamespace(root: Element): boolean {
+  if (root.namespaceURI === "http://www.w3.org/2000/svg") return true;
+  const rawTag = root.tagName || "";
+  const colonIdx = rawTag.indexOf(":");
+  const prefix = colonIdx >= 0 ? rawTag.slice(0, colonIdx) : "";
+  const xmlnsAttr = prefix ? `xmlns:${prefix}` : "xmlns";
+  return root.getAttribute(xmlnsAttr)?.trim() === "http://www.w3.org/2000/svg";
+}
+
 /**
  * Validate and sanitize raw SVG XML markup, returning a safe
  * `data:image/svg+xml;charset=utf-8,...` URL or `null` if invalid.
@@ -180,17 +205,14 @@ export function sanitizeSvgToDataUrl(markup: string): string | null {
   const doc = new DOMParser().parseFromString(trimmed, "image/svg+xml");
   if (doc.getElementsByTagName("parsererror").length > 0) return null;
   const root = doc.documentElement;
-  if (!root || (root.localName || root.tagName || "").toLowerCase() !== "svg") {
+  if (!root || svgRootLocalName(root) !== "svg") {
     return null;
   }
-  const explicitXmlns = root.getAttribute("xmlns")?.trim();
-  const hasSvgNamespace =
-    root.namespaceURI === "http://www.w3.org/2000/svg" ||
-    explicitXmlns === "http://www.w3.org/2000/svg";
-  if (!hasSvgNamespace) {
+  if (!hasSvgRootNamespace(root)) {
     return null;
   }
-  if (!explicitXmlns) {
+  const hasPrefix = (root.tagName || "").includes(":");
+  if (!hasPrefix && !root.getAttribute("xmlns")?.trim()) {
     root.setAttribute("xmlns", "http://www.w3.org/2000/svg");
   }
   sanitizeSvgNodeTree(root);
@@ -198,8 +220,15 @@ export function sanitizeSvgToDataUrl(markup: string): string | null {
     typeof XMLSerializer !== "undefined"
       ? new XMLSerializer().serializeToString(root)
       : root.outerHTML || root.toString();
-  if (!serialized || !serialized.includes("<svg")) return null;
+  if (!serialized) return null;
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(serialized)}`;
+}
+
+async function hasGifSignature(blob: Blob): Promise<boolean> {
+  if (blob.size < 6) return false;
+  const bytes = new Uint8Array(await blob.slice(0, 6).arrayBuffer());
+  const header = String.fromCharCode(...bytes);
+  return header === "GIF87a" || header === "GIF89a";
 }
 
 function decodeImageUrl(src: string): Promise<HTMLImageElement> {
@@ -284,8 +313,16 @@ export async function readAnnotationImageFile(
   const image = await decodeImageBlob(file);
 
   // Preserve compact GIFs directly so animated icons continue animating.
-  if (kind === "gif" && file.size <= ANNOTATION_GIF_PRESERVE_MAX_BYTES) {
-    const rawDataUrl = await readBlobAsDataUrl(file);
+  if (
+    kind === "gif" &&
+    file.size <= ANNOTATION_GIF_PRESERVE_MAX_BYTES &&
+    (await hasGifSignature(file))
+  ) {
+    const gifBlob =
+      file.type.toLowerCase().trim() === "image/gif"
+        ? file
+        : new Blob([file], { type: "image/gif" });
+    const rawDataUrl = await readBlobAsDataUrl(gifBlob);
     if (isSafeAnnotationImageUrl(rawDataUrl)) return rawDataUrl;
   }
 

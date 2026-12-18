@@ -6973,6 +6973,7 @@
     "stickyNotePlaceholder": "Type note details…",
     "customIconPrompt": "Custom icon (optional)",
     "uploadImage": "Upload image",
+    "uploadedImage": "Uploaded image",
     "replaceImage": "Replace image",
     "removeImage": "Remove image",
     "imageUploadError": "Unsupported or invalid image file.",

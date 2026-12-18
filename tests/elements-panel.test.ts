@@ -522,6 +522,139 @@ describe("Elements Panel & Map Elements", () => {
         const updatedFeatures = useAppStore.getState().layers[0].geojson!.features;
         assert.equal(updatedFeatures[1].properties!.label, "South Gate");
         assert.equal(updatedFeatures[1].properties!.iconSize, 80);
+
+        // Unsaved edits in the inline editor survive unrelated store updates (e.g. moving another pin).
+        const reopenEdits = [...host.querySelectorAll<HTMLButtonElement>("button")].filter(
+          (b) => b.textContent === "✎",
+        );
+        reopenEdits[1].click();
+        const urlInput = host.querySelector<HTMLInputElement>(".geolibre-annotation-url-input");
+        assert.ok(urlInput);
+        urlInput.value = "https://example.com/replacement.png";
+        urlInput.dispatchEvent(new window.Event("input"));
+
+        // Move the first pin, triggering a store layers update while row 2 is still being edited.
+        moveElementTo(String(pin.properties!.annotationId), new LngLat(5, 5));
+
+        const urlInputAfterSync = host.querySelector<HTMLInputElement>(
+          ".geolibre-annotation-url-input",
+        );
+        assert.ok(urlInputAfterSync);
+        assert.equal(urlInputAfterSync.value, "https://example.com/replacement.png");
+
+        const saveAfterMove = [...host.querySelectorAll<HTMLButtonElement>("button")].find(
+          (b) => b.textContent === "Save Element" || b.textContent === "Save element",
+        );
+        assert.ok(saveAfterMove);
+        saveAfterMove.click();
+        assert.equal(
+          useAppStore.getState().layers[0].geojson!.features[1].properties!.imageUrl,
+          "https://example.com/replacement.png",
+        );
+      } finally {
+        dispose();
+      }
+    } finally {
+      Object.assign(globalThis, { document: prevDoc, window: prevWin });
+    }
+  });
+
+  it("persists absolute extent overlayScale across repeated inline edits (#4155)", () => {
+    const { document, window } = parseHTML("<html><body><div id='panel'></div></body></html>");
+    const prevDoc = globalThis.document;
+    const prevWin = globalThis.window;
+    Object.assign(globalThis, { document, window });
+    try {
+      const store = useAppStore.getState();
+      store.addLayer({
+        id: "ann-extent-scale",
+        name: "Annotations",
+        type: "geojson",
+        source: { type: "geojson" },
+        visible: true,
+        opacity: 1,
+        style: { ...DEFAULT_LAYER_STYLE, simpleStyleEnabled: true },
+        metadata: { sourceKind: ANNOTATIONS_SOURCE_KIND },
+        geojson: {
+          type: "FeatureCollection",
+          features: [
+            {
+              type: "Feature",
+              geometry: { type: "Point", coordinates: [0, 0] },
+              properties: {
+                annotationId: "ext-abs-1",
+                __annotation: "placed_image",
+                title: "Overlay",
+                label: "Site",
+                imageUrl: "data:image/png;base64,iVBORw0KGgo=",
+                placementMode: "extent",
+                overlayLayerId: "ov-abs-1",
+                overlayScale: 100,
+                visible: true,
+              },
+            },
+          ],
+        },
+      });
+      store.addLayer({
+        id: "ov-abs-1",
+        name: "Overlay",
+        type: "image",
+        source: {
+          type: "image",
+          url: "data:image/png;base64,iVBORw0KGgo=",
+          coordinates: [
+            [-1, 1],
+            [1, 1],
+            [1, -1],
+            [-1, -1],
+          ],
+        },
+        visible: true,
+        opacity: 1,
+        style: DEFAULT_LAYER_STYLE,
+        metadata: { bounds: [-1, -1, 1, 1] },
+      });
+
+      const host = document.getElementById("panel")!;
+      const dispose = renderElementsPanel(host);
+      try {
+        const openAndSave = (scale?: string) => {
+          const editBtn = [...host.querySelectorAll<HTMLButtonElement>("button")].find(
+            (b) => b.textContent === "✎",
+          );
+          assert.ok(editBtn);
+          editBtn.click();
+          const slider = host.querySelector<HTMLInputElement>(
+            '.geolibre-annotation-size-row input[type="range"]',
+          );
+          assert.ok(slider);
+          if (scale !== undefined) {
+            slider.value = scale;
+            slider.dispatchEvent(new window.Event("input"));
+          }
+          const saveBtn = [...host.querySelectorAll<HTMLButtonElement>("button")].find(
+            (b) => b.textContent === "Save Element" || b.textContent === "Save element",
+          );
+          assert.ok(saveBtn);
+          saveBtn.click();
+          return slider.value;
+        };
+
+        openAndSave("150");
+        assert.equal(
+          useAppStore.getState().layers[0].geojson!.features[0].properties!.overlayScale,
+          150,
+        );
+        let bounds = useAppStore.getState().layers.find((l) => l.id === "ov-abs-1")
+          ?.metadata.bounds;
+        assert.deepEqual(bounds, [-1.5, -1.5, 1.5, 1.5]);
+
+        // Reopen without changing scale: slider starts at 150% and saving does not compound.
+        const reopenedVal = openAndSave();
+        assert.equal(reopenedVal, "150");
+        bounds = useAppStore.getState().layers.find((l) => l.id === "ov-abs-1")?.metadata.bounds;
+        assert.deepEqual(bounds, [-1.5, -1.5, 1.5, 1.5]);
       } finally {
         dispose();
       }

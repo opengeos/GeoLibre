@@ -2015,6 +2015,29 @@ body,
   color: hsl(var(--accent-foreground)) !important;
 }
 
+.geolibre-extent-anchor-handle {
+  align-items: center;
+  background: hsl(var(--popover) / 0.85);
+  border: 1.5px solid hsl(var(--primary));
+  border-radius: 9999px;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+  color: hsl(var(--popover-foreground));
+  display: inline-flex;
+  height: 22px;
+  justify-content: center;
+  opacity: 0.72;
+  transition:
+    opacity 0.15s ease,
+    transform 0.15s ease;
+  width: 22px;
+}
+
+.geolibre-placed-image-marker:hover .geolibre-extent-anchor-handle,
+.geolibre-placed-image-marker.is-dragging .geolibre-extent-anchor-handle {
+  opacity: 1;
+  transform: scale(1.08);
+}
+
 /*
  * Dimension tools control. Same plain `.maplibregl-ctrl-group` chrome as the
  * Annotation tools control above, plus the unit and "tie to layer" <select>

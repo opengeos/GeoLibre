@@ -262,6 +262,7 @@ export interface AnnotationLabels {
   imageUrlPrompt: string;
   customIconPrompt?: string;
   uploadImage?: string;
+  uploadedImage?: string;
   replaceImage?: string;
   removeImage?: string;
   imageUploadError?: string;
@@ -318,6 +319,7 @@ let labels: AnnotationLabels = {
   imageUrlPrompt: "Image URL or Data URI:",
   customIconPrompt: "Custom icon (optional)",
   uploadImage: "Upload image",
+  uploadedImage: "Uploaded image",
   replaceImage: "Replace image",
   removeImage: "Remove image",
   imageUploadError: "Unsupported or invalid image file.",
@@ -797,6 +799,21 @@ interface MarkerDragController {
 }
 
 const markerDragControllers = new WeakMap<HTMLElement, MarkerDragController>();
+const activeMarkerGestures = new Map<HTMLElement, () => void>();
+
+function cancelMarkerGesture(container: HTMLElement): void {
+  const cancel = activeMarkerGestures.get(container);
+  if (cancel) {
+    activeMarkerGestures.delete(container);
+    cancel();
+  }
+}
+
+function cancelAllMarkerGestures(): void {
+  const cancels = Array.from(activeMarkerGestures.values());
+  activeMarkerGestures.clear();
+  for (const cancel of cancels) cancel();
+}
 
 const LABEL_PILL_STYLE =
   "background: var(--geolibre-bg, #fff); color: var(--geolibre-fg, #1f2937); font-family: system-ui, -apple-system, sans-serif; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 10px; white-space: nowrap; max-width: 160px; overflow: hidden; text-overflow: ellipsis; box-shadow: 0 1px 4px rgba(0,0,0,0.18); border: 1px solid var(--geolibre-border, #d1d5db);";
@@ -848,8 +865,10 @@ function ensureMarkerDrag(
   container.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 || activeTool !== null || movingAnnotationId !== null) return;
     if ((e.target as HTMLElement | null)?.closest(".geolibre-annotation-resize-handle")) return;
+    if (activeMarkerGestures.has(container)) return;
     e.stopPropagation();
 
+    const activePointerId = e.pointerId;
     const activeMap = controller.map;
     const rect = activeMap.getCanvasContainer().getBoundingClientRect();
     const projected = activeMap.project(controller.coords);
@@ -862,8 +881,54 @@ function ensureMarkerDrag(
     let dragging = false;
     let wasDragPanEnabled = false;
     let lastPos: Position | null = null;
+    let ended = false;
+
+    const restorePopupAndMarker = () => {
+      controller.marker.setLngLat(controller.coords);
+      if (activePopupAnnotationId === controller.annotationId) {
+        activePopupLngLat = new maplibregl.LngLat(controller.coords[0], controller.coords[1]);
+        repositionElementPopup();
+      }
+    };
+
+    const teardown = (commit: boolean) => {
+      if (ended) return;
+      ended = true;
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", finishDrag);
+      window.removeEventListener("pointercancel", finishDrag);
+      if (activeMarkerGestures.get(container) === cancelGesture) {
+        activeMarkerGestures.delete(container);
+      }
+      container.classList.remove("is-dragging");
+      if (!dragging) return;
+      if (
+        wasDragPanEnabled &&
+        activeTool !== "rectangle" &&
+        activeTool !== "ellipse" &&
+        activeTool !== "freehand"
+      ) {
+        (activeMap.dragPan as typeof activeMap.dragPan | undefined)?.enable();
+      }
+      if (commit) {
+        controller.suppressNextClick = true;
+        window.setTimeout(() => {
+          controller.suppressNextClick = false;
+        }, 0);
+        if (lastPos) {
+          moveElementTo(controller.annotationId, new maplibregl.LngLat(lastPos[0], lastPos[1]));
+        } else {
+          restorePopupAndMarker();
+        }
+      } else {
+        restorePopupAndMarker();
+      }
+    };
+
+    const cancelGesture = () => teardown(false);
 
     const onPointerMove = (moveEvent: PointerEvent) => {
+      if (moveEvent.pointerId !== activePointerId) return;
       if (!dragging) {
         if (
           Math.hypot(moveEvent.clientX - startClientX, moveEvent.clientY - startClientY) <
@@ -890,30 +955,11 @@ function ensureMarkerDrag(
     };
 
     const finishDrag = (endEvent: PointerEvent) => {
-      window.removeEventListener("pointermove", onPointerMove);
-      window.removeEventListener("pointerup", finishDrag);
-      window.removeEventListener("pointercancel", finishDrag);
-      container.classList.remove("is-dragging");
-      if (!dragging) return;
-      if (
-        wasDragPanEnabled &&
-        activeTool !== "rectangle" &&
-        activeTool !== "ellipse" &&
-        activeTool !== "freehand"
-      ) {
-        (activeMap.dragPan as typeof activeMap.dragPan | undefined)?.enable();
-      }
-      controller.suppressNextClick = true;
-      window.setTimeout(() => {
-        controller.suppressNextClick = false;
-      }, 0);
-      if (endEvent.type === "pointerup" && lastPos) {
-        moveElementTo(controller.annotationId, new maplibregl.LngLat(lastPos[0], lastPos[1]));
-      } else {
-        controller.marker.setLngLat(controller.coords);
-      }
+      if (endEvent.pointerId !== activePointerId) return;
+      teardown(endEvent.type === "pointerup");
     };
 
+    activeMarkerGestures.set(container, cancelGesture);
     window.addEventListener("pointermove", onPointerMove);
     window.addEventListener("pointerup", finishDrag);
     window.addEventListener("pointercancel", finishDrag);
@@ -951,9 +997,10 @@ function createCornerResizeHandle(
   handle.addEventListener("click", (e) => e.stopPropagation());
   handle.addEventListener("mousedown", (e) => e.stopPropagation());
   handle.addEventListener("pointerdown", (e) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || activeMarkerGestures.has(container)) return;
     e.stopPropagation();
     e.preventDefault();
+    const activePointerId = e.pointerId;
     const startX = e.clientX;
     const startY = e.clientY;
     const startSize = clampAnnotationIconSize(
@@ -963,21 +1010,20 @@ function createCornerResizeHandle(
       maxSize,
     );
     let nextSize = startSize;
+    let ended = false;
     const wasDragPanEnabled = Boolean(map.dragPan?.isEnabled?.());
     if (wasDragPanEnabled) map.dragPan.disable();
     container.classList.add("is-resizing");
 
-    const onMove = (moveEvent: PointerEvent) => {
-      const delta = Math.round((moveEvent.clientX - startX + (moveEvent.clientY - startY)) / 2);
-      nextSize = clampAnnotationIconSize(startSize + delta, startSize, minSize, maxSize);
-      imgEl.style.width = `${nextSize}px`;
-      imgEl.style.height = `${nextSize}px`;
-    };
-
-    const onUp = (endEvent: PointerEvent) => {
+    const teardown = (commit: boolean) => {
+      if (ended) return;
+      ended = true;
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onUp);
+      if (activeMarkerGestures.get(container) === cancelGesture) {
+        activeMarkerGestures.delete(container);
+      }
       container.classList.remove("is-resizing");
       if (
         wasDragPanEnabled &&
@@ -987,7 +1033,7 @@ function createCornerResizeHandle(
       ) {
         (map.dragPan as typeof map.dragPan | undefined)?.enable();
       }
-      if (endEvent.type === "pointerup" && nextSize !== startSize) {
+      if (commit && nextSize !== startSize) {
         updateElementProps(annotationId, { iconSize: nextSize });
       } else {
         imgEl.style.width = `${startSize}px`;
@@ -995,6 +1041,22 @@ function createCornerResizeHandle(
       }
     };
 
+    const cancelGesture = () => teardown(false);
+
+    const onMove = (moveEvent: PointerEvent) => {
+      if (moveEvent.pointerId !== activePointerId) return;
+      const delta = Math.round((moveEvent.clientX - startX + (moveEvent.clientY - startY)) / 2);
+      nextSize = Math.min(maxSize, Math.max(minSize, Math.round(startSize + delta)));
+      imgEl.style.width = `${nextSize}px`;
+      imgEl.style.height = `${nextSize}px`;
+    };
+
+    const onUp = (endEvent: PointerEvent) => {
+      if (endEvent.pointerId !== activePointerId) return;
+      teardown(endEvent.type === "pointerup");
+    };
+
+    activeMarkerGestures.set(container, cancelGesture);
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
     window.addEventListener("pointercancel", onUp);
@@ -1094,7 +1156,9 @@ function syncPinMarkers(): void {
 
     if (!visible) {
       if (activePinMarkers.has(id)) {
-        activePinMarkers.get(id)!.remove();
+        const removed = activePinMarkers.get(id)!;
+        cancelMarkerGesture(removed.getElement());
+        removed.remove();
         activePinMarkers.delete(id);
       }
       if (activePopupAnnotationId === id) {
@@ -1149,8 +1213,10 @@ function syncPinMarkers(): void {
       activePinMarkers.set(id, marker);
     } else {
       const marker = activePinMarkers.get(id)!;
-      marker.setLngLat(coords as [number, number]);
       const container = marker.getElement();
+      if (!container.classList.contains("is-dragging")) {
+        marker.setLngLat(coords as [number, number]);
+      }
       const pinVisual = container.querySelector<HTMLElement>(".pin-svg-container");
       if (pinVisual) {
         renderPinVisual(pinVisual, container, map, id, pinColor, iconUrl, explicitSize);
@@ -1173,6 +1239,7 @@ function syncPinMarkers(): void {
 
   for (const [id, marker] of activePinMarkers.entries()) {
     if (!currentIds.has(id)) {
+      cancelMarkerGesture(marker.getElement());
       marker.remove();
       activePinMarkers.delete(id);
       if (activePopupAnnotationId === id) {
@@ -1355,13 +1422,25 @@ function renderPlacedImageVisual(
   imageUrl: string,
   iconSize: number,
   isExtent: boolean,
+  hasLabel: boolean,
 ): void {
-  const renderKey = isExtent ? "extent" : `img:${iconSize}:${imageUrl}`;
+  const renderKey = isExtent
+    ? `extent:${hasLabel ? "label" : "handle"}`
+    : `img:${iconSize}:${imageUrl}`;
   if (visualHost.dataset.renderKey === renderKey) return;
   visualHost.dataset.renderKey = renderKey;
   visualHost.innerHTML = "";
   if (isExtent) {
-    visualHost.hidden = true;
+    if (hasLabel) {
+      visualHost.hidden = true;
+      return;
+    }
+    visualHost.hidden = false;
+    const handle = document.createElement("div");
+    handle.className = "geolibre-extent-anchor-handle";
+    handle.innerHTML =
+      '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="5 9 2 12 5 15"/><polyline points="9 5 12 2 15 5"/><polyline points="15 19 12 22 9 19"/><polyline points="19 9 22 12 19 15"/><line x1="2" y1="12" x2="22" y2="12"/><line x1="12" y1="2" x2="12" y2="22"/></svg>';
+    visualHost.appendChild(handle);
     return;
   }
   visualHost.hidden = false;
@@ -1417,10 +1496,6 @@ function syncPlacedImageMarkers(): void {
     const mapLabel =
       typeof props.label === "string" ? props.label.trim() : String(props.title || "").trim();
 
-    // Extent overlays already render the image via ImageSource; only show a
-    // center marker when an attached label is present.
-    if (isExtent && !mapLabel) continue;
-
     const id = String(props.annotationId || f.id);
     const visible = props.visible !== false;
     const geom = f.geometry as { type: string; coordinates: [number, number] };
@@ -1431,7 +1506,9 @@ function syncPlacedImageMarkers(): void {
 
     if (!visible) {
       if (activeImageMarkers.has(id)) {
-        activeImageMarkers.get(id)!.remove();
+        const removed = activeImageMarkers.get(id)!;
+        cancelMarkerGesture(removed.getElement());
+        removed.remove();
         activeImageMarkers.delete(id);
       }
       if (activePopupAnnotationId === id) {
@@ -1456,7 +1533,16 @@ function syncPlacedImageMarkers(): void {
       const visualHost = document.createElement("div");
       visualHost.className = "placed-image-visual";
       visualHost.style.cssText = "display: flex; line-height: 0;";
-      renderPlacedImageVisual(visualHost, container, map, id, imageUrl, iconSize, isExtent);
+      renderPlacedImageVisual(
+        visualHost,
+        container,
+        map,
+        id,
+        imageUrl,
+        iconSize,
+        isExtent,
+        Boolean(mapLabel),
+      );
       container.appendChild(visualHost);
 
       const labelEl = document.createElement("div");
@@ -1478,11 +1564,22 @@ function syncPlacedImageMarkers(): void {
       activeImageMarkers.set(id, marker);
     } else {
       const marker = activeImageMarkers.get(id)!;
-      marker.setLngLat(coords as [number, number]);
       const container = marker.getElement();
+      if (!container.classList.contains("is-dragging")) {
+        marker.setLngLat(coords as [number, number]);
+      }
       const visualHost = container.querySelector<HTMLElement>(".placed-image-visual");
       if (visualHost) {
-        renderPlacedImageVisual(visualHost, container, map, id, imageUrl, iconSize, isExtent);
+        renderPlacedImageVisual(
+          visualHost,
+          container,
+          map,
+          id,
+          imageUrl,
+          iconSize,
+          isExtent,
+          Boolean(mapLabel),
+        );
       }
       const labelEl = container.querySelector<HTMLElement>(".image-title");
       if (labelEl) {
@@ -1502,6 +1599,7 @@ function syncPlacedImageMarkers(): void {
 
   for (const [id, marker] of activeImageMarkers.entries()) {
     if (!currentIds.has(id)) {
+      cancelMarkerGesture(marker.getElement());
       marker.remove();
       activeImageMarkers.delete(id);
       if (activePopupAnnotationId === id) {
@@ -1512,6 +1610,7 @@ function syncPlacedImageMarkers(): void {
 }
 
 function clearAllElementMarkers(): void {
+  cancelAllMarkerGestures();
   for (const marker of activeImageMarkers.values()) marker.remove();
   activeImageMarkers.clear();
   for (const marker of activePinMarkers.values()) marker.remove();
@@ -1624,6 +1723,8 @@ interface ElementDialogData {
   description: string;
   label?: string;
   imageUrl?: string;
+  overlayImageUrl?: string;
+  targetAnnotationLayerId?: string | null;
   iconUrl?: string;
   iconSize?: number;
   color?: string;
@@ -1636,16 +1737,20 @@ const UPLOAD_ICON_SVG =
 interface ImageUploadWidgetOptions {
   labelText: string;
   initialUrl?: string;
+  initialFileName?: string;
   maxSide: number;
   allowUrlInput?: boolean;
   urlPlaceholder?: string;
   allowRemove?: boolean;
   onChange?: (nextUrl: string, fileName?: string) => void;
+  onPendingChange?: (pending: boolean) => void;
 }
 
 interface ImageUploadWidget {
   root: HTMLElement;
   getValue: () => string;
+  getFileName: () => string;
+  isPending: () => boolean;
   setError: (message: string | null) => void;
   focusInput: () => void;
 }
@@ -1654,16 +1759,23 @@ function createImageUploadWidget(options: ImageUploadWidgetOptions): ImageUpload
   let uploadedUrl = "";
   let uploadedName = "";
   let urlValue = "";
+  let pending = false;
   if (options.initialUrl) {
     const trimmed = options.initialUrl.trim();
     if (trimmed.startsWith("data:")) {
       uploadedUrl = trimmed;
-      uploadedName = "Uploaded image";
+      uploadedName = options.initialFileName || labels.uploadedImage || "Uploaded image";
     } else {
       urlValue = trimmed;
     }
   }
   let uploadGeneration = 0;
+
+  const setPending = (nextPending: boolean): void => {
+    if (pending === nextPending) return;
+    pending = nextPending;
+    options.onPendingChange?.(pending);
+  };
 
   const root = document.createElement("div");
   root.className = "geolibre-annotation-image-field";
@@ -1774,7 +1886,9 @@ function createImageUploadWidget(options: ImageUploadWidgetOptions): ImageUpload
 
     if (hasValue && isSafeAnnotationImageUrl(active)) {
       thumb.src = active;
-      previewName.textContent = uploadedUrl ? uploadedName || "Uploaded image" : active;
+      previewName.textContent = uploadedUrl
+        ? uploadedName || labels.uploadedImage || "Uploaded image"
+        : active;
       previewRow.style.display = "flex";
     } else {
       thumb.removeAttribute("src");
@@ -1785,6 +1899,7 @@ function createImageUploadWidget(options: ImageUploadWidgetOptions): ImageUpload
   removeBtn.onclick = (e) => {
     e.stopPropagation();
     uploadGeneration += 1;
+    setPending(false);
     uploadedUrl = "";
     uploadedName = "";
     urlValue = "";
@@ -1797,6 +1912,7 @@ function createImageUploadWidget(options: ImageUploadWidgetOptions): ImageUpload
   if (urlInput) {
     urlInput.oninput = () => {
       uploadGeneration += 1;
+      setPending(false);
       uploadedUrl = "";
       uploadedName = "";
       urlValue = urlInput!.value.trim();
@@ -1812,6 +1928,7 @@ function createImageUploadWidget(options: ImageUploadWidgetOptions): ImageUpload
     if (!file) return;
     const generation = ++uploadGeneration;
     setError(null);
+    setPending(true);
     void readAnnotationImageFile(file, { maxSide: options.maxSide })
       .then((dataUrl) => {
         if (generation !== uploadGeneration) return;
@@ -1820,10 +1937,12 @@ function createImageUploadWidget(options: ImageUploadWidgetOptions): ImageUpload
         urlValue = "";
         if (urlInput) urlInput.value = "";
         syncUi();
+        setPending(false);
         options.onChange?.(dataUrl, file.name);
       })
       .catch(() => {
         if (generation !== uploadGeneration) return;
+        setPending(false);
         setError(labels.imageUploadError || "Unsupported or invalid image file.");
       });
   };
@@ -1833,6 +1952,8 @@ function createImageUploadWidget(options: ImageUploadWidgetOptions): ImageUpload
   return {
     root,
     getValue,
+    getFileName: () => uploadedName,
+    isPending: () => pending,
     setError,
     focusInput: () => {
       if (urlInput) urlInput.focus();
@@ -2008,6 +2129,20 @@ function openElementDialog(
   };
   colorRow.appendChild(colorInput);
 
+  const saveBtn = document.createElement("button");
+  saveBtn.type = "button";
+  saveBtn.textContent = labels.saveElement;
+  saveBtn.style.cssText =
+    "padding: 5px 10px; border-radius: 6px; border: none; background: var(--geolibre-primary); color: hsl(var(--primary-foreground)); font-size: 12px; font-weight: 500; cursor: pointer;";
+
+  let savingAsync = false;
+  const syncSaveDisabled = () => {
+    const busy = savingAsync || Boolean(imageWidget?.isPending());
+    saveBtn.disabled = busy;
+    saveBtn.style.opacity = busy ? "0.6" : "";
+    saveBtn.style.cursor = busy ? "not-allowed" : "pointer";
+  };
+
   if (type === "placed_image") {
     // Placement mode toggle: point (marker) vs extent (corner-pinned overlay).
     const modeRow = document.createElement("div");
@@ -2053,6 +2188,7 @@ function openElementDialog(
       allowUrlInput: true,
       urlPlaceholder: "https://example.com/image.png",
       allowRemove: true,
+      onPendingChange: syncSaveDisabled,
       onChange: (_nextUrl, fileName) => {
         if (fileName && !titleEditedByUser && titleInput.value === defaultTitle) {
           const stem = titleFromImageFileName(fileName);
@@ -2118,6 +2254,7 @@ function openElementDialog(
         maxSide: PIN_ICON_MAX_SIDE,
         allowUrlInput: false,
         allowRemove: true,
+        onPendingChange: syncSaveDisabled,
         onChange: (nextUrl) => {
           const hasIcon = Boolean(nextUrl);
           if (sizeControl) sizeControl.row.style.display = hasIcon ? "flex" : "none";
@@ -2145,13 +2282,9 @@ function openElementDialog(
   };
   footer.appendChild(cancelBtn);
 
-  const saveBtn = document.createElement("button");
-  saveBtn.type = "button";
-  saveBtn.textContent = labels.saveElement;
-  saveBtn.style.cssText =
-    "padding: 5px 10px; border-radius: 6px; border: none; background: var(--geolibre-primary); color: hsl(var(--primary-foreground)); font-size: 12px; font-weight: 500; cursor: pointer;";
   saveBtn.onclick = (e) => {
     e.stopPropagation();
+    if (savingAsync || imageWidget?.isPending()) return;
     const enteredTitle = titleInput.value.trim();
     const title =
       type === "pin"
@@ -2166,11 +2299,52 @@ function openElementDialog(
         imageWidget?.focusInput();
         return;
       }
+      const capturedLayerId = findAnnotationLayer(useAppStore.getState().layers)?.id ?? null;
+      const attachedLabel = labelInput ? labelInput.value.trim() : "";
+      if (placementMode === "extent" && isSvgDataUrl(resolvedImage)) {
+        savingAsync = true;
+        syncSaveDisabled();
+        imageWidget?.setError(null);
+        void rasterizeSvgDataUrl(resolvedImage, PLACED_IMAGE_MAX_SIDE)
+          .then((rasterUrl) => {
+            savingAsync = false;
+            syncSaveDisabled();
+            if (activeElementDialog !== container || !pluginActive) return;
+            if (
+              capturedLayerId &&
+              !useAppStore
+                .getState()
+                .layers.some((l) => l.id === capturedLayerId && isAnnotationLayer(l))
+            ) {
+              closeElementDialog();
+              return;
+            }
+            onSubmit({
+              title,
+              description: "",
+              label: attachedLabel,
+              imageUrl: resolvedImage,
+              overlayImageUrl: rasterUrl,
+              targetAnnotationLayerId: capturedLayerId,
+              placementMode,
+            });
+            closeElementDialog();
+          })
+          .catch(() => {
+            savingAsync = false;
+            syncSaveDisabled();
+            if (activeElementDialog !== container) return;
+            imageWidget?.setError(labels.imageUploadError || "Unsupported or invalid image file.");
+          });
+        return;
+      }
       onSubmit({
         title,
         description: "",
-        label: labelInput ? labelInput.value.trim() : "",
+        label: attachedLabel,
         imageUrl: resolvedImage,
+        overlayImageUrl: resolvedImage,
+        targetAnnotationLayerId: capturedLayerId,
         iconSize: placementMode === "point" ? sizeControl?.getValue() : undefined,
         placementMode,
       });
@@ -2240,64 +2414,53 @@ function handleClick(event: maplibregl.MapMouseEvent): void {
     openElementDialog(event, "placed_image", (data) => {
       const imageUrl = data.imageUrl || "";
       if (data.placementMode === "extent") {
-        const addExtentOverlay = (overlayUrl: string) => {
-          const storeBeforeOverlay = useAppStore.getState();
-          const selectedAnnotationLayerId = storeBeforeOverlay.layers.find(
-            (layer) => layer.id === storeBeforeOverlay.selectedLayerId && isAnnotationLayer(layer),
-          )?.id;
-          // Corner-pinned placement: use the store's addImageOverlayLayer API.
-          // Compute a rectangular extent around the click point, then let the
-          // image overlay layer handle rendering. Also create a tracking feature
-          // in the annotation layer so the Elements panel can list/manage it.
-          const lng = event.lngLat.lng;
-          const lat = event.lngLat.lat;
-          // Default extent: ~0.01 deg each side (~1 km at equator).
-          const d = 0.01;
-          const corners: [number, number][] = [
-            [lng - d, lat + d], // top-left
-            [lng + d, lat + d], // top-right
-            [lng + d, lat - d], // bottom-right
-            [lng - d, lat - d], // bottom-left
-          ];
-          const overlayLayerId = useAppStore
-            .getState()
-            .addImageOverlayLayer(
-              data.title,
-              { url: overlayUrl, coordinates: corners },
-              { bounds: [lng - d, lat - d, lng + d, lat + d] },
-            );
-          // Tracking feature so the Elements panel can manage this overlay.
-          const trackingFeature: Feature = {
-            type: "Feature",
-            geometry: { type: "Point", coordinates: toPos(event.lngLat) },
-            properties: {
-              annotationId: nextAnnotationId(),
-              __annotation: "placed_image",
-              title: data.title,
-              label: data.label ?? "",
-              imageUrl,
-              placementMode: "extent",
-              overlayLayerId,
-              shape: TEXT_MARKER_SHAPE,
-              text: "",
-              visible: true,
-            },
-          };
-          // Adding the linked overlay selects that non-annotation layer. Restore
-          // the user's annotation target before routing the tracking feature.
-          if (selectedAnnotationLayerId) {
-            useAppStore.getState().selectLayer(selectedAnnotationLayerId);
-          }
-          appendAnnotationFeatures([trackingFeature]);
+        const overlayUrl = data.overlayImageUrl || imageUrl;
+        const targetLayerId = data.targetAnnotationLayerId ?? null;
+        // Corner-pinned placement: use the store's addImageOverlayLayer API.
+        // Compute a rectangular extent around the click point, then let the
+        // image overlay layer handle rendering. Also create a tracking feature
+        // in the annotation layer so the Elements panel can list/manage it.
+        const lng = event.lngLat.lng;
+        const lat = event.lngLat.lat;
+        // Default extent: ~0.01 deg each side (~1 km at equator).
+        const d = 0.01;
+        const corners: [number, number][] = [
+          [lng - d, lat + d], // top-left
+          [lng + d, lat + d], // top-right
+          [lng + d, lat - d], // bottom-right
+          [lng - d, lat - d], // bottom-left
+        ];
+        const overlayLayerId = useAppStore
+          .getState()
+          .addImageOverlayLayer(
+            data.title,
+            { url: overlayUrl, coordinates: corners },
+            { bounds: [lng - d, lat - d, lng + d, lat + d] },
+          );
+        // Tracking feature so the Elements panel can manage this overlay.
+        const trackingFeature: Feature = {
+          type: "Feature",
+          geometry: { type: "Point", coordinates: toPos(event.lngLat) },
+          properties: {
+            annotationId: nextAnnotationId(),
+            __annotation: "placed_image",
+            title: data.title,
+            label: data.label ?? "",
+            imageUrl,
+            placementMode: "extent",
+            overlayLayerId,
+            overlayScale: 100,
+            shape: TEXT_MARKER_SHAPE,
+            text: "",
+            visible: true,
+          },
         };
-
-        if (isSvgDataUrl(imageUrl)) {
-          void rasterizeSvgDataUrl(imageUrl, PLACED_IMAGE_MAX_SIDE)
-            .catch(() => imageUrl)
-            .then(addExtentOverlay);
-        } else {
-          addExtentOverlay(imageUrl);
+        // Adding the linked overlay selects that non-annotation layer. Restore
+        // the user's annotation target before routing the tracking feature.
+        if (targetLayerId) {
+          useAppStore.getState().selectLayer(targetLayerId);
         }
+        appendAnnotationFeatures([trackingFeature], targetLayerId);
       } else {
         appendAnnotationFeatures([
           placedImageFeature(event.lngLat, imageUrl, data.title, {
@@ -2961,15 +3124,17 @@ function backfillLayerAnnotationIds(
   }
 }
 
-function appendAnnotationFeatures(features: Feature[]): void {
+function appendAnnotationFeatures(features: Feature[], preferredLayerId?: string | null): void {
   if (!features.length) return;
   const store = useAppStore.getState();
-  // Prefer the selected layer when it is an annotation layer, but fall back to
-  // the tracked/first one: `store.addLayer` moves `selectedLayerId` onto every
-  // newly added layer (including the image overlay an extent-placed image
-  // creates), and without the fallback each annotation after that would spawn
-  // its own "Annotations N" layer.
-  const existing = findAnnotationLayer(store.layers);
+  // Prefer an explicitly captured annotation layer (e.g. from an async extent
+  // rasterization), then the selected layer when it is an annotation layer,
+  // falling back to the tracked/first one so unrelated layer selections never
+  // spawn extra "Annotations N" layers.
+  const existing =
+    (preferredLayerId
+      ? store.layers.find((layer) => layer.id === preferredLayerId && isAnnotationLayer(layer))
+      : undefined) ?? findAnnotationLayer(store.layers);
 
   if (existing) {
     annotationLayerId = existing.id;
@@ -3070,7 +3235,27 @@ export function renderElementsPanel(container: HTMLElement): () => void {
   container.style.cssText =
     "padding: 12px; font-family: var(--font-sans); font-size: 13px; color: var(--geolibre-fg); height: 100%; box-sizing: border-box; overflow-y: auto; display: flex; flex-direction: column; gap: 8px;";
 
+  interface ElementEditDraft {
+    id: string;
+    title: string;
+    label: string;
+    description: string;
+    imageUrl: string;
+    imageFileName: string;
+    iconUrl: string;
+    iconFileName: string;
+    iconSize: number;
+    overlayScale: number;
+    color: string;
+    width: string;
+  }
+
   let editingId: string | null = null;
+  let editDraft: ElementEditDraft | null = null;
+  const clearEditing = () => {
+    editingId = null;
+    editDraft = null;
+  };
 
   const update = () => {
     const store = useAppStore.getState();
@@ -3231,53 +3416,105 @@ export function renderElementsPanel(container: HTMLElement): () => void {
       if (isEditing) {
         titleContainer.style.cssText = "width:100%; min-width:0; display:grid; gap:6px;";
         const firstProps = firstRowProps;
-        const input = document.createElement("input");
-        input.type = "text";
-        input.value =
-          typeof firstProps.title === "string"
-            ? firstProps.title
-            : el.type === "pin"
-              ? ""
-              : el.title;
-        input.placeholder = el.type === "pin" ? labels.pinTitlePrompt : labels.titlePrompt;
-
         const isPlacedImage = el.type === "placed_image";
         const isExtentImage = isPlacedImage && firstProps.placementMode === "extent";
         const isPin = el.type === "pin";
+
+        const storedScale =
+          typeof firstProps.overlayScale === "number" &&
+          Number.isFinite(firstProps.overlayScale) &&
+          firstProps.overlayScale > 0
+            ? Math.min(400, Math.max(25, Math.round(firstProps.overlayScale)))
+            : 100;
+
+        if (!editDraft || editDraft.id !== el.id) {
+          const initialTitle =
+            typeof firstProps.title === "string"
+              ? firstProps.title
+              : el.type === "pin"
+                ? ""
+                : el.title;
+          editDraft = {
+            id: el.id,
+            title: initialTitle,
+            label: typeof firstProps.label === "string" ? firstProps.label : el.title,
+            description: el.description ?? "",
+            imageUrl: typeof firstProps.imageUrl === "string" ? firstProps.imageUrl : "",
+            imageFileName: "",
+            iconUrl: typeof firstProps.iconUrl === "string" ? firstProps.iconUrl : "",
+            iconFileName: "",
+            iconSize: isPin
+              ? clampAnnotationIconSize(
+                  firstProps.iconSize,
+                  DEFAULT_PIN_ICON_SIZE,
+                  MIN_PIN_ICON_SIZE,
+                  MAX_PIN_ICON_SIZE,
+                )
+              : clampAnnotationIconSize(
+                  firstProps.iconSize,
+                  DEFAULT_PLACED_IMAGE_SIZE,
+                  MIN_PLACED_IMAGE_SIZE,
+                  MAX_PLACED_IMAGE_SIZE,
+                ),
+            overlayScale: storedScale,
+            color: String(
+              firstProps.pinColor ||
+                firstProps["text-color"] ||
+                firstProps.stroke ||
+                firstProps.fill ||
+                DEFAULT_COLOR,
+            ),
+            width: String(firstProps["stroke-width"] || DEFAULT_WIDTH),
+          };
+        }
+        const draft = editDraft;
+
+        const input = document.createElement("input");
+        input.type = "text";
+        input.value = draft.title;
+        input.placeholder = el.type === "pin" ? labels.pinTitlePrompt : labels.titlePrompt;
+        input.addEventListener("input", () => {
+          draft.title = input.value;
+        });
 
         let attachedLabelInput: HTMLInputElement | null = null;
         if (isPlacedImage) {
           attachedLabelInput = document.createElement("input");
           attachedLabelInput.type = "text";
           attachedLabelInput.className = "geolibre-elements-label-input";
-          attachedLabelInput.value =
-            typeof firstProps.label === "string" ? firstProps.label : el.title;
+          attachedLabelInput.value = draft.label;
           attachedLabelInput.placeholder =
             labels.attachedLabelPlaceholder || "Optional label on map…";
+          attachedLabelInput.addEventListener("input", () => {
+            draft.label = attachedLabelInput!.value;
+          });
         }
 
         const description = document.createElement("textarea");
-        description.value = el.description ?? "";
+        description.value = draft.description;
         description.placeholder = labels.pinDescPrompt;
         description.rows = 2;
+        description.addEventListener("input", () => {
+          draft.description = description.value;
+        });
         const supportsColor = !isPlacedImage;
         const supportsWidth = ["highlight", "freehand", "line"].includes(el.type);
         const color = document.createElement("input");
         color.type = "color";
-        color.value = String(
-          firstProps.pinColor ||
-            firstProps["text-color"] ||
-            firstProps.stroke ||
-            firstProps.fill ||
-            DEFAULT_COLOR,
-        );
+        color.value = draft.color;
         color.title = labels.color;
+        color.addEventListener("input", () => {
+          draft.color = color.value;
+        });
         const width = document.createElement("input");
         width.type = "number";
         width.min = "1";
         width.max = "20";
-        width.value = String(firstProps["stroke-width"] || DEFAULT_WIDTH);
+        width.value = draft.width;
         width.title = labels.width;
+        width.addEventListener("input", () => {
+          draft.width = width.value;
+        });
         const textFields: HTMLElement[] = [input, description, width];
         if (attachedLabelInput) textFields.push(attachedLabelInput);
         for (const field of textFields) {
@@ -3285,38 +3522,50 @@ export function renderElementsPanel(container: HTMLElement): () => void {
             "width:100%; box-sizing:border-box; font-size:12px; padding:4px 6px; border:1px solid hsl(var(--border)); border-radius:4px; background:var(--geolibre-bg,#fff); color:var(--geolibre-fg,inherit);";
         }
 
+        const save = document.createElement("button");
+        save.type = "button";
+        save.textContent = labels.saveElement;
+        save.style.cssText =
+          "border: none; background: none; cursor: pointer; color: hsl(var(--primary)); font-size: 12px; font-weight: 500; padding: 2px;";
+
         let editImageWidget: ImageUploadWidget | null = null;
         let editSizeControl: ReturnType<typeof createSizeSliderRow> | null = null;
         let extentScaleControl: ReturnType<typeof createSizeSliderRow> | null = null;
+        let savingAsync = false;
+        const syncSaveState = () => {
+          const busy = savingAsync || Boolean(editImageWidget?.isPending());
+          save.disabled = busy;
+          save.style.opacity = busy ? "0.5" : "";
+          save.style.cursor = busy ? "not-allowed" : "pointer";
+        };
 
         if (isPin) {
-          const initialPinIcon = typeof firstProps.iconUrl === "string" ? firstProps.iconUrl : "";
-          const initialPinSize = clampAnnotationIconSize(
-            firstProps.iconSize,
-            DEFAULT_PIN_ICON_SIZE,
-            MIN_PIN_ICON_SIZE,
-            MAX_PIN_ICON_SIZE,
-          );
           editSizeControl = createSizeSliderRow(
             labels.iconSize || "Size",
-            initialPinSize,
+            draft.iconSize,
             MIN_PIN_ICON_SIZE,
             MAX_PIN_ICON_SIZE,
             2,
             " px",
-            () => {},
+            (v) => {
+              draft.iconSize = v;
+            },
           );
           editSizeControl.row.style.marginBottom = "0";
-          editSizeControl.row.style.display = initialPinIcon ? "flex" : "none";
-          color.style.display = initialPinIcon ? "none" : "";
+          editSizeControl.row.style.display = draft.iconUrl ? "flex" : "none";
+          color.style.display = draft.iconUrl ? "none" : "";
 
           editImageWidget = createImageUploadWidget({
             labelText: labels.customIconPrompt || "Custom icon (optional)",
-            initialUrl: initialPinIcon,
+            initialUrl: draft.iconUrl,
+            initialFileName: draft.iconFileName || undefined,
             maxSide: PIN_ICON_MAX_SIDE,
             allowUrlInput: false,
             allowRemove: true,
-            onChange: (nextUrl) => {
+            onPendingChange: syncSaveState,
+            onChange: (nextUrl, fileName) => {
+              draft.iconUrl = nextUrl;
+              draft.iconFileName = fileName ?? "";
               const hasIcon = Boolean(nextUrl);
               if (editSizeControl) editSizeControl.row.style.display = hasIcon ? "flex" : "none";
               color.style.display = hasIcon ? "none" : "";
@@ -3324,50 +3573,53 @@ export function renderElementsPanel(container: HTMLElement): () => void {
           });
           editImageWidget.root.style.marginBottom = "0";
         } else if (isPlacedImage) {
-          const initialImageUrl =
-            typeof firstProps.imageUrl === "string" ? firstProps.imageUrl : "";
           editImageWidget = createImageUploadWidget({
             labelText: labels.imageUrlPrompt,
-            initialUrl: initialImageUrl,
+            initialUrl: draft.imageUrl,
+            initialFileName: draft.imageFileName || undefined,
             maxSide: PLACED_IMAGE_MAX_SIDE,
             allowUrlInput: true,
             urlPlaceholder: "https://example.com/image.png",
             allowRemove: true,
+            onPendingChange: syncSaveState,
+            onChange: (nextUrl, fileName) => {
+              draft.imageUrl = nextUrl;
+              draft.imageFileName = fileName ?? "";
+            },
           });
           editImageWidget.root.style.marginBottom = "0";
 
           if (isExtentImage) {
             extentScaleControl = createSizeSliderRow(
               labels.extentScale || "Scale",
-              100,
+              draft.overlayScale,
               25,
               400,
               5,
               "%",
-              () => {},
+              (v) => {
+                draft.overlayScale = v;
+              },
             );
             extentScaleControl.row.style.marginBottom = "0";
           } else {
-            const initialImgSize = clampAnnotationIconSize(
-              firstProps.iconSize,
-              DEFAULT_PLACED_IMAGE_SIZE,
-              MIN_PLACED_IMAGE_SIZE,
-              MAX_PLACED_IMAGE_SIZE,
-            );
             editSizeControl = createSizeSliderRow(
               labels.iconSize || "Size",
-              initialImgSize,
+              draft.iconSize,
               MIN_PLACED_IMAGE_SIZE,
               MAX_PLACED_IMAGE_SIZE,
               4,
               " px",
-              () => {},
+              (v) => {
+                draft.iconSize = v;
+              },
             );
             editSizeControl.row.style.marginBottom = "0";
           }
         }
 
         const commit = () => {
+          if (savingAsync || editImageWidget?.isPending()) return;
           const val = input.value.trim();
           const nextTitle = isPin ? val : val || el.title;
           const patch: Record<string, unknown> = {
@@ -3407,20 +3659,56 @@ export function renderElementsPanel(container: HTMLElement): () => void {
           }
           if (supportsWidth) patch["stroke-width"] = Number(width.value) || DEFAULT_WIDTH;
           if (el.type === "text") patch.text = nextTitle;
-          updateElementProps(el.id, patch);
-          if (isExtentImage && extentScaleControl) {
-            const scalePct = extentScaleControl.getValue();
-            if (scalePct !== 100) {
-              resizeElementExtent(el.id, scalePct / 100);
+
+          const finalizeCommit = (resolvedOverlayUrl?: string) => {
+            const nextScalePct =
+              isExtentImage && extentScaleControl ? extentScaleControl.getValue() : null;
+            if (nextScalePct !== null) {
+              patch.overlayScale = nextScalePct;
             }
+            updateElementProps(
+              el.id,
+              patch,
+              resolvedOverlayUrl ? { overlayImageUrl: resolvedOverlayUrl } : undefined,
+            );
+            if (nextScalePct !== null && nextScalePct !== storedScale) {
+              resizeElementExtent(el.id, nextScalePct / storedScale);
+            }
+            clearEditing();
+            update();
+          };
+
+          if (isExtentImage && typeof patch.imageUrl === "string" && isSvgDataUrl(patch.imageUrl)) {
+            const nextSvgUrl = patch.imageUrl;
+            const generation = nextOverlayEditGeneration(el.id);
+            savingAsync = true;
+            syncSaveState();
+            editImageWidget?.setError(null);
+            void rasterizeSvgDataUrl(nextSvgUrl, PLACED_IMAGE_MAX_SIDE)
+              .then((rasterUrl) => {
+                savingAsync = false;
+                syncSaveState();
+                if (overlayImageEditGenerations.get(el.id) !== generation) return;
+                if (editingId !== el.id) return;
+                finalizeCommit(rasterUrl);
+              })
+              .catch(() => {
+                savingAsync = false;
+                syncSaveState();
+                if (overlayImageEditGenerations.get(el.id) !== generation) return;
+                editImageWidget?.setError(
+                  labels.imageUploadError || "Unsupported or invalid image file.",
+                );
+              });
+            return;
           }
-          editingId = null;
-          update();
+
+          finalizeCommit();
         };
         input.addEventListener("keydown", (e) => {
           if (e.key === "Enter") commit();
           if (e.key === "Escape") {
-            editingId = null;
+            clearEditing();
             update();
           }
         });
@@ -3434,17 +3722,12 @@ export function renderElementsPanel(container: HTMLElement): () => void {
         if (supportsWidth) titleContainer.appendChild(width);
         titleContainer.addEventListener("keydown", (e) => {
           if (e.key === "Escape") {
-            editingId = null;
+            clearEditing();
             update();
           }
         });
         const editFooter = document.createElement("div");
         editFooter.style.cssText = "display: flex; align-items: center; gap: 8px;";
-        const save = document.createElement("button");
-        save.type = "button";
-        save.textContent = labels.saveElement;
-        save.style.cssText =
-          "border: none; background: none; cursor: pointer; color: hsl(var(--primary)); font-size: 12px; font-weight: 500; padding: 2px;";
         save.onclick = commit;
         const cancelEdit = document.createElement("button");
         cancelEdit.type = "button";
@@ -3452,7 +3735,7 @@ export function renderElementsPanel(container: HTMLElement): () => void {
         cancelEdit.style.cssText =
           "border: none; background: none; cursor: pointer; color: var(--geolibre-fg-muted, #6b7280); font-size: 12px; padding: 2px;";
         cancelEdit.onclick = () => {
-          editingId = null;
+          clearEditing();
           update();
         };
         editFooter.append(save, cancelEdit);
@@ -3466,6 +3749,7 @@ export function renderElementsPanel(container: HTMLElement): () => void {
         titleContainer.addEventListener("dblclick", (e) => {
           e.stopPropagation();
           editingId = el.id;
+          editDraft = null;
           update();
         });
         titleContainer.addEventListener("click", () => {
@@ -3486,7 +3770,12 @@ export function renderElementsPanel(container: HTMLElement): () => void {
       edit.style.cssText = `${actionButtonStyle} font-size:18px;`;
       edit.onclick = (e) => {
         e.stopPropagation();
-        editingId = editingId === el.id ? null : el.id;
+        if (editingId === el.id) {
+          clearEditing();
+        } else {
+          editingId = el.id;
+          editDraft = null;
+        }
         update();
       };
       ctrl.appendChild(edit);
@@ -3688,7 +3977,19 @@ function zoomToElementFeatures(features: Feature[]): void {
   }
 }
 
-export function updateElementProps(annotationId: string, newProps: Record<string, unknown>): void {
+const overlayImageEditGenerations = new Map<string, number>();
+
+function nextOverlayEditGeneration(annotationId: string): number {
+  const next = (overlayImageEditGenerations.get(annotationId) ?? 0) + 1;
+  overlayImageEditGenerations.set(annotationId, next);
+  return next;
+}
+
+export function updateElementProps(
+  annotationId: string,
+  newProps: Record<string, unknown>,
+  options?: { overlayImageUrl?: string },
+): void {
   const store = useAppStore.getState();
   const layer =
     store.layers.find(
@@ -3733,7 +4034,9 @@ export function updateElementProps(annotationId: string, newProps: Record<string
   }
   if (typeof newProps.imageUrl === "string" && isSafeAnnotationImageUrl(newProps.imageUrl)) {
     const nextUrl = newProps.imageUrl.trim();
+    const generation = nextOverlayEditGeneration(annotationId);
     const applyOverlayUrl = (resolvedUrl: string) => {
+      if (overlayImageEditGenerations.get(annotationId) !== generation) return;
       const currentStore = useAppStore.getState();
       const overlay = currentStore.layers.find((candidate) => candidate.id === overlayId);
       if (overlay?.source.type !== "image") return;
@@ -3741,10 +4044,14 @@ export function updateElementProps(annotationId: string, newProps: Record<string
         source: { ...overlay.source, url: resolvedUrl },
       });
     };
-    if (isSvgDataUrl(nextUrl)) {
+    if (options?.overlayImageUrl && isSafeAnnotationImageUrl(options.overlayImageUrl)) {
+      applyOverlayUrl(options.overlayImageUrl.trim());
+    } else if (isSvgDataUrl(nextUrl)) {
       void rasterizeSvgDataUrl(nextUrl, PLACED_IMAGE_MAX_SIDE)
-        .catch(() => nextUrl)
-        .then(applyOverlayUrl);
+        .then(applyOverlayUrl)
+        .catch(() => {
+          // Do not overwrite a valid raster overlay with a broken raw SVG URL.
+        });
     } else {
       applyOverlayUrl(nextUrl);
     }

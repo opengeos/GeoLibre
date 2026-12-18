@@ -90,13 +90,16 @@ describe("annotation-image helpers (#4155)", () => {
     assert.equal(isSafeAnnotationImageUrl(null), false);
   });
 
-  it("sanitizes valid SVGs by stripping scripts, event handlers, and unsafe links", () => {
+  it("sanitizes valid SVGs by stripping scripts, SMIL, event handlers, and unsafe links while keeping quoted paint refs", () => {
     const dirtySvg = `
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" onload="alert(1)">
-        <style>@import url("https://evil.example/a.css"); .a { fill: red; background: url(https://evil.example/x.png); }</style>
+        <defs><linearGradient id="paint-a"/><linearGradient id="paint-b"/></defs>
+        <style>@import url("https://evil.example/a.css"); .a { fill: url('#paint-a'); stroke: url("#paint-b"); background: url(https://evil.example/x.png); }</style>
         <script>alert('xss')</script>
         <foreignObject width="10" height="10"><div>bad</div></foreignObject>
-        <a href="javascript:alert(2)"><circle cx="12" cy="12" r="10" onclick="alert(3)" fill="#2563eb"/></a>
+        <set attributeName="href" to="javascript:alert(9)"/>
+        <animate attributeName="href" to="https://evil.example/x"/>
+        <a href="javascript:alert(2)"><circle cx="12" cy="12" r="10" onclick="alert(3)" style="fill: url('#paint-a')"/></a>
         <use href="#ok-symbol"/>
       </svg>
     `;
@@ -106,13 +109,24 @@ describe("annotation-image helpers (#4155)", () => {
     const decoded = decodeURIComponent(result.slice("data:image/svg+xml;charset=utf-8,".length));
     assert.ok(decoded.includes("<circle"));
     assert.ok(decoded.includes('href="#ok-symbol"'));
+    assert.ok(decoded.includes("url('#paint-a')"));
+    assert.ok(decoded.includes('url("#paint-b")'));
     assert.equal(/<script/i.test(decoded), false);
     assert.equal(/<foreignObject/i.test(decoded), false);
+    assert.equal(/<set\b/i.test(decoded), false);
+    assert.equal(/<animate\b/i.test(decoded), false);
     assert.equal(/onload=/i.test(decoded), false);
     assert.equal(/onclick=/i.test(decoded), false);
     assert.equal(/javascript:/i.test(decoded), false);
     assert.equal(/@import/i.test(decoded), false);
     assert.equal(/evil\.example/i.test(decoded), false);
+  });
+
+  it("accepts namespace-prefixed SVG roots", () => {
+    const prefixed = `<q:svg xmlns:q="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><q:circle cx="8" cy="8" r="6"/></q:svg>`;
+    const result = sanitizeSvgToDataUrl(prefixed);
+    assert.ok(result);
+    assert.ok(result.startsWith("data:image/svg+xml;charset=utf-8,"));
   });
 
   it("rejects non-SVG markup in sanitizeSvgToDataUrl", () => {
