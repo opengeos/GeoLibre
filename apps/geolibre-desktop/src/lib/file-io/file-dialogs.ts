@@ -506,7 +506,8 @@ export async function saveTextFileWithOutcome(
     },
   );
   if (shared.handled) {
-    return { path: shared.result, confirmed: shared.result !== null };
+    // OS share sheets cannot confirm whether the receiving app saved the file.
+    return { path: shared.result, confirmed: false };
   }
 
   if (!isTauri()) {

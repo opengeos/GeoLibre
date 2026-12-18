@@ -119,54 +119,57 @@ export function GpsTrackRecoveryDialog({
               </p>
             )}
 
-            <div className="flex flex-wrap gap-2">
-              <Button
-                size="sm"
-                onClick={() => {
-                  setConfirmingDiscard(false);
-                  onResume();
-                }}
-              >
-                <Play className="me-1.5 h-3.5 w-3.5" aria-hidden="true" />
-                {t("gps.resume")}
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={!summary.canSaveOrExport}
-                onClick={() => {
-                  setConfirmingDiscard(false);
-                  onSaveAsLayer();
-                }}
-              >
-                <Save className="me-1.5 h-3.5 w-3.5" aria-hidden="true" />
-                {t("gps.saveTrack")}
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={!summary.canSaveOrExport || exporting}
-                onClick={() => {
-                  setConfirmingDiscard(false);
-                  onExport("gpx");
-                }}
-              >
-                <Download className="me-1.5 h-3.5 w-3.5" aria-hidden="true" />
-                {t("gps.exportGpx")}
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={!summary.canSaveOrExport || exporting}
-                onClick={() => {
-                  setConfirmingDiscard(false);
-                  onExport("geojson");
-                }}
-              >
-                <Download className="me-1.5 h-3.5 w-3.5" aria-hidden="true" />
-                {t("gps.exportGeojson")}
-              </Button>
-            </div>
+            {!exported && (
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  size="sm"
+                  disabled={exporting}
+                  onClick={() => {
+                    setConfirmingDiscard(false);
+                    onResume();
+                  }}
+                >
+                  <Play className="me-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                  {t("gps.resume")}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={!summary.canSaveOrExport || exporting}
+                  onClick={() => {
+                    setConfirmingDiscard(false);
+                    onSaveAsLayer();
+                  }}
+                >
+                  <Save className="me-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                  {t("gps.saveTrack")}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={!summary.canSaveOrExport || exporting}
+                  onClick={() => {
+                    setConfirmingDiscard(false);
+                    onExport("gpx");
+                  }}
+                >
+                  <Download className="me-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                  {t("gps.exportGpx")}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={!summary.canSaveOrExport || exporting}
+                  onClick={() => {
+                    setConfirmingDiscard(false);
+                    onExport("geojson");
+                  }}
+                >
+                  <Download className="me-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                  {t("gps.exportGeojson")}
+                </Button>
+              </div>
+            )}
 
             <div className="flex items-center justify-between gap-2 pt-1">
               {!exported ? (

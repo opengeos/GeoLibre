@@ -11,12 +11,14 @@ import {
   GPS_TRACK_FLAG,
   lineSegments,
   trackFeatureCollection,
+  trackPointCount,
   trackSegmentCount,
   trackStats,
   type GpsTrackSegments,
 } from "./gps-tracking";
 import {
   clearGpsTrackCheckpoint,
+  loadGpsTrackCheckpointRecord,
   saveGpsTrackCheckpoint,
   type GpsTrackCheckpoint,
   type StorageLike,
@@ -81,6 +83,25 @@ export function saveGpsTrackLayer(
 /** Segments containing a single fix, which `lineSegments()` omits on save/export. */
 export function singletonSegments(segments: GpsTrackSegments): GpsTrackSegments {
   return segments.filter((seg) => seg.length === 1);
+}
+
+/**
+ * Check whether the checkpoint currently stored in `storage` still matches
+ * `checkpoint` (same start time, last-saved timestamp, and point count).
+ * Prevents a recovery dialog opened earlier from deleting or overwriting a
+ * checkpoint that another tab has since resumed or replaced.
+ */
+export function checkpointMatchesStored(
+  checkpoint: GpsTrackCheckpoint,
+  storage?: StorageLike | null,
+): boolean {
+  const stored = loadGpsTrackCheckpointRecord(storage);
+  if (!stored) return false;
+  return (
+    stored.startedAt === checkpoint.startedAt &&
+    stored.savedAt === checkpoint.savedAt &&
+    trackPointCount(stored.segments) === trackPointCount(checkpoint.segments)
+  );
 }
 
 /**
@@ -230,8 +251,8 @@ const DOCUMENT_GPS_TAB_ID =
 
 /**
  * Answer liveness pings from sibling tabs while this tab owns an active or
- * paused GPS track recording, so opening a second GeoLibre tab does not show
- * a recovery prompt for the recording still in progress here.
+ * paused GPS track recording, and broadcast active/inactive transitions so
+ * already-open sibling tabs update their recording guard in real time.
  */
 export function announceLiveGpsRecording(tabId: string = DOCUMENT_GPS_TAB_ID): () => void {
   if (typeof BroadcastChannel === "undefined") return () => {};
@@ -241,15 +262,68 @@ export function announceLiveGpsRecording(tabId: string = DOCUMENT_GPS_TAB_ID): (
   } catch {
     return () => {};
   }
-  channel.onmessage = (event: MessageEvent<{ type?: string } | null>) => {
-    if (event.data?.type === "ping") {
-      try {
-        channel.postMessage({ type: "active", tabId });
-      } catch {
-        // Ignore post errors if the channel closed concurrently.
-      }
+  const post = (type: "active" | "inactive") => {
+    try {
+      channel.postMessage({ type, tabId });
+    } catch {
+      // Ignore post errors if the channel closed concurrently.
     }
   };
+  channel.onmessage = (event: MessageEvent<{ type?: string } | null>) => {
+    if (event.data?.type === "ping") post("active");
+  };
+  post("active");
+  return () => {
+    post("inactive");
+    try {
+      channel.close();
+    } catch {
+      // Ignore close errors.
+    }
+  };
+}
+
+/**
+ * Subscribe to live GPS recording activity in sibling tabs. Sends an immediate
+ * ping so any tab already recording replies right away, and tracks active
+ * sibling tab IDs across active/inactive broadcasts.
+ */
+export function subscribeLiveGpsRecording(
+  onChange: (otherTabRecording: boolean) => void,
+  tabId: string = DOCUMENT_GPS_TAB_ID,
+): () => void {
+  if (typeof BroadcastChannel === "undefined") return () => {};
+  let channel: BroadcastChannel;
+  try {
+    channel = new BroadcastChannel(GPS_LIVE_RECORDING_CHANNEL);
+  } catch {
+    return () => {};
+  }
+  const activePeers = new Set<string>();
+  let lastReported = false;
+  const emit = () => {
+    const next = activePeers.size > 0;
+    if (next !== lastReported) {
+      lastReported = next;
+      onChange(next);
+    }
+  };
+  channel.onmessage = (event: MessageEvent<{ type?: string; tabId?: string } | null>) => {
+    const peerId = event.data?.tabId;
+    if (typeof peerId !== "string" || peerId === tabId) return;
+    if (event.data?.type === "active") {
+      activePeers.add(peerId);
+      emit();
+    } else if (event.data?.type === "inactive") {
+      activePeers.delete(peerId);
+      emit();
+    }
+  };
+  try {
+    channel.postMessage({ type: "ping" });
+  } catch {
+    // Ignore post errors.
+  }
   return () => {
     try {
       channel.close();

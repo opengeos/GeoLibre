@@ -77,7 +77,6 @@ export function useGpsBackgroundRecording(
   const mountedRef = useRef(true);
   const lastSavedSignatureRef = useRef<string | null>(null);
   const lastSavedAtRef = useRef<number>(-Infinity);
-  const pendingWriteSignatureRef = useRef<string | null>(null);
   const getMetaRef = useRef(getMeta);
   getMetaRef.current = getMeta;
 
@@ -95,7 +94,7 @@ export function useGpsBackgroundRecording(
   const getSaver = useCallback((): ThrottledCheckpointSaver => {
     if (!saverRef.current) {
       saverRef.current = createThrottledCheckpointSaver({
-        onSaveResult: (ok) => {
+        onSaveResult: (ok, savedSegments, savedMeta) => {
           if (!ok) {
             // Clear the last-saved signature so the periodic tick retries once
             // storage pressure eases.
@@ -109,7 +108,9 @@ export function useGpsBackgroundRecording(
             }
           } else {
             warnedQuotaRef.current = false;
-            lastSavedSignatureRef.current = pendingWriteSignatureRef.current;
+            // Compute the saved signature only when a write actually commits
+            // rather than on every 1 Hz fix passed to scheduleCheckpoint.
+            lastSavedSignatureRef.current = computeCheckpointSignature(savedSegments, savedMeta);
             lastSavedAtRef.current = Date.now();
           }
         },
@@ -137,7 +138,6 @@ export function useGpsBackgroundRecording(
       const signature = computeCheckpointSignature(fixesRef.current, meta);
       const needsHeartbeat = Date.now() - lastSavedAtRef.current >= GPS_CHECKPOINT_HEARTBEAT_MS;
       if (signature === lastSavedSignatureRef.current && !needsHeartbeat) return;
-      pendingWriteSignatureRef.current = signature;
       saver.flush(fixesRef.current, meta);
     };
     if (recording === "recording") {
@@ -179,9 +179,7 @@ export function useGpsBackgroundRecording(
   const scheduleCheckpoint = useCallback(
     (segments: GpsTrackSegments) => {
       checkpointClearedRef.current = false;
-      const meta = readMeta();
-      pendingWriteSignatureRef.current = computeCheckpointSignature(segments, meta);
-      getSaver().schedule(segments, meta);
+      getSaver().schedule(segments, readMeta());
     },
     [getSaver, readMeta],
   );
@@ -189,9 +187,7 @@ export function useGpsBackgroundRecording(
   const flushCheckpoint = useCallback(
     (segments: GpsTrackSegments) => {
       checkpointClearedRef.current = false;
-      const meta = readMeta();
-      pendingWriteSignatureRef.current = computeCheckpointSignature(segments, meta);
-      getSaver().flush(segments, meta);
+      getSaver().flush(segments, readMeta());
     },
     [getSaver, readMeta],
   );
@@ -200,7 +196,6 @@ export function useGpsBackgroundRecording(
     checkpointClearedRef.current = true;
     lastSavedSignatureRef.current = null;
     lastSavedAtRef.current = -Infinity;
-    pendingWriteSignatureRef.current = null;
     getSaver().reset();
     clearGpsTrackCheckpoint();
   }, [getSaver]);

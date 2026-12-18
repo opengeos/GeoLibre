@@ -252,7 +252,7 @@ export function createThrottledCheckpointSaver(options?: {
   intervalMs?: number;
   storage?: StorageLike | null;
   now?: () => number;
-  onSaveResult?: (ok: boolean) => void;
+  onSaveResult?: (ok: boolean, segments: GpsTrackSegments, meta?: GpsTrackCheckpointMeta) => void;
 }): ThrottledCheckpointSaver {
   const intervalMs = options?.intervalMs ?? GPS_CHECKPOINT_THROTTLE_MS;
   const now = options?.now ?? Date.now;
@@ -278,7 +278,7 @@ export function createThrottledCheckpointSaver(options?: {
       meta,
     );
     lastSavedAt = now();
-    options?.onSaveResult?.(ok);
+    options?.onSaveResult?.(ok, segments, meta);
     return ok;
   };
 

@@ -20,6 +20,7 @@ import {
 } from "../apps/geolibre-desktop/src/lib/gps-wake-lock";
 import {
   announceLiveGpsRecording,
+  checkpointMatchesStored,
   clearPendingGpsTrackRecovery,
   exportGpsTrackFile,
   hasOtherLiveGpsRecordingTab,
@@ -28,6 +29,7 @@ import {
   requestGpsTrackRecovery,
   saveGpsTrackLayer,
   singletonSegments,
+  subscribeLiveGpsRecording,
   summarizeGpsCheckpoint,
   takePendingGpsTrackRecovery,
 } from "../apps/geolibre-desktop/src/lib/gps-track-recovery";
@@ -468,5 +470,42 @@ describe("gps-track-recovery utilities", () => {
       stopSelf();
     }
     assert.equal(await hasOtherLiveGpsRecordingTab(30, "tab-b"), false);
+  });
+
+  it("broadcasts active and inactive live recording transitions to subscribed tabs", async () => {
+    const states: boolean[] = [];
+    const unsubscribe = subscribeLiveGpsRecording((active) => states.push(active), "tab-observer");
+    try {
+      const stopRecorder = announceLiveGpsRecording("tab-recorder");
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      stopRecorder();
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    } finally {
+      unsubscribe();
+    }
+    assert.deepEqual(states, [true, false]);
+  });
+
+  it("checks whether a checkpoint still matches the stored record", () => {
+    const storage = makeMemoryStorage();
+    const now = Date.now();
+    saveGpsTrackCheckpoint(
+      [[makeFix(0), makeFix(1)]],
+      storage,
+      { recordingState: "paused", startedAt: 1_750_000_000_000 },
+      now,
+    );
+    const loaded = loadGpsTrackCheckpointRecord(storage, now + 1_000);
+    assert.ok(loaded);
+    assert.equal(checkpointMatchesStored(loaded, storage), true);
+
+    // Updating storage (as another tab resuming would) invalidates the earlier snapshot.
+    saveGpsTrackCheckpoint(
+      [[makeFix(0), makeFix(1), makeFix(2)]],
+      storage,
+      { recordingState: "recording", startedAt: 1_750_000_000_000 },
+      now + 5_000,
+    );
+    assert.equal(checkpointMatchesStored(loaded, storage), false);
   });
 });

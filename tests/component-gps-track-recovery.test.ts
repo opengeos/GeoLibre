@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, i18n, render, screen, useAppStore, waitFor } f
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import { createElement } from "react";
+import { clearNotifications } from "../apps/geolibre-desktop/src/lib/notify";
 import { GPS_TRACK_FLAG, type GpsFix } from "../apps/geolibre-desktop/src/lib/gps-tracking";
 import {
   clearGpsTrackCheckpoint,
@@ -131,6 +132,7 @@ function RecoveryHarness({
 
 afterEach(() => {
   cleanup();
+  clearNotifications();
   clearGpsTrackCheckpoint();
   clearPendingGpsTrackRecovery();
   if (originalNavigator) Object.defineProperty(globalThis, "navigator", originalNavigator);
@@ -251,6 +253,9 @@ describe("useGpsTrackRecovery startup lifecycle", () => {
       fireEvent.click(screen.getByRole("button", { name: i18n.t("gps.saveTrack") }));
     });
 
+    await waitFor(() =>
+      assert.ok(useAppStore.getState().layers.find((layer) => layer.metadata[GPS_TRACK_FLAG])),
+    );
     const saved = useAppStore.getState().layers.find((layer) => layer.metadata[GPS_TRACK_FLAG]);
     assert.ok(saved);
     const geom = saved.geojson?.features[0].geometry;
@@ -288,7 +293,7 @@ describe("useGpsTrackRecovery startup lifecycle", () => {
     act(() => {
       fireEvent.click(screen.getByRole("button", { name: i18n.t("gps.confirmDiscard") }));
     });
-    assert.equal(loadGpsTrackCheckpointRecord(), null);
+    await waitFor(() => assert.equal(loadGpsTrackCheckpointRecord(), null));
     assert.equal(screen.queryByText(i18n.t("gps.recoveryTitle")), null);
   });
 
@@ -307,7 +312,7 @@ describe("useGpsTrackRecovery startup lifecycle", () => {
       act(() => {
         fireEvent.click(screen.getByRole("button", { name: i18n.t("gps.resume") }));
       });
-      assert.equal(opened, 1);
+      await waitFor(() => assert.equal(opened, 1));
       const pending = takePendingGpsTrackRecovery();
       assert.ok(pending);
       assert.equal(pending.action, "resume");
@@ -365,12 +370,15 @@ describe("useGpsTrackRecovery startup lifecycle", () => {
     assert.ok(loadGpsTrackCheckpointRecord());
     assert.ok(screen.getByRole("button", { name: i18n.t("gps.discard") }));
 
-    // Confirmed export clears the persisted checkpoint and switches footer to Close.
+    // Confirmed export clears the persisted checkpoint, hides stale actions, and switches footer to Close.
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: i18n.t("gps.exportGpx") }));
     });
-    assert.ok(screen.getByText(i18n.t("gps.recoveryExportedHint")));
+    await waitFor(() => assert.ok(screen.getByText(i18n.t("gps.recoveryExportedHint"))));
     assert.equal(loadGpsTrackCheckpointRecord(), null);
+    assert.equal(screen.queryByRole("button", { name: i18n.t("gps.resume") }), null);
+    assert.equal(screen.queryByRole("button", { name: i18n.t("gps.saveTrack") }), null);
+    assert.equal(screen.queryByRole("button", { name: i18n.t("gps.exportGpx") }), null);
     assert.equal(screen.queryByRole("button", { name: i18n.t("gps.discard") }), null);
     assert.deepEqual(calledFormats, ["gpx", "geojson", "gpx", "gpx"]);
 
@@ -395,14 +403,76 @@ describe("useGpsTrackRecovery startup lifecycle", () => {
       fireEvent.click(screen.getByRole("button", { name: i18n.t("gps.saveTrack") }));
     });
 
+    await waitFor(() =>
+      assert.ok(screen.getByText(i18n.t("gps.recoveryRemainingSingletons", { count: 1 }))),
+    );
     const saved = useAppStore.getState().layers.find((layer) => layer.metadata[GPS_TRACK_FLAG]);
     assert.ok(saved);
-    assert.ok(screen.getByText(i18n.t("gps.recoveryRemainingSingletons", { count: 1 })));
     const remaining = loadGpsTrackCheckpointRecord();
     assert.ok(remaining);
     assert.equal(remaining.segments.length, 1);
     assert.equal(remaining.segments[0].length, 1);
     assert.equal(remaining.segments[0][0].timestamp, makeFix(2).timestamp);
+  });
+
+  it("re-probes live-tab ownership before discarding and refuses to clear a newly active tab's checkpoint", async () => {
+    saveGpsTrackCheckpoint([[makeFix(0), makeFix(1)]], window.localStorage, {
+      recordingState: "paused",
+    });
+
+    render(createElement(RecoveryHarness, { enabled: true }));
+    await waitFor(() => assert.ok(screen.getByText(i18n.t("gps.recoveryTitle"))));
+
+    // Another tab resumes and begins recording while this recovery dialog is open.
+    const stopOtherTab = announceLiveGpsRecording("tab-resumed-later");
+    try {
+      act(() => {
+        fireEvent.click(screen.getByRole("button", { name: i18n.t("gps.discard") }));
+      });
+      act(() => {
+        fireEvent.click(screen.getByRole("button", { name: i18n.t("gps.confirmDiscard") }));
+      });
+      await waitFor(() =>
+        assert.equal(screen.queryByText(i18n.t("gps.recoveryTitle")) === null, true),
+      );
+      // The live tab's checkpoint must still be intact.
+      assert.ok(loadGpsTrackCheckpointRecord());
+    } finally {
+      stopOtherTab();
+    }
+  });
+
+  it("ignores an in-flight export completion if the user dismissed the recovery dialog first", async () => {
+    saveGpsTrackCheckpoint([[makeFix(0), makeFix(1)], [makeFix(2)]], window.localStorage, {
+      recordingState: "paused",
+    });
+    let resolveExport!: (result: GpsTrackExportResult) => void;
+    const exportTrack = () =>
+      new Promise<GpsTrackExportResult>((resolve) => {
+        resolveExport = resolve;
+      });
+
+    render(createElement(RecoveryHarness, { enabled: true, exportTrack }));
+    await waitFor(() => assert.ok(screen.getByText(i18n.t("gps.recoveryTitle"))));
+
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: i18n.t("gps.exportGpx") }));
+    });
+    // Dismiss while export is still pending.
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: i18n.t("gps.recoveryLater") }));
+    });
+    assert.equal(screen.queryByText(i18n.t("gps.recoveryTitle")), null);
+
+    // Late export resolution must not reopen the dialog or rewrite storage.
+    await act(async () => {
+      resolveExport("exported");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    assert.equal(screen.queryByText(i18n.t("gps.recoveryTitle")), null);
+    const stored = loadGpsTrackCheckpointRecord();
+    assert.ok(stored);
+    assert.equal(stored.segments.length, 2);
   });
 
   it("treats a failed showSaveFilePicker fallback download as unconfirmed and keeps the checkpoint", async () => {
@@ -544,7 +614,7 @@ describe("GpsTrackingDialog persistence and recovery integration", () => {
     assert.equal(loadGpsTrackCheckpointRecord(), null);
   });
 
-  it("does not adopt or overwrite a checkpoint owned by another live recording tab", async () => {
+  it("does not adopt or overwrite a checkpoint owned by another live recording tab and blocks concurrent recording", async () => {
     const liveSegments = [[makeFix(0), makeFix(1), makeFix(2)]];
     saveGpsTrackCheckpoint(liveSegments, window.localStorage, {
       recordingState: "recording",
@@ -561,8 +631,11 @@ describe("GpsTrackingDialog persistence and recovery integration", () => {
       );
 
       await waitFor(() => assert.ok(screen.getByText(i18n.t("gps.otherTabRecording"))));
-      // Second tab stays idle ("off") instead of adopting the checkpoint as paused.
-      assert.ok(screen.getByRole("button", { name: i18n.t("gps.record") }));
+      // Second tab stays idle ("off") and disables Record so it cannot start a concurrent recording.
+      const recordBtn = screen.getByRole("button", {
+        name: i18n.t("gps.record"),
+      }) as HTMLButtonElement;
+      assert.equal(recordBtn.disabled, true);
       assert.equal(screen.queryByRole("button", { name: i18n.t("gps.resume") }), null);
 
       view.unmount();
@@ -577,7 +650,7 @@ describe("GpsTrackingDialog persistence and recovery integration", () => {
     }
   });
 
-  it("auto-resumes device tracking when opened via a startup resume handoff", async () => {
+  it("auto-resumes device tracking when opened via a startup resume handoff and requires confirmation to discard a recovered track", async () => {
     const device = installDevice();
     const checkpoint = makeCheckpoint({
       source: "device",
@@ -597,12 +670,118 @@ describe("GpsTrackingDialog persistence and recovery integration", () => {
     assert.ok(screen.getByRole("button", { name: i18n.t("gps.pause") }));
     assert.ok(screen.getByText(i18n.t("gps.recoveredResumed", { count: 2 })));
 
-    // Discarding cleanly clears the persisted checkpoint and resets state.
+    // Discarding a recovered track requires confirmation (matching GpsTrackRecoveryDialog).
     act(() => {
       fireEvent.click(screen.getByRole("button", { name: i18n.t("gps.discard") }));
     });
+    assert.ok(screen.getByRole("button", { name: i18n.t("gps.confirmDiscard") }));
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: i18n.t("gps.confirmDiscard") }));
+    });
     assert.equal(loadGpsTrackCheckpointRecord(), null);
     assert.ok(screen.getByRole("button", { name: i18n.t("gps.record") }));
+  });
+
+  it("retains omitted singleton fixes in memory and storage when saving from GpsTrackingDialog", async () => {
+    useAppStore.getState().newProject();
+    const checkpoint = makeCheckpoint({
+      source: "device",
+      segments: [[makeFix(0), makeFix(1)], [makeFix(2)]],
+    });
+    requestGpsTrackRecovery(checkpoint, "review");
+
+    render(
+      createElement(GpsTrackingDialog, {
+        open: true,
+        onOpenChange: () => {},
+        mapControllerRef,
+      }),
+    );
+
+    await waitFor(() => assert.ok(screen.getByRole("button", { name: i18n.t("gps.saveTrack") })));
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: i18n.t("gps.saveTrack") }));
+    });
+
+    const saved = useAppStore.getState().layers.find((layer) => layer.metadata[GPS_TRACK_FLAG]);
+    assert.ok(saved);
+    assert.ok(screen.getByText(i18n.t("gps.recoveryRemainingSingletons", { count: 1 })));
+    const remaining = loadGpsTrackCheckpointRecord();
+    assert.ok(remaining);
+    assert.equal(remaining.segments.length, 1);
+    assert.equal(remaining.segments[0].length, 1);
+    assert.equal(remaining.segments[0][0].timestamp, makeFix(2).timestamp);
+  });
+
+  it("switches back to device source when recovering a device checkpoint after NMEA was selected", async () => {
+    const device = installDevice();
+    render(
+      createElement(GpsTrackingDialog, {
+        open: true,
+        onOpenChange: () => {},
+        mapControllerRef,
+      }),
+    );
+    const sourceSelect = screen.getByLabelText(i18n.t("gps.source")) as HTMLSelectElement;
+    fireEvent.change(sourceSelect, { target: { value: "nmea" } });
+    assert.equal(sourceSelect.value, "nmea");
+
+    act(() => {
+      requestGpsTrackRecovery(
+        makeCheckpoint({ source: "device", segments: [[makeFix(0), makeFix(1)]] }),
+        "resume",
+      );
+    });
+
+    await waitFor(() => assert.equal(sourceSelect.value, "device"));
+    await waitFor(() => assert.equal(device.watches(), 1));
+  });
+
+  it("draws a paused recovered track on the map immediately in review mode", async () => {
+    const sourceDataCalls: unknown[] = [];
+    const sources = new Map<string, { setData: (data: unknown) => void }>();
+    const layers = new Set<string>();
+    const fakeMap = {
+      isStyleLoaded: () => true,
+      getSource: (id: string) => sources.get(id),
+      addSource: (id: string) => {
+        sources.set(id, {
+          setData: (data: unknown) => {
+            if (id === "__gps_track__") sourceDataCalls.push(data);
+          },
+        });
+      },
+      getLayer: (id: string) => (layers.has(id) ? { id } : undefined),
+      addLayer: (spec: { id: string }) => layers.add(spec.id),
+      removeLayer: (id: string) => layers.delete(id),
+      removeSource: (id: string) => sources.delete(id),
+      on: () => {},
+      off: () => {},
+    };
+    const mockEngineRef = {
+      current: { getMap: () => fakeMap, getRenderSurface: () => null },
+    } as unknown as typeof mapControllerRef;
+
+    requestGpsTrackRecovery(
+      makeCheckpoint({ source: "device", segments: [[makeFix(0), makeFix(1)]] }),
+      "review",
+    );
+
+    render(
+      createElement(GpsTrackingDialog, {
+        open: true,
+        onOpenChange: () => {},
+        mapControllerRef: mockEngineRef,
+      }),
+    );
+
+    await waitFor(() => assert.ok(sourceDataCalls.length > 0));
+    const latest = sourceDataCalls[sourceDataCalls.length - 1] as {
+      features: Array<{ geometry: { type: string; coordinates: number[][] } }>;
+    };
+    assert.equal(latest.features.length, 1);
+    assert.equal(latest.features[0].geometry.type, "LineString");
+    assert.equal(latest.features[0].geometry.coordinates.length, 2);
   });
 
   it("switches to NMEA source, preserves receiverLabel across disconnect, and restores checkpoint settings", async () => {

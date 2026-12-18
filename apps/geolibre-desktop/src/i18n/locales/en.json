@@ -2422,7 +2422,7 @@
     "recoverySourceNmea": "Source: NMEA receiver",
     "recoverySourceNmeaNamed": "Source: {{device}}",
     "recoveryTooShortHint": "At least 2 points in a segment are needed to save or export this track. You can still resume recording or discard it.",
-    "recoveryExportedHint": "Track exported. You can also save it as a layer, resume recording, or close this dialog.",
+    "recoveryExportedHint": "Track exported and cleared from temporary recovery storage.",
     "recoveryDownloadedHint": "Download started. Your recovered track stays in browser storage until you save it as a layer or discard it.",
     "recoveryRemainingSingletons_one": "Track saved, keeping {{count}} unlinked point from an incomplete segment. Resume to continue it or discard it.",
     "recoveryRemainingSingletons_other": "Track saved, keeping {{count}} unlinked points from incomplete segments. Resume to continue them or discard them.",
