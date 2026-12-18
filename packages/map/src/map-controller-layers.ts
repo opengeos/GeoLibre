@@ -707,7 +707,13 @@ export class MapControllerLayers extends MapControllerStyle {
       if (!nextIdSet.has(id)) {
         this.syncedLayerSnapshots.delete(id);
         this.geoArrowDeckLayerIds.delete(id);
-        removeLayerFromMap(map, id, previousLayers.get(id), survivingSourceIds);
+        removeLayerFromMap(
+          map,
+          id,
+          previousLayers.get(id),
+          survivingSourceIds,
+          this.allowExternalBridge,
+        );
       }
     }
 
@@ -842,7 +848,7 @@ export class MapControllerLayers extends MapControllerStyle {
         // Drop any MapLibre native layers/sources if this layer transitioned
         // from native rendering to the zero-copy GeoArrow deck.gl path.
         if (!prev || prev.renderedViaGeoArrowDeck !== true) {
-          removeLayerFromMap(map, layer.id, layer, survivingSourceIds);
+          removeLayerFromMap(map, layer.id, layer, survivingSourceIds, this.allowExternalBridge);
         }
         const effectiveOpacity =
           this.geoArrowLiveStoryOpacities.get(layer.id) ??
@@ -918,7 +924,7 @@ export class MapControllerLayers extends MapControllerStyle {
         }
       }
 
-      syncLayer(map, layerToSync, beforeId);
+      syncLayer(map, layerToSync, beforeId, this.allowExternalBridge);
       refreshStyleOrder();
       const { firstNativeLayerId, lastNativeLayerId } = nativeSpanFor(layer, liveOrder);
       if (

@@ -104,9 +104,14 @@ export {
 // Existing importers (MapController, tests) read it from here.
 export { hasZoomDependentClusterFilter };
 
-export function syncLayer(map: maplibregl.Map, layer: GeoLibreLayer, beforeId?: string): void {
+export function syncLayer(
+  map: maplibregl.Map,
+  layer: GeoLibreLayer,
+  beforeId?: string,
+  allowExternalBridge = true,
+): void {
   if (isExternalNativeLayer(layer) || isVectorControlLayer(layer)) {
-    syncExternalNativeLayer(map, layer, beforeId);
+    syncExternalNativeLayer(map, layer, beforeId, allowExternalBridge);
     return;
   }
 
@@ -182,10 +187,13 @@ export function removeLayerFromMap(
   layerId: string,
   layer?: GeoLibreLayer,
   survivingSourceIds?: ReadonlySet<string>,
+  allowExternalBridge = true,
 ): void {
   // Drop cached paint-bridge and source-reload state so a later layer reusing
   // this id in another project never skips a fresh apply or reload.
-  appliedBridgeState.delete(layerId);
+  if (allowExternalBridge) {
+    appliedBridgeState.delete(layerId);
+  }
   forgetSourceReloadRevision(map, layerId);
   // Ownership is recorded per map, so this is safe (and needed) even when the caller has no layer.
   removeStalePMTilesLineDecorations(map, layerId);

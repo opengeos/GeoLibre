@@ -1,5 +1,6 @@
 import {
   applyGroupEffects,
+  applySecondaryPaneOverrides,
   useAppStore,
   type GeoLibreLayer,
   type MapViewState,
@@ -44,6 +45,7 @@ export const SecondaryMapCanvas = memo(function SecondaryMapCanvas({
 
   const entry = useAppStore((s) => s.secondaryMapViews.find((pane) => pane.id === viewId));
   const syncView = useAppStore((s) => s.mapLayout.syncView);
+  const syncLayers = useAppStore((s) => Boolean(s.mapLayout.syncLayers));
   const mapPreferences = useAppStore((s) => s.preferences.map);
   const layers = useAppStore((s) => s.layers);
   const layerGroups = useAppStore((s) => s.layerGroups);
@@ -60,17 +62,19 @@ export const SecondaryMapCanvas = memo(function SecondaryMapCanvas({
   const globalView = useAppStore((s) => s.mapView);
   const entryView = entry?.view;
   const layerVisibility = entry?.layerVisibility;
+  const layerStyles = entry?.layerStyles;
 
-  // The shared layers with this pane's per-layer visibility overrides applied.
-  const paneLayers = useMemo<GeoLibreLayer[]>(() => {
-    if (!layerVisibility) return layers;
-    return layers.map((layer) => {
-      const override = layerVisibility[layer.id];
-      return override === undefined || override === layer.visible
-        ? layer
-        : { ...layer, visible: override };
-    });
-  }, [layers, layerVisibility]);
+  // The shared layers with this pane's per-layer visibility and style overrides
+  // applied (skipped when `syncLayers` locks all panes to the primary map).
+  const paneLayers = useMemo<GeoLibreLayer[]>(
+    () =>
+      applySecondaryPaneOverrides(
+        layers,
+        layerVisibility ? { layerVisibility, layerStyles } : undefined,
+        syncLayers,
+      ),
+    [layers, layerVisibility, layerStyles, syncLayers],
+  );
 
   // Create the map exactly once. The deps are intentionally empty; everything
   // it reads is captured from the latest store state at mount time.
@@ -90,6 +94,7 @@ export const SecondaryMapCanvas = memo(function SecondaryMapCanvas({
       // No layer control: the shared layers/basemap are owned by the primary
       // map and the global store, so a second control here would fight them.
       controlVisibility: { "layer-control": false },
+      allowExternalBridge: false,
     });
     controller.current = mc;
 

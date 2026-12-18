@@ -110,6 +110,12 @@ export class MapController extends MapControllerHighlight implements MapEngine {
        */
       controlVisibility?: Partial<Record<BuiltInMapControl, boolean>>;
       /**
+       * Whether this controller may write to the global external-native paint
+       * bridge and deck order handler. Secondary panes and overview maps pass
+       * `false` so pane-scoped edits never leak onto the primary map's plugins.
+       */
+      allowExternalBridge?: boolean;
+      /**
        * Called after an automatic reconnect recovery finishes loading the
        * previously unreachable remote basemap style, so the host can re-mount
        * plugin layers and highlights onto the recovered style.
@@ -117,6 +123,7 @@ export class MapController extends MapControllerHighlight implements MapEngine {
       onBasemapStyleRecovered?: () => void;
     },
   ): maplibregl.Map {
+    this.allowExternalBridge = options.allowExternalBridge ?? true;
     const view = options.mapView;
     this.clearBasemapRecoveryState();
     this.usingOfflineBasemapFallback = false;

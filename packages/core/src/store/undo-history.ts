@@ -42,7 +42,11 @@ import {
   getHistoryLayerPatch,
   type VectorFeaturePatch,
 } from "../vector-diff";
-import { scrubAttributeTableDrafts, scrubSecondaryPaneLayerVisibility } from "./layer-removal";
+import {
+  scrubAttributeTableDrafts,
+  scrubOverviewMapLayerRefs,
+  scrubSecondaryPaneLayerVisibility,
+} from "./layer-removal";
 import { IDENTIFY_ALL_LAYERS_ID, identifyStateWithoutLayers } from "./session-slice";
 import type { AppState } from "./types";
 
@@ -643,8 +647,15 @@ function finishHistoryStep(previousBasemapStyleUrl: string): void {
     for (const id of Object.keys(pane.layerVisibility)) {
       if (!layerIds.has(id)) danglingPaneIds.add(id);
     }
+    if (pane.layerStyles) {
+      for (const id of Object.keys(pane.layerStyles)) {
+        if (!layerIds.has(id)) danglingPaneIds.add(id);
+      }
+    }
   }
   const secondaryMapViews = scrubSecondaryPaneLayerVisibility(s.secondaryMapViews, danglingPaneIds);
+  const danglingOverviewIds = s.overviewMap.layerIds.filter((id) => !layerIds.has(id));
+  const overviewMap = scrubOverviewMapLayerRefs(s.overviewMap, danglingOverviewIds);
   const printLayout = scrubPrintLayoutForLayers(s.printLayout, layerIds);
   // Drafts are not undoable, so a step that removes a layer would otherwise
   // leave its drafts behind with no table to resolve them in.
@@ -695,6 +706,7 @@ function finishHistoryStep(previousBasemapStyleUrl: string): void {
     ...comparePinPatch,
     ...identifyPatch,
     ...(secondaryMapViews !== s.secondaryMapViews ? { secondaryMapViews } : {}),
+    ...(overviewMap !== s.overviewMap ? { overviewMap } : {}),
     ...(printLayout !== s.printLayout ? { printLayout } : {}),
     ...(uiChanged
       ? {

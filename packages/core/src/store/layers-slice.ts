@@ -62,6 +62,7 @@ import { resolveLayerTileAddress } from "../tile-address";
 import { hasSimpleStyleProperties } from "../vector-color";
 import {
   cascadeJoinRefreshForRemoved,
+  scrubOverviewMapLayerRefs,
   scrubSecondaryPaneLayerVisibility,
   scrubStorymapLayerRefs,
   scrubAttributeTableDrafts,
@@ -357,6 +358,7 @@ export const createLayersSlice: SliceCreator<LayersSlice> = (set, get) => ({
         id,
       ),
       secondaryMapViews: scrubSecondaryPaneLayerVisibility(s.secondaryMapViews, id),
+      overviewMap: scrubOverviewMapLayerRefs(s.overviewMap, id),
       // Drop storymap chapter enter/exit opacity rows that pointed at the
       // removed layer so they do not keep a dangling id across save/reload.
       storymap: scrubStorymapLayerRefs(s.storymap, id),

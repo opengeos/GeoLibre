@@ -1,5 +1,6 @@
 import {
   applyGroupEffects,
+  applySecondaryPaneOverrides,
   availableCesiumBasemap,
   basemapToCesiumImagery,
   sameCesiumImagery,
@@ -231,22 +232,25 @@ export const CesiumCanvas = memo(function CesiumCanvas({
   const selectedFeatureIds = useAppStore((s) => s.selectedFeatureIds);
   const zoomToSelectedFeature = useAppStore((s) => s.ui.zoomToSelectedFeature);
   const layerGroups = useAppStore((s) => s.layerGroups);
+  const syncLayers = useAppStore((s) => Boolean(s.mapLayout.syncLayers));
   const layerVisibility = useAppStore((s) =>
     viewId === undefined
       ? undefined
       : s.secondaryMapViews.find((p) => p.id === viewId)?.layerVisibility,
   );
+  const layerStyles = useAppStore((s) =>
+    viewId === undefined
+      ? undefined
+      : s.secondaryMapViews.find((p) => p.id === viewId)?.layerStyles,
+  );
   const paneLayers = useMemo<GeoLibreLayer[]>(() => {
-    const withOverrides = !layerVisibility
-      ? layers
-      : layers.map((layer) => {
-          const override = layerVisibility[layer.id];
-          return override === undefined || override === layer.visible
-            ? layer
-            : { ...layer, visible: override };
-        });
+    const withOverrides = applySecondaryPaneOverrides(
+      layers,
+      layerVisibility ? { layerVisibility, layerStyles } : undefined,
+      syncLayers,
+    );
     return applyGroupEffects(withOverrides, layerGroups);
-  }, [layers, layerVisibility, layerGroups]);
+  }, [layers, layerVisibility, layerStyles, syncLayers, layerGroups]);
   // Read the latest layers from the mount effect's initial sync without making
   // that dependency-free effect re-run.
   const paneLayersRef = useRef(paneLayers);

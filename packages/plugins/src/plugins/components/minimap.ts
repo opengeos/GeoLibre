@@ -30,9 +30,13 @@ let minimapRequest = 0;
 let minimapOptions = defaultMinimapOptions();
 const minimapPanelListeners = new Set<() => void>();
 
-// Standalone Minimap control, toggled from the Controls menu. `collapsed`
-// opens (or folds) it to its on-map button (GeoLibre#3241); otherwise an open
-// keeps a rebuilt overview's collapsed state and expands a new one.
+/**
+ * Standalone legacy `maplibre-gl-components` Minimap control.
+ *
+ * @deprecated Prefer `app.openControlPanel("minimap", options)` on the host
+ * API, which drives GeoLibre's native data-aware overview map panel. Kept for
+ * backwards compatibility with direct SDK consumers.
+ */
 export function openMinimapPanel(app: GeoLibreAppAPI, options?: GeoLibreMinimapOptions): void {
   const collapsed = options?.collapsed;
   if (collapsed !== undefined && typeof collapsed !== "boolean") {

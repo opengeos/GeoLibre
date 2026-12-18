@@ -1680,12 +1680,15 @@ app.openControlPanel?.("bookmark");
 ```
 
 Only `minimap` and `measure` accept options. `zoomOffset` is relative to the
-main map: a more negative value gives a wider overview. It defaults to `-4`;
-`width` and `height` default to `250` and `180` pixels and must be positive
-finite numbers. The zoom offset must also be finite. Calling
-`openControlPanel("minimap", options)` again updates the existing overview,
-retaining omitted options. The options survive basemap changes and reset when
-the Minimap is closed.
+main map: a more negative value gives a wider overview. It defaults to `-4`
+(clamped to `-12..4`); `width` (`140..600`) and `height` (`100..480`) default to
+`250` and `180` pixels and must be positive finite numbers. The zoom offset must
+also be finite. `minimap` also accepts `position` (`top-left`, `top-right`,
+`bottom-left`, `bottom-right`), `datasetMode` (`same`, `custom`, `basemap`),
+`layerIds` (layer ids rendered in `custom` mode), and `basemapStyleUrl` (an
+alternate overview basemap). Calling `openControlPanel("minimap", options)`
+again updates the existing overview, retaining omitted options. The options
+survive basemap changes and reset when the Minimap is closed.
 
 Both take `collapsed: true` to show only the control's on-map button. For
 Measure that also leaves the tool idle, so map clicks do not place points until

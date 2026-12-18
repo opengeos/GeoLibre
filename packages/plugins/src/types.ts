@@ -55,6 +55,14 @@ export interface GeoLibreMinimapOptions {
   height?: number;
   /** Open as its on-map button only, with the overview hidden. Default false. */
   collapsed?: boolean;
+  /** Map corner the overview map docks to. Default `"bottom-left"`. */
+  position?: GeoLibreMapControlPosition;
+  /** Which layers the overview map shows: `"same"`, `"custom"`, or `"basemap"`. */
+  datasetMode?: "same" | "custom" | "basemap";
+  /** Layer ids displayed when `datasetMode` is `"custom"`. */
+  layerIds?: string[];
+  /** Optional alternate basemap style URL for the overview map. */
+  basemapStyleUrl?: string;
 }
 
 /** Distance units the host's Measure panel can report. */

@@ -1,3 +1,4 @@
+import { closeOverviewMapPanel } from "../lib/overview-map-control";
 import { useAppStore } from "@geolibre/core";
 import { PluginOperationSupersededError } from "@geolibre/plugins/runtime";
 import {
@@ -5,7 +6,6 @@ import {
   closeColorbarPanel,
   closeHtmlPanel,
   closeMeasurePanel,
-  closeMinimapPanel,
   closePrintPanel,
   closeSearchPlacesPanel,
   closeSpinGlobePanel,
@@ -14,7 +14,6 @@ import {
   isColorbarPanelVisible,
   isHtmlPanelVisible,
   isMeasurePanelVisible,
-  isMinimapPanelVisible,
   isPrintPanelVisible,
   isSearchPlacesPanelVisible,
   isSpinGlobePanelVisible,
@@ -23,7 +22,6 @@ import {
   openColorbarPanel,
   openHtmlPanel,
   openMeasurePanel,
-  openMinimapPanel,
   openPrintPanel,
   openSearchPlacesPanel,
   openSpinGlobePanel,
@@ -36,7 +34,6 @@ import {
   subscribeHtmlPanel,
   subscribeImagePanel,
   subscribeMeasurePanel,
-  subscribeMinimapPanel,
   subscribePrintPanel,
   subscribeSearchPlacesPanel,
   subscribeSpinGlobePanel,
@@ -173,11 +170,9 @@ export function useToolbarPanels(appApi: AppApi): ToolbarPanels {
     isBookmarkPanelVisible,
     isBookmarkPanelVisible,
   );
-  const minimapVisible = useSyncExternalStore(
-    subscribeMinimapPanel,
-    isMinimapPanelVisible,
-    isMinimapPanelVisible,
-  );
+  const overviewMap = useAppStore((state) => state.overviewMap);
+  const setOverviewMap = useAppStore((state) => state.setOverviewMap);
+  const minimapVisible = overviewMap.visible;
   const viewStateVisible = useSyncExternalStore(
     subscribeViewStatePanel,
     isViewStatePanelVisible,
@@ -316,14 +311,13 @@ export function useToolbarPanels(appApi: AppApi): ToolbarPanels {
     },
     minimap: {
       visible: minimapVisible,
-      toggle: () =>
-        runPanelAction("maplibre-gl-components", (preparedApp) => {
-          if (isMinimapPanelVisible()) {
-            closeMinimapPanel(preparedApp);
-            return;
-          }
-          openMinimapPanel(preparedApp);
-        }),
+      toggle: () => {
+        if (minimapVisible) {
+          closeOverviewMapPanel(true);
+          return;
+        }
+        setOverviewMap({ visible: true, collapsed: false });
+      },
     },
     viewState: {
       visible: viewStateVisible,

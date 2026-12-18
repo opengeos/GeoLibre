@@ -80,6 +80,7 @@ export function syncExternalNativeLayer(
   map: maplibregl.Map,
   layer: GeoLibreLayer,
   beforeId?: string,
+  allowExternalBridge = true,
 ): void {
   const nativeLayerIds = getExternalNativeLayerIds(layer);
   const arcgisStyle = arcgisVectorStyle(layer);
@@ -112,15 +113,19 @@ export function syncExternalNativeLayer(
   // properties to set, so the panel's opacity/visibility only reach it through
   // the setters the registration supplied. Forward them before the branches
   // below, which cover the native visibility/zoom/order work the custom layer
-  // still honors.
-  applyExternalNativePaintBridge(layer);
+  // still honors. Secondary panes and overview maps pass
+  // `allowExternalBridge = false` because the global bridge targets the
+  // primary map's plugin control.
+  if (allowExternalBridge) {
+    applyExternalNativePaintBridge(layer);
+  }
 
   // Custom render layers (e.g. 3D Tiles) manage their own visibility, opacity,
   // and zoom behavior through the control that registered them, so the standard
   // visibility/paint/zoom-range sync below must be skipped — only ordering is
   // handled here.
   if (isExternalCustomLayer(layer)) {
-    syncExternalCustomLayer(map, layer, nativeLayerIds, beforeId);
+    syncExternalCustomLayer(map, layer, nativeLayerIds, beforeId, allowExternalBridge);
     return;
   }
 
@@ -217,6 +222,7 @@ function syncExternalCustomLayer(
   layer: GeoLibreLayer,
   nativeLayerIds: string[],
   beforeId?: string,
+  allowExternalBridge = true,
 ): void {
   // Controls whose native fills are ordinary vector polygons (e.g. Overture
   // Maps buildings) opt into GeoLibre-owned 3D extrusion. The Style panel
@@ -261,7 +267,7 @@ function syncExternalCustomLayer(
   // A deck.gl raster has no real MapLibre style layer to move (it renders in a
   // `deck-layer-group-*` keyed by its beforeId prop), so forward the computed
   // beforeId to the control that owns it.
-  if (layer.metadata.externalDeckLayer === true) {
+  if (allowExternalBridge && layer.metadata.externalDeckLayer === true) {
     externalDeckLayerOrderHandler?.(layer.id, beforeId);
   }
 }

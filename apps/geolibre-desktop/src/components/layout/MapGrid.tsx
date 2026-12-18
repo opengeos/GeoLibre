@@ -1,8 +1,13 @@
 import {
+  controlRendersLayer,
+  hasSecondaryLayerOverride,
+  hasSecondaryPaneOverrides,
   isCesiumOnlyLayer,
   normalizeArcgisWkid,
+  supportsSecondaryColorOverride,
   useAppStore,
   useLayersWhen,
+  type GeoLibreLayer,
   type MapRendererKind,
 } from "@geolibre/core";
 import {
@@ -15,17 +20,35 @@ import {
 } from "@geolibre/map";
 import {
   Button,
+  ColorField,
   DropdownMenu,
-  DropdownMenuCheckboxItem,
   DropdownMenuContent,
-  DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
+  Slider,
 } from "@geolibre/ui";
-import { Globe, Layers, Map as MapIcon, X } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
+import {
+  Check,
+  ChevronDown,
+  Globe,
+  Layers,
+  Lock,
+  Map as MapIcon,
+  RotateCcw,
+  SlidersHorizontal,
+  Unlock,
+  X,
+} from "lucide-react";
+import { createPortal } from "react-dom";
+import {
+  type MouseEvent as ReactMouseEvent,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { PrimaryMapboxCanvas } from "./PrimaryMapboxCanvas";
 import { PrimaryArcgisCanvas } from "./PrimaryArcgisCanvas";
@@ -233,11 +256,11 @@ interface PaneLayerToggleProps {
 }
 
 /**
- * A dropdown of the shared layers with a checkbox each, controlling which layers
- * are visible in this pane. A layer's checkbox reflects its effective visibility
- * (the pane's override, or the primary map's visibility when not overridden). On
- * a 3D-globe pane, layer kinds the globe cannot render are tagged "2D only"; on
- * a Mapbox or ArcGIS pane, layers its native adapter cannot compile are tagged too.
+ * A dropdown of the shared layers controlling visibility, opacity, and primary
+ * fill/stroke colors in this secondary pane (issue #4139). When `syncLayers` is
+ * locked on, edits write directly to the primary layer so all views stay in
+ * sync; otherwise edits are stored as per-pane overrides and can be reset with
+ * the Mirror Primary action.
  */
 function PaneLayerToggle({ viewId, index, renderer }: PaneLayerToggleProps) {
   const { t } = useTranslation();
@@ -247,7 +270,78 @@ function PaneLayerToggle({ viewId, index, renderer }: PaneLayerToggleProps) {
   // subscribe to the full layers array only then: a closed toggle (one per
   // pane, always mounted) ignores opacity drags and style edits.
   const [menuOpen, setMenuOpen] = useState(false);
+  const [expandedLayerId, setExpandedLayerId] = useState<string | null>(null);
+  const [popoverStyle, setPopoverStyle] = useState<{
+    top: number;
+    left: number;
+    maxHeight: number;
+  } | null>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
   const layers = useLayersWhen(menuOpen);
+
+  // Position the portaled layers dialog against the viewport so multi-row
+  // split panes (`overflow-hidden`) never clip its bottom controls.
+  useLayoutEffect(() => {
+    if (!menuOpen) {
+      setPopoverStyle(null);
+      return;
+    }
+    const updatePosition = () => {
+      const trigger = triggerRef.current;
+      if (!trigger) return;
+      const rect = trigger.getBoundingClientRect();
+      const panelWidth = 288; // w-72
+      const margin = 8;
+      const spaceBelow = window.innerHeight - rect.bottom - margin;
+      const spaceAbove = rect.top - margin;
+      const openAbove = spaceBelow < 200 && spaceAbove > spaceBelow;
+      const maxHeight = Math.max(140, Math.min(384, openAbove ? spaceAbove : spaceBelow));
+      const top = openAbove ? Math.max(margin, rect.top - maxHeight - 4) : rect.bottom + 4;
+      const left = Math.max(margin, Math.min(rect.left, window.innerWidth - panelWidth - margin));
+      setPopoverStyle({ top, left, maxHeight });
+    };
+    updatePosition();
+    window.addEventListener("resize", updatePosition);
+    window.addEventListener("scroll", updatePosition, true);
+    return () => {
+      window.removeEventListener("resize", updatePosition);
+      window.removeEventListener("scroll", updatePosition, true);
+    };
+  }, [menuOpen]);
+
+  // Close the layers popover on Escape or outside pointer click while allowing
+  // standard Tab/Shift+Tab keyboard navigation through all buttons, sliders,
+  // and color pickers inside it.
+  const popoverReady = popoverStyle !== null;
+  useEffect(() => {
+    if (popoverReady) {
+      panelRef.current?.focus();
+    }
+  }, [popoverReady]);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node;
+      if (!triggerRef.current?.contains(target) && !panelRef.current?.contains(target)) {
+        setMenuOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        setMenuOpen(false);
+        triggerRef.current?.focus();
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [menuOpen]);
   const arcgisScene = useAppStore(
     (s) =>
       arcgisSceneMode(
@@ -256,77 +350,319 @@ function PaneLayerToggle({ viewId, index, renderer }: PaneLayerToggleProps) {
         normalizeArcgisWkid(s.preferences.map.arcgisWkid) !== undefined,
       ) !== "2d",
   );
+  const syncLayers = useAppStore((s) => Boolean(s.mapLayout.syncLayers));
+  // Select only the visibility and style override maps (never the whole pane
+  // record) so camera pan/zoom updates in this pane never re-render the toggle.
   const layerVisibility = useAppStore(
     (s) => s.secondaryMapViews.find((p) => p.id === viewId)?.layerVisibility,
   );
+  const layerStyles = useAppStore(
+    (s) => s.secondaryMapViews.find((p) => p.id === viewId)?.layerStyles,
+  );
+  const setSyncLayers = useAppStore((s) => s.setSyncLayers);
   const setSecondaryLayerVisibility = useAppStore((s) => s.setSecondaryLayerVisibility);
+  const setSecondaryLayerStyle = useAppStore((s) => s.setSecondaryLayerStyle);
+  const clearSecondaryLayerOverride = useAppStore((s) => s.clearSecondaryLayerOverride);
+  const mirrorPrimaryLayersToPane = useAppStore((s) => s.mirrorPrimaryLayersToPane);
+  const setLayerVisibility = useAppStore((s) => s.setLayerVisibility);
+  const setLayerOpacity = useAppStore((s) => s.setLayerOpacity);
+  const setLayerStyle = useAppStore((s) => s.setLayerStyle);
+
+  const paneOverrides = layerVisibility ? { layerVisibility, layerStyles } : undefined;
+  const hasOverrides = hasSecondaryPaneOverrides(paneOverrides);
+
+  const handleVisibilityToggle = (layer: GeoLibreLayer, checked: boolean) => {
+    if (syncLayers) {
+      setLayerVisibility(layer.id, checked);
+      return;
+    }
+    setSecondaryLayerVisibility(viewId, layer.id, checked);
+  };
+
+  const handleOpacityChange = (layer: GeoLibreLayer, opacity: number) => {
+    if (syncLayers) {
+      setLayerOpacity(layer.id, opacity);
+      return;
+    }
+    setSecondaryLayerStyle(viewId, layer.id, { opacity });
+  };
+
+  const handleColorChange = (
+    layer: GeoLibreLayer,
+    field: "fillColor" | "strokeColor",
+    hex: string,
+  ) => {
+    if (syncLayers) {
+      setLayerStyle(layer.id, { [field]: hex });
+      return;
+    }
+    setSecondaryLayerStyle(viewId, layer.id, { [field]: hex });
+  };
+
+  const popoverContent =
+    menuOpen && popoverStyle ? (
+      <div
+        ref={panelRef}
+        role="dialog"
+        tabIndex={-1}
+        aria-label={t("mapGrid.layersLabel", { number: index + 2 })}
+        className="fixed z-50 w-72 overflow-auto rounded-md border bg-popover p-1 text-popover-foreground shadow-md outline-none"
+        style={{
+          top: popoverStyle.top,
+          left: popoverStyle.left,
+          maxHeight: popoverStyle.maxHeight,
+        }}
+      >
+        <div className="flex items-center justify-between gap-1 px-2 py-1">
+          <span className="text-xs font-semibold text-foreground">{t("mapGrid.layers")}</span>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              className={`inline-flex h-6 items-center gap-1 rounded px-1.5 text-xs transition-colors hover:bg-accent ${
+                syncLayers ? "bg-accent text-foreground" : "text-muted-foreground"
+              }`}
+              title={t(syncLayers ? "mapGrid.unlockLayersHint" : "mapGrid.lockLayersHint")}
+              aria-pressed={syncLayers}
+              onClick={() => setSyncLayers(!syncLayers)}
+            >
+              {syncLayers ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
+              <span>{t(syncLayers ? "mapGrid.locked" : "mapGrid.lockLayers")}</span>
+            </button>
+            <button
+              type="button"
+              disabled={syncLayers || !hasOverrides}
+              className="inline-flex h-6 items-center gap-1 rounded px-1.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
+              title={t("mapGrid.mirrorPrimaryHint")}
+              onClick={() => mirrorPrimaryLayersToPane(viewId)}
+            >
+              <RotateCcw className="h-3 w-3" />
+              <span>{t("mapGrid.mirrorPrimary")}</span>
+            </button>
+          </div>
+        </div>
+        {syncLayers ? (
+          <p className="px-2 pb-1 text-[11px] leading-snug text-muted-foreground">
+            {t("mapGrid.layersLockedNotice")}
+          </p>
+        ) : null}
+        <div className="-mx-1 my-1 h-px bg-muted" />
+        <div className="space-y-0.5 py-0.5">
+          {layers.length === 0 ? (
+            <div className="px-2 py-1.5 text-sm text-muted-foreground">{t("mapGrid.noLayers")}</div>
+          ) : (
+            layers.map((layer) => {
+              const visOverride =
+                !syncLayers && layerVisibility && Object.hasOwn(layerVisibility, layer.id)
+                  ? layerVisibility[layer.id]
+                  : undefined;
+              const visible = visOverride === undefined ? layer.visible : visOverride;
+              const styleOverride =
+                !syncLayers && layerStyles && Object.hasOwn(layerStyles, layer.id)
+                  ? layerStyles[layer.id]
+                  : undefined;
+              const effectiveOpacity = styleOverride?.opacity ?? layer.opacity;
+              const effectiveFill = styleOverride?.fillColor ?? layer.style.fillColor;
+              const effectiveStroke = styleOverride?.strokeColor ?? layer.style.strokeColor;
+              const supportsColor = supportsSecondaryColorOverride(layer);
+              const layerOverridden =
+                !syncLayers && hasSecondaryLayerOverride(paneOverrides, layer.id);
+              const expanded = expandedLayerId === layer.id;
+
+              const only2d = is3d && !isCesiumSupportedLayerType(layer);
+              const only3d = !is3d && isCesiumOnlyLayer(layer);
+              // eslint-disable-next-line local/no-renderer-kind-checks -- per-engine layer support table
+              const noMapbox = renderer === "mapbox" && !isMapboxSupportedLayer(layer);
+              const noArcgis =
+                // eslint-disable-next-line local/no-renderer-kind-checks -- per-engine layer support table
+                renderer === "arcgis" && !isArcgisSupportedLayer(layer, false, arcgisScene);
+              // Secondary MapLibre panes skip the global plugin paint/deck
+              // bridge (`allowExternalBridge: false`) so unlocked per-pane
+              // overrides cannot mutate primary-map plugin controls (Zarr,
+              // COG, 3D Tiles). Disable unlocked overrides for those layers.
+              const mainMapOnlyControl =
+                // eslint-disable-next-line local/no-renderer-kind-checks -- MapLibre secondary panes omit primary plugin bridges
+                renderer === "maplibre" && !syncLayers && controlRendersLayer(layer);
+
+              return (
+                <div
+                  key={layer.id}
+                  className="rounded-sm border border-transparent hover:bg-accent/40"
+                >
+                  <div className="flex items-center gap-1.5 px-1.5 py-1">
+                    <button
+                      type="button"
+                      role="checkbox"
+                      aria-checked={visible}
+                      aria-label={layer.name}
+                      disabled={mainMapOnlyControl}
+                      className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-sm border transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                        visible
+                          ? "border-primary bg-primary text-primary-foreground"
+                          : "border-input bg-background"
+                      }`}
+                      onClick={() => handleVisibilityToggle(layer, !visible)}
+                    >
+                      {visible ? <Check className="h-3 w-3" /> : null}
+                    </button>
+                    {supportsColor ? (
+                      <span
+                        className="h-3 w-3 shrink-0 rounded-sm border border-border"
+                        style={{ backgroundColor: effectiveFill }}
+                        aria-hidden="true"
+                      />
+                    ) : null}
+                    <button
+                      type="button"
+                      disabled={mainMapOnlyControl}
+                      className="flex min-w-0 flex-1 items-center gap-1 text-start text-sm disabled:cursor-not-allowed disabled:opacity-60"
+                      onClick={() => handleVisibilityToggle(layer, !visible)}
+                    >
+                      <span className="truncate">{layer.name}</span>
+                      {layerOverridden ? (
+                        <span
+                          className="h-1.5 w-1.5 shrink-0 rounded-full bg-primary"
+                          title={t("mapGrid.layerCustomized")}
+                        />
+                      ) : null}
+                    </button>
+                    {only2d || only3d || noMapbox || noArcgis || mainMapOnlyControl ? (
+                      <span className="shrink-0 text-[11px] text-muted-foreground">
+                        {t(
+                          only2d
+                            ? "mapGrid.only2d"
+                            : only3d
+                              ? "mapGrid.only3d"
+                              : noMapbox
+                                ? "mapGrid.noMapbox"
+                                : noArcgis
+                                  ? "mapGrid.noArcgis"
+                                  : "overviewMap.mainMapOnly",
+                        )}
+                      </span>
+                    ) : null}
+                    <button
+                      type="button"
+                      disabled={mainMapOnlyControl}
+                      className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
+                      aria-expanded={expanded && !mainMapOnlyControl}
+                      aria-label={t("mapGrid.styleLayerLabel", { name: layer.name })}
+                      title={t("mapGrid.styleLayer")}
+                      onClick={() =>
+                        setExpandedLayerId((current) => (current === layer.id ? null : layer.id))
+                      }
+                    >
+                      {expanded && !mainMapOnlyControl ? (
+                        <ChevronDown className="h-3.5 w-3.5" />
+                      ) : (
+                        <SlidersHorizontal className="h-3 w-3" />
+                      )}
+                    </button>
+                  </div>
+                  {expanded && !mainMapOnlyControl ? (
+                    <div className="space-y-2 border-t border-border/60 bg-muted/30 px-2.5 py-2">
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="text-muted-foreground">{t("mapGrid.opacity")}</span>
+                          <span className="tabular-nums text-foreground">
+                            {`${Math.round(effectiveOpacity * 100)}%`}
+                          </span>
+                        </div>
+                        <Slider
+                          aria-label={t("mapGrid.opacityForLayer", { name: layer.name })}
+                          min={0}
+                          max={1}
+                          step={0.05}
+                          value={[effectiveOpacity]}
+                          onValueChange={([value]: number[]) =>
+                            handleOpacityChange(layer, value ?? effectiveOpacity)
+                          }
+                          onClick={(event: ReactMouseEvent) => event.stopPropagation()}
+                        />
+                      </div>
+                      {supportsColor ? (
+                        <div className="space-y-1.5">
+                          <label className="flex items-center justify-between gap-2 text-xs">
+                            <span className="text-muted-foreground">{t("mapGrid.fillColor")}</span>
+                            <ColorField
+                              fill={false}
+                              aria-label={t("mapGrid.fillColorForLayer", { name: layer.name })}
+                              eyedropperLabel={t("mapGrid.fillColorForLayer", {
+                                name: layer.name,
+                              })}
+                              value={effectiveFill}
+                              onChange={(hex) => handleColorChange(layer, "fillColor", hex)}
+                              className="h-6 w-10 cursor-pointer p-0.5"
+                              buttonClassName="h-6 w-6"
+                            />
+                          </label>
+                          <label className="flex items-center justify-between gap-2 text-xs">
+                            <span className="text-muted-foreground">
+                              {t("mapGrid.strokeColor")}
+                            </span>
+                            <ColorField
+                              fill={false}
+                              aria-label={t("mapGrid.strokeColorForLayer", { name: layer.name })}
+                              eyedropperLabel={t("mapGrid.strokeColorForLayer", {
+                                name: layer.name,
+                              })}
+                              value={effectiveStroke}
+                              onChange={(hex) => handleColorChange(layer, "strokeColor", hex)}
+                              className="h-6 w-10 cursor-pointer p-0.5"
+                              buttonClassName="h-6 w-6"
+                            />
+                          </label>
+                        </div>
+                      ) : null}
+                      {layerOverridden ? (
+                        <div className="flex justify-end pt-0.5">
+                          <button
+                            type="button"
+                            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                            onClick={() => clearSecondaryLayerOverride(viewId, layer.id)}
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                            <span>{t("mapGrid.resetLayer")}</span>
+                          </button>
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })
+          )}
+        </div>
+      </div>
+    ) : null;
 
   return (
-    <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
-      <DropdownMenuTrigger asChild>
-        <Button
-          // ghost rather than outline: outline carries its own bg-background,
-          // which sits in the same cascade layer as map-glass at equal
-          // specificity, so this button rendered opaque beside its glass
-          // siblings. ghost sets no base background, leaving map-glass to paint
-          // it, and still supplies hover:bg-accent. The border the outline
-          // variant would have given is restored explicitly to match the
-          // sibling controls.
-          variant="ghost"
-          size="sm"
-          className="h-7 gap-1.5 border border-input map-glass px-2 shadow-sm"
-          aria-label={t("mapGrid.layersLabel", { number: index + 2 })}
-        >
-          <Layers className="h-3.5 w-3.5" />
-          {t("mapGrid.layers")}
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="max-h-80 w-56 overflow-auto">
-        <DropdownMenuLabel>{t("mapGrid.layers")}</DropdownMenuLabel>
-        <DropdownMenuSeparator />
-        {layers.length === 0 ? (
-          <div className="px-2 py-1.5 text-sm text-muted-foreground">{t("mapGrid.noLayers")}</div>
-        ) : (
-          layers.map((layer) => {
-            const override = layerVisibility?.[layer.id];
-            const visible = override === undefined ? layer.visible : override;
-            const only2d = is3d && !isCesiumSupportedLayerType(layer);
-            const only3d = !is3d && isCesiumOnlyLayer(layer);
-            // eslint-disable-next-line local/no-renderer-kind-checks -- per-engine layer support table
-            const noMapbox = renderer === "mapbox" && !isMapboxSupportedLayer(layer);
-            const noArcgis =
-              // eslint-disable-next-line local/no-renderer-kind-checks -- per-engine layer support table
-              renderer === "arcgis" && !isArcgisSupportedLayer(layer, false, arcgisScene);
-            return (
-              <DropdownMenuCheckboxItem
-                key={layer.id}
-                indicator="box"
-                checked={visible}
-                onCheckedChange={(checked: boolean) =>
-                  setSecondaryLayerVisibility(viewId, layer.id, checked)
-                }
-                // Keep the menu open so several layers can be toggled at once.
-                onSelect={(event: Event) => event.preventDefault()}
-              >
-                <span className="truncate">{layer.name}</span>
-                {only2d || only3d || noMapbox || noArcgis ? (
-                  <span className="ms-auto shrink-0 ps-2 text-xs text-muted-foreground">
-                    {t(
-                      only2d
-                        ? "mapGrid.only2d"
-                        : only3d
-                          ? "mapGrid.only3d"
-                          : noMapbox
-                            ? "mapGrid.noMapbox"
-                            : "mapGrid.noArcgis",
-                    )}
-                  </span>
-                ) : null}
-              </DropdownMenuCheckboxItem>
-            );
-          })
-        )}
-      </DropdownMenuContent>
-    </DropdownMenu>
+    <div className="relative">
+      <Button
+        ref={triggerRef}
+        // ghost rather than outline: outline carries its own bg-background,
+        // which sits in the same cascade layer as map-glass at equal
+        // specificity, so this button rendered opaque beside its glass
+        // siblings. ghost sets no base background, leaving map-glass to paint
+        // it, and still supplies hover:bg-accent. The border the outline
+        // variant would have given is restored explicitly to match the
+        // sibling controls.
+        variant="ghost"
+        size="sm"
+        className="h-7 gap-1.5 border border-input map-glass px-2 shadow-sm"
+        aria-label={t("mapGrid.layersLabel", { number: index + 2 })}
+        aria-expanded={menuOpen}
+        aria-haspopup="dialog"
+        onClick={() => setMenuOpen((open) => !open)}
+      >
+        <Layers className="h-3.5 w-3.5" />
+        {t("mapGrid.layers")}
+        {syncLayers ? (
+          <Lock className="h-3 w-3 text-primary" aria-hidden="true" />
+        ) : hasOverrides ? (
+          <span className="h-1.5 w-1.5 rounded-full bg-primary" aria-hidden="true" />
+        ) : null}
+      </Button>
+      {popoverContent ? createPortal(popoverContent, document.body) : null}
+    </div>
   );
 }
