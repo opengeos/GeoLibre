@@ -474,4 +474,50 @@ describe("StatusBar editable readout", () => {
     assert.equal(zoomInput.value, "7.25");
     assert.equal(document.activeElement?.getAttribute("data-testid"), "status-edit-zoom");
   });
+
+  it("rejects eye altitudes that fall outside the project zoom bounds instead of silently clamping", async () => {
+    const { engine, flights } = createFakeEngine({ zoom: 10, altitude: 12_000, pitch: 0 });
+    useAppStore.setState((state) => ({
+      preferences: {
+        ...state.preferences,
+        map: {
+          ...state.preferences.map,
+          minZoom: 8,
+          maxZoom: 14,
+        },
+      },
+    }));
+    renderStatusBar(engine);
+
+    fireEvent.click(screen.getByTestId("status-bar-edit-altitude"));
+    const altInput = screen.getByTestId("status-edit-altitude") as HTMLInputElement;
+    fireEvent.change(altInput, { target: { value: "50 m" } });
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await flushAsync();
+
+    assert.equal(flights.length, 0);
+    assert.equal(altInput.getAttribute("aria-invalid"), "true");
+    assert.ok(document.body.textContent?.includes("Eye altitude is outside the supported range."));
+  });
+
+  it("preserves exact typed coordinates across format switches and cancels stale async reseeds on typing", async () => {
+    const { engine, flights } = createFakeEngine({ center: [0, 0] });
+    renderStatusBar(engine);
+
+    fireEvent.click(screen.getByTestId("status-bar-edit-coords"));
+    const lonInput = screen.getByTestId("status-edit-coord-x") as HTMLInputElement;
+    const latInput = screen.getByTestId("status-edit-coord-y") as HTMLInputElement;
+
+    fireEvent.change(lonInput, { target: { value: "2.352211" } });
+    fireEvent.change(latInput, { target: { value: "48.856622" } });
+
+    // Switch to DMS (which rounds to whole seconds in display) and Apply without re-typing.
+    fireEvent.change(screen.getByTestId("status-edit-coord-format"), { target: { value: "dms" } });
+    await flushAsync();
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await flushAsync();
+
+    assert.equal(flights.length, 1);
+    assert.deepEqual(flights[0]?.center, [2.352211, 48.856622]);
+  });
 });

@@ -389,6 +389,24 @@ describe("validateStatusReadoutDraft", () => {
       ok: false,
       errors: { altitude: { code: "altitudeOutOfRange" } },
     });
+
+    // Altitude mapping above maxZoom (e.g. 1 m from 12 km at zoom 10 -> zoom ~23.55 > maxZoom 18)
+    // or below minZoom (e.g. 100 km from 12 km at zoom 10 -> zoom ~6.94 < minZoom 8) must fail
+    // with altitudeOutOfRange rather than silently clamping.
+    draft.altitude = "1 m";
+    const tooClose = await validateStatusReadoutDraft(draft, SNAPSHOT, { minZoom: 8, maxZoom: 18 });
+    assert.deepEqual(tooClose, {
+      ok: false,
+      errors: { altitude: { code: "altitudeOutOfRange" } },
+    });
+    assert.equal(syncLinkedZoomAltitude(draft, SNAPSHOT, { minZoom: 8, maxZoom: 18 }).zoom, "10");
+
+    draft.altitude = "100 km";
+    const tooFar = await validateStatusReadoutDraft(draft, SNAPSHOT, { minZoom: 8, maxZoom: 18 });
+    assert.deepEqual(tooFar, {
+      ok: false,
+      errors: { altitude: { code: "altitudeOutOfRange" } },
+    });
   });
 
   it("syncs linked zoom/altitude previews using the edited target latitude", async () => {

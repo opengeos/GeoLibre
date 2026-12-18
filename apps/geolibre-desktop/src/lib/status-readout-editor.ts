@@ -654,9 +654,9 @@ export function syncLinkedZoomAltitude(
         targetLat,
         targetPitch,
       });
-      if (estZoom !== null) {
+      if (estZoom !== null && estZoom >= bounds.minZoom && estZoom <= bounds.maxZoom) {
         return {
-          zoom: roundDisplayNumber(clamp(estZoom, bounds.minZoom, bounds.maxZoom), 2),
+          zoom: roundDisplayNumber(estZoom, 2),
           altitude: draft.altitude,
         };
       }
@@ -693,6 +693,7 @@ export async function validateStatusReadoutDraft(
   snapshot: StatusReadoutSnapshot,
   rawBounds?: Partial<StatusReadoutBounds>,
   projected?: ProjectedReadout | null,
+  exactEditedCenter?: [number, number] | null,
 ): Promise<StatusReadoutValidationResult> {
   const bounds = normalizeReadoutBounds(rawBounds);
   const errors: Partial<Record<StatusReadoutField, StatusReadoutFieldError>> = {};
@@ -702,12 +703,21 @@ export async function validateStatusReadoutDraft(
   let targetPitch = snapshot.pitch;
 
   if (draft.dirty.coords) {
-    const coordResult = await resolveCoordinateInput(draft.coords, projected);
-    if (!coordResult.ok) {
-      errors.coords = coordResult.error;
+    if (
+      exactEditedCenter &&
+      Number.isFinite(exactEditedCenter[0]) &&
+      Number.isFinite(exactEditedCenter[1])
+    ) {
+      cameraPatch.center = exactEditedCenter;
+      targetLat = exactEditedCenter[1];
     } else {
-      cameraPatch.center = coordResult.center;
-      targetLat = coordResult.center[1];
+      const coordResult = await resolveCoordinateInput(draft.coords, projected);
+      if (!coordResult.ok) {
+        errors.coords = coordResult.error;
+      } else {
+        cameraPatch.center = coordResult.center;
+        targetLat = coordResult.center[1];
+      }
     }
   }
 
@@ -754,10 +764,10 @@ export async function validateStatusReadoutDraft(
         targetLat,
         targetPitch,
       });
-      if (computedZoom === null) {
+      if (computedZoom === null || computedZoom < bounds.minZoom || computedZoom > bounds.maxZoom) {
         errors.altitude = { code: "altitudeOutOfRange" };
       } else {
-        cameraPatch.zoom = clamp(computedZoom, bounds.minZoom, bounds.maxZoom);
+        cameraPatch.zoom = computedZoom;
       }
     }
   }

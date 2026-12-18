@@ -136,6 +136,7 @@ function StatusReadoutEditorContent({
   const pitchRef = useRef<HTMLInputElement | null>(null);
 
   const baseCenterRef = useRef<[number, number]>(snapshot.center);
+  const exactEditedCenterRef = useRef<[number, number] | null>(null);
   const submitSeqRef = useRef(0);
   const formatSeqRef = useRef(0);
 
@@ -349,14 +350,19 @@ function StatusReadoutEditorContent({
     // overwriting their text with the opening center.
     let centerForSeed = baseCenterRef.current;
     if (draft.dirty.coords) {
-      const resolved = await resolveCoordinateInput(draft.coords, activeProjected);
-      if (seq !== formatSeqRef.current) return;
-      if (!resolved.ok) {
-        setErrors((current) => ({ ...current, coords: resolved.error }));
-        return;
+      if (exactEditedCenterRef.current) {
+        centerForSeed = exactEditedCenterRef.current;
+      } else {
+        const resolved = await resolveCoordinateInput(draft.coords, activeProjected);
+        if (seq !== formatSeqRef.current) return;
+        if (!resolved.ok) {
+          setErrors((current) => ({ ...current, coords: resolved.error }));
+          return;
+        }
+        centerForSeed = resolved.center;
+        baseCenterRef.current = resolved.center;
+        exactEditedCenterRef.current = resolved.center;
       }
-      centerForSeed = resolved.center;
-      baseCenterRef.current = resolved.center;
     }
 
     clearError("coords");
@@ -368,12 +374,16 @@ function StatusReadoutEditorContent({
       } else {
         setResolvingProjection(true);
         targetProjected = await createProjectedReadout(nextEpsgCode);
-        if (seq !== formatSeqRef.current) return;
+        if (seq !== formatSeqRef.current) {
+          setResolvingProjection(false);
+          return;
+        }
         setResolvedProjected(targetProjected);
         setResolvingProjection(false);
       }
     }
 
+    if (seq !== formatSeqRef.current) return;
     setDraft((current) => ({
       ...current,
       coords: seedCoordinateInput(centerForSeed, nextFormat, nextEpsgCode, targetProjected),
@@ -381,6 +391,7 @@ function StatusReadoutEditorContent({
   };
 
   const handleEpsgTextChange = (nextText: string) => {
+    formatSeqRef.current += 1;
     clearError("coords");
     const parsedCode = parseEpsgCodeInput(nextText);
     setDraft((current) => ({
@@ -397,6 +408,8 @@ function StatusReadoutEditorContent({
   };
 
   const handleCoordAxisChange = (axis: "x" | "y", value: string) => {
+    formatSeqRef.current += 1;
+    exactEditedCenterRef.current = null;
     clearError("coords");
     setDraft((current) => {
       const nextDraft: StatusReadoutDraft = {
@@ -412,6 +425,8 @@ function StatusReadoutEditorContent({
   };
 
   const handleCoordTextChange = (value: string) => {
+    formatSeqRef.current += 1;
+    exactEditedCenterRef.current = null;
     clearError("coords");
     setDraft((current) => {
       const nextDraft: StatusReadoutDraft = {
@@ -538,7 +553,13 @@ function StatusReadoutEditorContent({
         : activeProjected;
     if (seq !== submitSeqRef.current) return;
 
-    const result = await validateStatusReadoutDraft(draft, snapshot, bounds, pendingEpsgReadout);
+    const result = await validateStatusReadoutDraft(
+      draft,
+      snapshot,
+      bounds,
+      pendingEpsgReadout,
+      exactEditedCenterRef.current,
+    );
     if (seq !== submitSeqRef.current) return;
 
     const nextErrors: Partial<Record<StatusReadoutField, StatusReadoutFieldError>> = result.ok
