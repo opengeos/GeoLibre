@@ -72,6 +72,7 @@ const FULL_REGISTRY_IDS = [
   "project.share",
   "project.collaborate",
   "project.print-layout",
+  "project.offline-data-package",
   "add.vector",
   "add.raster",
   "add.osm-pbf",

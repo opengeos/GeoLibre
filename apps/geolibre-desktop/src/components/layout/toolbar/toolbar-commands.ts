@@ -32,6 +32,7 @@ import {
   MessageSquare,
   Moon,
   Mountain,
+  Package,
   Palette,
   Printer,
   RefreshCw,
@@ -149,6 +150,7 @@ export interface ToolbarCommandContext {
   toggleMapControl: (control: ToolbarMapControl) => void;
   onAddComment: () => void;
   onOpenDiagnostics: () => void;
+  onOpenOfflineDataPackage?: () => void;
   onToggleThemeMode: () => void;
   setNewProjectDialogOpen: SetOpen;
   /** Open New Project with its Examples (starter projects) section expanded. */
@@ -412,6 +414,18 @@ export function buildToolbarCommands(context: ToolbarCommandContext): Command[] 
       icon: Printer,
       run: () => setPrintLayoutOpen(true),
     },
+    ...(context.onOpenOfflineDataPackage
+      ? [
+          {
+            id: "project.offline-data-package",
+            title: t("toolbar.command.projectOfflineDataPackage"),
+            group: t("toolbar.commandGroup.project"),
+            keywords: "offline package data layers download cache",
+            icon: Package,
+            run: () => context.onOpenOfflineDataPackage?.(),
+          },
+        ]
+      : []),
     // Add Data
     {
       id: "add.vector",

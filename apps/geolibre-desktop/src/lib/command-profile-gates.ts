@@ -56,6 +56,7 @@ const COMMAND_MENU_ITEMS: ReadonlyArray<readonly [string, string]> = [
   ["project.share", "project.share"],
   ["project.collaborate", "project.collaborate"],
   ["project.print-layout", "project.printLayout"],
+  ["project.offline-data-package", "project.offlineDataPackage"],
   ["proc.whitebox", "processing.whitebox"],
   // One palette entry per Whitebox tool, gated like the category submenus.
   ["proc.whitebox.", "processing.whitebox"],

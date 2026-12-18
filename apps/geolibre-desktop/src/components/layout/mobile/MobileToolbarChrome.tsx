@@ -45,6 +45,7 @@ export interface MobileToolbarChromeProps {
   projectFiles: ProjectFileActions;
   onToggleThemeMode: () => void;
   onOpenBasemapExtract: () => void;
+  onOpenOfflineDataPackage?: () => void;
   onAddComment: () => void;
   onOpenDiagnostics: () => void;
   processingCommands: readonly Command[];
@@ -114,6 +115,7 @@ export function MobileToolbarChrome({
   projectFiles,
   onToggleThemeMode,
   onOpenBasemapExtract,
+  onOpenOfflineDataPackage,
   onAddComment,
   onOpenDiagnostics,
   processingCommands,
@@ -298,6 +300,11 @@ export function MobileToolbarChrome({
                   }
                   onToggleMeasure={() => runMobileAction(onToggleMeasure)}
                   onOpenOfflineBasemap={() => runMobileAction(onOpenBasemapExtract)}
+                  onOpenOfflineDataPackage={
+                    onOpenOfflineDataPackage
+                      ? () => runMobileAction(onOpenOfflineDataPackage)
+                      : undefined
+                  }
                   onAddComment={() => runMobileAction(onAddComment)}
                 />
               ) : null}

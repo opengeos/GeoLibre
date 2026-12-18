@@ -1,0 +1,230 @@
+import { fireEvent, render, screen, useAppStore, waitFor } from "./helpers/dom";
+import assert from "node:assert/strict";
+import { afterEach, describe, it } from "node:test";
+import { createElement } from "react";
+import { createEmptyProject, DEFAULT_LAYER_STYLE, type GeoLibreLayer } from "@geolibre/core";
+import type { MapEngine } from "@geolibre/map";
+
+const { OfflineDataPackagePanel } =
+  await import("../apps/geolibre-desktop/src/components/layout/OfflineDataPackagePanel");
+const { OfflineMapIndicator } =
+  await import("../apps/geolibre-desktop/src/components/layout/OfflineMapIndicator");
+const { createMemoryOfflineDataPackageStorage, setOfflineDataPackageStorageBackend } =
+  await import("../apps/geolibre-desktop/src/lib/offline-data-package-store");
+const { clearOfflinePackageMissingTiles, readOfflinePackageCoverage } =
+  await import("../apps/geolibre-desktop/src/lib/offline-package-coverage");
+const { resetOfflineMapStatus } =
+  await import("../apps/geolibre-desktop/src/lib/offline-map-status");
+
+function makeFakeEngine(initial: {
+  bounds: [number, number, number, number];
+  center: [number, number];
+  zoom: number;
+}) {
+  let bounds = initial.bounds;
+  let center = initial.center;
+  let zoom = initial.zoom;
+  const idleListeners = new Set<() => void>();
+  const fittedBounds: Array<[number, number, number, number]> = [];
+
+  const engine = {
+    capabilities: { screenOverlays: false },
+    getRenderSurface: () => null,
+    getViewBounds: () => bounds,
+    readView: () => ({ center, zoom, bearing: 0, pitch: 0 }),
+    fitBounds: (next: [number, number, number, number]) => {
+      fittedBounds.push(next);
+    },
+    showExtent: () => () => {},
+    drawExtent: () => () => {},
+    onCameraIdle: (cb: () => void) => {
+      idleListeners.add(cb);
+      return () => idleListeners.delete(cb);
+    },
+  } as unknown as MapEngine;
+
+  return {
+    engine,
+    fittedBounds,
+    moveTo(next: {
+      bounds: [number, number, number, number];
+      center: [number, number];
+      zoom: number;
+    }) {
+      bounds = next.bounds;
+      center = next.center;
+      zoom = next.zoom;
+      for (const listener of idleListeners) listener();
+    },
+  };
+}
+
+function makeVectorLayer(id: string, name: string, coords: [number, number]): GeoLibreLayer {
+  return {
+    id,
+    name,
+    type: "geojson",
+    source: { type: "geojson" },
+    visible: true,
+    opacity: 0.85,
+    style: { ...DEFAULT_LAYER_STYLE, fillColor: "#22aa55" },
+    metadata: {},
+    geojson: {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          geometry: { type: "Point", coordinates: coords },
+          properties: { label: name },
+        },
+      ],
+    },
+  };
+}
+
+describe("OfflineDataPackagePanel and OfflineMapIndicator components", () => {
+  afterEach(() => {
+    setOfflineDataPackageStorageBackend(null);
+    clearOfflinePackageMissingTiles();
+    resetOfflineMapStatus();
+    useAppStore.getState().newProject();
+  });
+
+  it("displays pre-download summary, reports unsupported layers, creates, opens offline, and deletes a package", async () => {
+    const storage = createMemoryOfflineDataPackageStorage();
+    setOfflineDataPackageStorageBackend(storage);
+
+    const project = {
+      ...createEmptyProject("Campus Map"),
+      layers: [
+        makeVectorLayer("buildings", "Buildings", [-122.4, 37.8]),
+        {
+          id: "live-feed",
+          name: "Live Buses",
+          type: "streaming" as const,
+          source: {},
+          visible: true,
+          opacity: 1,
+          style: { ...DEFAULT_LAYER_STYLE },
+          metadata: {},
+        },
+      ],
+    };
+    useAppStore.getState().loadProject(project, null, { rememberRecent: false });
+
+    const fake = makeFakeEngine({
+      bounds: [-122.5, 37.7, -122.3, 37.9],
+      center: [-122.4, 37.8],
+      zoom: 12,
+    });
+    let closedCount = 0;
+
+    render(
+      createElement(OfflineDataPackagePanel, {
+        open: true,
+        onClose: () => {
+          closedCount += 1;
+        },
+        mapControllerRef: { current: fake.engine },
+        mapReadyGeneration: 1,
+      }),
+    );
+
+    // Supported layer and unsupported layer are both clearly displayed before downloading.
+    assert.ok(screen.getByText("Buildings"));
+    const unsupportedBox = screen.getByTestId("offline-package-unsupported-layers");
+    assert.ok(unsupportedBox.textContent?.includes("Live Buses"));
+    assert.ok(unsupportedBox.textContent?.includes("Live streaming feeds cannot be packaged"));
+
+    // Pre-download summary shows selected count, coverage, and size.
+    const summary = screen.getByTestId("offline-package-plan-summary");
+    assert.ok(summary.textContent?.includes("1 layer selected"));
+    assert.ok(summary.textContent?.includes("km²"));
+    assert.ok(summary.textContent?.includes("Estimated size:"));
+
+    // Create the offline package.
+    fireEvent.click(screen.getByRole("button", { name: "Create offline package" }));
+    const resultCard = await screen.findByTestId("offline-package-result");
+    assert.ok(resultCard.textContent?.includes('Saved "Campus Map (Offline)"'));
+
+    // Open offline directly from the result card.
+    fireEvent.click(screen.getByRole("button", { name: "Open offline now" }));
+    await waitFor(() => assert.equal(closedCount, 1));
+
+    const loadedState = useAppStore.getState();
+    assert.equal(loadedState.layers.length, 1);
+    assert.equal(loadedState.layers[0].name, "Buildings");
+    assert.equal(loadedState.layers[0].style.fillColor, "#22aa55");
+    assert.equal(loadedState.layers[0].opacity, 0.85);
+    const coverage = readOfflinePackageCoverage(loadedState.metadata);
+    assert.ok(coverage);
+    assert.equal(coverage.name, "Campus Map (Offline)");
+    assert.equal(fake.fittedBounds.length, 1);
+
+    // Switch to Saved tab and delete the package with confirmation.
+    const savedTab = screen.getByRole("button", { name: /Saved \(1\)/ });
+    fireEvent.click(savedTab);
+    await screen.findByTestId("offline-data-package-saved-list");
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm delete" }));
+    await waitFor(() =>
+      assert.ok(screen.getByText("No offline data packages saved on this device yet.")),
+    );
+  });
+
+  it("shows coverage indicator when panning outside an active offline package and zooms back on click", async () => {
+    const project = {
+      ...createEmptyProject("Offline Field Map"),
+      metadata: {
+        offlinePackage: {
+          packageId: "odpkg-demo",
+          name: "Offline Field Map",
+          bbox: [-122.5, 37.7, -122.3, 37.9],
+          createdAt: "2026-12-18T00:00:00.000Z",
+          layerIds: ["buildings"],
+        },
+      },
+    };
+    useAppStore.getState().loadProject(project, null, { rememberRecent: false });
+
+    const fake = makeFakeEngine({
+      bounds: [-122.55, 37.65, -122.25, 37.95],
+      center: [-122.4, 37.8],
+      zoom: 12,
+    });
+
+    render(
+      createElement(OfflineMapIndicator, {
+        mapControllerRef: { current: fake.engine },
+        mapReadyGeneration: 1,
+      }),
+    );
+
+    // Inside coverage: no indicator pill shown.
+    assert.equal(screen.queryByTestId("offline-package-coverage-indicator") === null, true);
+
+    // Pan completely outside the packaged bbox.
+    fake.moveTo({
+      bounds: [10, 10, 12, 12],
+      center: [11, 11],
+      zoom: 12,
+    });
+
+    const pill = await screen.findByTestId("offline-package-coverage-indicator");
+    assert.ok(pill.textContent?.includes("Outside offline package coverage"));
+
+    // Clicking "Zoom to area" fits the map back to the packaged bbox.
+    fireEvent.click(screen.getByRole("button", { name: "Zoom to area" }));
+    assert.deepEqual(fake.fittedBounds, [[-122.5, 37.7, -122.3, 37.9]]);
+
+    // Returning inside clears the pill.
+    fake.moveTo({
+      bounds: [-122.5, 37.7, -122.3, 37.9],
+      center: [-122.4, 37.8],
+      zoom: 12,
+    });
+    await waitFor(() =>
+      assert.equal(screen.queryByTestId("offline-package-coverage-indicator") === null, true),
+    );
+  });
+});

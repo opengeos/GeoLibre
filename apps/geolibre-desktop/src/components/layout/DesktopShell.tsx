@@ -76,6 +76,8 @@ import { MapLegendPanel } from "../legend/MapLegendPanel";
 import { OverviewMapPanel } from "./OverviewMapPanel";
 import { RasterSubsetPanel } from "./RasterSubsetPanel";
 import { BasemapExtractPanel } from "./BasemapExtractPanel";
+import { OfflineDataPackagePanel } from "./OfflineDataPackagePanel";
+import { ensureOfflineDataPackageProtocol } from "../../lib/offline-data-package-protocol";
 import { TerrainSettingsDialog } from "./TerrainSettingsDialog";
 import { LineOfSightPanel } from "./LineOfSightPanel";
 import { CogoTracePanel } from "./CogoTracePanel";
@@ -220,6 +222,10 @@ export function DesktopShell({
   // map (so the map stays interactive for drawing a bbox), mounted here beside
   // the Raster Subset panel and opened from the Add Data menu in the toolbar.
   const [basemapExtractOpen, setBasemapExtractOpen] = useState(false);
+  const [offlineDataPackageOpen, setOfflineDataPackageOpen] = useState(false);
+  useEffect(() => {
+    ensureOfflineDataPackageProtocol();
+  }, []);
   const projectGeneration = useAppStore((s) => s.projectGeneration);
   const layerCount = useAppStore((s) => s.layers.length);
   // Register the Browser as a movable/dockable right panel; its body is portaled
@@ -579,6 +585,7 @@ export function DesktopShell({
             }}
             onToggleThemeMode={onToggleThemeMode}
             onOpenBasemapExtract={() => setBasemapExtractOpen(true)}
+            onOpenOfflineDataPackage={() => setOfflineDataPackageOpen(true)}
             onAddComment={commentTool.toggleTool}
             viewer={layoutOptions.viewer}
             mobileShell={mobileShell}
@@ -922,6 +929,12 @@ export function DesktopShell({
                     mapControllerRef={mapControllerRef}
                     mapReadyGeneration={mapReadyGeneration}
                   />
+                  <OfflineDataPackagePanel
+                    open={offlineDataPackageOpen}
+                    onClose={() => setOfflineDataPackageOpen(false)}
+                    mapControllerRef={mapControllerRef}
+                    mapReadyGeneration={mapReadyGeneration}
+                  />
                   <SilentErrorBoundary label="Empty canvas launcher">
                     <EmptyCanvasLauncher
                       mapControllerRef={mapControllerRef}
@@ -987,7 +1000,10 @@ export function DesktopShell({
                     />
                   </SilentErrorBoundary>
                   <BoundsRestrictionIndicator />
-                  <OfflineMapIndicator />
+                  <OfflineMapIndicator
+                    mapControllerRef={mapControllerRef}
+                    mapReadyGeneration={mapReadyGeneration}
+                  />
                   <OffscreenFeatureArrows
                     mapControllerRef={mapControllerRef}
                     mapReadyGeneration={mapReadyGeneration}
