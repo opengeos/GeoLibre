@@ -138,7 +138,7 @@ def _paeth(a: int, b: int, c: int) -> int:
 
 
 def decode_png(data: bytes) -> tuple[int, int, bytes]:
-    """Decode an 8-bit RGB or RGBA PNG into ``(width, height, rgba_bytes)``."""
+    """Decode an 8-bit RGB or RGBA PNG with valid critical-chunk CRCs."""
     if not data.startswith(b"\x89PNG\r\n\x1a\n"):
         raise ValueError("Invalid PNG signature.")
     pos = 8
@@ -151,6 +151,12 @@ def decode_png(data: bytes) -> tuple[int, int, bytes]:
             raise ValueError("Truncated PNG chunk.")
         ctype = data[pos + 4 : pos + 8]
         payload = data[pos + 8 : pos + 8 + length]
+        if not ctype[0] & 0x20:
+            expected_crc = struct.unpack(">I", data[pos + 8 + length : pos + 12 + length])[0]
+            actual_crc = zlib.crc32(ctype + payload) & 0xFFFFFFFF
+            if actual_crc != expected_crc:
+                chunk_name = ctype.decode("ascii", errors="replace")
+                raise ValueError(f"Invalid PNG chunk CRC for {chunk_name}.")
         pos += 12 + length
         if ctype == b"IHDR":
             if len(payload) != 13:
@@ -179,10 +185,13 @@ def decode_png(data: bytes) -> tuple[int, int, bytes]:
     stride = width * bpp
     expected_bytes = height * (1 + stride)
     decompressor = zlib.decompressobj()
-    raw = decompressor.decompress(b"".join(idat_chunks), expected_bytes + 1)
-    if len(raw) > expected_bytes or decompressor.unconsumed_tail:
-        raise ValueError("Decompressed PNG data exceeds declared image dimensions.")
-    raw += decompressor.flush(1)
+    try:
+        raw = decompressor.decompress(b"".join(idat_chunks), expected_bytes + 1)
+        if len(raw) > expected_bytes or decompressor.unconsumed_tail:
+            raise ValueError("Decompressed PNG data exceeds declared image dimensions.")
+        raw += decompressor.flush(1)
+    except zlib.error as exc:
+        raise ValueError(f"Invalid PNG compressed data: {exc}") from exc
     if len(raw) > expected_bytes:
         raise ValueError("Decompressed PNG data exceeds declared image dimensions.")
     if len(raw) < expected_bytes:
