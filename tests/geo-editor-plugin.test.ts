@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import type { Feature, FeatureCollection } from "geojson";
 import {
   GEO_EDITOR_PLUGIN_ID,
+  geoEditorShortcutsToRestore,
   geomanCommittedLayerPaint,
   geomanDisplayLayerPaint,
   getGeoEditorOptions,
@@ -381,6 +382,27 @@ describe("maplibreGeoEditorPlugin", () => {
     assert.deepEqual(
       withoutSupersededSketchCopies(collection(older, callbackCopy), collection(older)).features,
       [older, callbackCopy],
+    );
+  });
+});
+
+describe("geoEditorShortcutsToRestore", () => {
+  it("moves Rectangle and Union back to Shift after a reset to plain R and U", () => {
+    assert.deepEqual(geoEditorShortcutsToRestore({ rectangle: "r", union: "u", polygon: "p" }), {
+      rectangle: "shift+r",
+      union: "shift+u",
+    });
+  });
+
+  it("leaves the overrides and other user rebindings alone", () => {
+    assert.equal(geoEditorShortcutsToRestore({ rectangle: "shift+r", union: "shift+u" }), null);
+    assert.equal(geoEditorShortcutsToRestore({ rectangle: "y" }), null);
+  });
+
+  it("does not take the Shift key back from another tool that holds it", () => {
+    assert.deepEqual(
+      geoEditorShortcutsToRestore({ rectangle: "r", polygon: "shift+r", union: "u" }),
+      { union: "shift+u" },
     );
   });
 });
