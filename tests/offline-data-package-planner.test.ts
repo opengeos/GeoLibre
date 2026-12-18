@@ -160,6 +160,22 @@ describe("offline-data-package-planner", () => {
       if (rVt.supported) {
         assert.equal(rVt.kind, "vector-tiles");
         assert.equal(rVt.tileJsonUrl, "https://tiles.example.com/tilejson.json");
+        assert.equal(rVt.scheme, undefined);
+      }
+
+      const vtExplicitTms = makeLayer({
+        id: "vt-tms",
+        type: "vector-tiles",
+        source: {
+          type: "vector",
+          url: "https://tiles.example.com/tilejson.json",
+          scheme: "tms",
+        },
+      });
+      const rVtTms = classifyLayerForOfflinePackage(vtExplicitTms);
+      assert.equal(rVtTms.supported, true);
+      if (rVtTms.supported) {
+        assert.equal(rVtTms.scheme, "tms");
       }
 
       const rImg = classifyLayerForOfflinePackage(img);
@@ -550,6 +566,24 @@ describe("offline-data-package-planner", () => {
       assert.ok(provisionalPlan.totalTileCount > MAX_OFFLINE_PACKAGE_TILES);
       assert.equal(provisionalPlan.warnings.includes("exceedsTileCap"), false);
       assert.equal(provisionalPlan.warnings.includes("provisionalTileCap"), true);
+
+      // TileJSON layer with local maxzoom but missing minzoom is also provisional.
+      const provisionalMinPlan = estimateOfflinePackagePlan({
+        layers: [
+          makeLayer({
+            id: "tilejson-vt-min",
+            type: "vector-tiles",
+            source: { type: "vector", url: "https://vt.example.com/tilejson.json", maxzoom: 8 },
+          }),
+        ],
+        selectedLayerIds: new Set(["tilejson-vt-min"]),
+        bbox: [0, 0, 115, 80],
+        minZoom: 0,
+        maxZoom: 8,
+      });
+      assert.ok(provisionalMinPlan.totalTileCount > MAX_OFFLINE_PACKAGE_TILES);
+      assert.equal(provisionalMinPlan.warnings.includes("exceedsTileCap"), false);
+      assert.equal(provisionalMinPlan.warnings.includes("provisionalTileCap"), true);
     });
   });
 });

@@ -19,6 +19,7 @@ import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } fro
 import { useTranslation } from "react-i18next";
 import { screenOverlayCovers, useExtentScreenOverlay } from "../../hooks/useExtentScreenOverlay";
 import { useFloatingPanelGeometry } from "../../hooks/useFloatingPanelGeometry";
+import { useMapCapabilities } from "../../hooks/useMapCapabilities";
 import { confirmDiscardAttributeDrafts } from "../../lib/attribute-draft-guard";
 import {
   coordsFromBbox,
@@ -86,12 +87,14 @@ export function OfflineDataPackagePanel({
   mapControllerRef,
   mapReadyGeneration,
 }: OfflineDataPackagePanelProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const appLocale = i18n.resolvedLanguage || i18n.language || undefined;
   const tRef = useRef(t);
   tRef.current = t;
   const layers = useAppStore((s) => s.layers);
   const projectName = useAppStore((s) => s.projectName);
   const projectMetadata = useAppStore((s) => s.metadata);
+  const mapCapabilities = useMapCapabilities(mapControllerRef);
   const loadProject = useAppStore((s) => s.loadProject);
   const deploymentCapabilities = useAppStore((s) => s.deploymentCapabilities);
   const exportDataCapability = useAppCapability("export:data");
@@ -117,6 +120,8 @@ export function OfflineDataPackagePanel({
   const [error, setError] = useState<string | null>(null);
 
   const [savedPackages, setSavedPackages] = useState<OfflineDataPackageSummary[]>([]);
+  const [savedLoaded, setSavedLoaded] = useState(false);
+  const [savedLoadError, setSavedLoadError] = useState<string | null>(null);
   const [openingId, setOpeningId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
@@ -139,8 +144,12 @@ export function OfflineDataPackagePanel({
     try {
       const entries = await listOfflineDataPackages();
       setSavedPackages(entries);
-    } catch {
-      // IndexedDB unavailable or blocked; error shown on action.
+      setSavedLoadError(null);
+      setSavedLoaded(true);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setSavedLoadError(message);
+      setSavedLoaded(true);
     }
   }, []);
 
@@ -156,6 +165,24 @@ export function OfflineDataPackagePanel({
     setCoords(next);
     setPlanCoords(next);
   }, []);
+
+  // Debounce typed coordinate edits into `planCoords` when not dragging so
+  // typing does not re-filter/re-stringify vector layers on every keystroke.
+  useEffect(() => {
+    if (!open || drawing) return;
+    if (
+      coords.west === planCoords.west &&
+      coords.south === planCoords.south &&
+      coords.east === planCoords.east &&
+      coords.north === planCoords.north
+    ) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      setPlanCoords(coords);
+    }, 200);
+    return () => clearTimeout(timer);
+  }, [coords, drawing, open, planCoords]);
 
   // Reset transient state each time the panel opens or closes. Read `t` via
   // `tRef` so changing the UI language never aborts an active run or wipes form state.
@@ -367,8 +394,12 @@ export function OfflineDataPackagePanel({
   );
 
   const handleCreatePackage = useCallback(async () => {
-    if (!canExportData || drawing || !bbox || !plan || running) return;
+    if (!canExportData || drawing || !bbox || !plan || running || openingId !== null) return;
     if (plan.warnings.includes("exceedsTileCap")) return;
+    // Invalidate any pending saved-package open so an earlier open cannot
+    // resolve later and replace the workspace or cancel this download.
+    openRunIdRef.current += 1;
+    setOpeningId(null);
     const runId = ++createRunIdRef.current;
     setRunning(true);
     setError(null);
@@ -449,6 +480,7 @@ export function OfflineDataPackagePanel({
     mapControllerRef,
     maxZoom,
     minZoom,
+    openingId,
     packageName,
     plan,
     projectName,
@@ -475,8 +507,6 @@ export function OfflineDataPackagePanel({
         if (!(await confirmUnsavedProjectBeforeOpen())) return;
         if (openRunIdRef.current !== openRunId) return;
         if (useAppStore.getState().projectGeneration !== startGeneration) return;
-        if (!confirmDiscardAttributeDrafts()) return;
-        if (openRunIdRef.current !== openRunId) return;
         // Re-verify the package still exists after async confirmation prompts
         // so cross-tab deletion during the prompt cannot open missing tile data.
         const verified = await getOfflineDataPackage(entry.id);
@@ -485,6 +515,10 @@ export function OfflineDataPackagePanel({
         if (!verified) {
           throw new Error(t("offlineDataPackage.errors.packageNotFound"));
         }
+        // Check attribute table drafts immediately before replacing the project,
+        // after all async reads have completed so edits during the read are guarded.
+        if (!confirmDiscardAttributeDrafts()) return;
+        if (openRunIdRef.current !== openRunId) return;
         ensureOfflineDataPackageProtocol();
         loadProject(verified.project, null, { rememberRecent: false });
         mapControllerRef.current?.fitBounds(verified.summary.bbox);
@@ -527,11 +561,19 @@ export function OfflineDataPackagePanel({
 
   if (!open) return null;
 
+  const coordsCommitted =
+    coords.west === planCoords.west &&
+    coords.south === planCoords.south &&
+    coords.east === planCoords.east &&
+    coords.north === planCoords.north;
+
   const canCreate =
     canExportData &&
     storageAvailable &&
     !running &&
     !drawing &&
+    openingId === null &&
+    coordsCommitted &&
     bbox !== null &&
     !zoomInvalid &&
     effectiveSelectedIds.size > 0 &&
@@ -582,7 +624,7 @@ export function OfflineDataPackagePanel({
         aria-label={t("offlineDataPackage.title")}
         data-testid="offline-data-package-panel"
         style={{
-          ...(pos ? { insetInlineStart: pos.x, top: pos.y } : { insetInlineStart: 12, top: 12 }),
+          ...(pos ? { left: pos.x, top: pos.y } : { insetInlineStart: 12, top: 12 }),
           width: `min(${size?.w ?? PANEL_LIMITS.defaultWidth}px, calc(100% - ${PANEL_LIMITS.margin * 2}px))`,
           ...(size?.h ? { height: size.h } : {}),
         }}
@@ -666,10 +708,13 @@ export function OfflineDataPackagePanel({
           {activeTab === "saved" ? (
             <OfflineDataPackageSavedList
               packages={savedPackages}
+              loaded={savedLoaded}
+              loadError={savedLoadError}
               activePackageId={activePackageId}
               openingId={openingId}
               openingDisabled={running}
               deletingId={deletingId}
+              onRetry={() => void refreshSavedPackages()}
               onOpenPackage={(entry) => void handleOpenSavedPackage(entry)}
               onDeletePackage={(entry) => void handleDeleteSavedPackage(entry)}
             />
@@ -868,9 +913,9 @@ export function OfflineDataPackagePanel({
                         value={coords[field]}
                         disabled={running}
                         onChange={(e) => {
-                          const next = { ...coords, [field]: e.target.value };
-                          applyCoords(next);
+                          setCoords((prev) => ({ ...prev, [field]: e.target.value }));
                         }}
+                        onBlur={() => setPlanCoords(coords)}
                         className="h-7 text-xs"
                       />
                     </div>
@@ -951,7 +996,7 @@ export function OfflineDataPackagePanel({
                     <span>·</span>
                     <span>
                       {t("offlineDataPackage.summaryAreaKm2", {
-                        area: formatAreaKm2(plan.areaKm2),
+                        area: formatAreaKm2(plan.areaKm2, appLocale),
                       })}
                     </span>
                     {plan.hasTileLayers ? (
@@ -996,6 +1041,14 @@ export function OfflineDataPackagePanel({
                     <span>{t("offlineDataPackage.credentialsNotice")}</span>
                   </div>
                   <div className="text-muted-foreground">{t("offlineDataPackage.basemapNote")}</div>
+                  {plan.hasTileLayers && !mapCapabilities.nativeMapInstance ? (
+                    <div
+                      data-testid="offline-package-maplibre-renderer-notice"
+                      className="text-amber-700 dark:text-amber-300"
+                    >
+                      {t("offlineDataPackage.warningMaplibreRenderer")}
+                    </div>
+                  ) : null}
 
                   {plan.warnings.includes("exceedsTileCap") ? (
                     <div className="text-destructive">

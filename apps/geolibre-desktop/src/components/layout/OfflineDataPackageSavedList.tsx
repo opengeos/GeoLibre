@@ -8,18 +8,21 @@ import { formatBytes } from "../../lib/offline-regions";
 
 export interface OfflineDataPackageSavedListProps {
   packages: readonly OfflineDataPackageSummary[];
+  loaded?: boolean;
+  loadError?: string | null;
   activePackageId?: string | null;
   openingId: string | null;
   openingDisabled?: boolean;
   deletingId: string | null;
+  onRetry?: () => void;
   onOpenPackage: (entry: OfflineDataPackageSummary) => void;
   onDeletePackage: (entry: OfflineDataPackageSummary) => void;
 }
 
-function formatCreatedDate(iso: string): string {
+function formatCreatedDate(iso: string, locale?: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
-  return date.toLocaleString(undefined, {
+  return date.toLocaleString(locale, {
     year: "numeric",
     month: "short",
     day: "numeric",
@@ -34,17 +37,44 @@ function formatCreatedDate(iso: string): string {
  */
 export function OfflineDataPackageSavedList({
   packages,
+  loaded = true,
+  loadError = null,
   activePackageId = null,
   openingId,
   openingDisabled = false,
   deletingId,
+  onRetry,
   onOpenPackage,
   onDeletePackage,
 }: OfflineDataPackageSavedListProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const appLocale = i18n.resolvedLanguage || i18n.language || undefined;
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
-  if (packages.length === 0) {
+  if (loadError) {
+    return (
+      <div
+        role="alert"
+        data-testid="offline-data-package-saved-error"
+        className="space-y-2 rounded-md border border-destructive/40 bg-destructive/10 p-2.5 text-xs text-destructive"
+      >
+        <div>{t("offlineDataPackage.savedLoadError", { message: loadError })}</div>
+        {onRetry ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="h-7 text-xs"
+            onClick={onRetry}
+          >
+            {t("offlineDataPackage.retry")}
+          </Button>
+        ) : null}
+      </div>
+    );
+  }
+
+  if (loaded && packages.length === 0) {
     return (
       <p className="rounded-md border border-dashed px-3 py-6 text-center text-xs text-muted-foreground">
         {t("offlineDataPackage.savedEmpty")}
@@ -81,11 +111,11 @@ export function OfflineDataPackageSavedList({
                   {t("offlineDataPackage.savedMeta", {
                     count: entry.layerCount,
                     size: formatBytes(entry.totalBytes),
-                    area: formatAreaKm2(entry.areaKm2),
+                    area: formatAreaKm2(entry.areaKm2, appLocale),
                   })}
                 </div>
                 <div className="mt-0.5 text-[11px] text-muted-foreground">
-                  {formatCreatedDate(entry.createdAt)}
+                  {formatCreatedDate(entry.createdAt, appLocale)}
                   {entry.minZoom !== undefined && entry.maxZoom !== undefined
                     ? ` · ${t("offlineDataPackage.summaryZoomRange", {
                         min: entry.minZoom,

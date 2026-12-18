@@ -555,10 +555,13 @@ export function createMemoryOfflineDataPackageStorage(): OfflineDataPackageStora
   };
 }
 
+const OFFLINE_PACKAGES_BROADCAST_CHANNEL = "geolibre-offline-packages";
+
 let activeBackend: OfflineDataPackageStorageBackend = createIndexedDbBackend();
 const changeListeners = new Set<() => void>();
+let subscriberChannel: BroadcastChannel | null = null;
 
-function emitChange(): void {
+function notifyLocalListeners(): void {
   for (const listener of [...changeListeners]) {
     try {
       listener();
@@ -568,13 +571,36 @@ function emitChange(): void {
   }
 }
 
+function broadcastPackageChange(): void {
+  if (typeof BroadcastChannel === "undefined") return;
+  try {
+    if (subscriberChannel) {
+      subscriberChannel.postMessage({ type: "changed" });
+      return;
+    }
+    const transient = new BroadcastChannel(OFFLINE_PACKAGES_BROADCAST_CHANNEL);
+    try {
+      transient.postMessage({ type: "changed" });
+    } finally {
+      transient.close();
+    }
+  } catch {
+    // BroadcastChannel unavailable or blocked in this context.
+  }
+}
+
+function emitChange(broadcast = false): void {
+  notifyLocalListeners();
+  if (broadcast) broadcastPackageChange();
+}
+
 /** Swap the backing storage implementation (for tests). Pass null to restore IndexedDB. */
 export function setOfflineDataPackageStorageBackend(
   backend: OfflineDataPackageStorageBackend | null,
 ): void {
   activeBackend.close?.();
   activeBackend = backend ?? createIndexedDbBackend();
-  emitChange();
+  emitChange(false);
 }
 
 /** Close any cached IndexedDB connection held by the active storage backend. */
@@ -615,12 +641,12 @@ export async function saveOfflineDataPackage(
   signal?: AbortSignal,
 ): Promise<void> {
   await activeBackend.savePackage(summary, projectJson, tiles, signal);
-  emitChange();
+  emitChange(true);
 }
 
 export async function deleteOfflineDataPackage(id: string): Promise<void> {
   await activeBackend.deletePackage(id);
-  emitChange();
+  emitChange(true);
 }
 
 export async function renameOfflineDataPackage(
@@ -628,13 +654,32 @@ export async function renameOfflineDataPackage(
   name: string,
 ): Promise<OfflineDataPackageSummary | null> {
   const updated = await activeBackend.renamePackage(id, name);
-  if (updated) emitChange();
+  if (updated) emitChange(true);
   return updated;
 }
 
 export function subscribeOfflineDataPackages(listener: () => void): () => void {
   changeListeners.add(listener);
+  if (changeListeners.size === 1 && !subscriberChannel && typeof BroadcastChannel !== "undefined") {
+    try {
+      const channel = new BroadcastChannel(OFFLINE_PACKAGES_BROADCAST_CHANNEL);
+      channel.onmessage = () => {
+        notifyLocalListeners();
+      };
+      subscriberChannel = channel;
+    } catch {
+      // BroadcastChannel unavailable in this context.
+    }
+  }
   return () => {
     changeListeners.delete(listener);
+    if (changeListeners.size === 0 && subscriberChannel) {
+      try {
+        subscriberChannel.close();
+      } catch {
+        // Ignore close errors.
+      }
+      subscriberChannel = null;
+    }
   };
 }

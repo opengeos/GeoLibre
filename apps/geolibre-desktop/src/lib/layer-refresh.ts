@@ -1195,7 +1195,7 @@ function isViteDevServer(): boolean {
   );
 }
 
-function proxyWfsRequestUrl(url: string): string {
+export function proxyWfsRequestUrl(url: string): string {
   // Relative endpoints already target the app's origin; the CORS proxy only
   // accepts absolute HTTP(S) targets.
   return isViteDevServer() && isHttpUrl(url)

@@ -28,12 +28,12 @@ import {
   setOfflineDataPackageStorageBackend,
   subscribeOfflineDataPackages,
 } from "../apps/geolibre-desktop/src/lib/offline-data-package-store";
+import { clearTileRequestHeaders, setTileRequestHeaders } from "@geolibre/map/tile-request-headers";
 import {
   clearOfflinePackageMissingTiles,
   evaluateOfflinePackageCoverage,
   getOfflinePackageMissingTileSnapshot,
   hasMissingTileInViewport,
-  pruneMissingTilesOutsideView,
   readOfflinePackageCoverage,
   recordOfflinePackageMissingTile,
   recordOfflinePackageTileLoaded,
@@ -292,7 +292,11 @@ describe("offline-data-packager, store, protocol, and coverage", () => {
         });
       }
       if (url.includes("img.example.com/site.png")) {
-        return fakeResponse(new Uint8Array([1, 2, 3, 4]), {
+        const validPng = new Uint8Array([
+          0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+          0x52, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+        ]);
+        return fakeResponse(validPng, {
           headers: { "content-type": "image/png" },
         });
       }
@@ -593,6 +597,16 @@ describe("offline-data-packager, store, protocol, and coverage", () => {
     });
     assert.ok(coverage);
 
+    // Fully contained viewport returns "inside"; oversized overlapping viewport returns "partial".
+    assert.equal(
+      evaluateOfflinePackageCoverage({
+        viewportBbox: [-122.45, 37.75, -122.35, 37.85],
+        viewportCenter: [-122.4, 37.8],
+        viewportZoom: 11,
+        coverage,
+      }),
+      "inside",
+    );
     assert.equal(
       evaluateOfflinePackageCoverage({
         viewportBbox: [-122.6, 37.65, -122.2, 37.95],
@@ -600,7 +614,7 @@ describe("offline-data-packager, store, protocol, and coverage", () => {
         viewportZoom: 11,
         coverage,
       }),
-      "inside",
+      "partial",
     );
     assert.equal(
       evaluateOfflinePackageCoverage({
@@ -611,14 +625,15 @@ describe("offline-data-packager, store, protocol, and coverage", () => {
       }),
       "partial",
     );
+    // Zooming below packaged tile minZoom returns distinct "zoom" status.
     assert.equal(
       evaluateOfflinePackageCoverage({
-        viewportBbox: [-122.5, 37.7, -122.3, 37.9],
+        viewportBbox: [-122.45, 37.75, -122.35, 37.85],
         viewportCenter: [-122.4, 37.8],
         viewportZoom: 8,
         coverage,
       }),
-      "partial",
+      "zoom",
     );
     assert.equal(
       evaluateOfflinePackageCoverage({
@@ -642,7 +657,7 @@ describe("offline-data-packager, store, protocol, and coverage", () => {
     // World-copy shifted coordinates (+360 deg) match coverage cleanly.
     assert.equal(
       evaluateOfflinePackageCoverage({
-        viewportBbox: [237.4, 37.65, 237.8, 37.95],
+        viewportBbox: [237.55, 37.75, 237.65, 37.85],
         viewportCenter: [237.6, 37.8],
         viewportZoom: 11,
         coverage,
@@ -680,6 +695,11 @@ describe("offline-data-packager, store, protocol, and coverage", () => {
       hasMissingTileInViewport(snap, "odpkg-1", [-122.5, 37.7, -122.3, 37.9], 12, 14, perLayerMeta),
       true,
     );
+    // Hidden/removed layers omitted from perLayerMeta are excluded while keeping their recorded entry.
+    assert.equal(
+      hasMissingTileInViewport(snap, "odpkg-1", [-122.5, 37.7, -122.3, 37.9], 10, 14, new Map()),
+      false,
+    );
     // 256px raster source requests z = cameraZoom + 1: missing z13 tile at camera zoom 12 stays relevant.
     const sfTileZ13 = { layerId: "raster256", z: 13, x: 1310, y: 3165 };
     recordOfflinePackageMissingTile("odpkg-1", sfTileZ13);
@@ -697,17 +717,8 @@ describe("offline-data-packager, store, protocol, and coverage", () => {
     recordOfflinePackageTileLoaded("odpkg-1", sfTileZ13);
     assert.equal(hasMissingTileInViewport(snap, "odpkg-1", [10, 10, 12, 12], 10, 14), false);
 
-    // Pruning while still viewing SF at z10 keeps the missing tile.
-    pruneMissingTilesOutsideView("odpkg-1", [-122.5, 37.7, -122.3, 37.9], 10, 14);
-    assert.equal(getOfflinePackageMissingTileSnapshot().count, 1);
-
     // Loading the tile clears its missing evidence.
     recordOfflinePackageTileLoaded("odpkg-1", sfTile);
-    assert.equal(getOfflinePackageMissingTileSnapshot().count, 0);
-
-    // Re-recording and zooming away prunes it.
-    recordOfflinePackageMissingTile("odpkg-1", sfTile);
-    pruneMissingTilesOutsideView("odpkg-1", [-122.5, 37.7, -122.3, 37.9], 11, 14);
     assert.equal(getOfflinePackageMissingTileSnapshot().count, 0);
 
     // Unscoped missing tile clears on explicit clearOfflinePackageMissingTiles.
@@ -1501,8 +1512,11 @@ describe("offline-data-packager, store, protocol, and coverage", () => {
       ],
     };
 
-    const fetchStub: typeof fetch = async () =>
-      fakeResponse(
+    const requestedOgcUrls: string[] = [];
+    const fetchStub: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      requestedOgcUrls.push(url);
+      return fakeResponse(
         JSON.stringify({
           type: "FeatureCollection",
           features: [
@@ -1521,6 +1535,7 @@ describe("offline-data-packager, store, protocol, and coverage", () => {
           ],
         }),
       );
+    };
 
     const first = await createOfflineDataPackage({
       project,
@@ -1533,6 +1548,11 @@ describe("offline-data-packager, store, protocol, and coverage", () => {
       storage,
     });
 
+    assert.equal(requestedOgcUrls.length, 1);
+    assert.equal(
+      requestedOgcUrls.some((u) => u.includes("other-host.example.org")),
+      false,
+    );
     assert.equal(first.truncatedLayers.length, 1);
     assert.equal(first.truncatedLayers[0].id, "ogc-xorigin");
     assert.equal(first.summary.truncatedLayerCount, 1);
@@ -1762,5 +1782,308 @@ describe("offline-data-packager, store, protocol, and coverage", () => {
       (err: unknown) => err instanceof OfflinePackageError && err.code === "exceedsByteCap",
     );
     assert.equal(bodyRead, false);
+  });
+
+  it("keeps explicit source tile scheme ahead of TileJSON scheme", async () => {
+    const storage = createMemoryOfflineDataPackageStorage();
+    const project: GeoLibreProject = {
+      ...createEmptyProject("Scheme Precedence"),
+      layers: [
+        makeLayer({
+          id: "vt-tms",
+          name: "Explicit TMS",
+          type: "vector-tiles",
+          source: {
+            type: "vector",
+            url: "https://vt.example.com/tilejson.json",
+            scheme: "tms",
+          },
+        }),
+      ],
+    };
+
+    const tileUrls: string[] = [];
+    const fetchStub: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("tilejson.json")) {
+        return fakeResponse(
+          JSON.stringify({
+            tiles: ["https://vt.example.com/tiles/{z}/{x}/{y}.pbf"],
+            scheme: "xyz",
+            minzoom: 0,
+            maxzoom: 4,
+          }),
+        );
+      }
+      tileUrls.push(url);
+      return fakeResponse(new Uint8Array([1, 2, 3]), {
+        headers: { "content-type": "application/x-protobuf" },
+      });
+    };
+
+    await createOfflineDataPackage({
+      project,
+      packageName: "TMS Wins",
+      selectedLayerIds: ["vt-tms"],
+      // Tile (z=2, x=1, y=1) in XYZ is flipped to row y=2 in TMS.
+      bbox: [-80, 10, -70, 20],
+      minZoom: 2,
+      maxZoom: 2,
+      fetchImpl: fetchStub,
+      storage,
+    });
+
+    assert.deepEqual(tileUrls, ["https://vt.example.com/tiles/2/1/2.pbf"]);
+  });
+
+  it("rejects empty HTTP 200 WMS responses, invalid remote image overlays, and mixed {y}/{-y} templates without aborting healthy layers", async () => {
+    const storage = createMemoryOfflineDataPackageStorage();
+    const project: GeoLibreProject = {
+      ...createEmptyProject("Mixed Validation"),
+      primaryRenderer: "mapbox",
+      overviewMap: {
+        visible: true,
+        collapsed: false,
+        position: "bottom-right",
+        width: 200,
+        height: 150,
+        zoomOffset: -4,
+        datasetMode: "same",
+        layerIds: [],
+        basemapStyleUrl: "https://styles.example.com/style.json?access_token=OVERVIEW_SECRET",
+      },
+      layers: [
+        makeLayer({
+          id: "good-xyz",
+          name: "Good XYZ",
+          type: "xyz",
+          source: { type: "raster", tiles: ["https://tiles.example.com/{z}/{x}/{y}.png"] },
+        }),
+        makeLayer({
+          id: "empty-wms",
+          name: "Empty HTTP 200 WMS",
+          type: "wms",
+          source: {
+            type: "raster",
+            tiles: ["https://empty-wms.example.com/ows?BBOX={bbox-epsg-3857}"],
+          },
+        }),
+        makeLayer({
+          id: "html-overlay",
+          name: "HTML Login Overlay",
+          type: "image",
+          source: {
+            type: "image",
+            url: "https://auth.example.com/login.png",
+            coordinates: [
+              [-1, 1],
+              [1, 1],
+              [1, -1],
+              [-1, -1],
+            ],
+          },
+        }),
+        makeLayer({
+          id: "bad-template",
+          name: "Mixed Row Template",
+          type: "xyz",
+          source: { type: "raster", tiles: ["https://bad.example.com/{z}/{x}/{y}/{-y}.png"] },
+        }),
+      ],
+    };
+
+    const fetchStub: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("empty-wms.example.com")) {
+        return new Response(new Uint8Array(0), { status: 200 });
+      }
+      if (url.includes("auth.example.com")) {
+        return fakeResponse("<html><body>Sign in</body></html>", {
+          headers: { "content-type": "text/html" },
+        });
+      }
+      return fakeResponse(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
+        headers: { "content-type": "image/png" },
+      });
+    };
+
+    const result = await createOfflineDataPackage({
+      project,
+      packageName: "Resilient Pkg",
+      selectedLayerIds: ["good-xyz", "empty-wms", "html-overlay", "bad-template"],
+      bbox: [-1, -1, 1, 1],
+      minZoom: 0,
+      maxZoom: 0,
+      fetchImpl: fetchStub,
+      storage,
+    });
+
+    // Healthy XYZ layer packaged; packaged tile project routes to MapLibre renderer and redacts overviewMap secret.
+    assert.equal(result.summary.layerCount, 1);
+    assert.equal(result.project.primaryRenderer, "maplibre");
+    const stored = await storage.getPackage(result.summary.id);
+    assert.ok(stored);
+    assert.equal(stored.projectJson.includes("OVERVIEW_SECRET"), false);
+
+    // All three invalid layers reported cleanly with structured error codes.
+    const byId = new Map(result.failures.map((f) => [f.layerId, f]));
+    assert.equal(byId.get("empty-wms")?.code, "invalidWmsTile");
+    assert.equal(byId.get("html-overlay")?.code, "invalidImageOverlay");
+    assert.equal(byId.get("bad-template")?.code, "invalidTileTemplate");
+  });
+
+  it("enforces streaming byte budget without Content-Length, final stored size cap, and forwards registered WMS request headers", async () => {
+    const storage = createMemoryOfflineDataPackageStorage();
+    // 1. Streaming response without Content-Length exceeding maxBytes fails mid-stream.
+    const streamProject: GeoLibreProject = {
+      ...createEmptyProject("Stream Cap"),
+      layers: [
+        makeLayer({
+          id: "stream-xyz",
+          type: "xyz",
+          source: { type: "raster", tiles: ["https://stream.example.com/{z}/{x}/{y}.png"] },
+        }),
+      ],
+    };
+    const streamFetch: typeof fetch = async () => {
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array(400));
+          controller.enqueue(new Uint8Array(400));
+          controller.close();
+        },
+      });
+      return new Response(body, { status: 200 });
+    };
+    await assert.rejects(
+      () =>
+        createOfflineDataPackage({
+          project: streamProject,
+          packageName: "Stream Over Cap",
+          selectedLayerIds: ["stream-xyz"],
+          bbox: [-1, -1, 1, 1],
+          minZoom: 0,
+          maxZoom: 0,
+          maxBytes: 500,
+          fetchImpl: streamFetch,
+          storage,
+        }),
+      (err: unknown) => err instanceof OfflinePackageError && err.code === "exceedsByteCap",
+    );
+
+    // 2. Final stored projectJson + tiles exceeding maxBytes rejects before saving.
+    const tinyCapProject: GeoLibreProject = {
+      ...createEmptyProject("Final Size Cap"),
+      layers: [
+        makeLayer({
+          id: "vec",
+          type: "geojson",
+          geojson: { type: "FeatureCollection", features: [] },
+        }),
+      ],
+    };
+    await assert.rejects(
+      () =>
+        createOfflineDataPackage({
+          project: tinyCapProject,
+          packageName: "Final Over Cap",
+          selectedLayerIds: ["vec"],
+          bbox: [-1, -1, 1, 1],
+          minZoom: 0,
+          maxZoom: 0,
+          maxBytes: 100,
+          storage,
+        }),
+      (err: unknown) => err instanceof OfflinePackageError && err.code === "exceedsByteCap",
+    );
+    assert.equal((await storage.listSummaries()).length, 0);
+
+    // 3. Registered tile request headers are sent on wrapped web WMS fetches and stripped from package JSON.
+    const wmsOrigin = "https://auth-wms.example.com/ows";
+    setTileRequestHeaders("auth-wms-test", ["https://auth-wms.example.com/"], {
+      Authorization: "Bearer WMS_HEADER_TOKEN",
+    });
+    try {
+      const seenHeaders: Array<HeadersInit | undefined> = [];
+      const validPng = new Uint8Array([
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+      ]);
+      const wrapped =
+        `geolibre-web-wms://tile?url=${encodeURIComponent(`${wmsOrigin}?BBOX=`)} {bbox-epsg-3857}`.replace(
+          " ",
+          "",
+        );
+      const wmsProject: GeoLibreProject = {
+        ...createEmptyProject("Auth WMS"),
+        layers: [
+          makeLayer({
+            id: "auth-wms",
+            type: "wms",
+            source: { type: "raster", tiles: [wrapped] },
+          }),
+        ],
+      };
+      const wmsResult = await createOfflineDataPackage({
+        project: wmsProject,
+        packageName: "Auth WMS Pkg",
+        selectedLayerIds: ["auth-wms"],
+        bbox: [-1, -1, 1, 1],
+        minZoom: 0,
+        maxZoom: 0,
+        fetchImpl: async (_input, init) => {
+          seenHeaders.push(init?.headers);
+          return fakeResponse(validPng, { headers: { "content-type": "image/png" } });
+        },
+        storage,
+      });
+      assert.equal(wmsResult.failures.length, 0);
+      assert.equal(
+        (seenHeaders[0] as Record<string, string> | undefined)?.Authorization,
+        "Bearer WMS_HEADER_TOKEN",
+      );
+      const storedWms = await storage.getPackage(wmsResult.summary.id);
+      assert.equal(storedWms?.projectJson.includes("WMS_HEADER_TOKEN"), false);
+    } finally {
+      clearTileRequestHeaders("auth-wms-test");
+    }
+
+    // 4. Non-OK WFS XML ServiceException surfaces HTTP status instead of invalidFeatureCollection.
+    const wfsErrProject: GeoLibreProject = {
+      ...createEmptyProject("WFS Error"),
+      layers: [
+        makeLayer({
+          id: "wfs-err",
+          type: "geojson",
+          source: {
+            type: "geojson",
+            service: "wfs",
+            url: "https://wfs.example.com/ows?service=WFS&request=GetFeature",
+          },
+          metadata: { sourceKind: "wfs" },
+        }),
+      ],
+    };
+    await assert.rejects(
+      () =>
+        createOfflineDataPackage({
+          project: wfsErrProject,
+          packageName: "WFS 500",
+          selectedLayerIds: ["wfs-err"],
+          bbox: [-1, -1, 1, 1],
+          minZoom: 0,
+          maxZoom: 0,
+          fetchImpl: async () =>
+            new Response("<ExceptionReport>Internal error</ExceptionReport>", {
+              status: 500,
+              statusText: "Internal Server Error",
+            }),
+          storage,
+        }),
+      (err: unknown) =>
+        err instanceof OfflinePackageError &&
+        err.code === "noLayersPackaged" &&
+        String(err.params?.reason ?? "").includes("HTTP 500"),
+    );
   });
 });

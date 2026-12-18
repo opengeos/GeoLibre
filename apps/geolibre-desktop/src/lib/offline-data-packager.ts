@@ -13,17 +13,21 @@ import {
   looksLikeImageBytes,
   materializeLayerGeoJson,
   redactProjectCredentials,
+  redactUrlCredentials,
   remoteGeoJsonUrl,
   serializeProject,
   type GeoLibreLayer,
   type GeoLibreProject,
   type LayerGroup,
 } from "@geolibre/core";
+import { tileRequestHeadersFor } from "@geolibre/map/tile-request-headers";
 import type { Feature, FeatureCollection, Geometry } from "geojson";
 import { v4 as uuidv4 } from "uuid";
 import { looksLikeGmlFeatureCollection } from "./gml";
 import { parseGmlWithReprojection } from "./gml-projection";
-import { fetchGeoJsonFeatureCollection } from "./layer-refresh";
+import { proxyWfsRequestUrl } from "./layer-refresh";
+import { fetchUrlBytes } from "./native-http";
+import { isTauri } from "./is-tauri";
 import { nextItemsPageUrl } from "./ogc-api-features";
 import {
   classifyProjectLayers,
@@ -108,6 +112,8 @@ export type OfflinePackageErrorCode =
   | "someTilesFailed"
   | "tileMissingInSourcePackage"
   | "invalidWmsTile"
+  | "invalidImageOverlay"
+  | "invalidTileTemplate"
   | "layerPackageFailed"
   | "noLayersPackaged";
 
@@ -344,48 +350,147 @@ function parseGeoJsonPayload(raw: unknown): FeatureCollection {
   );
 }
 
+interface ByteBudget {
+  readonly maxBytes: number;
+  remaining(): number;
+  reserve(bytes: number): void;
+  release(bytes: number): void;
+}
+
+function createByteBudget(maxBytes: number): ByteBudget {
+  let used = 0;
+  return {
+    maxBytes,
+    remaining() {
+      return maxBytes > 0 ? Math.max(0, maxBytes - used) : Number.POSITIVE_INFINITY;
+    },
+    reserve(bytes: number) {
+      if (bytes <= 0) return;
+      used += bytes;
+      if (maxBytes > 0 && used > maxBytes) {
+        used -= bytes;
+        throw new OfflinePackageError(
+          "exceedsByteCap",
+          `Offline package exceeds the ${formatBytes(maxBytes)} size limit. Reduce the area, zoom range, or selected layers.`,
+          { max: formatBytes(maxBytes) },
+        );
+      }
+    },
+    release(bytes: number) {
+      if (bytes <= 0) return;
+      used = Math.max(0, used - bytes);
+    },
+  };
+}
+
+function cancelResponseBodySafe(response: Response): void {
+  try {
+    const promise = response.body?.cancel();
+    if (promise && typeof promise.catch === "function") {
+      void promise.catch(() => {});
+    }
+  } catch {
+    // Ignore synchronous cancel errors.
+  }
+}
+
 function assertResponseContentLengthWithinBudget(
   response: Response,
-  remainingBytes: number | undefined,
-  maxBytes: number,
+  budget: ByteBudget | undefined,
 ): void {
-  if (remainingBytes === undefined) return;
+  if (!budget || budget.maxBytes <= 0) return;
   const header = response.headers.get("content-length");
   if (!header) return;
   const declared = Number(header.trim());
   if (!Number.isFinite(declared) || declared <= 0) return;
-  if (declared > remainingBytes) {
-    void response.body?.cancel();
+  if (declared > budget.remaining()) {
+    cancelResponseBodySafe(response);
     throw new OfflinePackageError(
       "exceedsByteCap",
-      `Offline package exceeds the ${formatBytes(maxBytes)} size limit.`,
-      { max: formatBytes(maxBytes) },
+      `Offline package exceeds the ${formatBytes(budget.maxBytes)} size limit. Reduce the area, zoom range, or selected layers.`,
+      { max: formatBytes(budget.maxBytes) },
     );
   }
 }
+
+/**
+ * Read a Response body incrementally while enforcing `budget`. Reserves bytes
+ * as chunks arrive so concurrent readers and responses lacking Content-Length
+ * cannot buffer unbounded payloads before failing.
+ */
+async function readResponseBytesBounded(
+  response: Response,
+  budget: ByteBudget | undefined,
+): Promise<{ bytes: Uint8Array; reserved: number }> {
+  assertResponseContentLengthWithinBudget(response, budget);
+  if (response.body && typeof response.body.getReader === "function") {
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        budget?.reserve(value.byteLength);
+        total += value.byteLength;
+        chunks.push(value);
+      }
+    } catch (err) {
+      budget?.release(total);
+      try {
+        void reader.cancel().catch(() => {});
+      } catch {
+        // Ignore synchronous cancel errors.
+      }
+      throw err;
+    }
+    const merged = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return { bytes: merged, reserved: total };
+  }
+  const buffer = await response.arrayBuffer();
+  const bytes = new Uint8Array(buffer);
+  budget?.reserve(bytes.byteLength);
+  return { bytes, reserved: bytes.byteLength };
+}
+
+const utf8Decoder = new TextDecoder();
 
 async function fetchJson(
   url: string,
   fetchImpl: typeof fetch,
   signal: AbortSignal | undefined,
   timeoutMs: number,
-  byteBudget?: { remainingBytes: number; maxBytes: number },
+  budget?: ByteBudget,
+  extraHeaders?: Readonly<Record<string, string>>,
 ): Promise<unknown> {
   const req = createRequestSignal(signal, timeoutMs);
   try {
     const response = await fetchImpl(url, {
       signal: req.signal,
       cache: "no-cache",
+      ...(extraHeaders ? { headers: extraHeaders } : {}),
     });
     if (!response.ok) {
+      cancelResponseBodySafe(response);
       throw new Error(`HTTP ${response.status} ${response.statusText || "error"}`);
     }
-    if (byteBudget) {
-      assertResponseContentLengthWithinBudget(
-        response,
-        byteBudget.remainingBytes,
-        byteBudget.maxBytes,
-      );
+    assertResponseContentLengthWithinBudget(response, budget);
+    if (
+      typeof response.arrayBuffer === "function" ||
+      (response.body && typeof response.body.getReader === "function")
+    ) {
+      const { bytes, reserved } = await readResponseBytesBounded(response, budget);
+      try {
+        return JSON.parse(utf8Decoder.decode(bytes));
+      } finally {
+        budget?.release(reserved);
+      }
     }
     return await response.json();
   } finally {
@@ -419,6 +524,7 @@ async function fetchArcGisFeaturesForBbox(
   fetchImpl: typeof fetch,
   signal: AbortSignal | undefined,
   timeoutMs: number,
+  budget?: ByteBudget,
 ): Promise<{ collection: FeatureCollection; truncated: boolean }> {
   const queryUrl = String(layer.source.arcgisQueryUrl);
   const pageSize =
@@ -436,7 +542,10 @@ async function fetchArcGisFeaturesForBbox(
   for (let page = 0; page < MAX_FEATURE_SERVICE_PAGES; page += 1) {
     checkAborted(signal);
     const url = buildArcGisBboxQueryUrl(queryUrl, bbox, offset, pageSize);
-    const payload = (await fetchJson(url, fetchImpl, signal, timeoutMs)) as Record<string, unknown>;
+    const payload = (await fetchJson(url, fetchImpl, signal, timeoutMs, budget)) as Record<
+      string,
+      unknown
+    >;
     if (payload && typeof payload === "object" && "error" in payload && payload.error) {
       const errObj = payload.error as { message?: string };
       if (errObj.message) throw new Error(errObj.message);
@@ -515,6 +624,7 @@ async function fetchOgcFeaturesForBbox(
   fetchImpl: typeof fetch,
   signal: AbortSignal | undefined,
   timeoutMs: number,
+  budget?: ByteBudget,
 ): Promise<{ collection: FeatureCollection; truncated: boolean }> {
   const maxFeatures =
     typeof layer.source.maxFeatures === "number" && layer.source.maxFeatures > 0
@@ -526,7 +636,7 @@ async function fetchOgcFeaturesForBbox(
   for (let page = 0; page < MAX_FEATURE_SERVICE_PAGES && nextUrl; page += 1) {
     checkAborted(signal);
     const currentUrl = nextUrl;
-    const payload = (await fetchJson(currentUrl, fetchImpl, signal, timeoutMs)) as Record<
+    const payload = (await fetchJson(currentUrl, fetchImpl, signal, timeoutMs, budget)) as Record<
       string,
       unknown
     >;
@@ -566,27 +676,46 @@ async function fetchWfsFeatures(
   usingCustomFetch: boolean,
   signal: AbortSignal | undefined,
   timeoutMs: number,
-  byteBudget?: { remainingBytes: number; maxBytes: number },
+  budget?: ByteBudget,
 ): Promise<FeatureCollection> {
   const req = createRequestSignal(signal, timeoutMs);
   try {
-    if (!usingCustomFetch) {
-      return await fetchGeoJsonFeatureCollection(url, {
-        useWfsProxy: true,
-        signal: req.signal,
+    let text: string;
+    let ok = true;
+    let status = 200;
+    let statusText = "OK";
+
+    if (!usingCustomFetch && isTauri() && /^https?:\/\//i.test(url)) {
+      const remaining = budget?.remaining();
+      const maxNativeBytes =
+        remaining !== undefined && Number.isFinite(remaining) ? Math.floor(remaining) : undefined;
+      const bytes = await fetchUrlBytes(url, {
+        context: "WFS GetFeature",
+        timeoutSecs: Math.max(8, Math.ceil(timeoutMs / 1000)),
+        ...(maxNativeBytes !== undefined ? { maxBytes: maxNativeBytes } : {}),
       });
+      budget?.reserve(bytes.byteLength);
+      try {
+        text = utf8Decoder.decode(bytes);
+      } finally {
+        budget?.release(bytes.byteLength);
+      }
+    } else {
+      const requestUrl = usingCustomFetch ? url : proxyWfsRequestUrl(url);
+      const response = await fetchImpl(requestUrl, { signal: req.signal, cache: "no-cache" });
+      ok = response.ok;
+      status = response.status;
+      statusText = response.statusText || "error";
+      const { bytes, reserved } = await readResponseBytesBounded(response, budget);
+      try {
+        text = utf8Decoder.decode(bytes);
+      } finally {
+        budget?.release(reserved);
+      }
     }
-    const response = await fetchImpl(url, { signal: req.signal, cache: "no-cache" });
-    if (byteBudget) {
-      assertResponseContentLengthWithinBudget(
-        response,
-        byteBudget.remainingBytes,
-        byteBudget.maxBytes,
-      );
-    }
-    const text = await response.text();
-    if (!response.ok && !/^\s*</.test(text)) {
-      throw new Error(`HTTP ${response.status} ${response.statusText || "error"}`);
+
+    if (!ok && !looksLikeGmlFeatureCollection(text)) {
+      throw new Error(`HTTP ${status} ${statusText}`);
     }
     if (/^\s*</.test(text)) {
       if (looksLikeGmlFeatureCollection(text)) {
@@ -698,19 +827,26 @@ function unwrapWebWmsUrl(url: string): string {
   return url;
 }
 
-async function verifyDecodableWmsImage(
-  data: ArrayBuffer,
+async function verifyDecodableImageBytes(
+  data: ArrayBuffer | Uint8Array,
   contentType: string | null,
+  errorCode: OfflinePackageErrorCode,
 ): Promise<void> {
   if (typeof createImageBitmap !== "function" || typeof Blob === "undefined") return;
   const mime = contentType?.split(";")[0]?.trim() || "image/png";
+  const view =
+    data instanceof Uint8Array
+      ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+      : new Uint8Array(data);
+  const copy = new Uint8Array(view.byteLength);
+  copy.set(view);
   let bitmap: ImageBitmap | null = null;
   try {
-    bitmap = await createImageBitmap(new Blob([data], { type: mime }));
+    bitmap = await createImageBitmap(new Blob([copy], { type: mime }));
   } catch (err) {
     const detail =
-      err instanceof Error && err.message ? err.message : "WMS response could not be decoded.";
-    throw new OfflinePackageError("invalidWmsTile", detail);
+      err instanceof Error && err.message ? err.message : "Image response could not be decoded.";
+    throw new OfflinePackageError(errorCode, detail);
   } finally {
     bitmap?.close();
   }
@@ -741,9 +877,10 @@ async function fetchSingleTileBytes(
     storage?: OfflineDataPackageStorageBackend;
     signal: AbortSignal | undefined;
     timeoutMs: number;
+    budget?: ByteBudget;
   },
-): Promise<{ data: ArrayBuffer; contentType?: string } | null> {
-  const { isWms, fetchImpl, requestProtocolTileImpl, storage, signal, timeoutMs } = options;
+): Promise<{ data: ArrayBuffer; contentType?: string; reserved: number } | null> {
+  const { isWms, fetchImpl, requestProtocolTileImpl, storage, signal, timeoutMs, budget } = options;
 
   // Repackaging an existing offline-package tile layer reads typed storage
   // directly so absent tiles remain distinct from confirmed-empty tiles.
@@ -773,13 +910,15 @@ async function fetchSingleTileBytes(
       );
     }
     if (stored.empty || stored.data.byteLength === 0) return null;
-    return { data: stored.data, contentType: stored.contentType };
+    budget?.reserve(stored.data.byteLength);
+    return { data: stored.data, contentType: stored.contentType, reserved: stored.data.byteLength };
   }
 
   const effectiveUrl = unwrapWebWmsUrl(expandedUrl);
   const validateWmsImage = isWms || expandedUrl.startsWith("geolibre-web-wms://");
 
   if (/^https?:\/\//i.test(effectiveUrl) || effectiveUrl.startsWith(WEB_WMS_PROXY_PREFIX)) {
+    const requestHeaders = tileRequestHeadersFor(effectiveUrl);
     const cacheModes: readonly RequestCache[] = validateWmsImage
       ? ["no-cache", "reload"]
       : ["no-cache"];
@@ -789,13 +928,28 @@ async function fetchSingleTileBytes(
         const response = await fetchImpl(effectiveUrl, {
           signal: req.signal,
           cache: cacheModes[attempt],
+          ...(requestHeaders ? { headers: requestHeaders } : {}),
         });
-        if (response.status === 204) return null;
+        if (response.status === 204) {
+          cancelResponseBodySafe(response);
+          return null;
+        }
         if (!response.ok) {
+          cancelResponseBodySafe(response);
           throw new Error(`HTTP ${response.status}`);
         }
-        const data = await response.arrayBuffer();
-        if (data.byteLength === 0) return null;
+        const { bytes, reserved } = await readResponseBytesBounded(response, budget);
+        const data = bytes.buffer.slice(
+          bytes.byteOffset,
+          bytes.byteOffset + bytes.byteLength,
+        ) as ArrayBuffer;
+        // HTTP 204 is confirmed empty; for non-WMS HTTP 200 empty tiles keep
+        // confirmed-empty semantics, while empty HTTP 200 WMS responses enter
+        // the invalid-image retry and failure path.
+        if (data.byteLength === 0 && !validateWmsImage) {
+          budget?.release(reserved);
+          return null;
+        }
         if (validateWmsImage) {
           let wmsError: OfflinePackageError | null = null;
           if (!looksLikeImageBytes(data)) {
@@ -806,7 +960,11 @@ async function fetchSingleTileBytes(
             );
           } else {
             try {
-              await verifyDecodableWmsImage(data, response.headers.get("content-type"));
+              await verifyDecodableImageBytes(
+                data,
+                response.headers.get("content-type"),
+                "invalidWmsTile",
+              );
             } catch (err) {
               wmsError =
                 err instanceof OfflinePackageError
@@ -815,6 +973,7 @@ async function fetchSingleTileBytes(
             }
           }
           if (wmsError) {
+            budget?.release(reserved);
             const canRetry = attempt === 0 && !isPermanentWmsException(data);
             if (canRetry) continue;
             throw wmsError;
@@ -823,6 +982,7 @@ async function fetchSingleTileBytes(
         return {
           data,
           contentType: response.headers.get("content-type") ?? undefined,
+          reserved,
         };
       } finally {
         req.cleanup();
@@ -840,8 +1000,12 @@ async function fetchSingleTileBytes(
       const buffer =
         result instanceof ArrayBuffer
           ? result
-          : result.buffer.slice(result.byteOffset, result.byteOffset + result.byteLength);
-      return { data: buffer as ArrayBuffer };
+          : (result.buffer.slice(
+              result.byteOffset,
+              result.byteOffset + result.byteLength,
+            ) as ArrayBuffer);
+      budget?.reserve(buffer.byteLength);
+      return { data: buffer, reserved: buffer.byteLength };
     }
     const { config } = await import("maplibre-gl");
     if (reqSignal.aborted) throw createAbortError();
@@ -876,19 +1040,22 @@ async function fetchSingleTileBytes(
       if (!rawResult) return null;
       if (typeof ImageBitmap !== "undefined" && rawResult instanceof ImageBitmap) {
         const data = await imageBitmapToPngBuffer(rawResult);
-        return { data, contentType: "image/png" };
+        budget?.reserve(data.byteLength);
+        return { data, contentType: "image/png", reserved: data.byteLength };
       }
       if (rawResult instanceof ArrayBuffer) {
         if (rawResult.byteLength === 0) return null;
-        return { data: rawResult };
+        budget?.reserve(rawResult.byteLength);
+        return { data: rawResult, reserved: rawResult.byteLength };
       }
       if (ArrayBuffer.isView(rawResult)) {
         if (rawResult.byteLength === 0) return null;
         const buffer = rawResult.buffer.slice(
           rawResult.byteOffset,
           rawResult.byteOffset + rawResult.byteLength,
-        );
-        return { data: buffer as ArrayBuffer };
+        ) as ArrayBuffer;
+        budget?.reserve(buffer.byteLength);
+        return { data: buffer, reserved: buffer.byteLength };
       }
       throw new OfflinePackageError(
         "invalidWmsTile",
@@ -1019,6 +1186,8 @@ export async function createOfflineDataPackage(
     failedTiles: 0,
   });
 
+  const budget = createByteBudget(maxBytes);
+
   for (const entry of targets) {
     checkAborted(signal);
     if (entry.kind !== "raster-tiles" && entry.kind !== "vector-tiles") continue;
@@ -1026,7 +1195,9 @@ export async function createOfflineDataPackage(
     let templates = entry.tileTemplates ?? [];
     let srcMin = entry.minzoom;
     let srcMax = entry.maxzoom;
-    let scheme = entry.scheme ?? "xyz";
+    // Keep explicit source scheme ahead of TileJSON, matching MapLibre and
+    // offline-tiles.ts: only fall back to TileJSON when source.scheme was omitted.
+    let scheme = entry.scheme;
     let vectorSourceLayers: string[] | undefined;
     let zoomBoundsValid = true;
 
@@ -1037,6 +1208,8 @@ export async function createOfflineDataPackage(
           effectiveFetch,
           signal,
           timeoutMs,
+          budget,
+          tileRequestHeadersFor(entry.tileJsonUrl),
         )) as {
           tiles?: string[];
           minzoom?: unknown;
@@ -1059,7 +1232,7 @@ export async function createOfflineDataPackage(
             zoomBoundsValid = false;
           }
         }
-        if (tilejson.scheme === "tms" || tilejson.scheme === "xyz") {
+        if (scheme === undefined && (tilejson.scheme === "tms" || tilejson.scheme === "xyz")) {
           scheme = asTileScheme(tilejson.scheme);
         }
         if (Array.isArray(tilejson.vector_layers)) {
@@ -1070,6 +1243,9 @@ export async function createOfflineDataPackage(
         }
       } catch (error) {
         if (signal?.aborted) throw createAbortError();
+        if (error instanceof OfflinePackageError && error.code === "exceedsByteCap") {
+          throw error;
+        }
         if (templates.length === 0) {
           failures.push({
             layerId: entry.layer.id,
@@ -1101,6 +1277,23 @@ export async function createOfflineDataPackage(
       continue;
     }
 
+    const resolvedScheme = scheme ?? "xyz";
+    let templateValid = true;
+    try {
+      expandOfflineTileUrl(templates[0], { z: 0, x: 0, y: 0 }, entry.subdomains, resolvedScheme);
+    } catch {
+      templateValid = false;
+    }
+    if (!templateValid) {
+      failures.push({
+        layerId: entry.layer.id,
+        layerName: entry.layer.name,
+        code: "invalidTileTemplate",
+        message: "Tile URL template mixes incompatible row placeholders.",
+      });
+      continue;
+    }
+
     const clampedRange = clampZoomRange(minZoom, maxZoom, srcMin, srcMax);
     if (!clampedRange) {
       failures.push({
@@ -1127,7 +1320,7 @@ export async function createOfflineDataPackage(
       entry,
       template: templates[0],
       subdomains: entry.subdomains,
-      scheme,
+      scheme: resolvedScheme,
       clampedRange,
       tiles,
       vectorSourceLayers,
@@ -1138,7 +1331,6 @@ export async function createOfflineDataPackage(
   const layerRecords: OfflinePackageLayerRecord[] = [];
   const truncatedLayers: OfflinePackageTruncatedLayerInfo[] = [];
   const storedTiles: OfflinePackageTileEntry[] = [];
-  let accumulatedPayloadBytes = 0;
   let completedLayers = 0;
   let completedTiles = 0;
   let totalFailedTiles = 0;
@@ -1146,14 +1338,7 @@ export async function createOfflineDataPackage(
   let maxPackagedTileZoom: number | undefined;
 
   const assertWithinByteBudget = (additionalBytes: number) => {
-    accumulatedPayloadBytes += additionalBytes;
-    if (maxBytes > 0 && accumulatedPayloadBytes > maxBytes) {
-      throw new OfflinePackageError(
-        "exceedsByteCap",
-        `Offline package exceeds the ${formatBytes(maxBytes)} size limit. Reduce the area, zoom range, or selected layers.`,
-        { max: formatBytes(maxBytes) },
-      );
-    }
+    budget.reserve(additionalBytes);
   };
 
   for (const entry of targets) {
@@ -1189,10 +1374,7 @@ export async function createOfflineDataPackage(
           if (!url) {
             throw new OfflinePackageError("missingRemoteGeoJsonUrl", "Missing remote GeoJSON URL.");
           }
-          const payload = await fetchJson(url, effectiveFetch, signal, timeoutMs, {
-            remainingBytes: Math.max(0, maxBytes - accumulatedPayloadBytes),
-            maxBytes,
-          });
+          const payload = await fetchJson(url, effectiveFetch, signal, timeoutMs, budget);
           collection = parseGeoJsonPayload(payload);
         } else {
           // feature-service
@@ -1206,6 +1388,7 @@ export async function createOfflineDataPackage(
               effectiveFetch,
               signal,
               timeoutMs,
+              budget,
             );
             collection = res.collection;
             layerTruncated = res.truncated;
@@ -1219,6 +1402,7 @@ export async function createOfflineDataPackage(
               effectiveFetch,
               signal,
               timeoutMs,
+              budget,
             );
             collection = res.collection;
             layerTruncated = res.truncated;
@@ -1230,10 +1414,7 @@ export async function createOfflineDataPackage(
               usingCustomFetch,
               signal,
               timeoutMs,
-              {
-                remainingBytes: Math.max(0, maxBytes - accumulatedPayloadBytes),
-                maxBytes,
-              },
+              budget,
             );
           } else if (loaded) {
             collection = loaded;
@@ -1328,16 +1509,24 @@ export async function createOfflineDataPackage(
               cache: "no-cache",
             });
             if (!response.ok) {
+              cancelResponseBodySafe(response);
               throw new Error(`HTTP ${response.status} ${response.statusText || "error"}`);
             }
-            assertResponseContentLengthWithinBudget(
-              response,
-              Math.max(0, maxBytes - accumulatedPayloadBytes),
-              maxBytes,
-            );
-            const mime = response.headers.get("content-type")?.split(";")[0]?.trim() || "image/png";
-            const bytes = new Uint8Array(await response.arrayBuffer());
-            dataUrl = `data:${mime};base64,${bytesToBase64(bytes)}`;
+            const { bytes, reserved } = await readResponseBytesBounded(response, budget);
+            try {
+              const contentType = response.headers.get("content-type");
+              const mime = contentType?.split(";")[0]?.trim() || "image/png";
+              if (!looksLikeImageBytes(bytes)) {
+                throw new OfflinePackageError(
+                  "invalidImageOverlay",
+                  "Remote image overlay response was not a valid image.",
+                );
+              }
+              await verifyDecodableImageBytes(bytes, contentType, "invalidImageOverlay");
+              dataUrl = `data:${mime};base64,${bytesToBase64(bytes)}`;
+            } finally {
+              budget.release(reserved);
+            }
           } finally {
             req.cleanup();
           }
@@ -1374,6 +1563,7 @@ export async function createOfflineDataPackage(
         failures.push({
           layerId: layer.id,
           layerName: layer.name,
+          ...(error instanceof OfflinePackageError ? { code: error.code } : {}),
           message: error instanceof Error ? error.message : String(error),
         });
       }
@@ -1416,18 +1606,13 @@ export async function createOfflineDataPackage(
             storage,
             signal,
             timeoutMs,
+            budget,
           });
-          if (signal?.aborted || budgetError) return;
+          if (signal?.aborted || budgetError) {
+            if (fetched) budget.release(fetched.reserved);
+            return;
+          }
           if (fetched) {
-            try {
-              assertWithinByteBudget(fetched.data.byteLength);
-            } catch (err) {
-              if (err instanceof OfflinePackageError) {
-                budgetError = err;
-                return;
-              }
-              throw err;
-            }
             layerSucceededTiles += 1;
             layerTileBytes += fetched.data.byteLength;
             layerStoredTiles.push({
@@ -1460,6 +1645,10 @@ export async function createOfflineDataPackage(
           }
         } catch (error) {
           if (signal?.aborted || budgetError) return;
+          if (error instanceof OfflinePackageError && error.code === "exceedsByteCap") {
+            budgetError = error;
+            return;
+          }
           layerFailedTiles += 1;
           totalFailedTiles += 1;
           if (!firstLayerTileError) {
@@ -1623,9 +1812,35 @@ export async function createOfflineDataPackage(
   };
 
   const keptGroups = preserveReferencedGroups(project.layerGroups, packagedLayers);
+  const hasPackagedProtocolTiles = packagedLayers.some(
+    (layer) => layer.type === "raster" || layer.type === "vector-tiles",
+  );
+  // Redact any URL credentials in overviewMap.basemapStyleUrl as well so
+  // saved packages never retain overview basemap tokens.
+  let overviewCredentialRedacted = 0;
+  let sanitizedOverviewMap = project.overviewMap;
+  if (
+    sanitizedOverviewMap &&
+    typeof sanitizedOverviewMap.basemapStyleUrl === "string" &&
+    sanitizedOverviewMap.basemapStyleUrl
+  ) {
+    const redactedOverviewUrl = redactUrlCredentials(sanitizedOverviewMap.basemapStyleUrl);
+    if (redactedOverviewUrl !== sanitizedOverviewMap.basemapStyleUrl) {
+      overviewCredentialRedacted = 1;
+      sanitizedOverviewMap = {
+        ...sanitizedOverviewMap,
+        basemapStyleUrl: redactedOverviewUrl,
+      };
+    }
+  }
   const assembledProject: GeoLibreProject = {
     ...project,
     name: trimmedName,
+    // Managed `geolibre-offline-pkg://` tiles require MapLibre's custom protocol
+    // handler; route packaged tile projects to MapLibre so reopening works even
+    // when created from a Mapbox workspace.
+    ...(hasPackagedProtocolTiles ? { primaryRenderer: "maplibre" as const } : {}),
+    ...(sanitizedOverviewMap !== undefined ? { overviewMap: sanitizedOverviewMap } : {}),
     mapView: fitMapViewToBbox(
       bbox,
       minPackagedTileZoom ?? Math.max(0, Math.round(project.mapView?.zoom ?? 10)),
@@ -1651,10 +1866,18 @@ export async function createOfflineDataPackage(
   });
   const redaction = redactProjectCredentials(assembledProject);
   const sanitizedProject = redaction.project;
-  const totalCredentialsRedacted = Math.max(redaction.redactedCount, sourceRedaction.redactedCount);
+  const totalCredentialsRedacted =
+    Math.max(redaction.redactedCount, sourceRedaction.redactedCount) + overviewCredentialRedacted;
   const projectJson = serializeProject(sanitizedProject);
   const projectBytes = utf8ByteLength(projectJson);
   const tileBytes = storedTiles.reduce((sum, tile) => sum + tile.bytes, 0);
+  if (maxBytes > 0 && projectBytes + tileBytes > maxBytes) {
+    throw new OfflinePackageError(
+      "exceedsByteCap",
+      `Offline package exceeds the ${formatBytes(maxBytes)} size limit. Reduce the area, zoom range, or selected layers.`,
+      { max: formatBytes(maxBytes) },
+    );
+  }
 
   const summary: OfflineDataPackageSummary = {
     id: packageId,

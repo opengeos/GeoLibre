@@ -40,6 +40,9 @@ export function OfflineMapIndicator({
     const map = new Map<string, MissingTileSourceMeta>();
     if (!coverage) return map;
     for (const layer of layers) {
+      // Exclude hidden layers from current-view missing-tile relevance while
+      // retaining their recorded entries so toggling visibility restores the warning.
+      if (layer.visible === false) continue;
       const isRaster =
         layer.type === "raster" ||
         layer.type === "xyz" ||
@@ -158,7 +161,9 @@ export function OfflineMapIndicator({
           <span className="truncate">
             {packageStatus === "outside"
               ? t("map.offlinePackageOutsideCoverage")
-              : t("map.offlinePackagePartialCoverage")}
+              : packageStatus === "zoom"
+                ? t("map.offlinePackageOutsideZoom")
+                : t("map.offlinePackagePartialCoverage")}
           </span>
           <span className="sr-only">{packageHint}</span>
           {mapControllerRef ? (

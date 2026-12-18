@@ -3273,6 +3273,7 @@
     "offlineUnavailableAreaHint": "Previously cached tiles remain visible. Missing areas will reload automatically when you reconnect.",
     "offlinePackageOutsideCoverage": "Outside offline package coverage",
     "offlinePackagePartialCoverage": "Data outside packaged area is unavailable",
+    "offlinePackageOutsideZoom": "Zoomed outside packaged tile levels",
     "offlinePackageOutsideHint": "Only data inside the packaged area of \"{{name}}\" is stored locally.",
     "offlinePackageZoomToArea": "Zoom to area",
     "offscreenArrows": {
@@ -14916,7 +14917,7 @@
       "liveStream": "Live streaming feeds cannot be packaged for offline use.",
       "threeDOrPointCloud": "3D Tiles, LiDAR, and point cloud layers are not supported yet.",
       "cloudRaster": "Cloud-optimized raster (COG) and Zarr layers are not supported yet.",
-      "archiveLayer": "PMTiles and MBTiles archives are managed via Offline basemap or local files.",
+      "archiveLayer": "PMTiles and MBTiles archives cannot be packaged. Keep the original file available locally instead.",
       "cloudVector": "Streamed FlatGeobuf and GeoParquet sources without loaded features are not supported yet.",
       "dynamicOverlay": "Dynamic DuckDB and deck.gl visualization layers cannot be packaged.",
       "videoOverlay": "Video overlays are not supported in offline packages.",
@@ -15003,6 +15004,9 @@
     "savedFailedLayers_other": "{{count}} requested layers failed to package",
     "activeFailedHeading_one": "{{count}} layer failed to package",
     "activeFailedHeading_other": "{{count}} layers failed to package",
+    "warningMaplibreRenderer": "Packaged tile layers open in the MapLibre renderer so cached tiles load offline.",
+    "savedLoadError": "Could not load saved packages: {{message}}",
+    "retry": "Retry",
     "errors": {
       "noLayersSelected": "Select at least one supported layer to package.",
       "noTileTemplate": "No tile URL template was available for this layer.",
@@ -15022,7 +15026,9 @@
       "tileMissingInSourcePackage": "Tile was missing from the source offline package.",
       "invalidWmsTile": "WMS response was not a valid image.",
       "invalidSourceZoomRange": "Layer declares invalid or inverted zoom bounds.",
-      "layerPackageFailed": "Layer could not be packaged."
+      "layerPackageFailed": "Layer could not be packaged.",
+      "invalidImageOverlay": "Remote image overlay response was not a valid image.",
+      "invalidTileTemplate": "Tile URL template mixes incompatible row placeholders."
     }
   }
 }

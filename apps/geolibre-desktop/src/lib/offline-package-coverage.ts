@@ -46,7 +46,7 @@ export interface OfflinePackageCoverageMetadata {
   failedLayers?: OfflinePackageFailedLayerInfo[];
 }
 
-export type OfflinePackageCoverageStatus = "inside" | "partial" | "outside";
+export type OfflinePackageCoverageStatus = "inside" | "partial" | "outside" | "zoom";
 
 export interface MissingPackageTile {
   layerId: string;
@@ -153,6 +153,23 @@ function pointInsideBbox(lng: number, lat: number, bbox: Bbox): boolean {
   return normLng >= w && normLng <= e && lat >= s && lat <= n;
 }
 
+function bboxContainsViewport(coverage: Bbox, viewport: Bbox): boolean {
+  const [cw, cs, ce, cn] = coverage;
+  const [vw, vs, ve, vn] = viewport;
+  if (vs < cs || vn > cn) return false;
+  if (ve - vw >= 360 || vw > ve) {
+    return ce - cw >= 360;
+  }
+  const shift = Math.floor((vw + 180) / 360) * 360;
+  const nw = vw - shift;
+  const ne = ve - shift;
+  return (
+    (nw >= cw && ne <= ce) ||
+    (nw - 360 >= cw && ne - 360 <= ce) ||
+    (nw + 360 >= cw && ne + 360 <= ce)
+  );
+}
+
 /**
  * Evaluate how the current map viewport relates to an active offline package's
  * stored coverage.
@@ -176,13 +193,7 @@ export function evaluateOfflinePackageCoverage(params: {
     if (!bboxesIntersect(viewportBbox, coverage.bbox)) {
       return "outside";
     }
-    const centerLng =
-      viewportCenter?.[0] ??
-      (viewportBbox[0] <= viewportBbox[2]
-        ? (viewportBbox[0] + viewportBbox[2]) / 2
-        : viewportBbox[0]);
-    const centerLat = viewportCenter?.[1] ?? (viewportBbox[1] + viewportBbox[3]) / 2;
-    if (!pointInsideBbox(centerLng, centerLat, coverage.bbox)) {
+    if (!bboxContainsViewport(coverage.bbox, viewportBbox)) {
       return "partial";
     }
   } else if (
@@ -198,7 +209,7 @@ export function evaluateOfflinePackageCoverage(params: {
     typeof coverage.minZoom === "number" &&
     Math.floor(viewportZoom) < coverage.minZoom
   ) {
-    return "partial";
+    return "zoom";
   }
 
   if (missingTileObserved) {
@@ -243,8 +254,9 @@ function emitMissingSnapshot(next: MissingTileSnapshot): void {
 
 /**
  * Record that a tile request for `packageId` was absent from local storage.
- * When `tile` coordinates are supplied, the indicator stays active while that
- * tile intersects the viewport and clears once it leaves view or loads.
+ * Tracked coordinates stay recorded (up to the bounded cap) until the tile
+ * loads or the active package changes; {@link hasMissingTileInViewport}
+ * filters them to tiles contributing to the current map view.
  */
 export function recordOfflinePackageMissingTile(
   packageId: string,
@@ -307,6 +319,9 @@ function isTileRelevantToView(
   fallbackMaxZoom?: number,
   sourceMetaByLayerId?: ReadonlyMap<string, MissingTileSourceMeta>,
 ): boolean {
+  if (sourceMetaByLayerId && !sourceMetaByLayerId.has(tile.layerId)) {
+    return false;
+  }
   if (!bboxesIntersect(viewportBbox, tileToBbox(tile.z, tile.x, tile.y))) {
     return false;
   }
@@ -339,39 +354,9 @@ function isTileRelevantToView(
 }
 
 /**
- * Remove tracked missing tiles that no longer contribute to the current view
- * (either outside `viewportBbox` or outside the layer's active covering zoom band).
- */
-export function pruneMissingTilesOutsideView(
-  packageId: string,
-  viewportBbox: Bbox | null,
-  viewportZoom?: number | null,
-  maxZoom?: number,
-  sourceMetaByLayerId?: ReadonlyMap<string, MissingTileSourceMeta>,
-): void {
-  if (missingSnapshot.packageId !== packageId || !viewportBbox) return;
-  let changed = false;
-  for (const [key, tile] of [...missingMap.entries()]) {
-    if (!isTileRelevantToView(tile, viewportBbox, viewportZoom, maxZoom, sourceMetaByLayerId)) {
-      missingMap.delete(key);
-      changed = true;
-    }
-  }
-  if (!changed) return;
-  const tiles = [...missingMap.values()];
-  const count = tiles.length + (missingSnapshot.unscoped ? 1 : 0);
-  emitMissingSnapshot({
-    packageId: count > 0 ? packageId : null,
-    count,
-    tiles,
-    unscoped: count > 0 ? missingSnapshot.unscoped : false,
-  });
-}
-
-/**
  * Whether any tracked missing tile for `packageId` currently contributes to
- * the active map view (checking geographic intersection, per-layer `maxZoom`
- * overzoom clamping, and `tileSize` covering-zoom offset).
+ * the active map view (checking visible tile sources, geographic intersection,
+ * per-layer `maxZoom` overzoom clamping, and `tileSize` covering-zoom offset).
  */
 export function hasMissingTileInViewport(
   snapshot: MissingTileSnapshot,

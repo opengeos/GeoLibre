@@ -8,7 +8,6 @@
  */
 
 import {
-  asTileScheme,
   isWmtsLayerConfig,
   materializeLayerGeoJson,
   remoteGeoJsonUrl,
@@ -268,6 +267,10 @@ function readOptionalStringArray(value: unknown): string[] | undefined {
   return strings.length > 0 ? strings : undefined;
 }
 
+function parseExplicitTileScheme(value: unknown): TileScheme | undefined {
+  return value === "xyz" || value === "tms" ? value : undefined;
+}
+
 /**
  * Classify a project layer as supported (with its packaging strategy) or
  * unsupported (with a concrete reason code for UI reporting).
@@ -413,7 +416,7 @@ export function classifyLayerForOfflinePackage(layer: GeoLibreLayer): Classified
         minzoom: zoomBounds.minzoom,
         maxzoom: zoomBounds.maxzoom,
         subdomains: readOptionalStringArray(source.subdomains),
-        scheme: asTileScheme(typeof source.scheme === "string" ? source.scheme : undefined),
+        scheme: parseExplicitTileScheme(source.scheme),
       };
     }
     case "vector-tiles": {
@@ -440,7 +443,7 @@ export function classifyLayerForOfflinePackage(layer: GeoLibreLayer): Classified
         minzoom: zoomBounds.minzoom,
         maxzoom: zoomBounds.maxzoom,
         subdomains: readOptionalStringArray(source.subdomains),
-        scheme: asTileScheme(typeof source.scheme === "string" ? source.scheme : undefined),
+        scheme: parseExplicitTileScheme(source.scheme),
       };
     }
     case "image": {
@@ -791,7 +794,9 @@ export function estimateOfflinePackagePlan(params: {
       const estimatedBytes = tileCount * bytesPerTile;
       totalTileCount += tileCount;
       const isProvisionalTileJson =
-        kind === "vector-tiles" && Boolean(entry.tileJsonUrl) && entry.maxzoom === undefined;
+        kind === "vector-tiles" &&
+        Boolean(entry.tileJsonUrl) &&
+        (entry.minzoom === undefined || entry.maxzoom === undefined);
       if (isProvisionalTileJson) {
         hasProvisionalTileJsonLayer = true;
       } else {

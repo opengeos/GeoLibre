@@ -191,20 +191,37 @@ describe("OfflineDataPackagePanel and OfflineMapIndicator components", () => {
   it("shows coverage indicator when panning outside an active offline package and zooms back on click", async () => {
     const project = {
       ...createEmptyProject("Offline Field Map"),
+      layers: [
+        {
+          id: "tiles",
+          name: "Packaged Tiles",
+          type: "vector-tiles" as const,
+          source: {
+            type: "vector",
+            tiles: ["geolibre-offline-pkg://tile/odpkg-demo/tiles/{z}/{x}/{y}"],
+            minzoom: 0,
+            maxzoom: 14,
+          },
+          visible: true,
+          opacity: 1,
+          style: { ...DEFAULT_LAYER_STYLE },
+          metadata: {},
+        },
+      ],
       metadata: {
         offlinePackage: {
           packageId: "odpkg-demo",
           name: "Offline Field Map",
           bbox: [-122.5, 37.7, -122.3, 37.9],
           createdAt: "2026-12-18T00:00:00.000Z",
-          layerIds: ["buildings"],
+          layerIds: ["tiles"],
         },
       },
     };
     useAppStore.getState().loadProject(project, null, { rememberRecent: false });
 
     const fake = makeFakeEngine({
-      bounds: [-122.55, 37.65, -122.25, 37.95],
+      bounds: [-122.45, 37.75, -122.35, 37.85],
       center: [-122.4, 37.8],
       zoom: 12,
     });
@@ -216,8 +233,17 @@ describe("OfflineDataPackagePanel and OfflineMapIndicator components", () => {
       }),
     );
 
-    // Inside coverage: no indicator pill shown.
+    // Fully inside coverage: no indicator pill shown.
     assert.equal(screen.queryByTestId("offline-package-coverage-indicator") === null, true);
+
+    // Oversized overlapping viewport (center inside, bounds extend beyond coverage) shows partial pill.
+    fake.moveTo({
+      bounds: [-122.6, 37.6, -122.2, 38.0],
+      center: [-122.4, 37.8],
+      zoom: 12,
+    });
+    const oversizedPill = await screen.findByTestId("offline-package-coverage-indicator");
+    assert.ok(oversizedPill.textContent?.includes("Data outside packaged area is unavailable"));
 
     // Pan completely outside the packaged bbox.
     fake.moveTo({
@@ -244,8 +270,8 @@ describe("OfflineDataPackagePanel and OfflineMapIndicator components", () => {
     );
 
     // Missing tile inside the viewport at the active zoom triggers partial coverage pill
-    // and stays visible across identical in-bounds idle events; zooming into healthy
-    // children or loading the tile clears it.
+    // and stays visible across identical in-bounds idle events; hiding the layer hides
+    // the pill, showing it restores the pill, and zooming/loading clears it.
     const sfTile = { layerId: "tiles", z: 12, x: 655, y: 1582 };
     recordOfflinePackageMissingTile("odpkg-demo", sfTile);
     const partialPill = await screen.findByTestId("offline-package-coverage-indicator");
@@ -256,6 +282,14 @@ describe("OfflineDataPackagePanel and OfflineMapIndicator components", () => {
       zoom: 12,
     });
     assert.equal(screen.queryByTestId("offline-package-coverage-indicator") !== null, true);
+
+    // Hiding the layer excludes its missing tile while retaining evidence for when it is shown again.
+    useAppStore.getState().updateLayer("tiles", { visible: false });
+    await waitFor(() =>
+      assert.equal(screen.queryByTestId("offline-package-coverage-indicator") === null, true),
+    );
+    useAppStore.getState().updateLayer("tiles", { visible: true });
+    await screen.findByTestId("offline-package-coverage-indicator");
 
     // Zooming to z13 where no z13 tile is missing clears the stale z12 warning.
     fake.moveTo({
@@ -529,5 +563,66 @@ describe("OfflineDataPackagePanel and OfflineMapIndicator components", () => {
     } finally {
       unregisterDeleteDuringPrompt();
     }
+  });
+
+  it("shows Saved-list storage read errors with retry and warns when packaging tile layers in Mapbox", async () => {
+    const baseStorage = createMemoryOfflineDataPackageStorage();
+    let failListing = true;
+    setOfflineDataPackageStorageBackend({
+      ...baseStorage,
+      listSummaries: async () => {
+        if (failListing) throw new Error("IndexedDB blocked");
+        return baseStorage.listSummaries();
+      },
+    });
+
+    useAppStore.getState().loadProject(
+      {
+        ...createEmptyProject("Mapbox Tiles"),
+        primaryRenderer: "mapbox",
+        layers: [
+          {
+            id: "xyz",
+            name: "Imagery",
+            type: "xyz",
+            source: { type: "raster", tiles: ["https://tiles.example.com/{z}/{x}/{y}.png"] },
+            visible: true,
+            opacity: 1,
+            style: { ...DEFAULT_LAYER_STYLE },
+            metadata: {},
+          },
+        ],
+      },
+      null,
+      { rememberRecent: false },
+    );
+
+    const fake = makeFakeEngine({
+      bounds: [-122.5, 37.7, -122.3, 37.9],
+      center: [-122.4, 37.8],
+      zoom: 12,
+    });
+
+    render(
+      createElement(OfflineDataPackagePanel, {
+        open: true,
+        onClose: () => {},
+        mapControllerRef: { current: fake.engine },
+        mapReadyGeneration: 1,
+      }),
+    );
+
+    // Mapbox workspace warns that packaged tile layers will open in MapLibre.
+    assert.ok(screen.getByTestId("offline-package-maplibre-renderer-notice"));
+
+    // Saved tab shows storage error with Retry instead of a false empty state.
+    fireEvent.click(screen.getByRole("button", { name: /Saved/ }));
+    const errBox = await screen.findByTestId("offline-data-package-saved-error");
+    assert.ok(errBox.textContent?.includes("IndexedDB blocked"));
+    failListing = false;
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() =>
+      assert.ok(screen.getByText("No offline data packages saved on this device yet.")),
+    );
   });
 });
