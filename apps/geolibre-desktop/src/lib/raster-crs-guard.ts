@@ -1,4 +1,4 @@
-import { useAppStore, type CrsTransformMetadataRecord } from "@geolibre/core";
+import { resolveReadableUrl, useAppStore, type CrsTransformMetadataRecord } from "@geolibre/core";
 import { confirmCrsTransformPlacement } from "../hooks/useCrsTransformWarning";
 import { readRasterInfo } from "./raster-info";
 
@@ -26,9 +26,10 @@ export async function confirmRasterCrsBeforePlace(
   let objectUrl: string | null = null;
   try {
     const url =
-      typeof source === "string" ? source : ((objectUrl = URL.createObjectURL(source)), objectUrl);
-    // Only pre-inspect http(s)/blob URLs; s3:// URLs need presigning inside addRasterToMap.
-    if (/^(?:https?:|blob:)/i.test(url)) {
+      typeof source === "string"
+        ? await resolveReadableUrl(source)
+        : ((objectUrl = URL.createObjectURL(source)), objectUrl);
+    if (/^(?:https?:|blob:|asset:)/i.test(url)) {
       const info = await readRasterInfo(url);
       if (info.epsg !== null) {
         sourceCrs = `EPSG:${info.epsg}`;

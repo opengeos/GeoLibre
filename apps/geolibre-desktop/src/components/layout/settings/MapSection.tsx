@@ -566,7 +566,7 @@ export function MapSection({ mapControllerRef, liveProjection }: MapSectionProps
             const value = event.target.value;
             if (value === "custom") {
               setCustomThreshold(true);
-              const parsed = Number(thresholdText);
+              const parsed = thresholdText.trim() === "" ? Number.NaN : Number(thresholdText);
               if (Number.isFinite(parsed) && parsed >= 0) {
                 updateMapPreferences({ crsTransformAccuracyThresholdMeters: parsed });
               }

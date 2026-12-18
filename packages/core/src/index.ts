@@ -348,6 +348,7 @@ export {
   withGeoKeysDatumShift,
   withWktDatumShift,
   type DatumShiftInfo,
+  type DatumShiftMethod,
 } from "./datum-shift";
 export * from "./crs-transform";
 

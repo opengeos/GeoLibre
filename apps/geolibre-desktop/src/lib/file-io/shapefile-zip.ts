@@ -1,6 +1,10 @@
 /** Zipped shapefile reading: shpjs for ordinary files, DuckDB for the rest. */
 
-import { withWktDatumShift, type CrsTransformMetadataRecord } from "@geolibre/core";
+import {
+  deleteVectorDataset,
+  withWktDatumShift,
+  type CrsTransformMetadataRecord,
+} from "@geolibre/core";
 import type { FeatureCollection } from "geojson";
 import { combine, parseDbf, parseShp } from "shpjs";
 import {
@@ -143,6 +147,7 @@ function parseShapefileComponents({ file, sidecar }: UnzippedShapefile): Feature
 /** Result of loading a zipped shapefile, including any recorded CRS transform details. */
 export interface LoadedShapefileZip {
   data: FeatureCollection;
+  datasetId?: string;
   crsTransform?: CrsTransformMetadataRecord;
 }
 
@@ -170,6 +175,7 @@ export async function loadShapefileZipWithMetadata(
     const loaded = await loadDuckDbVectorWithDataset(unzipped.file, duckDbOptions);
     return {
       data: loaded.geojson,
+      ...(loaded.datasetId ? { datasetId: loaded.datasetId } : {}),
       ...((crsTransform ?? loaded.crsTransform)
         ? { crsTransform: crsTransform ?? loaded.crsTransform }
         : {}),
@@ -184,6 +190,7 @@ export async function loadShapefileZipWithMetadata(
     const loaded = await loadDuckDbVectorWithDataset(unzipped.file, duckDbOptions);
     return {
       data: loaded.geojson,
+      ...(loaded.datasetId ? { datasetId: loaded.datasetId } : {}),
       ...((crsTransform ?? loaded.crsTransform)
         ? { crsTransform: crsTransform ?? loaded.crsTransform }
         : {}),
@@ -202,6 +209,7 @@ export async function loadShapefileZipWithMetadata(
     const loaded = await loadDuckDbVectorWithDataset(unzipped.file, duckDbOptions);
     return {
       data: loaded.geojson,
+      ...(loaded.datasetId ? { datasetId: loaded.datasetId } : {}),
       ...((crsTransform ?? loaded.crsTransform)
         ? { crsTransform: crsTransform ?? loaded.crsTransform }
         : {}),
@@ -214,5 +222,6 @@ export async function loadShapefileZip(
   options?: DuckDbVectorLoadOptions,
 ): Promise<FeatureCollection> {
   const loaded = await loadShapefileZipWithMetadata(data, options);
+  if (loaded.datasetId) deleteVectorDataset(loaded.datasetId);
   return loaded.data;
 }

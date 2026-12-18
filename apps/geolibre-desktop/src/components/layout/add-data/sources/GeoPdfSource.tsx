@@ -148,8 +148,9 @@ export function GeoPdfSource() {
       if (openedRef.current !== opened) void opened.destroy();
     }
     const name = source.layerName.trim() || t("addData.geopdf.defaultName");
-    const crsCheck = rendered.crsLabel
-      ? await confirmCrsTransformPlacement(rendered.crsLabel, { layerName: name })
+    const crsInput = rendered.crsDefinition || rendered.crsLabel;
+    const crsCheck = crsInput
+      ? await confirmCrsTransformPlacement(crsInput, { layerName: name })
       : null;
     if (crsCheck && !crsCheck.proceed) return;
     const layer = createBaseLayer(

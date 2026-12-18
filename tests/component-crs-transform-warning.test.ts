@@ -154,6 +154,22 @@ describe("CrsTransformWarningDialog and confirmCrsTransformPlacement", () => {
     assert.equal(secondOutcome.proceed, true);
     assert.equal(secondOutcome.record?.missingGrid, "BETA2007");
   });
+
+  it("does not claim user approval in headless fallback when no dialog is mounted", async () => {
+    const outcome = await confirmCrsTransformPlacement("EPSG:27700", {
+      layerName: "headless.shp",
+    });
+    assert.equal(outcome.proceed, true);
+    assert.ok(outcome.record);
+    assert.equal(outcome.record.decision, "automatic");
+    assert.equal(outcome.record.userApprovedApproximation, false);
+
+    const unavailable = await confirmCrsTransformPlacement("EPSG:999999", {
+      layerName: "headless-unknown.shp",
+    });
+    assert.equal(unavailable.proceed, false);
+    assert.equal(unavailable.record, null);
+  });
 });
 
 describe("LayerMetadataDialog CRS transformation section", () => {
@@ -253,7 +269,9 @@ describe("MapSection CRS transform accuracy threshold setting", () => {
     fireEvent.change(select, { target: { value: "off" } });
     assert.equal(latestThreshold, null);
 
+    // Switching from Off to Custom with blank text must not overwrite threshold with 0 (exact-only).
     fireEvent.change(select, { target: { value: "custom" } });
+    assert.equal(latestThreshold, null);
     const customInput = screen.getByLabelText("Custom accuracy threshold (metres)");
     fireEvent.change(customInput, { target: { value: "3.5" } });
     assert.equal(latestThreshold, 3.5);
@@ -318,19 +336,42 @@ describe("CRS transform formatting and raster guard helpers", () => {
     );
 
     assert.equal(
-      formatCrsTransformDecision({ status: "exact", decision: "automatic" }, t),
+      formatCrsTransformDecision({ status: "exact", decision: "automatic", thresholdMeters: 1 }, t),
       "Placed automatically (exact)",
     );
     assert.equal(
-      formatCrsTransformDecision({ status: "approximate", decision: "automatic" }, t),
+      formatCrsTransformDecision(
+        { status: "approximate", decision: "automatic", thresholdMeters: 5, accuracyMeters: 2 },
+        t,
+      ),
       "Placed automatically (within threshold)",
     );
     assert.equal(
-      formatCrsTransformDecision({ status: "approximate", decision: "continued-approximate" }, t),
+      formatCrsTransformDecision(
+        { status: "approximate", decision: "automatic", thresholdMeters: null, accuracyMeters: 2 },
+        t,
+      ),
+      "Placed automatically (approximate warnings off)",
+    );
+    assert.equal(
+      formatCrsTransformDecision(
+        { status: "approximate", decision: "automatic", thresholdMeters: 1, accuracyMeters: 2 },
+        t,
+      ),
+      "Placed automatically (without prompt)",
+    );
+    assert.equal(
+      formatCrsTransformDecision(
+        { status: "approximate", decision: "continued-approximate", thresholdMeters: 1 },
+        t,
+      ),
       "Continued with approximation",
     );
     assert.equal(
-      formatCrsTransformDecision({ status: "unavailable", decision: "continued-unavailable" }, t),
+      formatCrsTransformDecision(
+        { status: "unavailable", decision: "continued-unavailable", thresholdMeters: 1 },
+        t,
+      ),
       "Continued despite unavailable transform",
     );
 
@@ -350,21 +391,23 @@ describe("CRS transform formatting and raster guard helpers", () => {
       "invalid-crs-definition",
     ] as const;
     for (const reasonCode of reasonCodes) {
-      const text = formatCrsTransformLimitation(
-        {
-          reasonCode,
-          accuracyMeters: 2,
-          missingGrid: "OSTN15",
-          operationName: "Helmert",
-          limitation: null,
-        },
-        t,
-        "en",
-      );
-      if (reasonCode === "same-crs" || reasonCode === "exact-wgs84-projection") {
-        assert.equal(text, null);
-      } else {
-        assert.ok(typeof text === "string" && text.length > 0, reasonCode);
+      for (const accuracyMeters of [2, null]) {
+        const text = formatCrsTransformLimitation(
+          {
+            reasonCode,
+            accuracyMeters,
+            missingGrid: "OSTN15",
+            operationName: "Helmert",
+            limitation: null,
+          },
+          t,
+          "en",
+        );
+        if (reasonCode === "same-crs" || reasonCode === "exact-wgs84-projection") {
+          assert.equal(text, null);
+        } else {
+          assert.ok(typeof text === "string" && text.length > 0, `${reasonCode}/${accuracyMeters}`);
+        }
       }
     }
   });

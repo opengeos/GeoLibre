@@ -95,6 +95,12 @@ export interface CrsTransformMetadataRecord {
   recordedAt: string;
 }
 
+/** Result of evaluating an ordered PROJ `+nadgrids=` grid list. */
+export type NadgridsEvaluation =
+  | { kind: "null-shift" }
+  | { kind: "ballpark-fallback"; missingGrid: string }
+  | { kind: "unavailable"; missingGrid: string };
+
 /** Inputs to the pure {@link analyzeProj4Transform} classifier. */
 export interface AnalyzeProj4TransformInput {
   /** Canonical or display source CRS identifier. */
@@ -124,6 +130,12 @@ export interface AnalyzeProj4TransformInput {
   thresholdMeters?: number | null;
 }
 
+interface KnownNullShiftOperation {
+  operationName: string;
+  operationCode: string;
+  accuracyMeters: number;
+}
+
 const VALID_STATUSES: ReadonlySet<string> = new Set(["exact", "approximate", "unavailable"]);
 const VALID_DECISIONS: ReadonlySet<string> = new Set([
   "automatic",
@@ -145,6 +157,40 @@ const VALID_REASON_CODES: ReadonlySet<string> = new Set([
   "invalid-crs-definition",
   "planetary-body-mismatch",
 ]);
+
+const ETRS89_NULL_SHIFT: KnownNullShiftOperation = {
+  operationName: "ETRS89 to WGS 84 (1) (null datum shift)",
+  operationCode: "EPSG:1149",
+  accuracyMeters: 1,
+};
+
+const RGF93_NULL_SHIFT: KnownNullShiftOperation = {
+  operationName: "RGF93 to WGS 84 (1) (null datum shift)",
+  operationCode: "EPSG:1671",
+  accuracyMeters: 1,
+};
+
+const GDA2020_NULL_SHIFT: KnownNullShiftOperation = {
+  operationName: "GDA2020 to WGS 84 (2) (null datum shift)",
+  operationCode: "EPSG:8450",
+  accuracyMeters: 3,
+};
+
+const NAD83_NULL_SHIFT: KnownNullShiftOperation = {
+  operationName: "NAD83 to WGS 84 (1) (null datum shift)",
+  operationCode: "EPSG:1188",
+  accuracyMeters: 4,
+};
+
+/** Known EPSG shifts emitted directly by `geotiff-geokeys-to-proj4` tables. */
+const TABLE_SHIFT_ED50: DatumShiftInfo = {
+  datum: "ED50",
+  method: "helmert-3",
+  operationName: "ED50 to WGS 84 (1) (3-parameter geocentric translation)",
+  operationCode: "EPSG:1133",
+  accuracyMeters: 10,
+  towgs84: "-87,-98,-121",
+};
 
 /**
  * Normalize a persisted or user-entered CRS transform accuracy threshold.
@@ -196,6 +242,46 @@ export function shouldWarnForCrsTransform(
   return accuracyMeters > thresholdMeters;
 }
 
+/**
+ * Evaluate an ordered PROJ `+nadgrids=` grid list against the browser runtime
+ * (where external shift grid files are not bundled).
+ *
+ * - A leading `null` / `@null` (e.g. Web Mercator `+nadgrids=@null` or
+ *   `@null,missing.gsb`) succeeds immediately as a null shift.
+ * - One or more optional `@<grid>` entries followed by `null` / `@null` skip
+ *   the missing grid and fall back to a ballpark null shift.
+ * - Any required grid (no `@` prefix) before a `null` fallback, or optional
+ *   `@<grid>` entries with no `null` fallback at all, cannot execute in Proj4
+ *   (which either throws or yields `[NaN, NaN]`) and are classified unavailable.
+ */
+export function evaluateNadgridsList(nadgridsRaw: string): NadgridsEvaluation | null {
+  const entries = nadgridsRaw
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+  if (entries.length === 0) return null;
+
+  let firstSkippedOptional: string | null = null;
+  for (const entry of entries) {
+    if (entry === "null" || entry === "@null") {
+      return firstSkippedOptional
+        ? { kind: "ballpark-fallback", missingGrid: firstSkippedOptional }
+        : { kind: "null-shift" };
+    }
+    if (entry.startsWith("@")) {
+      const name = entry.slice(1).trim();
+      if (name && !firstSkippedOptional) firstSkippedOptional = name;
+      continue;
+    }
+    return { kind: "unavailable", missingGrid: entry };
+  }
+
+  return {
+    kind: "unavailable",
+    missingGrid: firstSkippedOptional ?? entries[0],
+  };
+}
+
 function isWgs84Canonical(crs: string): boolean {
   const compact = crs.replace(/\s+/g, "").toUpperCase();
   return (
@@ -219,12 +305,57 @@ function parseNumericParam(definition: string, name: string): number | null {
   return Number.isFinite(num) ? num : null;
 }
 
-function parseTowgs84Values(raw: string): number[] | null {
-  const parts = raw
-    .split(",")
-    .map((part) => Number(part.trim()))
-    .filter((value) => Number.isFinite(value));
-  return parts.length >= 3 ? parts : null;
+type ParsedTowgs84 = { ok: true; values: number[] } | { ok: false };
+
+function parseTowgs84Values(raw: string): ParsedTowgs84 {
+  const rawParts = raw.split(",");
+  if (rawParts.length < 3 || rawParts.length > 7) return { ok: false };
+  const values: number[] = [];
+  for (const part of rawParts) {
+    const trimmed = part.trim();
+    if (!trimmed) return { ok: false };
+    const num = Number(trimmed);
+    if (!Number.isFinite(num)) return { ok: false };
+    values.push(num);
+  }
+  return { ok: true, values };
+}
+
+function normalizeTo7Params(values: number[]): number[] {
+  const out = [0, 0, 0, 0, 0, 0, 0];
+  for (let i = 0; i < Math.min(values.length, 7); i += 1) {
+    out[i] = values[i];
+  }
+  return out;
+}
+
+function towgs84ParamsMatch(actual: number[], expectedStr: string): boolean {
+  const parsedExpected = parseTowgs84Values(expectedStr);
+  if (!parsedExpected.ok) return false;
+  const a = normalizeTo7Params(actual);
+  const b = normalizeTo7Params(parsedExpected.values);
+  return a.every((v, i) => Math.abs(v - b[i]) < 1e-4);
+}
+
+function hasNonGreenwichPrimeMeridian(definition: string, wkt?: string | null): boolean {
+  if (definition) {
+    const pm = parseParamValue(definition, "pm");
+    if (pm !== null) {
+      const lower = pm.toLowerCase();
+      if (lower !== "greenwich") {
+        const numeric = Number(pm);
+        if (!Number.isFinite(numeric) || Math.abs(numeric) > 1e-12) return true;
+      }
+    }
+  }
+  if (wkt) {
+    const match = /\bPRIMEM\s*[[(]\s*"([^"]*)"\s*,\s*([^,\])]+)/i.exec(wkt);
+    if (match) {
+      const value = Number(match[2].trim());
+      if (Number.isFinite(value) && Math.abs(value) > 1e-12) return true;
+    }
+  }
+  return false;
 }
 
 function isWgs84Ellipsoid(definition: string): boolean {
@@ -251,79 +382,166 @@ function isWgs84Ellipsoid(definition: string): boolean {
   return false;
 }
 
-function isGrs80EllipsoidOrGeocentric(definition: string): boolean {
-  const datum = parseParamValue(definition, "datum")?.toLowerCase();
-  if (datum === "nad83" || datum === "etrs89" || datum === "gda94" || datum === "gda2020") {
-    return true;
+function knownGeocentricNullShift(
+  epsgCode: number | null | undefined,
+  definition: string,
+  wkt?: string | null,
+): KnownNullShiftOperation | null {
+  if (epsgCode != null) {
+    if (
+      epsgCode === 4258 ||
+      epsgCode === 3035 ||
+      (epsgCode >= 25828 && epsgCode <= 25838) ||
+      (epsgCode >= 3038 && epsgCode <= 3051)
+    ) {
+      return ETRS89_NULL_SHIFT;
+    }
+    if (epsgCode === 4171 || epsgCode === 2154 || (epsgCode >= 3942 && epsgCode <= 3950)) {
+      return RGF93_NULL_SHIFT;
+    }
+    if (epsgCode === 7844 || epsgCode === 7845 || (epsgCode >= 7846 && epsgCode <= 7859)) {
+      return GDA2020_NULL_SHIFT;
+    }
+    if (
+      epsgCode === 4269 ||
+      epsgCode === 5070 ||
+      (epsgCode >= 26901 && epsgCode <= 26923) ||
+      (epsgCode >= 2225 && epsgCode <= 2284) ||
+      (epsgCode >= 32100 && epsgCode <= 32161)
+    ) {
+      return NAD83_NULL_SHIFT;
+    }
   }
-  const ellps = parseParamValue(definition, "ellps")?.toLowerCase();
-  if (ellps === "grs80") return true;
-  const a = parseNumericParam(definition, "a");
-  const b = parseNumericParam(definition, "b");
-  const rf = parseNumericParam(definition, "rf");
-  if (a !== null && Math.abs(a - 6378137) < 0.01) {
-    if (b !== null && Math.abs(b - 6356752.31414) < 0.01) return true;
-    if (rf !== null && Math.abs(rf - 298.257222101) < 0.0005) return true;
+
+  if (definition) {
+    const datum = parseParamValue(definition, "datum")?.toLowerCase();
+    if (datum === "etrs89") return ETRS89_NULL_SHIFT;
+    if (datum === "nad83") return NAD83_NULL_SHIFT;
+    if (datum === "gda2020") return GDA2020_NULL_SHIFT;
   }
-  return false;
+
+  if (wkt) {
+    const datumName = /\bDATUM\s*[[(]\s*"([^"]*)"/i.exec(wkt)?.[1] ?? "";
+    if (/etrs[_ ]?1?9?89|european[_ ]terrestrial[_ ]reference[_ ]system[_ ]1989/i.test(datumName)) {
+      return ETRS89_NULL_SHIFT;
+    }
+    if (/rgf[_ ]?1?9?93|r[eé]seau[_ ]g[eé]od[eé]sique[_ ]fran[cç]ais[_ ]1993/i.test(datumName)) {
+      return RGF93_NULL_SHIFT;
+    }
+    if (/gda[_ ]?2020|geocentric[_ ]datum[_ ]of[_ ]australia[_ ]2020/i.test(datumName)) {
+      return GDA2020_NULL_SHIFT;
+    }
+    if (/nad[_ ]?83|north[_ ]american(?:[_ ]datum)?[_ ]1983/i.test(datumName)) {
+      return NAD83_NULL_SHIFT;
+    }
+  }
+
+  return null;
 }
 
 function isWgs84Wkt(wkt: string): boolean {
-  const datum = /\bDATUM\s*\[\s*"([^"]*)"/i.exec(wkt)?.[1] ?? "";
+  const datum = /\bDATUM\s*[[(]\s*"([^"]*)"/i.exec(wkt)?.[1] ?? "";
   return /wgs[_ ]?1?9?84/i.test(datum);
 }
 
-function isGeocentricGrs80Wkt(wkt: string): boolean {
-  const datum = /\bDATUM\s*\[\s*"([^"]*)"/i.exec(wkt)?.[1] ?? "";
-  if (
-    /nad[_ ]?83|north_american_datum_1983|etrs[_ ]?1?9?89|european_terrestrial_reference_system_1989|rgf[_ ]?93|gda[_ ]?94|gda[_ ]?2020|sirgas|jgd[_ ]?20\d\d|nzgd[_ ]?2000|cgcs[_ ]?2000|itrf|magna/i.test(
-      datum,
-    )
-  ) {
-    return true;
-  }
-  const spheroid = /\bSPHEROID\s*\[\s*"([^"]*)"/i.exec(wkt)?.[1] ?? "";
-  return /grs[_ ]?1?9?80/i.test(spheroid);
+function isGeographicWkt(wkt: string): boolean {
+  return /^(?:GEOGCS|GEOGCRS|GEODCRS)\s*[[(]/i.test(wkt.trim());
 }
 
-function extractWktTowgs84(wkt: string): number[] | null {
-  const match = /\bTOWGS84\s*\[\s*([^\]]+)\]/i.exec(wkt);
-  return match ? parseTowgs84Values(match[1]) : null;
+function extractRawWktTowgs84(wkt: string): string | null {
+  const match = /\bTOWGS84\s*[[(]\s*([^\])]+)[\])]/i.exec(wkt);
+  return match ? match[1] : null;
 }
 
-function classifyTowgs84Params(
+function classifyExplicitTowgs84(
   values: number[],
   wgs84Ellipsoid: boolean,
-  grs80Ellipsoid: boolean,
+  knownNullShift: KnownNullShiftOperation | null,
+  knownEpsgShift: DatumShiftInfo | null,
+  epsgCode: number | null | undefined,
+  nonGreenwichPm: boolean,
+  isGeographic: boolean,
 ): {
   status: CrsTransformStatus;
   reasonCode: CrsTransformReasonCode;
-  operationName: string;
+  operationName: string | null;
+  operationCode?: string;
   accuracyMeters: number | null;
+  missingGrid?: string;
   isBallpark: boolean;
   limitation: string | null;
 } {
+  // If the effective parameters match a bundled/known EPSG shift, report its provenance.
+  if (knownEpsgShift && towgs84ParamsMatch(values, knownEpsgShift.towgs84)) {
+    const reasonCode: CrsTransformReasonCode = knownEpsgShift.preferredGrid
+      ? "grid-unavailable-helmert-fallback"
+      : knownEpsgShift.method === "helmert-3"
+        ? "helmert-3param"
+        : "helmert-7param";
+    const limitation = formatShiftLimitation(knownEpsgShift);
+    return {
+      status: "approximate",
+      reasonCode,
+      operationName: knownEpsgShift.operationName,
+      ...(knownEpsgShift.operationCode ? { operationCode: knownEpsgShift.operationCode } : {}),
+      accuracyMeters: knownEpsgShift.accuracyMeters,
+      ...(knownEpsgShift.preferredGrid ? { missingGrid: knownEpsgShift.preferredGrid } : {}),
+      isBallpark: false,
+      limitation,
+    };
+  }
+
+  // Known ED50 shift emitted directly by geotiff-geokeys-to-proj4.
+  if (
+    epsgCode != null &&
+    (epsgCode === 4230 || (epsgCode >= 23028 && epsgCode <= 23038)) &&
+    towgs84ParamsMatch(values, TABLE_SHIFT_ED50.towgs84)
+  ) {
+    return {
+      status: "approximate",
+      reasonCode: "helmert-3param",
+      operationName: TABLE_SHIFT_ED50.operationName,
+      operationCode: TABLE_SHIFT_ED50.operationCode,
+      accuracyMeters: TABLE_SHIFT_ED50.accuracyMeters,
+      isBallpark: false,
+      limitation: formatShiftLimitation(TABLE_SHIFT_ED50),
+    };
+  }
+
   const allZero = values.every((v) => Math.abs(v) < 1e-12);
   if (allZero) {
     if (wgs84Ellipsoid) {
+      if (isGeographic && !nonGreenwichPm) {
+        return {
+          status: "none",
+          reasonCode: "same-crs",
+          operationName: null,
+          accuracyMeters: 0,
+          isBallpark: false,
+          limitation: null,
+        };
+      }
       return {
         status: "exact",
         reasonCode: "exact-wgs84-projection",
-        operationName: "Inverse map projection on WGS 84",
+        operationName:
+          isGeographic && nonGreenwichPm
+            ? "Prime meridian shift on WGS 84"
+            : "Inverse map projection on WGS 84",
         accuracyMeters: 0,
         isBallpark: false,
         limitation: null,
       };
     }
-    if (grs80Ellipsoid) {
+    if (knownNullShift) {
       return {
         status: "approximate",
         reasonCode: "geocentric-null-shift",
-        operationName: "Geocentric datum equivalence (GRS80 to WGS 84)",
-        accuracyMeters: 1,
+        operationName: knownNullShift.operationName,
+        operationCode: knownNullShift.operationCode,
+        accuracyMeters: knownNullShift.accuracyMeters,
         isBallpark: false,
-        limitation:
-          "Uses a null datum shift between a GRS80-based geocentric datum and WGS 84 (approximately 1 m accuracy).",
+        limitation: `Uses ${knownNullShift.operationName} (~${knownNullShift.accuracyMeters} m accuracy).`,
       };
     }
     return {
@@ -333,7 +551,7 @@ function classifyTowgs84Params(
       accuracyMeters: null,
       isBallpark: true,
       limitation:
-        "No non-zero datum shift parameters are available for this ellipsoid; coordinates may be displaced by tens to hundreds of metres.",
+        "No non-zero datum shift parameters are available for this datum; coordinates may be displaced by tens to hundreds of metres.",
     };
   }
 
@@ -344,10 +562,10 @@ function classifyTowgs84Params(
       status: "approximate",
       reasonCode: "helmert-7param",
       operationName: "7-parameter Helmert datum transformation",
-      accuracyMeters: 2,
+      accuracyMeters: null,
       isBallpark: false,
       limitation:
-        "Uses a 7-parameter Helmert approximation (~2 m typical accuracy) instead of a local datum shift grid.",
+        "Uses a 7-parameter Helmert approximation with unverified accuracy instead of a local datum shift grid.",
     };
   }
 
@@ -355,11 +573,22 @@ function classifyTowgs84Params(
     status: "approximate",
     reasonCode: "helmert-3param",
     operationName: "3-parameter geocentric translation",
-    accuracyMeters: 10,
+    accuracyMeters: null,
     isBallpark: false,
     limitation:
-      "Uses a 3-parameter geocentric translation (~10 m typical accuracy) instead of a higher-accuracy datum shift grid.",
+      "Uses a 3-parameter geocentric translation with unverified accuracy instead of a higher-accuracy datum shift grid.",
   };
+}
+
+function formatShiftLimitation(shift: DatumShiftInfo): string {
+  const accuracyPart =
+    shift.accuracyMeters !== null
+      ? ` (~${shift.accuracyMeters} m accuracy)`
+      : " (accuracy varies by region and is unverified)";
+  if (shift.preferredGrid) {
+    return `Grid transformation (${shift.preferredGrid}) is not available in this runtime; using ${shift.operationName}${accuracyPart}.`;
+  }
+  return `Uses ${shift.operationName}${accuracyPart}.`;
 }
 
 function buildFromShiftInfo(
@@ -374,12 +603,9 @@ function buildFromShiftInfo(
 ): CrsTransformEvaluation {
   const reasonCode: CrsTransformReasonCode = shift.preferredGrid
     ? "grid-unavailable-helmert-fallback"
-    : shift.accuracyMeters >= 5
+    : shift.method === "helmert-3"
       ? "helmert-3param"
       : "helmert-7param";
-  const limitation = shift.preferredGrid
-    ? `Grid transformation (${shift.preferredGrid}) is not available in this runtime; using ${shift.operationName} (~${shift.accuracyMeters} m accuracy).`
-    : `Uses ${shift.operationName} (~${shift.accuracyMeters} m accuracy).`;
   return {
     sourceCrs: base.sourceCrs,
     ...(base.sourceCrsLabel ? { sourceCrsLabel: base.sourceCrsLabel } : {}),
@@ -392,7 +618,7 @@ function buildFromShiftInfo(
     accuracyMeters: shift.accuracyMeters,
     ...(shift.preferredGrid ? { missingGrid: shift.preferredGrid } : {}),
     isBallpark: false,
-    limitation,
+    limitation: formatShiftLimitation(shift),
     requiresConfirmation: shouldWarnForCrsTransform(
       "approximate",
       shift.accuracyMeters,
@@ -422,6 +648,34 @@ function unavailableLimitation(
   }
 }
 
+function makeUnavailable(
+  base: {
+    sourceCrs: string;
+    sourceCrsLabel?: string;
+    targetCrs: string;
+    targetCrsLabel?: string;
+    thresholdMeters: number | null;
+  },
+  reason: NonNullable<AnalyzeProj4TransformInput["resolutionError"]>,
+  missingGrid?: string,
+): CrsTransformEvaluation {
+  return {
+    sourceCrs: base.sourceCrs,
+    ...(base.sourceCrsLabel ? { sourceCrsLabel: base.sourceCrsLabel } : {}),
+    targetCrs: base.targetCrs,
+    ...(base.targetCrsLabel ? { targetCrsLabel: base.targetCrsLabel } : {}),
+    status: "unavailable",
+    reasonCode: reason,
+    operationName: null,
+    accuracyMeters: null,
+    ...(missingGrid ? { missingGrid } : {}),
+    isBallpark: false,
+    limitation: unavailableLimitation(reason, missingGrid),
+    requiresConfirmation: true,
+    thresholdMeters: base.thresholdMeters,
+  };
+}
+
 /**
  * Pure classifier that determines the quality, operation name, known accuracy,
  * limitation, and confirmation requirement of a CRS transformation.
@@ -441,10 +695,17 @@ export function analyzeProj4Transform(input: AnalyzeProj4TransformInput): CrsTra
     thresholdMeters,
   };
 
+  const hasWkt = Boolean(input.wkt && input.wkt.trim());
+  const hasExplicitIdentity = !hasWkt || input.epsgCode != null;
+
+  // Never let an untrusted WKT display name (like GEOGCS["EPSG:4326", DATUM["OSGB_1936", ...]])
+  // short-circuit to "none" before inspecting the WKT's actual datum and parameters.
   if (
     !sourceCrs ||
-    sourceCrs.replace(/\s+/g, "").toUpperCase() === targetCrs.replace(/\s+/g, "").toUpperCase() ||
-    (isWgs84Canonical(sourceCrs) && isWgs84Canonical(targetCrs))
+    (hasExplicitIdentity &&
+      (sourceCrs.replace(/\s+/g, "").toUpperCase() ===
+        targetCrs.replace(/\s+/g, "").toUpperCase() ||
+        (isWgs84Canonical(sourceCrs) && isWgs84Canonical(targetCrs))))
   ) {
     return {
       sourceCrs: sourceCrs || targetCrs,
@@ -463,90 +724,63 @@ export function analyzeProj4Transform(input: AnalyzeProj4TransformInput): CrsTra
   }
 
   if (input.resolutionError) {
-    return {
-      sourceCrs,
-      ...(base.sourceCrsLabel ? { sourceCrsLabel: base.sourceCrsLabel } : {}),
-      targetCrs,
-      ...(base.targetCrsLabel ? { targetCrsLabel: base.targetCrsLabel } : {}),
-      status: "unavailable",
-      reasonCode: input.resolutionError,
-      operationName: null,
-      accuracyMeters: null,
-      ...(input.missingGrid ? { missingGrid: input.missingGrid } : {}),
-      isBallpark: false,
-      limitation: unavailableLimitation(input.resolutionError, input.missingGrid),
-      requiresConfirmation: true,
-      thresholdMeters,
-    };
-  }
-
-  // Known national datum shifts added by GeoLibre (whose finer shift grids are
-  // not bundled in the browser runtime).
-  const shiftFromEpsg = input.epsgCode != null ? datumShiftInfoFor(input.epsgCode) : null;
-  if (shiftFromEpsg) {
-    return buildFromShiftInfo(shiftFromEpsg, base);
-  }
-  const shiftFromWkt = input.wkt ? datumShiftInfoForWkt(input.wkt) : null;
-  if (shiftFromWkt) {
-    return buildFromShiftInfo(shiftFromWkt, base);
+    return makeUnavailable(base, input.resolutionError, input.missingGrid);
   }
 
   const def = input.proj4Definition?.trim() ?? "";
+  const wkt = input.wkt?.trim() ?? null;
+  const nonGreenwichPm = hasNonGreenwichPrimeMeridian(def, wkt);
 
-  // Check explicit +nadgrids references in PROJ strings.
-  const nadgrids = def ? parseParamValue(def, "nadgrids") : null;
-  if (nadgrids) {
-    const grids = nadgrids
-      .split(",")
-      .map((entry) => entry.trim())
-      .filter(Boolean);
-    const nonNullGrids = grids.filter((g) => g !== "@null" && g !== "null");
-    if (nonNullGrids.length > 0) {
-      const hasOptional = nonNullGrids.some((g) => g.startsWith("@"));
-      const gridName = nonNullGrids[0].replace(/^@/, "");
-      if (hasOptional) {
-        return {
-          sourceCrs,
-          ...(base.sourceCrsLabel ? { sourceCrsLabel: base.sourceCrsLabel } : {}),
-          targetCrs,
-          ...(base.targetCrsLabel ? { targetCrsLabel: base.targetCrsLabel } : {}),
-          status: "approximate",
-          reasonCode: "missing-grid-ballpark",
-          operationName: "Ballpark fallback (optional grid unavailable)",
-          accuracyMeters: null,
-          missingGrid: gridName,
-          isBallpark: true,
-          limitation: `Grid transformation (${gridName}) is not available in this runtime; falling back to an unshifted ballpark transform.`,
-          requiresConfirmation: shouldWarnForCrsTransform("approximate", null, thresholdMeters),
-          thresholdMeters,
-        };
-      }
+  // Check explicit +nadgrids references in PROJ strings (ordered list semantics).
+  const nadgridsRaw = def ? parseParamValue(def, "nadgrids") : null;
+  if (nadgridsRaw) {
+    const gridEval = evaluateNadgridsList(nadgridsRaw);
+    if (gridEval?.kind === "unavailable") {
+      return makeUnavailable(base, "grid-required-unavailable", gridEval.missingGrid);
+    }
+    if (gridEval?.kind === "ballpark-fallback") {
       return {
         sourceCrs,
         ...(base.sourceCrsLabel ? { sourceCrsLabel: base.sourceCrsLabel } : {}),
         targetCrs,
         ...(base.targetCrsLabel ? { targetCrsLabel: base.targetCrsLabel } : {}),
-        status: "unavailable",
-        reasonCode: "grid-required-unavailable",
-        operationName: null,
+        status: "approximate",
+        reasonCode: "missing-grid-ballpark",
+        operationName: "Ballpark fallback (optional grid unavailable)",
         accuracyMeters: null,
-        missingGrid: gridName,
-        isBallpark: false,
-        limitation: unavailableLimitation("grid-required-unavailable", gridName),
-        requiresConfirmation: true,
+        missingGrid: gridEval.missingGrid,
+        isBallpark: true,
+        limitation: `Grid transformation (${gridEval.missingGrid}) is not available in this runtime; falling back to an unshifted ballpark transform.`,
+        requiresConfirmation: shouldWarnForCrsTransform("approximate", null, thresholdMeters),
         thresholdMeters,
       };
     }
   }
 
+  const bundledShift =
+    (input.epsgCode != null ? datumShiftInfoFor(input.epsgCode) : null) ??
+    (wkt ? datumShiftInfoForWkt(wkt) : null);
+  const knownNullShift = knownGeocentricNullShift(input.epsgCode, def, wkt);
+
   // Classify WKT directly when no PROJ definition string was supplied.
-  if (!def && input.wkt) {
-    const wkt = input.wkt;
-    const wktTowgs84 = extractWktTowgs84(wkt);
+  if (!def && wkt) {
+    const rawWktTowgs84 = extractRawWktTowgs84(wkt);
     const wgs84 = isWgs84Wkt(wkt);
-    const grs80 = isGeocentricGrs80Wkt(wkt);
-    if (wktTowgs84) {
-      const classified = classifyTowgs84Params(wktTowgs84, wgs84, grs80);
+    const isGeographic = isGeographicWkt(wkt);
+    if (rawWktTowgs84 !== null) {
+      const parsed = parseTowgs84Values(rawWktTowgs84);
+      if (!parsed.ok) {
+        return makeUnavailable(base, "invalid-crs-definition");
+      }
+      const classified = classifyExplicitTowgs84(
+        parsed.values,
+        wgs84,
+        knownNullShift,
+        bundledShift,
+        input.epsgCode,
+        nonGreenwichPm,
+        isGeographic,
+      );
       return {
         sourceCrs,
         ...(base.sourceCrsLabel ? { sourceCrsLabel: base.sourceCrsLabel } : {}),
@@ -561,7 +795,26 @@ export function analyzeProj4Transform(input: AnalyzeProj4TransformInput): CrsTra
         thresholdMeters,
       };
     }
+    if (bundledShift) {
+      return buildFromShiftInfo(bundledShift, base);
+    }
     if (wgs84) {
+      if (isGeographic && !nonGreenwichPm) {
+        return {
+          sourceCrs,
+          ...(base.sourceCrsLabel ? { sourceCrsLabel: base.sourceCrsLabel } : {}),
+          targetCrs,
+          ...(base.targetCrsLabel ? { targetCrsLabel: base.targetCrsLabel } : {}),
+          status: "none",
+          reasonCode: "same-crs",
+          operationName: null,
+          accuracyMeters: 0,
+          isBallpark: false,
+          limitation: null,
+          requiresConfirmation: false,
+          thresholdMeters,
+        };
+      }
       return {
         sourceCrs,
         ...(base.sourceCrsLabel ? { sourceCrsLabel: base.sourceCrsLabel } : {}),
@@ -569,7 +822,10 @@ export function analyzeProj4Transform(input: AnalyzeProj4TransformInput): CrsTra
         ...(base.targetCrsLabel ? { targetCrsLabel: base.targetCrsLabel } : {}),
         status: "exact",
         reasonCode: "exact-wgs84-projection",
-        operationName: "Inverse map projection on WGS 84",
+        operationName:
+          isGeographic && nonGreenwichPm
+            ? "Prime meridian shift on WGS 84"
+            : "Inverse map projection on WGS 84",
         accuracyMeters: 0,
         isBallpark: false,
         limitation: null,
@@ -577,7 +833,7 @@ export function analyzeProj4Transform(input: AnalyzeProj4TransformInput): CrsTra
         thresholdMeters,
       };
     }
-    if (grs80) {
+    if (knownNullShift) {
       return {
         sourceCrs,
         ...(base.sourceCrsLabel ? { sourceCrsLabel: base.sourceCrsLabel } : {}),
@@ -585,12 +841,16 @@ export function analyzeProj4Transform(input: AnalyzeProj4TransformInput): CrsTra
         ...(base.targetCrsLabel ? { targetCrsLabel: base.targetCrsLabel } : {}),
         status: "approximate",
         reasonCode: "geocentric-null-shift",
-        operationName: "Geocentric datum equivalence (GRS80 to WGS 84)",
-        accuracyMeters: 1,
+        operationName: knownNullShift.operationName,
+        operationCode: knownNullShift.operationCode,
+        accuracyMeters: knownNullShift.accuracyMeters,
         isBallpark: false,
-        limitation:
-          "Uses a null datum shift between a GRS80-based geocentric datum and WGS 84 (approximately 1 m accuracy).",
-        requiresConfirmation: shouldWarnForCrsTransform("approximate", 1, thresholdMeters),
+        limitation: `Uses ${knownNullShift.operationName} (~${knownNullShift.accuracyMeters} m accuracy).`,
+        requiresConfirmation: shouldWarnForCrsTransform(
+          "approximate",
+          knownNullShift.accuracyMeters,
+          thresholdMeters,
+        ),
         thresholdMeters,
       };
     }
@@ -652,38 +912,70 @@ export function analyzeProj4Transform(input: AnalyzeProj4TransformInput): CrsTra
   }
 
   const wgs84Ellipsoid = isWgs84Ellipsoid(def);
-  const grs80Ellipsoid = isGrs80EllipsoidOrGeocentric(def);
+  const isLongLat = /\+proj=longlat\b/i.test(def);
   const rawTowgs84 = parseParamValue(def, "towgs84");
-  if (rawTowgs84) {
-    const values = parseTowgs84Values(rawTowgs84);
-    if (values) {
-      const classified = classifyTowgs84Params(values, wgs84Ellipsoid, grs80Ellipsoid);
-      return {
-        sourceCrs,
-        ...(base.sourceCrsLabel ? { sourceCrsLabel: base.sourceCrsLabel } : {}),
-        targetCrs,
-        ...(base.targetCrsLabel ? { targetCrsLabel: base.targetCrsLabel } : {}),
-        ...classified,
-        requiresConfirmation: shouldWarnForCrsTransform(
-          classified.status,
-          classified.accuracyMeters,
-          thresholdMeters,
-        ),
-        thresholdMeters,
-      };
+  if (rawTowgs84 !== null) {
+    const parsed = parseTowgs84Values(rawTowgs84);
+    if (!parsed.ok) {
+      return makeUnavailable(base, "invalid-crs-definition");
     }
-  }
-
-  if (wgs84Ellipsoid) {
-    const isLongLat = /\+proj=longlat\b/i.test(def);
+    const classified = classifyExplicitTowgs84(
+      parsed.values,
+      wgs84Ellipsoid,
+      knownNullShift,
+      bundledShift,
+      input.epsgCode,
+      nonGreenwichPm,
+      isLongLat,
+    );
     return {
       sourceCrs,
       ...(base.sourceCrsLabel ? { sourceCrsLabel: base.sourceCrsLabel } : {}),
       targetCrs,
       ...(base.targetCrsLabel ? { targetCrsLabel: base.targetCrsLabel } : {}),
-      status: isLongLat ? "none" : "exact",
-      reasonCode: isLongLat ? "same-crs" : "exact-wgs84-projection",
-      operationName: isLongLat ? null : "Inverse map projection on WGS 84",
+      ...classified,
+      requiresConfirmation: shouldWarnForCrsTransform(
+        classified.status,
+        classified.accuracyMeters,
+        thresholdMeters,
+      ),
+      thresholdMeters,
+    };
+  }
+
+  // Only apply bundledShift when no conflicting explicit +datum= was present.
+  if (bundledShift && !parseParamValue(def, "datum")) {
+    return buildFromShiftInfo(bundledShift, base);
+  }
+
+  if (wgs84Ellipsoid) {
+    if (isLongLat && !nonGreenwichPm) {
+      return {
+        sourceCrs,
+        ...(base.sourceCrsLabel ? { sourceCrsLabel: base.sourceCrsLabel } : {}),
+        targetCrs,
+        ...(base.targetCrsLabel ? { targetCrsLabel: base.targetCrsLabel } : {}),
+        status: "none",
+        reasonCode: "same-crs",
+        operationName: null,
+        accuracyMeters: 0,
+        isBallpark: false,
+        limitation: null,
+        requiresConfirmation: false,
+        thresholdMeters,
+      };
+    }
+    return {
+      sourceCrs,
+      ...(base.sourceCrsLabel ? { sourceCrsLabel: base.sourceCrsLabel } : {}),
+      targetCrs,
+      ...(base.targetCrsLabel ? { targetCrsLabel: base.targetCrsLabel } : {}),
+      status: "exact",
+      reasonCode: "exact-wgs84-projection",
+      operationName:
+        isLongLat && nonGreenwichPm
+          ? "Prime meridian shift on WGS 84"
+          : "Inverse map projection on WGS 84",
       accuracyMeters: 0,
       isBallpark: false,
       limitation: null,
@@ -692,7 +984,7 @@ export function analyzeProj4Transform(input: AnalyzeProj4TransformInput): CrsTra
     };
   }
 
-  if (grs80Ellipsoid) {
+  if (knownNullShift) {
     return {
       sourceCrs,
       ...(base.sourceCrsLabel ? { sourceCrsLabel: base.sourceCrsLabel } : {}),
@@ -700,17 +992,21 @@ export function analyzeProj4Transform(input: AnalyzeProj4TransformInput): CrsTra
       ...(base.targetCrsLabel ? { targetCrsLabel: base.targetCrsLabel } : {}),
       status: "approximate",
       reasonCode: "geocentric-null-shift",
-      operationName: "Geocentric datum equivalence (GRS80 to WGS 84)",
-      accuracyMeters: 1,
+      operationName: knownNullShift.operationName,
+      operationCode: knownNullShift.operationCode,
+      accuracyMeters: knownNullShift.accuracyMeters,
       isBallpark: false,
-      limitation:
-        "Uses a null datum shift between a GRS80-based geocentric datum and WGS 84 (approximately 1 m accuracy).",
-      requiresConfirmation: shouldWarnForCrsTransform("approximate", 1, thresholdMeters),
+      limitation: `Uses ${knownNullShift.operationName} (~${knownNullShift.accuracyMeters} m accuracy).`,
+      requiresConfirmation: shouldWarnForCrsTransform(
+        "approximate",
+        knownNullShift.accuracyMeters,
+        thresholdMeters,
+      ),
       thresholdMeters,
     };
   }
 
-  // Non-WGS84/non-GRS80 ellipsoid with no datum shift parameters -> ballpark.
+  // Non-WGS84 datum without verified shift parameters -> ballpark.
   return {
     sourceCrs,
     ...(base.sourceCrsLabel ? { sourceCrsLabel: base.sourceCrsLabel } : {}),

@@ -61,6 +61,7 @@ export {
   withGeoKeysDatumShift,
   withWktDatumShift,
   type DatumShiftInfo,
+  type DatumShiftMethod,
 } from "./datum-shift";
 export * from "./crs-transform";
 export { readZipCentralDirectoryInfo, type ZipCentralDirectoryInfo } from "./zip-directory";

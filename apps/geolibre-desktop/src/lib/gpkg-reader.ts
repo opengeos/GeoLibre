@@ -380,6 +380,71 @@ export async function loadGeoPackageTableRows(
   return readGeoPackageTableRowsSync(await loadSqlJs(), bytes, table, limit);
 }
 
+/**
+ * Return the distinct non-WGS84 source CRS identifiers (EPSG codes or WKT
+ * definitions) declared by vector feature layers in a GeoPackage.
+ */
+export function readGeoPackageCrsListSync(SQL: SqlJsStatic, bytes: Uint8Array): string[] {
+  if (!looksLikeSqlite(bytes)) return [];
+  const db = new SQL.Database(bytes);
+  try {
+    if (
+      !tableExists(db, "gpkg_geometry_columns") ||
+      !tableExists(db, "gpkg_contents") ||
+      !tableExists(db, "gpkg_spatial_ref_sys")
+    ) {
+      return [];
+    }
+    const rows =
+      db.exec(
+        `SELECT DISTINCT g.srs_id
+         FROM gpkg_geometry_columns g
+         JOIN gpkg_contents c ON c.table_name = g.table_name COLLATE NOCASE
+         WHERE lower(c.data_type) = 'features'`,
+      )[0]?.values ?? [];
+    const seen = new Set<string>();
+    for (const [rawSrsId] of rows) {
+      const srsId = rawSrsId == null ? null : Number(rawSrsId);
+      if (
+        srsId == null ||
+        !Number.isFinite(srsId) ||
+        srsId === 0 ||
+        srsId === -1 ||
+        WGS84_EPSG_CODES.has(srsId)
+      ) {
+        continue;
+      }
+      const srsRow = db.exec(
+        `SELECT organization, organization_coordsys_id, definition
+         FROM gpkg_spatial_ref_sys WHERE srs_id = :id`,
+        { ":id": srsId },
+      )[0]?.values[0];
+      if (!srsRow) continue;
+      const organization = String(srsRow[0] ?? "").toUpperCase();
+      const code = srsRow[1] == null ? null : Number(srsRow[1]);
+      if (organization === "EPSG" && code !== null && Number.isFinite(code)) {
+        if (!WGS84_EPSG_CODES.has(code)) {
+          seen.add(`EPSG:${code}`);
+        }
+        continue;
+      }
+      const def = typeof srsRow[2] === "string" ? srsRow[2].trim() : "";
+      if (def && !/^undefined$/i.test(def)) {
+        seen.add(def);
+      }
+    }
+    return [...seen];
+  } finally {
+    db.close();
+  }
+}
+
+/** Async wrapper over {@link readGeoPackageCrsListSync} that loads sql.js on demand. */
+export async function readGeoPackageCrsList(bytes: Uint8Array): Promise<string[]> {
+  if (!looksLikeSqlite(bytes)) return [];
+  return readGeoPackageCrsListSync(await loadSqlJs(), bytes);
+}
+
 /** Attribute that carries a row id through reprojection (stripped afterwards). */
 export const GEOPACKAGE_ROW_ID_PROPERTY = "__geolibre_gpkg_rowid";
 

@@ -426,6 +426,7 @@ async function loadBrowserVectorFile(
     const loaded = await loadShapefileZipWithMetadata(await file.arrayBuffer(), options);
     return {
       data: loaded.data,
+      ...(loaded.datasetId ? { datasetId: loaded.datasetId } : {}),
       ...(loaded.crsTransform ? { crsTransform: loaded.crsTransform } : {}),
       path: file.name,
     };
@@ -693,6 +694,7 @@ async function loadTauriVectorFile(
     const loaded = await loadShapefileZipWithMetadata(await readLocalFileBytes(path), options);
     return {
       data: loaded.data,
+      ...(loaded.datasetId ? { datasetId: loaded.datasetId } : {}),
       ...(loaded.crsTransform ? { crsTransform: loaded.crsTransform } : {}),
       path,
     };

@@ -93,6 +93,36 @@ describe("datumShiftInfoFor and datumShiftInfoForWkt", () => {
     assert.equal(monteMario.operationCode, "EPSG:1660");
     assert.equal(monteMario.accuracyMeters, 4);
     assert.equal(monteMario.preferredGrid, "IGM");
+    assert.equal(monteMario.method, "helmert-7");
+
+    // Verify corrected EPSG codes, methods, and accuracies from geodetic review.
+    const amersfoort = datumShiftInfoFor(28992);
+    assert.ok(amersfoort);
+    assert.equal(amersfoort.operationCode, "EPSG:4833");
+    assert.equal(amersfoort.accuracyMeters, 1.5);
+    assert.equal(amersfoort.method, "helmert-7");
+
+    const ch1903 = datumShiftInfoFor(21781);
+    assert.ok(ch1903);
+    assert.equal(ch1903.operationCode, undefined);
+    assert.equal(ch1903.method, "helmert-3");
+
+    const sjtsk = datumShiftInfoFor(5514);
+    assert.ok(sjtsk);
+    assert.equal(sjtsk.accuracyMeters, null);
+    assert.equal(sjtsk.method, "helmert-7");
+
+    const hd72 = datumShiftInfoFor(23700);
+    assert.ok(hd72);
+    assert.equal(hd72.operationCode, "EPSG:1242");
+    assert.equal(hd72.accuracyMeters, 1);
+    assert.equal(hd72.method, "helmert-3");
+
+    const ggrs87 = datumShiftInfoFor(2100);
+    assert.ok(ggrs87);
+    assert.equal(ggrs87.operationCode, "EPSG:1272");
+    assert.equal(ggrs87.accuracyMeters, 1);
+    assert.equal(ggrs87.method, "helmert-3");
   });
 });
 
@@ -114,15 +144,38 @@ describe("evaluateCrsTransform", () => {
     }
   });
 
-  it("classifies GRS80 geocentric datums as ~1 m approximate, respecting strict thresholds", async () => {
+  it("classifies verified geocentric datums with datum-specific accuracy (ETRS89 1 m, GDA2020 3 m)", async () => {
     const defaultCheck = await evaluateCrsTransform("EPSG:25832", { thresholdMeters: 1 });
     assert.equal(defaultCheck.status, "approximate");
     assert.equal(defaultCheck.reasonCode, "geocentric-null-shift");
+    assert.equal(defaultCheck.operationCode, "EPSG:1149");
     assert.equal(defaultCheck.accuracyMeters, 1);
     assert.equal(defaultCheck.requiresConfirmation, false);
 
     const strictCheck = await evaluateCrsTransform("EPSG:25832", { thresholdMeters: 0.5 });
     assert.equal(strictCheck.requiresConfirmation, true);
+
+    // GDA2020 (GRS80) uses EPSG:8450 (~3 m null shift), not 1 m.
+    const gda2020 = await evaluateCrsTransform("EPSG:7844", { thresholdMeters: 1 });
+    assert.equal(gda2020.status, "approximate");
+    assert.equal(gda2020.reasonCode, "geocentric-null-shift");
+    assert.equal(gda2020.operationCode, "EPSG:8450");
+    assert.equal(gda2020.accuracyMeters, 3);
+    assert.equal(gda2020.requiresConfirmation, true);
+
+    // S-JTSK (EPSG:5514) covers Czechia and Slovakia, so accuracy is unknown and warns at 1 m.
+    const sjtsk = await evaluateCrsTransform("EPSG:5514", { thresholdMeters: 1 });
+    assert.equal(sjtsk.status, "approximate");
+    assert.equal(sjtsk.accuracyMeters, null);
+    assert.equal(sjtsk.requiresConfirmation, true);
+
+    // GGRS87 (EPSG:2100) uses a 3-parameter shift (EPSG:1272, 1 m), not 7-parameter.
+    const ggrs87 = await evaluateCrsTransform("EPSG:2100", { thresholdMeters: 0.5 });
+    assert.equal(ggrs87.status, "approximate");
+    assert.equal(ggrs87.reasonCode, "helmert-3param");
+    assert.equal(ggrs87.operationCode, "EPSG:1272");
+    assert.equal(ggrs87.accuracyMeters, 1);
+    assert.equal(ggrs87.requiresConfirmation, true);
   });
 
   it("warns for OSGB36 (EPSG:27700) and NAD27 (EPSG:26717) with missing grid details", async () => {
@@ -197,14 +250,41 @@ describe("evaluateCrsTransform", () => {
     assert.equal(reqGrid.missingGrid, "OSTN15_NTv2.gsb");
     assert.equal(reqGrid.requiresConfirmation, true);
 
-    const optGrid = await evaluateCrsTransform(
+    // Optional grid without a null fallback fails in Proj4 (unavailable).
+    const optGridNoFallback = await evaluateCrsTransform(
       "+proj=tmerc +lat_0=49 +lon_0=-2 +k=0.9996012717 +x_0=400000 +y_0=-100000 +ellps=airy +nadgrids=@OSTN15_NTv2.gsb +units=m +no_defs",
       { thresholdMeters: 5 },
     );
-    assert.equal(optGrid.status, "approximate");
-    assert.equal(optGrid.reasonCode, "missing-grid-ballpark");
-    assert.equal(optGrid.isBallpark, true);
-    assert.equal(optGrid.requiresConfirmation, true);
+    assert.equal(optGridNoFallback.status, "unavailable");
+    assert.equal(optGridNoFallback.reasonCode, "grid-required-unavailable");
+    assert.equal(optGridNoFallback.missingGrid, "OSTN15_NTv2.gsb");
+    assert.equal(optGridNoFallback.requiresConfirmation, true);
+
+    // Optional grid WITH a null fallback falls back to an unshifted ballpark transform.
+    const optGridWithNull = await evaluateCrsTransform(
+      "+proj=tmerc +lat_0=49 +lon_0=-2 +k=0.9996012717 +x_0=400000 +y_0=-100000 +ellps=airy +nadgrids=@OSTN15_NTv2.gsb,null +units=m +no_defs",
+      { thresholdMeters: 5 },
+    );
+    assert.equal(optGridWithNull.status, "approximate");
+    assert.equal(optGridWithNull.reasonCode, "missing-grid-ballpark");
+    assert.equal(optGridWithNull.missingGrid, "OSTN15_NTv2.gsb");
+    assert.equal(optGridWithNull.isBallpark, true);
+    assert.equal(optGridWithNull.requiresConfirmation, true);
+
+    // Leading @null before another grid executes as a null shift (no missing grid).
+    const leadingNullGrid = await evaluateCrsTransform(
+      "+proj=merc +a=6378137 +b=6378137 +nadgrids=@null,unused.gsb +units=m +no_defs",
+      { thresholdMeters: 0 },
+    );
+    assert.equal(leadingNullGrid.status, "exact");
+
+    // Malformed +towgs84 numeric fields are rejected as invalid-crs-definition.
+    const badTowgs84 = await evaluateCrsTransform(
+      "+proj=tmerc +ellps=airy +towgs84=0,0,0,bad,0,0,0 +no_defs",
+      { thresholdMeters: null },
+    );
+    assert.equal(badTowgs84.status, "unavailable");
+    assert.equal(badTowgs84.reasonCode, "invalid-crs-definition");
 
     const mars = await evaluateCrsTransform("IAU_2015:49900", { thresholdMeters: null });
     assert.equal(mars.status, "unavailable");
@@ -255,8 +335,32 @@ describe("evaluateCrsTransform", () => {
     const resHelmert = await evaluateCrsTransform(wktTowgs84, { thresholdMeters: 1 });
     assert.equal(resHelmert.status, "approximate");
     assert.equal(resHelmert.reasonCode, "helmert-7param");
-    assert.equal(resHelmert.accuracyMeters, 2);
+    assert.equal(resHelmert.accuracyMeters, null);
     assert.equal(resHelmert.requiresConfirmation, true);
+
+    // WKT with both root EPSG:27700 AND explicit TOWGS84[0,0,0] classifies the explicit zero shift, not EPSG:1314.
+    const wktOsgbZeroShift =
+      'PROJCS["OSGB 1936 / British National Grid",GEOGCS["OSGB 1936",DATUM["OSGB_1936",SPHEROID["Airy 1830",6377563.396,299.3249646],TOWGS84[0,0,0,0,0,0,0]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],PARAMETER["latitude_of_origin",49],PARAMETER["central_meridian",-2],PARAMETER["scale_factor",0.9996012717],PARAMETER["false_easting",400000],PARAMETER["false_northing",-100000],UNIT["metre",1],AUTHORITY["EPSG","27700"]]';
+    const resOsgbZero = await evaluateCrsTransform(wktOsgbZeroShift, { thresholdMeters: 5 });
+    assert.equal(resOsgbZero.sourceCrs, "EPSG:27700");
+    assert.equal(resOsgbZero.reasonCode, "ballpark-no-datum-shift");
+    assert.equal(resOsgbZero.operationCode, undefined);
+    assert.equal(resOsgbZero.isBallpark, true);
+
+    // Untrusted WKT display name "EPSG:4326" with a non-WGS84 datum never short-circuits to identity.
+    const spoofedWkt =
+      'GEOGCS["EPSG:4326",DATUM["OSGB_1936",SPHEROID["Airy 1830",6377563.396,299.3249646]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]]';
+    const resSpoofed = await evaluateCrsTransform(spoofedWkt, { thresholdMeters: 1 });
+    assert.equal(resSpoofed.status, "approximate");
+    assert.notEqual(resSpoofed.reasonCode, "same-crs");
+
+    // Parenthesized WKT and whitespace before AUTHORITY bracket are parsed cleanly.
+    const parenWkt =
+      'GEOGCS("OSGB 1936",DATUM("OSGB_1936",SPHEROID("Airy 1830",6377563.396,299.3249646),TOWGS84(446.448,-125.157,542.06,0.15,0.247,0.842,-20.489)),PRIMEM("Greenwich",0),UNIT("degree",0.0174532925199433),AUTHORITY ("EPSG","4277"))';
+    assert.equal(extractTopLevelWktEpsgCode(parenWkt), 4277);
+    const resParen = await evaluateCrsTransform(parenWkt, { thresholdMeters: 1 });
+    assert.equal(resParen.status, "approximate");
+    assert.equal(resParen.sourceCrs, "EPSG:4277");
 
     const invalidWkt = 'PROJCS["Broken",PROJECTION["Not_A_Real_Projection_XYZ"]]';
     const resInvalid = await evaluateCrsTransform(invalidWkt, { thresholdMeters: null });
@@ -264,7 +368,34 @@ describe("evaluateCrsTransform", () => {
     assert.equal(resInvalid.reasonCode, "invalid-crs-definition");
   });
 
-  it("classifies zero +towgs84 parameters according to ellipsoid", () => {
+  it("evaluates non-Greenwich prime meridians and non-WGS84 target CRSes", async () => {
+    const parisWgs84 = await evaluateCrsTransform("+proj=longlat +ellps=WGS84 +pm=paris +no_defs", {
+      thresholdMeters: 0,
+    });
+    assert.equal(parisWgs84.status, "exact");
+    assert.notEqual(parisWgs84.reasonCode, "same-crs");
+
+    // Exact source (EPSG:3857) -> approximate target (EPSG:27700) evaluates the target leg too.
+    const toOsgb = await evaluateCrsTransform("EPSG:3857", {
+      targetCrs: "EPSG:27700",
+      thresholdMeters: 1,
+    });
+    assert.equal(toOsgb.targetCrs, "EPSG:27700");
+    assert.equal(toOsgb.status, "approximate");
+    assert.equal(toOsgb.operationCode, "EPSG:1314");
+    assert.equal(toOsgb.accuracyMeters, 2);
+    assert.equal(toOsgb.requiresConfirmation, true);
+
+    // Exact source -> unavailable target reports unavailable.
+    const toUnknown = await evaluateCrsTransform("EPSG:3857", {
+      targetCrs: "EPSG:999999",
+      thresholdMeters: null,
+    });
+    assert.equal(toUnknown.status, "unavailable");
+    assert.equal(toUnknown.reasonCode, "crs-not-found");
+  });
+
+  it("classifies zero +towgs84 parameters according to verified datum identity", () => {
     const zeroWgs = analyzeProj4Transform({
       sourceCrs: "+proj=utm +zone=18 +ellps=WGS84 +towgs84=0,0,0,0,0,0,0",
       proj4Definition: "+proj=utm +zone=18 +ellps=WGS84 +towgs84=0,0,0,0,0,0,0",
@@ -272,13 +403,28 @@ describe("evaluateCrsTransform", () => {
     });
     assert.equal(zeroWgs.status, "exact");
 
-    const zeroGrs = analyzeProj4Transform({
+    // Bare GRS80 without a known datum identity is ballpark (unknown accuracy), not 1 m.
+    const zeroUnverifiedGrs = analyzeProj4Transform({
       sourceCrs: "+proj=utm +zone=18 +ellps=GRS80 +towgs84=0,0,0,0,0,0,0",
       proj4Definition: "+proj=utm +zone=18 +ellps=GRS80 +towgs84=0,0,0,0,0,0,0",
       thresholdMeters: 0.5,
     });
-    assert.equal(zeroGrs.status, "approximate");
-    assert.equal(zeroGrs.reasonCode, "geocentric-null-shift");
+    assert.equal(zeroUnverifiedGrs.status, "approximate");
+    assert.equal(zeroUnverifiedGrs.reasonCode, "ballpark-no-datum-shift");
+    assert.equal(zeroUnverifiedGrs.accuracyMeters, null);
+    assert.equal(zeroUnverifiedGrs.isBallpark, true);
+
+    // Known ETRS89 datum with zero shift reports EPSG:1149 (~1 m).
+    const zeroEtrs = analyzeProj4Transform({
+      sourceCrs: "EPSG:25832",
+      epsgCode: 25832,
+      proj4Definition: "+proj=utm +zone=32 +ellps=GRS80 +towgs84=0,0,0,0,0,0,0",
+      thresholdMeters: 0.5,
+    });
+    assert.equal(zeroEtrs.status, "approximate");
+    assert.equal(zeroEtrs.reasonCode, "geocentric-null-shift");
+    assert.equal(zeroEtrs.operationCode, "EPSG:1149");
+    assert.equal(zeroEtrs.accuracyMeters, 1);
 
     const zeroBessel = analyzeProj4Transform({
       sourceCrs: "+proj=tmerc +ellps=bessel +towgs84=0,0,0,0,0,0,0",

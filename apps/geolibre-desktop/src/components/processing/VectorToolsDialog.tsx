@@ -589,6 +589,11 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
       }
     }
 
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const { signal } = controller;
+
     let reprojectCrsRecord: CrsTransformMetadataRecord | null = null;
     if (tool.id === "reproject") {
       const sourceCrsParam = String(resolvedRun.parameters.source_crs ?? "").trim();
@@ -601,7 +606,11 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
         const crsCheck = await confirmCrsTransformPlacement(sourceCrsParam, {
           layerName: inputLayerName,
         });
+        if (signal.aborted || abortRef.current !== controller) {
+          return;
+        }
         if (!crsCheck.proceed) {
+          if (abortRef.current === controller) abortRef.current = null;
           appendLog(t("crsTransform.warning.cancelledLog"));
           return;
         }
@@ -609,10 +618,6 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
       }
     }
 
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
-    const { signal } = controller;
     // Everything the run does to the app goes through these, so a cancelled
     // run's late callbacks (an inline tool that ignores the signal, a sidecar
     // response still in flight) are dropped instead of reaching the map.

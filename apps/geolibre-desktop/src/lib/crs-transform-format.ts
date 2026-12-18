@@ -68,15 +68,24 @@ export function formatCrsTransformLimitation(
     case "exact-wgs84-projection":
       return null;
     case "grid-unavailable-helmert-fallback":
-      return t("crsTransform.limitation.gridUnavailableHelmert", {
-        grid: info.missingGrid ?? "",
-        operation: info.operationName ?? "",
-        meters: meters ?? "",
-      });
+      return meters !== undefined
+        ? t("crsTransform.limitation.gridUnavailableHelmert", {
+            grid: info.missingGrid ?? "",
+            operation: info.operationName ?? "",
+            meters,
+          })
+        : t("crsTransform.limitation.gridUnavailableHelmertUnknown", {
+            grid: info.missingGrid ?? "",
+            operation: info.operationName ?? "",
+          });
     case "helmert-7param":
-      return t("crsTransform.limitation.helmert7Param", { meters: meters ?? "2" });
+      return meters !== undefined
+        ? t("crsTransform.limitation.helmert7Param", { meters })
+        : t("crsTransform.limitation.helmert7ParamUnknown");
     case "helmert-3param":
-      return t("crsTransform.limitation.helmert3Param", { meters: meters ?? "10" });
+      return meters !== undefined
+        ? t("crsTransform.limitation.helmert3Param", { meters })
+        : t("crsTransform.limitation.helmert3ParamUnknown");
     case "geocentric-null-shift":
       return t("crsTransform.limitation.geocentricNullShift", { meters: meters ?? "1" });
     case "ballpark-no-datum-shift":
@@ -104,7 +113,9 @@ export function formatCrsTransformLimitation(
 
 /** Format the recorded placement decision for Layer Metadata. */
 export function formatCrsTransformDecision(
-  record: Pick<CrsTransformMetadataRecord, "status" | "decision">,
+  record: Pick<CrsTransformMetadataRecord, "status" | "decision" | "thresholdMeters"> & {
+    accuracyMeters?: number | null;
+  },
   t: TFunction,
 ): string {
   if (record.decision === "continued-approximate") {
@@ -113,9 +124,19 @@ export function formatCrsTransformDecision(
   if (record.decision === "continued-unavailable") {
     return t("crsTransform.decision.continuedUnavailable");
   }
-  return record.status === "exact"
-    ? t("crsTransform.decision.automaticExact")
-    : t("crsTransform.decision.automaticWithinThreshold");
+  if (record.status === "exact") {
+    return t("crsTransform.decision.automaticExact");
+  }
+  if (record.thresholdMeters === null) {
+    return t("crsTransform.decision.automaticWarningsOff");
+  }
+  if (
+    record.accuracyMeters === null ||
+    (record.accuracyMeters !== undefined && record.accuracyMeters > record.thresholdMeters)
+  ) {
+    return t("crsTransform.decision.automaticUnprompted");
+  }
+  return t("crsTransform.decision.automaticWithinThreshold");
 }
 
 /** Format an operation name + optional EPSG operation code. */

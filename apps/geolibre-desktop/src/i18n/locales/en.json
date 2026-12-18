@@ -14716,14 +14716,19 @@
     "decision": {
       "automaticExact": "Placed automatically (exact)",
       "automaticWithinThreshold": "Placed automatically (within threshold)",
+      "automaticWarningsOff": "Placed automatically (approximate warnings off)",
+      "automaticUnprompted": "Placed automatically (without prompt)",
       "continuedApproximate": "Continued with approximation",
       "continuedUnavailable": "Continued despite unavailable transform"
     },
     "limitation": {
       "gridUnavailableHelmert": "Grid transformation ({{grid}}) is not available in this runtime. Using {{operation}} (~{{meters}} m accuracy).",
+      "gridUnavailableHelmertUnknown": "Grid transformation ({{grid}}) is not available in this runtime. Using {{operation}} (accuracy unknown).",
       "helmert7Param": "Uses a 7-parameter Helmert approximation (~{{meters}} m typical accuracy) instead of a local datum shift grid.",
+      "helmert7ParamUnknown": "Uses a 7-parameter Helmert approximation with unknown accuracy instead of a local datum shift grid.",
       "helmert3Param": "Uses a 3-parameter geocentric translation (~{{meters}} m typical accuracy) instead of a higher-accuracy datum shift grid.",
-      "geocentricNullShift": "Uses a null datum shift between a GRS80-based geocentric datum and WGS 84 (~{{meters}} m accuracy).",
+      "helmert3ParamUnknown": "Uses a 3-parameter geocentric translation with unknown accuracy instead of a higher-accuracy datum shift grid.",
+      "geocentricNullShift": "Uses a null datum shift between a geocentric datum and WGS 84 (~{{meters}} m accuracy).",
       "ballparkNoDatumShift": "No datum shift parameters or grid are available for this datum. Placement may be displaced by tens to hundreds of metres.",
       "missingGridBallpark": "Grid transformation ({{grid}}) is not available in this runtime. Falling back to an unshifted ballpark transformation.",
       "gridRequiredUnavailableNamed": "Required transformation grid ({{grid}}) is not available in this runtime.",

@@ -198,13 +198,16 @@ export async function confirmCrsTransformPlacement(
   };
 
   let proceed: boolean;
+  let promptedUser = false;
   if (options.onPrompt) {
+    promptedUser = true;
     proceed = await options.onPrompt(request);
   } else if (useCrsTransformWarning.getState().mounted) {
+    promptedUser = true;
     proceed = await useCrsTransformWarning.getState().prompt(request);
   } else {
     // Non-UI / headless fallback: never silently place an unavailable transform,
-    // while allowing approximate transforms when no shell dialog is mounted.
+    // while allowing approximate transforms without falsely recording user approval.
     proceed = evaluation.status !== "unavailable";
   }
 
@@ -212,8 +215,11 @@ export async function confirmCrsTransformPlacement(
     return { proceed: false, evaluation, record: null };
   }
 
-  const decision =
-    evaluation.status === "unavailable" ? "continued-unavailable" : "continued-approximate";
+  const decision = !promptedUser
+    ? "automatic"
+    : evaluation.status === "unavailable"
+      ? "continued-unavailable"
+      : "continued-approximate";
   return {
     proceed: true,
     evaluation,

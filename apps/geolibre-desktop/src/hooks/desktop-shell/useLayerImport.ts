@@ -459,14 +459,18 @@ export function useLayerImport({
   );
 
   const addDroppedRasters = useCallback(
-    async (rasters: DroppedRaster[]): Promise<number> => {
-      if (!rasters.length) return 0;
+    async (rasters: DroppedRaster[]): Promise<{ added: number; cancelled: number }> => {
+      if (!rasters.length) return { added: 0, cancelled: 0 };
       const appAPI = createAppAPI(mapControllerRef);
       let addedCount = 0;
+      let cancelledCount = 0;
       for (const raster of rasters) {
         try {
           const crsCheck = await confirmRasterCrsBeforePlace(raster.source, raster.name);
-          if (!crsCheck.proceed) continue;
+          if (!crsCheck.proceed) {
+            cancelledCount += 1;
+            continue;
+          }
           // `path` is present only for a desktop pick/drop; it is what lets a saved
           // project reload the raster instead of dropping it (issue #1463).
           const layerId = await addRasterToMap(appAPI, raster.source, {
@@ -483,7 +487,7 @@ export function useLayerImport({
           addedCount += 1;
         }
       }
-      return addedCount;
+      return { added: addedCount, cancelled: cancelledCount };
     },
     [mapControllerRef],
   );
@@ -496,8 +500,9 @@ export function useLayerImport({
     async (path: string): Promise<string | null> => {
       try {
         if (isRasterFileName(path)) {
-          const count = await addDroppedRasters(await loadDroppedRasterPaths([path]));
-          return count > 0 ? null : t("browser.addFileFailed");
+          const rasterResult = await addDroppedRasters(await loadDroppedRasterPaths([path]));
+          if (rasterResult.added > 0) return null;
+          return rasterResult.cancelled > 0 ? null : t("browser.addFileFailed");
         }
         let cancelled = false;
         const importedLayers = await loadDroppedVectorPaths([path], {
