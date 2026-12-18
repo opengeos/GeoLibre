@@ -4862,7 +4862,61 @@
       "now": "Now",
       "shade": "Night shading",
       "close": "Close",
-      "localTimeNote": "Times shown in your computer's time zone."
+      "localTimeNote": "Times shown in your computer's time zone.",
+      "obstruction": {
+        "title": "Terrain obstruction",
+        "configureDem": "Configure DEM source…",
+        "pickOnMap": "Pick on map",
+        "pickingOnMap": "Click map to pick…",
+        "useMapCenter": "Use map center",
+        "clear": "Clear",
+        "pickHint": "Pick an observer location on the map or use the map center to check whether surrounding terrain blocks the Sun.",
+        "pickingHint": "Click anywhere on the map to set the observer location.",
+        "loading": "Estimating terrain horizon…",
+        "pausedDuringPlayback": "Pause animation to update terrain obstruction.",
+        "saveLayer": "Save as layer",
+        "saved": "Saved",
+        "layerName": "Sun terrain obstruction ({{status}})",
+        "status": {
+          "visible": "Sun visible",
+          "terrainBlocked": "Blocked by terrain",
+          "belowHorizon": "Below horizon",
+          "undetermined": "Cannot determine"
+        },
+        "reason": {
+          "missingObserverElevation": "Elevation data is missing at the observer location.",
+          "missingRayElevation": "Elevation data is missing along the Sun's azimuth.",
+          "incompleteRayElevation": "Elevation data is incomplete along the Sun's azimuth, so visibility cannot be confirmed.",
+          "noTerrainData": "Elevation data is unavailable for this location.",
+          "outOfBounds": "Location is outside elevation tile coverage (±85° latitude)."
+        },
+        "sunPosition": "Sun position",
+        "sunPositionValue": "{{azimuth}}° az, {{elevation}}° el",
+        "terrainHorizon": "Terrain horizon",
+        "terrainHorizonClear": "{{angle}}° (+{{margin}}° clear)",
+        "terrainHorizonBlocked": "{{angle}}° ({{margin}}° above Sun)",
+        "terrainHorizonAngle": "{{angle}}°",
+        "blockingRidge": "Blocking ridge",
+        "blockingRidgeValue": "{{distance}} away, {{elevation}}",
+        "terrainSource": "Terrain source",
+        "samplingResolution": "Sampling resolution",
+        "samplingResolutionValue": "{{resolution}} (z{{zoom}})",
+        "samplingNotRun": "Not sampled",
+        "observerLocation": "Observer location",
+        "observerCoordinates": "{{lat}}°, {{lng}}°",
+        "observerCoordinatesWithElevation": "{{lat}}°, {{lng}}° ({{elevation}})",
+        "analysisTime": "Time",
+        "source": {
+          "defaultTerrarium": "Default global DEM (Terrarium)",
+          "terrain3d": "Active 3D terrain",
+          "layer": "Project elevation layer",
+          "cog": "GeoTIFF / COG DEM",
+          "wmts": "WMTS elevation tiles",
+          "mapbox": "Mapbox Terrain-RGB tiles",
+          "geotiff": "GeoTIFF elevation tiles",
+          "terrarium": "Terrarium elevation tiles"
+        }
+      }
     },
     "routeAnimation": {
       "title": "Route animation",
