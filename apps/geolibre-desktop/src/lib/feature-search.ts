@@ -9,16 +9,24 @@
  */
 
 import {
+  antimeridianAwareBbox,
   effectiveLayerRenderState,
   featureSelectionId,
+  geocodeBboxesIntersect,
+  getGeoArrowFeature,
   getGeoArrowFeatureProperties,
   getLayerFeatureCount,
   isInternalPopupField,
+  normalizeSearchBounds,
   PHOTO_PROPERTY,
   resolveLayerGeoArrow,
+  type GeoArrowBatch,
+  type GeocodeBbox,
   type GeoLibreLayer,
   type LayerGroup,
 } from "@geolibre/core";
+import type { Feature } from "geojson";
+import { geometryIntersectsBounds, isValidGeometryShape } from "./search-extent";
 
 /**
  * How a value matched the query, in ranking order: an exact (case-insensitive)
@@ -73,6 +81,12 @@ export interface FeatureSearchOptions {
   totalBudgetMs?: number;
   /** The project's layer groups, so group visibility can be folded in. */
   groups?: LayerGroup[];
+  /**
+   * Optional `[west, south, east, north]` geographic extent in degrees. When
+   * set, only features whose geometry intersects this extent are matched, and
+   * features without geometry are skipped.
+   */
+  bounds?: readonly number[];
   /** Clock source, injectable so the budget can be exercised in tests. */
   now?: () => number;
 }
@@ -172,6 +186,29 @@ function skippedFields(layer: GeoLibreLayer): Set<string> {
 }
 
 /**
+ * Whether a single inline GeoJSON or GeoArrow feature has a valid geometry that
+ * intersects `bounds`. Uses the feature's bounding box as an initial fast
+ * rejection check before testing the actual geometry against `bounds`.
+ * Null-geometry rows and malformed inline geometries return false.
+ */
+function featureIntersectsBounds(
+  inlineFeature: Feature | undefined,
+  geoArrowBatch: GeoArrowBatch | undefined,
+  index: number,
+  bounds: GeocodeBbox,
+): boolean {
+  const feature =
+    inlineFeature ?? (geoArrowBatch ? getGeoArrowFeature(geoArrowBatch, index) : null);
+  if (!feature || !isValidGeometryShape(feature.geometry)) return false;
+  const geometry = feature.geometry;
+  const featureBox = antimeridianAwareBbox(
+    feature.bbox ? { type: "Feature", bbox: feature.bbox, geometry, properties: null } : geometry,
+  );
+  if (featureBox === null || !geocodeBboxesIntersect(featureBox, bounds)) return false;
+  return geometryIntersectsBounds(geometry, bounds);
+}
+
+/**
  * Search one layer's features for `needle` (already trimmed and lowercased).
  *
  * A feature is reported once, on its best-ranked field, so one row never
@@ -192,10 +229,11 @@ function searchLayer(
     maxPerLayer: number;
     maxFeaturesPerLayer: number;
     layerBudgetMs: number;
+    bounds?: GeocodeBbox;
     now: () => number;
   },
 ): FeatureSearchGroup | null {
-  const { maxPerLayer, maxFeaturesPerLayer, layerBudgetMs, now } = options;
+  const { maxPerLayer, maxFeaturesPerLayer, layerBudgetMs, bounds, now } = options;
   const inlineFeatures = layer.geojson?.features;
   const geoArrowBatch = inlineFeatures ? undefined : resolveLayerGeoArrow(layer);
   const featureCount = inlineFeatures ? inlineFeatures.length : (geoArrowBatch?.featureCount ?? 0);
@@ -226,12 +264,13 @@ function searchLayer(
 
     let properties: Record<string, unknown> | null | undefined;
     let featureId: string;
+    let inlineFeature: Feature | undefined;
     if (inlineFeatures) {
-      const feature = inlineFeatures[index];
-      if (!feature) continue;
-      properties = feature.properties;
+      inlineFeature = inlineFeatures[index];
+      if (!inlineFeature) continue;
+      properties = inlineFeature.properties;
       if (!properties) continue;
-      featureId = featureSelectionId(feature, index);
+      featureId = featureSelectionId(inlineFeature, index);
     } else if (geoArrowBatch) {
       properties = getGeoArrowFeatureProperties(geoArrowBatch, index);
       const rawId = geoArrowBatch.featureIds ? geoArrowBatch.featureIds[index] : undefined;
@@ -239,6 +278,10 @@ function searchLayer(
     } else {
       continue;
     }
+
+    // Checked lazily on the first matching text field so non-matching rows pay
+    // no geometry cost.
+    let inBounds: boolean | null = bounds ? null : true;
 
     for (const [field, raw] of Object.entries(properties)) {
       // `isInternalPopupField` is the codebase's existing answer to "not a field
@@ -249,6 +292,10 @@ function searchLayer(
       if (text === null) continue;
       const kind = classify(text.toLowerCase(), needle);
       if (!kind) continue;
+      if (inBounds === null) {
+        inBounds = featureIntersectsBounds(inlineFeature, geoArrowBatch, index, bounds!);
+      }
+      if (!inBounds) break;
       const previous = best.get(featureId);
       // A previous match of equal or better rank stands, so nothing reaching
       // past this guard can be downgrading an exact match: `exactCount` only
@@ -342,6 +389,9 @@ export function searchLayerFeatures(
   const now = options.now ?? (() => performance.now());
   // Build the group map once: folding it per layer would rebuild it per layer.
   const groupById = new Map((options.groups ?? []).map((group) => [group.id, group]));
+  const normalizedBounds = options.bounds ? normalizeSearchBounds(options.bounds) : null;
+  const searchBounds =
+    normalizedBounds && normalizedBounds.kind !== "invalid" ? normalizedBounds.bounds : undefined;
   const started = now();
 
   const groups: FeatureSearchGroup[] = [];
@@ -355,6 +405,7 @@ export function searchLayerFeatures(
       maxFeaturesPerLayer: options.maxFeaturesPerLayer ?? DEFAULT_MAX_FEATURES_PER_LAYER,
       // Never let one layer spend more than the call has left.
       layerBudgetMs: Math.min(layerBudgetMs, remaining),
+      bounds: searchBounds,
       now,
     });
     if (group) groups.push(group);

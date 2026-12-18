@@ -84,7 +84,8 @@ import {
   clearPersistedProcessingOutputFlags,
   snapshotPersistedProcessingOutputs,
 } from "../lib/processing-output";
-import { recordExplicitProjectSave } from "../lib/project-history-session";
+import { explicitSaveProjectKeys, recordExplicitProjectSave } from "../lib/project-history-session";
+import { getCurrentWindowLabel } from "../lib/project-window";
 import {
   canSaveVectorFileReferences,
   durableVectorDataChoice,
@@ -139,6 +140,20 @@ export {
   type RemoteSignInPrompt,
   type SaveNamePrompt,
 };
+
+function recordExplicitSaveForCurrentProject(
+  savedPath: string | null,
+  savedName: string,
+  previousLocalPath: string | null,
+  windowLabel: string | null,
+  savedAt?: string,
+): void {
+  const keys = explicitSaveProjectKeys(savedPath, savedName, previousLocalPath, {
+    desktop: isTauri(),
+    windowLabel,
+  });
+  recordExplicitProjectSave(keys, savedAt);
+}
 
 /**
  * Bundles every project file action (open from file/URL/recent, save, save as)
@@ -1561,6 +1576,7 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
           remoteProject.oauthSessionRevision !== useShareOAuthStore.getState().sessionRevision)
       )
         return false;
+      const windowLabelPromise = isTauri() ? getCurrentWindowLabel() : Promise.resolve(null);
       const updated = await updateSharedProjectContent({
         token,
         projectId: remoteProject.id,
@@ -1568,6 +1584,7 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
         expectedVersion: remoteProject.versionCount,
         baseUrl: remoteProject.baseUrl,
       });
+      const windowLabel = await windowLabelPromise;
       if (
         useAppStore.getState().projectGeneration !== saveProjectGeneration ||
         remoteProject !== remoteProjectRef.current ||
@@ -1592,11 +1609,17 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
         console.error("Failed to compare the saved shared project", error);
       }
       if (liveContent && sharedProjectContentMatches(startContent, liveContent)) {
+        const activeState = useAppStore.getState();
+        recordExplicitSaveForCurrentProject(
+          activeState.projectPath,
+          project.name,
+          activeState.projectPath,
+          windowLabel,
+        );
         markSaved();
         clearPersistedProcessingOutputFlags({
           expectedDataByLayerId: snapshotPersistedProcessingOutputs(project.layers),
         });
-        recordExplicitProjectSave();
       }
       setRemoteSaveWarning(updated.warning ? updatedRemoteProject : null);
       // The shared copy cannot carry local raster data either.
@@ -1747,6 +1770,7 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
       };
       setRemoteSaveWarning(null);
 
+      const windowLabel = isTauri() ? await getCurrentWindowLabel() : null;
       let liveContent: string | null = null;
       try {
         liveContent = serializeProject(
@@ -1756,11 +1780,17 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
         console.error("Failed to compare the saved shared project", error);
       }
       if (startContent && liveContent && sharedProjectContentMatches(startContent, liveContent)) {
+        const activeState = useAppStore.getState();
+        recordExplicitSaveForCurrentProject(
+          activeState.projectPath,
+          activeState.projectName,
+          activeState.projectPath,
+          windowLabel,
+        );
         markSaved();
         clearPersistedProcessingOutputFlags({
           expectedDataByLayerId: snapshotPersistedProcessingOutputs(builtLayers),
         });
-        recordExplicitProjectSave();
       }
       notifyUnsavedLocalRasters(builtLayers);
       return true;
@@ -1841,6 +1871,10 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
     ) {
       return false;
     }
+    const windowLabelPromise = isTauri() ? getCurrentWindowLabel() : Promise.resolve(null);
+    // Capture when this saved revision was read from the store so concurrent
+    // edits made during a slow disk write remain newer than the saved cutoff.
+    const saveCapturedAt = new Date().toISOString();
     const { project, defaultProjectName, projectPath } = buildCurrentProject(
       undefined,
       layersForSave.layers,
@@ -1969,6 +2003,7 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
     }
     if (!path) return false;
     credentials.written = true;
+    const windowLabel = await windowLabelPromise;
     // A native picker can remain open while another project arrives through an
     // external action. The old project may have been written successfully, but
     // never attach its path or saved state to the replacement project.
@@ -1997,13 +2032,19 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
     // Refresh the restorable copy so a startup restore reopens what was just
     // saved rather than the state the project was opened in.
     rememberStartupProjectSnapshot(path, contentToSave);
+    recordExplicitSaveForCurrentProject(
+      path,
+      project.name,
+      existingLocalPath,
+      windowLabel,
+      mutatedDuringWrite ? saveCapturedAt : new Date().toISOString(),
+    );
     if (!mutatedDuringWrite) {
       markSaved();
     }
     clearPersistedProcessingOutputFlags({
       expectedDataByLayerId: snapshotPersistedProcessingOutputs(projectToEgress.layers),
     });
-    recordExplicitProjectSave();
     // A local raster's data cannot go in the file, so it would vanish on reopen.
     notifyUnsavedLocalRasters(project.layers);
     return true;

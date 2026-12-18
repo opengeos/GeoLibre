@@ -169,6 +169,12 @@ async function listProjectSnapshotMetadata(): Promise<ProjectHistoryMetadata[]> 
 
 export type AddProjectSnapshotResult = "added" | "duplicate" | "too-large";
 
+export interface RecordProjectSnapshotResult {
+  result: AddProjectSnapshotResult;
+  /** The stored (or matching latest duplicate) snapshot id when available. */
+  snapshotId?: string;
+}
+
 function hashContent(content: string): string {
   let hash = 0x811c9dc5;
   for (let index = 0; index < content.length; index += 1) {
@@ -185,18 +191,18 @@ function createSnapshotId(): string {
   );
 }
 
-export async function addProjectSnapshot(
+export async function recordProjectSnapshot(
   content: string,
   projectKey?: string,
   createdAt = new Date().toISOString(),
-): Promise<AddProjectSnapshotResult> {
-  if (!available()) return "duplicate";
+): Promise<RecordProjectSnapshotResult> {
+  if (!available()) return { result: "duplicate" };
   const size = new Blob([content]).size;
   if (size > MAX_SNAPSHOT_BYTES) {
     console.warn(
       `Project autosave skipped: snapshot is ${size} bytes, above the ${MAX_SNAPSHOT_BYTES}-byte limit.`,
     );
-    return "too-large";
+    return { result: "too-large" };
   }
   const project = parseProject(content);
   const contentHash = hashContent(content);
@@ -205,7 +211,9 @@ export async function addProjectSnapshot(
     projectKey === undefined
       ? existing[0]
       : existing.find((entry) => entry.projectKey === projectKey);
-  if (latestForKey?.contentHash === contentHash) return "duplicate";
+  if (latestForKey?.contentHash === contentHash) {
+    return { result: "duplicate", snapshotId: latestForKey.id };
+  }
   const snapshot: ProjectHistorySnapshot = {
     id: createSnapshotId(),
     createdAt,
@@ -240,10 +248,19 @@ export async function addProjectSnapshot(
         metadataStore.delete(entry.id);
       });
     await transactionDone(transaction);
-    return "added";
+    return { result: "added", snapshotId: snapshot.id };
   } finally {
     db.close();
   }
+}
+
+export async function addProjectSnapshot(
+  content: string,
+  projectKey?: string,
+  createdAt = new Date().toISOString(),
+): Promise<AddProjectSnapshotResult> {
+  const { result } = await recordProjectSnapshot(content, projectKey, createdAt);
+  return result;
 }
 
 export async function deleteProjectSnapshot(id: string): Promise<void> {

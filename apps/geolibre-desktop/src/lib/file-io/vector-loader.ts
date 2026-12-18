@@ -708,7 +708,12 @@ async function loadTauriVectorFile(
       };
     } catch (error) {
       if (isVectorLoadCancelled(error)) throw error;
-      const detail = error instanceof Error ? error.message : "Unknown error";
+      const detail =
+        error instanceof Error
+          ? error.message
+          : typeof error === "string" && error.trim()
+            ? error.trim()
+            : "Unknown error";
       throw new Error(`Could not read this KMZ file. ${detail}`);
     }
   }
@@ -800,7 +805,12 @@ async function loadTauriVectorFile(
     };
   } catch (error) {
     if (isVectorLoadCancelled(error)) throw error;
-    const detail = error instanceof Error ? error.message : "Unknown error";
+    const detail =
+      error instanceof Error
+        ? error.message
+        : typeof error === "string" && error.trim()
+          ? error.trim()
+          : "Unknown error";
     throw new Error(`Could not convert this vector file with DuckDB-WASM. ${detail}`);
   }
 }

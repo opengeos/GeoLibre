@@ -40,7 +40,7 @@ import { isMobile } from "../../lib/is-mobile";
 import { resolveShareHost } from "../../lib/share-geolibre";
 import { isTauri } from "../../lib/tauri-io";
 import { MENU_MANAGED_PLUGIN_IDS, isMenuVisible, isPluginVisible } from "../../lib/ui-profile";
-import { AddDataHubDialog } from "./AddDataHubDialog";
+import { AddDataHubDialog, type AddLocalFilePathHandler } from "./AddDataHubDialog";
 import {
   OPEN_COMMAND_PALETTE_EVENT,
   OPEN_PROJECT_GALLERY_EVENT,
@@ -97,6 +97,8 @@ interface TopToolbarProps {
   onOpenBasemapExtract: () => void;
   /** Activates the map tool for placing an anchored review comment. */
   onAddComment: () => void;
+  /** Desktop local/network file loader forwarded to the Add Data Hub's Quick Data entries. */
+  onAddFilePath?: AddLocalFilePathHandler;
   viewer?: boolean;
   /** Render compact MobileTopBar + mobile quick sheets instead of the desktop menubar. */
   mobileShell?: boolean;
@@ -122,6 +124,7 @@ export function TopToolbar({
   onToggleThemeMode,
   onOpenBasemapExtract,
   onAddComment,
+  onAddFilePath,
   viewer = false,
   mobileShell = false,
   activeMobileTab = null,
@@ -357,6 +360,7 @@ export function TopToolbar({
         }}
         onOpenOsmPbfDialog={() => osmPbf.setDialogOpen(true)}
         onOpenTilePackageDialog={() => tilePackage.setDialogOpen(true)}
+        onAddFilePath={onAddFilePath}
       />
     </>
   );

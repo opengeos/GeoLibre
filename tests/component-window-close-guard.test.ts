@@ -3,6 +3,11 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { createElement } from "react";
 import type { WindowCloseGuard } from "../apps/geolibre-desktop/src/hooks/useWindowCloseGuard";
+import {
+  beginProjectSession,
+  isProjectSessionClosing,
+  readStoredProjectSessions,
+} from "../apps/geolibre-desktop/src/lib/project-history-session";
 
 const { useWindowCloseGuard } =
   await import("../apps/geolibre-desktop/src/hooks/useWindowCloseGuard");
@@ -282,5 +287,62 @@ describe("useWindowCloseGuard", () => {
       window.confirm = originalConfirm;
       useAppStore.getState().removeLayer(layerId);
     }
+  });
+
+  it("marks the project session cleanly closed on clean close and discard", async () => {
+    localStorage.clear();
+    beginProjectSession({ runtime: "desktop", windowLabel: "main", isDirty: false });
+    renderGuard(async () => true);
+    await requestClose();
+    assert.ok(destroyed());
+    const afterClean = Object.values(readStoredProjectSessions());
+    assert.equal(afterClean.length, 1);
+    assert.equal(afterClean[0].state, "closed");
+
+    // Re-open and test dirty close via Discard.
+    localStorage.clear();
+    beginProjectSession({ runtime: "desktop", windowLabel: "main", isDirty: true });
+    useAppStore.setState({ isDirty: true });
+    const guard = renderGuard(async () => true);
+    await requestClose();
+    // Still open while waiting on user choice.
+    assert.equal(Object.values(readStoredProjectSessions())[0].state, "open");
+    await act(() => guard.current.resolveWindowClosePrompt("discard"));
+    assert.equal(Object.values(readStoredProjectSessions())[0].state, "closed");
+    beginProjectSession();
+  });
+
+  it("restores open session state if destroying the window fails on clean or dirty close", async () => {
+    const internals = (
+      window as unknown as Record<
+        string,
+        { invoke: (cmd: string, args: Record<string, unknown>) => Promise<unknown> }
+      >
+    ).__TAURI_INTERNALS__;
+    const prevInvoke = internals.invoke;
+    internals.invoke = async (cmd: string, args: Record<string, unknown>) => {
+      if (cmd === "plugin:window|destroy") throw new Error("destroy failed");
+      return prevInvoke(cmd, args);
+    };
+
+    // Clean close path
+    localStorage.clear();
+    beginProjectSession({ runtime: "desktop", windowLabel: "main", isDirty: false });
+    useAppStore.setState({ isDirty: false });
+    renderGuard(async () => true);
+    await requestClose();
+    assert.equal(isProjectSessionClosing(), false);
+    assert.equal(Object.values(readStoredProjectSessions())[0].state, "open");
+
+    // Dirty close path
+    localStorage.clear();
+    beginProjectSession({ runtime: "desktop", windowLabel: "main", isDirty: true });
+    useAppStore.setState({ isDirty: true });
+    const guard = renderGuard(async () => true);
+    await requestClose();
+    await act(() => guard.current.resolveWindowClosePrompt("discard"));
+    assert.equal(isProjectSessionClosing(), false);
+    assert.equal(Object.values(readStoredProjectSessions())[0].state, "open");
+    beginProjectSession();
   });
 });
