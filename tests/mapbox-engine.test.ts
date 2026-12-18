@@ -2751,4 +2751,43 @@ describe("MapboxEngine edge length labels", () => {
     } as unknown as MapPreferences);
     assert.ok(labelSource(map)!.data.features.every((f) => f.properties.label.endsWith(" ft")));
   });
+
+  it("reads terrain elevation when enabled, zero when flat or globe, and falls back to retained center altitude", () => {
+    const { engine, map } = makeEngine();
+    let queriedElevation: number | null = 720;
+    let projectionName = "mercator";
+    let terrainOn = false;
+    const mapExt = map as unknown as {
+      getProjection: () => { name: string };
+      getTerrain: () => unknown;
+      queryTerrainElevation: () => number | null;
+      transform?: { _centerAltitude?: number };
+    };
+    mapExt.getProjection = () => ({ name: projectionName });
+    mapExt.getTerrain = () => (terrainOn ? { source: "mapbox-dem" } : null);
+    mapExt.queryTerrainElevation = () => queriedElevation;
+
+    // Terrain disabled -> known 0.
+    assert.equal(engine.readTerrainElevation(), 0);
+
+    // Terrain enabled in Mercator -> queried elevation.
+    terrainOn = true;
+    assert.equal(engine.readTerrainElevation(), 720);
+    assert.equal(engine.readTerrainElevation([7.4, 46.9]), 720);
+
+    // Missing query sample at center falls back to retained transform._centerAltitude,
+    // while explicit target query returns null (distinguished from known 0).
+    queriedElevation = null;
+    mapExt.transform = { _centerAltitude: 540 };
+    assert.equal(engine.readTerrainElevation(), 540);
+    assert.equal(engine.readTerrainElevation([7.4, 46.9]), null);
+
+    // Without retained offset, unreadable center sample returns null.
+    mapExt.transform = {};
+    assert.equal(engine.readTerrainElevation(), null);
+
+    // Globe projection -> 0.
+    projectionName = "globe";
+    assert.equal(engine.readTerrainElevation(), 0);
+  });
 });

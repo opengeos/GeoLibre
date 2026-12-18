@@ -94,6 +94,11 @@ describe("parseLatLon — rejection", () => {
   it("returns null for decimal degrees with trailing minutes/seconds", () => {
     assert.equal(parseLatLon(`51.5 30 26N, 0 7 39W`), null);
   });
+
+  it("parses leading-dot decimals without splitting malformed multi-dot tokens", () => {
+    assertClose(parseLatLon(".5, 10"), 0.5, 10);
+    assert.equal(parseLatLon("51.5.30, 10"), null);
+  });
 });
 
 describe("formatLatLon", () => {
