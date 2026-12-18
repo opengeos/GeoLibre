@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import pathlib
+import re
 from typing import Any
 
 import pytest
@@ -310,6 +312,32 @@ def test_wfs_getfeature_endpoint_without_query_is_unchanged():
         "https://example.com/wfs?service=WFS&request=GetFeature&version=2.0.0"
         "&typeNames=topp%3Astates&outputFormat=application%2Fjson&srsName=EPSG%3A4326"
     )
+
+
+def test_wfs_getfeature_drops_percent_and_plus_encoded_operation_keys():
+    url = _project.wfs_getfeature_url(
+        "https://example.com/wfs?%53ERVICE=WFS&%72equest=GetCapabilities&type+Name=x&vendor=kept",
+        "topp:states",
+    )
+    assert "%53ERVICE" not in url
+    assert "%72equest" not in url
+    assert "GetCapabilities" not in url
+    # "type Name" is not an operation key once decoded, so it is kept.
+    assert url.startswith("https://example.com/wfs?type+Name=x&vendor=kept&service=WFS")
+
+
+def test_wfs_operation_keys_match_the_desktop_app():
+    """``_WFS_OPERATION_KEYS`` mirrors ``WFS_OPERATION_PARAMS`` in helpers.ts."""
+    ts_path = (
+        pathlib.Path(__file__).resolve().parents[2]
+        / "apps/geolibre-desktop/src/components/layout/add-data/helpers.ts"
+    )
+    if not ts_path.exists():
+        pytest.skip("frontend source not present in this checkout")
+    source = ts_path.read_text(encoding="utf-8")
+    literal = re.search(r"const WFS_OPERATION_PARAMS\b[^=]*= new Set\(\[([^\]]*)\]\)", source)
+    assert literal, "WFS_OPERATION_PARAMS literal not found in helpers.ts"
+    assert set(re.findall(r'"([^"]+)"', literal.group(1))) == set(_project._WFS_OPERATION_KEYS)
 
 
 def test_arcgis_map_service_draws_export_tiles():
