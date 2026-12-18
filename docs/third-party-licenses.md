@@ -1,6 +1,8 @@
 # Third-party licenses
 
-GeoLibre is MIT licensed. Two dependencies have terms worth calling out.
+GeoLibre is MIT licensed. The following notices and license texts cover software
+and data redistributed with the app, plus the terms for services it loads at run
+time.
 
 ## gdal3.js
 
@@ -10,6 +12,21 @@ The Georeferencer's GeoTIFF/COG export uses an unmodified copy of
 Its JavaScript loader is included in GeoLibre builds; its WebAssembly and data
 files are fetched from jsDelivr when you export. Every build carries the license
 and a link to the exact source version at `licenses/gdal3.js/`.
+
+## Coordinate system registry
+
+The coordinate system explorer's registry is generated from
+[terrio-crs](https://www.npmjs.com/package/terrio-crs). It includes a subset of
+the [EPSG Geodetic Parameter Dataset](https://epsg.org), owned by the
+International Association of Oil and Gas Producers (IOGP) and redistributed
+under the [EPSG Dataset Terms of Use](https://epsg.org/terms-of-use.html). The
+registry is not the EPSG Dataset itself and is not endorsed by IOGP.
+
+The registry also includes a modified subset of
+[Esri projection-engine-db-doc](https://github.com/Esri/projection-engine-db-doc),
+Copyright (c) Esri, under the Apache License 2.0. Every build carries the
+registry notice, the terrio-crs notice, and the third-party license text at
+`licenses/crs-registry/`.
 
 ## Mapbox GL JS
 

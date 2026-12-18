@@ -395,7 +395,20 @@
     "generalSectionTitle": "General",
     "homePage": "Home page",
     "githubRepository": "GitHub repository",
-    "thirdPartyLicenses": "Third-party licenses"
+    "thirdPartyLicenses": "Third-party licenses",
+    "thirdPartyLicensesDescription": "These notices and license texts are bundled with GeoLibre and shown here in the app.",
+    "thirdPartyLicensesBuildPathDescription": "These are the texts shipped under licenses/ in the build.",
+    "thirdPartyLicensesDocumentation": "Full third-party license documentation",
+    "thirdPartyLicensesLoading": "Loading full license text…",
+    "thirdPartyLicensesFailed": "The full license text could not be loaded.",
+    "thirdPartyGdalLicense": "GNU LGPL, version 2.1 or later",
+    "thirdPartyGdalNotice": "GeoLibre's Georeferencer export includes the unmodified gdal3.js JavaScript loader.",
+    "thirdPartyEpsgLicense": "EPSG Dataset Terms of Use",
+    "thirdPartyEpsgNotice": "The coordinate system registry includes a subset owned by IOGP. It is not the EPSG Dataset itself and is not endorsed by IOGP.",
+    "thirdPartyEsriLicense": "Apache License 2.0",
+    "thirdPartyEsriNotice": "The coordinate system registry includes a modified subset of Esri's projection engine documentation, Copyright (c) Esri.",
+    "license": "License: {{license}}",
+    "source": "Source"
   },
   "updates": {
     "changelogTitle": "What's new",
