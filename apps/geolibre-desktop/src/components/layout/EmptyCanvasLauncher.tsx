@@ -1,11 +1,12 @@
 import { useAppCapability, useAppStore } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
 import { Button, Input } from "@geolibre/ui";
-import { ArrowRight, Bot, Compass, Database, Link2, Sparkles, X } from "lucide-react";
+import { ArrowRight, Bot, Compass, Database, HardDrive, Link2, Sparkles, X } from "lucide-react";
 import { useMemo, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { useDesktopSettingsStore } from "../../hooks/useDesktopSettings";
 import type { ThemeMode } from "../../hooks/useThemeMode";
+import { detectLocalFilePathInput } from "../../lib/quick-data-sources";
 import { sniffDataUrl } from "../../lib/url-sniffer";
 import { openAddDataHub, openProjectGallery } from "./add-data/open-add-data";
 import { MapRecipePicker } from "./MapRecipePicker";
@@ -47,6 +48,10 @@ export function EmptyCanvasLauncher({
   const [quickUrl, setQuickUrl] = useState("");
 
   const sniffed = useMemo(() => sniffDataUrl(quickUrl), [quickUrl]);
+  const detectedLocalFile = useMemo(
+    () => (sniffed ? null : detectLocalFilePathInput(quickUrl)),
+    [quickUrl, sniffed],
+  );
 
   if (
     hidden ||
@@ -148,6 +153,24 @@ export function EmptyCanvasLauncher({
             <div className="flex items-center gap-1.5 text-[11px] text-primary">
               <Sparkles className="h-3 w-3 shrink-0" />
               <span>{t(`addDataHub.reason.${sniffed.reasonKey}`)}</span>
+            </div>
+          )}
+          {detectedLocalFile && (
+            <div className="flex items-center gap-1.5 text-[11px] text-primary">
+              <HardDrive className="h-3 w-3 shrink-0" />
+              <span>
+                {t(
+                  !detectedLocalFile.supported
+                    ? "addDataHub.localFile.unsupportedLabel"
+                    : detectedLocalFile.isNetworkPath
+                      ? detectedLocalFile.kind === "raster"
+                        ? "addDataHub.localFile.networkRasterLabel"
+                        : "addDataHub.localFile.networkVectorLabel"
+                      : detectedLocalFile.kind === "raster"
+                        ? "addDataHub.localFile.rasterLabel"
+                        : "addDataHub.localFile.vectorLabel",
+                )}
+              </span>
             </div>
           )}
         </div>

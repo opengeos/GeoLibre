@@ -25,6 +25,7 @@ import {
   isLoadedImageOverlay,
   isLoadedKmlSuperOverlay,
   isLoadedModel,
+  isLoadedVectorLayer,
   isRasterFileName,
   loadDroppedRasterPaths,
   loadDroppedVectorFiles,
@@ -474,15 +475,20 @@ export function useLayerImport({
     [mapControllerRef],
   );
 
-  // Add a single local file (clicked in the Browser panel's Files tree) as a
-  // layer, reusing the same loaders + store dispatch as the drag-and-drop path.
-  // Resolves to an inline error message, or null on success. Vector/raster only
-  // (the Files tree filters to those); MBTiles go through the Add Data dialog.
+  // Add a single local file (from the Browser panel's Files tree or Quick Data)
+  // as a layer, reusing the same loaders + store dispatch as drag-and-drop.
+  // Resolves to an inline error message, or null on success. Vector/raster only;
+  // MBTiles go through the Add Data dialog.
   const addFilePath = useCallback(
-    async (path: string): Promise<string | null> => {
+    async (path: string, options?: { layerName?: string }): Promise<string | null> => {
+      const customName = options?.layerName?.trim() || undefined;
       try {
         if (isRasterFileName(path)) {
-          const count = await addDroppedRasters(await loadDroppedRasterPaths([path]));
+          const rasters = await loadDroppedRasterPaths([path]);
+          const namedRasters = customName
+            ? rasters.map((raster) => ({ ...raster, name: customName }))
+            : rasters;
+          const count = await addDroppedRasters(namedRasters);
           return count > 0 ? null : t("browser.addFileFailed");
         }
         let cancelled = false;
@@ -495,17 +501,27 @@ export function useLayerImport({
             return accepted;
           },
         });
-        // A declined large-file prompt is a cancellation, not a failure — but
+        // A declined large-file prompt is a cancellation, not a failure;
         // loadDroppedVectorPaths can still return valid layers (e.g. KML ground
         // overlays / models) alongside a declined placemark-vector load, so only
-        // treat an *empty* result as a cancel/no-op; otherwise add what loaded.
+        // treat an empty result as a cancel/no-op; otherwise add what loaded.
         if (!importedLayers.length) {
           return cancelled ? null : t("browser.addFileFailed");
         }
-        addImportedVectorLayers(importedLayers);
+        const namedLayers =
+          customName && importedLayers.length === 1 && isLoadedVectorLayer(importedLayers[0])
+            ? [{ ...importedLayers[0], name: customName }]
+            : importedLayers;
+        addImportedVectorLayers(namedLayers);
         return null;
       } catch (error) {
-        return error instanceof Error ? error.message : t("browser.addFileFailed");
+        const message =
+          error instanceof Error
+            ? error.message.trim()
+            : typeof error === "string"
+              ? error.trim()
+              : "";
+        return message || t("browser.addFileFailed");
       }
     },
     [addDroppedRasters, addImportedVectorLayers, t],

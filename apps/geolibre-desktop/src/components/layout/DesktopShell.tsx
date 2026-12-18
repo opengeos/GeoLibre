@@ -580,6 +580,7 @@ export function DesktopShell({
             onToggleThemeMode={onToggleThemeMode}
             onOpenBasemapExtract={() => setBasemapExtractOpen(true)}
             onAddComment={commentTool.toggleTool}
+            onAddFilePath={addFilePath}
             viewer={layoutOptions.viewer}
             mobileShell={mobileShell}
             activeMobileTab={mobile.activeMobileTab}

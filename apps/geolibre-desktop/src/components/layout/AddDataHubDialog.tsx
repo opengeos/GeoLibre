@@ -9,8 +9,19 @@ import {
   Input,
   ScrollArea,
 } from "@geolibre/ui";
-import { ArrowRight, Database, Globe2, Link2, Search, Sparkles } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  ArrowRight,
+  BookmarkPlus,
+  Database,
+  Globe2,
+  HardDrive,
+  Link2,
+  Loader2,
+  Network,
+  Search,
+  Sparkles,
+} from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useMapCapabilities } from "../../hooks/useMapCapabilities";
 import {
@@ -18,8 +29,23 @@ import {
   unsupportedAddDataTitleKey,
   unsupportedDetectedUrlTitleKey,
 } from "../../lib/add-data-renderer";
+import { isTauri } from "../../lib/is-tauri";
 import { masHidesDataSource } from "../../lib/mas-build";
 import { notify } from "../../lib/notify";
+import {
+  classifyLocalFileLoadError,
+  defaultQuickDataName,
+  detectLocalFilePathInput,
+  filterQuickDataEntries,
+  isUncNetworkPath,
+  QUICK_DATA_CHANGED_EVENT,
+  QUICK_DATA_STORAGE_KEY,
+  readQuickDataEntries,
+  removeQuickDataEntry,
+  upsertQuickDataEntry,
+  writeQuickDataEntries,
+  type QuickDataEntry,
+} from "../../lib/quick-data-sources";
 import {
   DATA_SOURCE_CATALOG,
   DATA_SOURCE_SECTION_LABEL_KEYS,
@@ -32,6 +58,11 @@ import {
   type OpenAddDataHubDetail,
 } from "./add-data/open-add-data";
 import type { AddDataKind } from "./add-data/types";
+import {
+  QuickDataSection,
+  type QuickDataDraftSeed,
+  type QuickDataLoadError,
+} from "./QuickDataSection";
 import type { AddLayerHandlers } from "./toolbar/constants";
 
 /**
@@ -49,6 +80,11 @@ const FORMS_OPEN_EMPTY: readonly AddDataKind[] = [
   "cityjson",
 ];
 
+export type AddLocalFilePathHandler = (
+  path: string,
+  options?: { layerName?: string },
+) => Promise<string | null>;
+
 interface AddDataHubDialogProps {
   addLayer: AddLayerHandlers;
   disabled?: boolean;
@@ -56,13 +92,19 @@ interface AddDataHubDialogProps {
   onAddGltfModel: () => void;
   onOpenOsmPbfDialog: () => void;
   onOpenTilePackageDialog: () => void;
+  /** Desktop local/network file loader shared with the shell's import pipeline. */
+  onAddFilePath?: AddLocalFilePathHandler;
+  /** Optional override for the native file picker (used in tests). */
+  onPickLocalFile?: () => Promise<string | null>;
+  /** Optional override for desktop-runtime detection (defaults to `isTauri()`). */
+  desktopRuntime?: boolean;
 }
 
 /**
- * Universal URL-Sniffing and searchable Add Data Hub modal.
- * Lets users paste any geospatial URL (COG, PMTiles, Zarr, STAC, WMS/WMTS/WFS,
- * ArcGIS REST, XYZ, WebSocket/MQTT/SSE/SensorThings, GeoJSON/Parquet) for
- * instant client-side auto-detection, or search across all supported sources.
+ * Universal URL/path-sniffing and searchable Add Data Hub modal.
+ * Lets users paste any geospatial URL or local/network file path for instant
+ * client-side detection, save recurring URLs and file paths as Quick Data
+ * entries across projects, or search across all supported data sources.
  */
 export function AddDataHubDialog({
   addLayer,
@@ -71,28 +113,59 @@ export function AddDataHubDialog({
   onAddGltfModel,
   onOpenOsmPbfDialog,
   onOpenTilePackageDialog,
+  onAddFilePath,
+  onPickLocalFile,
+  desktopRuntime,
 }: AddDataHubDialogProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const [quickEntries, setQuickEntries] = useState<QuickDataEntry[]>(() => readQuickDataEntries());
+  const [busyEntryId, setBusyEntryId] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<QuickDataLoadError | null>(null);
+  const [draftSeed, setDraftSeed] = useState<QuickDataDraftSeed | null>(null);
+  const busyRef = useRef<string | null>(null);
+  const seedNonceRef = useRef(0);
   const layerCount = useAppStore((s) => s.layers.length);
   const renderer = useAppStore((s) => s.primaryRenderer);
   const canAddData = useAppStore((s) => s.deploymentCapabilities.has("data:add"));
   const capabilities = useMapCapabilities();
   const effectivelyDisabled = disabled || !canAddData;
+  const isDesktop = desktopRuntime ?? isTauri();
 
   useEffect(() => {
     if (effectivelyDisabled) return;
     const handleOpen = (event: Event) => {
       const detail = (event as CustomEvent<OpenAddDataHubDetail>).detail;
       setQuery(detail?.initialQuery ?? "");
+      setLoadError(null);
+      setQuickEntries(readQuickDataEntries());
       setOpen(true);
     };
     window.addEventListener(OPEN_ADD_DATA_HUB_EVENT, handleOpen);
     return () => window.removeEventListener(OPEN_ADD_DATA_HUB_EVENT, handleOpen);
   }, [effectivelyDisabled]);
 
+  useEffect(() => {
+    const syncEntries = () => setQuickEntries(readQuickDataEntries());
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key === null || event.key === QUICK_DATA_STORAGE_KEY) {
+        syncEntries();
+      }
+    };
+    window.addEventListener(QUICK_DATA_CHANGED_EVENT, syncEntries);
+    window.addEventListener("storage", handleStorage);
+    return () => {
+      window.removeEventListener(QUICK_DATA_CHANGED_EVENT, syncEntries);
+      window.removeEventListener("storage", handleStorage);
+    };
+  }, []);
+
   const sniffed = useMemo(() => sniffDataUrl(query), [query]);
+  const detectedLocalFile = useMemo(
+    () => (sniffed ? null : detectLocalFilePathInput(query)),
+    [query, sniffed],
+  );
   // Why the active engine can't open the detected source, or null when it can.
   const sniffedUnsupportedKey =
     sniffed && unsupportedDetectedUrlTitleKey(sniffed, renderer, capabilities.deckOverlay);
@@ -203,22 +276,182 @@ export function AddDataHubDialog({
     ],
   );
 
+  const formatLocalFileError = useCallback(
+    (error: unknown, path: string): string => {
+      const { kind, detail } = classifyLocalFileLoadError(error, path, {
+        isDesktop,
+        isNetworkPath: isUncNetworkPath(path),
+      });
+      switch (kind) {
+        case "desktopOnly":
+          return t("addDataHub.quickData.loadError.desktopOnly");
+        case "notFound":
+          return t("addDataHub.quickData.loadError.notFound", { path });
+        case "networkPathBlocked":
+          return t("addDataHub.quickData.loadError.networkPathBlocked", { path });
+        case "permissionDenied":
+          return t("addDataHub.quickData.loadError.permissionDenied", { path });
+        case "notAFile":
+          return t("addDataHub.quickData.loadError.notAFile", { path });
+        case "unsupportedFormat":
+          return t("addDataHub.quickData.loadError.unsupportedFormat", { path });
+        case "generic":
+          return detail
+            ? t("addDataHub.quickData.loadError.generic", { path, detail })
+            : t("addDataHub.quickData.loadError.genericFallback", { path });
+      }
+    },
+    [isDesktop, t],
+  );
+
+  const openLocalFilePath = useCallback(
+    async (path: string, displayName: string, entryId?: string) => {
+      if (effectivelyDisabled || busyRef.current !== null) return;
+      setLoadError(null);
+      if (!isDesktop || !onAddFilePath) {
+        setLoadError({
+          entryId,
+          name: displayName,
+          message: t("addDataHub.quickData.loadError.desktopOnly"),
+        });
+        return;
+      }
+      const tokenId = entryId ?? "__detected_local__";
+      busyRef.current = tokenId;
+      setBusyEntryId(tokenId);
+      try {
+        const resultError = await onAddFilePath(path, { layerName: displayName });
+        if (resultError) {
+          setLoadError({
+            entryId,
+            name: displayName,
+            message: formatLocalFileError(resultError, path),
+          });
+          return;
+        }
+        setOpen(false);
+      } catch (error) {
+        setLoadError({
+          entryId,
+          name: displayName,
+          message: formatLocalFileError(error, path),
+        });
+      } finally {
+        busyRef.current = null;
+        setBusyEntryId(null);
+      }
+    },
+    [effectivelyDisabled, formatLocalFileError, isDesktop, onAddFilePath, t],
+  );
+
+  const handleSaveQuickEntry = useCallback(
+    (entry: QuickDataEntry) => {
+      setQuickEntries((previous) => {
+        const next = upsertQuickDataEntry(previous, entry);
+        if (!writeQuickDataEntries(next)) {
+          notify.warning(t("addDataHub.quickData.storageSaveFailed"), {
+            dedupeKey: "quick-data-storage-failed",
+          });
+        }
+        return next;
+      });
+      setLoadError((current) => (current?.entryId === entry.id ? null : current));
+    },
+    [t],
+  );
+
+  const handleRemoveQuickEntry = useCallback(
+    (id: string) => {
+      setQuickEntries((previous) => {
+        const next = removeQuickDataEntry(previous, id);
+        if (!writeQuickDataEntries(next)) {
+          notify.warning(t("addDataHub.quickData.storageSaveFailed"), {
+            dedupeKey: "quick-data-storage-failed",
+          });
+        }
+        return next;
+      });
+    },
+    [t],
+  );
+
+  const handleOpenQuickEntry = useCallback(
+    (entry: QuickDataEntry) => {
+      if (entry.type === "file") {
+        void openLocalFilePath(entry.location, entry.name, entry.id);
+        return;
+      }
+      setLoadError(null);
+      const matched = sniffDataUrl(entry.location);
+      if (!matched) {
+        setLoadError({
+          entryId: entry.id,
+          name: entry.name,
+          message: t("addDataHub.quickData.loadError.urlInvalid", { location: entry.location }),
+        });
+        return;
+      }
+      const unsupportedKey = unsupportedDetectedUrlTitleKey(
+        matched,
+        renderer,
+        capabilities.deckOverlay,
+      );
+      if (unsupportedKey) {
+        setLoadError({
+          entryId: entry.id,
+          name: entry.name,
+          message: t(unsupportedKey),
+        });
+        return;
+      }
+      dispatchTarget(matched.kind, matched.normalizedUrl, matched.token);
+    },
+    [capabilities.deckOverlay, dispatchTarget, openLocalFilePath, renderer, t],
+  );
+
+  const seedQuickDataForm = useCallback((location: string, name?: string) => {
+    seedNonceRef.current += 1;
+    setDraftSeed({ location, name, nonce: seedNonceRef.current });
+  }, []);
+
+  const isDirectInput = sniffed !== null || detectedLocalFile !== null;
+
+  const visibleQuickEntries = useMemo(
+    () => (isDirectInput ? quickEntries : filterQuickDataEntries(quickEntries, query)),
+    [isDirectInput, quickEntries, query],
+  );
+
   const visibleSections = useMemo(() => {
     const normalized = query.trim().toLowerCase();
-    const isUrlInput = sniffed !== null;
     return DATA_SOURCE_SECTION_ORDER.map((sectionId) => {
       const items = DATA_SOURCE_CATALOG.filter((entry) => {
         if (entry.section !== sectionId) return false;
         if (masHidesDataSource(entry.id)) return false;
-        if (!normalized || isUrlInput) return true;
+        if (!normalized || isDirectInput) return true;
         const label = t(entry.labelKey).toLowerCase();
         return label.includes(normalized) || entry.id.toLowerCase().includes(normalized);
       });
       return { sectionId, items };
     }).filter((section) => section.items.length > 0);
-  }, [query, sniffed, t]);
+  }, [isDirectInput, query, t]);
 
   if (effectivelyDisabled) return null;
+
+  const localFileBusy = busyEntryId === "__detected_local__";
+  const canOpenDetectedLocal = Boolean(
+    detectedLocalFile && detectedLocalFile.supported && isDesktop && onAddFilePath,
+  );
+  const localFileLabelKey = detectedLocalFile
+    ? !detectedLocalFile.supported
+      ? "addDataHub.localFile.unsupportedLabel"
+      : detectedLocalFile.isNetworkPath
+        ? detectedLocalFile.kind === "raster"
+          ? "addDataHub.localFile.networkRasterLabel"
+          : "addDataHub.localFile.networkVectorLabel"
+        : detectedLocalFile.kind === "raster"
+          ? "addDataHub.localFile.rasterLabel"
+          : "addDataHub.localFile.vectorLabel"
+    : null;
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
@@ -244,12 +477,18 @@ export function AddDataHubDialog({
                 if (
                   event.key === "Enter" &&
                   !event.nativeEvent.isComposing &&
-                  event.keyCode !== 229 &&
-                  sniffed &&
-                  !sniffedUnsupportedKey
+                  event.keyCode !== 229
                 ) {
-                  event.preventDefault();
-                  dispatchTarget(sniffed.kind, sniffed.normalizedUrl, sniffed.token);
+                  if (sniffed && !sniffedUnsupportedKey) {
+                    event.preventDefault();
+                    dispatchTarget(sniffed.kind, sniffed.normalizedUrl, sniffed.token);
+                  } else if (detectedLocalFile && canOpenDetectedLocal) {
+                    event.preventDefault();
+                    void openLocalFilePath(
+                      detectedLocalFile.path,
+                      defaultQuickDataName(detectedLocalFile.path, "file"),
+                    );
+                  }
                 }
               }}
               placeholder={t("addDataHub.searchOrPastePlaceholder")}
@@ -275,17 +514,36 @@ export function AddDataHubDialog({
                     </div>
                   </div>
                 </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  className="gap-1.5"
-                  disabled={Boolean(sniffedUnsupportedKey)}
-                  title={sniffedUnsupportedKey ? t(sniffedUnsupportedKey) : undefined}
-                  onClick={() => dispatchTarget(sniffed.kind, sniffed.normalizedUrl, sniffed.token)}
-                >
-                  <span>{t("addDataHub.openDetected")}</span>
-                  <ArrowRight className="h-3.5 w-3.5 rtl:rotate-180" />
-                </Button>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="gap-1.5"
+                    onClick={() =>
+                      seedQuickDataForm(
+                        sniffed.pastedUrl ?? sniffed.normalizedUrl,
+                        defaultQuickDataName(sniffed.normalizedUrl, "url"),
+                      )
+                    }
+                  >
+                    <BookmarkPlus className="h-3.5 w-3.5" />
+                    <span>{t("addDataHub.localFile.saveToQuickData")}</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    className="gap-1.5"
+                    disabled={Boolean(sniffedUnsupportedKey)}
+                    title={sniffedUnsupportedKey ? t(sniffedUnsupportedKey) : undefined}
+                    onClick={() =>
+                      dispatchTarget(sniffed.kind, sniffed.normalizedUrl, sniffed.token)
+                    }
+                  >
+                    <span>{t("addDataHub.openDetected")}</span>
+                    <ArrowRight className="h-3.5 w-3.5 rtl:rotate-180" />
+                  </Button>
+                </div>
               </div>
               {sniffed.noticeKey && (
                 // Lined up with the text beside the icon (h-4 plus gap-2).
@@ -332,9 +590,107 @@ export function AddDataHubDialog({
             </div>
           )}
 
+          {detectedLocalFile && localFileLabelKey && (
+            <div className="rounded-lg border border-primary/40 bg-primary/5 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2">
+                  {detectedLocalFile.isNetworkPath ? (
+                    <Network className="h-4 w-4 shrink-0 text-primary" />
+                  ) : (
+                    <HardDrive className="h-4 w-4 shrink-0 text-primary" />
+                  )}
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 text-sm font-medium">
+                      <span>{t(localFileLabelKey)}</span>
+                    </div>
+                    <div
+                      className="truncate font-mono text-[11px] text-muted-foreground"
+                      title={detectedLocalFile.path}
+                    >
+                      {detectedLocalFile.path}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {detectedLocalFile.supported && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="gap-1.5"
+                      onClick={() =>
+                        seedQuickDataForm(
+                          detectedLocalFile.path,
+                          defaultQuickDataName(detectedLocalFile.path, "file"),
+                        )
+                      }
+                    >
+                      <BookmarkPlus className="h-3.5 w-3.5" />
+                      <span>{t("addDataHub.localFile.saveToQuickData")}</span>
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    size="sm"
+                    className="gap-1.5"
+                    disabled={!canOpenDetectedLocal || busyEntryId !== null}
+                    title={
+                      !detectedLocalFile.supported
+                        ? t("addDataHub.localFile.unsupportedHint")
+                        : !isDesktop
+                          ? t("addDataHub.localFile.desktopOnlyHint")
+                          : undefined
+                    }
+                    onClick={() =>
+                      void openLocalFilePath(
+                        detectedLocalFile.path,
+                        defaultQuickDataName(detectedLocalFile.path, "file"),
+                      )
+                    }
+                  >
+                    {localFileBusy ? (
+                      <>
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        <span>{t("addDataHub.localFile.adding")}</span>
+                      </>
+                    ) : (
+                      <>
+                        <span>{t("addDataHub.localFile.addFile")}</span>
+                        <ArrowRight className="h-3.5 w-3.5 rtl:rotate-180" />
+                      </>
+                    )}
+                  </Button>
+                </div>
+              </div>
+              {!detectedLocalFile.supported ? (
+                <p className="mt-1.5 ps-6 text-[11px] text-muted-foreground">
+                  {t("addDataHub.localFile.unsupportedHint")}
+                </p>
+              ) : !isDesktop ? (
+                <p className="mt-1.5 ps-6 text-[11px] text-muted-foreground">
+                  {t("addDataHub.localFile.desktopOnlyHint")}
+                </p>
+              ) : null}
+            </div>
+          )}
+
           <ScrollArea className="h-80 pe-2">
             <div className="space-y-4">
-              {visibleSections.length === 0 ? (
+              <QuickDataSection
+                entries={quickEntries}
+                visibleEntries={visibleQuickEntries}
+                desktopRuntime={isDesktop}
+                busyEntryId={busyEntryId}
+                loadError={loadError}
+                draftSeed={draftSeed}
+                onSaveEntry={handleSaveQuickEntry}
+                onRemoveEntry={handleRemoveQuickEntry}
+                onOpenEntry={handleOpenQuickEntry}
+                onClearLoadError={() => setLoadError(null)}
+                onPickLocalFile={onPickLocalFile}
+              />
+
+              {visibleSections.length === 0 && visibleQuickEntries.length === 0 ? (
                 <div className="flex flex-col items-center justify-center gap-2 py-10 text-center text-sm text-muted-foreground">
                   <Globe2 className="h-6 w-6 opacity-50" />
                   <p>{t("addDataHub.noMatchingSources")}</p>
