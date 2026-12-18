@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import numbers
 import re
 from typing import Any
 
@@ -155,21 +156,27 @@ def _popup_pixel_size(name: str, value: Any, bounds: tuple[int, int]) -> int:
 
 
 def _popup_boolean(name: str, value: Any) -> bool | None:
-    """Parse one popup boolean, following the CLI checkbox-value precedent."""
+    """Follow ``cli/run.py::_boolean_param`` spellings for an explicit popup option.
+
+    Unlike the CLI helper, ``None`` means unset and ``""`` is rejected.
+    """
     if value is None:
         return None
-    if type(value).__module__ == "numpy" and callable(getattr(value, "item", None)):
-        value = value.item()
+    if type(value).__module__ == "numpy" and getattr(value, "ndim", None) == 0:
+        try:
+            value = value.item()
+        except (ValueError, TypeError):
+            pass
     # `bool` first: it is an `int` subclass, so preserve the actual bool value.
     if isinstance(value, bool):
         return value
-    if isinstance(value, (int, float)):
+    if isinstance(value, numbers.Real):
         try:
             finite = math.isfinite(value)
         except OverflowError:
             finite = False
         if finite:
-            return value != 0
+            return bool(value != 0)
     if isinstance(value, str):
         token = value.strip().lower()
         if token in {"true", "1", "yes", "on"}:

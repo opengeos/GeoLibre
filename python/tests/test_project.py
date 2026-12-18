@@ -7,6 +7,7 @@ the bundled web app, so they run in plain CI.
 from __future__ import annotations
 
 import json
+from fractions import Fraction
 
 import pytest
 
@@ -748,6 +749,8 @@ def _popup_boolean_option(option, value):
         (1, True),
         (2, True),
         (0.0, False),
+        (Fraction(0), False),
+        (Fraction(1, 2), True),
         ("true", True),
         ("1", True),
         ("yes", True),
@@ -783,6 +786,37 @@ def test_popup_boolean_options_parse_numpy_scalars():
         "click": False,
         "hover": True,
     }
+    config = project.popup_config(click=np.array(0), hover=np.longdouble(1.5))
+    assert config == {
+        "click": False,
+        "hover": True,
+    }
+    assert config["click"] is False
+    assert config["hover"] is True
+
+
+def test_popup_boolean_options_reject_numpy_arrays():
+    np = pytest.importorskip("numpy")
+
+    for value in (np.array([0, 1]), np.array([1])):
+        with pytest.raises(ValueError) as exc_info:
+            project.popup_config(click=value)
+        assert str(exc_info.value) == f"click must be true or false, got {value!r}"
+
+
+@pytest.mark.parametrize("error_type", [TypeError, ValueError])
+def test_popup_boolean_rejects_numpy_scalar_when_item_fails(error_type):
+    class BrokenNumpyScalar:
+        __module__ = "numpy"
+        ndim = 0
+
+        def item(self):
+            raise error_type
+
+    value = BrokenNumpyScalar()
+    with pytest.raises(ValueError) as exc_info:
+        project._popup_boolean("click", value)
+    assert str(exc_info.value) == f"click must be true or false, got {value!r}"
 
 
 def test_popup_boolean_options_reject_numpy_nan():
