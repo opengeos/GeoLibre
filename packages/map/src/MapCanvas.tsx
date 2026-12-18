@@ -388,6 +388,9 @@ export const MapCanvas = memo(function MapCanvas({
       styleUrl: basemapStyleUrl,
       mapView,
       mapPreferences,
+      onBasemapStyleRecovered: () => {
+        restoreAfterStyleLoad(mc);
+      },
     });
     controller.current = mc;
     if (controllerRef) controllerRef.current = mc;
