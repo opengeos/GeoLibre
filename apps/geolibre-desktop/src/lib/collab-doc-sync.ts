@@ -243,11 +243,10 @@ export class CollabDocSync {
     if (!this.synced || this.paused || this.destroyed || !this.host.canEdit()) {
       return { resolved: false, reason: "invalid-choice" };
     }
-    const author = this.host.getAuthor?.() ?? {
-      clientId: "local",
-      displayName: "",
-      color: "#2563eb",
-    };
+    const author = this.host.getAuthor?.();
+    if (!author) {
+      return { resolved: false, reason: "invalid-choice" };
+    }
     const result = this.project.resolveFeatureConflict(
       layerId,
       featureKey,
@@ -380,7 +379,12 @@ export class CollabDocSync {
     if (this.destroyed) return;
     const conflicts = this.project.getFeatureConflicts();
     const sig = conflicts
-      .map((c) => `${c.id}:${c.versions.map((v) => v.versionId).join(",")}`)
+      .map(
+        (c) =>
+          `${c.id}:${JSON.stringify(c.layerName)}:${JSON.stringify(c.featureId)}:${JSON.stringify(c.currentFeature)}:${c.versions
+            .map((v) => `${v.versionId}:${v.timestamp}:${JSON.stringify(v.author.displayName)}`)
+            .join(",")}`,
+      )
       .join("|");
     if (!force && sig === this.lastConflictSig) return;
     this.lastConflictSig = sig;

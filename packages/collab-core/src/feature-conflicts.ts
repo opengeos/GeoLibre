@@ -79,6 +79,12 @@ export type FeatureConflictResolution =
        * from being silently discarded.
        */
       observedVersionIds?: string[];
+      /**
+       * Optional snapshot of `conflict.currentFeature` observed when choosing.
+       * When provided, resolution detects an unversioned snapshot-peer change to
+       * the live feature, promotes it to a competing revision, and returns `"stale"`.
+       */
+      observedCurrentFeature?: Record<string, unknown> | null;
     }
   | {
       mode: "keep-both";
@@ -86,6 +92,8 @@ export type FeatureConflictResolution =
       duplicateVersionId: string;
       /** Optional observed head frontier guard (same as `mode: "choose"`). */
       observedVersionIds?: string[];
+      /** Optional observed live shared feature guard (same as `mode: "choose"`). */
+      observedCurrentFeature?: Record<string, unknown> | null;
     };
 
 /** Result of applying an explicit conflict resolution. */

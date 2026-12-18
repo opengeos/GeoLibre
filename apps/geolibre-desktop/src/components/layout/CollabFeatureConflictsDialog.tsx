@@ -134,6 +134,7 @@ export function CollabFeatureConflictsDialog({
                             mode: "choose",
                             versionId: version.versionId,
                             observedVersionIds,
+                            observedCurrentFeature: conflict.currentFeature,
                           })
                         }
                       />
@@ -158,6 +159,7 @@ export function CollabFeatureConflictsDialog({
                               primaryVersionId: nonDeleted[0].versionId,
                               duplicateVersionId: nonDeleted[1].versionId,
                               observedVersionIds,
+                              observedCurrentFeature: conflict.currentFeature,
                             })
                           }
                         >

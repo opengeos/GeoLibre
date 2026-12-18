@@ -198,12 +198,22 @@ describe("CollabFeatureConflictsDialog (#4184)", () => {
       [
         "parcels",
         "k1",
-        { mode: "choose", versionId: "v-alice", observedVersionIds: ["v-alice", "v-bob"] },
+        {
+          mode: "choose",
+          versionId: "v-alice",
+          observedVersionIds: ["v-alice", "v-bob"],
+          observedCurrentFeature: null,
+        },
       ],
       [
         "parcels",
         "k1",
-        { mode: "choose", versionId: "v-bob", observedVersionIds: ["v-alice", "v-bob"] },
+        {
+          mode: "choose",
+          versionId: "v-bob",
+          observedVersionIds: ["v-alice", "v-bob"],
+          observedCurrentFeature: null,
+        },
       ],
       [
         "parcels",
@@ -213,6 +223,7 @@ describe("CollabFeatureConflictsDialog (#4184)", () => {
           primaryVersionId: "v-alice",
           duplicateVersionId: "v-bob",
           observedVersionIds: ["v-alice", "v-bob"],
+          observedCurrentFeature: null,
         },
       ],
     ]);
@@ -543,6 +554,49 @@ describe("useCollaboration snapshot downgrade conflict teardown (#4184)", () => 
         { mode: "choose", versionId: conflict.versions[0].versionId },
       );
       assert.deepEqual(result, { resolved: false, reason: "not-found" });
+
+      // Subsequent reconnect re-advertises crdt-v1 and re-engages CRDT when the relay supports it.
+      socket.sent.length = 0;
+      await act(async () => {
+        socket.open();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+      const rejoin = socket.sent
+        .map((raw) => JSON.parse(raw) as { type: string; features?: string[] })
+        .find((frame) => frame.type === "join");
+      assert.ok(rejoin?.features?.includes("crdt-v1"), "reconnect re-advertises crdt-v1");
+
+      await act(async () => {
+        socket.message({
+          type: "welcome",
+          clientId: "alice",
+          role: "guest",
+          mode: "co-edit",
+          participants: [],
+          presence: {},
+          chat: [],
+          snapshot: null,
+          features: ["crdt-v1"],
+          rev: 3,
+        });
+        socket.message({
+          type: "doc-update",
+          update: conflictUpdate,
+          origin: "relay",
+          rev: 3,
+        });
+        socket.message({
+          type: "doc-synced",
+          stateVector,
+          rev: 3,
+        });
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      });
+      assert.equal(
+        hook.result.current.featureConflicts?.length,
+        1,
+        "CRDT re-engages and surfaces conflicts after reconnecting to a CRDT-capable relay",
+      );
     } finally {
       hook.unmount();
     }

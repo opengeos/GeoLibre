@@ -176,7 +176,12 @@ function extendBoundsFromCoords(coords: unknown, bounds: [number, number, number
   if (typeof coords[0] === "number" && typeof coords[1] === "number") {
     const lng = coords[0];
     const lat = coords[1];
-    if (Number.isFinite(lng) && Number.isFinite(lat)) {
+    if (
+      Number.isFinite(lng) &&
+      Number.isFinite(lat) &&
+      Math.abs(lng) <= 180 &&
+      Math.abs(lat) <= 90
+    ) {
       if (lng < bounds[0]) bounds[0] = lng;
       if (lat < bounds[1]) bounds[1] = lat;
       if (lng > bounds[2]) bounds[2] = lng;

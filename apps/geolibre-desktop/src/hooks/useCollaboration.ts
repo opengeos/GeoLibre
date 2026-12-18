@@ -816,6 +816,12 @@ export function useCollaboration(
       const conn = new CollabConnection(sessionWsUrl(baseUrl!, normalizedCode), {
         onOpen: () => {
           if (connRef.current !== conn) return;
+          // If an earlier reconnect downgraded to snapshots and tore down the
+          // inactive docSync, prepare a fresh instance so this reconnect can
+          // advertise and re-negotiate CRDT (activated only on a CRDT welcome).
+          if (!docSyncRef.current && crdtRef.current) {
+            docSyncRef.current = createDocSync(crdtRef.current);
+          }
           attach(displayName, color, hostToken, options?.inviteToken, options?.identityToken);
         },
         onMessage: (msg) => {

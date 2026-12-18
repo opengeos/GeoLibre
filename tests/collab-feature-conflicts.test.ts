@@ -1167,6 +1167,247 @@ describe("ProjectDoc feature conflict detection and resolution (#4184)", () => {
     );
     assert.equal(features[1].properties.status, "bob-edited-A");
   });
+
+  it("treats an edit after observing an unversioned peer change as sequential without false conflict", () => {
+    const { a, b, sync } = makePair();
+    a.write(makeProject([makeFeature(0, {}, "f0")]), "seed");
+    sync();
+
+    // First tracked edit X -> X1.
+    const base0 = a.read();
+    const obs0 = a.captureObservedFeatureVersions();
+    a.writeChanges(
+      editFeatures(base0, (fs) => [
+        { ...fs[0], properties: { ...fs[0].properties, status: "X1" } },
+      ]),
+      base0,
+      "local",
+      { author: ALICE, observedVersions: obs0, now: 1000 },
+    );
+    sync();
+
+    // Legacy unversioned peer changes X1 -> Y without advancing revision heads.
+    const bBase = b.read();
+    b.writeChanges(
+      editFeatures(bBase, (fs) => [{ ...fs[0], properties: { ...fs[0].properties, status: "Y" } }]),
+      bBase,
+      "local",
+    );
+    sync();
+
+    // Alice observes Y (her base IS Y) and sequentially edits Y -> Z.
+    const aBaseAfterY = a.read();
+    const aObsAfterY = a.captureObservedFeatureVersions();
+    assert.equal(
+      (aBaseAfterY.layers as LayerRecord[])[0].geojson!.features[0].properties.status,
+      "Y",
+    );
+    const res = a.writeChanges(
+      editFeatures(aBaseAfterY, (fs) => [
+        { ...fs[0], properties: { ...fs[0].properties, status: "Z" } },
+      ]),
+      aBaseAfterY,
+      "local",
+      { author: ALICE, observedVersions: aObsAfterY, now: 2000 },
+    );
+    assert.equal(res.conflictsDetected, 0);
+    sync();
+    assert.equal(a.getFeatureConflicts().length, 0);
+    assert.equal(readFeatures(b)[0].properties.status, "Z");
+  });
+
+  it("promotes an unseen unversioned snapshot-peer edit to a candidate and returns stale on resolution", () => {
+    const { a, b, sync } = makePair();
+    a.write(makeProject([makeFeature(0, {}, "f0")]), "seed");
+    sync();
+
+    const baseA = a.read();
+    const obsA = a.captureObservedFeatureVersions();
+    const baseB = b.read();
+    const obsB = b.captureObservedFeatureVersions();
+
+    a.writeChanges(
+      editFeatures(baseA, (fs) => [
+        { ...fs[0], properties: { ...fs[0].properties, status: "alice" } },
+      ]),
+      baseA,
+      "local",
+      { author: ALICE, observedVersions: obsA, now: 1000 },
+    );
+    b.writeChanges(
+      editFeatures(baseB, (fs) => [
+        { ...fs[0], properties: { ...fs[0].properties, status: "bob" } },
+      ]),
+      baseB,
+      "local",
+      { author: BOB, observedVersions: obsB, now: 2000 },
+    );
+    sync();
+
+    const conflict = a.getFeatureConflicts()[0];
+    const observedIds = conflict.versions.map((v) => v.versionId);
+    const observedCurrent = conflict.currentFeature;
+
+    // A snapshot-mode peer overwrites the live shared feature independently of the heads.
+    a.write(
+      editFeatures(a.read(), (fs) => [
+        { ...fs[0], properties: { ...fs[0].properties, status: "snapshot-peer" } },
+      ]),
+      "snapshot",
+    );
+
+    const stale = a.resolveFeatureConflict(
+      conflict.layerId,
+      conflict.featureKey,
+      {
+        mode: "choose",
+        versionId: observedIds[0],
+        observedVersionIds: observedIds,
+        observedCurrentFeature: observedCurrent,
+      },
+      ALICE,
+      "conflict-resolve",
+      3000,
+    );
+    assert.deepEqual(stale, { resolved: false, reason: "stale" });
+
+    // The snapshot-peer value is now preserved as a 3rd candidate revision.
+    const refreshed = a.getFeatureConflicts()[0];
+    assert.equal(refreshed.versions.length, 3);
+    const snapCandidate = refreshed.versions.find(
+      (v) => (v.feature?.properties as Record<string, unknown>)?.status === "snapshot-peer",
+    );
+    assert.ok(snapCandidate, "unversioned snapshot value was promoted to a selectable candidate");
+  });
+
+  it("makes concurrent Keep-both resolutions idempotent across two replicas (2 features, never 3)", () => {
+    const { a, b, sync } = makePair();
+    a.write(makeProject([makeFeature(0, {}, "f0")]), "seed");
+    sync();
+
+    const baseA = a.read();
+    const obsA = a.captureObservedFeatureVersions();
+    const baseB = b.read();
+    const obsB = b.captureObservedFeatureVersions();
+
+    a.writeChanges(
+      editFeatures(baseA, (fs) => [
+        { ...fs[0], properties: { ...fs[0].properties, name: "Version A" } },
+      ]),
+      baseA,
+      "local",
+      { author: ALICE, observedVersions: obsA, now: 1000 },
+    );
+    b.writeChanges(
+      editFeatures(baseB, (fs) => [
+        { ...fs[0], properties: { ...fs[0].properties, name: "Version B" } },
+      ]),
+      baseB,
+      "local",
+      { author: BOB, observedVersions: obsB, now: 2000 },
+    );
+    sync();
+
+    const conflictA = a.getFeatureConflicts()[0];
+    const conflictB = b.getFeatureConflicts()[0];
+    const primaryId = conflictA.versions[0].versionId;
+    const duplicateId = conflictA.versions[1].versionId;
+
+    // Both Alice and Bob click Keep both concurrently before syncing.
+    assert.deepEqual(
+      a.resolveFeatureConflict(
+        conflictA.layerId,
+        conflictA.featureKey,
+        { mode: "keep-both", primaryVersionId: primaryId, duplicateVersionId: duplicateId },
+        ALICE,
+        "conflict-resolve",
+        3000,
+      ),
+      { resolved: true },
+    );
+    assert.deepEqual(
+      b.resolveFeatureConflict(
+        conflictB.layerId,
+        conflictB.featureKey,
+        { mode: "keep-both", primaryVersionId: primaryId, duplicateVersionId: duplicateId },
+        BOB,
+        "conflict-resolve",
+        3100,
+      ),
+      { resolved: true },
+    );
+    sync();
+
+    assert.equal(a.getFeatureConflicts().length, 0);
+    assert.equal(b.getFeatureConflicts().length, 0);
+    assert.equal(readFeatures(a).length, 2, "concurrent keep-both produces 2 features, not 3");
+    assert.equal(readFeatures(b).length, 2, "both replicas converge to 2 features");
+    assert.deepEqual(
+      readFeatures(a).map((f) => f.properties.name),
+      ["Version A", "Version B"],
+    );
+  });
+
+  it("normalizes out-of-range explicit timestamps and sees uncommitted heads inside outer transactions", () => {
+    const doc = new ProjectDoc(new Y.Doc());
+    doc.write(makeProject([makeFeature(0, {}, "f0")]), "seed");
+    const base = doc.read();
+    const obs = doc.captureObservedFeatureVersions();
+
+    // Passing out-of-range now = 1e20 must normalize instead of writing an unreadable revision.
+    const res = doc.writeChanges(
+      editFeatures(base, (fs) => [
+        { ...fs[0], properties: { ...fs[0].properties, status: "safe-ts" } },
+      ]),
+      base,
+      "local",
+      { author: ALICE, observedVersions: obs, now: 1e20 },
+    );
+    assert.equal(res.conflictsDetected, 0);
+    const afterObs = doc.captureObservedFeatureVersions();
+    const key = afterObs.parcels.featureKeys[0];
+    assert.equal(afterObs.parcels.featureVersions[key]?.length, 1);
+
+    // Seed a 2-head conflict, warm the cache, then insert a 3rd head inside an open outer transaction.
+    const geojson = doc.layers.get("parcels")!.get("geojson") as Y.Map<unknown>;
+    doc.doc.transact(() => {
+      geojson.set("rev:v-bob", {
+        versionId: "v-bob",
+        featureKey: key,
+        baseVersion: null,
+        supersedes: [],
+        feature: makeFeature(0, { status: "bob" }, "f0"),
+        author: BOB,
+        timestamp: 2000,
+      });
+    }, "remote");
+    const twoHeadConflict = doc.getFeatureConflicts()[0];
+    const observedTwo = twoHeadConflict.versions.map((v) => v.versionId);
+
+    let inTxResult: { resolved: boolean; reason?: string } | null = null;
+    doc.doc.transact(() => {
+      geojson.set("rev:v-charlie", {
+        versionId: "v-charlie",
+        featureKey: key,
+        baseVersion: null,
+        supersedes: [],
+        feature: makeFeature(0, { status: "charlie" }, "f0"),
+        author: CHARLIE,
+        timestamp: 3000,
+      });
+      // Inside the same outer transaction (before deep observers flush), resolveFeatureConflict
+      // must read the live map and reject the stale 2-head frontier.
+      inTxResult = doc.resolveFeatureConflict(
+        twoHeadConflict.layerId,
+        twoHeadConflict.featureKey,
+        { mode: "choose", versionId: observedTwo[0], observedVersionIds: observedTwo },
+        ALICE,
+        "conflict-resolve",
+        1e20,
+      );
+    }, "outer");
+    assert.deepEqual(inTxResult, { resolved: false, reason: "stale" });
+  });
 });
 
 describe("CollabDocSync feature conflict end-to-end flow (#4184)", () => {
@@ -1398,6 +1639,74 @@ describe("CollabDocSync feature conflict end-to-end flow (#4184)", () => {
     bob.sync.destroy();
     alicePendingPeer.sync.destroy();
   });
+
+  it("refreshes conflicts when layerName changes and refuses resolution without an author", async () => {
+    const relay = new ConflictRelay();
+    const initial = makeProject([makeFeature(0, {}, "f0")]) as unknown as GeoLibreProject;
+    const alice = relay.join(ALICE, initial);
+    await settle();
+    const bob = relay.join(BOB, null);
+    await settle();
+
+    bob.online = false;
+    const aliceBase = alice.project!;
+    const aliceNext = editFeatures(aliceBase as unknown as ProjectRecord, (fs) => [
+      { ...fs[0], properties: { ...fs[0].properties, status: "alice-v" } },
+    ]) as unknown as GeoLibreProject;
+    alice.sync.pushLocal(aliceNext, aliceBase);
+    alice.project = aliceNext;
+    await settle();
+
+    const bobBase = bob.project!;
+    const bobNext = editFeatures(bobBase as unknown as ProjectRecord, (fs) => [
+      { ...fs[0], properties: { ...fs[0].properties, status: "bob-v" } },
+    ]) as unknown as GeoLibreProject;
+    bob.sync.pushLocal(bobNext, bobBase);
+    bob.project = bobNext;
+
+    bob.online = true;
+    bob.sync.start();
+    await settle();
+
+    assert.equal(alice.conflicts.length, 1);
+    assert.equal(alice.conflicts[0].layerName, "Parcels");
+
+    // Rename the layer while the conflict is active; onConflictsChange must fire with the new name.
+    const renamedBase = alice.project!;
+    const renamedNext = {
+      ...(renamedBase as unknown as ProjectRecord),
+      layers: ((renamedBase as unknown as ProjectRecord).layers as LayerRecord[]).map((l) =>
+        l.id === "parcels" ? { ...l, name: "Renamed Parcels" } : l,
+      ),
+    } as unknown as GeoLibreProject;
+    alice.sync.pushLocal(renamedNext, renamedBase);
+    await settle();
+
+    assert.equal(alice.conflicts[0].layerName, "Renamed Parcels");
+    assert.equal(bob.conflicts[0].layerName, "Renamed Parcels");
+
+    // A CollabDocSync without an author must refuse conflict resolution cleanly.
+    const noAuthorSync = new CollabDocSync(crdt, {
+      send: () => true,
+      applyProject: () => {},
+      seedProject: async () => null,
+      canEdit: () => true,
+      isHost: () => false,
+      getAuthor: () => null,
+      applyDelayMs: 0,
+    });
+    assert.deepEqual(
+      noAuthorSync.resolveFeatureConflict("parcels", alice.conflicts[0].featureKey, {
+        mode: "choose",
+        versionId: alice.conflicts[0].versions[0].versionId,
+      }),
+      { resolved: false, reason: "invalid-choice" },
+    );
+
+    noAuthorSync.destroy();
+    alice.sync.destroy();
+    bob.sync.destroy();
+  });
 });
 
 describe("collab-feature-conflicts presentation helpers", () => {
@@ -1522,6 +1831,24 @@ describe("collab-feature-conflicts presentation helpers", () => {
     assert.equal(truncated.endsWith("…"), true);
 
     assert.deepEqual(computeConflictBounds(conflict), [-84, 35, -82, 36]);
+    assert.equal(
+      computeConflictBounds({
+        ...conflict,
+        currentFeature: null,
+        versions: [
+          {
+            ...conflict.versions[0],
+            feature: {
+              type: "Feature",
+              geometry: { type: "Point", coordinates: [999, 1000] },
+              properties: {},
+            },
+          },
+        ],
+      }),
+      null,
+      "out-of-range coordinates are ignored",
+    );
     assert.equal(computeConflictBounds({ ...conflict, versions: [], currentFeature: null }), null);
 
     assert.ok(formatConflictTimestamp(1_700_000_000_000, "en-US").length > 0);
