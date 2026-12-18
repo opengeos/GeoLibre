@@ -1980,6 +1980,41 @@ body,
   transform: translate(-2px, -2px);
 }
 
+.geolibre-pin-marker.is-dragging,
+.geolibre-placed-image-marker.is-dragging {
+  cursor: grabbing !important;
+}
+
+.geolibre-annotation-resize-handle {
+  background: hsl(var(--background));
+  border: 2px solid hsl(var(--primary));
+  border-radius: 3px;
+  bottom: -5px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  cursor: nwse-resize;
+  height: 12px;
+  opacity: 0;
+  padding: 0;
+  position: absolute;
+  right: -5px;
+  transition: opacity 0.12s ease;
+  width: 12px;
+  z-index: 2;
+}
+
+.geolibre-pin-marker:hover .geolibre-annotation-resize-handle,
+.geolibre-placed-image-marker:hover .geolibre-annotation-resize-handle,
+.geolibre-pin-marker.is-resizing .geolibre-annotation-resize-handle,
+.geolibre-placed-image-marker.is-resizing .geolibre-annotation-resize-handle,
+.geolibre-annotation-resize-handle:focus-visible {
+  opacity: 1;
+}
+
+.geolibre-annotation-upload-btn:hover {
+  background: hsl(var(--accent)) !important;
+  color: hsl(var(--accent-foreground)) !important;
+}
+
 /*
  * Dimension tools control. Same plain `.maplibregl-ctrl-group` chrome as the
  * Annotation tools control above, plus the unit and "tie to layer" <select>

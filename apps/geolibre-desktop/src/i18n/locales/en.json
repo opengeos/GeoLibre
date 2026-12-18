@@ -6970,7 +6970,17 @@
     "deleteElement": "Delete",
     "titlePrompt": "Title",
     "pinDescPlaceholder": "Optional description…",
-    "stickyNotePlaceholder": "Type note details…"
+    "stickyNotePlaceholder": "Type note details…",
+    "customIconPrompt": "Custom icon (optional)",
+    "uploadImage": "Upload image",
+    "replaceImage": "Replace image",
+    "removeImage": "Remove image",
+    "imageUploadError": "Unsupported or invalid image file.",
+    "attachedLabelPrompt": "Label",
+    "attachedLabelPlaceholder": "Optional label on map…",
+    "iconSize": "Size",
+    "extentScale": "Scale",
+    "dragToResize": "Drag to resize"
   },
   "dimensions": {
     "toolbar": "Dimension tools",

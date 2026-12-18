@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { beforeEach, describe, it } from "node:test";
+import { parseHTML } from "linkedom";
 import { useAppStore, DEFAULT_LAYER_STYLE } from "@geolibre/core";
 import {
   maplibreAnnotationsPlugin,
@@ -7,6 +8,8 @@ import {
   pinFeature,
   stickyNoteFeature,
   placedImageFeature,
+  renderElementsPanel,
+  resizeElementExtent,
   updateElementProps,
   deleteElementById,
   reorderElements,
@@ -353,5 +356,177 @@ describe("Elements Panel & Map Elements", () => {
     assert.equal(target.id, "target");
     assert.equal(target.geojson!.features.length, 1);
     assert.equal(target.geojson!.features[0].properties!.annotationId, annotationId);
+  });
+
+  it("supports custom iconUrl, iconSize, and attached labels on pins and placed images (#4155)", () => {
+    const pos = new LngLat(-122.4, 37.8);
+    const svgIcon =
+      "data:image/svg+xml;charset=utf-8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%3E%3C%2Fsvg%3E";
+    const customPin = pinFeature(pos, "Substation A", "Primary feed", "#ef4444", {
+      iconUrl: svgIcon,
+      iconSize: 48,
+    });
+    assert.equal(customPin.properties!.iconUrl, svgIcon);
+    assert.equal(customPin.properties!.iconSize, 48);
+
+    // Unsafe custom icon URLs are dropped.
+    const unsafePin = pinFeature(pos, "Unsafe", "", "#ef4444", {
+      iconUrl: "javascript:alert(1)",
+      iconSize: 999,
+    });
+    assert.equal(unsafePin.properties!.iconUrl, undefined);
+    assert.equal(unsafePin.properties!.iconSize, 128);
+
+    const imgWithLabel = placedImageFeature(pos, "data:image/png;base64,iVBORw0KGgo=", "HQ Logo", {
+      label: "Headquarters",
+      iconSize: 64,
+    });
+    assert.equal(imgWithLabel.properties!.label, "Headquarters");
+    assert.equal(imgWithLabel.properties!.iconSize, 64);
+  });
+
+  it("scales extent-placed image overlays around their centroid and cascades imageUrl updates (#4155)", () => {
+    const store = useAppStore.getState();
+    store.addLayer({
+      id: "annotation-layer-1",
+      name: "Annotations",
+      type: "geojson",
+      source: { type: "geojson" },
+      visible: true,
+      opacity: 1,
+      style: { ...DEFAULT_LAYER_STYLE, simpleStyleEnabled: true },
+      metadata: { sourceKind: ANNOTATIONS_SOURCE_KIND },
+      geojson: {
+        type: "FeatureCollection",
+        features: [
+          {
+            type: "Feature",
+            geometry: { type: "Point", coordinates: [0, 0] },
+            properties: {
+              annotationId: "extent-scale-1",
+              __annotation: "placed_image",
+              title: "Site Overlay",
+              label: "Site A",
+              imageUrl: "data:image/png;base64,AAAA",
+              placementMode: "extent",
+              overlayLayerId: "overlay-scale-1",
+              visible: true,
+            },
+          },
+        ],
+      },
+    });
+    store.addLayer({
+      id: "overlay-scale-1",
+      name: "Site Overlay",
+      type: "image",
+      source: {
+        type: "image",
+        url: "data:image/png;base64,AAAA",
+        coordinates: [
+          [-1, 1],
+          [1, 1],
+          [1, -1],
+          [-1, -1],
+        ],
+      },
+      visible: true,
+      opacity: 1,
+      style: DEFAULT_LAYER_STYLE,
+      metadata: { bounds: [-1, -1, 1, 1] },
+    });
+
+    resizeElementExtent("extent-scale-1", 2);
+    const scaledOverlay = useAppStore.getState().layers.find((l) => l.id === "overlay-scale-1");
+    assert.deepEqual(scaledOverlay?.source, {
+      type: "image",
+      url: "data:image/png;base64,AAAA",
+      coordinates: [
+        [-2, 2],
+        [2, 2],
+        [2, -2],
+        [-2, -2],
+      ],
+    });
+    assert.deepEqual(scaledOverlay?.metadata.bounds, [-2, -2, 2, 2]);
+
+    updateElementProps("extent-scale-1", {
+      title: "Updated Overlay",
+      imageUrl: "data:image/png;base64,BBBB",
+    });
+    const updatedOverlay = useAppStore.getState().layers.find((l) => l.id === "overlay-scale-1");
+    assert.equal(updatedOverlay?.name, "Updated Overlay");
+    assert.equal((updatedOverlay?.source as { url?: string }).url, "data:image/png;base64,BBBB");
+  });
+
+  it("renders thumbnails and edits attached labels and sizes in the Elements panel (#4155)", () => {
+    const { document, window } = parseHTML("<html><body><div id='panel'></div></body></html>");
+    const prevDoc = globalThis.document;
+    const prevWin = globalThis.window;
+    Object.assign(globalThis, { document, window });
+    try {
+      const store = useAppStore.getState();
+      const pin = pinFeature(new LngLat(0, 0), "Tower", "Radio tower", "#ef4444", {
+        iconUrl: "data:image/png;base64,iVBORw0KGgo=",
+        iconSize: 40,
+      });
+      const img = placedImageFeature(
+        new LngLat(1, 1),
+        "data:image/png;base64,iVBORw0KGgo=",
+        "Campus Logo",
+        { label: "North Gate", iconSize: 56 },
+      );
+      store.addLayer({
+        id: "ann-panel-1",
+        name: "Annotations",
+        type: "geojson",
+        source: { type: "geojson" },
+        visible: true,
+        opacity: 1,
+        style: { ...DEFAULT_LAYER_STYLE, simpleStyleEnabled: true },
+        metadata: { sourceKind: ANNOTATIONS_SOURCE_KIND },
+        geojson: { type: "FeatureCollection", features: [pin, img] },
+      });
+
+      const host = document.getElementById("panel")!;
+      const dispose = renderElementsPanel(host);
+      try {
+        const thumbs = host.querySelectorAll<HTMLImageElement>("img.geolibre-element-thumb");
+        assert.equal(thumbs.length, 2, "custom pin and placed image should render thumbnails");
+
+        // Open inline editor for the placed image (second row).
+        const editButtons = [...host.querySelectorAll<HTMLButtonElement>("button")].filter(
+          (b) => b.textContent === "✎",
+        );
+        assert.equal(editButtons.length, 2);
+        editButtons[1].click();
+
+        const labelInput = host.querySelector<HTMLInputElement>(".geolibre-elements-label-input");
+        assert.ok(labelInput, "placed image editor must include attached label input");
+        assert.equal(labelInput.value, "North Gate");
+        labelInput.value = "South Gate";
+
+        const sizeSlider = host.querySelector<HTMLInputElement>(
+          '.geolibre-annotation-size-row input[type="range"]',
+        );
+        assert.ok(sizeSlider, "placed image editor must include size slider");
+        sizeSlider.value = "80";
+        sizeSlider.dispatchEvent(new window.Event("input"));
+
+        const saveBtn = [...host.querySelectorAll<HTMLButtonElement>("button")].find(
+          (b) => b.textContent === "Save Element" || b.textContent === "Save element",
+        );
+        assert.ok(saveBtn);
+        saveBtn.click();
+
+        const updatedFeatures = useAppStore.getState().layers[0].geojson!.features;
+        assert.equal(updatedFeatures[1].properties!.label, "South Gate");
+        assert.equal(updatedFeatures[1].properties!.iconSize, 80);
+      } finally {
+        dispose();
+      }
+    } finally {
+      Object.assign(globalThis, { document: prevDoc, window: prevWin });
+    }
   });
 });
