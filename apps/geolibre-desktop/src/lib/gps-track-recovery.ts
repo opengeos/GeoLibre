@@ -22,7 +22,7 @@ import {
   type StorageLike,
 } from "./gps-wake-lock";
 import { logGpsFailure } from "./gps-diagnostics";
-import { browserSaveFallsBackToDownload, saveTextFileWithFallback } from "./tauri-io";
+import { saveTextFileWithOutcome } from "./tauri-io";
 
 export interface GpsTrackCheckpointSummary {
   pointCount: number;
@@ -125,17 +125,17 @@ export type GpsTrackExportResult = "exported" | "downloaded" | "cancelled" | "fa
 
 /**
  * Export recorded GPS track segments as GPX 1.1 or GeoJSON using the platform
- * file dialog (or browser download fallback). Returns `"exported"` for a
- * confirmed write (Tauri native dialog or File System Access picker),
- * `"downloaded"` when the browser silently fell back to an unconfirmed anchor
- * download, `"cancelled"` when dismissed, or `"failed"` on error.
+ * file dialog (or browser download fallback). Returns `"exported"` only when
+ * the write completed through a confirmed save path (Tauri native dialog,
+ * File System Access picker, or OS share sheet), `"downloaded"` when the
+ * browser fell back to an unconfirmed anchor download (including after a
+ * non-abort picker error), `"cancelled"` when dismissed, or `"failed"` on error.
  */
 export async function exportGpsTrackFile(
   segments: GpsTrackSegments,
   name: string,
   format: GpsTrackExportFormat,
-  saveTextFn: typeof saveTextFileWithFallback = saveTextFileWithFallback,
-  isUnconfirmedDownload: () => boolean = browserSaveFallsBackToDownload,
+  saveTextFn: typeof saveTextFileWithOutcome = saveTextFileWithOutcome,
 ): Promise<GpsTrackExportResult> {
   if (lineSegments(segments).length === 0) return "cancelled";
   const content =
@@ -143,7 +143,7 @@ export async function exportGpsTrackFile(
       ? buildTrackGpx(segments, name)
       : JSON.stringify(trackFeatureCollection(segments), null, 2);
   try {
-    const path = await saveTextFn(content, {
+    const outcome = await saveTextFn(content, {
       defaultName: `${name.replace(/[\\/:]+/g, "-")}.${format}`,
       filters: [
         format === "gpx"
@@ -160,8 +160,8 @@ export async function exportGpsTrackFile(
       ],
       mimeType: format === "gpx" ? "application/gpx+xml" : "application/geo+json",
     });
-    if (!path) return "cancelled";
-    return isUnconfirmedDownload() ? "downloaded" : "exported";
+    if (!outcome.path) return "cancelled";
+    return outcome.confirmed ? "exported" : "downloaded";
   } catch (error) {
     logGpsFailure(`GPS: exporting the track as ${format} failed`, error);
     return "failed";

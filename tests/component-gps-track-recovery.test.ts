@@ -12,6 +12,7 @@ import {
 import {
   announceLiveGpsRecording,
   clearPendingGpsTrackRecovery,
+  exportGpsTrackFile,
   onGpsTrackRecoveryRequest,
   requestGpsTrackRecovery,
   takePendingGpsTrackRecovery,
@@ -402,6 +403,42 @@ describe("useGpsTrackRecovery startup lifecycle", () => {
     assert.equal(remaining.segments.length, 1);
     assert.equal(remaining.segments[0].length, 1);
     assert.equal(remaining.segments[0][0].timestamp, makeFix(2).timestamp);
+  });
+
+  it("treats a failed showSaveFilePicker fallback download as unconfirmed and keeps the checkpoint", async () => {
+    saveGpsTrackCheckpoint([[makeFix(0), makeFix(1)]], window.localStorage, {
+      recordingState: "paused",
+    });
+    const pickerWindow = window as unknown as {
+      showSaveFilePicker?: () => Promise<unknown>;
+    };
+    const originalPicker = pickerWindow.showSaveFilePicker;
+    const originalCreateObjectURL = URL.createObjectURL;
+    const originalRevokeObjectURL = URL.revokeObjectURL;
+    pickerWindow.showSaveFilePicker = async () => {
+      const err = new Error("User activation is required");
+      err.name = "SecurityError";
+      throw err;
+    };
+    URL.createObjectURL = () => "blob:mock-track";
+    URL.revokeObjectURL = () => {};
+    try {
+      const outcome = await exportGpsTrackFile([[makeFix(0), makeFix(1)]], "Track", "gpx");
+      assert.equal(outcome, "downloaded");
+
+      render(createElement(RecoveryHarness, { enabled: true }));
+      await waitFor(() => assert.ok(screen.getByText(i18n.t("gps.recoveryTitle"))));
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: i18n.t("gps.exportGpx") }));
+      });
+      assert.ok(screen.getByText(i18n.t("gps.recoveryDownloadedHint")));
+      assert.ok(loadGpsTrackCheckpointRecord());
+    } finally {
+      if (originalPicker) pickerWindow.showSaveFilePicker = originalPicker;
+      else delete pickerWindow.showSaveFilePicker;
+      URL.createObjectURL = originalCreateObjectURL;
+      URL.revokeObjectURL = originalRevokeObjectURL;
+    }
   });
 });
 

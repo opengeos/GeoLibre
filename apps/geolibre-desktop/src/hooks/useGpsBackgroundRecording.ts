@@ -45,6 +45,13 @@ export function computeCheckpointSignature(
 }
 
 /**
+ * Refresh `savedAt` at least once per day for an unchanged active/paused
+ * recording so a multi-day paused session stays well inside the 7-day
+ * staleness window without re-serializing on every 30s tick.
+ */
+const GPS_CHECKPOINT_HEARTBEAT_MS = 24 * 60 * 60 * 1000;
+
+/**
  * Keep the device screen awake while actively recording a GPS track, throttle
  * per-fix track checkpoint writes, periodically refresh active and paused
  * checkpoints when dirty, and flush immediately on `visibilitychange`,
@@ -69,6 +76,7 @@ export function useGpsBackgroundRecording(
   const checkpointClearedRef = useRef(false);
   const mountedRef = useRef(true);
   const lastSavedSignatureRef = useRef<string | null>(null);
+  const lastSavedAtRef = useRef<number>(-Infinity);
   const pendingWriteSignatureRef = useRef<string | null>(null);
   const getMetaRef = useRef(getMeta);
   getMetaRef.current = getMeta;
@@ -92,6 +100,7 @@ export function useGpsBackgroundRecording(
             // Clear the last-saved signature so the periodic tick retries once
             // storage pressure eases.
             lastSavedSignatureRef.current = null;
+            lastSavedAtRef.current = -Infinity;
             if (!warnedQuotaRef.current) {
               warnedQuotaRef.current = true;
               notify.warning(i18next.t("gps.checkpointQuotaWarning"), {
@@ -101,6 +110,7 @@ export function useGpsBackgroundRecording(
           } else {
             warnedQuotaRef.current = false;
             lastSavedSignatureRef.current = pendingWriteSignatureRef.current;
+            lastSavedAtRef.current = Date.now();
           }
         },
       });
@@ -125,7 +135,8 @@ export function useGpsBackgroundRecording(
       if (checkpointClearedRef.current || !fixesRef.current.some((seg) => seg.length > 0)) return;
       const meta = readMeta();
       const signature = computeCheckpointSignature(fixesRef.current, meta);
-      if (signature === lastSavedSignatureRef.current) return;
+      const needsHeartbeat = Date.now() - lastSavedAtRef.current >= GPS_CHECKPOINT_HEARTBEAT_MS;
+      if (signature === lastSavedSignatureRef.current && !needsHeartbeat) return;
       pendingWriteSignatureRef.current = signature;
       saver.flush(fixesRef.current, meta);
     };
@@ -188,6 +199,7 @@ export function useGpsBackgroundRecording(
   const clearCheckpoint = useCallback(() => {
     checkpointClearedRef.current = true;
     lastSavedSignatureRef.current = null;
+    lastSavedAtRef.current = -Infinity;
     pendingWriteSignatureRef.current = null;
     getSaver().reset();
     clearGpsTrackCheckpoint();

@@ -170,7 +170,7 @@ describe("gps track checkpoint persistence (v2 + legacy v1)", () => {
     assert.equal(saveGpsTrackCheckpoint([[makeFix(0)]], null), false);
   });
 
-  it("rejects negative accuracy fixes and normalizes invalid optional fields", () => {
+  it("rejects out-of-range coordinates, negative accuracy, and normalizes invalid optional fields", () => {
     const storage = makeMemoryStorage();
     const savedAt = 1_750_000_000_000;
     storage.setItem(
@@ -182,7 +182,11 @@ describe("gps track checkpoint persistence (v2 + legacy v1)", () => {
         segments: [
           [
             { ...makeFix(0), accuracy: -5 },
-            { ...makeFix(1), satellites: -3, heading: "bad", speed: null },
+            { ...makeFix(0), lat: 91 },
+            { ...makeFix(0), lat: -90.1 },
+            { ...makeFix(0), lng: 181 },
+            { ...makeFix(0), lng: -180.5 },
+            { ...makeFix(1), lat: -90, lng: 180, satellites: -3, heading: "bad", speed: null },
           ],
         ],
       }),
@@ -191,6 +195,8 @@ describe("gps track checkpoint persistence (v2 + legacy v1)", () => {
     assert.ok(record);
     assert.equal(record.segments.length, 1);
     assert.equal(record.segments[0].length, 1);
+    assert.equal(record.segments[0][0].lat, -90);
+    assert.equal(record.segments[0][0].lng, 180);
     assert.equal(record.segments[0][0].satellites, null);
     assert.equal(record.segments[0][0].heading, null);
     assert.equal(record.recordingState, "recording");
@@ -324,7 +330,7 @@ describe("gps-track-recovery utilities", () => {
       async (content, opts) => {
         writtenContent = content;
         writtenName = opts.defaultName;
-        return "/tmp/track.gpx";
+        return { path: "/tmp/track.gpx", confirmed: true };
       },
     );
     assert.equal(gpxResult, "exported");
@@ -339,7 +345,7 @@ describe("gps-track-recovery utilities", () => {
       async (content, opts) => {
         writtenContent = content;
         writtenName = opts.defaultName;
-        return "/tmp/track.geojson";
+        return { path: "/tmp/track.geojson", confirmed: true };
       },
     );
     assert.equal(geojsonResult, "exported");
@@ -347,16 +353,16 @@ describe("gps-track-recovery utilities", () => {
     const parsed = JSON.parse(writtenContent) as FeatureCollection;
     assert.equal(parsed.features[0].geometry.type, "MultiLineString");
 
-    const cancelled = await exportGpsTrackFile(segments, "Track", "gpx", async () => null);
+    const cancelled = await exportGpsTrackFile(segments, "Track", "gpx", async () => ({
+      path: null,
+      confirmed: false,
+    }));
     assert.equal(cancelled, "cancelled");
 
-    const downloaded = await exportGpsTrackFile(
-      segments,
-      "Track",
-      "gpx",
-      async () => "track.gpx",
-      () => true,
-    );
+    const downloaded = await exportGpsTrackFile(segments, "Track", "gpx", async () => ({
+      path: "track.gpx",
+      confirmed: false,
+    }));
     assert.equal(downloaded, "downloaded");
 
     const failed = await exportGpsTrackFile(segments, "Track", "gpx", async () => {

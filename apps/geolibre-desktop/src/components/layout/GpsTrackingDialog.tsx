@@ -759,12 +759,13 @@ export function GpsTrackingDialog({
   }, []);
 
   const clearTrack = useCallback(
-    (clearStorage: boolean = ownsCheckpointRef.current) => {
+    (options?: { clearStorage?: boolean }) => {
+      const shouldClearStorage = options?.clearStorage ?? ownsCheckpointRef.current;
       fixesRef.current = [[]];
       startedAtRef.current = null;
       recordingReceiverLabelRef.current = null;
       trackRevisionRef.current += 1;
-      if (clearStorage) {
+      if (shouldClearStorage) {
         ownsCheckpointRef.current = false;
         clearCheckpoint();
       }

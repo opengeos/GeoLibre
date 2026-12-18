@@ -83,7 +83,9 @@ export {
   pickLocalDirectory,
   pickSavePathWithFallback,
   saveTextFileWithFallback,
+  saveTextFileWithOutcome,
   saveBinaryFileWithFallback,
+  type SaveTextFileOutcome,
 } from "./file-io/file-dialogs";
 export {
   openProjectFile,

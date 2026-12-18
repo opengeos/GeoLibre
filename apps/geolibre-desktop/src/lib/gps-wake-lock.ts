@@ -146,8 +146,10 @@ function isValidFix(value: unknown): value is GpsFix {
   return (
     typeof candidate.lng === "number" &&
     Number.isFinite(candidate.lng) &&
+    Math.abs(candidate.lng) <= 180 &&
     typeof candidate.lat === "number" &&
     Number.isFinite(candidate.lat) &&
+    Math.abs(candidate.lat) <= 90 &&
     typeof candidate.accuracy === "number" &&
     Number.isFinite(candidate.accuracy) &&
     candidate.accuracy >= 0 &&
