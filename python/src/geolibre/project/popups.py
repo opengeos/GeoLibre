@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import numbers
 import re
+from decimal import Decimal
 from typing import Any
 
 # -- popups, tooltips, and marker symbology ------------------------------
@@ -159,21 +160,30 @@ def _popup_boolean(name: str, value: Any) -> bool | None:
     """Follow ``cli/run.py::_boolean_param`` spellings for an explicit popup option.
 
     Unlike the CLI helper, ``None`` means unset and ``""`` is rejected (the CLI
-    reads both as false); any :class:`numbers.Real` that ``math.isfinite`` accepts
-    as finite (so not NaN, infinity, or an integer too large for a float) is
-    accepted, not only ``int``/``float`` (for example, ``Fraction`` or NumPy
-    ``longdouble``); and zero-dimensional NumPy values are unwrapped first.
+    reads both as false); finite real numbers and :class:`~decimal.Decimal`
+    values are accepted as zero or nonzero, not only ``int``/``float``; and
+    numeric NumPy scalars are unwrapped, while arrays and temporal scalars are
+    rejected.
     """
     if value is None:
         return None
-    if type(value).__module__ == "numpy" and getattr(value, "ndim", None) == 0:
-        try:
-            value = value.item()
-        except (ValueError, TypeError):
-            pass
+    if type(value).__module__.partition(".")[0] == "numpy":
+        import numpy as np
+
+        if isinstance(value, (np.ndarray, np.datetime64, np.timedelta64)):
+            raise ValueError(f"{name} must be true or false, got {value!r}")
+        if isinstance(value, np.generic):
+            try:
+                value = value.item()
+            except (ValueError, TypeError):
+                # Keep the original value so the named validation below rejects it.
+                pass
     # `bool` first: it is an `int` subclass, so preserve the actual bool value.
     if isinstance(value, bool):
         return value
+    if isinstance(value, Decimal):
+        if value.is_finite():
+            return bool(value != 0)
     if isinstance(value, numbers.Real):
         try:
             finite = math.isfinite(value)

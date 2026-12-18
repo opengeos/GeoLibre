@@ -7,6 +7,7 @@ the bundled web app, so they run in plain CI.
 from __future__ import annotations
 
 import json
+from decimal import Decimal
 from fractions import Fraction
 
 import pytest
@@ -749,6 +750,8 @@ def _popup_boolean_option(option, value):
         (1, True),
         (2, True),
         (0.0, False),
+        (Decimal("0"), False),
+        (Decimal("1.5"), True),
         (Fraction(0), False),
         (Fraction(1, 2), True),
         ("true", True),
@@ -786,22 +789,31 @@ def test_popup_boolean_options_parse_numpy_scalars():
         "click": False,
         "hover": True,
     }
-    config = project.popup_config(click=np.array(0), hover=np.longdouble(1.5))
-    assert config == {
-        "click": False,
-        "hover": True,
-    }
-    assert config["click"] is False
+    config = project.popup_config(hover=np.longdouble(1.5))
+    assert config == {"hover": True}
     assert config["hover"] is True
 
 
 def test_popup_boolean_options_reject_numpy_arrays():
     np = pytest.importorskip("numpy")
 
-    for value in (np.array([0, 1]), np.array([1])):
+    for value in (np.array(1), np.array([1]), np.array([0, 1])):
         with pytest.raises(ValueError) as exc_info:
             project.popup_config(click=value)
         assert str(exc_info.value) == f"click must be true or false, got {value!r}"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [pytest.param("datetime", id="datetime64"), pytest.param("timedelta", id="timedelta64")],
+)
+def test_popup_boolean_options_reject_numpy_temporal_scalars(value):
+    np = pytest.importorskip("numpy")
+    scalar = np.datetime64("2024-01-01", "ns") if value == "datetime" else np.timedelta64(1, "ns")
+
+    with pytest.raises(ValueError) as exc_info:
+        project.popup_config(click=scalar)
+    assert str(exc_info.value) == f"click must be true or false, got {scalar!r}"
 
 
 @pytest.mark.parametrize("error_type", [TypeError, ValueError])
@@ -826,9 +838,24 @@ def test_popup_boolean_options_reject_numpy_nan():
         project.popup_config(click=np.float64("nan"))
 
 
+def test_popup_boolean_options_reject_empty_string_instead_of_matching_cli():
+    with pytest.raises(ValueError) as exc_info:
+        project.popup_config(click="")
+    assert str(exc_info.value) == "click must be true or false, got ''"
+
+
 @pytest.mark.parametrize(
     "value",
-    [float("nan"), float("inf"), 10**400, "", "maybe", [], {}],
+    [
+        float("nan"),
+        float("inf"),
+        Decimal("NaN"),
+        Decimal("Infinity"),
+        10**400,
+        "maybe",
+        [],
+        {},
+    ],
 )
 @pytest.mark.parametrize(
     ("option", "name"),
