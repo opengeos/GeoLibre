@@ -202,7 +202,10 @@ export function DesktopShell({
   useReactiveDataflow(mapControllerRef);
   useStreamingLayers();
 
-  const projectHistory = useProjectHistory(mapControllerRef);
+  const projectHistory = useProjectHistory(mapControllerRef, {
+    suppressRecoveryPrompt: layoutOptions.viewer,
+    startupProjectSettled,
+  });
   const [projectHistoryOpen, setProjectHistoryOpen] = useState(false);
   const {
     knowledgePlace,
@@ -580,6 +583,7 @@ export function DesktopShell({
             onToggleThemeMode={onToggleThemeMode}
             onOpenBasemapExtract={() => setBasemapExtractOpen(true)}
             onAddComment={commentTool.toggleTool}
+            onAddFilePath={addFilePath}
             viewer={layoutOptions.viewer}
             mobileShell={mobileShell}
             activeMobileTab={mobile.activeMobileTab}

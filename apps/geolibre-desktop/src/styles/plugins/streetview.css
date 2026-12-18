@@ -82,3 +82,67 @@ html .streetview-api-key-apply:is(:hover, :active),
 html .streetview-no-data-button:hover {
   background: hsl(var(--primary) / 0.9);
 }
+
+html .streetview-panel .streetview-viewer {
+  min-height: 0;
+}
+
+html .streetview-sync-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  padding-block: 6px;
+  padding-inline: 12px;
+  border-block-end: 1px solid hsl(var(--border));
+  background: hsl(var(--muted) / 0.65);
+  color: hsl(var(--muted-foreground));
+  font-size: 11px;
+  line-height: 1.3;
+  flex-shrink: 0;
+}
+
+html .streetview-sync-bar[hidden] {
+  display: none;
+}
+
+html .streetview-sync-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: hsl(var(--popover-foreground));
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+  margin: 0;
+}
+
+html .streetview-sync-toggle.disabled {
+  color: hsl(var(--muted-foreground));
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+html .streetview-sync-checkbox {
+  margin: 0;
+  width: 13px;
+  height: 13px;
+  accent-color: hsl(var(--primary));
+  cursor: inherit;
+}
+
+html .streetview-sync-checkbox:focus-visible {
+  outline: 2px solid hsl(var(--ring));
+  outline-offset: 2px;
+}
+
+html .streetview-sync-status {
+  color: hsl(var(--muted-foreground));
+  font-size: 11px;
+  text-align: start;
+}
+
+html .streetview-sync-bar[data-sync-active="true"] .streetview-sync-status {
+  color: hsl(var(--popover-foreground));
+}

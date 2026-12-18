@@ -12,6 +12,7 @@ import { useTranslation } from "react-i18next";
 import {
   arcgisLocatorRequiresStructuredInput,
   arcgisLocatorStructuredFields,
+  type GeocodeBbox,
   type GeocodeMatch,
   type GeocodeSuggestion,
   type GeocoderConfig,
@@ -20,6 +21,7 @@ import {
   geocodeSuggest,
   geocoderMinIntervalMs,
   geocoderSupportsSuggest,
+  normalizeSearchBounds,
   resolveGeocoderConfig,
   useAppStore,
   useLayersWhen,
@@ -28,9 +30,11 @@ import type { MapEngine } from "@geolibre/map";
 import { Input } from "@geolibre/ui";
 import {
   Hexagon,
+  Info,
   Loader2,
   LocateFixed,
   MapPin,
+  Scan,
   Search,
   SlidersHorizontal,
   Table2,
@@ -54,6 +58,7 @@ import {
   searchLayerFeatures,
 } from "../../lib/feature-search";
 import { flyToGeocodeMatch, selectFeatureMatch } from "../../lib/search-actions";
+import { resolveSearchExtent, searchExtentKey } from "../../lib/search-extent";
 import { StructuredLocatorSearchPopover } from "./StructuredLocatorSearchPopover";
 
 interface LayerPanelPlaceSearchProps {
@@ -96,6 +101,8 @@ type SearchRow =
       suggestion: GeocodeSuggestion;
       /** The geocoder that suggested it, which must also resolve it. */
       config: GeocoderConfig;
+      /** Extent used for `suggest`, kept in sync when resolving `magicKey`. */
+      bounds?: GeocodeBbox;
     }
   | { kind: "coordinate"; match: GeocodeMatch }
   | { kind: "h3"; match: GeocodeMatch; cell: H3CellMatch }
@@ -138,12 +145,24 @@ export function LayerPanelPlaceSearch({
   const [status, setStatus] = useState<SearchStatus>("idle");
   const [activeIndex, setActiveIndex] = useState(-1);
   const [structuredOpen, setStructuredOpen] = useState(false);
+  const [limitToMapArea, setLimitToMapArea] = useState(false);
+  const [extentRefreshNonce, setExtentRefreshNonce] = useState(0);
+  const [lastPlaceFilterApplied, setLastPlaceFilterApplied] = useState(false);
+  const [trackedMapBounds, setTrackedMapBounds] = useState<readonly number[] | undefined>(
+    undefined,
+  );
+  const storeMapView = useAppStore((s) => (limitToMapArea ? s.mapView : undefined));
+  const activeRenderer = useAppStore((s) => (limitToMapArea ? s.primaryRenderer : undefined));
   const abortRef = useRef<AbortController | null>(null);
   const searchDisposeRef = useRef<(() => void) | null>(null);
   const blurTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const structuredToggleRef = useRef<HTMLButtonElement>(null);
+  const mapAreaToggleRef = useRef<HTMLButtonElement>(null);
+  const lastPlaceSearchKeyRef = useRef<string>("");
+  const lastFeatureSearchKeyRef = useRef<string>("");
+  const lastObservedExtentKeyRef = useRef<string>("");
   // `open` read by the local scan's gate. It is a ref rather than a dependency
   // because the scan is also what opens the dropdown: as a dependency, the
   // first match would re-run the effect and schedule a second, identical scan.
@@ -162,6 +181,53 @@ export function LayerPanelPlaceSearch({
   const ownedSelection = useRef<OwnedSelection | null>(null);
 
   const geocoderConfig = useResolvedGeocoderConfig(geocodingPrefs);
+  const readCurrentRawBounds = useCallback((): readonly number[] | undefined => {
+    const engine = mapControllerRef.current;
+    // Trust a live map engine even when it reports no 2D bbox (for example a
+    // 3D Cesium view) instead of falling back to a stale bbox left in the store
+    // by a previous renderer.
+    if (engine) return engine.readView().bbox;
+    return useAppStore.getState().mapView.bbox;
+  }, [mapControllerRef]);
+
+  useEffect(() => {
+    if (!limitToMapArea) {
+      setTrackedMapBounds(undefined);
+      return;
+    }
+    const syncBounds = () => {
+      const next = readCurrentRawBounds();
+      setTrackedMapBounds((prev) =>
+        searchExtentKey(prev) === searchExtentKey(next) ? prev : next,
+      );
+    };
+    syncBounds();
+    const detach = mapControllerRef.current?.onCameraIdle?.(syncBounds);
+    return () => {
+      detach?.();
+    };
+  }, [limitToMapArea, storeMapView, activeRenderer, readCurrentRawBounds, mapControllerRef]);
+
+  const resolvedExtent = useMemo(
+    () => resolveSearchExtent(limitToMapArea, trackedMapBounds, geocoderConfig),
+    [limitToMapArea, trackedMapBounds, geocoderConfig],
+  );
+  const extentKey = useMemo(
+    () => (limitToMapArea ? searchExtentKey(trackedMapBounds) : ""),
+    [limitToMapArea, trackedMapBounds],
+  );
+  const mapAreaNoticeText = useMemo(() => {
+    if (!resolvedExtent.notice) return null;
+    if (resolvedExtent.notice.kind === "provider-unsupported") {
+      return t("layers.searchMapAreaProviderUnsupported", {
+        provider: resolvedExtent.notice.providerLabel,
+      });
+    }
+    if (resolvedExtent.notice.kind === "antimeridian") {
+      return t("layers.searchMapAreaAntimeridianUnsupported");
+    }
+    return t("layers.searchMapAreaUnavailable");
+  }, [resolvedExtent.notice, t]);
   const activeLocator =
     geocoderConfig.providerId === "arcgis-locator" ? geocoderConfig.locator : undefined;
   const structuredFields = useMemo(
@@ -209,6 +275,10 @@ export function LayerPanelPlaceSearch({
       setOpen(true);
       try {
         const config = resolveGeocoderConfig(geocodingPrefs);
+        const currentRawBounds = limitToMapArea ? readCurrentRawBounds() : undefined;
+        const extent = resolveSearchExtent(limitToMapArea, currentRawBounds, config);
+        lastPlaceSearchKeyRef.current = limitToMapArea ? searchExtentKey(currentRawBounds) : "";
+        setLastPlaceFilterApplied(extent.placeFilterApplied);
         // A locator that suggests answers partial text cheaply; a suggestion is
         // resolved to a location only when it is picked (see handleSelect).
         const rows: SearchRow[] = geocoderSupportsSuggest(config)
@@ -217,13 +287,20 @@ export function LayerPanelPlaceSearch({
                 signal: controller.signal,
                 config,
                 limit: MAX_RESULTS,
+                bounds: extent.placeBounds,
               })
-            ).map((suggestion) => ({ kind: "suggestion", suggestion, config }))
+            ).map((suggestion) => ({
+              kind: "suggestion",
+              suggestion,
+              config,
+              bounds: extent.placeBounds,
+            }))
           : (
               await geocodeForward(text, {
                 signal: controller.signal,
                 config,
                 limit: MAX_RESULTS,
+                bounds: extent.placeBounds,
               })
             ).map((match) => ({ kind: "place", match }));
         if (controller.signal.aborted) return;
@@ -235,7 +312,7 @@ export function LayerPanelPlaceSearch({
         setStatus(searchFailureStatus(error));
       }
     },
-    [geocodingPrefs],
+    [geocodingPrefs, limitToMapArea, readCurrentRawBounds],
   );
 
   // The local half: match the query against the loaded layers' attributes. It
@@ -250,7 +327,7 @@ export function LayerPanelPlaceSearch({
     // Nothing reads the groups while the box is idle, and a layers change
     // re-runs this effect: without this gate every layer mutation (a refresh, a
     // time filter, a visibility toggle) would pay for a scan nobody sees.
-    if (!openRef.current && document.activeElement !== inputRef.current) return;
+    if (!openRef.current && !containerRef.current?.contains(document.activeElement)) return;
     const trimmed = query.trim();
     if (trimmed.length < MIN_FEATURE_QUERY_LENGTH) {
       setFeatureGroups([]);
@@ -262,19 +339,51 @@ export function LayerPanelPlaceSearch({
       // makes `setQuery` a no-op, so this effect never re-runs and its cleanup
       // never cancels this timer.
       if (settledQuery.current !== null) return;
-      const groups = searchLayerFeatures(layers, trimmed, { groups: layerGroups });
+      const currentRawBounds = limitToMapArea ? readCurrentRawBounds() : undefined;
+      const normalizedBounds = limitToMapArea ? normalizeSearchBounds(currentRawBounds) : null;
+      const featureBounds =
+        normalizedBounds && normalizedBounds.kind !== "invalid"
+          ? normalizedBounds.bounds
+          : undefined;
+      lastFeatureSearchKeyRef.current = limitToMapArea ? searchExtentKey(currentRawBounds) : "";
+      const groups = searchLayerFeatures(layers, trimmed, {
+        groups: layerGroups,
+        bounds: featureBounds,
+      });
       setFeatureGroups(groups);
       // A layers change re-runs this effect without touching `query`, so the
       // query-change effect below never gets to reset the highlight: rebuilding
       // the rows under a stale index could leave it past the end of the list.
       setActiveIndex(-1);
-      // Only pop the dropdown open while the user is actually typing here: a
-      // later layer change re-runs this effect, and reopening then would be a
+      // Only pop the dropdown open while the user is actively interacting here:
+      // a later layer change re-runs this effect, and reopening then would be a
       // dropdown appearing out of nowhere.
-      if (groups.length > 0 && document.activeElement === inputRef.current) setOpen(true);
+      if (groups.length > 0 && containerRef.current?.contains(document.activeElement)) {
+        setOpen(true);
+      }
     }, FEATURE_DEBOUNCE_MS);
     return () => clearTimeout(handle);
-  }, [query, layers, layerGroups]);
+  }, [
+    query,
+    layers,
+    layerGroups,
+    limitToMapArea,
+    extentKey,
+    extentRefreshNonce,
+    readCurrentRawBounds,
+  ]);
+
+  // Panning or zooming while the filter is on only triggers a fresh place
+  // search when the user is actively interacting with the box; panning while
+  // closed leaves the dropdown shut until the input is focused again.
+  useEffect(() => {
+    const prevKey = lastObservedExtentKeyRef.current;
+    lastObservedExtentKeyRef.current = extentKey;
+    if (!limitToMapArea || !prevKey || prevKey === extentKey) return;
+    if (settledQuery.current !== null || query.trim().length < MIN_QUERY_LENGTH) return;
+    if (!openRef.current && !containerRef.current?.contains(document.activeElement)) return;
+    setExtentRefreshNonce((n) => n + 1);
+  }, [extentKey, limitToMapArea, query]);
 
   useEffect(() => {
     if (settledQuery.current !== null) return;
@@ -415,7 +524,7 @@ export function LayerPanelPlaceSearch({
       void runSearch(trimmed);
     }, debounceMs);
     return () => clearTimeout(handle);
-  }, [query, debounceMs, runSearch, requiresStructured]);
+  }, [query, debounceMs, runSearch, requiresStructured, limitToMapArea, extentRefreshNonce]);
 
   // The place half is a plain list only when the geocoder is idle; otherwise it
   // renders its own status line, which never hides the data groups above it.
@@ -478,6 +587,7 @@ export function LayerPanelPlaceSearch({
           signal: controller.signal,
           config: row.config,
           magicKey: row.suggestion.magicKey,
+          bounds: row.bounds,
           limit: 1,
         }).then(
           (matches) => {
@@ -577,6 +687,9 @@ export function LayerPanelPlaceSearch({
     if (holdsOwnedSelection(ownedSelection.current, store)) store.selectFeature(null);
     ownedSelection.current = null;
     settledQuery.current = null;
+    lastPlaceSearchKeyRef.current = "";
+    lastFeatureSearchKeyRef.current = "";
+    setLastPlaceFilterApplied(false);
     setQuery("");
     setPlaceRows([]);
     setFeatureGroups([]);
@@ -662,14 +775,17 @@ export function LayerPanelPlaceSearch({
   }, []);
 
   return (
-    <div ref={containerRef} className="relative p-2">
+    <div ref={containerRef} className="relative space-y-1.5 p-2">
       {structuredOpen && structuredFields.length > 0 ? (
         <StructuredLocatorSearchPopover
           locatorName={activeLocator?.name || activeLocator?.url || ""}
           fields={structuredFields}
           config={geocoderConfig}
           maxResults={MAX_RESULTS}
+          limitToMapArea={limitToMapArea}
+          readMapBounds={readCurrentRawBounds}
           toggleRef={structuredToggleRef}
+          mapAreaToggleRef={mapAreaToggleRef}
           onSelectMatch={(match) => handleSelect({ kind: "place", match })}
           onClose={() => {
             setStructuredOpen(false);
@@ -721,7 +837,9 @@ export function LayerPanelPlaceSearch({
               </div>
             ) : status === "empty" ? (
               <div className="px-3 py-2 text-xs text-muted-foreground">
-                {t("layers.searchPlacesNoResults")}
+                {lastPlaceFilterApplied
+                  ? t("layers.searchPlacesNoResultsInArea")
+                  : t("layers.searchPlacesNoResults")}
               </div>
             ) : showStructuredPrompt ? (
               <div className="flex items-center justify-between gap-2 px-3 py-2 text-xs text-muted-foreground">
@@ -774,6 +892,26 @@ export function LayerPanelPlaceSearch({
           }}
           onFocus={() => {
             if (blurTimerRef.current) clearTimeout(blurTimerRef.current);
+            if (
+              limitToMapArea &&
+              settledQuery.current === null &&
+              query.trim().length >= MIN_QUERY_LENGTH
+            ) {
+              const liveBounds = readCurrentRawBounds();
+              const currentKey = searchExtentKey(liveBounds);
+              setTrackedMapBounds((prev) =>
+                searchExtentKey(prev) === currentKey ? prev : liveBounds,
+              );
+              if (
+                currentKey !== lastPlaceSearchKeyRef.current ||
+                currentKey !== lastFeatureSearchKeyRef.current
+              ) {
+                openRef.current = true;
+                setOpen(true);
+                setExtentRefreshNonce((n) => n + 1);
+                return;
+              }
+            }
             if (hasRows || status !== "idle" || showStructuredPrompt) setOpen(true);
           }}
           onBlur={(event) => scheduleClose(event.relatedTarget)}
@@ -826,6 +964,49 @@ export function LayerPanelPlaceSearch({
           ) : null}
         </div>
       </div>
+      <div className="flex items-center justify-between gap-1.5">
+        <button
+          ref={mapAreaToggleRef}
+          type="button"
+          aria-pressed={limitToMapArea}
+          title={t("layers.searchCurrentMapAreaTitle")}
+          className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] transition-colors ${
+            limitToMapArea
+              ? "border-primary/40 bg-primary/10 font-medium text-primary"
+              : "border-transparent text-muted-foreground hover:bg-muted hover:text-foreground"
+          }`}
+          onMouseDown={(event) => event.preventDefault()}
+          onFocus={() => {
+            if (blurTimerRef.current) clearTimeout(blurTimerRef.current);
+          }}
+          onBlur={(event) => scheduleClose(event.relatedTarget)}
+          onClick={() => {
+            const next = !limitToMapArea;
+            setLimitToMapArea(next);
+            setTrackedMapBounds(next ? readCurrentRawBounds() : undefined);
+            if (
+              !structuredOpen &&
+              settledQuery.current === null &&
+              query.trim().length >= MIN_QUERY_LENGTH
+            ) {
+              openRef.current = true;
+              setOpen(true);
+            }
+          }}
+        >
+          <Scan className="h-3 w-3 shrink-0" aria-hidden="true" />
+          <span>{t("layers.searchCurrentMapArea")}</span>
+        </button>
+      </div>
+      {mapAreaNoticeText ? (
+        <p
+          role="status"
+          className="flex items-start gap-1 text-[11px] leading-snug text-amber-600 dark:text-amber-500"
+        >
+          <Info className="mt-0.5 h-3 w-3 shrink-0" aria-hidden="true" />
+          <span>{mapAreaNoticeText}</span>
+        </p>
+      ) : null}
     </div>
   );
 }
