@@ -53,6 +53,7 @@ import type {
   TemporalLayerAdapter,
 } from "@geolibre/plugins";
 import { GEO_EDITOR_PLUGIN_ID } from "@geolibre/plugins/plugin-ids";
+import { PLUGIN_API_VERSION, PluginApiIncompatibleError } from "@geolibre/plugins/runtime";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { readDir, readFile } from "@tauri-apps/plugin-fs";
@@ -314,6 +315,7 @@ export function createAppAPI(
   // itself (e.g. addCogLayer -> addRasterToMap) can pass `api`. Only read
   // when those methods are called, which is always after assignment.
   const api = {
+    getPluginApiVersion: () => PLUGIN_API_VERSION,
     setUrlParameters: setPluginUrlParameters,
     setBasemap: (url: string) => {
       const state = useAppStore.getState();
@@ -667,7 +669,15 @@ export function createAppAPI(
     resolvePluginAssetUrl: resolvePluginAssetUrlForLoadedPlugin,
     readPluginAsset: readPluginAssetForLoadedPlugin,
     activatePlugin: async (pluginId: string, state?: unknown) => {
-      const activated = await manager.activate(pluginId, api);
+      let activated: boolean;
+      try {
+        activated = await manager.activate(pluginId, api);
+      } catch (error) {
+        if (error instanceof PluginApiIncompatibleError) {
+          return false;
+        }
+        throw error;
+      }
       if (!activated || !manager.isActive(pluginId)) return false;
       return state === undefined ? true : manager.applyPluginState(pluginId, api, state);
     },
