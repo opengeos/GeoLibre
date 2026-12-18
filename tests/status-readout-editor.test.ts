@@ -17,6 +17,8 @@ import {
   resolveCoordinateInput,
   roundDisplayNumber,
   seedCoordinateInput,
+  syncLinkedZoomAltitude,
+  tryResolveCoordinateLatitude,
   validateStatusReadoutDraft,
   wrapLongitude,
   zoomToAltitude,
@@ -387,5 +389,40 @@ describe("validateStatusReadoutDraft", () => {
       ok: false,
       errors: { altitude: { code: "altitudeOutOfRange" } },
     });
+  });
+
+  it("syncs linked zoom/altitude previews using the edited target latitude", async () => {
+    const equatorSnapshot: StatusReadoutSnapshot = {
+      center: [0, 0],
+      zoom: 10,
+      bearing: 0,
+      pitch: 0,
+      cameraAltitude: 10_000,
+    };
+    const draft = createStatusReadoutDraft(equatorSnapshot, "dd", 3857, null, "metric");
+    // Edit altitude to 10 km, then move latitude from 0 to 60 deg (cos 60 = 0.5 -> zoom 9).
+    draft.altitude = "10";
+    draft.altitudeUnit = "km";
+    draft.dirty.altitude = true;
+    draft.zoomSource = "altitude";
+    draft.coords.y = "60";
+    draft.dirty.coords = true;
+
+    assert.equal(tryResolveCoordinateLatitude(draft.coords), 60);
+    const synced = syncLinkedZoomAltitude(draft, equatorSnapshot);
+    assert.equal(synced.zoom, "9");
+
+    const validated = await validateStatusReadoutDraft(draft, equatorSnapshot);
+    assert.equal(validated.ok, true);
+    if (validated.ok) {
+      assert.ok(Math.abs((validated.cameraPatch.zoom ?? 0) - 9) < 1e-9);
+    }
+
+    // Conversely, editing zoom to 10 while latitude is 60 deg halves altitude to 5 km.
+    draft.zoom = "10";
+    draft.dirty.zoom = true;
+    draft.zoomSource = "zoom";
+    const syncedFromZoom = syncLinkedZoomAltitude(draft, equatorSnapshot);
+    assert.equal(syncedFromZoom.altitude, "5");
   });
 });

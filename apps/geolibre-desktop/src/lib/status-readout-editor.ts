@@ -556,6 +556,125 @@ export async function resolveCoordinateInput(
 }
 
 /**
+ * Synchronously extract a valid WGS84 latitude from an in-progress coordinate
+ * input when possible, so live zoom/altitude previews match what Apply computes.
+ */
+export function tryResolveCoordinateLatitude(
+  input: StatusReadoutCoordinateInput,
+  projected?: ProjectedReadout | null,
+): number | null {
+  if (input.format === "dd") {
+    const lat = parseStrictNumber(input.y);
+    return lat !== null && lat >= -90 && lat <= 90 ? lat : null;
+  }
+
+  if (input.format === "epsg") {
+    const parsedCode = parseEpsgCodeInput(input.epsgText);
+    if (
+      parsedCode === null ||
+      !projected ||
+      projected.code !== parsedCode ||
+      typeof projected.inverse !== "function"
+    ) {
+      return null;
+    }
+    const x = parseStrictNumber(input.x, !projected.geographic);
+    const y = parseStrictNumber(input.y, !projected.geographic);
+    if (x === null || y === null) return null;
+    if (projected.geographic && (x < -180 || x > 180 || y < -90 || y > 90)) return null;
+    try {
+      const [lon, lat] = projected.inverse(x, y);
+      if (
+        !Number.isFinite(lon) ||
+        !Number.isFinite(lat) ||
+        lon < -180 ||
+        lon > 180 ||
+        lat < -90 ||
+        lat > 90
+      ) {
+        return null;
+      }
+      return lat;
+    } catch {
+      return null;
+    }
+  }
+
+  const trimmed = input.text.trim();
+  if (!trimmed) return null;
+  const location = parseLocationInput(trimmed);
+  return location ? location.lat : null;
+}
+
+/**
+ * Recompute the linked zoom or eye-altitude preview field using the current
+ * edited target latitude and pitch so the popover display always matches Apply.
+ */
+export function syncLinkedZoomAltitude(
+  draft: StatusReadoutDraft,
+  snapshot: StatusReadoutSnapshot,
+  rawBounds?: Partial<StatusReadoutBounds>,
+  projected?: ProjectedReadout | null,
+): Pick<StatusReadoutDraft, "zoom" | "altitude"> {
+  if (snapshot.cameraAltitude === null || snapshot.cameraAltitude <= 0) {
+    return { zoom: draft.zoom, altitude: draft.altitude };
+  }
+  const bounds = normalizeReadoutBounds(rawBounds);
+  const targetLat = draft.dirty.coords
+    ? (tryResolveCoordinateLatitude(draft.coords, projected) ?? snapshot.center[1])
+    : snapshot.center[1];
+  const parsedPitch = draft.dirty.pitch ? parseStrictNumber(draft.pitch) : null;
+  const targetPitch =
+    parsedPitch !== null && parsedPitch >= 0 && parsedPitch <= bounds.maxPitch
+      ? parsedPitch
+      : snapshot.pitch;
+
+  if (draft.zoomSource === "altitude") {
+    const parsedAlt = parseAltitudeInput(draft.altitude, draft.altitudeUnit);
+    if (
+      parsedAlt !== null &&
+      parsedAlt.meters > 0 &&
+      parsedAlt.meters <= MAX_CAMERA_ALTITUDE_METERS
+    ) {
+      const estZoom = altitudeToZoom(parsedAlt.meters, {
+        referenceZoom: snapshot.zoom,
+        referenceAltitudeMeters: snapshot.cameraAltitude,
+        referenceLat: snapshot.center[1],
+        referencePitch: snapshot.pitch,
+        targetLat,
+        targetPitch,
+      });
+      if (estZoom !== null) {
+        return {
+          zoom: roundDisplayNumber(clamp(estZoom, bounds.minZoom, bounds.maxZoom), 2),
+          altitude: draft.altitude,
+        };
+      }
+    }
+  } else if (draft.zoomSource === "zoom") {
+    const parsedZoom = parseStrictNumber(draft.zoom);
+    if (parsedZoom !== null && parsedZoom >= bounds.minZoom && parsedZoom <= bounds.maxZoom) {
+      const estAlt = zoomToAltitude(parsedZoom, {
+        referenceZoom: snapshot.zoom,
+        referenceAltitudeMeters: snapshot.cameraAltitude,
+        referenceLat: snapshot.center[1],
+        referencePitch: snapshot.pitch,
+        targetLat,
+        targetPitch,
+      });
+      if (estAlt !== null) {
+        return {
+          zoom: draft.zoom,
+          altitude: formatAltitudeValueForInput(estAlt, draft.altitudeUnit),
+        };
+      }
+    }
+  }
+
+  return { zoom: draft.zoom, altitude: draft.altitude };
+}
+
+/**
  * Validate all edited fields in a status-readout draft and build the partial
  * {@link FlyToCamera} update for smooth map navigation.
  */

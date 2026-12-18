@@ -22,19 +22,15 @@ import {
 } from "../../lib/coordinate-format";
 import {
   ALTITUDE_UNITS,
-  altitudeToZoom,
   createStatusReadoutDraft,
   formatAltitudeValueForInput,
-  MAX_CAMERA_ALTITUDE_METERS,
   normalizeReadoutBounds,
   parseAltitudeInput,
-  parseStrictNumber,
   resolveActiveMapEpsgCode,
   resolveCoordinateInput,
-  roundDisplayNumber,
   seedCoordinateInput,
+  syncLinkedZoomAltitude,
   validateStatusReadoutDraft,
-  zoomToAltitude,
   type AltitudeUnit,
   type StatusReadoutDraft,
   type StatusReadoutField,
@@ -238,21 +234,26 @@ export function StatusReadoutEditor({
       setResolvedProjected(next);
       setResolvingProjection(false);
       if (next) {
-        if (parsedCode !== coordinateEpsgCode) {
-          onChangeCoordinateFormat("epsg", parsedCode);
-        }
         setDraft((current) => {
           if (current.coords.format !== "epsg") return current;
           if (parseEpsgCodeInput(current.coords.epsgText) !== parsedCode) return current;
           if (current.dirty.coords && current.coords.x !== "" && current.coords.y !== "") {
-            return {
+            const nextDraft: StatusReadoutDraft = {
               ...current,
               coords: { ...current.coords, epsgCode: parsedCode },
             };
+            return {
+              ...nextDraft,
+              ...syncLinkedZoomAltitude(nextDraft, snapshot, bounds, next),
+            };
           }
-          return {
+          const nextDraft: StatusReadoutDraft = {
             ...current,
             coords: seedCoordinateInput(baseCenterRef.current, "epsg", parsedCode, next),
+          };
+          return {
+            ...nextDraft,
+            ...syncLinkedZoomAltitude(nextDraft, snapshot, bounds, next),
           };
         });
       }
@@ -260,7 +261,7 @@ export function StatusReadoutEditor({
     return () => {
       cancelled = true;
     };
-  }, [open, draftCoordFormat, epsgText, projected, coordinateEpsgCode, onChangeCoordinateFormat]);
+  }, [open, draftCoordFormat, epsgText, projected, snapshot, bounds]);
 
   // Dismiss on Escape or clicking outside both the popover and trigger buttons.
   useEffect(() => {
@@ -310,17 +311,20 @@ export function StatusReadoutEditor({
     const nextEpsgCode = explicitEpsgCode ?? draft.coords.epsgCode;
 
     // Preserve any valid coordinate the user already typed when switching format/CRS.
+    // If the user's edited input is invalid, report the error instead of silently
+    // overwriting their text with the opening center.
     let centerForSeed = baseCenterRef.current;
     if (draft.dirty.coords) {
       const resolved = await resolveCoordinateInput(draft.coords, activeProjected);
       if (seq !== formatSeqRef.current) return;
-      if (resolved.ok) {
-        centerForSeed = resolved.center;
-        baseCenterRef.current = resolved.center;
+      if (!resolved.ok) {
+        setErrors((current) => ({ ...current, coords: resolved.error }));
+        return;
       }
+      centerForSeed = resolved.center;
+      baseCenterRef.current = resolved.center;
     }
 
-    onChangeCoordinateFormat(nextFormat, explicitEpsgCode);
     clearError("coords");
 
     let targetProjected: ProjectedReadout | null = null;
@@ -351,66 +355,56 @@ export function StatusReadoutEditor({
         ...current.coords,
         epsgText: nextText,
         ...(parsedCode !== null ? { epsgCode: parsedCode } : {}),
-        ...(parsedCode !== null && parsedCode !== current.coords.epsgCode ? { x: "", y: "" } : {}),
+        ...(!current.dirty.coords && parsedCode !== null && parsedCode !== current.coords.epsgCode
+          ? { x: "", y: "" }
+          : {}),
       },
     }));
   };
 
   const handleCoordAxisChange = (axis: "x" | "y", value: string) => {
     clearError("coords");
-    setDraft((current) => ({
-      ...current,
-      coords: { ...current.coords, [axis]: value },
-      dirty: { ...current.dirty, coords: true },
-    }));
+    setDraft((current) => {
+      const nextDraft: StatusReadoutDraft = {
+        ...current,
+        coords: { ...current.coords, [axis]: value },
+        dirty: { ...current.dirty, coords: true },
+      };
+      return {
+        ...nextDraft,
+        ...syncLinkedZoomAltitude(nextDraft, snapshot, bounds, activeProjected),
+      };
+    });
   };
 
   const handleCoordTextChange = (value: string) => {
     clearError("coords");
-    setDraft((current) => ({
-      ...current,
-      coords: { ...current.coords, text: value },
-      dirty: { ...current.dirty, coords: true },
-    }));
-  };
-
-  const currentTargetPitch = (): number => {
-    if (!draft.dirty.pitch) return snapshot.pitch;
-    const parsed = parseStrictNumber(draft.pitch);
-    return parsed !== null && parsed >= 0 && parsed <= bounds.maxPitch ? parsed : snapshot.pitch;
+    setDraft((current) => {
+      const nextDraft: StatusReadoutDraft = {
+        ...current,
+        coords: { ...current.coords, text: value },
+        dirty: { ...current.dirty, coords: true },
+      };
+      return {
+        ...nextDraft,
+        ...syncLinkedZoomAltitude(nextDraft, snapshot, bounds, activeProjected),
+      };
+    });
   };
 
   const handleZoomChange = (value: string) => {
     clearError("zoom");
     clearError("altitude");
-    const parsedZoom = parseStrictNumber(value);
-    const targetPitch = currentTargetPitch();
     setDraft((current) => {
-      let nextAltitude = current.altitude;
-      if (
-        parsedZoom !== null &&
-        parsedZoom >= bounds.minZoom &&
-        parsedZoom <= bounds.maxZoom &&
-        snapshot.cameraAltitude !== null &&
-        snapshot.cameraAltitude > 0
-      ) {
-        const estimated = zoomToAltitude(parsedZoom, {
-          referenceZoom: snapshot.zoom,
-          referenceAltitudeMeters: snapshot.cameraAltitude,
-          referenceLat: snapshot.center[1],
-          referencePitch: snapshot.pitch,
-          targetPitch,
-        });
-        if (estimated !== null) {
-          nextAltitude = formatAltitudeValueForInput(estimated, current.altitudeUnit);
-        }
-      }
-      return {
+      const nextDraft: StatusReadoutDraft = {
         ...current,
         zoom: value,
-        altitude: nextAltitude,
         dirty: { ...current.dirty, zoom: true },
         zoomSource: "zoom",
+      };
+      return {
+        ...nextDraft,
+        ...syncLinkedZoomAltitude(nextDraft, snapshot, bounds, activeProjected),
       };
     });
   };
@@ -418,35 +412,16 @@ export function StatusReadoutEditor({
   const handleAltitudeChange = (value: string) => {
     clearError("altitude");
     clearError("zoom");
-    const targetPitch = currentTargetPitch();
     setDraft((current) => {
-      const parsedAlt = parseAltitudeInput(value, current.altitudeUnit);
-      let nextZoom = current.zoom;
-      if (
-        parsedAlt !== null &&
-        parsedAlt.meters > 0 &&
-        parsedAlt.meters <= MAX_CAMERA_ALTITUDE_METERS &&
-        snapshot.cameraAltitude !== null &&
-        snapshot.cameraAltitude > 0
-      ) {
-        const estimatedZoom = altitudeToZoom(parsedAlt.meters, {
-          referenceZoom: snapshot.zoom,
-          referenceAltitudeMeters: snapshot.cameraAltitude,
-          referenceLat: snapshot.center[1],
-          referencePitch: snapshot.pitch,
-          targetPitch,
-        });
-        if (estimatedZoom !== null) {
-          const clampedZoom = Math.min(Math.max(estimatedZoom, bounds.minZoom), bounds.maxZoom);
-          nextZoom = roundDisplayNumber(clampedZoom, 2);
-        }
-      }
-      return {
+      const nextDraft: StatusReadoutDraft = {
         ...current,
         altitude: value,
-        zoom: nextZoom,
         dirty: { ...current.dirty, altitude: true },
         zoomSource: "altitude",
+      };
+      return {
+        ...nextDraft,
+        ...syncLinkedZoomAltitude(nextDraft, snapshot, bounds, activeProjected),
       };
     });
   };
@@ -476,58 +451,15 @@ export function StatusReadoutEditor({
 
   const handlePitchChange = (value: string) => {
     clearError("pitch");
-    const parsedPitch = parseStrictNumber(value);
-    const validPitch =
-      parsedPitch !== null && parsedPitch >= 0 && parsedPitch <= bounds.maxPitch
-        ? parsedPitch
-        : null;
     setDraft((current) => {
-      let nextZoom = current.zoom;
-      let nextAltitude = current.altitude;
-      if (validPitch !== null && snapshot.cameraAltitude !== null && snapshot.cameraAltitude > 0) {
-        if (current.zoomSource === "altitude") {
-          const parsedAlt = parseAltitudeInput(current.altitude, current.altitudeUnit);
-          if (
-            parsedAlt !== null &&
-            parsedAlt.meters > 0 &&
-            parsedAlt.meters <= MAX_CAMERA_ALTITUDE_METERS
-          ) {
-            const estZoom = altitudeToZoom(parsedAlt.meters, {
-              referenceZoom: snapshot.zoom,
-              referenceAltitudeMeters: snapshot.cameraAltitude,
-              referenceLat: snapshot.center[1],
-              referencePitch: snapshot.pitch,
-              targetPitch: validPitch,
-            });
-            if (estZoom !== null) {
-              nextZoom = roundDisplayNumber(
-                Math.min(Math.max(estZoom, bounds.minZoom), bounds.maxZoom),
-                2,
-              );
-            }
-          }
-        } else if (current.zoomSource === "zoom") {
-          const parsedZoom = parseStrictNumber(current.zoom);
-          if (parsedZoom !== null && parsedZoom >= bounds.minZoom && parsedZoom <= bounds.maxZoom) {
-            const estAlt = zoomToAltitude(parsedZoom, {
-              referenceZoom: snapshot.zoom,
-              referenceAltitudeMeters: snapshot.cameraAltitude,
-              referenceLat: snapshot.center[1],
-              referencePitch: snapshot.pitch,
-              targetPitch: validPitch,
-            });
-            if (estAlt !== null) {
-              nextAltitude = formatAltitudeValueForInput(estAlt, current.altitudeUnit);
-            }
-          }
-        }
-      }
-      return {
+      const nextDraft: StatusReadoutDraft = {
         ...current,
         pitch: value,
-        zoom: nextZoom,
-        altitude: nextAltitude,
         dirty: { ...current.dirty, pitch: true },
+      };
+      return {
+        ...nextDraft,
+        ...syncLinkedZoomAltitude(nextDraft, snapshot, bounds, activeProjected),
       };
     });
   };
@@ -561,14 +493,55 @@ export function StatusReadoutEditor({
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
     const seq = ++submitSeqRef.current;
-    const result = await validateStatusReadoutDraft(draft, snapshot, bounds, activeProjected);
+
+    const pendingEpsgCode =
+      draft.coords.format === "epsg" ? parseEpsgCodeInput(draft.coords.epsgText) : null;
+    const pendingEpsgReadout =
+      draft.coords.format === "epsg" && pendingEpsgCode !== null
+        ? activeProjected?.code === pendingEpsgCode
+          ? activeProjected
+          : await createProjectedReadout(pendingEpsgCode)
+        : activeProjected;
     if (seq !== submitSeqRef.current) return;
 
-    if (!result.ok) {
-      setErrors(result.errors);
-      const firstInvalid = FIELD_ORDER.find((field) => Boolean(result.errors[field]));
+    const result = await validateStatusReadoutDraft(draft, snapshot, bounds, pendingEpsgReadout);
+    if (seq !== submitSeqRef.current) return;
+
+    const nextErrors: Partial<Record<StatusReadoutField, StatusReadoutFieldError>> = result.ok
+      ? {}
+      : { ...result.errors };
+
+    if (
+      draft.coords.format === "epsg" &&
+      !nextErrors.coords &&
+      (pendingEpsgCode === null || pendingEpsgReadout === null)
+    ) {
+      nextErrors.coords = {
+        code: "unknownEpsg",
+        crs:
+          pendingEpsgCode !== null
+            ? `EPSG:${pendingEpsgCode}`
+            : draft.coords.epsgText.trim() || "EPSG",
+      };
+    }
+
+    if (Object.keys(nextErrors).length > 0 || !result.ok) {
+      setErrors(nextErrors);
+      const firstInvalid = FIELD_ORDER.find((field) => Boolean(nextErrors[field]));
       if (firstInvalid) focusField(firstInvalid);
       return;
+    }
+
+    const formatChanged =
+      draft.coords.format !== coordinateFormat ||
+      (draft.coords.format === "epsg" &&
+        pendingEpsgCode !== null &&
+        pendingEpsgCode !== coordinateEpsgCode);
+    if (formatChanged) {
+      onChangeCoordinateFormat(
+        draft.coords.format,
+        draft.coords.format === "epsg" && pendingEpsgCode !== null ? pendingEpsgCode : undefined,
+      );
     }
 
     const patch = result.cameraPatch;

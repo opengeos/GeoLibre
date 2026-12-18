@@ -178,6 +178,16 @@ describe("StatusBar editable readout", () => {
       center: [7.438632, 46.951083],
       mapCrs: { id: "epsg-2056", code: "EPSG:2056" },
     });
+    useAppStore.setState((state) => ({
+      preferences: {
+        ...state.preferences,
+        map: {
+          ...state.preferences.map,
+          coordinateFormat: "dd",
+          coordinateEpsgCode: 3857,
+        },
+      },
+    }));
     renderStatusBar(engine);
 
     fireEvent.click(screen.getByTestId("status-bar-edit-coords"));
@@ -215,12 +225,14 @@ describe("StatusBar editable readout", () => {
     fireEvent.change(formatSelect, { target: { value: "dms" } });
     await flushAsync();
 
-    assert.equal(useAppStore.getState().preferences.map.coordinateFormat, "dms");
+    // Format change stays local to the draft until Apply.
+    assert.equal(useAppStore.getState().preferences.map.coordinateFormat, "dd");
     const textInput = screen.getByTestId("status-edit-coord-text") as HTMLInputElement;
     fireEvent.change(textInput, { target: { value: `48°51'24"N 2°21'8"E` } });
     fireEvent.click(screen.getByRole("button", { name: "Apply" }));
     await flushAsync();
 
+    assert.equal(useAppStore.getState().preferences.map.coordinateFormat, "dms");
     assert.equal(flights.length, 1);
     assert.ok(flights[0]?.center !== undefined);
     assert.ok(Math.abs(flights[0]!.center![0] - 2.3522) < 1e-3);
@@ -284,5 +296,93 @@ describe("StatusBar editable readout", () => {
 
     assert.ok(document.body.textContent?.includes("EPSG:999999 is not a recognized EPSG code."));
     assert.equal(useAppStore.getState().preferences.map.coordinateEpsgCode, 3857);
+  });
+
+  it("recomputes displayed zoom when latitude changes after editing eye altitude so preview matches Apply", async () => {
+    const { engine, flights } = createFakeEngine({
+      center: [0, 0],
+      zoom: 10,
+      altitude: 10_000,
+      pitch: 0,
+    });
+    renderStatusBar(engine);
+
+    fireEvent.click(screen.getByTestId("status-bar-edit-altitude"));
+    const altInput = screen.getByTestId("status-edit-altitude") as HTMLInputElement;
+    const zoomInput = screen.getByTestId("status-edit-zoom") as HTMLInputElement;
+    const latInput = screen.getByTestId("status-edit-coord-y") as HTMLInputElement;
+
+    // Halve altitude from 10 km to 5 km (zoom -> 11), then move latitude from 0 to 60 deg
+    // (cos 60 = 0.5 -> zoom -> 10).
+    fireEvent.change(altInput, { target: { value: "5" } });
+    assert.equal(zoomInput.value, "11");
+
+    fireEvent.change(latInput, { target: { value: "60" } });
+    assert.equal(zoomInput.value, "10");
+
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await flushAsync();
+
+    assert.equal(flights.length, 1);
+    assert.ok(Math.abs((flights[0]?.zoom ?? 0) - 10) < 1e-6);
+    assert.deepEqual(flights[0]?.center, [0, 60]);
+  });
+
+  it("reverts pending coordinate format and EPSG changes on Cancel and Escape", async () => {
+    const { engine, flights } = createFakeEngine({
+      center: [7.438632, 46.951083],
+      mapCrs: { id: "epsg-2056", code: "EPSG:2056" },
+    });
+    useAppStore.setState((state) => ({
+      preferences: {
+        ...state.preferences,
+        map: {
+          ...state.preferences.map,
+          coordinateFormat: "dd",
+          coordinateEpsgCode: 3857,
+        },
+      },
+    }));
+    renderStatusBar(engine);
+
+    // Switch to Map CRS (EPSG:2056) and cancel.
+    fireEvent.click(screen.getByTestId("status-bar-edit-coords"));
+    fireEvent.click(screen.getByTestId("status-edit-use-map-crs"));
+    await flushAsync();
+    assert.equal(useAppStore.getState().preferences.map.coordinateFormat, "dd");
+    assert.equal(useAppStore.getState().preferences.map.coordinateEpsgCode, 3857);
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    assert.equal(useAppStore.getState().preferences.map.coordinateFormat, "dd");
+    assert.equal(useAppStore.getState().preferences.map.coordinateEpsgCode, 3857);
+
+    // Switch to DMS and press Escape.
+    fireEvent.click(screen.getByTestId("status-bar-edit-coords"));
+    fireEvent.change(screen.getByTestId("status-edit-coord-format"), { target: { value: "dms" } });
+    await flushAsync();
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    assert.equal(useAppStore.getState().preferences.map.coordinateFormat, "dd");
+    assert.equal(useAppStore.getState().preferences.map.coordinateEpsgCode, 3857);
+    assert.equal(flights.length, 0);
+  });
+
+  it("preserves invalid typed coordinates and surfaces an error instead of discarding them on format change", async () => {
+    const { engine } = createFakeEngine({ center: [-0.12775, 51.507351] });
+    renderStatusBar(engine);
+
+    fireEvent.click(screen.getByTestId("status-bar-edit-coords"));
+    const lonInput = screen.getByTestId("status-edit-coord-x") as HTMLInputElement;
+    const formatSelect = screen.getByTestId("status-edit-coord-format") as HTMLSelectElement;
+
+    fireEvent.change(lonInput, { target: { value: "999" } });
+    fireEvent.change(formatSelect, { target: { value: "dms" } });
+    await flushAsync();
+
+    // Format stayed DD, invalid input was preserved, and inline validation error is shown.
+    assert.equal(formatSelect.value, "dd");
+    assert.equal(lonInput.value, "999");
+    assert.equal(lonInput.getAttribute("aria-invalid"), "true");
+    assert.ok(document.body.textContent?.includes("Enter a longitude between -180 and 180."));
   });
 });
