@@ -6,7 +6,6 @@
 import type { MapEngine } from "@geolibre/map";
 import type { RefObject } from "react";
 import type { useCommentTool } from "../../comments/useCommentTool";
-import type { useDiagnosticsSnapshot } from "../../../lib/diagnostics";
 import type { useProjectHistory } from "../../../hooks/useProjectHistory";
 import type { useProjectPluginTrust } from "../../../hooks/usePlugins";
 import type { usePluginDeepLink } from "../../../hooks/desktop-shell/usePluginDeepLink";
@@ -27,7 +26,6 @@ import { RegistryPluginTrustDialog } from "../RegistryPluginTrustDialog";
 export interface DesktopShellDialogsProps {
   mapControllerRef: RefObject<MapEngine | null>;
   mapReadyGeneration: number;
-  diagnostics: ReturnType<typeof useDiagnosticsSnapshot>;
   diagnosticsOpen: boolean;
   setDiagnosticsOpen: (open: boolean) => void;
   projectHistory: ReturnType<typeof useProjectHistory>;
@@ -43,7 +41,6 @@ export interface DesktopShellDialogsProps {
 export function DesktopShellDialogs({
   mapControllerRef,
   mapReadyGeneration,
-  diagnostics,
   diagnosticsOpen,
   setDiagnosticsOpen,
   projectHistory,
@@ -57,11 +54,7 @@ export function DesktopShellDialogs({
 }: DesktopShellDialogsProps) {
   return (
     <>
-      <DiagnosticsDialog
-        diagnostics={diagnostics}
-        open={diagnosticsOpen}
-        onOpenChange={setDiagnosticsOpen}
-      />
+      <DiagnosticsDialog open={diagnosticsOpen} onOpenChange={setDiagnosticsOpen} />
       <ProjectHistoryDialog
         open={projectHistoryOpen}
         onOpenChange={(open) => {

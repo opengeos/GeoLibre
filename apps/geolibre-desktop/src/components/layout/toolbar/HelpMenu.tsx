@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useDesktopSettingsStore } from "../../../hooks/useDesktopSettings";
+import { useDiagnosticsErrorCount } from "../../../lib/diagnostics";
 import { IS_STORE_BUILD } from "../../../lib/updates";
 import { isMenuItemVisible } from "../../../lib/ui-profile";
 import {
@@ -40,7 +41,6 @@ interface HelpMenuProps {
    * shortcuts off entirely in this mode).
    */
   viewer?: boolean;
-  diagnosticsErrorCount: number;
   onOpenCommandPalette: () => void;
   onOpenShortcuts: () => void;
   /**
@@ -54,11 +54,20 @@ interface HelpMenuProps {
   onAbout: () => void;
 }
 
+function DiagnosticsErrorBadge() {
+  const diagnosticsErrorCount = useDiagnosticsErrorCount();
+  if (diagnosticsErrorCount <= 0) return null;
+  return (
+    <span className="ms-2 rounded bg-destructive px-1.5 py-0.5 text-[10px] leading-none text-destructive-foreground">
+      {diagnosticsErrorCount}
+    </span>
+  );
+}
+
 /** The Help menu: command palette, shortcuts, diagnostics, feedback, updates, about. */
 export function HelpMenu({
   chrome,
   viewer = false,
-  diagnosticsErrorCount,
   onOpenCommandPalette,
   onOpenShortcuts,
   onSimplifyInterface,
@@ -138,11 +147,7 @@ export function HelpMenu({
           <DropdownMenuItem onSelect={onOpenDiagnostics}>
             <Bug className="me-2 h-3.5 w-3.5" />
             {t("toolbar.command.diagnostics")}
-            {diagnosticsErrorCount > 0 ? (
-              <span className="ms-2 rounded bg-destructive px-1.5 py-0.5 text-[10px] leading-none text-destructive-foreground">
-                {diagnosticsErrorCount}
-              </span>
-            ) : null}
+            <DiagnosticsErrorBadge />
           </DropdownMenuItem>
         )}
         {show("help.feedback") && (

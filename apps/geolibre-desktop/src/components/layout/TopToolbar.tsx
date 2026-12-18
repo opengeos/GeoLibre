@@ -78,7 +78,6 @@ import { handleMenubarKeyDown } from "./toolbar/menubarKeyboard";
 
 interface TopToolbarProps {
   compact?: boolean;
-  diagnosticsErrorCount: number;
   mapControllerRef: React.RefObject<MapEngine | null>;
   mapReadyGeneration: number;
   showLabels?: boolean;
@@ -111,7 +110,6 @@ interface TopToolbarProps {
 
 export function TopToolbar({
   compact = false,
-  diagnosticsErrorCount,
   mapControllerRef,
   mapReadyGeneration,
   showLabels = true,
@@ -371,7 +369,6 @@ export function TopToolbar({
           viewer={viewer}
           addDataReady={addDataReady}
           themeMode={themeMode}
-          diagnosticsErrorCount={diagnosticsErrorCount}
           shareAvailable={shareAvailable}
           measureVisible={panels.measure.visible}
           measureSupported={capabilities.measureTool}
@@ -644,7 +641,6 @@ export function TopToolbar({
           <HelpMenu
             chrome={chrome}
             viewer={viewer}
-            diagnosticsErrorCount={diagnosticsErrorCount}
             onOpenCommandPalette={() => dialogs.setCommandPaletteOpen(true)}
             onOpenShortcuts={() => dialogs.setShortcutsOpen(true)}
             // Only where the Settings dialog is mounted to answer the request.
