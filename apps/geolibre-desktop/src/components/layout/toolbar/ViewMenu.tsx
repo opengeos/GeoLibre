@@ -43,6 +43,7 @@ import {
   useDesktopSettingsStore,
 } from "../../../hooks/useDesktopSettings";
 import type { ViewportHistory } from "../../../hooks/useViewportHistory";
+import { closeOverviewMapPanel } from "../../../lib/overview-map-control";
 import { isMenuItemVisible, isMenuVisible } from "../../../lib/ui-profile";
 import type { ToolbarChrome } from "./constants";
 import { CVD_MODE_LABEL_KEYS, useCvdPreviewStore } from "../../../lib/cvd-preview-store";
@@ -376,7 +377,10 @@ export function ViewMenu({
         {showOverviewMap && (
           <DropdownMenuCheckboxItem
             checked={overviewMapVisible}
-            onCheckedChange={(checked: boolean) => setOverviewMap({ visible: Boolean(checked) })}
+            onCheckedChange={(checked: boolean) => {
+              if (checked) setOverviewMap({ visible: true, collapsed: false });
+              else closeOverviewMapPanel(true);
+            }}
           >
             <MapOverviewIcon className="me-2 h-3.5 w-3.5 shrink-0" />
             <span className="whitespace-nowrap">{t("toolbar.item.overviewMap")}</span>

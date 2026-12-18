@@ -148,8 +148,12 @@ describe("split-view layer styling parity and lock/mirror sync (#4139)", () => {
           paintMode: "plugin",
         },
       });
+      // Secondary-pane sync (`allowExternalBridge = false`) must not invoke the primary paint bridge.
       syncLayer(fakeMap as never, zarrLayer, undefined, false);
       assert.deepEqual(bridgedOpacities, []);
+      // Positive control: primary sync (`allowExternalBridge = true`) invokes the paint bridge.
+      syncLayer(fakeMap as never, zarrLayer, undefined, true);
+      assert.deepEqual(bridgedOpacities, [0.25]);
     } finally {
       setExternalNativePaintBridge("zarr-1", undefined);
     }
@@ -357,12 +361,26 @@ describe("data-aware overview map / minimap (#4139)", () => {
     assert.equal(state.position, "top-left");
 
     // Reopening without collapsed keeps the current collapsed state.
-    openOverviewMapPanel({ zoomOffset: -5 });
+    openOverviewMapPanel({
+      zoomOffset: -5,
+      basemapStyleUrl: "https://tiles.openfreemap.org/styles/positron",
+    });
     assert.equal(useAppStore.getState().overviewMap.collapsed, true);
     assert.equal(useAppStore.getState().overviewMap.zoomOffset, -5);
+    assert.equal(
+      useAppStore.getState().overviewMap.basemapStyleUrl,
+      "https://tiles.openfreemap.org/styles/positron",
+    );
 
+    // Closing resets all overview options, including custom basemapStyleUrl, datasetMode, and layerIds.
     closeOverviewMapPanel();
     assert.equal(isOverviewMapPanelVisible(), false);
+    assert.equal(useAppStore.getState().overviewMap.basemapStyleUrl, undefined);
+    assert.equal(
+      useAppStore.getState().overviewMap.datasetMode,
+      DEFAULT_OVERVIEW_MAP_CONFIG.datasetMode,
+    );
+    assert.deepEqual(useAppStore.getState().overviewMap.layerIds, []);
 
     // Rejects invalid options cleanly.
     assert.throws(() => validateMinimapOptions({ width: 0 }), /positive number/);
@@ -499,5 +517,25 @@ describe("data-aware overview map / minimap (#4139)", () => {
       basemapStyleUrl: "geolibre://regional-basemap/amap-street",
     });
     assert.equal(useAppStore.getState().overviewMap.basemapStyleUrl, undefined);
+
+    // Declining a prompted regional overview basemap clears the override and marks dirty.
+    useAppStore.getState().setRegionalBasemapPolicy("prompt");
+    useAppStore.setState((s) => ({
+      overviewMap: {
+        ...s.overviewMap,
+        visible: true,
+        basemapStyleUrl: "geolibre://regional-basemap/amap-street",
+      },
+      isDirty: false,
+    }));
+    useAppStore
+      .getState()
+      .answerRegionalBasemapPrompt("geolibre://regional-basemap/amap-street", false);
+    assert.equal(useAppStore.getState().overviewMap.basemapStyleUrl, undefined);
+    assert.equal(useAppStore.getState().isDirty, true);
+    assert.equal(
+      useAppStore.getState().regionalBasemapAnswers["geolibre://regional-basemap/amap-street"],
+      false,
+    );
   });
 });

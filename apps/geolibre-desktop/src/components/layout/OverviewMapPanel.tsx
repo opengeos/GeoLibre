@@ -35,6 +35,7 @@ import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { useMapPanelControl } from "../../hooks/useMapPanelControl";
 import {
+  closeOverviewMapPanel,
   projectOverviewViewportRect,
   type ProjectedOverviewRect,
 } from "../../lib/overview-map-control";
@@ -113,7 +114,8 @@ export function OverviewMapPanel({ mapControllerRef, mapReadyGeneration }: Overv
   const pendingRegionalConsentUrl =
     gatedOverviewBasemap?.held === "prompt" &&
     regionalBasemapPolicy === "prompt" &&
-    overviewMap.basemapStyleUrl
+    overviewMap.basemapStyleUrl &&
+    !Object.hasOwn(regionalBasemapAnswers, overviewMap.basemapStyleUrl)
       ? overviewMap.basemapStyleUrl
       : null;
   const effectiveStyleUrl = usingCustomBasemap ? gatedOverviewBasemap!.styleUrl : basemapStyleUrl;
@@ -202,7 +204,7 @@ export function OverviewMapPanel({ mapControllerRef, mapReadyGeneration }: Overv
               className="flex h-5 w-5 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
               title={t("overviewMap.close")}
               aria-label={t("overviewMap.close")}
-              onClick={() => setOverviewMap({ visible: false })}
+              onClick={() => closeOverviewMapPanel(true)}
             >
               <X className="h-3.5 w-3.5" />
             </button>

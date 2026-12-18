@@ -313,9 +313,15 @@ function PaneLayerToggle({ viewId, index, renderer }: PaneLayerToggleProps) {
   // Close the layers popover on Escape or outside pointer click while allowing
   // standard Tab/Shift+Tab keyboard navigation through all buttons, sliders,
   // and color pickers inside it.
+  const popoverReady = popoverStyle !== null;
+  useEffect(() => {
+    if (popoverReady) {
+      panelRef.current?.focus();
+    }
+  }, [popoverReady]);
+
   useEffect(() => {
     if (!menuOpen) return;
-    panelRef.current?.focus();
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node;
       if (!triggerRef.current?.contains(target) && !panelRef.current?.contains(target)) {

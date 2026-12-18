@@ -597,15 +597,17 @@ export const createMapViewSlice: SliceCreator<MapViewSlice> = (set, get) => ({
     set((s) => {
       if (s.regionalBasemapPolicy === "block") return s;
       const regionalBasemapAnswers = { ...s.regionalBasemapAnswers, [styleUrl]: allow };
-      return allow
-        ? { regionalBasemapAnswers }
-        : {
-            regionalBasemapAnswers,
-            overviewMap:
-              s.overviewMap.basemapStyleUrl === styleUrl
-                ? { ...s.overviewMap, basemapStyleUrl: undefined }
-                : s.overviewMap,
-          };
+      if (allow) return { regionalBasemapAnswers };
+      const clearedOverride = s.overviewMap.basemapStyleUrl === styleUrl;
+      return {
+        regionalBasemapAnswers,
+        ...(clearedOverride
+          ? {
+              overviewMap: { ...s.overviewMap, basemapStyleUrl: undefined },
+              isDirty: true,
+            }
+          : {}),
+      };
     }),
   setPrimaryMapLabel: (label) => set({ primaryMapLabel: label, isDirty: true }),
   setPrimaryRenderer: (renderer) =>

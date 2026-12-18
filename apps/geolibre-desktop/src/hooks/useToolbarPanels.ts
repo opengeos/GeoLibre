@@ -1,3 +1,4 @@
+import { closeOverviewMapPanel } from "../lib/overview-map-control";
 import { useAppStore } from "@geolibre/core";
 import { PluginOperationSupersededError } from "@geolibre/plugins/runtime";
 import {
@@ -310,11 +311,13 @@ export function useToolbarPanels(appApi: AppApi): ToolbarPanels {
     },
     minimap: {
       visible: minimapVisible,
-      toggle: () =>
-        setOverviewMap({
-          visible: !minimapVisible,
-          ...(minimapVisible ? {} : { collapsed: false }),
-        }),
+      toggle: () => {
+        if (minimapVisible) {
+          closeOverviewMapPanel(true);
+          return;
+        }
+        setOverviewMap({ visible: true, collapsed: false });
+      },
     },
     viewState: {
       visible: viewStateVisible,
