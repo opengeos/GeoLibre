@@ -8,6 +8,8 @@
  * connection a caster speaks, and casters do not send CORS headers.
  */
 
+import { credentialStorageLocation } from "./credential-store";
+
 /** Where to get corrections from, as the user typed it. */
 export interface NtripConfig {
   host: string;
@@ -87,7 +89,11 @@ export function ntripConfigProblem(config: NtripConfig): NtripConfigProblem | nu
   return null;
 }
 
-const NTRIP_STORAGE_KEY = "geolibre.gpsTracking.ntrip";
+export const NTRIP_STORAGE_KEY = "geolibre.gpsTracking.ntrip";
+
+/** In-memory caster password used while browser session-only mode is active. */
+let sessionNtripPassword = "";
+let sessionNtripPasswordWritten = false;
 
 /**
  * What the dialog remembers between sessions: the caster settings, and
@@ -102,10 +108,18 @@ export interface StoredNtripSettings {
 /**
  * Load the remembered settings. Like the app's other saved credentials on
  * mobile, the password lives in this WebView's localStorage; there is no OS
- * credential store in the Android build.
+ * credential store in the Android build. In browser session-only mode, the
+ * password is read from memory only and never from localStorage.
  */
 export function loadNtripSettings(storage: Storage | null = safeStorage()): StoredNtripSettings {
-  const fallback = { config: { ...DEFAULT_NTRIP_CONFIG }, autoStart: false };
+  const sessionOnly = credentialStorageLocation() === "session";
+  const fallback = {
+    config: {
+      ...DEFAULT_NTRIP_CONFIG,
+      password: sessionOnly ? sessionNtripPassword : "",
+    },
+    autoStart: false,
+  };
   try {
     const raw = storage?.getItem(NTRIP_STORAGE_KEY);
     if (!raw) return fallback;
@@ -117,7 +131,11 @@ export function loadNtripSettings(storage: Storage | null = safeStorage()): Stor
         port: typeof c.port === "number" ? c.port : DEFAULT_NTRIP_PORT,
         mountpoint: typeof c.mountpoint === "string" ? c.mountpoint : "",
         username: typeof c.username === "string" ? c.username : "",
-        password: typeof c.password === "string" ? c.password : "",
+        password: sessionOnly
+          ? sessionNtripPassword
+          : typeof c.password === "string"
+            ? c.password
+            : "",
         tls: c.tls === true,
       },
       autoStart: parsed.autoStart === true,
@@ -131,11 +149,112 @@ export function saveNtripSettings(
   settings: StoredNtripSettings,
   storage: Storage | null = safeStorage(),
 ): void {
+  const sessionOnly = credentialStorageLocation() === "session";
+  const toPersist = sessionOnly
+    ? { ...settings, config: { ...settings.config, password: "" } }
+    : settings;
+  if (sessionOnly) {
+    sessionNtripPassword = settings.config.password;
+    sessionNtripPasswordWritten = true;
+  }
   try {
-    storage?.setItem(NTRIP_STORAGE_KEY, JSON.stringify(settings));
+    storage?.setItem(NTRIP_STORAGE_KEY, JSON.stringify(toPersist));
   } catch {
     // Best-effort; the session keeps the in-memory settings.
   }
+}
+
+/** Copies any browser-stored NTRIP password into memory before entering session-only mode. */
+export function snapshotBrowserNtripPasswordToMemory(
+  storage: Storage | null = safeStorage(),
+): void {
+  if (sessionNtripPasswordWritten || credentialStorageLocation() === "keychain") return;
+  try {
+    const raw = storage?.getItem(NTRIP_STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as { config?: Partial<NtripConfig> };
+    if (typeof parsed.config?.password === "string" && parsed.config.password) {
+      sessionNtripPassword = parsed.config.password;
+    }
+  } catch {
+    // Ignore malformed or unreadable storage; purge below removes it.
+  }
+}
+
+/**
+ * Strips any stored NTRIP caster password from localStorage without dropping
+ * non-secret caster settings. Returns false if localStorage rejected the write.
+ */
+export function purgeBrowserNtripPasswordFromStorage(
+  storage: Storage | null = safeStorage(),
+): boolean {
+  if (!storage) return true;
+  try {
+    const raw = storage.getItem(NTRIP_STORAGE_KEY);
+    if (raw === null) return true;
+    try {
+      const parsed = JSON.parse(raw) as { config?: Partial<NtripConfig>; autoStart?: unknown };
+      if (!parsed?.config?.password) return true;
+      storage.setItem(
+        NTRIP_STORAGE_KEY,
+        JSON.stringify({
+          ...parsed,
+          config: { ...parsed.config, password: "" },
+        }),
+      );
+      return true;
+    } catch {
+      storage.removeItem(NTRIP_STORAGE_KEY);
+      return true;
+    }
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Flushes an in-memory NTRIP password back to localStorage when leaving browser
+ * session-only mode. Returns whether persistence succeeded.
+ */
+export function flushSessionNtripPasswordToBrowserStorage(
+  options?: { onlyExplicitSessionWrites?: boolean },
+  storage: Storage | null = safeStorage(),
+): boolean {
+  if (credentialStorageLocation() !== "browser") return true;
+  const onlyExplicit = options?.onlyExplicitSessionWrites === true;
+  const shouldWrite = onlyExplicit ? sessionNtripPasswordWritten : sessionNtripPassword !== "";
+  if (!shouldWrite) {
+    sessionNtripPassword = "";
+    sessionNtripPasswordWritten = false;
+    return true;
+  }
+  if (!storage) return false;
+  try {
+    const raw = storage.getItem(NTRIP_STORAGE_KEY);
+    const parsed = raw
+      ? (JSON.parse(raw) as { config?: Partial<NtripConfig>; autoStart?: unknown })
+      : null;
+    const next: StoredNtripSettings = {
+      config: {
+        ...DEFAULT_NTRIP_CONFIG,
+        ...(parsed?.config ?? {}),
+        password: sessionNtripPassword,
+      },
+      autoStart: parsed?.autoStart === true,
+    };
+    storage.setItem(NTRIP_STORAGE_KEY, JSON.stringify(next));
+    sessionNtripPassword = "";
+    sessionNtripPasswordWritten = false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Clears the in-memory session-only NTRIP password when the page session ends. */
+export function clearSessionNtripPassword(): void {
+  sessionNtripPassword = "";
+  sessionNtripPasswordWritten = false;
 }
 
 function safeStorage(): Storage | null {

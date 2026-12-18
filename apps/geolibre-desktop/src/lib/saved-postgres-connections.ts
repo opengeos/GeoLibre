@@ -20,6 +20,7 @@ import {
   deleteSecureCredentialAfterQueue,
   queueCredentialChanges,
   reportCredentialStorageError,
+  setBrowserCredentialFlushFailed,
 } from "./credential-store";
 
 /** Web/mobile list; on desktop, only legacy plaintext awaiting migration. */
@@ -58,6 +59,13 @@ let browserPostgresMirror: string[] = [];
 /** Connections explicitly added or forgotten in this tab while session-only mode was active. */
 const sessionAddedPostgresConnections = new Set<string>();
 const sessionForgottenPostgresConnections = new Set<string>();
+/**
+ * Connections already present in browser storage when this tab entered session
+ * mode. Re-connecting to one in session mode bumps MRU order locally without
+ * marking it as a brand-new add that could resurrect a connection forgotten in
+ * another tab after switching back.
+ */
+const sessionCarriedPostgresConnections = new Set<string>();
 /** Retained in-memory fallback when flushing back to browser localStorage fails. */
 let postgresFlushFallback: string[] | null = null;
 let postgresStorageListenerAttached = false;
@@ -253,10 +261,10 @@ export function readSavedPostgresConnections(): string[] {
   if (location === "browser") {
     const stored = readBrowserPostgresConnections();
     if (postgresFlushFallback !== null) {
-      return uniquePostgresConnections([...postgresFlushFallback, ...stored]).slice(
-        0,
-        MAX_SAVED_POSTGRES_CONNECTIONS,
-      );
+      return uniquePostgresConnections([
+        ...postgresFlushFallback,
+        ...stored.filter((dsn) => !sessionForgottenPostgresConnections.has(dsn)),
+      ]).slice(0, MAX_SAVED_POSTGRES_CONNECTIONS);
     }
     browserPostgresMirror = stored;
     return stored;
@@ -278,6 +286,11 @@ export function snapshotBrowserPostgresConnectionsToMemory(): void {
   if (typeof window === "undefined" || credentialStorageLocation() === "keychain") return;
   const fallback = postgresFlushFallback ?? [];
   const stored = readBrowserPostgresConnections();
+  for (const dsn of [...fallback, ...browserPostgresMirror, ...stored]) {
+    if (!sessionAddedPostgresConnections.has(dsn)) {
+      sessionCarriedPostgresConnections.add(dsn);
+    }
+  }
   const base = sessionPostgresInitialized
     ? [...sessionPostgresConnections, ...fallback, ...browserPostgresMirror, ...stored]
     : [...fallback, ...browserPostgresMirror, ...stored];
@@ -316,9 +329,12 @@ export function flushSessionPostgresConnectionsToBrowserStorage(options?: {
   if (typeof window === "undefined" || credentialStorageLocation() !== "browser") return true;
   const stored = readBrowserPostgresConnections();
   const onlyExplicit = options?.onlyExplicitSessionWrites === true;
+  const orderedExplicitAdds = sessionPostgresInitialized
+    ? sessionPostgresConnections.filter((dsn) => sessionAddedPostgresConnections.has(dsn))
+    : [...sessionAddedPostgresConnections];
   const merged = onlyExplicit
     ? uniquePostgresConnections([
-        ...[...sessionAddedPostgresConnections],
+        ...orderedExplicitAdds,
         ...stored.filter((dsn) => !sessionForgottenPostgresConnections.has(dsn)),
       ]).slice(0, MAX_SAVED_POSTGRES_CONNECTIONS)
     : uniquePostgresConnections([
@@ -327,7 +343,7 @@ export function flushSessionPostgresConnectionsToBrowserStorage(options?: {
       ]).slice(0, MAX_SAVED_POSTGRES_CONNECTIONS);
 
   const needsWrite = onlyExplicit
-    ? sessionAddedPostgresConnections.size > 0 || sessionForgottenPostgresConnections.size > 0
+    ? orderedExplicitAdds.length > 0 || sessionForgottenPostgresConnections.size > 0
     : merged.length > 0 || sessionForgottenPostgresConnections.size > 0;
 
   let persisted = true;
@@ -344,8 +360,10 @@ export function flushSessionPostgresConnectionsToBrowserStorage(options?: {
     sessionPostgresInitialized = false;
     sessionAddedPostgresConnections.clear();
     sessionForgottenPostgresConnections.clear();
+    sessionCarriedPostgresConnections.clear();
     postgresFlushFallback = null;
     browserPostgresMirror = merged;
+    setBrowserCredentialFlushFailed("postgres", false);
   } else {
     // Keep the connections readable and recoverable until a write succeeds.
     postgresFlushFallback = merged;
@@ -363,13 +381,15 @@ export function clearSessionPostgresConnections(): void {
     browserPostgresMirror.length > 0 ||
     postgresFlushFallback !== null ||
     sessionAddedPostgresConnections.size > 0 ||
-    sessionForgottenPostgresConnections.size > 0;
+    sessionForgottenPostgresConnections.size > 0 ||
+    sessionCarriedPostgresConnections.size > 0;
   sessionPostgresConnections = [];
   sessionPostgresInitialized = false;
   browserPostgresMirror = [];
   postgresFlushFallback = null;
   sessionAddedPostgresConnections.clear();
   sessionForgottenPostgresConnections.clear();
+  sessionCarriedPostgresConnections.clear();
   if (hadAny && typeof window !== "undefined") {
     window.dispatchEvent(new Event(POSTGRES_CONNECTIONS_CHANGED_EVENT));
   }
@@ -443,6 +463,7 @@ export function forgetPostgresConnection(connectionString: string): PostgresConn
     browserPostgresMirror = browserPostgresMirror.filter((saved) => saved !== connectionString);
     sessionAddedPostgresConnections.delete(connectionString);
     sessionForgottenPostgresConnections.add(connectionString);
+    sessionCarriedPostgresConnections.delete(connectionString);
     window.dispatchEvent(new Event(POSTGRES_CONNECTIONS_CHANGED_EVENT));
     return {
       connections: [...sessionPostgresConnections],
@@ -457,19 +478,20 @@ export function forgetPostgresConnection(connectionString: string): PostgresConn
     if (!Array.isArray(parsed)) {
       throw new Error("The saved PostGIS connection list is malformed.");
     }
+    const storedStrings = parsed.filter((item): item is string => typeof item === "string");
     const base =
       postgresFlushFallback !== null
         ? uniquePostgresConnections([
             ...postgresFlushFallback,
-            ...parsed.filter((item): item is string => typeof item === "string"),
+            ...storedStrings.filter((dsn) => !sessionForgottenPostgresConnections.has(dsn)),
           ])
-        : uniquePostgresConnections(
-            parsed.filter((item): item is string => typeof item === "string"),
-          );
+        : uniquePostgresConnections(storedStrings);
     connections = base.filter((saved) => saved !== connectionString);
     window.localStorage.setItem(POSTGRES_CONNECTIONS_STORAGE_KEY, JSON.stringify(connections));
     postgresFlushFallback = null;
+    sessionForgottenPostgresConnections.clear();
     browserPostgresMirror = connections;
+    setBrowserCredentialFlushFailed("postgres", false);
   } catch {
     throw new PostgresConnectionForgetError();
   }
@@ -492,9 +514,16 @@ export function rememberPostgresConnection(connectionString: string): string[] {
   }
 
   if (credentialStorageLocation() === "session") {
+    if (!sessionPostgresInitialized) {
+      for (const dsn of browserPostgresMirror) {
+        sessionCarriedPostgresConnections.add(dsn);
+      }
+    }
     sessionPostgresConnections = connections;
     sessionPostgresInitialized = true;
-    sessionAddedPostgresConnections.add(trimmed);
+    if (!sessionCarriedPostgresConnections.has(trimmed)) {
+      sessionAddedPostgresConnections.add(trimmed);
+    }
     sessionForgottenPostgresConnections.delete(trimmed);
     window.dispatchEvent(new Event(POSTGRES_CONNECTIONS_CHANGED_EVENT));
     return connections;
@@ -503,7 +532,9 @@ export function rememberPostgresConnection(connectionString: string): string[] {
   try {
     window.localStorage.setItem(POSTGRES_CONNECTIONS_STORAGE_KEY, JSON.stringify(connections));
     postgresFlushFallback = null;
+    sessionForgottenPostgresConnections.clear();
     browserPostgresMirror = connections;
+    setBrowserCredentialFlushFailed("postgres", false);
     // Notify same-tab listeners (the Browser panel) so a newly-saved connection
     // appears without closing and reopening the panel.
     window.dispatchEvent(new Event(POSTGRES_CONNECTIONS_CHANGED_EVENT));
@@ -511,6 +542,7 @@ export function rememberPostgresConnection(connectionString: string): string[] {
     // Best-effort persistence: retain an in-memory fallback when storage rejects.
     postgresFlushFallback = connections;
     browserPostgresMirror = connections;
+    setBrowserCredentialFlushFailed("postgres", true);
     window.dispatchEvent(new Event(POSTGRES_CONNECTIONS_CHANGED_EVENT));
   }
   return connections;

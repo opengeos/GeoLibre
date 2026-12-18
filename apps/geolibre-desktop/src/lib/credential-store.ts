@@ -50,6 +50,14 @@ export function readBrowserCredentialStorageModeFromStorage(): BrowserCredential
   return readRawBrowserCredentialStorageModeFromStorage() === "session" ? "session" : "browser";
 }
 
+export type BrowserCredentialFlushStore =
+  | "settings"
+  | "project"
+  | "plugin"
+  | "postgres"
+  | "share"
+  | "ntrip";
+
 interface BrowserCredentialStorageModeState {
   mode: BrowserCredentialStorageMode;
   /** True when switching to session-only mode could not remove all old browser entries. */
@@ -58,7 +66,9 @@ interface BrowserCredentialStorageModeState {
   modePersistFailed: boolean;
   /** Which mode transition's preference write failed, or null when none. */
   modePersistError: BrowserCredentialStorageModePersistError;
-  /** True when flushing session credentials back to browser storage failed. */
+  /** Stores whose last flush back to browser storage failed (cleared individually on save). */
+  failedFlushStores: Partial<Record<BrowserCredentialFlushStore, true>>;
+  /** True when any store failed to flush session credentials back to browser storage. */
   flushFailed: boolean;
 }
 
@@ -67,6 +77,7 @@ export const useBrowserCredentialStorageMode = create<BrowserCredentialStorageMo
   purgeFailed: false,
   modePersistFailed: false,
   modePersistError: null,
+  failedFlushStores: {},
   flushFailed: false,
 }));
 
@@ -136,8 +147,14 @@ export function setStoredBrowserCredentialStorageMode(mode: BrowserCredentialSto
   useBrowserCredentialStorageMode.setState({
     mode,
     ...(mode === "browser"
-      ? { purgeFailed: false, modePersistFailed: false, modePersistError: null, flushFailed: false }
-      : { flushFailed: false }),
+      ? {
+          purgeFailed: false,
+          modePersistFailed: false,
+          modePersistError: null,
+          failedFlushStores: {},
+          flushFailed: false,
+        }
+      : { failedFlushStores: {}, flushFailed: false }),
   });
   return persistBrowserCredentialStorageModePreference(mode);
 }
@@ -153,7 +170,23 @@ export function setBrowserCredentialStorageModePersistError(
   if (isTauri()) return;
   useBrowserCredentialStorageMode.setState({
     modePersistError,
-    modePersistFailed: modePersistError === "session",
+    modePersistFailed: modePersistError !== null,
+  });
+}
+
+export function setBrowserCredentialFlushFailed(
+  store: BrowserCredentialFlushStore,
+  failed: boolean,
+): void {
+  if (isTauri()) return;
+  useBrowserCredentialStorageMode.setState((state) => {
+    const next = { ...state.failedFlushStores };
+    if (failed) next[store] = true;
+    else delete next[store];
+    return {
+      failedFlushStores: next,
+      flushFailed: Object.keys(next).length > 0,
+    };
   });
 }
 

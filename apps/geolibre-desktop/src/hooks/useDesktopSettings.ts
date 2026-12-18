@@ -837,18 +837,17 @@ export function serializeDesktopSettingsForStorage(settings: DesktopSettings): s
 export function scrubDesktopSettingsSecretsFromStorage(): boolean {
   if (typeof window === "undefined") return true;
   try {
-    if (shouldPersistDesktopSettings()) {
-      const existing = window.localStorage.getItem(DESKTOP_SETTINGS_STORAGE_KEY);
-      if (existing === null) return true;
-      window.localStorage.setItem(
-        DESKTOP_SETTINGS_STORAGE_KEY,
-        serializeDesktopSettingsForStorage(useDesktopSettingsStore.getState().desktopSettings),
-      );
-      return true;
-    }
     const existing = window.localStorage.getItem(DESKTOP_SETTINGS_STORAGE_KEY);
     if (existing === null) return true;
-    const normalized = normalizeDesktopSettings(JSON.parse(existing) as unknown);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(existing);
+    } catch {
+      // Unparseable JSON could still contain plaintext credentials; remove it.
+      window.localStorage.removeItem(DESKTOP_SETTINGS_STORAGE_KEY);
+      return true;
+    }
+    const normalized = normalizeDesktopSettings(parsed);
     window.localStorage.setItem(
       DESKTOP_SETTINGS_STORAGE_KEY,
       JSON.stringify(stripDesktopSettingsSecretsForSession(normalized)),
@@ -859,10 +858,22 @@ export function scrubDesktopSettingsSecretsFromStorage(): boolean {
   }
 }
 
-/** Persists the current settings store to localStorage if persistence is enabled. */
-export function flushDesktopSettingsToBrowserStorage(): void {
-  if (!shouldPersistDesktopSettings()) return;
-  saveDesktopSettings(useDesktopSettingsStore.getState().desktopSettings);
+/**
+ * Persists the current settings store to localStorage if persistence is enabled.
+ * Returns true when written or intentionally skipped (temporary policy settings),
+ * and false when localStorage rejected the write.
+ */
+export function flushDesktopSettingsToBrowserStorage(): boolean {
+  if (!shouldPersistDesktopSettings() || typeof window === "undefined") return true;
+  try {
+    window.localStorage.setItem(
+      DESKTOP_SETTINGS_STORAGE_KEY,
+      serializeDesktopSettingsForStorage(useDesktopSettingsStore.getState().desktopSettings),
+    );
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function saveDesktopSettings(settings: DesktopSettings): void {

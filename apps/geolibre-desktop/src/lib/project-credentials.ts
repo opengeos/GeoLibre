@@ -225,16 +225,25 @@ export function purgeBrowserProjectCredentialsFromStorage(): boolean {
   return allRemoved;
 }
 
+/** Accounts explicitly written or deleted in this tab while in session-only mode. */
+const sessionEditedAccounts = new Set<string>();
+
 /**
  * Persists current in-memory project credentials back to localStorage when
- * switching from session-only mode to persistent browser storage.
+ * switching from session-only mode to persistent browser storage. When
+ * `onlyExplicitSessionWrites` is true (sibling-tab adoption), only accounts
+ * explicitly edited in this tab during session mode are written or deleted so
+ * deletions made in another tab are not resurrected. Returns whether every
+ * attempted persistence operation succeeded.
  */
-export function flushSessionProjectCredentialsToBrowserStorage(): void {
-  if (credentialStorageLocation() !== "browser") return;
+export function flushSessionProjectCredentialsToBrowserStorage(options?: {
+  onlyExplicitSessionWrites?: boolean;
+}): boolean {
+  if (credentialStorageLocation() !== "browser") return true;
   setProjectCredentialLookup((account) => useProjectCredentialStore.getState().values[account]);
   if (typeof window === "undefined") {
     useProjectCredentialStore.setState({ browserWritable: false });
-    return;
+    return false;
   }
   attachBrowserStorageListener();
   const currentValues = useProjectCredentialStore.getState().values;
@@ -243,30 +252,50 @@ export function flushSessionProjectCredentialsToBrowserStorage(): void {
     storedValues = readBrowserProjectCredentials();
   } catch {
     useProjectCredentialStore.setState({ browserWritable: false });
-    return;
+    return false;
   }
+  const onlyExplicit = options?.onlyExplicitSessionWrites === true;
+  const accountsToProcess = onlyExplicit
+    ? [...sessionEditedAccounts]
+    : [...new Set([...Object.keys(currentValues), ...sessionEditedAccounts])];
   const failedAccounts: Record<string, true> = {};
-  for (const [account, value] of Object.entries(currentValues)) {
-    if (!value) continue;
+  const nextValues: Record<string, string> = { ...storedValues };
+  for (const account of accountsToProcess) {
+    const value = currentValues[account] ?? "";
     if (!isStorableCredentialAccount(account)) {
-      failedAccounts[account] = true;
+      if (value) {
+        failedAccounts[account] = true;
+        nextValues[account] = value;
+      }
       continue;
     }
     try {
-      window.localStorage.setItem(browserProjectCredentialKey(account), value);
+      const key = browserProjectCredentialKey(account);
+      if (value) {
+        window.localStorage.setItem(key, value);
+        nextValues[account] = value;
+      } else {
+        window.localStorage.removeItem(key);
+        delete nextValues[account];
+      }
+      sessionEditedAccounts.delete(account);
     } catch {
       failedAccounts[account] = true;
+      if (value) nextValues[account] = value;
+      else delete nextValues[account];
     }
   }
   useProjectCredentialStore.setState({
-    values: { ...storedValues, ...currentValues },
+    values: nextValues,
     failedAccounts,
     browserWritable: true,
   });
+  return Object.keys(failedAccounts).length === 0;
 }
 
 /** Clears all in-memory project credentials when a session-only page ends. */
 export function clearSessionProjectCredentials(): void {
+  sessionEditedAccounts.clear();
   useProjectCredentialStore.setState({
     values: {},
     failedAccounts: {},
@@ -409,6 +438,7 @@ export async function rememberProjectCredentials(
   useProjectCredentialStore.setState({ values });
 
   if (credentialStorageLocation() === "session") {
+    for (const account of accounts) sessionEditedAccounts.add(account);
     useProjectCredentialStore.setState((state) => {
       const failedAccounts = { ...state.failedAccounts };
       for (const account of accounts) delete failedAccounts[account];

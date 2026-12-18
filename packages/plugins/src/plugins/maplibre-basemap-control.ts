@@ -686,9 +686,62 @@ function addRuntimeEnvListener(app: GeoLibreAppAPI): void {
     }
   };
 
+  const handleSessionCleared = () => {
+    if (!basemapControl) return;
+    // Re-sync every provider key including cleared (`""`) values so a bfcache
+    // restore cannot keep using expired session-only keys held by the control.
+    const credentials = getProviderCredentials(app);
+    const nextGoogle = credentials.googleMapsApiKey ?? "";
+    if ((appliedControlCredentials.googleMapsApiKey ?? "") !== nextGoogle) {
+      appliedControlCredentials.googleMapsApiKey = nextGoogle;
+      basemapControl.setGoogleMapsApiKey(nextGoogle);
+    }
+    const nextTomTom = credentials.tomtomApiKey ?? "";
+    if ((appliedControlCredentials.tomtomApiKey ?? "") !== nextTomTom) {
+      appliedControlCredentials.tomtomApiKey = nextTomTom;
+      basemapControl.setTomTomApiKey(nextTomTom);
+    }
+    const nextHere = credentials.hereApiKey ?? "";
+    if ((appliedControlCredentials.hereApiKey ?? "") !== nextHere) {
+      appliedControlCredentials.hereApiKey = nextHere;
+      basemapControl.setHereApiKey(nextHere);
+    }
+    const nextAmazon = credentials.amazonApiKey ?? "";
+    if (
+      (appliedControlCredentials.amazonApiKey ?? "") !== nextAmazon ||
+      appliedControlCredentials.awsRegion !== credentials.awsRegion
+    ) {
+      appliedControlCredentials.amazonApiKey = nextAmazon;
+      appliedControlCredentials.awsRegion = credentials.awsRegion;
+      basemapControl.setAmazonCredentials(nextAmazon, credentials.awsRegion);
+    }
+    const nextProtomaps = credentials.protomapsApiKey ?? "";
+    if ((appliedControlCredentials.protomapsApiKey ?? "") !== nextProtomaps) {
+      appliedControlCredentials.protomapsApiKey = nextProtomaps;
+      basemapControl.setProtomapsApiKey(nextProtomaps);
+    }
+    const nextStadia = credentials.stadiaApiKey ?? "";
+    if ((appliedControlCredentials.stadiaApiKey ?? "") !== nextStadia) {
+      appliedControlCredentials.stadiaApiKey = nextStadia;
+      basemapControl.setStadiaApiKey(nextStadia);
+    }
+    const nextMapbox = credentials.mapboxAccessToken ?? "";
+    if ((appliedControlCredentials.mapboxAccessToken ?? "") !== nextMapbox) {
+      appliedControlCredentials.mapboxAccessToken = nextMapbox;
+      basemapControl.setMapboxAccessToken(nextMapbox);
+    }
+    const nextTianditu = credentials.tiandituApiKey ?? "";
+    if ((appliedControlCredentials.tiandituApiKey ?? "") !== nextTianditu) {
+      appliedControlCredentials.tiandituApiKey = nextTianditu;
+      basemapControl.setTiandituApiKey(nextTianditu);
+    }
+  };
+
   window.addEventListener("geolibre:runtime-env-change", handleRuntimeEnvChange);
+  window.addEventListener("geolibre:session-credentials-cleared", handleSessionCleared);
   removeRuntimeEnvListener = () => {
     window.removeEventListener("geolibre:runtime-env-change", handleRuntimeEnvChange);
+    window.removeEventListener("geolibre:session-credentials-cleared", handleSessionCleared);
   };
 }
 

@@ -380,6 +380,8 @@ export function SettingsDialog({
       setDraftPreferences(clonePreferences(storePreferences));
       const currentDesktopSettings = useDesktopSettingsStore.getState().desktopSettings;
       setDraftDesktopSettings(cloneDesktopSettings(currentDesktopSettings, storePreferences));
+      setEditingProfileId(null);
+      setIsCreatingProfile(false);
       setRevealedValueIds(new Set());
     };
     window.addEventListener(SESSION_CREDENTIALS_CLEARED_EVENT, onSessionCredentialsCleared);

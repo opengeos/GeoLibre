@@ -233,4 +233,111 @@ describe("Hugging Face session-only credential expiry", () => {
       globalThis.fetch = originalFetch;
     }
   });
+
+  it("cancels an in-flight upload awaiting file reads when session credentials expire", async () => {
+    const { document, window: domWindow } = parseHTML(
+      '<html><body><div id="hf-upload-panel"></div></body></html>',
+    );
+    const container = document.getElementById("hf-upload-panel") as unknown as HTMLElement;
+    const originalDocument = globalThis.document;
+    const originalWindow = globalThis.window;
+    const originalFetch = globalThis.fetch;
+
+    const uploadRequests: string[] = [];
+    globalThis.document = document as unknown as Document;
+    globalThis.window = domWindow as unknown as Window & typeof globalThis;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("/api/whoami-v2")) {
+        return new Response(
+          JSON.stringify({ name: "alice", orgs: [], auth: { accessToken: { role: "write" } } }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/commit/") || url.includes("/preupload/")) {
+        uploadRequests.push(url);
+      }
+      return new Response(JSON.stringify([]), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as typeof fetch;
+
+    let currentToken = "hf_upload_secret";
+    let unmountPanel: (() => void) | null = null;
+    const app = {
+      getMap: () => null,
+      registerRightPanel: (options: { render: (host: HTMLElement) => () => void }) => {
+        unmountPanel = options.render(container);
+        return () => {
+          unmountPanel?.();
+          unmountPanel = null;
+        };
+      },
+      openRightPanel: () => {},
+      credentials: {
+        get: (name: string) => (name === "token" ? currentToken : ""),
+        set: (name: string, value: string) => {
+          if (name === "token") currentToken = value;
+          return false;
+        },
+        location: () => "session" as const,
+      },
+    } as unknown as GeoLibreAppAPI;
+
+    try {
+      maplibreHuggingFacePlugin.activate(app);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      const uploadTab = [...container.querySelectorAll("button")].find(
+        (btn) => btn.textContent === "Upload",
+      );
+      assert.ok(uploadTab);
+      uploadTab.click();
+
+      // Set target dataset id and stage a file whose arrayBuffer() stays pending across pagehide.
+      const targetInput = [...container.querySelectorAll<HTMLInputElement>("input")].find((input) =>
+        (input.placeholder ?? "").includes("/"),
+      );
+      assert.ok(targetInput);
+      targetInput.value = "alice/demo-dataset";
+      targetInput.dispatchEvent(new domWindow.Event("input"));
+
+      let resolveFileRead!: (buf: ArrayBuffer) => void;
+      const slowFile = {
+        name: "points.geojson",
+        size: 16,
+        arrayBuffer: () =>
+          new Promise<ArrayBuffer>((resolve) => {
+            resolveFileRead = resolve;
+          }),
+      } as unknown as File;
+      const fileInput = container.querySelector<HTMLInputElement>("input[type='file']");
+      assert.ok(fileInput);
+      Object.defineProperty(fileInput, "files", { configurable: true, value: [slowFile] });
+      fileInput.dispatchEvent(new domWindow.Event("change"));
+
+      const uploadButton = [...container.querySelectorAll("button")]
+        .filter((btn) => btn.textContent === "Upload")
+        .at(-1);
+      assert.ok(uploadButton);
+      assert.equal(uploadButton.disabled, false);
+      uploadButton.click();
+
+      // Session expires while file.arrayBuffer() is still pending.
+      currentToken = "";
+      domWindow.dispatchEvent(new domWindow.Event("geolibre:session-credentials-cleared"));
+
+      // Resolve file read after bfcache restore; no preupload/commit request may fire.
+      resolveFileRead(new Uint8Array([1, 2, 3]).buffer);
+      await new Promise((resolve) => setTimeout(resolve, 25));
+
+      assert.deepEqual(uploadRequests, []);
+    } finally {
+      maplibreHuggingFacePlugin.deactivate?.(app);
+      globalThis.document = originalDocument;
+      globalThis.window = originalWindow;
+      globalThis.fetch = originalFetch;
+    }
+  });
 });

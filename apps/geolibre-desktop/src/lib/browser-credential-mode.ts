@@ -19,6 +19,7 @@ import {
   credentialStorageLocation,
   persistBrowserCredentialStorageModePreference,
   readRawBrowserCredentialStorageModeFromStorage,
+  setBrowserCredentialFlushFailed,
   setBrowserCredentialStorageModePersistError,
   setBrowserCredentialStoragePurgeFailed,
   syncBrowserCredentialStorageModeFromStorage,
@@ -30,6 +31,12 @@ import {
   stripDesktopSettingsSecretsForSession,
 } from "./desktop-settings-secrets";
 import { isTauri } from "./is-tauri";
+import {
+  clearSessionNtripPassword,
+  flushSessionNtripPasswordToBrowserStorage,
+  purgeBrowserNtripPasswordFromStorage,
+  snapshotBrowserNtripPasswordToMemory,
+} from "./ntrip";
 import {
   clearSessionPluginCredentials,
   flushSessionPluginCredentialsToBrowserStorage,
@@ -89,8 +96,32 @@ function purgeAllPersistedBrowserCredentials(): boolean {
     purgeBrowserPluginCredentialsFromStorage(),
     purgeBrowserPostgresConnectionsFromStorage(),
     purgeBrowserShareSessionsFromStorage(),
+    purgeBrowserNtripPasswordFromStorage(),
   ];
   return results.every(Boolean);
+}
+
+function flushAllSessionCredentialsToBrowserStorage(options?: {
+  onlyExplicitSessionWrites?: boolean;
+}): void {
+  const onlyExplicit = options?.onlyExplicitSessionWrites === true;
+  if (!onlyExplicit) {
+    setBrowserCredentialFlushFailed("settings", !flushDesktopSettingsToBrowserStorage());
+  }
+  setBrowserCredentialFlushFailed(
+    "project",
+    !flushSessionProjectCredentialsToBrowserStorage(options),
+  );
+  setBrowserCredentialFlushFailed(
+    "plugin",
+    !flushSessionPluginCredentialsToBrowserStorage(options),
+  );
+  setBrowserCredentialFlushFailed(
+    "postgres",
+    !flushSessionPostgresConnectionsToBrowserStorage(options),
+  );
+  setBrowserCredentialFlushFailed("share", !flushSessionShareSessionsToStorage());
+  setBrowserCredentialFlushFailed("ntrip", !flushSessionNtripPasswordToBrowserStorage(options));
 }
 
 /**
@@ -121,6 +152,7 @@ export function switchBrowserCredentialStorageMode(
     snapshotBrowserPluginCredentialsToMemory();
     snapshotBrowserPostgresConnectionsToMemory();
     snapshotBrowserShareSessionsToMemory();
+    snapshotBrowserNtripPasswordToMemory();
 
     // Persist the mode preference before purging so any cross-tab storage
     // events fired by the purge already observe `"session"`, and never purge
@@ -130,6 +162,7 @@ export function switchBrowserCredentialStorageMode(
       mode: "session",
       modePersistError: modePersisted ? null : "session",
       modePersistFailed: !modePersisted,
+      failedFlushStores: {},
       flushFailed: false,
     });
 
@@ -172,16 +205,10 @@ export function switchBrowserCredentialStorageMode(
     purgeFailed: false,
     modePersistFailed: false,
     modePersistError: null,
+    failedFlushStores: {},
     flushFailed: false,
   });
-  flushDesktopSettingsToBrowserStorage();
-  flushSessionProjectCredentialsToBrowserStorage();
-  flushSessionPluginCredentialsToBrowserStorage();
-  const postgresFlushed = flushSessionPostgresConnectionsToBrowserStorage();
-  if (!postgresFlushed) {
-    useBrowserCredentialStorageMode.setState({ flushFailed: true });
-  }
-  flushSessionShareSessionsToStorage();
+  flushAllSessionCredentialsToBrowserStorage();
   dispatchWindowEvent(CREDENTIAL_STORAGE_MODE_CHANGED_EVENT);
   return { mode: "browser", storageCleanupFailed: false, modePersistFailed: false };
 }
@@ -269,6 +296,10 @@ export function clearSessionOnlyCredentials(): void {
   clearSessionPostgresConnections();
   setKeychainMssqlSecrets({});
   clearSessionShareAuth();
+  // Also purge any un-adopted Share sessionStorage entries in this tab so a
+  // delayed storage event after bfcache restore cannot snapshot them back.
+  purgeBrowserShareSessionsFromStorage();
+  clearSessionNtripPassword();
   clearS3SignerCaches();
 
   if (typeof window !== "undefined") {
@@ -350,6 +381,7 @@ export function installSessionOnlyUnloadCleanup(): () => void {
         snapshotBrowserPluginCredentialsToMemory();
         snapshotBrowserPostgresConnectionsToMemory();
         snapshotBrowserShareSessionsToMemory();
+        snapshotBrowserNtripPasswordToMemory();
         const allPurged = purgeAllPersistedBrowserCredentials();
         sessionHandoffCompleted = allPurged;
         setBrowserCredentialStoragePurgeFailed(!allPurged);
@@ -359,18 +391,10 @@ export function installSessionOnlyUnloadCleanup(): () => void {
       }
     } else if (next === "browser" && previousStoreMode !== "browser") {
       sessionHandoffCompleted = false;
-      if (event.newValue === "browser") {
+      if (raw === "browser") {
         // Flush only explicit session edits made in this tab so connections or
         // tokens forgotten by another tab after switching back are not resurrected.
-        flushSessionProjectCredentialsToBrowserStorage();
-        flushSessionPluginCredentialsToBrowserStorage({ onlyExplicitSessionWrites: true });
-        const postgresFlushed = flushSessionPostgresConnectionsToBrowserStorage({
-          onlyExplicitSessionWrites: true,
-        });
-        if (!postgresFlushed) {
-          useBrowserCredentialStorageMode.setState({ flushFailed: true });
-        }
-        flushSessionShareSessionsToStorage();
+        flushAllSessionCredentialsToBrowserStorage({ onlyExplicitSessionWrites: true });
       }
       usePluginCredentialRevision.setState((state) => ({ revision: state.revision + 1 }));
       dispatchWindowEvent(CREDENTIAL_STORAGE_MODE_CHANGED_EVENT);

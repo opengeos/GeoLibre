@@ -758,6 +758,39 @@ describe("Browser session-only credential storage choice", () => {
       hydrateBrowserProjectCredentials();
     }
   });
+
+  it("clears child-owned new AI profile credential drafts when session-only credentials expire", () => {
+    switchBrowserCredentialStorageMode("session");
+    try {
+      renderSettings();
+      const dialog = openAt("ai");
+
+      fireEvent.click(within(dialog).getByRole("button", { name: /Add profile/i }));
+      const keyInput = dialog.querySelector("input[type='password']") as HTMLInputElement | null;
+      assert.ok(keyInput);
+      fireEvent.change(keyInput, { target: { value: "sk-unsaved-new-profile" } });
+      assert.equal(keyInput.value, "sk-unsaved-new-profile");
+
+      // Session expiry closes the new-profile form and clears its secret draft.
+      act(() => {
+        clearSessionOnlyCredentials();
+      });
+
+      assert.equal(within(dialog).queryByRole("button", { name: /Save profile/i }), null);
+
+      // Reopening Add profile must start with an empty credential input.
+      fireEvent.click(within(dialog).getByRole("button", { name: /Add profile/i }));
+      const reopenedInput = dialog.querySelector(
+        "input[type='password']",
+      ) as HTMLInputElement | null;
+      assert.ok(reopenedInput);
+      assert.equal(reopenedInput.value, "");
+    } finally {
+      switchBrowserCredentialStorageMode("browser");
+      window.localStorage.clear();
+      hydrateBrowserProjectCredentials();
+    }
+  });
 });
 
 describe("Terrain / Analysis DEM source settings", () => {

@@ -1624,7 +1624,22 @@ function activate(app: GeoLibreAppAPI): void {
   removeCredentialListeners?.();
   if (typeof window !== "undefined") {
     const handleStorageModeChanged = () => refreshKeysStorageCopy();
-    const handleSessionCleared = () => renderKeysSection();
+    const handleSessionCleared = () => {
+      // Stop any live keyed stream (e.g. AISStream WebSocket and reconnect
+      // timer) immediately so cleared session credentials are dropped right away.
+      trafficFlowStatus = null;
+      for (const feed of FEED_IDS) {
+        const descriptor: FeedDescriptor = FEED_DESCRIPTORS[feed];
+        if (descriptor.requiresKey || descriptor.usesKeys?.length) {
+          descriptor.dispose?.();
+          feeds[feed].lastUpdated = null;
+          feeds[feed].failed = false;
+          feeds[feed].retryAfter = 0;
+        }
+      }
+      renderKeysSection();
+      renderPanel();
+    };
     window.addEventListener(CREDENTIAL_STORAGE_MODE_CHANGED_EVENT, handleStorageModeChanged);
     window.addEventListener(SESSION_CREDENTIALS_CLEARED_EVENT, handleSessionCleared);
     removeCredentialListeners = () => {

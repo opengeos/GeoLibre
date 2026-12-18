@@ -398,17 +398,24 @@ function setSession(account: string, value: string): boolean {
 export function snapshotBrowserPluginCredentialsToMemory(): void {
   if (typeof window === "undefined" || credentialStorageLocation() === "keychain") return;
   let changed = false;
-  for (const [account, value] of browserMirror) {
-    if (!sessionOverrides.has(account) && !sessionWrittenAccounts.has(account)) {
+  // Prefer current browser storage over any older mirror copy for accounts not
+  // explicitly edited in this session, then fall back to the mirror when
+  // another tab already purged shared storage.
+  const stored = readLegacyPluginCredentials();
+  for (const [account, { value }] of Object.entries(stored)) {
+    if (!sessionWrittenAccounts.has(account) && sessionOverrides.get(account) !== value) {
       sessionOverrides.set(account, value);
+      browserMirror.set(account, value);
       changed = true;
     }
   }
-  const stored = readLegacyPluginCredentials();
-  for (const [account, { value }] of Object.entries(stored)) {
-    if (!sessionOverrides.has(account) && !sessionWrittenAccounts.has(account)) {
+  for (const [account, value] of browserMirror) {
+    if (
+      !Object.prototype.hasOwnProperty.call(stored, account) &&
+      !sessionOverrides.has(account) &&
+      !sessionWrittenAccounts.has(account)
+    ) {
       sessionOverrides.set(account, value);
-      browserMirror.set(account, value);
       changed = true;
     }
   }
@@ -457,31 +464,37 @@ export function purgeBrowserPluginCredentialsFromStorage(): boolean {
  */
 export function flushSessionPluginCredentialsToBrowserStorage(options?: {
   onlyExplicitSessionWrites?: boolean;
-}): void {
-  if (typeof window === "undefined" || credentialStorageLocation() !== "browser") return;
+}): boolean {
+  if (typeof window === "undefined" || credentialStorageLocation() !== "browser") return true;
   const onlyExplicit = options?.onlyExplicitSessionWrites === true;
-  if (onlyExplicit) {
-    for (const account of [...sessionWrittenAccounts]) {
-      if (!account.startsWith("plugin.")) continue;
-      const key = `${PLUGIN_CREDENTIAL_BROWSER_KEY_PREFIX}${account.slice("plugin.".length)}`;
-      const value = sessionOverrides.get(account) ?? "";
-      setBrowser(account, key, value);
+  const accountsToProcess = onlyExplicit
+    ? [...sessionWrittenAccounts]
+    : [...new Set([...sessionOverrides.keys(), ...sessionWrittenAccounts])];
+  let allPersisted = true;
+  for (const account of accountsToProcess) {
+    if (!account.startsWith("plugin.")) {
+      sessionWrittenAccounts.delete(account);
+      continue;
     }
+    const key = `${PLUGIN_CREDENTIAL_BROWSER_KEY_PREFIX}${account.slice("plugin.".length)}`;
+    const value = sessionOverrides.get(account) ?? "";
+    const ok = setBrowser(account, key, value);
+    if (ok) {
+      sessionWrittenAccounts.delete(account);
+    } else {
+      allPersisted = false;
+    }
+  }
+  if (onlyExplicit) {
     // Drop non-failed mirror copies copied into sessionOverrides so reads go
     // back to shared localStorage.
     for (const account of [...sessionOverrides.keys()]) {
       if (!sessionWrittenAccounts.has(account)) sessionOverrides.delete(account);
     }
-  } else {
-    for (const [account, value] of [...sessionOverrides]) {
-      if (!account.startsWith("plugin.")) continue;
-      const key = `${PLUGIN_CREDENTIAL_BROWSER_KEY_PREFIX}${account.slice("plugin.".length)}`;
-      setBrowser(account, key, value);
-    }
   }
-  sessionWrittenAccounts.clear();
   hydrateBrowserPluginCredentials();
   bumpPluginCredentialRevision();
+  return allPersisted;
 }
 
 /** Clears all in-memory browser plugin credentials when a session-only page ends. */

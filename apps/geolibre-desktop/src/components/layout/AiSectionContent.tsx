@@ -40,7 +40,10 @@ import {
   withOllamaOriginHint,
 } from "../../lib/assistant/ollama";
 import { classifyFetchFailure } from "../../lib/fetch-error";
-import { useCredentialStorageLocation } from "../../lib/credential-store";
+import {
+  SESSION_CREDENTIALS_CLEARED_EVENT,
+  useCredentialStorageLocation,
+} from "../../lib/credential-store";
 import { bedrockAuthFromConfig, hasModelPicker } from "../../lib/assistant/model-discovery";
 import { ProviderModelPicker } from "../ProviderModelPicker";
 import { ChatGptAccount } from "../ChatGptAccount";
@@ -331,6 +334,20 @@ export function AiSectionContent({
   /** Draft field values keyed by env var name for the new profile. */
   const [newProfileFieldValues, setNewProfileFieldValues] = useState<Record<string, string>>({});
   const ollamaDiscovery = useOllamaModels();
+
+  // Clear child-owned new-profile credential drafts when session-only
+  // credentials expire on `pagehide` so a bfcache restore cannot commit them.
+  useEffect(() => {
+    const handleSessionCleared = () => {
+      setNewProfileFieldValues({});
+      setNewProfileName("");
+      setEditingProfileId(null);
+      setIsCreatingProfile(false);
+    };
+    window.addEventListener(SESSION_CREDENTIALS_CLEARED_EVENT, handleSessionCleared);
+    return () =>
+      window.removeEventListener(SESSION_CREDENTIALS_CLEARED_EVENT, handleSessionCleared);
+  }, [setEditingProfileId, setIsCreatingProfile]);
 
   /** Update a single credential field value in the new-profile draft. */
   const updateNewFieldValue = (envKey: string, value: string) => {

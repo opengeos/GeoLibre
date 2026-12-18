@@ -985,6 +985,10 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI | null): () => v
   // Ignore results from a superseded request, and cancel the in-flight one.
   let generation = 0;
   let inflight: AbortController | null = null;
+  // Invalidated on session-only credential expiry so pending create/upload
+  // operations cannot continue with a cleared token after bfcache restore.
+  let sessionGeneration = 0;
+  let writeAbort: AbortController | null = null;
   /** Files being added, mapped to the mode they are being added with, so the
    * card can show the pending label on the button the user actually clicked. */
   const addInFlight = new Map<string, RemoteIngestMode>();
@@ -1558,9 +1562,14 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI | null): () => v
     if (!currentToken) {
       token = "";
       identity = null;
+      tokenError = labels.createError(labels.tokenPlaceholder);
       render();
       return;
     }
+    const opGeneration = sessionGeneration;
+    const controller = new AbortController();
+    writeAbort?.abort();
+    writeAbort = controller;
     createBusy = true;
     createMessage = "";
     tokenError = "";
@@ -1574,18 +1583,23 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI | null): () => v
           ...(createOwner && createOwner !== identity?.name ? { owner: createOwner } : {}),
           private: createPrivate,
         },
-        { token: currentToken },
+        { token: currentToken, signal: controller.signal },
       );
+      if (opGeneration !== sessionGeneration || controller.signal.aborted) return;
       createMessage = labels.createdRepo(repoId);
-      // Point the upload form at what was just created — creating a repo and
+      // Point the upload form at what was just created: creating a repo and
       // then filling its id in by hand is the obvious next step.
       uploadTarget = repoId;
       createName = "";
     } catch (caught) {
+      if (opGeneration !== sessionGeneration || controller.signal.aborted) return;
       tokenError = labels.createError(errorMessage(caught));
     } finally {
-      createBusy = false;
-      render();
+      if (writeAbort === controller) writeAbort = null;
+      if (opGeneration === sessionGeneration) {
+        createBusy = false;
+        render();
+      }
     }
   }
 
@@ -1621,6 +1635,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI | null): () => v
     if (!currentToken) {
       token = "";
       identity = null;
+      tokenError = labels.uploadError(labels.tokenPlaceholder);
       render();
       return;
     }
@@ -1651,6 +1666,10 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI | null): () => v
       return;
     }
 
+    const opGeneration = sessionGeneration;
+    const controller = new AbortController();
+    writeAbort?.abort();
+    writeAbort = controller;
     uploadBusy = true;
     // Closed rather than left open with inert cards: the "Choose layer" toggle
     // is disabled during an upload, so an open picker could not be dismissed.
@@ -1667,6 +1686,13 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI | null): () => v
           content: new Uint8Array(await file.arrayBuffer()),
         })),
       );
+      // Re-check session validity after awaiting file reads so a bfcache restore
+      // after pagehide cannot start authenticated requests or commit with an
+      // expired token.
+      const liveToken = activeToken();
+      if (opGeneration !== sessionGeneration || controller.signal.aborted || !liveToken) {
+        return;
+      }
       const repoId = `${ref.owner}/${ref.name}`;
       await uploadDatasetFiles(
         {
@@ -1674,12 +1700,14 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI | null): () => v
           files: payload,
           commitMessage: uploadCommitMessage,
           onProgress: (progress) => {
+            if (opGeneration !== sessionGeneration || controller.signal.aborted) return;
             uploadStatus = uploadProgressText(progress);
             renderCurrentView();
           },
         },
-        { token: currentToken },
+        { token: liveToken, signal: controller.signal },
       );
+      if (opGeneration !== sessionGeneration || controller.signal.aborted) return;
       uploadStatus = labels.uploadDone(payload.length);
       // Land on what was just uploaded, not the repo's front page: a single
       // file opens its own page, several open the folder that now holds them
@@ -1690,11 +1718,15 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI | null): () => v
           : buildTreeViewUrl(repoId, prefix);
       selectedFiles = [];
     } catch (caught) {
+      if (opGeneration !== sessionGeneration || controller.signal.aborted) return;
       tokenError = labels.uploadError(errorMessage(caught));
       uploadStatus = "";
     } finally {
-      uploadBusy = false;
-      render();
+      if (writeAbort === controller) writeAbort = null;
+      if (opGeneration === sessionGeneration) {
+        uploadBusy = false;
+        render();
+      }
     }
   }
 
@@ -2179,9 +2211,15 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI | null): () => v
   });
 
   const handleSessionCleared = () => {
+    sessionGeneration += 1;
+    writeAbort?.abort();
+    writeAbort = null;
     token = "";
     identity = null;
     tokenBusy = false;
+    createBusy = false;
+    uploadBusy = false;
+    uploadStatus = "";
     tokenError = "";
     createMessage = "";
     render();
@@ -2202,6 +2240,8 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI | null): () => v
     }
     inflight?.abort();
     inflight = null;
+    writeAbort?.abort();
+    writeAbort = null;
     unsubscribe?.();
     root.remove();
   };

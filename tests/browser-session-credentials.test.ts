@@ -108,8 +108,16 @@ const {
   clearSessionShareAuth,
   flushSessionShareSessionsToStorage,
   getShareAccessToken,
+  signOutOfShare,
   snapshotBrowserShareSessionsToMemory,
 } = await import("../apps/geolibre-desktop/src/lib/share-oauth");
+const {
+  DEFAULT_NTRIP_CONFIG,
+  NTRIP_STORAGE_KEY,
+  clearSessionNtripPassword,
+  loadNtripSettings,
+  saveNtripSettings,
+} = await import("../apps/geolibre-desktop/src/lib/ntrip");
 const { savedMssqlSecret, setKeychainMssqlSecrets } =
   await import("../apps/geolibre-desktop/src/lib/saved-mssql-connections");
 const { hydrateDesktopCredentials } =
@@ -140,6 +148,7 @@ function resetState() {
     purgeFailed: false,
     modePersistFailed: false,
     modePersistError: null,
+    failedFlushStores: {},
     flushFailed: false,
   });
   useDesktopSettingsStore.getState().setDesktopSettings(normalizeDesktopSettings({}));
@@ -150,6 +159,7 @@ function resetState() {
   clearSessionPostgresConnections();
   hydrateBrowserPostgresConnections();
   clearSessionShareAuth();
+  clearSessionNtripPassword();
   setKeychainMssqlSecrets({});
   useAppStore.setState({
     preferences: createEmptyProject("Session test").preferences,
@@ -792,22 +802,24 @@ describe("browser session-only service credentials (issue #4183)", () => {
     assert.equal(useBrowserCredentialStorageMode.getState().flushFailed, true);
     assert.deepEqual(readSavedPostgresConnections(), [dsn]);
 
-    // When storage recovers, saving or switching persists the retained connection.
+    // When storage recovers, saving or switching persists the retained connection and clears flushFailed.
     failSetHandler = null;
     rememberPostgresConnection("postgresql://u:p@host/second");
+    assert.equal(useBrowserCredentialStorageMode.getState().flushFailed, false);
     assert.deepEqual(JSON.parse(localStore.get(POSTGRES_CONNECTIONS_STORAGE_KEY) ?? "[]"), [
       "postgresql://u:p@host/second",
       dsn,
     ]);
 
-    // 2. Sibling tab adoption does NOT resurrect a connection forgotten in Tab A.
+    // 2. Sibling tab adoption does NOT resurrect a connection forgotten in Tab A, even if Tab B
+    //    re-connected to that carried DSN while in session-only mode.
     resetState();
     const sharedDsn = "postgresql://u:p@host/shared";
     localStore.set(POSTGRES_CONNECTIONS_STORAGE_KEY, JSON.stringify([sharedDsn]));
     hydrateBrowserPostgresConnections();
     disposeLifecycle = installSessionOnlyUnloadCleanup();
 
-    // Tab A enters session mode; Tab B snapshots sharedDsn from its mirror.
+    // Tab A enters session mode; Tab B snapshots sharedDsn from its mirror and reconnects to it.
     localStore.set(BROWSER_CREDENTIAL_STORAGE_MODE_KEY, "session");
     localStore.delete(POSTGRES_CONNECTIONS_STORAGE_KEY);
     mockWindow.dispatchEvent(
@@ -817,6 +829,7 @@ describe("browser session-only service credentials (issue #4183)", () => {
       }),
     );
     assert.deepEqual(readSavedPostgresConnections(), [sharedDsn]);
+    rememberPostgresConnection(sharedDsn);
 
     // Tab A switches back to browser mode and forgets sharedDsn (so localStorage is empty).
     localStore.set(BROWSER_CREDENTIAL_STORAGE_MODE_KEY, "browser");
@@ -829,9 +842,185 @@ describe("browser session-only service credentials (issue #4183)", () => {
     );
     assert.deepEqual(readSavedPostgresConnections(), []);
     assert.equal(localStore.has(POSTGRES_CONNECTIONS_STORAGE_KEY), false);
+
+    // 3. Explicit session PostGIS additions flush in MRU recency order (newest first, capped at 10).
+    resetState();
+    disposeLifecycle = installSessionOnlyUnloadCleanup();
+    switchBrowserCredentialStorageMode("session");
+    for (let i = 1; i <= 11; i += 1) {
+      rememberPostgresConnection(`postgresql://u:p@host/db-${i}`);
+    }
+    localStore.set(BROWSER_CREDENTIAL_STORAGE_MODE_KEY, "browser");
+    mockWindow.dispatchEvent(
+      Object.assign(new Event("storage"), {
+        key: BROWSER_CREDENTIAL_STORAGE_MODE_KEY,
+        newValue: "browser",
+      }),
+    );
+    const flushedList = readSavedPostgresConnections();
+    assert.equal(flushedList.length, 10);
+    assert.equal(flushedList[0], "postgresql://u:p@host/db-11");
+    assert.equal(flushedList.includes("postgresql://u:p@host/db-1"), false);
   });
 
-  it("keeps a failed-flush Share OAuth refresh token readable and lets a newer browser sign-in retire it", async () => {
+  it("keeps NTRIP caster passwords strictly in memory in session-only mode, purges on switch, and clears on pagehide", () => {
+    disposeLifecycle = installSessionOnlyUnloadCleanup();
+    saveNtripSettings({
+      config: {
+        ...DEFAULT_NTRIP_CONFIG,
+        host: "caster.example.com",
+        mountpoint: "RTCM3",
+        username: "rover",
+        password: "ntrip-secret-password",
+        tls: true,
+      },
+      autoStart: true,
+    });
+    assert.ok(localStore.get(NTRIP_STORAGE_KEY)?.includes("ntrip-secret-password"));
+
+    // Switching to session-only mode keeps password in memory while stripping it from localStorage.
+    const switched = switchBrowserCredentialStorageMode("session");
+    assert.equal(switched.storageCleanupFailed, false);
+    const storedAfterSwitch = JSON.parse(localStore.get(NTRIP_STORAGE_KEY) ?? "{}") as {
+      config?: { host?: string; username?: string; password?: string };
+      autoStart?: boolean;
+    };
+    assert.equal(storedAfterSwitch.config?.host, "caster.example.com");
+    assert.equal(storedAfterSwitch.config?.username, "rover");
+    assert.equal(storedAfterSwitch.config?.password, "");
+    assert.equal(storedAfterSwitch.autoStart, true);
+    assert.equal(loadNtripSettings().config.password, "ntrip-secret-password");
+
+    // Saving a new password in session-only mode keeps it out of localStorage.
+    saveNtripSettings({
+      config: {
+        ...DEFAULT_NTRIP_CONFIG,
+        host: "caster.example.com",
+        mountpoint: "RTCM3",
+        username: "rover",
+        password: "ntrip-rotated-password",
+        tls: true,
+      },
+      autoStart: true,
+    });
+    assert.equal(localStore.get(NTRIP_STORAGE_KEY)?.includes("ntrip-rotated-password"), false);
+    assert.equal(loadNtripSettings().config.password, "ntrip-rotated-password");
+
+    // Switching back to browser mode flushes the session password to localStorage.
+    switchBrowserCredentialStorageMode("browser");
+    assert.ok(localStore.get(NTRIP_STORAGE_KEY)?.includes("ntrip-rotated-password"));
+
+    // Pagehide in session-only mode clears the in-memory password completely.
+    switchBrowserCredentialStorageMode("session");
+    mockWindow.dispatchEvent(new Event("pagehide"));
+    assert.equal(loadNtripSettings().config.password, "");
+  });
+
+  it("preserves newer non-secret settings during sibling scrub, applies plugin deletions on switch-back, and honors live browser preference on stale events", async () => {
+    disposeLifecycle = installSessionOnlyUnloadCleanup();
+
+    // 1. Sibling scrub must keep newer non-secret preferences stored by another tab.
+    useDesktopSettingsStore
+      .getState()
+      .setDesktopSettings(normalizeDesktopSettings({ language: "en", mapboxAccessToken: "pk.a" }));
+    localStore.set(
+      DESKTOP_SETTINGS_STORAGE_KEY,
+      JSON.stringify(normalizeDesktopSettings({ language: "fr", mapboxAccessToken: "pk.b" })),
+    );
+    localStore.set(BROWSER_CREDENTIAL_STORAGE_MODE_KEY, "session");
+    mockWindow.dispatchEvent(
+      Object.assign(new Event("storage"), {
+        key: BROWSER_CREDENTIAL_STORAGE_MODE_KEY,
+        newValue: "session",
+      }),
+    );
+    const scrubbed = JSON.parse(localStore.get(DESKTOP_SETTINGS_STORAGE_KEY) ?? "{}") as {
+      language?: string;
+      mapboxAccessToken?: string;
+    };
+    assert.equal(scrubbed.language, "fr");
+    assert.equal(scrubbed.mapboxAccessToken, "");
+
+    // 2. Direct switch-back applies explicit plugin deletions even if purge left a key behind.
+    resetState();
+    const pluginKey = `${PLUGIN_CREDENTIAL_BROWSER_KEY_PREFIX}del-plugin.tok`;
+    localStore.set(pluginKey, "stale-tok");
+    failRemovePattern = /^geolibre\.pluginCredential\./;
+    switchBrowserCredentialStorageMode("session");
+    failRemovePattern = null;
+    pluginCredentialHost.set("tok", "", "del-plugin");
+    switchBrowserCredentialStorageMode("browser");
+    assert.equal(localStore.has(pluginKey), false);
+    assert.equal(pluginCredentialHost.get("tok", "del-plugin"), "");
+
+    // 3. Stale queued "session" event after live preference returned to "browser" still flushes edits.
+    resetState();
+    disposeLifecycle = installSessionOnlyUnloadCleanup();
+    switchBrowserCredentialStorageMode("session");
+    await rememberProjectCredentials({ "project.env.QUEUED_EDIT": "queued-val" });
+    pluginCredentialHost.set("tok", "queued-plugin", "queued-pkg");
+    localStore.set(BROWSER_CREDENTIAL_STORAGE_MODE_KEY, "browser");
+    mockWindow.dispatchEvent(
+      Object.assign(new Event("storage"), {
+        key: BROWSER_CREDENTIAL_STORAGE_MODE_KEY,
+        newValue: "session",
+      }),
+    );
+    assert.equal(credentialStorageLocation(), "browser");
+    assert.equal(
+      localStore.get(browserProjectCredentialKey("project.env.QUEUED_EDIT")),
+      "queued-val",
+    );
+    assert.equal(
+      localStore.get(`${PLUGIN_CREDENTIAL_BROWSER_KEY_PREFIX}queued-pkg.tok`),
+      "queued-plugin",
+    );
+  });
+
+  it("purges un-adopted Share sessionStorage on pagehide and revokes pending Share tokens on sign-out during adoption", async () => {
+    const issuer = "https://share.geolibre.app";
+    const storageKey = `geolibre-share-oauth:${issuer}`;
+    disposeLifecycle = installSessionOnlyUnloadCleanup();
+
+    // 1. Pagehide after another tab enabled session mode purges this tab's un-adopted Share token.
+    sessionStore.set(storageKey, JSON.stringify({ refreshToken: "rt-unadopted" }));
+    localStore.set(BROWSER_CREDENTIAL_STORAGE_MODE_KEY, "session");
+    mockWindow.dispatchEvent(new Event("pagehide"));
+    assert.equal(sessionStore.has(storageKey), false);
+
+    // Delayed storage adoption after bfcache restore cannot bring the cleared token back.
+    mockWindow.dispatchEvent(
+      Object.assign(new Event("storage"), {
+        key: BROWSER_CREDENTIAL_STORAGE_MODE_KEY,
+        newValue: "session",
+      }),
+    );
+    assert.equal(sessionStore.has(storageKey), false);
+
+    // 2. Signing out while in the adoption gap still revokes the pending sessionStorage token.
+    resetState();
+    sessionStore.set(storageKey, JSON.stringify({ refreshToken: "rt-revoke-me" }));
+    localStore.set(BROWSER_CREDENTIAL_STORAGE_MODE_KEY, "session");
+    const originalFetch = globalThis.fetch;
+    const revokedTokens: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("/revoke")) {
+        const params = new URLSearchParams(String(init?.body ?? ""));
+        revokedTokens.push(params.get("token") ?? "");
+      }
+      return new Response("", { status: 200 });
+    }) as typeof fetch;
+    try {
+      await signOutOfShare(issuer);
+      assert.deepEqual(revokedTokens, ["rt-revoke-me"]);
+      assert.equal(sessionStore.has(storageKey), false);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("keeps a failed-flush Share OAuth refresh token readable and retires it on both successful write and flush", async () => {
     const issuer = "https://share.geolibre.app";
     const storageKey = `geolibre-share-oauth:${issuer}`;
     sessionStore.set(storageKey, JSON.stringify({ refreshToken: "rt-old" }));
@@ -840,7 +1029,7 @@ describe("browser session-only service credentials (issue #4183)", () => {
 
     // Flush back to browser storage fails: token stays in memory and remains usable by refresh.
     failSetHandler = (key, _value, backing) => backing === sessionStore && key === storageKey;
-    flushSessionShareSessionsToStorage();
+    assert.equal(flushSessionShareSessionsToStorage(), false);
     assert.equal(sessionStore.has(storageKey), false);
 
     const originalFetch = globalThis.fetch;
@@ -861,23 +1050,21 @@ describe("browser session-only service credentials (issue #4183)", () => {
     }) as typeof fetch;
 
     try {
-      // First refresh uses the failed-flush in-memory token (`rt-old`) and keeps `rt-rotated`
-      // authoritative in memory while sessionStorage is still blocked.
+      // Storage becomes writable again while `rt-old` is STILL in memory (no prior flush):
+      // refresh runs `writeSession(issuer, "rt-rotated")`, which persists to sessionStorage
+      // AND deletes the stale memory entry directly.
+      failSetHandler = null;
       const firstToken = await getShareAccessToken(issuer);
       assert.equal(firstToken, "access-for-rt-old");
       assert.deepEqual(seenRefreshTokens, ["rt-old"]);
-
-      // Now sessionStorage becomes writable again; flushing persists `rt-rotated` and retires memory.
-      failSetHandler = null;
-      flushSessionShareSessionsToStorage();
       assert.equal(sessionStore.get(storageKey), JSON.stringify({ refreshToken: "rt-rotated" }));
 
-      // A newer token written to sessionStorage (e.g. a fresh sign-in) is snapshotted rather
-      // than being overwritten by any stale memory entry.
+      // Because `writeSession` retired the memory copy, a newer entry in sessionStorage is
+      // snapshotted cleanly instead of being shadowed by a stale memory token.
       sessionStore.set(storageKey, JSON.stringify({ refreshToken: "rt-newer" }));
       snapshotBrowserShareSessionsToMemory();
       sessionStore.delete(storageKey);
-      flushSessionShareSessionsToStorage();
+      assert.equal(flushSessionShareSessionsToStorage(), true);
       assert.equal(sessionStore.get(storageKey), JSON.stringify({ refreshToken: "rt-newer" }));
     } finally {
       globalThis.fetch = originalFetch;
