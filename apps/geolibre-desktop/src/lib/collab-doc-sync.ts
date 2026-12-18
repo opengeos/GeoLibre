@@ -31,6 +31,8 @@ export const LOCAL_ORIGIN = "local";
 const REMOTE_ORIGIN = "remote";
 /** Origin of the host's first write into an empty session document. */
 const SEED_ORIGIN = "seed";
+/** Origin of an explicit feature-conflict resolution (#4184). */
+export const CONFLICT_RESOLVE_ORIGIN = "conflict-resolve";
 
 /**
  * Project keys each participant keeps for themself: their camera, their
@@ -70,6 +72,10 @@ export interface DocSyncHost {
   isLocalPending?: () => boolean;
   /** Undo/redo availability changed. */
   onHistoryChange?: () => void;
+  /** Current participant metadata stamped onto feature edits for conflict detection (#4184). */
+  getAuthor?: () => Crdt.FeatureAuthor | null;
+  /** Called whenever the set of unresolved feature conflicts in the document changes (#4184). */
+  onConflictsChange?: (conflicts: Crdt.FeatureConflict[]) => void;
   /** Delay before applying a burst of remote updates; tests pass 0. */
   applyDelayMs?: number;
 }
@@ -87,6 +93,10 @@ export class CollabDocSync {
   private chunkCounter = 0;
   /** When the last update went out; a refusal right after it may concern it. */
   private lastSentAt = -Infinity;
+  /** Last feature keys and revision frontiers observed by the local store (#4184). */
+  private observedVersions: Crdt.ObservedFeatureVersions = {};
+  /** Signature of the last conflict list emitted to the host. */
+  private lastConflictSig = "";
   private detach: () => void = () => {};
 
   constructor(
@@ -182,20 +192,77 @@ export class CollabDocSync {
   /**
    * Record a local edit: only what changed since `base` (the project the
    * store last took from the document) is written, so a peer's edit that
-   * arrived in the meantime is kept.
+   * arrived in the meantime is kept. Concurrent writes to the same feature
+   * against an outdated observed version are preserved as feature conflicts
+   * rather than silently overwriting the shared value (#4184).
    */
   pushLocal(project: GeoLibreProject, base: GeoLibreProject | null): boolean {
     if (!this.synced || this.paused || this.destroyed || !this.host.canEdit()) return false;
     // Without a base the store has not yet taken the session's project (or
     // seeded it), so there is nothing to diff a local edit against.
     if (!base) return false;
-    this.project.writeChanges(
+    const author = this.host.getAuthor?.() ?? undefined;
+    const result = this.project.writeChanges(
       project as unknown as Crdt.ProjectRecord,
       base as unknown as Crdt.ProjectRecord,
       LOCAL_ORIGIN,
-      { ignore: LOCAL_ONLY_KEYS },
+      {
+        ignore: LOCAL_ONLY_KEYS,
+        ...(author ? { author } : {}),
+        observedVersions: this.observedVersions,
+      },
     );
+    this.observedVersions = result.nextObservedVersions;
+    if (result.conflictsDetected > 0) {
+      // A local feature write hit a concurrent peer write and was preserved as
+      // a conflict without replacing the shared feature; reconcile the store
+      // to the shared value so it stays in sync until explicitly resolved.
+      this.pendingRemoteApply = true;
+      this.scheduleApply(0, true);
+    }
+    this.emitConflicts();
     return true;
+  }
+
+  /** Return all currently unresolved feature-level conflicts in the document (#4184). */
+  getFeatureConflicts(): Crdt.FeatureConflict[] {
+    if (this.destroyed) return [];
+    return this.project.getFeatureConflicts();
+  }
+
+  /**
+   * Resolve an active feature-level conflict with an explicit user choice and
+   * propagate the chosen version to all participants (#4184).
+   */
+  resolveFeatureConflict(
+    layerId: string,
+    featureKey: string,
+    resolution: Crdt.FeatureConflictResolution,
+    now?: number,
+  ): Crdt.FeatureConflictResolutionResult {
+    if (!this.synced || this.paused || this.destroyed || !this.host.canEdit()) {
+      return { resolved: false, reason: "invalid-choice" };
+    }
+    const author = this.host.getAuthor?.() ?? {
+      clientId: "local",
+      displayName: "You",
+      color: "#2563eb",
+    };
+    const result = this.project.resolveFeatureConflict(
+      layerId,
+      featureKey,
+      resolution,
+      author,
+      CONFLICT_RESOLVE_ORIGIN,
+      now,
+    );
+    if (result.resolved) {
+      if (this.host.isLocalPending?.()) this.scheduleApply(0);
+      else this.applyNow();
+    } else {
+      this.emitConflicts();
+    }
+    return result;
   }
 
   canUndo(): boolean {
@@ -297,8 +364,10 @@ export class CollabDocSync {
         const ignore = new Set(LOCAL_ONLY_KEYS);
         ignore.delete("comments");
         this.project.write(seed as unknown as Crdt.ProjectRecord, SEED_ORIGIN, { ignore });
+        this.observedVersions = this.project.captureObservedFeatureVersions();
         this.initialApplied = true;
       }
+      this.emitConflicts();
       this.host.onHistoryChange?.();
       return;
     }
@@ -307,8 +376,23 @@ export class CollabDocSync {
     this.host.onHistoryChange?.();
   }
 
-  private scheduleApply(delay = this.host.applyDelayMs ?? 30): void {
-    if (this.applyTimer) return;
+  private emitConflicts(force = false): void {
+    if (this.destroyed) return;
+    const conflicts = this.project.getFeatureConflicts();
+    const sig = conflicts
+      .map((c) => `${c.id}:${c.versions.map((v) => v.versionId).join(",")}`)
+      .join("|");
+    if (!force && sig === this.lastConflictSig) return;
+    this.lastConflictSig = sig;
+    this.host.onConflictsChange?.(conflicts);
+  }
+
+  private scheduleApply(delay = this.host.applyDelayMs ?? 30, replace = false): void {
+    if (this.applyTimer) {
+      if (!replace) return;
+      clearTimeout(this.applyTimer);
+      this.applyTimer = null;
+    }
     this.applyTimer = setTimeout(() => {
       this.applyTimer = null;
       if (!this.destroyed) this.applyNow();
@@ -325,7 +409,9 @@ export class CollabDocSync {
     this.initialApplied = true;
     const localHistoryOnly = !initial && !this.pendingRemoteApply;
     this.pendingRemoteApply = false;
+    this.observedVersions = this.project.captureObservedFeatureVersions();
     this.host.applyProject(this.read(), initial, localHistoryOnly);
+    this.emitConflicts();
   }
 
   private applyRemoteUpdate(frame: {
@@ -347,6 +433,7 @@ export class CollabDocSync {
       }
       if (this.synced) {
         this.pendingRemoteApply = true;
+        this.emitConflicts();
         this.scheduleApply();
       }
     } else if (result.status === "error") {
@@ -368,6 +455,8 @@ export class CollabDocSync {
     this.project = new this.crdt.ProjectDoc(new this.crdt.Y.Doc());
     this.undoManager = this.attach(this.project);
     this.synced = false;
+    this.observedVersions = {};
+    this.emitConflicts(true);
     this.host.onHistoryChange?.();
     this.start();
   }

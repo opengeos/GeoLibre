@@ -9,6 +9,7 @@
 
 export * from "./comment-validate";
 export * from "./crdt-binary";
+export * from "./feature-conflicts";
 export * from "./handlers";
 export * from "./identity";
 export * from "./protocol";

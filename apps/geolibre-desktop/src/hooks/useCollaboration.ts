@@ -16,6 +16,11 @@ import {
 } from "@geolibre/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { RefObject } from "react";
+import type {
+  FeatureConflict,
+  FeatureConflictResolution,
+  FeatureConflictResolutionResult,
+} from "@geolibre/collab-core";
 import type { MapEngine } from "@geolibre/map";
 import i18n from "../i18n";
 import {
@@ -96,6 +101,17 @@ export interface CollaborationApi {
   sendCommentMutation: (action: CommentMutationAction) => boolean;
   lastPeerDiff?: ProjectPeerDiff | null;
   clearPeerDiff?: () => void;
+  /** Unresolved feature-level concurrent-edit conflicts in the live session (#4184). */
+  featureConflicts?: FeatureConflict[];
+  /** Whether the conflict resolution dialog is open (#4184). */
+  conflictsDialogOpen?: boolean;
+  setConflictsDialogOpen?: (open: boolean) => void;
+  /** Apply an explicit user resolution choice for a feature conflict (#4184). */
+  resolveFeatureConflict?: (
+    layerId: string,
+    featureKey: string,
+    resolution: FeatureConflictResolution,
+  ) => FeatureConflictResolutionResult;
 }
 
 export function useCollaboration(
@@ -154,6 +170,9 @@ export function useCollaboration(
   const primaryRenderer = useAppStore((state) => state.primaryRenderer);
   const [lastPeerDiff, setLastPeerDiff] = useState<ProjectPeerDiff | null>(null);
   const clearPeerDiff = useCallback(() => setLastPeerDiff(null), []);
+  const [featureConflicts, setFeatureConflicts] = useState<FeatureConflict[]>([]);
+  const [conflictsDialogOpen, setConflictsDialogOpen] = useState(false);
+  const notifiedConflictIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(
     () => () => {
@@ -320,6 +339,36 @@ export function useCollaboration(
       isLocalPending: () =>
         localPendingRef.current.scheduled || localPendingRef.current.running > 0,
       onHistoryChange: () => notifyHistoryDelegateChanged(),
+      getAuthor: () => {
+        const c = useAppStore.getState().collaboration;
+        if (!c.clientId) return null;
+        return {
+          clientId: c.clientId,
+          displayName: c.selfName || i18n.t("collaborate.guest"),
+          color: c.selfColor || "#2563eb",
+        };
+      },
+      onConflictsChange: (conflicts) => {
+        if (docSyncRef.current !== docSync) return;
+        setFeatureConflicts(conflicts);
+        const activeIds = new Set(conflicts.map((c) => c.id));
+        let hasNew = false;
+        for (const id of activeIds) {
+          if (!notifiedConflictIdsRef.current.has(id)) {
+            hasNew = true;
+            notifiedConflictIdsRef.current.add(id);
+          }
+        }
+        for (const id of Array.from(notifiedConflictIdsRef.current)) {
+          if (!activeIds.has(id)) notifiedConflictIdsRef.current.delete(id);
+        }
+        if (hasNew && conflicts.length > 0) {
+          notify.warning(
+            i18n.t("collaborate.conflictsDetectedToast", { count: conflicts.length }),
+            { dedupeKey: "collab-feature-conflicts" },
+          );
+        }
+      },
     });
     return docSync;
   };
@@ -845,6 +894,9 @@ export function useCollaboration(
     connRef.current = null;
     selfIdRef.current = null;
     setLastPeerDiff(null);
+    setFeatureConflicts([]);
+    setConflictsDialogOpen(false);
+    notifiedConflictIdsRef.current.clear();
     if (restoreTimerRef.current) {
       clearTimeout(restoreTimerRef.current);
       restoreTimerRef.current = null;
@@ -946,6 +998,28 @@ export function useCollaboration(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const resolveFeatureConflict = useCallback(
+    (
+      layerId: string,
+      featureKey: string,
+      resolution: FeatureConflictResolution,
+    ): FeatureConflictResolutionResult => {
+      if (!canEditLayer(layerId)) {
+        return { resolved: false, reason: "invalid-choice" };
+      }
+      const docSync = docSyncRef.current;
+      if (!docSync) return { resolved: false, reason: "not-found" };
+      const result = docSync.resolveFeatureConflict(layerId, featureKey, resolution);
+      if (!result.resolved && result.reason === "already-resolved") {
+        notify.info(i18n.t("collaborate.conflictsAlreadyResolved"), {
+          dedupeKey: `collab-conflict-resolved-${layerId}-${featureKey}`,
+        });
+      }
+      return result;
+    },
+    [canEditLayer],
+  );
+
   return {
     enabled,
     canEdit,
@@ -966,5 +1040,9 @@ export function useCollaboration(
     sendCommentMutation,
     lastPeerDiff,
     clearPeerDiff,
+    featureConflicts,
+    conflictsDialogOpen,
+    setConflictsDialogOpen,
+    resolveFeatureConflict,
   };
 }
