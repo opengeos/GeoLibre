@@ -138,7 +138,10 @@ def _paeth(a: int, b: int, c: int) -> int:
 
 
 def decode_png(data: bytes) -> tuple[int, int, bytes]:
-    """Decode an 8-bit RGB or RGBA PNG with valid critical-chunk CRCs."""
+    """Decode an 8-bit RGB or RGBA PNG into ``(width, height, rgba_bytes)``.
+
+    Critical-chunk CRCs are validated; ancillary-chunk CRCs are ignored.
+    """
     if not data.startswith(b"\x89PNG\r\n\x1a\n"):
         raise ValueError("Invalid PNG signature.")
     pos = 8
