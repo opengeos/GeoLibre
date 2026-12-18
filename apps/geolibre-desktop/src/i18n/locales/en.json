@@ -397,7 +397,6 @@
     "githubRepository": "GitHub repository",
     "thirdPartyLicenses": "Third-party licenses",
     "thirdPartyLicensesDescription": "These notices and license texts are bundled with GeoLibre and shown here in the app.",
-    "thirdPartyLicensesBuildPathDescription": "These are the texts shipped under licenses/ in the build.",
     "thirdPartyLicensesDocumentation": "Full third-party license documentation",
     "thirdPartyLicensesLoading": "Loading full license text…",
     "thirdPartyLicensesFailed": "The full license text could not be loaded.",
@@ -408,7 +407,8 @@
     "thirdPartyEsriLicense": "Apache License 2.0",
     "thirdPartyEsriNotice": "The coordinate system registry includes a modified subset of Esri's projection engine documentation, Copyright (c) Esri.",
     "license": "License: {{license}}",
-    "source": "Source"
+    "source": "Source",
+    "sourceFor": "Source: {{name}}"
   },
   "updates": {
     "changelogTitle": "What's new",

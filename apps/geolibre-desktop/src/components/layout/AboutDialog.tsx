@@ -441,9 +441,6 @@ export function AboutDialog({
                 <p className="text-xs text-muted-foreground">
                   {t("about.thirdPartyLicensesDescription")}
                 </p>
-                <p className="text-xs text-muted-foreground">
-                  {t("about.thirdPartyLicensesBuildPathDescription")}
-                </p>
                 <a
                   className="inline-flex items-center gap-1 text-xs text-primary underline-offset-4 hover:underline"
                   href={THIRD_PARTY_LICENSES_DOCUMENTATION_URL}
@@ -481,6 +478,7 @@ export function AboutDialog({
                               {document.title}
                             </div>
                             <pre
+                              tabIndex={0}
                               className="max-h-48 overflow-auto whitespace-pre-wrap rounded bg-muted p-2 text-start font-mono text-[10px] leading-relaxed text-foreground"
                               dir="ltr"
                             >
@@ -498,6 +496,7 @@ export function AboutDialog({
                       }}
                       rel="noreferrer"
                       target="_blank"
+                      aria-label={t("about.sourceFor", { name: notice.name })}
                     >
                       {t("about.source")}
                       <ExternalLink className="h-3 w-3" />

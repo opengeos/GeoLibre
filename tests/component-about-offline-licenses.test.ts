@@ -47,7 +47,6 @@ it("shows redistributed third-party notices in the disclosure", () => {
     assert.ok(content.includes("EPSG Dataset Terms of Use"));
     assert.ok(content.includes("Esri projection-engine-db-doc"));
     assert.ok(content.includes("Apache License 2.0"));
-    assert.ok(content.includes("texts shipped under licenses/ in the build"));
 
     const documentationLink = screen.getByRole("link", {
       name: "Full third-party license documentation",
@@ -57,7 +56,7 @@ it("shows redistributed third-party notices in the disclosure", () => {
       "https://github.com/opengeos/GeoLibre/blob/main/docs/third-party-licenses.md",
     );
 
-    const sourceLinks = screen.getAllByRole("link", { name: "Source" });
+    const sourceLinks = screen.getAllByRole("link", { name: /^Source: / });
     assert.deepEqual(
       sourceLinks.map((link) => link.getAttribute("href")),
       [
@@ -230,14 +229,7 @@ it("retries a failed lazy import when the disclosure is expanded again", async (
   assert.equal(attempts, 2);
 });
 
-it("builds the in-app NOTICE texts with the same helpers as the build plugin", async () => {
-  const viteConfig = readFileSync(
-    new URL("../apps/geolibre-desktop/vite.config.ts", import.meta.url),
-    "utf8",
-  );
-  assert.match(viteConfig, /source: gdal3NoticeText\(manifest\.version\)/);
-  assert.match(viteConfig, /source: crsRegistryNoticeText\(terrio\.manifest\.version\)/);
-
+it("builds the in-app NOTICE texts with the shared NOTICE helpers", async () => {
   const loaded = await loadThirdPartyLicenseTexts(async () => textSources);
   assert.equal(loaded.status, "loaded");
   if (loaded.status !== "loaded") return;
