@@ -45,7 +45,7 @@ def _planetary_computer_datetime(value: str | tuple[str, str] | list[str]) -> st
     Raises:
         ValueError: If the value is empty, has more than two bounds, or has an
             invalid date or RFC 3339 datetime bound, or if the range start is
-            after its end.
+            after its normalized end.
     """
     if isinstance(value, (tuple, list)):
         parts = [str(part) for part in value]
@@ -95,22 +95,18 @@ def _planetary_computer_datetime(value: str | tuple[str, str] | list[str]) -> st
     end = bound(parts[1], True)
     if start != ".." and end != "..":
         start_instant = instant(start)
-        if _DATE_ONLY.fullmatch(parts[1]):
-            end_inclusive = instant(f"{parts[1]}T23:59:59.999999Z")
-            reversed_range = start_instant > end_inclusive
-        else:
-            end_instant = instant(end)
-            start_tail = submicrosecond_tail(start)
-            end_tail = submicrosecond_tail(end)
-            tail_width = max(len(start_tail), len(end_tail))
-            # fromisoformat truncates fractions beyond microseconds, so ties are broken
-            # on the dropped digits, padded with ljust so they compare as fractions.
-            submicrosecond_reversed = start_tail.ljust(tail_width, "0") > end_tail.ljust(
-                tail_width, "0"
-            )
-            reversed_range = start_instant > end_instant or (
-                start_instant == end_instant and submicrosecond_reversed
-            )
+        end_instant = instant(end)
+        start_tail = submicrosecond_tail(start)
+        end_tail = submicrosecond_tail(end)
+        tail_width = max(len(start_tail), len(end_tail))
+        # fromisoformat truncates fractions beyond microseconds, so ties are broken
+        # on the dropped digits, padded with ljust so they compare as fractions.
+        submicrosecond_reversed = start_tail.ljust(tail_width, "0") > end_tail.ljust(
+            tail_width, "0"
+        )
+        reversed_range = start_instant > end_instant or (
+            start_instant == end_instant and submicrosecond_reversed
+        )
         if reversed_range:
             raise ValueError(f"datetime range start {parts[0]!r} is after its end {parts[1]!r}")
     return f"{start}/{end}"
