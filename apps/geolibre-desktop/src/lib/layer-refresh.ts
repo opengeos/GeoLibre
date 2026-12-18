@@ -216,14 +216,39 @@ interface FetchedText {
 }
 
 /**
- * Combine an optional caller signal with a timeout budget, falling back to the
- * timeout alone on older WebViews that do not implement `AbortSignal.any`.
+ * Combine an optional caller signal with a timeout budget, chaining both into a
+ * dedicated AbortController on older WebViews that do not implement `AbortSignal.any`.
  */
-function combineAbortSignal(callerSignal: AbortSignal | undefined, timeoutMs: number): AbortSignal {
-  const budget = AbortSignal.timeout(timeoutMs);
-  return callerSignal && typeof AbortSignal.any === "function"
-    ? AbortSignal.any([callerSignal, budget])
-    : budget;
+function createCombinedAbortSignal(
+  callerSignal: AbortSignal | undefined,
+  timeoutMs: number,
+): { signal: AbortSignal; cleanup: () => void } {
+  const noop = () => {};
+  if (!callerSignal) {
+    return { signal: AbortSignal.timeout(timeoutMs), cleanup: noop };
+  }
+  if (typeof AbortSignal.any === "function") {
+    return {
+      signal: AbortSignal.any([callerSignal, AbortSignal.timeout(timeoutMs)]),
+      cleanup: noop,
+    };
+  }
+  const controller = new AbortController();
+  const onAbort = () => controller.abort(callerSignal.reason);
+  if (callerSignal.aborted) {
+    onAbort();
+    return { signal: controller.signal, cleanup: noop };
+  }
+  callerSignal.addEventListener("abort", onAbort, { once: true });
+  const timer = setTimeout(() => {
+    controller.abort(new DOMException("The operation timed out.", "TimeoutError"));
+  }, timeoutMs);
+  const cleanup = () => {
+    clearTimeout(timer);
+    callerSignal.removeEventListener("abort", onAbort);
+  };
+  controller.signal.addEventListener("abort", cleanup, { once: true });
+  return { signal: controller.signal, cleanup };
 }
 
 /**
@@ -244,40 +269,44 @@ export async function fetchGeoJsonFeatureCollection(
   } = {},
 ): Promise<FeatureCollection> {
   // Combine signals so a caller-supplied signal does not drop the timeout.
-  const signal = combineAbortSignal(options.signal, FETCH_TIMEOUT_MS);
-  let response: FetchedText;
+  const { signal, cleanup } = createCombinedAbortSignal(options.signal, FETCH_TIMEOUT_MS);
   try {
-    response = await fetchText(url, options, signal);
-  } catch (error) {
-    if (error instanceof DOMException && error.name === "TimeoutError") {
-      throw new Error("The request timed out.");
+    let response: FetchedText;
+    try {
+      response = await fetchText(url, options, signal);
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "TimeoutError") {
+        throw new Error("The request timed out.");
+      }
+      throw error;
     }
-    throw error;
-  }
-  const { text } = response;
-  if (!response.ok && !/^\s*</.test(text)) {
-    throw new Error(`Request failed with status ${response.status}`);
-  }
-  if (/^\s*</.test(text)) {
-    const isHtml = looksLikeHtmlResponse(text, response.contentType);
-    // A GML feature collection is features, whatever outputFormat was asked
-    // for (some servers ignore it). Its CRS comes from the document, falling
-    // back to the srsName the request asked for, and any EPSG CRS is
-    // reprojected (MapServer's WFS 1.0.0 ignores srsName and answers in its
-    // native grid).
-    if (!isHtml && looksLikeGmlFeatureCollection(text)) {
-      // Attribute-only features keep a null geometry, exactly as they arrive
-      // from a GeoJSON response (parseGeoJsonFeatureCollection passes those
-      // through too), so both formats reach the layer the same way.
-      return (await parseGmlWithReprojection(text, {
-        defaultSrsName: requestSrsName(url),
-      })) as FeatureCollection;
+    const { text } = response;
+    if (!response.ok && !/^\s*</.test(text)) {
+      throw new Error(`Request failed with status ${response.status}`);
     }
-    throw new WfsXmlResponseError(isHtml);
+    if (/^\s*</.test(text)) {
+      const isHtml = looksLikeHtmlResponse(text, response.contentType);
+      // A GML feature collection is features, whatever outputFormat was asked
+      // for (some servers ignore it). Its CRS comes from the document, falling
+      // back to the srsName the request asked for, and any EPSG CRS is
+      // reprojected (MapServer's WFS 1.0.0 ignores srsName and answers in its
+      // native grid).
+      if (!isHtml && looksLikeGmlFeatureCollection(text)) {
+        // Attribute-only features keep a null geometry, exactly as they arrive
+        // from a GeoJSON response (parseGeoJsonFeatureCollection passes those
+        // through too), so both formats reach the layer the same way.
+        return (await parseGmlWithReprojection(text, {
+          defaultSrsName: requestSrsName(url),
+        })) as FeatureCollection;
+      }
+      throw new WfsXmlResponseError(isHtml);
+    }
+    const collection = parseGeoJsonFeatureCollection(JSON.parse(text));
+    const arcGis = options.useWfsProxy ? arcGisAxisCheckRequest(url) : null;
+    return arcGis ? await repairArcGisAxisOrder(collection, arcGis, options, signal) : collection;
+  } finally {
+    cleanup();
   }
-  const collection = parseGeoJsonFeatureCollection(JSON.parse(text));
-  const arcGis = options.useWfsProxy ? arcGisAxisCheckRequest(url) : null;
-  return arcGis ? repairArcGisAxisOrder(collection, arcGis, options, signal) : collection;
 }
 
 type FetchRouting = {
@@ -322,7 +351,9 @@ async function repairArcGisAxisOrder(
     let capabilities = capabilitiesCache.get(request.capabilitiesUrl);
     if (!capabilities) {
       const url = request.capabilitiesUrl;
-      capabilities = fetchText(url, options, signal).then(
+      // Keep the shared cache request on its own timeout so cancelling one
+      // layer cannot abort GetCapabilities for another still-visible layer.
+      capabilities = fetchText(url, options, AbortSignal.timeout(FETCH_TIMEOUT_MS)).then(
         (response) => {
           if (response.ok) return response.text;
           capabilitiesCache.delete(url);
@@ -335,7 +366,7 @@ async function repairArcGisAxisOrder(
       );
       capabilitiesCache.set(request.capabilitiesUrl, capabilities);
     }
-    const text = await capabilities;
+    const text = await Promise.race([capabilities, rejectOnAbort(signal)]);
     bbox = text ? wgs84BoundingBox(text, request.typeName) : null;
   }
   return shouldSwapAxes(extent, bbox) ? swapAxes(collection) : collection;
@@ -352,20 +383,33 @@ async function fetchBrowserText(requestUrl: string, signal: AbortSignal): Promis
   };
 }
 
+type NativeUrlResponse = Awaited<ReturnType<(typeof import("./native-http"))["fetchUrlResponse"]>>;
+const inFlightNativeRequests = new Map<string, Promise<NativeUrlResponse>>();
+
 // The native client ignores CORS and, unlike fetch_url_bytes, keeps the body of
 // a non-2xx answer: a WFS rejects an unsupported outputFormat with an
 // ExceptionReport on a 400, and the format fallback has to read it. The Rust
-// call cannot be cancelled mid-flight, so it is raced against the signal.
+// call cannot be cancelled mid-flight, so in-flight calls are deduplicated per
+// URL and raced against each caller's signal.
 async function fetchNativeText(url: string, signal: AbortSignal): Promise<FetchedText> {
   const { fetchUrlResponse } = await import("./native-http");
-  const pending = fetchUrlResponse(url, {
-    context: "WFS GetFeature",
-    timeoutSecs: Math.ceil(FETCH_TIMEOUT_MS / 1000),
-    maxBytes: WFS_MAX_RESPONSE_BYTES,
-  });
-  // If the abort wins the race, the native call is left unobserved; swallow
-  // its later rejection (the wrapper still logs it to diagnostics).
-  pending.catch(() => {});
+  let pending = inFlightNativeRequests.get(url);
+  if (!pending) {
+    pending = fetchUrlResponse(url, {
+      context: "WFS GetFeature",
+      timeoutSecs: Math.ceil(FETCH_TIMEOUT_MS / 1000),
+      maxBytes: WFS_MAX_RESPONSE_BYTES,
+    });
+    inFlightNativeRequests.set(url, pending);
+    const cleanup = () => {
+      if (inFlightNativeRequests.get(url) === pending) {
+        inFlightNativeRequests.delete(url);
+      }
+    };
+    // Attach both handlers so a rejection never becomes unhandled if every
+    // caller aborts before the native Rust command finishes.
+    pending.then(cleanup, cleanup);
+  }
   const response = await Promise.race([pending, rejectOnAbort(signal)]);
   return {
     ok: response.status >= 200 && response.status < 300,
@@ -481,7 +525,12 @@ export async function fetchWfsGeoJson(
   // attempts already spent. Combined with the caller's signal (if any) and
   // passed down; fetchGeoJsonFeatureCollection ANDs its own per-call timeout on
   // top, but these budgets are what bound the total wall time.
-  const phaseSignal = () => combineAbortSignal(options.signal, FETCH_TIMEOUT_MS);
+  const phaseCleanups: Array<() => void> = [];
+  const phaseSignal = () => {
+    const combined = createCombinedAbortSignal(options.signal, FETCH_TIMEOUT_MS);
+    phaseCleanups.push(combined.cleanup);
+    return combined.signal;
+  };
   const geoJsonSignal = phaseSignal();
   let gmlSignal: AbortSignal | undefined;
   const candidates = [
@@ -490,31 +539,35 @@ export async function fetchWfsGeoJson(
   ];
 
   let lastError: unknown;
-  for (const { outputFormat, gml } of candidates) {
-    const signal = gml ? (gmlSignal ??= phaseSignal()) : geoJsonSignal;
-    const url = createWfsGetFeatureUrl({ ...params, outputFormat });
-    const attempt = () => fetchGeoJsonFeatureCollection(url, { ...options, signal });
-    try {
-      // One retry for a dropped connection: some WFS servers (the Polish PRG
-      // service among them) reset a share of connections outright, and the
-      // fallback sends up to eight requests in a row.
-      const data = await attempt().catch((error: unknown) => {
-        if (!isTransientTransportError(error) || signal.aborted) throw error;
-        return attempt();
-      });
-      return { data, url, outputFormat };
-    } catch (error) {
-      lastError = error;
-      // Keep trying other formats only when the server returned a WFS/OWS/GML
-      // XML body (a real format rejection). Any other failure — network,
-      // timeout, bad JSON, or an HTML error page — is not fixable by a
-      // different outputFormat, so surface it immediately.
-      if (!(error instanceof WfsXmlResponseError) || error.isHtml) {
-        throw error;
+  try {
+    for (const { outputFormat, gml } of candidates) {
+      const signal = gml ? (gmlSignal ??= phaseSignal()) : geoJsonSignal;
+      const url = createWfsGetFeatureUrl({ ...params, outputFormat });
+      const attempt = () => fetchGeoJsonFeatureCollection(url, { ...options, signal });
+      try {
+        // One retry for a dropped connection: some WFS servers (the Polish PRG
+        // service among them) reset a share of connections outright, and the
+        // fallback sends up to eight requests in a row.
+        const data = await attempt().catch((error: unknown) => {
+          if (!isTransientTransportError(error) || signal.aborted) throw error;
+          return attempt();
+        });
+        return { data, url, outputFormat };
+      } catch (error) {
+        lastError = error;
+        // Keep trying other formats only when the server returned a WFS/OWS/GML
+        // XML body (a real format rejection). Any other failure (network,
+        // timeout, bad JSON, or an HTML error page) is not fixable by a
+        // different outputFormat, so surface it immediately.
+        if (!(error instanceof WfsXmlResponseError) || error.isHtml) {
+          throw error;
+        }
       }
     }
+    throw lastError instanceof Error ? lastError : new WfsXmlResponseError(false);
+  } finally {
+    for (const cleanup of phaseCleanups) cleanup();
   }
-  throw lastError instanceof Error ? lastError : new WfsXmlResponseError(false);
 }
 
 /**
@@ -553,7 +606,7 @@ export interface GeoJsonRefreshResult {
 
 export async function refreshGeoJsonLayer(
   layer: GeoLibreLayer,
-  options: { signal?: AbortSignal } = {},
+  options: { signal?: AbortSignal; canCommit?: () => boolean } = {},
 ): Promise<GeoJsonRefreshResult> {
   const sourceUrl = refreshSourceUrl(layer);
   if (!sourceUrl) {
@@ -577,7 +630,7 @@ export async function refreshGeoJsonLayer(
   // `where=1=1` query, which truncates at the service's record limit (or fails
   // outright on a large layer). Replay the paged download.
   if (isArcGISFeatureLayer(layer)) {
-    return refreshArcGISLayer(layer);
+    return refreshArcGISLayer(layer, options);
   }
 
   const data = await fetchGeoJsonFeatureCollection(sourceUrl, {
@@ -662,25 +715,29 @@ async function refreshGeoRssLayer(
   url: string,
   callerSignal?: AbortSignal,
 ): Promise<{ geojson: FeatureCollection; featureCount: number }> {
-  const signal = combineAbortSignal(callerSignal, FETCH_TIMEOUT_MS);
-  let response: Response;
+  const { signal, cleanup } = createCombinedAbortSignal(callerSignal, FETCH_TIMEOUT_MS);
   try {
-    response = await fetch(proxyFeedRequestUrl(url), {
-      signal,
-    });
-  } catch (error) {
-    if (error instanceof DOMException && error.name === "TimeoutError") {
-      throw new Error("The request timed out.");
+    let response: Response;
+    try {
+      response = await fetch(proxyFeedRequestUrl(url), {
+        signal,
+      });
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "TimeoutError") {
+        throw new Error("The request timed out.");
+      }
+      throw error;
     }
-    throw error;
+    if (!response.ok) {
+      throw new Error(`Request failed with status ${response.status}`);
+    }
+    // allowEmpty: a live feed can transiently have no geolocated items, and a
+    // refresh should clear the layer rather than raise a recurring error.
+    const result = parseGeoRssLayer(await response.text(), { allowEmpty: true });
+    return { geojson: result.features, featureCount: result.featureCount };
+  } finally {
+    cleanup();
   }
-  if (!response.ok) {
-    throw new Error(`Request failed with status ${response.status}`);
-  }
-  // allowEmpty: a live feed can transiently have no geolocated items, and a
-  // refresh should clear the layer rather than raise a recurring error.
-  const result = parseGeoRssLayer(await response.text(), { allowEmpty: true });
-  return { geojson: result.features, featureCount: result.featureCount };
 }
 
 /**
@@ -704,11 +761,25 @@ export function isVectorControlRefreshLayer(layer: GeoLibreLayer): boolean {
   );
 }
 
+function isRefreshableTileTemplate(tile: string): boolean {
+  const trimmed = tile.trim();
+  if (isHttpUrl(trimmed)) return true;
+  // Desktop WMS layers wrap their GetMap URL template in `geolibre-wms://tile?url=...`.
+  if (!trimmed.startsWith("geolibre-wms://")) return false;
+  try {
+    const parsed = new URL(trimmed);
+    const inner = parsed.searchParams.get("url");
+    return typeof inner === "string" && isHttpUrl(inner.trim());
+  } catch {
+    return false;
+  }
+}
+
 /**
  * True when the layer is a dynamic remote tile or map-service layer (WMS, WMTS,
  * XYZ, remote raster tiles, or HTTP vector tiles) that refreshes by bumping
- * `metadata.sourceReloadRevision` so MapLibre clears cached tiles and
- * re-fetches the current viewport from the server.
+ * `metadata.sourceReloadRevision` so renderers clear cached tiles and re-fetch
+ * the current viewport from the server.
  */
 export function isTileRefreshLayer(layer: GeoLibreLayer): boolean {
   if (!TILE_REFRESH_LAYER_TYPES.has(layer.type)) return false;
@@ -720,7 +791,7 @@ export function isTileRefreshLayer(layer: GeoLibreLayer): boolean {
         (tile): tile is string => typeof tile === "string" && tile.trim().length > 0,
       )
     : [];
-  if (tiles.some((tile) => isHttpUrl(tile.trim()))) return true;
+  if (tiles.some((tile) => isRefreshableTileTemplate(tile))) return true;
 
   const httpUrl = layerHttpUrl(layer);
   if (layer.type === "xyz" && tiles.length > 0 && httpUrl !== null) return true;
@@ -1055,7 +1126,10 @@ function isWfsLayer(layer: GeoLibreLayer): boolean {
  * @param layer - The ArcGIS feature layer to reload.
  * @returns The reloaded features and their count.
  */
-async function refreshArcGISLayer(layer: GeoLibreLayer): Promise<GeoJsonRefreshResult> {
+async function refreshArcGISLayer(
+  layer: GeoLibreLayer,
+  options: { signal?: AbortSignal; canCommit?: () => boolean } = {},
+): Promise<GeoJsonRefreshResult> {
   const source = layer.source as {
     arcgisQueryUrl?: unknown;
     maxFeatures?: unknown;
@@ -1066,7 +1140,7 @@ async function refreshArcGISLayer(layer: GeoLibreLayer): Promise<GeoJsonRefreshR
   const { refreshArcGISFeatureLayer, reloadArcGISViewportLayer } =
     await import("@geolibre/plugins");
   if (layer.metadata.viewportLoading === true) {
-    const viewport = reloadArcGISViewportLayer(layer.id);
+    const viewport = reloadArcGISViewportLayer(layer.id, options);
     // No loader at all: the layer is in a host with no map (`restoreArcGISViewportLayers`
     // registers one synchronously wherever there is one). Falling through to
     // the unbounded replay below would download the entire service — the cost
@@ -1089,6 +1163,8 @@ async function refreshArcGISLayer(layer: GeoLibreLayer): Promise<GeoJsonRefreshR
     maxFeatures: typeof source.maxFeatures === "number" ? source.maxFeatures : undefined,
     pageSize: typeof source.pageSize === "number" ? source.pageSize : undefined,
     queryUrl,
+    signal: options.signal,
+    canCommit: options.canCommit,
   });
   return { geojson: data, featureCount: data.features.length };
 }

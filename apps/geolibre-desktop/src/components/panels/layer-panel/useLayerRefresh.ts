@@ -218,6 +218,21 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
     [clearRefreshStatusTimer],
   );
 
+  const setBlockedByEditsStatus = useCallback(
+    (layerId: string) => {
+      clearRefreshStatusTimer(layerId);
+      setRefreshStatuses((current) => ({
+        ...current,
+        [layerId]: {
+          type: "warning",
+          message: t("layers.refreshBlockedPendingEdits"),
+        },
+      }));
+      scheduleStatusClear(layerId);
+    },
+    [clearRefreshStatusTimer, scheduleStatusClear, t],
+  );
+
   const handleRefreshLayer = useCallback(
     async (layer: GeoLibreLayer, automatic = false) => {
       const requestGeneration = useAppStore.getState().projectGeneration;
@@ -227,15 +242,7 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
         if (automatic && !isLiveLayerVisible(layer)) return;
         if (isLayerRefreshBlockedByLiveEdits(layer)) {
           if (automatic) return;
-          clearRefreshStatusTimer(layer.id);
-          setRefreshStatuses((current) => ({
-            ...current,
-            [layer.id]: {
-              type: "warning",
-              message: t("layers.refreshBlockedPendingEdits"),
-            },
-          }));
-          scheduleStatusClear(layer.id);
+          setBlockedByEditsStatus(layer.id);
           return;
         }
       }
@@ -293,14 +300,19 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
       };
       // Pure commit predicate passed into async plugin replay/adoption paths.
       const canCommitSilently = (latest: GeoLibreLayer): boolean => {
+        if (abortController.signal.aborted) return false;
         if (mssqlRecoveryRefresh) return true;
         if (automatic && !isLiveLayerVisible(latest)) return false;
         return !isLayerRefreshBlockedByLiveEdits(latest);
       };
-      // Guard right before writing refreshed data so edits started while a
-      // request was in flight (or hiding the layer during an automatic tick)
-      // are never overwritten.
+      // Guard right before writing refreshed data so cancelled requests, edits
+      // started while a request was in flight, or hiding a layer during an
+      // automatic tick never overwrite store data.
       const canCommitRefreshResult = (latest: GeoLibreLayer): boolean => {
+        if (abortController.signal.aborted) {
+          clearLayerRefreshStatus();
+          return false;
+        }
         if (mssqlRecoveryRefresh) return true;
         if (automatic && !isLiveLayerVisible(latest)) {
           clearLayerRefreshStatus();
@@ -310,14 +322,7 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
           if (automatic) {
             clearLayerRefreshStatus();
           } else {
-            setRefreshStatuses((current) => ({
-              ...current,
-              [layer.id]: {
-                type: "warning",
-                message: t("layers.refreshBlockedPendingEdits"),
-              },
-            }));
-            scheduleStatusClear(layer.id);
+            setBlockedByEditsStatus(layer.id);
           }
           return false;
         }
@@ -678,7 +683,13 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
           geojson,
           featureCount,
           metadata: refreshedMetadata,
-        } = await refreshGeoJsonLayer(layer, { signal: abortController.signal });
+        } = await refreshGeoJsonLayer(layer, {
+          signal: abortController.signal,
+          canCommit: () => {
+            const live = getCurrentRequestLayer();
+            return Boolean(live && canCommitSilently(live));
+          },
+        });
         const latest = getCurrentRequestLayer();
         if (!latest || !canCommitRefreshResult(latest)) return;
 
@@ -750,7 +761,7 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
         inFlightControllersRef.current.delete(requestKey);
       }
     },
-    [clearRefreshStatusTimer, scheduleStatusClear, t, updateLayer],
+    [clearRefreshStatusTimer, scheduleStatusClear, setBlockedByEditsStatus, t, updateLayer],
   );
 
   // Read through a ref inside interval callbacks so long-lived timers never
@@ -903,6 +914,16 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
         const latestConfig = getLayerRefreshConfig(latest);
         if (!latestConfig.enabled || !isRefreshableLayer(latest)) return;
         if (!supportsAutoRefresh(latest)) return;
+        if (isTileRefreshLayer(latest)) {
+          const lastRequested = tileReloadRequestedAtRef.current[layerId];
+          const lastRequestedMs = lastRequested ? new Date(lastRequested).getTime() : Number.NaN;
+          if (
+            Number.isFinite(lastRequestedMs) &&
+            Date.now() - lastRequestedMs < latestConfig.intervalMs
+          ) {
+            return;
+          }
+        }
         void handleRefreshLayerRef.current(latest, true);
       }, intervalMs);
 

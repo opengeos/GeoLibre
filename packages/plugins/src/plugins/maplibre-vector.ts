@@ -638,6 +638,7 @@ export async function replayVectorControlLayerById(
   const url = typeof layer.source.url === "string" && layer.source.url ? layer.source.url : null;
   if (!url) return undefined;
 
+  const wasAdopted = isAdoptedVectorLayer(layer);
   const groups = new Map(state.layerGroups.map((group) => [group.id, group] as const));
   // Held across the replay for the same reason restore holds it: addData only
   // registers the layer once loaded, so an intermediate sync would diff a
@@ -651,7 +652,9 @@ export async function replayVectorControlLayerById(
     if (control === vectorControl && options.canCommit && !options.canCommit()) {
       abortedByGuard = true;
       replayAdoptionGuards.delete(id);
-      if (control.getLayer(id)) control.removeLayer(id);
+      // Only adopted layers use the control as a temporary reload vehicle; a
+      // non-adopted externalNativeLayer stays owned by the control.
+      if (wasAdopted && control.getLayer(id)) control.removeLayer(id);
     }
   } catch (error) {
     replayAdoptionGuards.delete(id);
@@ -680,9 +683,24 @@ export async function replayVectorControlLayerById(
   );
   syncVectorLayersToStore(control, { preserveLayerIds: stillMissing });
   const replayed = control.getLayer(id);
-  if (!replayed || !isAdoptableVectorInfo(replayed)) {
+  if (!replayed) {
     replayAdoptionGuards.delete(id);
+    return undefined;
   }
+  if (wasAdopted && isAdoptableVectorInfo(replayed)) {
+    const adopted = await adoptVectorControlLayers(control, {
+      skip: (candidateId) => candidateId !== id,
+      canAdopt: () => {
+        const guard = replayAdoptionGuards.get(id);
+        replayAdoptionGuards.delete(id);
+        return guard ? guard() : true;
+      },
+    });
+    replayAdoptionGuards.delete(id);
+    // Only report success to the refresh caller after adoption actually committed.
+    return adopted.includes(id) ? replayed : undefined;
+  }
+  replayAdoptionGuards.delete(id);
   return replayed;
 }
 

@@ -386,7 +386,7 @@ export function customRefreshIntervalSeconds(intervalMs: number): string {
  */
 export function parseCustomRefreshIntervalMs(value: string): number | null {
   const trimmed = value.trim();
-  if (!trimmed) return null;
+  if (!/^\d+$/.test(trimmed)) return null;
   const result = validateLayerRefreshIntervalSeconds(Number(trimmed));
   return result.ok ? result.intervalMs : null;
 }

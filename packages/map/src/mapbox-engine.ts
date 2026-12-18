@@ -16,6 +16,7 @@ import {
   DEFAULT_LAYER_STYLE,
   controlRendersLayer,
   geojsonHasZCoordinates,
+  normalizeSourceReloadRevision,
   redactUrlCredentials,
   styleValue,
 } from "@geolibre/core";
@@ -848,15 +849,7 @@ export class MapboxEngine implements MapEngine {
         const plan = compileMapboxLayer(layer, { textFont: this.textFont, zoom: map.getZoom() });
         const previous = this.previous.get(layer.id);
         const oldPlan = this.plans.get(layer.id);
-        const sourceChanged =
-          oldPlan &&
-          (oldPlan.source.type !== plan.source.type ||
-            (plan.source.type === "geojson" && oldPlan.source.type === "geojson"
-              ? // Clustering is a source option mapbox-gl cannot change in
-                // place, so a renderer switch or new cluster radius/max zoom
-                // rebuilds the source; new data alone goes through setData.
-                clusterOptionsKey(oldPlan.source) !== clusterOptionsKey(plan.source)
-              : JSON.stringify(oldPlan.source) !== JSON.stringify(plan.source)));
+        const sourceChanged = mapboxSourceNeedsRebuild(previous, layer, oldPlan, plan);
         if (sourceChanged) this.removeLayer(layer.id);
         else if (oldPlan) {
           // A companion source that went away or changed shape (the dedup
@@ -2143,6 +2136,35 @@ export class MapboxEngine implements MapEngine {
       item.registration?.dispose();
     }
   }
+}
+
+/**
+ * True when a Mapbox layer's primary source must be torn down and re-added
+ * (source type/config changed, clustering options changed, or a non-GeoJSON
+ * tile source bumped `metadata.sourceReloadRevision`).
+ */
+export function mapboxSourceNeedsRebuild(
+  previous: GeoLibreLayer | undefined,
+  layer: GeoLibreLayer,
+  oldPlan: MapboxLayerPlan | undefined,
+  plan: MapboxLayerPlan,
+): boolean {
+  if (!oldPlan) return false;
+  if (oldPlan.source.type !== plan.source.type) return true;
+  if (plan.source.type === "geojson" && oldPlan.source.type === "geojson") {
+    // Clustering is a source option mapbox-gl cannot change in place, so a
+    // renderer switch or new cluster radius/max zoom rebuilds the source; new
+    // data alone goes through setData.
+    return clusterOptionsKey(oldPlan.source) !== clusterOptionsKey(plan.source);
+  }
+  if (
+    previous !== undefined &&
+    normalizeSourceReloadRevision(previous.metadata?.sourceReloadRevision) !==
+      normalizeSourceReloadRevision(layer.metadata?.sourceReloadRevision)
+  ) {
+    return true;
+  }
+  return JSON.stringify(oldPlan.source) !== JSON.stringify(plan.source);
 }
 
 /** The clustering options of a GeoJSON source, which mapbox-gl fixes at creation. */

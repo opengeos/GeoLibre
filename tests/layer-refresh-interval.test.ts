@@ -18,7 +18,11 @@ import {
   type GeoLibreLayer,
   type LayerGroup,
 } from "@geolibre/core";
+import { planSignature } from "../packages/map/src/arcgis-engine-layers";
+import { compileArcgisLayer } from "../packages/map/src/arcgis-layers";
 import { needsRebuild } from "../packages/map/src/cesium-layer-rebuild";
+import { mapboxSourceNeedsRebuild } from "../packages/map/src/mapbox-engine";
+import { compileMapboxLayer } from "../packages/map/src/gl-style-compiler";
 import { syncRasterTileLayer } from "../packages/map/src/layer-sync-tiles";
 import {
   ADOPTED_VECTOR_SOURCE_KIND,
@@ -149,6 +153,9 @@ describe("layer refresh interval validation and project normalization", () => {
     assert.equal(parseCustomRefreshIntervalMs("-10"), null);
     assert.equal(parseCustomRefreshIntervalMs("2.5"), null);
     assert.equal(parseCustomRefreshIntervalMs("86401"), null);
+    assert.equal(parseCustomRefreshIntervalMs("0x10"), null);
+    assert.equal(parseCustomRefreshIntervalMs("1e2"), null);
+    assert.equal(parseCustomRefreshIntervalMs("+10"), null);
     assert.equal(parseCustomRefreshIntervalMs("abc"), null);
   });
 
@@ -328,16 +335,40 @@ describe("dynamic tile sources, visibility, and pending edits detection", () => 
       metadata: { sourceKind: "maplibre-basemap-control", externalNativeLayer: true },
     };
 
-    for (const candidate of [wms, wmts, xyz, vectorTiles]) {
-      assert.equal(isTileRefreshLayer(candidate), true, `${candidate.type} is tile-refreshable`);
-      assert.equal(isRefreshableLayer(candidate), true, `${candidate.type} is refreshable`);
-      assert.equal(supportsAutoRefresh(candidate), true, `${candidate.type} supports auto-refresh`);
+    const desktopWms: GeoLibreLayer = {
+      ...wms,
+      id: "dyn-desktop-wms",
+      source: {
+        type: "raster",
+        tiles: [
+          `geolibre-wms://tile?url=${encodeURIComponent("https://example.test/wms?service=WMS&request=GetMap&layers=radar")}`,
+        ],
+        tileSize: 256,
+      },
+    };
+    const invalidDesktopWms: GeoLibreLayer = {
+      ...wms,
+      id: "bad-desktop-wms",
+      source: {
+        type: "raster",
+        tiles: [`geolibre-wms://tile?url=${encodeURIComponent("file:///tmp/local.tif")}`],
+        tileSize: 256,
+      },
+    };
+
+    for (const candidate of [wms, desktopWms, wmts, xyz, vectorTiles]) {
+      assert.equal(isTileRefreshLayer(candidate), true, `${candidate.id} is tile-refreshable`);
+      assert.equal(isRefreshableLayer(candidate), true, `${candidate.id} is refreshable`);
+      assert.equal(supportsAutoRefresh(candidate), true, `${candidate.id} supports auto-refresh`);
       assert.equal(
         supportsRefreshFailurePolicy(candidate),
         false,
-        `${candidate.type} does not offer clear-on-failure`,
+        `${candidate.id} does not offer clear-on-failure`,
       );
     }
+
+    assert.equal(isTileRefreshLayer(invalidDesktopWms), false);
+    assert.equal(isRefreshableLayer(invalidDesktopWms), false);
 
     // ArcGIS tile layers are drawn by a plugin that does not read sourceReloadRevision;
     // ArcGIS FeatureServer layers refresh via the paged feature query path instead.
@@ -575,28 +606,43 @@ describe("dynamic tile sources, visibility, and pending edits detection", () => 
     assert.equal(setTilesCalls.length, 1);
   });
 
-  it("rebuilds Cesium imagery layers when metadata.sourceReloadRevision changes", () => {
+  it("rebuilds Cesium, Mapbox, and ArcGIS tile layers when metadata.sourceReloadRevision changes", () => {
     const baseWms = makeWmsLayer();
+    const bumpedWms: GeoLibreLayer = {
+      ...baseWms,
+      metadata: { ...baseWms.metadata, sourceReloadRevision: 1 },
+    };
+
+    // Cesium
     assert.equal(needsRebuild(baseWms, { ...baseWms, metadata: { ...baseWms.metadata } }), false);
+    assert.equal(needsRebuild(baseWms, bumpedWms), true);
+    assert.equal(needsRebuild(bumpedWms, { ...bumpedWms }), false);
+
+    // Mapbox
+    const baseMapboxPlan = compileMapboxLayer(baseWms);
+    const bumpedMapboxPlan = compileMapboxLayer(bumpedWms);
+    assert.equal(mapboxSourceNeedsRebuild(baseWms, baseWms, baseMapboxPlan, baseMapboxPlan), false);
     assert.equal(
-      needsRebuild(baseWms, {
-        ...baseWms,
-        metadata: { ...baseWms.metadata, sourceReloadRevision: 1 },
-      }),
+      mapboxSourceNeedsRebuild(baseWms, bumpedWms, baseMapboxPlan, bumpedMapboxPlan),
       true,
-      "bumping sourceReloadRevision triggers Cesium imagery rebuild",
     );
     assert.equal(
-      needsRebuild(
-        { ...baseWms, metadata: { ...baseWms.metadata, sourceReloadRevision: 1 } },
-        { ...baseWms, metadata: { ...baseWms.metadata, sourceReloadRevision: 1 } },
-      ),
+      mapboxSourceNeedsRebuild(bumpedWms, bumpedWms, bumpedMapboxPlan, bumpedMapboxPlan),
       false,
-      "identical sourceReloadRevision does not trigger spurious Cesium rebuild",
+    );
+
+    // ArcGIS
+    const baseArcgisPlan = compileArcgisLayer(baseWms);
+    const bumpedArcgisPlan = compileArcgisLayer(bumpedWms);
+    assert.ok(baseArcgisPlan && bumpedArcgisPlan);
+    assert.equal(planSignature(baseArcgisPlan, baseWms), planSignature(baseArcgisPlan, baseWms));
+    assert.notEqual(
+      planSignature(baseArcgisPlan, baseWms),
+      planSignature(bumpedArcgisPlan, bumpedWms),
     );
   });
 
-  it("refreshes GeoRSS feeds safely even when AbortSignal.any is unavailable", async () => {
+  it("refreshes GeoRSS feeds and honors caller abort even when AbortSignal.any is unavailable", async () => {
     const origAny = AbortSignal.any;
     const feedXml = `<?xml version="1.0" encoding="UTF-8"?>
       <rss version="2.0" xmlns:georss="http://www.georss.org/georss">
@@ -608,18 +654,31 @@ describe("dynamic tile sources, visibility, and pending edits detection", () => 
           </item>
         </channel>
       </rss>`;
-    globalThis.fetch = (async () =>
-      new Response(feedXml, { headers: { "content-type": "application/xml" } })) as typeof fetch;
+    let seenSignal: AbortSignal | undefined;
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      seenSignal = init?.signal ?? undefined;
+      return new Response(feedXml, { headers: { "content-type": "application/xml" } });
+    }) as typeof fetch;
     try {
       (AbortSignal as unknown as { any?: unknown }).any = undefined;
       const geoRss = makeDynamicGeoJsonLayer({
         source: { type: "geojson", url: "https://example.test/feed.xml" },
         metadata: { sourceKind: "georss" },
       });
+      const caller = new AbortController();
       const result = await refreshGeoJsonLayer(geoRss, {
-        signal: new AbortController().signal,
+        signal: caller.signal,
       });
       assert.equal(result.featureCount, 1);
+      assert.ok(seenSignal);
+
+      // An already-aborted caller signal must still propagate without AbortSignal.any.
+      caller.abort(new DOMException("Cancelled", "AbortError"));
+      globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        if (init?.signal?.aborted) throw init.signal.reason;
+        return new Response(feedXml);
+      }) as typeof fetch;
+      await assert.rejects(refreshGeoJsonLayer(geoRss, { signal: caller.signal }));
     } finally {
       (AbortSignal as unknown as { any: typeof AbortSignal.any }).any = origAny;
     }
@@ -920,6 +979,9 @@ describe("useLayerRefresh dynamic interval lifecycle and safeguards", () => {
   it("schedules WMS tile reloads monotonically across undo without claiming verified sync success or dirtying the project", async () => {
     const intervals = createFakeIntervals();
     intervals.install();
+    const origNow = Date.now;
+    let fakeNow = origNow();
+    Date.now = () => fakeNow;
     try {
       useAppStore.getState().newProject({ name: "WMS refresh" });
       useAppStore.getState().addLayer(
@@ -950,6 +1012,7 @@ describe("useLayerRefresh dynamic interval lifecycle and safeguards", () => {
       });
       assert.equal(useAppStore.getState().layers[0]?.metadata.sourceReloadRevision, undefined);
 
+      fakeNow += 30_000;
       await act(async () => {
         intervals.tickAll();
       });
@@ -966,7 +1029,14 @@ describe("useLayerRefresh dynamic interval lifecycle and safeguards", () => {
         /^info:Reload requested/,
       );
 
-      // Second tick advances to revision 2.
+      // Immediate tick before another interval elapses is skipped (no double reload after catch-up).
+      await act(async () => {
+        intervals.tickAll();
+      });
+      assert.equal(useAppStore.getState().layers[0]?.metadata.sourceReloadRevision, 1);
+
+      // Second tick after one interval advances to revision 2.
+      fakeNow += 30_000;
       await act(async () => {
         intervals.tickAll();
       });
@@ -982,7 +1052,8 @@ describe("useLayerRefresh dynamic interval lifecycle and safeguards", () => {
         });
       });
 
-      // Next tick must issue revision 3 (ahead of ledger 2), not re-issue 2.
+      // Next tick after one interval must issue revision 3 (ahead of ledger 2), not re-issue 2.
+      fakeNow += 30_000;
       await act(async () => {
         intervals.tickAll();
       });
@@ -990,6 +1061,7 @@ describe("useLayerRefresh dynamic interval lifecycle and safeguards", () => {
         assert.equal(useAppStore.getState().layers[0]?.metadata.sourceReloadRevision, 3);
       });
     } finally {
+      Date.now = origNow;
       intervals.restore();
     }
   });
