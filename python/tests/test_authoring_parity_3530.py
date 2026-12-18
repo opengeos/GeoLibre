@@ -245,6 +245,73 @@ def test_wfs_layer_is_a_reference_the_app_fetches_on_open():
         _project.wfs_layer("x", "https://example.com/wfs", " ")
 
 
+def test_wfs_getfeature_replaces_pasted_getcapabilities_parameters():
+    url = _project.wfs_getfeature_url(
+        "https://example.com/wfs?SERVICE=WFS&REQUEST=GetCapabilities&VERSION=1.1.0",
+        "topp:states",
+    )
+    lowered = url.lower()
+    for key in ("service=", "request=", "version="):
+        assert lowered.count(key) == 1, key
+    assert "request=GetFeature" in url
+    assert "version=2.0.0" in url
+    assert "GetCapabilities" not in url
+
+
+def test_wfs_getfeature_preserves_vendor_parameters_and_fragment_in_place():
+    url = _project.wfs_getfeature_url(
+        "https://example.com/wfs?map=%2Fsrv%2Fmap%20one&CQL_FILTER=name%3D%27A%27"
+        "&REQUEST=GetCapabilities#panel?tab=wfs",
+        "topp:states",
+    )
+    assert url.startswith(
+        "https://example.com/wfs?map=%2Fsrv%2Fmap%20one&CQL_FILTER=name%3D%27A%27"
+        "&service=WFS&request=GetFeature"
+    )
+    assert url.endswith("#panel?tab=wfs")
+
+
+def test_wfs_getfeature_drops_all_mixed_case_operation_parameters():
+    endpoint = (
+        "https://example.com/wfs?typeName=old&TyPeNaMeS=older&outputFormat=text%2Fxml"
+        "&srsName=EPSG%3A3857&maxFeatures=5&CoUnT=6&BBOX=1%2C2%2C3%2C4"
+        "&resultType=hits&vendor=kept"
+    )
+    url = _project.wfs_getfeature_url(endpoint, "topp:states", max_features=25)
+    lowered = url.lower()
+    assert "typename=old" not in lowered
+    assert "typenames=older" not in lowered
+    assert "text%2fxml" not in lowered
+    assert "epsg%3a3857" not in lowered
+    assert "maxfeatures=" not in lowered
+    assert "bbox=" not in lowered
+    assert "resulttype=" not in lowered
+    assert "vendor=kept" in url
+    assert lowered.count("typenames=") == 1
+    assert lowered.count("outputformat=") == 1
+    assert lowered.count("srsname=") == 1
+    assert lowered.count("count=") == 1
+
+
+def test_wfs_layer_replaces_endpoint_request_in_source_urls():
+    layer = _project.wfs_layer(
+        "States",
+        "https://example.com/wfs?REQUEST=GetCapabilities&vendor=kept",
+        "topp:states",
+    )
+    assert layer["sourcePath"] == layer["source"]["url"]
+    assert layer["sourcePath"].lower().count("request=") == 1
+    assert "request=GetFeature" in layer["sourcePath"]
+    assert "GetCapabilities" not in layer["sourcePath"]
+
+
+def test_wfs_getfeature_endpoint_without_query_is_unchanged():
+    assert _project.wfs_getfeature_url("https://example.com/wfs", "topp:states") == (
+        "https://example.com/wfs?service=WFS&request=GetFeature&version=2.0.0"
+        "&typeNames=topp%3Astates&outputFormat=application%2Fjson&srsName=EPSG%3A4326"
+    )
+
+
 def test_arcgis_map_service_draws_export_tiles():
     layer = _project.arcgis_layer(
         "Census",

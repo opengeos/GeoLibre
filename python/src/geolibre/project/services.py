@@ -311,12 +311,18 @@ def wfs_getfeature_url(
     srs_name: str = "EPSG:4326",
     max_features: int | None = None,
 ) -> str:
-    """Build a WFS GetFeature URL, mirroring ``createWfsGetFeatureUrl``.
+    """Build a WFS GetFeature URL like the desktop app.
 
-    WFS 2.x uses ``typeNames``/``count`` while WFS 1.x uses
-    ``typeName``/``maxFeatures``. The endpoint is expected to return GeoJSON when
-    ``output_format`` is ``application/json`` so the result can be inlined as a
-    GeoJSON layer.
+    Mirrors ``createWfsGetFeatureUrl`` plus the app's
+    ``stripOgcOperationParams(..., "WFS")`` step in
+    ``apps/geolibre-desktop/src/components/layout/add-data/apply-service.ts``.
+    Existing WFS operation parameters (``service``, ``request``, ``version``,
+    ``typeName(s)``, ``outputFormat``, ``srsName``, ``bbox``, ``count``,
+    ``maxFeatures``, and ``resultType``, in any case) are removed, and only
+    values written here are sent. Thus an endpoint ``VERSION`` is replaced by
+    ``version`` (pass ``version="1.1.0"`` for a 1.x-only server), while endpoint
+    ``srsName`` or ``count`` is dropped when ``srs_name`` or ``max_features`` is
+    unset. Other parameters are kept byte for byte, as in :func:`wms_layer`.
 
     Args:
         endpoint: WFS service endpoint.
@@ -341,7 +347,24 @@ def wfs_getfeature_url(
         params.append(("srsName", srs_name))
     if max_features is not None:
         params.append(("count" if is_wfs2 else "maxFeatures", str(max_features)))
-    return _append_query(endpoint, params)
+    # Mirrors WFS_OPERATION_PARAMS in the desktop app; keep this set in sync with
+    # apps/geolibre-desktop/src/components/layout/add-data/helpers.ts.
+    operation_keys = frozenset(
+        {
+            "service",
+            "request",
+            "version",
+            "typename",
+            "typenames",
+            "outputformat",
+            "srsname",
+            "bbox",
+            "count",
+            "maxfeatures",
+            "resulttype",
+        }
+    )
+    return _append_query(_drop_query_keys(endpoint, operation_keys), params)
 
 
 def wfs_layer(
