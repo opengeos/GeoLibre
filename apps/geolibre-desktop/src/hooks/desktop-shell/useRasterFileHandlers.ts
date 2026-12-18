@@ -331,8 +331,11 @@ export function useRasterFileHandlers(
       check();
     });
     // Drop pending CRS records if an errored raster layer is deleted by the user.
-    let prevLayerIds = new Set(useAppStore.getState().layers.map((layer) => layer.id));
+    let prevLayers = useAppStore.getState().layers;
+    let prevLayerIds = new Set(prevLayers.map((layer) => layer.id));
     const unsubscribePendingCrs = useAppStore.subscribe((state) => {
+      if (state.layers === prevLayers) return;
+      prevLayers = state.layers;
       const nextLayerIds = new Set(state.layers.map((layer) => layer.id));
       for (const prevId of prevLayerIds) {
         if (!nextLayerIds.has(prevId)) {

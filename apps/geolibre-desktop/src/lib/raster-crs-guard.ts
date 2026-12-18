@@ -105,15 +105,6 @@ export function consumePendingRasterCrsTransform(
   return record;
 }
 
-/** Drop pending CRS records for layers that have been removed from the store. */
-export function prunePendingRasterCrsTransforms(activeLayerIds: ReadonlySet<string>): void {
-  for (const layerId of pendingRasterCrsRecords.keys()) {
-    if (!activeLayerIds.has(layerId)) {
-      pendingRasterCrsRecords.delete(layerId);
-    }
-  }
-}
-
 /**
  * Persist a recorded {@link CrsTransformMetadataRecord} onto an already-added
  * raster layer in the store so Layer Metadata displays the operation details.

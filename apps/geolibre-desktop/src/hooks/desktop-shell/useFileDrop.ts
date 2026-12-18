@@ -148,6 +148,9 @@ async function addGeoPackageWithCrsGuard(
     }
     const crsCheck = await confirmCrsTransformPlacement(entry.crs, {
       layerName: entriesToCheck.length > 1 ? `${file.name} (${entry.table})` : file.name,
+      // maplibre-gl-vector reads GeoPackages via DuckDB-WASM Spatial (GDAL/PROJ),
+      // which can transform some codes/WKTs not bundled in the browser proj4 evaluator.
+      allowContinueOnUnavailable: true,
     });
     if (!crsCheck.proceed) {
       return { added: 0, cancelled: true };

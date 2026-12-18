@@ -470,12 +470,6 @@ export function readGeoPackageCrsListSync(SQL: SqlJsStatic, bytes: Uint8Array): 
   return [...seen];
 }
 
-/** Async wrapper over {@link readGeoPackageCrsListSync} that loads sql.js on demand. */
-export async function readGeoPackageCrsList(bytes: Uint8Array): Promise<string[]> {
-  if (!looksLikeSqlite(bytes)) return [];
-  return readGeoPackageCrsListSync(await loadSqlJs(), bytes);
-}
-
 /** Attribute that carries a row id through reprojection (stripped afterwards). */
 export const GEOPACKAGE_ROW_ID_PROPERTY = "__geolibre_gpkg_rowid";
 

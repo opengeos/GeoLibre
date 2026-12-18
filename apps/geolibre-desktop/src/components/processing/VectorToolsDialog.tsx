@@ -605,6 +605,8 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
             : tool.name;
         const crsCheck = await confirmCrsTransformPlacement(sourceCrsParam, {
           layerName: inputLayerName,
+          signal,
+          allowContinueOnUnavailable: engine !== "client",
         });
         if (signal.aborted || abortRef.current !== controller) {
           return;
