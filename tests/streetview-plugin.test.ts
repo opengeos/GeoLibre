@@ -372,9 +372,13 @@ describe("Street View map synchronization", () => {
     initialCenter: [number, number] = [-122.4194, 37.7749],
     initialBearing = 0,
     onCameraCall?: (kind: "easeTo" | "jumpTo", options: Record<string, unknown>) => void,
+    options: { asyncEase?: boolean } = {},
   ) {
     let center: [number, number] = [...initialCenter];
     let bearing = initialBearing;
+    let moving = false;
+    let pendingCenter: [number, number] | null = null;
+    let pendingBearing: number | null = null;
     const listeners = new Map<string, Set<() => void>>();
     const calls: Array<{
       kind: "easeTo" | "jumpTo";
@@ -399,18 +403,35 @@ describe("Street View map synchronization", () => {
       getContainer: () => container,
       getCenter: () => ({ lng: center[0], lat: center[1] }),
       getBearing: () => bearing,
-      easeTo(options) {
-        calls.push({ kind: "easeTo", ...options });
-        if (options.center) center = [...options.center];
-        if (options.bearing !== undefined) bearing = options.bearing;
-        onCameraCall?.("easeTo", options);
+      ...(options.asyncEase ? { isMoving: () => moving } : {}),
+      easeTo(cameraOptions) {
+        calls.push({ kind: "easeTo", ...cameraOptions });
+        if (options.asyncEase && (cameraOptions.duration ?? 0) > 0) {
+          // Mirror MapLibre: starting a new ease supersedes any prior ease and
+          // fires its `moveend` synchronously before animating to the new target.
+          if (moving) fire("moveend");
+          moving = true;
+          pendingCenter = cameraOptions.center ? [...cameraOptions.center] : null;
+          pendingBearing = cameraOptions.bearing ?? null;
+          onCameraCall?.("easeTo", cameraOptions);
+          return;
+        }
+        moving = false;
+        pendingCenter = null;
+        pendingBearing = null;
+        if (cameraOptions.center) center = [...cameraOptions.center];
+        if (cameraOptions.bearing !== undefined) bearing = cameraOptions.bearing;
+        onCameraCall?.("easeTo", cameraOptions);
         fire("rotate");
       },
-      jumpTo(options) {
-        calls.push({ kind: "jumpTo", ...options });
-        if (options.center) center = [...options.center];
-        if (options.bearing !== undefined) bearing = options.bearing;
-        onCameraCall?.("jumpTo", options);
+      jumpTo(cameraOptions) {
+        calls.push({ kind: "jumpTo", ...cameraOptions });
+        moving = false;
+        pendingCenter = null;
+        pendingBearing = null;
+        if (cameraOptions.center) center = [...cameraOptions.center];
+        if (cameraOptions.bearing !== undefined) bearing = cameraOptions.bearing;
+        onCameraCall?.("jumpTo", cameraOptions);
         fire("rotate");
       },
       on(event, listener) {
@@ -432,6 +453,22 @@ describe("Street View map synchronization", () => {
       direction,
       calls,
       fire,
+      finishEase() {
+        if (pendingCenter) center = [...pendingCenter];
+        if (pendingBearing !== null) bearing = pendingBearing;
+        moving = false;
+        pendingCenter = null;
+        pendingBearing = null;
+        fire("rotate");
+        fire("moveend");
+      },
+      startUserDrag(nextCenter: [number, number]) {
+        moving = false;
+        pendingCenter = null;
+        pendingBearing = null;
+        center = [...nextCenter];
+        fire("dragstart");
+      },
       setBearing(next: number) {
         bearing = next;
         fire("rotate");
@@ -471,7 +508,12 @@ describe("Street View map synchronization", () => {
   it("is opt-in by default and follows Mapillary location, bearing, and marker direction when enabled", () => {
     let clock = 1000;
     const { control, panel, emit } = makeFakeControl({ activeProvider: "mapillary" });
-    const { map, direction, calls, setBearing, setCenter } = makeFakeMap([-122.42, 37.77], 0);
+    const { map, direction, calls, setBearing, setCenter, finishEase, startUserDrag } = makeFakeMap(
+      [-122.42, 37.77],
+      0,
+      undefined,
+      { asyncEase: true },
+    );
     const handle = attachStreetViewMapSync({
       app: null,
       control,
@@ -516,11 +558,12 @@ describe("Street View map synchronization", () => {
       assert.equal(calls[0].kind, "easeTo");
       assert.deepEqual(calls[0].center, [-122.4194, 37.7749]);
       assert.equal(calls[0].bearing, 90);
+      finishEase();
       // With map bearing == panorama heading (90 deg), the screen arrow points straight up (0 deg).
       assert.equal(direction.style.transform, "translateX(-50%) rotate(0deg)");
 
-      // Navigate to a second panorama: locationchange eases center, and a headingchange
-      // arriving immediately afterward keeps the center target instead of cancelling it.
+      // Navigate to a second panorama: locationchange starts an async ease, and a headingchange
+      // arriving while that ease is still running retains the center target instead of cancelling it.
       clock += 500;
       const loc2 = makeLngLat(-122.418, 37.7755);
       emit("locationchange", { location: loc2, loading: false });
@@ -535,6 +578,7 @@ describe("Street View map synchronization", () => {
       assert.equal(calls[2].kind, "easeTo");
       assert.deepEqual(calls[2].center, [-122.418, 37.7755]);
       assert.equal(calls[2].bearing, 135);
+      finishEase();
       assert.equal(direction.style.transform, "translateX(-50%) rotate(0deg)");
 
       // After location ease completes, manual map pans are preserved on standalone headingchange
@@ -545,6 +589,7 @@ describe("Street View map synchronization", () => {
       assert.equal(calls[3].kind, "easeTo");
       assert.equal(calls[3].center, undefined);
       assert.equal(calls[3].bearing, 150);
+      finishEase();
 
       clock += 30;
       emit("headingchange", { heading: 165 });
@@ -552,25 +597,87 @@ describe("Street View map synchronization", () => {
       assert.equal(calls[4].center, undefined);
       assert.equal(calls[4].bearing, 165);
 
-      // Duplicate equivalent heading (-195 == 165) does not trigger another map call.
+      // Interrupting an in-flight location ease with a user drag prevents a subsequent
+      // headingchange within the 300ms window from snapping center back.
       clock += 500;
-      emit("headingchange", { heading: -195 });
-      assert.equal(calls.length, 5);
+      emit("locationchange", { location: makeLngLat(-122.417, 37.776), loading: false });
+      assert.equal(calls.length, 6);
+      assert.deepEqual(calls[5].center, [-122.417, 37.776]);
+
+      clock += 20;
+      startUserDrag([-122.6, 37.9]);
+      emit("headingchange", { heading: 180 });
+      assert.equal(calls.length, 7);
+      assert.equal(calls[6].center, undefined);
+      assert.equal(calls[6].bearing, 180);
+      finishEase();
+
+      // Duplicate equivalent heading (-180 == 180) does not trigger another map call.
+      clock += 500;
+      emit("headingchange", { heading: -180 });
+      assert.equal(calls.length, 7);
 
       // Manually rotating the map back to North-up updates the marker arrow to compass heading.
       setBearing(0);
-      assert.equal(direction.style.transform, "translateX(-50%) rotate(165deg)");
+      assert.equal(direction.style.transform, "translateX(-50%) rotate(180deg)");
 
       // Turning Follow back OFF restores upstream's uncompensated heading transform and stops
       // reacting to map rotation.
       setBearing(45);
-      assert.equal(direction.style.transform, "translateX(-50%) rotate(120deg)");
+      assert.equal(direction.style.transform, "translateX(-50%) rotate(135deg)");
       checkbox.checked = false;
       checkbox.dispatchEvent(new dom.window.Event("change"));
       assert.equal(handle.isFollowEnabled(), false);
-      assert.equal(direction.style.transform, "translateX(-50%) rotate(165deg)");
+      assert.equal(direction.style.transform, "translateX(-50%) rotate(180deg)");
       setBearing(90);
-      assert.equal(direction.style.transform, "translateX(-50%) rotate(165deg)");
+      assert.equal(direction.style.transform, "translateX(-50%) rotate(180deg)");
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it("preserves manual pans immediately after synchronous easeTo (Cesium) and restores marker direction on clear", () => {
+    let clock = 1000;
+    const { control, emit } = makeFakeControl({ activeProvider: "mapillary" });
+    // Default makeFakeMap completes easeTo synchronously (matching CesiumControlHost).
+    const { map, direction, calls, setCenter } = makeFakeMap([-122.42, 37.77], 0);
+    const handle = attachStreetViewMapSync({
+      app: null,
+      control,
+      map,
+      initialFollow: true,
+      now: () => clock,
+    });
+
+    try {
+      const loc1 = makeLngLat(-122.419, 37.775);
+      emit("load", {
+        location: loc1,
+        imagery: { id: "sync-1", location: loc1, provider: "mapillary", heading: 100 },
+        heading: 0,
+        loading: false,
+      });
+      assert.equal(calls.length, 1);
+      assert.deepEqual(calls[0].center, [-122.419, 37.775]);
+      assert.equal(calls[0].bearing, 100);
+      assert.equal(direction.style.transform, "translateX(-50%) rotate(0deg)");
+
+      // User manually pans only 15ms after synchronous easeTo, then rotates panorama.
+      // Because easeTo already completed synchronously, center must NOT snap back.
+      clock += 15;
+      setCenter([-122.55, 37.88]);
+      emit("headingchange", { heading: 140 });
+      assert.equal(calls.length, 2);
+      assert.equal(calls[1].center, undefined);
+      assert.equal(calls[1].bearing, 140);
+      assert.equal(direction.style.transform, "translateX(-50%) rotate(0deg)");
+
+      // Clearing street view state restores the uncompensated heading before nulling heading,
+      // so turning Follow off afterward never leaves a stale compensated transform behind.
+      emit("statechange", { imagery: null, location: null });
+      assert.equal(direction.style.transform, "translateX(-50%) rotate(140deg)");
+      handle.setFollowEnabled(false);
+      assert.equal(direction.style.transform, "translateX(-50%) rotate(140deg)");
     } finally {
       handle.dispose();
     }

@@ -73,15 +73,18 @@ export function angularDistanceDegrees(a: number, b: number): number {
   return diff > 180 ? 360 - diff : diff;
 }
 
+export type StreetViewSyncMapEvent = "rotate" | "moveend" | "dragstart" | "zoomstart";
+
 /** Minimal map surface needed to synchronize camera and marker orientation. */
 export interface StreetViewSyncMap {
   getContainer(): HTMLElement;
   getCenter?: () => { lng: number; lat: number } | null | undefined;
   getBearing?: () => number;
+  isMoving?: () => boolean;
   easeTo?: (options: { center?: [number, number]; bearing?: number; duration?: number }) => unknown;
   jumpTo?: (options: { center?: [number, number]; bearing?: number }) => unknown;
-  on?: (event: "rotate", listener: () => void) => unknown;
-  off?: (event: "rotate", listener: () => void) => unknown;
+  on?: (event: StreetViewSyncMapEvent, listener: () => void) => unknown;
+  off?: (event: StreetViewSyncMapEvent, listener: () => void) => unknown;
 }
 
 /** Minimal `StreetViewControl` surface needed by the sync controller. */
@@ -176,8 +179,12 @@ export function attachStreetViewMapSync(
   const tr = createPluginTranslator(app, STREET_VIEW_PLUGIN_ID);
 
   let disposed = false;
+  // Guards against synchronous `moveend` events emitted when a new `easeTo`
+  // supersedes a prior animation and against any re-entrant callbacks fired
+  // inside `easeTo`/`jumpTo`.
   let syncingMap = false;
-  let markerDirectionCompensated = false;
+  let compensatedMarkerHeading: number | null = null;
+  let locationEaseActive = false;
 
   const initialState = control.getState();
   const initialCapabilities = resolveCapabilities(initialState.activeProvider);
@@ -286,17 +293,17 @@ export function attachStreetViewMapSync(
 
   /**
    * Restore the upstream marker direction transform (`rotate(heading)`) after
-   * Follow on map is disabled or torn down so Follow-off retains upstream
-   * default marker behavior.
+   * Follow on map is disabled, state is cleared, or the controller is torn
+   * down so Follow-off retains upstream default marker behavior.
    */
   const restoreMarkerDirection = (): void => {
-    if (!markerDirectionCompensated) return;
-    markerDirectionCompensated = false;
-    if (currentHeading === null) return;
+    if (compensatedMarkerHeading === null) return;
+    const restoreHeading = currentHeading ?? compensatedMarkerHeading;
+    compensatedMarkerHeading = null;
     const mapContainer = map.getContainer();
     const directionEl = mapContainer?.querySelector<HTMLElement>(".streetview-marker-direction");
     if (!directionEl) return;
-    directionEl.style.transform = `translateX(-50%) rotate(${normalizeDegrees(currentHeading)}deg)`;
+    directionEl.style.transform = `translateX(-50%) rotate(${normalizeDegrees(restoreHeading)}deg)`;
   };
 
   /**
@@ -320,7 +327,25 @@ export function attachStreetViewMapSync(
     const mapBearing = Number.isFinite(rawBearing) ? rawBearing : 0;
     const screenHeading = normalizeDegrees(currentHeading - mapBearing);
     directionEl.style.transform = `translateX(-50%) rotate(${screenHeading}deg)`;
-    markerDirectionCompensated = true;
+    compensatedMarkerHeading = currentHeading;
+  };
+
+  const clearInFlightEase = (): void => {
+    locationEaseActive = false;
+    locationEaseUntilMs = 0;
+    easeUntilMs = 0;
+  };
+
+  const isLocationEaseRunning = (timestamp: number): boolean => {
+    if (!locationEaseActive || timestamp >= locationEaseUntilMs) {
+      locationEaseActive = false;
+      return false;
+    }
+    if (typeof map.isMoving === "function" && !map.isMoving()) {
+      clearInFlightEase();
+      return false;
+    }
+    return true;
   };
 
   const applyCameraSync = (reason: "load" | "location" | "heading" | "toggle" | "expand"): void => {
@@ -331,10 +356,11 @@ export function attachStreetViewMapSync(
     if (!followRequested || (!capabilities.location && !capabilities.heading)) return;
 
     const timestamp = now();
-    const locationEaseInFlight = timestamp < locationEaseUntilMs;
+    const locationEaseInFlight = isLocationEaseRunning(timestamp);
     // Recenter on load, location navigation, panel expansion, or enabling
-    // Follow. On standalone heading changes (after any location ease settles),
-    // rotate bearing only so manual map pans are not undone.
+    // Follow. On standalone heading changes (after any location animation
+    // completes or is interrupted), rotate bearing only so manual map pans are
+    // not undone.
     const shouldSyncCenter = reason !== "heading" || locationEaseInFlight;
 
     const targetCenter = shouldSyncCenter && capabilities.location ? currentLocation : null;
@@ -342,7 +368,8 @@ export function attachStreetViewMapSync(
       capabilities.heading && currentHeading !== null ? normalizeDegrees(currentHeading) : null;
     if (!targetCenter && targetBearing === null) return;
 
-    const easeInFlight = timestamp < easeUntilMs;
+    const easeInFlight =
+      timestamp < easeUntilMs && (typeof map.isMoving !== "function" || map.isMoving());
 
     // Compare against the in-flight ease target if one is running (to avoid
     // restarting an identical animation on back-to-back load/location events),
@@ -401,6 +428,10 @@ export function attachStreetViewMapSync(
       lastSyncedBearing = cameraTarget.bearing;
     }
 
+    const startsAnimatedLocationMove =
+      duration > 0 && typeof map.easeTo === "function" && cameraTarget.center !== undefined;
+    locationEaseActive = startsAnimatedLocationMove;
+
     syncingMap = true;
     try {
       if (duration > 0 && typeof map.easeTo === "function") {
@@ -412,6 +443,23 @@ export function attachStreetViewMapSync(
       }
     } finally {
       syncingMap = false;
+    }
+
+    // Some engines (such as Cesium's control facade, where easeTo delegates
+    // synchronously to jumpTo, or MapLibre under reduced motion) complete the
+    // camera update immediately rather than animating asynchronously. Clear
+    // in-flight tracking right away so a subsequent manual pan is never undone.
+    if (startsAnimatedLocationMove && cameraTarget.center) {
+      const centerAfter = extractLocation(map.getCenter?.());
+      const finishedSynchronously =
+        (typeof map.isMoving === "function" && !map.isMoving()) ||
+        (centerAfter !== null && centersMatch(centerAfter, cameraTarget.center));
+      if (finishedSynchronously) {
+        clearInFlightEase();
+      }
+    } else if (!startsAnimatedLocationMove) {
+      locationEaseActive = false;
+      locationEaseUntilMs = 0;
     }
 
     syncMarkerDirection();
@@ -441,8 +489,7 @@ export function attachStreetViewMapSync(
       // Clear cached targets so toggling ON always syncs against the live map.
       lastSyncedCenter = null;
       lastSyncedBearing = null;
-      easeUntilMs = 0;
-      locationEaseUntilMs = 0;
+      clearInFlightEase();
       applyCameraSync("toggle");
     }
   };
@@ -550,8 +597,7 @@ export function attachStreetViewMapSync(
     if (disposed) return;
     lastSyncedCenter = null;
     lastSyncedBearing = null;
-    easeUntilMs = 0;
-    locationEaseUntilMs = 0;
+    clearInFlightEase();
     const capabilities = resolveCapabilities(event.state.activeProvider);
     if (!capabilities.location && !capabilities.heading && followRequested) {
       followRequested = false;
@@ -559,6 +605,7 @@ export function attachStreetViewMapSync(
       onFollowChange?.(false);
     }
     if (!event.state.imagery) {
+      restoreMarkerDirection();
       hasActivePanorama = false;
       currentLocation = null;
       currentHeading = null;
@@ -569,13 +616,13 @@ export function attachStreetViewMapSync(
   const handleStateChange: StreetViewEventHandler = (event: StreetViewEventData) => {
     if (disposed) return;
     if (!event.state.imagery && !event.state.location) {
+      restoreMarkerDirection();
       hasActivePanorama = false;
       currentLocation = null;
       currentHeading = null;
       lastSyncedCenter = null;
       lastSyncedBearing = null;
-      easeUntilMs = 0;
-      locationEaseUntilMs = 0;
+      clearInFlightEase();
     }
     renderUi();
   };
@@ -592,6 +639,16 @@ export function attachStreetViewMapSync(
     syncMarkerDirection();
   };
 
+  const handleMapMoveEnd = (): void => {
+    if (disposed || syncingMap) return;
+    clearInFlightEase();
+  };
+
+  const handleUserMapInteraction = (): void => {
+    if (disposed) return;
+    clearInFlightEase();
+  };
+
   control.on("load", handleLoad);
   control.on("locationchange", handleLocationChange);
   control.on("headingchange", handleHeadingChange);
@@ -600,6 +657,9 @@ export function attachStreetViewMapSync(
   control.on("statechange", handleStateChange);
   control.on("expand", handleExpand);
   map.on?.("rotate", handleMapRotate);
+  map.on?.("moveend", handleMapMoveEnd);
+  map.on?.("dragstart", handleUserMapInteraction);
+  map.on?.("zoomstart", handleUserMapInteraction);
 
   const stopLocaleSync = app?.onLocaleChange?.(() => renderUi()) ?? null;
 
@@ -619,6 +679,9 @@ export function attachStreetViewMapSync(
       control.off("statechange", handleStateChange);
       control.off("expand", handleExpand);
       map.off?.("rotate", handleMapRotate);
+      map.off?.("moveend", handleMapMoveEnd);
+      map.off?.("dragstart", handleUserMapInteraction);
+      map.off?.("zoomstart", handleUserMapInteraction);
       stopLocaleSync?.();
       viewerObserver?.disconnect();
       viewerObserver = null;
