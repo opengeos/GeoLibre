@@ -776,4 +776,63 @@ describe("vector loader CRS guard integration", () => {
     const parsed = parseCrsTransformMetadata({ crsTransform: rec });
     assert.equal(parsed?.legLimitations?.length, 2);
   });
+
+  it("handles Round-4 edge cases (WGS84 alias, empty nadgrids, hex towgs84, sphere, zero-scale, target labels)", async () => {
+    // 1. Supported WGS84 alias resolves to same-crs no-op.
+    const wgsAlias = await evaluateCrsTransform("WGS84", { thresholdMeters: 1 });
+    assert.equal(wgsAlias.status, "none");
+    assert.equal(wgsAlias.reasonCode, "same-crs");
+
+    // 2. Empty grid entry before fallback is rejected as invalid.
+    const emptyGrid = await evaluateCrsTransform(
+      "+proj=longlat +ellps=GRS80 +nadgrids=,null +no_defs",
+      { thresholdMeters: 1 },
+    );
+    assert.equal(emptyGrid.status, "unavailable");
+    assert.equal(emptyGrid.reasonCode, "invalid-crs-definition");
+
+    // 3. Hex shift values that Proj4 parseFloat misparses are rejected.
+    const hexTowgs = analyzeProj4Transform({
+      sourceCrs: "custom",
+      proj4Definition: "+proj=tmerc +ellps=airy +towgs84=0x0,0,0",
+      thresholdMeters: 1,
+    });
+    assert.equal(hexTowgs.status, "unavailable");
+    assert.equal(hexTowgs.reasonCode, "invalid-crs-definition");
+
+    // 4. Custom geographic sphere with zero towgs84 is NOT classified as WGS 84 none.
+    const customSphere = analyzeProj4Transform({
+      sourceCrs: "custom-sphere",
+      proj4Definition: "+proj=longlat +a=6378137 +b=6378137 +towgs84=0,0,0",
+      thresholdMeters: 1,
+    });
+    assert.equal(customSphere.status, "approximate");
+    assert.equal(customSphere.reasonCode, "ballpark-no-datum-shift");
+    assert.equal(customSphere.requiresConfirmation, true);
+
+    // 5. Degenerate zero-scale projection is rejected instead of reported exact.
+    const zeroScale = await evaluateCrsTransform("+proj=tmerc +k=0 +datum=WGS84", {
+      thresholdMeters: 1,
+    });
+    assert.equal(zeroScale.status, "unavailable");
+    assert.equal(zeroScale.reasonCode, "projection-unsupported");
+
+    // 6. Unavailable source with non-WGS84 target clears intermediate WGS 84 targetCrsLabel.
+    const unavailTarget = await evaluateCrsTransform("EPSG:999999", {
+      targetCrs: "EPSG:27700",
+      thresholdMeters: 1,
+    });
+    assert.equal(unavailTarget.status, "unavailable");
+    assert.equal(unavailTarget.targetCrs, "EPSG:27700");
+    assert.notEqual(unavailTarget.targetCrsLabel, "WGS 84 (EPSG:4326)");
+
+    // 7. Single-approximate-leg 2-leg transform carries structured legLimitations.
+    const oneApproxLeg = await evaluateCrsTransform("EPSG:3857", {
+      targetCrs: "EPSG:27700",
+      thresholdMeters: 1,
+    });
+    assert.equal(oneApproxLeg.status, "approximate");
+    assert.equal(oneApproxLeg.legLimitations?.length, 1);
+    assert.equal(oneApproxLeg.legLimitations?.[0].missingGrid, "OSTN15");
+  });
 });

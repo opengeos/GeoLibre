@@ -541,6 +541,9 @@ export function DelimitedTextSource() {
     if (needsReprojection) {
       const crsCheck = await confirmCrsTransformPlacement(sourceCrs, {
         layerName: name,
+        // Delimited text reprojection runs through DuckDB Spatial (GDAL/PROJ),
+        // which can handle some CRS codes not bundled in the browser proj4 evaluator.
+        allowContinueOnUnavailable: true,
       });
       if (!crsCheck.proceed) return;
       crsTransformRecord = crsCheck.record;

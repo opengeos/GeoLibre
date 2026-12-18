@@ -121,7 +121,8 @@ export type NadgridsEvaluation =
   | { kind: "required-null-shift" }
   | { kind: "optional-null-shift" }
   | { kind: "ballpark-fallback"; missingGrid: string }
-  | { kind: "unavailable"; missingGrid: string };
+  | { kind: "unavailable"; missingGrid: string }
+  | { kind: "invalid" };
 
 /** Inputs to the pure {@link analyzeProj4Transform} classifier. */
 export interface AnalyzeProj4TransformInput {
@@ -283,11 +284,14 @@ export function shouldWarnForCrsTransform(
  *   (which either throws or yields `[NaN, NaN]`) and are classified unavailable.
  */
 export function evaluateNadgridsList(nadgridsRaw: string): NadgridsEvaluation | null {
-  const entries = nadgridsRaw.split(",").filter(Boolean);
-  if (entries.length === 0) return null;
+  if (nadgridsRaw === "") return null;
+  const entries = nadgridsRaw.split(",");
 
   let firstSkippedOptional: string | null = null;
   for (const entry of entries) {
+    if (entry === "") {
+      return { kind: "invalid" };
+    }
     if (entry === "null") {
       return firstSkippedOptional
         ? { kind: "ballpark-fallback", missingGrid: firstSkippedOptional }
@@ -300,7 +304,8 @@ export function evaluateNadgridsList(nadgridsRaw: string): NadgridsEvaluation | 
     }
     if (entry.startsWith("@")) {
       const name = entry.slice(1);
-      if (name && !firstSkippedOptional) firstSkippedOptional = name;
+      if (!name) return { kind: "invalid" };
+      if (!firstSkippedOptional) firstSkippedOptional = name;
       continue;
     }
     return { kind: "unavailable", missingGrid: entry };
@@ -314,13 +319,14 @@ export function evaluateNadgridsList(nadgridsRaw: string): NadgridsEvaluation | 
 
 /**
  * Canonical WGS 84 geographic CRS check shared by dispatch and identity rules
- * (handles `EPSG:4326`, `CRS84`, `CRS:84`, `OGC:CRS84`, and versioned or
- * unversioned OGC URNs such as `urn:ogc:def:crs:EPSG:9.9:4326`).
+ * (handles `EPSG:4326`, `WGS84`, `CRS84`, `CRS:84`, `OGC:CRS84`, and versioned
+ * or unversioned OGC URNs such as `urn:ogc:def:crs:EPSG:9.9:4326`).
  */
 export function isWgs84Canonical(crs: string): boolean {
   const compact = crs.replace(/\s+/g, "").toUpperCase();
   return (
     compact === "EPSG:4326" ||
+    compact === "WGS84" ||
     compact === "CRS84" ||
     compact === "CRS:84" ||
     compact === "OGC:CRS84" ||
@@ -367,13 +373,15 @@ function parseNumericParam(definition: string, name: string): number | null {
 
 type ParsedTowgs84 = { ok: true; values: number[] } | { ok: false };
 
+const STRICT_PROJ_DECIMAL_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
+
 function parseTowgs84Values(raw: string): ParsedTowgs84 {
   const rawParts = raw.split(",");
   if (rawParts.length !== 3 && rawParts.length !== 7) return { ok: false };
   const values: number[] = [];
   for (const part of rawParts) {
     const trimmed = part.trim();
-    if (!trimmed) return { ok: false };
+    if (!trimmed || !STRICT_PROJ_DECIMAL_RE.test(trimmed)) return { ok: false };
     const num = Number(trimmed);
     if (!Number.isFinite(num)) return { ok: false };
     values.push(num);
@@ -450,8 +458,20 @@ function isWgs84Ellipsoid(definition: string): boolean {
   const b = parseNumericParam(definition, "b");
   const rf = parseNumericParam(definition, "rf");
   if (a !== null && Math.abs(a - 6378137) < 0.01) {
-    // WGS 84 ellipsoid (b=6356752.314245) or Web Mercator sphere (b=6378137).
-    if (b !== null && (Math.abs(b - 6356752.314245) < 0.00005 || Math.abs(b - 6378137) < 0.01)) {
+    // WGS 84 ellipsoid, or Web Mercator sphere (+proj=merc with leading @null
+    // grid shift); never classify a custom geographic sphere as WGS 84.
+    if (b !== null && Math.abs(b - 6356752.314245) < 0.00005) {
+      return true;
+    }
+    const proj = parseParamValue(definition, "proj")?.toLowerCase();
+    const nadgrids = parseParamValue(definition, "nadgrids");
+    const isWebMercatorSphere =
+      proj === "merc" &&
+      b !== null &&
+      Math.abs(b - 6378137) < 0.01 &&
+      nadgrids !== null &&
+      evaluateNadgridsList(nadgrids)?.kind === "optional-null-shift";
+    if (isWebMercatorSphere) {
       return true;
     }
     if (rf !== null && Math.abs(rf - 298.257223563) < 0.0000005) {
@@ -829,6 +849,9 @@ export function analyzeProj4Transform(input: AnalyzeProj4TransformInput): CrsTra
       return makeUnavailable(base, "invalid-crs-definition");
     }
     const gridEval = evaluateNadgridsList(nadgridsRaw);
+    if (gridEval?.kind === "invalid") {
+      return makeUnavailable(base, "invalid-crs-definition");
+    }
     if (gridEval?.kind === "unavailable") {
       return makeUnavailable(base, "grid-required-unavailable", gridEval.missingGrid);
     }

@@ -393,10 +393,11 @@ async function tryLoadNativeDuckDbVectorPath(
         const message = loadError instanceof Error ? loadError.message : String(loadError);
         if (options?.onCrsTransform && attempt === 0 && message.includes("NATIVE_CRS_CHANGED")) {
           // The file's CRS changed on disk between inspection and query
-          // preparation; re-inspect and re-confirm once before loading.
+          // preparation; re-inspect, re-count, and re-confirm once before loading.
           crsChecked = false;
           checkedSourceCrs = undefined;
           crsTransform = undefined;
+          featureCountChecked = false;
           continue;
         }
         throw loadError;
@@ -617,20 +618,114 @@ export async function pickVectorFilesWithSidecars(): Promise<PickedVectorFile[]>
     // Read each pick independently so one unreadable file (e.g. moved between
     // pick and read, or an unreadable sidecar) does not abandon the rest.
     try {
+      const extension = fileExtension(path);
       const file = new File([toArrayBuffer(await readFile(path))], browserSafeFileName(path));
       const companionFiles =
-        fileExtension(path) === "shp" ? await readShapefileCompanionFiles(path, selectedPaths) : [];
+        extension === "shp" ? await readShapefileCompanionFiles(path, selectedPaths) : [];
       const nativeResult = await tryLoadPickedNativeVectorPath(path, {
         onLargeDataset: confirmPickedNativeVectorDataset,
         onCrsTransform: confirmVectorCrsTransform,
         propagateCancel: true,
       });
+      if (nativeResult?.data) {
+        picked.push({
+          file,
+          companionFiles,
+          sourcePath: path,
+          nativeData: nativeResult.data,
+          ...(nativeResult.crsTransform ? { crsTransform: nativeResult.crsTransform } : {}),
+        });
+        continue;
+      }
+
+      // Non-native fallback (either native DuckDB is unavailable/failed or the
+      // format uses a browser reader): enforce the same CRS confirmation before
+      // handing the file to `addPickedVectorFiles` so declines remain terminal
+      // and accepted CRS records attach to the resulting layer.
+      let fallbackNativeData: FeatureCollection | undefined;
+      let fallbackCrsTransform: CrsTransformMetadataRecord | undefined;
+
+      if (extension === "geojson" || extension === "json") {
+        try {
+          const parsed = await parseGeoJsonTextWithMetadata(await file.text(), {
+            onCrsTransform: confirmVectorCrsTransform,
+            name: file.name,
+          });
+          fallbackNativeData = parsed.data;
+          fallbackCrsTransform = parsed.crsTransform;
+        } catch (parseErr) {
+          if (isVectorLoadCancelled(parseErr)) throw parseErr;
+          if (extension === "geojson" && parseErr instanceof SyntaxError) throw parseErr;
+        }
+      } else if (extension === "shp") {
+        const prjFile = companionFiles.find((companion) => fileExtension(companion.name) === "prj");
+        if (prjFile) {
+          const prjText = (await prjFile.text()).trim();
+          fallbackCrsTransform = await confirmCrsTransformGuard(
+            prjText || null,
+            file.name,
+            confirmVectorCrsTransform,
+          );
+        }
+      } else if (extension === "gpkg") {
+        const { readGeoPackageTableCrsList } = await import("../gpkg-reader");
+        const tableEntries = await readGeoPackageTableCrsList(
+          new Uint8Array(await file.arrayBuffer()),
+        );
+        const seenCrs = new Set<string>();
+        const records: CrsTransformMetadataRecord[] = [];
+        for (const entry of tableEntries) {
+          if (!entry.crs || seenCrs.has(entry.crs)) continue;
+          seenCrs.add(entry.crs);
+          const rec = await confirmCrsTransformGuard(
+            entry.crs,
+            tableEntries.length > 1 ? `${file.name} (${entry.table})` : file.name,
+            confirmVectorCrsTransform,
+          );
+          if (rec) records.push(rec);
+        }
+        if (records.length === 1 && seenCrs.size === 1) {
+          fallbackCrsTransform = records[0];
+        }
+      } else if (extension === "zip") {
+        if (!(await isImdfZipBlob(file))) {
+          const loadedZip = await loadShapefileZipWithMetadata(await file.arrayBuffer(), {
+            onLargeDataset: confirmPickedNativeVectorDataset,
+            onCrsTransform: confirmVectorCrsTransform,
+          });
+          if (loadedZip.datasetId) deleteVectorDataset(loadedZip.datasetId);
+          fallbackNativeData = loadedZip.data;
+          fallbackCrsTransform = loadedZip.crsTransform;
+        }
+      } else if (
+        extension !== "kml" &&
+        extension !== "kmz" &&
+        extension !== "gpx" &&
+        extension !== "polyline"
+      ) {
+        const loadedWasm = await loadDuckDbVectorWithDataset(
+          {
+            name: file.name,
+            extension,
+            data: new Uint8Array(await file.arrayBuffer()),
+            siblingFiles: [],
+          },
+          {
+            onLargeDataset: confirmPickedNativeVectorDataset,
+            onCrsTransform: confirmVectorCrsTransform,
+          },
+        );
+        if (loadedWasm.datasetId) deleteVectorDataset(loadedWasm.datasetId);
+        fallbackNativeData = loadedWasm.geojson;
+        fallbackCrsTransform = loadedWasm.crsTransform;
+      }
+
       picked.push({
         file,
         companionFiles,
         sourcePath: path,
-        ...(nativeResult?.data ? { nativeData: nativeResult.data } : {}),
-        ...(nativeResult?.crsTransform ? { crsTransform: nativeResult.crsTransform } : {}),
+        ...(fallbackNativeData ? { nativeData: fallbackNativeData } : {}),
+        ...(fallbackCrsTransform ? { crsTransform: fallbackCrsTransform } : {}),
       });
     } catch (error) {
       // User declined the CRS warning or large-dataset prompt: skip this file

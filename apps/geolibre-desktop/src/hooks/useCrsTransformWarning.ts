@@ -88,12 +88,15 @@ interface CrsTransformWarningState {
     request: GeoPackageTableSelectRequest,
     signal?: AbortSignal,
   ) => Promise<string[] | null>;
-  /** User chose to continue with the approximation. */
-  confirm: () => void;
+  /** User chose to continue with the approximation (optionally bound to the displayed request). */
+  confirm: (expectedRequest?: CrsTransformWarningRequest) => void;
   /** User cancelled placement. */
   cancel: () => void;
-  /** User confirmed selected GeoPackage tables. */
-  confirmGeoPackageTables: (selectedTables: string[]) => void;
+  /** User confirmed selected GeoPackage tables (optionally bound to the displayed request). */
+  confirmGeoPackageTables: (
+    selectedTables: string[],
+    expectedRequest?: GeoPackageTableSelectRequest,
+  ) => void;
   /** User cancelled GeoPackage table selection. */
   cancelGeoPackageTables: () => void;
   /** Cancel all pending prompts and reset state (used in tests). */
@@ -220,9 +223,10 @@ export const useCrsTransformWarning = create<CrsTransformWarningState>((set) => 
       }
     });
   },
-  confirm: () => {
+  confirm: (expectedRequest) => {
     const current = activePrompt;
     if (!current) return;
+    if (expectedRequest && current.request !== expectedRequest) return;
     current.cleanup?.();
     const canContinue =
       current.request.evaluation.status !== "unavailable" ||
@@ -237,9 +241,10 @@ export const useCrsTransformWarning = create<CrsTransformWarningState>((set) => 
     advanceQueue(set);
     current.resolve(false);
   },
-  confirmGeoPackageTables: (selectedTables) => {
+  confirmGeoPackageTables: (selectedTables, expectedRequest) => {
     const current = activeTableSelect;
     if (!current) return;
+    if (expectedRequest && current.request !== expectedRequest) return;
     current.cleanup?.();
     advanceTableSelectQueue(set);
     current.resolve(selectedTables.length > 0 ? selectedTables : null);
@@ -452,6 +457,9 @@ export async function confirmCrsTransformPlacement(
         promptAbort.signal,
         false,
       );
+      if (evaluation.status === "unavailable" && options.allowContinueOnUnavailable !== true) {
+        proceed = false;
+      }
     } else if (useCrsTransformWarning.getState().mounted) {
       promptedUser = true;
       proceed = await useCrsTransformWarning.getState().prompt(request, promptAbort.signal);

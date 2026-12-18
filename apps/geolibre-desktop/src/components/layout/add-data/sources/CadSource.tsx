@@ -1,9 +1,11 @@
+import type { CrsTransformMetadataRecord } from "@geolibre/core";
 import { Button, Input, Label, Select } from "@geolibre/ui";
 import { FileUp, Layers } from "lucide-react";
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { CrsField } from "../../../crs/CrsField";
 import { confirmCrsTransformPlacement } from "../../../../hooks/useCrsTransformWarning";
+import { VectorLoadCancelledError } from "../../../../lib/duckdb-vector-guard";
 import type { CadLayerInfo, DuckDbVectorFile } from "../../../../lib/duckdb-vector-loader";
 import { openLocalDataFileWithFallback } from "../../../../lib/tauri-io";
 import { COMMON_CRS_PRESETS, CAD_SAMPLES } from "../constants";
@@ -164,10 +166,13 @@ export function CadSource() {
     const name = source.layerName.trim() || defaultName;
     const overrideSourceCrs = normalizeCrs(crs);
 
-    let crsTransformRecord = null;
+    let crsTransformRecord: CrsTransformMetadataRecord | null = null;
     if (overrideSourceCrs) {
       const crsCheck = await confirmCrsTransformPlacement(overrideSourceCrs, {
         layerName: name,
+        // DuckDB Spatial (GDAL/PROJ) reprojects CAD layers and may handle codes
+        // not bundled in the browser proj4 evaluator.
+        allowContinueOnUnavailable: true,
       });
       if (!crsCheck.proceed) return;
       crsTransformRecord = crsCheck.record;
@@ -179,8 +184,21 @@ export function CadSource() {
       featureCollection = await loadDuckDbVectorFile(buildVectorFile(selectedFile), {
         layer: selectedLayer,
         overrideSourceCrs,
+        ...(!overrideSourceCrs
+          ? {
+              onCrsTransform: async (detectedCrs, context) => {
+                const outcome = await confirmCrsTransformPlacement(detectedCrs, {
+                  layerName: context.name || name,
+                  allowContinueOnUnavailable: true,
+                });
+                if (outcome.proceed) crsTransformRecord = outcome.record;
+                return { proceed: outcome.proceed, record: outcome.record };
+              },
+            }
+          : {}),
       });
     } catch (err) {
+      if (err instanceof VectorLoadCancelledError) return;
       if (isUnsupportedGeometryError(err)) {
         // Keep the raw cause in DevTools while showing the friendly message.
         console.warn("[GeoLibre] CAD layer geometry could not be decoded", err);

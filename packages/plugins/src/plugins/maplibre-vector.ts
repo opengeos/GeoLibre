@@ -908,6 +908,18 @@ export async function addVectorFileLayersToMap(
   try {
     await control.addData(file, { ...options, id });
   } catch (error) {
+    // Roll back any layers already added for this container before a later table
+    // failed, so a partial multi-table import never remains without its CRS record.
+    for (const partial of control
+      .getLayers()
+      .filter((layer) => layer.id === id || layer.id.startsWith(`${id}-`))) {
+      try {
+        control.removeLayer(partial.id);
+      } catch {
+        // Best-effort cleanup of partial layers.
+      }
+      useAppStore.getState().removeLayer(partial.id);
+    }
     if (isVectorLayerSelectionCancelled(error)) return [];
     throw error;
   }
@@ -915,6 +927,23 @@ export async function addVectorFileLayersToMap(
     .getLayers()
     .filter((layer) => layer.id === id || layer.id.startsWith(`${id}-`))
     .map((layer) => ({ id: layer.id, name: layer.name }));
+}
+
+/** Remove previously added vector-control layers (e.g. if a project switched mid-import). */
+export async function removeVectorFileLayersFromMap(
+  app: GeoLibreAppAPI,
+  layerIds: readonly string[],
+): Promise<void> {
+  if (layerIds.length === 0) return;
+  const control = await ensureVectorControl(app).catch(() => null);
+  for (const layerId of layerIds) {
+    try {
+      control?.removeLayer(layerId);
+    } catch {
+      // Best-effort removal from control.
+    }
+    useAppStore.getState().removeLayer(layerId);
+  }
 }
 
 /** Import a local container with the control's layer picker and rendering path. */

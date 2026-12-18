@@ -15,8 +15,10 @@ import {
   hasDisallowedAutomaticSqlAccess,
   interpolateSqlParameters,
   materializeLayerGeoJson,
+  parseCrsTransformMetadata,
   resolveToolParametersWithBindings,
   type AppParameter,
+  type CrsTransformMetadataRecord,
   type GeoLibreLayer,
   type ModelGraphNode,
   type ProcessingModel,
@@ -168,6 +170,17 @@ export interface ReactiveExecutorOptions {
   signal?: AbortSignal;
   /** Optional logger for tool diagnostics. */
   log?: (message: string) => void;
+  /**
+   * Optional CRS transformation guard invoked when a reactive `reproject`
+   * layer's `source_crs` changes away from its confirmed record.
+   */
+  confirmCrsTransform?: (
+    sourceCrs: string,
+    layerName: string,
+    signal?: AbortSignal,
+  ) => Promise<{ proceed: boolean; record: CrsTransformMetadataRecord | null }>;
+  /** Internal callback used by `executeReactivePlan` to carry updated CRS records. */
+  onCrsTransformResolved?: (layerId: string, record: CrsTransformMetadataRecord | null) => void;
 }
 
 function makeSyntheticGeoJsonLayer(
@@ -432,6 +445,42 @@ export async function executeDerivedLayer(
       }
     }
 
+    // Reconfirm CRS transformation when a reactive `reproject` layer's bound
+    // `source_crs` changes away from its previously confirmed CRS, so placement
+    // never commits an unconfirmed transform or leaves a stale metadata record.
+    if (tool.id === "reproject") {
+      const sourceCrsParam = String(parameters.source_crs ?? "").trim();
+      const existingRecord = parseCrsTransformMetadata(layer.metadata);
+      if (sourceCrsParam) {
+        const crsChanged =
+          !existingRecord ||
+          existingRecord.sourceCrs.trim().toUpperCase() !== sourceCrsParam.toUpperCase();
+        if (crsChanged) {
+          if (options.confirmCrsTransform) {
+            const check = await options.confirmCrsTransform(
+              sourceCrsParam,
+              layer.name,
+              options.signal,
+            );
+            if (options.signal?.aborted) {
+              throw new DOMException("Recompute aborted", "AbortError");
+            }
+            if (!check.proceed) {
+              throw new ReactiveExecutionError(
+                "crsTransform.warning.cancelledLog",
+                `Reprojection of "${layer.name}" was cancelled after CRS transformation warning.`,
+              );
+            }
+            options.onCrsTransformResolved?.(layer.id, check.record);
+          } else if (existingRecord) {
+            options.onCrsTransformResolved?.(layer.id, null);
+          }
+        }
+      } else if (existingRecord) {
+        options.onCrsTransformResolved?.(layer.id, null);
+      }
+    }
+
     const captured = await runAlgorithmCapture(tool, parameters, {
       layers: effectiveLayers,
       log,
@@ -612,7 +661,12 @@ export async function executeDerivedLayer(
 }
 
 export interface ReactivePlanExecutionResult {
-  updated: Array<{ layerId: string; geojson: FeatureCollection; durationMs: number }>;
+  updated: Array<{
+    layerId: string;
+    geojson: FeatureCollection;
+    durationMs: number;
+    crsTransform?: CrsTransformMetadataRecord | null;
+  }>;
   errors: Array<{ layerId: string; error: string }>;
   blocked: Array<{ layerId: string; reason: string }>;
   cancelled: boolean;
@@ -689,15 +743,35 @@ export async function executeReactivePlan(
     const startMs = performance.now();
 
     try {
+      let resolvedCrsTransform: CrsTransformMetadataRecord | null | undefined;
       const geojson = await executeDerivedLayer(layer, {
         ...options,
         layers: workingLayers,
+        onCrsTransformResolved: (resolvedLayerId, record) => {
+          if (resolvedLayerId === layerId) resolvedCrsTransform = record;
+        },
       });
       if (options.signal?.aborted) {
         return { updated, errors, blocked, cancelled: true };
       }
       const durationMs = Math.round(performance.now() - startMs);
-      workingLayers[idx] = { ...layer, geojson, datasetId: undefined, geoarrow: undefined };
+      const nextMetadata =
+        resolvedCrsTransform === undefined
+          ? layer.metadata
+          : resolvedCrsTransform === null
+            ? (() => {
+                const copy = { ...layer.metadata };
+                delete copy.crsTransform;
+                return copy;
+              })()
+            : { ...layer.metadata, crsTransform: resolvedCrsTransform };
+      workingLayers[idx] = {
+        ...layer,
+        geojson,
+        datasetId: undefined,
+        geoarrow: undefined,
+        metadata: nextMetadata,
+      };
       if (canWriteStatus()) {
         setReactiveLayerStatus(layerId, {
           status: "idle",
@@ -705,7 +779,12 @@ export async function executeReactivePlan(
           updatedAt: Date.now(),
         });
       }
-      updated.push({ layerId, geojson, durationMs });
+      updated.push({
+        layerId,
+        geojson,
+        durationMs,
+        ...(resolvedCrsTransform !== undefined ? { crsTransform: resolvedCrsTransform } : {}),
+      });
       options.onLayerComputed?.(layerId, geojson, durationMs);
     } catch (err) {
       if (options.signal?.aborted) {

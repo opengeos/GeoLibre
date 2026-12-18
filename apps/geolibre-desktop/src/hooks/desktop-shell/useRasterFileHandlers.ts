@@ -187,40 +187,55 @@ export function useRasterFileHandlers(
         let verifiedCrsRecord =
           (preConvertLayer ? parseCrsTransformMetadata(preConvertLayer.metadata) : null) ??
           peekPendingRasterCrsTransform(layerId);
+        let recheckedCrs = false;
         // For remote sources, verify the downloaded bytes still match the CRS
         // approved during pre-placement header inspection before transferring them.
         if (bytesAreRemote) {
           let bytesUrl: string | null = null;
+          let downloadedCrs: string | null = null;
           try {
             bytesUrl = URL.createObjectURL(new Blob([bytes as BlobPart], { type: "image/tiff" }));
             const downloadedInfo = await readRasterInfo(bytesUrl);
             controller.signal.throwIfAborted();
-            const downloadedCrs = extractEvaluableRasterCrs(downloadedInfo);
-            if (
-              downloadedCrs &&
-              (!verifiedCrsRecord ||
-                downloadedCrs.trim().toUpperCase() !==
-                  verifiedCrsRecord.sourceCrs.trim().toUpperCase())
-            ) {
-              const recheck = await confirmCrsTransformPlacement(downloadedCrs, {
+            downloadedCrs = extractEvaluableRasterCrs(downloadedInfo);
+          } catch (inspectError) {
+            if (controller.signal.aborted) throw inspectError;
+            // Only header inspection is best-effort; if it fails, keep the prior record.
+          } finally {
+            if (bytesUrl) URL.revokeObjectURL(bytesUrl);
+          }
+          // Run confirmation OUTSIDE the best-effort catch so evaluation/prompt
+          // failures fail closed rather than silently reusing a stale approval.
+          if (
+            downloadedCrs &&
+            (!verifiedCrsRecord ||
+              downloadedCrs.trim().toUpperCase() !==
+                verifiedCrsRecord.sourceCrs.trim().toUpperCase())
+          ) {
+            let recheck: Awaited<ReturnType<typeof confirmCrsTransformPlacement>>;
+            try {
+              recheck = await confirmCrsTransformPlacement(downloadedCrs, {
                 layerName: name,
                 signal: controller.signal,
               });
-              controller.signal.throwIfAborted();
-              if (!recheck.proceed) {
-                if (!confirmed) {
-                  consumePendingRasterCrsTransform(layerId);
-                  dismiss();
-                }
-                return;
+            } catch (confirmError) {
+              if (controller.signal.aborted) throw confirmError;
+              if (!confirmed) {
+                consumePendingRasterCrsTransform(layerId);
+                dismiss();
               }
-              verifiedCrsRecord = recheck.record;
+              throw confirmError;
             }
-          } catch (inspectError) {
-            if (controller.signal.aborted) throw inspectError;
-            // Best-effort re-inspection: keep the previously approved record.
-          } finally {
-            if (bytesUrl) URL.revokeObjectURL(bytesUrl);
+            controller.signal.throwIfAborted();
+            if (!recheck.proceed) {
+              if (!confirmed) {
+                consumePendingRasterCrsTransform(layerId);
+                dismiss();
+              }
+              return;
+            }
+            verifiedCrsRecord = recheck.record;
+            recheckedCrs = true;
           }
         }
         notice = notify.info(translateRef.current("raster.cogConverting", { name }), {
@@ -248,10 +263,11 @@ export function useRasterFileHandlers(
           consumePendingRasterCrsTransform(layerId);
           return;
         }
-        const inheritedCrsRecord =
-          verifiedCrsRecord ??
-          parseCrsTransformMetadata(sourceLayer.metadata) ??
-          peekPendingRasterCrsTransform(layerId);
+        const inheritedCrsRecord = recheckedCrs
+          ? verifiedCrsRecord
+          : (verifiedCrsRecord ??
+            parseCrsTransformMetadata(sourceLayer.metadata) ??
+            peekPendingRasterCrsTransform(layerId));
         // The cast is required: TS types Uint8Array as Uint8Array<ArrayBufferLike>,
         // which is not directly assignable to BlobPart's ArrayBufferView.
         const file = new File([cog as BlobPart], name, {

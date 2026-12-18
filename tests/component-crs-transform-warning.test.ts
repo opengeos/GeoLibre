@@ -546,30 +546,69 @@ describe("CRS transform formatting and raster guard helpers", () => {
 
   it("aborts injected onPrompt immediately on project switch and supports GeoPackage table picker", async () => {
     // 1. Injected onPrompt receives AbortSignal and settles immediately when projectGeneration advances.
+    let onPromptEntered = false;
     let promptSignalAborted = false;
     const pending = confirmCrsTransformPlacement("EPSG:27700", {
       layerName: "uk.shp",
       thresholdMeters: 1,
-      onPrompt: (_request, signal) =>
-        new Promise<boolean>(() => {
+      onPrompt: (_request, signal) => {
+        onPromptEntered = true;
+        return new Promise<boolean>(() => {
           signal.addEventListener("abort", () => {
             promptSignalAborted = true;
           });
-        }),
+        });
+      },
     });
     await waitFor(() => {
-      // Wait for async evaluation to invoke onPrompt before advancing generation.
-      assert.ok(true);
+      assert.equal(onPromptEntered, true);
     });
-    // Yield a couple macrotasks so evaluateCrsTransform enters onPrompt.
-    await new Promise((resolve) => setTimeout(resolve, 40));
     useAppStore.setState((state) => ({ projectGeneration: state.projectGeneration + 1 }));
     const outcome = await pending;
     assert.equal(outcome.proceed, false);
     assert.equal(outcome.record, null);
     assert.equal(promptSignalAborted, true);
 
-    // 2. GeoPackage table selection dialog allows picking only a WGS84 table before CRS confirmation.
+    // 2. Unavailable-transform policy applies to injected onPrompt unless allowContinueOnUnavailable is true.
+    const blockedUnavailable = await confirmCrsTransformPlacement("EPSG:999999", {
+      layerName: "unknown.shp",
+      thresholdMeters: 1,
+      onPrompt: () => true,
+    });
+    assert.equal(blockedUnavailable.proceed, false);
+    assert.equal(blockedUnavailable.record, null);
+
+    const allowedUnavailable = await confirmCrsTransformPlacement("EPSG:999999", {
+      layerName: "unknown.shp",
+      thresholdMeters: 1,
+      allowContinueOnUnavailable: true,
+      onPrompt: () => true,
+    });
+    assert.equal(allowedUnavailable.proceed, true);
+    assert.equal(allowedUnavailable.record?.decision, "continued-unavailable");
+
+    // 3. Stale request reference passed to confirm() does not accidentally approve the next queued prompt.
+    const evalA = analyzeProj4Transform({
+      sourceCrs: "EPSG:27700",
+      epsgCode: 27700,
+      proj4Definition:
+        "+proj=tmerc +ellps=airy +towgs84=446.448,-125.157,542.06,0.15,0.247,0.842,-20.489",
+      thresholdMeters: 1,
+    });
+    const reqA = { layerName: "a.shp", evaluation: evalA };
+    const reqB = { layerName: "b.shp", evaluation: evalA };
+    const abortA = new AbortController();
+    const pA = useCrsTransformWarning.getState().prompt(reqA, abortA.signal);
+    const pB = useCrsTransformWarning.getState().prompt(reqB);
+    abortA.abort();
+    assert.equal(await pA, false);
+    // Attempting to confirm reqA now must NOT resolve reqB!
+    useCrsTransformWarning.getState().confirm(reqA);
+    assert.equal(useCrsTransformWarning.getState().request, reqB);
+    useCrsTransformWarning.getState().confirm(reqB);
+    assert.equal(await pB, true);
+
+    // 4. GeoPackage table selection dialog allows picking only a WGS84 table before CRS confirmation.
     render(createElement(CrsTransformWarningDialog));
     const pickPromise = promptGeoPackageTableSelection("mixed.gpkg", [
       { tableName: "wgs84_points", crsLabel: "EPSG:4326" },
@@ -587,8 +626,9 @@ describe("CRS transform formatting and raster guard helpers", () => {
     assert.deepEqual(chosen, ["wgs84_points"]);
   });
 
-  it("localizes both legs of multi-leg legLimitations through t()", () => {
+  it("localizes both legs of multi-leg legLimitations through t() and preserves small positive thresholds", () => {
     const t = i18n.t.bind(i18n);
+    assert.equal(formatCrsTransformThreshold(0.0001, t, "en"), "0.0001 m");
     const localized = formatCrsTransformLimitation(
       {
         reasonCode: "grid-unavailable-helmert-fallback",

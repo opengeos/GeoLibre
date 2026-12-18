@@ -5,8 +5,11 @@ import type {
 } from "@geolibre/core";
 import type { TFunction } from "i18next";
 
-/** Format a metre value locale-aware without trailing noise. */
+/** Format a metre value locale-aware without rounding small positive thresholds down to zero. */
 export function formatMetersValue(value: number, locale?: string): string {
+  if (value > 0 && value < 0.001) {
+    return new Intl.NumberFormat(locale, { maximumSignificantDigits: 3 }).format(value);
+  }
   return new Intl.NumberFormat(locale, { maximumFractionDigits: 3 }).format(value);
 }
 

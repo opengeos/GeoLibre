@@ -429,7 +429,7 @@ export function readGeoPackageTableCrsListSync(
         continue;
       }
       const srsRow = db.exec(
-        `SELECT organization, organization_coordsys_id, definition
+        `SELECT organization, organization_coordsys_id
          FROM gpkg_spatial_ref_sys WHERE srs_id = :id`,
         { ":id": srsId },
       )[0]?.values[0];
@@ -439,11 +439,21 @@ export function readGeoPackageTableCrsListSync(
       }
       const organization = String(srsRow[0] ?? "").toUpperCase();
       const code = srsRow[1] == null ? null : Number(srsRow[1]);
-      if (organization === "EPSG" && code !== null && Number.isFinite(code)) {
+      if (organization === "EPSG" && code !== null && Number.isInteger(code) && code > 0) {
         results.push({ table, crs: WGS84_EPSG_CODES.has(code) ? null : `EPSG:${code}` });
         continue;
       }
-      const def = typeof srsRow[2] === "string" ? srsRow[2].trim() : "";
+      // Only fetch the WKT definition column when a valid positive EPSG code
+      // could not be used, and tolerate minimal tables lacking `definition`.
+      let def = "";
+      try {
+        const defRow = db.exec(`SELECT definition FROM gpkg_spatial_ref_sys WHERE srs_id = :id`, {
+          ":id": srsId,
+        })[0]?.values[0];
+        def = typeof defRow?.[0] === "string" ? defRow[0].trim() : "";
+      } catch {
+        def = "";
+      }
       results.push({ table, crs: def && !/^undefined$/i.test(def) ? def : null });
     }
     return results;

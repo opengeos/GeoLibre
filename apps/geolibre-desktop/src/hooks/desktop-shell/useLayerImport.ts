@@ -424,17 +424,23 @@ export function useLayerImport({
         // Prefer the filesystem paths the desktop picker reports: a Super-Overlay
         // records its source in the tile URL so a saved project can re-read the
         // pyramid, which a path-less browser File cannot support.
+        const guardedCrsTransform = async (sourceCrs: string, context: { name: string }) => {
+          if (useAppStore.getState().projectGeneration !== startProjectGen) {
+            return { proceed: false, record: null };
+          }
+          return confirmVectorCrsTransform(sourceCrs, context);
+        };
         const layers =
           paths.length === imports.length
             ? await loadDroppedVectorPaths(paths, {
                 onLargeDataset: confirmLargeVectorDataset,
-                onCrsTransform: confirmVectorCrsTransform,
+                onCrsTransform: guardedCrsTransform,
               })
             : await loadDroppedVectorFiles(
                 imports.map(({ file }) => file),
                 {
                   onLargeDataset: confirmLargeVectorDataset,
-                  onCrsTransform: confirmVectorCrsTransform,
+                  onCrsTransform: guardedCrsTransform,
                 },
               );
         if (useAppStore.getState().projectGeneration !== startProjectGen) {

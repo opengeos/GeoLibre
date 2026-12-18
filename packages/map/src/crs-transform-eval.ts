@@ -134,6 +134,17 @@ interface LegResult {
   canonicalId: string | null;
 }
 
+function isValidProj4Converter(converter: {
+  forward: (coord: [number, number]) => [number, number];
+}): boolean {
+  try {
+    const pt = converter.forward([0, 0]);
+    return Array.isArray(pt) && Number.isFinite(pt[0]) && Number.isFinite(pt[1]);
+  } catch {
+    return false;
+  }
+}
+
 async function evaluateLegToWgs84(
   sourceCrs: string,
   options: {
@@ -252,8 +263,9 @@ async function evaluateLegToWgs84(
   if (wkt !== null) {
     const shiftedWkt = withWktDatumShift(wkt);
     const { default: proj4 } = await import("proj4");
+    let converter: { forward: (coord: [number, number]) => [number, number] };
     try {
-      proj4(shiftedWkt, "EPSG:4326");
+      converter = proj4(shiftedWkt, "EPSG:4326");
     } catch {
       return {
         evaluation: analyzeProj4Transform({
@@ -281,6 +293,23 @@ async function evaluateLegToWgs84(
       thresholdMeters,
       extentInOperationArea,
     });
+    if (evaluation.status !== "unavailable" && !isValidProj4Converter(converter)) {
+      return {
+        evaluation: analyzeProj4Transform({
+          sourceCrs: canonicalSource,
+          sourceCrsLabel: explicitSourceLabel,
+          targetCrs,
+          targetCrsLabel,
+          epsgCode,
+          wkt: shiftedWkt,
+          resolutionError: "projection-unsupported",
+          thresholdMeters,
+          extentInOperationArea,
+        }),
+        proj4Input: null,
+        canonicalId: null,
+      };
+    }
     return {
       evaluation,
       proj4Input: shiftedWkt,
@@ -329,7 +358,10 @@ async function evaluateLegToWgs84(
     }
     const definition = normalizeProj4Definition(raw, epsgCode);
     try {
-      proj4("EPSG:4326", definition);
+      const converter = proj4(definition, "EPSG:4326");
+      if (!isValidProj4Converter(converter)) {
+        throw new Error("Non-finite projection transform");
+      }
     } catch {
       return {
         evaluation: analyzeProj4Transform({
@@ -385,6 +417,20 @@ async function evaluateLegToWgs84(
         };
       }
       const gridEval = evaluateNadgridsList(nadgridsRaw);
+      if (gridEval?.kind === "invalid") {
+        return {
+          evaluation: analyzeProj4Transform({
+            sourceCrs: canonicalSource,
+            targetCrs,
+            targetCrsLabel,
+            proj4Definition: definition,
+            resolutionError: "invalid-crs-definition",
+            thresholdMeters,
+          }),
+          proj4Input: null,
+          canonicalId: null,
+        };
+      }
       if (gridEval?.kind === "unavailable") {
         return {
           evaluation: analyzeProj4Transform({
@@ -401,8 +447,9 @@ async function evaluateLegToWgs84(
         };
       }
     }
+    let converter: { forward: (coord: [number, number]) => [number, number] };
     try {
-      proj4(definition, "EPSG:4326");
+      converter = proj4(definition, "EPSG:4326");
     } catch {
       return {
         evaluation: analyzeProj4Transform({
@@ -416,14 +463,29 @@ async function evaluateLegToWgs84(
         canonicalId: null,
       };
     }
+    const evaluation = analyzeProj4Transform({
+      sourceCrs: canonicalSource,
+      targetCrs,
+      targetCrsLabel,
+      proj4Definition: definition,
+      thresholdMeters,
+    });
+    if (evaluation.status !== "unavailable" && !isValidProj4Converter(converter)) {
+      return {
+        evaluation: analyzeProj4Transform({
+          sourceCrs: canonicalSource,
+          targetCrs,
+          targetCrsLabel,
+          proj4Definition: definition,
+          resolutionError: "projection-unsupported",
+          thresholdMeters,
+        }),
+        proj4Input: null,
+        canonicalId: null,
+      };
+    }
     return {
-      evaluation: analyzeProj4Transform({
-        sourceCrs: canonicalSource,
-        targetCrs,
-        targetCrsLabel,
-        proj4Definition: definition,
-        thresholdMeters,
-      }),
+      evaluation,
       proj4Input: definition,
       canonicalId: null,
     };
@@ -432,7 +494,10 @@ async function evaluateLegToWgs84(
   // Fallback for unknown authority codes or strings: test proj4 built-ins, else unavailable.
   const { default: proj4 } = await import("proj4");
   try {
-    proj4(trimmed, "EPSG:4326");
+    const converter = proj4(trimmed, "EPSG:4326");
+    if (!isValidProj4Converter(converter)) {
+      throw new Error("Non-finite projection transform");
+    }
     return {
       evaluation: analyzeProj4Transform({
         sourceCrs: canonicalSource,
@@ -487,8 +552,9 @@ function combineLegs(
   // Check endpoint availability BEFORE comparing canonicalId values so an
   // unknown code pair like EPSG:999999 -> EPSG:999999 reports unavailable.
   if (s.status === "unavailable") {
+    const { targetCrsLabel: _intermediateTargetLabel, ...sourceRest } = s;
     return {
-      ...s,
+      ...sourceRest,
       targetCrs,
       ...(targetCrsLabel ? { targetCrsLabel } : {}),
       requiresConfirmation: true,
@@ -609,7 +675,7 @@ function combineLegs(
     ...(missingGrid ? { missingGrid } : {}),
     isBallpark,
     limitation: limitations.length > 0 ? limitations.join(" ") : primaryApprox.limitation,
-    ...(legLimitations.length > 1 ? { legLimitations } : {}),
+    ...(legLimitations.length > 0 ? { legLimitations } : {}),
     requiresConfirmation: shouldWarnForCrsTransform("approximate", accuracyMeters, thresholdMeters),
     thresholdMeters,
   };
@@ -677,7 +743,10 @@ export async function evaluateCrsTransform(
   ) {
     const { default: proj4 } = await import("proj4");
     try {
-      proj4(sourceLeg.proj4Input, targetLeg.proj4Input);
+      const converter = proj4(sourceLeg.proj4Input, targetLeg.proj4Input);
+      if (!isValidProj4Converter(converter)) {
+        throw new Error("Non-finite projection transform");
+      }
     } catch {
       return {
         ...combined,

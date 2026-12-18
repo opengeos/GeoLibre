@@ -7,7 +7,7 @@ import {
   DialogTitle,
 } from "@geolibre/ui";
 import { OctagonAlert, TriangleAlert } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useCrsTransformWarning } from "../../hooks/useCrsTransformWarning";
 import {
@@ -35,11 +35,42 @@ export function CrsTransformWarningDialog() {
   const confirmGeoPackageTables = useCrsTransformWarning((state) => state.confirmGeoPackageTables);
   const cancelGeoPackageTables = useCrsTransformWarning((state) => state.cancelGeoPackageTables);
   const [selectedTables, setSelectedTables] = useState<string[]>([]);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const wasOpenRef = useRef(false);
+  const warningContentRef = useRef<HTMLDivElement | null>(null);
+  const tableSelectContentRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setMounted(true);
     return () => setMounted(false);
   }, [setMounted]);
+
+  const isAnyOpen = request !== null || tableSelectRequest !== null;
+  useEffect(() => {
+    if (isAnyOpen && !wasOpenRef.current) {
+      previousFocusRef.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    } else if (!isAnyOpen && wasOpenRef.current) {
+      const target = previousFocusRef.current;
+      previousFocusRef.current = null;
+      if (target && target.isConnected) {
+        queueMicrotask(() => {
+          if (target.isConnected) target.focus();
+        });
+      }
+    } else if (isAnyOpen) {
+      const activeContainer =
+        request !== null ? warningContentRef.current : tableSelectContentRef.current;
+      if (activeContainer) {
+        queueMicrotask(() => {
+          if (activeContainer.isConnected && !activeContainer.contains(document.activeElement)) {
+            activeContainer.focus();
+          }
+        });
+      }
+    }
+    wasOpenRef.current = isAnyOpen;
+  }, [isAnyOpen, request, tableSelectRequest]);
 
   useEffect(() => {
     if (tableSelectRequest) {
@@ -69,7 +100,7 @@ export function CrsTransformWarningDialog() {
           if (!open) cancel();
         }}
       >
-        <DialogContent className="max-w-lg">
+        <DialogContent ref={warningContentRef} tabIndex={-1} className="max-w-lg">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 text-start">
               {isUnavailable ? (
@@ -169,11 +200,11 @@ export function CrsTransformWarningDialog() {
                 >
                   {t("common.cancel")}
                 </Button>
-                {canContinue ? (
+                {canContinue && request ? (
                   <Button
                     type="button"
                     variant={isUnavailable ? "destructive" : "default"}
-                    onClick={() => confirm()}
+                    onClick={() => confirm(request)}
                   >
                     {isUnavailable
                       ? t("crsTransform.warning.continueAnyway")
@@ -192,7 +223,7 @@ export function CrsTransformWarningDialog() {
           if (!open) cancelGeoPackageTables();
         }}
       >
-        <DialogContent className="max-w-md">
+        <DialogContent ref={tableSelectContentRef} tabIndex={-1} className="max-w-md">
           <DialogHeader>
             <DialogTitle className="text-start">{t("crsTransform.gpkgSelect.title")}</DialogTitle>
             <DialogDescription className="text-start">
@@ -259,7 +290,7 @@ export function CrsTransformWarningDialog() {
                 <Button
                   type="button"
                   disabled={selectedTables.length === 0}
-                  onClick={() => confirmGeoPackageTables(selectedTables)}
+                  onClick={() => confirmGeoPackageTables(selectedTables, tableSelectRequest)}
                 >
                   {t("crsTransform.gpkgSelect.importSelected", {
                     count: selectedTables.length,

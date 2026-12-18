@@ -7,7 +7,10 @@ import {
 } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
 import type { GeoLibreAppAPI } from "@geolibre/plugins";
-import { addVectorFileLayersToMap } from "@geolibre/plugins/maplibre-vector";
+import {
+  addVectorFileLayersToMap,
+  removeVectorFileLayersFromMap,
+} from "@geolibre/plugins/maplibre-vector";
 import { listFileHandlers } from "@geolibre/plugins/runtime";
 import { prepareRasterControl } from "@geolibre/plugins/maplibre-raster";
 import type { TFunction } from "i18next";
@@ -96,8 +99,11 @@ async function addGeoPackageWithCrsGuard(
   appAPI: GeoLibreAppAPI,
   file: File,
   sourcePath: string | undefined,
+  startProjectGen: number,
 ): Promise<{ added: number; cancelled: boolean }> {
-  const startProjectGen = useAppStore.getState().projectGeneration;
+  if (useAppStore.getState().projectGeneration !== startProjectGen) {
+    return { added: 0, cancelled: true };
+  }
   // Only pre-inspection is best-effort; CRS evaluation/prompt errors propagate
   // rather than silently bypassing confirmation.
   let tableEntries: GeoPackageTableCrs[] = [];
@@ -175,6 +181,10 @@ async function addGeoPackageWithCrsGuard(
     ...(selectedTables ? { sourceLayers: selectedTables } : {}),
   });
   if (useAppStore.getState().projectGeneration !== startProjectGen) {
+    await removeVectorFileLayersFromMap(
+      appAPI,
+      addedLayers.map((added) => added.id),
+    );
     return { added: 0, cancelled: true };
   }
   if (addedLayers.length > 0 && recordByCrs.size > 0) {
@@ -456,7 +466,9 @@ export function useFileDrop({
             const restPaths = otherPaths.filter((path) => !isPhotoDropFileName(path));
 
             if (restPaths.length > 0) {
-              const rasterResult = await addDroppedRasters(await loadDroppedRasterPaths(restPaths));
+              const droppedRasters = await loadDroppedRasterPaths(restPaths);
+              if (useAppStore.getState().projectGeneration !== dropProjectGen) return;
+              const rasterResult = await addDroppedRasters(droppedRasters);
               if (useAppStore.getState().projectGeneration !== dropProjectGen) return;
               let gpkgCancelled = false;
               const containers = await importGeoPackageDrops(restPaths, {
@@ -466,6 +478,7 @@ export function useFileDrop({
                     createAppAPI(mapControllerRef),
                     file,
                     sourcePath,
+                    dropProjectGen,
                   );
                   if (result.cancelled) gpkgCancelled = true;
                   return result.added;
@@ -479,11 +492,19 @@ export function useFileDrop({
               let vectorCancelled = false;
               const importedLayers = await loadDroppedVectorPaths(containers.remaining, {
                 onLargeDataset: (dataset) => {
+                  if (useAppStore.getState().projectGeneration !== dropProjectGen) {
+                    vectorCancelled = true;
+                    return false;
+                  }
                   const accepted = confirmLargeVectorDataset(dataset);
                   if (!accepted) vectorCancelled = true;
                   return accepted;
                 },
                 onCrsTransform: async (sourceCrs, context) => {
+                  if (useAppStore.getState().projectGeneration !== dropProjectGen) {
+                    vectorCancelled = true;
+                    return { proceed: false, record: null };
+                  }
                   const result = await confirmVectorCrsTransform(sourceCrs, context);
                   if (!result.proceed) vectorCancelled = true;
                   return result;
@@ -725,6 +746,7 @@ export function useFileDrop({
         const restFiles = otherFiles.filter((file) => !isPhotoDropFileName(file.name));
 
         if (restFiles.length > 0) {
+          if (useAppStore.getState().projectGeneration !== dropProjectGen) return;
           const rasterResult = await addDroppedRasters(loadDroppedRasterFiles(restFiles));
           if (useAppStore.getState().projectGeneration !== dropProjectGen) return;
           // Use the Add Data control so containers share its layer picker,
@@ -737,6 +759,7 @@ export function useFileDrop({
                 createAppAPI(mapControllerRef),
                 file,
                 sourcePath,
+                dropProjectGen,
               );
               if (result.cancelled) gpkgCancelled = true;
               return result.added;
@@ -748,11 +771,19 @@ export function useFileDrop({
           let vectorCancelled = false;
           const importedLayers = await loadDroppedVectorFiles(containers.remaining, {
             onLargeDataset: (dataset) => {
+              if (useAppStore.getState().projectGeneration !== dropProjectGen) {
+                vectorCancelled = true;
+                return false;
+              }
               const accepted = confirmLargeVectorDataset(dataset);
               if (!accepted) vectorCancelled = true;
               return accepted;
             },
             onCrsTransform: async (sourceCrs, context) => {
+              if (useAppStore.getState().projectGeneration !== dropProjectGen) {
+                vectorCancelled = true;
+                return { proceed: false, record: null };
+              }
               const result = await confirmVectorCrsTransform(sourceCrs, context);
               if (!result.proceed) vectorCancelled = true;
               return result;
