@@ -1,0 +1,389 @@
+import assert from "node:assert/strict";
+import { afterEach, describe, it } from "node:test";
+import type { FeatureCollection, MultiLineString } from "geojson";
+import {
+  formatTrackName,
+  GPS_TRACK_FLAG,
+  trackSegmentCount,
+  type GpsFix,
+} from "../apps/geolibre-desktop/src/lib/gps-tracking";
+import {
+  clearGpsTrackCheckpoint,
+  createThrottledCheckpointSaver,
+  GPS_CHECKPOINT_MAX_AGE_MS,
+  GPS_TRACK_CHECKPOINT_KEY,
+  loadGpsTrackCheckpoint,
+  loadGpsTrackCheckpointRecord,
+  saveGpsTrackCheckpoint,
+  type GpsTrackCheckpoint,
+  type StorageLike,
+} from "../apps/geolibre-desktop/src/lib/gps-wake-lock";
+import {
+  announceLiveGpsRecording,
+  clearPendingGpsTrackRecovery,
+  exportGpsTrackFile,
+  hasOtherLiveGpsRecordingTab,
+  onGpsTrackRecoveryRequest,
+  requestGpsTrackRecovery,
+  saveGpsTrackLayer,
+  summarizeGpsCheckpoint,
+  takePendingGpsTrackRecovery,
+} from "../apps/geolibre-desktop/src/lib/gps-track-recovery";
+
+function makeMemoryStorage(options?: { failSetItem?: boolean }): StorageLike {
+  const store = new Map<string, string>();
+  return {
+    getItem: (key) => store.get(key) ?? null,
+    setItem: (key, value) => {
+      if (options?.failSetItem) {
+        const err = new Error("QuotaExceededError");
+        err.name = "QuotaExceededError";
+        throw err;
+      }
+      store.set(key, value);
+    },
+    removeItem: (key) => {
+      store.delete(key);
+    },
+  };
+}
+
+function makeFix(index: number, overrides: Partial<GpsFix> = {}): GpsFix {
+  return {
+    lng: -83.92 + index * 0.001,
+    lat: 35.96 + index * 0.0005,
+    accuracy: 3.4,
+    satellites: 12,
+    altitude: 270.5 + index,
+    heading: 145,
+    speed: 1.8,
+    timestamp: 1_750_000_000_000 + index * 10_000,
+    ...overrides,
+  };
+}
+
+afterEach(() => {
+  clearPendingGpsTrackRecovery();
+});
+
+describe("gps-tracking naming and segment helpers", () => {
+  it("counts only non-empty segments", () => {
+    assert.equal(trackSegmentCount([[]]), 0);
+    assert.equal(trackSegmentCount([[makeFix(0)], [], [makeFix(1), makeFix(2)]]), 2);
+  });
+
+  it("formats a filename-safe track name from the first fix timestamp", () => {
+    const stamp = new Date(2025, 5, 14, 9, 5, 0).getTime();
+    const name = formatTrackName([[makeFix(0, { timestamp: stamp })]], "GPS track");
+    assert.equal(name, "GPS track 2025-06-14 0905");
+  });
+
+  it("falls back to fallbackNow when no fixes are present", () => {
+    const fallback = new Date(2025, 11, 3, 18, 42, 0).getTime();
+    const name = formatTrackName([[]], "GPS track", fallback);
+    assert.equal(name, "GPS track 2025-12-03 1842");
+  });
+});
+
+describe("gps track checkpoint persistence (v2 + legacy v1)", () => {
+  it("persists and restores multi-segment fixes and full recording metadata", () => {
+    const storage = makeMemoryStorage();
+    const segments = [
+      [makeFix(0), makeFix(1)],
+      [makeFix(2, { altitude: null, heading: null, speed: null, satellites: null }), makeFix(3)],
+    ];
+    const now = 1_750_001_000_000;
+    const saved = saveGpsTrackCheckpoint(
+      segments,
+      storage,
+      {
+        recordingState: "paused",
+        startedAt: 1_750_000_000_000,
+        source: "nmea",
+        receiverLabel: "Trimble R2",
+        settings: { minDistanceM: 5, minTimeS: 2, maxAccuracyM: 15 },
+      },
+      now,
+    );
+    assert.equal(saved, true);
+
+    const record = loadGpsTrackCheckpointRecord(storage, now + 60_000);
+    assert.ok(record);
+    assert.equal(record.version, 2);
+    assert.equal(record.savedAt, now);
+    assert.equal(record.recordingState, "paused");
+    assert.equal(record.startedAt, 1_750_000_000_000);
+    assert.equal(record.source, "nmea");
+    assert.equal(record.receiverLabel, "Trimble R2");
+    assert.deepEqual(record.settings, { minDistanceM: 5, minTimeS: 2, maxAccuracyM: 15 });
+    assert.deepEqual(record.segments, segments);
+    assert.deepEqual(loadGpsTrackCheckpoint(storage, now + 60_000), segments);
+  });
+
+  it("loads legacy v1 checkpoints cleanly with default metadata", () => {
+    const storage = makeMemoryStorage();
+    const seg = [makeFix(0), makeFix(1)];
+    const savedAt = 1_750_000_500_000;
+    storage.setItem(
+      GPS_TRACK_CHECKPOINT_KEY,
+      JSON.stringify({ version: 1, savedAt, segments: [seg] }),
+    );
+    const record = loadGpsTrackCheckpointRecord(storage, savedAt + 5_000);
+    assert.ok(record);
+    assert.equal(record.version, 1);
+    assert.equal(record.recordingState, "paused");
+    assert.equal(record.source, "device");
+    assert.equal(record.receiverLabel, null);
+    assert.equal(record.startedAt, seg[0].timestamp);
+    assert.deepEqual(record.segments, [seg]);
+  });
+
+  it("prunes stale checkpoints past GPS_CHECKPOINT_MAX_AGE_MS", () => {
+    const storage = makeMemoryStorage();
+    const savedAt = 1_750_000_000_000;
+    saveGpsTrackCheckpoint([[makeFix(0), makeFix(1)]], storage, undefined, savedAt);
+    const expired = loadGpsTrackCheckpointRecord(storage, savedAt + GPS_CHECKPOINT_MAX_AGE_MS + 1);
+    assert.equal(expired, null);
+    assert.equal(storage.getItem(GPS_TRACK_CHECKPOINT_KEY), null);
+  });
+
+  it("clears storage when saving empty segments and handles quota errors cleanly", () => {
+    const storage = makeMemoryStorage();
+    saveGpsTrackCheckpoint([[makeFix(0)]], storage);
+    assert.ok(storage.getItem(GPS_TRACK_CHECKPOINT_KEY));
+    assert.equal(saveGpsTrackCheckpoint([[], []], storage), true);
+    assert.equal(storage.getItem(GPS_TRACK_CHECKPOINT_KEY), null);
+
+    const quotaStorage = makeMemoryStorage({ failSetItem: true });
+    assert.equal(saveGpsTrackCheckpoint([[makeFix(0)]], quotaStorage), false);
+    assert.equal(saveGpsTrackCheckpoint([[makeFix(0)]], null), false);
+  });
+
+  it("rejects negative accuracy fixes and normalizes invalid optional fields", () => {
+    const storage = makeMemoryStorage();
+    const savedAt = 1_750_000_000_000;
+    storage.setItem(
+      GPS_TRACK_CHECKPOINT_KEY,
+      JSON.stringify({
+        version: 2,
+        savedAt,
+        recordingState: "recording",
+        segments: [
+          [
+            { ...makeFix(0), accuracy: -5 },
+            { ...makeFix(1), satellites: -3, heading: "bad", speed: null },
+          ],
+        ],
+      }),
+    );
+    const record = loadGpsTrackCheckpointRecord(storage, savedAt + 1_000);
+    assert.ok(record);
+    assert.equal(record.segments.length, 1);
+    assert.equal(record.segments[0].length, 1);
+    assert.equal(record.segments[0][0].satellites, null);
+    assert.equal(record.segments[0][0].heading, null);
+    assert.equal(record.recordingState, "recording");
+  });
+
+  it("forwards metadata through throttled leading, trailing, and flush saves", async () => {
+    const storage = makeMemoryStorage();
+    let clock = 1_000;
+    const results: boolean[] = [];
+    const saver = createThrottledCheckpointSaver({
+      intervalMs: 25,
+      storage,
+      now: () => clock,
+      onSaveResult: (ok) => results.push(ok),
+    });
+
+    const first = saver.schedule([[makeFix(0)]], { recordingState: "recording", source: "device" });
+    assert.equal(first, true);
+    assert.equal(loadGpsTrackCheckpointRecord(storage)?.recordingState, "recording");
+
+    // Throttled write queues a trailing save with updated metadata.
+    clock = 1_005;
+    const second = saver.schedule([[makeFix(0), makeFix(1)]], {
+      recordingState: "paused",
+      source: "nmea",
+      receiverLabel: "Bad Elf",
+    });
+    assert.equal(second, null);
+
+    await new Promise((resolve) => setTimeout(resolve, 45));
+    const afterTrailing = loadGpsTrackCheckpointRecord(storage);
+    assert.ok(afterTrailing);
+    assert.equal(afterTrailing.segments[0].length, 2);
+    assert.equal(afterTrailing.recordingState, "paused");
+    assert.equal(afterTrailing.source, "nmea");
+    assert.equal(afterTrailing.receiverLabel, "Bad Elf");
+    assert.deepEqual(results, [true, true]);
+
+    // reset() cancels a pending trailing write.
+    clock = 1_010;
+    assert.equal(saver.schedule([[makeFix(0), makeFix(1), makeFix(2)]]), null);
+    saver.reset();
+    clearGpsTrackCheckpoint(storage);
+    await new Promise((resolve) => setTimeout(resolve, 45));
+    assert.equal(loadGpsTrackCheckpointRecord(storage), null);
+  });
+});
+
+describe("gps-track-recovery utilities", () => {
+  it("summarizes multi-segment and single-point checkpoints accurately", () => {
+    const multi: GpsTrackCheckpoint = {
+      version: 2,
+      savedAt: 1_750_000_050_000,
+      startedAt: 1_750_000_000_000,
+      recordingState: "recording",
+      source: "nmea",
+      receiverLabel: "Emlid Reach",
+      segments: [
+        [makeFix(0), makeFix(1)],
+        [makeFix(2), makeFix(3)],
+      ],
+    };
+    const multiSummary = summarizeGpsCheckpoint(multi);
+    assert.equal(multiSummary.pointCount, 4);
+    assert.equal(multiSummary.segmentCount, 2);
+    assert.equal(multiSummary.drawableSegmentCount, 2);
+    assert.equal(multiSummary.canSaveOrExport, true);
+    assert.equal(multiSummary.durationS, 30);
+    assert.ok(multiSummary.distanceM > 100);
+    assert.equal(multiSummary.receiverLabel, "Emlid Reach");
+
+    const single: GpsTrackCheckpoint = {
+      ...multi,
+      segments: [[makeFix(0)]],
+    };
+    const singleSummary = summarizeGpsCheckpoint(single);
+    assert.equal(singleSummary.pointCount, 1);
+    assert.equal(singleSummary.segmentCount, 1);
+    assert.equal(singleSummary.drawableSegmentCount, 0);
+    assert.equal(singleSummary.canSaveOrExport, false);
+  });
+
+  it("saves a track layer with GPS_TRACK_FLAG and refuses tracks without a drawable segment", () => {
+    const layers: Array<{
+      id: string;
+      name: string;
+      geojson: FeatureCollection;
+      metadata?: Record<string, unknown>;
+    }> = [];
+    const store = {
+      addGeoJsonLayer(name: string, geojson: FeatureCollection) {
+        const id = `layer-${layers.length + 1}`;
+        layers.push({ id, name, geojson });
+        return id;
+      },
+      updateLayer(id: string, patch: { metadata: Record<string, unknown> }) {
+        const target = layers.find((l) => l.id === id);
+        if (target) target.metadata = patch.metadata;
+      },
+    };
+
+    assert.equal(saveGpsTrackLayer([[makeFix(0)]], "Too short", store), null);
+    assert.equal(layers.length, 0);
+
+    const id = saveGpsTrackLayer(
+      [
+        [makeFix(0), makeFix(1)],
+        [makeFix(2), makeFix(3)],
+      ],
+      "Field survey",
+      store,
+    );
+    assert.equal(id, "layer-1");
+    assert.equal(layers[0].metadata?.[GPS_TRACK_FLAG], true);
+    const geom = layers[0].geojson.features[0].geometry as MultiLineString;
+    assert.equal(geom.type, "MultiLineString");
+    assert.equal(geom.coordinates.length, 2);
+  });
+
+  it("exports GPX and GeoJSON and reports cancelled and failed outcomes", async () => {
+    const segments = [
+      [makeFix(0), makeFix(1)],
+      [makeFix(2), makeFix(3)],
+    ];
+    let writtenContent = "";
+    let writtenName = "";
+    const gpxResult = await exportGpsTrackFile(
+      segments,
+      "GPS track 2025-06-14",
+      "gpx",
+      async (content, opts) => {
+        writtenContent = content;
+        writtenName = opts.defaultName;
+        return "/tmp/track.gpx";
+      },
+    );
+    assert.equal(gpxResult, "exported");
+    assert.equal(writtenName, "GPS track 2025-06-14.gpx");
+    assert.ok(writtenContent.includes('<gpx version="1.1"'));
+    assert.equal(writtenContent.split("<trkseg>").length, 3);
+
+    const geojsonResult = await exportGpsTrackFile(
+      segments,
+      "GPS track 2025-06-14",
+      "geojson",
+      async (content, opts) => {
+        writtenContent = content;
+        writtenName = opts.defaultName;
+        return "/tmp/track.geojson";
+      },
+    );
+    assert.equal(geojsonResult, "exported");
+    assert.equal(writtenName, "GPS track 2025-06-14.geojson");
+    const parsed = JSON.parse(writtenContent) as FeatureCollection;
+    assert.equal(parsed.features[0].geometry.type, "MultiLineString");
+
+    const cancelled = await exportGpsTrackFile(segments, "Track", "gpx", async () => null);
+    assert.equal(cancelled, "cancelled");
+
+    const failed = await exportGpsTrackFile(segments, "Track", "gpx", async () => {
+      throw new Error("disk full");
+    });
+    assert.equal(failed, "failed");
+  });
+
+  it("delivers one-shot recovery handoffs and isolates listener errors", () => {
+    const checkpoint: GpsTrackCheckpoint = {
+      version: 2,
+      savedAt: 1_750_000_050_000,
+      startedAt: 1_750_000_000_000,
+      recordingState: "recording",
+      source: "device",
+      receiverLabel: null,
+      segments: [[makeFix(0), makeFix(1)]],
+    };
+    let notified = 0;
+    const unsubBad = onGpsTrackRecoveryRequest(() => {
+      throw new Error("listener boom");
+    });
+    const unsubGood = onGpsTrackRecoveryRequest(() => {
+      notified += 1;
+    });
+
+    requestGpsTrackRecovery(checkpoint, "resume");
+    assert.equal(notified, 1);
+
+    const taken = takePendingGpsTrackRecovery();
+    assert.ok(taken);
+    assert.equal(taken.action, "resume");
+    assert.deepEqual(taken.checkpoint.segments, checkpoint.segments);
+    assert.equal(takePendingGpsTrackRecovery(), null);
+
+    unsubBad();
+    unsubGood();
+  });
+
+  it("detects another live recording tab over BroadcastChannel while ignoring itself", async () => {
+    const stopSelf = announceLiveGpsRecording("tab-a");
+    try {
+      assert.equal(await hasOtherLiveGpsRecordingTab(30, "tab-a"), false);
+      assert.equal(await hasOtherLiveGpsRecordingTab(80, "tab-b"), true);
+    } finally {
+      stopSelf();
+    }
+    assert.equal(await hasOtherLiveGpsRecordingTab(30, "tab-b"), false);
+  });
+});

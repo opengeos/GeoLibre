@@ -9,7 +9,12 @@
  * serialization on every GPS fix.
  */
 
-import type { GpsFix, GpsTrackSegments } from "./gps-tracking";
+import {
+  normalizeGpsSettings,
+  type GpsFix,
+  type GpsTrackingSettings,
+  type GpsTrackSegments,
+} from "./gps-tracking";
 import {
   createWakeLockController,
   type WakeLockNavigatorLike,
@@ -20,7 +25,33 @@ export type { WakeLockNavigatorLike, WakeLockSentinelLike };
 
 export const GPS_TRACK_CHECKPOINT_KEY = "geolibre.gpsTracking.activeCheckpoint";
 export const GPS_CHECKPOINT_THROTTLE_MS = 5_000;
+/** Periodic background refresh while a track is actively recording or paused. */
+export const GPS_CHECKPOINT_PERIODIC_MS = 30_000;
 const MAX_CHECKPOINT_FIXES = 25_000;
+
+export type GpsCheckpointRecordingState = "recording" | "paused";
+export type GpsCheckpointPositionSource = "device" | "nmea";
+
+/** Optional recording metadata persisted alongside track segments. */
+export interface GpsTrackCheckpointMeta {
+  recordingState?: GpsCheckpointRecordingState;
+  startedAt?: number;
+  source?: GpsCheckpointPositionSource;
+  receiverLabel?: string | null;
+  settings?: GpsTrackingSettings;
+}
+
+/** Full persisted checkpoint payload returned when recovering an unfinished recording. */
+export interface GpsTrackCheckpoint {
+  version: 1 | 2;
+  savedAt: number;
+  segments: GpsTrackSegments;
+  recordingState: GpsCheckpointRecordingState;
+  startedAt: number;
+  source: GpsCheckpointPositionSource;
+  receiverLabel: string | null;
+  settings?: GpsTrackingSettings;
+}
 
 export interface WakeLockDocumentLike {
   visibilityState?: string;
@@ -119,19 +150,41 @@ function isValidFix(value: unknown): value is GpsFix {
     Number.isFinite(candidate.lat) &&
     typeof candidate.accuracy === "number" &&
     Number.isFinite(candidate.accuracy) &&
+    candidate.accuracy >= 0 &&
     typeof candidate.timestamp === "number" &&
     Number.isFinite(candidate.timestamp)
   );
 }
 
+function finiteOrNull(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function normalizeRecordingState(value: unknown): GpsCheckpointRecordingState {
+  return value === "recording" ? "recording" : "paused";
+}
+
+function normalizePositionSource(value: unknown): GpsCheckpointPositionSource {
+  return value === "nmea" ? "nmea" : "device";
+}
+
+function normalizeReceiverLabel(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
 /**
- * Persist an in-progress track recording so a mobile WebView suspension or
- * reload can recover logged fixes. Truncates oldest fixes if above the safety
- * cap so storage quota is never exceeded.
+ * Persist an in-progress or paused track recording so a crash, accidental
+ * close, reload, or mobile WebView suspension can recover logged fixes and
+ * recording metadata. Truncates oldest fixes if above the safety cap so
+ * storage quota is bounded.
  */
 export function saveGpsTrackCheckpoint(
   segments: GpsTrackSegments,
   storage: StorageLike | null = defaultStorage(),
+  meta?: GpsTrackCheckpointMeta,
+  now: number = Date.now(),
 ): boolean {
   if (!storage) return false;
   const nonEmpty = segments.filter((seg) => seg.length > 0);
@@ -152,25 +205,37 @@ export function saveGpsTrackCheckpoint(
       remaining = 0;
     }
   }
+  const firstTimestamp = bounded[0]?.[0]?.timestamp ?? now;
+  const startedAt =
+    typeof meta?.startedAt === "number" && Number.isFinite(meta.startedAt)
+      ? meta.startedAt
+      : firstTimestamp;
+  const payload: GpsTrackCheckpoint = {
+    version: 2,
+    savedAt: now,
+    segments: bounded,
+    recordingState: meta?.recordingState === "paused" ? "paused" : "recording",
+    startedAt,
+    source: normalizePositionSource(meta?.source),
+    receiverLabel: normalizeReceiverLabel(meta?.receiverLabel),
+    ...(meta?.settings ? { settings: normalizeGpsSettings(meta.settings) } : {}),
+  };
   try {
-    storage.setItem(
-      GPS_TRACK_CHECKPOINT_KEY,
-      JSON.stringify({ version: 1, savedAt: Date.now(), segments: bounded }),
-    );
+    storage.setItem(GPS_TRACK_CHECKPOINT_KEY, JSON.stringify(payload));
     return true;
   } catch {
     return false;
   }
 }
 
-/** Maximum age of a saved GPS checkpoint before it is treated as stale (24h). */
-export const GPS_CHECKPOINT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+/** Maximum age of a saved GPS checkpoint before it is treated as stale (7 days). */
+export const GPS_CHECKPOINT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 export interface ThrottledCheckpointSaver {
   /** Save at most once per `intervalMs`; queues a trailing write when throttled. */
-  schedule(segments: GpsTrackSegments): boolean | null;
+  schedule(segments: GpsTrackSegments, meta?: GpsTrackCheckpointMeta): boolean | null;
   /** Flush immediately regardless of throttle interval. */
-  flush(segments: GpsTrackSegments): boolean;
+  flush(segments: GpsTrackSegments, meta?: GpsTrackCheckpointMeta): boolean;
   /** Reset throttle state and cancel any pending trailing write. */
   reset(): void;
 }
@@ -179,7 +244,7 @@ export interface ThrottledCheckpointSaver {
  * Throttle GPS track checkpoint writes to bound `localStorage` serialization
  * frequency on high-frequency fixes while still scheduling a trailing write for
  * throttled fixes (so a fix recorded right after a flush is never stranded) and
- * allowing immediate flushes on pagehide / visibilitychange / stop.
+ * allowing immediate flushes on pagehide / beforeunload / visibilitychange / pause.
  */
 export function createThrottledCheckpointSaver(options?: {
   intervalMs?: number;
@@ -192,6 +257,7 @@ export function createThrottledCheckpointSaver(options?: {
   let lastSavedAt = -Infinity;
   let pendingTimer: ReturnType<typeof setTimeout> | null = null;
   let pendingSegments: GpsTrackSegments | null = null;
+  let pendingMeta: GpsTrackCheckpointMeta | undefined;
 
   const cancelPending = () => {
     if (pendingTimer !== null) {
@@ -199,13 +265,15 @@ export function createThrottledCheckpointSaver(options?: {
       pendingTimer = null;
     }
     pendingSegments = null;
+    pendingMeta = undefined;
   };
 
-  const writeNow = (segments: GpsTrackSegments): boolean => {
+  const writeNow = (segments: GpsTrackSegments, meta?: GpsTrackCheckpointMeta): boolean => {
     cancelPending();
     const ok = saveGpsTrackCheckpoint(
       segments,
       options?.storage !== undefined ? options.storage : defaultStorage(),
+      meta,
     );
     lastSavedAt = now();
     options?.onSaveResult?.(ok);
@@ -213,25 +281,28 @@ export function createThrottledCheckpointSaver(options?: {
   };
 
   return {
-    schedule(segments: GpsTrackSegments): boolean | null {
+    schedule(segments: GpsTrackSegments, meta?: GpsTrackCheckpointMeta): boolean | null {
       const elapsed = now() - lastSavedAt;
       if (elapsed < intervalMs) {
         pendingSegments = segments;
+        pendingMeta = meta;
         if (pendingTimer === null) {
           const delay = Math.max(0, intervalMs - elapsed);
           pendingTimer = setTimeout(() => {
-            const latest = pendingSegments;
+            const latestSegments = pendingSegments;
+            const latestMeta = pendingMeta;
             pendingTimer = null;
             pendingSegments = null;
-            if (latest) writeNow(latest);
+            pendingMeta = undefined;
+            if (latestSegments) writeNow(latestSegments, latestMeta);
           }, delay);
         }
         return null;
       }
-      return writeNow(segments);
+      return writeNow(segments, meta);
     },
-    flush(segments: GpsTrackSegments): boolean {
-      return writeNow(segments);
+    flush(segments: GpsTrackSegments, meta?: GpsTrackCheckpointMeta): boolean {
+      return writeNow(segments, meta);
     },
     reset(): void {
       cancelPending();
@@ -240,11 +311,14 @@ export function createThrottledCheckpointSaver(options?: {
   };
 }
 
-/** Restore a previously checkpointed track recording, or null if absent/invalid/stale. */
-export function loadGpsTrackCheckpoint(
+/**
+ * Restore a previously checkpointed track recording with its metadata, or null
+ * if absent, invalid, or stale. Supports both legacy v1 and v2 payloads.
+ */
+export function loadGpsTrackCheckpointRecord(
   storage: StorageLike | null = defaultStorage(),
   now: number = Date.now(),
-): GpsTrackSegments | null {
+): GpsTrackCheckpoint | null {
   if (!storage) return null;
   try {
     const raw = storage.getItem(GPS_TRACK_CHECKPOINT_KEY);
@@ -253,8 +327,17 @@ export function loadGpsTrackCheckpoint(
       version?: unknown;
       savedAt?: unknown;
       segments?: unknown;
+      recordingState?: unknown;
+      startedAt?: unknown;
+      source?: unknown;
+      receiverLabel?: unknown;
+      settings?: unknown;
     };
-    if (parsed?.version !== 1 || !Array.isArray(parsed.segments)) return null;
+    if ((parsed?.version !== 1 && parsed?.version !== 2) || !Array.isArray(parsed.segments)) {
+      return null;
+    }
+    const savedAt =
+      typeof parsed.savedAt === "number" && Number.isFinite(parsed.savedAt) ? parsed.savedAt : now;
     if (
       typeof parsed.savedAt === "number" &&
       Number.isFinite(parsed.savedAt) &&
@@ -266,22 +349,51 @@ export function loadGpsTrackCheckpoint(
     const segments: GpsTrackSegments = [];
     for (const seg of parsed.segments) {
       if (!Array.isArray(seg)) continue;
-      const valid = seg.filter(isValidFix).map((fix) => ({
-        lng: fix.lng,
-        lat: fix.lat,
-        accuracy: fix.accuracy,
-        satellites: typeof fix.satellites === "number" ? fix.satellites : null,
-        altitude: typeof fix.altitude === "number" ? fix.altitude : null,
-        heading: typeof fix.heading === "number" ? fix.heading : null,
-        speed: typeof fix.speed === "number" ? fix.speed : null,
-        timestamp: fix.timestamp,
-      }));
+      const valid = seg.filter(isValidFix).map((fix) => {
+        const sat = finiteOrNull(fix.satellites);
+        return {
+          lng: fix.lng,
+          lat: fix.lat,
+          accuracy: fix.accuracy,
+          satellites: sat !== null && sat >= 0 ? Math.floor(sat) : null,
+          altitude: finiteOrNull(fix.altitude),
+          heading: finiteOrNull(fix.heading),
+          speed: finiteOrNull(fix.speed),
+          timestamp: fix.timestamp,
+        };
+      });
       if (valid.length > 0) segments.push(valid);
     }
-    return segments.length > 0 ? segments : null;
+    if (segments.length === 0) return null;
+    const firstTimestamp = segments[0][0].timestamp;
+    const startedAt =
+      typeof parsed.startedAt === "number" && Number.isFinite(parsed.startedAt)
+        ? parsed.startedAt
+        : firstTimestamp;
+    return {
+      version: parsed.version,
+      savedAt,
+      segments,
+      recordingState:
+        parsed.version === 2 ? normalizeRecordingState(parsed.recordingState) : "paused",
+      startedAt,
+      source: normalizePositionSource(parsed.source),
+      receiverLabel: normalizeReceiverLabel(parsed.receiverLabel),
+      ...(parsed.settings && typeof parsed.settings === "object"
+        ? { settings: normalizeGpsSettings(parsed.settings) }
+        : {}),
+    };
   } catch {
     return null;
   }
+}
+
+/** Restore a previously checkpointed track's segments, or null if absent/invalid/stale. */
+export function loadGpsTrackCheckpoint(
+  storage: StorageLike | null = defaultStorage(),
+  now: number = Date.now(),
+): GpsTrackSegments | null {
+  return loadGpsTrackCheckpointRecord(storage, now)?.segments ?? null;
 }
 
 /** Remove any stored active GPS track checkpoint. */

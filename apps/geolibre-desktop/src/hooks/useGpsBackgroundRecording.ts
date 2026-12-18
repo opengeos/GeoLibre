@@ -5,20 +5,26 @@ import {
   clearGpsTrackCheckpoint,
   createGpsWakeLockController,
   createThrottledCheckpointSaver,
+  GPS_CHECKPOINT_PERIODIC_MS,
+  type GpsTrackCheckpointMeta,
   type GpsWakeLockController,
   type ThrottledCheckpointSaver,
 } from "../lib/gps-wake-lock";
+import { announceLiveGpsRecording } from "../lib/gps-track-recovery";
 import { notify } from "../lib/notify";
 
 /**
  * Keep the device screen awake while actively recording a GPS track, throttle
- * per-fix track checkpoint writes, and flush immediately on `visibilitychange`,
- * `pagehide`, or recording stop so mobile OS suspension does not lose fixes.
+ * per-fix track checkpoint writes, periodically refresh active and paused
+ * checkpoints, and flush immediately on `visibilitychange`, `pagehide`,
+ * `beforeunload`, pause, resume, or unmount so crashes, reloads, or mobile OS
+ * suspension do not lose fixes.
  */
 export function useGpsBackgroundRecording(
   recording: "off" | "recording" | "paused",
   fixesRef: MutableRefObject<GpsTrackSegments>,
   onRestoredCount: (count: number) => void,
+  getMeta?: () => GpsTrackCheckpointMeta,
 ): {
   scheduleCheckpoint: (segments: GpsTrackSegments) => void;
   flushCheckpoint: (segments: GpsTrackSegments) => void;
@@ -31,12 +37,18 @@ export function useGpsBackgroundRecording(
   const restoredOnceRef = useRef(false);
   const checkpointClearedRef = useRef(false);
   const mountedRef = useRef(true);
+  const getMetaRef = useRef(getMeta);
+  getMetaRef.current = getMeta;
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
     };
+  }, []);
+
+  const readMeta = useCallback((): GpsTrackCheckpointMeta | undefined => {
+    return getMetaRef.current?.();
   }, []);
 
   const getSaver = useCallback((): ThrottledCheckpointSaver => {
@@ -70,49 +82,61 @@ export function useGpsBackgroundRecording(
     }
     const controller = wakeLockRef.current;
     const saver = getSaver();
-    if (recording === "recording") {
-      void controller.start();
-    } else {
-      void controller.stop();
-      if (!checkpointClearedRef.current && fixesRef.current.some((seg) => seg.length > 0)) {
-        saver.flush(fixesRef.current);
-      }
-    }
     const flushNow = () => {
       if (!checkpointClearedRef.current && fixesRef.current.some((seg) => seg.length > 0)) {
-        saver.flush(fixesRef.current);
+        saver.flush(fixesRef.current, readMeta());
       }
     };
+    if (recording === "recording") {
+      void controller.start();
+      // Immediately persist the transition to "recording" when resuming a
+      // paused/recovered track that already holds fixes.
+      flushNow();
+    } else {
+      void controller.stop();
+      flushNow();
+    }
+    const stopAnnouncing = recording !== "off" ? announceLiveGpsRecording() : null;
+    const periodicTimer =
+      recording !== "off"
+        ? window.setInterval(() => {
+            flushNow();
+          }, GPS_CHECKPOINT_PERIODIC_MS)
+        : undefined;
     const onVisibility = () => {
       if (document.visibilityState === "hidden") flushNow();
     };
     document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener("pagehide", flushNow);
+    window.addEventListener("beforeunload", flushNow);
     return () => {
+      if (periodicTimer !== undefined) window.clearInterval(periodicTimer);
+      stopAnnouncing?.();
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("pagehide", flushNow);
+      window.removeEventListener("beforeunload", flushNow);
       flushNow();
       // Cancel any pending trailing timer even when the track is now empty so
       // an earlier queued write cannot fire after unmount or discard.
       saver.reset();
       void controller.stop();
     };
-  }, [recording, fixesRef, getSaver]);
+  }, [recording, fixesRef, getSaver, readMeta]);
 
   const scheduleCheckpoint = useCallback(
     (segments: GpsTrackSegments) => {
       checkpointClearedRef.current = false;
-      getSaver().schedule(segments);
+      getSaver().schedule(segments, readMeta());
     },
-    [getSaver],
+    [getSaver, readMeta],
   );
 
   const flushCheckpoint = useCallback(
     (segments: GpsTrackSegments) => {
       checkpointClearedRef.current = false;
-      getSaver().flush(segments);
+      getSaver().flush(segments, readMeta());
     },
-    [getSaver],
+    [getSaver, readMeta],
   );
 
   const clearCheckpoint = useCallback(() => {
