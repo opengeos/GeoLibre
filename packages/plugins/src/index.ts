@@ -357,7 +357,9 @@ export { colormapColors, normalizeRampColor, warmColormapColors } from "./plugin
 export { setTerrainMeasureBodyNames, setTerrainMeasureLabels } from "./plugins/terrain-measure";
 export {
   addVectorLayerFromUrl,
+  addVectorFileLayersToMap,
   addVectorFileToMap,
+  type AddedVectorFileLayer,
   closeVectorLayerPanel,
   getVectorLayerPropertyValues,
   getVectorLayerGeoJSON,

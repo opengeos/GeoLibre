@@ -598,6 +598,9 @@ export function syncVectorLayersToStore(
       if (!sourceChanged && existing.metadata.geometryEdited === true) {
         metadata = { ...metadata, geometryEdited: true };
       }
+      if (!sourceChanged && existing.metadata.crsTransform !== undefined) {
+        metadata = { ...metadata, crsTransform: existing.metadata.crsTransform };
+      }
 
       if (
         adoptedReplay ||

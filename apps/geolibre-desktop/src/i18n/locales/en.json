@@ -4304,7 +4304,16 @@
         "titan-cylindrical": "Titan Simple Cylindrical",
         "pluto-cylindrical": "Pluto Simple Cylindrical",
         "charon-cylindrical": "Charon Simple Cylindrical"
-      }
+      },
+      "crsTransformThreshold": "CRS transform accuracy threshold",
+      "crsTransformThresholdExact": "Exact transforms only (0 m)",
+      "crsTransformThresholdDefault": "{{meters}} m (default)",
+      "crsTransformThresholdMeters": "{{meters}} m",
+      "crsTransformThresholdCustom": "Custom threshold…",
+      "crsTransformThresholdOff": "Allow approximate transforms without warning",
+      "crsTransformThresholdHint": "Warn before placing data when the CRS transformation is unavailable, has unknown accuracy, or is less accurate than this threshold. Unavailable transforms always warn.",
+      "crsTransformThresholdCustomLabel": "Custom accuracy threshold (metres)",
+      "crsTransformThresholdCustomHint": "Enter 0 to require exact transforms only, or a maximum acceptable approximation error in metres."
     },
     "layout": {
       "title": "Layout",
@@ -15028,5 +15037,91 @@
     "similarLayerName": "{{name}} (Similar)",
     "fewShotLayerName": "{{name}} (Few-Shot)",
     "classifiedLayerName": "{{name}} (Classified)"
+  },
+  "crsTransform": {
+    "warning": {
+      "titleApproximate": "Approximate CRS transformation",
+      "titleUnavailable": "CRS transformation unavailable",
+      "descriptionApproximate": "Placing \"{{name}}\" requires an approximate coordinate transformation whose accuracy is unknown or whose estimated error exceeds the selected threshold.",
+      "descriptionUnavailable": "\"{{name}}\" cannot be transformed with the coordinate operations or grids available in this runtime.",
+      "retainChoiceNote": "If you continue, the selected operation, accuracy, and your approval are saved in the layer's metadata.",
+      "continueWithApproximation": "Continue with approximation",
+      "continueAnyway": "Continue anyway",
+      "cancelledLog": "Reprojection cancelled after CRS transformation warning."
+    },
+    "fields": {
+      "sourceCrs": "Source CRS",
+      "targetCrs": "Target CRS",
+      "operation": "Selected operation",
+      "accuracy": "Known accuracy",
+      "missingGrid": "Unavailable grid",
+      "threshold": "Accuracy threshold",
+      "decision": "Placement choice",
+      "limitation": "Limitation"
+    },
+    "operation": {
+      "none": "None available",
+      "inverseProjectionWgs84": "Inverse map projection on WGS 84",
+      "forwardProjectionWgs84": "Map projection on WGS 84",
+      "inversePseudoMercatorWgs84": "Inverse Pseudo-Mercator on WGS 84",
+      "forwardPseudoMercatorWgs84": "Pseudo-Mercator on WGS 84",
+      "primeMeridianShiftWgs84": "Prime meridian shift on WGS 84",
+      "ballparkEllipsoidOnly": "Ballpark ellipsoid-only transformation (no datum shift)",
+      "ballparkGridFallback": "Ballpark fallback (optional grid unavailable)",
+      "helmert7Param": "7-parameter Helmert transformation",
+      "helmert3Param": "3-parameter geocentric translation",
+      "inverseOf": "Inverse {{operation}}"
+    },
+    "accuracy": {
+      "exact": "Exact (0 m)",
+      "approxMeters": "~{{meters}} m",
+      "ballpark": "Unknown (ballpark)",
+      "unknown": "Unknown",
+      "unavailable": "Unavailable"
+    },
+    "threshold": {
+      "exactOnly": "Exact only (0 m)",
+      "meters": "{{meters}} m",
+      "off": "Off (allow approximations)",
+      "unknown": "Unknown"
+    },
+    "decision": {
+      "automaticExact": "Placed automatically (exact)",
+      "automaticWithinThreshold": "Placed automatically (within threshold)",
+      "automaticWarningsOff": "Placed automatically (approximate warnings off)",
+      "automaticUnprompted": "Placed automatically (without prompt)",
+      "automaticUnknownThreshold": "Placed automatically",
+      "continuedApproximate": "Continued with approximation",
+      "continuedUnavailable": "Continued despite unavailable transform"
+    },
+    "limitation": {
+      "gridUnavailableHelmert": "Grid transformation ({{grid}}) is not available in this runtime. Using {{operation}} (~{{meters}} m accuracy).",
+      "gridUnavailableHelmertUnknown": "Grid transformation ({{grid}}) is not available in this runtime. Using {{operation}} (accuracy unknown).",
+      "helmert7Param": "Uses a 7-parameter Helmert approximation (~{{meters}} m typical accuracy) instead of a local datum shift grid.",
+      "helmert7ParamUnknown": "Uses a 7-parameter Helmert approximation with unknown accuracy instead of a local datum shift grid.",
+      "helmert3Param": "Uses a 3-parameter geocentric translation (~{{meters}} m typical accuracy) instead of a higher-accuracy datum shift grid.",
+      "helmert3ParamUnknown": "Uses a 3-parameter geocentric translation with unknown accuracy instead of a higher-accuracy datum shift grid.",
+      "geocentricNullShift": "Uses a null datum shift between a geocentric datum and WGS 84 (~{{meters}} m accuracy).",
+      "geocentricNullShiftUnknown": "Uses a null datum shift between a geocentric datum and WGS 84.",
+      "ballparkNoDatumShift": "No datum shift parameters or grid are available for this datum. Placement may be displaced by tens to hundreds of metres.",
+      "missingGridBallpark": "Grid transformation ({{grid}}) is not available in this runtime. Falling back to an unshifted ballpark transformation.",
+      "gridRequiredUnavailableNamed": "Required transformation grid ({{grid}}) is not available in this runtime.",
+      "gridRequiredUnavailable": "A required transformation grid is not available in this runtime.",
+      "crsNotFound": "This coordinate reference system was not found in the bundled CRS tables.",
+      "projectionUnsupported": "This projection method is not supported by the in-browser transformation engine.",
+      "planetaryBodyMismatch": "The source CRS belongs to a different celestial body than the target map CRS.",
+      "invalidCrsDefinition": "The coordinate reference system definition could not be parsed."
+    },
+    "metadata": {
+      "heading": "CRS transformation",
+      "approvedBadge": "Approximation accepted"
+    },
+    "gpkgSelect": {
+      "title": "Select GeoPackage layers",
+      "description": "Choose which layers to import from \"{{name}}\". Only selected layers are checked for CRS transformation accuracy.",
+      "selectAll": "Select all",
+      "selectNone": "Select none",
+      "importSelected": "Continue ({{count}})"
+    }
   }
 }

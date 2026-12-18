@@ -2,8 +2,10 @@ import { isArcGISWritableLayer } from "@geolibre/plugins/arcgis-layer";
 import type { ParseKeys, TFunction } from "i18next";
 import {
   NETCDF_IMAGE_SOURCE_KIND,
+  parseCrsTransformMetadata,
   redactConfigurationCredentials,
   validateLayerRefreshIntervalSeconds,
+  type CrsTransformMetadataRecord,
 } from "@geolibre/core";
 import type { GeoLibreLayer } from "@geolibre/core";
 import { rasterExportUrl } from "../../../lib/raster-export";
@@ -223,6 +225,17 @@ export function viewshedTerrainMetadata(layer: GeoLibreLayer): ViewshedTerrainMe
         ? { x, y }
         : null,
   };
+}
+
+/**
+ * Read CRS transformation operation details recorded when the layer was placed
+ * (issue #4169), or null when no transformation metadata is present.
+ *
+ * @param layer - The layer whose metadata is shown.
+ * @returns Parsed CRS transform details, or null.
+ */
+export function crsTransformMetadata(layer: GeoLibreLayer): CrsTransformMetadataRecord | null {
+  return parseCrsTransformMetadata(layer.metadata);
 }
 
 /**

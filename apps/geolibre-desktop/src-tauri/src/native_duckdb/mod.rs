@@ -14,7 +14,8 @@ use std::path::Path;
 
 use export::{
     count_native_vector_file_features_blocking, export_native_flatgeobuf_to_private_temp_file,
-    load_native_vector_file_binary_blocking, load_native_vector_file_blocking,
+    inspect_native_vector_file_crs_blocking, load_native_vector_file_binary_blocking,
+    load_native_vector_file_blocking,
 };
 use schema::is_parquet_extension;
 use tauri::Manager;
@@ -55,6 +56,7 @@ struct NativeVectorOptions {
     extension: String,
     layer: Option<String>,
     override_source_crs: Option<String>,
+    expected_source_crs: Option<String>,
     bbox: Option<[f64; 4]>,
 }
 
@@ -121,6 +123,21 @@ struct DescribedColumn {
 }
 
 #[tauri::command]
+pub async fn inspect_native_vector_file_crs(
+    path: String,
+    layer: Option<String>,
+    override_source_crs: Option<String>,
+    bbox: Option<[f64; 4]>,
+) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let options = native_options_with_bbox(path, layer, override_source_crs, bbox)?;
+        inspect_native_vector_file_crs_blocking(options)
+    })
+    .await
+    .map_err(|error| format!("Native DuckDB CRS inspect task failed: {error}"))?
+}
+
+#[tauri::command]
 pub async fn count_native_vector_file_features(
     path: String,
     layer: Option<String>,
@@ -140,10 +157,12 @@ pub async fn load_native_vector_file(
     path: String,
     layer: Option<String>,
     override_source_crs: Option<String>,
+    expected_source_crs: Option<String>,
     bbox: Option<[f64; 4]>,
 ) -> Result<serde_json::Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let options = native_options_with_bbox(path, layer, override_source_crs, bbox)?;
+        let mut options = native_options_with_bbox(path, layer, override_source_crs, bbox)?;
+        options.expected_source_crs = expected_source_crs;
         load_native_vector_file_blocking(options)
     })
     .await
@@ -286,6 +305,7 @@ fn native_options_with_bbox(
         path: canonical_path,
         layer: blank_to_none(layer),
         override_source_crs: blank_to_none(override_source_crs),
+        expected_source_crs: None,
         bbox,
     })
 }

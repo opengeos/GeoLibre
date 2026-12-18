@@ -8,6 +8,7 @@
 import { migrateMapboxTokenSettings } from "../../../lib/mapbox-token-settings";
 import {
   DEFAULT_PROJECT_PREFERENCES,
+  normalizeCrsTransformAccuracyThreshold,
   normalizeGeoEditorSettings,
   normalizeGeocodingLocator,
   normalizeGeocodingProviderId,
@@ -283,6 +284,9 @@ export function normalizePreferences(preferences: ProjectPreferences): ProjectPr
       maxPitch: clamp(preferences.map.maxPitch, 0, 85),
       offscreenFeatureArrows: Boolean(preferences.map.offscreenFeatureArrows),
       offscreenFeatureRelationField: relationField,
+      crsTransformAccuracyThresholdMeters: normalizeCrsTransformAccuracyThreshold(
+        preferences.map.crsTransformAccuracyThresholdMeters,
+      ),
     },
     environmentVariables: preferences.environmentVariables
       .map((variable) => ({

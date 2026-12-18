@@ -220,3 +220,9 @@ export function resolveCrsDefinition(crsInput: string): Promise<ResolvedCrs | nu
   crsCache.set(cacheKey, pending);
   return pending;
 }
+
+export {
+  evaluateCrsTransform,
+  extractTopLevelWktEpsgCode,
+  type EvaluateCrsTransformOptions,
+} from "./crs-transform-eval";

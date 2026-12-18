@@ -14,9 +14,30 @@
  * AGD84, Tokyo, NZGD49, TM75 and others) are not listed.
  */
 
-interface DatumShift {
+/** Transformation method used by a bundled datum shift. */
+export type DatumShiftMethod = "helmert-3" | "helmert-7";
+
+/** Metadata describing a bundled datum transformation approximation. */
+export interface DatumShiftInfo {
   /** Datum name, for the record. */
   datum: string;
+  /** Transformation method (3-parameter translation or 7-parameter Helmert). */
+  method: DatumShiftMethod;
+  /** Human-readable name of the Helmert / geocentric translation operation. */
+  operationName: string;
+  /** Optional EPSG transformation code (e.g. "EPSG:1314"). */
+  operationCode?: string;
+  /** Known accuracy of this approximation in metres, or null when area-dependent/unknown. */
+  accuracyMeters: number | null;
+  /** Higher-accuracy grid transformation unavailable in the browser runtime, if any. */
+  preferredGrid?: string;
+  /** proj4 `+towgs84` parameter list. */
+  towgs84: string;
+}
+
+interface DatumShift extends DatumShiftInfo {
+  /** Known accuracy in metres only when the data extent is verified inside the operation's area of use. */
+  areaAccuracyMeters?: number;
   /** EPSG datum codes (`GeogGeodeticDatumGeoKey`). */
   datums: number[];
   /**
@@ -26,7 +47,6 @@ interface DatumShift {
   names: string[];
   /** EPSG geographic and projected CRS codes on the datum. */
   crs: number[];
-  towgs84: string;
 }
 
 /** Inclusive ranges of codes, as a list. */
@@ -36,6 +56,11 @@ const range = (from: number, to: number) =>
 const SHIFTS: DatumShift[] = [
   {
     datum: "OSGB 1936",
+    method: "helmert-7",
+    operationName: "OSGB36 to WGS 84 (6) (7-parameter Helmert)",
+    operationCode: "EPSG:1314",
+    accuracyMeters: 2,
+    preferredGrid: "OSTN15",
     datums: [6277],
     names: ["OSGB_1936", "Ordnance_Survey_of_Great_Britain_1936"],
     crs: [4277, 27700],
@@ -43,6 +68,11 @@ const SHIFTS: DatumShift[] = [
   },
   {
     datum: "TM65 (Ireland)",
+    method: "helmert-7",
+    operationName: "TM65 to WGS 84 (2) (7-parameter Helmert)",
+    operationCode: "EPSG:1641",
+    accuracyMeters: 1,
+    preferredGrid: "NTv2",
     datums: [6299],
     names: ["TM65"],
     crs: [4299, 29902],
@@ -50,6 +80,11 @@ const SHIFTS: DatumShift[] = [
   },
   {
     datum: "DHDN",
+    method: "helmert-7",
+    operationName: "DHDN to WGS 84 (2) (7-parameter Helmert)",
+    operationCode: "EPSG:1777",
+    accuracyMeters: 3,
+    preferredGrid: "BETA2007",
     datums: [6314],
     names: ["Deutsches_Hauptdreiecksnetz"],
     // 5676-5679: the Gauss-Kruger zones 2 to 5 with east-north axes.
@@ -58,6 +93,11 @@ const SHIFTS: DatumShift[] = [
   },
   {
     datum: "Amersfoort",
+    method: "helmert-7",
+    operationName: "Amersfoort to WGS 84 (4) (7-parameter Helmert)",
+    operationCode: "EPSG:4833",
+    accuracyMeters: 1.5,
+    preferredGrid: "RDTRANS",
     datums: [6289],
     names: ["Amersfoort"],
     crs: [4289, 28991, 28992],
@@ -65,6 +105,10 @@ const SHIFTS: DatumShift[] = [
   },
   {
     datum: "CH1903",
+    method: "helmert-3",
+    operationName: "CH1903 to WGS 84 (3-parameter geocentric translation)",
+    accuracyMeters: 1.5,
+    preferredGrid: "CHENyx06",
     datums: [6149],
     names: ["CH1903"],
     crs: [4149, 21781, 21782],
@@ -72,6 +116,11 @@ const SHIFTS: DatumShift[] = [
   },
   {
     datum: "CH1903+",
+    method: "helmert-3",
+    operationName: "CH1903+ to WGS 84 (1) (3-parameter geocentric translation)",
+    operationCode: "EPSG:1676",
+    accuracyMeters: 1,
+    preferredGrid: "CHENyx06",
     datums: [6150],
     names: ["CH1903+"],
     crs: [4150, 2056],
@@ -79,6 +128,11 @@ const SHIFTS: DatumShift[] = [
   },
   {
     datum: "Belge 1972",
+    method: "helmert-7",
+    operationName: "BD72 to WGS 84 (3) (7-parameter Helmert)",
+    operationCode: "EPSG:15929",
+    accuracyMeters: 1,
+    preferredGrid: "BD72LB72",
     datums: [6313],
     names: ["Belge_1972", "Reseau_National_Belge_1972"],
     crs: [4313, 31300, 31370],
@@ -86,6 +140,13 @@ const SHIFTS: DatumShift[] = [
   },
   {
     datum: "S-JTSK",
+    method: "helmert-7",
+    operationName: "S-JTSK to WGS 84 (5) (7-parameter Helmert, Czechia parameters)",
+    operationCode: "EPSG:5239",
+    // EPSG:5239 is 1 m in Czechia, but EPSG:5514 also spans Slovakia (where it
+    // differs by up to ~3 m from Slovakia's EPSG:4836). Without verifying feature
+    // extent is inside Czechia, keep overall accuracy unknown so Slovak data warns.
+    accuracyMeters: null,
     datums: [6156],
     names: ["S_JTSK", "System_of_the_Unified_Trigonometrical_Cadastral_Network"],
     crs: [4156, 5514],
@@ -98,6 +159,11 @@ const SHIFTS: DatumShift[] = [
   },
   {
     datum: "Monte Mario",
+    method: "helmert-7",
+    operationName: "Monte Mario to WGS 84 (4) (7-parameter Helmert)",
+    operationCode: "EPSG:1660",
+    accuracyMeters: 4,
+    preferredGrid: "IGM",
     datums: [6265],
     names: ["Monte_Mario"],
     // 5659: TM Emilia-Romagna, the region's own grid.
@@ -106,6 +172,11 @@ const SHIFTS: DatumShift[] = [
   },
   {
     datum: "HD72",
+    method: "helmert-3",
+    operationName: "HD72 to WGS 84 (4) (3-parameter geocentric translation)",
+    operationCode: "EPSG:1242",
+    accuracyMeters: 1,
+    preferredGrid: "EHT",
     datums: [6237],
     names: ["Hungarian_1972", "Hungarian_Datum_1972"],
     crs: [4237, 23700],
@@ -113,6 +184,10 @@ const SHIFTS: DatumShift[] = [
   },
   {
     datum: "GGRS87",
+    method: "helmert-3",
+    operationName: "GGRS87 to WGS 84 (1) (3-parameter geocentric translation)",
+    operationCode: "EPSG:1272",
+    accuracyMeters: 1,
     datums: [6121],
     names: ["GGRS_1987", "Greek_Geodetic_Reference_System_1987"],
     crs: [4121, 2100],
@@ -120,6 +195,10 @@ const SHIFTS: DatumShift[] = [
   },
   {
     datum: "Hong Kong 1980",
+    method: "helmert-7",
+    operationName: "Hong Kong 1980 to WGS 84 (1) (7-parameter Helmert)",
+    operationCode: "EPSG:1825",
+    accuracyMeters: 1,
     datums: [6611],
     names: ["Hong_Kong_1980"],
     crs: [4611, 2326],
@@ -132,6 +211,10 @@ const SHIFTS: DatumShift[] = [
     // written here in proj4's position-vector signs. Not IG05 (6984), a
     // different datum.
     datum: "Israel 1993 / IG05/12 Intermediate",
+    method: "helmert-7",
+    operationName: "Israel 1993 to WGS 84 (2) (7-parameter Helmert)",
+    operationCode: "EPSG:9676",
+    accuracyMeters: 0.5,
     datums: [6141, 1144],
     names: ["Israel", "Israel_1993", "IG05(2012)_Intermediate_Datum", "IG05_12_Intermediate_Datum"],
     crs: [4141, 2039, 6990, 6991],
@@ -140,7 +223,16 @@ const SHIFTS: DatumShift[] = [
   {
     // A conterminous-US mean, so only the UTM zones over it (10 N to 19 N),
     // not the geographic CRS or the datum, which span all of North America.
+    // Because UTM zones also cover Canada (for example EPSG:26717 includes
+    // Ontario), default accuracy is unknown unless the data extent is verified
+    // inside CONUS (areaAccuracyMeters: 10).
     datum: "NAD27 (conterminous US mean)",
+    method: "helmert-3",
+    operationName: "NAD27 to WGS 84 (4) (3-parameter CONUS mean)",
+    operationCode: "EPSG:1173",
+    accuracyMeters: null,
+    areaAccuracyMeters: 10,
+    preferredGrid: "NADCON",
     datums: [],
     names: [],
     crs: range(26710, 26719),
@@ -148,13 +240,64 @@ const SHIFTS: DatumShift[] = [
   },
 ];
 
-const BY_CRS = new Map<number, string>();
-const BY_DATUM = new Map<number, string>();
-const BY_NAME = new Map<string, string>();
+const BY_CRS = new Map<number, DatumShift>();
+const BY_DATUM = new Map<number, DatumShift>();
+const BY_NAME = new Map<string, DatumShift>();
 for (const shift of SHIFTS) {
-  for (const code of shift.crs) BY_CRS.set(code, shift.towgs84);
-  for (const code of shift.datums) BY_DATUM.set(code, shift.towgs84);
-  for (const name of shift.names) BY_NAME.set(name.toLowerCase(), shift.towgs84);
+  for (const code of shift.crs) BY_CRS.set(code, shift);
+  for (const code of shift.datums) BY_DATUM.set(code, shift);
+  for (const name of shift.names) BY_NAME.set(name.toLowerCase(), shift);
+}
+
+function toDatumShiftInfo(
+  shift: DatumShift,
+  options?: { extentInOperationArea?: boolean },
+): DatumShiftInfo {
+  const accuracyMeters =
+    options?.extentInOperationArea === true && shift.areaAccuracyMeters !== undefined
+      ? shift.areaAccuracyMeters
+      : shift.accuracyMeters;
+  return {
+    datum: shift.datum,
+    method: shift.method,
+    operationName: shift.operationName,
+    ...(shift.operationCode ? { operationCode: shift.operationCode } : {}),
+    accuracyMeters,
+    ...(shift.preferredGrid ? { preferredGrid: shift.preferredGrid } : {}),
+    towgs84: shift.towgs84,
+  };
+}
+
+/**
+ * Full operation metadata for a bundled datum shift by EPSG CRS or datum code,
+ * or null when the code is not one whose shift GeoLibre adds.
+ *
+ * @param crs An EPSG geographic or projected CRS code.
+ * @param datum An EPSG datum code, used when the CRS code is unknown.
+ * @param options Optional area-of-use verification flags.
+ */
+export function datumShiftInfoFor(
+  crs: number | null | undefined,
+  datum?: number | null,
+  options?: { extentInOperationArea?: boolean },
+): DatumShiftInfo | null {
+  const shift =
+    (crs != null ? BY_CRS.get(crs) : undefined) ??
+    (datum != null ? BY_DATUM.get(datum) : undefined);
+  return shift ? toDatumShiftInfo(shift, options) : null;
+}
+
+/**
+ * Full operation metadata for a bundled datum shift matched from a WKT 1 CRS
+ * datum name (bracketed or parenthesized), or null when the datum is not in
+ * GeoLibre's shift table.
+ *
+ * @param wkt A WKT 1 CRS string, as in a `.prj` file.
+ */
+export function datumShiftInfoForWkt(wkt: string): DatumShiftInfo | null {
+  const datumName = extractWktDatumName(wkt);
+  const shift = datumName ? BY_NAME.get(datumName.replace(/^D_/i, "").toLowerCase()) : undefined;
+  return shift ? toDatumShiftInfo(shift) : null;
 }
 
 /**
@@ -168,11 +311,7 @@ export function datumShiftFor(
   crs: number | null | undefined,
   datum?: number | null,
 ): string | null {
-  return (
-    (crs != null ? BY_CRS.get(crs) : undefined) ??
-    (datum != null ? BY_DATUM.get(datum) : undefined) ??
-    null
-  );
+  return datumShiftInfoFor(crs, datum)?.towgs84 ?? null;
 }
 
 /**
@@ -251,15 +390,101 @@ export function withGeoKeysDatumShift(
   return withDatumShift(definition, crs, datum);
 }
 
-/** The index just past the bracketed node that opens at `open` (a `[`), or -1. */
-function closingBracket(text: string, open: number): number {
+/** Advance past a WKT double-quoted string (handling doubled `""` quotes). */
+export function skipWktQuotedString(text: string, quoteIndex: number): number {
+  let i = quoteIndex + 1;
+  while (i < text.length) {
+    if (text[i] === '"') {
+      if (text[i + 1] === '"') {
+        i += 2;
+        continue;
+      }
+      return i + 1;
+    }
+    i += 1;
+  }
+  return text.length;
+}
+
+function isWordChar(ch: string | undefined): boolean {
+  return ch !== undefined && /[A-Za-z0-9_]/.test(ch);
+}
+
+export interface WktNodeMatch {
+  keywordStart: number;
+  openIndex: number;
+  openDelim: "[" | "(";
+}
+
+/** Find the first unquoted WKT node matching `keyword` followed by `[` or `(`. */
+export function findWktNode(text: string, keyword: string, startIndex = 0): WktNodeMatch | null {
+  const upperKeyword = keyword.toUpperCase();
+  const kLen = upperKeyword.length;
+  let i = startIndex;
+  while (i < text.length) {
+    if (text[i] === '"') {
+      i = skipWktQuotedString(text, i);
+      continue;
+    }
+    if (
+      i + kLen <= text.length &&
+      !isWordChar(text[i - 1]) &&
+      text.slice(i, i + kLen).toUpperCase() === upperKeyword &&
+      !isWordChar(text[i + kLen])
+    ) {
+      let j = i + kLen;
+      while (j < text.length && /\s/.test(text[j])) j += 1;
+      if (text[j] === "[" || text[j] === "(") {
+        return { keywordStart: i, openIndex: j, openDelim: text[j] as "[" | "(" };
+      }
+    }
+    i += 1;
+  }
+  return null;
+}
+
+/** Return the inner body text of the first unquoted WKT node matching `keyword`, or null. */
+export function extractWktNodeContent(wkt: string, keyword: string): string | null {
+  const node = findWktNode(wkt, keyword);
+  if (!node) return null;
+  const end = closingBracket(wkt, node.openIndex);
+  if (end < 0) return null;
+  return wkt.slice(node.openIndex + 1, end - 1);
+}
+
+/** Return the first quoted string argument of the first unquoted WKT node matching `keyword`. */
+export function extractWktFirstQuotedString(wkt: string, keyword: string): string | null {
+  const node = findWktNode(wkt, keyword);
+  if (!node) return null;
+  let i = node.openIndex + 1;
+  while (i < wkt.length && /\s/.test(wkt[i])) i += 1;
+  if (wkt[i] !== '"') return null;
+  const end = skipWktQuotedString(wkt, i);
+  if (end <= i + 1 || wkt[end - 1] !== '"') return null;
+  return wkt.slice(i + 1, end - 1).replace(/""/g, '"');
+}
+
+function extractWktDatumName(wkt: string): string | null {
+  return extractWktFirstQuotedString(wkt, "DATUM");
+}
+
+/** The index just past the bracketed/parenthesized node that opens at `open`, or -1. */
+export function closingBracket(text: string, open: number): number {
+  const openChar = text[open];
+  const closeChar = openChar === "(" ? ")" : "]";
   let depth = 0;
-  for (let i = open; i < text.length; i += 1) {
-    if (text[i] === "[") depth += 1;
-    else if (text[i] === "]") {
+  let i = open;
+  while (i < text.length) {
+    if (text[i] === '"') {
+      i = skipWktQuotedString(text, i);
+      continue;
+    }
+    if (text[i] === openChar) depth += 1;
+    else if (text[i] === closeChar) {
       depth -= 1;
       if (depth === 0) return i + 1;
     }
+    i += 1;
   }
   return -1;
 }
@@ -274,14 +499,20 @@ function closingBracket(text: string, open: number): number {
  * @param wkt A WKT 1 CRS, as in a `.prj` file.
  */
 export function withWktDatumShift(wkt: string): string {
-  if (/\bTOWGS84\s*\[/i.test(wkt)) return wkt;
-  const datum = /\bDATUM\s*\[\s*"([^"]*)"/i.exec(wkt);
-  const shift = datum && BY_NAME.get(datum[1].replace(/^D_/i, "").toLowerCase());
+  if (findWktNode(wkt, "TOWGS84")) return wkt;
+  const datum = findWktNode(wkt, "DATUM");
+  const datumName = datum ? extractWktDatumName(wkt) : null;
+  const shift = datumName
+    ? BY_NAME.get(datumName.replace(/^D_/i, "").toLowerCase())?.towgs84
+    : undefined;
   if (!datum || !shift) return wkt;
-  const spheroid = /\bSPHEROID\s*\[/i.exec(wkt.slice(datum.index));
+  const closeDelim = datum.openDelim === "(" ? ")" : "]";
+  const spheroid = findWktNode(wkt, "SPHEROID", datum.openIndex + 1);
   if (!spheroid) return wkt;
-  const end = closingBracket(wkt, datum.index + spheroid.index + spheroid[0].length - 1);
-  return end < 0 ? wkt : `${wkt.slice(0, end)},TOWGS84[${shift}]${wkt.slice(end)}`;
+  const end = closingBracket(wkt, spheroid.openIndex);
+  return end < 0
+    ? wkt
+    : `${wkt.slice(0, end)},TOWGS84${datum.openDelim}${shift}${closeDelim}${wkt.slice(end)}`;
 }
 
 /** The part of `cog-tiler-wasm` the datum-shift hook needs (0.5 and later). */

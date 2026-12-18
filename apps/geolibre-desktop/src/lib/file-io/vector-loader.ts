@@ -9,8 +9,11 @@ import {
   hasPathTraversal,
   isImdfZipBlob,
   isImdfZipRange,
+  isWgs84Canonical,
   pinVectorDataset,
   unpinVectorDataset,
+  useAppStore,
+  type CrsTransformMetadataRecord,
 } from "@geolibre/core";
 import { invoke } from "@tauri-apps/api/core";
 import { readFile } from "@tauri-apps/plugin-fs";
@@ -20,6 +23,7 @@ import { readImdfZip } from "../imdf";
 import { imdfLoadedLayers } from "../imdf-layers";
 import { IS_MAS_BUILD } from "../build-flags";
 import {
+  confirmCrsTransformGuard,
   confirmLargeDataset,
   shouldRouteToDuckDb,
   type DuckDbVectorLoadOptions,
@@ -59,14 +63,14 @@ import {
   SHAPEFILE_SIDECAR_EXTENSIONS,
   VECTOR_FILE_DIALOG_EXTENSIONS,
 } from "./paths";
-import { loadShapefileZip } from "./shapefile-zip";
+import { loadShapefileZipWithMetadata } from "./shapefile-zip";
 import { notifyFileReadFailed } from "./notify-read-failure";
 import { toArrayBuffer } from "./shared";
 import { notifyNativeDataCopies, pickNativeDataFiles } from "./native-data-copy";
 import {
   isDelimitedTextFileName,
   parseDelimitedTextFile,
-  parseGeoJsonText,
+  parseGeoJsonTextWithMetadata,
   parseGpxText,
   parseGpxTextLayers,
   parsePolylineFileLayers,
@@ -145,6 +149,9 @@ interface NativeDuckDbVectorInvokeOptions {
 interface NativeDuckDbVectorAttempt {
   data: FeatureCollection | null;
   featureCountChecked: boolean;
+  crsChecked: boolean;
+  sourceCrs?: string;
+  crsTransform?: CrsTransformMetadataRecord;
 }
 
 function nativeDuckDbInvokeOptions(
@@ -329,38 +336,88 @@ async function tryLoadNativeDuckDbVectorPath(
   path: string,
   options?: DuckDbVectorLoadOptions,
 ): Promise<NativeDuckDbVectorAttempt> {
-  if (!isTauri()) return { data: null, featureCountChecked: false };
+  if (!isTauri()) return { data: null, featureCountChecked: false, crsChecked: false };
 
   const invokeOptions = nativeDuckDbInvokeOptions(options);
   let featureCountChecked = false;
+  let crsChecked = false;
+  let checkedSourceCrs: string | undefined;
+  let crsTransform: CrsTransformMetadataRecord | undefined;
   try {
-    if (options?.onLargeDataset) {
-      const featureCount = await invoke<number>("count_native_vector_file_features", {
-        path,
-        ...invokeOptions,
-      });
-      await confirmLargeDataset(
-        { name: browserSafeFileName(path), featureCount },
-        options.onLargeDataset,
-      );
-      featureCountChecked = true;
-    }
+    for (let attempt = 0; ; attempt += 1) {
+      let expectedSourceCrs: string | undefined;
+      if (options?.onCrsTransform) {
+        const sourceCrs =
+          options.overrideSourceCrs?.trim() ||
+          (await invoke<string | null>("inspect_native_vector_file_crs", {
+            path,
+            ...invokeOptions,
+          }));
+        crsTransform = await confirmCrsTransformGuard(
+          sourceCrs,
+          browserSafeFileName(path),
+          options.onCrsTransform,
+        );
+        // Only suppress the DuckDB-WASM fallback CRS guard when native
+        // inspection actually observed a source CRS to evaluate.
+        const trimmedSourceCrs = sourceCrs?.trim() || undefined;
+        crsChecked = Boolean(trimmedSourceCrs);
+        checkedSourceCrs = trimmedSourceCrs;
+        expectedSourceCrs = trimmedSourceCrs ?? "";
+      }
 
-    const value = await invoke<unknown>("load_native_vector_file", {
-      path,
-      ...invokeOptions,
-    });
-    return {
-      data: assertFeatureCollection(value),
-      featureCountChecked,
-    };
+      if (options?.onLargeDataset && !featureCountChecked) {
+        const featureCount = await invoke<number>("count_native_vector_file_features", {
+          path,
+          ...invokeOptions,
+        });
+        await confirmLargeDataset(
+          { name: browserSafeFileName(path), featureCount },
+          options.onLargeDataset,
+        );
+        featureCountChecked = true;
+      }
+
+      try {
+        const value = await invoke<unknown>("load_native_vector_file", {
+          path,
+          ...invokeOptions,
+          ...(expectedSourceCrs !== undefined ? { expectedSourceCrs } : {}),
+        });
+        return {
+          data: assertFeatureCollection(value),
+          featureCountChecked,
+          crsChecked,
+          ...(checkedSourceCrs ? { sourceCrs: checkedSourceCrs } : {}),
+          ...(crsTransform ? { crsTransform } : {}),
+        };
+      } catch (loadError) {
+        const message = loadError instanceof Error ? loadError.message : String(loadError);
+        if (options?.onCrsTransform && attempt === 0 && message.includes("NATIVE_CRS_CHANGED")) {
+          // The file's CRS changed on disk between inspection and query
+          // preparation; re-inspect, re-count, and re-confirm once before loading.
+          crsChecked = false;
+          checkedSourceCrs = undefined;
+          crsTransform = undefined;
+          featureCountChecked = false;
+          continue;
+        }
+        throw loadError;
+      }
+    }
   } catch (error) {
     if (isVectorLoadCancelled(error)) throw error;
     console.warn(
       "[GeoLibre] Native DuckDB vector load failed; falling back to DuckDB-WASM.",
       error,
     );
-    return { data: null, featureCountChecked };
+    return {
+      data: null,
+      featureCountChecked,
+      crsChecked,
+      ...(checkedSourceCrs ? { sourceCrs: checkedSourceCrs } : {}),
+      ...(crsTransform ? { crsTransform } : {}),
+    };
   }
 }
 
@@ -403,11 +460,17 @@ async function loadBrowserVectorFile(
 
   if (!streamViaDuckDb && (extension === "geojson" || extension === "json")) {
     try {
+      const parsed = await parseGeoJsonTextWithMetadata(await file.text(), {
+        onCrsTransform: options?.onCrsTransform,
+        name: file.name,
+      });
       return {
-        data: await parseGeoJsonText(await file.text()),
+        data: parsed.data,
+        ...(parsed.crsTransform ? { crsTransform: parsed.crsTransform } : {}),
         path: file.name,
       };
     } catch (error) {
+      if (isVectorLoadCancelled(error)) throw error;
       // A malformed .geojson cannot be repaired by GDAL. Surface its parse
       // error immediately instead of loading DuckDB and its spatial extension.
       if (extension === "geojson" && error instanceof SyntaxError) throw error;
@@ -417,8 +480,11 @@ async function loadBrowserVectorFile(
   }
 
   if (extension === "zip") {
+    const loaded = await loadShapefileZipWithMetadata(await file.arrayBuffer(), options);
     return {
-      data: await loadShapefileZip(await file.arrayBuffer(), options),
+      data: loaded.data,
+      ...(loaded.datasetId ? { datasetId: loaded.datasetId } : {}),
+      ...(loaded.crsTransform ? { crsTransform: loaded.crsTransform } : {}),
       path: file.name,
     };
   }
@@ -493,6 +559,7 @@ async function loadBrowserVectorFile(
   return {
     data: loaded.geojson,
     ...(loaded.datasetId ? { datasetId: loaded.datasetId } : {}),
+    ...(loaded.crsTransform ? { crsTransform: loaded.crsTransform } : {}),
     path: file.name,
   };
 }
@@ -513,6 +580,12 @@ export interface PickedVectorFile {
    * make the Add Vector Layer panel load DuckDB-WASM.
    */
   nativeData?: FeatureCollection;
+  /** Recorded CRS transformation details when native DuckDB reprojected the picked file. */
+  crsTransform?: CrsTransformMetadataRecord;
+  /** Optional pre-selected GeoPackage table names chosen prior to CRS confirmation. */
+  sourceLayers?: string[];
+  /** Per-table CRS transformation records (keyed by lowercase table name) for multi-table containers. */
+  crsTransformByTable?: Record<string, CrsTransformMetadataRecord>;
 }
 
 /**
@@ -529,36 +602,187 @@ export interface PickedVectorFile {
  * @returns The picked vector files, each with its shapefile sidecars.
  */
 export async function pickVectorFilesWithSidecars(): Promise<PickedVectorFile[]> {
+  const startProjectGen = useAppStore.getState().projectGeneration;
   const selected = await pickNativeDataFiles({
     filters: vectorFileDialogFilters(),
     multiple: true,
   });
-  if (!selected) return [];
+  if (!selected || useAppStore.getState().projectGeneration !== startProjectGen) return [];
   const selectedPaths = Array.isArray(selected) ? selected : [selected];
   // `isVectorFileName` drops rasters, project files, and shapefile sidecars, so
   // a sidecar picked on its own never becomes its own (unreadable) layer.
   const paths = selectedPaths.filter(isVectorFileName);
+  const [{ confirmVectorCrsTransform }, { promptGeoPackageTableSelection }] = await Promise.all([
+    import("../../hooks/desktop-shell/file-import"),
+    import("../../hooks/useCrsTransformWarning"),
+  ]);
+  const guardedConfirmCrs = async (sourceCrs: string, context: { name: string }) => {
+    if (useAppStore.getState().projectGeneration !== startProjectGen) {
+      return { proceed: false, record: null };
+    }
+    const result = await confirmVectorCrsTransform(sourceCrs, context);
+    if (useAppStore.getState().projectGeneration !== startProjectGen) {
+      return { proceed: false, record: null };
+    }
+    return result;
+  };
+  const guardedConfirmLargeDataset = (dataset: LargeVectorDataset) => {
+    if (useAppStore.getState().projectGeneration !== startProjectGen) return false;
+    return confirmPickedNativeVectorDataset(dataset);
+  };
   const picked: PickedVectorFile[] = [];
   for (const path of paths) {
+    if (useAppStore.getState().projectGeneration !== startProjectGen) return [];
     // Read each pick independently so one unreadable file (e.g. moved between
     // pick and read, or an unreadable sidecar) does not abandon the rest.
     try {
+      const extension = fileExtension(path);
       const file = new File([toArrayBuffer(await readFile(path))], browserSafeFileName(path));
+      if (useAppStore.getState().projectGeneration !== startProjectGen) return [];
       const companionFiles =
-        fileExtension(path) === "shp" ? await readShapefileCompanionFiles(path, selectedPaths) : [];
+        extension === "shp" ? await readShapefileCompanionFiles(path, selectedPaths) : [];
+      if (useAppStore.getState().projectGeneration !== startProjectGen) return [];
+      const nativeResult = await tryLoadPickedNativeVectorPath(path, {
+        onLargeDataset: guardedConfirmLargeDataset,
+        onCrsTransform: guardedConfirmCrs,
+        propagateCancel: true,
+      });
+      if (useAppStore.getState().projectGeneration !== startProjectGen) return [];
+      if (nativeResult?.data) {
+        picked.push({
+          file,
+          companionFiles,
+          sourcePath: path,
+          nativeData: nativeResult.data,
+          ...(nativeResult.crsTransform ? { crsTransform: nativeResult.crsTransform } : {}),
+        });
+        continue;
+      }
+
+      // Non-native fallback (either native DuckDB is unavailable/failed or the
+      // format uses a browser reader): enforce the same CRS confirmation before
+      // handing the file to `addPickedVectorFiles` so declines remain terminal
+      // and accepted CRS records attach to the resulting layer.
+      let fallbackNativeData: FeatureCollection | undefined;
+      let fallbackCrsTransform: CrsTransformMetadataRecord | undefined;
+      let fallbackSourceLayers: string[] | undefined;
+      let fallbackCrsByTable: Record<string, CrsTransformMetadataRecord> | undefined;
+
+      if (extension === "geojson" || extension === "json") {
+        try {
+          const parsed = await parseGeoJsonTextWithMetadata(await file.text(), {
+            onCrsTransform: guardedConfirmCrs,
+            name: file.name,
+          });
+          fallbackNativeData = parsed.data;
+          fallbackCrsTransform = parsed.crsTransform;
+        } catch (parseErr) {
+          if (isVectorLoadCancelled(parseErr)) throw parseErr;
+          if (extension === "geojson" && parseErr instanceof SyntaxError) throw parseErr;
+        }
+      } else if (extension === "shp") {
+        const prjFile = companionFiles.find((companion) => fileExtension(companion.name) === "prj");
+        if (prjFile) {
+          const prjText = (await prjFile.text()).trim();
+          fallbackCrsTransform = await confirmCrsTransformGuard(
+            prjText || null,
+            file.name,
+            guardedConfirmCrs,
+          );
+        }
+      } else if (extension === "gpkg") {
+        const { readGeoPackageTableCrsList } = await import("../gpkg-reader");
+        const tableEntries = await readGeoPackageTableCrsList(
+          new Uint8Array(await file.arrayBuffer()),
+        );
+        if (useAppStore.getState().projectGeneration !== startProjectGen) return [];
+        let entriesToCheck = tableEntries;
+        if (
+          tableEntries.length > 1 &&
+          tableEntries.some((entry) => entry.crs !== null && !isWgs84Canonical(entry.crs))
+        ) {
+          const chosen = await promptGeoPackageTableSelection(
+            file.name,
+            tableEntries.map((entry) => ({ tableName: entry.table, crsLabel: entry.crs })),
+          );
+          if (useAppStore.getState().projectGeneration !== startProjectGen) return [];
+          if (!chosen || chosen.length === 0) continue;
+          fallbackSourceLayers = chosen;
+          const chosenSet = new Set(chosen);
+          entriesToCheck = tableEntries.filter((entry) => chosenSet.has(entry.table));
+        }
+        const recordByCrs = new Map<string, CrsTransformMetadataRecord | null>();
+        for (const entry of entriesToCheck) {
+          if (!entry.crs || recordByCrs.has(entry.crs)) continue;
+          if (useAppStore.getState().projectGeneration !== startProjectGen) return [];
+          const rec = await confirmCrsTransformGuard(
+            entry.crs,
+            entriesToCheck.length > 1 ? `${file.name} (${entry.table})` : file.name,
+            guardedConfirmCrs,
+          );
+          recordByCrs.set(entry.crs, rec ?? null);
+        }
+        const byTable: Record<string, CrsTransformMetadataRecord> = {};
+        for (const entry of entriesToCheck) {
+          const rec = entry.crs ? (recordByCrs.get(entry.crs) ?? null) : null;
+          if (rec) byTable[entry.table.toLowerCase()] = rec;
+        }
+        if (Object.keys(byTable).length > 0) {
+          fallbackCrsByTable = byTable;
+        }
+      } else if (extension === "zip") {
+        if (!(await isImdfZipBlob(file))) {
+          const loadedZip = await loadShapefileZipWithMetadata(await file.arrayBuffer(), {
+            onLargeDataset: guardedConfirmLargeDataset,
+            onCrsTransform: guardedConfirmCrs,
+          });
+          if (loadedZip.datasetId) deleteVectorDataset(loadedZip.datasetId);
+          fallbackNativeData = loadedZip.data;
+          fallbackCrsTransform = loadedZip.crsTransform;
+        }
+      } else if (
+        extension !== "kml" &&
+        extension !== "kmz" &&
+        extension !== "gpx" &&
+        extension !== "polyline"
+      ) {
+        const loadedWasm = await loadDuckDbVectorWithDataset(
+          {
+            name: file.name,
+            extension,
+            data: new Uint8Array(await file.arrayBuffer()),
+            siblingFiles: [],
+          },
+          {
+            onLargeDataset: guardedConfirmLargeDataset,
+            onCrsTransform: guardedConfirmCrs,
+          },
+        );
+        if (loadedWasm.datasetId) deleteVectorDataset(loadedWasm.datasetId);
+        fallbackNativeData = loadedWasm.geojson;
+        fallbackCrsTransform = loadedWasm.crsTransform;
+      }
+
+      if (useAppStore.getState().projectGeneration !== startProjectGen) return [];
       picked.push({
         file,
         companionFiles,
         sourcePath: path,
-        nativeData: await tryLoadPickedNativeVectorPath(path, {
-          onLargeDataset: confirmPickedNativeVectorDataset,
-        }),
+        ...(fallbackNativeData ? { nativeData: fallbackNativeData } : {}),
+        ...(fallbackCrsTransform ? { crsTransform: fallbackCrsTransform } : {}),
+        ...(fallbackSourceLayers ? { sourceLayers: fallbackSourceLayers } : {}),
+        ...(fallbackCrsByTable ? { crsTransformByTable: fallbackCrsByTable } : {}),
       });
     } catch (error) {
+      if (useAppStore.getState().projectGeneration !== startProjectGen) return [];
+      // User declined the CRS warning or large-dataset prompt: skip this file
+      // without falling back to the unguarded browser reader or showing an error.
+      if (isVectorLoadCancelled(error)) continue;
       console.warn(`Could not read the selected file "${path}".`, error);
       notifyFileReadFailed(path, error);
     }
   }
+  if (useAppStore.getState().projectGeneration !== startProjectGen) return [];
   notifyNativeDataCopies(picked.map(({ sourcePath }) => sourcePath));
   return picked;
 }
@@ -599,17 +823,18 @@ export async function readVectorFileWithSidecars(path: string): Promise<{
             (sibling) => new File([toArrayBuffer(sibling.data)], sibling.name),
           )
         : [];
+    const restoredNative = await tryLoadPickedNativeVectorPath(path, {
+      onLargeDataset: ({ name, featureCount }) => {
+        console.warn(
+          `[GeoLibre] Skipping native vector restore for "${name}" because it contains ${featureCount.toLocaleString()} features; re-add the file to confirm loading it as GeoJSON.`,
+        );
+        return false;
+      },
+    });
     return {
       file,
       companionFiles,
-      nativeData: await tryLoadPickedNativeVectorPath(path, {
-        onLargeDataset: ({ name, featureCount }) => {
-          console.warn(
-            `[GeoLibre] Skipping native vector restore for "${name}" because it contains ${featureCount.toLocaleString()} features; re-add the file to confirm loading it as GeoJSON.`,
-          );
-          return false;
-        },
-      }),
+      nativeData: restoredNative?.data,
     };
   } catch (error) {
     console.warn(`Could not read local vector file "${path}".`, error);
@@ -619,8 +844,8 @@ export async function readVectorFileWithSidecars(path: string): Promise<{
 
 async function tryLoadPickedNativeVectorPath(
   path: string,
-  options: DuckDbVectorLoadOptions,
-): Promise<FeatureCollection | undefined> {
+  options: DuckDbVectorLoadOptions & { propagateCancel?: boolean },
+): Promise<{ data: FeatureCollection; crsTransform?: CrsTransformMetadataRecord } | undefined> {
   const extension = fileExtension(path);
   if (
     extension === "geojson" ||
@@ -635,9 +860,16 @@ async function tryLoadPickedNativeVectorPath(
   }
   try {
     const result = await tryLoadNativeDuckDbVectorPath(path, options);
-    return result.data ?? undefined;
+    if (!result.data) return undefined;
+    return {
+      data: result.data,
+      ...(result.crsTransform ? { crsTransform: result.crsTransform } : {}),
+    };
   } catch (error) {
-    if (isVectorLoadCancelled(error)) return undefined;
+    if (isVectorLoadCancelled(error)) {
+      if (options.propagateCancel) throw error;
+      return undefined;
+    }
     throw error;
   }
 }
@@ -645,11 +877,7 @@ async function tryLoadPickedNativeVectorPath(
 async function loadTauriVectorFile(
   path: string,
   options?: DuckDbVectorLoadOptions,
-): Promise<{
-  data: FeatureCollection;
-  path: string;
-  datasetId?: string;
-}> {
+): Promise<LoadedVectorLayer> {
   const extension = fileExtension(path);
   // Decided from filesystem metadata, before the first byte is read, so an
   // oversized file never starts a text parse that would freeze the UI.
@@ -666,11 +894,17 @@ async function loadTauriVectorFile(
 
   if (!streamViaDuckDb && (extension === "geojson" || extension === "json")) {
     try {
+      const parsed = await parseGeoJsonTextWithMetadata(await readLocalFileText(path), {
+        onCrsTransform: options?.onCrsTransform,
+        name: browserSafeFileName(path),
+      });
       return {
-        data: await parseGeoJsonText(await readLocalFileText(path)),
+        data: parsed.data,
+        ...(parsed.crsTransform ? { crsTransform: parsed.crsTransform } : {}),
         path,
       };
     } catch (error) {
+      if (isVectorLoadCancelled(error)) throw error;
       // Match the browser path: malformed GeoJSON needs no DuckDB fallback.
       if (extension === "geojson" && error instanceof SyntaxError) throw error;
       // Some GDAL-backed vector formats use .json but are not GeoJSON
@@ -679,8 +913,11 @@ async function loadTauriVectorFile(
   }
 
   if (extension === "zip") {
+    const loaded = await loadShapefileZipWithMetadata(await readLocalFileBytes(path), options);
     return {
-      data: await loadShapefileZip(await readLocalFileBytes(path), options),
+      data: loaded.data,
+      ...(loaded.datasetId ? { datasetId: loaded.datasetId } : {}),
+      ...(loaded.crsTransform ? { crsTransform: loaded.crsTransform } : {}),
       path,
     };
   }
@@ -763,13 +1000,35 @@ async function loadTauriVectorFile(
   if (nativeAttempt.data) {
     return {
       data: nativeAttempt.data,
+      ...(nativeAttempt.crsTransform ? { crsTransform: nativeAttempt.crsTransform } : {}),
       path,
     };
   }
-  const wasmOptions =
-    nativeAttempt.featureCountChecked && options
-      ? { ...options, onLargeDataset: undefined }
-      : options;
+  const wasmOptions: DuckDbVectorLoadOptions | undefined = options
+    ? {
+        ...options,
+        ...(nativeAttempt.featureCountChecked ? { onLargeDataset: undefined } : {}),
+        ...(options.onCrsTransform
+          ? {
+              onCrsTransform: async (wasmSourceCrs, context) => {
+                // Reuse the native preflight approval ONLY when DuckDB-WASM
+                // observes the exact same source CRS; if the file changed or
+                // native inspection missed the CRS, confirm against the actual
+                // WASM CRS.
+                if (
+                  nativeAttempt.crsChecked &&
+                  nativeAttempt.sourceCrs &&
+                  wasmSourceCrs.trim().toUpperCase() ===
+                    nativeAttempt.sourceCrs.trim().toUpperCase()
+                ) {
+                  return { proceed: true, record: nativeAttempt.crsTransform ?? null };
+                }
+                return options.onCrsTransform!(wasmSourceCrs, context);
+              },
+            }
+          : {}),
+      }
+    : options;
 
   try {
     const siblingFiles = extension === "shp" ? await readShapefileSiblings(path) : [];
@@ -785,6 +1044,7 @@ async function loadTauriVectorFile(
     return {
       data: loaded.geojson,
       ...(loaded.datasetId ? { datasetId: loaded.datasetId } : {}),
+      ...(loaded.crsTransform ? { crsTransform: loaded.crsTransform } : {}),
       path,
     };
   } catch (error) {

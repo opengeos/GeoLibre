@@ -60,6 +60,18 @@ pub(super) fn prepare_vector_query(
         Some(crs) => Some(crs),
         None => read_source_crs(conn, options, geo_metadata.as_ref(), &detected.column)?,
     };
+    if options.override_source_crs.is_none() {
+        if let Some(expected) = options.expected_source_crs.as_deref() {
+            let actual = source_crs.as_deref().unwrap_or("").trim();
+            if !actual.eq_ignore_ascii_case(expected.trim()) {
+                return Err(format!(
+                    "NATIVE_CRS_CHANGED: source CRS changed from \"{}\" to \"{}\" since inspection.",
+                    expected.trim(),
+                    actual
+                ));
+            }
+        }
+    }
     let geom_expr = geometry_expr(&detected);
     let geom_wgs84 = geometry_wgs84_sql(&geom_expr, source_crs.as_deref());
     let source_is_wgs84 = geom_wgs84 == geom_expr;
@@ -75,6 +87,36 @@ pub(super) fn prepare_vector_query(
         source_is_wgs84,
         bbox_where_clause,
     })
+}
+
+pub(super) fn inspect_native_vector_file_crs_blocking(
+    options: NativeVectorOptions,
+) -> Result<Option<String>, String> {
+    if let Some(crs) = options.override_source_crs {
+        let trimmed = crs.trim();
+        return Ok((!trimmed.is_empty()).then(|| trimmed.to_string()));
+    }
+    let conn = open_native_duckdb()?;
+    let sql = source_sql(&options);
+    let columns = describe_source_columns(&conn, &sql)?;
+    let is_parquet = is_parquet_extension(&options.extension);
+    let geo_metadata = if is_parquet {
+        read_geoparquet_metadata_json(&conn, &options.path)
+            .as_deref()
+            .and_then(parse_geoparquet_metadata)
+    } else {
+        None
+    };
+    let detected = detect_geometry_column(
+        &conn,
+        &sql,
+        &columns,
+        geo_metadata
+            .as_ref()
+            .and_then(|metadata| metadata.primary_column.as_deref()),
+        is_parquet,
+    )?;
+    read_source_crs(&conn, &options, geo_metadata.as_ref(), &detected.column)
 }
 
 pub(super) fn count_native_vector_file_features_blocking(

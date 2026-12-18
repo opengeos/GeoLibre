@@ -288,6 +288,7 @@ fn load_native_vector_file_rejects_existing_bracket_parquet_paths() {
         None,
         None,
         None,
+        None,
     ))
     .expect_err("bracket parquet path must be rejected before read_parquet");
     assert!(direct_err.contains("glob paths are not allowed"));
@@ -298,6 +299,7 @@ fn load_native_vector_file_rejects_existing_bracket_parquet_paths() {
         std::os::unix::fs::symlink(&literal, &link).expect("create bracket symlink");
         let link_err = tauri::async_runtime::block_on(load_native_vector_file(
             link.to_string_lossy().into_owned(),
+            None,
             None,
             None,
             None,
@@ -327,6 +329,7 @@ fn load_native_vector_file_rejects_existing_bracket_parquet_paths() {
             .expect("create backslash symlink");
         let collection = tauri::async_runtime::block_on(load_native_vector_file(
             backslash_link.to_string_lossy().into_owned(),
+            None,
             None,
             None,
             None,
@@ -887,6 +890,7 @@ fn flatgeobuf_binary_export_preserves_null_geometries() {
         extension: "geojson".to_string(),
         layer: None,
         override_source_crs: None,
+        expected_source_crs: None,
         bbox: None,
     };
     let bytes = load_native_vector_file_binary_blocking(options, NativeBinaryFormat::FlatGeobuf)
@@ -920,6 +924,7 @@ fn flatgeobuf_binary_export_handles_empty_bbox_result() {
         extension: "geojson".to_string(),
         layer: None,
         override_source_crs: None,
+        expected_source_crs: None,
         bbox: Some([10.0, 10.0, 20.0, 20.0]),
     };
     let bytes = load_native_vector_file_binary_blocking(options, NativeBinaryFormat::FlatGeobuf)
@@ -935,6 +940,7 @@ fn flatgeobuf_binary_export_handles_empty_bbox_result() {
         extension: "fgb".to_string(),
         layer: None,
         override_source_crs: None,
+        expected_source_crs: None,
         bbox: None,
     })
     .expect("exported empty FlatGeobuf must decode cleanly");
@@ -1150,6 +1156,7 @@ fn native_vector_json_load_enforces_accumulated_byte_limit() {
         extension: "geojson".to_string(),
         layer: None,
         override_source_crs: None,
+        expected_source_crs: None,
         bbox: None,
     };
     assert!(load_native_vector_file_blocking_bounded(options.clone(), 4096).is_ok());
@@ -1284,6 +1291,7 @@ fn flatgeobuf_private_temp_export_streams_over_local_media_range_registry() {
         extension: "geojson".to_string(),
         layer: None,
         override_source_crs: None,
+        expected_source_crs: None,
         bbox: None,
     };
     let exported = export_native_flatgeobuf_to_private_temp_file(options)

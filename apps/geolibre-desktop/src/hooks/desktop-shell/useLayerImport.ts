@@ -34,9 +34,16 @@ import {
   loadDroppedVectorPaths,
   type DroppedRaster,
 } from "../../lib/tauri-io";
+import {
+  attachCrsTransformMetadata,
+  confirmRasterCrsBeforePlace,
+  consumePendingRasterCrsTransform,
+  rememberPendingRasterCrsTransform,
+} from "../../lib/raster-crs-guard";
 import { createAppAPI, usePluginRegistry } from "../usePlugins";
 import {
   confirmLargeVectorDataset,
+  confirmVectorCrsTransform,
   type ImportedVectorLayer,
   layerNameFromPath,
 } from "./file-import";
@@ -231,6 +238,7 @@ export function useLayerImport({
           }
           lastLayerId = addGeoJsonLayer(layerName, layer.data, layer.path, null, {
             ...(layer.datasetId ? { datasetId: layer.datasetId } : {}),
+            ...(layer.crsTransform ? { metadata: { crsTransform: layer.crsTransform } } : {}),
             ...(smartDropPlan ? { style: smartDropPlan.stylePatch } : {}),
             deferGeojson: true,
           });
@@ -265,9 +273,9 @@ export function useLayerImport({
           // the same `metadata.timeSpan` visibility toggling as ground overlays.
           if (layer.timeSpan) {
             const frameId = lastLayerId;
-            // `addGeoJsonLayer` starts every layer with empty metadata.
+            const added = useAppStore.getState().layers.find((item) => item.id === frameId);
             useAppStore.getState().updateLayer(frameId, {
-              metadata: { timeSpan: layer.timeSpan },
+              metadata: { ...added?.metadata, timeSpan: layer.timeSpan },
               ...(layer.visible === false ? { visible: false } : {}),
             });
             hasVectorTimeFrames = true;
@@ -403,6 +411,7 @@ export function useLayerImport({
 
   useEffect(() => {
     setKmlFileImportHandler(async (imports) => {
+      const startProjectGen = useAppStore.getState().projectGeneration;
       setDropError(null);
       // Matches the drop handlers: the catch below sets `dropError` without
       // reaching `addImportedVectorLayers`, so without this a previous file's
@@ -415,19 +424,37 @@ export function useLayerImport({
         // Prefer the filesystem paths the desktop picker reports: a Super-Overlay
         // records its source in the tile URL so a saved project can re-read the
         // pyramid, which a path-less browser File cannot support.
+        const guardedCrsTransform = async (sourceCrs: string, context: { name: string }) => {
+          if (useAppStore.getState().projectGeneration !== startProjectGen) {
+            return { proceed: false, record: null };
+          }
+          return confirmVectorCrsTransform(sourceCrs, context);
+        };
         const layers =
           paths.length === imports.length
             ? await loadDroppedVectorPaths(paths, {
                 onLargeDataset: confirmLargeVectorDataset,
+                onCrsTransform: guardedCrsTransform,
               })
             : await loadDroppedVectorFiles(
                 imports.map(({ file }) => file),
                 {
                   onLargeDataset: confirmLargeVectorDataset,
+                  onCrsTransform: guardedCrsTransform,
                 },
               );
+        if (useAppStore.getState().projectGeneration !== startProjectGen) {
+          unregisterLoadedKmlSuperOverlays(layers, useAppStore.getState().layers);
+          for (const layer of layers) {
+            if (isLoadedVectorLayer(layer) && layer.datasetId) {
+              deleteVectorDataset(layer.datasetId);
+            }
+          }
+          return;
+        }
         addImportedVectorLayers(layers);
       } catch (error) {
+        if (useAppStore.getState().projectGeneration !== startProjectGen) return;
         setDropError(error instanceof Error ? error.message : t("kml.importFailed"));
       }
     });
@@ -454,30 +481,92 @@ export function useLayerImport({
   );
 
   const addDroppedRasters = useCallback(
-    async (rasters: DroppedRaster[], options?: { signal?: AbortSignal }): Promise<number> => {
-      if (!rasters.length) return 0;
+    async (
+      rasters: DroppedRaster[],
+      options?: { signal?: AbortSignal },
+    ): Promise<{ added: number; cancelled: number }> => {
+      if (!rasters.length) return { added: 0, cancelled: 0 };
+      const startProjectGen = useAppStore.getState().projectGeneration;
+      // Bind every raster drop (even callers that do not pass an AbortSignal) to
+      // the active projectGeneration so switching projects while awaiting a CRS
+      // prompt immediately retires the prompt and never places into the new project.
+      const runAbort = new AbortController();
+      const onCallerAbort = () => runAbort.abort();
+      if (options?.signal) {
+        if (options.signal.aborted) runAbort.abort();
+        else options.signal.addEventListener("abort", onCallerAbort, { once: true });
+      }
+      const unsubscribeProject = useAppStore.subscribe((state) => {
+        if (state.projectGeneration !== startProjectGen && !runAbort.signal.aborted) {
+          runAbort.abort(new DOMException("Project changed", "AbortError"));
+        }
+      });
+
       const appAPI = createAppAPI(mapControllerRef);
       let addedCount = 0;
-      for (const raster of rasters) {
-        if (options?.signal?.aborted) break;
-        try {
-          // `path` is present only for a desktop pick/drop; it is what lets a saved
-          // project reload the raster instead of dropping it (issue #1463).
-          await addRasterToMap(appAPI, raster.source, {
-            name: raster.name,
-            ...(raster.path ? { localPath: raster.path } : {}),
-            ...(options?.signal ? { signal: options.signal } : {}),
-          });
-          addedCount += 1;
-        } catch (error) {
-          // A striped GeoTIFF is handed to the convert-to-COG offer, which owns
-          // its layer from here. It is not a failed drop, and must not abort the
-          // files dropped with it (a KMZ dropped beside one was skipped).
-          if (!isRecoverableNonTiledRasterError(error)) throw error;
-          addedCount += 1;
+      let cancelledCount = 0;
+      try {
+        for (const raster of rasters) {
+          if (
+            runAbort.signal.aborted ||
+            useAppStore.getState().projectGeneration !== startProjectGen
+          ) {
+            cancelledCount += 1;
+            break;
+          }
+          const rasterId = `raster-${crypto.randomUUID().slice(0, 8)}`;
+          try {
+            const crsCheck = await confirmRasterCrsBeforePlace(raster.source, raster.name, {
+              signal: runAbort.signal,
+            });
+            if (
+              runAbort.signal.aborted ||
+              useAppStore.getState().projectGeneration !== startProjectGen
+            ) {
+              cancelledCount += 1;
+              break;
+            }
+            if (!crsCheck.proceed) {
+              cancelledCount += 1;
+              continue;
+            }
+            // Retain the approved CRS record against our operation-owned layer ID
+            // so a striped GeoTIFF handed off to COG conversion preserves it.
+            rememberPendingRasterCrsTransform(rasterId, crsCheck.record);
+            // `path` is present only for a desktop pick/drop; it is what lets a saved
+            // project reload the raster instead of dropping it (issue #1463).
+            const layerId = await addRasterToMap(appAPI, raster.source, {
+              id: rasterId,
+              name: raster.name,
+              ...(raster.path ? { localPath: raster.path } : {}),
+              signal: runAbort.signal,
+            });
+            attachCrsTransformMetadata(layerId, crsCheck.record);
+            addedCount += 1;
+          } catch (error) {
+            if (
+              runAbort.signal.aborted ||
+              useAppStore.getState().projectGeneration !== startProjectGen
+            ) {
+              consumePendingRasterCrsTransform(rasterId);
+              cancelledCount += 1;
+              break;
+            }
+            // A striped GeoTIFF is handed to the convert-to-COG offer, which owns
+            // its layer (and its pending CRS record) from here. It is not a failed
+            // drop, and must not abort the files dropped with it.
+            if (!isRecoverableNonTiledRasterError(error)) {
+              consumePendingRasterCrsTransform(rasterId);
+              throw error;
+            }
+            addedCount += 1;
+          }
         }
+      } finally {
+        unsubscribeProject();
+        options?.signal?.removeEventListener("abort", onCallerAbort);
       }
-      return addedCount;
+      return { added: addedCount, cancelled: cancelledCount };
     },
     [mapControllerRef],
   );
@@ -507,11 +596,12 @@ export function useLayerImport({
             const namedRasters = customName
               ? rasters.map((raster) => ({ ...raster, name: customName }))
               : rasters;
-            const count = await addDroppedRasters(namedRasters, {
+            const rasterResult = await addDroppedRasters(namedRasters, {
               signal: abortController.signal,
             });
             if (isProjectStale() || abortController.signal.aborted) return null;
-            return count > 0 ? null : t("browser.addFileFailed");
+            if (rasterResult.added > 0) return null;
+            return rasterResult.cancelled > 0 ? null : t("browser.addFileFailed");
           } catch (error) {
             if (abortController.signal.aborted || isProjectStale()) return null;
             throw error;
@@ -531,6 +621,15 @@ export function useLayerImport({
             const accepted = confirmLargeVectorDataset(dataset);
             cancelled = !accepted;
             return accepted;
+          },
+          onCrsTransform: async (sourceCrs, context) => {
+            if (isProjectStale()) {
+              cancelled = true;
+              return { proceed: false, record: null };
+            }
+            const result = await confirmVectorCrsTransform(sourceCrs, context);
+            if (!result.proceed) cancelled = true;
+            return result;
           },
         });
         if (isProjectStale()) {

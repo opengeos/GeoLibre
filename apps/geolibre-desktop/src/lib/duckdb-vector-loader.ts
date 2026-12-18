@@ -3,6 +3,7 @@ import {
   geoArrowToFeatureCollection,
   LARGE_VECTOR_FEATURE_THRESHOLD,
   registerVectorDataset,
+  type CrsTransformMetadataRecord,
   type GeoArrowBatch,
 } from "@geolibre/core";
 import type { FeatureCollection, Geometry, Position } from "geojson";
@@ -33,7 +34,11 @@ import {
 } from "./geoparquet-crs";
 import { parseGeoParquetMetadata } from "./geoparquet-metadata";
 import { parquetKeyValueMetadataOption } from "./parquet-kv-metadata";
-import { confirmLargeDataset, type DuckDbVectorLoadOptions } from "./duckdb-vector-guard";
+import {
+  confirmCrsTransformGuard,
+  confirmLargeDataset,
+  type DuckDbVectorLoadOptions,
+} from "./duckdb-vector-guard";
 import { readDxfCodepage, recodeCadFeatureCollection } from "./cad-encoding";
 import { featureCollectionFromBatches } from "./duckdb-feature-batches";
 import { ensureGpkgFeatureCount } from "./gpkg-ogr-contents";
@@ -710,7 +715,7 @@ async function countFeatures(
 async function loadGeoPackageVector(
   file: DuckDbVectorFile,
   options: DuckDbVectorLoadOptions,
-): Promise<FeatureCollection> {
+): Promise<LoadedDuckDbVectorResult> {
   // Guard large datasets on the single GeoPackage open: the count is taken
   // before the rows are read, so the file is not parsed twice.
   const onBeforeRead = options.onLargeDataset
@@ -724,8 +729,14 @@ async function loadGeoPackageVector(
     options.layer,
   );
   if (epsgCode == null) {
-    return featureCollection as FeatureCollection;
+    return { geojson: featureCollection as FeatureCollection };
   }
+
+  const crsTransform = await confirmCrsTransformGuard(
+    `EPSG:${epsgCode}`,
+    file.name,
+    options.onCrsTransform,
+  );
 
   // Tag the collection with its source CRS and reproject to WGS84 through the
   // shared DuckDB ST_Transform path (the GeoJSON reader it uses is not affected
@@ -735,7 +746,10 @@ async function loadGeoPackageVector(
     ...tagRowIds(featureCollection as FeatureCollection),
     crs: { type: "name", properties: { name: `EPSG:${epsgCode}` } },
   } as FeatureCollection;
-  return liftRowIds(await reprojectFeatureCollectionToWgs84(tagged));
+  return {
+    geojson: liftRowIds(await reprojectFeatureCollectionToWgs84(tagged)),
+    ...(crsTransform ? { crsTransform } : {}),
+  };
 }
 
 async function queryGeoArrowBatch(
@@ -758,6 +772,7 @@ async function queryGeoArrowBatch(
 export interface LoadedDuckDbVectorResult {
   geojson: FeatureCollection;
   datasetId?: string;
+  crsTransform?: CrsTransformMetadataRecord;
 }
 
 export async function loadDuckDbVectorFile(
@@ -792,7 +807,7 @@ async function loadDuckDbVectorInternal(
   // crash in DuckDB's ST_Read (issue #393). A file mislabelled `.gpkg` that is
   // not actually SQLite falls through to the generic ST_Read path below.
   if (file.extension === "gpkg" && isLikelyGeoPackage(file.data)) {
-    return { geojson: await loadGeoPackageVector(file, options) };
+    return loadGeoPackageVector(file, options);
   }
 
   const db = await getDatabase();
@@ -852,6 +867,13 @@ async function loadDuckDbVectorInternal(
       options.overrideSourceCrs?.trim() ||
       (await readSourceCrs(connection, scopedFile, prjCrs, detected.column, geoMetadataJson));
 
+    // Check CRS transformation accuracy/availability before materializing geometry (issue #4169).
+    const crsTransform = await confirmCrsTransformGuard(
+      sourceCrs,
+      file.name,
+      options.onCrsTransform,
+    );
+
     // Tracks whether the large-dataset guard already confirmed, so the
     // surface-WKB fallback does not prompt a second time (or skip it entirely
     // when the error fired on the count guard before it ran).
@@ -907,7 +929,7 @@ async function loadDuckDbVectorInternal(
           // error never leaves an unowned entry in the dataset registry.
           const geojson = geoArrowToFeatureCollection(batch) as FeatureCollection;
           const datasetId = registerVectorDataset(batch);
-          return { geojson, datasetId };
+          return { geojson, datasetId, ...(crsTransform ? { crsTransform } : {}) };
         }
         if (fastPathFailed) {
           // Re-running ST_Read on a connection after a failed scan can trip a
@@ -929,7 +951,10 @@ async function loadDuckDbVectorInternal(
       );
       // Features may carry a null geometry; the app's layer model treats them
       // as a regular FeatureCollection and the map ignores null geometries.
-      return { geojson: recodeCadFeatureCollection(collection as FeatureCollection, dxfCodepage) };
+      return {
+        geojson: recodeCadFeatureCollection(collection as FeatureCollection, dxfCodepage),
+        ...(crsTransform ? { crsTransform } : {}),
+      };
     } catch (error) {
       // DuckDB Spatial's WKB reader rejects surface geometries (TIN /
       // PolyhedralSurface), which its bundled GDAL emits for ESRI MultiPatch
@@ -962,6 +987,7 @@ async function loadDuckDbVectorInternal(
           guardConfirmed,
           dxfCodepage,
         ),
+        ...(crsTransform ? { crsTransform } : {}),
       };
     }
   } finally {

@@ -1,6 +1,9 @@
 import {
   ARCGIS_PROJECTION_PRESETS,
+  CRS_TRANSFORM_THRESHOLD_PRESETS,
+  DEFAULT_CRS_TRANSFORM_ACCURACY_THRESHOLD_METERS,
   DEFAULT_PROJECT_PREFERENCES,
+  effectiveCrsTransformAccuracyThreshold,
   ELLIPSOIDS,
   getMapCrsPreset,
   mapCrsPreferencePatch,
@@ -214,18 +217,39 @@ export function MapSection({ mapControllerRef, liveProjection }: MapSectionProps
     });
   };
 
+  // CRS transform warning accuracy threshold (issue #4169).
+  const crsThreshold = effectiveCrsTransformAccuracyThreshold(draftPreferences.map);
+  const isPresetThreshold =
+    crsThreshold !== null &&
+    (CRS_TRANSFORM_THRESHOLD_PRESETS as readonly number[]).includes(crsThreshold);
+  const [customThreshold, setCustomThreshold] = useState(
+    () => crsThreshold !== null && !isPresetThreshold,
+  );
+  const [thresholdText, setThresholdText] = useState(() =>
+    crsThreshold === null ? "" : String(crsThreshold),
+  );
+  const thresholdChoice =
+    customThreshold || (crsThreshold !== null && !isPresetThreshold)
+      ? "custom"
+      : crsThreshold === null
+        ? "off"
+        : String(crsThreshold);
+
   const resetMapPreferences = () => {
-    // The defaults carry no `arcgisWkid`, `mapCrs`, or relation field, so clear them explicitly.
+    // The defaults carry no `arcgisWkid`, `mapCrs`, threshold, or relation field, so clear them explicitly.
     updateMapPreferences({
       ...DEFAULT_PROJECT_PREFERENCES.map,
       arcgisWkid: undefined,
       mapCrs: undefined,
+      crsTransformAccuracyThresholdMeters: undefined,
       offscreenFeatureRelationField: undefined,
     });
     setCustomWkid(false);
     setWkidText("");
     setCustomCrs(false);
     setCrsEpsgText("");
+    setCustomThreshold(false);
+    setThresholdText(String(DEFAULT_CRS_TRANSFORM_ACCURACY_THRESHOLD_METERS));
   };
 
   return (
@@ -531,6 +555,90 @@ export function MapSection({ mapControllerRef, liveProjection }: MapSectionProps
           ) : (
             <p className="text-xs text-muted-foreground">{t("settings.map.mapCrsEpsgHint")}</p>
           )}
+        </div>
+      ) : null}
+      <div className="space-y-1.5">
+        <Label htmlFor="settings-crs-transform-threshold">
+          {t("settings.map.crsTransformThreshold")}
+        </Label>
+        <Select
+          id="settings-crs-transform-threshold"
+          value={thresholdChoice}
+          onChange={(event) => {
+            const value = event.target.value;
+            if (value === "custom") {
+              setCustomThreshold(true);
+              const parsed = thresholdText.trim() === "" ? Number.NaN : Number(thresholdText);
+              if (Number.isFinite(parsed) && parsed >= 0) {
+                updateMapPreferences({ crsTransformAccuracyThresholdMeters: parsed });
+              } else {
+                // Seed with the default threshold (never 0) so the displayed Custom
+                // choice and the stored threshold value immediately agree.
+                setThresholdText(String(DEFAULT_CRS_TRANSFORM_ACCURACY_THRESHOLD_METERS));
+                updateMapPreferences({ crsTransformAccuracyThresholdMeters: undefined });
+              }
+              return;
+            }
+            setCustomThreshold(false);
+            if (value === "off") {
+              setThresholdText("");
+              updateMapPreferences({ crsTransformAccuracyThresholdMeters: null });
+              return;
+            }
+            const numeric = Number(value);
+            if (Number.isFinite(numeric) && numeric >= 0) {
+              setThresholdText(String(numeric));
+              updateMapPreferences({
+                crsTransformAccuracyThresholdMeters:
+                  numeric === DEFAULT_CRS_TRANSFORM_ACCURACY_THRESHOLD_METERS ? undefined : numeric,
+              });
+            }
+          }}
+        >
+          <option value="0">{t("settings.map.crsTransformThresholdExact")}</option>
+          <option value="0.5">
+            {t("settings.map.crsTransformThresholdMeters", { meters: 0.5 })}
+          </option>
+          <option value="1">{t("settings.map.crsTransformThresholdDefault", { meters: 1 })}</option>
+          <option value="2">{t("settings.map.crsTransformThresholdMeters", { meters: 2 })}</option>
+          <option value="5">{t("settings.map.crsTransformThresholdMeters", { meters: 5 })}</option>
+          <option value="10">
+            {t("settings.map.crsTransformThresholdMeters", { meters: 10 })}
+          </option>
+          <option value="custom">{t("settings.map.crsTransformThresholdCustom")}</option>
+          <option value="off">{t("settings.map.crsTransformThresholdOff")}</option>
+        </Select>
+        <p className="text-xs text-muted-foreground">
+          {t("settings.map.crsTransformThresholdHint")}
+        </p>
+      </div>
+      {thresholdChoice === "custom" ? (
+        <div className="space-y-1.5">
+          <Label htmlFor="settings-crs-transform-threshold-custom">
+            {t("settings.map.crsTransformThresholdCustomLabel")}
+          </Label>
+          <Input
+            id="settings-crs-transform-threshold-custom"
+            type="number"
+            min={0}
+            step="0.1"
+            value={thresholdText}
+            onChange={(event) => {
+              const text = event.target.value;
+              setThresholdText(text);
+              if (text.trim() === "") {
+                updateMapPreferences({ crsTransformAccuracyThresholdMeters: undefined });
+                return;
+              }
+              const numeric = Number(text);
+              if (Number.isFinite(numeric) && numeric >= 0) {
+                updateMapPreferences({ crsTransformAccuracyThresholdMeters: numeric });
+              }
+            }}
+          />
+          <p className="text-xs text-muted-foreground">
+            {t("settings.map.crsTransformThresholdCustomHint")}
+          </p>
         </div>
       ) : null}
       <div className="space-y-1.5">

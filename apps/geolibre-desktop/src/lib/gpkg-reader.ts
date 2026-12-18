@@ -380,6 +380,103 @@ export async function loadGeoPackageTableRows(
   return readGeoPackageTableRowsSync(await loadSqlJs(), bytes, table, limit);
 }
 
+/** Feature table name paired with its non-WGS84 CRS (or null when already WGS84/undefined). */
+export interface GeoPackageTableCrs {
+  table: string;
+  crs: string | null;
+}
+
+/**
+ * Return every vector feature table in a GeoPackage along with its declared
+ * non-WGS84 source CRS identifier (EPSG code or WKT definition), or `null`
+ * when the table is already WGS84 or undefined.
+ */
+export function readGeoPackageTableCrsListSync(
+  SQL: SqlJsStatic,
+  bytes: Uint8Array,
+): GeoPackageTableCrs[] {
+  if (!looksLikeSqlite(bytes)) return [];
+  const db = new SQL.Database(bytes);
+  try {
+    if (
+      !tableExists(db, "gpkg_geometry_columns") ||
+      !tableExists(db, "gpkg_contents") ||
+      !tableExists(db, "gpkg_spatial_ref_sys")
+    ) {
+      return [];
+    }
+    const rows =
+      db.exec(
+        `SELECT g.table_name, g.srs_id
+         FROM gpkg_geometry_columns g
+         JOIN gpkg_contents c ON c.table_name = g.table_name COLLATE NOCASE
+         WHERE lower(c.data_type) = 'features'
+         ORDER BY c.rowid`,
+      )[0]?.values ?? [];
+    const results: GeoPackageTableCrs[] = [];
+    for (const [rawTable, rawSrsId] of rows) {
+      const table = String(rawTable ?? "");
+      if (!table) continue;
+      const srsId = rawSrsId == null ? null : Number(rawSrsId);
+      // Reserved GeoPackage undefined SRS IDs (0 and -1) have no SRS transform.
+      // All other IDs are resolved through `gpkg_spatial_ref_sys` so a custom
+      // row using srs_id 4326/4979 with a different EPSG code is never skipped.
+      if (srsId == null || !Number.isFinite(srsId) || srsId === 0 || srsId === -1) {
+        results.push({ table, crs: null });
+        continue;
+      }
+      const srsRow = db.exec(
+        `SELECT organization, organization_coordsys_id
+         FROM gpkg_spatial_ref_sys WHERE srs_id = :id`,
+        { ":id": srsId },
+      )[0]?.values[0];
+      if (!srsRow) {
+        results.push({ table, crs: null });
+        continue;
+      }
+      const organization = String(srsRow[0] ?? "").toUpperCase();
+      const code = srsRow[1] == null ? null : Number(srsRow[1]);
+      if (organization === "EPSG" && code !== null && Number.isInteger(code) && code > 0) {
+        results.push({ table, crs: WGS84_EPSG_CODES.has(code) ? null : `EPSG:${code}` });
+        continue;
+      }
+      // Only fetch the WKT definition column when a valid positive EPSG code
+      // could not be used, and tolerate minimal tables lacking `definition`.
+      let def = "";
+      try {
+        const defRow = db.exec(`SELECT definition FROM gpkg_spatial_ref_sys WHERE srs_id = :id`, {
+          ":id": srsId,
+        })[0]?.values[0];
+        def = typeof defRow?.[0] === "string" ? defRow[0].trim() : "";
+      } catch {
+        def = "";
+      }
+      results.push({ table, crs: def && !/^undefined$/i.test(def) ? def : null });
+    }
+    return results;
+  } finally {
+    db.close();
+  }
+}
+
+/** Async wrapper over {@link readGeoPackageTableCrsListSync} that loads sql.js on demand. */
+export async function readGeoPackageTableCrsList(bytes: Uint8Array): Promise<GeoPackageTableCrs[]> {
+  if (!looksLikeSqlite(bytes)) return [];
+  return readGeoPackageTableCrsListSync(await loadSqlJs(), bytes);
+}
+
+/**
+ * Return the distinct non-WGS84 source CRS identifiers (EPSG codes or WKT
+ * definitions) declared by vector feature layers in a GeoPackage.
+ */
+export function readGeoPackageCrsListSync(SQL: SqlJsStatic, bytes: Uint8Array): string[] {
+  const seen = new Set<string>();
+  for (const entry of readGeoPackageTableCrsListSync(SQL, bytes)) {
+    if (entry.crs) seen.add(entry.crs);
+  }
+  return [...seen];
+}
+
 /** Attribute that carries a row id through reprojection (stripped afterwards). */
 export const GEOPACKAGE_ROW_ID_PROPERTY = "__geolibre_gpkg_rowid";
 

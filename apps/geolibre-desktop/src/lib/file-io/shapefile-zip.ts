@@ -1,15 +1,24 @@
 /** Zipped shapefile reading: shpjs for ordinary files, DuckDB for the rest. */
 
-import { withWktDatumShift } from "@geolibre/core";
+import {
+  deleteVectorDataset,
+  withWktDatumShift,
+  type CrsTransformMetadataRecord,
+} from "@geolibre/core";
 import type { FeatureCollection } from "geojson";
 import { combine, parseDbf, parseShp } from "shpjs";
-import { shouldRouteToDuckDb, type DuckDbVectorLoadOptions } from "../duckdb-vector-guard";
+import {
+  confirmCrsTransformGuard,
+  shouldRouteToDuckDb,
+  type DuckDbVectorLoadOptions,
+} from "../duckdb-vector-guard";
 import type { DuckDbVectorFile } from "../duckdb-vector-loader";
 import { browserSafeFileName } from "./paths";
 import { toArrayBuffer } from "./shared";
 import {
   assertFeatureCollection,
-  loadDuckDbVector,
+  isVectorLoadCancelled,
+  loadDuckDbVectorWithDataset,
   mergeFeatureCollections,
   toDuckDbVectorData,
   unzipArchive,
@@ -135,16 +144,42 @@ function parseShapefileComponents({ file, sidecar }: UnzippedShapefile): Feature
  * which is the number that governs the parse cost — shapefiles compress heavily,
  * so the zip's own size says little about it.
  */
-export async function loadShapefileZip(
+/** Result of loading a zipped shapefile, including any recorded CRS transform details. */
+export interface LoadedShapefileZip {
+  data: FeatureCollection;
+  datasetId?: string;
+  crsTransform?: CrsTransformMetadataRecord;
+}
+
+export async function loadShapefileZipWithMetadata(
   data: ArrayBuffer | Uint8Array,
   options?: DuckDbVectorLoadOptions,
-): Promise<FeatureCollection> {
+): Promise<LoadedShapefileZip> {
   const unzipped = await readShapefileZipForDuckDb(data);
   if (!unzipped) {
     throw new Error("The zip archive does not contain a .shp file.");
   }
+  const rawPrj = unzipped.sidecar.prj
+    ? new TextDecoder().decode(unzipped.sidecar.prj).trim()
+    : null;
+  const crsTransform = await confirmCrsTransformGuard(
+    rawPrj,
+    unzipped.file.name,
+    options?.onCrsTransform,
+  );
+  // Avoid double-prompting when routing to DuckDB after we already checked the `.prj`.
+  const duckDbOptions =
+    rawPrj && options?.onCrsTransform ? { ...options, onCrsTransform: undefined } : options;
+
   if (unzipped.isMultiPatch) {
-    return loadDuckDbVector(unzipped.file, options);
+    const loaded = await loadDuckDbVectorWithDataset(unzipped.file, duckDbOptions);
+    return {
+      data: loaded.geojson,
+      ...(loaded.datasetId ? { datasetId: loaded.datasetId } : {}),
+      ...((crsTransform ?? loaded.crsTransform)
+        ? { crsTransform: crsTransform ?? loaded.crsTransform }
+        : {}),
+    };
   }
   if (shouldRouteToDuckDb(unzipped.file.data.byteLength)) {
     console.info(
@@ -152,14 +187,41 @@ export async function loadShapefileZip(
         unzipped.file.data.byteLength / (1024 * 1024),
       )} MB uncompressed; reading it with DuckDB instead of shpjs to keep the parse off the main thread.`,
     );
-    return loadDuckDbVector(unzipped.file, options);
+    const loaded = await loadDuckDbVectorWithDataset(unzipped.file, duckDbOptions);
+    return {
+      data: loaded.geojson,
+      ...(loaded.datasetId ? { datasetId: loaded.datasetId } : {}),
+      ...((crsTransform ?? loaded.crsTransform)
+        ? { crsTransform: crsTransform ?? loaded.crsTransform }
+        : {}),
+    };
   }
   try {
-    return parseShapefileComponents(unzipped);
-  } catch {
+    return {
+      data: parseShapefileComponents(unzipped),
+      ...(crsTransform ? { crsTransform } : {}),
+    };
+  } catch (error) {
+    if (isVectorLoadCancelled(error)) throw error;
     // shpjs could not read it; retry through DuckDB with the registered
     // components (a raw `.zip` is not a GDAL dataset, so the `.shp` and its
     // sidecars must be registered individually).
-    return loadDuckDbVector(unzipped.file, options);
+    const loaded = await loadDuckDbVectorWithDataset(unzipped.file, duckDbOptions);
+    return {
+      data: loaded.geojson,
+      ...(loaded.datasetId ? { datasetId: loaded.datasetId } : {}),
+      ...((crsTransform ?? loaded.crsTransform)
+        ? { crsTransform: crsTransform ?? loaded.crsTransform }
+        : {}),
+    };
   }
+}
+
+export async function loadShapefileZip(
+  data: ArrayBuffer | Uint8Array,
+  options?: DuckDbVectorLoadOptions,
+): Promise<FeatureCollection> {
+  const loaded = await loadShapefileZipWithMetadata(data, options);
+  if (loaded.datasetId) deleteVectorDataset(loaded.datasetId);
+  return loaded.data;
 }

@@ -388,6 +388,15 @@ export interface MapPreferences {
    */
   offscreenFeatureArrows: boolean;
   /**
+   * Accuracy threshold in metres for CRS transformation warnings before placing
+   * data (issue #4169). When a required transformation has worse accuracy than
+   * this threshold (or unknown/ballpark accuracy), the app warns and asks the
+   * user to cancel or explicitly continue. `0` requires exact transforms only;
+   * `null` disables warnings for approximate transforms (unavailable transforms
+   * still warn). Absent means the default threshold (1 m).
+   */
+  crsTransformAccuracyThresholdMeters?: number | null;
+  /**
    * Optional attribute field name used to include unselected features in the
    * same layer that share the selected feature's value when showing off-screen
    * feature arrows (for example, an owner or group column). Absent or empty
