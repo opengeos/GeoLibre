@@ -120,6 +120,7 @@ export class MapController extends MapControllerHighlight implements MapEngine {
     const view = options.mapView;
     this.clearBasemapRecoveryState();
     this.usingOfflineBasemapFallback = false;
+    this.awaitingDeferredMapboxStyle = false;
     this.onBasemapStyleRecovered = options.onBasemapStyleRecovered ?? null;
     if (options.controlVisibility) {
       this.controlVisibility = {
@@ -138,6 +139,7 @@ export class MapController extends MapControllerHighlight implements MapEngine {
     // Start blank and apply it below, as soon as the listeners are wired — the
     // path a project saved with a Mapbox basemap and a split-view pane both take.
     const deferMapboxStyle = isMapboxStyleUrl(this.basemapStyleUrl);
+    this.awaitingDeferredMapboxStyle = deferMapboxStyle;
     // A map in a custom CRS also starts blank: its style is built once the CRS
     // resolves (syncMapCrs below), so the Web Mercator basemap never loads.
     const deferCrsStyle = normalizeMapCrs(mapPreferences.mapCrs) !== undefined;
@@ -194,9 +196,13 @@ export class MapController extends MapControllerHighlight implements MapEngine {
     // The transform constraint is installed by the MapCanvas effect that
     // fires on mount, so calling applyMapPreferences here would only add a
     // redundant jumpTo that can interrupt the initial camera.
-    const handleStyleReady = () => {
+    const handleStyleReady = (fromStyleLoad: boolean) => {
       this.styleReady = true;
-      const recovered = this.markBasemapStyleLoaded();
+      // Only reset pending recovery state on `style.load`, not on the first
+      // map `load` event: basemap tiles that fail between `style.load` and
+      // `load` settle and still trigger `load`, so resetting there would wipe
+      // out the failed source records needed for reconnect recovery.
+      const recovered = fromStyleLoad ? this.markBasemapStyleLoaded() : false;
       this.resetLayerSyncCache();
       // Retried here because the constructor call above is a no-op if the
       // painter does not exist yet: it leaves support undecided rather than
@@ -220,8 +226,8 @@ export class MapController extends MapControllerHighlight implements MapEngine {
       this.restoreHighlight();
       if (recovered) this.onBasemapStyleRecovered?.();
     };
-    this.map.on("style.load", handleStyleReady);
-    this.map.once("load", handleStyleReady);
+    this.map.on("style.load", () => handleStyleReady(true));
+    this.map.once("load", () => handleStyleReady(false));
     this.installBasemapRecoveryListeners(this.map);
     this.map.once("idle", () => this.enforceProjection());
     // Keep the Map CRS indicator aligned when projection changes directly via
@@ -404,6 +410,7 @@ export class MapController extends MapControllerHighlight implements MapEngine {
     this.removeBasemapRecoveryListeners();
     this.clearBasemapRecoveryState();
     this.usingOfflineBasemapFallback = false;
+    this.awaitingDeferredMapboxStyle = false;
     this.onBasemapStyleRecovered = null;
     this.removeClusterZoomListener();
     this.removeBasemapOcclusionZoomListener();
@@ -432,6 +439,7 @@ export class MapController extends MapControllerHighlight implements MapEngine {
   setStyle(url: string): void {
     if (!this.map) return;
     this.clearBasemapRecoveryState();
+    this.awaitingDeferredMapboxStyle = false;
     this.basemapStyleUrl = url;
     this.applyStyleToMap(url);
     // Switching to/from a planetary basemap changes the active body (the store's
