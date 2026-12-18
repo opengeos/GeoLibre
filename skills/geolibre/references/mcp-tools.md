@@ -99,7 +99,7 @@ add_planetary_computer_layer(path, collection, item=None, name=None, datetime=No
 add_ogc_layer(path, name, service, endpoint, layers=None, styles="",
               image_format="image/png", transparent=True, tile_size=256,
               version="1.1.1", crs=None, bounds=None, index=None)
-add_wfs_layer(path, name, endpoint, type_name, version="2.0.0",
+add_wfs_layer(path, name, endpoint, type_name, version=None,
               output_format="application/json", srs_name="EPSG:4326",
               max_features=1000, index=None)
 add_arcgis_layer(path, name, url, service="map", tiled=False, sublayers=None,
@@ -174,7 +174,11 @@ add_streaming_layer(path, name, protocol, url, topic=None, entity_id_field=None,
   warps those tiles into Web Mercator, while the web build and `export_html`
   pages cannot show them.
 - `add_wfs_layer` stores only the GetFeature request; the app downloads the
-  features when the project opens, so nothing is inlined.
+  features when the project opens, so nothing is inlined. Omit `version` (or
+  pass a blank value) to infer `2.0.0`, `1.1.0`, or `1.0.0` from the endpoint's
+  first non-empty `VERSION` when decoded `SERVICE` is absent or WFS. Numeric
+  patch variants map to those form-supported versions; all other inferred
+  values use `2.0.0`. A nonblank explicit version is stripped and used as-is.
 - `add_arcgis_layer`: `map` and `image` draw raster tiles from the service's
   `/export` or `/exportImage` endpoint (`sublayers` like `"0,2"` for a
   MapServer, `rendering_rule` such as `{"rasterFunction": "Hillshade"}` for
