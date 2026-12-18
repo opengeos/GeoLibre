@@ -36,6 +36,8 @@ export interface DatumShiftInfo {
 }
 
 interface DatumShift extends DatumShiftInfo {
+  /** Known accuracy in metres only when the data extent is verified inside the operation's area of use. */
+  areaAccuracyMeters?: number;
   /** EPSG datum codes (`GeogGeodeticDatumGeoKey`). */
   datums: number[];
   /**
@@ -221,11 +223,15 @@ const SHIFTS: DatumShift[] = [
   {
     // A conterminous-US mean, so only the UTM zones over it (10 N to 19 N),
     // not the geographic CRS or the datum, which span all of North America.
+    // Because UTM zones also cover Canada (for example EPSG:26717 includes
+    // Ontario), default accuracy is unknown unless the data extent is verified
+    // inside CONUS (areaAccuracyMeters: 10).
     datum: "NAD27 (conterminous US mean)",
     method: "helmert-3",
     operationName: "NAD27 to WGS 84 (4) (3-parameter CONUS mean)",
     operationCode: "EPSG:1173",
-    accuracyMeters: 10,
+    accuracyMeters: null,
+    areaAccuracyMeters: 10,
     preferredGrid: "NADCON",
     datums: [],
     names: [],
@@ -243,13 +249,20 @@ for (const shift of SHIFTS) {
   for (const name of shift.names) BY_NAME.set(name.toLowerCase(), shift);
 }
 
-function toDatumShiftInfo(shift: DatumShift): DatumShiftInfo {
+function toDatumShiftInfo(
+  shift: DatumShift,
+  options?: { extentInOperationArea?: boolean },
+): DatumShiftInfo {
+  const accuracyMeters =
+    options?.extentInOperationArea === true && shift.areaAccuracyMeters !== undefined
+      ? shift.areaAccuracyMeters
+      : shift.accuracyMeters;
   return {
     datum: shift.datum,
     method: shift.method,
     operationName: shift.operationName,
     ...(shift.operationCode ? { operationCode: shift.operationCode } : {}),
-    accuracyMeters: shift.accuracyMeters,
+    accuracyMeters,
     ...(shift.preferredGrid ? { preferredGrid: shift.preferredGrid } : {}),
     towgs84: shift.towgs84,
   };
@@ -261,15 +274,17 @@ function toDatumShiftInfo(shift: DatumShift): DatumShiftInfo {
  *
  * @param crs An EPSG geographic or projected CRS code.
  * @param datum An EPSG datum code, used when the CRS code is unknown.
+ * @param options Optional area-of-use verification flags.
  */
 export function datumShiftInfoFor(
   crs: number | null | undefined,
   datum?: number | null,
+  options?: { extentInOperationArea?: boolean },
 ): DatumShiftInfo | null {
   const shift =
     (crs != null ? BY_CRS.get(crs) : undefined) ??
     (datum != null ? BY_DATUM.get(datum) : undefined);
-  return shift ? toDatumShiftInfo(shift) : null;
+  return shift ? toDatumShiftInfo(shift, options) : null;
 }
 
 /**
@@ -280,8 +295,8 @@ export function datumShiftInfoFor(
  * @param wkt A WKT 1 CRS string, as in a `.prj` file.
  */
 export function datumShiftInfoForWkt(wkt: string): DatumShiftInfo | null {
-  const datum = /\bDATUM\s*[[(]\s*"([^"]*)"/i.exec(wkt);
-  const shift = datum && BY_NAME.get(datum[1].replace(/^D_/i, "").toLowerCase());
+  const datumName = extractWktDatumName(wkt);
+  const shift = datumName ? BY_NAME.get(datumName.replace(/^D_/i, "").toLowerCase()) : undefined;
   return shift ? toDatumShiftInfo(shift) : null;
 }
 
@@ -375,17 +390,87 @@ export function withGeoKeysDatumShift(
   return withDatumShift(definition, crs, datum);
 }
 
+/** Advance past a WKT double-quoted string (handling doubled `""` quotes). */
+function skipWktQuotedString(text: string, quoteIndex: number): number {
+  let i = quoteIndex + 1;
+  while (i < text.length) {
+    if (text[i] === '"') {
+      if (text[i + 1] === '"') {
+        i += 2;
+        continue;
+      }
+      return i + 1;
+    }
+    i += 1;
+  }
+  return text.length;
+}
+
+function isWordChar(ch: string | undefined): boolean {
+  return ch !== undefined && /[A-Za-z0-9_]/.test(ch);
+}
+
+interface WktNodeMatch {
+  keywordStart: number;
+  openIndex: number;
+  openDelim: "[" | "(";
+}
+
+/** Find the first unquoted WKT node matching `keyword` followed by `[` or `(`. */
+function findWktNode(text: string, keyword: string, startIndex = 0): WktNodeMatch | null {
+  const upperKeyword = keyword.toUpperCase();
+  const kLen = upperKeyword.length;
+  let i = startIndex;
+  while (i < text.length) {
+    if (text[i] === '"') {
+      i = skipWktQuotedString(text, i);
+      continue;
+    }
+    if (
+      i + kLen <= text.length &&
+      !isWordChar(text[i - 1]) &&
+      text.slice(i, i + kLen).toUpperCase() === upperKeyword &&
+      !isWordChar(text[i + kLen])
+    ) {
+      let j = i + kLen;
+      while (j < text.length && /\s/.test(text[j])) j += 1;
+      if (text[j] === "[" || text[j] === "(") {
+        return { keywordStart: i, openIndex: j, openDelim: text[j] as "[" | "(" };
+      }
+    }
+    i += 1;
+  }
+  return null;
+}
+
+function extractWktDatumName(wkt: string): string | null {
+  const datumNode = findWktNode(wkt, "DATUM");
+  if (!datumNode) return null;
+  let i = datumNode.openIndex + 1;
+  while (i < wkt.length && /\s/.test(wkt[i])) i += 1;
+  if (wkt[i] !== '"') return null;
+  const end = skipWktQuotedString(wkt, i);
+  if (end <= i + 1 || wkt[end - 1] !== '"') return null;
+  return wkt.slice(i + 1, end - 1).replace(/""/g, '"');
+}
+
 /** The index just past the bracketed/parenthesized node that opens at `open`, or -1. */
 function closingBracket(text: string, open: number): number {
   const openChar = text[open];
   const closeChar = openChar === "(" ? ")" : "]";
   let depth = 0;
-  for (let i = open; i < text.length; i += 1) {
+  let i = open;
+  while (i < text.length) {
+    if (text[i] === '"') {
+      i = skipWktQuotedString(text, i);
+      continue;
+    }
     if (text[i] === openChar) depth += 1;
     else if (text[i] === closeChar) {
       depth -= 1;
       if (depth === 0) return i + 1;
     }
+    i += 1;
   }
   return -1;
 }
@@ -400,18 +485,20 @@ function closingBracket(text: string, open: number): number {
  * @param wkt A WKT 1 CRS, as in a `.prj` file.
  */
 export function withWktDatumShift(wkt: string): string {
-  if (/\bTOWGS84\s*[[(]/i.test(wkt)) return wkt;
-  const datum = /\bDATUM\s*([[([])\s*"([^"]*)"/i.exec(wkt);
-  const shift = datum && BY_NAME.get(datum[2].replace(/^D_/i, "").toLowerCase())?.towgs84;
+  if (findWktNode(wkt, "TOWGS84")) return wkt;
+  const datum = findWktNode(wkt, "DATUM");
+  const datumName = datum ? extractWktDatumName(wkt) : null;
+  const shift = datumName
+    ? BY_NAME.get(datumName.replace(/^D_/i, "").toLowerCase())?.towgs84
+    : undefined;
   if (!datum || !shift) return wkt;
-  const openDelim = datum[1] === "(" ? "(" : "[";
-  const closeDelim = openDelim === "(" ? ")" : "]";
-  const spheroid = /\bSPHEROID\s*[[(]/i.exec(wkt.slice(datum.index));
+  const closeDelim = datum.openDelim === "(" ? ")" : "]";
+  const spheroid = findWktNode(wkt, "SPHEROID", datum.openIndex + 1);
   if (!spheroid) return wkt;
-  const end = closingBracket(wkt, datum.index + spheroid.index + spheroid[0].length - 1);
+  const end = closingBracket(wkt, spheroid.openIndex);
   return end < 0
     ? wkt
-    : `${wkt.slice(0, end)},TOWGS84${openDelim}${shift}${closeDelim}${wkt.slice(end)}`;
+    : `${wkt.slice(0, end)},TOWGS84${datum.openDelim}${shift}${closeDelim}${wkt.slice(end)}`;
 }
 
 /** The part of `cog-tiler-wasm` the datum-shift hook needs (0.5 and later). */

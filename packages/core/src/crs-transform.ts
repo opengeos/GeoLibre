@@ -89,7 +89,8 @@ export interface CrsTransformMetadataRecord {
   missingGrid?: string;
   isBallpark: boolean;
   limitation: string | null;
-  thresholdMeters: number | null;
+  /** Threshold in metres (`null` = warnings off; `undefined` = unknown/missing in persisted metadata). */
+  thresholdMeters?: number | null;
   decision: CrsTransformDecision;
   userApprovedApproximation: boolean;
   recordedAt: string;
@@ -128,6 +129,8 @@ export interface AnalyzeProj4TransformInput {
   missingGrid?: string;
   /** Effective threshold in metres (`null` disables warnings for approximate transforms). */
   thresholdMeters?: number | null;
+  /** True when the data extent has been verified inside the bundled operation's area of use. */
+  extentInOperationArea?: boolean;
 }
 
 interface KnownNullShiftOperation {
@@ -282,25 +285,53 @@ export function evaluateNadgridsList(nadgridsRaw: string): NadgridsEvaluation | 
   };
 }
 
-function isWgs84Canonical(crs: string): boolean {
+/**
+ * Canonical WGS 84 geographic CRS check shared by dispatch and identity rules
+ * (handles `EPSG:4326`, `CRS84`, `CRS:84`, `OGC:CRS84`, and versioned or
+ * unversioned OGC URNs such as `urn:ogc:def:crs:EPSG:9.9:4326`).
+ */
+export function isWgs84Canonical(crs: string): boolean {
   const compact = crs.replace(/\s+/g, "").toUpperCase();
   return (
     compact === "EPSG:4326" ||
     compact === "CRS84" ||
+    compact === "CRS:84" ||
     compact === "OGC:CRS84" ||
-    compact.endsWith(":EPSG::4326") ||
-    compact.endsWith(":CRS84")
+    compact === "OGC:1.3:CRS84" ||
+    /^URN:OGC:DEF:CRS:EPSG:[^:]*:4326$/.test(compact) ||
+    /^URN:OGC:DEF:CRS:OGC:[^:]*:CRS84$/.test(compact)
   );
 }
 
+/**
+ * Parse a PROJ.4 definition string into a lowercase parameter map matching
+ * Proj4's parameter boundaries (spaces inside a value before the next `+<key>`
+ * token are preserved) and last-wins precedence for duplicate keys.
+ *
+ * Present-but-empty assignments (e.g. `+towgs84=`) map to `""`, distinguishing
+ * them from absent parameters (`!map.has(key)`).
+ */
+export function parseProjParams(definition: string): Map<string, string> {
+  const params = new Map<string, string>();
+  const re = /(?:^|\s)\+([A-Za-z_][A-Za-z0-9_]*)(?:=([\s\S]*?))?(?=(?:\s+\+[A-Za-z_]|$))/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(definition)) !== null) {
+    const key = match[1].toLowerCase();
+    const rawValue = match[2] === undefined ? "" : match[2].trim();
+    params.set(key, rawValue);
+  }
+  return params;
+}
+
 function parseParamValue(definition: string, name: string): string | null {
-  const match = new RegExp(`(?:^|\\s)\\+${name}=([^\\s]+)`, "i").exec(definition);
-  return match ? match[1] : null;
+  const params = parseProjParams(definition);
+  const key = name.toLowerCase();
+  return params.has(key) ? (params.get(key) ?? "") : null;
 }
 
 function parseNumericParam(definition: string, name: string): number | null {
   const raw = parseParamValue(definition, name);
-  if (!raw) return null;
+  if (raw === null || raw === "") return null;
   const num = Number(raw);
   return Number.isFinite(num) ? num : null;
 }
@@ -309,7 +340,7 @@ type ParsedTowgs84 = { ok: true; values: number[] } | { ok: false };
 
 function parseTowgs84Values(raw: string): ParsedTowgs84 {
   const rawParts = raw.split(",");
-  if (rawParts.length < 3 || rawParts.length > 7) return { ok: false };
+  if (rawParts.length !== 3 && rawParts.length !== 7) return { ok: false };
   const values: number[] = [];
   for (const part of rawParts) {
     const trimmed = part.trim();
@@ -339,13 +370,19 @@ function towgs84ParamsMatch(actual: number[], expectedStr: string): boolean {
 
 function hasNonGreenwichPrimeMeridian(definition: string, wkt?: string | null): boolean {
   if (definition) {
-    const pm = parseParamValue(definition, "pm");
-    if (pm !== null) {
+    const params = parseProjParams(definition);
+    const pm = params.get("pm");
+    if (pm !== undefined && pm !== "") {
       const lower = pm.toLowerCase();
       if (lower !== "greenwich") {
         const numeric = Number(pm);
         if (!Number.isFinite(numeric) || Math.abs(numeric) > 1e-12) return true;
       }
+    }
+    const fromGreenwich = params.get("from_greenwich");
+    if (fromGreenwich !== undefined && fromGreenwich !== "") {
+      const numeric = Number(fromGreenwich);
+      if (!Number.isFinite(numeric) || Math.abs(numeric) > 1e-12) return true;
     }
   }
   if (wkt) {
@@ -430,6 +467,13 @@ function knownGeocentricNullShift(
     }
     if (/gda[_ ]?2020|geocentric[_ ]datum[_ ]of[_ ]australia[_ ]2020/i.test(datumName)) {
       return GDA2020_NULL_SHIFT;
+    }
+    // NAD83(2011) / CORS96 / NSRS2007 / HARN realizations have their own
+    // transformations (not EPSG:1188 for original NAD83); leave unknown.
+    if (
+      /2011|cors96|nsrs2007|harn|fbn|national[_ ]spatial[_ ]reference[_ ]system/i.test(datumName)
+    ) {
+      return null;
     }
     if (/nad[_ ]?83|north[_ ]american(?:[_ ]datum)?[_ ]1983/i.test(datumName)) {
       return NAD83_NULL_SHIFT;
@@ -695,14 +739,20 @@ export function analyzeProj4Transform(input: AnalyzeProj4TransformInput): CrsTra
     thresholdMeters,
   };
 
-  const hasWkt = Boolean(input.wkt && input.wkt.trim());
-  const hasExplicitIdentity = !hasWkt || input.epsgCode != null;
+  if (input.resolutionError) {
+    return makeUnavailable(base, input.resolutionError, input.missingGrid);
+  }
 
-  // Never let an untrusted WKT display name (like GEOGCS["EPSG:4326", DATUM["OSGB_1936", ...]])
-  // short-circuit to "none" before inspecting the WKT's actual datum and parameters.
+  const def = input.proj4Definition?.trim() ?? "";
+  const wkt = input.wkt?.trim() ?? null;
+  const hasWkt = Boolean(wkt);
+  // Fast path only for plain identifiers with no WKT and no explicit PROJ definition
+  // (so explicit WKT TOWGS84/PRIMEM or PROJ +towgs84/+from_greenwich are always inspected).
+  const canUsePlainIdentity = !hasWkt && !def;
+
   if (
     !sourceCrs ||
-    (hasExplicitIdentity &&
+    (canUsePlainIdentity &&
       (sourceCrs.replace(/\s+/g, "").toUpperCase() ===
         targetCrs.replace(/\s+/g, "").toUpperCase() ||
         (isWgs84Canonical(sourceCrs) && isWgs84Canonical(targetCrs))))
@@ -723,17 +773,14 @@ export function analyzeProj4Transform(input: AnalyzeProj4TransformInput): CrsTra
     };
   }
 
-  if (input.resolutionError) {
-    return makeUnavailable(base, input.resolutionError, input.missingGrid);
-  }
-
-  const def = input.proj4Definition?.trim() ?? "";
-  const wkt = input.wkt?.trim() ?? null;
   const nonGreenwichPm = hasNonGreenwichPrimeMeridian(def, wkt);
 
   // Check explicit +nadgrids references in PROJ strings (ordered list semantics).
   const nadgridsRaw = def ? parseParamValue(def, "nadgrids") : null;
-  if (nadgridsRaw) {
+  if (nadgridsRaw !== null) {
+    if (nadgridsRaw === "") {
+      return makeUnavailable(base, "invalid-crs-definition");
+    }
     const gridEval = evaluateNadgridsList(nadgridsRaw);
     if (gridEval?.kind === "unavailable") {
       return makeUnavailable(base, "grid-required-unavailable", gridEval.missingGrid);
@@ -758,8 +805,11 @@ export function analyzeProj4Transform(input: AnalyzeProj4TransformInput): CrsTra
   }
 
   const bundledShift =
-    (input.epsgCode != null ? datumShiftInfoFor(input.epsgCode) : null) ??
-    (wkt ? datumShiftInfoForWkt(wkt) : null);
+    (input.epsgCode != null
+      ? datumShiftInfoFor(input.epsgCode, null, {
+          extentInOperationArea: input.extentInOperationArea,
+        })
+      : null) ?? (wkt ? datumShiftInfoForWkt(wkt) : null);
   const knownNullShift = knownGeocentricNullShift(input.epsgCode, def, wkt);
 
   // Classify WKT directly when no PROJ definition string was supplied.
@@ -912,7 +962,7 @@ export function analyzeProj4Transform(input: AnalyzeProj4TransformInput): CrsTra
   }
 
   const wgs84Ellipsoid = isWgs84Ellipsoid(def);
-  const isLongLat = /\+proj=longlat\b/i.test(def);
+  const isLongLat = parseParamValue(def, "proj")?.toLowerCase() === "longlat";
   const rawTowgs84 = parseParamValue(def, "towgs84");
   if (rawTowgs84 !== null) {
     const parsed = parseTowgs84Values(rawTowgs84);
@@ -1083,14 +1133,15 @@ export function parseCrsTransformMetadata(
     candidate.accuracyMeters >= 0
       ? candidate.accuracyMeters
       : null;
-  const thresholdMeters =
+  const thresholdMeters: number | null | undefined =
     candidate.thresholdMeters === null
       ? null
       : typeof candidate.thresholdMeters === "number" &&
           Number.isFinite(candidate.thresholdMeters) &&
           candidate.thresholdMeters >= 0
         ? candidate.thresholdMeters
-        : null;
+        : undefined;
+  const decision = candidate.decision as CrsTransformDecision;
   return {
     sourceCrs,
     ...(typeof candidate.sourceCrsLabel === "string" && candidate.sourceCrsLabel.trim()
@@ -1118,9 +1169,10 @@ export function parseCrsTransformMetadata(
       typeof candidate.limitation === "string" && candidate.limitation.trim()
         ? candidate.limitation.trim()
         : null,
-    thresholdMeters,
-    decision: candidate.decision as CrsTransformDecision,
-    userApprovedApproximation: candidate.userApprovedApproximation === true,
+    ...(thresholdMeters !== undefined ? { thresholdMeters } : {}),
+    decision,
+    userApprovedApproximation:
+      decision === "continued-approximate" || decision === "continued-unavailable",
     recordedAt: typeof candidate.recordedAt === "string" ? candidate.recordedAt : "",
   };
 }

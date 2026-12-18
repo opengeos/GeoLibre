@@ -9,6 +9,7 @@ import {
   isLikelyGeoPackage,
   readGeoPackageCrsListSync,
   readGeoPackageSync,
+  readGeoPackageTableCrsListSync,
   readGeoPackageTableRowsSync,
   stripGeoPackageHeader,
 } from "../apps/geolibre-desktop/src/lib/gpkg-reader";
@@ -406,6 +407,11 @@ describe("named GeoPackage layers and attribute tables", () => {
     const bytes = db.export();
     db.close();
 
+    assert.deepEqual(readGeoPackageTableCrsListSync(SQL, bytes), [
+      { table: "wgs", crs: null },
+      { table: "uk", crs: "EPSG:27700" },
+      { table: "custom", crs: customWkt },
+    ]);
     assert.deepEqual(readGeoPackageCrsListSync(SQL, bytes), ["EPSG:27700", customWkt]);
     assert.deepEqual(readGeoPackageCrsListSync(SQL, new Uint8Array([1, 2, 3])), []);
   });

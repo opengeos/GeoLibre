@@ -8,6 +8,7 @@ import { isZipData, type CityTextureImages } from "../../../../lib/city-model-zi
 import { CITYJSON_MAX_BYTES, exceedsByteLimit, type CityJsonModel } from "../../../../lib/cityjson";
 import type { CityJsonDisplay } from "../../../../lib/cityjson-import";
 import { cityJsonHasMaterials, cityJsonLods } from "../../../../lib/cityjson-surfaces";
+import { VectorLoadCancelledError } from "../../../../lib/duckdb-vector-guard";
 import {
   FileTooLargeError,
   openLocalDataFileWithFallback,
@@ -188,7 +189,7 @@ export function CityJsonSource() {
     try {
       await addCityModel(controller.signal);
     } catch (error) {
-      if (error instanceof Error && error.name === "VectorLoadCancelledError") return;
+      if (error instanceof VectorLoadCancelledError) return;
       // Cancelling isn't a failure to report.
       if (!controller.signal.aborted) throw error;
     } finally {

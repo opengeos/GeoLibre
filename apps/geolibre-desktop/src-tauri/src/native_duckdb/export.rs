@@ -77,6 +77,36 @@ pub(super) fn prepare_vector_query(
     })
 }
 
+pub(super) fn inspect_native_vector_file_crs_blocking(
+    options: NativeVectorOptions,
+) -> Result<Option<String>, String> {
+    if let Some(crs) = options.override_source_crs {
+        let trimmed = crs.trim();
+        return Ok((!trimmed.is_empty()).then(|| trimmed.to_string()));
+    }
+    let conn = open_native_duckdb()?;
+    let sql = source_sql(&options);
+    let columns = describe_source_columns(&conn, &sql)?;
+    let is_parquet = is_parquet_extension(&options.extension);
+    let geo_metadata = if is_parquet {
+        read_geoparquet_metadata_json(&conn, &options.path)
+            .as_deref()
+            .and_then(parse_geoparquet_metadata)
+    } else {
+        None
+    };
+    let detected = detect_geometry_column(
+        &conn,
+        &sql,
+        &columns,
+        geo_metadata
+            .as_ref()
+            .and_then(|metadata| metadata.primary_column.as_deref()),
+        is_parquet,
+    )?;
+    read_source_crs(&conn, &options, geo_metadata.as_ref(), &detected.column)
+}
+
 pub(super) fn count_native_vector_file_features_blocking(
     options: NativeVectorOptions,
 ) -> Result<usize, String> {

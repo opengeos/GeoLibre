@@ -21,7 +21,11 @@ export interface RasterCrsGuardOutcome {
 export async function confirmRasterCrsBeforePlace(
   source: File | string,
   name: string,
+  options?: { signal?: AbortSignal },
 ): Promise<RasterCrsGuardOutcome> {
+  if (options?.signal?.aborted) {
+    return { proceed: false, record: null };
+  }
   let sourceCrs: string | null = null;
   let objectUrl: string | null = null;
   try {
@@ -29,6 +33,9 @@ export async function confirmRasterCrsBeforePlace(
       typeof source === "string"
         ? await resolveReadableUrl(source)
         : ((objectUrl = URL.createObjectURL(source)), objectUrl);
+    if (options?.signal?.aborted) {
+      return { proceed: false, record: null };
+    }
     if (/^(?:https?:|blob:|asset:)/i.test(url)) {
       const info = await readRasterInfo(url);
       if (info.epsg !== null) {
@@ -38,16 +45,44 @@ export async function confirmRasterCrsBeforePlace(
       }
     }
   } catch {
-    return { proceed: true, record: null };
+    return { proceed: !options?.signal?.aborted, record: null };
   } finally {
     if (objectUrl) URL.revokeObjectURL(objectUrl);
   }
 
+  if (options?.signal?.aborted) {
+    return { proceed: false, record: null };
+  }
   if (!sourceCrs) return { proceed: true, record: null };
   const outcome = await confirmCrsTransformPlacement(sourceCrs, {
     layerName: name,
+    signal: options?.signal,
   });
   return { proceed: outcome.proceed, record: outcome.record };
+}
+
+/**
+ * Approved CRS records keyed by an operation-owned raster layer ID while a
+ * striped (non-tiled) GeoTIFF is handed off to the browser COG converter.
+ */
+const pendingRasterCrsRecords = new Map<string, CrsTransformMetadataRecord>();
+
+/** Retain an approved CRS record against a raster layer ID before `addRasterToMap`. */
+export function rememberPendingRasterCrsTransform(
+  layerId: string,
+  record: CrsTransformMetadataRecord | null,
+): void {
+  if (!record) return;
+  pendingRasterCrsRecords.set(layerId, record);
+}
+
+/** Take and remove any pending CRS record retained for `layerId`. */
+export function consumePendingRasterCrsTransform(
+  layerId: string,
+): CrsTransformMetadataRecord | null {
+  const record = pendingRasterCrsRecords.get(layerId) ?? null;
+  pendingRasterCrsRecords.delete(layerId);
+  return record;
 }
 
 /**
@@ -58,6 +93,7 @@ export function attachCrsTransformMetadata(
   layerId: string,
   record: CrsTransformMetadataRecord | null,
 ): void {
+  pendingRasterCrsRecords.delete(layerId);
   if (!record) return;
   const store = useAppStore.getState();
   const existing = store.layers.find((layer) => layer.id === layerId);

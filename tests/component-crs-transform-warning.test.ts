@@ -31,8 +31,12 @@ const {
   formatCrsTransformOperation,
   formatCrsTransformThreshold,
 } = await import("../apps/geolibre-desktop/src/lib/crs-transform-format");
-const { attachCrsTransformMetadata, confirmRasterCrsBeforePlace } =
-  await import("../apps/geolibre-desktop/src/lib/raster-crs-guard");
+const {
+  attachCrsTransformMetadata,
+  confirmRasterCrsBeforePlace,
+  consumePendingRasterCrsTransform,
+  rememberPendingRasterCrsTransform,
+} = await import("../apps/geolibre-desktop/src/lib/raster-crs-guard");
 const { default: i18n } = await import("../apps/geolibre-desktop/src/i18n");
 
 beforeEach(() => {
@@ -170,6 +174,47 @@ describe("CrsTransformWarningDialog and confirmCrsTransformPlacement", () => {
     assert.equal(unavailable.proceed, false);
     assert.equal(unavailable.record, null);
   });
+
+  it("retires pending prompts immediately on AbortSignal, project switch, or dialog unmount", async () => {
+    const view = render(createElement(CrsTransformWarningDialog));
+
+    // Aborting the active prompt immediately resolves false and advances to the queued prompt.
+    const abortFirst = new AbortController();
+    const first = confirmCrsTransformPlacement("EPSG:27700", {
+      layerName: "aborted-active.shp",
+      signal: abortFirst.signal,
+    });
+    const second = confirmCrsTransformPlacement("EPSG:31467", {
+      layerName: "queued-next.shp",
+    });
+
+    await waitFor(() => {
+      assert.ok(screen.getByText(/aborted-active\.shp/));
+    });
+    abortFirst.abort();
+    assert.deepEqual((await first).proceed, false);
+
+    // Queue immediately advances to the second prompt.
+    await waitFor(() => {
+      assert.ok(screen.getByText(/queued-next\.shp/));
+    });
+
+    // Switching projects (bumping projectGeneration) retires the pending prompt immediately.
+    useAppStore.getState().newProject();
+    assert.deepEqual((await second).proceed, false);
+    assert.equal(useCrsTransformWarning.getState().request, null);
+
+    // Unmounting the dialog settles any pending prompt with false instead of hanging.
+    const third = confirmCrsTransformPlacement("EPSG:27700", {
+      layerName: "unmounted.shp",
+    });
+    await waitFor(() => {
+      assert.ok(screen.getByText(/unmounted\.shp/));
+    });
+    view.unmount();
+    assert.deepEqual((await third).proceed, false);
+    assert.equal(useCrsTransformWarning.getState().request, null);
+  });
 });
 
 describe("LayerMetadataDialog CRS transformation section", () => {
@@ -269,10 +314,14 @@ describe("MapSection CRS transform accuracy threshold setting", () => {
     fireEvent.change(select, { target: { value: "off" } });
     assert.equal(latestThreshold, null);
 
-    // Switching from Off to Custom with blank text must not overwrite threshold with 0 (exact-only).
+    // Switching from Off to Custom with blank text seeds the default 1 m threshold
+    // (never 0) so the UI choice and stored preference immediately agree.
     fireEvent.change(select, { target: { value: "custom" } });
-    assert.equal(latestThreshold, null);
-    const customInput = screen.getByLabelText("Custom accuracy threshold (metres)");
+    assert.equal(latestThreshold, undefined);
+    const customInput = screen.getByLabelText(
+      "Custom accuracy threshold (metres)",
+    ) as HTMLInputElement;
+    assert.equal(customInput.value, "1");
     fireEvent.change(customInput, { target: { value: "3.5" } });
     assert.equal(latestThreshold, 3.5);
 
@@ -325,6 +374,7 @@ describe("CRS transform formatting and raster guard helpers", () => {
       "Unavailable",
     );
 
+    assert.equal(formatCrsTransformThreshold(undefined, t, "en"), "Unknown");
     assert.equal(formatCrsTransformThreshold(null, t, "en"), "Off (allow approximations)");
     assert.equal(formatCrsTransformThreshold(0, t, "en"), "Exact only (0 m)");
     assert.equal(formatCrsTransformThreshold(2, t, "en"), "2 m");
@@ -334,6 +384,37 @@ describe("CRS transform formatting and raster guard helpers", () => {
       formatCrsTransformOperation({ operationName: "Helmert", operationCode: "EPSG:1314" }, t),
       "Helmert (EPSG:1314)",
     );
+    assert.equal(
+      formatCrsTransformOperation(
+        { operationName: "Inverse map projection on WGS 84 -> Map projection on WGS 84" },
+        t,
+      ),
+      "Inverse map projection on WGS 84 -> Map projection on WGS 84",
+    );
+    assert.equal(
+      formatCrsTransformDecision(
+        { status: "approximate", decision: "automatic", thresholdMeters: undefined },
+        t,
+      ),
+      "Placed automatically",
+    );
+
+    // Multi-leg limitation preserves both missing grids instead of collapsing to one.
+    const multiLegLimitation = formatCrsTransformLimitation(
+      {
+        reasonCode: "grid-unavailable-helmert-fallback",
+        accuracyMeters: 5,
+        missingGrid: "OSTN15, BETA2007",
+        operationName:
+          "OSGB36 to WGS 84 (6) (7-parameter Helmert) -> Inverse DHDN to WGS 84 (2) (7-parameter Helmert)",
+        limitation:
+          "Grid transformation (OSTN15) is not available. Grid transformation (BETA2007) is not available.",
+      },
+      t,
+      "en",
+    );
+    assert.ok(multiLegLimitation?.includes("OSTN15"));
+    assert.ok(multiLegLimitation?.includes("BETA2007"));
 
     assert.equal(
       formatCrsTransformDecision({ status: "exact", decision: "automatic", thresholdMeters: 1 }, t),
@@ -435,6 +516,11 @@ describe("CRS transform formatting and raster guard helpers", () => {
       thresholdMeters: 1,
     });
     const record = buildCrsTransformRecord(evalOsgb, "continued-approximate");
+    // Pending raster CRS handoff preserves records across striped TIFF -> COG recovery.
+    rememberPendingRasterCrsTransform("raster-striped", record);
+    assert.deepEqual(consumePendingRasterCrsTransform("raster-striped"), record);
+    assert.equal(consumePendingRasterCrsTransform("raster-striped"), null);
+
     attachCrsTransformMetadata("raster-1", record);
     const updated = useAppStore.getState().layers.find((l) => l.id === "raster-1");
     assert.deepEqual(updated?.metadata.crsTransform, record);

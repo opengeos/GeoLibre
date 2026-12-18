@@ -13,6 +13,7 @@ import {
   parseProject,
   serializeProject,
   shouldWarnForCrsTransform,
+  withWktDatumShift,
   type GeoLibreLayer,
   DEFAULT_LAYER_STYLE,
 } from "@geolibre/core";
@@ -82,11 +83,26 @@ describe("datumShiftInfoFor and datumShiftInfoForWkt", () => {
     assert.equal(osgb.accuracyMeters, 2);
     assert.equal(osgb.preferredGrid, "OSTN15");
 
-    const nad27 = datumShiftInfoFor(26717);
-    assert.ok(nad27);
-    assert.equal(nad27.operationCode, "EPSG:1173");
-    assert.equal(nad27.accuracyMeters, 10);
-    assert.equal(nad27.preferredGrid, "NADCON");
+    // NAD27 UTM zones span Canada (e.g. Ontario) as well as CONUS: unknown accuracy
+    // by default, 10 m only when extent is verified inside the EPSG:1173 CONUS area.
+    const nad27UnknownExtent = datumShiftInfoFor(26717);
+    assert.ok(nad27UnknownExtent);
+    assert.equal(nad27UnknownExtent.operationCode, "EPSG:1173");
+    assert.equal(nad27UnknownExtent.accuracyMeters, null);
+    assert.equal(nad27UnknownExtent.preferredGrid, "NADCON");
+
+    const nad27Conus = datumShiftInfoFor(26717, null, { extentInOperationArea: true });
+    assert.ok(nad27Conus);
+    assert.equal(nad27Conus.accuracyMeters, 10);
+
+    // Quoted parentheses and doubled quotes inside a SPHEROID name must not corrupt TOWGS84 insertion.
+    const quotedParenWkt =
+      'GEOGCS("OSGB 1936",DATUM("OSGB_1936",SPHEROID("Airy ) ""1830""",6377563.396,299.3249646)),PRIMEM("Greenwich",0),UNIT("degree",0.0174532925199433))';
+    const shiftedQuoted = withWktDatumShift(quotedParenWkt);
+    assert.ok(
+      shiftedQuoted.includes('SPHEROID("Airy ) ""1830""",6377563.396,299.3249646),TOWGS84('),
+      shiftedQuoted,
+    );
 
     const monteMario = datumShiftInfoForWkt(MONTE_MARIO_ITALY_1);
     assert.ok(monteMario);
@@ -197,13 +213,24 @@ describe("evaluateCrsTransform", () => {
     const relaxed = await evaluateCrsTransform("EPSG:27700", { thresholdMeters: 5 });
     assert.equal(relaxed.requiresConfirmation, false);
 
-    // NAD27 CONUS mean is ~10 m, so it warns at 5 m and passes at 10 m.
-    const nad27At5 = await evaluateCrsTransform("EPSG:26717", { thresholdMeters: 5 });
-    assert.equal(nad27At5.accuracyMeters, 10);
-    assert.equal(nad27At5.missingGrid, "NADCON");
-    assert.equal(nad27At5.requiresConfirmation, true);
-    const nad27At10 = await evaluateCrsTransform("EPSG:26717", { thresholdMeters: 10 });
-    assert.equal(nad27At10.requiresConfirmation, false);
+    // NAD27 UTM zone 17N spans Ontario and CONUS: unknown extent warns even at 10 m,
+    // while verified in-scope CONUS data retains the 10 m estimate.
+    const nad27Unknown = await evaluateCrsTransform("EPSG:26717", { thresholdMeters: 10 });
+    assert.equal(nad27Unknown.accuracyMeters, null);
+    assert.equal(nad27Unknown.missingGrid, "NADCON");
+    assert.equal(nad27Unknown.requiresConfirmation, true);
+
+    const nad27ConusAt5 = await evaluateCrsTransform("EPSG:26717", {
+      thresholdMeters: 5,
+      extentInOperationArea: true,
+    });
+    assert.equal(nad27ConusAt5.accuracyMeters, 10);
+    assert.equal(nad27ConusAt5.requiresConfirmation, true);
+    const nad27ConusAt10 = await evaluateCrsTransform("EPSG:26717", {
+      thresholdMeters: 10,
+      extentInOperationArea: true,
+    });
+    assert.equal(nad27ConusAt10.requiresConfirmation, false);
   });
 
   it("classifies ED50 (+towgs84 3-parameter shift) as ~10 m approximate", async () => {
@@ -362,29 +389,150 @@ describe("evaluateCrsTransform", () => {
     assert.equal(resParen.status, "approximate");
     assert.equal(resParen.sourceCrs, "EPSG:4277");
 
+    // Root AUTHORITY["EPSG","4326"] must NOT skip explicit WKT TOWGS84 or non-Greenwich PRIMEM.
+    const wkt4326WithShift =
+      'GEOGCS("WGS 84 Shifted",DATUM("WGS_1984",SPHEROID("WGS 84",6378137,298.257223563),TOWGS84(100,200,300)),PRIMEM("Greenwich",0),UNIT("degree",0.0174532925199433),AUTHORITY("EPSG","4326"))';
+    const res4326Shift = await evaluateCrsTransform(wkt4326WithShift, { thresholdMeters: 1 });
+    assert.equal(res4326Shift.status, "approximate");
+    assert.equal(res4326Shift.reasonCode, "helmert-3param");
+
+    const wkt4326ParisPm =
+      'GEOGCS["WGS 84 Paris",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],PRIMEM["Paris",2.33722917],UNIT["degree",0.0174532925199433],AUTHORITY["EPSG","4326"]]';
+    const res4326Paris = await evaluateCrsTransform(wkt4326ParisPm, { thresholdMeters: 0 });
+    assert.equal(res4326Paris.status, "exact");
+    assert.equal(res4326Paris.operationName, "Prime meridian shift on WGS 84");
+
+    // NAD83(2011) WKT must NOT inherit EPSG:1188 (4 m) from original NAD83.
+    const nad832011Wkt =
+      'PROJCS["NAD83(2011) / UTM 18N",GEOGCS["NAD83(2011)",DATUM["NAD83_2011",SPHEROID["GRS 1980",6378137,298.257222101]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],PARAMETER["central_meridian",-75],PARAMETER["scale_factor",0.9996],PARAMETER["false_easting",500000],PARAMETER["false_northing",0],UNIT["metre",1]]';
+    const resNad832011 = await evaluateCrsTransform(nad832011Wkt, { thresholdMeters: 4 });
+    assert.equal(resNad832011.status, "approximate");
+    assert.equal(resNad832011.operationCode, undefined);
+    assert.equal(resNad832011.accuracyMeters, null);
+    assert.equal(resNad832011.requiresConfirmation, true);
+
     const invalidWkt = 'PROJCS["Broken",PROJECTION["Not_A_Real_Projection_XYZ"]]';
     const resInvalid = await evaluateCrsTransform(invalidWkt, { thresholdMeters: null });
     assert.equal(resInvalid.status, "unavailable");
     assert.equal(resInvalid.reasonCode, "invalid-crs-definition");
+
+    // Root EPSG:4326 with a resolution error must still report unavailable.
+    const errWith4326 = analyzeProj4Transform({
+      sourceCrs: "EPSG:4326",
+      epsgCode: 4326,
+      wkt: "BROKEN",
+      resolutionError: "invalid-crs-definition",
+      thresholdMeters: null,
+    });
+    assert.equal(errWith4326.status, "unavailable");
+    assert.equal(errWith4326.reasonCode, "invalid-crs-definition");
   });
 
-  it("evaluates non-Greenwich prime meridians and non-WGS84 target CRSes", async () => {
+  it("handles PROJ parameter boundaries, duplicates, empty assignments, incomplete Helmert, and +from_greenwich", async () => {
+    // Spaces inside +towgs84 values are preserved.
+    const spacedTowgs = await evaluateCrsTransform(
+      "+proj=utm +zone=18 +ellps=WGS84 +towgs84=0, 0, 0 +units=m +no_defs",
+      { thresholdMeters: 0 },
+    );
+    assert.equal(spacedTowgs.status, "exact");
+
+    // Duplicate +towgs84 uses last-wins precedence like Proj4.
+    const duplicateTowgs = await evaluateCrsTransform(
+      "+proj=longlat +ellps=WGS84 +towgs84=0,0,0 +towgs84=0,0,0,0,0,1,0 +no_defs",
+      { thresholdMeters: 1 },
+    );
+    assert.equal(duplicateTowgs.status, "approximate");
+    assert.equal(duplicateTowgs.reasonCode, "helmert-7param");
+
+    // Empty +towgs84= and empty +nadgrids= are rejected as invalid.
+    const emptyTowgs = await evaluateCrsTransform("+proj=longlat +ellps=WGS84 +towgs84= +no_defs", {
+      thresholdMeters: null,
+    });
+    assert.equal(emptyTowgs.status, "unavailable");
+    assert.equal(emptyTowgs.reasonCode, "invalid-crs-definition");
+
+    const emptyNadgrids = await evaluateCrsTransform(
+      "+proj=longlat +ellps=WGS84 +nadgrids= +no_defs",
+      { thresholdMeters: null },
+    );
+    assert.equal(emptyNadgrids.status, "unavailable");
+    assert.equal(emptyNadgrids.reasonCode, "invalid-crs-definition");
+
+    // Incomplete Helmert parameter lists (4 parameters) are rejected, not classified as exact.
+    const fourParam = await evaluateCrsTransform(
+      "+proj=utm +zone=18 +ellps=WGS84 +towgs84=0,0,0,0 +no_defs",
+      { thresholdMeters: null },
+    );
+    assert.equal(fourParam.status, "unavailable");
+    assert.equal(fourParam.reasonCode, "invalid-crs-definition");
+
+    // +from_greenwich shifts longitude and must be recorded as exact, not identity "none".
+    const fromGreenwich = await evaluateCrsTransform(
+      "+proj=longlat +ellps=WGS84 +from_greenwich=2 +no_defs",
+      { thresholdMeters: 0 },
+    );
+    assert.equal(fromGreenwich.status, "exact");
+    assert.equal(fromGreenwich.operationName, "Prime meridian shift on WGS 84");
+  });
+
+  it("evaluates non-Greenwich prime meridians, versioned URNs, and non-WGS84 target CRSes", async () => {
     const parisWgs84 = await evaluateCrsTransform("+proj=longlat +ellps=WGS84 +pm=paris +no_defs", {
       thresholdMeters: 0,
     });
     assert.equal(parisWgs84.status, "exact");
     assert.notEqual(parisWgs84.reasonCode, "same-crs");
 
-    // Exact source (EPSG:3857) -> approximate target (EPSG:27700) evaluates the target leg too.
+    // Versioned WGS 84 URN target matches EPSG:4326 as identity no-op while preserving targetCrs.
+    const versionedUrn = await evaluateCrsTransform("EPSG:4326", {
+      targetCrs: "urn:ogc:def:crs:EPSG:9.9:4326",
+      thresholdMeters: 0,
+    });
+    assert.equal(versionedUrn.status, "none");
+    assert.equal(versionedUrn.targetCrs, "urn:ogc:def:crs:EPSG:9.9:4326");
+    assert.equal(versionedUrn.requiresConfirmation, false);
+
+    // Forward projection direction and explicit targetCrsLabel override for non-WGS84 target.
+    const toMercator = await evaluateCrsTransform("EPSG:4326", {
+      targetCrs: "EPSG:3857",
+      targetCrsLabel: "Project grid",
+      thresholdMeters: 0,
+    });
+    assert.equal(toMercator.status, "exact");
+    assert.equal(toMercator.operationName, "Pseudo-Mercator on WGS 84");
+    assert.equal(toMercator.targetCrsLabel, "Project grid");
+
+    // Exact source (EPSG:3857) -> approximate target (EPSG:27700) describes target leg in reverse
+    // and omits the forward authority code EPSG:1314.
     const toOsgb = await evaluateCrsTransform("EPSG:3857", {
       targetCrs: "EPSG:27700",
       thresholdMeters: 1,
     });
     assert.equal(toOsgb.targetCrs, "EPSG:27700");
     assert.equal(toOsgb.status, "approximate");
-    assert.equal(toOsgb.operationCode, "EPSG:1314");
+    assert.equal(toOsgb.operationCode, undefined);
+    assert.ok(toOsgb.operationName?.includes("Inverse OSGB36 to WGS 84"));
     assert.equal(toOsgb.accuracyMeters, 2);
     assert.equal(toOsgb.requiresConfirmation, true);
+
+    // Two approximate legs retain missing grids and limitations from both legs.
+    const osgbToDhdn = await evaluateCrsTransform("EPSG:27700", {
+      targetCrs: "EPSG:31467",
+      thresholdMeters: 1,
+    });
+    assert.equal(osgbToDhdn.status, "approximate");
+    assert.ok(osgbToDhdn.missingGrid?.includes("OSTN15"));
+    assert.ok(osgbToDhdn.missingGrid?.includes("BETA2007"));
+    assert.ok(osgbToDhdn.limitation?.includes("OSTN15"));
+    assert.ok(osgbToDhdn.limitation?.includes("BETA2007"));
+
+    // Unknown identical pair must report unavailable, never "none".
+    const unknownPair = await evaluateCrsTransform("EPSG:999999", {
+      targetCrs: "EPSG:999999",
+      thresholdMeters: null,
+    });
+    assert.equal(unknownPair.status, "unavailable");
+    assert.equal(unknownPair.reasonCode, "crs-not-found");
+    assert.equal(unknownPair.requiresConfirmation, true);
 
     // Exact source -> unavailable target reports unavailable.
     const toUnknown = await evaluateCrsTransform("EPSG:3857", {
@@ -481,6 +629,20 @@ describe("CrsTransformMetadataRecord persistence and project round-trip", () => 
     // Malformed metadata returns null rather than throwing.
     assert.equal(parseCrsTransformMetadata({ crsTransform: "corrupt" }), null);
     assert.equal(parseCrsTransformMetadata({ crsTransform: { status: "bogus" } }), null);
+
+    // Missing/malformed thresholdMeters parses as undefined (unknown), not null (Off),
+    // and userApprovedApproximation is derived consistently from decision.
+    const sanitized = parseCrsTransformMetadata({
+      crsTransform: {
+        ...record,
+        thresholdMeters: "bad",
+        decision: "automatic",
+        userApprovedApproximation: true,
+      },
+    });
+    assert.ok(sanitized);
+    assert.equal(sanitized.thresholdMeters, undefined);
+    assert.equal(sanitized.userApprovedApproximation, false);
   });
 });
 

@@ -37,6 +37,8 @@ import {
 import {
   attachCrsTransformMetadata,
   confirmRasterCrsBeforePlace,
+  consumePendingRasterCrsTransform,
+  rememberPendingRasterCrsTransform,
 } from "../../lib/raster-crs-guard";
 import { createAppAPI, usePluginRegistry } from "../usePlugins";
 import {
@@ -467,34 +469,77 @@ export function useLayerImport({
       options?: { signal?: AbortSignal },
     ): Promise<{ added: number; cancelled: number }> => {
       if (!rasters.length) return { added: 0, cancelled: 0 };
+      const startProjectGen = useAppStore.getState().projectGeneration;
+      // Bind every raster drop (even callers that do not pass an AbortSignal) to
+      // the active projectGeneration so switching projects while awaiting a CRS
+      // prompt immediately retires the prompt and never places into the new project.
+      const runAbort = new AbortController();
+      const onCallerAbort = () => runAbort.abort();
+      if (options?.signal) {
+        if (options.signal.aborted) runAbort.abort();
+        else options.signal.addEventListener("abort", onCallerAbort, { once: true });
+      }
+      const unsubscribeProject = useAppStore.subscribe((state) => {
+        if (state.projectGeneration !== startProjectGen && !runAbort.signal.aborted) {
+          runAbort.abort(new DOMException("Project changed", "AbortError"));
+        }
+      });
+
       const appAPI = createAppAPI(mapControllerRef);
       let addedCount = 0;
       let cancelledCount = 0;
-      for (const raster of rasters) {
-        if (options?.signal?.aborted) break;
-        try {
-          const crsCheck = await confirmRasterCrsBeforePlace(raster.source, raster.name);
-          if (options?.signal?.aborted) break;
-          if (!crsCheck.proceed) {
-            cancelledCount += 1;
-            continue;
+      try {
+        for (const raster of rasters) {
+          if (runAbort.signal.aborted) break;
+          const rasterId = `raster-${crypto.randomUUID().slice(0, 8)}`;
+          try {
+            const crsCheck = await confirmRasterCrsBeforePlace(raster.source, raster.name, {
+              signal: runAbort.signal,
+            });
+            if (
+              runAbort.signal.aborted ||
+              useAppStore.getState().projectGeneration !== startProjectGen
+            ) {
+              break;
+            }
+            if (!crsCheck.proceed) {
+              cancelledCount += 1;
+              continue;
+            }
+            // Retain the approved CRS record against our operation-owned layer ID
+            // so a striped GeoTIFF handed off to COG conversion preserves it.
+            rememberPendingRasterCrsTransform(rasterId, crsCheck.record);
+            // `path` is present only for a desktop pick/drop; it is what lets a saved
+            // project reload the raster instead of dropping it (issue #1463).
+            const layerId = await addRasterToMap(appAPI, raster.source, {
+              id: rasterId,
+              name: raster.name,
+              ...(raster.path ? { localPath: raster.path } : {}),
+              signal: runAbort.signal,
+            });
+            attachCrsTransformMetadata(layerId, crsCheck.record);
+            addedCount += 1;
+          } catch (error) {
+            if (
+              runAbort.signal.aborted ||
+              useAppStore.getState().projectGeneration !== startProjectGen
+            ) {
+              consumePendingRasterCrsTransform(rasterId);
+              break;
+            }
+            // A striped GeoTIFF is handed to the convert-to-COG offer, which owns
+            // its layer (and its pending CRS record) from here. It is not a failed
+            // drop, and must not abort the files dropped with it.
+            if (!isRecoverableNonTiledRasterError(error)) {
+              consumePendingRasterCrsTransform(rasterId);
+              throw error;
+            }
+            addedCount += 1;
           }
-          // `path` is present only for a desktop pick/drop; it is what lets a saved
-          // project reload the raster instead of dropping it (issue #1463).
-          const layerId = await addRasterToMap(appAPI, raster.source, {
-            name: raster.name,
-            ...(raster.path ? { localPath: raster.path } : {}),
-            ...(options?.signal ? { signal: options.signal } : {}),
-          });
-          attachCrsTransformMetadata(layerId, crsCheck.record);
-          addedCount += 1;
-        } catch (error) {
-          // A striped GeoTIFF is handed to the convert-to-COG offer, which owns
-          // its layer from here. It is not a failed drop, and must not abort the
-          // files dropped with it (a KMZ dropped beside one was skipped).
-          if (!isRecoverableNonTiledRasterError(error)) throw error;
-          addedCount += 1;
         }
+      } finally {
+        unsubscribeProject();
+        options?.signal?.removeEventListener("abort", onCallerAbort);
       }
       return { added: addedCount, cancelled: cancelledCount };
     },

@@ -3,9 +3,12 @@ import { addRasterToMap } from "@geolibre/plugins/maplibre-raster";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { createAppAPI } from "../../../../hooks/usePlugins";
+import { isRecoverableNonTiledRasterError } from "@geolibre/plugins/non-tiled-raster-error";
 import {
   attachCrsTransformMetadata,
   confirmRasterCrsBeforePlace,
+  consumePendingRasterCrsTransform,
+  rememberPendingRasterCrsTransform,
 } from "../../../../lib/raster-crs-guard";
 import { isTauri, openLocalDataFileWithFallback } from "../../../../lib/tauri-io";
 import { fileNameFromPath, layerNameFromPath } from "../helpers";
@@ -63,13 +66,23 @@ export function RasterSource({ initialUrl }: RasterSourceProps) {
     const layerName = source.layerName.trim() || defaultName;
     const crsCheck = await confirmRasterCrsBeforePlace(input, layerName);
     if (!crsCheck.proceed) return;
-    const layerId = await addRasterToMap(createAppAPI(source.shell.mapControllerRef), input, {
-      name: layerName,
-      localPath: file?.localPath,
-      beforeId: source.beforeLayer ?? undefined,
-    });
-    attachCrsTransformMetadata(layerId, crsCheck.record);
-    source.shell.closeDialog();
+    const rasterId = `raster-${crypto.randomUUID().slice(0, 8)}`;
+    rememberPendingRasterCrsTransform(rasterId, crsCheck.record);
+    try {
+      const layerId = await addRasterToMap(createAppAPI(source.shell.mapControllerRef), input, {
+        id: rasterId,
+        name: layerName,
+        localPath: file?.localPath,
+        beforeId: source.beforeLayer ?? undefined,
+      });
+      attachCrsTransformMetadata(layerId, crsCheck.record);
+      source.shell.closeDialog();
+    } catch (error) {
+      if (!isRecoverableNonTiledRasterError(error)) {
+        consumePendingRasterCrsTransform(rasterId);
+      }
+      throw error;
+    }
   });
   return (
     <AddDataSourceForm

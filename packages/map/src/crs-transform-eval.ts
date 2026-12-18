@@ -8,18 +8,18 @@ import {
   analyzeProj4Transform,
   DEFAULT_CRS_TRANSFORM_ACCURACY_THRESHOLD_METERS,
   evaluateNadgridsList,
+  isWgs84Canonical,
   normalizeProj4Definition,
+  parseProjParams,
   shouldWarnForCrsTransform,
   withWktDatumShift,
   type CrsTransformEvaluation,
 } from "@geolibre/core/worker-safe";
 
 const EPSG_CODE_RE = /^(?:urn:ogc:def:crs:EPSG:[\d.]*:|EPSG\s*:\s*)(\d+)$/i;
-const CRS84_RE = /^(?:urn:ogc:def:crs:OGC:[\d.]*:CRS84|(?:OGC:)?CRS84)$/i;
 const PLANETARY_RE = /^IAU(?:_\d+)?\s*:/i;
 const WKT_ROOT_RE =
   /^(?:PROJCS|GEOGCS|PROJCRS|GEOGCRS|GEODCRS|COMPD_CS|COMPOUNDCRS|ENGCRS|LOCAL_CS)\s*[[(]\s*"([^"]*)"/i;
-const WKT_EXPLICIT_TOWGS84_RE = /\bTOWGS84\s*[[(]/i;
 const WEB_MERCATOR_CODES = new Set([3857, 900913, 102100, 102113]);
 
 export interface EvaluateCrsTransformOptions {
@@ -31,6 +31,8 @@ export interface EvaluateCrsTransformOptions {
   thresholdMeters?: number | null;
   /** Optional resolver turning a canonical CRS id (e.g. `"EPSG:27700"`) into a display label. */
   resolveLabel?: (crsId: string) => string | undefined;
+  /** True when the data extent has been verified inside the operation's area of use. */
+  extentInOperationArea?: boolean;
 }
 
 /**
@@ -109,9 +111,7 @@ function isWktString(value: string): boolean {
 
 function isWgs84String(value: string): boolean {
   const trimmed = value.trim();
-  if (!trimmed || CRS84_RE.test(trimmed)) return true;
-  const epsg = EPSG_CODE_RE.exec(trimmed);
-  return epsg !== null && Number(epsg[1]) === 4326;
+  return !trimmed || isWgs84Canonical(trimmed);
 }
 
 function labelFor(
@@ -120,7 +120,7 @@ function labelFor(
 ): string | undefined {
   const resolved = resolveLabel?.(crsId);
   if (resolved) return resolved;
-  if (crsId === "EPSG:4326") return "WGS 84 (EPSG:4326)";
+  if (isWgs84Canonical(crsId)) return "WGS 84 (EPSG:4326)";
   if (crsId === "EPSG:3857") return "WGS 84 / Pseudo-Mercator (EPSG:3857)";
   return undefined;
 }
@@ -140,13 +140,15 @@ async function evaluateLegToWgs84(
     targetCrsLabel?: string;
     thresholdMeters: number | null;
     resolveLabel?: (crsId: string) => string | undefined;
+    extentInOperationArea?: boolean;
   },
 ): Promise<LegResult> {
   const trimmed = sourceCrs.trim();
-  const { targetCrs, targetCrsLabel, thresholdMeters, resolveLabel } = options;
+  const { targetCrs, targetCrsLabel, thresholdMeters, resolveLabel, extentInOperationArea } =
+    options;
 
-  // Fast path: blank or canonical WGS 84 / CRS84 string.
-  if (!trimmed || CRS84_RE.test(trimmed)) {
+  // Fast path: blank or canonical WGS 84 / CRS84 identifier (never WKT).
+  if (!trimmed || isWgs84Canonical(trimmed)) {
     return {
       evaluation: analyzeProj4Transform({
         sourceCrs: trimmed || targetCrs,
@@ -210,12 +212,10 @@ async function evaluateLegToWgs84(
     explicitSourceLabel = labelFor("EPSG:3857", resolveLabel);
   }
 
-  // When a WKT declares BOTH a root EPSG code AND explicit TOWGS84 parameters,
-  // keep the root EPSG for display/identification but evaluate the file's
-  // explicit WKT definition (matching what the shapefile/WKT loader runs).
-  const wktHasExplicitTowgs84 = wkt !== null && WKT_EXPLICIT_TOWGS84_RE.test(wkt);
-
-  if (epsgCode === 4326 && !wktHasExplicitTowgs84) {
+  // Plain EPSG shortcuts apply ONLY when no WKT definition was supplied; a WKT
+  // carrying root AUTHORITY["EPSG","4326"] or ["EPSG","3857"] may still declare
+  // an explicit TOWGS84 shift, non-Greenwich PRIMEM, or broken projection.
+  if (wkt === null && epsgCode === 4326) {
     return {
       evaluation: analyzeProj4Transform({
         sourceCrs: "EPSG:4326",
@@ -230,7 +230,7 @@ async function evaluateLegToWgs84(
     };
   }
 
-  if (epsgCode !== null && WEB_MERCATOR_CODES.has(epsgCode) && !wktHasExplicitTowgs84) {
+  if (wkt === null && epsgCode !== null && WEB_MERCATOR_CODES.has(epsgCode)) {
     return {
       evaluation: analyzeProj4Transform({
         sourceCrs: canonicalSource,
@@ -246,8 +246,9 @@ async function evaluateLegToWgs84(
     };
   }
 
-  // WKT path (either no root EPSG code, or root EPSG with explicit file TOWGS84).
-  if (wkt !== null && (epsgCode === null || wktHasExplicitTowgs84)) {
+  // Always validate and classify supplied WKT definitions directly (using any
+  // root EPSG code for identification without skipping WKT shifts or PRIMEM).
+  if (wkt !== null) {
     const shiftedWkt = withWktDatumShift(wkt);
     const { default: proj4 } = await import("proj4");
     try {
@@ -259,27 +260,30 @@ async function evaluateLegToWgs84(
           sourceCrsLabel: explicitSourceLabel,
           targetCrs,
           targetCrsLabel,
-          epsgCode: wktHasExplicitTowgs84 ? epsgCode : null,
+          epsgCode,
           wkt: shiftedWkt,
           resolutionError: "invalid-crs-definition",
           thresholdMeters,
+          extentInOperationArea,
         }),
         proj4Input: null,
         canonicalId: null,
       };
     }
+    const evaluation = analyzeProj4Transform({
+      sourceCrs: canonicalSource,
+      sourceCrsLabel: explicitSourceLabel,
+      targetCrs,
+      targetCrsLabel,
+      epsgCode,
+      wkt: shiftedWkt,
+      thresholdMeters,
+      extentInOperationArea,
+    });
     return {
-      evaluation: analyzeProj4Transform({
-        sourceCrs: canonicalSource,
-        sourceCrsLabel: explicitSourceLabel,
-        targetCrs,
-        targetCrsLabel,
-        epsgCode: wktHasExplicitTowgs84 ? epsgCode : null,
-        wkt: shiftedWkt,
-        thresholdMeters,
-      }),
+      evaluation,
       proj4Input: shiftedWkt,
-      canonicalId: null,
+      canonicalId: evaluation.status === "none" ? "EPSG:4326" : null,
     };
   }
 
@@ -351,6 +355,7 @@ async function evaluateLegToWgs84(
         wkt,
         proj4Definition: definition,
         thresholdMeters,
+        extentInOperationArea,
       }),
       proj4Input: definition,
       canonicalId,
@@ -361,9 +366,24 @@ async function evaluateLegToWgs84(
   if (/(?:^|\s)\+proj=/.test(trimmed)) {
     const definition = normalizeProj4Definition(trimmed);
     const { default: proj4 } = await import("proj4");
-    const nadgridsMatch = /(?:^|\s)\+nadgrids=([^\s]+)/i.exec(definition);
-    if (nadgridsMatch) {
-      const gridEval = evaluateNadgridsList(nadgridsMatch[1]);
+    const params = parseProjParams(definition);
+    if (params.has("nadgrids")) {
+      const nadgridsRaw = params.get("nadgrids") ?? "";
+      if (nadgridsRaw === "") {
+        return {
+          evaluation: analyzeProj4Transform({
+            sourceCrs: canonicalSource,
+            targetCrs,
+            targetCrsLabel,
+            proj4Definition: definition,
+            resolutionError: "invalid-crs-definition",
+            thresholdMeters,
+          }),
+          proj4Input: null,
+          canonicalId: null,
+        };
+      }
+      const gridEval = evaluateNadgridsList(nadgridsRaw);
       if (gridEval?.kind === "unavailable") {
         return {
           evaluation: analyzeProj4Transform({
@@ -440,6 +460,17 @@ async function evaluateLegToWgs84(
   }
 }
 
+function describeTargetLegOperation(operationName: string | null): string | null {
+  if (!operationName) return null;
+  if (operationName === "Inverse map projection on WGS 84") {
+    return "Map projection on WGS 84";
+  }
+  if (operationName.startsWith("Inverse ")) {
+    return operationName.slice("Inverse ".length);
+  }
+  return `Inverse ${operationName}`;
+}
+
 function combineLegs(
   sourceLeg: LegResult,
   targetLeg: LegResult,
@@ -452,28 +483,8 @@ function combineLegs(
   const targetCrs = t.sourceCrs;
   const targetCrsLabel = t.sourceCrsLabel;
 
-  // Same canonical CRS -> no transformation required.
-  if (
-    sourceLeg.canonicalId !== null &&
-    targetLeg.canonicalId !== null &&
-    sourceLeg.canonicalId === targetLeg.canonicalId
-  ) {
-    return {
-      sourceCrs,
-      ...(sourceCrsLabel ? { sourceCrsLabel } : {}),
-      targetCrs,
-      ...(targetCrsLabel ? { targetCrsLabel } : {}),
-      status: "none",
-      reasonCode: "same-crs",
-      operationName: null,
-      accuracyMeters: 0,
-      isBallpark: false,
-      limitation: null,
-      requiresConfirmation: false,
-      thresholdMeters,
-    };
-  }
-
+  // Check endpoint availability BEFORE comparing canonicalId values so an
+  // unknown code pair like EPSG:999999 -> EPSG:999999 reports unavailable.
   if (s.status === "unavailable") {
     return {
       ...s,
@@ -502,7 +513,30 @@ function combineLegs(
     };
   }
 
-  const ops = [s.operationName, t.operationName].filter((op): op is string => Boolean(op));
+  // Same resolved canonical CRS -> no transformation required.
+  if (
+    sourceLeg.canonicalId !== null &&
+    targetLeg.canonicalId !== null &&
+    sourceLeg.canonicalId === targetLeg.canonicalId
+  ) {
+    return {
+      sourceCrs,
+      ...(sourceCrsLabel ? { sourceCrsLabel } : {}),
+      targetCrs,
+      ...(targetCrsLabel ? { targetCrsLabel } : {}),
+      status: "none",
+      reasonCode: "same-crs",
+      operationName: null,
+      accuracyMeters: 0,
+      isBallpark: false,
+      limitation: null,
+      requiresConfirmation: false,
+      thresholdMeters,
+    };
+  }
+
+  const targetOpName = describeTargetLegOperation(t.operationName);
+  const ops = [s.operationName, targetOpName].filter((op): op is string => Boolean(op));
   const operationName = ops.length > 0 ? ops.join(" -> ") : null;
 
   if (s.status !== "approximate" && t.status !== "approximate") {
@@ -532,13 +566,13 @@ function combineLegs(
     s.status === "approximate" && (t.status !== "approximate" || s.isBallpark || sAcc === null)
       ? s
       : t;
-  const missingGrid = s.missingGrid ?? t.missingGrid;
+  const missingGrids = [s.missingGrid, t.missingGrid].filter(
+    (grid, index, all): grid is string => Boolean(grid) && all.indexOf(grid) === index,
+  );
+  const missingGrid = missingGrids.length > 0 ? missingGrids.join(", ") : undefined;
+  // Never present a forward EPSG authority code as the code for a reversed target leg.
   const operationCode =
-    s.status === "approximate" && t.status !== "approximate"
-      ? s.operationCode
-      : t.status === "approximate" && s.status !== "approximate"
-        ? t.operationCode
-        : undefined;
+    s.status === "approximate" && t.status !== "approximate" ? s.operationCode : undefined;
   const limitations = [s.limitation, t.limitation].filter((text): text is string => Boolean(text));
   const isBallpark = s.isBallpark || t.isBallpark;
 
@@ -580,13 +614,14 @@ export async function evaluateCrsTransform(
       ? DEFAULT_CRS_TRANSFORM_ACCURACY_THRESHOLD_METERS
       : options.thresholdMeters;
 
-  // Default fast path: target is WGS 84 (EPSG:4326 / CRS84).
+  // Default fast path: target is WGS 84 (EPSG:4326 / CRS84 / versioned URN).
   if (isWgs84String(targetCrs)) {
     const leg = await evaluateLegToWgs84(trimmedSource, {
       targetCrs,
       targetCrsLabel,
       thresholdMeters,
       resolveLabel: options.resolveLabel,
+      extentInOperationArea: options.extentInOperationArea,
     });
     return leg.evaluation;
   }
@@ -598,6 +633,7 @@ export async function evaluateCrsTransform(
       targetCrsLabel: labelFor("EPSG:4326", options.resolveLabel),
       thresholdMeters,
       resolveLabel: options.resolveLabel,
+      extentInOperationArea: options.extentInOperationArea,
     }),
     evaluateLegToWgs84(targetCrs, {
       targetCrs: "EPSG:4326",
@@ -607,7 +643,7 @@ export async function evaluateCrsTransform(
     }),
   ]);
 
-  if (options.targetCrsLabel && !targetLeg.evaluation.sourceCrsLabel) {
+  if (options.targetCrsLabel) {
     targetLeg.evaluation = { ...targetLeg.evaluation, sourceCrsLabel: options.targetCrsLabel };
   }
 

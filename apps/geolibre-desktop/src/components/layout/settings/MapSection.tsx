@@ -569,6 +569,11 @@ export function MapSection({ mapControllerRef, liveProjection }: MapSectionProps
               const parsed = thresholdText.trim() === "" ? Number.NaN : Number(thresholdText);
               if (Number.isFinite(parsed) && parsed >= 0) {
                 updateMapPreferences({ crsTransformAccuracyThresholdMeters: parsed });
+              } else {
+                // Seed with the default threshold (never 0) so the displayed Custom
+                // choice and the stored threshold value immediately agree.
+                setThresholdText(String(DEFAULT_CRS_TRANSFORM_ACCURACY_THRESHOLD_METERS));
+                updateMapPreferences({ crsTransformAccuracyThresholdMeters: undefined });
               }
               return;
             }

@@ -4,6 +4,7 @@ import {
   getActiveMapCrsInfo,
   isMapClickClaimed,
   MAP_CRS_CHANGE_EVENT,
+  parseCrsTransformMetadata,
   resolveReadableUrl,
   shouldZoomToNewLayers,
   styleValue,
@@ -1097,10 +1098,49 @@ export function restoreRasterLayers(
           const effective = effectiveLayerRenderState(layer, restoredGroups);
           rememberControlRasterRenderState(layer.id, effective);
 
+          const savedCrsRecord = parseCrsTransformMetadata(layer.metadata);
+          const restoreSource = source;
+          const layerId = layer.id;
+
           pending.push(
-            control
-              .addRaster(source, {
-                id: layer.id,
+            (async () => {
+              // If a saved local raster file was replaced on disk with a different
+              // CRS while the project was closed, drop the stale approval record
+              // so Layer Metadata does not present an outdated decision.
+              if (savedCrsRecord && restoreSource instanceof File) {
+                let objectUrl: string | null = null;
+                try {
+                  objectUrl = URL.createObjectURL(restoreSource);
+                  const { loadGeoTIFF, summarizeGeoTIFF } = await import("maplibre-gl-raster");
+                  const summary = summarizeGeoTIFF(await loadGeoTIFF(objectUrl));
+                  const liveCrs =
+                    summary.crs.code !== null
+                      ? `EPSG:${summary.crs.code}`
+                      : summary.crs.label && !/unknown|none/i.test(summary.crs.label)
+                        ? summary.crs.label
+                        : null;
+                  if (
+                    liveCrs &&
+                    liveCrs.replace(/\s+/g, "").toUpperCase() !==
+                      savedCrsRecord.sourceCrs.replace(/\s+/g, "").toUpperCase()
+                  ) {
+                    const current = useAppStore
+                      .getState()
+                      .layers.find((candidate) => candidate.id === layerId);
+                    if (current) {
+                      const nextMeta = { ...current.metadata };
+                      delete nextMeta.crsTransform;
+                      useAppStore.getState().updateLayer(layerId, { metadata: nextMeta });
+                    }
+                  }
+                } catch {
+                  // Best-effort verification; proceed with restore regardless.
+                } finally {
+                  if (objectUrl) URL.revokeObjectURL(objectUrl);
+                }
+              }
+              await control.addRaster(restoreSource, {
+                id: layerId,
                 name: layer.name,
                 state: {
                   ...savedRasterState(layer),
@@ -1113,13 +1153,13 @@ export function restoreRasterLayers(
                   maxZoom: styleValue(layer.style, "maxZoom"),
                 },
                 zoomTo: false,
-              })
-              .catch((error) => {
-                console.error(`[GeoLibre] Failed to restore raster layer "${layer.name}"`, error);
-                // A re-read local file that no longer opens is reported with the
-                // dropped ones; a remote failure is not a local-raster problem.
-                if (url === undefined) unrestorable.push(layer.name);
-              }),
+              });
+            })().catch((error) => {
+              console.error(`[GeoLibre] Failed to restore raster layer "${layer.name}"`, error);
+              // A re-read local file that no longer opens is reported with the
+              // dropped ones; a remote failure is not a local-raster problem.
+              if (url === undefined) unrestorable.push(layer.name);
+            }),
           );
         }
       });

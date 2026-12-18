@@ -46,6 +46,7 @@ export interface CrsTransformPlacementOutcome {
 interface PendingPrompt {
   request: CrsTransformWarningRequest;
   resolve: (proceed: boolean) => void;
+  cleanup?: () => void;
 }
 
 interface CrsTransformWarningState {
@@ -54,8 +55,12 @@ interface CrsTransformWarningState {
   /** True while {@link CrsTransformWarningDialog} is mounted in the shell. */
   mounted: boolean;
   setMounted: (mounted: boolean) => void;
-  /** Open the warning dialog (queued if another prompt is open) and resolve with the user's choice. */
-  prompt: (request: CrsTransformWarningRequest) => Promise<boolean>;
+  /**
+   * Open the warning dialog (queued if another prompt is open) and resolve
+   * with the user's choice. Aborting `signal` retires the prompt immediately
+   * from either the active slot or the queue and resolves `false`.
+   */
+  prompt: (request: CrsTransformWarningRequest, signal?: AbortSignal) => Promise<boolean>;
   /** User chose to continue with the approximation. */
   confirm: () => void;
   /** User cancelled placement. */
@@ -73,6 +78,20 @@ function advanceQueue(set: (partial: Partial<CrsTransformWarningState>) => void)
   set({ request: next ? next.request : null });
 }
 
+function settleAllPending(
+  set: (partial: Partial<CrsTransformWarningState>) => void,
+  extra: Partial<CrsTransformWarningState> = {},
+): void {
+  const pending = [activePrompt, ...queue].filter((item): item is PendingPrompt => item !== null);
+  activePrompt = null;
+  queue.length = 0;
+  set({ request: null, ...extra });
+  for (const item of pending) {
+    item.cleanup?.();
+    item.resolve(false);
+  }
+}
+
 /**
  * App-wide store backing {@link CrsTransformWarningDialog}. Queues overlapping
  * prompts (e.g. a multi-file drop) so every file requiring confirmation gets
@@ -81,20 +100,50 @@ function advanceQueue(set: (partial: Partial<CrsTransformWarningState>) => void)
 export const useCrsTransformWarning = create<CrsTransformWarningState>((set) => ({
   request: null,
   mounted: false,
-  setMounted: (mounted) => set({ mounted }),
-  prompt: (request) =>
-    new Promise<boolean>((resolve) => {
+  setMounted: (mounted) => {
+    if (!mounted) {
+      // Unmounting the dialog settles any pending prompts with false so callers
+      // never hang waiting on a dialog that is no longer rendered.
+      settleAllPending(set, { mounted: false });
+      return;
+    }
+    set({ mounted: true });
+  },
+  prompt: (request, signal) => {
+    if (signal?.aborted) {
+      return Promise.resolve(false);
+    }
+    return new Promise<boolean>((resolve) => {
       const entry: PendingPrompt = { request, resolve };
+      if (signal) {
+        const onAbort = () => {
+          entry.cleanup?.();
+          if (activePrompt === entry) {
+            advanceQueue(set);
+            resolve(false);
+            return;
+          }
+          const idx = queue.indexOf(entry);
+          if (idx >= 0) {
+            queue.splice(idx, 1);
+            resolve(false);
+          }
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+        entry.cleanup = () => signal.removeEventListener("abort", onAbort);
+      }
       if (!activePrompt) {
         activePrompt = entry;
         set({ request });
       } else {
         queue.push(entry);
       }
-    }),
+    });
+  },
   confirm: () => {
     const current = activePrompt;
     if (!current) return;
+    current.cleanup?.();
     const canContinue =
       current.request.evaluation.status !== "unavailable" ||
       current.request.allowContinueOnUnavailable === true;
@@ -104,15 +153,12 @@ export const useCrsTransformWarning = create<CrsTransformWarningState>((set) => 
   cancel: () => {
     const current = activePrompt;
     if (!current) return;
+    current.cleanup?.();
     advanceQueue(set);
     current.resolve(false);
   },
   reset: () => {
-    const pending = [activePrompt, ...queue].filter((item): item is PendingPrompt => item !== null);
-    activePrompt = null;
-    queue.length = 0;
-    set({ request: null, mounted: false });
-    for (const item of pending) item.resolve(false);
+    settleAllPending(set, { mounted: false });
   },
 }));
 
@@ -135,6 +181,8 @@ export interface ConfirmCrsTransformOptions {
   allowContinueOnUnavailable?: boolean;
   /** Custom prompt handler (useful in unit tests or non-shell hosts). */
   onPrompt?: (request: CrsTransformWarningRequest) => boolean | Promise<boolean>;
+  /** Optional abort signal that retires any pending prompt immediately when aborted. */
+  signal?: AbortSignal;
 }
 
 /**
@@ -144,11 +192,17 @@ export interface ConfirmCrsTransformOptions {
  * threshold, prompts the user via {@link CrsTransformWarningDialog} (or an
  * injected `onPrompt`) and returns both the continue/cancel decision and the
  * persistable {@link CrsTransformMetadataRecord} to retain on the layer.
+ *
+ * Every confirmation is automatically bound to the active `projectGeneration`
+ * and any caller `signal`: replacing the workspace or aborting the caller
+ * immediately retires the pending prompt from the queue and returns
+ * `{ proceed: false, record: null }` so stale imports cannot land in a new project.
  */
 export async function confirmCrsTransformPlacement(
   sourceCrs: string | null | undefined,
   options: ConfirmCrsTransformOptions,
 ): Promise<CrsTransformPlacementOutcome> {
+  const startProjectGen = useAppStore.getState().projectGeneration;
   const thresholdMeters =
     options.thresholdMeters !== undefined
       ? options.thresholdMeters
@@ -160,6 +214,10 @@ export async function confirmCrsTransformPlacement(
     thresholdMeters,
     resolveLabel: makeLabelResolver(registry),
   });
+
+  if (options.signal?.aborted || useAppStore.getState().projectGeneration !== startProjectGen) {
+    return { proceed: false, evaluation, record: null };
+  }
 
   if (evaluation.status === "none") {
     return { proceed: true, evaluation, record: null };
@@ -191,27 +249,55 @@ export async function confirmCrsTransformPlacement(
     }
   }
 
+  if (options.signal?.aborted || useAppStore.getState().projectGeneration !== startProjectGen) {
+    return { proceed: false, evaluation, record: null };
+  }
+
   const request: CrsTransformWarningRequest = {
     layerName: options.layerName,
     evaluation,
     allowContinueOnUnavailable: options.allowContinueOnUnavailable,
   };
 
+  // Bind the pending prompt to BOTH the caller's signal and the originating
+  // projectGeneration so replacing the workspace immediately dismisses and
+  // dequeues any stale warning.
+  const promptAbort = new AbortController();
+  const onCallerAbort = () => promptAbort.abort();
+  if (options.signal) {
+    if (options.signal.aborted) promptAbort.abort();
+    else options.signal.addEventListener("abort", onCallerAbort, { once: true });
+  }
+  const unsubscribeProject = useAppStore.subscribe((state) => {
+    if (state.projectGeneration !== startProjectGen && !promptAbort.signal.aborted) {
+      promptAbort.abort();
+    }
+  });
+
   let proceed: boolean;
   let promptedUser = false;
-  if (options.onPrompt) {
-    promptedUser = true;
-    proceed = await options.onPrompt(request);
-  } else if (useCrsTransformWarning.getState().mounted) {
-    promptedUser = true;
-    proceed = await useCrsTransformWarning.getState().prompt(request);
-  } else {
-    // Non-UI / headless fallback: never silently place an unavailable transform,
-    // while allowing approximate transforms without falsely recording user approval.
-    proceed = evaluation.status !== "unavailable";
+  try {
+    if (options.onPrompt) {
+      promptedUser = true;
+      proceed = await options.onPrompt(request);
+    } else if (useCrsTransformWarning.getState().mounted) {
+      promptedUser = true;
+      proceed = await useCrsTransformWarning.getState().prompt(request, promptAbort.signal);
+    } else {
+      // Non-UI / headless fallback: never silently place an unavailable transform,
+      // while allowing approximate transforms without falsely recording user approval.
+      proceed = evaluation.status !== "unavailable";
+    }
+  } finally {
+    unsubscribeProject();
+    options.signal?.removeEventListener("abort", onCallerAbort);
   }
 
-  if (!proceed) {
+  if (
+    !proceed ||
+    promptAbort.signal.aborted ||
+    useAppStore.getState().projectGeneration !== startProjectGen
+  ) {
     return { proceed: false, evaluation, record: null };
   }
 

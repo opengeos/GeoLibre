@@ -14777,7 +14777,17 @@
       "limitation": "Limitation"
     },
     "operation": {
-      "none": "None available"
+      "none": "None available",
+      "inverseProjectionWgs84": "Inverse map projection on WGS 84",
+      "forwardProjectionWgs84": "Map projection on WGS 84",
+      "inversePseudoMercatorWgs84": "Inverse Pseudo-Mercator on WGS 84",
+      "forwardPseudoMercatorWgs84": "Pseudo-Mercator on WGS 84",
+      "primeMeridianShiftWgs84": "Prime meridian shift on WGS 84",
+      "ballparkEllipsoidOnly": "Ballpark ellipsoid-only transformation (no datum shift)",
+      "ballparkGridFallback": "Ballpark fallback (optional grid unavailable)",
+      "helmert7Param": "7-parameter Helmert transformation",
+      "helmert3Param": "3-parameter geocentric translation",
+      "inverseOf": "Inverse {{operation}}"
     },
     "accuracy": {
       "exact": "Exact (0 m)",
@@ -14789,13 +14799,15 @@
     "threshold": {
       "exactOnly": "Exact only (0 m)",
       "meters": "{{meters}} m",
-      "off": "Off (allow approximations)"
+      "off": "Off (allow approximations)",
+      "unknown": "Unknown"
     },
     "decision": {
       "automaticExact": "Placed automatically (exact)",
       "automaticWithinThreshold": "Placed automatically (within threshold)",
       "automaticWarningsOff": "Placed automatically (approximate warnings off)",
       "automaticUnprompted": "Placed automatically (without prompt)",
+      "automaticUnknownThreshold": "Placed automatically",
       "continuedApproximate": "Continued with approximation",
       "continuedUnavailable": "Continued despite unavailable transform"
     },
@@ -14807,6 +14819,7 @@
       "helmert3Param": "Uses a 3-parameter geocentric translation (~{{meters}} m typical accuracy) instead of a higher-accuracy datum shift grid.",
       "helmert3ParamUnknown": "Uses a 3-parameter geocentric translation with unknown accuracy instead of a higher-accuracy datum shift grid.",
       "geocentricNullShift": "Uses a null datum shift between a geocentric datum and WGS 84 (~{{meters}} m accuracy).",
+      "geocentricNullShiftUnknown": "Uses a null datum shift between a geocentric datum and WGS 84.",
       "ballparkNoDatumShift": "No datum shift parameters or grid are available for this datum. Placement may be displaced by tens to hundreds of metres.",
       "missingGridBallpark": "Grid transformation ({{grid}}) is not available in this runtime. Falling back to an unshifted ballpark transformation.",
       "gridRequiredUnavailableNamed": "Required transformation grid ({{grid}}) is not available in this runtime.",

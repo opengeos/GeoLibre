@@ -848,23 +848,43 @@ export async function addVectorLayersFromUrl(
   return addVectorLayersThroughControl(control, url, options);
 }
 
-/** Import a local container with the control's layer picker and rendering path. */
-export async function addVectorFileToMap(
+/** Layer ID and display name created by {@link addVectorFileLayersToMap}. */
+export interface AddedVectorFileLayer {
+  id: string;
+  name: string;
+}
+
+/**
+ * Import a local container with the control's layer picker and rendering path,
+ * returning the exact IDs and names of layers created by this import.
+ */
+export async function addVectorFileLayersToMap(
   app: GeoLibreAppAPI,
   file: File,
   options: VectorLayerOptions = {},
-): Promise<number> {
+): Promise<AddedVectorFileLayer[]> {
   const control = await ensureVectorControl(app);
   if (!control) throw new Error("The vector control is unavailable.");
   const id = crypto.randomUUID();
   try {
     await control.addData(file, { ...options, id });
   } catch (error) {
-    if (isVectorLayerSelectionCancelled(error)) return 0;
+    if (isVectorLayerSelectionCancelled(error)) return [];
     throw error;
   }
-  return control.getLayers().filter((layer) => layer.id === id || layer.id.startsWith(`${id}-`))
-    .length;
+  return control
+    .getLayers()
+    .filter((layer) => layer.id === id || layer.id.startsWith(`${id}-`))
+    .map((layer) => ({ id: layer.id, name: layer.name }));
+}
+
+/** Import a local container with the control's layer picker and rendering path. */
+export async function addVectorFileToMap(
+  app: GeoLibreAppAPI,
+  file: File,
+  options: VectorLayerOptions = {},
+): Promise<number> {
+  return (await addVectorFileLayersToMap(app, file, options)).length;
 }
 
 /** The subset of VectorControl used to add a remote dataset (eases testing). */

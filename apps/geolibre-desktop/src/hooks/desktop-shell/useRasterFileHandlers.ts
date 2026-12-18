@@ -1,4 +1,4 @@
-import { useAppStore } from "@geolibre/core";
+import { parseCrsTransformMetadata, useAppStore } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
 import {
   addRasterToMap,
@@ -22,6 +22,10 @@ import { useEffect, useRef, type RefObject } from "react";
 import { dismissNotification, notify, useNotificationStore } from "../../lib/notify";
 import { notifyUnrestorableRasters } from "../../lib/local-raster-notices";
 import { startProjectImportSession } from "../../lib/project-import-session";
+import {
+  attachCrsTransformMetadata,
+  consumePendingRasterCrsTransform,
+} from "../../lib/raster-crs-guard";
 import { isTauri, pickLocalRasterFiles, readRasterFileAtPath } from "../../lib/tauri-io";
 import { createAppAPI } from "../usePlugins";
 
@@ -166,7 +170,10 @@ export function useRasterFileHandlers(
           if (!window.confirm(message)) {
             // A striped layer can never draw, so declining drops it. A
             // confirmed (overview-less) one still draws zoomed in: keep it.
-            if (!confirmed) dismiss();
+            if (!confirmed) {
+              consumePendingRasterCrsTransform(layerId);
+              dismiss();
+            }
             return;
           }
         }
@@ -191,19 +198,27 @@ export function useRasterFileHandlers(
         notice = undefined;
         // The user may have removed the source layer while it converted; adding
         // the result would bring back a layer they just deleted.
-        if (!useAppStore.getState().layers.some((layer) => layer.id === layerId)) return;
+        const sourceLayer = useAppStore.getState().layers.find((layer) => layer.id === layerId);
+        if (!sourceLayer) {
+          consumePendingRasterCrsTransform(layerId);
+          return;
+        }
+        const inheritedCrsRecord =
+          parseCrsTransformMetadata(sourceLayer.metadata) ??
+          consumePendingRasterCrsTransform(layerId);
         // The cast is required: TS types Uint8Array as Uint8Array<ArrayBufferLike>,
         // which is not directly assignable to BlobPart's ArrayBufferView.
         const file = new File([cog as BlobPart], name, {
           type: "image/tiff",
         });
-        await addRasterToMap(createAppAPI(mapControllerRef), file, {
+        const replacementId = await addRasterToMap(createAppAPI(mapControllerRef), file, {
           name,
           signal: controller.signal,
         });
         // A replaced project may reuse the original raster's id, so the
         // dismissal below must not run against it.
         controller.signal.throwIfAborted();
+        attachCrsTransformMetadata(replacementId, inheritedCrsRecord);
         // Drop the failed layer only after the replacement is fully loaded, so
         // any failure above (conversion or re-add) leaves the original errored
         // layer (and its message) in place.

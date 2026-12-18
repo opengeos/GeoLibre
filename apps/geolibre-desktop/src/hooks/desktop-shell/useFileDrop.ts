@@ -5,7 +5,7 @@ import {
 } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
 import type { GeoLibreAppAPI } from "@geolibre/plugins";
-import { addVectorFileToMap } from "@geolibre/plugins/maplibre-vector";
+import { addVectorFileLayersToMap } from "@geolibre/plugins/maplibre-vector";
 import { listFileHandlers } from "@geolibre/plugins/runtime";
 import { prepareRasterControl } from "@geolibre/plugins/maplibre-raster";
 import type { TFunction } from "i18next";
@@ -23,7 +23,7 @@ import { isCityModelArchive, isZipName } from "../../lib/city-model-zip";
 import { CITYJSON_MAX_BYTES, isCityModelFile, isCityModelPath } from "../../lib/cityjson";
 import { localFileSizeBytes, readLocalFileRange } from "../../lib/file-io/local-fs";
 import { importGeoPackageDrops } from "../../lib/geopackage-drop";
-import { readGeoPackageCrsList } from "../../lib/gpkg-reader";
+import { readGeoPackageTableCrsList, type GeoPackageTableCrs } from "../../lib/gpkg-reader";
 import { attachCrsTransformMetadata } from "../../lib/raster-crs-guard";
 import { readableDropPaths } from "../../lib/sandbox-drop";
 import {
@@ -76,50 +76,69 @@ function hasDroppedFiles(event: DragEvent<HTMLElement>): boolean {
   return Array.from(event.dataTransfer.types).includes("Files");
 }
 
-function shouldReplaceCrsRecord(
-  current: CrsTransformMetadataRecord | null,
-  candidate: CrsTransformMetadataRecord,
-): boolean {
-  if (!current) return true;
-  if (candidate.userApprovedApproximation && !current.userApprovedApproximation) return true;
-  if (candidate.status === "unavailable" && current.status !== "unavailable") return true;
-  if (candidate.status === "approximate" && current.status === "exact") return true;
-  return false;
-}
-
 async function addGeoPackageWithCrsGuard(
   appAPI: GeoLibreAppAPI,
   file: File,
   sourcePath: string | undefined,
 ): Promise<{ added: number; cancelled: boolean }> {
-  let crsRecord: CrsTransformMetadataRecord | null = null;
+  const startProjectGen = useAppStore.getState().projectGeneration;
+  // Only pre-inspection is best-effort; CRS evaluation/prompt errors propagate
+  // rather than silently bypassing confirmation.
+  let tableEntries: GeoPackageTableCrs[] = [];
   try {
     const bytes = new Uint8Array(await file.arrayBuffer());
-    const crsList = await readGeoPackageCrsList(bytes);
-    for (const sourceCrs of crsList) {
-      const crsCheck = await confirmCrsTransformPlacement(sourceCrs, {
-        layerName: file.name,
-      });
-      if (!crsCheck.proceed) {
-        return { added: 0, cancelled: true };
-      }
-      if (crsCheck.record && shouldReplaceCrsRecord(crsRecord, crsCheck.record)) {
-        crsRecord = crsCheck.record;
-      }
-    }
+    tableEntries = await readGeoPackageTableCrsList(bytes);
   } catch {
-    // Best-effort pre-inspection; let addVectorFileToMap surface read errors.
+    // Best-effort pre-inspection; let addVectorFileLayersToMap surface read errors.
   }
-  const beforeIds = new Set(useAppStore.getState().layers.map((layer) => layer.id));
-  const added = await addVectorFileToMap(appAPI, file, { sourcePath });
-  if (added > 0 && crsRecord) {
-    for (const layer of useAppStore.getState().layers) {
-      if (!beforeIds.has(layer.id)) {
-        attachCrsTransformMetadata(layer.id, crsRecord);
+
+  // Prompt once per distinct non-WGS84 CRS and keep each table mapped to its own record.
+  const recordByCrs = new Map<string, CrsTransformMetadataRecord | null>();
+  for (const entry of tableEntries) {
+    if (!entry.crs || recordByCrs.has(entry.crs)) continue;
+    const crsCheck = await confirmCrsTransformPlacement(entry.crs, {
+      layerName: tableEntries.length > 1 ? `${file.name} (${entry.table})` : file.name,
+    });
+    if (!crsCheck.proceed) {
+      return { added: 0, cancelled: true };
+    }
+    recordByCrs.set(entry.crs, crsCheck.record);
+  }
+
+  if (useAppStore.getState().projectGeneration !== startProjectGen) {
+    return { added: 0, cancelled: true };
+  }
+
+  const recordByTable = new Map<string, CrsTransformMetadataRecord | null>();
+  for (const entry of tableEntries) {
+    recordByTable.set(
+      entry.table.toLowerCase(),
+      entry.crs ? (recordByCrs.get(entry.crs) ?? null) : null,
+    );
+  }
+
+  const addedLayers = await addVectorFileLayersToMap(appAPI, file, { sourcePath });
+  if (addedLayers.length > 0 && recordByCrs.size > 0) {
+    const singleTableRecord =
+      tableEntries.length === 1 && addedLayers.length === 1 && tableEntries[0].crs
+        ? (recordByCrs.get(tableEntries[0].crs) ?? null)
+        : null;
+    for (const added of addedLayers) {
+      const storeLayer = useAppStore.getState().layers.find((layer) => layer.id === added.id);
+      const sourceEntry =
+        typeof storeLayer?.metadata.sourceEntry === "string"
+          ? storeLayer.metadata.sourceEntry.toLowerCase()
+          : undefined;
+      const matchedRecord =
+        (sourceEntry ? recordByTable.get(sourceEntry) : undefined) ??
+        recordByTable.get(added.name.toLowerCase()) ??
+        singleTableRecord;
+      if (matchedRecord) {
+        attachCrsTransformMetadata(added.id, matchedRecord);
       }
     }
   }
-  return { added, cancelled: false };
+  return { added: addedLayers.length, cancelled: false };
 }
 
 interface FileDropOptions {

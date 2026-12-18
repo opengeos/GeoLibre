@@ -11,6 +11,7 @@ import {
   isImdfZipRange,
   pinVectorDataset,
   unpinVectorDataset,
+  type CrsTransformMetadataRecord,
 } from "@geolibre/core";
 import { invoke } from "@tauri-apps/api/core";
 import { readFile } from "@tauri-apps/plugin-fs";
@@ -20,6 +21,7 @@ import { readImdfZip } from "../imdf";
 import { imdfLoadedLayers } from "../imdf-layers";
 import { IS_MAS_BUILD } from "../build-flags";
 import {
+  confirmCrsTransformGuard,
   confirmLargeDataset,
   shouldRouteToDuckDb,
   type DuckDbVectorLoadOptions,
@@ -145,6 +147,8 @@ interface NativeDuckDbVectorInvokeOptions {
 interface NativeDuckDbVectorAttempt {
   data: FeatureCollection | null;
   featureCountChecked: boolean;
+  crsChecked: boolean;
+  crsTransform?: CrsTransformMetadataRecord;
 }
 
 function nativeDuckDbInvokeOptions(
@@ -329,11 +333,28 @@ async function tryLoadNativeDuckDbVectorPath(
   path: string,
   options?: DuckDbVectorLoadOptions,
 ): Promise<NativeDuckDbVectorAttempt> {
-  if (!isTauri()) return { data: null, featureCountChecked: false };
+  if (!isTauri()) return { data: null, featureCountChecked: false, crsChecked: false };
 
   const invokeOptions = nativeDuckDbInvokeOptions(options);
   let featureCountChecked = false;
+  let crsChecked = false;
+  let crsTransform: CrsTransformMetadataRecord | undefined;
   try {
+    if (options?.onCrsTransform) {
+      const sourceCrs =
+        options.overrideSourceCrs?.trim() ||
+        (await invoke<string | null>("inspect_native_vector_file_crs", {
+          path,
+          ...invokeOptions,
+        }));
+      crsTransform = await confirmCrsTransformGuard(
+        sourceCrs,
+        browserSafeFileName(path),
+        options.onCrsTransform,
+      );
+      crsChecked = true;
+    }
+
     if (options?.onLargeDataset) {
       const featureCount = await invoke<number>("count_native_vector_file_features", {
         path,
@@ -353,6 +374,8 @@ async function tryLoadNativeDuckDbVectorPath(
     return {
       data: assertFeatureCollection(value),
       featureCountChecked,
+      crsChecked,
+      ...(crsTransform ? { crsTransform } : {}),
     };
   } catch (error) {
     if (isVectorLoadCancelled(error)) throw error;
@@ -360,7 +383,12 @@ async function tryLoadNativeDuckDbVectorPath(
       "[GeoLibre] Native DuckDB vector load failed; falling back to DuckDB-WASM.",
       error,
     );
-    return { data: null, featureCountChecked };
+    return {
+      data: null,
+      featureCountChecked,
+      crsChecked,
+      ...(crsTransform ? { crsTransform } : {}),
+    };
   }
 }
 
@@ -778,12 +806,17 @@ async function loadTauriVectorFile(
   if (nativeAttempt.data) {
     return {
       data: nativeAttempt.data,
+      ...(nativeAttempt.crsTransform ? { crsTransform: nativeAttempt.crsTransform } : {}),
       path,
     };
   }
   const wasmOptions =
-    nativeAttempt.featureCountChecked && options
-      ? { ...options, onLargeDataset: undefined }
+    (nativeAttempt.featureCountChecked || nativeAttempt.crsChecked) && options
+      ? {
+          ...options,
+          ...(nativeAttempt.featureCountChecked ? { onLargeDataset: undefined } : {}),
+          ...(nativeAttempt.crsChecked ? { onCrsTransform: undefined } : {}),
+        }
       : options;
 
   try {
@@ -797,10 +830,11 @@ async function loadTauriVectorFile(
       },
       wasmOptions,
     );
+    const effectiveCrsTransform = nativeAttempt.crsTransform ?? loaded.crsTransform;
     return {
       data: loaded.geojson,
       ...(loaded.datasetId ? { datasetId: loaded.datasetId } : {}),
-      ...(loaded.crsTransform ? { crsTransform: loaded.crsTransform } : {}),
+      ...(effectiveCrsTransform ? { crsTransform: effectiveCrsTransform } : {}),
       path,
     };
   } catch (error) {
