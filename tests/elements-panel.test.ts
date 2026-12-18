@@ -359,30 +359,45 @@ describe("Elements Panel & Map Elements", () => {
   });
 
   it("supports custom iconUrl, iconSize, and attached labels on pins and placed images (#4155)", () => {
-    const pos = new LngLat(-122.4, 37.8);
-    const svgIcon =
-      "data:image/svg+xml;charset=utf-8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%3E%3C%2Fsvg%3E";
-    const customPin = pinFeature(pos, "Substation A", "Primary feed", "#ef4444", {
-      iconUrl: svgIcon,
-      iconSize: 48,
-    });
-    assert.equal(customPin.properties!.iconUrl, svgIcon);
-    assert.equal(customPin.properties!.iconSize, 48);
+    const { window } = parseHTML("<html><body></body></html>");
+    const prevDOMParser = globalThis.DOMParser;
+    Object.assign(globalThis, { DOMParser: window.DOMParser });
+    try {
+      const pos = new LngLat(-122.4, 37.8);
+      const svgIcon =
+        "data:image/svg+xml;charset=utf-8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%3E%3C%2Fsvg%3E";
+      const customPin = pinFeature(pos, "Substation A", "Primary feed", "#ef4444", {
+        iconUrl: svgIcon,
+        iconSize: 48,
+      });
+      assert.ok(typeof customPin.properties!.iconUrl === "string");
+      assert.ok(
+        (customPin.properties!.iconUrl as string).startsWith("data:image/svg+xml;charset=utf-8,"),
+      );
+      assert.equal(customPin.properties!.iconSize, 48);
 
-    // Unsafe custom icon URLs are dropped.
-    const unsafePin = pinFeature(pos, "Unsafe", "", "#ef4444", {
-      iconUrl: "javascript:alert(1)",
-      iconSize: 999,
-    });
-    assert.equal(unsafePin.properties!.iconUrl, undefined);
-    assert.equal(unsafePin.properties!.iconSize, 128);
+      // Unsafe custom icon URLs are dropped.
+      const unsafePin = pinFeature(pos, "Unsafe", "", "#ef4444", {
+        iconUrl: "javascript:alert(1)",
+        iconSize: 999,
+      });
+      assert.equal(unsafePin.properties!.iconUrl, undefined);
+      assert.equal(unsafePin.properties!.iconSize, 128);
 
-    const imgWithLabel = placedImageFeature(pos, "data:image/png;base64,iVBORw0KGgo=", "HQ Logo", {
-      label: "Headquarters",
-      iconSize: 64,
-    });
-    assert.equal(imgWithLabel.properties!.label, "Headquarters");
-    assert.equal(imgWithLabel.properties!.iconSize, 64);
+      const imgWithLabel = placedImageFeature(
+        pos,
+        "data:image/png;base64,iVBORw0KGgo=",
+        "HQ Logo",
+        {
+          label: "Headquarters",
+          iconSize: 64,
+        },
+      );
+      assert.equal(imgWithLabel.properties!.label, "Headquarters");
+      assert.equal(imgWithLabel.properties!.iconSize, 64);
+    } finally {
+      Object.assign(globalThis, { DOMParser: prevDOMParser });
+    }
   });
 
   it("scales extent-placed image overlays around their centroid and cascades imageUrl updates (#4155)", () => {
@@ -655,6 +670,27 @@ describe("Elements Panel & Map Elements", () => {
         assert.equal(reopenedVal, "150");
         bounds = useAppStore.getState().layers.find((l) => l.id === "ov-abs-1")?.metadata.bounds;
         assert.deepEqual(bounds, [-1.5, -1.5, 1.5, 1.5]);
+
+        // Full slider range round trip: 25% -> 400% (16x) -> 25% (1/16x) restores original geometry.
+        openAndSave("25");
+        bounds = useAppStore.getState().layers.find((l) => l.id === "ov-abs-1")?.metadata.bounds;
+        assert.deepEqual(bounds, [-0.25, -0.25, 0.25, 0.25]);
+        openAndSave("400");
+        bounds = useAppStore.getState().layers.find((l) => l.id === "ov-abs-1")?.metadata.bounds;
+        assert.deepEqual(bounds, [-4, -4, 4, 4]);
+        openAndSave("25");
+        bounds = useAppStore.getState().layers.find((l) => l.id === "ov-abs-1")?.metadata.bounds;
+        assert.deepEqual(bounds, [-0.25, -0.25, 0.25, 0.25]);
+
+        // Missing linked overlay refuses scale edit and keeps editor open with alert.
+        useAppStore.getState().removeLayer("ov-abs-1");
+        openAndSave("200");
+        const alertEl = host.querySelector<HTMLElement>('[role="alert"]');
+        assert.ok(alertEl && !alertEl.hidden);
+        assert.equal(
+          useAppStore.getState().layers[0].geojson!.features[0].properties!.overlayScale,
+          25,
+        );
       } finally {
         dispose();
       }

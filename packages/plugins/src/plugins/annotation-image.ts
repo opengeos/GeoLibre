@@ -17,6 +17,9 @@ export const ANNOTATION_SVG_MAX_BYTES = 512 * 1024;
 /** Largest raw raster file accepted before client-side downscaling. */
 export const ANNOTATION_RASTER_MAX_BYTES = 10 * 1024 * 1024;
 
+/** Maximum decoded pixel count (width * height) accepted before canvas draw. */
+export const ANNOTATION_RASTER_MAX_PIXELS = 50_000_000;
+
 /**
  * Maximum byte size for preserving a GIF verbatim as a `data:image/gif` URL so
  * small animated GIF icons keep animating; larger GIFs are downscaled to PNG.
@@ -126,6 +129,38 @@ export function isSafeAnnotationImageUrl(value: unknown): value is string {
 /** Whether a string is an inline `data:image/svg+xml` URL. */
 export function isSvgDataUrl(value: string): boolean {
   return INLINE_SVG_DATA_URL.test(value.trim());
+}
+
+function decodeSvgDataUrlPayload(dataUrl: string): string | null {
+  const commaIdx = dataUrl.indexOf(",");
+  if (commaIdx < 0) return null;
+  const header = dataUrl.slice(0, commaIdx).toLowerCase();
+  const payload = dataUrl.slice(commaIdx + 1);
+  try {
+    if (header.includes(";base64")) {
+      if (typeof atob !== "function") return null;
+      const binary = atob(payload.trim());
+      const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
+      return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+    }
+    return decodeURIComponent(payload);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Validate an annotation image URL and sanitize any inline SVG data URL so
+ * typed, pasted, or imported SVG data URLs satisfy the same sanitization
+ * guarantee as uploaded SVG files.
+ */
+export function normalizeAnnotationImageUrl(value: unknown): string | null {
+  if (!isSafeAnnotationImageUrl(value)) return null;
+  const trimmed = value.trim();
+  if (!isSvgDataUrl(trimmed)) return trimmed;
+  const decoded = decodeSvgDataUrlPayload(trimmed);
+  if (!decoded) return null;
+  return sanitizeSvgToDataUrl(decoded);
 }
 
 function sanitizeSvgStyleText(css: string): string {
@@ -311,6 +346,10 @@ export async function readAnnotationImageFile(
   }
 
   const image = await decodeImageBlob(file);
+  const pixelCount = (image.naturalWidth || 0) * (image.naturalHeight || 0);
+  if (pixelCount > ANNOTATION_RASTER_MAX_PIXELS) {
+    throw new Error("The image dimensions are too large.");
+  }
 
   // Preserve compact GIFs directly so animated icons continue animating.
   if (

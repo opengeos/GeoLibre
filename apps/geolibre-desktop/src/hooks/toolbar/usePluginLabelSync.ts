@@ -79,6 +79,7 @@ export function usePluginLabelSync(): void {
           replaceImage: t("annotations.replaceImage"),
           removeImage: t("annotations.removeImage"),
           imageUploadError: t("annotations.imageUploadError"),
+          overlayMissing: t("annotations.overlayMissing"),
           attachedLabelPrompt: t("annotations.attachedLabelPrompt"),
           attachedLabelPlaceholder: t("annotations.attachedLabelPlaceholder"),
           iconSize: t("annotations.iconSize"),

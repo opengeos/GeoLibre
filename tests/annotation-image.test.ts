@@ -9,6 +9,7 @@ import {
   clampAnnotationIconSize,
   isSafeAnnotationImageUrl,
   isSvgDataUrl,
+  normalizeAnnotationImageUrl,
   readAnnotationImageFile,
   sanitizeSvgToDataUrl,
   titleFromImageFileName,
@@ -127,6 +128,25 @@ describe("annotation-image helpers (#4155)", () => {
     const result = sanitizeSvgToDataUrl(prefixed);
     assert.ok(result);
     assert.ok(result.startsWith("data:image/svg+xml;charset=utf-8,"));
+  });
+
+  it("sanitizes inline SVG data URLs via normalizeAnnotationImageUrl", () => {
+    const dirtyUrl =
+      "data:image/svg+xml;charset=utf-8," +
+      encodeURIComponent(
+        '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"><script>x()</script><circle cx="4" cy="4" r="3"/></svg>',
+      );
+    const cleaned = normalizeAnnotationImageUrl(dirtyUrl);
+    assert.ok(cleaned);
+    const decoded = decodeURIComponent(cleaned.slice("data:image/svg+xml;charset=utf-8,".length));
+    assert.ok(decoded.includes("<circle"));
+    assert.equal(/<script/i.test(decoded), false);
+    assert.equal(/onload=/i.test(decoded), false);
+    assert.equal(normalizeAnnotationImageUrl("javascript:alert(1)"), null);
+    assert.equal(
+      normalizeAnnotationImageUrl("https://example.com/icon.png"),
+      "https://example.com/icon.png",
+    );
   });
 
   it("rejects non-SVG markup in sanitizeSvgToDataUrl", () => {

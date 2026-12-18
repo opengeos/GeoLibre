@@ -6977,6 +6977,7 @@
     "replaceImage": "Replace image",
     "removeImage": "Remove image",
     "imageUploadError": "Unsupported or invalid image file.",
+    "overlayMissing": "Linked image overlay layer was removed.",
     "attachedLabelPrompt": "Label",
     "attachedLabelPlaceholder": "Optional label on map…",
     "iconSize": "Size",

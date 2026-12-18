@@ -12,8 +12,8 @@ import {
   PIN_ICON_MAX_SIDE,
   PLACED_IMAGE_MAX_SIDE,
   clampAnnotationIconSize,
-  isSafeAnnotationImageUrl,
   isSvgDataUrl,
+  normalizeAnnotationImageUrl,
   rasterizeSvgDataUrl,
   readAnnotationImageFile,
   titleFromImageFileName,
@@ -266,6 +266,7 @@ export interface AnnotationLabels {
   replaceImage?: string;
   removeImage?: string;
   imageUploadError?: string;
+  overlayMissing?: string;
   attachedLabelPrompt?: string;
   attachedLabelPlaceholder?: string;
   iconSize?: string;
@@ -323,6 +324,7 @@ let labels: AnnotationLabels = {
   replaceImage: "Replace image",
   removeImage: "Remove image",
   imageUploadError: "Unsupported or invalid image file.",
+  overlayMissing: "Linked image overlay layer was removed.",
   attachedLabelPrompt: "Label",
   attachedLabelPlaceholder: "Optional label on map…",
   iconSize: "Size",
@@ -676,7 +678,7 @@ function showElementPopup(map: maplibregl.Map, lngLat: maplibregl.LngLat, featur
       : typeof props.iconUrl === "string"
         ? props.iconUrl.trim()
         : "";
-  const imageUrl = isSafeAnnotationImageUrl(rawImageUrl) ? rawImageUrl : "";
+  const imageUrl = normalizeAnnotationImageUrl(rawImageUrl) ?? "";
 
   activePopupViewportSize = measurePopupViewportSize(map);
   const pos = computePopupPosition(map, lngLat, activePopupViewportSize);
@@ -1072,6 +1074,18 @@ function syncAllElementMarkers(): void {
   syncPlacedImageMarkers();
 }
 
+const markerVisualRenderKeys = new WeakMap<HTMLElement, string>();
+
+/** Compact FNV-1a fingerprint so marker DOM nodes never store multi-KB data URLs in dataset. */
+function fingerprintUrl(url: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < url.length; i += 1) {
+    hash ^= url.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return `${url.length}:${(hash >>> 0).toString(36)}`;
+}
+
 // ---------------------------------------------------------------------------
 // Pin markers — teardrop or custom image icon with attached label pill
 // ---------------------------------------------------------------------------
@@ -1092,10 +1106,10 @@ function renderPinVisual(
     MAX_PIN_ICON_SIZE,
   );
   const renderKey = iconUrl
-    ? `img:${effectiveSize}:${iconUrl}`
+    ? `img:${effectiveSize}:${fingerprintUrl(iconUrl)}`
     : `svg:${iconSize ?? "default"}:${pinColor}`;
-  if (visualHost.dataset.renderKey === renderKey) return;
-  visualHost.dataset.renderKey = renderKey;
+  if (markerVisualRenderKeys.get(visualHost) === renderKey) return;
+  markerVisualRenderKeys.set(visualHost, renderKey);
   visualHost.innerHTML = "";
 
   if (!iconUrl) {
@@ -1170,7 +1184,7 @@ function syncPinMarkers(): void {
     const rawColor = String(props.pinColor || props["text-color"] || "#ef4444");
     const pinColor = isValidColor(rawColor) ? rawColor : "#ef4444";
     const rawIconUrl = typeof props.iconUrl === "string" ? props.iconUrl.trim() : "";
-    const iconUrl = isSafeAnnotationImageUrl(rawIconUrl) ? rawIconUrl : "";
+    const iconUrl = normalizeAnnotationImageUrl(rawIconUrl) ?? "";
     const explicitSize =
       typeof props.iconSize === "number" && Number.isFinite(props.iconSize)
         ? clampAnnotationIconSize(
@@ -1426,9 +1440,9 @@ function renderPlacedImageVisual(
 ): void {
   const renderKey = isExtent
     ? `extent:${hasLabel ? "label" : "handle"}`
-    : `img:${iconSize}:${imageUrl}`;
-  if (visualHost.dataset.renderKey === renderKey) return;
-  visualHost.dataset.renderKey = renderKey;
+    : `img:${iconSize}:${fingerprintUrl(imageUrl)}`;
+  if (markerVisualRenderKeys.get(visualHost) === renderKey) return;
+  markerVisualRenderKeys.set(visualHost, renderKey);
   visualHost.innerHTML = "";
   if (isExtent) {
     if (hasLabel) {
@@ -1490,7 +1504,7 @@ function syncPlacedImageMarkers(): void {
 
     const isExtent = props.placementMode === "extent";
     const rawImageUrl = typeof props.imageUrl === "string" ? props.imageUrl.trim() : "";
-    const imageUrl = isSafeAnnotationImageUrl(rawImageUrl) ? rawImageUrl : "";
+    const imageUrl = normalizeAnnotationImageUrl(rawImageUrl) ?? "";
     if (!isExtent && !imageUrl) continue;
 
     const mapLabel =
@@ -1884,11 +1898,12 @@ function createImageUploadWidget(options: ImageUploadWidgetOptions): ImageUpload
     btnTextEl.textContent = btnText;
     uploadBtn.appendChild(btnTextEl);
 
-    if (hasValue && isSafeAnnotationImageUrl(active)) {
-      thumb.src = active;
+    const safeActive = normalizeAnnotationImageUrl(active);
+    if (safeActive) {
+      thumb.src = safeActive;
       previewName.textContent = uploadedUrl
         ? uploadedName || labels.uploadedImage || "Uploaded image"
-        : active;
+        : safeActive;
       previewRow.style.display = "flex";
     } else {
       thumb.removeAttribute("src");
@@ -2159,6 +2174,7 @@ function openElementDialog(
       }`;
       btn.onclick = (e) => {
         e.stopPropagation();
+        if (savingAsync) return;
         placementMode = mode;
         for (const child of modeRow.children) {
           const el = child as HTMLButtonElement;
@@ -2293,15 +2309,16 @@ function openElementDialog(
     const description = descInput ? descInput.value.trim() : "";
 
     if (type === "placed_image") {
-      const resolvedImage = imageWidget?.getValue() ?? "";
-      if (!resolvedImage || !isSafeAnnotationImageUrl(resolvedImage)) {
+      const resolvedImage = normalizeAnnotationImageUrl(imageWidget?.getValue() ?? "");
+      if (!resolvedImage) {
         imageWidget?.setError(labels.imageUploadError || "Unsupported or invalid image file.");
         imageWidget?.focusInput();
         return;
       }
+      const submittedMode = placementMode;
       const capturedLayerId = findAnnotationLayer(useAppStore.getState().layers)?.id ?? null;
       const attachedLabel = labelInput ? labelInput.value.trim() : "";
-      if (placementMode === "extent" && isSvgDataUrl(resolvedImage)) {
+      if (submittedMode === "extent" && isSvgDataUrl(resolvedImage)) {
         savingAsync = true;
         syncSaveDisabled();
         imageWidget?.setError(null);
@@ -2326,7 +2343,7 @@ function openElementDialog(
               imageUrl: resolvedImage,
               overlayImageUrl: rasterUrl,
               targetAnnotationLayerId: capturedLayerId,
-              placementMode,
+              placementMode: submittedMode,
             });
             closeElementDialog();
           })
@@ -2345,14 +2362,17 @@ function openElementDialog(
         imageUrl: resolvedImage,
         overlayImageUrl: resolvedImage,
         targetAnnotationLayerId: capturedLayerId,
-        iconSize: placementMode === "point" ? sizeControl?.getValue() : undefined,
-        placementMode,
+        iconSize: submittedMode === "point" ? sizeControl?.getValue() : undefined,
+        placementMode: submittedMode,
       });
       closeElementDialog();
       return;
     }
 
-    const customIconUrl = type === "pin" ? imageWidget?.getValue() || undefined : undefined;
+    const customIconUrl =
+      type === "pin"
+        ? (normalizeAnnotationImageUrl(imageWidget?.getValue()) ?? undefined)
+        : undefined;
     onSubmit({
       title,
       description,
@@ -2689,8 +2709,8 @@ export function pinFeature(
   options?: { iconUrl?: string; iconSize?: number },
 ): Feature {
   const iconUrl =
-    typeof options?.iconUrl === "string" && isSafeAnnotationImageUrl(options.iconUrl)
-      ? options.iconUrl.trim()
+    typeof options?.iconUrl === "string"
+      ? (normalizeAnnotationImageUrl(options.iconUrl) ?? undefined)
       : undefined;
   const iconSize =
     typeof options?.iconSize === "number" && Number.isFinite(options.iconSize)
@@ -2753,6 +2773,7 @@ export function placedImageFeature(
   title: string = "Placed Image",
   options?: { label?: string; description?: string; iconSize?: number },
 ): Feature {
+  const normalizedUrl = normalizeAnnotationImageUrl(imageUrl) ?? "";
   const iconSize =
     typeof options?.iconSize === "number" && Number.isFinite(options.iconSize)
       ? clampAnnotationIconSize(
@@ -2769,7 +2790,7 @@ export function placedImageFeature(
       annotationId: nextAnnotationId(),
       __annotation: "placed_image",
       title,
-      imageUrl,
+      imageUrl: normalizedUrl,
       ...(options?.label !== undefined ? { label: options.label } : {}),
       ...(options?.description ? { description: options.description } : {}),
       ...(iconSize !== undefined ? { iconSize } : {}),
@@ -3245,15 +3266,25 @@ export function renderElementsPanel(container: HTMLElement): () => void {
     iconUrl: string;
     iconFileName: string;
     iconSize: number;
+    iconSizeDirty: boolean;
     overlayScale: number;
+    uploadPending: boolean;
+    savingAsync: boolean;
     color: string;
     width: string;
   }
 
   let editingId: string | null = null;
   let editDraft: ElementEditDraft | null = null;
+  let editSessionId = 0;
   const clearEditing = () => {
+    editSessionId += 1;
     editingId = null;
+    editDraft = null;
+  };
+  const startEditing = (id: string) => {
+    editSessionId += 1;
+    editingId = id;
     editDraft = null;
   };
 
@@ -3389,7 +3420,7 @@ export function renderElementsPanel(container: HTMLElement): () => void {
           : el.type === "pin"
             ? firstRowProps.iconUrl
             : undefined;
-      const rowThumbUrl = isSafeAnnotationImageUrl(rowThumbRaw) ? rowThumbRaw.trim() : "";
+      const rowThumbUrl = normalizeAnnotationImageUrl(rowThumbRaw) ?? "";
 
       const icon = document.createElement("span");
       icon.style.cssText =
@@ -3427,6 +3458,20 @@ export function renderElementsPanel(container: HTMLElement): () => void {
             ? Math.min(400, Math.max(25, Math.round(firstProps.overlayScale)))
             : 100;
 
+        const latestIconSize = isPin
+          ? clampAnnotationIconSize(
+              firstProps.iconSize,
+              DEFAULT_PIN_ICON_SIZE,
+              MIN_PIN_ICON_SIZE,
+              MAX_PIN_ICON_SIZE,
+            )
+          : clampAnnotationIconSize(
+              firstProps.iconSize,
+              DEFAULT_PLACED_IMAGE_SIZE,
+              MIN_PLACED_IMAGE_SIZE,
+              MAX_PLACED_IMAGE_SIZE,
+            );
+
         if (!editDraft || editDraft.id !== el.id) {
           const initialTitle =
             typeof firstProps.title === "string"
@@ -3443,20 +3488,11 @@ export function renderElementsPanel(container: HTMLElement): () => void {
             imageFileName: "",
             iconUrl: typeof firstProps.iconUrl === "string" ? firstProps.iconUrl : "",
             iconFileName: "",
-            iconSize: isPin
-              ? clampAnnotationIconSize(
-                  firstProps.iconSize,
-                  DEFAULT_PIN_ICON_SIZE,
-                  MIN_PIN_ICON_SIZE,
-                  MAX_PIN_ICON_SIZE,
-                )
-              : clampAnnotationIconSize(
-                  firstProps.iconSize,
-                  DEFAULT_PLACED_IMAGE_SIZE,
-                  MIN_PLACED_IMAGE_SIZE,
-                  MAX_PLACED_IMAGE_SIZE,
-                ),
+            iconSize: latestIconSize,
+            iconSizeDirty: false,
             overlayScale: storedScale,
+            uploadPending: false,
+            savingAsync: false,
             color: String(
               firstProps.pinColor ||
                 firstProps["text-color"] ||
@@ -3466,8 +3502,11 @@ export function renderElementsPanel(container: HTMLElement): () => void {
             ),
             width: String(firstProps["stroke-width"] || DEFAULT_WIDTH),
           };
+        } else if (!editDraft.iconSizeDirty) {
+          editDraft.iconSize = latestIconSize;
         }
         const draft = editDraft;
+        const activeSessionId = editSessionId;
 
         const input = document.createElement("input");
         input.type = "text";
@@ -3531,9 +3570,9 @@ export function renderElementsPanel(container: HTMLElement): () => void {
         let editImageWidget: ImageUploadWidget | null = null;
         let editSizeControl: ReturnType<typeof createSizeSliderRow> | null = null;
         let extentScaleControl: ReturnType<typeof createSizeSliderRow> | null = null;
-        let savingAsync = false;
         const syncSaveState = () => {
-          const busy = savingAsync || Boolean(editImageWidget?.isPending());
+          const busy =
+            draft.savingAsync || draft.uploadPending || Boolean(editImageWidget?.isPending());
           save.disabled = busy;
           save.style.opacity = busy ? "0.5" : "";
           save.style.cursor = busy ? "not-allowed" : "pointer";
@@ -3549,6 +3588,7 @@ export function renderElementsPanel(container: HTMLElement): () => void {
             " px",
             (v) => {
               draft.iconSize = v;
+              draft.iconSizeDirty = true;
             },
           );
           editSizeControl.row.style.marginBottom = "0";
@@ -3562,13 +3602,24 @@ export function renderElementsPanel(container: HTMLElement): () => void {
             maxSide: PIN_ICON_MAX_SIDE,
             allowUrlInput: false,
             allowRemove: true,
-            onPendingChange: syncSaveState,
+            onPendingChange: (isPending) => {
+              if (activeSessionId !== editSessionId) return;
+              draft.uploadPending = isPending;
+              syncSaveState();
+              if (!isPending && editImageWidget && !editImageWidget.root.isConnected) {
+                update();
+              }
+            },
             onChange: (nextUrl, fileName) => {
+              if (activeSessionId !== editSessionId) return;
               draft.iconUrl = nextUrl;
               draft.iconFileName = fileName ?? "";
               const hasIcon = Boolean(nextUrl);
               if (editSizeControl) editSizeControl.row.style.display = hasIcon ? "flex" : "none";
               color.style.display = hasIcon ? "none" : "";
+              if (editImageWidget && !editImageWidget.root.isConnected) {
+                update();
+              }
             },
           });
           editImageWidget.root.style.marginBottom = "0";
@@ -3581,10 +3632,21 @@ export function renderElementsPanel(container: HTMLElement): () => void {
             allowUrlInput: true,
             urlPlaceholder: "https://example.com/image.png",
             allowRemove: true,
-            onPendingChange: syncSaveState,
+            onPendingChange: (isPending) => {
+              if (activeSessionId !== editSessionId) return;
+              draft.uploadPending = isPending;
+              syncSaveState();
+              if (!isPending && editImageWidget && !editImageWidget.root.isConnected) {
+                update();
+              }
+            },
             onChange: (nextUrl, fileName) => {
+              if (activeSessionId !== editSessionId) return;
               draft.imageUrl = nextUrl;
               draft.imageFileName = fileName ?? "";
+              if (editImageWidget && !editImageWidget.root.isConnected) {
+                update();
+              }
             },
           });
           editImageWidget.root.style.marginBottom = "0";
@@ -3612,42 +3674,54 @@ export function renderElementsPanel(container: HTMLElement): () => void {
               " px",
               (v) => {
                 draft.iconSize = v;
+                draft.iconSizeDirty = true;
               },
             );
             editSizeControl.row.style.marginBottom = "0";
           }
         }
+        syncSaveState();
 
         const commit = () => {
-          if (savingAsync || editImageWidget?.isPending()) return;
+          if (draft.savingAsync || draft.uploadPending || editImageWidget?.isPending()) return;
           const val = input.value.trim();
           const nextTitle = isPin ? val : val || el.title;
           const patch: Record<string, unknown> = {
             title: nextTitle,
             description: description.value.trim(),
           };
+          const storedPinIcon = typeof firstProps.iconUrl === "string" ? firstProps.iconUrl : "";
           if (isPin && editImageWidget) {
-            const nextIconUrl = editImageWidget.getValue();
-            if (nextIconUrl && isSafeAnnotationImageUrl(nextIconUrl)) {
+            const rawIconUrl = editImageWidget.getValue();
+            const nextIconUrl = normalizeAnnotationImageUrl(rawIconUrl);
+            if (nextIconUrl) {
               patch.iconUrl = nextIconUrl;
-              if (editSizeControl) patch.iconSize = editSizeControl.getValue();
+              if (editSizeControl && (draft.iconSizeDirty || !storedPinIcon)) {
+                patch.iconSize = editSizeControl.getValue();
+              }
             } else {
               patch.iconUrl = "";
               patch.iconSize = undefined;
             }
           }
+          const originalImageUrl =
+            typeof firstProps.imageUrl === "string" ? firstProps.imageUrl.trim() : "";
+          let imageChanged = false;
           if (isPlacedImage) {
-            const nextImageUrl = editImageWidget?.getValue() ?? "";
-            if (!nextImageUrl || !isSafeAnnotationImageUrl(nextImageUrl)) {
+            const nextImageUrl = normalizeAnnotationImageUrl(editImageWidget?.getValue() ?? "");
+            if (!nextImageUrl) {
               editImageWidget?.setError(
                 labels.imageUploadError || "Unsupported or invalid image file.",
               );
               editImageWidget?.focusInput();
               return;
             }
-            patch.imageUrl = nextImageUrl;
+            imageChanged = nextImageUrl !== originalImageUrl;
+            if (imageChanged) {
+              patch.imageUrl = nextImageUrl;
+            }
             patch.label = attachedLabelInput ? attachedLabelInput.value.trim() : "";
-            if (!isExtentImage && editSizeControl) {
+            if (!isExtentImage && editSizeControl && draft.iconSizeDirty) {
               patch.iconSize = editSizeControl.getValue();
             }
           }
@@ -3660,9 +3734,29 @@ export function renderElementsPanel(container: HTMLElement): () => void {
           if (supportsWidth) patch["stroke-width"] = Number(width.value) || DEFAULT_WIDTH;
           if (el.type === "text") patch.text = nextTitle;
 
+          const nextScalePct =
+            isExtentImage && extentScaleControl ? extentScaleControl.getValue() : null;
+          if (
+            isExtentImage &&
+            (imageChanged || (nextScalePct !== null && nextScalePct !== storedScale))
+          ) {
+            const overlayId = firstProps.overlayLayerId;
+            const hasOverlay =
+              typeof overlayId === "string" &&
+              useAppStore
+                .getState()
+                .layers.some(
+                  (candidate) => candidate.id === overlayId && candidate.source.type === "image",
+                );
+            if (!hasOverlay) {
+              editImageWidget?.setError(
+                labels.overlayMissing || "Linked image overlay layer was removed.",
+              );
+              return;
+            }
+          }
+
           const finalizeCommit = (resolvedOverlayUrl?: string) => {
-            const nextScalePct =
-              isExtentImage && extentScaleControl ? extentScaleControl.getValue() : null;
             if (nextScalePct !== null) {
               patch.overlayScale = nextScalePct;
             }
@@ -3678,22 +3772,44 @@ export function renderElementsPanel(container: HTMLElement): () => void {
             update();
           };
 
-          if (isExtentImage && typeof patch.imageUrl === "string" && isSvgDataUrl(patch.imageUrl)) {
+          if (
+            isExtentImage &&
+            imageChanged &&
+            typeof patch.imageUrl === "string" &&
+            isSvgDataUrl(patch.imageUrl)
+          ) {
             const nextSvgUrl = patch.imageUrl;
             const generation = nextOverlayEditGeneration(el.id);
-            savingAsync = true;
+            draft.savingAsync = true;
             syncSaveState();
             editImageWidget?.setError(null);
             void rasterizeSvgDataUrl(nextSvgUrl, PLACED_IMAGE_MAX_SIDE)
               .then((rasterUrl) => {
-                savingAsync = false;
+                if (activeSessionId !== editSessionId) return;
+                draft.savingAsync = false;
                 syncSaveState();
                 if (overlayImageEditGenerations.get(el.id) !== generation) return;
                 if (editingId !== el.id) return;
+                const overlayId = firstProps.overlayLayerId;
+                const hasOverlay =
+                  typeof overlayId === "string" &&
+                  useAppStore
+                    .getState()
+                    .layers.some(
+                      (candidate) =>
+                        candidate.id === overlayId && candidate.source.type === "image",
+                    );
+                if (!hasOverlay) {
+                  editImageWidget?.setError(
+                    labels.overlayMissing || "Linked image overlay layer was removed.",
+                  );
+                  return;
+                }
                 finalizeCommit(rasterUrl);
               })
               .catch(() => {
-                savingAsync = false;
+                if (activeSessionId !== editSessionId) return;
+                draft.savingAsync = false;
                 syncSaveState();
                 if (overlayImageEditGenerations.get(el.id) !== generation) return;
                 editImageWidget?.setError(
@@ -3748,8 +3864,7 @@ export function renderElementsPanel(container: HTMLElement): () => void {
         titleContainer.appendChild(t);
         titleContainer.addEventListener("dblclick", (e) => {
           e.stopPropagation();
-          editingId = el.id;
-          editDraft = null;
+          startEditing(el.id);
           update();
         });
         titleContainer.addEventListener("click", () => {
@@ -3773,8 +3888,7 @@ export function renderElementsPanel(container: HTMLElement): () => void {
         if (editingId === el.id) {
           clearEditing();
         } else {
-          editingId = el.id;
-          editDraft = null;
+          startEditing(el.id);
         }
         update();
       };
@@ -4032,39 +4146,45 @@ export function updateElementProps(
       store.updateLayer(overlayId, { name: newProps.title.trim() });
     }
   }
-  if (typeof newProps.imageUrl === "string" && isSafeAnnotationImageUrl(newProps.imageUrl)) {
-    const nextUrl = newProps.imageUrl.trim();
+  const normalizedImageUrl =
+    typeof newProps.imageUrl === "string" ? normalizeAnnotationImageUrl(newProps.imageUrl) : null;
+  if (normalizedImageUrl) {
     const generation = nextOverlayEditGeneration(annotationId);
     const applyOverlayUrl = (resolvedUrl: string) => {
       if (overlayImageEditGenerations.get(annotationId) !== generation) return;
       const currentStore = useAppStore.getState();
       const overlay = currentStore.layers.find((candidate) => candidate.id === overlayId);
       if (overlay?.source.type !== "image") return;
+      if (overlay.source.url === resolvedUrl) return;
       currentStore.updateLayer(overlay.id, {
         source: { ...overlay.source, url: resolvedUrl },
       });
     };
-    if (options?.overlayImageUrl && isSafeAnnotationImageUrl(options.overlayImageUrl)) {
-      applyOverlayUrl(options.overlayImageUrl.trim());
-    } else if (isSvgDataUrl(nextUrl)) {
-      void rasterizeSvgDataUrl(nextUrl, PLACED_IMAGE_MAX_SIDE)
+    const normalizedOverlayUrl = options?.overlayImageUrl
+      ? normalizeAnnotationImageUrl(options.overlayImageUrl)
+      : null;
+    if (normalizedOverlayUrl) {
+      applyOverlayUrl(normalizedOverlayUrl);
+    } else if (isSvgDataUrl(normalizedImageUrl)) {
+      void rasterizeSvgDataUrl(normalizedImageUrl, PLACED_IMAGE_MAX_SIDE)
         .then(applyOverlayUrl)
         .catch(() => {
           // Do not overwrite a valid raster overlay with a broken raw SVG URL.
         });
     } else {
-      applyOverlayUrl(nextUrl);
+      applyOverlayUrl(normalizedImageUrl);
     }
   }
 }
 
 /**
  * Scale an extent-placed image annotation's linked image overlay around its
- * geographic center by `scaleFactor` (clamped to `[0.1, 10]`).
+ * geographic center by `scaleFactor` (clamped to `[1 / 16, 16]` to cover the
+ * full 25% to 400% slider range).
  */
 export function resizeElementExtent(annotationId: string, scaleFactor: number): void {
   if (!Number.isFinite(scaleFactor) || scaleFactor <= 0) return;
-  const clamped = Math.min(10, Math.max(0.1, scaleFactor));
+  const clamped = Math.min(16, Math.max(1 / 16, scaleFactor));
   const store = useAppStore.getState();
   const layer = store.layers.find(
     (candidate) =>
