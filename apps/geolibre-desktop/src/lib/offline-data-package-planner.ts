@@ -329,7 +329,7 @@ export function classifyLayerForOfflinePackage(layer: GeoLibreLayer): Classified
           hasLoadedFeatures: true,
         };
       }
-      return { supported: false, layer, reason: "pluginManaged" };
+      return { supported: false, layer, reason: "unsupportedSource" };
     }
     case "geojson": {
       const loaded = materializeLayerGeoJson(layer, { cache: true });
@@ -686,6 +686,30 @@ export function computeLayersExtent(layers: readonly GeoLibreLayer[]): Bbox | nu
   return [west, south, east, north];
 }
 
+interface CachedVectorEstimate {
+  bboxKey: string;
+  featureCount: number;
+  bytes: number;
+}
+
+const vectorEstimateCache = new WeakMap<FeatureCollection, CachedVectorEstimate>();
+
+function estimateFilteredVectorStats(
+  collection: FeatureCollection,
+  bbox: Bbox,
+): { featureCount: number; bytes: number } {
+  const bboxKey = `${bbox[0]},${bbox[1]},${bbox[2]},${bbox[3]}`;
+  const cached = vectorEstimateCache.get(collection);
+  if (cached && cached.bboxKey === bboxKey) {
+    return { featureCount: cached.featureCount, bytes: cached.bytes };
+  }
+  const filtered = filterFeatureCollectionToBbox(collection, bbox);
+  const bytes = utf8ByteLength(JSON.stringify(filtered));
+  const featureCount = filtered.features.length;
+  vectorEstimateCache.set(collection, { bboxKey, featureCount, bytes });
+  return { featureCount, bytes };
+}
+
 /**
  * Build a pre-download summary plan: per-layer counts, estimated sizes,
  * coverage area, unsupported layer reports, and safety warnings.
@@ -722,25 +746,24 @@ export function estimateOfflinePackagePlan(params: {
       const isViewportOrTruncated =
         layer.metadata?.viewportLoading === true || layer.metadata?.truncated === true;
       if (loaded && !isViewportOrTruncated) {
-        const filtered = filterFeatureCollectionToBbox(loaded, bbox);
-        const bytes = utf8ByteLength(JSON.stringify(filtered));
-        totalVectorBytes += bytes;
+        const stats = estimateFilteredVectorStats(loaded, bbox);
+        totalVectorBytes += stats.bytes;
         selectedLayers.push({
           layerId: layer.id,
           name: layer.name,
           type: layer.type,
           kind,
           tileCount: 0,
-          featureCount: filtered.features.length,
+          featureCount: stats.featureCount,
           totalFeatureCount: loaded.features.length,
-          estimatedBytes: bytes,
+          estimatedBytes: stats.bytes,
           clampedZoomRange: null,
           isEstimateApproximate: false,
         });
       } else {
-        const filteredLoaded = loaded ? filterFeatureCollectionToBbox(loaded, bbox) : null;
-        const fallbackBytes = filteredLoaded
-          ? Math.max(ESTIMATED_REMOTE_VECTOR_BYTES, utf8ByteLength(JSON.stringify(filteredLoaded)))
+        const stats = loaded ? estimateFilteredVectorStats(loaded, bbox) : null;
+        const fallbackBytes = stats
+          ? Math.max(ESTIMATED_REMOTE_VECTOR_BYTES, stats.bytes)
           : ESTIMATED_REMOTE_VECTOR_BYTES;
         totalVectorBytes += fallbackBytes;
         selectedLayers.push({
@@ -749,7 +772,7 @@ export function estimateOfflinePackagePlan(params: {
           type: layer.type,
           kind,
           tileCount: 0,
-          featureCount: filteredLoaded ? filteredLoaded.features.length : null,
+          featureCount: stats ? stats.featureCount : null,
           totalFeatureCount: loaded ? loaded.features.length : null,
           estimatedBytes: fallbackBytes,
           clampedZoomRange: null,

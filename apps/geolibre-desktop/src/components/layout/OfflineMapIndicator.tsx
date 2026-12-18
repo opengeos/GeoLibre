@@ -10,6 +10,7 @@ import {
   hasMissingTileInViewport,
   readOfflinePackageCoverage,
   useOfflinePackageMissingTiles,
+  type MissingTileSourceMeta,
   type OfflinePackageCoverageStatus,
 } from "../../lib/offline-package-coverage";
 
@@ -32,8 +33,33 @@ export function OfflineMapIndicator({
   const { t } = useTranslation();
   const { offline, unavailable, dismissed } = useOfflineMapStatus();
   const projectMetadata = useAppStore((s) => s.metadata);
+  const layers = useAppStore((s) => s.layers);
   const coverage = useMemo(() => readOfflinePackageCoverage(projectMetadata), [projectMetadata]);
   const missingTile = useOfflinePackageMissingTiles();
+  const tileSourceMetaByLayerId = useMemo(() => {
+    const map = new Map<string, MissingTileSourceMeta>();
+    if (!coverage) return map;
+    for (const layer of layers) {
+      const isRaster =
+        layer.type === "raster" ||
+        layer.type === "xyz" ||
+        layer.type === "wms" ||
+        layer.type === "wmts";
+      const isVector = layer.type === "vector-tiles";
+      if (!isRaster && !isVector) continue;
+      const rawMax = layer.source?.maxzoom;
+      const maxZoom = typeof rawMax === "number" && Number.isFinite(rawMax) ? rawMax : undefined;
+      const rawTileSize = layer.source?.tileSize;
+      const tileSize =
+        typeof rawTileSize === "number" && Number.isFinite(rawTileSize) && rawTileSize > 0
+          ? rawTileSize
+          : isRaster
+            ? 256
+            : 512;
+      map.set(layer.id, { maxZoom, tileSize });
+    }
+    return map;
+  }, [coverage, layers]);
 
   const [packageStatus, setPackageStatus] = useState<OfflinePackageCoverageStatus>("inside");
   const [packageDismissed, setPackageDismissed] = useState(false);
@@ -54,6 +80,7 @@ export function OfflineMapIndicator({
       viewportBbox,
       view?.zoom ?? null,
       coverage.maxZoom,
+      tileSourceMetaByLayerId,
     );
     const next = evaluateOfflinePackageCoverage({
       viewportBbox,
@@ -66,7 +93,7 @@ export function OfflineMapIndicator({
     if (next === "inside") {
       setPackageDismissed(false);
     }
-  }, [coverage, mapControllerRef, missingTile]);
+  }, [coverage, mapControllerRef, missingTile, tileSourceMetaByLayerId]);
 
   // Reset dismissal and missing-tile state whenever the active package changes.
   const activePackageId = coverage?.packageId ?? null;
@@ -194,7 +221,9 @@ export function OfflineMapIndicator({
             .map((item) =>
               t("offlineDataPackage.failureLayerError", {
                 layer: item.name,
-                message: item.message,
+                message: t(`offlineDataPackage.errors.${item.code}`, {
+                  defaultValue: t("offlineDataPackage.errors.layerPackageFailed"),
+                }),
               }),
             )
             .join(", ")}

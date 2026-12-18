@@ -367,7 +367,7 @@ export function OfflineDataPackagePanel({
   );
 
   const handleCreatePackage = useCallback(async () => {
-    if (!canExportData || !bbox || !plan || running) return;
+    if (!canExportData || drawing || !bbox || !plan || running) return;
     if (plan.warnings.includes("exceedsTileCap")) return;
     const runId = ++createRunIdRef.current;
     setRunning(true);
@@ -444,6 +444,7 @@ export function OfflineDataPackagePanel({
   }, [
     bbox,
     canExportData,
+    drawing,
     effectiveSelectedIds,
     mapControllerRef,
     maxZoom,
@@ -460,6 +461,7 @@ export function OfflineDataPackagePanel({
 
   const handleOpenSavedPackage = useCallback(
     async (entry: OfflineDataPackageSummary) => {
+      if (running) return;
       const openRunId = ++openRunIdRef.current;
       const startGeneration = useAppStore.getState().projectGeneration;
       setOpeningId(entry.id);
@@ -475,10 +477,18 @@ export function OfflineDataPackagePanel({
         if (useAppStore.getState().projectGeneration !== startGeneration) return;
         if (!confirmDiscardAttributeDrafts()) return;
         if (openRunIdRef.current !== openRunId) return;
+        // Re-verify the package still exists after async confirmation prompts
+        // so cross-tab deletion during the prompt cannot open missing tile data.
+        const verified = await getOfflineDataPackage(entry.id);
+        if (openRunIdRef.current !== openRunId) return;
+        if (useAppStore.getState().projectGeneration !== startGeneration) return;
+        if (!verified) {
+          throw new Error(t("offlineDataPackage.errors.packageNotFound"));
+        }
         ensureOfflineDataPackageProtocol();
-        loadProject(stored.project, null, { rememberRecent: false });
-        mapControllerRef.current?.fitBounds(stored.summary.bbox);
-        notify.success(t("offlineDataPackage.openedToast", { name: stored.summary.name }));
+        loadProject(verified.project, null, { rememberRecent: false });
+        mapControllerRef.current?.fitBounds(verified.summary.bbox);
+        notify.success(t("offlineDataPackage.openedToast", { name: verified.summary.name }));
         onClose();
       } catch (err) {
         if (openRunIdRef.current !== openRunId) return;
@@ -488,7 +498,7 @@ export function OfflineDataPackagePanel({
         if (openRunIdRef.current === openRunId) setOpeningId(null);
       }
     },
-    [loadProject, mapControllerRef, onClose, t],
+    [loadProject, mapControllerRef, onClose, running, t],
   );
 
   const handleDeleteSavedPackage = useCallback(
@@ -521,6 +531,7 @@ export function OfflineDataPackagePanel({
     canExportData &&
     storageAvailable &&
     !running &&
+    !drawing &&
     bbox !== null &&
     !zoomInvalid &&
     effectiveSelectedIds.size > 0 &&
@@ -657,6 +668,7 @@ export function OfflineDataPackagePanel({
               packages={savedPackages}
               activePackageId={activePackageId}
               openingId={openingId}
+              openingDisabled={running}
               deletingId={deletingId}
               onOpenPackage={(entry) => void handleOpenSavedPackage(entry)}
               onDeletePackage={(entry) => void handleDeleteSavedPackage(entry)}

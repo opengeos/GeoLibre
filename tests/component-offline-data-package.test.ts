@@ -293,7 +293,7 @@ describe("OfflineDataPackagePanel and OfflineMapIndicator components", () => {
           createdAt: "2026-12-18T00:00:00.000Z",
           layerIds: ["roads"],
           truncatedLayers: [{ id: "roads", name: "Roads", featureCount: 5000 }],
-          failedLayers: [{ id: "hydrants", name: "Hydrants", message: "HTTP 500" }],
+          failedLayers: [{ id: "hydrants", name: "Hydrants", code: "layerPackageFailed" }],
         },
       },
     };
@@ -431,9 +431,14 @@ describe("OfflineDataPackagePanel and OfflineMapIndicator components", () => {
       }),
     );
 
-    // Switching away from Create tab stops active extent drawing.
+    // Switching away from Create tab stops active extent drawing, and Create is disabled while drawing.
     fireEvent.click(screen.getByRole("button", { name: "Draw area" }));
     assert.equal(fake.getDrawCounts().starts, 1);
+    assert.equal(
+      (screen.getByRole("button", { name: "Create offline package" }) as HTMLButtonElement)
+        .disabled,
+      true,
+    );
     fireEvent.click(screen.getByRole("button", { name: /Saved \(0\)/ }));
     assert.equal(fake.getDrawCounts().disposes, 1);
     fireEvent.click(screen.getByRole("button", { name: "Create package" }));
@@ -505,6 +510,24 @@ describe("OfflineDataPackagePanel and OfflineMapIndicator components", () => {
     } finally {
       window.confirm = origConfirm;
       useAppStore.setState({ ui: prevUi });
+    }
+
+    // If another tab deletes the package while paused at the unsaved-project prompt,
+    // reopening re-verifies storage and surfaces packageNotFound instead of replacing the workspace.
+    const savedBefore = await storage.listSummaries();
+    assert.equal(savedBefore.length, 1);
+    const unregisterDeleteDuringPrompt = registerUnsavedProjectConfirmHandler(async () => {
+      await storage.deletePackage(savedBefore[0].id);
+      return true;
+    });
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "Open offline now" }));
+      const alertBox = await screen.findByRole("alert");
+      assert.ok(alertBox.textContent?.includes("Package data was not found"));
+      assert.equal(closedCount, 0);
+      assert.equal(useAppStore.getState().projectName, "Draft Guard");
+    } finally {
+      unregisterDeleteDuringPrompt();
     }
   });
 });

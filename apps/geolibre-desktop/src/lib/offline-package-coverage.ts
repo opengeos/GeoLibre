@@ -23,7 +23,15 @@ export interface OfflinePackageTruncatedLayerInfo {
 export interface OfflinePackageFailedLayerInfo {
   id: string;
   name: string;
-  message: string;
+  /** Application-owned error code (never raw provider diagnostic text). */
+  code: string;
+}
+
+export interface MissingTileSourceMeta {
+  /** Per-layer maximum zoom level from the packaged tile source. */
+  maxZoom?: number;
+  /** Tile pixel size (e.g. 256 for raster tiles, 512 for vector tiles). */
+  tileSize?: number;
 }
 
 export interface OfflinePackageCoverageMetadata {
@@ -78,7 +86,8 @@ export function readOfflinePackageCoverage(
           typeof item === "object" &&
           typeof (item as Record<string, unknown>).id === "string" &&
           typeof (item as Record<string, unknown>).name === "string" &&
-          typeof (item as Record<string, unknown>).message === "string",
+          typeof (item as Record<string, unknown>).code === "string" &&
+          (item as Record<string, unknown>).code !== "",
       )
     : undefined;
   return {
@@ -295,21 +304,32 @@ function isTileRelevantToView(
   tile: MissingPackageTile,
   viewportBbox: Bbox,
   viewportZoom?: number | null,
-  maxZoom?: number,
+  fallbackMaxZoom?: number,
+  sourceMetaByLayerId?: ReadonlyMap<string, MissingTileSourceMeta>,
 ): boolean {
   if (!bboxesIntersect(viewportBbox, tileToBbox(tile.z, tile.x, tile.y))) {
     return false;
   }
   if (typeof viewportZoom === "number" && Number.isFinite(viewportZoom)) {
-    const rawMinZ = Math.floor(viewportZoom);
-    const rawMaxZ = Math.ceil(viewportZoom);
+    const sourceMeta = sourceMetaByLayerId?.get(tile.layerId);
+    const layerMaxZoom = sourceMeta?.maxZoom ?? fallbackMaxZoom;
+    const tileSize = sourceMeta?.tileSize;
+    // MapLibre computes covering tile zoom with a +log2(512 / tileSize) offset:
+    // 256px raster tiles request cameraZoom + 1, while 512px tiles use +0.
+    const zoomOffset =
+      typeof tileSize === "number" && Number.isFinite(tileSize) && tileSize > 0
+        ? Math.log2(512 / tileSize)
+        : 0;
+    const effectiveZoom = viewportZoom + zoomOffset;
+    const rawMinZ = Math.floor(effectiveZoom);
+    const rawMaxZ = Math.ceil(effectiveZoom);
     const relevantMinZ =
-      typeof maxZoom === "number" && Number.isFinite(maxZoom)
-        ? Math.min(rawMinZ, maxZoom)
+      typeof layerMaxZoom === "number" && Number.isFinite(layerMaxZoom)
+        ? Math.min(rawMinZ, layerMaxZoom)
         : rawMinZ;
     const relevantMaxZ =
-      typeof maxZoom === "number" && Number.isFinite(maxZoom)
-        ? Math.min(rawMaxZ, maxZoom)
+      typeof layerMaxZoom === "number" && Number.isFinite(layerMaxZoom)
+        ? Math.min(rawMaxZ, layerMaxZoom)
         : rawMaxZ;
     if (tile.z < relevantMinZ || tile.z > relevantMaxZ) {
       return false;
@@ -320,18 +340,19 @@ function isTileRelevantToView(
 
 /**
  * Remove tracked missing tiles that no longer contribute to the current view
- * (either outside `viewportBbox` or outside the active zoom level band).
+ * (either outside `viewportBbox` or outside the layer's active covering zoom band).
  */
 export function pruneMissingTilesOutsideView(
   packageId: string,
   viewportBbox: Bbox | null,
   viewportZoom?: number | null,
   maxZoom?: number,
+  sourceMetaByLayerId?: ReadonlyMap<string, MissingTileSourceMeta>,
 ): void {
   if (missingSnapshot.packageId !== packageId || !viewportBbox) return;
   let changed = false;
   for (const [key, tile] of [...missingMap.entries()]) {
-    if (!isTileRelevantToView(tile, viewportBbox, viewportZoom, maxZoom)) {
+    if (!isTileRelevantToView(tile, viewportBbox, viewportZoom, maxZoom, sourceMetaByLayerId)) {
       missingMap.delete(key);
       changed = true;
     }
@@ -349,8 +370,8 @@ export function pruneMissingTilesOutsideView(
 
 /**
  * Whether any tracked missing tile for `packageId` currently contributes to
- * the active map view (both geographic intersection and active zoom band,
- * preserving overzoom when `viewportZoom` exceeds `maxZoom`).
+ * the active map view (checking geographic intersection, per-layer `maxZoom`
+ * overzoom clamping, and `tileSize` covering-zoom offset).
  */
 export function hasMissingTileInViewport(
   snapshot: MissingTileSnapshot,
@@ -358,11 +379,12 @@ export function hasMissingTileInViewport(
   viewportBbox: Bbox | null,
   viewportZoom?: number | null,
   maxZoom?: number,
+  sourceMetaByLayerId?: ReadonlyMap<string, MissingTileSourceMeta>,
 ): boolean {
   if (snapshot.packageId !== packageId || snapshot.count === 0) return false;
   if (snapshot.unscoped || !viewportBbox) return true;
   return snapshot.tiles.some((tile) =>
-    isTileRelevantToView(tile, viewportBbox, viewportZoom, maxZoom),
+    isTileRelevantToView(tile, viewportBbox, viewportZoom, maxZoom, sourceMetaByLayerId),
   );
 }
 

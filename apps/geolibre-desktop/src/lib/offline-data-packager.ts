@@ -9,6 +9,7 @@
 import {
   asTileScheme,
   describeWmsTileFailure,
+  isPermanentWmsException,
   looksLikeImageBytes,
   materializeLayerGeoJson,
   redactProjectCredentials,
@@ -107,6 +108,7 @@ export type OfflinePackageErrorCode =
   | "someTilesFailed"
   | "tileMissingInSourcePackage"
   | "invalidWmsTile"
+  | "layerPackageFailed"
   | "noLayersPackaged";
 
 /**
@@ -342,11 +344,32 @@ function parseGeoJsonPayload(raw: unknown): FeatureCollection {
   );
 }
 
+function assertResponseContentLengthWithinBudget(
+  response: Response,
+  remainingBytes: number | undefined,
+  maxBytes: number,
+): void {
+  if (remainingBytes === undefined) return;
+  const header = response.headers.get("content-length");
+  if (!header) return;
+  const declared = Number(header.trim());
+  if (!Number.isFinite(declared) || declared <= 0) return;
+  if (declared > remainingBytes) {
+    void response.body?.cancel();
+    throw new OfflinePackageError(
+      "exceedsByteCap",
+      `Offline package exceeds the ${formatBytes(maxBytes)} size limit.`,
+      { max: formatBytes(maxBytes) },
+    );
+  }
+}
+
 async function fetchJson(
   url: string,
   fetchImpl: typeof fetch,
   signal: AbortSignal | undefined,
   timeoutMs: number,
+  byteBudget?: { remainingBytes: number; maxBytes: number },
 ): Promise<unknown> {
   const req = createRequestSignal(signal, timeoutMs);
   try {
@@ -356,6 +379,13 @@ async function fetchJson(
     });
     if (!response.ok) {
       throw new Error(`HTTP ${response.status} ${response.statusText || "error"}`);
+    }
+    if (byteBudget) {
+      assertResponseContentLengthWithinBudget(
+        response,
+        byteBudget.remainingBytes,
+        byteBudget.maxBytes,
+      );
     }
     return await response.json();
   } finally {
@@ -536,6 +566,7 @@ async function fetchWfsFeatures(
   usingCustomFetch: boolean,
   signal: AbortSignal | undefined,
   timeoutMs: number,
+  byteBudget?: { remainingBytes: number; maxBytes: number },
 ): Promise<FeatureCollection> {
   const req = createRequestSignal(signal, timeoutMs);
   try {
@@ -546,6 +577,13 @@ async function fetchWfsFeatures(
       });
     }
     const response = await fetchImpl(url, { signal: req.signal, cache: "no-cache" });
+    if (byteBudget) {
+      assertResponseContentLengthWithinBudget(
+        response,
+        byteBudget.remainingBytes,
+        byteBudget.maxBytes,
+      );
+    }
     const text = await response.text();
     if (!response.ok && !/^\s*</.test(text)) {
       throw new Error(`HTTP ${response.status} ${response.statusText || "error"}`);
@@ -602,6 +640,7 @@ function buildPackagedVectorLayer(
   filtered: FeatureCollection,
   packageId: string,
   truncated: boolean,
+  coverageBbox: Bbox,
 ): GeoLibreLayer {
   const attribution =
     typeof layer.source?.attribution === "string" && layer.source.attribution.trim().length > 0
@@ -626,6 +665,7 @@ function buildPackagedVectorLayer(
     geojson: filtered,
     metadata: sanitizePackagedMetadata(layer.metadata ?? {}, packageId, layer.type, {
       featureCount: filtered.features.length,
+      offlinePackageBbox: [...coverageBbox],
       ...(truncated ? { offlinePackageTruncated: true } : {}),
     }),
   };
@@ -740,34 +780,53 @@ async function fetchSingleTileBytes(
   const validateWmsImage = isWms || expandedUrl.startsWith("geolibre-web-wms://");
 
   if (/^https?:\/\//i.test(effectiveUrl) || effectiveUrl.startsWith(WEB_WMS_PROXY_PREFIX)) {
-    const req = createRequestSignal(signal, timeoutMs);
-    try {
-      const response = await fetchImpl(effectiveUrl, {
-        signal: req.signal,
-        cache: "no-cache",
-      });
-      if (response.status === 204) return null;
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
-      }
-      const data = await response.arrayBuffer();
-      if (data.byteLength === 0) return null;
-      if (validateWmsImage) {
-        if (!looksLikeImageBytes(data)) {
-          const detail = describeWmsTileFailure(data);
-          throw new OfflinePackageError(
-            "invalidWmsTile",
-            detail || "WMS response was not a valid image.",
-          );
+    const cacheModes: readonly RequestCache[] = validateWmsImage
+      ? ["no-cache", "reload"]
+      : ["no-cache"];
+    for (let attempt = 0; attempt < cacheModes.length; attempt += 1) {
+      const req = createRequestSignal(signal, timeoutMs);
+      try {
+        const response = await fetchImpl(effectiveUrl, {
+          signal: req.signal,
+          cache: cacheModes[attempt],
+        });
+        if (response.status === 204) return null;
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status}`);
         }
-        await verifyDecodableWmsImage(data, response.headers.get("content-type"));
+        const data = await response.arrayBuffer();
+        if (data.byteLength === 0) return null;
+        if (validateWmsImage) {
+          let wmsError: OfflinePackageError | null = null;
+          if (!looksLikeImageBytes(data)) {
+            const detail = describeWmsTileFailure(data);
+            wmsError = new OfflinePackageError(
+              "invalidWmsTile",
+              detail || "WMS response was not a valid image.",
+            );
+          } else {
+            try {
+              await verifyDecodableWmsImage(data, response.headers.get("content-type"));
+            } catch (err) {
+              wmsError =
+                err instanceof OfflinePackageError
+                  ? err
+                  : new OfflinePackageError("invalidWmsTile", "WMS response could not be decoded.");
+            }
+          }
+          if (wmsError) {
+            const canRetry = attempt === 0 && !isPermanentWmsException(data);
+            if (canRetry) continue;
+            throw wmsError;
+          }
+        }
+        return {
+          data,
+          contentType: response.headers.get("content-type") ?? undefined,
+        };
+      } finally {
+        req.cleanup();
       }
-      return {
-        data,
-        contentType: response.headers.get("content-type") ?? undefined,
-      };
-    } finally {
-      req.cleanup();
     }
   }
 
@@ -1130,7 +1189,10 @@ export async function createOfflineDataPackage(
           if (!url) {
             throw new OfflinePackageError("missingRemoteGeoJsonUrl", "Missing remote GeoJSON URL.");
           }
-          const payload = await fetchJson(url, effectiveFetch, signal, timeoutMs);
+          const payload = await fetchJson(url, effectiveFetch, signal, timeoutMs, {
+            remainingBytes: Math.max(0, maxBytes - accumulatedPayloadBytes),
+            maxBytes,
+          });
           collection = parseGeoJsonPayload(payload);
         } else {
           // feature-service
@@ -1168,6 +1230,10 @@ export async function createOfflineDataPackage(
               usingCustomFetch,
               signal,
               timeoutMs,
+              {
+                remainingBytes: Math.max(0, maxBytes - accumulatedPayloadBytes),
+                maxBytes,
+              },
             );
           } else if (loaded) {
             collection = loaded;
@@ -1179,13 +1245,42 @@ export async function createOfflineDataPackage(
           }
         }
 
+        // If repackaging an already-packaged vector layer with a larger bbox
+        // than its previously acquired footprint, explicitly mark truncation
+        // and preserve the real acquired footprint rather than claiming the
+        // expanded empty area was downloaded.
+        let effectiveLayerBbox: Bbox = [...bbox] as Bbox;
+        if (kind === "inline-vector" && isValidOrderedBbox(layer.metadata?.offlinePackageBbox)) {
+          const sourceBbox = layer.metadata.offlinePackageBbox;
+          const expandedBeyondSource =
+            bbox[0] < sourceBbox[0] ||
+            bbox[1] < sourceBbox[1] ||
+            bbox[2] > sourceBbox[2] ||
+            bbox[3] > sourceBbox[3];
+          if (expandedBeyondSource) {
+            layerTruncated = true;
+            const iw = Math.max(bbox[0], sourceBbox[0]);
+            const is_ = Math.max(bbox[1], sourceBbox[1]);
+            const ie = Math.min(bbox[2], sourceBbox[2]);
+            const in_ = Math.min(bbox[3], sourceBbox[3]);
+            effectiveLayerBbox =
+              iw < ie && is_ < in_ ? [iw, is_, ie, in_] : ([...sourceBbox] as Bbox);
+          }
+        }
+
         const filtered = stripExcludedFields(
           filterFeatureCollectionToBbox(collection, bbox),
           layer.fieldVisibility,
         );
         const bytes = utf8ByteLength(JSON.stringify(filtered));
         assertWithinByteBudget(bytes);
-        const packaged = buildPackagedVectorLayer(layer, filtered, packageId, layerTruncated);
+        const packaged = buildPackagedVectorLayer(
+          layer,
+          filtered,
+          packageId,
+          layerTruncated,
+          effectiveLayerBbox,
+        );
         packagedLayers.push(packaged);
         if (layerTruncated) {
           truncatedLayers.push({
@@ -1235,6 +1330,11 @@ export async function createOfflineDataPackage(
             if (!response.ok) {
               throw new Error(`HTTP ${response.status} ${response.statusText || "error"}`);
             }
+            assertResponseContentLengthWithinBudget(
+              response,
+              Math.max(0, maxBytes - accumulatedPayloadBytes),
+              maxBytes,
+            );
             const mime = response.headers.get("content-type")?.split(";")[0]?.trim() || "image/png";
             const bytes = new Uint8Array(await response.arrayBuffer());
             dataUrl = `data:${mime};base64,${bytesToBase64(bytes)}`;
@@ -1500,12 +1600,14 @@ export async function createOfflineDataPackage(
   }
 
   const packagedLayerIds = new Set(packagedLayers.map((layer) => layer.id));
+  // Persist only application-owned error codes (never raw provider diagnostic
+  // text or URLs) in durable package summary and coverage metadata.
   const failedLayers: OfflinePackageFailedLayerSummary[] = failures
     .filter((failure) => !packagedLayerIds.has(failure.layerId))
     .map((failure) => ({
       id: failure.layerId,
       name: failure.layerName,
-      message: failure.message,
+      code: failure.code ?? "layerPackageFailed",
     }));
 
   const coverageMetadata: OfflinePackageCoverageMetadata = {

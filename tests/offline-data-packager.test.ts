@@ -481,10 +481,12 @@ describe("offline-data-packager, store, protocol, and coverage", () => {
     assert.ok(result.failures.some((f) => f.layerId === "broken-remote"));
     assert.equal(result.summary.failedLayers?.length, 1);
     assert.equal(result.summary.failedLayers?.[0].id, "broken-remote");
+    assert.equal(result.summary.failedLayers?.[0].code, "layerPackageFailed");
     const storedPartial = await storage.getPackage(result.summary.id);
     const partialCoverage = readOfflinePackageCoverage(storedPartial?.project.metadata);
     assert.equal(partialCoverage?.failedLayers?.length, 1);
     assert.equal(partialCoverage?.failedLayers?.[0].id, "broken-remote");
+    assert.equal(partialCoverage?.failedLayers?.[0].code, "layerPackageFailed");
     const tileFailure = result.failures.find((f) => f.layerId === "flaky-xyz");
     assert.ok(tileFailure);
     assert.ok((tileFailure.failedTileCount ?? 0) > 0);
@@ -668,6 +670,31 @@ describe("offline-data-packager, store, protocol, and coverage", () => {
       hasMissingTileInViewport(snap, "odpkg-1", [-122.5, 37.7, -122.3, 37.9], 12, 10),
       true,
     );
+    // Per-source maxZoom: layer A (maxZoom 10) remains relevant at zoom 12 even when
+    // package-wide maxZoom is 14 (from layer B).
+    const perLayerMeta = new Map([
+      ["xyz", { maxZoom: 10, tileSize: 512 }],
+      ["raster256", { maxZoom: 14, tileSize: 256 }],
+    ]);
+    assert.equal(
+      hasMissingTileInViewport(snap, "odpkg-1", [-122.5, 37.7, -122.3, 37.9], 12, 14, perLayerMeta),
+      true,
+    );
+    // 256px raster source requests z = cameraZoom + 1: missing z13 tile at camera zoom 12 stays relevant.
+    const sfTileZ13 = { layerId: "raster256", z: 13, x: 1310, y: 3165 };
+    recordOfflinePackageMissingTile("odpkg-1", sfTileZ13);
+    assert.equal(
+      hasMissingTileInViewport(
+        getOfflinePackageMissingTileSnapshot(),
+        "odpkg-1",
+        [-122.5, 37.7, -122.3, 37.9],
+        12,
+        14,
+        perLayerMeta,
+      ),
+      true,
+    );
+    recordOfflinePackageTileLoaded("odpkg-1", sfTileZ13);
     assert.equal(hasMissingTileInViewport(snap, "odpkg-1", [10, 10, 12, 12], 10, 14), false);
 
     // Pruning while still viewing SF at z10 keeps the missing tile.
@@ -1524,5 +1551,216 @@ describe("offline-data-packager, store, protocol, and coverage", () => {
     assert.equal(repackaged.summary.truncatedLayerCount, 1);
     const repackagedCoverage = readOfflinePackageCoverage(repackaged.project.metadata);
     assert.equal(repackagedCoverage?.truncatedLayers?.length, 1);
+  });
+
+  it("never persists raw provider error diagnostics or secrets in durable failedLayers metadata", async () => {
+    const storage = createMemoryOfflineDataPackageStorage();
+    const project: GeoLibreProject = {
+      ...createEmptyProject("Provider Secret"),
+      layers: [
+        makeLayer({
+          id: "ok-vec",
+          name: "OK Vector",
+          type: "geojson",
+          geojson: {
+            type: "FeatureCollection",
+            features: [
+              {
+                type: "Feature",
+                geometry: { type: "Point", coordinates: [-122.4, 37.8] },
+                properties: {},
+              },
+            ],
+          },
+        }),
+        makeLayer({
+          id: "secret-arcgis",
+          name: "Secret ArcGIS",
+          type: "geojson",
+          source: {
+            type: "geojson",
+            arcgisQueryUrl: "https://services.arcgis.com/org/FeatureServer/0/query?token=TOPSECRET",
+          },
+          metadata: { sourceKind: "arcgis-feature-service", viewportLoading: true },
+        }),
+      ],
+    };
+
+    const fetchStub: typeof fetch = async () =>
+      fakeResponse(
+        JSON.stringify({
+          error: {
+            message:
+              "Invalid token for https://services.arcgis.com/org/FeatureServer/0/query?token=TOPSECRET_LEAK",
+          },
+        }),
+      );
+
+    const result = await createOfflineDataPackage({
+      project,
+      packageName: "Safe Errors",
+      selectedLayerIds: ["ok-vec", "secret-arcgis"],
+      bbox: [-122.5, 37.7, -122.3, 37.9],
+      minZoom: 0,
+      maxZoom: 0,
+      fetchImpl: fetchStub,
+      storage,
+    });
+
+    assert.equal(result.summary.failedLayers?.length, 1);
+    assert.equal(result.summary.failedLayers?.[0].code, "layerPackageFailed");
+    assert.equal(JSON.stringify(result.summary).includes("TOPSECRET_LEAK"), false);
+    const stored = await storage.getPackage(result.summary.id);
+    assert.ok(stored);
+    assert.equal(stored.projectJson.includes("TOPSECRET_LEAK"), false);
+  });
+
+  it("retries transient invalid WMS responses once with cache reload while not retrying permanent exceptions", async () => {
+    const storage = createMemoryOfflineDataPackageStorage();
+    const project: GeoLibreProject = {
+      ...createEmptyProject("WMS Retry"),
+      layers: [
+        makeLayer({
+          id: "wms-transient",
+          name: "WMS Transient",
+          type: "wms",
+          source: {
+            type: "raster",
+            tiles: ["https://wms-retry.example.com/ows?SERVICE=WMS&BBOX={bbox-epsg-3857}"],
+          },
+        }),
+      ],
+    };
+
+    const validPng = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+      0x52, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ]);
+
+    const cacheModesSeen: Array<RequestCache | undefined> = [];
+    const fetchStub: typeof fetch = async (_input, init) => {
+      cacheModesSeen.push(init?.cache);
+      if (cacheModesSeen.length === 1) {
+        return fakeResponse("<html>503 temporary proxy glitch</html>", {
+          headers: { "content-type": "text/html" },
+        });
+      }
+      return fakeResponse(validPng, { headers: { "content-type": "image/png" } });
+    };
+
+    const result = await createOfflineDataPackage({
+      project,
+      packageName: "WMS Recovered",
+      selectedLayerIds: ["wms-transient"],
+      bbox: [-1, -1, 1, 1],
+      minZoom: 0,
+      maxZoom: 0,
+      fetchImpl: fetchStub,
+      storage,
+    });
+
+    assert.equal(result.failures.length, 0);
+    assert.equal(result.summary.totalTiles, 1);
+    assert.deepEqual(cacheModesSeen, ["no-cache", "reload"]);
+  });
+
+  it("flags truncation and preserves acquired footprint when repackaging a clipped vector layer with a larger bbox", async () => {
+    const storage = createMemoryOfflineDataPackageStorage();
+    const project: GeoLibreProject = {
+      ...createEmptyProject("Clipped Source"),
+      layers: [
+        makeLayer({
+          id: "vec",
+          name: "Parcels",
+          type: "geojson",
+          geojson: {
+            type: "FeatureCollection",
+            features: [
+              {
+                type: "Feature",
+                geometry: { type: "Point", coordinates: [-122.4, 37.8] },
+                properties: { id: 1 },
+              },
+            ],
+          },
+        }),
+      ],
+    };
+
+    const first = await createOfflineDataPackage({
+      project,
+      packageName: "Small Box",
+      selectedLayerIds: ["vec"],
+      bbox: [-122.5, 37.7, -122.3, 37.9],
+      minZoom: 0,
+      maxZoom: 0,
+      storage,
+    });
+    assert.equal(first.truncatedLayers.length, 0);
+
+    // Repackage with a larger bbox extending beyond the previously acquired box.
+    const expanded = await createOfflineDataPackage({
+      project: first.project,
+      packageName: "Expanded Box",
+      selectedLayerIds: ["vec"],
+      bbox: [-123.0, 37.0, -122.0, 38.5],
+      minZoom: 0,
+      maxZoom: 0,
+      storage,
+    });
+    assert.equal(expanded.truncatedLayers.length, 1);
+    assert.equal(expanded.summary.truncatedLayerCount, 1);
+    assert.deepEqual(
+      expanded.project.layers[0].metadata.offlinePackageBbox,
+      [-122.5, 37.7, -122.3, 37.9],
+    );
+  });
+
+  it("rejects oversized remote responses via Content-Length before reading body", async () => {
+    const storage = createMemoryOfflineDataPackageStorage();
+    const project: GeoLibreProject = {
+      ...createEmptyProject("Huge Remote"),
+      layers: [
+        makeLayer({
+          id: "huge-gj",
+          name: "Huge GeoJSON",
+          type: "geojson",
+          source: { type: "geojson", url: "https://example.com/huge.geojson" },
+        }),
+      ],
+    };
+
+    let bodyRead = false;
+    const fetchStub: typeof fetch = async () =>
+      ({
+        ok: true,
+        status: 200,
+        statusText: "OK",
+        headers: new Headers({ "content-length": "999999" }),
+        body: {
+          cancel: async () => {},
+        },
+        json: async () => {
+          bodyRead = true;
+          return { type: "FeatureCollection", features: [] };
+        },
+      }) as unknown as Response;
+
+    await assert.rejects(
+      () =>
+        createOfflineDataPackage({
+          project,
+          packageName: "Huge",
+          selectedLayerIds: ["huge-gj"],
+          bbox: [-1, -1, 1, 1],
+          minZoom: 0,
+          maxZoom: 0,
+          maxBytes: 1024,
+          fetchImpl: fetchStub,
+          storage,
+        }),
+      (err: unknown) => err instanceof OfflinePackageError && err.code === "exceedsByteCap",
+    );
+    assert.equal(bodyRead, false);
   });
 });

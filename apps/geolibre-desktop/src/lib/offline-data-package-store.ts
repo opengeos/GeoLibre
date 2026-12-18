@@ -44,7 +44,8 @@ export interface OfflinePackageSkippedLayer {
 export interface OfflinePackageFailedLayerSummary {
   id: string;
   name: string;
-  message: string;
+  /** Application-owned error code (never raw provider diagnostic text). */
+  code: string;
 }
 
 export interface OfflineDataPackageSummary {

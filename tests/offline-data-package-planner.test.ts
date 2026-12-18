@@ -209,7 +209,7 @@ describe("offline-data-package-planner", () => {
         [makeLayer({ id: "duck", type: "duckdb-query" }), "dynamicOverlay"],
         [makeLayer({ id: "deck", type: "deckgl-viz" }), "dynamicOverlay"],
         [makeLayer({ id: "vid", type: "video" }), "videoOverlay"],
-        [makeLayer({ id: "arcgis-raw", type: "arcgis" }), "pluginManaged"],
+        [makeLayer({ id: "arcgis-raw", type: "arcgis" }), "unsupportedSource"],
         [makeLayer({ id: "empty-xyz", type: "xyz", source: {} }), "unsupportedSource"],
         [makeLayer({ id: "empty-gj", type: "geojson", source: {} }), "unsupportedSource"],
         [

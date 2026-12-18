@@ -10,6 +10,7 @@ export interface OfflineDataPackageSavedListProps {
   packages: readonly OfflineDataPackageSummary[];
   activePackageId?: string | null;
   openingId: string | null;
+  openingDisabled?: boolean;
   deletingId: string | null;
   onOpenPackage: (entry: OfflineDataPackageSummary) => void;
   onDeletePackage: (entry: OfflineDataPackageSummary) => void;
@@ -35,6 +36,7 @@ export function OfflineDataPackageSavedList({
   packages,
   activePackageId = null,
   openingId,
+  openingDisabled = false,
   deletingId,
   onOpenPackage,
   onDeletePackage,
@@ -168,7 +170,7 @@ export function OfflineDataPackageSavedList({
                     size="sm"
                     variant="default"
                     className="h-7 px-2.5 text-xs"
-                    disabled={isOpening || isDeleting}
+                    disabled={openingDisabled || isOpening || isDeleting}
                     onClick={() => onOpenPackage(entry)}
                   >
                     {isOpening ? (
