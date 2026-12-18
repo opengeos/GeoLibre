@@ -4,8 +4,7 @@ import { readFileSync } from "node:fs";
 import { it } from "node:test";
 import { createElement } from "react";
 
-const { AboutDialog } =
-  await import("../apps/geolibre-desktop/src/components/layout/AboutDialog");
+const { AboutDialog } = await import("../apps/geolibre-desktop/src/components/layout/AboutDialog");
 const { THIRD_PARTY_NOTICES } =
   await import("../apps/geolibre-desktop/src/lib/third-party-notices");
 const { loadThirdPartyLicenseTexts } =
@@ -84,10 +83,7 @@ it("maps the lazy raw files to each notice and reports importer failure", async 
     ),
     {
       gdal3: ["licenses/gdal3.js/NOTICE.txt", "licenses/gdal3.js/LICENSE"],
-      epsg: [
-        "licenses/crs-registry/NOTICE.txt",
-        "licenses/crs-registry/terrio-crs-NOTICE",
-      ],
+      epsg: ["licenses/crs-registry/NOTICE.txt", "licenses/crs-registry/terrio-crs-NOTICE"],
       esri: [
         "licenses/crs-registry/NOTICE.txt",
         "licenses/crs-registry/terrio-crs-NOTICE",
@@ -281,10 +277,7 @@ it("keeps the in-app fixed notice lines synchronized with the build plugin", asy
     ],
     [
       loaded.texts.epsg[0],
-      pluginNoticeLines(
-        "licenses/crs-registry/NOTICE.txt",
-        "${terrio.manifest.version}",
-      ),
+      pluginNoticeLines("licenses/crs-registry/NOTICE.txt", "${terrio.manifest.version}"),
     ],
   ] as const) {
     const appLines = document.text.split("\n");

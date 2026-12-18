@@ -462,9 +462,7 @@ export function AboutDialog({
                     {t("about.thirdPartyLicensesLoading")}
                   </p>
                 ) : licenseTexts.status === "failed" ? (
-                  <p className="text-xs text-destructive">
-                    {t("about.thirdPartyLicensesFailed")}
-                  </p>
+                  <p className="text-xs text-destructive">{t("about.thirdPartyLicensesFailed")}</p>
                 ) : null}
                 {THIRD_PARTY_NOTICES.map((notice) => (
                   <section className="space-y-1" key={notice.name}>

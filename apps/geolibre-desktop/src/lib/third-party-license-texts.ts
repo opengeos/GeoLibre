@@ -96,10 +96,7 @@ export async function loadThirdPartyLicenseTexts(
           },
           { title: "licenses/gdal3.js/LICENSE", text: sources.gdalLicense },
         ],
-        epsg: [
-          { title: "licenses/crs-registry/NOTICE.txt", text: registryNotice },
-          terrioNotice,
-        ],
+        epsg: [{ title: "licenses/crs-registry/NOTICE.txt", text: registryNotice }, terrioNotice],
         esri: [
           { title: "licenses/crs-registry/NOTICE.txt", text: registryNotice },
           terrioNotice,
