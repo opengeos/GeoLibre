@@ -1,5 +1,13 @@
 import type { FeatureCollection } from "geojson";
-import type { GeoLibreLayer } from "@geolibre/core";
+import {
+  clampLayerRefreshIntervalMs,
+  MAX_LAYER_REFRESH_INTERVAL_MS,
+  MAX_LAYER_REFRESH_INTERVAL_SECONDS,
+  MIN_LAYER_REFRESH_INTERVAL_MS,
+  MIN_LAYER_REFRESH_INTERVAL_SECONDS,
+  type GeoLibreLayer,
+  type LayerGroup,
+} from "@geolibre/core";
 import { hasLayerVectorData } from "@geolibre/core/vector-datasets";
 import { parseGeoRssLayer } from "./georss";
 import { looksLikeGmlFeatureCollection } from "./gml";
@@ -46,7 +54,19 @@ const WFS_MAX_RESPONSE_BYTES = 128 * 1024 * 1024;
 // carries no `maxFeatures` (added before it was persisted, or hand-edited).
 // Mirrors DEFAULT_OGC_FEATURES_MAX_FEATURES in lib/ogc-api-features.ts.
 const DEFAULT_OGC_FEATURES_REFRESH_MAX = 1000;
-export const MIN_REFRESH_INTERVAL_MS = 1_000;
+export const MIN_REFRESH_INTERVAL_SECONDS = MIN_LAYER_REFRESH_INTERVAL_SECONDS;
+export const MAX_REFRESH_INTERVAL_SECONDS = MAX_LAYER_REFRESH_INTERVAL_SECONDS;
+export const MIN_REFRESH_INTERVAL_MS = MIN_LAYER_REFRESH_INTERVAL_MS;
+export const MAX_REFRESH_INTERVAL_MS = MAX_LAYER_REFRESH_INTERVAL_MS;
+
+const TILE_REFRESH_LAYER_TYPES: ReadonlySet<GeoLibreLayer["type"]> = new Set([
+  "wms",
+  "wmts",
+  "xyz",
+  "arcgis",
+  "raster",
+  "vector-tiles",
+]);
 const GEORSS_SOURCE_KIND = "georss";
 // Local copy of OGC_FEATURES_SOURCE_KIND (lib/ogc-api-features.ts), kept here so
 // this module's metadata checks stay free of that module's import graph; the
@@ -526,7 +546,10 @@ export interface GeoJsonRefreshResult {
   metadata?: Record<string, unknown>;
 }
 
-export async function refreshGeoJsonLayer(layer: GeoLibreLayer): Promise<GeoJsonRefreshResult> {
+export async function refreshGeoJsonLayer(
+  layer: GeoLibreLayer,
+  options: { signal?: AbortSignal } = {},
+): Promise<GeoJsonRefreshResult> {
   const sourceUrl = refreshSourceUrl(layer);
   if (!sourceUrl) {
     throw new Error("This layer does not have a refreshable GeoJSON URL.");
@@ -535,14 +558,14 @@ export async function refreshGeoJsonLayer(layer: GeoLibreLayer): Promise<GeoJson
   // GeoRSS feeds are XML, so re-fetch and re-parse them instead of routing
   // through the GeoJSON fetch path (which would reject the XML response).
   if (isGeoRssLayer(layer)) {
-    return refreshGeoRssLayer(sourceUrl);
+    return refreshGeoRssLayer(sourceUrl, options.signal);
   }
 
   // An OGC API - Features layer was loaded by walking the service's `next`
   // links, so re-fetching the stored URL alone would silently shrink it to the
   // first page. Replay the same paged request instead.
   if (isOgcFeaturesLayer(layer)) {
-    return refreshOgcFeaturesLayer(layer);
+    return refreshOgcFeaturesLayer(layer, options.signal);
   }
 
   // Same story for an ArcGIS feature layer: its stored URL is the unbounded
@@ -557,6 +580,7 @@ export async function refreshGeoJsonLayer(layer: GeoLibreLayer): Promise<GeoJson
     // A catalog's GeoJSON resource is usually a third-party host with no CORS
     // headers, the same reason the CSW source fetches it through the proxy.
     useCswProxy: layer.metadata.sourceKind === CSW_SOURCE_KIND,
+    signal: options.signal,
   });
 
   return {
@@ -577,7 +601,10 @@ export async function refreshGeoJsonLayer(layer: GeoLibreLayer): Promise<GeoJson
  * @param layer - The OGC API - Features layer to reload.
  * @returns The reloaded features, their count, and the refreshed paging metadata.
  */
-async function refreshOgcFeaturesLayer(layer: GeoLibreLayer): Promise<GeoJsonRefreshResult> {
+async function refreshOgcFeaturesLayer(
+  layer: GeoLibreLayer,
+  signal?: AbortSignal,
+): Promise<GeoJsonRefreshResult> {
   const source = layer.source as {
     url?: unknown;
     baseUrl?: unknown;
@@ -592,7 +619,7 @@ async function refreshOgcFeaturesLayer(layer: GeoLibreLayer): Promise<GeoJsonRef
   if (!baseUrl || !collectionId) {
     const url = layerHttpUrl(layer);
     if (!url) throw new Error("This layer does not have a refreshable GeoJSON URL.");
-    const data = await fetchGeoJsonFeatureCollection(url);
+    const data = await fetchGeoJsonFeatureCollection(url, { signal });
     // No metadata patch: this path reads a single page with no `numberMatched`
     // to compare against, so it cannot say whether the collection is truncated.
     // Leaving the stored values alone beats overwriting them with a guess.
@@ -625,11 +652,15 @@ async function refreshOgcFeaturesLayer(layer: GeoLibreLayer): Promise<GeoJsonRef
 
 async function refreshGeoRssLayer(
   url: string,
+  callerSignal?: AbortSignal,
 ): Promise<{ geojson: FeatureCollection; featureCount: number }> {
+  const signal = callerSignal
+    ? AbortSignal.any([callerSignal, AbortSignal.timeout(FETCH_TIMEOUT_MS)])
+    : AbortSignal.timeout(FETCH_TIMEOUT_MS);
   let response: Response;
   try {
     response = await fetch(proxyFeedRequestUrl(url), {
-      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      signal,
     });
   } catch (error) {
     if (error instanceof DOMException && error.name === "TimeoutError") {
@@ -668,17 +699,48 @@ export function isVectorControlRefreshLayer(layer: GeoLibreLayer): boolean {
 }
 
 /**
+ * True when the layer is a dynamic remote tile or map-service layer (WMS, WMTS,
+ * XYZ, ArcGIS MapServer/ImageServer, remote raster tiles, or HTTP vector tiles)
+ * that refreshes by bumping `metadata.sourceReloadRevision` so MapLibre clears
+ * cached tiles and re-fetches the current viewport from the server.
+ */
+export function isTileRefreshLayer(layer: GeoLibreLayer): boolean {
+  if (!TILE_REFRESH_LAYER_TYPES.has(layer.type)) return false;
+  if (layer.metadata.externalNativeLayer === true) return false;
+  if (layer.metadata.sourceKind === "maplibre-basemap-control") return false;
+
+  const tiles = Array.isArray(layer.source.tiles)
+    ? layer.source.tiles.filter(
+        (tile): tile is string => typeof tile === "string" && tile.trim().length > 0,
+      )
+    : [];
+  if (tiles.some((tile) => isHttpUrl(tile.trim()))) return true;
+
+  const httpUrl = layerHttpUrl(layer);
+  if (layer.type === "xyz" && tiles.length > 0 && httpUrl !== null) return true;
+  if (layer.type === "vector-tiles" && httpUrl !== null) return true;
+  if (layer.type === "wmts") {
+    const hasWmtsConfig =
+      Boolean(layer.source.wmts) &&
+      typeof layer.source.wmts === "object" &&
+      !Array.isArray(layer.source.wmts);
+    if (hasWmtsConfig || httpUrl !== null) return true;
+  }
+  return false;
+}
+
+/**
  * True when the "clear the layer on refresh failure" policy can actually be
  * honored for this layer. Clearing works by writing an empty FeatureCollection
- * into `layer.geojson`, which vector-control layers never populate — their
- * features live in the external control's own sources and are mirrored into the
- * store only as metadata. Offering the option there would silently do nothing,
- * so the refresh-settings dialog hides it for those layers.
+ * into `layer.geojson`, which vector-control and tile layers never populate.
+ * Offering the option there would silently do nothing, so the refresh-settings
+ * dialog hides it for those layers.
  *
  * @param layer - The store layer to test.
  * @returns Whether a failure policy other than "keep-last" takes effect.
  */
 export function supportsRefreshFailurePolicy(layer: GeoLibreLayer): boolean {
+  if (isTileRefreshLayer(layer)) return false;
   // An adopted layer holds its features in `geojson`, so clearing works there.
   return (
     !isVectorControlRefreshLayer(layer) || layer.metadata.sourceKind === ADOPTED_VECTOR_SOURCE_KIND
@@ -711,6 +773,7 @@ function shouldClearGeoJsonOnRefreshFailure(
 export function isRefreshableLayer(layer: GeoLibreLayer): boolean {
   return (
     Boolean(refreshSourceUrl(layer)) ||
+    isTileRefreshLayer(layer) ||
     isVectorControlRefreshLayer(layer) ||
     // A SQL Server write whose outcome or generated keys are unknown needs manual recovery.
     layer.mssqlWritebackPending === true ||
@@ -721,6 +784,56 @@ export function isRefreshableLayer(layer: GeoLibreLayer): boolean {
     // refreshIcebergLayer) — on demand only, see supportsAutoRefresh.
     isIcebergLayer(layer)
   );
+}
+
+/** Live editing signals checked to ensure refresh never discards pending edits. */
+export interface PendingEditContext {
+  geometryEditLayerId?: string | null;
+  attributeTableDrafts?: Readonly<Record<string, unknown>>;
+  hasArcGisPendingEdits?: boolean;
+  outboxEntries?: ReadonlyArray<{ layerId: string }>;
+}
+
+/**
+ * True when the layer currently has any unsaved or in-progress edits (active
+ * geometry editing, committed local feature/attribute edits, uncommitted
+ * attribute table drafts, pending ArcGIS edits, or queued offline outbox ops).
+ */
+export function layerHasPendingEdits(
+  layer: GeoLibreLayer,
+  context: PendingEditContext = {},
+): boolean {
+  if (layer.metadata.geometryEdited === true) return true;
+  if (context.geometryEditLayerId === layer.id) return true;
+  if (Boolean(context.attributeTableDrafts?.[layer.id])) return true;
+  if (context.hasArcGisPendingEdits === true) return true;
+  if (context.outboxEntries?.some((entry) => entry.layerId === layer.id)) return true;
+  return false;
+}
+
+/**
+ * True when the layer is visible on the map after folding ancestor group
+ * visibility. Hidden layers stop their auto-refresh timers.
+ */
+export function isLayerEffectivelyVisible(
+  layer: Pick<GeoLibreLayer, "visible" | "groupId">,
+  groups: readonly LayerGroup[] | ReadonlyMap<string, LayerGroup>,
+): boolean {
+  if (!layer.visible) return false;
+  if (!layer.groupId) return true;
+  const groupById: ReadonlyMap<string, LayerGroup> = Array.isArray(groups)
+    ? new Map<string, LayerGroup>(groups.map((group: LayerGroup) => [group.id, group]))
+    : (groups as ReadonlyMap<string, LayerGroup>);
+  const visited = new Set<string>();
+  let currentId: string | undefined = layer.groupId;
+  while (currentId && !visited.has(currentId)) {
+    visited.add(currentId);
+    const group = groupById.get(currentId);
+    if (!group) break;
+    if (!group.visible) return false;
+    currentId = group.parentId;
+  }
+  return true;
 }
 
 /**
@@ -746,9 +859,7 @@ export function getLayerRefreshConfig(layer: GeoLibreLayer): LayerRefreshConfig 
     const converted =
       typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 0;
     const intervalMs =
-      converted > 0 && Number.isFinite(converted)
-        ? Math.max(MIN_REFRESH_INTERVAL_MS, converted)
-        : 0;
+      converted > 0 && Number.isFinite(converted) ? clampLayerRefreshIntervalMs(converted) : 0;
     return { enabled: intervalMs > 0, intervalMs };
   }
   const refresh = layer.metadata.refresh;
@@ -757,13 +868,13 @@ export function getLayerRefreshConfig(layer: GeoLibreLayer): LayerRefreshConfig 
   }
 
   const candidate = refresh as Partial<LayerRefreshConfig>;
-  // Clamp persisted values so a hand-edited project file cannot schedule
-  // sub-second refresh intervals.
+  // Clamp persisted values into [MIN_REFRESH_INTERVAL_MS, MAX_REFRESH_INTERVAL_MS]
+  // so a hand-edited project file cannot schedule sub-second or overflowing timers.
   const intervalMs =
     typeof candidate.intervalMs === "number" &&
     Number.isFinite(candidate.intervalMs) &&
     candidate.intervalMs > 0
-      ? Math.max(MIN_REFRESH_INTERVAL_MS, candidate.intervalMs)
+      ? clampLayerRefreshIntervalMs(candidate.intervalMs)
       : 0;
 
   return {
@@ -776,14 +887,18 @@ export function setLayerRefreshConfig(
   layer: GeoLibreLayer,
   config: LayerRefreshConfig,
 ): Partial<GeoLibreLayer> {
-  const enabled = config.enabled && config.intervalMs > 0;
+  const clampedIntervalMs =
+    config.enabled && Number.isFinite(config.intervalMs) && config.intervalMs > 0
+      ? clampLayerRefreshIntervalMs(config.intervalMs)
+      : 0;
+  const enabled = clampedIntervalMs > 0;
   // Omit the refresh key entirely when disabled so saved projects do not
   // accumulate meaningless { enabled: false, intervalMs: 0 } entries.
   const { refresh: _refresh, ...restMetadata } = layer.metadata;
   return {
     connection: {
       layerId: layer.id,
-      interval: enabled ? config.intervalMs / 1000 : null,
+      interval: enabled ? clampedIntervalMs / 1000 : null,
       lastSyncedAt: layer.connection?.lastSyncedAt ?? null,
       lastError: layer.connection?.lastError ?? null,
       onFailure: layer.connection?.onFailure ?? "keep-last",
@@ -791,7 +906,7 @@ export function setLayerRefreshConfig(
     metadata: enabled
       ? {
           ...restMetadata,
-          refresh: { enabled: true, intervalMs: config.intervalMs },
+          refresh: { enabled: true, intervalMs: clampedIntervalMs },
         }
       : restMetadata,
   };

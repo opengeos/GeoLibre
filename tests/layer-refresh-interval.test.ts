@@ -1,0 +1,844 @@
+import assert from "node:assert/strict";
+import { afterEach, describe, it } from "node:test";
+import { createElement } from "react";
+import type { FeatureCollection } from "geojson";
+import {
+  clampLayerRefreshIntervalMs,
+  createEmptyProject,
+  MAX_LAYER_REFRESH_INTERVAL_MS,
+  MAX_LAYER_REFRESH_INTERVAL_SECONDS,
+  MIN_LAYER_REFRESH_INTERVAL_MS,
+  MIN_LAYER_REFRESH_INTERVAL_SECONDS,
+  nextSourceReloadRevision,
+  normalizeLayerConnection,
+  normalizeSourceReloadRevision,
+  parseProject,
+  serializeProject,
+  validateLayerRefreshIntervalSeconds,
+  type GeoLibreLayer,
+  type LayerGroup,
+} from "@geolibre/core";
+import { syncRasterTileLayer } from "../packages/map/src/layer-sync-tiles";
+import { act, fireEvent, render, screen, useAppStore, waitFor } from "./helpers/dom";
+import { geojsonLayer } from "./helpers/layer-fixtures";
+
+const originalFetch = globalThis.fetch;
+afterEach(() => {
+  globalThis.fetch = originalFetch;
+});
+
+const {
+  getLayerRefreshConfig,
+  getRefreshFailureLayerPatch,
+  isLayerEffectivelyVisible,
+  isRefreshableLayer,
+  isTileRefreshLayer,
+  layerHasPendingEdits,
+  setLayerRefreshConfig,
+  supportsAutoRefresh,
+  supportsRefreshFailurePolicy,
+} = await import("../apps/geolibre-desktop/src/lib/layer-refresh");
+const { parseCustomRefreshIntervalMs } =
+  await import("../apps/geolibre-desktop/src/components/panels/layer-panel/layer-panel-utils");
+const { useLayerRefresh } =
+  await import("../apps/geolibre-desktop/src/components/panels/layer-panel/useLayerRefresh");
+const { RefreshSettingsDialog, useRefreshSettingsDialog } =
+  await import("../apps/geolibre-desktop/src/components/panels/layer-panel/RefreshSettingsDialog");
+
+function makeCollection(label: string): FeatureCollection {
+  return {
+    type: "FeatureCollection",
+    features: [
+      {
+        type: "Feature",
+        id: "feat-1",
+        properties: { label },
+        geometry: { type: "Point", coordinates: [10, 45] },
+      },
+    ],
+  };
+}
+
+function makeDynamicGeoJsonLayer(patch: Partial<GeoLibreLayer> = {}): GeoLibreLayer {
+  return geojsonLayer({
+    id: "dyn-geojson",
+    name: "Live Feed",
+    source: { type: "geojson", url: "https://example.test/live.geojson" },
+    metadata: { sourceKind: "geojson-url" },
+    geojson: makeCollection("initial"),
+    ...patch,
+  });
+}
+
+function makeWmsLayer(patch: Partial<GeoLibreLayer> = {}): GeoLibreLayer {
+  return {
+    ...geojsonLayer({ id: "dyn-wms", name: "Weather Radar" }),
+    type: "wms",
+    geojson: undefined,
+    source: {
+      type: "raster",
+      url: "https://example.test/wms",
+      tiles: [
+        "https://example.test/wms?service=WMS&request=GetMap&layers=radar&bbox={bbox-epsg-3857}&width=256&height=256",
+      ],
+      tileSize: 256,
+    },
+    metadata: { service: "wms" },
+    ...patch,
+  };
+}
+
+describe("layer refresh interval validation and project normalization", () => {
+  it("validates whole-second refresh intervals against min and max bounds", () => {
+    assert.deepEqual(validateLayerRefreshIntervalSeconds(MIN_LAYER_REFRESH_INTERVAL_SECONDS), {
+      ok: true,
+      seconds: 1,
+      intervalMs: 1_000,
+    });
+    assert.deepEqual(validateLayerRefreshIntervalSeconds(MAX_LAYER_REFRESH_INTERVAL_SECONDS), {
+      ok: true,
+      seconds: 86_400,
+      intervalMs: 86_400_000,
+    });
+    assert.deepEqual(validateLayerRefreshIntervalSeconds(0), {
+      ok: false,
+      reason: "out-of-range",
+    });
+    assert.deepEqual(validateLayerRefreshIntervalSeconds(-5), {
+      ok: false,
+      reason: "out-of-range",
+    });
+    assert.deepEqual(validateLayerRefreshIntervalSeconds(MAX_LAYER_REFRESH_INTERVAL_SECONDS + 1), {
+      ok: false,
+      reason: "out-of-range",
+    });
+    assert.deepEqual(validateLayerRefreshIntervalSeconds(1.5), {
+      ok: false,
+      reason: "invalid",
+    });
+    assert.deepEqual(validateLayerRefreshIntervalSeconds(Number.NaN), {
+      ok: false,
+      reason: "invalid",
+    });
+    assert.deepEqual(validateLayerRefreshIntervalSeconds(Number.POSITIVE_INFINITY), {
+      ok: false,
+      reason: "invalid",
+    });
+  });
+
+  it("clamps millisecond intervals and parses custom seconds input strictly", () => {
+    assert.equal(clampLayerRefreshIntervalMs(0), 0);
+    assert.equal(clampLayerRefreshIntervalMs(-100), 0);
+    assert.equal(clampLayerRefreshIntervalMs(Number.NaN), 0);
+    assert.equal(clampLayerRefreshIntervalMs(250), MIN_LAYER_REFRESH_INTERVAL_MS);
+    assert.equal(clampLayerRefreshIntervalMs(999_999_999), MAX_LAYER_REFRESH_INTERVAL_MS);
+
+    assert.equal(parseCustomRefreshIntervalMs("1"), 1_000);
+    assert.equal(parseCustomRefreshIntervalMs("45"), 45_000);
+    assert.equal(parseCustomRefreshIntervalMs("86400"), 86_400_000);
+    assert.equal(parseCustomRefreshIntervalMs(""), null);
+    assert.equal(parseCustomRefreshIntervalMs("0"), null);
+    assert.equal(parseCustomRefreshIntervalMs("-10"), null);
+    assert.equal(parseCustomRefreshIntervalMs("2.5"), null);
+    assert.equal(parseCustomRefreshIntervalMs("86401"), null);
+    assert.equal(parseCustomRefreshIntervalMs("abc"), null);
+  });
+
+  it("normalizes persisted connection records when parsing a project", () => {
+    assert.equal(normalizeLayerConnection(null, "l1"), undefined);
+    assert.equal(normalizeLayerConnection("invalid", "l1"), undefined);
+    assert.equal(normalizeLayerConnection([], "l1"), undefined);
+
+    assert.deepEqual(
+      normalizeLayerConnection(
+        {
+          layerId: "",
+          interval: 200_000,
+          lastSyncedAt: "2026-08-01T12:00:00.000Z",
+          lastError: "",
+          onFailure: "unknown",
+        },
+        "fallback-id",
+      ),
+      {
+        layerId: "fallback-id",
+        interval: MAX_LAYER_REFRESH_INTERVAL_SECONDS,
+        lastSyncedAt: "2026-08-01T12:00:00.000Z",
+        lastError: null,
+        onFailure: "keep-last",
+      },
+    );
+
+    const project = createEmptyProject("Refresh Test");
+    project.layers = [
+      makeDynamicGeoJsonLayer({
+        id: "clamped",
+        connection: {
+          layerId: "clamped",
+          interval: 0.25,
+          lastSyncedAt: "2026-08-01T12:00:00.000Z",
+          lastError: "Gateway timeout",
+          onFailure: "clear",
+        },
+      }),
+      makeDynamicGeoJsonLayer({
+        id: "invalid-interval",
+        connection: {
+          layerId: "invalid-interval",
+          interval: -10,
+          lastSyncedAt: null,
+          lastError: null,
+          onFailure: "keep-last",
+        },
+      }),
+    ];
+    const parsed = parseProject(serializeProject(project));
+    assert.deepEqual(parsed.layers[0].connection, {
+      layerId: "clamped",
+      interval: MIN_LAYER_REFRESH_INTERVAL_SECONDS,
+      lastSyncedAt: "2026-08-01T12:00:00.000Z",
+      lastError: "Gateway timeout",
+      onFailure: "clear",
+    });
+    assert.equal(parsed.layers[1].connection?.interval, null);
+  });
+
+  it("clamps oversized intervals in getLayerRefreshConfig and setLayerRefreshConfig", () => {
+    const layer = makeDynamicGeoJsonLayer();
+    const patch = setLayerRefreshConfig(layer, {
+      enabled: true,
+      intervalMs: MAX_LAYER_REFRESH_INTERVAL_MS * 10,
+    });
+    assert.equal(patch.connection?.interval, MAX_LAYER_REFRESH_INTERVAL_SECONDS);
+    assert.deepEqual(getLayerRefreshConfig({ ...layer, ...patch }), {
+      enabled: true,
+      intervalMs: MAX_LAYER_REFRESH_INTERVAL_MS,
+    });
+  });
+
+  it("wraps source reload revisions cleanly", () => {
+    assert.equal(normalizeSourceReloadRevision(undefined), 0);
+    assert.equal(normalizeSourceReloadRevision(-3), 0);
+    assert.equal(nextSourceReloadRevision(0), 1);
+    assert.equal(nextSourceReloadRevision(Number.MAX_SAFE_INTEGER), 1);
+  });
+});
+
+describe("dynamic tile sources, visibility, and pending edits detection", () => {
+  it("recognizes supported dynamic tile and service layers without offering clear-on-failure", () => {
+    const wms = makeWmsLayer();
+    const wmts: GeoLibreLayer = {
+      ...wms,
+      id: "dyn-wmts",
+      type: "wmts",
+      source: { type: "raster", url: "https://example.test/wmts", tiles: [] },
+    };
+    const xyz: GeoLibreLayer = {
+      ...wms,
+      id: "dyn-xyz",
+      type: "xyz",
+      source: {
+        type: "raster",
+        url: "https://example.test/short",
+        tiles: ["geolibre-xyz://short/{z}/{x}/{y}.png"],
+      },
+    };
+    const arcgisMapServer: GeoLibreLayer = {
+      ...wms,
+      id: "dyn-arcgis",
+      type: "arcgis",
+      source: {
+        type: "raster",
+        tiles: ["https://example.test/arcgis/rest/services/Live/MapServer/tile/{z}/{y}/{x}"],
+      },
+    };
+    const vectorTiles: GeoLibreLayer = {
+      ...wms,
+      id: "dyn-vt",
+      type: "vector-tiles",
+      source: { type: "vector", url: "https://example.test/tiles.json" },
+    };
+    const localRaster: GeoLibreLayer = {
+      ...wms,
+      id: "local-raster",
+      type: "raster",
+      source: { type: "raster", tiles: ["blob:https://app.local/1234"] },
+    };
+    const basemapOverlay: GeoLibreLayer = {
+      ...wms,
+      id: "basemap",
+      type: "xyz",
+      metadata: { sourceKind: "maplibre-basemap-control", externalNativeLayer: true },
+    };
+
+    for (const candidate of [wms, wmts, xyz, arcgisMapServer, vectorTiles]) {
+      assert.equal(isTileRefreshLayer(candidate), true, `${candidate.type} is tile-refreshable`);
+      assert.equal(isRefreshableLayer(candidate), true, `${candidate.type} is refreshable`);
+      assert.equal(supportsAutoRefresh(candidate), true, `${candidate.type} supports auto-refresh`);
+      assert.equal(
+        supportsRefreshFailurePolicy(candidate),
+        false,
+        `${candidate.type} does not offer clear-on-failure`,
+      );
+    }
+
+    assert.equal(isTileRefreshLayer(localRaster), false);
+    assert.equal(isRefreshableLayer(localRaster), false);
+    assert.equal(isTileRefreshLayer(basemapOverlay), false);
+    assert.equal(isRefreshableLayer(basemapOverlay), false);
+  });
+
+  it("detects every pending-edit signal without false positives on other layers", () => {
+    const layer = makeDynamicGeoJsonLayer({ id: "target" });
+    assert.equal(layerHasPendingEdits(layer, {}), false);
+    assert.equal(
+      layerHasPendingEdits(layer, {
+        geometryEditLayerId: "other",
+        attributeTableDrafts: { other: { values: {} } },
+        hasArcGisPendingEdits: false,
+        outboxEntries: [{ layerId: "other" }],
+      }),
+      false,
+    );
+    assert.equal(
+      layerHasPendingEdits({ ...layer, metadata: { ...layer.metadata, geometryEdited: true } }),
+      true,
+    );
+    assert.equal(layerHasPendingEdits(layer, { geometryEditLayerId: "target" }), true);
+    assert.equal(
+      layerHasPendingEdits(layer, { attributeTableDrafts: { target: { values: {} } } }),
+      true,
+    );
+    assert.equal(layerHasPendingEdits(layer, { hasArcGisPendingEdits: true }), true);
+    assert.equal(layerHasPendingEdits(layer, { outboxEntries: [{ layerId: "target" }] }), true);
+  });
+
+  it("folds layer and ancestor group visibility for auto-refresh eligibility", () => {
+    const parentGroup: LayerGroup = {
+      id: "grp-parent",
+      name: "Parent",
+      visible: true,
+      opacity: 1,
+      collapsed: false,
+    };
+    const childGroup: LayerGroup = {
+      id: "grp-child",
+      name: "Child",
+      parentId: "grp-parent",
+      visible: true,
+      opacity: 1,
+      collapsed: false,
+    };
+    const layer = makeDynamicGeoJsonLayer({ visible: true, groupId: "grp-child" });
+
+    assert.equal(isLayerEffectivelyVisible(layer, [parentGroup, childGroup]), true);
+    assert.equal(
+      isLayerEffectivelyVisible({ ...layer, visible: false }, [parentGroup, childGroup]),
+      false,
+    );
+    assert.equal(
+      isLayerEffectivelyVisible(layer, [{ ...parentGroup, visible: false }, childGroup]),
+      false,
+    );
+    assert.equal(
+      isLayerEffectivelyVisible(layer, [parentGroup, { ...childGroup, visible: false }]),
+      false,
+    );
+  });
+
+  it("reloads an existing raster tile source when sourceReloadRevision increments even with stacRendering", () => {
+    useAppStore.getState().newProject({ name: "Tile reload test" });
+    const setTilesCalls: string[][] = [];
+    let repaints = 0;
+    const sources = new Map<string, Record<string, unknown>>();
+    const layers = new Map<string, Record<string, unknown>>();
+    const fakeMap = {
+      getSource: (id: string) => sources.get(id),
+      addSource: (id: string, spec: Record<string, unknown>) => {
+        sources.set(id, {
+          ...spec,
+          setTiles: (tiles: string[]) => {
+            setTilesCalls.push(tiles);
+            const entry = sources.get(id);
+            if (entry) entry.tiles = tiles;
+          },
+        });
+      },
+      getLayer: (id: string) => layers.get(id),
+      addLayer: (spec: Record<string, unknown>) => {
+        layers.set(String(spec.id), spec);
+      },
+      setLayoutProperty: () => {},
+      setPaintProperty: () => {},
+      setLayerZoomRange: () => {},
+      triggerRepaint: () => {
+        repaints += 1;
+      },
+    } as unknown as Parameters<typeof syncRasterTileLayer>[0];
+
+    const wms = makeWmsLayer({
+      metadata: { service: "wms", stacRendering: "ndvi" },
+    });
+    syncRasterTileLayer(fakeMap, wms);
+    assert.equal(setTilesCalls.length, 0);
+
+    syncRasterTileLayer(fakeMap, {
+      ...wms,
+      metadata: { ...wms.metadata, sourceReloadRevision: 1 },
+    });
+    assert.equal(setTilesCalls.length, 1);
+    assert.equal(repaints, 1);
+
+    // Same revision does not reload a second time.
+    syncRasterTileLayer(fakeMap, {
+      ...wms,
+      metadata: { ...wms.metadata, sourceReloadRevision: 1 },
+    });
+    assert.equal(setTilesCalls.length, 1);
+  });
+});
+
+describe("useLayerRefresh dynamic interval lifecycle and safeguards", () => {
+  interface TimerController {
+    install(): void;
+    restore(): void;
+    activeCount(): number;
+    tickAll(): void;
+  }
+
+  function createFakeIntervals(): TimerController {
+    const origSetInterval = window.setInterval;
+    const origClearInterval = window.clearInterval;
+    let nextId = 1;
+    const active = new Map<number, () => void>();
+    return {
+      install() {
+        window.setInterval = ((cb: TimerHandler) => {
+          const id = nextId++;
+          if (typeof cb === "function") active.set(id, cb as () => void);
+          return id;
+        }) as unknown as typeof window.setInterval;
+        window.clearInterval = ((id?: number) => {
+          if (typeof id === "number") active.delete(id);
+        }) as typeof window.clearInterval;
+      },
+      restore() {
+        window.setInterval = origSetInterval;
+        window.clearInterval = origClearInterval;
+        active.clear();
+      },
+      activeCount() {
+        return active.size;
+      },
+      tickAll() {
+        for (const cb of [...active.values()]) cb();
+      },
+    };
+  }
+
+  function createHost(layerId: string) {
+    let latestApi: ReturnType<typeof useLayerRefresh> | null = null;
+    function Host() {
+      const api = useLayerRefresh({ isCollapsed: true });
+      latestApi = api;
+      const status = api.refreshStatuses[layerId];
+      return createElement(
+        "output",
+        { "data-testid": "refresh-status" },
+        status ? `${status.type}:${status.message}` : "idle",
+      );
+    }
+    return {
+      Host,
+      api: () => {
+        if (!latestApi) throw new Error("Host not mounted");
+        return latestApi;
+      },
+    };
+  }
+
+  it("stops the timer when hidden (directly or via group) or removed, and resumes when shown", async () => {
+    const intervals = createFakeIntervals();
+    intervals.install();
+    let fetchCount = 0;
+    globalThis.fetch = (async () => {
+      fetchCount += 1;
+      return new Response(JSON.stringify(makeCollection(`v${fetchCount}`)), {
+        headers: { "content-type": "application/json" },
+      });
+    }) as typeof fetch;
+
+    try {
+      useAppStore.getState().newProject({ name: "Visibility timer test" });
+      const groupId = useAppStore.getState().addLayerGroup("Dynamic Group");
+      const nowIso = new Date().toISOString();
+      useAppStore.getState().addLayer(
+        makeDynamicGeoJsonLayer({
+          id: "live-1",
+          groupId,
+          visible: true,
+          connection: {
+            layerId: "live-1",
+            interval: 15,
+            lastSyncedAt: nowIso,
+            lastError: null,
+            onFailure: "keep-last",
+          },
+        }),
+      );
+
+      const { Host } = createHost("live-1");
+      render(createElement(Host));
+      assert.equal(intervals.activeCount(), 1, "visible layer registers an interval timer");
+      assert.equal(fetchCount, 0, "freshly synced layer does not catch up immediately");
+
+      await act(async () => {
+        intervals.tickAll();
+      });
+      await waitFor(() => assert.equal(fetchCount, 1));
+      assert.equal(useAppStore.getState().layers[0]?.geojson?.features[0]?.properties?.label, "v1");
+
+      // Hide the layer directly: timer must stop.
+      act(() => useAppStore.getState().setLayerVisibility("live-1", false));
+      assert.equal(intervals.activeCount(), 0, "hiding layer stops its interval timer");
+      await act(async () => {
+        intervals.tickAll();
+      });
+      assert.equal(fetchCount, 1, "no refresh runs while layer is hidden");
+
+      // Show the layer again: timer restarts.
+      act(() => useAppStore.getState().setLayerVisibility("live-1", true));
+      assert.equal(intervals.activeCount(), 1, "showing layer restarts its interval timer");
+
+      // Hide the parent group: timer must stop.
+      act(() => useAppStore.getState().setLayerGroupVisibility(groupId, false));
+      assert.equal(intervals.activeCount(), 0, "hiding ancestor group stops the timer");
+
+      // Show the parent group, then remove the layer: timer must stop.
+      act(() => useAppStore.getState().setLayerGroupVisibility(groupId, true));
+      assert.equal(intervals.activeCount(), 1);
+      act(() => useAppStore.getState().removeLayer("live-1"));
+      assert.equal(intervals.activeCount(), 0, "removing layer clears its timer");
+
+      // Re-add layer and switch project: timer must be cleared on project change.
+      act(() => {
+        useAppStore.getState().addLayer(
+          makeDynamicGeoJsonLayer({
+            id: "live-1",
+            visible: true,
+            connection: {
+              layerId: "live-1",
+              interval: 15,
+              lastSyncedAt: nowIso,
+              lastError: null,
+              onFailure: "keep-last",
+            },
+          }),
+        );
+      });
+      assert.equal(intervals.activeCount(), 1);
+      act(() => useAppStore.getState().newProject({ name: "Next project" }));
+      assert.equal(intervals.activeCount(), 0, "new project clears previous timers");
+    } finally {
+      intervals.restore();
+    }
+  });
+
+  it("never starts overlapping requests when ticks fire while a refresh is in flight", async () => {
+    const intervals = createFakeIntervals();
+    intervals.install();
+    const pending: Array<(response: Response) => void> = [];
+    globalThis.fetch = (() =>
+      new Promise<Response>((resolve) => pending.push(resolve))) as typeof fetch;
+
+    try {
+      useAppStore.getState().newProject({ name: "Overlap test" });
+      useAppStore.getState().addLayer(
+        makeDynamicGeoJsonLayer({
+          id: "live-overlap",
+          connection: {
+            layerId: "live-overlap",
+            interval: 5,
+            lastSyncedAt: new Date().toISOString(),
+            lastError: null,
+            onFailure: "keep-last",
+          },
+        }),
+      );
+
+      const { Host, api } = createHost("live-overlap");
+      render(createElement(Host));
+
+      act(() => {
+        intervals.tickAll();
+        intervals.tickAll();
+        intervals.tickAll();
+      });
+      await waitFor(() => assert.equal(pending.length, 1));
+
+      // Even a manual refresh while the automatic request is in flight does not overlap.
+      const layer = useAppStore.getState().layers[0]!;
+      await act(async () => {
+        await api().handleRefreshLayer(layer);
+      });
+      assert.equal(pending.length, 1, "in-flight request blocks overlapping refreshes");
+
+      await act(async () => {
+        pending[0](
+          new Response(JSON.stringify(makeCollection("settled")), {
+            headers: { "content-type": "application/json" },
+          }),
+        );
+      });
+      await waitFor(() => {
+        assert.equal(
+          useAppStore.getState().layers[0]?.geojson?.features[0]?.properties?.label,
+          "settled",
+        );
+      });
+
+      // Once settled, the next tick starts a fresh request.
+      act(() => intervals.tickAll());
+      await waitFor(() => assert.equal(pending.length, 2));
+    } finally {
+      intervals.restore();
+    }
+  });
+
+  it("never discards pending edits (both pre-flight and started mid-flight)", async () => {
+    const intervals = createFakeIntervals();
+    intervals.install();
+    const pending: Array<(response: Response) => void> = [];
+    globalThis.fetch = (() =>
+      new Promise<Response>((resolve) => pending.push(resolve))) as typeof fetch;
+
+    try {
+      useAppStore.getState().newProject({ name: "Pending edits guard" });
+      useAppStore.getState().addLayer(
+        makeDynamicGeoJsonLayer({
+          id: "live-edits",
+          geojson: makeCollection("local-edit"),
+          metadata: { sourceKind: "geojson-url", geometryEdited: true },
+          connection: {
+            layerId: "live-edits",
+            interval: 10,
+            lastSyncedAt: new Date().toISOString(),
+            lastError: null,
+            onFailure: "clear",
+          },
+        }),
+      );
+
+      const { Host, api } = createHost("live-edits");
+      render(createElement(Host));
+
+      // Pre-flight: automatic tick skips without calling fetch.
+      act(() => intervals.tickAll());
+      assert.equal(pending.length, 0, "auto-refresh skips layer with geometryEdited");
+
+      // Pre-flight: manual refresh warns and preserves local edits.
+      await act(async () => {
+        await api().handleRefreshLayer(useAppStore.getState().layers[0]!);
+      });
+      assert.equal(pending.length, 0, "manual refresh does not fetch over pending edits");
+      assert.match(screen.getByTestId("refresh-status").textContent ?? "", /^warning:/);
+      assert.equal(
+        useAppStore.getState().layers[0]?.geojson?.features[0]?.properties?.label,
+        "local-edit",
+      );
+
+      // Clear geometryEdited so a request can start, then start an attribute draft mid-flight.
+      act(() => {
+        useAppStore.getState().updateLayer("live-edits", {
+          metadata: { sourceKind: "geojson-url" },
+        });
+      });
+      act(() => intervals.tickAll());
+      await waitFor(() => assert.equal(pending.length, 1));
+
+      act(() => {
+        useAppStore
+          .getState()
+          .setAttributeTableDrafts("live-edits", { "feat-1": { label: "draft-value" } });
+      });
+
+      await act(async () => {
+        pending[0](
+          new Response(JSON.stringify(makeCollection("remote-overwrite")), {
+            headers: { "content-type": "application/json" },
+          }),
+        );
+      });
+
+      assert.equal(
+        useAppStore.getState().layers[0]?.geojson?.features[0]?.properties?.label,
+        "local-edit",
+        "mid-flight response must not discard pending attribute table drafts",
+      );
+
+      // Failure policy "clear" also preserves features when pending edits exist.
+      const failurePatch = getRefreshFailureLayerPatch(
+        useAppStore.getState().layers[0]!,
+        "Network failed",
+        false,
+        true,
+      );
+      assert.equal(failurePatch.geojson, undefined);
+    } finally {
+      intervals.restore();
+    }
+  });
+
+  it("refreshes a dynamic WMS tile layer on interval ticks via sourceReloadRevision", async () => {
+    const intervals = createFakeIntervals();
+    intervals.install();
+    try {
+      useAppStore.getState().newProject({ name: "WMS refresh" });
+      useAppStore.getState().addLayer(
+        makeWmsLayer({
+          id: "live-wms",
+          connection: {
+            layerId: "live-wms",
+            interval: 30,
+            lastSyncedAt: new Date().toISOString(),
+            lastError: null,
+            onFailure: "keep-last",
+          },
+        }),
+      );
+
+      const { Host } = createHost("live-wms");
+      render(createElement(Host));
+      assert.equal(intervals.activeCount(), 1);
+
+      await act(async () => {
+        intervals.tickAll();
+      });
+      await waitFor(() => {
+        assert.equal(useAppStore.getState().layers[0]?.metadata.sourceReloadRevision, 1);
+      });
+      assert.equal(useAppStore.getState().layers[0]?.connection?.lastError, null);
+      assert.ok(useAppStore.getState().layers[0]?.connection?.lastSyncedAt);
+    } finally {
+      intervals.restore();
+    }
+  });
+});
+
+describe("RefreshSettingsDialog", () => {
+  function DialogHarness({
+    layer,
+    isLayerHidden = false,
+    hasPendingEdits = false,
+    onSetInterval = () => {},
+    onRefreshNow = () => {},
+  }: {
+    layer: GeoLibreLayer;
+    isLayerHidden?: boolean;
+    hasPendingEdits?: boolean;
+    onSetInterval?: (target: GeoLibreLayer, intervalMs: number) => void;
+    onRefreshNow?: (target: GeoLibreLayer) => void;
+  }) {
+    const settings = useRefreshSettingsDialog([layer]);
+    if (settings.refreshSettingsLayerId !== layer.id) {
+      settings.setRefreshSettingsLayerId(layer.id);
+    }
+    return createElement(RefreshSettingsDialog, {
+      settings,
+      setRefreshInterval: onSetInterval,
+      setRefreshFailurePolicy: () => {},
+      isLayerHidden,
+      hasPendingEdits,
+      onRefreshNow,
+    });
+  }
+
+  it("validates custom interval range and shows the last refresh result and pause states", async () => {
+    const applied: number[] = [];
+    let refreshedNow = 0;
+    const layer = makeDynamicGeoJsonLayer({
+      connection: {
+        layerId: "dyn-geojson",
+        interval: 30,
+        lastSyncedAt: "2026-08-01T12:00:00.000Z",
+        lastError: "502 Bad Gateway",
+        onFailure: "keep-last",
+      },
+    });
+
+    render(
+      createElement(DialogHarness, {
+        layer,
+        isLayerHidden: true,
+        hasPendingEdits: true,
+        onSetInterval: (_target, intervalMs) => applied.push(intervalMs),
+        onRefreshNow: () => {
+          refreshedNow += 1;
+        },
+      }),
+    );
+
+    const statusBox = await waitFor(() => screen.getByTestId("layer-refresh-last-result"));
+    assert.match(statusBox.textContent ?? "", /502 Bad Gateway/);
+    assert.match(statusBox.textContent ?? "", /paused while this layer is hidden/i);
+    assert.match(statusBox.textContent ?? "", /pending edits/i);
+
+    const refreshNowButton = screen.getByRole("button", { name: "Refresh now" });
+    assert.equal((refreshNowButton as HTMLButtonElement).disabled, true);
+    fireEvent.click(refreshNowButton);
+    assert.equal(refreshedNow, 0);
+
+    // Switch to custom interval and verify out-of-range input is rejected.
+    const select = screen.getByLabelText("Interval");
+    fireEvent.change(select, { target: { value: "custom" } });
+
+    const input = screen.getByLabelText("Custom interval (seconds)");
+    const applyButton = screen.getByRole("button", { name: "Apply" }) as HTMLButtonElement;
+
+    fireEvent.change(input, { target: { value: "999999" } });
+    assert.equal(applyButton.disabled, true);
+    assert.match(screen.getByRole("alert").textContent ?? "", /86,400/);
+
+    fireEvent.change(input, { target: { value: "0" } });
+    assert.equal(applyButton.disabled, true);
+
+    fireEvent.change(input, { target: { value: "45" } });
+    assert.equal(applyButton.disabled, false);
+    fireEvent.click(applyButton);
+    assert.deepEqual(applied, [45_000]);
+  });
+
+  it("shows never-refreshed and succeeded states and enables Refresh now when clean", async () => {
+    let refreshedNow = 0;
+    const neverRefreshed = makeDynamicGeoJsonLayer({ id: "clean-1" });
+    const { rerender } = render(
+      createElement(DialogHarness, {
+        layer: neverRefreshed,
+        onRefreshNow: () => {
+          refreshedNow += 1;
+        },
+      }),
+    );
+
+    const statusBox = await waitFor(() => screen.getByTestId("layer-refresh-last-result"));
+    assert.match(statusBox.textContent ?? "", /Not refreshed yet/);
+
+    const refreshNowButton = screen.getByRole("button", { name: "Refresh now" });
+    assert.equal((refreshNowButton as HTMLButtonElement).disabled, false);
+    fireEvent.click(refreshNowButton);
+    assert.equal(refreshedNow, 1);
+
+    const succeeded = makeDynamicGeoJsonLayer({
+      id: "clean-1",
+      connection: {
+        layerId: "clean-1",
+        interval: 60,
+        lastSyncedAt: "2026-08-01T12:00:00.000Z",
+        lastError: null,
+        onFailure: "keep-last",
+      },
+    });
+    rerender(createElement(DialogHarness, { layer: succeeded }));
+    assert.match(screen.getByTestId("layer-refresh-last-result").textContent ?? "", /Succeeded/);
+  });
+});

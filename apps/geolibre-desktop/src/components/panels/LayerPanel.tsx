@@ -29,6 +29,7 @@ import {
   withoutHistory,
 } from "@geolibre/core";
 import type { EllipsoidId, GeoLibreLayer, LayerGroup } from "@geolibre/core";
+import { arcGISLayerHasPendingEdits } from "@geolibre/plugins/arcgis-layer";
 import { BASEMAP_CONTROL_PLUGIN_ID } from "@geolibre/plugins/plugin-ids";
 import {
   getTemporalLayersVersion,
@@ -42,6 +43,8 @@ import { usePluginRegistry } from "../../hooks/usePlugins";
 import { useDesktopSettingsStore } from "../../hooks/useDesktopSettings";
 import { useLayoutOptions } from "../../hooks/useLayoutOptions";
 import { entryMenuOffered } from "../../lib/deployment-gates";
+import { getOutboxSnapshot, subscribeOutbox } from "../../lib/edit-sync/edit-outbox-store";
+import { isLayerEffectivelyVisible, layerHasPendingEdits } from "../../lib/layer-refresh";
 import { isMobile } from "../../lib/is-mobile";
 import { masHidesDataSource } from "../../lib/mas-build";
 import { shouldSuppressNativeContextMenu } from "../../lib/webview-context-guard";
@@ -463,6 +466,8 @@ export function LayerPanel({
   });
   const binding = useTimeSliderBinding({ layers, mapControllerRef });
   const refreshSettings = useRefreshSettingsDialog(layers);
+  const attributeTableDrafts = useAppStore((s) => s.ui.attributeTableDrafts);
+  const outboxSnapshot = useSyncExternalStore(subscribeOutbox, getOutboxSnapshot);
   // Group lookup + the top-most member of each group in display order. Members
   // are kept contiguous in `layers`, so the first occurrence walking the
   // reversed list is where the group's header is drawn inline. Memoized so they
@@ -972,6 +977,29 @@ export function LayerPanel({
         settings={refreshSettings}
         setRefreshInterval={refresh.setRefreshInterval}
         setRefreshFailurePolicy={refresh.setRefreshFailurePolicy}
+        refreshStatus={
+          refreshSettings.refreshSettingsLayer
+            ? refresh.refreshStatuses[refreshSettings.refreshSettingsLayer.id]
+            : undefined
+        }
+        isLayerHidden={
+          refreshSettings.refreshSettingsLayer
+            ? !isLayerEffectivelyVisible(refreshSettings.refreshSettingsLayer, groupById)
+            : false
+        }
+        hasPendingEdits={
+          refreshSettings.refreshSettingsLayer
+            ? layerHasPendingEdits(refreshSettings.refreshSettingsLayer, {
+                geometryEditLayerId,
+                attributeTableDrafts,
+                hasArcGisPendingEdits: arcGISLayerHasPendingEdits(
+                  refreshSettings.refreshSettingsLayer.id,
+                ),
+                outboxEntries: outboxSnapshot.entries,
+              })
+            : false
+        }
+        onRefreshNow={refresh.handleRefreshLayer}
       />
       <WarehousePushdownDialog
         open={warehouseDialogLayer !== null}

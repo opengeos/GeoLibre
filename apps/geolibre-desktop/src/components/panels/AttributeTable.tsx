@@ -118,7 +118,8 @@ import {
   useSyncExternalStore,
 } from "react";
 import { isTauri } from "../../lib/tauri-io";
-import { isRefreshableLayer } from "../../lib/layer-refresh";
+import { isRefreshableLayer, layerHasPendingEdits } from "../../lib/layer-refresh";
+import { getOutboxSnapshot, subscribeOutbox } from "../../lib/edit-sync/edit-outbox-store";
 import { isLocalFileLayer } from "../../lib/local-file-watch";
 import type { LayerRefreshStatus } from "./layer-panel/layer-panel-utils";
 import {
@@ -719,10 +720,20 @@ export function AttributeTable({
     Boolean(refresh) && layer != null && (isLocalFileRefresh || isRefreshableLayer(layer));
   const refreshStatus = layer ? refresh?.refreshStatuses[layer.id] : undefined;
   const isRefreshingLayer = refreshStatus?.type === "refreshing";
-  // An ArcGIS refresh with unsaved edits keeps the local copy rather than
-  // overwrite it, so a click would report success without fetching anything.
+  const attributeTableDrafts = useAppStore((s) => s.ui.attributeTableDrafts);
+  const outboxSnapshot = useSyncExternalStore(subscribeOutbox, getOutboxSnapshot);
+  // A refresh with unsaved edits keeps the local copy rather than overwrite it,
+  // so disable the action while any pending edits exist on this layer.
   const refreshBlockedByEdits =
-    canRefreshLayer && layer != null && arcGISLayerHasPendingEdits(layer.id);
+    canRefreshLayer &&
+    layer != null &&
+    layer.mssqlWritebackPending !== true &&
+    layerHasPendingEdits(layer, {
+      geometryEditLayerId,
+      attributeTableDrafts,
+      hasArcGisPendingEdits: arcGISLayerHasPendingEdits(layer.id),
+      outboxEntries: outboxSnapshot.entries,
+    });
 
   /**
    * Refresh a layer, then drop the row copy this table cached for a tiled
@@ -735,7 +746,18 @@ export function AttributeTable({
   const refreshLayerRows = async (target: GeoLibreLayer) => {
     // Re-checked here because an in-flight ArcGIS save is module state the
     // render-time check above is not subscribed to.
-    if (!refresh || arcGISLayerHasPendingEdits(target.id)) return;
+    if (
+      !refresh ||
+      (target.mssqlWritebackPending !== true &&
+        layerHasPendingEdits(target, {
+          geometryEditLayerId: getGeometryEditTargetLayerId(),
+          attributeTableDrafts: useAppStore.getState().ui.attributeTableDrafts,
+          hasArcGisPendingEdits: arcGISLayerHasPendingEdits(target.id),
+          outboxEntries: getOutboxSnapshot().entries,
+        }))
+    ) {
+      return;
+    }
     const syncedBefore = target.connection?.lastSyncedAt;
     await refresh.handleRefreshLayer(target);
     if (!isVectorControlAttributeSource(target)) return;

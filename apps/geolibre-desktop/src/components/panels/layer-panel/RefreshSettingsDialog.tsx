@@ -12,13 +12,21 @@ import {
   Label,
   Select,
 } from "@geolibre/ui";
-import { getLayerRefreshConfig, supportsRefreshFailurePolicy } from "../../../lib/layer-refresh";
+import {
+  getLayerRefreshConfig,
+  MAX_REFRESH_INTERVAL_SECONDS,
+  MIN_REFRESH_INTERVAL_SECONDS,
+  supportsRefreshFailurePolicy,
+} from "../../../lib/layer-refresh";
 import {
   CUSTOM_REFRESH_INTERVAL_VALUE,
   REFRESH_INTERVAL_OPTIONS,
   customRefreshIntervalSeconds,
+  formatSyncTimestamp,
   parseCustomRefreshIntervalMs,
   refreshIntervalOptionValue,
+  relativeSyncTime,
+  type LayerRefreshStatus,
 } from "./layer-panel-utils";
 
 /**
@@ -85,15 +93,27 @@ interface RefreshSettingsDialogProps {
   settings: ReturnType<typeof useRefreshSettingsDialog>;
   setRefreshInterval: (layer: GeoLibreLayer, intervalMs: number) => void;
   setRefreshFailurePolicy: (layer: GeoLibreLayer, onFailure: "keep-last" | "clear") => void;
+  /** Transient status for the open layer, if a refresh is in flight or just finished. */
+  refreshStatus?: LayerRefreshStatus;
+  /** True when the layer is hidden directly or via an ancestor group. */
+  isLayerHidden?: boolean;
+  /** True when the layer has unsaved or in-progress edits that block refresh. */
+  hasPendingEdits?: boolean;
+  /** Triggers an immediate manual refresh for the open layer. */
+  onRefreshNow?: (layer: GeoLibreLayer) => Promise<void> | void;
 }
 
-/** The per-layer auto-refresh dialog: interval presets, a custom interval and the failure policy. */
+/** The per-layer auto-refresh dialog: interval presets, custom range, failure policy, and last refresh status. */
 export function RefreshSettingsDialog({
   settings,
   setRefreshInterval,
   setRefreshFailurePolicy,
+  refreshStatus,
+  isLayerHidden = false,
+  hasPendingEdits = false,
+  onRefreshNow,
 }: RefreshSettingsDialogProps) {
-  const { t } = useTranslation();
+  const { i18n, t } = useTranslation();
   const {
     refreshSettingsLayerId,
     setRefreshSettingsLayerId,
@@ -104,6 +124,12 @@ export function RefreshSettingsDialog({
     setCustomRefreshSeconds,
     customRefreshIntervalMs,
   } = settings;
+  const refreshConfig = refreshSettingsLayer ? getLayerRefreshConfig(refreshSettingsLayer) : null;
+  const isRefreshing = refreshStatus?.type === "refreshing";
+  const hasInvalidCustomInput = !customRefreshIntervalMs && customRefreshSeconds.trim().length > 0;
+  const numberFormatter = new Intl.NumberFormat(i18n.language);
+  const lastSyncedAt = refreshSettingsLayer?.connection?.lastSyncedAt ?? null;
+  const lastError = refreshSettingsLayer?.connection?.lastError ?? null;
   return (
     <Dialog
       open={!!refreshSettingsLayerId}
@@ -154,8 +180,10 @@ export function RefreshSettingsDialog({
                   <Input
                     id="layer-refresh-custom-seconds"
                     type="number"
-                    min="1"
+                    min={MIN_REFRESH_INTERVAL_SECONDS}
+                    max={MAX_REFRESH_INTERVAL_SECONDS}
                     step="1"
+                    aria-invalid={hasInvalidCustomInput}
                     value={customRefreshSeconds}
                     onChange={(event) => setCustomRefreshSeconds(event.target.value)}
                     onKeyDown={(event) => {
@@ -180,15 +208,19 @@ export function RefreshSettingsDialog({
                     {t("layers.apply")}
                   </Button>
                 </div>
-                {!customRefreshIntervalMs && customRefreshSeconds.trim() && (
-                  <p className="text-xs text-destructive">{t("layers.enterPositiveSeconds")}</p>
+                {hasInvalidCustomInput && (
+                  <p className="text-xs text-destructive" role="alert">
+                    {t("layers.enterIntervalRangeSeconds", {
+                      min: numberFormatter.format(MIN_REFRESH_INTERVAL_SECONDS),
+                      max: numberFormatter.format(MAX_REFRESH_INTERVAL_SECONDS),
+                    })}
+                  </p>
                 )}
               </div>
             )}
-            {/* Vector-control layers keep their features in the external
-                control, so "clear the layer" cannot be honored for them and
-                the whole policy picker is hidden rather than offering a
-                setting that silently does nothing. */}
+            {/* Vector-control and tile layers do not keep GeoJSON features in
+                the store, so "clear the layer" cannot be honored for them and
+                the failure policy picker is hidden. */}
             {supportsRefreshFailurePolicy(refreshSettingsLayer) && (
               <>
                 <Label htmlFor="layer-refresh-failure-policy">
@@ -209,9 +241,61 @@ export function RefreshSettingsDialog({
                 </Select>
               </>
             )}
+            <div
+              data-testid="layer-refresh-last-result"
+              className="space-y-1 rounded-md border border-border bg-muted/30 p-3 text-xs"
+            >
+              <p className="font-medium text-foreground">{t("layers.lastRefreshStatus")}</p>
+              {isRefreshing ? (
+                <p className="text-muted-foreground">{refreshStatus.message}</p>
+              ) : lastError ? (
+                <>
+                  <p className="text-destructive">
+                    {t("layers.syncErrorStatus", { message: lastError })}
+                  </p>
+                  {lastSyncedAt && (
+                    <p className="text-muted-foreground">
+                      {t("layers.lastSuccessfulRefresh", {
+                        relative: relativeSyncTime(lastSyncedAt, i18n.language),
+                        timestamp: formatSyncTimestamp(lastSyncedAt, i18n.language),
+                      })}
+                    </p>
+                  )}
+                </>
+              ) : lastSyncedAt ? (
+                <p className="text-emerald-600 dark:text-emerald-400">
+                  {t("layers.lastRefreshSucceededAt", {
+                    relative: relativeSyncTime(lastSyncedAt, i18n.language),
+                    timestamp: formatSyncTimestamp(lastSyncedAt, i18n.language),
+                  })}
+                </p>
+              ) : (
+                <p className="text-muted-foreground">{t("layers.notRefreshedYet")}</p>
+              )}
+              {refreshConfig?.enabled && isLayerHidden && (
+                <p className="text-amber-600 dark:text-amber-400">
+                  {t("layers.autoRefreshPausedHidden")}
+                </p>
+              )}
+              {hasPendingEdits && (
+                <p className="text-amber-600 dark:text-amber-400">
+                  {t("layers.refreshPausedPendingEdits")}
+                </p>
+              )}
+            </div>
           </div>
         )}
-        <div className="flex justify-end">
+        <div className="flex justify-end gap-2">
+          {refreshSettingsLayer && onRefreshNow && (
+            <Button
+              type="button"
+              variant="outline"
+              disabled={isRefreshing || hasPendingEdits}
+              onClick={() => void onRefreshNow(refreshSettingsLayer)}
+            >
+              {t("layers.refreshNow")}
+            </Button>
+          )}
           <Button type="button" variant="ghost" onClick={() => setRefreshSettingsLayerId(null)}>
             {t("common.close")}
           </Button>
