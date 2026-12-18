@@ -344,7 +344,7 @@ export function DesktopShell({
   useTerrainRestore(mapControllerRef, mapReadyGeneration, projectGeneration);
   const gpsTrackRecovery = useGpsTrackRecovery({
     enabled: !layoutOptions.viewer && layoutOptions.toolbarVisible && !isEmbedded(),
-    suppressed: projectHistory.recoverySnapshot !== null,
+    suppressed: projectHistory.recovery !== null,
   });
   useWarehousePushdown(mapControllerRef, mapReadyGeneration);
   useScriptControlRestore(mapControllerRef, mapReadyGeneration, projectGeneration);
