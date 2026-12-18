@@ -979,6 +979,7 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
       secondaryMapViews: state.secondaryMapViews,
       primaryMapLabel: state.primaryMapLabel,
       primaryRenderer: state.primaryRenderer,
+      overviewMap: state.overviewMap,
       styleLibrary: state.projectStyleLibrary,
       comments: state.comments,
       interaction: state.projectInteraction,

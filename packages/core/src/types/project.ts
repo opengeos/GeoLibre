@@ -20,6 +20,7 @@ import type {
   MapGridLayout,
   MapRendererKind,
   MapViewState,
+  OverviewMapConfig,
   ProjectPluginState,
   ProjectPreferences,
   SecondaryMapView,
@@ -315,6 +316,8 @@ export interface GeoLibreProject {
   secondaryMapViews?: SecondaryMapView[];
   /** User-entered label for the primary pane; omitted when empty. */
   primaryMapLabel?: string;
+  /** Optional on-map overview / minimap configuration; omitted when default. */
+  overviewMap?: OverviewMapConfig;
   /**
    * Which engine draws the primary map area (issue #2217). Omitted for the
    * default 2D map, so every project written before this existed — and every

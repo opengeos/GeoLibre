@@ -39,10 +39,15 @@ import {
   setLocalizedErrorTranslator,
 } from "@geolibre/plugins/runtime";
 import {
-  openControlPanel,
-  closeControlPanel,
-  isControlPanelVisible,
+  openControlPanel as openPluginControlPanel,
+  closeControlPanel as closePluginControlPanel,
+  isControlPanelVisible as isPluginControlPanelVisible,
 } from "@geolibre/plugins/control-panels";
+import {
+  closeOverviewMapPanel,
+  isOverviewMapPanelVisible,
+  openOverviewMapPanel,
+} from "../lib/overview-map-control";
 import {
   addZarrRasterLayer,
   queryZarrLayer,
@@ -1333,9 +1338,22 @@ export function useTimeSliderAutoClose(mapControllerRef: RefObject<MapEngine | n
  * engine hooks.
  */
 const appApiHost: AppApiHost = {
-  openControlPanel,
-  closeControlPanel,
-  isControlPanelVisible,
+  openControlPanel: (app, id, options) => {
+    if (id === "minimap") {
+      openOverviewMapPanel(options as Parameters<typeof openOverviewMapPanel>[0]);
+      return;
+    }
+    openPluginControlPanel(app, id, options);
+  },
+  closeControlPanel: (app, id) => {
+    if (id === "minimap") {
+      closeOverviewMapPanel();
+      return;
+    }
+    closePluginControlPanel(app, id);
+  },
+  isControlPanelVisible: (id) =>
+    id === "minimap" ? isOverviewMapPanelVisible() : isPluginControlPanelVisible(id),
   plugins: manager,
   projectPluginStateSnapshot,
   persistProjectPluginState,

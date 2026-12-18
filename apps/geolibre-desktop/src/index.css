@@ -4323,8 +4323,8 @@ html
 }
 
 .basemap-control-result[data-geolibre-basemap-preview="pending"]:not(
-  :has(.geolibre-basemap-thumbnail)
-)::before {
+    :has(.geolibre-basemap-thumbnail)
+  )::before {
   content: "";
   width: 56px;
   height: 42px;
@@ -5246,13 +5246,22 @@ html .maplibregl-popup .maplibre-gl-pmtiles-popup-empty {
  * ------------------------------------------------------------------------- */
 .geolibre-legend-panel.maplibregl-ctrl input,
 .geolibre-legend-panel.maplibregl-ctrl select,
-.geolibre-legend-panel.maplibregl-ctrl textarea {
+.geolibre-legend-panel.maplibregl-ctrl textarea,
+.geolibre-overview-map-panel.maplibregl-ctrl input,
+.geolibre-overview-map-panel.maplibregl-ctrl select,
+.geolibre-overview-map-panel.maplibregl-ctrl textarea {
   color: hsl(var(--foreground)) !important;
 }
 
 .geolibre-legend-panel.maplibregl-ctrl input::placeholder,
-.geolibre-legend-panel.maplibregl-ctrl textarea::placeholder {
+.geolibre-legend-panel.maplibregl-ctrl textarea::placeholder,
+.geolibre-overview-map-panel.maplibregl-ctrl input::placeholder,
+.geolibre-overview-map-panel.maplibregl-ctrl textarea::placeholder {
   color: hsl(var(--muted-foreground)) !important;
+}
+
+.geolibre-overview-map-panel.maplibregl-ctrl {
+  pointer-events: auto;
 }
 
 /* ---------------------------------------------------------------------------

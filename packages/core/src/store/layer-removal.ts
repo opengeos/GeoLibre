@@ -5,7 +5,13 @@
  */
 import { cascadeLayerJoinRefresh } from "../joins";
 import { removedLayerIdSet } from "../layer-ref-scrub";
-import type { GeoLibreLayer, SecondaryMapView, StoryMap } from "../types";
+import type {
+  GeoLibreLayer,
+  OverviewMapConfig,
+  SecondaryLayerStyleOverride,
+  SecondaryMapView,
+  StoryMap,
+} from "../types";
 
 /**
  * Strip storymap chapter enter/exit opacity rows that reference any of the
@@ -36,8 +42,8 @@ export function scrubStorymapLayerRefs(
 }
 
 /**
- * Drop per-pane visibility overrides for removed layer ids so stale keys do
- * not accumulate (or serialize) in secondary panes after deletion.
+ * Drop per-pane visibility and style overrides for removed layer ids so stale
+ * keys do not accumulate (or serialize) in secondary panes after deletion.
  */
 export function scrubSecondaryPaneLayerVisibility(
   panes: SecondaryMapView[],
@@ -56,11 +62,45 @@ export function scrubSecondaryPaneLayerVisibility(
       }
       layerVisibility[id] = visible;
     }
+    let layerStyles = pane.layerStyles;
+    if (pane.layerStyles) {
+      let stylesChanged = false;
+      const nextStyles: Record<string, SecondaryLayerStyleOverride> = {};
+      for (const [id, style] of Object.entries(pane.layerStyles)) {
+        if (removed.has(id)) {
+          stylesChanged = true;
+          continue;
+        }
+        nextStyles[id] = style;
+      }
+      if (stylesChanged) {
+        changed = true;
+        layerStyles = Object.keys(nextStyles).length > 0 ? nextStyles : undefined;
+      }
+    }
     if (!changed) return pane;
     anyChanged = true;
-    return { ...pane, layerVisibility };
+    return {
+      ...pane,
+      layerVisibility,
+      ...(layerStyles ? { layerStyles } : { layerStyles: undefined }),
+    };
   });
   return anyChanged ? next : panes;
+}
+
+/**
+ * Drop removed layer ids from the overview map's custom layer list.
+ */
+export function scrubOverviewMapLayerRefs(
+  overviewMap: OverviewMapConfig,
+  layerIds: string | Iterable<string>,
+): OverviewMapConfig {
+  const removed = removedLayerIdSet(layerIds);
+  if (removed.size === 0 || overviewMap.layerIds.length === 0) return overviewMap;
+  const nextLayerIds = overviewMap.layerIds.filter((id) => !removed.has(id));
+  if (nextLayerIds.length === overviewMap.layerIds.length) return overviewMap;
+  return { ...overviewMap, layerIds: nextLayerIds };
 }
 
 /** Re-derive layers whose joins consumed any of the removed sources. */

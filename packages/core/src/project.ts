@@ -16,6 +16,7 @@ import {
   DEFAULT_PROJECT_PREFERENCES,
   DEFAULT_DASHBOARD_COLUMNS,
   DEFAULT_MAP_GRID_LAYOUT,
+  DEFAULT_OVERVIEW_MAP_CONFIG,
   DEFAULT_PRIMARY_RENDERER,
   DEFAULT_STORY_MAP,
   LAYER_TYPES,
@@ -42,6 +43,9 @@ import {
   type MapRendererKind,
   type MapScaleUnit,
   type MapViewState,
+  type OverviewMapConfig,
+  type OverviewMapDatasetMode,
+  type OverviewMapPosition,
   MAX_PROCESSING_HISTORY,
   type ModelGraphEdge,
   type ModelGraphNode,
@@ -51,6 +55,7 @@ import {
   type ProcessingModelGraph,
   type ProcessingRun,
   type ProcessingRunKind,
+  type SecondaryLayerStyleOverride,
   type SecondaryMapView,
   type ProcessingModelStep,
   type ProjectPluginControlPosition,
@@ -92,7 +97,12 @@ import {
   type PrintLayoutConfig,
 } from "./print-layout-config";
 import { getEllipsoid } from "./ellipsoids";
-import { scrubSecondaryPaneLayerVisibility, scrubStorymapLayerRefs } from "./store/layer-removal";
+import {
+  scrubOverviewMapLayerRefs,
+  scrubSecondaryPaneLayerVisibility,
+  scrubStorymapLayerRefs,
+} from "./store/layer-removal";
+import { normalizeSecondaryLayerStyleOverride } from "./secondary-pane";
 import { normalizeGeocodingLocator } from "./geocoding";
 import {
   DEFAULT_BASEMAP_LABEL_LANGUAGE,
@@ -518,6 +528,7 @@ function buildParsedProject(data: Partial<GeoLibreProject>): GeoLibreProject {
   const styleLibrary = normalizeStyleLibraryEntries(data.styleLibrary);
   const parsedComments = normalizeProjectComments(data.comments);
   const parsedInteraction = normalizeProjectInteraction(data.interaction);
+  const parsedOverviewMap = normalizeOverviewMapConfig(data.overviewMap);
   return {
     version: data.version!,
     name: data.name!,
@@ -560,6 +571,9 @@ function buildParsedProject(data: Partial<GeoLibreProject>): GeoLibreProject {
     // `mapLayout` block above: a 1x1 Cesium project has no grid to persist.
     ...(normalizePrimaryRenderer(data.primaryRenderer)
       ? { primaryRenderer: normalizePrimaryRenderer(data.primaryRenderer)! }
+      : {}),
+    ...(parsedOverviewMap && !isDefaultOverviewMapConfig(parsedOverviewMap)
+      ? { overviewMap: parsedOverviewMap }
       : {}),
     ...(styleLibrary.length > 0 ? { styleLibrary } : {}),
     ...(parsedComments.length > 0 ? { comments: parsedComments } : {}),
@@ -2002,10 +2016,12 @@ export function normalizeMapLayout(value: unknown): MapGridLayout | null {
   const rows = clamp(Math.floor(normalizeNumber(candidate.rows, 1)), 1, MAX_MAP_GRID_DIM);
   const cols = clamp(Math.floor(normalizeNumber(candidate.cols, 1)), 1, MAX_MAP_GRID_DIM);
   if (rows * cols <= 1) return null;
+  const syncLayers = normalizeBoolean(candidate.syncLayers, false);
   return {
     rows,
     cols,
     syncView: normalizeBoolean(candidate.syncView, DEFAULT_MAP_GRID_LAYOUT.syncView),
+    ...(syncLayers ? { syncLayers: true } : {}),
   };
 }
 
@@ -2050,12 +2066,14 @@ export function normalizeSecondaryMapViews(value: unknown): SecondaryMapView[] |
         ? candidate.viewKind
         : undefined;
     /* eslint-enable local/no-renderer-kind-checks */
+    const layerStyles = normalizeLayerStyles(candidate.layerStyles);
     views.push({
       id,
       view: normalizeMapViewState(candidate.view),
       ...(label ? { label } : {}),
       ...(viewKind ? { viewKind } : {}),
       layerVisibility: normalizeLayerVisibility(candidate.layerVisibility),
+      ...(layerStyles ? { layerStyles } : {}),
     });
   }
   return views.length > 0 ? views : null;
@@ -2069,6 +2087,95 @@ function normalizeLayerVisibility(value: unknown): Record<string, boolean> {
     if (typeof raw === "boolean") result[key] = raw;
   }
   return result;
+}
+
+/** Coerce an untrusted per-layer style override map into `Record<string, SecondaryLayerStyleOverride>`. */
+function normalizeLayerStyles(
+  value: unknown,
+): Record<string, SecondaryLayerStyleOverride> | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const result: Record<string, SecondaryLayerStyleOverride> = {};
+  for (const [key, raw] of Object.entries(value as Record<string, unknown>)) {
+    const normalized = normalizeSecondaryLayerStyleOverride(raw);
+    if (normalized) result[key] = normalized;
+  }
+  return Object.keys(result).length > 0 ? result : undefined;
+}
+
+const OVERVIEW_POSITIONS = new Set<OverviewMapPosition>([
+  "top-left",
+  "top-right",
+  "bottom-left",
+  "bottom-right",
+]);
+const OVERVIEW_DATASET_MODES = new Set<OverviewMapDatasetMode>(["same", "custom", "basemap"]);
+
+/** Coerce an untrusted `overviewMap` config into a valid {@link OverviewMapConfig}, or null. */
+export function normalizeOverviewMapConfig(value: unknown): OverviewMapConfig | null {
+  if (!value || typeof value !== "object") return null;
+  const candidate = value as Partial<OverviewMapConfig>;
+  const position =
+    typeof candidate.position === "string" &&
+    OVERVIEW_POSITIONS.has(candidate.position as OverviewMapPosition)
+      ? (candidate.position as OverviewMapPosition)
+      : DEFAULT_OVERVIEW_MAP_CONFIG.position;
+  const datasetMode =
+    typeof candidate.datasetMode === "string" &&
+    OVERVIEW_DATASET_MODES.has(candidate.datasetMode as OverviewMapDatasetMode)
+      ? (candidate.datasetMode as OverviewMapDatasetMode)
+      : DEFAULT_OVERVIEW_MAP_CONFIG.datasetMode;
+  const width = Math.round(
+    clamp(normalizeNumber(candidate.width, DEFAULT_OVERVIEW_MAP_CONFIG.width), 140, 600),
+  );
+  const height = Math.round(
+    clamp(normalizeNumber(candidate.height, DEFAULT_OVERVIEW_MAP_CONFIG.height), 100, 480),
+  );
+  const zoomOffset = clamp(
+    normalizeNumber(candidate.zoomOffset, DEFAULT_OVERVIEW_MAP_CONFIG.zoomOffset),
+    -12,
+    4,
+  );
+  const seen = new Set<string>();
+  const layerIds: string[] = [];
+  if (Array.isArray(candidate.layerIds)) {
+    for (const raw of candidate.layerIds) {
+      if (typeof raw !== "string") continue;
+      const trimmed = raw.trim();
+      if (!trimmed || seen.has(trimmed)) continue;
+      seen.add(trimmed);
+      layerIds.push(trimmed);
+    }
+  }
+  const basemapStyleUrl =
+    typeof candidate.basemapStyleUrl === "string" && candidate.basemapStyleUrl.trim()
+      ? candidate.basemapStyleUrl.trim()
+      : undefined;
+  return {
+    visible: normalizeBoolean(candidate.visible, DEFAULT_OVERVIEW_MAP_CONFIG.visible),
+    collapsed: normalizeBoolean(candidate.collapsed, DEFAULT_OVERVIEW_MAP_CONFIG.collapsed),
+    position,
+    width,
+    height,
+    zoomOffset,
+    datasetMode,
+    layerIds,
+    ...(basemapStyleUrl ? { basemapStyleUrl } : {}),
+  };
+}
+
+/** True when `config` matches {@link DEFAULT_OVERVIEW_MAP_CONFIG} and can be omitted on save. */
+export function isDefaultOverviewMapConfig(config: OverviewMapConfig): boolean {
+  return (
+    config.visible === DEFAULT_OVERVIEW_MAP_CONFIG.visible &&
+    config.collapsed === DEFAULT_OVERVIEW_MAP_CONFIG.collapsed &&
+    config.position === DEFAULT_OVERVIEW_MAP_CONFIG.position &&
+    config.width === DEFAULT_OVERVIEW_MAP_CONFIG.width &&
+    config.height === DEFAULT_OVERVIEW_MAP_CONFIG.height &&
+    config.zoomOffset === DEFAULT_OVERVIEW_MAP_CONFIG.zoomOffset &&
+    config.datasetMode === DEFAULT_OVERVIEW_MAP_CONFIG.datasetMode &&
+    config.layerIds.length === 0 &&
+    config.basemapStyleUrl === undefined
+  );
 }
 
 /**
@@ -3124,6 +3231,7 @@ export function projectFromStore(state: {
   secondaryMapViews?: SecondaryMapView[];
   primaryMapLabel?: string;
   primaryRenderer?: MapRendererKind;
+  overviewMap?: OverviewMapConfig | null;
   /** Project-scoped Style Manager entries (the store's `projectStyleLibrary`). */
   styleLibrary?: StyleLibraryEntry[] | null;
   comments?: ProjectComment[] | null;
@@ -3168,6 +3276,7 @@ export function projectFromStore(state: {
     { mapView: state.mapView },
   );
   const persistGrid = mapLayout.rows * mapLayout.cols > 1;
+  const overviewMap = normalizeOverviewMapConfig(state.overviewMap);
   const styleLibrary = normalizeStyleLibraryEntries(state.styleLibrary);
   const selectedLayerId =
     state.selectedLayerId === null
@@ -3218,6 +3327,7 @@ export function projectFromStore(state: {
     ...(normalizePrimaryRenderer(state.primaryRenderer)
       ? { primaryRenderer: normalizePrimaryRenderer(state.primaryRenderer)! }
       : {}),
+    ...(overviewMap && !isDefaultOverviewMapConfig(overviewMap) ? { overviewMap } : {}),
     ...(styleLibrary.length > 0 ? { styleLibrary } : {}),
     ...(comments.length > 0 ? { comments } : {}),
     ...(interaction ? { interaction } : {}),
@@ -3566,6 +3676,7 @@ export function applyProjectToStore(project: GeoLibreProject): {
   secondaryMapViews: SecondaryMapView[];
   primaryMapLabel: string;
   primaryRenderer: MapRendererKind;
+  overviewMap: OverviewMapConfig;
   projectStyleLibrary: StyleLibraryEntry[];
   comments: ProjectComment[];
   projectInteraction: ProjectInteraction | null;
@@ -3631,6 +3742,18 @@ export function applyProjectToStore(project: GeoLibreProject): {
     for (const id of Object.keys(pane.layerVisibility)) {
       allReferencedIds.add(id);
     }
+    if (pane.layerStyles) {
+      for (const id of Object.keys(pane.layerStyles)) {
+        allReferencedIds.add(id);
+      }
+    }
+  }
+  const rawOverviewMap = normalizeOverviewMapConfig(project.overviewMap) ?? {
+    ...DEFAULT_OVERVIEW_MAP_CONFIG,
+    layerIds: [],
+  };
+  for (const id of rawOverviewMap.layerIds) {
+    allReferencedIds.add(id);
   }
   if (rawStorymap) {
     for (const chapter of rawStorymap.chapters) {
@@ -3651,6 +3774,8 @@ export function applyProjectToStore(project: GeoLibreProject): {
     orphanIds.size > 0
       ? scrubSecondaryPaneLayerVisibility(rawSecondaryMapViews, orphanIds)
       : rawSecondaryMapViews;
+  const overviewMap =
+    orphanIds.size > 0 ? scrubOverviewMapLayerRefs(rawOverviewMap, orphanIds) : rawOverviewMap;
   const storymap =
     orphanIds.size > 0 ? scrubStorymapLayerRefs(rawStorymap, orphanIds) : rawStorymap;
   const bookmarkGroups = normalizeBookmarkGroups(project.bookmarkGroups);
@@ -3690,6 +3815,7 @@ export function applyProjectToStore(project: GeoLibreProject): {
     // An unknown or absent value resolves to the 2D map, so a project written
     // before #2217 (and any hand-edited one) opens on MapLibre as before.
     primaryRenderer: normalizePrimaryRenderer(project.primaryRenderer) ?? DEFAULT_PRIMARY_RENDERER,
+    overviewMap,
     projectStyleLibrary: normalizeStyleLibraryEntries(project.styleLibrary),
     comments: scrubbedComments,
     projectInteraction: normalizeProjectInteraction(project.interaction),

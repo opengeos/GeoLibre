@@ -23,6 +23,7 @@ import { comparePinWithoutLayers, identifyStateWithoutLayers } from "./session-s
 import type { LayerGroup } from "../types";
 import {
   cascadeJoinRefreshForRemoved,
+  scrubOverviewMapLayerRefs,
   scrubSecondaryPaneLayerVisibility,
   scrubStorymapLayerRefs,
   scrubAttributeTableDrafts,
@@ -140,6 +141,9 @@ export const createLayerGroupsSlice: SliceCreator<LayerGroupsSlice> = (set, get)
         secondaryMapViews: removeChildren
           ? scrubSecondaryPaneLayerVisibility(s.secondaryMapViews, removedIds)
           : s.secondaryMapViews,
+        overviewMap: removeChildren
+          ? scrubOverviewMapLayerRefs(s.overviewMap, removedIds)
+          : s.overviewMap,
         storymap: removeChildren ? scrubStorymapLayerRefs(s.storymap, removedIds) : s.storymap,
         widgets: removeChildren ? scrubWidgetsForRemovedLayers(s.widgets, removedIds) : s.widgets,
         comments: removeChildren

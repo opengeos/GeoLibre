@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import {
   applyGroupEffects,
+  applySecondaryPaneOverrides,
   createPointerElevationResolver,
   effectiveLayerRenderState,
   getActiveEllipsoid,
@@ -456,14 +457,15 @@ export function ArcgisCanvas({
               !previous ||
               next.layers !== previous.layers ||
               next.layerGroups !== previous.layerGroups ||
-              targetPane?.layerVisibility !== previousPane?.layerVisibility
+              next.mapLayout.syncLayers !== previous.mapLayout.syncLayers ||
+              targetPane?.layerVisibility !== previousPane?.layerVisibility ||
+              targetPane?.layerStyles !== previousPane?.layerStyles
             ) {
-              const layers = targetPane
-                ? next.layers.map((layer) => ({
-                    ...layer,
-                    visible: targetPane.layerVisibility[layer.id] ?? layer.visible,
-                  }))
-                : next.layers;
+              const layers = applySecondaryPaneOverrides(
+                next.layers,
+                targetPane,
+                Boolean(next.mapLayout.syncLayers),
+              );
               current.syncLayers(applyGroupEffects(layers, next.layerGroups));
             }
             if (

@@ -26,6 +26,13 @@ export interface MapGridLayout {
   cols: number;
   /** When true, all panes share a synchronized camera. */
   syncView: boolean;
+  /**
+   * When true, layer visibility and styling stay synchronized across all panes
+   * (secondary panes ignore per-pane overrides and edits from any pane write
+   * through to the primary layer). Omitted / false means each secondary pane
+   * may diverge independently.
+   */
+  syncLayers?: boolean;
 }
 
 /**
@@ -52,8 +59,22 @@ export type MapRendererKind = "maplibre" | "cesium" | "mapbox" | "arcgis";
 export const DEFAULT_PRIMARY_RENDERER: MapRendererKind = "maplibre";
 
 /**
+ * Per-pane styling overrides for a single layer in a secondary split-view map
+ * (issue #4139). Any omitted property inherits the primary layer's value.
+ */
+export interface SecondaryLayerStyleOverride {
+  /** Layer opacity override in `[0, 1]`. */
+  opacity?: number;
+  /** Primary fill color override (`#rgb` or `#rrggbb`). */
+  fillColor?: string;
+  /** Primary stroke / outline color override (`#rgb` or `#rrggbb`). */
+  strokeColor?: string;
+}
+
+/**
  * A non-primary map pane: shares the primary map's basemap and layers, with its
- * own camera and per-layer visibility overrides.
+ * own camera, per-layer visibility overrides, and optional per-layer styling
+ * overrides (opacity and color).
  */
 export interface SecondaryMapView {
   /** Stable id, used as the React key and the sync-group registration id. */
@@ -73,7 +94,60 @@ export interface SecondaryMapView {
    * the layer visible (`true`) or hidden (`false`) in this pane only.
    */
   layerVisibility: Record<string, boolean>;
+  /**
+   * Per-layer styling overrides (opacity, fill color, stroke color) keyed by
+   * layer id. Absent entries inherit the primary layer's style.
+   */
+  layerStyles?: Record<string, SecondaryLayerStyleOverride>;
 }
+
+/** What data the on-map overview / minimap displays alongside its basemap. */
+export type OverviewMapDatasetMode = "same" | "custom" | "basemap";
+
+/** Map corner the overview / minimap docks to. */
+export type OverviewMapPosition = "top-left" | "top-right" | "bottom-left" | "bottom-right";
+
+/**
+ * State for the optional on-map overview map / minimap (issue #4139).
+ * Persisted in `.geolibre.json` only when modified from defaults.
+ */
+export interface OverviewMapConfig {
+  /** Whether the overview map control is mounted on the map. */
+  visible: boolean;
+  /** Whether the overview map is folded to its compact corner button. */
+  collapsed: boolean;
+  /** Corner the overview map docks to. */
+  position: OverviewMapPosition;
+  /** Overview canvas width in CSS pixels. */
+  width: number;
+  /** Overview canvas height in CSS pixels. */
+  height: number;
+  /** Zoom offset relative to the primary map (negative values zoom out). */
+  zoomOffset: number;
+  /**
+   * Which project layers the overview map displays:
+   * - `"same"`: mirrors the primary map's visible layers.
+   * - `"custom"`: displays only the layers listed in {@link layerIds} (even if
+   *   hidden on the primary map, so the overview can show a different dataset).
+   * - `"basemap"`: shows only the overview basemap without project layers.
+   */
+  datasetMode: OverviewMapDatasetMode;
+  /** Layer ids displayed when {@link datasetMode} is `"custom"`. */
+  layerIds: string[];
+  /** Optional basemap style URL override; absent follows the active project basemap. */
+  basemapStyleUrl?: string;
+}
+
+export const DEFAULT_OVERVIEW_MAP_CONFIG: OverviewMapConfig = Object.freeze({
+  visible: false,
+  collapsed: false,
+  position: "bottom-left",
+  width: 250,
+  height: 180,
+  zoomOffset: -4,
+  datasetMode: "same",
+  layerIds: Object.freeze([] as string[]) as string[],
+});
 
 /** The default single-map grid (one pane, sync enabled so it turns on cleanly). */
 export const DEFAULT_MAP_GRID_LAYOUT: MapGridLayout = {

@@ -147,10 +147,18 @@ export function restoreLayerReferencesFromSnapshot(
   );
   let panesChanged = false;
   const secondaryMapViews = current.secondaryMapViews.map((pane) => {
-    const visible = snapshotPanes.get(pane.id)?.layerVisibility[layerId];
-    if (visible === undefined || layerId in pane.layerVisibility) return pane;
+    const snapPane = snapshotPanes.get(pane.id);
+    const visible = snapPane?.layerVisibility[layerId];
+    const style = snapPane?.layerStyles?.[layerId];
+    const restoreVis = visible !== undefined && !(layerId in pane.layerVisibility);
+    const restoreStyle = style !== undefined && !(pane.layerStyles && layerId in pane.layerStyles);
+    if (!restoreVis && !restoreStyle) return pane;
     panesChanged = true;
-    return { ...pane, layerVisibility: { ...pane.layerVisibility, [layerId]: visible } };
+    return {
+      ...pane,
+      ...(restoreVis ? { layerVisibility: { ...pane.layerVisibility, [layerId]: visible } } : {}),
+      ...(restoreStyle ? { layerStyles: { ...(pane.layerStyles ?? {}), [layerId]: style } } : {}),
+    };
   });
   if (panesChanged) patch.secondaryMapViews = secondaryMapViews;
 
