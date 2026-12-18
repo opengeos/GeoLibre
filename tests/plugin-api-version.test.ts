@@ -641,6 +641,101 @@ describe("external plugin loader and registry API compatibility", () => {
     assert.equal(afterUninstall.settings["api-compat-demo"], undefined);
   });
 
+  it("refuses a plugin that omits pluginApiVersion in plugin.json but declares an incompatible one on export", async () => {
+    served.set(
+      MANIFEST_URL,
+      JSON.stringify({
+        id: "api-compat-demo",
+        name: "API Compat Demo",
+        version: "1.0.0",
+        entry: "entry.js",
+      }),
+    );
+    served.set(
+      ENTRY_URL,
+      `export default {
+         id: "api-compat-demo",
+         name: "API Compat Demo",
+         version: "1.0.0",
+         pluginApiVersion: "^2.0.0",
+         activate() {},
+         deactivate() {},
+       };`,
+    );
+
+    const result = await externalPlugins.loadExternalPlugins(manager, [], [MANIFEST_URL], {
+      hostApiVersion: "1.0.0",
+    });
+
+    assert.deepEqual(result.loadedPluginIds, []);
+    assert.equal(result.issues.length, 1);
+    assert.ok(result.issues[0].apiIncompatibleError instanceof PluginApiIncompatibleError);
+    assert.ok(result.issues[0].message.includes("API Compat Demo"));
+    assert.ok(result.issues[0].message.includes("^2.0.0"));
+    assert.ok(result.issues[0].message.includes("1.0.0"));
+  });
+
+  it("keeps compatibility deferral while another refused URL references the same id and never clobbers a registered plugin", async () => {
+    const app = { getPluginApiVersion: () => "1.0.0" } as GeoLibreAppAPI;
+    const secondManifestUrl = "http://localhost:7788/api-compat-mirror/plugin.json";
+    const secondEntryUrl = "http://localhost:7788/api-compat-mirror/entry.js";
+    const manifestJson = JSON.stringify({
+      id: "api-compat-demo",
+      name: "API Compat Demo",
+      version: "2.0.0",
+      entry: "entry.js",
+      pluginApiVersion: "^2.0.0",
+    });
+    const entryJs = `export default {
+      id: "api-compat-demo",
+      name: "API Compat Demo",
+      version: "2.0.0",
+      activate() {},
+      deactivate() {},
+    };`;
+    served.set(MANIFEST_URL, manifestJson);
+    served.set(ENTRY_URL, entryJs);
+    served.set(secondManifestUrl, manifestJson);
+    served.set(secondEntryUrl, entryJs);
+
+    await externalPlugins.loadExternalPlugins(manager, [], [MANIFEST_URL, secondManifestUrl], {
+      hostApiVersion: "1.0.0",
+    });
+    manager.restoreProjectState(
+      {
+        manifestUrls: [MANIFEST_URL, secondManifestUrl],
+        activePluginIds: ["api-compat-demo"],
+        mapControlPositions: {},
+        settings: { "api-compat-demo": { k: 1 } },
+      },
+      app,
+    );
+    // Removing only the first URL must keep deferral active for the second URL.
+    externalPlugins.unloadRemovedUrlPlugins(manager, [secondManifestUrl], app);
+    assert.deepEqual(manager.getProjectState().activePluginIds, ["api-compat-demo"]);
+    assert.deepEqual(manager.getProjectState().settings["api-compat-demo"], { k: 1 });
+
+    // Removing the last URL clears the deferral cleanly.
+    externalPlugins.unloadRemovedUrlPlugins(manager, [], app);
+    assert.deepEqual(manager.getProjectState().activePluginIds, []);
+
+    // A registered plugin with the same id must not be clobbered by mark/clearApiIncompatible.
+    manager.register(makePlugin({ id: "api-compat-demo", name: "Existing", engines: ["cesium"] }));
+    manager.restoreProjectState(
+      {
+        manifestUrls: [],
+        activePluginIds: ["api-compat-demo"],
+        mapControlPositions: {},
+        settings: {},
+      },
+      { getMapRenderer: () => "maplibre", getPluginApiVersion: () => "1.0.0" } as GeoLibreAppAPI,
+    );
+    manager.markApiIncompatible("api-compat-demo", new Error("stale"));
+    assert.equal(manager.getLastActivationError("api-compat-demo"), undefined);
+    manager.clearApiIncompatible("api-compat-demo");
+    assert.deepEqual(manager.getProjectState().activePluginIds, ["api-compat-demo"]);
+  });
+
   it("preserves a working installed URL plugin when an update declares an incompatible pluginApiVersion", async () => {
     const app = { getPluginApiVersion: () => "1.0.0" } as GeoLibreAppAPI;
     served.set(
@@ -835,12 +930,26 @@ describe("external plugin loader and registry API compatibility", () => {
             manifestUrl: "https://example.com/array/plugin.json",
             pluginApiVersion: ["^2.0.0"],
           },
+          {
+            id: "empty-api",
+            name: "Empty API",
+            version: "1.0.0",
+            manifestUrl: "https://example.com/empty/plugin.json",
+            pluginApiVersion: "",
+          },
+          {
+            id: "whitespace-api",
+            name: "Whitespace API",
+            version: "1.0.0",
+            manifestUrl: "https://example.com/whitespace/plugin.json",
+            pluginApiVersion: "   ",
+          },
         ],
       }),
     );
 
     const registry = await fetchPluginRegistryShared(registryUrl);
-    assert.equal(registry.entries.length, 5);
+    assert.equal(registry.entries.length, 7);
     assert.equal(registry.entries[0].minGeoLibreVersion, "3.0.0");
     assert.equal(registry.entries[0].pluginApiVersion, "^1.0.0");
     assert.equal(registry.entries[1].minGeoLibreVersion, "1.0.0");
@@ -851,8 +960,8 @@ describe("external plugin loader and registry API compatibility", () => {
     if (!overlongCompat.compatible) {
       assert.equal(overlongCompat.reason, "invalid-declaration");
     }
-    // Non-string declarations fail closed as invalid-declaration rather than absent.
-    for (const entry of [registry.entries[3], registry.entries[4]]) {
+    // Non-string, empty, and whitespace-only declarations fail closed as invalid-declaration.
+    for (const entry of registry.entries.slice(3)) {
       const compat = checkPluginApiCompatibility(entry, "1.0.0");
       assert.equal(compat.compatible, false, entry.id);
       if (!compat.compatible) {

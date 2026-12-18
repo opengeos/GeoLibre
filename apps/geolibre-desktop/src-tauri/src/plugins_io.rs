@@ -66,6 +66,13 @@ impl LoadedPluginBundles {
 
 pub(crate) const MAX_PLUGIN_ENTRY_BYTES: u64 = 50 * 1024 * 1024;
 
+fn deserialize_optional_non_null_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    String::deserialize(deserializer).map(Some)
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ExternalPluginManifest {
@@ -73,7 +80,11 @@ pub(crate) struct ExternalPluginManifest {
     name: String,
     version: String,
     entry: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_non_null_string",
+        skip_serializing_if = "Option::is_none"
+    )]
     plugin_api_version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     description: Option<String>,
@@ -2407,6 +2418,28 @@ mod tests {
         .err()
         .expect("out-of-scope path must be rejected");
         assert!(scope_err.contains("outside the authorized filesystem scope"));
+
+        // Explicit `"pluginApiVersion": null` must fail deserialization rather
+        // than silently becoming `None`.
+        let null_zip_path = root.join("null-api.zip");
+        let null_manifest = r#"{"id":"null-plugin","name":"Null Plugin","version":"1.0.0","entry":"dist/index.js","pluginApiVersion":null}"#;
+        let mut null_writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        null_writer.start_file("plugin.json", options).unwrap();
+        null_writer.write_all(null_manifest.as_bytes()).unwrap();
+        null_writer.start_file("dist/index.js", options).unwrap();
+        null_writer.write_all(b"export default {};").unwrap();
+        fs::write(&null_zip_path, null_writer.finish().unwrap().into_inner()).unwrap();
+        let null_err = super::read_external_plugin_archive_manifest_checked(
+            &null_zip_path.to_string_lossy(),
+            |_| true,
+        )
+        .err()
+        .expect("explicit null pluginApiVersion must be rejected");
+        assert!(
+            null_err.contains("Could not parse plugin.json"),
+            "{null_err}"
+        );
+
         let _ = fs::remove_dir_all(&root);
     }
 }

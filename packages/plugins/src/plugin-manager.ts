@@ -341,14 +341,17 @@ export class PluginManager {
    * Record a plugin id whose external bundle was refused for API
    * incompatibility before registration so project restore and save preserve
    * its saved activation, control position, and settings for compatible hosts.
+   * Ignored when a plugin with that id is already registered.
    */
   markApiIncompatible(id: string, error?: unknown): void {
+    if (this.plugins.has(id)) return;
     this.apiIncompatibleIds.add(id);
     if (error !== undefined) this.lastActivationErrors.set(id, error);
   }
 
   /** Clear a previously recorded pre-registration API-incompatibility mark. */
   clearApiIncompatible(id: string): void {
+    if (this.plugins.has(id)) return;
     this.apiIncompatibleIds.delete(id);
     this.deferredActive.delete(id);
     if (this.lastActivationErrors.get(id) instanceof PluginApiIncompatibleError) {
@@ -567,6 +570,14 @@ export class PluginManager {
     }
   }
 
+  /**
+   * Activate a registered plugin. Returns `false` when the plugin is unknown,
+   * unsupported on the active renderer, already activating, or declines
+   * activation. Throws {@link PluginApiIncompatibleError} synchronously before
+   * invoking `plugin.activate` when the plugin's declared `pluginApiVersion`
+   * does not match the host API (cooperating plugins calling
+   * `app.activatePlugin` receive `false` instead).
+   */
   activate(id: string, app: GeoLibreAppAPI): boolean | Promise<boolean> {
     const plugin = this.plugins.get(id);
     if (!plugin || !this.supportsEngine(id, app) || this.activating.has(id)) return false;

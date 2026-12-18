@@ -288,13 +288,13 @@ function trimmedString(value: unknown, maxLength?: number): string {
   return maxLength === undefined ? trimmed : trimmed.slice(0, maxLength);
 }
 
-// Preserve over-long or non-string declarations as a bounded invalid sentinel
-// rather than dropping them or silently truncating them into a valid prefix.
+// Preserve over-long, empty, or non-string declarations as a bounded invalid
+// sentinel rather than dropping them or silently truncating to a valid prefix.
 function normalizePluginApiVersion(value: unknown): string | undefined {
   if (value === undefined) return undefined;
   if (typeof value !== "string") return "invalid";
   const trimmed = value.trim();
-  if (!trimmed) return undefined;
+  if (!trimmed) return "invalid";
   if (trimmed.length > MAX_PLUGIN_API_VERSION_LENGTH) {
     return `${trimmed.slice(0, MAX_PLUGIN_API_VERSION_LENGTH)}…`;
   }

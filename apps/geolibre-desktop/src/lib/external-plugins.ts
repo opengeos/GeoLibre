@@ -168,8 +168,19 @@ const pinnedUrlLoadAttempts = new Set<string>();
 
 // External plugin sources whose bundles were refused for API incompatibility
 // before registration, keyed by source URL or archive name -> plugin id, so
-// uninstalling a URL clears its compatibility deferral on the plugin manager.
+// uninstalling a source clears its compatibility deferral on the plugin manager
+// once no other refused source still references that id.
 const apiIncompatiblePluginIdsBySource = new Map<string, string>();
+
+function releaseApiIncompatibleSource(manager: PluginManager, sourceKey: string): void {
+  const refusedPluginId = apiIncompatiblePluginIdsBySource.get(sourceKey);
+  if (refusedPluginId === undefined) return;
+  apiIncompatiblePluginIdsBySource.delete(sourceKey);
+  for (const remainingId of apiIncompatiblePluginIdsBySource.values()) {
+    if (remainingId === refusedPluginId) return;
+  }
+  manager.clearApiIncompatible(refusedPluginId);
+}
 
 // Bundles the pin held back this session, by manifest URL. The marketplace's
 // Update action registers one of these as a fresh plugin (there is no loaded
@@ -346,7 +357,10 @@ export async function loadExternalPlugins(
       }
       loadedPluginIds.push(plugin.id);
     } catch (error) {
-      if (error instanceof PluginApiIncompatibleError) {
+      if (
+        error instanceof PluginApiIncompatibleError &&
+        !registeredPluginIds.has(bundle.manifest.id)
+      ) {
         manager.markApiIncompatible(bundle.manifest.id, error);
         apiIncompatiblePluginIdsBySource.set(
           bundle.sourceUrl ?? bundle.archiveName,
@@ -664,8 +678,10 @@ async function importExternalPlugin(
   manager?: PluginManager,
   hostApiVersion: string = resolveHostPluginApiVersion(),
 ): Promise<GeoLibrePlugin> {
-  // Refuse API-incompatible manifests before evaluating plugin code or
-  // spawning a sandboxed worker/iframe.
+  // Refuse manifests whose `plugin.json` declares an incompatible or invalid
+  // `pluginApiVersion` before evaluating plugin code or spawning a sandbox.
+  // Declarations present only on the exported plugin object are checked below
+  // after module evaluation and before registration or activation.
   assertPluginApiCompatible(bundle.manifest, hostApiVersion);
   // Plugin code running in the host context can call any Tauri command; saved
   // credentials must be unreadable first (#2858). Sandboxed worker/iframe
@@ -902,6 +918,7 @@ export async function uninstallWebPlugin(
   app: GeoLibreAppAPI,
 ): Promise<void> {
   await deletePluginArchive(pluginId);
+  releaseApiIncompatibleSource(manager, webPluginSource(pluginId));
   const source = externallyLoadedPluginSources.get(pluginId);
   if (source === webPluginSource(pluginId)) {
     manager.unregister(pluginId, app);
@@ -1092,13 +1109,12 @@ export function unloadRemovedUrlPlugins(
   for (const url of pinnedUrlLoadAttempts) {
     if (!pinKeep.has(url)) removedUrls.add(url);
   }
+  for (const source of apiIncompatiblePluginIdsBySource.keys()) {
+    if (isManagedUrlSource(source) && !pinKeep.has(source)) removedUrls.add(source);
+  }
   for (const url of removedUrls) {
     if (pinKeep.has(url)) continue;
-    const refusedPluginId = apiIncompatiblePluginIdsBySource.get(url);
-    if (refusedPluginId !== undefined) {
-      manager.clearApiIncompatible(refusedPluginId);
-      apiIncompatiblePluginIdsBySource.delete(url);
-    }
+    releaseApiIncompatibleSource(manager, url);
     pinnedUrlLoadAttempts.delete(url);
     heldBackBundles.delete(url);
     removePluginBundlePin(url);
@@ -1206,6 +1222,25 @@ export function unloadFilesystemPlugin(
   onlyMatchingSources?: readonly string[],
   onlyWithinDirectory?: string,
 ): boolean {
+  for (const [refusedSource, refusedId] of Array.from(apiIncompatiblePluginIdsBySource)) {
+    if (refusedId !== pluginId || isManagedUrlSource(refusedSource)) continue;
+    if (
+      onlyMatchingSources &&
+      !onlyMatchingSources.some(
+        (candidate) =>
+          normalizePluginSourcePath(candidate) === normalizePluginSourcePath(refusedSource),
+      )
+    ) {
+      continue;
+    }
+    if (
+      onlyWithinDirectory !== undefined &&
+      !isPluginSourceWithinDirectory(refusedSource, onlyWithinDirectory)
+    ) {
+      continue;
+    }
+    releaseApiIncompatibleSource(manager, refusedSource);
+  }
   const source = externallyLoadedPluginSources.get(pluginId);
   if (source === undefined || isManagedUrlSource(source)) return false;
   if (onlyMatchingSources) {
