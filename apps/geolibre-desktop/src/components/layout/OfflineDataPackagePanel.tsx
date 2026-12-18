@@ -35,6 +35,7 @@ import {
   computeLayersExtent,
   estimateOfflinePackagePlan,
   formatAreaKm2,
+  hasAntimeridianImageExtent,
   MAX_OFFLINE_PACKAGE_TILES,
   type OfflinePackagePlan,
 } from "../../lib/offline-data-package-planner";
@@ -69,6 +70,10 @@ export interface OfflineDataPackagePanelProps {
 }
 
 const PANEL_LIMITS = { defaultWidth: 380, margin: 12, minWidth: 300, minHeight: 300 };
+
+function isAntimeridianCrossingExtent(extent: readonly [number, number, number, number]): boolean {
+  return extent[0] < -180 || extent[2] > 180 || extent[0] >= extent[2];
+}
 
 function isZoomRangeInvalid(minStr: string, maxStr: string): boolean {
   if (minStr.trim() === "" || maxStr.trim() === "") return true;
@@ -118,6 +123,7 @@ export function OfflineDataPackagePanel({
   const [progress, setProgress] = useState<OfflinePackageProgress | null>(null);
   const [result, setResult] = useState<CreateOfflineDataPackageResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [errorFailures, setErrorFailures] = useState<OfflinePackageLayerFailure[]>([]);
 
   const [savedPackages, setSavedPackages] = useState<OfflineDataPackageSummary[]>([]);
   const [savedLoaded, setSavedLoaded] = useState(false);
@@ -197,6 +203,7 @@ export function OfflineDataPackagePanel({
     setProgress(null);
     setResult(null);
     setError(null);
+    setErrorFailures([]);
     setPos(null);
     setSize(null);
     if (!open) {
@@ -223,11 +230,15 @@ export function OfflineDataPackagePanel({
 
     const viewBounds = engine?.getViewBounds();
     const layersExtent = computeLayersExtent(initialClassified.supported.map((e) => e.layer));
-    if (viewBounds && viewBounds[2] - viewBounds[0] <= 170) {
+    if (
+      viewBounds &&
+      !isAntimeridianCrossingExtent(viewBounds) &&
+      viewBounds[2] - viewBounds[0] <= 170
+    ) {
       applyCoords(coordsFromBbox(viewBounds));
     } else if (layersExtent) {
       applyCoords(coordsFromBbox(layersExtent));
-    } else if (viewBounds) {
+    } else if (viewBounds && !isAntimeridianCrossingExtent(viewBounds)) {
       applyCoords(coordsFromBbox(viewBounds));
     } else {
       applyCoords(EMPTY_COORDS);
@@ -266,6 +277,10 @@ export function OfflineDataPackagePanel({
   );
   const selectedLayersExtent = useMemo(
     () => (open ? computeLayersExtent(selectedSupportedLayers.map((e) => e.layer)) : null),
+    [open, selectedSupportedLayers],
+  );
+  const selectedLayersCrossAntimeridian = useMemo(
+    () => (open ? hasAntimeridianImageExtent(selectedSupportedLayers.map((e) => e.layer)) : false),
     [open, selectedSupportedLayers],
   );
 
@@ -321,6 +336,7 @@ export function OfflineDataPackagePanel({
       return;
     }
     let latestDrawn: CoordFields | null = null;
+    let rejectedAntimeridian = false;
     const commitDrawn = () => {
       if (latestDrawn) {
         setPlanCoords(latestDrawn);
@@ -329,13 +345,27 @@ export function OfflineDataPackagePanel({
     };
     const dispose = engine.drawExtent({
       onChange: (extent) => {
+        if (isAntimeridianCrossingExtent(extent)) {
+          rejectedAntimeridian = true;
+          latestDrawn = null;
+          setError(tRef.current("offlineDataPackage.errors.antimeridianUnsupported"));
+          setErrorFailures([]);
+          return;
+        }
+        rejectedAntimeridian = false;
         const next = coordsFromBbox(extent);
         latestDrawn = next;
         setCoords(next);
         setError(null);
+        setErrorFailures([]);
       },
       onDone: () => {
-        commitDrawn();
+        if (rejectedAntimeridian) {
+          setError(tRef.current("offlineDataPackage.errors.antimeridianUnsupported"));
+          setErrorFailures([]);
+        } else {
+          commitDrawn();
+        }
         setDrawing(false);
       },
       onCancel: () => {
@@ -365,21 +395,35 @@ export function OfflineDataPackagePanel({
     });
     setResult(null);
     setError(null);
+    setErrorFailures([]);
   }, []);
 
   const handleUseView = useCallback(() => {
     const bounds = mapControllerRef.current?.getViewBounds();
     if (bounds) {
+      if (isAntimeridianCrossingExtent(bounds)) {
+        setError(t("offlineDataPackage.errors.antimeridianUnsupported"));
+        setErrorFailures([]);
+        return;
+      }
       applyCoords(coordsFromBbox(bounds));
       setError(null);
+      setErrorFailures([]);
     }
-  }, [applyCoords, mapControllerRef]);
+  }, [applyCoords, mapControllerRef, t]);
 
   const handleUseLayersExtent = useCallback(() => {
-    if (!selectedLayersExtent) return;
-    applyCoords(coordsFromBbox(selectedLayersExtent));
-    setError(null);
-  }, [applyCoords, selectedLayersExtent]);
+    if (selectedLayersExtent) {
+      applyCoords(coordsFromBbox(selectedLayersExtent));
+      setError(null);
+      setErrorFailures([]);
+      return;
+    }
+    if (selectedLayersCrossAntimeridian) {
+      setError(t("offlineDataPackage.errors.antimeridianUnsupported"));
+      setErrorFailures([]);
+    }
+  }, [applyCoords, selectedLayersCrossAntimeridian, selectedLayersExtent, t]);
 
   const translatePackageErrorCode = useCallback(
     (code: OfflinePackageErrorCode, params?: Record<string, string | number>): string =>
@@ -403,6 +447,7 @@ export function OfflineDataPackagePanel({
     const runId = ++createRunIdRef.current;
     setRunning(true);
     setError(null);
+    setErrorFailures([]);
     setResult(null);
     setDrawing(false);
 
@@ -455,15 +500,21 @@ export function OfflineDataPackagePanel({
       });
       if (createRunIdRef.current !== runId) return;
       setResult(created);
-      await refreshSavedPackages();
+      if (abortRef.current === controller) abortRef.current = null;
+      setRunning(false);
+      setProgress(null);
+      void refreshSavedPackages();
     } catch (err) {
       if (createRunIdRef.current !== runId) return;
       if (controller.signal.aborted || (err instanceof Error && err.name === "AbortError")) {
         setError(t("offlineDataPackage.cancelled"));
+        setErrorFailures([]);
       } else if (err instanceof OfflinePackageError) {
         setError(translatePackageErrorCode(err.code, err.params));
+        setErrorFailures(err.failedLayers ? [...err.failedLayers] : []);
       } else {
         setError(err instanceof Error ? err.message : String(err));
+        setErrorFailures([]);
       }
     } finally {
       if (abortRef.current === controller) abortRef.current = null;
@@ -498,22 +549,54 @@ export function OfflineDataPackagePanel({
       const startGeneration = useAppStore.getState().projectGeneration;
       setOpeningId(entry.id);
       setError(null);
+      setErrorFailures([]);
       try {
         const stored = await getOfflineDataPackage(entry.id);
         if (openRunIdRef.current !== openRunId) return;
         if (!stored) {
           throw new Error(t("offlineDataPackage.errors.packageNotFound"));
         }
-        if (!(await confirmUnsavedProjectBeforeOpen())) return;
-        if (openRunIdRef.current !== openRunId) return;
-        if (useAppStore.getState().projectGeneration !== startGeneration) return;
-        // Re-verify the package still exists after async confirmation prompts
-        // so cross-tab deletion during the prompt cannot open missing tile data.
-        const verified = await getOfflineDataPackage(entry.id);
-        if (openRunIdRef.current !== openRunId) return;
-        if (useAppStore.getState().projectGeneration !== startGeneration) return;
-        if (!verified) {
-          throw new Error(t("offlineDataPackage.errors.packageNotFound"));
+        let verified = stored;
+        while (true) {
+          if (!(await confirmUnsavedProjectBeforeOpen())) return;
+          if (openRunIdRef.current !== openRunId) return;
+          if (useAppStore.getState().projectGeneration !== startGeneration) return;
+          // Detect any project edit made while the final IndexedDB verification
+          // read is in flight (including edits like renaming that mark the
+          // project dirty without advancing projectGeneration).
+          let editedDuringRead = false;
+          const unsubscribe = useAppStore.subscribe((next, prev) => {
+            if (
+              next.isDirty &&
+              (next.isDirty !== prev.isDirty ||
+                next.projectName !== prev.projectName ||
+                next.layers !== prev.layers ||
+                next.layerGroups !== prev.layerGroups ||
+                next.metadata !== prev.metadata ||
+                next.basemapStyleUrl !== prev.basemapStyleUrl ||
+                next.printLayout !== prev.printLayout ||
+                next.projectPlugins !== prev.projectPlugins ||
+                next.bookmarks !== prev.bookmarks ||
+                next.storymap !== prev.storymap ||
+                next.overviewMap !== prev.overviewMap)
+            ) {
+              editedDuringRead = true;
+            }
+          });
+          try {
+            // Re-verify the package still exists after async confirmation prompts
+            // so cross-tab deletion during the prompt cannot open missing tile data.
+            const nextVerified = await getOfflineDataPackage(entry.id);
+            if (openRunIdRef.current !== openRunId) return;
+            if (useAppStore.getState().projectGeneration !== startGeneration) return;
+            if (!nextVerified) {
+              throw new Error(t("offlineDataPackage.errors.packageNotFound"));
+            }
+            verified = nextVerified;
+          } finally {
+            unsubscribe();
+          }
+          if (!editedDuringRead) break;
         }
         // Check attribute table drafts immediately before replacing the project,
         // after all async reads have completed so edits during the read are guarded.
@@ -699,9 +782,36 @@ export function OfflineDataPackagePanel({
           {error ? (
             <div
               role="alert"
-              className="rounded-md border border-destructive/40 bg-destructive/10 p-2 text-destructive"
+              className="space-y-1.5 rounded-md border border-destructive/40 bg-destructive/10 p-2 text-destructive"
             >
-              {error}
+              <div>{error}</div>
+              {!result && errorFailures.length > 0 ? (
+                <div
+                  data-testid="offline-package-error-failures"
+                  className="rounded border border-destructive/30 bg-background/60 p-1.5 text-[11px] text-destructive"
+                >
+                  <div className="font-medium">
+                    {t("offlineDataPackage.failuresHeading", { count: errorFailures.length })}
+                  </div>
+                  <ul className="mt-1 space-y-0.5 ps-4">
+                    {errorFailures.map((failure) => (
+                      <li key={failure.layerId} className="list-disc">
+                        {failure.failedTileCount && failure.totalTileCount
+                          ? t("offlineDataPackage.failureTilesPartial", {
+                              layer: failure.layerName,
+                              failed: failure.failedTileCount,
+                              total: failure.totalTileCount,
+                              message: formatFailureMessage(failure),
+                            })
+                          : t("offlineDataPackage.failureLayerError", {
+                              layer: failure.layerName,
+                              message: formatFailureMessage(failure),
+                            })}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
             </div>
           ) : null}
 
@@ -879,7 +989,9 @@ export function OfflineDataPackagePanel({
                       size="sm"
                       variant="outline"
                       className="h-6 px-2 text-[11px]"
-                      disabled={running || !selectedLayersExtent}
+                      disabled={
+                        running || (!selectedLayersExtent && !selectedLayersCrossAntimeridian)
+                      }
                       onClick={handleUseLayersExtent}
                     >
                       <Layers className="me-1 h-3 w-3" />
@@ -1025,12 +1137,12 @@ export function OfflineDataPackagePanel({
                       ? t("offlineDataPackage.summaryBreakdown", {
                           vector: formatBytes(plan.totalVectorBytes),
                           tiles: formatBytes(plan.totalTileBytes),
-                          tileCount: plan.totalTileCount,
+                          count: plan.totalTileCount,
                         })
                       : plan.totalTileCount > 0
                         ? t("offlineDataPackage.summaryTilesOnly", {
                             tiles: formatBytes(plan.totalTileBytes),
-                            tileCount: plan.totalTileCount,
+                            count: plan.totalTileCount,
                           })
                         : t("offlineDataPackage.summaryVectorOnly", {
                             vector: formatBytes(plan.totalVectorBytes),

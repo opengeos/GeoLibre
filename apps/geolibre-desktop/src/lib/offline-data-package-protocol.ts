@@ -54,7 +54,12 @@ export async function offlineDataPackageProtocolHandler(
     x: parsed.x,
     y: parsed.y,
   };
-  const tile = await getTile(parsed.packageId, parsed.layerId, parsed.z, parsed.x, parsed.y);
+  let tile: Awaited<ReturnType<typeof getTile>> = null;
+  try {
+    tile = await getTile(parsed.packageId, parsed.layerId, parsed.z, parsed.x, parsed.y);
+  } catch {
+    if (abortController?.signal.aborted) return empty;
+  }
   if (abortController?.signal.aborted) return empty;
   if (!tile) {
     onMissingTile(parsed.packageId, tileRef);

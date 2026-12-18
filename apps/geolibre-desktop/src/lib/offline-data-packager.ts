@@ -25,8 +25,8 @@ import type { Feature, FeatureCollection, Geometry } from "geojson";
 import { v4 as uuidv4 } from "uuid";
 import { looksLikeGmlFeatureCollection } from "./gml";
 import { parseGmlWithReprojection } from "./gml-projection";
-import { proxyWfsRequestUrl } from "./layer-refresh";
-import { fetchUrlBytes } from "./native-http";
+import { decodeBody, proxyWfsRequestUrl } from "./layer-refresh";
+import { fetchUrlResponse } from "./native-http";
 import { isTauri } from "./is-tauri";
 import { nextItemsPageUrl } from "./ogc-api-features";
 import {
@@ -114,6 +114,7 @@ export type OfflinePackageErrorCode =
   | "invalidWmsTile"
   | "invalidImageOverlay"
   | "invalidTileTemplate"
+  | "invalidZoomRange"
   | "layerPackageFailed"
   | "noLayersPackaged";
 
@@ -125,16 +126,21 @@ export type OfflinePackageErrorCode =
 export class OfflinePackageError extends Error {
   readonly code: OfflinePackageErrorCode;
   readonly params?: Record<string, string | number>;
+  readonly failedLayers?: readonly OfflinePackageLayerFailure[];
 
   constructor(
     code: OfflinePackageErrorCode,
     fallbackMessage: string,
     params?: Record<string, string | number>,
+    failedLayers?: readonly OfflinePackageLayerFailure[],
   ) {
     super(fallbackMessage);
     this.name = "OfflinePackageError";
     this.code = code;
     this.params = params;
+    if (failedLayers && failedLayers.length > 0) {
+      this.failedLayers = [...failedLayers];
+    }
   }
 }
 
@@ -283,17 +289,52 @@ function stripExcludedFields(
   };
 }
 
+function isValidPosition(value: unknown): boolean {
+  return (
+    Array.isArray(value) &&
+    value.length >= 2 &&
+    typeof value[0] === "number" &&
+    Number.isFinite(value[0]) &&
+    typeof value[1] === "number" &&
+    Number.isFinite(value[1])
+  );
+}
+
+function isValidPositionList(value: unknown): boolean {
+  return Array.isArray(value) && value.every((pos) => isValidPosition(pos));
+}
+
+function isValidRingList(value: unknown): boolean {
+  return Array.isArray(value) && value.every((ring) => isValidPositionList(ring));
+}
+
+function isValidPolygonList(value: unknown): boolean {
+  return Array.isArray(value) && value.every((polygon) => isValidRingList(polygon));
+}
+
 function isValidGeometryObject(value: unknown): value is Geometry {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const geom = value as Record<string, unknown>;
   if (typeof geom.type !== "string" || !VALID_GEOMETRY_TYPES.has(geom.type)) return false;
-  if (geom.type === "GeometryCollection") {
-    return (
-      Array.isArray(geom.geometries) &&
-      geom.geometries.every((child) => isValidGeometryObject(child))
-    );
+  switch (geom.type) {
+    case "GeometryCollection":
+      return (
+        Array.isArray(geom.geometries) &&
+        geom.geometries.every((child) => isValidGeometryObject(child))
+      );
+    case "Point":
+      return isValidPosition(geom.coordinates);
+    case "MultiPoint":
+    case "LineString":
+      return isValidPositionList(geom.coordinates);
+    case "MultiLineString":
+    case "Polygon":
+      return isValidRingList(geom.coordinates);
+    case "MultiPolygon":
+      return isValidPolygonList(geom.coordinates);
+    default:
+      return false;
   }
-  return Array.isArray(geom.coordinates);
 }
 
 /**
@@ -514,7 +555,7 @@ function buildArcGisBboxQueryUrl(
   parsed.searchParams.set("inSR", "4326");
   parsed.searchParams.set("spatialRel", "esriSpatialRelIntersects");
   parsed.searchParams.set("resultRecordCount", String(pageSize));
-  if (offset > 0) parsed.searchParams.set("resultOffset", String(offset));
+  parsed.searchParams.set("resultOffset", String(offset));
   return parsed.toString();
 }
 
@@ -525,7 +566,7 @@ async function fetchArcGisFeaturesForBbox(
   signal: AbortSignal | undefined,
   timeoutMs: number,
   budget?: ByteBudget,
-): Promise<{ collection: FeatureCollection; truncated: boolean }> {
+): Promise<{ collection: FeatureCollection; truncated: boolean; reservedBytes: number }> {
   const queryUrl = String(layer.source.arcgisQueryUrl);
   const pageSize =
     typeof layer.source.pageSize === "number" && layer.source.pageSize > 0
@@ -539,50 +580,74 @@ async function fetchArcGisFeaturesForBbox(
   const features: Feature[] = [];
   let offset = 0;
   let truncated = false;
-  for (let page = 0; page < MAX_FEATURE_SERVICE_PAGES; page += 1) {
-    checkAborted(signal);
-    const url = buildArcGisBboxQueryUrl(queryUrl, bbox, offset, pageSize);
-    const payload = (await fetchJson(url, fetchImpl, signal, timeoutMs, budget)) as Record<
-      string,
-      unknown
-    >;
-    if (payload && typeof payload === "object" && "error" in payload && payload.error) {
-      const errObj = payload.error as { message?: string };
-      if (errObj.message) throw new Error(errObj.message);
-      throw new OfflinePackageError("arcgisQueryFailed", "ArcGIS feature query returned an error.");
-    }
-    const collection = parseGeoJsonPayload(payload);
-    features.push(...collection.features);
-    const exceeded =
-      payload.exceededTransferLimit === true ||
-      (typeof payload.properties === "object" &&
-        payload.properties !== null &&
-        (payload.properties as Record<string, unknown>).exceededTransferLimit === true);
+  let reservedBytes = 0;
+  try {
+    for (let page = 0; page < MAX_FEATURE_SERVICE_PAGES; page += 1) {
+      checkAborted(signal);
+      const url = buildArcGisBboxQueryUrl(queryUrl, bbox, offset, pageSize);
+      const payload = (await fetchJson(url, fetchImpl, signal, timeoutMs, budget)) as Record<
+        string,
+        unknown
+      >;
+      if (payload && typeof payload === "object" && "error" in payload && payload.error) {
+        const errObj = payload.error as { message?: string };
+        if (errObj.message) throw new Error(errObj.message);
+        throw new OfflinePackageError(
+          "arcgisQueryFailed",
+          "ArcGIS feature query returned an error.",
+        );
+      }
+      const collection = parseGeoJsonPayload(payload);
+      const filteredPage = stripExcludedFields(
+        filterFeatureCollectionToBbox(collection, bbox),
+        layer.fieldVisibility,
+      );
+      const remainingSlots = Math.max(0, maxFeatures - features.length);
+      const pageOverflowed = filteredPage.features.length > remainingSlots;
+      const toRetain = pageOverflowed
+        ? filteredPage.features.slice(0, remainingSlots)
+        : filteredPage.features;
+      if (toRetain.length > 0) {
+        const pageBytes = utf8ByteLength(JSON.stringify(toRetain));
+        budget?.reserve(pageBytes);
+        reservedBytes += pageBytes;
+        features.push(...toRetain);
+      }
+      const exceeded =
+        payload.exceededTransferLimit === true ||
+        (typeof payload.properties === "object" &&
+          payload.properties !== null &&
+          (payload.properties as Record<string, unknown>).exceededTransferLimit === true);
 
-    if (features.length > maxFeatures) {
-      truncated = true;
-      break;
+      if (pageOverflowed) {
+        truncated = true;
+        break;
+      }
+      if (!exceeded) {
+        // Service confirmed final page was reached.
+        break;
+      }
+      if (
+        collection.features.length === 0 ||
+        features.length >= maxFeatures ||
+        page === MAX_FEATURE_SERVICE_PAGES - 1
+      ) {
+        truncated = true;
+        break;
+      }
+      offset += collection.features.length;
     }
-    if (!exceeded) {
-      // Service confirmed final page was reached.
-      break;
-    }
-    if (
-      collection.features.length === 0 ||
-      features.length >= maxFeatures ||
-      page === MAX_FEATURE_SERVICE_PAGES - 1
-    ) {
-      truncated = true;
-      break;
-    }
-    offset += collection.features.length;
+  } catch (err) {
+    budget?.release(reservedBytes);
+    throw err;
   }
   return {
     collection: {
       type: "FeatureCollection",
-      features: features.slice(0, maxFeatures),
+      features,
     },
     truncated,
+    reservedBytes,
   };
 }
 
@@ -625,7 +690,7 @@ async function fetchOgcFeaturesForBbox(
   signal: AbortSignal | undefined,
   timeoutMs: number,
   budget?: ByteBudget,
-): Promise<{ collection: FeatureCollection; truncated: boolean }> {
+): Promise<{ collection: FeatureCollection; truncated: boolean; reservedBytes: number }> {
   const maxFeatures =
     typeof layer.source.maxFeatures === "number" && layer.source.maxFeatures > 0
       ? layer.source.maxFeatures
@@ -633,41 +698,100 @@ async function fetchOgcFeaturesForBbox(
   const features: Feature[] = [];
   let nextUrl: string | null = buildOgcFeaturesBboxUrl(layer, bbox);
   let truncated = false;
-  for (let page = 0; page < MAX_FEATURE_SERVICE_PAGES && nextUrl; page += 1) {
-    checkAborted(signal);
-    const currentUrl = nextUrl;
-    const payload = (await fetchJson(currentUrl, fetchImpl, signal, timeoutMs, budget)) as Record<
-      string,
-      unknown
-    >;
-    const collection = parseGeoJsonPayload(payload);
-    features.push(...collection.features);
-    const resolvedNext = nextItemsPageUrl(payload, currentUrl);
-    if (features.length > maxFeatures) {
-      truncated = true;
-      break;
-    }
-    if (!resolvedNext) {
-      // Distinguish a genuinely final page from a JSON rel="next" continuation
-      // rejected by origin or URL validation rules in nextItemsPageUrl.
-      if (hasRawOgcJsonNextLink(payload)) {
-        truncated = true;
+  let reservedBytes = 0;
+  let rawDownloadedCount = 0;
+  let reportedNumberMatched: number | undefined;
+  try {
+    for (let page = 0; page < MAX_FEATURE_SERVICE_PAGES && nextUrl; page += 1) {
+      checkAborted(signal);
+      const currentUrl = nextUrl;
+      const payload = (await fetchJson(currentUrl, fetchImpl, signal, timeoutMs, budget)) as Record<
+        string,
+        unknown
+      >;
+      if (
+        typeof payload.numberMatched === "number" &&
+        Number.isFinite(payload.numberMatched) &&
+        payload.numberMatched >= 0
+      ) {
+        reportedNumberMatched = payload.numberMatched;
       }
-      break;
+      const collection = parseGeoJsonPayload(payload);
+      rawDownloadedCount += collection.features.length;
+      const filteredPage = stripExcludedFields(
+        filterFeatureCollectionToBbox(collection, bbox),
+        layer.fieldVisibility,
+      );
+      const remainingSlots = Math.max(0, maxFeatures - features.length);
+      const pageOverflowed = filteredPage.features.length > remainingSlots;
+      const toRetain = pageOverflowed
+        ? filteredPage.features.slice(0, remainingSlots)
+        : filteredPage.features;
+      if (toRetain.length > 0) {
+        const pageBytes = utf8ByteLength(JSON.stringify(toRetain));
+        budget?.reserve(pageBytes);
+        reservedBytes += pageBytes;
+        features.push(...toRetain);
+      }
+      const resolvedNext = nextItemsPageUrl(payload, currentUrl);
+      if (pageOverflowed) {
+        truncated = true;
+        break;
+      }
+      if (!resolvedNext) {
+        // Distinguish a genuinely final page from a rejected rel="next" link or
+        // a server-capped response where numberMatched exceeds downloaded count.
+        if (
+          hasRawOgcJsonNextLink(payload) ||
+          (reportedNumberMatched !== undefined && reportedNumberMatched > rawDownloadedCount)
+        ) {
+          truncated = true;
+        }
+        break;
+      }
+      if (features.length >= maxFeatures || page === MAX_FEATURE_SERVICE_PAGES - 1) {
+        truncated = true;
+        break;
+      }
+      nextUrl = resolvedNext;
     }
-    if (features.length >= maxFeatures || page === MAX_FEATURE_SERVICE_PAGES - 1) {
-      truncated = true;
-      break;
-    }
-    nextUrl = resolvedNext;
+  } catch (err) {
+    budget?.release(reservedBytes);
+    throw err;
   }
   return {
     collection: {
       type: "FeatureCollection",
-      features: features.slice(0, maxFeatures),
+      features,
     },
     truncated,
+    reservedBytes,
   };
+}
+
+function raceWithAbortSignal<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    void promise.catch(() => {});
+    return Promise.reject(signal.reason ?? createAbortError());
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      void promise.catch(() => {});
+      reject(signal.reason ?? createAbortError());
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
 }
 
 async function fetchWfsFeatures(
@@ -689,16 +813,22 @@ async function fetchWfsFeatures(
       const remaining = budget?.remaining();
       const maxNativeBytes =
         remaining !== undefined && Number.isFinite(remaining) ? Math.floor(remaining) : undefined;
-      const bytes = await fetchUrlBytes(url, {
-        context: "WFS GetFeature",
-        timeoutSecs: Math.max(8, Math.ceil(timeoutMs / 1000)),
-        ...(maxNativeBytes !== undefined ? { maxBytes: maxNativeBytes } : {}),
-      });
-      budget?.reserve(bytes.byteLength);
+      const nativeResponse = await raceWithAbortSignal(
+        fetchUrlResponse(url, {
+          context: "WFS GetFeature",
+          timeoutSecs: Math.max(8, Math.ceil(timeoutMs / 1000)),
+          ...(maxNativeBytes !== undefined ? { maxBytes: maxNativeBytes } : {}),
+        }),
+        req.signal,
+      );
+      ok = nativeResponse.status >= 200 && nativeResponse.status < 300;
+      status = nativeResponse.status;
+      statusText = "error";
+      budget?.reserve(nativeResponse.body.byteLength);
       try {
-        text = utf8Decoder.decode(bytes);
+        text = decodeBody(nativeResponse.body, nativeResponse.contentType);
       } finally {
-        budget?.release(bytes.byteLength);
+        budget?.release(nativeResponse.body.byteLength);
       }
     } else {
       const requestUrl = usingCustomFetch ? url : proxyWfsRequestUrl(url);
@@ -706,9 +836,10 @@ async function fetchWfsFeatures(
       ok = response.ok;
       status = response.status;
       statusText = response.statusText || "error";
+      const contentType = response.headers.get("content-type");
       const { bytes, reserved } = await readResponseBytesBounded(response, budget);
       try {
-        text = utf8Decoder.decode(bytes);
+        text = decodeBody(bytes, contentType);
       } finally {
         budget?.release(reserved);
       }
@@ -755,6 +886,9 @@ function sanitizePackagedMetadata(
   delete next.headers;
   delete next.token;
   delete next.apiKey;
+  delete next.offlinePackageBbox;
+  delete next.offlinePackageNoOverlap;
+  delete next.offlinePackageTruncated;
   return {
     ...next,
     ...extra,
@@ -769,7 +903,7 @@ function buildPackagedVectorLayer(
   filtered: FeatureCollection,
   packageId: string,
   truncated: boolean,
-  coverageBbox: Bbox,
+  coverageBbox: Bbox | null,
 ): GeoLibreLayer {
   const attribution =
     typeof layer.source?.attribution === "string" && layer.source.attribution.trim().length > 0
@@ -794,7 +928,9 @@ function buildPackagedVectorLayer(
     geojson: filtered,
     metadata: sanitizePackagedMetadata(layer.metadata ?? {}, packageId, layer.type, {
       featureCount: filtered.features.length,
-      offlinePackageBbox: [...coverageBbox],
+      ...(coverageBbox
+        ? { offlinePackageBbox: [...coverageBbox] }
+        : { offlinePackageNoOverlap: true }),
       ...(truncated ? { offlinePackageTruncated: true } : {}),
     }),
   };
@@ -868,6 +1004,26 @@ async function imageBitmapToPngBuffer(bitmap: ImageBitmap): Promise<ArrayBuffer>
   }
 }
 
+function safeTileRequestHeadersFor(url: string): Record<string, string> | undefined {
+  // Never attach credential-bearing registered headers to remote plaintext HTTP
+  // requests (CWE-319); permit HTTPS, same-origin relative proxy URLs, and loopback.
+  if (url.startsWith("/")) return tileRequestHeadersFor(url);
+  try {
+    const parsed = new URL(url);
+    if (
+      parsed.protocol !== "https:" &&
+      parsed.hostname !== "localhost" &&
+      parsed.hostname !== "127.0.0.1" &&
+      parsed.hostname !== "[::1]"
+    ) {
+      return undefined;
+    }
+  } catch {
+    return undefined;
+  }
+  return tileRequestHeadersFor(url);
+}
+
 async function fetchSingleTileBytes(
   expandedUrl: string,
   options: {
@@ -918,7 +1074,7 @@ async function fetchSingleTileBytes(
   const validateWmsImage = isWms || expandedUrl.startsWith("geolibre-web-wms://");
 
   if (/^https?:\/\//i.test(effectiveUrl) || effectiveUrl.startsWith(WEB_WMS_PROXY_PREFIX)) {
-    const requestHeaders = tileRequestHeadersFor(effectiveUrl);
+    const requestHeaders = safeTileRequestHeadersFor(effectiveUrl);
     const cacheModes: readonly RequestCache[] = validateWmsImage
       ? ["no-cache", "reload"]
       : ["no-cache"];
@@ -1088,13 +1244,36 @@ function preserveReferencedGroups(
   return allGroups.filter((group) => keptIds.has(group.id));
 }
 
-function fitMapViewToBbox(bbox: Bbox, baseZoom: number): GeoLibreProject["mapView"] {
+function estimateBboxFrameZoom(bbox: Bbox, minZoomBound?: number, maxZoomBound?: number): number {
+  const [west, south, east, north] = bbox;
+  const lngSpan = Math.max(1e-6, east - west);
+  const latToMerc = (lat: number) => {
+    const clamped = Math.max(-85.05112878, Math.min(85.05112878, lat));
+    const rad = (clamped * Math.PI) / 180;
+    return Math.log(Math.tan(Math.PI / 4 + rad / 2)) / Math.PI;
+  };
+  const mercSpan = Math.max(1e-6, Math.abs(latToMerc(north) - latToMerc(south)));
+  const zoomLng = Math.log2(360 / lngSpan);
+  const zoomLat = Math.log2(2 / mercSpan);
+  let zoom = Math.min(zoomLng, zoomLat);
+  if (!Number.isFinite(zoom)) zoom = 2;
+  zoom = Math.max(0, Math.min(20, Math.floor(zoom * 10) / 10));
+  if (minZoomBound !== undefined && zoom < minZoomBound) zoom = minZoomBound;
+  if (maxZoomBound !== undefined && zoom > maxZoomBound) zoom = maxZoomBound;
+  return zoom;
+}
+
+function fitMapViewToBbox(
+  bbox: Bbox,
+  minZoomBound?: number,
+  maxZoomBound?: number,
+): GeoLibreProject["mapView"] {
   const [west, south, east, north] = bbox;
   const centerLng = (west + east) / 2;
   const centerLat = (south + north) / 2;
   return {
     center: [centerLng, centerLat],
-    zoom: baseZoom,
+    zoom: estimateBboxFrameZoom(bbox, minZoomBound, maxZoomBound),
     bearing: 0,
     pitch: 0,
   };
@@ -1146,6 +1325,23 @@ export async function createOfflineDataPackage(
     throw new OfflinePackageError(
       "noLayersSelected",
       "Select at least one supported layer to package.",
+    );
+  }
+
+  const hasTileTargets = targets.some(
+    (entry) => entry.kind === "raster-tiles" || entry.kind === "vector-tiles",
+  );
+  if (
+    hasTileTargets &&
+    (!Number.isInteger(minZoom) ||
+      !Number.isInteger(maxZoom) ||
+      minZoom < 0 ||
+      maxZoom > 24 ||
+      minZoom > maxZoom)
+  ) {
+    throw new OfflinePackageError(
+      "invalidZoomRange",
+      "Invalid tile zoom range. Enter integer zoom levels between 0 and 24 with Min <= Max.",
     );
   }
 
@@ -1209,7 +1405,7 @@ export async function createOfflineDataPackage(
           signal,
           timeoutMs,
           budget,
-          tileRequestHeadersFor(entry.tileJsonUrl),
+          safeTileRequestHeadersFor(entry.tileJsonUrl),
         )) as {
           tiles?: string[];
           minzoom?: unknown;
@@ -1355,8 +1551,10 @@ export async function createOfflineDataPackage(
     });
 
     if (kind === "inline-vector" || kind === "remote-geojson" || kind === "feature-service") {
+      let preReservedBytes = 0;
       try {
         let collection: FeatureCollection;
+        let alreadyFilteredAndStripped = false;
         // Preserve prior truncation markers when repackaging a layer that came
         // from an earlier truncated offline package.
         let layerTruncated = layer.metadata?.offlinePackageTruncated === true;
@@ -1392,6 +1590,8 @@ export async function createOfflineDataPackage(
             );
             collection = res.collection;
             layerTruncated = res.truncated;
+            preReservedBytes = res.reservedBytes;
+            alreadyFilteredAndStripped = true;
           } else if (
             entry.featureServiceKind === "ogc-features" &&
             (layer.metadata?.truncated === true || !loaded)
@@ -1406,6 +1606,8 @@ export async function createOfflineDataPackage(
             );
             collection = res.collection;
             layerTruncated = res.truncated;
+            preReservedBytes = res.reservedBytes;
+            alreadyFilteredAndStripped = true;
           } else if (entry.featureServiceKind === "wfs" && !loaded) {
             const url = String(layer.source.url);
             collection = await fetchWfsFeatures(
@@ -1428,9 +1630,9 @@ export async function createOfflineDataPackage(
 
         // If repackaging an already-packaged vector layer with a larger bbox
         // than its previously acquired footprint, explicitly mark truncation
-        // and preserve the real acquired footprint rather than claiming the
-        // expanded empty area was downloaded.
-        let effectiveLayerBbox: Bbox = [...bbox] as Bbox;
+        // and preserve the real acquired footprint (or null when disjoint)
+        // rather than claiming an unacquired area was downloaded.
+        let effectiveLayerBbox: Bbox | null = [...bbox] as Bbox;
         if (kind === "inline-vector" && isValidOrderedBbox(layer.metadata?.offlinePackageBbox)) {
           const sourceBbox = layer.metadata.offlinePackageBbox;
           const expandedBeyondSource =
@@ -1444,17 +1646,26 @@ export async function createOfflineDataPackage(
             const is_ = Math.max(bbox[1], sourceBbox[1]);
             const ie = Math.min(bbox[2], sourceBbox[2]);
             const in_ = Math.min(bbox[3], sourceBbox[3]);
-            effectiveLayerBbox =
-              iw < ie && is_ < in_ ? [iw, is_, ie, in_] : ([...sourceBbox] as Bbox);
+            effectiveLayerBbox = iw < ie && is_ < in_ ? [iw, is_, ie, in_] : null;
           }
         }
 
-        const filtered = stripExcludedFields(
-          filterFeatureCollectionToBbox(collection, bbox),
-          layer.fieldVisibility,
-        );
+        const filtered = alreadyFilteredAndStripped
+          ? collection
+          : stripExcludedFields(
+              filterFeatureCollectionToBbox(collection, bbox),
+              layer.fieldVisibility,
+            );
         const bytes = utf8ByteLength(JSON.stringify(filtered));
-        assertWithinByteBudget(bytes);
+        // Transfer any page-level budget reservation into the finished layer
+        // without double-charging.
+        const deltaBytes = bytes - preReservedBytes;
+        if (deltaBytes > 0) {
+          assertWithinByteBudget(deltaBytes);
+        } else if (deltaBytes < 0) {
+          budget.release(-deltaBytes);
+        }
+        preReservedBytes = 0;
         const packaged = buildPackagedVectorLayer(
           layer,
           filtered,
@@ -1482,6 +1693,9 @@ export async function createOfflineDataPackage(
           ...(layerTruncated ? { truncated: true } : {}),
         });
       } catch (error) {
+        if (preReservedBytes > 0) {
+          budget.release(preReservedBytes);
+        }
         if (signal?.aborted) throw createAbortError();
         if (error instanceof OfflinePackageError && error.code === "exceedsByteCap") {
           throw error;
@@ -1778,13 +1992,14 @@ export async function createOfflineDataPackage(
   if (packagedLayers.length === 0) {
     const firstFailure = failures[0];
     if (firstFailure?.code) {
-      throw new OfflinePackageError(firstFailure.code, firstFailure.message);
+      throw new OfflinePackageError(firstFailure.code, firstFailure.message, undefined, failures);
     }
     const firstReason = firstFailure?.message ?? "No layers could be packaged.";
     throw new OfflinePackageError(
       "noLayersPackaged",
       `Could not create offline package: ${firstReason}`,
       { reason: firstReason },
+      failures,
     );
   }
 
@@ -1841,10 +2056,7 @@ export async function createOfflineDataPackage(
     // when created from a Mapbox workspace.
     ...(hasPackagedProtocolTiles ? { primaryRenderer: "maplibre" as const } : {}),
     ...(sanitizedOverviewMap !== undefined ? { overviewMap: sanitizedOverviewMap } : {}),
-    mapView: fitMapViewToBbox(
-      bbox,
-      minPackagedTileZoom ?? Math.max(0, Math.round(project.mapView?.zoom ?? 10)),
-    ),
+    mapView: fitMapViewToBbox(bbox, minPackagedTileZoom, maxPackagedTileZoom),
     layers: packagedLayers,
     layerGroups: keptGroups,
     selectedLayerId:

@@ -34,6 +34,11 @@ function makeFakeEngine(initial: {
   const fittedBounds: Array<[number, number, number, number]> = [];
   let drawStartCount = 0;
   let drawDisposeCount = 0;
+  let activeDrawCallbacks: {
+    onChange?: (extent: [number, number, number, number]) => void;
+    onDone?: (extent?: [number, number, number, number]) => void;
+    onCancel?: () => void;
+  } | null = null;
 
   const engine = {
     capabilities: { screenOverlays: false },
@@ -44,10 +49,16 @@ function makeFakeEngine(initial: {
       fittedBounds.push(next);
     },
     showExtent: () => () => {},
-    drawExtent: () => {
+    drawExtent: (options: {
+      onChange?: (extent: [number, number, number, number]) => void;
+      onDone?: (extent?: [number, number, number, number]) => void;
+      onCancel?: () => void;
+    }) => {
       drawStartCount += 1;
+      activeDrawCallbacks = options;
       return () => {
         drawDisposeCount += 1;
+        if (activeDrawCallbacks === options) activeDrawCallbacks = null;
       };
     },
     onCameraIdle: (cb: () => void) => {
@@ -60,6 +71,10 @@ function makeFakeEngine(initial: {
     engine,
     fittedBounds,
     getDrawCounts: () => ({ starts: drawStartCount, disposes: drawDisposeCount }),
+    emitDrawExtent: (extent: [number, number, number, number]) => {
+      activeDrawCallbacks?.onChange?.(extent);
+      activeDrawCallbacks?.onDone?.(extent);
+    },
     moveTo(next: {
       bounds: [number, number, number, number];
       center: [number, number];
@@ -243,7 +258,7 @@ describe("OfflineDataPackagePanel and OfflineMapIndicator components", () => {
       zoom: 12,
     });
     const oversizedPill = await screen.findByTestId("offline-package-coverage-indicator");
-    assert.ok(oversizedPill.textContent?.includes("Data outside packaged area is unavailable"));
+    assert.ok(oversizedPill.textContent?.includes("Some offline data is unavailable in this view"));
 
     // Pan completely outside the packaged bbox.
     fake.moveTo({
@@ -275,7 +290,7 @@ describe("OfflineDataPackagePanel and OfflineMapIndicator components", () => {
     const sfTile = { layerId: "tiles", z: 12, x: 655, y: 1582 };
     recordOfflinePackageMissingTile("odpkg-demo", sfTile);
     const partialPill = await screen.findByTestId("offline-package-coverage-indicator");
-    assert.ok(partialPill.textContent?.includes("Data outside packaged area is unavailable"));
+    assert.ok(partialPill.textContent?.includes("Some offline data is unavailable in this view"));
     fake.moveTo({
       bounds: [-122.5, 37.7, -122.3, 37.9],
       center: [-122.4, 37.8],
@@ -624,5 +639,219 @@ describe("OfflineDataPackagePanel and OfflineMapIndicator components", () => {
     await waitFor(() =>
       assert.ok(screen.getByText("No offline data packages saved on this device yet.")),
     );
+  });
+
+  it("rechecks unsaved project edits and project generation during the final package read", async () => {
+    const baseStorage = createMemoryOfflineDataPackageStorage();
+    let getCallCount = 0;
+    let releaseRead: (() => void) | null = null;
+    let pauseOnGetCall = -1;
+    setOfflineDataPackageStorageBackend({
+      ...baseStorage,
+      getPackage: async (id) => {
+        getCallCount += 1;
+        if (getCallCount === pauseOnGetCall) {
+          await new Promise<void>((resolve) => {
+            releaseRead = resolve;
+          });
+        }
+        return baseStorage.getPackage(id);
+      },
+    });
+
+    useAppStore.getState().loadProject(
+      {
+        ...createEmptyProject("Clean Workspace"),
+        layers: [makeVectorLayer("sites", "Sites", [-122.4, 37.8])],
+      },
+      null,
+      { rememberRecent: false },
+    );
+
+    const fake = makeFakeEngine({
+      bounds: [-122.5, 37.7, -122.3, 37.9],
+      center: [-122.4, 37.8],
+      zoom: 12,
+    });
+    let closedCount = 0;
+    render(
+      createElement(OfflineDataPackagePanel, {
+        open: true,
+        onClose: () => {
+          closedCount += 1;
+        },
+        mapControllerRef: { current: fake.engine },
+        mapReadyGeneration: 1,
+      }),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Create offline package" }));
+    await screen.findByTestId("offline-package-result");
+
+    // 1. Rename project during the final verification read (isDirty flips without advancing projectGeneration).
+    let confirmCalls = 0;
+    const unregisterConfirm = registerUnsavedProjectConfirmHandler(async () => {
+      confirmCalls += 1;
+      // First pass: clean project, passes without prompting. Second pass after rename: user cancels.
+      return !useAppStore.getState().isDirty;
+    });
+    try {
+      getCallCount = 0;
+      pauseOnGetCall = 2;
+      fireEvent.click(screen.getByRole("button", { name: "Open offline now" }));
+      await waitFor(() => assert.ok(releaseRead !== null));
+      useAppStore.getState().setProjectName("Renamed Mid-Read");
+      const release = releaseRead!;
+      releaseRead = null;
+      release();
+      await waitFor(() => assert.equal(confirmCalls, 2));
+      assert.equal(useAppStore.getState().projectName, "Renamed Mid-Read");
+      assert.equal(useAppStore.getState().isDirty, true);
+      assert.equal(closedCount, 0);
+    } finally {
+      unregisterConfirm();
+    }
+
+    // 2. Replace current project while final read is paused and package remains present: generation guard aborts open.
+    const unregisterAllow = registerUnsavedProjectConfirmHandler(async () => true);
+    try {
+      getCallCount = 0;
+      pauseOnGetCall = 2;
+      fireEvent.click(screen.getByRole("button", { name: "Open offline now" }));
+      await waitFor(() => assert.ok(releaseRead !== null));
+      useAppStore.getState().loadProject(createEmptyProject("Newer Project"), null, {
+        rememberRecent: false,
+      });
+      const release = releaseRead!;
+      releaseRead = null;
+      release();
+      await waitFor(() =>
+        assert.equal(
+          (screen.getByRole("button", { name: "Open offline now" }) as HTMLButtonElement).disabled,
+          false,
+        ),
+      );
+      assert.equal(useAppStore.getState().projectName, "Newer Project");
+      assert.equal(closedCount, 0);
+    } finally {
+      unregisterAllow();
+    }
+  });
+
+  it("rejects antimeridian draws, finishes creation before Saved refresh, shows Saved loading, renders singular tile count, and lists no-package failures", async () => {
+    const baseStorage = createMemoryOfflineDataPackageStorage();
+    const releaseListRef: { current: (() => void) | null } = { current: null };
+    let holdListing = true;
+    setOfflineDataPackageStorageBackend({
+      ...baseStorage,
+      listSummaries: async () => {
+        if (holdListing) {
+          await new Promise<void>((resolve) => {
+            releaseListRef.current = resolve;
+          });
+        }
+        return baseStorage.listSummaries();
+      },
+    });
+
+    useAppStore.getState().loadProject(
+      {
+        ...createEmptyProject("Edge UI"),
+        layers: [
+          makeVectorLayer("sites", "Sites", [0, 0]),
+          {
+            id: "xyz-1",
+            name: "Imagery 1",
+            type: "xyz",
+            source: {
+              type: "raster",
+              tiles: ["https://tiles1.example.com/{z}/{x}/{y}.png"],
+              minzoom: 0,
+              maxzoom: 0,
+            },
+            visible: true,
+            opacity: 1,
+            style: { ...DEFAULT_LAYER_STYLE },
+            metadata: {},
+          },
+          {
+            id: "xyz-2",
+            name: "Imagery 2",
+            type: "xyz",
+            source: {
+              type: "raster",
+              tiles: ["https://tiles2.example.com/{z}/{x}/{y}.png"],
+              minzoom: 0,
+              maxzoom: 0,
+            },
+            visible: true,
+            opacity: 1,
+            style: { ...DEFAULT_LAYER_STYLE },
+            metadata: {},
+          },
+        ],
+      },
+      null,
+      { rememberRecent: false },
+    );
+
+    const fake = makeFakeEngine({
+      bounds: [-1, -1, 1, 1],
+      center: [0, 0],
+      zoom: 0,
+    });
+
+    render(
+      createElement(OfflineDataPackagePanel, {
+        open: true,
+        onClose: () => {},
+        mapControllerRef: { current: fake.engine },
+        mapReadyGeneration: 1,
+      }),
+    );
+
+    // 1. Saved tab renders loading state while initial listSummaries() is pending.
+    fireEvent.click(screen.getByRole("button", { name: /Saved/ }));
+    assert.ok(screen.getByTestId("offline-data-package-saved-loading"));
+    fireEvent.click(screen.getByRole("button", { name: "Create package" }));
+
+    // 2. Antimeridian draw is rejected with a translated explanation instead of clipping to 180.
+    fireEvent.click(screen.getByRole("button", { name: "Draw area" }));
+    fake.emitDrawExtent([179, 10, 181, 11]);
+    const antimeridianAlert = await screen.findByRole("alert");
+    assert.ok(antimeridianAlert.textContent?.includes("antimeridian"));
+    assert.equal(Number((screen.getByLabelText("East") as HTMLInputElement).value), 1);
+
+    // 3. Singular tile breakdown ("1 tile", not "1 tiles") when one 1-tile layer is selected.
+    fireEvent.click(screen.getByLabelText(/Imagery 2/));
+    await waitFor(() => assert.ok(screen.getByText(/\(1 tile\)/)));
+
+    // 4. Creation ends running state independently of pending listSummaries() refresh.
+    fireEvent.click(screen.getByLabelText(/Imagery 1/));
+    fireEvent.click(screen.getByRole("button", { name: "Create offline package" }));
+    await screen.findByTestId("offline-package-result");
+    assert.equal(screen.queryByRole("button", { name: "Cancel" }), null);
+    assert.equal(
+      (screen.getByRole("button", { name: "Open offline now" }) as HTMLButtonElement).disabled,
+      false,
+    );
+    holdListing = false;
+    releaseListRef.current?.();
+
+    // 5. When both tile layers fail and no package is saved, both failures are rendered without a success card.
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async () => new Response("Down", { status: 503 })) as typeof fetch;
+    try {
+      fireEvent.click(screen.getByLabelText(/Sites/));
+      fireEvent.click(screen.getByLabelText(/Imagery 1/));
+      fireEvent.click(screen.getByLabelText(/Imagery 2/));
+      fireEvent.click(screen.getByRole("button", { name: "Create offline package" }));
+      const failList = await screen.findByTestId("offline-package-error-failures");
+      assert.ok(failList.textContent?.includes("Imagery 1"));
+      assert.ok(failList.textContent?.includes("Imagery 2"));
+      assert.equal(screen.queryByTestId("offline-package-result"), null);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 });

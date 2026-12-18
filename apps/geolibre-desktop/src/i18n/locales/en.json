@@ -3341,7 +3341,7 @@
     "offlineUnavailableArea": "Offline: uncached map tiles unavailable",
     "offlineUnavailableAreaHint": "Previously cached tiles remain visible. Missing areas will reload automatically when you reconnect.",
     "offlinePackageOutsideCoverage": "Outside offline package coverage",
-    "offlinePackagePartialCoverage": "Data outside packaged area is unavailable",
+    "offlinePackagePartialCoverage": "Some offline data is unavailable in this view",
     "offlinePackageOutsideZoom": "Zoomed outside packaged tile levels",
     "offlinePackageOutsideHint": "Only data inside the packaged area of \"{{name}}\" is stored locally.",
     "offlinePackageZoomToArea": "Zoom to area",
@@ -15071,9 +15071,11 @@
     "summaryZoomRange": "Zoom {{min}} to {{max}}",
     "summaryEstimatedSize": "Estimated size: {{size}}",
     "summaryEstimatedSizeApprox": "Estimated size: ~{{size}}",
-    "summaryBreakdown": "Vector/data: {{vector}} | Tiles: {{tiles}} ({{tileCount}} tiles)",
+    "summaryBreakdown_one": "Vector/data: {{vector}} | Tiles: {{tiles}} ({{count}} tile)",
+    "summaryBreakdown_other": "Vector/data: {{vector}} | Tiles: {{tiles}} ({{count}} tiles)",
     "summaryVectorOnly": "Vector/data: {{vector}}",
-    "summaryTilesOnly": "Tiles: {{tiles}} ({{tileCount}} tiles)",
+    "summaryTilesOnly_one": "Tiles: {{tiles}} ({{count}} tile)",
+    "summaryTilesOnly_other": "Tiles: {{tiles}} ({{count}} tiles)",
     "summaryFeatureCount_one": "{{count}} feature in area",
     "summaryFeatureCount_other": "{{count}} features in area",
     "summaryTileCount_one": "{{count}} tile",
@@ -15132,6 +15134,7 @@
     "warningMaplibreRenderer": "Packaged tile layers open in the MapLibre renderer so cached tiles load offline.",
     "savedLoadError": "Could not load saved packages: {{message}}",
     "retry": "Retry",
+    "savedLoading": "Loading saved packages…",
     "errors": {
       "noLayersSelected": "Select at least one supported layer to package.",
       "noTileTemplate": "No tile URL template was available for this layer.",
@@ -15153,7 +15156,9 @@
       "invalidSourceZoomRange": "Layer declares invalid or inverted zoom bounds.",
       "layerPackageFailed": "Layer could not be packaged.",
       "invalidImageOverlay": "Remote image overlay response was not a valid image.",
-      "invalidTileTemplate": "Tile URL template mixes incompatible row placeholders."
+      "invalidTileTemplate": "Tile URL template mixes incompatible row placeholders.",
+      "invalidZoomRange": "Enter valid integer zoom levels between 0 and 24 with Min <= Max.",
+      "antimeridianUnsupported": "Areas crossing the antimeridian are not supported for offline packages yet. Select an area between -180° and 180° longitude."
     }
   }
 }

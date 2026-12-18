@@ -57,6 +57,14 @@ function fakeResponse(body: BodyInit | null, init: ResponseInit = {}): Response 
   return new Response(body, { status: 200, ...init });
 }
 
+// Complete, valid 1x1 transparent PNG (67 bytes: signature + IHDR + IDAT + IEND).
+const VALID_1X1_PNG_BYTES = Uint8Array.from(
+  Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+    "base64",
+  ),
+);
+
 describe("offline-data-packager, store, protocol, and coverage", () => {
   afterEach(() => {
     setOfflineDataPackageStorageBackend(null);
@@ -292,11 +300,7 @@ describe("offline-data-packager, store, protocol, and coverage", () => {
         });
       }
       if (url.includes("img.example.com/site.png")) {
-        const validPng = new Uint8Array([
-          0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
-          0x52, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
-        ]);
-        return fakeResponse(validPng, {
+        return fakeResponse(VALID_1X1_PNG_BYTES, {
           headers: { "content-type": "image/png" },
         });
       }
@@ -1096,12 +1100,6 @@ describe("offline-data-packager, store, protocol, and coverage", () => {
       ],
     };
 
-    // Minimal valid PNG bytes containing header + IEND chunk (>= 20 bytes)
-    const validPng = new Uint8Array([
-      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
-      0x52, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
-    ]);
-
     const fetchStub: typeof fetch = async (input) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       if (url.includes("wms.example.com")) {
@@ -1110,7 +1108,7 @@ describe("offline-data-packager, store, protocol, and coverage", () => {
           { headers: { "content-type": "application/vnd.ogc.se_xml" } },
         );
       }
-      return fakeResponse(validPng, { headers: { "content-type": "image/png" } });
+      return fakeResponse(VALID_1X1_PNG_BYTES, { headers: { "content-type": "image/png" } });
     };
 
     const result = await createOfflineDataPackage({
@@ -1438,15 +1436,11 @@ describe("offline-data-packager, store, protocol, and coverage", () => {
       ],
     };
 
-    const validPng = new Uint8Array([
-      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
-      0x52, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
-    ]);
     const fetchedUrls: string[] = [];
     const fetchStub: typeof fetch = async (input) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       fetchedUrls.push(url);
-      return fakeResponse(validPng, { headers: { "content-type": "image/png" } });
+      return fakeResponse(VALID_1X1_PNG_BYTES, { headers: { "content-type": "image/png" } });
     };
 
     // First verify corrupt image decode rejection when createImageBitmap rejects.
@@ -1477,19 +1471,32 @@ describe("offline-data-packager, store, protocol, and coverage", () => {
       ).createImageBitmap = prevDecode;
     }
 
-    // With valid decoding, the unwrapped proxy URL packages cleanly.
-    const result = await createOfflineDataPackage({
-      project,
-      packageName: "Good Proxy WMS",
-      selectedLayerIds: ["wms-proxy"],
-      bbox: [-1, -1, 1, 1],
-      minZoom: 0,
-      maxZoom: 0,
-      fetchImpl: fetchStub,
-      storage,
-    });
-    assert.equal(result.failures.length, 0);
-    assert.equal(result.summary.totalTiles, 1);
+    // Exercise successful decode path explicitly via createImageBitmap.
+    let decodedCount = 0;
+    (globalThis as unknown as { createImageBitmap: typeof createImageBitmap }).createImageBitmap =
+      async () => {
+        decodedCount += 1;
+        return { width: 1, height: 1, close: () => {} } as ImageBitmap;
+      };
+    try {
+      const result = await createOfflineDataPackage({
+        project,
+        packageName: "Good Proxy WMS",
+        selectedLayerIds: ["wms-proxy"],
+        bbox: [-1, -1, 1, 1],
+        minZoom: 0,
+        maxZoom: 0,
+        fetchImpl: fetchStub,
+        storage,
+      });
+      assert.equal(result.failures.length, 0);
+      assert.equal(result.summary.totalTiles, 1);
+      assert.equal(decodedCount, 1);
+    } finally {
+      (
+        globalThis as unknown as { createImageBitmap?: typeof createImageBitmap }
+      ).createImageBitmap = prevDecode;
+    }
   });
 
   it("marks OGC layer truncated when a cross-origin JSON next continuation link is rejected and preserves truncation on repackaging", async () => {
@@ -1652,11 +1659,6 @@ describe("offline-data-packager, store, protocol, and coverage", () => {
       ],
     };
 
-    const validPng = new Uint8Array([
-      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
-      0x52, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
-    ]);
-
     const cacheModesSeen: Array<RequestCache | undefined> = [];
     const fetchStub: typeof fetch = async (_input, init) => {
       cacheModesSeen.push(init?.cache);
@@ -1665,7 +1667,7 @@ describe("offline-data-packager, store, protocol, and coverage", () => {
           headers: { "content-type": "text/html" },
         });
       }
-      return fakeResponse(validPng, { headers: { "content-type": "image/png" } });
+      return fakeResponse(VALID_1X1_PNG_BYTES, { headers: { "content-type": "image/png" } });
     };
 
     const result = await createOfflineDataPackage({
@@ -1886,14 +1888,20 @@ describe("offline-data-packager, store, protocol, and coverage", () => {
         makeLayer({
           id: "bad-template",
           name: "Mixed Row Template",
-          type: "xyz",
-          source: { type: "raster", tiles: ["https://bad.example.com/{z}/{x}/{y}/{-y}.png"] },
+          type: "vector-tiles",
+          source: { type: "vector", url: "https://bad.example.com/tilejson.json" },
         }),
       ],
     };
 
     const fetchStub: typeof fetch = async (input) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("bad.example.com/tilejson.json")) {
+        return fakeResponse(
+          JSON.stringify({ tiles: ["https://bad.example.com/{z}/{x}/{y}/{-y}.pbf"] }),
+          { headers: { "content-type": "application/json" } },
+        );
+      }
       if (url.includes("empty-wms.example.com")) {
         return new Response(new Uint8Array(0), { status: 200 });
       }
@@ -1902,7 +1910,7 @@ describe("offline-data-packager, store, protocol, and coverage", () => {
           headers: { "content-type": "text/html" },
         });
       }
-      return fakeResponse(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
+      return fakeResponse(VALID_1X1_PNG_BYTES, {
         headers: { "content-type": "image/png" },
       });
     };
@@ -1945,14 +1953,26 @@ describe("offline-data-packager, store, protocol, and coverage", () => {
         }),
       ],
     };
+    let pulledChunks = 0;
+    let streamCancelled = false;
     const streamFetch: typeof fetch = async () => {
-      const body = new ReadableStream<Uint8Array>({
-        start(controller) {
-          controller.enqueue(new Uint8Array(400));
-          controller.enqueue(new Uint8Array(400));
-          controller.close();
+      const chunks = [new Uint8Array(300), new Uint8Array(300), new Uint8Array(300)];
+      const body = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            if (pulledChunks < chunks.length) {
+              controller.enqueue(chunks[pulledChunks]);
+              pulledChunks += 1;
+            } else {
+              controller.close();
+            }
+          },
+          cancel() {
+            streamCancelled = true;
+          },
         },
-      });
+        { highWaterMark: 0 },
+      );
       return new Response(body, { status: 200 });
     };
     await assert.rejects(
@@ -1970,6 +1990,8 @@ describe("offline-data-packager, store, protocol, and coverage", () => {
         }),
       (err: unknown) => err instanceof OfflinePackageError && err.code === "exceedsByteCap",
     );
+    assert.equal(pulledChunks, 2);
+    assert.equal(streamCancelled, true);
 
     // 2. Final stored projectJson + tiles exceeding maxBytes rejects before saving.
     const tinyCapProject: GeoLibreProject = {
@@ -2005,10 +2027,6 @@ describe("offline-data-packager, store, protocol, and coverage", () => {
     });
     try {
       const seenHeaders: Array<HeadersInit | undefined> = [];
-      const validPng = new Uint8Array([
-        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
-        0x52, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
-      ]);
       const wrapped =
         `geolibre-web-wms://tile?url=${encodeURIComponent(`${wmsOrigin}?BBOX=`)} {bbox-epsg-3857}`.replace(
           " ",
@@ -2033,7 +2051,7 @@ describe("offline-data-packager, store, protocol, and coverage", () => {
         maxZoom: 0,
         fetchImpl: async (_input, init) => {
           seenHeaders.push(init?.headers);
-          return fakeResponse(validPng, { headers: { "content-type": "image/png" } });
+          return fakeResponse(VALID_1X1_PNG_BYTES, { headers: { "content-type": "image/png" } });
         },
         storage,
       });
@@ -2085,5 +2103,555 @@ describe("offline-data-packager, store, protocol, and coverage", () => {
         err.code === "noLayersPackaged" &&
         String(err.params?.reason ?? "").includes("HTTP 500"),
     );
+  });
+
+  it("redacts descriptiveMetadata link credentials, withholds headers on remote HTTP, validates zooms/geometry, and enforces paged budgets", async () => {
+    const storage = createMemoryOfflineDataPackageStorage();
+
+    // 1. CWE-312: URL credentials inside descriptiveMetadata.links are stripped while labels stay intact.
+    const metaProject: GeoLibreProject = {
+      ...createEmptyProject("Descriptive Meta"),
+      layers: [
+        makeLayer({
+          id: "meta-vec",
+          name: "Catalog Layer",
+          type: "geojson",
+          geojson: {
+            type: "FeatureCollection",
+            features: [
+              {
+                type: "Feature",
+                geometry: { type: "Point", coordinates: [0, 0] },
+                properties: { id: 1 },
+              },
+            ],
+          },
+          descriptiveMetadata: {
+            title: "Hydrology Catalog",
+            license: "CC-BY-4.0",
+            links: [
+              {
+                href: "https://alice:topsecret@catalog.example.com/item?api_key=DESC_SECRET&layer=1",
+                rel: "related",
+                title: "Upstream Catalog",
+              },
+            ],
+          },
+        }),
+      ],
+    };
+    const metaResult = await createOfflineDataPackage({
+      project: metaProject,
+      packageName: "Meta Redacted",
+      selectedLayerIds: ["meta-vec"],
+      bbox: [-1, -1, 1, 1],
+      minZoom: 0,
+      maxZoom: 0,
+      storage,
+    });
+    const storedMeta = await storage.getPackage(metaResult.summary.id);
+    assert.ok(storedMeta);
+    assert.equal(storedMeta.projectJson.includes("topsecret"), false);
+    assert.equal(storedMeta.projectJson.includes("DESC_SECRET"), false);
+    assert.equal(storedMeta.project.layers[0].descriptiveMetadata?.title, "Hydrology Catalog");
+    assert.equal(
+      storedMeta.project.layers[0].descriptiveMetadata?.links?.[0]?.title,
+      "Upstream Catalog",
+    );
+    assert.equal(storedMeta.project.layers[0].descriptiveMetadata?.links?.[0]?.rel, "related");
+    assert.ok(metaResult.credentialsRedactedCount >= 1);
+
+    // 2. CWE-319: registered tile headers are withheld from remote plaintext http:// URLs.
+    setTileRequestHeaders("http-plain-test", ["http://plain.example.com/"], {
+      Authorization: "Bearer PLAINTEXT_SECRET",
+    });
+    try {
+      const seenHeaders: Array<HeadersInit | undefined> = [];
+      const httpProject: GeoLibreProject = {
+        ...createEmptyProject("Plain HTTP"),
+        layers: [
+          makeLayer({
+            id: "http-xyz",
+            type: "xyz",
+            source: { type: "raster", tiles: ["http://plain.example.com/{z}/{x}/{y}.png"] },
+          }),
+        ],
+      };
+      await createOfflineDataPackage({
+        project: httpProject,
+        packageName: "Plain HTTP Pkg",
+        selectedLayerIds: ["http-xyz"],
+        bbox: [-1, -1, 1, 1],
+        minZoom: 0,
+        maxZoom: 0,
+        fetchImpl: async (_input, init) => {
+          seenHeaders.push(init?.headers);
+          return fakeResponse(VALID_1X1_PNG_BYTES, { headers: { "content-type": "image/png" } });
+        },
+        storage,
+      });
+      assert.equal(seenHeaders[0], undefined);
+    } finally {
+      clearTileRequestHeaders("http-plain-test");
+    }
+
+    // 3. Invalid requested zooms reject before tile planning.
+    const xyzProject: GeoLibreProject = {
+      ...createEmptyProject("Zoom Validation"),
+      layers: [
+        makeLayer({
+          id: "z-xyz",
+          type: "xyz",
+          source: { type: "raster", tiles: ["https://tiles.example.com/{z}/{x}/{y}.png"] },
+        }),
+      ],
+    };
+    for (const [minZ, maxZ] of [
+      [0, Number.NaN],
+      [1.5, 2],
+      [5, 2],
+      [-1, 2],
+    ]) {
+      await assert.rejects(
+        () =>
+          createOfflineDataPackage({
+            project: xyzProject,
+            packageName: "Bad Zoom",
+            selectedLayerIds: ["z-xyz"],
+            bbox: [-1, -1, 1, 1],
+            minZoom: minZ,
+            maxZoom: maxZ,
+            storage,
+          }),
+        (err: unknown) => err instanceof OfflinePackageError && err.code === "invalidZoomRange",
+      );
+    }
+
+    // 4. ArcGIS resets pre-existing resultOffset=1000 to 0 on first page and respects paged byte budget.
+    const seenArcGisOffsets: string[] = [];
+    const arcProject: GeoLibreProject = {
+      ...createEmptyProject("ArcGIS Offset"),
+      layers: [
+        makeLayer({
+          id: "arc-layer",
+          type: "geojson",
+          source: {
+            type: "geojson",
+            arcgisQueryUrl:
+              "https://services.example.com/FeatureServer/0/query?where=status%3D1&resultOffset=1000",
+          },
+          metadata: { sourceKind: "arcgis-feature-service", viewportLoading: true },
+        }),
+      ],
+    };
+    const arcRes = await createOfflineDataPackage({
+      project: arcProject,
+      packageName: "Arc Offset Reset",
+      selectedLayerIds: ["arc-layer"],
+      bbox: [-1, -1, 1, 1],
+      minZoom: 0,
+      maxZoom: 0,
+      fetchImpl: async (input) => {
+        const url = new URL(
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+        );
+        seenArcGisOffsets.push(url.searchParams.get("resultOffset") ?? "");
+        assert.equal(url.searchParams.get("where"), "status=1");
+        return fakeResponse(
+          JSON.stringify({
+            type: "FeatureCollection",
+            features: [
+              {
+                type: "Feature",
+                geometry: { type: "Point", coordinates: [0, 0] },
+                properties: { ok: true },
+              },
+            ],
+          }),
+        );
+      },
+      storage,
+    });
+    assert.deepEqual(seenArcGisOffsets, ["0"]);
+    assert.equal(arcRes.truncatedLayers.length, 0);
+
+    // 5. OGC numberMatched > downloaded count flags truncated even with no next link; matching count stays clean.
+    const ogcProject: GeoLibreProject = {
+      ...createEmptyProject("OGC Matched"),
+      layers: [
+        makeLayer({
+          id: "ogc-cap",
+          type: "geojson",
+          source: {
+            type: "geojson",
+            service: "ogc-features",
+            url: "https://ogc.example.com/collections/c/items",
+          },
+          metadata: { sourceKind: "ogc-api-features" },
+        }),
+      ],
+    };
+    const ogcCapped = await createOfflineDataPackage({
+      project: ogcProject,
+      packageName: "OGC Capped",
+      selectedLayerIds: ["ogc-cap"],
+      bbox: [-1, -1, 1, 1],
+      minZoom: 0,
+      maxZoom: 0,
+      fetchImpl: async () =>
+        fakeResponse(
+          JSON.stringify({
+            type: "FeatureCollection",
+            numberMatched: 5,
+            features: [
+              {
+                type: "Feature",
+                geometry: { type: "Point", coordinates: [0, 0] },
+                properties: { id: 1 },
+              },
+            ],
+          }),
+        ),
+      storage,
+    });
+    assert.equal(ogcCapped.truncatedLayers.length, 1);
+
+    const ogcComplete = await createOfflineDataPackage({
+      project: ogcProject,
+      packageName: "OGC Complete",
+      selectedLayerIds: ["ogc-cap"],
+      bbox: [-1, -1, 1, 1],
+      minZoom: 0,
+      maxZoom: 0,
+      fetchImpl: async () =>
+        fakeResponse(
+          JSON.stringify({
+            type: "FeatureCollection",
+            numberMatched: 1,
+            features: [
+              {
+                type: "Feature",
+                geometry: { type: "Point", coordinates: [0, 0] },
+                properties: { id: 1 },
+              },
+            ],
+          }),
+        ),
+      storage,
+    });
+    assert.equal(ogcComplete.truncatedLayers.length, 0);
+
+    // 6. Paged OGC retention enforces maxBytes across pages before fetching a third page.
+    let ogcPagesFetched = 0;
+    await assert.rejects(
+      () =>
+        createOfflineDataPackage({
+          project: ogcProject,
+          packageName: "OGC Paged Cap",
+          selectedLayerIds: ["ogc-cap"],
+          bbox: [-1, -1, 1, 1],
+          minZoom: 0,
+          maxZoom: 0,
+          maxBytes: 1200,
+          fetchImpl: async () => {
+            ogcPagesFetched += 1;
+            const payload = {
+              type: "FeatureCollection",
+              features: [
+                {
+                  type: "Feature",
+                  geometry: { type: "Point", coordinates: [0, 0] },
+                  properties: { pad: "x".repeat(550) },
+                },
+              ],
+              links: [
+                {
+                  rel: "next",
+                  type: "application/geo+json",
+                  href: `https://ogc.example.com/collections/c/items?page=${ogcPagesFetched + 1}`,
+                },
+              ],
+            };
+            return fakeResponse(JSON.stringify(payload));
+          },
+          storage,
+        }),
+      (err: unknown) => err instanceof OfflinePackageError && err.code === "exceedsByteCap",
+    );
+    assert.equal(ogcPagesFetched, 2);
+
+    // 7. WFS response honors ISO-8859-1 charset declared in XML prolog.
+    const wfsLatin1Project: GeoLibreProject = {
+      ...createEmptyProject("WFS Latin1"),
+      layers: [
+        makeLayer({
+          id: "wfs-latin1",
+          type: "geojson",
+          source: {
+            type: "geojson",
+            service: "wfs",
+            url: "https://wfs.example.com/ows?service=WFS&request=GetFeature",
+          },
+          metadata: { sourceKind: "wfs" },
+        }),
+      ],
+    };
+    const latin1Gml =
+      '<?xml version="1.0" encoding="ISO-8859-1"?>' +
+      '<wfs:FeatureCollection xmlns:wfs="http://www.opengis.net/wfs/2.0" xmlns:gml="http://www.opengis.net/gml/3.2" xmlns:app="http://example.com/app">' +
+      "<wfs:member><app:Place><app:name>Caf\xe9</app:name>" +
+      '<app:geom><gml:Point srsName="CRS:84"><gml:pos>0 0</gml:pos></gml:Point></app:geom>' +
+      "</app:Place></wfs:member></wfs:FeatureCollection>";
+    const latin1Bytes = Uint8Array.from(latin1Gml, (ch) => ch.charCodeAt(0) & 0xff);
+    const prevDomParser = globalThis.DOMParser;
+    const happyWin = new HappyDomWindow();
+    (globalThis as unknown as { DOMParser: typeof DOMParser }).DOMParser =
+      happyWin.DOMParser as unknown as typeof DOMParser;
+    try {
+      const wfsLatin1Res = await createOfflineDataPackage({
+        project: wfsLatin1Project,
+        packageName: "WFS Encoded",
+        selectedLayerIds: ["wfs-latin1"],
+        bbox: [-1, -1, 1, 1],
+        minZoom: 0,
+        maxZoom: 0,
+        fetchImpl: async () =>
+          fakeResponse(latin1Bytes, { headers: { "content-type": "application/xml" } }),
+        storage,
+      });
+      assert.equal(wfsLatin1Res.project.layers[0].geojson?.features[0]?.properties?.name, "Café");
+    } finally {
+      (globalThis as unknown as { DOMParser: typeof DOMParser }).DOMParser = prevDomParser;
+      await happyWin.happyDOM.close();
+    }
+
+    // 8. Disjoint repackaged vector footprint omits stale offlinePackageBbox and sets offlinePackageNoOverlap.
+    const disjointProject: GeoLibreProject = {
+      ...createEmptyProject("Disjoint Repackage"),
+      layers: [
+        makeLayer({
+          id: "disjoint-vec",
+          type: "geojson",
+          geojson: {
+            type: "FeatureCollection",
+            features: [
+              {
+                type: "Feature",
+                geometry: { type: "Point", coordinates: [0.5, 0.5] },
+                properties: { id: 1 },
+              },
+            ],
+          },
+          metadata: { sourceKind: "offline-package", offlinePackageBbox: [0, 0, 1, 1] },
+        }),
+      ],
+    };
+    const disjointRes = await createOfflineDataPackage({
+      project: disjointProject,
+      packageName: "Disjoint",
+      selectedLayerIds: ["disjoint-vec"],
+      bbox: [2, 2, 3, 3],
+      minZoom: 0,
+      maxZoom: 0,
+      storage,
+    });
+    assert.equal(disjointRes.project.layers[0].metadata.offlinePackageBbox, undefined);
+    assert.equal(disjointRes.project.layers[0].metadata.offlinePackageNoOverlap, true);
+    assert.equal(disjointRes.project.layers[0].metadata.offlinePackageTruncated, true);
+
+    // 9. Malformed Polygon coordinate nesting rejects as invalidFeatureCollection; null geometry stays valid.
+    const badGeomProject: GeoLibreProject = {
+      ...createEmptyProject("Bad Geometry"),
+      layers: [
+        makeLayer({
+          id: "bad-poly",
+          type: "geojson",
+          source: { type: "geojson", url: "https://geo.example.com/bad-poly.geojson" },
+        }),
+        makeLayer({
+          id: "null-geom",
+          type: "geojson",
+          source: { type: "geojson", url: "https://geo.example.com/null-geom.geojson" },
+        }),
+      ],
+    };
+    const badGeomRes = await createOfflineDataPackage({
+      project: badGeomProject,
+      packageName: "Geom Validation",
+      selectedLayerIds: ["bad-poly", "null-geom"],
+      bbox: [-1, -1, 1, 1],
+      minZoom: 0,
+      maxZoom: 0,
+      fetchImpl: async (input) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url.includes("bad-poly")) {
+          return fakeResponse(
+            JSON.stringify({
+              type: "FeatureCollection",
+              features: [
+                {
+                  type: "Feature",
+                  geometry: { type: "Polygon", coordinates: [0, 0] },
+                  properties: {},
+                },
+              ],
+            }),
+          );
+        }
+        return fakeResponse(
+          JSON.stringify({
+            type: "FeatureCollection",
+            features: [{ type: "Feature", geometry: null, properties: { code: "A" } }],
+          }),
+        );
+      },
+      storage,
+    });
+    assert.equal(badGeomRes.summary.layerCount, 1);
+    assert.equal(badGeomRes.failures[0]?.code, "invalidFeatureCollection");
+
+    // 10. Two failing tile layers both appear on the thrown OfflinePackageError.failedLayers.
+    const bothFailProject: GeoLibreProject = {
+      ...createEmptyProject("Both Fail"),
+      layers: [
+        makeLayer({
+          id: "fail-1",
+          name: "First Tile Layer",
+          type: "xyz",
+          source: { type: "raster", tiles: ["https://fail1.example.com/{z}/{x}/{y}.png"] },
+        }),
+        makeLayer({
+          id: "fail-2",
+          name: "Second Tile Layer",
+          type: "xyz",
+          source: { type: "raster", tiles: ["https://fail2.example.com/{z}/{x}/{y}.png"] },
+        }),
+      ],
+    };
+    await assert.rejects(
+      () =>
+        createOfflineDataPackage({
+          project: bothFailProject,
+          packageName: "All Fail",
+          selectedLayerIds: ["fail-1", "fail-2"],
+          bbox: [-1, -1, 1, 1],
+          minZoom: 0,
+          maxZoom: 0,
+          fetchImpl: async () => new Response("Unavailable", { status: 503 }),
+          storage,
+        }),
+      (err: unknown) =>
+        err instanceof OfflinePackageError &&
+        err.failedLayers?.length === 2 &&
+        err.failedLayers[0].layerId === "fail-1" &&
+        err.failedLayers[1].layerId === "fail-2",
+    );
+
+    // 11. Protocol handler catches getTile read rejections and records them as missing tiles.
+    let recordedMissing = 0;
+    const protoRes = await offlineDataPackageProtocolHandler(
+      { url: "geolibre-offline-pkg://tile/pkg-err/layer-1/0/0/0" },
+      undefined,
+      {
+        getTile: async () => {
+          throw new Error("IndexedDB transaction failed");
+        },
+        onMissingTile: () => {
+          recordedMissing += 1;
+        },
+      },
+    );
+    assert.equal(protoRes.data.byteLength, 0);
+    assert.equal(recordedMissing, 1);
+
+    // 12. Full-longitude coverage covers antimeridian viewports and 256px covering zoom avoids false zoom warnings.
+    assert.equal(
+      evaluateOfflinePackageCoverage({
+        viewportBbox: [179, -1, 181, 1],
+        viewportZoom: 4,
+        coverage: {
+          packageId: "global",
+          name: "Global",
+          bbox: [-180, -85, 180, 85],
+          createdAt: "2026-01-01T00:00:00.000Z",
+          layerIds: ["tiles"],
+        },
+      }),
+      "inside",
+    );
+    const rasterMeta = new Map([["tiles", { minZoom: 12, maxZoom: 14, tileSize: 256 }]]);
+    assert.equal(
+      evaluateOfflinePackageCoverage({
+        viewportBbox: [-122.45, 37.75, -122.35, 37.85],
+        viewportZoom: 11,
+        coverage: {
+          packageId: "sf-256",
+          name: "SF",
+          bbox: [-122.5, 37.7, -122.3, 37.9],
+          createdAt: "2026-01-01T00:00:00.000Z",
+          minZoom: 12,
+          maxZoom: 14,
+          layerIds: ["tiles"],
+        },
+        tileSourceMetaByLayerId: rasterMeta,
+      }),
+      "inside",
+    );
+    assert.equal(
+      evaluateOfflinePackageCoverage({
+        viewportBbox: [-122.45, 37.75, -122.35, 37.85],
+        viewportZoom: 10.5,
+        coverage: {
+          packageId: "sf-256",
+          name: "SF",
+          bbox: [-122.5, 37.7, -122.3, 37.9],
+          createdAt: "2026-01-01T00:00:00.000Z",
+          minZoom: 12,
+          maxZoom: 14,
+          layerIds: ["tiles"],
+        },
+        tileSourceMetaByLayerId: rasterMeta,
+      }),
+      "zoom",
+    );
+
+    // 13. In-memory storage stages tile clones before updating maps so a detached buffer leaves maps untouched.
+    const atomicStorage = createMemoryOfflineDataPackageStorage();
+    const detachedBuffer = new ArrayBuffer(8);
+    structuredClone(detachedBuffer, { transfer: [detachedBuffer] });
+    await assert.rejects(() =>
+      atomicStorage.savePackage(
+        {
+          id: "atomic-fail",
+          name: "Detached",
+          projectName: "Test",
+          createdAt: "2026-01-01T00:00:00.000Z",
+          bbox: [-1, -1, 1, 1],
+          areaKm2: 1,
+          layerCount: 1,
+          layers: [],
+          skippedLayers: [],
+          totalBytes: 8,
+          totalTiles: 1,
+          failedTileCount: 0,
+          credentialsRedactedCount: 0,
+        },
+        "{}",
+        [
+          {
+            key: offlinePackageTileKey("atomic-fail", "l1", 0, 0, 0),
+            packageId: "atomic-fail",
+            layerId: "l1",
+            z: 0,
+            x: 0,
+            y: 0,
+            data: detachedBuffer,
+            bytes: 8,
+          },
+        ],
+      ),
+    );
+    assert.equal((await atomicStorage.listSummaries()).length, 0);
   });
 });

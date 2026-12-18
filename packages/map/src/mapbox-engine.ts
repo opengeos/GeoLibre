@@ -68,7 +68,7 @@ import {
 import { getLayerBounds } from "./geojson-loader";
 import { loadedVectorTileFeatureBounds } from "./loaded-feature-bounds";
 import { captureEngineImage } from "./map-capture";
-import { drawExtentOnCanvas } from "./extent-drawing";
+import { createExtentDrawingSlot, drawExtentOnCanvas } from "./extent-drawing";
 import { globeSafeMaxZoom } from "./globe-fit-bounds";
 import {
   prepareMapboxStandard,
@@ -1767,14 +1767,20 @@ export class MapboxEngine implements MapEngine {
     this.disposers.add(dispose);
     return dispose;
   }
+  private readonly extentDrawingSlot = createExtentDrawingSlot();
   drawExtent(options: ExtentDrawingOptions): () => void {
     const map = this.map;
-    if (!map) return () => {};
-    const stop = drawExtentOnCanvas(
-      map.getCanvas(),
-      (p) => map.unproject([p.x, p.y]).toArray(),
-      () => this.suspendNavigation(),
-      options,
+    if (!map) {
+      this.extentDrawingSlot.dispose();
+      return () => {};
+    }
+    const stop = this.extentDrawingSlot.start(options, (wrappedOptions) =>
+      drawExtentOnCanvas(
+        map.getCanvas(),
+        (p) => map.unproject([p.x, p.y]).toArray(),
+        () => this.suspendNavigation(),
+        wrappedOptions,
+      ),
     );
     const dispose = () => {
       stop();

@@ -82,3 +82,60 @@ export function drawExtentOnCanvas(
   window.addEventListener("keydown", key);
   return dispose;
 }
+
+/**
+ * Coordinates single-owner extent drawing on a map engine so starting a new
+ * draw cancels the previous owner (invoking its `onCancel` callback) while
+ * normal self-disposal cleans up silently without triggering `onCancel`.
+ */
+export interface ExtentDrawingSlot {
+  start(
+    options: ExtentDrawingOptions,
+    attach: (wrappedOptions: ExtentDrawingOptions) => () => void,
+  ): () => void;
+  dispose(): void;
+}
+
+export function createExtentDrawingSlot(): ExtentDrawingSlot {
+  let cancelCurrent: (() => void) | null = null;
+  let disposeCurrent: (() => void) | null = null;
+
+  return {
+    start(options, attach) {
+      cancelCurrent?.();
+      let active = true;
+      const finish = () => {
+        active = false;
+        if (cancelCurrent === cancel) cancelCurrent = null;
+        if (disposeCurrent === dispose) disposeCurrent = null;
+      };
+      const rawDispose = attach({
+        ...options,
+        onDone: (extent) => {
+          finish();
+          options.onDone?.(extent);
+        },
+        onCancel: () => {
+          finish();
+          options.onCancel?.();
+        },
+      });
+      const dispose = () => {
+        if (!active) return;
+        finish();
+        rawDispose();
+      };
+      const cancel = () => {
+        if (!active) return;
+        dispose();
+        options.onCancel?.();
+      };
+      cancelCurrent = cancel;
+      disposeCurrent = dispose;
+      return dispose;
+    },
+    dispose() {
+      disposeCurrent?.();
+    },
+  };
+}

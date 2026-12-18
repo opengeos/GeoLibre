@@ -74,6 +74,19 @@ export function OfflineDataPackageSavedList({
     );
   }
 
+  if (!loaded && packages.length === 0) {
+    return (
+      <div
+        role="status"
+        data-testid="offline-data-package-saved-loading"
+        className="flex items-center justify-center gap-2 rounded-md border border-dashed px-3 py-6 text-xs text-muted-foreground"
+      >
+        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+        <span>{t("offlineDataPackage.savedLoading")}</span>
+      </div>
+    );
+  }
+
   if (loaded && packages.length === 0) {
     return (
       <p className="rounded-md border border-dashed px-3 py-6 text-center text-xs text-muted-foreground">

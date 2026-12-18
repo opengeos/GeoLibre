@@ -28,6 +28,8 @@ export interface OfflinePackageFailedLayerInfo {
 }
 
 export interface MissingTileSourceMeta {
+  /** Per-layer minimum zoom level from the packaged tile source. */
+  minZoom?: number;
   /** Per-layer maximum zoom level from the packaged tile source. */
   maxZoom?: number;
   /** Tile pixel size (e.g. 256 for raster tiles, 512 for vector tiles). */
@@ -157,8 +159,11 @@ function bboxContainsViewport(coverage: Bbox, viewport: Bbox): boolean {
   const [cw, cs, ce, cn] = coverage;
   const [vw, vs, ve, vn] = viewport;
   if (vs < cs || vn > cn) return false;
+  // A 360-degree longitude span covers every viewport whose latitudes fit,
+  // including antimeridian-crossing viewports such as [179, -1, 181, 1].
+  if (ce - cw >= 360) return true;
   if (ve - vw >= 360 || vw > ve) {
-    return ce - cw >= 360;
+    return false;
   }
   const shift = Math.floor((vw + 180) / 360) * 360;
   const nw = vw - shift;
@@ -168,6 +173,16 @@ function bboxContainsViewport(coverage: Bbox, viewport: Bbox): boolean {
     (nw - 360 >= cw && ne - 360 <= ce) ||
     (nw + 360 >= cw && ne + 360 <= ce)
   );
+}
+
+function sourceCoveringTileZoom(viewportZoom: number, tileSize?: number): number {
+  // MapLibre requests tile zoom shifted by log2(512 / tileSize): a 256px raster
+  // source fetches z = cameraZoom + 1 while a 512px source fetches z = cameraZoom.
+  const zoomOffset =
+    typeof tileSize === "number" && Number.isFinite(tileSize) && tileSize > 0
+      ? Math.log2(512 / tileSize)
+      : 0;
+  return Math.floor(viewportZoom + zoomOffset);
 }
 
 /**
@@ -180,6 +195,7 @@ export function evaluateOfflinePackageCoverage(params: {
   viewportZoom?: number | null;
   coverage: OfflinePackageCoverageMetadata;
   missingTileObserved?: boolean;
+  tileSourceMetaByLayerId?: ReadonlyMap<string, MissingTileSourceMeta>;
 }): OfflinePackageCoverageStatus {
   const {
     viewportBbox,
@@ -187,6 +203,7 @@ export function evaluateOfflinePackageCoverage(params: {
     viewportZoom,
     coverage,
     missingTileObserved = false,
+    tileSourceMetaByLayerId,
   } = params;
 
   if (viewportBbox) {
@@ -203,13 +220,24 @@ export function evaluateOfflinePackageCoverage(params: {
     return "outside";
   }
 
-  if (
-    typeof viewportZoom === "number" &&
-    Number.isFinite(viewportZoom) &&
-    typeof coverage.minZoom === "number" &&
-    Math.floor(viewportZoom) < coverage.minZoom
-  ) {
-    return "zoom";
+  if (typeof viewportZoom === "number" && Number.isFinite(viewportZoom)) {
+    if (tileSourceMetaByLayerId && tileSourceMetaByLayerId.size > 0) {
+      for (const meta of tileSourceMetaByLayerId.values()) {
+        const sourceMinZoom = meta.minZoom ?? coverage.minZoom;
+        if (
+          typeof sourceMinZoom === "number" &&
+          Number.isFinite(sourceMinZoom) &&
+          sourceCoveringTileZoom(viewportZoom, meta.tileSize) < sourceMinZoom
+        ) {
+          return "zoom";
+        }
+      }
+    } else if (
+      typeof coverage.minZoom === "number" &&
+      Math.floor(viewportZoom) < coverage.minZoom
+    ) {
+      return "zoom";
+    }
   }
 
   if (missingTileObserved) {

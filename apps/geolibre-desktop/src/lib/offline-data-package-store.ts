@@ -528,13 +528,17 @@ export function createMemoryOfflineDataPackageStorage(): OfflineDataPackageStora
       signal?: AbortSignal,
     ): Promise<void> {
       if (signal?.aborted) throw createStorageAbortError();
-      summaries.set(summary.id, structuredClone(summary));
+      // Stage all clones before mutating in-memory maps so a detached tile
+      // buffer or clone error never leaves a partially saved package behind.
+      const stagedSummary = structuredClone(summary);
+      const stagedTiles = tileEntries.map((tile) => ({
+        ...tile,
+        data: tile.data.slice(0),
+      }));
+      summaries.set(summary.id, stagedSummary);
       projects.set(summary.id, projectJson);
-      for (const tile of tileEntries) {
-        tiles.set(tile.key, {
-          ...tile,
-          data: tile.data.slice(0),
-        });
+      for (const tile of stagedTiles) {
+        tiles.set(tile.key, tile);
       }
     },
     async deletePackage(id: string): Promise<void> {

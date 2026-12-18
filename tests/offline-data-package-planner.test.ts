@@ -12,6 +12,7 @@ import {
   filterFeatureCollectionToBbox,
   formatAreaKm2,
   geometryIntersectsBbox,
+  hasAntimeridianImageExtent,
   isPackageableTileTemplate,
   isRemoteTileJsonTemplate,
   MAX_OFFLINE_PACKAGE_TILES,
@@ -584,6 +585,82 @@ describe("offline-data-package-planner", () => {
       assert.ok(provisionalMinPlan.totalTileCount > MAX_OFFLINE_PACKAGE_TILES);
       assert.equal(provisionalMinPlan.warnings.includes("exceedsTileCap"), false);
       assert.equal(provisionalMinPlan.warnings.includes("provisionalTileCap"), true);
+    });
+
+    it("rejects mixed {y}/{-y} templates during classification and avoids clipping antimeridian image extents", () => {
+      const mixedXyz = makeLayer({
+        id: "mixed-xyz",
+        type: "xyz",
+        source: { type: "raster", tiles: ["https://bad.example.com/{z}/{x}/{y}/{-y}.png"] },
+      });
+      const mixedListVt = makeLayer({
+        id: "mixed-vt",
+        type: "vector-tiles",
+        source: {
+          type: "vector",
+          tiles: [
+            "https://vt.example.com/{z}/{x}/{y}.pbf",
+            "https://vt.example.com/{z}/{x}/{-y}.pbf",
+          ],
+        },
+      });
+      const goodXyz = makeLayer({
+        id: "good-xyz",
+        type: "xyz",
+        source: { type: "raster", tiles: ["https://ok.example.com/{z}/{x}/{y}.png"] },
+      });
+
+      assert.equal(classifyLayerForOfflinePackage(mixedXyz).supported, false);
+      assert.equal(classifyLayerForOfflinePackage(mixedListVt).supported, false);
+      assert.equal(classifyLayerForOfflinePackage(goodXyz).supported, true);
+
+      // Selecting mixed-template layer alongside a healthy layer cannot inflate definiteTileCount.
+      const plan = estimateOfflinePackagePlan({
+        layers: [mixedXyz, goodXyz],
+        selectedLayerIds: new Set(["mixed-xyz", "good-xyz"]),
+        bbox: [-1, -1, 1, 1],
+        minZoom: 0,
+        maxZoom: 0,
+      });
+      assert.equal(plan.selectedLayers.length, 1);
+      assert.equal(plan.selectedLayers[0].layerId, "good-xyz");
+      assert.equal(plan.unsupportedLayers.length, 1);
+      assert.equal(plan.unsupportedLayers[0].layerId, "mixed-xyz");
+
+      // Antimeridian-crossing image overlay (150E to 200E) must not silently crop to 180E.
+      const wrappedImage = makeLayer({
+        id: "wrapped-img",
+        type: "image",
+        source: {
+          type: "image",
+          url: "https://img.example.com/pacific.png",
+          coordinates: [
+            [150, 20],
+            [200, 20],
+            [200, -20],
+            [150, -20],
+          ],
+        },
+      });
+      assert.equal(computeLayerExtent(wrappedImage), null);
+      assert.equal(hasAntimeridianImageExtent([wrappedImage]), true);
+
+      const normalImage = makeLayer({
+        id: "normal-img",
+        type: "image",
+        source: {
+          type: "image",
+          url: "https://img.example.com/local.png",
+          coordinates: [
+            [-122.5, 37.9],
+            [-122.3, 37.9],
+            [-122.3, 37.7],
+            [-122.5, 37.7],
+          ],
+        },
+      });
+      assert.deepEqual(computeLayerExtent(normalImage), [-122.5, 37.7, -122.3, 37.9]);
+      assert.equal(hasAntimeridianImageExtent([normalImage]), false);
     });
   });
 });

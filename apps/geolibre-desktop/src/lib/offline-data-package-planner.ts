@@ -11,6 +11,7 @@ import {
   isWmtsLayerConfig,
   materializeLayerGeoJson,
   remoteGeoJsonUrl,
+  resolveTileAddress,
   standardWebMercatorTileUrl,
   type GeoLibreLayer,
   type LayerType,
@@ -404,6 +405,11 @@ export function classifyLayerForOfflinePackage(layer: GeoLibreLayer): Classified
       if (templates.length === 0) {
         return { supported: false, layer, reason: "unsupportedSource" };
       }
+      try {
+        resolveTileAddress(templates);
+      } catch {
+        return { supported: false, layer, reason: "unsupportedSource" };
+      }
       const zoomBounds = normalizeSourceZoomBounds(source.minzoom, source.maxzoom);
       if (!zoomBounds.valid) {
         return { supported: false, layer, reason: "unsupportedSource" };
@@ -429,6 +435,13 @@ export function classifyLayerForOfflinePackage(layer: GeoLibreLayer): Classified
       const tileJsonUrl = isHttpUrl(source.url) ? source.url.trim() : undefined;
       if (templates.length === 0 && !tileJsonUrl) {
         return { supported: false, layer, reason: "unsupportedSource" };
+      }
+      if (templates.length > 0) {
+        try {
+          resolveTileAddress(templates);
+        } catch {
+          return { supported: false, layer, reason: "unsupportedSource" };
+        }
       }
       const zoomBounds = normalizeSourceZoomBounds(source.minzoom, source.maxzoom);
       if (!zoomBounds.valid) {
@@ -612,26 +625,12 @@ export function filterFeatureCollectionToBbox(
   };
 }
 
-function isValidBbox(value: unknown): value is Bbox {
-  return (
-    Array.isArray(value) &&
-    value.length === 4 &&
-    value.every((n) => typeof n === "number" && Number.isFinite(n)) &&
-    value[0] < value[2] &&
-    value[1] < value[3] &&
-    value[0] >= -180 &&
-    value[2] <= 180 &&
-    value[1] >= -90 &&
-    value[3] <= 90
-  );
-}
-
 /** Compute the geographic extent of a single layer, if available. */
 export function computeLayerExtent(layer: GeoLibreLayer): Bbox | null {
-  if (isValidBbox(layer.source?.bounds)) {
+  if (isValidOrderedBbox(layer.source?.bounds)) {
     return [...layer.source.bounds] as Bbox;
   }
-  if (isValidBbox(layer.metadata?.bounds)) {
+  if (isValidOrderedBbox(layer.metadata?.bounds)) {
     return [...layer.metadata.bounds] as Bbox;
   }
   if (layer.type === "image" && Array.isArray(layer.source?.coordinates)) {
@@ -641,13 +640,16 @@ export function computeLayerExtent(layer: GeoLibreLayer): Bbox | null {
         updateBoundsFromPosition(corner as Position, bounds);
       }
     }
-    if (Number.isFinite(bounds[0]) && bounds[0] < bounds[2] && bounds[1] < bounds[3]) {
-      return [
-        Math.max(-180, bounds[0]),
-        Math.max(-90, bounds[1]),
-        Math.min(180, bounds[2]),
-        Math.min(90, bounds[3]),
-      ];
+    // Reject antimeridian-crossing image quads rather than silently cropping
+    // their extent to [-180, 180], since offline packages require ordered bounds.
+    if (
+      Number.isFinite(bounds[0]) &&
+      bounds[0] >= -180 &&
+      bounds[2] <= 180 &&
+      bounds[0] < bounds[2] &&
+      bounds[1] < bounds[3]
+    ) {
+      return [bounds[0], Math.max(-90, bounds[1]), bounds[2], Math.min(90, bounds[3])];
     }
   }
   const collection = materializeLayerGeoJson(layer, { cache: true });
@@ -687,6 +689,27 @@ export function computeLayersExtent(layers: readonly GeoLibreLayer[]): Bbox | nu
   }
   if (!Number.isFinite(west) || west >= east || south >= north) return null;
   return [west, south, east, north];
+}
+
+/**
+ * Whether any layer in `layers` is an image overlay whose corner longitudes
+ * extend outside `[-180, 180]` (crossing the antimeridian), so its extent
+ * cannot be represented as a single ordered package bbox.
+ */
+export function hasAntimeridianImageExtent(layers: readonly GeoLibreLayer[]): boolean {
+  for (const layer of layers) {
+    if (layer.type !== "image" || !Array.isArray(layer.source?.coordinates)) continue;
+    const bounds: [number, number, number, number] = [Infinity, Infinity, -Infinity, -Infinity];
+    for (const corner of layer.source.coordinates) {
+      if (Array.isArray(corner) && corner.length >= 2) {
+        updateBoundsFromPosition(corner as Position, bounds);
+      }
+    }
+    if (Number.isFinite(bounds[0]) && (bounds[0] < -180 || bounds[2] > 180)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 interface CachedVectorEstimate {

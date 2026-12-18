@@ -50,6 +50,8 @@ export function OfflineMapIndicator({
         layer.type === "wmts";
       const isVector = layer.type === "vector-tiles";
       if (!isRaster && !isVector) continue;
+      const rawMin = layer.source?.minzoom;
+      const minZoom = typeof rawMin === "number" && Number.isFinite(rawMin) ? rawMin : undefined;
       const rawMax = layer.source?.maxzoom;
       const maxZoom = typeof rawMax === "number" && Number.isFinite(rawMax) ? rawMax : undefined;
       const rawTileSize = layer.source?.tileSize;
@@ -59,7 +61,7 @@ export function OfflineMapIndicator({
           : isRaster
             ? 256
             : 512;
-      map.set(layer.id, { maxZoom, tileSize });
+      map.set(layer.id, { minZoom, maxZoom, tileSize });
     }
     return map;
   }, [coverage, layers]);
@@ -91,6 +93,7 @@ export function OfflineMapIndicator({
       viewportZoom: view?.zoom ?? null,
       coverage,
       missingTileObserved: missingInView,
+      tileSourceMetaByLayerId,
     });
     setPackageStatus(next);
     if (next === "inside") {

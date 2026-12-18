@@ -18,7 +18,7 @@ import * as maplibregl from "maplibre-gl";
 export { layerControlPaintToStyle, restoreControlOrder } from "./layer-control-host";
 import { unregisterAllGeoJsonVtSourcesForOwner } from "./geojson-vt-protocol";
 import { globeSafeMaxZoom } from "./globe-fit-bounds";
-import { drawExtentOnCanvas } from "./extent-drawing";
+import { createExtentDrawingSlot, drawExtentOnCanvas } from "./extent-drawing";
 import { captureEngineImage } from "./map-capture";
 import type { CameraIdleEvent, ExtentDrawingOptions, MapExtent } from "./map-engine";
 import { installLayerBlendModes } from "./layer-blend-modes";
@@ -394,7 +394,7 @@ export class MapController extends MapControllerHighlight implements MapEngine {
     this.storyOpacities.clear();
     this.pendingViewClamp = false;
     for (const dispose of this.searchDisposers) dispose();
-    this.extentDrawingDispose?.();
+    this.extentDrawingSlot.dispose();
     this.removeNavigationControl();
     this.removeFullscreenControl();
     this.removeCompassControl();
@@ -779,7 +779,7 @@ export class MapController extends MapControllerHighlight implements MapEngine {
 
   private searchDisposers = new Set<() => void>();
 
-  private extentDrawingDispose: (() => void) | null = null;
+  private extentDrawingSlot = createExtentDrawingSlot();
   private selectionDragGuardDispose: (() => void) | null = null;
   private pixelRatioWatchDispose: (() => void) | null = null;
 
@@ -880,19 +880,22 @@ export class MapController extends MapControllerHighlight implements MapEngine {
   }
 
   drawExtent(options: ExtentDrawingOptions): () => void {
-    this.extentDrawingDispose?.();
     const map = this.map;
-    if (!map) return () => {};
-    this.extentDrawingDispose = drawExtentOnCanvas(
-      map.getCanvas(),
-      (point) => {
-        const location = map.unproject([point.x, point.y]);
-        return [location.lng, location.lat];
-      },
-      () => this.suspendNavigation(),
-      options,
+    if (!map) {
+      this.extentDrawingSlot.dispose();
+      return () => {};
+    }
+    return this.extentDrawingSlot.start(options, (wrappedOptions) =>
+      drawExtentOnCanvas(
+        map.getCanvas(),
+        (point) => {
+          const location = map.unproject([point.x, point.y]);
+          return [location.lng, location.lat];
+        },
+        () => this.suspendNavigation(),
+        wrappedOptions,
+      ),
     );
-    return this.extentDrawingDispose;
   }
 
   /**
