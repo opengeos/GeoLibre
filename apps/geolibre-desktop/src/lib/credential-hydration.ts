@@ -55,10 +55,18 @@ import {
   setProjectCredentialsWritable,
 } from "./project-credentials";
 import { hydratePluginCredentials, readPluginCredentialIndex } from "./plugin-credentials";
+import {
+  installSessionOnlyUnloadCleanup,
+  purgePersistedBrowserCredentialsOnStartup,
+} from "./browser-credential-mode";
 
 export async function hydrateDesktopCredentials(): Promise<void> {
   if (credentialStorageLocation() !== "keychain") {
     hydrateBrowserProjectCredentials();
+    if (credentialStorageLocation() === "session") {
+      purgePersistedBrowserCredentialsOnStartup();
+    }
+    installSessionOnlyUnloadCleanup();
     return;
   }
   let postgresIds: string[] | null;

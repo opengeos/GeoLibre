@@ -1286,9 +1286,12 @@ function onKeyChanged(provider: GodsEyeViewKeyProvider, notice?: string): void {
 function keyStatusText(provider: GodsEyeViewKeyProvider): string {
   const resolved = resolveGodsEyeViewKey(credentials, provider);
   if (resolved?.source === "panel") {
-    return credentials?.location() === "keychain"
+    const location = credentials?.location();
+    return location === "keychain"
       ? translate("panel.godsEyeView.apiKeys.fromPanelKeychain", "Saved in your system keychain")
-      : translate("panel.godsEyeView.apiKeys.fromPanel", "Saved in this browser");
+      : location === "session"
+        ? translate("panel.godsEyeView.apiKeys.fromPanelSession", "Kept in memory for this session")
+        : translate("panel.godsEyeView.apiKeys.fromPanel", "Saved in this browser");
   }
   if (resolved?.source === "environment") {
     return translate(
@@ -1343,11 +1346,12 @@ function keyRow(provider: GodsEyeViewKeyProvider, notice?: string): HTMLElement 
   signup.style.cssText = "font-size:11px;color:hsl(var(--primary))";
   const store = (value: string) => {
     const persisted = writeStoredGodsEyeViewKey(credentials, provider, value);
+    const location = credentials?.location();
     onKeyChanged(
       provider,
-      persisted
+      persisted || location === "session"
         ? undefined
-        : credentials?.location() === "keychain"
+        : location === "keychain"
           ? translate(
               "panel.godsEyeView.apiKeys.saveFailedKeychain",
               "Could not save the key in your system keychain. It works until GeoLibre closes.",
@@ -1382,16 +1386,22 @@ function renderKeysSection(): void {
   const body = document.createElement("div");
   body.style.cssText = "display:flex;flex-direction:column;gap:10px;margin-top:8px";
   const note = document.createElement("p");
+  const location = credentials?.location();
   note.textContent =
-    credentials?.location() === "keychain"
+    location === "keychain"
       ? translate(
           "panel.godsEyeView.apiKeys.descriptionKeychain",
           "Keys are kept in your system keychain and are never saved with the project.",
         )
-      : translate(
-          "panel.godsEyeView.apiKeys.description",
-          "Keys are kept in this browser only and are never saved with the project.",
-        );
+      : location === "session"
+        ? translate(
+            "panel.godsEyeView.apiKeys.descriptionSession",
+            "Keys are kept in memory for this page session only, never in browser storage or the project, and must be re-entered next session.",
+          )
+        : translate(
+            "panel.godsEyeView.apiKeys.description",
+            "Keys are kept in this browser only and are never saved with the project.",
+          );
   note.style.cssText = "margin:0;color:hsl(var(--muted-foreground))";
   body.append(note, ...GODS_EYE_VIEW_KEY_PROVIDERS.map((provider) => keyRow(provider)));
   section.append(summary, body);

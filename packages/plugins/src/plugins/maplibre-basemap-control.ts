@@ -243,21 +243,30 @@ function attachCredentialStorageNote(
   }
   const t = createPluginTranslator(app, BASEMAP_CONTROL_PLUGIN_ID);
   let sessionOnly = false;
-  const noteText = () =>
-    sessionOnly
+  const noteText = () => {
+    const location = app.credentials?.location();
+    if (location === "session") {
+      return t(
+        "apiKeysStorageSession",
+        "Keys entered here are kept in memory for this page session only, never in browser storage or project files. They are cleared when the page session ends and must be re-entered next session.",
+      );
+    }
+    if (sessionOnly) {
+      return t(
+        "apiKeysStorageSessionOnly",
+        "Credential storage is unavailable; keys entered here will last only until this session closes.",
+      );
+    }
+    return location === "keychain"
       ? t(
-          "apiKeysStorageSessionOnly",
-          "Credential storage is unavailable; keys entered here will last only until this session closes.",
+          "apiKeysStorageKeychain",
+          "Keys entered here are saved in your system keychain, never in project files.",
         )
-      : app.credentials?.location() === "keychain"
-        ? t(
-            "apiKeysStorageKeychain",
-            "Keys entered here are saved in your system keychain, never in project files.",
-          )
-        : t(
-            "apiKeysStorageBrowser",
-            "Keys entered here are saved in this browser's local storage, never in project files. Scripts running on this site can read local storage.",
-          );
+      : t(
+          "apiKeysStorageBrowser",
+          "Keys entered here are saved in this browser's local storage, never in project files. Scripts running on this site can read local storage.",
+        );
+  };
   const syncNote = () => {
     const intro = container.querySelector<HTMLElement>(".basemap-control-settings-intro");
     if (!intro) return;

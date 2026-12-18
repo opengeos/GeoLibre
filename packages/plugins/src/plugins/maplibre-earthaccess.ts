@@ -847,13 +847,19 @@ function buildAuthSection(): HTMLElement {
   }
   if (state.authError) details.append(element("p", CSS.error, state.authError));
   if (appRef?.credentials) {
+    const location = appRef.credentials.location();
     details.append(
       element(
         "p",
         CSS.hint,
-        appRef.credentials.location() === "keychain"
+        location === "keychain"
           ? tr("storedKeychain", "The token is kept in the system keychain.")
-          : tr("storedBrowser", "The token is kept in this browser's storage."),
+          : location === "session"
+            ? tr(
+                "storedSession",
+                "The token is kept in memory for this page session only and must be re-entered next session.",
+              )
+            : tr("storedBrowser", "The token is kept in this browser's storage."),
       ),
     );
   }

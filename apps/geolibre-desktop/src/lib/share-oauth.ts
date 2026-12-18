@@ -7,6 +7,7 @@
 import { create } from "zustand";
 import type { ParseKeys } from "i18next";
 import {
+  credentialStorageLocation,
   hasPendingCredential,
   queueCredentialChanges,
   reportCredentialStorageError,
@@ -46,6 +47,12 @@ const MAX_TOKEN_RESPONSE_BYTES = 64 * 1024;
 
 /** sessionStorage key prefix; the issuer completes it. */
 const SESSION_PREFIX = "geolibre-share-oauth:";
+
+/**
+ * Browser session-only mode (issue #4183): keeps OAuth refresh tokens strictly
+ * in memory keyed by issuer instead of writing them to `sessionStorage`.
+ */
+const browserSessionRefresh = new Map<string, string>();
 
 /** postMessage tag carried by the callback page's single message. */
 const MESSAGE_TYPE = "geolibre-share-oauth";
@@ -419,6 +426,10 @@ function readSession(issuer: string): StoredSession | null {
   if (isDesktopRuntime()) {
     return desktopRefresh?.issuer === issuer ? { refreshToken: desktopRefresh.refreshToken } : null;
   }
+  if (credentialStorageLocation() === "session") {
+    const refreshToken = browserSessionRefresh.get(issuer);
+    return refreshToken ? { refreshToken } : null;
+  }
   try {
     const raw = window.sessionStorage.getItem(SESSION_PREFIX + issuer);
     if (!raw) return null;
@@ -446,6 +457,10 @@ function writeSession(issuer: string, refreshToken: string): void {
     void persistDesktopRefresh(previous, desktopRefresh);
     return;
   }
+  if (credentialStorageLocation() === "session") {
+    browserSessionRefresh.set(issuer, refreshToken);
+    return;
+  }
   try {
     window.sessionStorage.setItem(
       SESSION_PREFIX + issuer,
@@ -468,12 +483,103 @@ function clearStoredSession(issuer: string): Promise<void> {
     desktopRefresh = null;
     return persistDesktopRefresh(previous, null);
   }
+  browserSessionRefresh.delete(issuer);
   try {
     window.sessionStorage.removeItem(SESSION_PREFIX + issuer);
   } catch {
     // Nothing further to clean up.
   }
   return Promise.resolve();
+}
+
+/**
+ * Copies any tab-stored browser Share OAuth refresh tokens into memory before
+ * switching to session-only mode so an active sign-in stays usable this session.
+ */
+export function snapshotBrowserShareSessionsToMemory(): void {
+  if (isDesktopRuntime() || typeof window === "undefined") return;
+  try {
+    const storage = window.sessionStorage;
+    if (typeof storage?.length !== "number" || typeof storage?.key !== "function") return;
+    for (let i = 0; i < storage.length; i += 1) {
+      const key = storage.key(i);
+      if (!key || !key.startsWith(SESSION_PREFIX)) continue;
+      const issuer = key.slice(SESSION_PREFIX.length);
+      if (!issuer || browserSessionRefresh.has(issuer)) continue;
+      const raw = storage.getItem(key);
+      if (!raw) continue;
+      try {
+        const parsed = JSON.parse(raw) as Partial<StoredSession> | null;
+        if (typeof parsed?.refreshToken === "string" && parsed.refreshToken) {
+          browserSessionRefresh.set(issuer, parsed.refreshToken);
+        }
+      } catch {
+        // Ignore malformed entries; purge below removes them.
+      }
+    }
+  } catch {
+    // sessionStorage unavailable.
+  }
+}
+
+/**
+ * Removes all browser Share OAuth refresh tokens from `sessionStorage`.
+ * Returns false if reading or removing any entry failed.
+ */
+export function purgeBrowserShareSessionsFromStorage(): boolean {
+  if (isDesktopRuntime() || typeof window === "undefined") return true;
+  let keys: string[];
+  try {
+    const storage = window.sessionStorage;
+    if (!storage || typeof storage.length !== "number" || typeof storage.key !== "function") {
+      return true;
+    }
+    keys = [];
+    for (let i = 0; i < storage.length; i += 1) {
+      const key = storage.key(i);
+      if (key && key.startsWith(SESSION_PREFIX)) keys.push(key);
+    }
+  } catch {
+    return false;
+  }
+  let allRemoved = true;
+  for (const key of keys) {
+    try {
+      window.sessionStorage.removeItem(key);
+    } catch {
+      allRemoved = false;
+    }
+  }
+  return allRemoved;
+}
+
+/**
+ * Flushes in-memory Share OAuth refresh tokens back to `sessionStorage` when
+ * leaving browser session-only mode.
+ */
+export function flushSessionShareSessionsToStorage(): void {
+  if (isDesktopRuntime() || typeof window === "undefined") return;
+  if (credentialStorageLocation() !== "browser") return;
+  for (const [issuer, refreshToken] of [...browserSessionRefresh]) {
+    try {
+      window.sessionStorage.setItem(
+        SESSION_PREFIX + issuer,
+        JSON.stringify({ refreshToken } satisfies StoredSession),
+      );
+      browserSessionRefresh.delete(issuer);
+    } catch {
+      // Best-effort persistence.
+    }
+  }
+}
+
+/** Clears all in-memory Share OAuth tokens when a session-only page ends. */
+export function clearSessionShareAuth(): void {
+  if (isDesktopRuntime()) return;
+  browserSessionRefresh.clear();
+  cachedAccess = null;
+  sessionGeneration += 1;
+  setStoreIssuer(null);
 }
 
 function loadSignedInIssuer(): string | null {

@@ -49,6 +49,8 @@ export interface KeychainPostgresConnection {
 let keychainConnections: KeychainPostgresConnection[] | null = null;
 /** False after a failed startup migration: edits then stay in memory. */
 let postgresKeychainWritable = true;
+/** Browser session-only list (issue #4183); never written to localStorage. */
+let sessionPostgresConnections: string[] = [];
 
 function readPendingPostgresDeletionIds(): string[] {
   const value = window.localStorage.getItem(POSTGRES_PENDING_DELETION_IDS_STORAGE_KEY);
@@ -209,8 +211,66 @@ export function readBrowserPostgresConnections(): string[] {
 }
 
 export function readSavedPostgresConnections(): string[] {
-  if (credentialStorageLocation() === "browser") return readBrowserPostgresConnections();
+  const location = credentialStorageLocation();
+  if (location === "browser") return readBrowserPostgresConnections();
+  if (location === "session") return [...sessionPostgresConnections];
   return keychainConnections?.map(({ connection }) => connection) ?? [];
+}
+
+/**
+ * Copies any browser-persisted PostGIS connection strings into memory before
+ * entering session-only mode so active connections keep working this session.
+ */
+export function snapshotBrowserPostgresConnectionsToMemory(): void {
+  if (typeof window === "undefined" || credentialStorageLocation() === "keychain") return;
+  sessionPostgresConnections = uniquePostgresConnections([
+    ...sessionPostgresConnections,
+    ...readBrowserPostgresConnections(),
+  ]).slice(0, MAX_SAVED_POSTGRES_CONNECTIONS);
+}
+
+/**
+ * Removes saved PostGIS connection strings from browser localStorage.
+ * Returns false if localStorage rejected the removal.
+ */
+export function purgeBrowserPostgresConnectionsFromStorage(): boolean {
+  if (typeof window === "undefined") return true;
+  try {
+    window.localStorage.removeItem(POSTGRES_CONNECTIONS_STORAGE_KEY);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Persists in-memory session PostGIS connections back to localStorage when
+ * switching from session-only mode to persistent browser storage.
+ */
+export function flushSessionPostgresConnectionsToBrowserStorage(): void {
+  if (typeof window === "undefined" || credentialStorageLocation() !== "browser") return;
+  const merged = uniquePostgresConnections([
+    ...sessionPostgresConnections,
+    ...readBrowserPostgresConnections(),
+  ]).slice(0, MAX_SAVED_POSTGRES_CONNECTIONS);
+  sessionPostgresConnections = [];
+  if (merged.length > 0) {
+    try {
+      window.localStorage.setItem(POSTGRES_CONNECTIONS_STORAGE_KEY, JSON.stringify(merged));
+    } catch {
+      // Best-effort persistence, matching rememberPostgresConnection.
+    }
+  }
+  window.dispatchEvent(new Event(POSTGRES_CONNECTIONS_CHANGED_EVENT));
+}
+
+/** Clears in-memory session-only PostGIS connections when the page session ends. */
+export function clearSessionPostgresConnections(): void {
+  if (sessionPostgresConnections.length === 0) return;
+  sessionPostgresConnections = [];
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event(POSTGRES_CONNECTIONS_CHANGED_EVENT));
+  }
 }
 
 export interface PostgresConnectionForgetResult {
@@ -274,6 +334,17 @@ export function forgetPostgresConnection(connectionString: string): PostgresConn
     };
   }
 
+  if (credentialStorageLocation() === "session") {
+    sessionPostgresConnections = sessionPostgresConnections.filter(
+      (saved) => saved !== connectionString,
+    );
+    window.dispatchEvent(new Event(POSTGRES_CONNECTIONS_CHANGED_EVENT));
+    return {
+      connections: [...sessionPostgresConnections],
+      credentialDeleted: Promise.resolve(true),
+    };
+  }
+
   let connections: string[];
   try {
     const value = window.localStorage.getItem(POSTGRES_CONNECTIONS_STORAGE_KEY);
@@ -303,6 +374,12 @@ export function rememberPostgresConnection(connectionString: string): string[] {
 
   if (credentialStorageLocation() === "keychain") {
     rememberKeychainPostgresConnections(connections);
+    return connections;
+  }
+
+  if (credentialStorageLocation() === "session") {
+    sessionPostgresConnections = connections;
+    window.dispatchEvent(new Event(POSTGRES_CONNECTIONS_CHANGED_EVENT));
     return connections;
   }
 

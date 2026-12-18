@@ -23,8 +23,12 @@ const {
   setProjectCredentialsWritable,
   useProjectCredentialStore,
 } = await import("../apps/geolibre-desktop/src/lib/project-credentials");
-const { useCredentialStorageStatus } =
+const { credentialStorageLocation, useCredentialStorageStatus } =
   await import("../apps/geolibre-desktop/src/lib/credential-store");
+const { switchBrowserCredentialStorageMode } =
+  await import("../apps/geolibre-desktop/src/lib/browser-credential-mode");
+const { BROWSER_CREDENTIAL_STORAGE_MODE_KEY } =
+  await import("../apps/geolibre-desktop/src/lib/storage-keys");
 
 type Section = Parameters<typeof openSettingsSection>[0];
 
@@ -603,6 +607,89 @@ describe("AI Providers Anthropic plan hint", () => {
       assert.ok(within(dialog).getByRole("checkbox", { name: /Allow AI agents to drive the map/ }));
     } finally {
       delete (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+    }
+  });
+});
+
+describe("Browser session-only credential storage choice", () => {
+  it("offers a session-only mode in browser builds, purges localStorage, and updates credential notices", () => {
+    window.localStorage.setItem(
+      browserProjectCredentialKey("project.geocoding.apiKey.mapbox"),
+      "pk.persisted",
+    );
+    hydrateBrowserProjectCredentials();
+    try {
+      renderSettings();
+      const dialog = openAt("environment");
+
+      const persistentRadio = within(dialog).getByRole("radio", {
+        name: /Save in this browser/i,
+      }) as HTMLInputElement;
+      const sessionRadio = within(dialog).getByRole("radio", {
+        name: /Session only \(memory\)/i,
+      }) as HTMLInputElement;
+      assert.equal(persistentRadio.checked, true);
+      assert.equal(sessionRadio.checked, false);
+
+      // Clearly discloses in-page script access and re-entry requirement.
+      assert.match(
+        dialog.textContent ?? "",
+        /Scripts running in the same page can still access values held in memory/i,
+      );
+      assert.match(dialog.textContent ?? "", /must be re-entered next session/i);
+
+      fireEvent.click(sessionRadio);
+
+      assert.equal(credentialStorageLocation(), "session");
+      assert.equal(window.localStorage.getItem(BROWSER_CREDENTIAL_STORAGE_MODE_KEY), "session");
+      assert.equal(
+        window.localStorage.getItem(browserProjectCredentialKey("project.geocoding.apiKey.mapbox")),
+        null,
+      );
+      assert.equal(
+        useProjectCredentialStore.getState().values["project.geocoding.apiKey.mapbox"],
+        "pk.persisted",
+      );
+      assert.match(
+        dialog.textContent ?? "",
+        /Kept in memory for this page session only \(not in browser storage or the project file\)/i,
+      );
+
+      // Saving a new geocoding key keeps it in memory and out of localStorage and project state.
+      fireEvent.click(within(dialog).getByRole("button", { name: "Geocoding" }));
+      fireEvent.change(within(dialog).getByRole("combobox"), { target: { value: "pelias" } });
+      const apiKeyInput = dialog.querySelector("#geocoding-key") as HTMLInputElement;
+      fireEvent.change(apiKeyInput, { target: { value: "pelias-session-only" } });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Save settings" }));
+
+      assert.equal(
+        window.localStorage.getItem(browserProjectCredentialKey("project.geocoding.apiKey.pelias")),
+        null,
+      );
+      assert.equal(useAppStore.getState().preferences.geocoding.apiKeys.pelias, undefined);
+      assert.equal(
+        resolveGeocoderConfig(useAppStore.getState().preferences.geocoding).apiKey,
+        "pelias-session-only",
+      );
+    } finally {
+      switchBrowserCredentialStorageMode("browser");
+      window.localStorage.clear();
+      hydrateBrowserProjectCredentials();
+    }
+  });
+
+  it("hides the browser credential storage mode selector on desktop Tauri builds", () => {
+    Object.defineProperty(window, "__TAURI_INTERNALS__", { configurable: true, value: {} });
+    setProjectCredentialsWritable(true);
+    try {
+      renderSettings();
+      const dialog = openAt("environment");
+
+      assert.equal(within(dialog).queryByRole("radio", { name: /Session only \(memory\)/i }), null);
+      assert.match(dialog.textContent ?? "", /stored in your system keychain/i);
+    } finally {
+      delete (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+      setProjectCredentialsWritable(false);
     }
   });
 });

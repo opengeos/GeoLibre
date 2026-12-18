@@ -297,6 +297,88 @@ function setBrowser(account: string, key: string, value: string): boolean {
   return true;
 }
 
+function getSession(account: string): string {
+  return sessionOverrides.get(account) ?? "";
+}
+
+function setSession(account: string, value: string): boolean {
+  if (value) sessionOverrides.set(account, value);
+  else sessionOverrides.delete(account);
+  bumpPluginCredentialRevision();
+  return false;
+}
+
+/**
+ * Copies any browser-persisted plugin credentials into memory before entering
+ * session-only mode so active plugins keep working for the current page session.
+ */
+export function snapshotBrowserPluginCredentialsToMemory(): void {
+  if (typeof window === "undefined" || credentialStorageLocation() === "keychain") return;
+  const stored = readLegacyPluginCredentials();
+  let changed = false;
+  for (const [account, { value }] of Object.entries(stored)) {
+    if (!sessionOverrides.has(account)) {
+      sessionOverrides.set(account, value);
+      changed = true;
+    }
+  }
+  if (changed) bumpPluginCredentialRevision();
+}
+
+/**
+ * Removes every browser-persisted plugin credential (current prefix and
+ * pre-#2729 legacy keys) from localStorage. Returns false if reading or
+ * removing any entry failed.
+ */
+export function purgeBrowserPluginCredentialsFromStorage(): boolean {
+  if (typeof window === "undefined") return true;
+  const keys = new Set<string>(Object.values(LEGACY_PLUGIN_CREDENTIAL_KEYS));
+  let scanSucceeded = true;
+  try {
+    const storage = window.localStorage;
+    if (typeof storage.length === "number" && typeof storage.key === "function") {
+      for (let i = 0; i < storage.length; i += 1) {
+        const key = storage.key(i);
+        if (key && key.startsWith(PLUGIN_CREDENTIAL_BROWSER_KEY_PREFIX)) {
+          keys.add(key);
+        }
+      }
+    }
+  } catch {
+    scanSucceeded = false;
+  }
+  let allRemoved = scanSucceeded;
+  for (const key of keys) {
+    try {
+      window.localStorage.removeItem(key);
+    } catch {
+      allRemoved = false;
+    }
+  }
+  return allRemoved;
+}
+
+/**
+ * Persists current in-memory plugin credentials to localStorage when switching
+ * from session-only mode back to persistent browser storage.
+ */
+export function flushSessionPluginCredentialsToBrowserStorage(): void {
+  if (typeof window === "undefined" || credentialStorageLocation() !== "browser") return;
+  for (const [account, value] of [...sessionOverrides]) {
+    if (!account.startsWith("plugin.")) continue;
+    const key = `${PLUGIN_CREDENTIAL_BROWSER_KEY_PREFIX}${account.slice("plugin.".length)}`;
+    setBrowser(account, key, value);
+  }
+  bumpPluginCredentialRevision();
+}
+
+/** Clears all in-memory browser plugin credentials when a session-only page ends. */
+export function clearSessionPluginCredentials(): void {
+  if (sessionOverrides.size === 0) return;
+  sessionOverrides.clear();
+  bumpPluginCredentialRevision();
+}
+
 /**
  * The concrete `app.credentials`. `PluginManager` wraps it per plugin and
  * supplies `ownerPluginId`; the parameter is optional only so the object stays
@@ -309,16 +391,18 @@ export const pluginCredentialHost: {
 } = {
   get: (name, ownerPluginId) => {
     const account = validate(name, ownerPluginId);
-    return credentialStorageLocation() === "keychain"
-      ? getDesktop(account)
-      : getBrowser(account, browserKey(ownerPluginId as string, name));
+    const location = credentialStorageLocation();
+    if (location === "keychain") return getDesktop(account);
+    if (location === "session") return getSession(account);
+    return getBrowser(account, browserKey(ownerPluginId as string, name));
   },
   set: (name, value, ownerPluginId) => {
     const account = validate(name, ownerPluginId);
     if (typeof value !== "string") throw new TypeError("Credential values must be strings.");
-    return credentialStorageLocation() === "keychain"
-      ? setDesktop(account, value)
-      : setBrowser(account, browserKey(ownerPluginId as string, name), value);
+    const location = credentialStorageLocation();
+    if (location === "keychain") return setDesktop(account, value);
+    if (location === "session") return setSession(account, value);
+    return setBrowser(account, browserKey(ownerPluginId as string, name), value);
   },
   location: (): GeoLibreCredentialLocation => credentialStorageLocation(),
 };

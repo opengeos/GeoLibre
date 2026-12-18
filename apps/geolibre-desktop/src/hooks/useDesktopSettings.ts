@@ -16,11 +16,13 @@ import {
   credentialStorageLocation,
   queueCredentialChanges,
   reportCredentialStorageError,
+  syncBrowserCredentialStorageModeFromStorage,
 } from "../lib/credential-store";
 import {
   isSecretAssistantField,
   mergeDesktopSettingsSecrets,
   splitDesktopSettingsSecrets,
+  stripDesktopSettingsSecretsForSession,
 } from "../lib/desktop-settings-secrets";
 import {
   reconcileIncomingDesktopSettingsSync,
@@ -743,7 +745,10 @@ function loadDesktopSettings(): DesktopSettings {
   try {
     const stored = window.localStorage.getItem(DESKTOP_SETTINGS_STORAGE_KEY);
     if (!stored) return DEFAULT_DESKTOP_SETTINGS;
-    return normalizeDesktopSettings(JSON.parse(stored) as unknown);
+    const normalized = normalizeDesktopSettings(JSON.parse(stored) as unknown);
+    return credentialStorageLocation() === "session"
+      ? stripDesktopSettingsSecretsForSession(normalized)
+      : normalized;
   } catch {
     return DEFAULT_DESKTOP_SETTINGS;
   }
@@ -786,22 +791,64 @@ export function applyGroupPolicyUiProfile(uiProfile: UiProfileSettings | null): 
 /**
  * The localStorage form of `settings`. On desktop the credentials are stripped
  * (they live in the OS credential store), except legacy values whose migration
- * failed this session. When a group deployment policy is overriding `uiProfile`,
- * the pre-sign-in baseline is persisted instead so no identity-scoped policy
- * ever leaks across sessions.
+ * failed this session. In browser session-only mode credentials and secret-key
+ * markers are stripped so nothing secret is written to localStorage. When a
+ * group deployment policy is overriding `uiProfile`, the pre-sign-in baseline
+ * is persisted instead so no identity-scoped policy ever leaks across sessions.
  */
 export function serializeDesktopSettingsForStorage(settings: DesktopSettings): string {
   const toPersist =
     persistedUiProfileBaseline !== null
       ? { ...settings, uiProfile: persistedUiProfileBaseline }
       : settings;
-  if (credentialStorageLocation() === "browser") return JSON.stringify(toPersist);
+  const location = credentialStorageLocation();
+  if (location === "browser") return JSON.stringify(toPersist);
+  if (location === "session") {
+    return JSON.stringify(stripDesktopSettingsSecretsForSession(toPersist));
+  }
   const { publicSettings } = splitDesktopSettingsSecrets(toPersist);
   return JSON.stringify(
     preservedLegacyCredentialSecrets
       ? mergeDesktopSettingsSecrets(publicSettings, preservedLegacyCredentialSecrets)
       : publicSettings,
   );
+}
+
+/**
+ * Rewrites `geolibre.desktopSettings` in localStorage with all credential
+ * fields stripped. Used when entering browser session-only mode or purging
+ * leftover browser credentials at startup. Returns false if localStorage
+ * rejected the cleanup write.
+ */
+export function scrubDesktopSettingsSecretsFromStorage(): boolean {
+  if (typeof window === "undefined") return true;
+  try {
+    if (shouldPersistDesktopSettings()) {
+      const existing = window.localStorage.getItem(DESKTOP_SETTINGS_STORAGE_KEY);
+      if (existing === null) return true;
+      window.localStorage.setItem(
+        DESKTOP_SETTINGS_STORAGE_KEY,
+        serializeDesktopSettingsForStorage(useDesktopSettingsStore.getState().desktopSettings),
+      );
+      return true;
+    }
+    const existing = window.localStorage.getItem(DESKTOP_SETTINGS_STORAGE_KEY);
+    if (existing === null) return true;
+    const normalized = normalizeDesktopSettings(JSON.parse(existing) as unknown);
+    window.localStorage.setItem(
+      DESKTOP_SETTINGS_STORAGE_KEY,
+      JSON.stringify(stripDesktopSettingsSecretsForSession(normalized)),
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Persists the current settings store to localStorage if persistence is enabled. */
+export function flushDesktopSettingsToBrowserStorage(): void {
+  if (!shouldPersistDesktopSettings()) return;
+  saveDesktopSettings(useDesktopSettingsStore.getState().desktopSettings);
 }
 
 function saveDesktopSettings(settings: DesktopSettings): void {
@@ -889,6 +936,7 @@ export function useDesktopSettingsPersistence() {
     // preserving this window's keychain-hydrated secrets and any group policy UI override.
     const handleStorage = (event: StorageEvent) => {
       if (event.key !== DESKTOP_SETTINGS_STORAGE_KEY) return;
+      syncBrowserCredentialStorageModeFromStorage();
       applyingStorageSync = true;
       try {
         const reconciled = reconcileIncomingDesktopSettingsSync({

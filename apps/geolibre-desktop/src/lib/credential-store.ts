@@ -13,11 +13,91 @@
 import { invoke } from "@tauri-apps/api/core";
 import { create } from "zustand";
 import { isTauri } from "./is-tauri";
+import { BROWSER_CREDENTIAL_STORAGE_MODE_KEY } from "./storage-keys";
 
-export type CredentialStorageLocation = "keychain" | "browser";
+/**
+ * Browser-only storage mode for supported service credentials (issue #4183):
+ * - `"browser"`: persist in browser localStorage across sessions (default).
+ * - `"session"`: hold in memory for this page session only; never write to
+ *   localStorage, sessionStorage, or project files, and clear on session end.
+ */
+export type BrowserCredentialStorageMode = "browser" | "session";
+
+export type CredentialStorageLocation = "keychain" | BrowserCredentialStorageMode;
+
+/** Reads the non-secret browser credential storage mode preference safely. */
+export function readBrowserCredentialStorageModeFromStorage(): BrowserCredentialStorageMode {
+  if (typeof window === "undefined") return "browser";
+  try {
+    return window.localStorage.getItem(BROWSER_CREDENTIAL_STORAGE_MODE_KEY) === "session"
+      ? "session"
+      : "browser";
+  } catch {
+    return "browser";
+  }
+}
+
+interface BrowserCredentialStorageModeState {
+  mode: BrowserCredentialStorageMode;
+  /** True when switching to session-only mode could not remove all old browser entries. */
+  purgeFailed: boolean;
+}
+
+export const useBrowserCredentialStorageMode = create<BrowserCredentialStorageModeState>(() => ({
+  mode: isTauri() ? "browser" : readBrowserCredentialStorageModeFromStorage(),
+  purgeFailed: false,
+}));
 
 export function credentialStorageLocation(): CredentialStorageLocation {
-  return isTauri() ? "keychain" : "browser";
+  if (isTauri()) return "keychain";
+  return useBrowserCredentialStorageMode.getState().mode;
+}
+
+/** Reactive credential storage location for React components. */
+export function useCredentialStorageLocation(): CredentialStorageLocation {
+  const mode = useBrowserCredentialStorageMode((state) => state.mode);
+  return isTauri() ? "keychain" : mode;
+}
+
+/**
+ * Re-reads the browser mode preference from localStorage into the store.
+ * Useful when handling cross-tab `storage` events or resetting test environments.
+ */
+export function syncBrowserCredentialStorageModeFromStorage(): BrowserCredentialStorageMode {
+  if (isTauri()) return "browser";
+  const mode = readBrowserCredentialStorageModeFromStorage();
+  if (useBrowserCredentialStorageMode.getState().mode !== mode) {
+    useBrowserCredentialStorageMode.setState({
+      mode,
+      ...(mode === "browser" ? { purgeFailed: false } : {}),
+    });
+  }
+  return mode;
+}
+
+/**
+ * Updates the in-memory browser credential storage mode and persists the
+ * non-secret mode choice to localStorage (best-effort). Returns whether
+ * localStorage accepted the preference write.
+ */
+export function setStoredBrowserCredentialStorageMode(mode: BrowserCredentialStorageMode): boolean {
+  if (isTauri()) return false;
+  useBrowserCredentialStorageMode.setState({
+    mode,
+    ...(mode === "browser" ? { purgeFailed: false } : {}),
+  });
+  if (typeof window === "undefined") return false;
+  try {
+    window.localStorage.setItem(BROWSER_CREDENTIAL_STORAGE_MODE_KEY, mode);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function setBrowserCredentialStoragePurgeFailed(purgeFailed: boolean): void {
+  if (isTauri()) return;
+  useBrowserCredentialStorageMode.setState({ purgeFailed });
 }
 
 /** Whether this document has used or closed its one credential read. */

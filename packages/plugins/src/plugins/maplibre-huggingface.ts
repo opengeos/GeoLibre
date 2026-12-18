@@ -234,6 +234,7 @@ export interface HuggingFaceLabels {
   tokenLabel: string;
   tokenHint: string;
   tokenHintKeychain: string;
+  tokenHintSession: string;
   tokenPlaceholder: string;
   tokenSave: string;
   tokenClear: string;
@@ -359,6 +360,10 @@ export const DEFAULT_HUGGINGFACE_LABELS: HuggingFaceLabels = {
   tokenHintKeychain:
     "Creating a dataset repo and uploading files needs a Hugging Face access token with write access. " +
     "It is stored in your system keychain and sent to huggingface.co alone.",
+  tokenHintSession:
+    "Creating a dataset repo and uploading files needs a Hugging Face access token with write access. " +
+    "It is kept in memory for this page session only (not in browser storage or project files), " +
+    "sent to huggingface.co alone, and must be re-entered next session.",
   tokenPlaceholder: "hf_…",
   tokenSave: "Save token",
   tokenClear: "Clear",
@@ -1660,11 +1665,16 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI | null): () => v
     // --- Token ---
     const tokenSection = el("div", CSS.section);
     tokenSection.appendChild(el("div", CSS.sectionTitle, labels.tokenLabel));
+    const credentialLocation = app?.credentials?.location();
     tokenSection.appendChild(
       el(
         "div",
         CSS.hint,
-        app?.credentials?.location() === "keychain" ? labels.tokenHintKeychain : labels.tokenHint,
+        credentialLocation === "keychain"
+          ? labels.tokenHintKeychain
+          : credentialLocation === "session"
+            ? labels.tokenHintSession
+            : labels.tokenHint,
       ),
     );
     // A token is a secret, so the field is masked — a previously saved token

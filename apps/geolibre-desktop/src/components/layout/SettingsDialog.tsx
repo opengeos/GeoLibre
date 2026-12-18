@@ -712,7 +712,7 @@ export function SettingsDialog({
         geocoding: { ...normalized.geocoding, apiKeys: inlineApiKeys },
       };
       const showStorageWarning = () => {
-        if (credentialStorageLocation() === "browser") {
+        if (credentialStorageLocation() !== "keychain") {
           notify.warning(t("settings.credentials.browserUnavailable"));
         } else {
           const storeError = useCredentialStorageStatus.getState().error;
