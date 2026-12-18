@@ -1,0 +1,925 @@
+import { useAppStore, type MapScaleUnit } from "@geolibre/core";
+import type { MapEngine } from "@geolibre/map";
+import { Button, cn, Input, Label, Select } from "@geolibre/ui";
+import { X } from "lucide-react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type RefObject,
+} from "react";
+import { createPortal } from "react-dom";
+import { useTranslation } from "react-i18next";
+import {
+  COORDINATE_FORMATS,
+  createProjectedReadout,
+  parseEpsgCodeInput,
+  type CoordinateFormat,
+  type ProjectedReadout,
+} from "../../lib/coordinate-format";
+import {
+  ALTITUDE_UNITS,
+  altitudeToZoom,
+  createStatusReadoutDraft,
+  formatAltitudeValueForInput,
+  MAX_CAMERA_ALTITUDE_METERS,
+  normalizeReadoutBounds,
+  parseAltitudeInput,
+  parseStrictNumber,
+  resolveActiveMapEpsgCode,
+  resolveCoordinateInput,
+  roundDisplayNumber,
+  seedCoordinateInput,
+  validateStatusReadoutDraft,
+  zoomToAltitude,
+  type AltitudeUnit,
+  type StatusReadoutDraft,
+  type StatusReadoutField,
+  type StatusReadoutFieldError,
+  type StatusReadoutSnapshot,
+} from "../../lib/status-readout-editor";
+
+export interface StatusReadoutEditorProps {
+  open: boolean;
+  activeField: StatusReadoutField;
+  focusRequestKey: number;
+  onClose: (restoreFocus?: boolean) => void;
+  triggerContainerRef: RefObject<HTMLElement | null>;
+  engineRef?: RefObject<MapEngine | null>;
+  coordinateFormat: CoordinateFormat;
+  coordinateEpsgCode: number;
+  projected: ProjectedReadout | null;
+  scaleUnit: MapScaleUnit;
+  onChangeCoordinateFormat: (format: CoordinateFormat, epsgCode?: number) => void;
+}
+
+const FIELD_ORDER: readonly StatusReadoutField[] = [
+  "coords",
+  "zoom",
+  "altitude",
+  "bearing",
+  "pitch",
+];
+
+function readLiveSnapshot(engineRef?: RefObject<MapEngine | null>): StatusReadoutSnapshot {
+  const store = useAppStore.getState();
+  const engine = engineRef?.current ?? null;
+  const view = engine?.readView() ?? store.mapView;
+  const altitude = engine ? engine.readCameraAltitude() : store.cameraAltitude;
+  return {
+    center: [view.center[0], view.center[1]],
+    zoom: view.zoom,
+    bearing: view.bearing,
+    pitch: view.pitch,
+    cameraAltitude: typeof altitude === "number" && Number.isFinite(altitude) ? altitude : null,
+  };
+}
+
+export function StatusReadoutEditor({
+  open,
+  activeField,
+  focusRequestKey,
+  onClose,
+  triggerContainerRef,
+  engineRef,
+  coordinateFormat,
+  coordinateEpsgCode,
+  projected,
+  scaleUnit,
+  onChangeCoordinateFormat,
+}: StatusReadoutEditorProps) {
+  const { t } = useTranslation();
+  const mapPrefs = useAppStore((s) => s.preferences.map);
+  const primaryRenderer = useAppStore((s) => s.primaryRenderer);
+
+  const bounds = useMemo(
+    () =>
+      normalizeReadoutBounds({
+        minZoom: mapPrefs.minZoom,
+        maxZoom: mapPrefs.maxZoom,
+        maxPitch: mapPrefs.maxPitch,
+      }),
+    [mapPrefs.minZoom, mapPrefs.maxZoom, mapPrefs.maxPitch],
+  );
+
+  const [snapshot, setSnapshot] = useState<StatusReadoutSnapshot>(() =>
+    readLiveSnapshot(engineRef),
+  );
+  const [draft, setDraft] = useState<StatusReadoutDraft>(() =>
+    createStatusReadoutDraft(snapshot, coordinateFormat, coordinateEpsgCode, projected, scaleUnit),
+  );
+  const [errors, setErrors] = useState<
+    Partial<Record<StatusReadoutField, StatusReadoutFieldError>>
+  >({});
+  const [resolvedProjected, setResolvedProjected] = useState<ProjectedReadout | null>(() =>
+    projected?.code === coordinateEpsgCode ? projected : null,
+  );
+  const [resolvingProjection, setResolvingProjection] = useState(false);
+  const [openGeneration, setOpenGeneration] = useState(0);
+
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const coordsXRef = useRef<HTMLInputElement | null>(null);
+  const coordsTextRef = useRef<HTMLInputElement | null>(null);
+  const zoomRef = useRef<HTMLInputElement | null>(null);
+  const altitudeRef = useRef<HTMLInputElement | null>(null);
+  const bearingRef = useRef<HTMLInputElement | null>(null);
+  const pitchRef = useRef<HTMLInputElement | null>(null);
+
+  const baseCenterRef = useRef<[number, number]>(snapshot.center);
+  const submitSeqRef = useRef(0);
+  const formatSeqRef = useRef(0);
+  const wasOpenRef = useRef(false);
+
+  const activeMapEpsg = useMemo(
+    () =>
+      open
+        ? resolveActiveMapEpsgCode(engineRef?.current, { map: mapPrefs }, primaryRenderer)
+        : null,
+    [open, engineRef, mapPrefs, primaryRenderer],
+  );
+
+  const focusField = useCallback((field: StatusReadoutField) => {
+    let input: HTMLInputElement | null = null;
+    if (field === "coords") {
+      input = coordsXRef.current ?? coordsTextRef.current;
+    } else if (field === "zoom") {
+      input = zoomRef.current;
+    } else if (field === "altitude") {
+      input = altitudeRef.current ?? zoomRef.current;
+    } else if (field === "bearing") {
+      input = bearingRef.current;
+    } else if (field === "pitch") {
+      input = pitchRef.current;
+    }
+    if (input) {
+      input.focus();
+      input.select();
+    }
+  }, []);
+
+  // Snapshot the live camera once on open so pointer movement or background
+  // camera updates never overwrite in-progress typing.
+  useEffect(() => {
+    if (!open) {
+      wasOpenRef.current = false;
+      submitSeqRef.current += 1;
+      formatSeqRef.current += 1;
+      return;
+    }
+    if (wasOpenRef.current) return;
+    wasOpenRef.current = true;
+    const nextSnapshot = readLiveSnapshot(engineRef);
+    const matchingProjected = projected?.code === coordinateEpsgCode ? projected : null;
+    baseCenterRef.current = nextSnapshot.center;
+    setSnapshot(nextSnapshot);
+    setDraft(
+      createStatusReadoutDraft(
+        nextSnapshot,
+        coordinateFormat,
+        coordinateEpsgCode,
+        matchingProjected,
+        scaleUnit,
+      ),
+    );
+    setResolvedProjected(matchingProjected);
+    setResolvingProjection(false);
+    setErrors({});
+    setOpenGeneration((n) => n + 1);
+  }, [open, engineRef, coordinateFormat, coordinateEpsgCode, projected, scaleUnit]);
+
+  // Focus the field corresponding to whichever readout button the user clicked
+  // after the fresh draft values have committed to the DOM.
+  useEffect(() => {
+    if (!open || openGeneration === 0) return;
+    focusField(activeField);
+  }, [open, openGeneration, activeField, focusRequestKey, focusField]);
+
+  // Resolve EPSG projection when editing in "epsg" format so X/Y values can be
+  // seeded and unprojected cleanly back to WGS84.
+  const draftCoordFormat = draft.coords.format;
+  const epsgText = draft.coords.epsgText;
+  useEffect(() => {
+    if (!open || draftCoordFormat !== "epsg") {
+      setResolvingProjection(false);
+      return;
+    }
+    const parsedCode = parseEpsgCodeInput(epsgText);
+    if (parsedCode === null) {
+      setResolvedProjected(null);
+      setResolvingProjection(false);
+      return;
+    }
+    if (projected && projected.code === parsedCode && typeof projected.inverse === "function") {
+      setResolvedProjected(projected);
+      setResolvingProjection(false);
+      setDraft((current) => {
+        if (current.coords.format !== "epsg" || current.dirty.coords) return current;
+        if (
+          current.coords.x !== "" &&
+          current.coords.y !== "" &&
+          current.coords.epsgCode === parsedCode
+        ) {
+          return current;
+        }
+        return {
+          ...current,
+          coords: seedCoordinateInput(baseCenterRef.current, "epsg", parsedCode, projected),
+        };
+      });
+      return;
+    }
+    let cancelled = false;
+    setResolvingProjection(true);
+    void createProjectedReadout(parsedCode).then((next) => {
+      if (cancelled) return;
+      setResolvedProjected(next);
+      setResolvingProjection(false);
+      if (next) {
+        if (parsedCode !== coordinateEpsgCode) {
+          onChangeCoordinateFormat("epsg", parsedCode);
+        }
+        setDraft((current) => {
+          if (current.coords.format !== "epsg") return current;
+          if (parseEpsgCodeInput(current.coords.epsgText) !== parsedCode) return current;
+          if (current.dirty.coords && current.coords.x !== "" && current.coords.y !== "") {
+            return {
+              ...current,
+              coords: { ...current.coords, epsgCode: parsedCode },
+            };
+          }
+          return {
+            ...current,
+            coords: seedCoordinateInput(baseCenterRef.current, "epsg", parsedCode, next),
+          };
+        });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, draftCoordFormat, epsgText, projected, coordinateEpsgCode, onChangeCoordinateFormat]);
+
+  // Dismiss on Escape or clicking outside both the popover and trigger buttons.
+  useEffect(() => {
+    if (!open) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onClose(true);
+      }
+    };
+    const handlePointerDown = (event: MouseEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (popoverRef.current?.contains(target)) return;
+      if (triggerContainerRef.current?.contains(target)) return;
+      onClose(false);
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    document.addEventListener("mousedown", handlePointerDown);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+      document.removeEventListener("mousedown", handlePointerDown);
+    };
+  }, [open, onClose, triggerContainerRef]);
+
+  const clearError = (field: StatusReadoutField) => {
+    setErrors((current) => {
+      if (!current[field]) return current;
+      const next = { ...current };
+      delete next[field];
+      return next;
+    });
+  };
+
+  const activeProjected =
+    resolvedProjected && resolvedProjected.code === draft.coords.epsgCode
+      ? resolvedProjected
+      : projected && projected.code === draft.coords.epsgCode
+        ? projected
+        : null;
+
+  const handleCoordinateFormatChange = async (
+    nextFormat: CoordinateFormat,
+    explicitEpsgCode?: number,
+  ) => {
+    const seq = ++formatSeqRef.current;
+    const nextEpsgCode = explicitEpsgCode ?? draft.coords.epsgCode;
+
+    // Preserve any valid coordinate the user already typed when switching format/CRS.
+    let centerForSeed = baseCenterRef.current;
+    if (draft.dirty.coords) {
+      const resolved = await resolveCoordinateInput(draft.coords, activeProjected);
+      if (seq !== formatSeqRef.current) return;
+      if (resolved.ok) {
+        centerForSeed = resolved.center;
+        baseCenterRef.current = resolved.center;
+      }
+    }
+
+    onChangeCoordinateFormat(nextFormat, explicitEpsgCode);
+    clearError("coords");
+
+    let targetProjected: ProjectedReadout | null = null;
+    if (nextFormat === "epsg") {
+      if (activeProjected?.code === nextEpsgCode) {
+        targetProjected = activeProjected;
+      } else {
+        setResolvingProjection(true);
+        targetProjected = await createProjectedReadout(nextEpsgCode);
+        if (seq !== formatSeqRef.current) return;
+        setResolvedProjected(targetProjected);
+        setResolvingProjection(false);
+      }
+    }
+
+    setDraft((current) => ({
+      ...current,
+      coords: seedCoordinateInput(centerForSeed, nextFormat, nextEpsgCode, targetProjected),
+    }));
+  };
+
+  const handleEpsgTextChange = (nextText: string) => {
+    clearError("coords");
+    const parsedCode = parseEpsgCodeInput(nextText);
+    setDraft((current) => ({
+      ...current,
+      coords: {
+        ...current.coords,
+        epsgText: nextText,
+        ...(parsedCode !== null ? { epsgCode: parsedCode } : {}),
+        ...(parsedCode !== null && parsedCode !== current.coords.epsgCode ? { x: "", y: "" } : {}),
+      },
+    }));
+  };
+
+  const handleCoordAxisChange = (axis: "x" | "y", value: string) => {
+    clearError("coords");
+    setDraft((current) => ({
+      ...current,
+      coords: { ...current.coords, [axis]: value },
+      dirty: { ...current.dirty, coords: true },
+    }));
+  };
+
+  const handleCoordTextChange = (value: string) => {
+    clearError("coords");
+    setDraft((current) => ({
+      ...current,
+      coords: { ...current.coords, text: value },
+      dirty: { ...current.dirty, coords: true },
+    }));
+  };
+
+  const currentTargetPitch = (): number => {
+    if (!draft.dirty.pitch) return snapshot.pitch;
+    const parsed = parseStrictNumber(draft.pitch);
+    return parsed !== null && parsed >= 0 && parsed <= bounds.maxPitch ? parsed : snapshot.pitch;
+  };
+
+  const handleZoomChange = (value: string) => {
+    clearError("zoom");
+    clearError("altitude");
+    const parsedZoom = parseStrictNumber(value);
+    const targetPitch = currentTargetPitch();
+    setDraft((current) => {
+      let nextAltitude = current.altitude;
+      if (
+        parsedZoom !== null &&
+        parsedZoom >= bounds.minZoom &&
+        parsedZoom <= bounds.maxZoom &&
+        snapshot.cameraAltitude !== null &&
+        snapshot.cameraAltitude > 0
+      ) {
+        const estimated = zoomToAltitude(parsedZoom, {
+          referenceZoom: snapshot.zoom,
+          referenceAltitudeMeters: snapshot.cameraAltitude,
+          referenceLat: snapshot.center[1],
+          referencePitch: snapshot.pitch,
+          targetPitch,
+        });
+        if (estimated !== null) {
+          nextAltitude = formatAltitudeValueForInput(estimated, current.altitudeUnit);
+        }
+      }
+      return {
+        ...current,
+        zoom: value,
+        altitude: nextAltitude,
+        dirty: { ...current.dirty, zoom: true },
+        zoomSource: "zoom",
+      };
+    });
+  };
+
+  const handleAltitudeChange = (value: string) => {
+    clearError("altitude");
+    clearError("zoom");
+    const targetPitch = currentTargetPitch();
+    setDraft((current) => {
+      const parsedAlt = parseAltitudeInput(value, current.altitudeUnit);
+      let nextZoom = current.zoom;
+      if (
+        parsedAlt !== null &&
+        parsedAlt.meters > 0 &&
+        parsedAlt.meters <= MAX_CAMERA_ALTITUDE_METERS &&
+        snapshot.cameraAltitude !== null &&
+        snapshot.cameraAltitude > 0
+      ) {
+        const estimatedZoom = altitudeToZoom(parsedAlt.meters, {
+          referenceZoom: snapshot.zoom,
+          referenceAltitudeMeters: snapshot.cameraAltitude,
+          referenceLat: snapshot.center[1],
+          referencePitch: snapshot.pitch,
+          targetPitch,
+        });
+        if (estimatedZoom !== null) {
+          const clampedZoom = Math.min(Math.max(estimatedZoom, bounds.minZoom), bounds.maxZoom);
+          nextZoom = roundDisplayNumber(clampedZoom, 2);
+        }
+      }
+      return {
+        ...current,
+        altitude: value,
+        zoom: nextZoom,
+        dirty: { ...current.dirty, altitude: true },
+        zoomSource: "altitude",
+      };
+    });
+  };
+
+  const handleAltitudeUnitChange = (nextUnit: AltitudeUnit) => {
+    setDraft((current) => {
+      const parsed = parseAltitudeInput(current.altitude, current.altitudeUnit);
+      return {
+        ...current,
+        altitudeUnit: nextUnit,
+        altitude:
+          parsed !== null && parsed.meters > 0
+            ? formatAltitudeValueForInput(parsed.meters, nextUnit)
+            : current.altitude,
+      };
+    });
+  };
+
+  const handleBearingChange = (value: string) => {
+    clearError("bearing");
+    setDraft((current) => ({
+      ...current,
+      bearing: value,
+      dirty: { ...current.dirty, bearing: true },
+    }));
+  };
+
+  const handlePitchChange = (value: string) => {
+    clearError("pitch");
+    const parsedPitch = parseStrictNumber(value);
+    const validPitch =
+      parsedPitch !== null && parsedPitch >= 0 && parsedPitch <= bounds.maxPitch
+        ? parsedPitch
+        : null;
+    setDraft((current) => {
+      let nextZoom = current.zoom;
+      let nextAltitude = current.altitude;
+      if (validPitch !== null && snapshot.cameraAltitude !== null && snapshot.cameraAltitude > 0) {
+        if (current.zoomSource === "altitude") {
+          const parsedAlt = parseAltitudeInput(current.altitude, current.altitudeUnit);
+          if (
+            parsedAlt !== null &&
+            parsedAlt.meters > 0 &&
+            parsedAlt.meters <= MAX_CAMERA_ALTITUDE_METERS
+          ) {
+            const estZoom = altitudeToZoom(parsedAlt.meters, {
+              referenceZoom: snapshot.zoom,
+              referenceAltitudeMeters: snapshot.cameraAltitude,
+              referenceLat: snapshot.center[1],
+              referencePitch: snapshot.pitch,
+              targetPitch: validPitch,
+            });
+            if (estZoom !== null) {
+              nextZoom = roundDisplayNumber(
+                Math.min(Math.max(estZoom, bounds.minZoom), bounds.maxZoom),
+                2,
+              );
+            }
+          }
+        } else if (current.zoomSource === "zoom") {
+          const parsedZoom = parseStrictNumber(current.zoom);
+          if (parsedZoom !== null && parsedZoom >= bounds.minZoom && parsedZoom <= bounds.maxZoom) {
+            const estAlt = zoomToAltitude(parsedZoom, {
+              referenceZoom: snapshot.zoom,
+              referenceAltitudeMeters: snapshot.cameraAltitude,
+              referenceLat: snapshot.center[1],
+              referencePitch: snapshot.pitch,
+              targetPitch: validPitch,
+            });
+            if (estAlt !== null) {
+              nextAltitude = formatAltitudeValueForInput(estAlt, current.altitudeUnit);
+            }
+          }
+        }
+      }
+      return {
+        ...current,
+        pitch: value,
+        zoom: nextZoom,
+        altitude: nextAltitude,
+        dirty: { ...current.dirty, pitch: true },
+      };
+    });
+  };
+
+  const formatFieldError = (error: StatusReadoutFieldError | undefined): string | null => {
+    if (!error) return null;
+    switch (error.code) {
+      case "invalidLongitude":
+        return t("statusBar.editor.errors.invalidLongitude");
+      case "invalidLatitude":
+        return t("statusBar.editor.errors.invalidLatitude");
+      case "invalidProjectedCoordinates":
+        return t("statusBar.editor.errors.invalidProjectedCoordinates", { crs: error.crs });
+      case "unknownEpsg":
+        return t("statusBar.editor.errors.unknownEpsg", { crs: error.crs });
+      case "invalidCoordinateText":
+        return t("statusBar.editor.errors.invalidCoordinateText");
+      case "invalidZoom":
+        return t("statusBar.editor.errors.invalidZoom", { min: error.min, max: error.max });
+      case "invalidAltitude":
+        return t("statusBar.editor.errors.invalidAltitude");
+      case "altitudeOutOfRange":
+        return t("statusBar.editor.errors.altitudeOutOfRange");
+      case "invalidBearing":
+        return t("statusBar.editor.errors.invalidBearing");
+      case "invalidPitch":
+        return t("statusBar.editor.errors.invalidPitch", { max: error.max });
+    }
+  };
+
+  const handleSubmit = async (event: FormEvent) => {
+    event.preventDefault();
+    const seq = ++submitSeqRef.current;
+    const result = await validateStatusReadoutDraft(draft, snapshot, bounds, activeProjected);
+    if (seq !== submitSeqRef.current) return;
+
+    if (!result.ok) {
+      setErrors(result.errors);
+      const firstInvalid = FIELD_ORDER.find((field) => Boolean(result.errors[field]));
+      if (firstInvalid) focusField(firstInvalid);
+      return;
+    }
+
+    const patch = result.cameraPatch;
+    const hasChanges =
+      patch.center !== undefined ||
+      patch.zoom !== undefined ||
+      patch.bearing !== undefined ||
+      patch.pitch !== undefined;
+
+    if (hasChanges) {
+      const engine = engineRef?.current;
+      if (engine) {
+        engine.flyTo(patch);
+      } else {
+        const store = useAppStore.getState();
+        store.setMapView({
+          ...store.mapView,
+          ...(patch.center ? { center: patch.center } : {}),
+          ...(patch.zoom !== undefined ? { zoom: patch.zoom } : {}),
+          ...(patch.bearing !== undefined ? { bearing: patch.bearing } : {}),
+          ...(patch.pitch !== undefined ? { pitch: patch.pitch } : {}),
+        });
+      }
+    }
+    onClose(true);
+  };
+
+  if (!open || typeof document === "undefined") return null;
+
+  const isGeographicEpsg = draft.coords.format === "epsg" && activeProjected?.geographic === true;
+  const showUseMapCrs =
+    activeMapEpsg !== null &&
+    (draft.coords.format === "epsg"
+      ? activeMapEpsg !== draft.coords.epsgCode
+      : activeMapEpsg !== 4326 && activeMapEpsg !== 3857);
+  const showAltitude = snapshot.cameraAltitude !== null && snapshot.cameraAltitude > 0;
+
+  const parsedEpsgTextCode =
+    draft.coords.format === "epsg" ? parseEpsgCodeInput(draft.coords.epsgText) : null;
+  const epsgUnknown =
+    draft.coords.format === "epsg" &&
+    !resolvingProjection &&
+    (parsedEpsgTextCode === null || activeProjected?.code !== parsedEpsgTextCode);
+
+  const coordsErrorText =
+    formatFieldError(errors.coords) ??
+    (epsgUnknown
+      ? t("statusBar.editor.errors.unknownEpsg", {
+          crs:
+            parsedEpsgTextCode !== null
+              ? `EPSG:${parsedEpsgTextCode}`
+              : draft.coords.epsgText.trim() || "EPSG",
+        })
+      : null);
+  const zoomErrorText = formatFieldError(errors.zoom);
+  const altitudeErrorText = formatFieldError(errors.altitude);
+  const bearingErrorText = formatFieldError(errors.bearing);
+  const pitchErrorText = formatFieldError(errors.pitch);
+
+  return createPortal(
+    <div
+      ref={popoverRef}
+      role="dialog"
+      aria-modal="false"
+      aria-label={t("statusBar.editor.title")}
+      data-testid="status-readout-editor"
+      className="fixed bottom-8 start-2 z-50 w-[min(24rem,calc(100vw-1rem))] rounded-md border bg-popover p-3 text-popover-foreground shadow-lg"
+    >
+      <div className="mb-2.5 flex items-center justify-between gap-2">
+        <h2 className="text-xs font-semibold text-foreground">{t("statusBar.editor.title")}</h2>
+        <button
+          type="button"
+          onClick={() => onClose(true)}
+          aria-label={t("common.close")}
+          className="inline-flex h-5 w-5 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        >
+          <X className="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+      </div>
+
+      <form className="space-y-2.5" noValidate onSubmit={(event) => void handleSubmit(event)}>
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <Label
+              htmlFor={
+                draft.coords.format === "dd" || draft.coords.format === "epsg"
+                  ? "status-edit-coord-x"
+                  : "status-edit-coord-text"
+              }
+              className="text-xs"
+            >
+              {t("statusBar.editor.coordinates")}
+            </Label>
+            <div className="flex items-center gap-1.5">
+              {showUseMapCrs && activeMapEpsg !== null ? (
+                <button
+                  type="button"
+                  data-testid="status-edit-use-map-crs"
+                  onClick={() => void handleCoordinateFormatChange("epsg", activeMapEpsg)}
+                  className="rounded border border-input bg-muted/50 px-1.5 py-0.5 font-mono text-[11px] text-foreground hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                >
+                  {t("statusBar.editor.useMapCrs", { crs: `EPSG:${activeMapEpsg}` })}
+                </button>
+              ) : null}
+              <Select
+                aria-label={t("statusBar.editor.coordinateFormat")}
+                data-testid="status-edit-coord-format"
+                className="h-7 w-auto min-w-[6.5rem] px-2 text-xs"
+                value={draft.coords.format}
+                onChange={(event) =>
+                  void handleCoordinateFormatChange(event.target.value as CoordinateFormat)
+                }
+              >
+                {COORDINATE_FORMATS.map((fmt) => (
+                  <option key={fmt} value={fmt}>
+                    {t(`statusBar.coordinateFormat.${fmt}`, { code: draft.coords.epsgCode })}
+                  </option>
+                ))}
+              </Select>
+            </div>
+          </div>
+
+          {draft.coords.format === "epsg" ? (
+            <div className="flex items-center gap-2">
+              <Label
+                htmlFor="status-edit-epsg-code"
+                className="shrink-0 text-xs text-muted-foreground"
+              >
+                {t("statusBar.editor.epsgCode")}
+              </Label>
+              <Input
+                id="status-edit-epsg-code"
+                data-testid="status-edit-epsg-code"
+                type="text"
+                inputMode="numeric"
+                className="h-7 font-mono text-xs"
+                value={draft.coords.epsgText}
+                onChange={(event) => handleEpsgTextChange(event.target.value)}
+              />
+            </div>
+          ) : null}
+
+          {draft.coords.format === "dd" || draft.coords.format === "epsg" ? (
+            <div className="grid grid-cols-2 gap-2">
+              <div className="space-y-1">
+                <Label htmlFor="status-edit-coord-x" className="text-[11px] text-muted-foreground">
+                  {draft.coords.format === "dd" || isGeographicEpsg
+                    ? t("statusBar.editor.longitude")
+                    : t("statusBar.editor.eastingX")}
+                </Label>
+                <Input
+                  ref={coordsXRef}
+                  id="status-edit-coord-x"
+                  data-testid="status-edit-coord-x"
+                  type="text"
+                  inputMode="decimal"
+                  className="h-7 font-mono text-xs"
+                  aria-invalid={Boolean(coordsErrorText) || undefined}
+                  aria-describedby={coordsErrorText ? "status-edit-coords-error" : undefined}
+                  value={draft.coords.x}
+                  onChange={(event) => handleCoordAxisChange("x", event.target.value)}
+                />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="status-edit-coord-y" className="text-[11px] text-muted-foreground">
+                  {draft.coords.format === "dd" || isGeographicEpsg
+                    ? t("statusBar.editor.latitude")
+                    : t("statusBar.editor.northingY")}
+                </Label>
+                <Input
+                  id="status-edit-coord-y"
+                  data-testid="status-edit-coord-y"
+                  type="text"
+                  inputMode="decimal"
+                  className="h-7 font-mono text-xs"
+                  aria-invalid={Boolean(coordsErrorText) || undefined}
+                  aria-describedby={coordsErrorText ? "status-edit-coords-error" : undefined}
+                  value={draft.coords.y}
+                  onChange={(event) => handleCoordAxisChange("y", event.target.value)}
+                />
+              </div>
+            </div>
+          ) : (
+            <Input
+              ref={coordsTextRef}
+              id="status-edit-coord-text"
+              data-testid="status-edit-coord-text"
+              type="text"
+              className="h-7 font-mono text-xs"
+              aria-label={t("statusBar.editor.coordinateInput")}
+              aria-invalid={Boolean(coordsErrorText) || undefined}
+              aria-describedby={coordsErrorText ? "status-edit-coords-error" : undefined}
+              value={draft.coords.text}
+              onChange={(event) => handleCoordTextChange(event.target.value)}
+            />
+          )}
+
+          {resolvingProjection ? (
+            <p className="text-[11px] text-muted-foreground">
+              {t("statusBar.editor.resolvingCrs", { crs: `EPSG:${draft.coords.epsgCode}` })}
+            </p>
+          ) : null}
+          {coordsErrorText ? (
+            <p id="status-edit-coords-error" role="alert" className="text-[11px] text-destructive">
+              {coordsErrorText}
+            </p>
+          ) : null}
+        </div>
+
+        <div className={cn("grid gap-2", showAltitude ? "grid-cols-2" : "grid-cols-1")}>
+          <div className="space-y-1">
+            <Label htmlFor="status-edit-zoom" className="text-xs">
+              {t("statusBar.editor.zoom")}
+            </Label>
+            <Input
+              ref={zoomRef}
+              id="status-edit-zoom"
+              data-testid="status-edit-zoom"
+              type="text"
+              inputMode="decimal"
+              className="h-7 font-mono text-xs"
+              aria-invalid={Boolean(zoomErrorText) || undefined}
+              aria-describedby={zoomErrorText ? "status-edit-zoom-error" : undefined}
+              value={draft.zoom}
+              onChange={(event) => handleZoomChange(event.target.value)}
+            />
+            {zoomErrorText ? (
+              <p id="status-edit-zoom-error" role="alert" className="text-[11px] text-destructive">
+                {zoomErrorText}
+              </p>
+            ) : null}
+          </div>
+
+          {showAltitude ? (
+            <div className="space-y-1">
+              <Label htmlFor="status-edit-altitude" className="text-xs">
+                {t("statusBar.editor.altitude")}
+              </Label>
+              <div className="flex items-center gap-1">
+                <Input
+                  ref={altitudeRef}
+                  id="status-edit-altitude"
+                  data-testid="status-edit-altitude"
+                  type="text"
+                  inputMode="decimal"
+                  className="h-7 min-w-0 flex-1 font-mono text-xs"
+                  aria-invalid={Boolean(altitudeErrorText) || undefined}
+                  aria-describedby={altitudeErrorText ? "status-edit-altitude-error" : undefined}
+                  value={draft.altitude}
+                  onChange={(event) => handleAltitudeChange(event.target.value)}
+                />
+                <Select
+                  aria-label={t("statusBar.editor.altitudeUnit")}
+                  data-testid="status-edit-altitude-unit"
+                  className="h-7 w-16 shrink-0 px-1.5 font-mono text-xs"
+                  value={draft.altitudeUnit}
+                  onChange={(event) => handleAltitudeUnitChange(event.target.value as AltitudeUnit)}
+                >
+                  {ALTITUDE_UNITS.map((unit) => (
+                    <option key={unit} value={unit}>
+                      {unit}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              {altitudeErrorText ? (
+                <p
+                  id="status-edit-altitude-error"
+                  role="alert"
+                  className="text-[11px] text-destructive"
+                >
+                  {altitudeErrorText}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+
+        <div className="grid grid-cols-2 gap-2">
+          <div className="space-y-1">
+            <Label htmlFor="status-edit-bearing" className="text-xs">
+              {t("statusBar.editor.bearing")}
+            </Label>
+            <Input
+              ref={bearingRef}
+              id="status-edit-bearing"
+              data-testid="status-edit-bearing"
+              type="text"
+              inputMode="decimal"
+              className="h-7 font-mono text-xs"
+              aria-invalid={Boolean(bearingErrorText) || undefined}
+              aria-describedby={bearingErrorText ? "status-edit-bearing-error" : undefined}
+              value={draft.bearing}
+              onChange={(event) => handleBearingChange(event.target.value)}
+            />
+            {bearingErrorText ? (
+              <p
+                id="status-edit-bearing-error"
+                role="alert"
+                className="text-[11px] text-destructive"
+              >
+                {bearingErrorText}
+              </p>
+            ) : null}
+          </div>
+
+          <div className="space-y-1">
+            <Label htmlFor="status-edit-pitch" className="text-xs">
+              {t("statusBar.editor.pitch")}
+            </Label>
+            <Input
+              ref={pitchRef}
+              id="status-edit-pitch"
+              data-testid="status-edit-pitch"
+              type="text"
+              inputMode="decimal"
+              className="h-7 font-mono text-xs"
+              aria-invalid={Boolean(pitchErrorText) || undefined}
+              aria-describedby={pitchErrorText ? "status-edit-pitch-error" : undefined}
+              value={draft.pitch}
+              onChange={(event) => handlePitchChange(event.target.value)}
+            />
+            {pitchErrorText ? (
+              <p id="status-edit-pitch-error" role="alert" className="text-[11px] text-destructive">
+                {pitchErrorText}
+              </p>
+            ) : null}
+          </div>
+        </div>
+
+        <div className="flex items-center justify-end gap-2 pt-1">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-7 px-2.5 text-xs"
+            onClick={() => onClose(true)}
+          >
+            {t("common.cancel")}
+          </Button>
+          <Button
+            type="submit"
+            size="sm"
+            className="h-7 px-2.5 text-xs"
+            disabled={resolvingProjection}
+          >
+            {t("statusBar.editor.apply")}
+          </Button>
+        </div>
+      </form>
+    </div>,
+    document.body,
+  );
+}

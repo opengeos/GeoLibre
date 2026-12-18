@@ -1,0 +1,288 @@
+import { act, fireEvent, render, screen, useAppStore } from "./helpers/dom";
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { createElement } from "react";
+import type { FlyToCamera, MapEngine } from "@geolibre/map";
+
+const { StatusBar } = await import("../apps/geolibre-desktop/src/components/layout/StatusBar");
+
+interface FakeEngineOptions {
+  center?: [number, number];
+  zoom?: number;
+  bearing?: number;
+  pitch?: number;
+  altitude?: number | null;
+  mapCrs?: { id: string; code: string } | null;
+}
+
+function createFakeEngine(options: FakeEngineOptions = {}) {
+  const flights: FlyToCamera[] = [];
+  const center: [number, number] = options.center ?? [-0.12775, 51.507351];
+  const zoom = options.zoom ?? 10;
+  const bearing = options.bearing ?? -15;
+  const pitch = options.pitch ?? 30;
+  const altitude = options.altitude === undefined ? 12_000 : options.altitude;
+
+  const engine = {
+    readView: () => ({ center, zoom, bearing, pitch }),
+    readCameraAltitude: () => altitude,
+    readProjection: () => "mercator",
+    getMapCrs: () => options.mapCrs ?? null,
+    flyTo: (camera: FlyToCamera) => {
+      flights.push(camera);
+    },
+  } as unknown as MapEngine;
+
+  useAppStore.setState({
+    mapView: { center, zoom, bearing, pitch },
+    pointerCoords: [center[0], center[1]],
+    cameraAltitude: altitude,
+  });
+
+  return { engine, flights };
+}
+
+function renderStatusBar(engine: MapEngine) {
+  return render(
+    createElement(StatusBar, {
+      engineRef: { current: engine },
+      onOpenDiagnostics: () => {},
+    }),
+  );
+}
+
+async function flushAsync() {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  });
+}
+
+describe("StatusBar editable readout", () => {
+  it("opens the editor on click for each readout and preserves live readout inspection", () => {
+    const { engine } = createFakeEngine();
+    renderStatusBar(engine);
+
+    const coordsBtn = screen.getByTestId("status-bar-edit-coords");
+    const zoomBtn = screen.getByTestId("status-bar-edit-zoom");
+    const altBtn = screen.getByTestId("status-bar-edit-altitude");
+    const bearingBtn = screen.getByTestId("status-bar-edit-bearing");
+    const pitchBtn = screen.getByTestId("status-bar-edit-pitch");
+
+    assert.ok(coordsBtn.textContent?.includes("-0.12775, 51.50735"));
+    assert.ok(zoomBtn.textContent?.includes("10.00"));
+    assert.ok(altBtn.textContent?.includes("12 km"));
+    assert.ok(bearingBtn.textContent?.includes("-15.0°"));
+    assert.ok(pitchBtn.textContent?.includes("30.0°"));
+
+    fireEvent.click(zoomBtn);
+    assert.ok(screen.getByTestId("status-readout-editor"));
+    assert.equal(document.activeElement?.getAttribute("data-testid"), "status-edit-zoom");
+
+    // Clicking another readout switches focus without closing the editor.
+    fireEvent.click(bearingBtn);
+    assert.equal(document.activeElement?.getAttribute("data-testid"), "status-edit-bearing");
+
+    // Pressing Escape closes the editor and restores focus to the trigger.
+    fireEvent.keyDown(document, { key: "Escape" });
+    assert.equal(screen.queryByTestId("status-readout-editor"), null);
+    assert.equal(document.activeElement?.getAttribute("data-testid"), "status-bar-edit-bearing");
+  });
+
+  it("does not overwrite typed inputs when pointer coordinates update in the background", async () => {
+    const { engine, flights } = createFakeEngine();
+    renderStatusBar(engine);
+
+    fireEvent.click(screen.getByTestId("status-bar-edit-coords"));
+    const lonInput = screen.getByTestId("status-edit-coord-x") as HTMLInputElement;
+    const latInput = screen.getByTestId("status-edit-coord-y") as HTMLInputElement;
+
+    fireEvent.change(lonInput, { target: { value: "2.3522" } });
+    fireEvent.change(latInput, { target: { value: "48.8566" } });
+
+    // Simulate pointer moving over the map while user is editing.
+    act(() => {
+      useAppStore.setState({ pointerCoords: [10.12345, 20.54321] });
+    });
+
+    assert.equal(lonInput.value, "2.3522");
+    assert.equal(latInput.value, "48.8566");
+
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await flushAsync();
+
+    assert.deepEqual(flights, [{ center: [2.3522, 48.8566] }]);
+    assert.equal(screen.queryByTestId("status-readout-editor"), null);
+  });
+
+  it("validates camera fields inline and applies only edited values", async () => {
+    const { engine, flights } = createFakeEngine();
+    renderStatusBar(engine);
+
+    fireEvent.click(screen.getByTestId("status-bar-edit-zoom"));
+    const zoomInput = screen.getByTestId("status-edit-zoom") as HTMLInputElement;
+    const pitchInput = screen.getByTestId("status-edit-pitch") as HTMLInputElement;
+    const bearingInput = screen.getByTestId("status-edit-bearing") as HTMLInputElement;
+
+    // Enter invalid zoom and pitch.
+    fireEvent.change(zoomInput, { target: { value: "99" } });
+    fireEvent.change(pitchInput, { target: { value: "-5" } });
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await flushAsync();
+
+    assert.equal(flights.length, 0);
+    assert.ok(screen.getByTestId("status-readout-editor"));
+    assert.equal(zoomInput.getAttribute("aria-invalid"), "true");
+    assert.equal(pitchInput.getAttribute("aria-invalid"), "true");
+
+    // Fix zoom and pitch and enter a bearing > 180 to verify normalization.
+    fireEvent.change(zoomInput, { target: { value: "13.5" } });
+    fireEvent.change(pitchInput, { target: { value: "45" } });
+    fireEvent.change(bearingInput, { target: { value: "270" } });
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await flushAsync();
+
+    assert.deepEqual(flights, [{ zoom: 13.5, pitch: 45, bearing: -90 }]);
+    assert.equal(screen.queryByTestId("status-readout-editor"), null);
+  });
+
+  it("converts edited eye altitude to target zoom and syncs display units", async () => {
+    const { engine, flights } = createFakeEngine({ zoom: 10, altitude: 12_000, pitch: 0 });
+    renderStatusBar(engine);
+
+    fireEvent.click(screen.getByTestId("status-bar-edit-altitude"));
+    const altInput = screen.getByTestId("status-edit-altitude") as HTMLInputElement;
+    const unitSelect = screen.getByTestId("status-edit-altitude-unit") as HTMLSelectElement;
+    const zoomInput = screen.getByTestId("status-edit-zoom") as HTMLInputElement;
+
+    assert.equal(unitSelect.value, "km");
+    assert.equal(altInput.value, "12");
+
+    // Halving altitude from 12 km to 6 km updates zoom preview to 11.
+    fireEvent.change(altInput, { target: { value: "6" } });
+    assert.equal(zoomInput.value, "11");
+
+    // Switching unit to metres converts 6 km to 6000 m.
+    fireEvent.change(unitSelect, { target: { value: "m" } });
+    assert.equal(altInput.value, "6000");
+
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await flushAsync();
+
+    assert.equal(flights.length, 1);
+    assert.ok(Math.abs((flights[0]?.zoom ?? 0) - 11) < 1e-6);
+    assert.equal(flights[0]?.center, undefined);
+  });
+
+  it("supports projected coordinate editing in the active Map CRS (EPSG:2056) and converts to WGS84", async () => {
+    const { engine, flights } = createFakeEngine({
+      center: [7.438632, 46.951083],
+      mapCrs: { id: "epsg-2056", code: "EPSG:2056" },
+    });
+    renderStatusBar(engine);
+
+    fireEvent.click(screen.getByTestId("status-bar-edit-coords"));
+    const useMapCrsBtn = screen.getByTestId("status-edit-use-map-crs");
+    assert.ok(useMapCrsBtn.textContent?.includes("EPSG:2056"));
+
+    fireEvent.click(useMapCrsBtn);
+    await flushAsync();
+
+    const xInput = screen.getByTestId("status-edit-coord-x") as HTMLInputElement;
+    const yInput = screen.getByTestId("status-edit-coord-y") as HTMLInputElement;
+    assert.ok(Math.abs(Number(xInput.value) - 2_600_000) < 50, xInput.value);
+    assert.ok(Math.abs(Number(yInput.value) - 1_200_000) < 50, yInput.value);
+
+    // Move east by ~83 km to Zurich (EPSG:2056 ~2683141, 1247935 -> ~8.5417 E, 47.3769 N).
+    fireEvent.change(xInput, { target: { value: "2683141" } });
+    fireEvent.change(yInput, { target: { value: "1247935" } });
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await flushAsync();
+
+    assert.equal(flights.length, 1);
+    assert.ok(flights[0]?.center !== undefined);
+    assert.ok(Math.abs(flights[0]!.center![0] - 8.5417) < 0.01, String(flights[0]!.center![0]));
+    assert.ok(Math.abs(flights[0]!.center![1] - 47.3769) < 0.01, String(flights[0]!.center![1]));
+    assert.equal(useAppStore.getState().preferences.map.coordinateFormat, "epsg");
+    assert.equal(useAppStore.getState().preferences.map.coordinateEpsgCode, 2056);
+  });
+
+  it("supports switching coordinate format to DMS and navigating from a DMS coordinate string", async () => {
+    const { engine, flights } = createFakeEngine();
+    renderStatusBar(engine);
+
+    fireEvent.click(screen.getByTestId("status-bar-edit-coords"));
+    const formatSelect = screen.getByTestId("status-edit-coord-format") as HTMLSelectElement;
+    fireEvent.change(formatSelect, { target: { value: "dms" } });
+    await flushAsync();
+
+    assert.equal(useAppStore.getState().preferences.map.coordinateFormat, "dms");
+    const textInput = screen.getByTestId("status-edit-coord-text") as HTMLInputElement;
+    fireEvent.change(textInput, { target: { value: `48°51'24"N 2°21'8"E` } });
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await flushAsync();
+
+    assert.equal(flights.length, 1);
+    assert.ok(flights[0]?.center !== undefined);
+    assert.ok(Math.abs(flights[0]!.center![0] - 2.3522) < 1e-3);
+    assert.ok(Math.abs(flights[0]!.center![1] - 48.8567) < 1e-3);
+  });
+
+  it("closes on Cancel and outside click without moving the map", () => {
+    const { engine, flights } = createFakeEngine();
+    renderStatusBar(engine);
+
+    fireEvent.click(screen.getByTestId("status-bar-edit-pitch"));
+    fireEvent.change(screen.getByTestId("status-edit-pitch"), { target: { value: "50" } });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    assert.equal(screen.queryByTestId("status-readout-editor"), null);
+    assert.equal(flights.length, 0);
+
+    fireEvent.click(screen.getByTestId("status-bar-edit-zoom"));
+    assert.ok(screen.getByTestId("status-readout-editor"));
+    fireEvent.mouseDown(document.body);
+    assert.equal(screen.queryByTestId("status-readout-editor"), null);
+    assert.equal(flights.length, 0);
+  });
+
+  it("hides eye altitude input when camera altitude is unavailable and submits zoom on Enter", async () => {
+    const { engine, flights } = createFakeEngine({ altitude: null, zoom: 6 });
+    renderStatusBar(engine);
+
+    assert.equal(screen.queryByTestId("status-bar-edit-altitude"), null);
+    fireEvent.click(screen.getByTestId("status-bar-edit-zoom"));
+    assert.equal(screen.queryByTestId("status-edit-altitude"), null);
+
+    const zoomInput = screen.getByTestId("status-edit-zoom") as HTMLInputElement;
+    fireEvent.change(zoomInput, { target: { value: "8.25" } });
+    fireEvent.submit(zoomInput.form!);
+    await flushAsync();
+
+    assert.deepEqual(flights, [{ zoom: 8.25 }]);
+    assert.equal(screen.queryByTestId("status-readout-editor"), null);
+  });
+
+  it("reports unknown EPSG codes inline without clobbering the saved EPSG preference", async () => {
+    const { engine } = createFakeEngine({ center: [-74.006, 40.7128] });
+    useAppStore.setState((state) => ({
+      preferences: {
+        ...state.preferences,
+        map: {
+          ...state.preferences.map,
+          coordinateFormat: "epsg",
+          coordinateEpsgCode: 3857,
+        },
+      },
+    }));
+    renderStatusBar(engine);
+    await flushAsync();
+
+    fireEvent.click(screen.getByTestId("status-bar-edit-coords"));
+    const epsgInput = screen.getByTestId("status-edit-epsg-code") as HTMLInputElement;
+    fireEvent.change(epsgInput, { target: { value: "999999" } });
+    await flushAsync();
+
+    assert.ok(document.body.textContent?.includes("EPSG:999999 is not a recognized EPSG code."));
+    assert.equal(useAppStore.getState().preferences.map.coordinateEpsgCode, 3857);
+  });
+});

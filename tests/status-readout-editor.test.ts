@@ -1,0 +1,391 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { createProjectedReadout } from "../apps/geolibre-desktop/src/lib/coordinate-format";
+import {
+  altitudeMetersToUnit,
+  altitudeToZoom,
+  altitudeUnitToMeters,
+  createStatusReadoutDraft,
+  defaultAltitudeUnit,
+  formatAltitudeValueForInput,
+  MAX_CAMERA_ALTITUDE_METERS,
+  normalizeBearingDegrees,
+  normalizeReadoutBounds,
+  parseAltitudeInput,
+  parseStrictNumber,
+  resolveActiveMapEpsgCode,
+  resolveCoordinateInput,
+  roundDisplayNumber,
+  seedCoordinateInput,
+  validateStatusReadoutDraft,
+  wrapLongitude,
+  zoomToAltitude,
+  type StatusReadoutSnapshot,
+} from "../apps/geolibre-desktop/src/lib/status-readout-editor";
+
+const SNAPSHOT: StatusReadoutSnapshot = {
+  center: [-0.12775, 51.507351],
+  zoom: 10,
+  bearing: -15,
+  pitch: 30,
+  cameraAltitude: 12_000,
+};
+
+describe("status-readout-editor numeric & bearing helpers", () => {
+  it("normalizes bearings into [-180, 180] without negative zero", () => {
+    assert.equal(normalizeBearingDegrees(0), 0);
+    assert.equal(Object.is(normalizeBearingDegrees(-0), -0), false);
+    assert.equal(normalizeBearingDegrees(360), 0);
+    assert.equal(normalizeBearingDegrees(270), -90);
+    assert.equal(normalizeBearingDegrees(-270), 90);
+    assert.equal(normalizeBearingDegrees(540), 180);
+    assert.equal(normalizeBearingDegrees(-180), -180);
+    assert.equal(normalizeBearingDegrees(725), 5);
+  });
+
+  it("wraps longitudes cleanly and rounds display numbers", () => {
+    assert.equal(wrapLongitude(190), -170);
+    assert.equal(wrapLongitude(-190), 170);
+    assert.equal(wrapLongitude(Number.NaN), 0);
+    assert.equal(roundDisplayNumber(12.3456, 2), "12.35");
+    assert.equal(roundDisplayNumber(-0.0001, 2), "0");
+    assert.equal(roundDisplayNumber(Number.NaN, 2), "");
+  });
+
+  it("parses strict numbers and rejects blanks or garbage", () => {
+    assert.equal(parseStrictNumber(" 42.5 "), 42.5);
+    assert.equal(parseStrictNumber("-180"), -180);
+    assert.equal(parseStrictNumber("2'600'000.25", true), 2_600_000.25);
+    assert.equal(parseStrictNumber("2'600'000", false), null);
+    assert.equal(parseStrictNumber(""), null);
+    assert.equal(parseStrictNumber("   "), null);
+    assert.equal(parseStrictNumber("12abc"), null);
+    assert.equal(parseStrictNumber("Infinity"), null);
+  });
+
+  it("normalizes readout zoom and pitch bounds safely", () => {
+    assert.deepEqual(normalizeReadoutBounds(undefined), { minZoom: 0, maxZoom: 24, maxPitch: 85 });
+    assert.deepEqual(normalizeReadoutBounds({ minZoom: 2, maxZoom: 18, maxPitch: 60 }), {
+      minZoom: 2,
+      maxZoom: 18,
+      maxPitch: 60,
+    });
+    assert.deepEqual(normalizeReadoutBounds({ minZoom: -5, maxZoom: 10, maxPitch: 120 }), {
+      minZoom: 0,
+      maxZoom: 10,
+      maxPitch: 85,
+    });
+  });
+});
+
+describe("status-readout-editor altitude math & units", () => {
+  it("picks default units matching the scale unit denomination", () => {
+    assert.equal(defaultAltitudeUnit(500, "metric"), "m");
+    assert.equal(defaultAltitudeUnit(2500, "metric"), "km");
+    assert.equal(defaultAltitudeUnit(300, "imperial"), "ft");
+    assert.equal(defaultAltitudeUnit(5000, "imperial"), "mi");
+    assert.equal(defaultAltitudeUnit(5000, "nautical"), "nmi");
+  });
+
+  it("converts and formats altitudes across metric, imperial, and nautical units", () => {
+    assert.equal(altitudeUnitToMeters(2.5, "km"), 2500);
+    assert.ok(Math.abs(altitudeMetersToUnit(1609.344, "mi") - 1) < 1e-9);
+    assert.equal(formatAltitudeValueForInput(12_340, "km"), "12.3");
+    assert.equal(formatAltitudeValueForInput(4_250, "km"), "4.25");
+    assert.equal(formatAltitudeValueForInput(850, "m"), "850");
+  });
+
+  it("parses plain numbers with fallback unit and explicit inline suffixes", () => {
+    assert.deepEqual(parseAltitudeInput("12.5", "km"), { meters: 12_500, unit: "km" });
+    assert.deepEqual(parseAltitudeInput("500 m", "km"), { meters: 500, unit: "m" });
+    assert.deepEqual(parseAltitudeInput("2.5 km", "m"), { meters: 2500, unit: "km" });
+    const feet = parseAltitudeInput("1000 ft", "m");
+    assert.ok(feet !== null);
+    assert.equal(feet.unit, "ft");
+    assert.ok(Math.abs(feet.meters - 304.8) < 1e-9);
+    const miles = parseAltitudeInput("2 mi", "m");
+    assert.ok(miles !== null && miles.unit === "mi" && Math.abs(miles.meters - 3218.688) < 1e-6);
+    const nmi = parseAltitudeInput("3 nm", "m");
+    assert.ok(nmi !== null && nmi.unit === "nmi" && Math.abs(nmi.meters - 5556) < 1e-6);
+    assert.equal(parseAltitudeInput("", "m"), null);
+    assert.equal(parseAltitudeInput("500 parsecs", "m"), null);
+  });
+
+  it("round-trips altitudeToZoom and zoomToAltitude accurately across pitch and latitude", () => {
+    const context = {
+      referenceZoom: 10,
+      referenceAltitudeMeters: 10_000,
+      referenceLat: 0,
+      referencePitch: 0,
+    };
+    // Halving altitude adds +1 zoom level.
+    assert.ok(Math.abs(altitudeToZoom(5_000, context)! - 11) < 1e-9);
+    // Doubling altitude subtracts 1 zoom level.
+    assert.ok(Math.abs(altitudeToZoom(20_000, context)! - 9) < 1e-9);
+
+    // Changing pitch to 60 deg (cos 60 = 0.5) at the same altitude reduces zoom by 1.
+    const tiltedZoom = altitudeToZoom(10_000, { ...context, targetPitch: 60 });
+    assert.ok(tiltedZoom !== null && Math.abs(tiltedZoom - 9) < 1e-9);
+
+    // Inverse recovers the exact target altitude.
+    const recoveredAlt = zoomToAltitude(tiltedZoom, { ...context, targetPitch: 60 });
+    assert.ok(recoveredAlt !== null && Math.abs(recoveredAlt - 10_000) < 1e-6);
+
+    // Moving latitude from 0 to 60 deg (cos 60 = 0.5) at same altitude reduces zoom by 1.
+    const northZoom = altitudeToZoom(10_000, { ...context, targetLat: 60 });
+    assert.ok(northZoom !== null && Math.abs(northZoom - 9) < 1e-9);
+
+    // Invalid inputs return null.
+    assert.equal(altitudeToZoom(0, context), null);
+    assert.equal(altitudeToZoom(-100, context), null);
+    assert.equal(zoomToAltitude(Number.NaN, context), null);
+  });
+});
+
+describe("status-readout-editor active CRS & coordinate parsing", () => {
+  it("resolves active map EPSG code from engine CRS, display WKID, or preferences", () => {
+    assert.equal(
+      resolveActiveMapEpsgCode({
+        getMapCrs: () => ({ id: "epsg-2056", code: "EPSG:2056" }),
+      }),
+      2056,
+    );
+    assert.equal(
+      resolveActiveMapEpsgCode({
+        readDisplayWkid: () => 3035,
+      }),
+      3035,
+    );
+    // ESRI authority WKIDs >= 32768 are not EPSG codes.
+    assert.equal(
+      resolveActiveMapEpsgCode({
+        readDisplayWkid: () => 54030,
+      }),
+      null,
+    );
+    assert.equal(
+      resolveActiveMapEpsgCode(null, { map: { mapCrs: "EPSG:27700" } as never }, "maplibre"),
+      27700,
+    );
+    assert.equal(
+      resolveActiveMapEpsgCode(null, { map: { arcgisWkid: 2056 } as never }, "arcgis"),
+      2056,
+    );
+    assert.equal(
+      resolveActiveMapEpsgCode(null, { map: { mapCrs: "EPSG:2056" } as never }, "cesium"),
+      null,
+    );
+  });
+
+  it("seeds and resolves DD coordinates with strict lon/lat validation", async () => {
+    const seeded = seedCoordinateInput([2.3522, 48.8566], "dd", 3857, null);
+    assert.equal(seeded.x, "2.3522");
+    assert.equal(seeded.y, "48.8566");
+
+    const ok = await resolveCoordinateInput(seeded);
+    assert.equal(ok.ok, true);
+    if (ok.ok) {
+      assert.deepEqual(ok.center, [2.3522, 48.8566]);
+    }
+
+    const badLon = await resolveCoordinateInput({ ...seeded, x: "181" });
+    assert.deepEqual(badLon, { ok: false, error: { code: "invalidLongitude" } });
+
+    const badLat = await resolveCoordinateInput({ ...seeded, y: "-91" });
+    assert.deepEqual(badLat, { ok: false, error: { code: "invalidLatitude" } });
+  });
+
+  it("round-trips projected EPSG:2056 (Swiss LV95) and EPSG:3857 coordinates back to WGS84", async () => {
+    const lv95 = await createProjectedReadout(2056);
+    assert.ok(lv95 !== null && typeof lv95.inverse === "function");
+
+    // Bern, Switzerland (~7.438632 E, 46.951083 N -> ~2600000, 1200000 in LV95)
+    const seeded = seedCoordinateInput([7.438632, 46.951083], "epsg", 2056, lv95);
+    assert.ok(Math.abs(Number(seeded.x) - 2_600_000) < 50, seeded.x);
+    assert.ok(Math.abs(Number(seeded.y) - 1_200_000) < 50, seeded.y);
+
+    const parsed = await resolveCoordinateInput(
+      { ...seeded, x: "2'600'000", y: "1'200'000" },
+      lv95,
+    );
+    assert.equal(parsed.ok, true);
+    if (parsed.ok) {
+      assert.ok(Math.abs(parsed.center[0] - 7.438632) < 1e-4, String(parsed.center[0]));
+      assert.ok(Math.abs(parsed.center[1] - 46.951083) < 1e-4, String(parsed.center[1]));
+    }
+
+    // Web Mercator round-trip
+    const merc = await createProjectedReadout(3857);
+    assert.ok(merc !== null);
+    const seededMerc = seedCoordinateInput([-74.006, 40.7128], "epsg", 3857, merc);
+    const parsedMerc = await resolveCoordinateInput(seededMerc, merc);
+    assert.equal(parsedMerc.ok, true);
+    if (parsedMerc.ok) {
+      assert.ok(Math.abs(parsedMerc.center[0] - -74.006) < 1e-4);
+      assert.ok(Math.abs(parsedMerc.center[1] - 40.7128) < 1e-4);
+    }
+
+    // Reject unknown EPSG and non-invertible extreme projected coordinates
+    const unknown = await resolveCoordinateInput({
+      format: "epsg",
+      epsgCode: 999999,
+      epsgText: "999999",
+      x: "100",
+      y: "200",
+      text: "",
+    });
+    assert.deepEqual(unknown, { ok: false, error: { code: "unknownEpsg", crs: "EPSG:999999" } });
+
+    const outOfDomain = await resolveCoordinateInput(
+      {
+        format: "epsg",
+        epsgCode: 3857,
+        epsgText: "3857",
+        x: "99999999999",
+        y: "99999999999",
+        text: "",
+      },
+      merc,
+    );
+    assert.deepEqual(outOfDomain, {
+      ok: false,
+      error: { code: "invalidProjectedCoordinates", crs: "EPSG:3857" },
+    });
+  });
+
+  it("resolves DMS, UTM, MGRS, and explicit EPSG coordinate strings", async () => {
+    const dms = await resolveCoordinateInput({
+      format: "dms",
+      epsgCode: 3857,
+      epsgText: "3857",
+      x: "",
+      y: "",
+      text: `51°30'26"N 0°07'39"W`,
+    });
+    assert.equal(dms.ok, true);
+    if (dms.ok) {
+      assert.ok(Math.abs(dms.center[0] - -0.1275) < 1e-3);
+      assert.ok(Math.abs(dms.center[1] - 51.5072) < 1e-3);
+    }
+
+    const utm = await resolveCoordinateInput({
+      format: "utm",
+      epsgCode: 3857,
+      epsgText: "3857",
+      x: "",
+      y: "",
+      text: "18S 323394mE 4307395mN",
+    });
+    assert.equal(utm.ok, true);
+
+    const mgrs = await resolveCoordinateInput({
+      format: "mgrs",
+      epsgCode: 3857,
+      epsgText: "3857",
+      x: "",
+      y: "",
+      text: "18SUJ2337106519",
+    });
+    assert.equal(mgrs.ok, true);
+
+    const explicitEpsg = await resolveCoordinateInput({
+      format: "dms",
+      epsgCode: 3857,
+      epsgText: "3857",
+      x: "",
+      y: "",
+      text: "2600000, 1200000 (EPSG:2056)",
+    });
+    assert.equal(explicitEpsg.ok, true);
+    if (explicitEpsg.ok) {
+      assert.ok(Math.abs(explicitEpsg.center[0] - 7.4386) < 1e-3);
+      assert.ok(Math.abs(explicitEpsg.center[1] - 46.9511) < 1e-3);
+    }
+
+    const invalid = await resolveCoordinateInput({
+      format: "dms",
+      epsgCode: 3857,
+      epsgText: "3857",
+      x: "",
+      y: "",
+      text: "not a coordinate",
+    });
+    assert.deepEqual(invalid, { ok: false, error: { code: "invalidCoordinateText" } });
+  });
+});
+
+describe("validateStatusReadoutDraft", () => {
+  it("emits an empty cameraPatch when no field was edited", async () => {
+    const draft = createStatusReadoutDraft(SNAPSHOT, "dd", 3857, null, "metric");
+    const result = await validateStatusReadoutDraft(draft, SNAPSHOT);
+    assert.deepEqual(result, { ok: true, cameraPatch: {} });
+  });
+
+  it("emits only the edited field when a single camera value is changed", async () => {
+    const draft = createStatusReadoutDraft(SNAPSHOT, "dd", 3857, null, "metric");
+    draft.bearing = "270";
+    draft.dirty.bearing = true;
+
+    const result = await validateStatusReadoutDraft(draft, SNAPSHOT);
+    assert.deepEqual(result, { ok: true, cameraPatch: { bearing: -90 } });
+  });
+
+  it("converts edited eye altitude to target zoom while accounting for edited pitch", async () => {
+    const draft = createStatusReadoutDraft(SNAPSHOT, "dd", 3857, null, "metric");
+    // Reference altitude is 12 km at zoom 10, pitch 30.
+    // Cutting altitude to 6 km at same pitch -> zoom 11.
+    draft.altitude = "6";
+    draft.altitudeUnit = "km";
+    draft.dirty.altitude = true;
+    draft.zoomSource = "altitude";
+
+    const result = await validateStatusReadoutDraft(draft, SNAPSHOT);
+    assert.equal(result.ok, true);
+    if (result.ok) {
+      assert.equal(result.cameraPatch.center, undefined);
+      assert.ok(Math.abs(result.cameraPatch.zoom! - 11) < 1e-9);
+    }
+  });
+
+  it("reports per-field validation errors without throwing", async () => {
+    const draft = createStatusReadoutDraft(SNAPSHOT, "dd", 3857, null, "metric");
+    draft.coords.x = "200";
+    draft.dirty.coords = true;
+    draft.zoom = "30";
+    draft.dirty.zoom = true;
+    draft.zoomSource = "zoom";
+    draft.bearing = "north";
+    draft.dirty.bearing = true;
+    draft.pitch = "95";
+    draft.dirty.pitch = true;
+
+    const result = await validateStatusReadoutDraft(draft, SNAPSHOT, {
+      minZoom: 0,
+      maxZoom: 22,
+      maxPitch: 60,
+    });
+    assert.equal(result.ok, false);
+    if (!result.ok) {
+      assert.deepEqual(result.errors.coords, { code: "invalidLongitude" });
+      assert.deepEqual(result.errors.zoom, { code: "invalidZoom", min: 0, max: 22 });
+      assert.deepEqual(result.errors.bearing, { code: "invalidBearing" });
+      assert.deepEqual(result.errors.pitch, { code: "invalidPitch", max: 60 });
+    }
+  });
+
+  it("rejects non-positive and out-of-range eye altitudes", async () => {
+    const draft = createStatusReadoutDraft(SNAPSHOT, "dd", 3857, null, "metric");
+    draft.altitude = "0";
+    draft.dirty.altitude = true;
+    draft.zoomSource = "altitude";
+    const zeroResult = await validateStatusReadoutDraft(draft, SNAPSHOT);
+    assert.deepEqual(zeroResult, { ok: false, errors: { altitude: { code: "invalidAltitude" } } });
+
+    draft.altitude = `${MAX_CAMERA_ALTITUDE_METERS + 1} m`;
+    const hugeResult = await validateStatusReadoutDraft(draft, SNAPSHOT);
+    assert.deepEqual(hugeResult, {
+      ok: false,
+      errors: { altitude: { code: "altitudeOutOfRange" } },
+    });
+  });
+});

@@ -91,6 +91,8 @@ export interface ProjectedReadout {
   geographic: boolean;
   /** Project a WGS84 lng/lat to the CRS's x/y (easting/northing order). */
   forward: (lng: number, lat: number) => [number, number];
+  /** Unproject a CRS x/y (easting/northing order) back to WGS84 lng/lat. */
+  inverse?: (x: number, y: number) => [number, number];
 }
 
 /**
@@ -111,6 +113,7 @@ export async function createProjectedReadout(code: number): Promise<ProjectedRea
       code,
       geographic: projection.geographic,
       forward: (lng, lat) => converter.forward([lng, lat]) as [number, number],
+      inverse: (x, y) => converter.inverse([x, y]) as [number, number],
     };
   } catch {
     return null;
