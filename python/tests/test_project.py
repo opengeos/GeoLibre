@@ -726,6 +726,115 @@ def test_popup_field_omits_the_default_kind_and_empty_format():
     assert project.popup_field("name") == {"field": "name"}
 
 
+def _popup_boolean_option(option, value):
+    if option == "field_hover":
+        return project.popup_field("name", hover=value), "hover"
+    if option == "thousands":
+        config = project.popup_field("population", thousands=value)
+        return config.get("format", {}), "thousands"
+    if option == "click":
+        return project.popup_config(click=value), "click"
+    if option == "config_hover":
+        return project.popup_config(hover=value), "hover"
+    return project.popup_config(show_feature_id=value), "showFeatureId"
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (False, False),
+        (True, True),
+        (0, False),
+        (1, True),
+        (2, True),
+        (0.0, False),
+        ("true", True),
+        ("1", True),
+        ("yes", True),
+        ("on", True),
+        ("false", False),
+        ("0", False),
+        ("no", False),
+        ("off", False),
+        (" TrUe ", True),
+        (" FaLsE ", False),
+        (None, None),
+    ],
+)
+@pytest.mark.parametrize(
+    "option", ["field_hover", "thousands", "click", "config_hover", "show_feature_id"]
+)
+def test_popup_boolean_options_parse_supported_values(option, value, expected):
+    config, key = _popup_boolean_option(option, value)
+    if expected is None:
+        assert key not in config
+    else:
+        assert config[key] is expected
+
+
+def test_popup_boolean_options_parse_numpy_scalars():
+    np = pytest.importorskip("numpy")
+
+    assert project.popup_config(click=np.True_, hover=np.False_) == {
+        "click": True,
+        "hover": False,
+    }
+    assert project.popup_config(click=np.int32(0), hover=np.int32(1)) == {
+        "click": False,
+        "hover": True,
+    }
+
+
+def test_popup_boolean_options_reject_numpy_nan():
+    np = pytest.importorskip("numpy")
+
+    with pytest.raises(ValueError, match="click must be true or false"):
+        project.popup_config(click=np.float64("nan"))
+
+
+@pytest.mark.parametrize(
+    "value",
+    [float("nan"), float("inf"), 10**400, "", "maybe", [], {}],
+)
+@pytest.mark.parametrize(
+    ("option", "name"),
+    [
+        ("field_hover", "hover"),
+        ("thousands", "thousands"),
+        ("click", "click"),
+        ("config_hover", "hover"),
+        ("show_feature_id", "show_feature_id"),
+    ],
+)
+def test_popup_boolean_options_reject_unsupported_values(option, name, value):
+    with pytest.raises(ValueError) as exc_info:
+        _popup_boolean_option(option, value)
+    assert str(exc_info.value) == f"{name} must be true or false, got {value!r}"
+
+
+def test_normalize_popup_parses_boolean_values_in_mappings():
+    config = project.normalize_popup(
+        {
+            "click": " yes ",
+            "hover": 2,
+            "showFeatureId": " OfF ",
+            "fields": [
+                {
+                    "field": "population",
+                    "hover": " 1 ",
+                    "format": {"thousands": 0.0},
+                }
+            ],
+        }
+    )
+    assert config == {
+        "click": True,
+        "hover": True,
+        "showFeatureId": False,
+        "fields": [{"field": "population", "hover": True, "format": {"thousands": False}}],
+    }
+
+
 def test_popup_field_rejects_an_unknown_kind():
     with pytest.raises(ValueError, match="kind must be one of"):
         project.popup_field("name", kind="markdown")
