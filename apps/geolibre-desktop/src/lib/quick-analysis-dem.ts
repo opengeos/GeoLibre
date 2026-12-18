@@ -39,14 +39,20 @@ const HTTP_URL_PATTERN = /^https?:\/\//i;
 interface CachedCogEntry {
   key: string;
   registration: CogDemSourceRegistration;
+  activeLeases: number;
   activeReads: number;
   retired: boolean;
   disposed: boolean;
 }
 
+interface InflightCogOpen {
+  promise: Promise<CachedCogEntry>;
+  waiters: number;
+}
+
 let cachedCog: CachedCogEntry | null = null;
 let cogCacheGeneration = 0;
-const inflightCogOpens = new Map<string, Promise<CachedCogEntry>>();
+const inflightCogOpens = new Map<string, InflightCogOpen>();
 const fileIdentity = new WeakMap<Blob, number>();
 let nextFileId = 1;
 
@@ -60,7 +66,7 @@ function blobCacheId(blob: Blob): number {
 }
 
 function disposeEntryIfIdle(entry: CachedCogEntry): void {
-  if (entry.retired && entry.activeReads === 0 && !entry.disposed) {
+  if (entry.retired && entry.activeLeases === 0 && entry.activeReads === 0 && !entry.disposed) {
     entry.disposed = true;
     entry.registration.dispose();
   }
@@ -107,19 +113,28 @@ async function getOrOpenCogEntry(
     typeof source === "string"
       ? `url:${source}|band:${band}`
       : `blob:${blobCacheId(source)}|band:${band}`;
-  if (cachedCog && cachedCog.key === key && !cachedCog.retired) {
+  if (cachedCog && cachedCog.key === key && !cachedCog.retired && !cachedCog.disposed) {
+    cachedCog.activeLeases += 1;
     return cachedCog;
   }
   const existingOpen = inflightCogOpens.get(key);
   if (existingOpen) {
-    return existingOpen;
+    existingOpen.waiters += 1;
+    return existingOpen.promise;
   }
   const generation = cogCacheGeneration;
-  const openPromise = (async (): Promise<CachedCogEntry> => {
+  const inflight: InflightCogOpen = {
+    waiters: 1,
+    promise: Promise.resolve() as unknown as Promise<CachedCogEntry>,
+  };
+  inflight.promise = (async (): Promise<CachedCogEntry> => {
     let registration: CogDemSourceRegistration;
     try {
       registration = await openCogDem(source, band);
     } catch (error) {
+      if (inflightCogOpens.get(key) === inflight) {
+        inflightCogOpens.delete(key);
+      }
       const detail = error instanceof Error ? error.message.trim() : "";
       throw new QuickAnalysisDemError(
         "cog-open-failed",
@@ -129,16 +144,20 @@ async function getOrOpenCogEntry(
         detail || undefined,
       );
     }
+    if (inflightCogOpens.get(key) === inflight) {
+      inflightCogOpens.delete(key);
+    }
     const entry: CachedCogEntry = {
       key,
       registration,
+      activeLeases: inflight.waiters,
       activeReads: 0,
       retired: false,
       disposed: false,
     };
     if (generation !== cogCacheGeneration) {
-      // Cache was cleared or superseded while this open was in flight; let this
-      // caller read from it safely and dispose it once its reads finish.
+      // Cache was cleared or superseded while this open was in flight; let the
+      // waiting callers read from it safely and dispose it once their leases release.
       entry.retired = true;
       return entry;
     }
@@ -148,14 +167,8 @@ async function getOrOpenCogEntry(
     retireCogEntry(previous);
     return entry;
   })();
-  inflightCogOpens.set(key, openPromise);
-  try {
-    return await openPromise;
-  } finally {
-    if (inflightCogOpens.get(key) === openPromise) {
-      inflightCogOpens.delete(key);
-    }
-  }
+  inflightCogOpens.set(key, inflight);
+  return inflight.promise;
 }
 
 function cogEntryProvider(
@@ -163,6 +176,7 @@ function cogEntryProvider(
   identifier: string,
   urlTemplate: string,
 ): TerrainElevationProvider {
+  let released = false;
   return {
     tileSize: 256,
     maxZoom: 22,
@@ -180,7 +194,10 @@ function cogEntryProvider(
       }
     },
     dispose: () => {
-      if (entry.retired) disposeEntryIfIdle(entry);
+      if (released) return;
+      released = true;
+      entry.activeLeases = Math.max(0, entry.activeLeases - 1);
+      disposeEntryIfIdle(entry);
     },
   };
 }

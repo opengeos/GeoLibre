@@ -373,7 +373,10 @@ describe("WMTS elevation provider and compositing", () => {
     });
     await assert.rejects(
       assembleTerrainDem({ lng: 0, lat: 0, radiusMeters: 1_000, terrainSource: provider }),
-      (error: unknown) => error instanceof TerrainSourceError,
+      (error: unknown) =>
+        error instanceof TerrainSourceError &&
+        error.code === "wmts-crs-unresolved" &&
+        error.params?.crs === "EPSG:999999",
     );
     await assert.rejects(
       fetchLineOfSightProfile({
@@ -381,7 +384,10 @@ describe("WMTS elevation provider and compositing", () => {
         to: { lng: 0.01, lat: 0 },
         terrainSource: provider,
       }),
-      (error: unknown) => error instanceof TerrainSourceError,
+      (error: unknown) =>
+        error instanceof TerrainSourceError &&
+        error.code === "wmts-crs-unresolved" &&
+        error.params?.crs === "EPSG:999999",
     );
   });
 });
@@ -733,7 +739,7 @@ describe("Quick Analysis DEM settings normalization, validation, and resolution"
     assert.equal((await p1.fetchTile(10, 1, 2))?.values[0], 502);
 
     // Repeating with the same source and band reuses the cached reader.
-    await resolveQuickAnalysisDemProvider({
+    const p1b = await resolveQuickAnalysisDemProvider({
       settings: {
         ...DEFAULT_QUICK_ANALYSIS_DEM_SETTINGS,
         mode: "layer",
@@ -745,7 +751,8 @@ describe("Quick Analysis DEM settings normalization, validation, and resolution"
     });
     assert.equal(opened.length, 1);
 
-    // Switching to a local COG path disposes the prior registration.
+    // Switching to a local COG path retires the prior registration, deferring
+    // disposal until all active provider leases are released.
     const p2 = await resolveQuickAnalysisDemProvider({
       settings: {
         ...DEFAULT_QUICK_ANALYSIS_DEM_SETTINGS,
@@ -758,10 +765,15 @@ describe("Quick Analysis DEM settings normalization, validation, and resolution"
       openCogDem: fakeOpen,
       resolveLocalFile: async (path) => `asset://localhost${path}`,
     });
-    assert.equal(opened[0].disposed, true);
     assert.equal(opened.length, 2);
+    assert.equal(opened[0].disposed, false, "must stay alive while p1 and p1b hold leases");
+    p1.dispose?.();
+    assert.equal(opened[0].disposed, false, "must stay alive while p1b still holds a lease");
+    p1b.dispose?.();
+    assert.equal(opened[0].disposed, true);
     assert.deepEqual(p2.metadata, { identifier: "cog", urlTemplate: "dem.tif" });
     assert.equal((await p2.fetchTile(10, 1, 2))?.values[0], 501);
+    p2.dispose?.();
   });
 
   it("raises clear errors instead of falling back online when a configured layer is missing", async () => {
@@ -774,10 +786,12 @@ describe("Quick Analysis DEM settings normalization, validation, and resolution"
         error instanceof QuickAnalysisDemError && error.code === "layer-not-found",
     );
 
-    const t = ((key: string, opts?: { detail?: string }) =>
-      opts?.detail ? `${key}:${opts.detail}` : key) as unknown as Parameters<
-      typeof translateQuickAnalysisDemError
-    >[1];
+    const t = ((key: string, opts?: { detail?: string; crs?: string; status?: number }) => {
+      if (opts?.detail) return `${key}:${opts.detail}`;
+      if (opts?.crs) return `${key}:${opts.crs}`;
+      if (opts?.status !== undefined) return `${key}:${opts.status}`;
+      return key;
+    }) as unknown as Parameters<typeof translateQuickAnalysisDemError>[1];
     assert.equal(
       translateQuickAnalysisDemError(new QuickAnalysisDemError("layer-not-found", "x"), t),
       "quickAnalysis.demError.layerNotFound",
@@ -788,6 +802,38 @@ describe("Quick Analysis DEM settings normalization, validation, and resolution"
         t,
       ),
       "quickAnalysis.demError.cogOpenFailedDetail:bad band",
+    );
+    assert.equal(
+      translateQuickAnalysisDemError(
+        new TerrainSourceError("unsupported-wmts-crs", "raw", { crs: "EPSG:3006" }),
+        t,
+      ),
+      "quickAnalysis.demError.unsupportedWmtsCrs:EPSG:3006",
+    );
+    assert.equal(
+      translateQuickAnalysisDemError(
+        new TerrainSourceError("wmts-crs-unresolved", "raw", { crs: "EPSG:999999" }),
+        t,
+      ),
+      "quickAnalysis.demError.wmtsCrsUnresolved:EPSG:999999",
+    );
+    assert.equal(
+      translateQuickAnalysisDemError(
+        new TerrainSourceError("wmts-crs-transform-failed", "raw", { crs: "EPSG:25832" }),
+        t,
+      ),
+      "quickAnalysis.demError.wmtsCrsTransformFailed:EPSG:25832",
+    );
+    assert.equal(
+      translateQuickAnalysisDemError(
+        new TerrainSourceError("tile-auth-rejected", "raw", { status: 403 }),
+        t,
+      ),
+      "quickAnalysis.demError.tileAuthRejected:403",
+    );
+    assert.equal(
+      translateQuickAnalysisDemError(new TerrainSourceError("tile-auth-rejected", "raw"), t),
+      "quickAnalysis.demError.tileAuthRejectedGeneric",
     );
     assert.equal(translateQuickAnalysisDemError(new Error("other"), t), null);
   });
@@ -867,7 +913,7 @@ describe("Quick Analysis DEM settings normalization, validation, and resolution"
 
     // Start reading from A, then switch the cache to B mid-read.
     const readPromise = pA1.fetchTile(10, 1, 2);
-    await resolveQuickAnalysisDemProvider({
+    const pB = await resolveQuickAnalysisDemProvider({
       settings: {
         ...DEFAULT_QUICK_ANALYSIS_DEM_SETTINGS,
         mode: "cog",
@@ -880,8 +926,16 @@ describe("Quick Analysis DEM settings normalization, validation, and resolution"
     releaseReadA!();
     const tile = await readPromise;
     assert.equal(tile?.values[0], 333);
-    assert.deepEqual(disposed, ["https://org.example/a.tif"]);
+    assert.deepEqual(disposed, [], "must not dispose A while pA1 and pA2 hold leases");
+    pA1.dispose?.();
+    assert.deepEqual(
+      disposed,
+      [],
+      "must not dispose A while pA2 still holds a lease before its first read",
+    );
     pA2.dispose?.();
+    assert.deepEqual(disposed, ["https://org.example/a.tif"]);
+    pB.dispose?.();
   });
 
   it("notifies terrain revision subscribers when active 3D terrain changes", () => {
@@ -985,7 +1039,10 @@ describe("Quick Analysis DEM settings normalization, validation, and resolution"
     });
     await assert.rejects(
       assembleTerrainDem({ lng: 0, lat: 0, radiusMeters: 1_000, terrainSource: provider }),
-      (error: unknown) => error instanceof TerrainSourceError && /HTTP 403/.test(error.message),
+      (error: unknown) =>
+        error instanceof TerrainSourceError &&
+        error.code === "tile-auth-rejected" &&
+        error.params?.status === 403,
     );
     assert.ok(requested.some((url) => url.startsWith("https://private-dem.example/")));
   });

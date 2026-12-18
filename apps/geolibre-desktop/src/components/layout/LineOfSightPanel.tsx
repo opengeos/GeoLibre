@@ -12,7 +12,6 @@ import {
   MIN_EARTH_RADIUS_METERS,
   MIN_LINE_OF_SIGHT_METERS,
   MIN_REFRACTION_COEFFICIENT,
-  TerrainSourceError,
   type LineOfSightPoint,
   type LineOfSightProfile,
   type LineOfSightResult,
@@ -229,10 +228,7 @@ function LineOfSightTool({
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
         setProfile(null);
-        setDemErrorMessage(
-          translateQuickAnalysisDemError(error, t) ??
-            (error instanceof TerrainSourceError ? error.message : null),
-        );
+        setDemErrorMessage(translateQuickAnalysisDemError(error, t));
         setStatus("noTerrain");
       });
     return () => controller.abort();

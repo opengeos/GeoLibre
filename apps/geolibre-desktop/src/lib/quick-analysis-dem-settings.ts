@@ -355,11 +355,43 @@ const DEM_ERROR_KEYS = {
   "invalid-wmts": "quickAnalysis.demError.invalidWmts",
 } as const satisfies Record<QuickAnalysisDemErrorCode, ParseKeys>;
 
-/** Translate a {@link QuickAnalysisDemError} for display in Quick Analysis UI. */
+interface TerrainSourceErrorLike extends Error {
+  code?: unknown;
+  params?: { crs?: unknown; status?: unknown };
+}
+
+/** Translate a {@link QuickAnalysisDemError} or TerrainSourceError for Quick Analysis UI. */
 export function translateQuickAnalysisDemError(error: unknown, t: TFunction): string | null {
-  if (!(error instanceof QuickAnalysisDemError)) return null;
-  if (error.code === "cog-open-failed" && error.detail) {
-    return t("quickAnalysis.demError.cogOpenFailedDetail", { detail: error.detail });
+  if (error instanceof QuickAnalysisDemError) {
+    if (error.code === "cog-open-failed" && error.detail) {
+      return t("quickAnalysis.demError.cogOpenFailedDetail", { detail: error.detail });
+    }
+    return t(DEM_ERROR_KEYS[error.code]);
   }
-  return t(DEM_ERROR_KEYS[error.code]);
+  if (error instanceof Error && error.name === "TerrainSourceError") {
+    const candidate = error as TerrainSourceErrorLike;
+    const crs =
+      typeof candidate.params?.crs === "string" && candidate.params.crs.trim()
+        ? candidate.params.crs.trim()
+        : "";
+    const status =
+      typeof candidate.params?.status === "number" && Number.isFinite(candidate.params.status)
+        ? candidate.params.status
+        : null;
+    switch (candidate.code) {
+      case "unsupported-wmts-crs":
+        return t("quickAnalysis.demError.unsupportedWmtsCrs", { crs });
+      case "wmts-crs-unresolved":
+        return t("quickAnalysis.demError.wmtsCrsUnresolved", { crs });
+      case "wmts-crs-transform-failed":
+        return t("quickAnalysis.demError.wmtsCrsTransformFailed", { crs });
+      case "tile-auth-rejected":
+        return status !== null
+          ? t("quickAnalysis.demError.tileAuthRejected", { status })
+          : t("quickAnalysis.demError.tileAuthRejectedGeneric");
+      default:
+        return null;
+    }
+  }
+  return null;
 }

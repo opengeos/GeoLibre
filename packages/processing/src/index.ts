@@ -676,6 +676,8 @@ export {
   type DecodedElevationTile,
   type TerrainElevationProvider,
   type TerrainElevationSourceMetadata,
+  type TerrainSourceErrorCode,
+  type TerrainSourceErrorParams,
   type TerrainTileBytesFetcher,
   type TerrainTileEncoding,
   type TileTerrainProviderOptions,

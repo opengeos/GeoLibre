@@ -3647,7 +3647,12 @@
       "cogOpenFailed": "Could not open the configured COG DEM.",
       "cogOpenFailedDetail": "Could not open the configured COG DEM: {{detail}}",
       "invalidXyz": "Enter a valid XYZ elevation tile URL template with {z}, {x}, and {y}.",
-      "invalidWmts": "Enter a valid WMTS elevation tile URL template with {TileMatrix}, {TileCol}, and {TileRow}."
+      "invalidWmts": "Enter a valid WMTS elevation tile URL template with {TileMatrix}, {TileCol}, and {TileRow}.",
+      "unsupportedWmtsCrs": "The WMTS elevation service uses an unsupported CRS ({{crs}}).",
+      "wmtsCrsUnresolved": "The WMTS elevation CRS ({{crs}}) could not be resolved.",
+      "wmtsCrsTransformFailed": "Could not transform coordinates for the WMTS elevation CRS ({{crs}}).",
+      "tileAuthRejected": "The elevation tile service rejected the request (HTTP {{status}}).",
+      "tileAuthRejectedGeneric": "The elevation tile service rejected the request."
     }
   },
   "cogo": {

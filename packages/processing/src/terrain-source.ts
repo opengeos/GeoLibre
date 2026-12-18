@@ -42,14 +42,33 @@ export interface DecodedElevationTile {
   values: Float32Array;
 }
 
+/** Machine-readable codes for fatal {@link TerrainSourceError} failures. */
+export type TerrainSourceErrorCode =
+  | "unsupported-wmts-crs"
+  | "wmts-crs-unresolved"
+  | "wmts-crs-transform-failed"
+  | "tile-auth-rejected";
+
+/** Interpolation metadata carried by {@link TerrainSourceError}. */
+export interface TerrainSourceErrorParams {
+  crs?: string;
+  status?: number;
+}
+
 /**
  * Fatal error in a configured terrain elevation source (such as an unsupported
- * WMTS CRS) that must surface to the caller rather than degrading as a missing tile.
+ * WMTS CRS or HTTP 401/403 rejection) that must surface to the caller rather
+ * than degrading as a missing tile.
  */
 export class TerrainSourceError extends Error {
-  constructor(message: string) {
+  readonly code: TerrainSourceErrorCode;
+  readonly params?: TerrainSourceErrorParams;
+
+  constructor(code: TerrainSourceErrorCode, message: string, params?: TerrainSourceErrorParams) {
     super(message);
     this.name = "TerrainSourceError";
+    this.code = code;
+    this.params = params;
   }
 }
 
@@ -265,15 +284,22 @@ export async function fetchTileBytesWithTimeout(
     const response = await fetch(url, { signal: composed });
     if (response.status === 401 || response.status === 403) {
       throw new TerrainSourceError(
+        "tile-auth-rejected",
         `Elevation tile service rejected the request (HTTP ${response.status}).`,
+        { status: response.status },
       );
     }
     if (!response.ok) return null;
     return await response.arrayBuffer();
   } catch (error) {
     if (error instanceof TerrainSourceError) throw error;
-    if (error instanceof Error && /\bHTTP (401|403)\b/.test(error.message)) {
-      throw new TerrainSourceError(error.message);
+    if (error instanceof Error) {
+      const authMatch = /\bHTTP (401|403)\b/.exec(error.message);
+      if (authMatch) {
+        throw new TerrainSourceError("tile-auth-rejected", error.message, {
+          status: Number(authMatch[1]),
+        });
+      }
     }
     return null;
   } finally {
@@ -482,7 +508,11 @@ export function createWmtsLayerTerrainProvider(
     if (rawCode === null) {
       const rawCrs = config.crs?.trim() ?? "";
       if (rawCrs && !/(?:3857|900913|102100)(?:\D|$)/i.test(rawCrs)) {
-        throw new TerrainSourceError(`Unsupported WMTS elevation CRS: ${rawCrs}.`);
+        throw new TerrainSourceError(
+          "unsupported-wmts-crs",
+          `Unsupported WMTS elevation CRS: ${rawCrs}.`,
+          { crs: rawCrs },
+        );
       }
       cachedTransform = null;
       return null;
@@ -497,13 +527,19 @@ export function createWmtsLayerTerrainProvider(
     }
     const match = /^EPSG:(\d+)$/.exec(rawCode);
     if (!match) {
-      throw new TerrainSourceError(`Unsupported WMTS elevation CRS: ${rawCode}.`);
+      throw new TerrainSourceError(
+        "unsupported-wmts-crs",
+        `Unsupported WMTS elevation CRS: ${rawCode}.`,
+        { crs: rawCode },
+      );
     }
     const { resolveEpsgProjection } = await import("@geolibre/map/epsg-proj4");
     const resolved = await resolveEpsgProjection(Number(match[1]));
     if (!resolved) {
       throw new TerrainSourceError(
+        "wmts-crs-unresolved",
         `WMTS elevation CRS ${rawCode} could not be resolved via bundled projections.`,
+        { crs: rawCode },
       );
     }
     try {
@@ -521,7 +557,9 @@ export function createWmtsLayerTerrainProvider(
       return cachedTransform;
     } catch {
       throw new TerrainSourceError(
+        "wmts-crs-transform-failed",
         `Could not build a coordinate transform for WMTS elevation CRS ${rawCode}.`,
+        { crs: rawCode },
       );
     }
   };
