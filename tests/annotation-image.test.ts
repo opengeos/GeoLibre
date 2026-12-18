@@ -159,6 +159,10 @@ describe("annotation-image helpers (#4155)", () => {
       .toString("base64")
       .replace(/=/g, "%3D");
     assert.ok(normalizeAnnotationImageUrl(`data:image/svg+xml;base64,${b64}`));
+
+    // Rejects oversized inline SVG data URLs above ANNOTATION_SVG_MAX_BYTES.
+    const hugeSvg = `<svg xmlns="http://www.w3.org/2000/svg"><!--${"x".repeat(ANNOTATION_SVG_MAX_BYTES + 16)}--></svg>`;
+    assert.equal(normalizeAnnotationImageUrl(`data:image/svg+xml;charset=utf-8,${hugeSvg}`), null);
   });
 
   it("rejects non-SVG markup in sanitizeSvgToDataUrl", () => {

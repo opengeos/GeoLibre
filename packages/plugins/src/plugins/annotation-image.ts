@@ -164,16 +164,21 @@ function decodeSvgDataUrlPayload(dataUrl: string): string | null {
   if (commaIdx < 0) return null;
   const header = dataUrl.slice(0, commaIdx).toLowerCase();
   const payload = dataUrl.slice(commaIdx + 1);
+  if (payload.length > ANNOTATION_SVG_MAX_BYTES * 3) return null;
   try {
     const percentDecodedBytes = percentDecodeBytes(payload);
-    const decodedText = new TextDecoder("utf-8", { fatal: false }).decode(percentDecodedBytes);
     if (header.includes(";base64")) {
       if (typeof atob !== "function") return null;
-      const binary = atob(decodedText.replace(/\s+/g, ""));
+      const decodedText = new TextDecoder("utf-8", { fatal: false }).decode(percentDecodedBytes);
+      const compact = decodedText.replace(/\s+/g, "");
+      if (compact.length > Math.ceil((ANNOTATION_SVG_MAX_BYTES * 4) / 3) + 4) return null;
+      const binary = atob(compact);
+      if (binary.length > ANNOTATION_SVG_MAX_BYTES) return null;
       const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
       return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
     }
-    return decodedText;
+    if (percentDecodedBytes.length > ANNOTATION_SVG_MAX_BYTES) return null;
+    return new TextDecoder("utf-8", { fatal: false }).decode(percentDecodedBytes);
   } catch {
     return null;
   }
@@ -189,11 +194,13 @@ export function normalizeAnnotationImageUrl(value: unknown): string | null {
   if (!isSafeAnnotationImageUrl(value)) return null;
   const trimmed = value.trim();
   if (!isSvgDataUrl(trimmed)) return trimmed;
+  if (trimmed.length > ANNOTATION_SVG_MAX_BYTES * 3 + 64) return null;
   if (normalizedImageUrlCache.has(trimmed)) {
     return normalizedImageUrlCache.get(trimmed) ?? null;
   }
   const decoded = decodeSvgDataUrlPayload(trimmed);
-  const sanitized = decoded ? sanitizeSvgToDataUrl(decoded) : null;
+  if (!decoded) return null;
+  const sanitized = sanitizeSvgToDataUrl(decoded);
   if (typeof DOMParser !== "undefined") {
     if (normalizedImageUrlCache.size >= NORMALIZED_IMAGE_URL_CACHE_MAX) {
       const oldest = normalizedImageUrlCache.keys().next().value;

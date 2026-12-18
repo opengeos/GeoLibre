@@ -1089,14 +1089,25 @@ function syncAllElementMarkers(): void {
 
 const markerVisualRenderKeys = new WeakMap<HTMLElement, string>();
 
+const URL_FINGERPRINT_CACHE_MAX = 128;
+const urlFingerprintCache = new Map<string, string>();
+
 /** Compact FNV-1a fingerprint so marker DOM nodes never store multi-KB data URLs in dataset. */
 function fingerprintUrl(url: string): string {
+  const cached = urlFingerprintCache.get(url);
+  if (cached !== undefined) return cached;
   let hash = 0x811c9dc5;
   for (let i = 0; i < url.length; i += 1) {
     hash ^= url.charCodeAt(i);
     hash = Math.imul(hash, 0x01000193);
   }
-  return `${url.length}:${(hash >>> 0).toString(36)}`;
+  const result = `${url.length}:${(hash >>> 0).toString(36)}`;
+  if (urlFingerprintCache.size >= URL_FINGERPRINT_CACHE_MAX) {
+    const oldest = urlFingerprintCache.keys().next().value;
+    if (oldest !== undefined) urlFingerprintCache.delete(oldest);
+  }
+  urlFingerprintCache.set(url, result);
+  return result;
 }
 
 // ---------------------------------------------------------------------------
@@ -1766,6 +1777,7 @@ interface ImageUploadWidgetOptions {
   initialUrl?: string;
   initialFileName?: string;
   initialError?: string | null;
+  initialPending?: boolean;
   generationRef?: { current: number };
   maxSide: number;
   allowUrlInput?: boolean;
@@ -1789,7 +1801,7 @@ function createImageUploadWidget(options: ImageUploadWidgetOptions): ImageUpload
   let uploadedUrl = "";
   let uploadedName = "";
   let urlValue = "";
-  let pending = false;
+  let pending = Boolean(options.initialPending);
   if (options.initialUrl) {
     const trimmed = options.initialUrl.trim();
     if (trimmed.startsWith("data:")) {
@@ -1801,8 +1813,8 @@ function createImageUploadWidget(options: ImageUploadWidgetOptions): ImageUpload
   }
   const generationRef = options.generationRef ?? { current: 0 };
 
-  const setPending = (nextPending: boolean): void => {
-    if (pending === nextPending) return;
+  const setPending = (nextPending: boolean, forceNotify = false): void => {
+    if (!forceNotify && pending === nextPending) return;
     pending = nextPending;
     options.onPendingChange?.(pending);
   };
@@ -1938,7 +1950,7 @@ function createImageUploadWidget(options: ImageUploadWidgetOptions): ImageUpload
     e.stopPropagation();
     generationRef.current += 1;
     setError(null);
-    setPending(false);
+    setPending(false, true);
     uploadedUrl = "";
     uploadedName = "";
     urlValue = "";
@@ -1951,7 +1963,7 @@ function createImageUploadWidget(options: ImageUploadWidgetOptions): ImageUpload
     urlInput.oninput = () => {
       generationRef.current += 1;
       setError(null);
-      setPending(false);
+      setPending(false, true);
       uploadedUrl = "";
       uploadedName = "";
       urlValue = urlInput!.value.trim();
@@ -3627,6 +3639,7 @@ export function renderElementsPanel(container: HTMLElement): () => void {
             initialUrl: draft.iconUrl,
             initialFileName: draft.iconFileName || undefined,
             initialError: draft.errorMessage,
+            initialPending: draft.uploadPending,
             generationRef: draft.uploadGenerationRef,
             maxSide: PIN_ICON_MAX_SIDE,
             allowUrlInput: false,
@@ -3662,6 +3675,7 @@ export function renderElementsPanel(container: HTMLElement): () => void {
             initialUrl: draft.imageUrl,
             initialFileName: draft.imageFileName || undefined,
             initialError: draft.errorMessage,
+            initialPending: draft.uploadPending,
             generationRef: draft.uploadGenerationRef,
             maxSide: PLACED_IMAGE_MAX_SIDE,
             allowUrlInput: true,
