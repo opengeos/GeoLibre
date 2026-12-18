@@ -4,7 +4,9 @@ import { Map as MapLibreMap } from "maplibre-gl";
 import {
   cameraAltitudeFromProjectedCamera,
   installMapTransformCompat,
+  projectedCameraTerrainOffset,
 } from "../packages/map/src/map-transform-compat";
+import { MapController } from "../packages/map/src/map-controller";
 // The installed engine's own camera math, to hold the altitude mirror to it.
 import { createCameraContext } from "../node_modules/maplibre-gl/src/camera/camera_context.ts";
 import { getCameraMath } from "../node_modules/maplibre-gl/src/camera/camera_math_factory.ts";
@@ -291,5 +293,83 @@ describe("cameraAltitudeFromProjectedCamera", () => {
     assert.equal(cameraAltitudeFromProjectedCamera(undefined), null);
     assert.equal(cameraAltitudeFromProjectedCamera({ projection: "mercator" }), null);
     assert.equal(cameraAltitudeFromProjectedCamera({ projection: "something-new" }), null);
+  });
+});
+
+describe("projectedCameraTerrainOffset and MapController.readTerrainElevation", () => {
+  it("selects Mercator elevation at zero globeness and vertical-perspective at nonzero globeness", () => {
+    const mercator = { projection: "mercator", elevation: 1200 };
+    const verticalPerspective = { projection: "vertical-perspective", cameraPosition: [0, 0, 2] };
+    assert.deepEqual(projectedCameraTerrainOffset(mercator), {
+      mode: "mercator",
+      elevation: 1200,
+    });
+    assert.deepEqual(
+      projectedCameraTerrainOffset({
+        projection: "globe",
+        globeness: 0,
+        mercator,
+        verticalPerspective,
+      }),
+      { mode: "mercator", elevation: 1200 },
+    );
+    assert.deepEqual(
+      projectedCameraTerrainOffset({
+        projection: "globe",
+        globeness: 1,
+        mercator,
+        verticalPerspective,
+      }),
+      { mode: "vertical-perspective" },
+    );
+  });
+
+  it("reads Mercator terrain offset, zero when flat or vertical-perspective, and null when unreadable", () => {
+    const controller = new MapController();
+    assert.equal(controller.readTerrainElevation(), null);
+
+    let terrainOn = true;
+    let queryResult: number | null = 850;
+    let projectedCamera: Record<string, unknown> = {
+      projection: "globe",
+      globeness: 0,
+      mercator: { projection: "mercator", elevation: 1000 },
+      verticalPerspective: { projection: "vertical-perspective", cameraPosition: [0, 0, 2] },
+    };
+    const fakeMap = {
+      _camera: {
+        get projectedCamera() {
+          return projectedCamera;
+        },
+      },
+      getProjection: () => ({ type: "globe" }),
+      getTerrain: () => (terrainOn ? { source: "dem" } : null),
+      getCenter: () => ({ lng: 7.4, lat: 46.9 }),
+      queryTerrainElevation: () => queryResult,
+    };
+    (controller as unknown as { map: unknown }).map = fakeMap;
+
+    // Globe style at globeness 0 renders Mercator and returns its elevation.
+    assert.equal(controller.readTerrainElevation(), 1000);
+    // Explicit target query uses queryTerrainElevation when terrain is enabled.
+    assert.equal(controller.readTerrainElevation([8.5, 47.3]), 850);
+    // Missing sample while terrain is enabled returns null (distinguished from 0).
+    queryResult = null;
+    assert.equal(controller.readTerrainElevation([8.5, 47.3]), null);
+    // Terrain disabled returns known 0.
+    terrainOn = false;
+    assert.equal(controller.readTerrainElevation([8.5, 47.3]), 0);
+    // Re-enable terrain with a nonzero sample so vertical-perspective returns 0
+    // due to projection mode rather than disabled terrain.
+    terrainOn = true;
+    queryResult = 850;
+    projectedCamera = {
+      projection: "globe",
+      globeness: 1,
+      mercator: { projection: "mercator", elevation: 1000 },
+      verticalPerspective: { projection: "vertical-perspective", cameraPosition: [0, 0, 2] },
+    };
+    assert.equal(controller.readTerrainElevation(), 0);
+    assert.equal(controller.readTerrainElevation([8.5, 47.3]), 0);
   });
 });

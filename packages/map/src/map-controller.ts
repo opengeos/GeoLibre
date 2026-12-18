@@ -37,6 +37,7 @@ export { defaultBlankBackgroundColor };
 import {
   cameraAltitudeFromProjectedCamera,
   installMapTransformCompat,
+  projectedCameraTerrainOffset,
   type ProjectedCameraLike,
 } from "./map-transform-compat";
 import {
@@ -653,6 +654,32 @@ export class MapController extends MapControllerHighlight implements MapEngine {
       }
       const altitude = cameraAltitudeFromProjectedCamera(host?._camera?.projectedCamera);
       return altitude === null ? null : scaleAltitudeToActiveBody(altitude);
+    } catch {
+      return null;
+    }
+  }
+
+  readTerrainElevation(lngLat?: [number, number]): number | null {
+    if (!this.map) return null;
+    try {
+      const host = this.map as {
+        _camera?: { projectedCamera?: ProjectedCameraLike };
+      };
+      // Use the same rendered-camera selection as readCameraAltitude(): a globe
+      // style at zero globeness renders Mercator and includes terrain elevation,
+      // while vertical-perspective measures from the unit sphere (offset 0).
+      const rendered = projectedCameraTerrainOffset(host._camera?.projectedCamera);
+      if (rendered?.mode === "vertical-perspective") return 0;
+      if (rendered === null && this.readProjection() === "globe") return 0;
+
+      if (!lngLat && rendered?.mode === "mercator" && rendered.elevation !== null) {
+        return scaleAltitudeToActiveBody(rendered.elevation);
+      }
+      if (!this.isTerrainEnabled() && !this.map.getTerrain?.()) return 0;
+      const target = lngLat ?? this.map.getCenter();
+      const raw = this.map.queryTerrainElevation?.(target);
+      if (typeof raw !== "number" || !Number.isFinite(raw)) return null;
+      return scaleAltitudeToActiveBody(raw);
     } catch {
       return null;
     }

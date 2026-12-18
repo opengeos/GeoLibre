@@ -20,6 +20,7 @@ import {
   type CoordinateFormat,
   type ProjectedReadout,
 } from "../apps/geolibre-desktop/src/lib/coordinate-format";
+import { parseProjectedCoordinate } from "../apps/geolibre-desktop/src/lib/projected-coordinate";
 import { lngLatToUtm } from "../packages/plugins/src/plugins/maplibre-graticule";
 import { createEmptyProject, parseProject, serializeProject } from "../packages/core/src/project";
 
@@ -257,17 +258,48 @@ describe("formatCoordinate — EPSG (#2858)", () => {
     const nonFinite: ProjectedReadout = {
       code: 1,
       geographic: false,
+      conversionFactors: { x: 1, y: 1 },
       forward: () => [Number.POSITIVE_INFINITY, Number.NaN],
+      inverse: () => [0, 0],
     };
     const throwing: ProjectedReadout = {
       code: 2,
       geographic: false,
+      conversionFactors: { x: 1, y: 1 },
       forward: () => {
         throw new Error("outside the projection's domain");
       },
+      inverse: () => [0, 0],
     };
     assert.equal(formatCoordinate(10, 20, "epsg", { projected: nonFinite }), dd);
     assert.equal(formatCoordinate(10, 20, "epsg", { projected: throwing }), dd);
+  });
+
+  it("applies native-unit conversion factors for grad-based geographic CRSs (EPSG:4807)", async () => {
+    const ntfParis = await createProjectedReadout(4807);
+    assert.ok(ntfParis !== null);
+    assert.equal(ntfParis.geographic, true);
+    assert.ok(ntfParis.conversionFactors);
+    assert.ok(Math.abs(ntfParis.conversionFactors.y - 0.9) < 1e-6);
+
+    // 50 grads latitude equals 45 degrees (50 * 0.9), NOT 50 degrees.
+    const [, lat] = ntfParis.inverse(0, 50);
+    assert.ok(Math.abs(lat - 45) < 0.05, String(lat));
+
+    // Round-trip forward returns native grads (~50).
+    const [x, y] = ntfParis.forward(2.337229, 45);
+    assert.ok(Math.abs(y - 50) < 0.05, String(y));
+    const [lonBack, latBack] = ntfParis.inverse(x, y);
+    assert.ok(Math.abs(lonBack - 2.337229) < 1e-4, String(lonBack));
+    assert.ok(Math.abs(latBack - 45) < 1e-4, String(latBack));
+
+    // Pasting the formatted EPSG:4807 readout text back through
+    // parseProjectedCoordinate applies the same grad conversion factors.
+    const formatted = formatCoordinate(2.337229, 45, "epsg", { projected: ntfParis });
+    const parsed = await parseProjectedCoordinate(formatted);
+    assert.ok(parsed !== null);
+    assert.ok(Math.abs(parsed.lon - 2.337229) < 1e-3, String(parsed.lon));
+    assert.ok(Math.abs(parsed.lat - 45) < 1e-3, String(parsed.lat));
   });
 });
 
