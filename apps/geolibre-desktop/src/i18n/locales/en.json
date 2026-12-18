@@ -14018,6 +14018,17 @@
       "windowFeatureCount_other": "{{count}} features",
       "fullRange": "Full range",
       "resetWindow": "Reset to single step"
+    },
+    "maplibre-gl-streetview": {
+      "followOnMap": "Follow on map",
+      "syncAvailableFull": "Syncs marker, center, and bearing",
+      "syncFollowingFull": "Following location and heading",
+      "syncAvailableLocationOnly": "Location only (heading unavailable)",
+      "syncFollowingLocationOnly": "Following location only (heading unavailable)",
+      "syncAvailableHeadingOnly": "Heading only (location unavailable)",
+      "syncFollowingHeadingOnly": "Following heading only (location unavailable)",
+      "syncUnsupportedGoogle": "Google Street View embed does not expose panorama location or heading.",
+      "syncUnsupportedProvider": "This provider does not expose panorama location or heading."
     }
   },
   "arcgisService": {
