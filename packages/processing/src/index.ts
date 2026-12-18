@@ -714,6 +714,23 @@ export {
   type ProfileSample,
 } from "./line-of-sight";
 export {
+  analyzeSunObstruction,
+  destinationPoint,
+  evaluateSunObstruction,
+  DEFAULT_SUN_OBSERVER_HEIGHT_METERS,
+  DEFAULT_SUN_OBSTRUCTION_DISTANCE_METERS,
+  MAX_SUN_OBSTRUCTION_DISTANCE_METERS,
+  MIN_SUN_OBSTRUCTION_DISTANCE_METERS,
+  type AnalyzeSunObstructionOptions,
+  type EvaluateSunObstructionOptions,
+  type SunHorizonPoint,
+  type SunObstructionObserverInfo,
+  type SunObstructionResult,
+  type SunObstructionSamplingInfo,
+  type SunObstructionStatus,
+  type SunObstructionUndeterminedReason,
+} from "./sun-obstruction";
+export {
   INPUT_NODE_PORT,
   OUTPUT_NODE_PORT,
   ITERATE_FEATURES_INPUT_PORT,
