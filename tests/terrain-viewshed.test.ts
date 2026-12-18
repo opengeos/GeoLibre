@@ -41,6 +41,55 @@ function demOf(
 
 const CENTRE = { lng: 0, lat: 0, heightMeters: 2 };
 
+async function withMockTerrariumTiles(
+  responseForRequest: (requestIndex: number) => { ok: boolean; size?: number },
+  run: () => Promise<void>,
+): Promise<void> {
+  const globals = globalThis as unknown as Record<string, unknown>;
+  const original = {
+    fetch: globalThis.fetch,
+    createImageBitmap: globals.createImageBitmap,
+    OffscreenCanvas: globals.OffscreenCanvas,
+  };
+  const pixels = new Uint8ClampedArray(256 * 256 * 4);
+  for (let i = 0; i < pixels.length; i += 4) {
+    pixels[i] = 128;
+    pixels[i + 3] = 255;
+  }
+  let requestIndex = 0;
+
+  try {
+    globalThis.fetch = (async () => {
+      const response = responseForRequest(requestIndex);
+      requestIndex += 1;
+      const encodedSize = response.size === undefined || response.size === 256 ? 0 : response.size;
+      return new Response(new Uint8Array([encodedSize]), {
+        status: response.ok ? 200 : 500,
+      });
+    }) as typeof fetch;
+    globals.createImageBitmap = async (blob: Blob) => {
+      const [encodedSize = 0] = new Uint8Array(await blob.arrayBuffer());
+      const size = encodedSize === 0 ? 256 : encodedSize;
+      return { width: size, height: size, close() {} };
+    };
+    globals.OffscreenCanvas = class {
+      getContext() {
+        return {
+          drawImage() {},
+          getImageData: () => ({ data: pixels }),
+        };
+      }
+    };
+    await run();
+  } finally {
+    globalThis.fetch = original.fetch;
+    if (original.createImageBitmap === undefined) delete globals.createImageBitmap;
+    else globals.createImageBitmap = original.createImageBitmap;
+    if (original.OffscreenCanvas === undefined) delete globals.OffscreenCanvas;
+    else globals.OffscreenCanvas = original.OffscreenCanvas;
+  }
+}
+
 describe("decodeTerrariumElevation", () => {
   it("decodes sea level and known offsets", () => {
     // Terrarium stores elevation + 32768, so 128,0,0 is exactly 0 m.
@@ -209,6 +258,12 @@ describe("assembleTerrainDem bounds", () => {
         urlTemplate: tileUrl,
       });
       assert.equal(dem.terrainZoom, zoomForRadius(radiusMeters, 0));
+      const terrainTiles = dem.terrainTiles;
+      assert.ok(terrainTiles);
+      assert.deepEqual(terrainTiles, {
+        loaded: requestedUrls.length,
+        requested: requestedUrls.length,
+      });
       assert.deepEqual(dem.samplingResolutionMeters, {
         x: (radiusMeters * 2) / (dem.width - 1),
         y: (radiusMeters * 2) / (dem.height - 1),
@@ -250,6 +305,133 @@ describe("assembleTerrainDem bounds", () => {
       }),
       null,
     );
+  });
+
+  it("records partial default Terrarium tile coverage when some requests fail", async () => {
+    await withMockTerrariumTiles(
+      (requestIndex) => ({ ok: requestIndex !== 0 }),
+      async () => {
+        const dem = await assembleTerrainDem({ lng: 0, lat: 0, radiusMeters: 2_000 });
+        assert.ok(dem);
+        const terrainTiles = dem.terrainTiles;
+        assert.ok(terrainTiles);
+        assert.ok(terrainTiles.requested > 1);
+        assert.deepEqual(terrainTiles, {
+          loaded: terrainTiles.requested - 1,
+          requested: terrainTiles.requested,
+        });
+      },
+    );
+  });
+
+  it("records complete default Terrarium tile coverage when every request succeeds", async () => {
+    await withMockTerrariumTiles(
+      () => ({ ok: true }),
+      async () => {
+        const dem = await assembleTerrainDem({ lng: 0, lat: 0, radiusMeters: 2_000 });
+        assert.ok(dem);
+        const terrainTiles = dem.terrainTiles;
+        assert.ok(terrainTiles);
+        assert.ok(terrainTiles.requested > 0);
+        assert.equal(terrainTiles.loaded, terrainTiles.requested);
+      },
+    );
+  });
+
+  it("does not count a decoded tile whose dimensions do not match the mosaic", async () => {
+    await withMockTerrariumTiles(
+      (requestIndex) => ({ ok: true, size: requestIndex === 0 ? 255 : 256 }),
+      async () => {
+        const dem = await assembleTerrainDem({ lng: 0, lat: 0, radiusMeters: 2_000 });
+        assert.ok(dem);
+        const terrainTiles = dem.terrainTiles;
+        assert.ok(terrainTiles);
+        assert.deepEqual(terrainTiles, {
+          loaded: terrainTiles.requested - 1,
+          requested: terrainTiles.requested,
+        });
+      },
+    );
+  });
+
+  it("records missing tiles returned as null by a custom provider", async () => {
+    let requestIndex = 0;
+    const dem = await assembleTerrainDem({
+      lng: 0,
+      lat: 0,
+      radiusMeters: 2_000,
+      terrainSource: {
+        tileSize: 256,
+        maxZoom: 15,
+        metadata: { identifier: "custom", urlTemplate: "custom://terrain" },
+        fetchTile: async () => {
+          const missing = requestIndex === 0;
+          requestIndex += 1;
+          return missing
+            ? null
+            : { width: 256, height: 256, values: new Float32Array(256 * 256).fill(10) };
+        },
+      },
+    });
+
+    assert.ok(dem);
+    const terrainTiles = dem.terrainTiles;
+    assert.ok(terrainTiles);
+    assert.deepEqual(terrainTiles, {
+      loaded: terrainTiles.requested - 1,
+      requested: terrainTiles.requested,
+    });
+  });
+
+  it("does not count all-NaN full-size custom tiles but still returns the DEM", async () => {
+    let requestIndex = 0;
+    const dem = await assembleTerrainDem({
+      lng: 0,
+      lat: 0,
+      radiusMeters: 2_000,
+      terrainSource: {
+        tileSize: 256,
+        maxZoom: 15,
+        metadata: { identifier: "custom", urlTemplate: "custom://terrain" },
+        fetchTile: async () => {
+          const values = new Float32Array(256 * 256);
+          values.fill(requestIndex++ === 0 ? Number.NaN : 10);
+          return { width: 256, height: 256, values };
+        },
+      },
+    });
+
+    assert.ok(dem);
+    const terrainTiles = dem.terrainTiles;
+    assert.ok(terrainTiles);
+    assert.ok(terrainTiles.requested > 1);
+    assert.deepEqual(terrainTiles, {
+      loaded: terrainTiles.requested - 1,
+      requested: terrainTiles.requested,
+    });
+  });
+
+  it("counts a custom tile containing both NaN and finite elevations", async () => {
+    const dem = await assembleTerrainDem({
+      lng: 0,
+      lat: 0,
+      radiusMeters: 2_000,
+      terrainSource: {
+        tileSize: 256,
+        maxZoom: 15,
+        metadata: { identifier: "custom", urlTemplate: "custom://terrain" },
+        fetchTile: async () => {
+          const values = new Float32Array(256 * 256).fill(Number.NaN);
+          values[values.length - 1] = 10;
+          return { width: 256, height: 256, values };
+        },
+      },
+    });
+
+    assert.ok(dem);
+    const terrainTiles = dem.terrainTiles;
+    assert.ok(terrainTiles);
+    assert.equal(terrainTiles.loaded, terrainTiles.requested);
   });
 });
 

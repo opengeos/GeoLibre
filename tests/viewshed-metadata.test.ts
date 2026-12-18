@@ -38,6 +38,7 @@ function terrainDem(): TerrainDem {
       urlTemplate: "https://terrain.example/{z}/{x}/{y}.png",
     },
     terrainZoom: 14,
+    terrainTiles: { loaded: 3, requested: 4 },
     samplingResolutionMeters: { x: 10, y: 8 },
   };
 }
@@ -61,6 +62,7 @@ describe("viewshed terrain metadata", () => {
       elevationSourceIdentifier: "terrarium",
       elevationSourceUrlTemplate: "https://terrain.example/{z}/{x}/{y}.png",
       terrainZoom: 14,
+      terrainTiles: { loaded: 3, requested: 4 },
       samplingResolutionMeters: { x: 10, y: 8 },
     });
 
@@ -103,6 +105,7 @@ describe("viewshed terrain metadata", () => {
         elevationSourceIdentifier: null,
         elevationSourceUrlTemplate: null,
         terrainZoom: null,
+        terrainTiles: null,
         samplingResolutionMeters: null,
       },
     );
@@ -110,6 +113,7 @@ describe("viewshed terrain metadata", () => {
     const dem = terrainDem();
     delete dem.elevationSource;
     delete dem.terrainZoom;
+    delete dem.terrainTiles;
     delete dem.samplingResolutionMeters;
     const metadata = viewshedLayerMetadata({
       lng: 0,
@@ -122,6 +126,7 @@ describe("viewshed terrain metadata", () => {
     });
     assert.equal("elevationSource" in metadata.viewshed, false);
     assert.equal("terrainZoom" in metadata.viewshed, false);
+    assert.equal("terrainTiles" in metadata.viewshed, false);
     assert.equal("samplingResolutionMeters" in metadata.viewshed, false);
   });
 
@@ -133,6 +138,7 @@ describe("viewshed terrain metadata", () => {
           viewshed: {
             elevationSource: { identifier: "", urlTemplate: [] },
             terrainZoom: 12.5,
+            terrainTiles: { loaded: Number.NaN, requested: Number.POSITIVE_INFINITY },
             samplingResolutionMeters: { x: Number.NaN, y: Number.POSITIVE_INFINITY },
           },
         }),
@@ -141,6 +147,7 @@ describe("viewshed terrain metadata", () => {
         elevationSourceIdentifier: null,
         elevationSourceUrlTemplate: null,
         terrainZoom: null,
+        terrainTiles: null,
         samplingResolutionMeters: null,
       },
     );
@@ -157,6 +164,28 @@ describe("viewshed terrain metadata", () => {
       null,
     );
   });
+
+  for (const [label, terrainTiles] of [
+    ["negative loaded", { loaded: -1, requested: 4 }],
+    ["negative requested", { loaded: 0, requested: -1 }],
+    ["non-integer loaded", { loaded: 1.5, requested: 4 }],
+    ["non-integer requested", { loaded: 1, requested: 4.5 }],
+    ["NaN", { loaded: Number.NaN, requested: 4 }],
+    ["infinite requested", { loaded: 1, requested: Number.POSITIVE_INFINITY }],
+    ["unsafe integer", { loaded: 1, requested: Number.MAX_SAFE_INTEGER + 1 }],
+    ["strings", { loaded: "3", requested: "4" }],
+    ["loaded above requested", { loaded: 5, requested: 4 }],
+    ["zero requested", { loaded: 0, requested: 0 }],
+  ] as const) {
+    it(`does not display ${label} tile coverage as recorded`, () => {
+      assert.equal(
+        viewshedTerrainMetadata(
+          makeLayer({ sourceKind: "viewshed", viewshed: { terrainTiles } }),
+        )?.terrainTiles,
+        null,
+      );
+    });
+  }
 
   it("redacts credentials from the displayed terrain URL template", () => {
     assert.equal(

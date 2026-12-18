@@ -57,6 +57,15 @@ export interface TerrainDem {
   /** Slippy-map zoom used to fetch the terrain tiles. */
   terrainZoom?: number;
   /**
+   * Tile coverage used to assemble this grid. A tile counts as loaded only
+   * when it decoded at the expected size, was written into the mosaic, and
+   * contains at least one finite elevation value.
+   */
+  terrainTiles?: {
+    loaded: number;
+    requested: number;
+  };
+  /**
    * Nominal grid spacing the analysis assumes (`2R / (n - 1)`), in metres per cell.
    * Crop edges snap to the nearest source pixel, so true ground spacing can differ by
    * up to about one source pixel at each edge.
@@ -454,6 +463,7 @@ export async function assembleTerrainDem(
   const tilesWide = bottomRight.x - topLeft.x + 1;
   const tilesTall = bottomRight.y - topLeft.y + 1;
   if (tilesWide <= 0 || tilesTall <= 0) return null;
+  const requested = tilesWide * tilesTall;
 
   const mosaicWidth = tilesWide * tileSize;
   const mosaicHeight = tilesTall * tileSize;
@@ -463,7 +473,10 @@ export async function assembleTerrainDem(
   }
 
   const requests: Promise<void>[] = [];
+  // Preserve the existing all-missing behaviour independently from the
+  // stricter finite-data count exposed in metadata.
   let loaded = 0;
+  let loadedWithFiniteElevation = 0;
   for (let ty = 0; ty < tilesTall; ty += 1) {
     for (let tx = 0; tx < tilesWide; tx += 1) {
       const tileX = topLeft.x + tx;
@@ -488,10 +501,21 @@ export async function assembleTerrainDem(
           // degrades that patch instead.
           if (tile.width !== tileSize || tile.height !== tileSize) return;
           loaded += 1;
+          let hasFiniteElevation = false;
           for (let row = 0; row < tileSize; row += 1) {
             const target = (ty * tileSize + row) * mosaicWidth + tx * tileSize;
-            mosaic.set(tile.values.subarray(row * tileSize, (row + 1) * tileSize), target);
+            const source = tile.values.subarray(row * tileSize, (row + 1) * tileSize);
+            mosaic.set(source, target);
+            if (!hasFiniteElevation) {
+              for (const elevation of source) {
+                if (Number.isFinite(elevation)) {
+                  hasFiniteElevation = true;
+                  break;
+                }
+              }
+            }
           }
+          if (hasFiniteElevation) loadedWithFiniteElevation += 1;
         }),
       );
     }
@@ -553,6 +577,7 @@ export async function assembleTerrainDem(
     bbox: [west, south, east, north],
     elevationSource: { ...provider.metadata },
     terrainZoom: zoom,
+    terrainTiles: { loaded: loadedWithFiniteElevation, requested },
     samplingResolutionMeters,
   };
 }

@@ -36,6 +36,7 @@ import {
   rasterInfoUrl,
   viewshedTerrainMetadata,
   type RasterInfoState,
+  type ViewshedTerrainMetadata,
 } from "./layer-panel-utils";
 import {
   draftChangesMetadata,
@@ -316,6 +317,60 @@ interface LayerMetadataDialogProps {
   getMap?: () => MapLibreMap | undefined;
 }
 
+/** Read-only terrain provenance shown for viewshed layers. */
+export function ViewshedTerrainMetadataSection({
+  viewshedTerrain,
+}: {
+  viewshedTerrain: ViewshedTerrainMetadata;
+}) {
+  const { t, i18n } = useTranslation();
+  return (
+    <dl className="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1 rounded-md border p-2 text-xs">
+      <dt className="font-medium">{t("layers.metadataEdit.elevationSource")}</dt>
+      <dd>
+        {viewshedTerrain.elevationSourceIdentifier ?? t("layers.metadataEdit.notRecorded")}
+      </dd>
+      <dt className="font-medium">{t("layers.metadataEdit.tileUrlTemplate")}</dt>
+      <dd className="break-all">
+        {viewshedTerrain.elevationSourceUrlTemplate ?? t("layers.metadataEdit.notRecorded")}
+      </dd>
+      <dt className="font-medium">{t("layers.metadataEdit.terrainZoom")}</dt>
+      <dd>{viewshedTerrain.terrainZoom ?? t("layers.metadataEdit.notRecorded")}</dd>
+      <dt className="font-medium">{t("layers.metadataEdit.terrainTiles")}</dt>
+      <dd
+        className={
+          viewshedTerrain.terrainTiles &&
+          viewshedTerrain.terrainTiles.loaded < viewshedTerrain.terrainTiles.requested
+            ? "text-amber-600 dark:text-amber-400"
+            : undefined
+        }
+      >
+        {viewshedTerrain.terrainTiles
+          ? t("layers.metadataEdit.terrainTilesValue", {
+              loaded: viewshedTerrain.terrainTiles.loaded,
+              requested: viewshedTerrain.terrainTiles.requested,
+            })
+          : t("layers.metadataEdit.notRecorded")}
+      </dd>
+      <dt className="font-medium">{t("layers.metadataEdit.samplingResolution")}</dt>
+      <dd>
+        {viewshedTerrain.samplingResolutionMeters
+          ? t("layers.metadataEdit.samplingResolutionValue", {
+              x: formatViewshedResolutionMeters(
+                viewshedTerrain.samplingResolutionMeters.x,
+                i18n.language,
+              ),
+              y: formatViewshedResolutionMeters(
+                viewshedTerrain.samplingResolutionMeters.y,
+                i18n.language,
+              ),
+            })
+          : t("layers.metadataEdit.notRecorded")}
+      </dd>
+    </dl>
+  );
+}
+
 /**
  * The resizable layer metadata dialog: an editable descriptive-metadata form
  * (title, abstract, keywords, license, contact, lineage, temporal extent,
@@ -506,35 +561,7 @@ export function LayerMetadataDialog({ metadata, getMap }: LayerMetadataDialogPro
                 </div>
               )}
               {viewshedTerrain && (
-                <dl className="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1 rounded-md border p-2 text-xs">
-                  <dt className="font-medium">{t("layers.metadataEdit.elevationSource")}</dt>
-                  <dd>
-                    {viewshedTerrain.elevationSourceIdentifier ??
-                      t("layers.metadataEdit.notRecorded")}
-                  </dd>
-                  <dt className="font-medium">{t("layers.metadataEdit.tileUrlTemplate")}</dt>
-                  <dd className="break-all">
-                    {viewshedTerrain.elevationSourceUrlTemplate ??
-                      t("layers.metadataEdit.notRecorded")}
-                  </dd>
-                  <dt className="font-medium">{t("layers.metadataEdit.terrainZoom")}</dt>
-                  <dd>{viewshedTerrain.terrainZoom ?? t("layers.metadataEdit.notRecorded")}</dd>
-                  <dt className="font-medium">{t("layers.metadataEdit.samplingResolution")}</dt>
-                  <dd>
-                    {viewshedTerrain.samplingResolutionMeters
-                      ? t("layers.metadataEdit.samplingResolutionValue", {
-                          x: formatViewshedResolutionMeters(
-                            viewshedTerrain.samplingResolutionMeters.x,
-                            i18n.language,
-                          ),
-                          y: formatViewshedResolutionMeters(
-                            viewshedTerrain.samplingResolutionMeters.y,
-                            i18n.language,
-                          ),
-                        })
-                      : t("layers.metadataEdit.notRecorded")}
-                  </dd>
-                </dl>
+                <ViewshedTerrainMetadataSection viewshedTerrain={viewshedTerrain} />
               )}
               {metadataRasterInfo && metadataRasterInfo.status !== "ready" && (
                 <p className="text-xs text-muted-foreground">
