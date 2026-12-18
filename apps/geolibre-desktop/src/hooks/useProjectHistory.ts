@@ -108,6 +108,17 @@ export function useProjectHistory(
 
   const windowLabelRef = useRef<string | null>(null);
   const sessionStartedRef = useRef(false);
+  // Crashed desktop session ids kept in storage until the user answers the
+  // recovery prompt (Restore, Discard, or Close), so another crash before they
+  // respond still offers the snapshot on next launch.
+  const pendingCrashedSessionIdsRef = useRef<string[]>([]);
+  const acknowledgePendingCrashedSessions = useCallback(() => {
+    if (pendingCrashedSessionIdsRef.current.length === 0) return;
+    acknowledgeCrashedDesktopSessions(pendingCrashedSessionIdsRef.current, {
+      preserveCurrentTab: true,
+    });
+    pendingCrashedSessionIdsRef.current = [];
+  }, []);
   const desktopMetaRef = useRef<{
     dirtySince: string | null;
     lastSnapshotId: string | null;
@@ -266,13 +277,16 @@ export function useProjectHistory(
             storageLoadFailed,
           });
           if (resolved) {
+            pendingCrashedSessionIdsRef.current = crashed.map((item) => item.id);
             setRecovery(resolved);
-          } else if (storageLoadFailed) {
-            notify.warning(i18next.t("notifications.projectRecoveryUnavailable"), {
-              dedupeKey: "project-history-load",
-            });
+          } else {
+            acknowledgeCrashedDesktopSessions(crashed.map((item) => item.id));
+            if (storageLoadFailed) {
+              notify.warning(i18next.t("notifications.projectRecoveryUnavailable"), {
+                dedupeKey: "project-history-load",
+              });
+            }
           }
-          acknowledgeCrashedDesktopSessions(crashed.map((item) => item.id));
           if (useAppStore.getState().isDirty && !desktopMetaRef.current.dirtySince) {
             desktopMetaRef.current.dirtySince = new Date().toISOString();
           }
@@ -472,13 +486,25 @@ export function useProjectHistory(
   }, [currentProjectKeyPromise, mapControllerRef, syncDesktopSession]);
 
   const applySnapshotRestore = useCallback(
-    (snapshot: ProjectHistorySnapshot, options?: { useSnapshotProjectPath?: boolean }) => {
+    (
+      snapshot: ProjectHistorySnapshot,
+      restoreOptions?: { useSnapshotProjectPath?: boolean; confirmDirtyWorkspace?: boolean },
+    ) => {
       setRestoreError(null);
+      if (restoreOptions?.confirmDirtyWorkspace && useAppStore.getState().isDirty) {
+        const currentName = useAppStore.getState().projectName;
+        if (
+          typeof window !== "undefined" &&
+          !window.confirm(t("projectHistory.recoveryReplaceDirtyConfirm", { name: currentName }))
+        ) {
+          return false;
+        }
+      }
       if (!confirmDiscardAttributeDrafts()) return false;
       try {
         const before = buildProjectSnapshot(mapControllerRef);
         const beforePath = useAppStore.getState().projectPath;
-        const targetPath = options?.useSnapshotProjectPath
+        const targetPath = restoreOptions?.useSnapshotProjectPath
           ? projectPathFromHistoryKey(snapshot.projectKey)
           : beforePath;
         const restored = parseProject(snapshot.content);
@@ -488,6 +514,7 @@ export function useProjectHistory(
         });
         registerProjectRestoreHistory(before, beforePath, restored, targetPath);
         useAppStore.setState({ isDirty: true });
+        acknowledgePendingCrashedSessions();
         setRecovery(null);
         void refresh();
         return true;
@@ -497,7 +524,7 @@ export function useProjectHistory(
         return false;
       }
     },
-    [mapControllerRef, refresh, t],
+    [acknowledgePendingCrashedSessions, mapControllerRef, refresh, t],
   );
 
   const restore = useCallback(
@@ -507,7 +534,10 @@ export function useProjectHistory(
 
   const restoreRecovery = useCallback(
     (snapshot: ProjectHistorySnapshot) =>
-      applySnapshotRestore(snapshot, { useSnapshotProjectPath: true }),
+      applySnapshotRestore(snapshot, {
+        useSnapshotProjectPath: true,
+        confirmDirtyWorkspace: true,
+      }),
     [applySnapshotRestore],
   );
 
@@ -564,10 +594,14 @@ export function useProjectHistory(
         .then(refresh)
         .catch((error) => console.error("Could not discard the recovery snapshot.", error));
     }
+    acknowledgePendingCrashedSessions();
     setRecovery(null);
-  }, [recovery, refresh]);
+  }, [acknowledgePendingCrashedSessions, recovery, refresh]);
 
-  const dismissRecovery = useCallback(() => setRecovery(null), []);
+  const dismissRecovery = useCallback(() => {
+    acknowledgePendingCrashedSessions();
+    setRecovery(null);
+  }, [acknowledgePendingCrashedSessions]);
   const clearRestoreError = useCallback(() => setRestoreError(null), []);
 
   const recoverySnapshot = recovery?.kind === "recoverable" ? recovery.snapshot : null;

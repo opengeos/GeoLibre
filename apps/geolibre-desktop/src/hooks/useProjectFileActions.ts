@@ -141,14 +141,6 @@ export {
   type SaveNamePrompt,
 };
 
-/**
- * Bundles every project file action (open from file/URL/recent, save, save as)
- * along with the related dialog state (Open-from-URL, env-var strip prompt, and
- * the shared action-error dialog).
- *
- * @param mapControllerRef - Ref to the live MapController, read when serializing.
- * @returns Handlers and state consumed by the toolbar menus and dialogs.
- */
 function recordExplicitSaveForCurrentProject(
   savedPath: string | null,
   savedName: string,
@@ -169,6 +161,14 @@ function recordExplicitSaveForCurrentProject(
   }
 }
 
+/**
+ * Bundles every project file action (open from file/URL/recent, save, save as)
+ * along with the related dialog state (Open-from-URL, env-var strip prompt, and
+ * the shared action-error dialog).
+ *
+ * @param mapControllerRef - Ref to the live MapController, read when serializing.
+ * @returns Handlers and state consumed by the toolbar menus and dialogs.
+ */
 export function useProjectFileActions(mapControllerRef: MapControllerRef) {
   const { t } = useTranslation();
   const loadProject = useAppStore((s) => s.loadProject);

@@ -269,6 +269,7 @@
     "recoveryTitle": "Recover unsaved work?",
     "recoveryDescription": "GeoLibre did not close cleanly. A newer autosave of “{{name}}” is available.",
     "recoveryDescriptionWithTime": "GeoLibre did not close cleanly. A newer autosave of “{{name}}” from {{time}} is available. Your saved project will not be changed until you save.",
+    "recoveryReplaceDirtyConfirm": "“{{name}}” has unsaved changes. Replace it with the recovered snapshot?",
     "recoveryNewerUnreadable": "A newer snapshot from {{time}} could not be read, so this earlier valid snapshot is offered instead.",
     "recoveryAutosavePausedAfter": "Autosave was paused after this snapshot because the project exceeded {{limit}} MB, so later edits could not be kept.",
     "recoveryAutosaveFailedAfter": "A later autosave attempt failed, so edits made after this snapshot may be missing.",

@@ -22,7 +22,7 @@ export interface ProjectRecoveryDialogProps {
 function formatSnapshotTime(formatter: Intl.DateTimeFormat, iso: string | undefined): string {
   if (!iso) return "";
   const parsed = new Date(iso);
-  if (Number.isNaN(parsed.getTime())) return iso;
+  if (Number.isNaN(parsed.getTime())) return "";
   return formatter.format(parsed);
 }
 
@@ -100,15 +100,21 @@ export function ProjectRecoveryDialog({
             <DialogHeader>
               <DialogTitle>{t("projectHistory.recoveryTitle")}</DialogTitle>
               <DialogDescription>
-                {t("projectHistory.recoveryDescriptionWithTime", {
-                  name: recoverable.snapshot.name,
-                  time: snapshotTime,
-                })}
+                {snapshotTime
+                  ? t("projectHistory.recoveryDescriptionWithTime", {
+                      name: recoverable.snapshot.name,
+                      time: snapshotTime,
+                    })
+                  : t("projectHistory.recoveryDescription", {
+                      name: recoverable.snapshot.name,
+                    })}
               </DialogDescription>
             </DialogHeader>
             <div className="rounded-md border p-3">
               <p className="truncate text-sm font-medium">{recoverable.snapshot.name}</p>
-              <p className="text-xs text-muted-foreground">{snapshotTime}</p>
+              {snapshotTime ? (
+                <p className="text-xs text-muted-foreground">{snapshotTime}</p>
+              ) : null}
               <p className="truncate text-xs text-muted-foreground">
                 {t("projectHistory.summary", {
                   count: recoverable.snapshot.layerCount,

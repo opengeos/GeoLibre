@@ -67,7 +67,7 @@ export function useWindowCloseGuard(saveProject: () => Promise<boolean>): Window
     let disposed = false;
     void import("@tauri-apps/api/window")
       .then(({ getCurrentWindow }) =>
-        getCurrentWindow().onCloseRequested((event) => {
+        getCurrentWindow().onCloseRequested(async (event) => {
           // A prompt or its save is in flight: it decides, and it asks about
           // attribute drafts before destroying the window. Closing now could
           // drop them even once the project turned clean meanwhile.
@@ -77,13 +77,26 @@ export function useWindowCloseGuard(saveProject: () => Promise<boolean>): Window
           }
           if (!useAppStore.getState().isDirty) {
             // Attribute drafts are not part of the project and never mark it
-            // dirty, so a clean project still asks about them. Not prevented:
-            // the API destroys the window after this returns.
+            // dirty, so a clean project still asks about them.
             if (!confirmDiscardAttributeDrafts()) {
               event.preventDefault();
               return;
             }
+            if (event.isPreventDefault()) return;
+            // Take ownership of destroying the window so a destroy failure can
+            // roll back the clean-exit session marker just like the dirty path.
+            event.preventDefault();
             markProjectSessionClosedForExit();
+            try {
+              await destroyCurrentWindow();
+            } catch (error) {
+              cancelProjectSessionCloseForExit();
+              console.error("[GeoLibre] Could not close the window", error);
+              notify.error(i18next.t("notifications.windowCloseFailed"), {
+                dedupeKey: "window-close",
+                error,
+              });
+            }
             return;
           }
           event.preventDefault();

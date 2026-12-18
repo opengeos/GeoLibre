@@ -210,6 +210,24 @@ describe("ProjectRecoveryDialog", () => {
     assert.equal(dismissed, 0);
   });
 
+  it("falls back to recoveryDescription when the snapshot timestamp is invalid", () => {
+    const snap = makeSnapshot("s-no-date", "not-a-timestamp", makeProject("Legacy map"));
+    render(
+      createElement(ProjectRecoveryDialog, {
+        recovery: { kind: "recoverable", snapshot: snap },
+        restoreError: null,
+        onRestore: () => true,
+        onDiscard: () => {},
+        onDismiss: () => {},
+      }),
+    );
+    assert.match(
+      document.body.textContent ?? "",
+      /GeoLibre did not close cleanly\. A newer autosave of “Legacy map” is available\./,
+    );
+    assert.doesNotMatch(document.body.textContent ?? "", /not-a-timestamp/);
+  });
+
   it("explains why recovery is unavailable for each failure mode", () => {
     const cases: Array<{ state: ProjectRecoveryState; expected: RegExp; hasDiscard: boolean }> = [
       {
@@ -367,21 +385,95 @@ describe("useProjectHistory desktop crash recovery", () => {
 
     await waitFor(() => assert.equal(result.current.recovery?.kind, "recoverable"));
     assert.equal(result.current.recoverySnapshot?.id, "snap-1");
-    // Dead crashed entry was acknowledged and replaced by the new live desktop session.
-    const storedAfter = readStoredProjectSessions();
-    assert.equal("crashed-tab" in storedAfter, false);
+    // Dead crashed entry remains in storage until the user actually responds,
+    // so another crash before they answer still offers recovery on next launch.
+    assert.equal("crashed-tab" in readStoredProjectSessions(), true);
 
-    // Restoring loads the recovered state into the store with its projectPath and isDirty: true.
+    // Restoring loads the recovered state into the store with its projectPath
+    // and isDirty: true, and only then acknowledges the crashed session.
     act(() => {
       const ok = result.current.restoreRecovery(snap);
       assert.equal(ok, true);
     });
     assert.equal(result.current.recovery, null);
+    assert.equal("crashed-tab" in readStoredProjectSessions(), false);
     assert.equal(useAppStore.getState().projectName, "Flood study");
     assert.equal(useAppStore.getState().projectPath, "/projects/flood.geolibre.json");
     assert.equal(useAppStore.getState().layers.length, 1);
     assert.equal(useAppStore.getState().isDirty, true);
     unmount();
+  });
+
+  it("confirms before replacing a dirty workspace on restoreRecovery and keeps state if declined", async () => {
+    const snap = makeSnapshot(
+      "snap-other",
+      "2026-01-02T10:05:00.000Z",
+      makeProject("Recovered study", [makeLayer("rivers")]),
+      { projectKey: "path:/projects/recovered.geolibre.json" },
+    );
+    const db = installFakeIndexedDb([snap]);
+    restoreDb = db.restore;
+    restoreTauri = installFakeTauri("main", ["main"]);
+
+    useAppStore.setState({
+      projectName: "Unsaved workspace",
+      projectPath: "/projects/current.geolibre.json",
+      isDirty: true,
+    });
+    localStorage.setItem(
+      "geolibre-project-session",
+      JSON.stringify({
+        "crashed-tab": {
+          state: "open",
+          at: "2026-01-02T10:06:00.000Z",
+          runtime: "desktop",
+          windowLabel: "main",
+          projectKey: "path:/projects/recovered.geolibre.json",
+          projectName: "Recovered study",
+          projectPath: "/projects/recovered.geolibre.json",
+          isDirty: true,
+          dirtySince: "2026-01-02T10:00:00.000Z",
+        },
+      }),
+    );
+
+    const asked: string[] = [];
+    let allow = false;
+    const originalConfirm = window.confirm;
+    window.confirm = (message?: string) => {
+      asked.push(String(message));
+      return allow;
+    };
+
+    try {
+      const mapRef = { current: null };
+      const { result, unmount } = renderHook(() => useProjectHistory(mapRef));
+      await waitFor(() => assert.equal(result.current.recovery?.kind, "recoverable"));
+
+      // Declining leaves the recovery prompt open, session unacknowledged, and workspace untouched.
+      act(() => {
+        assert.equal(result.current.restoreRecovery(snap), false);
+      });
+      assert.equal(asked.length, 1);
+      assert.match(asked[0], /Unsaved workspace/);
+      assert.equal(result.current.recovery?.kind, "recoverable");
+      assert.equal("crashed-tab" in readStoredProjectSessions(), true);
+      assert.equal(useAppStore.getState().projectName, "Unsaved workspace");
+
+      // Confirming replaces the workspace and acknowledges the crashed session.
+      allow = true;
+      act(() => {
+        assert.equal(result.current.restoreRecovery(snap), true);
+      });
+      assert.equal(asked.length, 2);
+      assert.equal(result.current.recovery, null);
+      assert.equal("crashed-tab" in readStoredProjectSessions(), false);
+      assert.equal(useAppStore.getState().projectName, "Recovered study");
+      assert.equal(useAppStore.getState().projectPath, "/projects/recovered.geolibre.json");
+      unmount();
+    } finally {
+      window.confirm = originalConfirm;
+    }
   });
 
   it("deletes the recovery snapshot on Discard while leaving the current workspace untouched", async () => {
@@ -415,9 +507,11 @@ describe("useProjectHistory desktop crash recovery", () => {
     const mapRef = { current: null };
     const { result, unmount } = renderHook(() => useProjectHistory(mapRef));
     await waitFor(() => assert.equal(result.current.recovery?.kind, "recoverable"));
+    assert.equal("crashed-tab" in readStoredProjectSessions(), true);
 
     act(() => result.current.discardRecovery());
     assert.equal(result.current.recovery, null);
+    assert.equal("crashed-tab" in readStoredProjectSessions(), false);
     await waitFor(() => assert.equal(db.snapshots.has("snap-discard"), false));
     assert.equal(useAppStore.getState().layers.length, 0);
     unmount();
@@ -496,13 +590,22 @@ describe("useProjectHistory desktop crash recovery", () => {
   });
 
   it("suppresses recovery prompts in viewer, maponly, and embed modes", async () => {
-    const snap = makeSnapshot(
+    // Seed both a crashed project's snapshot and a snapshot for the default
+    // active workspace (`unsaved:Untitled Project`) so waiting on `snapshots`
+    // deterministically proves the startup async effect settled.
+    const crashedSnap = makeSnapshot(
       "snap-suppressed",
       "2026-01-02T10:05:00.000Z",
       makeProject("Suppressed study", [makeLayer("roads")]),
       { projectKey: "path:/projects/suppressed.geolibre.json" },
     );
-    const db = installFakeIndexedDb([snap]);
+    const activeWorkspaceSnap = makeSnapshot(
+      "snap-active-sentinel",
+      "2026-01-02T09:00:00.000Z",
+      makeProject("Untitled Project"),
+      { projectKey: "unsaved:Untitled Project" },
+    );
+    const db = installFakeIndexedDb([crashedSnap, activeWorkspaceSnap]);
     restoreDb = db.restore;
     restoreTauri = installFakeTauri("main", ["main"]);
 
@@ -530,7 +633,7 @@ describe("useProjectHistory desktop crash recovery", () => {
     const viewerHook = renderHook(() =>
       useProjectHistory(mapRef, { suppressRecoveryPrompt: true }),
     );
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await waitFor(() => assert.equal(viewerHook.result.current.snapshots.length, 1));
     assert.equal(viewerHook.result.current.recovery, null);
     viewerHook.unmount();
 
@@ -538,7 +641,7 @@ describe("useProjectHistory desktop crash recovery", () => {
     seedCrash();
     window.history.replaceState(null, "", "/?maponly=true");
     const mapOnlyHook = renderHook(() => useProjectHistory(mapRef));
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await waitFor(() => assert.equal(mapOnlyHook.result.current.snapshots.length, 1));
     assert.equal(mapOnlyHook.result.current.recovery, null);
     mapOnlyHook.unmount();
 
@@ -546,9 +649,17 @@ describe("useProjectHistory desktop crash recovery", () => {
     seedCrash();
     window.history.replaceState(null, "", "/?embed=1");
     const embedHook = renderHook(() => useProjectHistory(mapRef));
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await waitFor(() => assert.equal(embedHook.result.current.snapshots.length, 1));
     assert.equal(embedHook.result.current.recovery, null);
     embedHook.unmount();
+
+    // Positive control: the exact same seeded crash triggers recovery in normal mode.
+    seedCrash();
+    window.history.replaceState(null, "", "/");
+    const normalHook = renderHook(() => useProjectHistory(mapRef));
+    await waitFor(() => assert.equal(normalHook.result.current.recovery?.kind, "recoverable"));
+    assert.equal(normalHook.result.current.recoverySnapshot?.id, "snap-suppressed");
+    normalHook.unmount();
   });
 
   it("keeps standalone browser crash recovery working intact", async () => {

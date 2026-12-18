@@ -5,6 +5,7 @@ import { createElement } from "react";
 import type { WindowCloseGuard } from "../apps/geolibre-desktop/src/hooks/useWindowCloseGuard";
 import {
   beginProjectSession,
+  isProjectSessionClosing,
   readStoredProjectSessions,
 } from "../apps/geolibre-desktop/src/lib/project-history-session";
 
@@ -311,9 +312,7 @@ describe("useWindowCloseGuard", () => {
     beginProjectSession();
   });
 
-  it("restores open session state if destroying the window fails", async () => {
-    localStorage.clear();
-    beginProjectSession({ runtime: "desktop", windowLabel: "main", isDirty: true });
+  it("restores open session state if destroying the window fails on clean or dirty close", async () => {
     const internals = (
       window as unknown as Record<
         string,
@@ -325,10 +324,24 @@ describe("useWindowCloseGuard", () => {
       if (cmd === "plugin:window|destroy") throw new Error("destroy failed");
       return prevInvoke(cmd, args);
     };
+
+    // Clean close path
+    localStorage.clear();
+    beginProjectSession({ runtime: "desktop", windowLabel: "main", isDirty: false });
+    useAppStore.setState({ isDirty: false });
+    renderGuard(async () => true);
+    await requestClose();
+    assert.equal(isProjectSessionClosing(), false);
+    assert.equal(Object.values(readStoredProjectSessions())[0].state, "open");
+
+    // Dirty close path
+    localStorage.clear();
+    beginProjectSession({ runtime: "desktop", windowLabel: "main", isDirty: true });
     useAppStore.setState({ isDirty: true });
     const guard = renderGuard(async () => true);
     await requestClose();
     await act(() => guard.current.resolveWindowClosePrompt("discard"));
+    assert.equal(isProjectSessionClosing(), false);
     assert.equal(Object.values(readStoredProjectSessions())[0].state, "open");
     beginProjectSession();
   });

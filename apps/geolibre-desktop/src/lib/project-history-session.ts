@@ -369,13 +369,22 @@ export function cancelProjectSessionCloseForExit(): void {
 /**
  * Remove evaluated dead desktop session entries from storage so they are not
  * re-offered on subsequent launches.
+ *
+ * Pass `{ preserveCurrentTab: true }` when acknowledging after the current
+ * window has already registered its own live session, so a renderer reload
+ * that reused its `sessionStorage` tab id never deletes its own live entry.
  */
-export function acknowledgeCrashedDesktopSessions(sessionIds: readonly string[]): void {
+export function acknowledgeCrashedDesktopSessions(
+  sessionIds: readonly string[],
+  options?: { preserveCurrentTab?: boolean },
+): void {
   if (sessionIds.length === 0) return;
   try {
+    const ownId = options?.preserveCurrentTab ? currentTabId() : null;
     const sessions = parseProjectSessions(localStorage.getItem(SESSION_KEY));
     let changed = false;
     for (const id of sessionIds) {
+      if (ownId !== null && id === ownId) continue;
       if (id in sessions) {
         delete sessions[id];
         changed = true;
