@@ -10,7 +10,7 @@ import {
   Label,
   Select,
 } from "@geolibre/ui";
-import { ArrowRight, Check, Copy, Loader2, LogOut, Users } from "lucide-react";
+import { AlertTriangle, ArrowRight, Check, Copy, Loader2, LogOut, Users } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -209,6 +209,11 @@ export function CollaborateDialog({ open, onOpenChange, api }: CollaborateDialog
             onBlockParticipant={api.blockParticipant}
             onSetSessionConfig={api.setSessionConfig}
             onSetFollowHost={api.setFollowHost}
+            conflictCount={api.featureConflicts?.length ?? 0}
+            onOpenConflicts={() => {
+              onOpenChange(false);
+              api.setConflictsDialogOpen?.(true);
+            }}
           />
         ) : (
           <div className="space-y-4">
@@ -378,6 +383,8 @@ function ActiveSession({
   onBlockParticipant,
   onSetSessionConfig,
   onSetFollowHost,
+  conflictCount,
+  onOpenConflicts,
 }: {
   shareLink: string;
   copied: "code" | "link" | null;
@@ -390,6 +397,8 @@ function ActiveSession({
   onBlockParticipant?: (clientId: string) => void;
   onSetSessionConfig?: (config: { requireIdentity?: boolean }) => void;
   onSetFollowHost: (enabled: boolean) => void;
+  conflictCount: number;
+  onOpenConflicts: () => void;
 }) {
   const { t } = useTranslation();
   const collaboration = useAppStore((s) => s.collaboration);
@@ -511,6 +520,21 @@ function ActiveSession({
           ))}
         </ul>
       </div>
+
+      {conflictCount > 0 && (
+        <div
+          data-testid="collab-dialog-conflicts-callout"
+          className="flex items-center justify-between gap-2 rounded-md border border-amber-500/50 bg-amber-500/10 p-2.5 text-xs"
+        >
+          <span className="flex items-center gap-1.5 font-medium text-amber-900 dark:text-amber-200">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+            {t("collaborate.conflictsBanner", { count: conflictCount })}
+          </span>
+          <Button type="button" size="sm" variant="outline" onClick={onOpenConflicts}>
+            {t("collaborate.conflictsReviewDialog")}
+          </Button>
+        </div>
+      )}
 
       {collaboration.error && (
         <p className="rounded-md bg-destructive/10 p-2 text-sm text-destructive">
