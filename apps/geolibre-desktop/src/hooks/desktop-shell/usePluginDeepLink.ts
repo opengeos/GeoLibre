@@ -1,6 +1,11 @@
 import type { MapEngine } from "@geolibre/map";
 import i18next from "i18next";
-import { isViewerBlockedPlugin } from "@geolibre/plugins/runtime";
+import {
+  PLUGIN_API_VERSION,
+  PluginApiIncompatibleError,
+  checkPluginApiCompatibility,
+  isViewerBlockedPlugin,
+} from "@geolibre/plugins/runtime";
 import {
   useCallback,
   useEffect,
@@ -247,7 +252,21 @@ export function usePluginDeepLink({
               `[GeoLibre] Ignoring "${entry.id}" in the ?plugin= link: it needs GeoLibre ${entry.minGeoLibreVersion} or newer.`,
             );
           } else {
-            toPrompt.push(entry);
+            const apiCompatibility = checkPluginApiCompatibility(entry, PLUGIN_API_VERSION);
+            if (!apiCompatibility.compatible) {
+              const error = new PluginApiIncompatibleError({
+                pluginId: entry.id,
+                pluginName: entry.name,
+                declaredApiVersion: apiCompatibility.declaredApiVersion,
+                hostApiVersion: apiCompatibility.hostApiVersion,
+                reason: apiCompatibility.reason,
+              });
+              console.warn(
+                `[GeoLibre] Ignoring "${entry.id}" in the ?plugin= link: ${error.englishMessage}`,
+              );
+            } else {
+              toPrompt.push(entry);
+            }
           }
         }
         setPending(toPrompt);

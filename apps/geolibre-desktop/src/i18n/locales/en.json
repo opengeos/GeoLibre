@@ -540,7 +540,9 @@
     "reloadedArchive": "Reloaded plugin \"{{id}}\".",
     "reloadNotFound": "Plugin \"{{pluginId}}\" could not be reloaded from its archive.",
     "reloadConflict": "Plugin \"{{pluginId}}\" could not be reloaded because another source already provides that ID.",
-    "reloadReactivateFailed": "Plugin \"{{pluginId}}\" reloaded but could not be reactivated."
+    "reloadReactivateFailed": "Plugin \"{{pluginId}}\" reloaded but could not be reactivated.",
+    "apiIncompatible": "Plugin \"{{name}}\" requires plugin API {{required}}, but this GeoLibre host provides plugin API {{host}}.",
+    "apiVersionInvalid": "Plugin \"{{name}}\" declares an invalid plugin API version \"{{required}}\" (host provides plugin API {{host}})."
   },
   "viewState": {
     "panelTitle": "Info"

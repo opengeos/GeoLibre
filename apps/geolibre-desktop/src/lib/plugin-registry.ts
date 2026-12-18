@@ -5,6 +5,7 @@
 // trust path. See docs/plugin-api.md and docs/roadmap.md.
 
 import { isAllowedPluginManifestUrl, setRegistryPublishableSettings } from "@geolibre/core";
+import { MAX_PLUGIN_API_VERSION_LENGTH } from "@geolibre/plugins/runtime";
 import { getDeploymentPolicy } from "./deployment-env";
 import { isValidPluginBundleHash, pinPluginBundle } from "./plugin-integrity";
 import { readBodyBytesWithCap } from "./capped-body";
@@ -22,6 +23,11 @@ export interface PluginRegistryEntry {
   categories?: string[];
   /** Minimum GeoLibre app version this plugin supports, e.g. "1.0.0". */
   minGeoLibreVersion?: string;
+  /**
+   * Plugin API version or SemVer range this plugin supports, e.g. "^1.0.0" or
+   * ">=1.0.0 <2.0.0". Checked separately from `minGeoLibreVersion`.
+   */
+  pluginApiVersion?: string;
   /**
    * Project-state keys that survive "Strip credentials" and shared exports.
    * `null` keeps the plugin's whole state. Absent means nothing is kept.
@@ -240,6 +246,8 @@ function normalizeEntry(value: unknown, registryUrl: string): PluginRegistryEntr
     homepage: httpUrlOrUndefined(trimmedString(record.homepage, 2048)),
     categories: stringArray(record.categories),
     minGeoLibreVersion: trimmedString(record.minGeoLibreVersion, 64) || undefined,
+    pluginApiVersion:
+      trimmedString(record.pluginApiVersion, MAX_PLUGIN_API_VERSION_LENGTH) || undefined,
     publishableSettings: normalizePublishableSettings(record.publishableSettings),
     bundleSha256: bundleHashOrUndefined(record.bundleSha256, id),
   };

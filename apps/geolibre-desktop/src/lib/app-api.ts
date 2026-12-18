@@ -53,6 +53,7 @@ import type {
   TemporalLayerAdapter,
 } from "@geolibre/plugins";
 import { GEO_EDITOR_PLUGIN_ID } from "@geolibre/plugins/plugin-ids";
+import { PLUGIN_API_VERSION } from "@geolibre/plugins/runtime";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { readDir, readFile } from "@tauri-apps/plugin-fs";
@@ -314,6 +315,7 @@ export function createAppAPI(
   // itself (e.g. addCogLayer -> addRasterToMap) can pass `api`. Only read
   // when those methods are called, which is always after assignment.
   const api = {
+    getPluginApiVersion: () => PLUGIN_API_VERSION,
     setUrlParameters: setPluginUrlParameters,
     setBasemap: (url: string) => {
       const state = useAppStore.getState();

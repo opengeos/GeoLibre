@@ -13,6 +13,18 @@ export {
   type AssistantToolEntry,
 } from "./assistant-tool-registry";
 export * from "./types";
+export {
+  PLUGIN_API_VERSION,
+  MAX_PLUGIN_API_VERSION_LENGTH,
+  PluginApiIncompatibleError,
+  assertPluginApiCompatible,
+  checkPluginApiCompatibility,
+  formatPluginApiIncompatibility,
+  isValidPluginApiVersionRange,
+  satisfiesPluginApiVersion,
+  type PluginApiCompatibilityResult,
+  type PluginApiIncompatibilityReason,
+} from "./plugin-api-version";
 export { PluginManager } from "./plugin-manager";
 export { PluginOperationSupersededError } from "./builtin-plugin-lifecycle";
 export {

@@ -5,6 +5,12 @@ import type {
   GeoLibrePluginCapability,
   PluginManager,
 } from "@geolibre/plugins";
+import {
+  assertPluginApiCompatible,
+  isValidPluginApiVersionRange,
+  PLUGIN_API_VERSION,
+  PluginApiIncompatibleError,
+} from "@geolibre/plugins/runtime";
 import { invoke } from "@tauri-apps/api/core";
 import { sealSecureCredentialReads } from "./credential-store";
 import {
@@ -189,6 +195,8 @@ export async function loadExternalPlugins(
     registryManifestUrls?: readonly string[];
     /** Original settings directories when the caller suppresses them for policy. */
     configuredPluginDirectories?: readonly string[];
+    /** Override host plugin API version for compatibility checks (defaults to PLUGIN_API_VERSION). */
+    hostApiVersion?: string;
     /** Aborts in-flight URL fetches and prevents stale scans from registering plugins. */
     signal?: AbortSignal;
   } = {},
@@ -299,7 +307,11 @@ export async function loadExternalPlugins(
         continue;
       }
 
-      const plugin = await importExternalPlugin(bundle, manager);
+      const plugin = await importExternalPlugin(
+        bundle,
+        manager,
+        options.hostApiVersion ?? PLUGIN_API_VERSION,
+      );
       if (options.signal?.aborted) break;
       manager.register(plugin);
       // Deployment defaults may opt permitted external plugins in; manifest
@@ -633,7 +645,11 @@ async function fetchPluginText(url: string, label: string, signal?: AbortSignal)
 async function importExternalPlugin(
   bundle: ExternalPluginBundle,
   manager?: PluginManager,
+  hostApiVersion: string = PLUGIN_API_VERSION,
 ): Promise<GeoLibrePlugin> {
+  // Refuse API-incompatible manifests before evaluating plugin code or
+  // spawning a sandboxed worker/iframe.
+  assertPluginApiCompatible(bundle.manifest, hostApiVersion);
   // Plugin code running in the host context can call any Tauri command; saved
   // credentials must be unreadable first (#2858). Sandboxed worker/iframe
   // plugins execute in isolation with explicit manifest capability enforcement.
@@ -682,6 +698,26 @@ async function importExternalPlugin(
     }
     if (bundle.manifest.assistant && !candidate.assistant) {
       candidate.assistant = bundle.manifest.assistant;
+    }
+    if (candidate.pluginApiVersion !== undefined) {
+      if (!isValidPluginApiVersionRange(candidate.pluginApiVersion)) {
+        throw new PluginApiIncompatibleError({
+          pluginId: candidate.id,
+          pluginName: candidate.name,
+          declaredApiVersion: String(candidate.pluginApiVersion),
+          hostApiVersion,
+          reason: "invalid-declaration",
+        });
+      }
+      if (
+        bundle.manifest.pluginApiVersion !== undefined &&
+        candidate.pluginApiVersion !== bundle.manifest.pluginApiVersion
+      ) {
+        throw new Error("Exported plugin pluginApiVersion does not match plugin.json.");
+      }
+      assertPluginApiCompatible(candidate, hostApiVersion);
+    } else if (bundle.manifest.pluginApiVersion) {
+      candidate.pluginApiVersion = bundle.manifest.pluginApiVersion;
     }
     return candidate;
   } finally {
@@ -796,8 +832,12 @@ export async function installWebPluginArchive(
   enforcePluginPolicy(bundle.manifest.id, "zip", policy, fileName);
   await assertBundleNotBlocklisted(bundle);
   // importExternalPlugin validates the exported plugin, that it matches the
-  // manifest id/name/version, and rejects activeByDefault.
-  const plugin = await importExternalPlugin(bundle, manager);
+  // manifest id/name/version, checks pluginApiVersion, and rejects activeByDefault.
+  const plugin = await importExternalPlugin(
+    bundle,
+    manager,
+    app.getPluginApiVersion?.() ?? PLUGIN_API_VERSION,
+  );
 
   const existingSource = externallyLoadedPluginSources.get(plugin.id);
   if (existingSource === undefined) {
@@ -1300,7 +1340,11 @@ async function reloadExternalUrlPluginUncoalesced(
     // The timeout only bounds the fetch/stream above; a dynamic import() of a
     // local blob URL can't be aborted, but it evaluates near-instantly so it is
     // not a practical hang risk.
-    plugin = await importExternalPlugin(bundle);
+    plugin = await importExternalPlugin(
+      bundle,
+      manager,
+      app.getPluginApiVersion?.() ?? PLUGIN_API_VERSION,
+    );
   } finally {
     clearTimeout(timeout);
   }

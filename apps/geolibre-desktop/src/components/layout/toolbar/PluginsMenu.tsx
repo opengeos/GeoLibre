@@ -13,7 +13,12 @@ import {
 } from "@geolibre/plugins/plugin-ids";
 import { DGGS_PLUGIN_IDS, WEB_SERVICE_PLUGIN_IDS } from "@geolibre/plugins/builtin-plugin-metadata";
 import { type GeoLibreMapControlPosition, type GeoLibreToolbarMenu } from "@geolibre/plugins";
-import { isPluginEngineSupported, resolveToolbarLabel } from "@geolibre/plugins/runtime";
+import {
+  PLUGIN_API_VERSION,
+  checkPluginApiCompatibility,
+  isPluginEngineSupported,
+  resolveToolbarLabel,
+} from "@geolibre/plugins/runtime";
 import { useAppStore } from "@geolibre/core";
 import {
   Button,
@@ -106,13 +111,28 @@ export function PluginsMenu({
    */
   const renderPluginMenuItem = (p: RegisteredPlugin, ownedMenus: GeoLibreToolbarMenu[] = []) => {
     const isSupported = isPluginEngineSupported(p, primaryRenderer);
+    const apiCompatibility = checkPluginApiCompatibility(p, PLUGIN_API_VERSION);
     // A plugin that was activated under another renderer stays active after a
     // renderer switch, so its toggle must keep working even when the new
     // renderer does not support it — otherwise the only way to turn it off is
     // to switch the renderer back.
-    const canToggle = isSupported || isActive(p.id);
+    const canToggle = (isSupported && apiCompatibility.compatible) || isActive(p.id);
     const pluginPosition = getMapControlPosition(p.id);
     const pluginName = pluginDisplayName(t, p);
+    const disabledReason = !canToggle
+      ? !apiCompatibility.compatible
+        ? t(
+            apiCompatibility.reason === "invalid-declaration"
+              ? "managePlugins.apiVersionInvalid"
+              : "managePlugins.apiIncompatible",
+            {
+              name: pluginName,
+              required: apiCompatibility.declaredApiVersion,
+              host: apiCompatibility.hostApiVersion,
+            },
+          )
+        : t("renderer.pluginUnsupported")
+      : undefined;
     if (!pluginPosition && ownedMenus.length === 0) {
       return (
         <DropdownMenuItem
@@ -120,7 +140,7 @@ export function PluginsMenu({
           disabled={!canToggle}
           // A greyed-out item still says why on hover, matching the command
           // palette's disabledReason for the same condition.
-          title={!canToggle ? t("renderer.pluginUnsupported") : undefined}
+          title={disabledReason}
           onClick={() => {
             if (!canToggle) return;
             toggle(p.id, appApi);
@@ -134,10 +154,7 @@ export function PluginsMenu({
 
     return (
       <DropdownMenuSub key={p.id}>
-        <DropdownMenuSubTrigger
-          disabled={!canToggle}
-          title={!canToggle ? t("renderer.pluginUnsupported") : undefined}
-        >
+        <DropdownMenuSubTrigger disabled={!canToggle} title={disabledReason}>
           {pluginName}
           {isActive(p.id) ? " ✓" : ""}
         </DropdownMenuSubTrigger>

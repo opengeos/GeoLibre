@@ -1,5 +1,11 @@
 import { isPluginEngineSupported } from "./types";
 import {
+  PLUGIN_API_VERSION,
+  PluginApiIncompatibleError,
+  checkPluginApiCompatibility,
+  type PluginApiCompatibilityResult,
+} from "./plugin-api-version";
+import {
   createLazyPlugin,
   PluginOperationSupersededError,
   type LazyPluginRegistration,
@@ -62,6 +68,18 @@ export class PluginManager {
 
   private supportsEngine(id: string, app: GeoLibreAppAPI): boolean {
     return isPluginEngineSupported(this.plugins.get(id), app.getMapRenderer?.() ?? "maplibre");
+  }
+
+  private hostApiVersion(app: GeoLibreAppAPI): string {
+    return app.getPluginApiVersion?.() ?? PLUGIN_API_VERSION;
+  }
+
+  private apiCompatibility(id: string, app: GeoLibreAppAPI): PluginApiCompatibilityResult {
+    return checkPluginApiCompatibility(this.plugins.get(id), this.hostApiVersion(app));
+  }
+
+  private isApiCompatible(id: string, app: GeoLibreAppAPI): boolean {
+    return this.apiCompatibility(id, app).compatible;
   }
 
   /** Whether a session-scoped plugin stays active through a restore on this renderer. */
@@ -504,6 +522,18 @@ export class PluginManager {
     const pendingResult = this.activationResults.get(id);
     if (pendingResult) return pendingResult;
     if (this.active.has(id)) return true;
+    const apiCompatibility = this.apiCompatibility(id, app);
+    if (!apiCompatibility.compatible) {
+      const error = new PluginApiIncompatibleError({
+        pluginId: plugin.id,
+        pluginName: plugin.name,
+        declaredApiVersion: apiCompatibility.declaredApiVersion,
+        hostApiVersion: apiCompatibility.hostApiVersion,
+        reason: apiCompatibility.reason,
+      });
+      this.lastActivationErrors.set(id, error);
+      throw error;
+    }
     this.lastActivationErrors.delete(id);
     this.notifyBeforeActivate(id);
     const displaced = this.deactivateExclusiveSiblings(id, plugin, app);
@@ -684,7 +714,13 @@ export class PluginManager {
    */
   applyPluginState(id: string, app: GeoLibreAppAPI, state: unknown): boolean {
     const plugin = this.plugins.get(id);
-    if (!plugin?.applyProjectState || !this.supportsEngine(id, app)) return false;
+    if (
+      !plugin?.applyProjectState ||
+      !this.supportsEngine(id, app) ||
+      !this.isApiCompatible(id, app)
+    ) {
+      return false;
+    }
     const updated = plugin.applyProjectState(this.scopeAppToPlugin(app, id), state);
     if (updated === false) return false;
     this.notify();
@@ -796,7 +832,13 @@ export class PluginManager {
     position: GeoLibreMapControlPosition,
   ): void {
     const plugin = this.plugins.get(id);
-    if (!plugin?.setMapControlPosition || !this.supportsEngine(id, app)) return;
+    if (
+      !plugin?.setMapControlPosition ||
+      !this.supportsEngine(id, app) ||
+      !this.isApiCompatible(id, app)
+    ) {
+      return;
+    }
     const updated = plugin.setMapControlPosition(this.scopeAppToPlugin(app, id), position);
     if (updated === false) return;
     this.notify();
@@ -844,12 +886,33 @@ export class PluginManager {
     ];
     const targetActive = new Set<string>();
     const exclusiveTargets = new Map<string, string>();
+    const rejectedIncompatible = new Set<string>();
     for (const id of requestedActive) {
       if (!this.supportsEngine(id, app)) {
         this.deferredActive.add(id);
         continue;
       }
-      const group = this.plugins.get(id)?.exclusiveGroup;
+      const plugin = this.plugins.get(id);
+      if (plugin) {
+        const apiCompatibility = this.apiCompatibility(id, app);
+        if (!apiCompatibility.compatible) {
+          if (!rejectedIncompatible.has(id)) {
+            rejectedIncompatible.add(id);
+            const error = new PluginApiIncompatibleError({
+              pluginId: plugin.id,
+              pluginName: plugin.name,
+              declaredApiVersion: apiCompatibility.declaredApiVersion,
+              hostApiVersion: apiCompatibility.hostApiVersion,
+              reason: apiCompatibility.reason,
+            });
+            this.lastActivationErrors.set(id, error);
+            console.warn(`[GeoLibre] ${error.englishMessage}`);
+            this.notifyActivationError(id, error);
+          }
+          continue;
+        }
+      }
+      const group = plugin?.exclusiveGroup;
       const previous = group ? exclusiveTargets.get(group) : undefined;
       if (previous) targetActive.delete(previous);
       if (group) exclusiveTargets.set(group, id);
@@ -923,7 +986,7 @@ export class PluginManager {
     // are inactive at this point, so applyProjectState only caches their state
     // for the upcoming activate() call rather than doing live DOM work.
     for (const [id, plugin] of this.plugins) {
-      if (!this.supportsEngine(id, app)) continue;
+      if (!this.supportsEngine(id, app) || !this.isApiCompatible(id, app)) continue;
       // One scoped app per plugin so any menu it (re)registers from
       // setMapControlPosition/applyProjectState is owner-tagged correctly.
       const scopedApp = scopeForRestore(id);

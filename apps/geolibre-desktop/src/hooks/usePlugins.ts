@@ -5,7 +5,7 @@ import { setOverpassEndpoint } from "@geolibre/plugins/osm-downloader-api";
 import { useAppStore } from "@geolibre/core";
 import { buildProjectEgressSnapshot } from "../lib/build-project-snapshot";
 import { reserveBuiltInPluginIds } from "../lib/plugin-registry";
-import { ensurePluginBlocklistLoaded, hasPluginBlocklistEntries } from "../lib/plugin-blocklist";
+import { ensurePluginBlocklistLoaded } from "../lib/plugin-blocklist";
 import {
   addRasterToMap,
   readRasterWindow,
@@ -36,6 +36,10 @@ import {
   closeFloatingPanel,
   getOpenFloatingPanels,
   isPluginEngineSupported,
+  PLUGIN_API_VERSION,
+  PluginApiIncompatibleError,
+  assertPluginApiCompatible,
+  checkPluginApiCompatibility,
   setLocalizedErrorTranslator,
 } from "@geolibre/plugins/runtime";
 import {
@@ -127,6 +131,7 @@ import {
   PluginPolicyError,
 } from "../lib/external-plugins";
 import { appendDiagnostic } from "../lib/diagnostics";
+import { notify } from "../lib/notify";
 import {
   arcgisAuthErrorKey,
   arcgisLayerTokenProvider,
@@ -584,19 +589,15 @@ export async function installPluginArchive(
   if (policy?.plugins?.sideload === false && !sideloadDecision.allowed) {
     throw new PluginPolicyError(sourcePath, sideloadDecision);
   }
-  if (
-    policy?.plugins?.allowed !== undefined ||
-    policy?.plugins?.blocked?.length ||
-    hasPluginBlocklistEntries()
-  ) {
-    const bundle = await bundleFromZipBytes(sourcePath, await readFile(sourcePath));
-    const decision = evaluatePlugin(bundle.manifest.id, "zip", policy);
-    if (!decision.allowed) {
-      throw new PluginPolicyError(sourcePath, decision);
-    }
-    // Refuse a blocklisted release before the install persists it.
-    await assertBundleNotBlocklisted(bundle);
+  const bundle = await bundleFromZipBytes(sourcePath, await readFile(sourcePath));
+  const decision = evaluatePlugin(bundle.manifest.id, "zip", policy);
+  if (!decision.allowed) {
+    throw new PluginPolicyError(sourcePath, decision);
   }
+  // Refuse a blocklisted release before the install persists it.
+  await assertBundleNotBlocklisted(bundle);
+  // Refuse an API-incompatible archive before copying it into the plugins directory.
+  assertPluginApiCompatible(bundle.manifest, PLUGIN_API_VERSION);
   const pluginId = await invoke<string>("install_external_plugin_archive", {
     sourcePath,
   });
@@ -768,6 +769,9 @@ export function usePluginRegistry() {
         // state may be inconsistent. Project persistence is protected by the
         // early return below; in-memory state is not rolled back.
         reportPluginError(id, "toggle", error);
+        if (error instanceof PluginApiIncompatibleError) {
+          notify.error(error.message);
+        }
         return;
       }
       persistSettledToggle();
@@ -1482,6 +1486,7 @@ export function listAssistantActivatablePlugins(): ActivatablePlugin[] {
     plugin.assistant &&
     !manager.isActive(plugin.id) &&
     isPluginEngineSupported(plugin, renderer) &&
+    checkPluginApiCompatibility(plugin, PLUGIN_API_VERSION).compatible &&
     isPluginVisible(uiProfile, plugin.id)
       ? [
           {

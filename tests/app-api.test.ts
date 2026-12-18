@@ -41,6 +41,7 @@ import {
   unregisterFileHandler,
 } from "../packages/plugins/src/file-handler-registry";
 import { GEO_EDITOR_PLUGIN_ID } from "../packages/plugins/src/plugin-ids";
+import { PLUGIN_API_VERSION } from "../packages/plugins/src/plugin-api-version";
 import { PluginManager } from "../packages/plugins/src/plugin-manager";
 import {
   closeRightPanel,
@@ -274,6 +275,7 @@ describe("plugin app API contract", () => {
       if (actual !== expected) wrong.push(`${name}: expected ${expected}, got ${actual}`);
     }
     assert.deepEqual(wrong, []);
+    assert.equal((api.getPluginApiVersion as () => string)(), PLUGIN_API_VERSION);
   });
 
   it("adds the desktop-only members inside the Tauri runtime", () => {
