@@ -65,6 +65,7 @@ import {
 } from "../../lib/gps-wake-lock";
 import {
   exportGpsTrackFile,
+  GPS_RECORD_LIVE_PROBE_MS,
   hasOtherLiveGpsRecordingTab,
   onGpsTrackRecoveryRequest,
   saveGpsTrackLayer,
@@ -266,7 +267,6 @@ export function GpsTrackingDialog({
   const [settings, setSettings] = useState<GpsTrackingSettings>(loadStoredSettings);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [otherTabRecording, setOtherTabRecording] = useState(false);
   const [isRecoveredTrack, setIsRecoveredTrack] = useState(false);
   const [confirmingDiscard, setConfirmingDiscard] = useState(false);
 
@@ -547,7 +547,6 @@ export function GpsTrackingDialog({
   useEffect(() => {
     return subscribeLiveGpsRecording((active) => {
       otherTabRecordingRef.current = active;
-      setOtherTabRecording(active);
       if (active && recordingRef.current === "off") {
         setNotice(t("gps.otherTabRecording"));
       }
@@ -809,7 +808,6 @@ export function GpsTrackingDialog({
             }
             if (otherLive) {
               otherTabRecordingRef.current = true;
-              setOtherTabRecording(true);
               setNotice(t("gps.otherTabRecording"));
               return;
             }
@@ -882,27 +880,39 @@ export function GpsTrackingDialog({
 
   const handleStartRecording = useCallback(() => {
     if (!canTrack) return;
-    if (otherTabRecordingRef.current) {
-      setNotice(t("gps.otherTabRecording"));
-      return;
-    }
-    // If an unowned checkpoint already exists in storage, confirm no sibling
-    // tab owns it before starting a fresh recording that would overwrite it.
-    if (!ownsCheckpointRef.current && loadGpsTrackCheckpointRecord()) {
+    // Re-probe whenever another tab was reported active (recovering cleanly if
+    // that tab closed/crashed without sending `inactive`) or an unowned
+    // checkpoint exists in storage (surfacing it instead of silently overwriting).
+    const hasUnownedCheckpoint = !ownsCheckpointRef.current && loadGpsTrackCheckpointRecord();
+    if (otherTabRecordingRef.current || hasUnownedCheckpoint) {
       const gen = ++startRecordingGenRef.current;
-      void hasOtherLiveGpsRecordingTab()
+      void hasOtherLiveGpsRecordingTab(GPS_RECORD_LIVE_PROBE_MS)
         .then((otherLive) => {
           if (gen !== startRecordingGenRef.current) return;
           if (otherLive) {
             otherTabRecordingRef.current = true;
-            setOtherTabRecording(true);
             setNotice(t("gps.otherTabRecording"));
+            return;
+          }
+          otherTabRecordingRef.current = false;
+          // If an unrecovered checkpoint sits in storage, adopt it in review
+          // mode so the user explicitly decides whether to resume, save,
+          // export, or discard it rather than silently overwriting it.
+          const unowned = !ownsCheckpointRef.current ? loadGpsTrackCheckpointRecord() : null;
+          if (unowned) {
+            applyRecoveryRef.current(unowned, "review");
             return;
           }
           beginRecording();
         })
         .catch(() => {
-          if (gen === startRecordingGenRef.current) beginRecording();
+          if (gen !== startRecordingGenRef.current) return;
+          const unowned = !ownsCheckpointRef.current ? loadGpsTrackCheckpointRecord() : null;
+          if (unowned) {
+            applyRecoveryRef.current(unowned, "review");
+            return;
+          }
+          beginRecording();
         });
       return;
     }
@@ -1137,11 +1147,7 @@ export function GpsTrackingDialog({
                 )}
                 <div className="flex flex-wrap gap-2">
                   {recording === "off" && (
-                    <Button
-                      size="sm"
-                      disabled={!canTrack || otherTabRecording}
-                      onClick={handleStartRecording}
-                    >
+                    <Button size="sm" disabled={!canTrack} onClick={handleStartRecording}>
                       <Circle className="me-1 h-3.5 w-3.5 fill-red-500 text-red-500" />
                       {t("gps.record")}
                     </Button>

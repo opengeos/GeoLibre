@@ -238,7 +238,10 @@ export function onGpsTrackRecoveryRequest(listener: () => void): () => void {
 }
 
 const GPS_LIVE_RECORDING_CHANNEL = "geolibre-gps-recording-live";
-const GPS_LIVE_PROBE_MS = 120;
+/** Default probe window for sibling tabs answering a live-recording ping. */
+export const GPS_LIVE_PROBE_MS = 250;
+/** Longer probe window before starting a new recording when another tab may own storage. */
+export const GPS_RECORD_LIVE_PROBE_MS = 350;
 
 /**
  * Unique identifier for this document load. Generated in memory rather than
@@ -272,8 +275,15 @@ export function announceLiveGpsRecording(tabId: string = DOCUMENT_GPS_TAB_ID): (
   channel.onmessage = (event: MessageEvent<{ type?: string } | null>) => {
     if (event.data?.type === "ping") post("active");
   };
+  const onPageHide = () => post("inactive");
+  if (typeof window !== "undefined") {
+    window.addEventListener("pagehide", onPageHide);
+  }
   post("active");
   return () => {
+    if (typeof window !== "undefined") {
+      window.removeEventListener("pagehide", onPageHide);
+    }
     post("inactive");
     try {
       channel.close();

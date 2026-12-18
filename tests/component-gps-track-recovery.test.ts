@@ -16,6 +16,7 @@ import {
   exportGpsTrackFile,
   onGpsTrackRecoveryRequest,
   requestGpsTrackRecovery,
+  subscribeLiveGpsRecording,
   takePendingGpsTrackRecovery,
   type GpsTrackExportResult,
 } from "../apps/geolibre-desktop/src/lib/gps-track-recovery";
@@ -614,7 +615,8 @@ describe("GpsTrackingDialog persistence and recovery integration", () => {
     assert.equal(loadGpsTrackCheckpointRecord(), null);
   });
 
-  it("does not adopt or overwrite a checkpoint owned by another live recording tab and blocks concurrent recording", async () => {
+  it("does not adopt or overwrite a checkpoint owned by another live recording tab, blocks concurrent recording, and recovers cleanly if that tab disappears", async () => {
+    const device = installDevice();
     const liveSegments = [[makeFix(0), makeFix(1), makeFix(2)]];
     saveGpsTrackCheckpoint(liveSegments, window.localStorage, {
       recordingState: "recording",
@@ -631,22 +633,49 @@ describe("GpsTrackingDialog persistence and recovery integration", () => {
       );
 
       await waitFor(() => assert.ok(screen.getByText(i18n.t("gps.otherTabRecording"))));
-      // Second tab stays idle ("off") and disables Record so it cannot start a concurrent recording.
-      const recordBtn = screen.getByRole("button", {
-        name: i18n.t("gps.record"),
-      }) as HTMLButtonElement;
-      assert.equal(recordBtn.disabled, true);
+      // Second tab stays idle ("off") instead of adopting the checkpoint as paused.
       assert.equal(screen.queryByRole("button", { name: i18n.t("gps.resume") }), null);
+
+      // Clicking Record while the other tab is still live re-probes and blocks recording.
+      act(() => {
+        fireEvent.click(screen.getByRole("button", { name: i18n.t("gps.record") }));
+      });
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      assert.equal(device.watches(), 0);
+      assert.ok(screen.getByText(i18n.t("gps.otherTabRecording")));
+
+      // When the live tab disappears (e.g. closed or crashed), clicking Record
+      // re-probes and surfaces the unowned checkpoint for review instead of silently overwriting it.
+      stopOtherTab();
+      act(() => {
+        fireEvent.click(screen.getByRole("button", { name: i18n.t("gps.record") }));
+      });
+      await waitFor(() => assert.ok(screen.getByText(i18n.t("gps.recoveredBanner", { count: 3 }))));
+      assert.ok(screen.getByRole("button", { name: i18n.t("gps.resume") }));
+      assert.equal(device.watches(), 0);
 
       view.unmount();
 
-      // The other tab's active checkpoint remains intact after tab B closes.
+      // The recovered checkpoint remains intact in storage.
       const intact = loadGpsTrackCheckpointRecord();
       assert.ok(intact);
-      assert.equal(intact.recordingState, "recording");
       assert.equal(intact.segments[0].length, 3);
     } finally {
       stopOtherTab();
+    }
+  });
+
+  it("broadcasts inactive on pagehide so sibling tabs clear stale live-recording state", async () => {
+    const states: boolean[] = [];
+    const unsubscribe = subscribeLiveGpsRecording((active) => states.push(active), "tab-observer");
+    const stopAnnouncing = announceLiveGpsRecording("tab-closing");
+    try {
+      await waitFor(() => assert.deepEqual(states, [true]));
+      window.dispatchEvent(new Event("pagehide"));
+      await waitFor(() => assert.deepEqual(states, [true, false]));
+    } finally {
+      stopAnnouncing();
+      unsubscribe();
     }
   });
 
