@@ -23,7 +23,17 @@
  */
 
 import { curvatureDrop, resolveCurvature, type CurvatureOptions } from "./earth-curvature";
+import {
+  createTileTerrainProvider,
+  decodeTerrariumElevation,
+  decodeTerrariumRgba,
+  type DecodedElevationTile,
+  type TerrainElevationProvider,
+  type TerrainElevationSourceMetadata,
+} from "./terrain-source";
 import type { ViewshedWorkerRequest, ViewshedWorkerResponse } from "./terrain-viewshed.worker";
+
+export { decodeTerrariumElevation, decodeTerrariumRgba };
 
 /** The Terrarium terrain tiles the map's terrain control already uses. */
 export const TERRARIUM_TILE_URL =
@@ -33,36 +43,6 @@ export const TERRARIUM_TILE_URL =
 export const TERRARIUM_TILE_SIZE = 256;
 export const TERRARIUM_MAX_ZOOM = 15;
 
-/**
- * Decode a Terrarium RGB triple to elevation in metres.
- *
- * Terrarium packs elevation as `(R * 256 + G + B / 256) - 32768`, which covers
- * -32768 to +32768 m at 1/256 m precision.
- */
-export function decodeTerrariumElevation(r: number, g: number, b: number): number {
-  return r * 256 + g + b / 256 - 32768;
-}
-
-/**
- * Decode a tile's RGBA bytes into elevations.
- *
- * Takes the dimensions as arguments rather than reading them from the source
- * image, so a caller cannot accidentally size the output from an ImageBitmap it
- * has already closed.
- */
-export function decodeTerrariumRgba(
-  data: Uint8ClampedArray,
-  width: number,
-  height: number,
-): Float32Array {
-  const elevations = new Float32Array(width * height);
-  for (let i = 0; i < elevations.length; i += 1) {
-    const offset = i * 4;
-    elevations[i] = decodeTerrariumElevation(data[offset], data[offset + 1], data[offset + 2]);
-  }
-  return elevations;
-}
-
 /** An elevation grid in EPSG:4326, row 0 at the north edge. */
 export interface TerrainDem {
   width: number;
@@ -71,11 +51,8 @@ export interface TerrainDem {
   values: Float32Array;
   /** Geographic bounds as [west, south, east, north]. */
   bbox: [number, number, number, number];
-  /** Terrain encoding and tile template used to assemble this grid. */
-  elevationSource?: {
-    identifier: "terrarium";
-    urlTemplate: string;
-  };
+  /** Terrain encoding and source template/identifier used to assemble this grid. */
+  elevationSource?: TerrainElevationSourceMetadata;
   /** Slippy-map zoom used to fetch the terrain tiles. */
   terrainZoom?: number;
   /**
@@ -113,12 +90,19 @@ export function metersToLatDegrees(meters: number): number {
  */
 export const TARGET_GRID_SPAN = 512;
 
-export function zoomForRadius(radiusMeters: number, lat: number): number {
-  // Ground resolution of a Terrarium pixel at zoom z and latitude lat.
+export function zoomForRadius(
+  radiusMeters: number,
+  lat: number,
+  maxZoom = TERRARIUM_MAX_ZOOM,
+  tileSize = TERRARIUM_TILE_SIZE,
+): number {
+  // Ground resolution of one tile pixel at zoom z and latitude lat.
   const resolutionAtZoom = (z: number) =>
-    (156543.03392 * Math.cos((lat * Math.PI) / 180)) / Math.pow(2, z);
+    (156543.03392 * (TERRARIUM_TILE_SIZE / tileSize) * Math.cos((lat * Math.PI) / 180)) /
+    Math.pow(2, z);
   const wanted = (radiusMeters * 2) / TARGET_GRID_SPAN;
-  for (let z = TERRARIUM_MAX_ZOOM; z >= 0; z -= 1) {
+  const clampedMax = Math.max(0, Math.min(22, Math.floor(maxZoom)));
+  for (let z = clampedMax; z >= 0; z -= 1) {
     if (resolutionAtZoom(z) >= wanted) return z;
   }
   return 0;
@@ -313,12 +297,8 @@ export function viewshedToRgba(
 
 // --- Tile assembly (browser) -----------------------------------------------
 
-/** A Terrarium tile decoded to elevations. */
-export interface DecodedTile {
-  width: number;
-  height: number;
-  values: Float32Array;
-}
+/** A decoded elevation tile. */
+export type DecodedTile = DecodedElevationTile;
 
 /**
  * Fetch one Terrarium PNG tile and decode it to elevations via an offscreen
@@ -405,29 +385,48 @@ export interface AssembleTerrainDemOptions {
   signal?: AbortSignal;
   /** Override the tile template (tests, or a self-hosted terrain source). */
   tileUrl?: string;
+  /**
+   * Configurable elevation provider (3D terrain COG, project layer, local/remote
+   * COG, custom XYZ Terrain-RGB/Terrarium, or WMTS). Takes precedence over
+   * `tileUrl` when provided.
+   */
+  terrainSource?: TerrainElevationProvider;
 }
 
 /**
- * Fetch and stitch Terrarium tiles into one elevation grid covering a radius
+ * Fetch and stitch terrain tiles into one elevation grid covering a radius
  * around a point.
  *
- * Tiles that fail to load leave their cells at 0 rather than aborting the whole
- * assembly: a viewshed with one missing tile is degraded but still useful,
- * while a hard failure would make a transient network error look like the
- * feature is broken. The returned grid is cropped to the requested square, so
- * the result is not padded out to tile boundaries.
+ * When a custom {@link TerrainElevationProvider} is supplied, missing tiles
+ * leave `NaN` cells so partial DEMs (such as local COGs) never invent sea-level
+ * ground outside their footprint. With the default Terrarium path, failed tiles
+ * leave 0 so transient network errors degrade gracefully. The returned grid is
+ * cropped to the requested square, so the result is not padded out to tile
+ * boundaries.
  *
- * @returns The DEM, or null when no tile could be loaded at all.
+ * @returns The DEM, or null when no finite terrain could be loaded at all.
  */
 export async function assembleTerrainDem(
   options: AssembleTerrainDemOptions,
 ): Promise<TerrainDem | null> {
   const { lng, lat, signal, tileUrl = TERRARIUM_TILE_URL } = options;
+  const customProvider = options.terrainSource;
+  const provider =
+    customProvider ??
+    createTileTerrainProvider({
+      tileUrl,
+      encoding: "terrarium",
+      tileSize: TERRARIUM_TILE_SIZE,
+      maxZoom: TERRARIUM_MAX_ZOOM,
+      identifier: "terrarium",
+    });
+  const tileSize = provider.tileSize ?? TERRARIUM_TILE_SIZE;
+  const maxZoom = provider.maxZoom ?? TERRARIUM_MAX_ZOOM;
   const radiusMeters = Math.min(
     MAX_VIEWSHED_RADIUS_METERS,
     Math.max(MIN_VIEWSHED_RADIUS_METERS, options.radiusMeters),
   );
-  const zoom = zoomForRadius(radiusMeters, lat);
+  const zoom = zoomForRadius(radiusMeters, lat, maxZoom, tileSize);
 
   const dLat = metersToLatDegrees(radiusMeters);
   const dLon = metersToLonDegrees(radiusMeters, lat);
@@ -452,40 +451,46 @@ export async function assembleTerrainDem(
   const tilesTall = bottomRight.y - topLeft.y + 1;
   if (tilesWide <= 0 || tilesTall <= 0) return null;
 
-  const mosaicWidth = tilesWide * TERRARIUM_TILE_SIZE;
-  const mosaicHeight = tilesTall * TERRARIUM_TILE_SIZE;
+  const mosaicWidth = tilesWide * tileSize;
+  const mosaicHeight = tilesTall * tileSize;
   const mosaic = new Float32Array(mosaicWidth * mosaicHeight);
+  if (customProvider) {
+    mosaic.fill(Number.NaN);
+  }
 
   const requests: Promise<void>[] = [];
   let loaded = 0;
   for (let ty = 0; ty < tilesTall; ty += 1) {
     for (let tx = 0; tx < tilesWide; tx += 1) {
-      const url = tileUrl
-        .replace("{z}", String(zoom))
-        .replace("{x}", String(topLeft.x + tx))
-        .replace("{y}", String(topLeft.y + ty));
+      const tileX = topLeft.x + tx;
+      const tileY = topLeft.y + ty;
       requests.push(
-        decodeTile(url, signal).then((tile) => {
+        (customProvider
+          ? customProvider.fetchTile(zoom, tileX, tileY, signal)
+          : decodeTile(
+              tileUrl
+                .replace("{z}", String(zoom))
+                .replace("{x}", String(tileX))
+                .replace("{y}", String(tileY)),
+              signal,
+            )
+        ).then((tile) => {
           if (!tile) return;
           // A tile served at a size other than the mosaic assumes would be
           // copied at the wrong stride, shearing the elevations. Skipping it
           // degrades that patch instead.
-          if (tile.width !== TERRARIUM_TILE_SIZE || tile.height !== TERRARIUM_TILE_SIZE) return;
+          if (tile.width !== tileSize || tile.height !== tileSize) return;
           loaded += 1;
-          for (let row = 0; row < TERRARIUM_TILE_SIZE; row += 1) {
-            const target =
-              (ty * TERRARIUM_TILE_SIZE + row) * mosaicWidth + tx * TERRARIUM_TILE_SIZE;
-            mosaic.set(
-              tile.values.subarray(row * TERRARIUM_TILE_SIZE, (row + 1) * TERRARIUM_TILE_SIZE),
-              target,
-            );
+          for (let row = 0; row < tileSize; row += 1) {
+            const target = (ty * tileSize + row) * mosaicWidth + tx * tileSize;
+            mosaic.set(tile.values.subarray(row * tileSize, (row + 1) * tileSize), target);
           }
         }),
       );
     }
   }
   await Promise.all(requests);
-  if (loaded === 0) return null;
+  if (signal?.aborted || loaded === 0) return null;
 
   // Crop the tile mosaic down to the requested square.
   const [mosaicWest, mosaicNorth] = tileNorthWest(topLeft.x, topLeft.y, zoom);
@@ -510,10 +515,21 @@ export async function assembleTerrainDem(
   if (width <= 1 || height <= 1) return null;
 
   const values = new Float32Array(width * height);
+  let hasFinite = false;
   for (let row = 0; row < height; row += 1) {
     const source = (cropTop + row) * mosaicWidth + cropLeft;
-    values.set(mosaic.subarray(source, source + width), row * width);
+    const slice = mosaic.subarray(source, source + width);
+    values.set(slice, row * width);
+    if (!hasFinite) {
+      for (let col = 0; col < width; col += 1) {
+        if (Number.isFinite(slice[col])) {
+          hasFinite = true;
+          break;
+        }
+      }
+    }
   }
+  if (!hasFinite) return null;
 
   // Report the nominal grid spacing the analysis assumes. computeViewshed uses
   // the same 2R / (n - 1); crop edges snap to the nearest source pixel, so true
@@ -528,7 +544,7 @@ export async function assembleTerrainDem(
     height,
     values,
     bbox: [west, south, east, north],
-    elevationSource: { identifier: "terrarium", urlTemplate: tileUrl },
+    elevationSource: { ...provider.metadata },
     terrainZoom: zoom,
     samplingResolutionMeters,
   };

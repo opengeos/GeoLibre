@@ -15,7 +15,10 @@ import {
   type CurvatureOptions,
   type ResolvedCurvature,
   type TerrainDem,
+  type TerrainElevationProvider,
 } from "@geolibre/processing";
+import { useDesktopSettingsStore } from "../hooks/useDesktopSettings";
+import { resolveQuickAnalysisDemProvider } from "./quick-analysis-dem";
 import { getTerrainVisibility } from "./terrain-visibility-settings";
 
 /**
@@ -54,6 +57,11 @@ export interface RunViewshedOptions {
    * Line of Sight panel edits, so both tools agree.
    */
   curvature?: CurvatureOptions;
+  /**
+   * Override the elevation provider (tests or programmatic callers). Defaults
+   * to the DEM source configured under Settings -> Terrain / Analysis.
+   */
+  terrainSource?: TerrainElevationProvider;
 }
 
 export interface ViewshedRunResult {
@@ -157,11 +165,20 @@ export async function runViewshed(options: RunViewshedOptions): Promise<Viewshed
     refractionCoefficient: override.refractionCoefficient ?? stored.refractionCoefficient,
     earthRadiusMeters: override.earthRadiusMeters ?? stored.earthRadiusMeters,
   });
+  const terrainSource =
+    options.terrainSource ??
+    (await resolveQuickAnalysisDemProvider({
+      settings: useDesktopSettingsStore.getState().desktopSettings.quickAnalysisDem,
+      mapController: options.mapControllerRef?.current,
+    }));
+  if (options.signal?.aborted) return null;
+
   const dem = await assembleTerrainDem({
     lng: options.lng,
     lat: options.lat,
     radiusMeters,
     signal: options.signal,
+    terrainSource,
   });
   if (!dem) return null;
 
@@ -177,8 +194,9 @@ export async function runViewshed(options: RunViewshedOptions): Promise<Viewshed
     curvature,
   );
   if (options.signal?.aborted) return null;
-  // Not checked for zero: computeViewshed always marks the observer's own cell,
-  // so visibleCells is at least 1 by construction.
+  // When the observer falls outside a partial DEM (such as a local COG), ground
+  // elevation is NaN and computeViewshed returns 0 visible cells.
+  if (!Number.isFinite(result.observerGroundMeters) || result.visibleCells === 0) return null;
 
   const url = await rgbaToPngDataUrl(viewshedToRgba(result), result.width, result.height);
   if (!url || options.signal?.aborted) return null;

@@ -39,6 +39,7 @@ import {
   LayoutPanelTop,
   Locate,
   MapPinned,
+  Mountain,
   PackageCheck,
   Palette,
   Puzzle,
@@ -116,7 +117,14 @@ import { LayoutSection } from "./settings/LayoutSection";
 import { GeoEditorSection } from "./settings/GeoEditorSection";
 import { MapSection } from "./settings/MapSection";
 import { StartupSection } from "./settings/StartupSection";
+import { TerrainAnalysisSection } from "./settings/TerrainAnalysisSection";
 import { UpdatesSection } from "./settings/UpdatesSection";
+import {
+  getSessionDemCogFile,
+  normalizeQuickAnalysisDemSettings,
+  setSessionDemCogFile,
+  validateQuickAnalysisDemSettings,
+} from "../../lib/quick-analysis-dem-settings";
 import {
   clonePreferences,
   cloneDesktopSettings,
@@ -280,6 +288,7 @@ export function SettingsDialog({
     ...preferences.geocoding.apiKeys,
   });
   const [error, setError] = useState<string | null>(null);
+  const [stagedDemCogFile, setStagedDemCogFile] = useState<File | null | undefined>(undefined);
   // Live map projection, captured when the dialog opens. The Globe projection
   // lets the map drift slightly past restricted bounds, so we warn users to
   // switch to Mercator before capturing the current view (see #505).
@@ -352,6 +361,7 @@ export function SettingsDialog({
     setEditingProfileId(null);
     setIsCreatingProfile(false);
     setRevealedValueIds(new Set());
+    setStagedDemCogFile(undefined);
     setError(null);
     setLiveProjection(mapControllerRef.current?.readProjection() ?? null);
   }, [open, mapControllerRef]);
@@ -532,6 +542,18 @@ export function SettingsDialog({
           : t("settings.env.errorNamePattern"),
       );
       setSection("environment");
+      return;
+    }
+
+    const effectiveSessionCogFile =
+      stagedDemCogFile !== undefined ? stagedDemCogFile : getSessionDemCogFile();
+    const demValidationError = validateQuickAnalysisDemSettings(
+      draftDesktopSettings.quickAnalysisDem,
+      { hasSessionCogFile: Boolean(effectiveSessionCogFile) },
+    );
+    if (demValidationError) {
+      setError(t(`settings.terrainAnalysis.errors.${demValidationError}`));
+      setSection("terrainAnalysis");
       return;
     }
 
@@ -803,7 +825,11 @@ export function SettingsDialog({
       uiProfile: committedUiProfile,
       updates: draftDesktopSettings.updates,
       startup: draftDesktopSettings.startup,
+      quickAnalysisDem: normalizeQuickAnalysisDemSettings(draftDesktopSettings.quickAnalysisDem),
     });
+    if (stagedDemCogFile !== undefined) {
+      setSessionDemCogFile(stagedDemCogFile);
+    }
     // On Android the project behind the preference just saved is reachable only
     // until this process ends, so keep a copy the next launch can open
     // (GeoLibre#1948). A no-op on every other platform.
@@ -828,6 +854,8 @@ export function SettingsDialog({
     setError,
     revealedValueIds,
     toggleValueVisibility,
+    stagedDemCogFile,
+    setStagedDemCogFile,
   };
 
   const renderSectionButton = (item: (typeof SECTION_ITEMS)[number]) => {
@@ -906,6 +934,17 @@ export function SettingsDialog({
               >
                 <MapPinned className="me-2 h-3.5 w-3.5" />
                 {t("settings.menu.mapPreferences")}
+              </DropdownMenuItem>
+            )}
+            {showSettingsItem("settings.mapPreferences") && (
+              <DropdownMenuItem
+                onSelect={() => {
+                  setSection("terrainAnalysis");
+                  setOpen(true);
+                }}
+              >
+                <Mountain className="me-2 h-3.5 w-3.5" />
+                {t("settings.menu.terrainAnalysis")}
               </DropdownMenuItem>
             )}
             {showSettingsItem("settings.mapPreferences") && (
@@ -1243,6 +1282,9 @@ export function SettingsDialog({
                 ) : null}
                 {effectiveSection === "map" ? (
                   <MapSection mapControllerRef={mapControllerRef} liveProjection={liveProjection} />
+                ) : null}
+                {effectiveSection === "terrainAnalysis" ? (
+                  <TerrainAnalysisSection mapControllerRef={mapControllerRef} />
                 ) : null}
                 {effectiveSection === "geoEditor" ? <GeoEditorSection /> : null}
                 {effectiveSection === "layout" ? <LayoutSection /> : null}
