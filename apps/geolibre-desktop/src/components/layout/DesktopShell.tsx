@@ -57,6 +57,7 @@ import {
   useReplaceStylePanelId,
 } from "../../hooks/useRightPanels";
 import { BoundsRestrictionIndicator } from "./BoundsRestrictionIndicator";
+import { OfflineMapIndicator } from "./OfflineMapIndicator";
 import { OffscreenFeatureArrows } from "../map/OffscreenFeatureArrows";
 import { CollaborationStatusBadge } from "./CollaborationStatusBadge";
 import { CollaborateDialog } from "./CollaborateDialog";
@@ -91,7 +92,6 @@ import { useCommandBridge } from "../../hooks/useCommandBridge";
 import { useEmbedApi } from "../../hooks/useEmbedApi";
 import { useJupyterRelay } from "../../hooks/useJupyterRelay";
 import { useLiveMcpStartup } from "../../hooks/useLiveMcpStartup";
-import { useDiagnosticsSnapshot } from "../../lib/diagnostics";
 import { SectionErrorBoundary, SilentErrorBoundary } from "../common/error-boundaries";
 import { LayerPanel } from "../panels/LayerPanel";
 import { useLayerRefresh } from "../panels/layer-panel/useLayerRefresh";
@@ -277,7 +277,6 @@ export function DesktopShell({
   const mapAreaRef = useRef<HTMLElement>(null);
   useWebglContextLossNotice(mapAreaRef);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
-  const diagnostics = useDiagnosticsSnapshot();
   const externalPluginsReady = useExternalPluginsReady(mapControllerRef);
   // Gate plugin URLs carried inside an opened project behind an explicit trust
   // decision before any of their code is fetched or imported (#1062).
@@ -564,7 +563,6 @@ export function DesktopShell({
         <SectionErrorBoundary label="Toolbar" displayName={t("shell.section.toolbar")}>
           <TopToolbar
             compact={layoutOptions.compact}
-            diagnosticsErrorCount={diagnostics.errorCount}
             mapControllerRef={mapControllerRef}
             mapReadyGeneration={mapReadyGeneration}
             showLabels={layoutOptions.toolbarLabels}
@@ -982,6 +980,7 @@ export function DesktopShell({
                     />
                   </SilentErrorBoundary>
                   <BoundsRestrictionIndicator />
+                  <OfflineMapIndicator />
                   <OffscreenFeatureArrows
                     mapControllerRef={mapControllerRef}
                     mapReadyGeneration={mapReadyGeneration}
@@ -1075,8 +1074,6 @@ export function DesktopShell({
           </main>
           {mobileShell && layoutOptions.statusBarVisible ? (
             <MobileStatusPill
-              diagnosticsErrorCount={diagnostics.errorCount}
-              diagnosticsWarningCount={diagnostics.warningCount}
               engineRef={mapControllerRef}
               onOpenDiagnostics={() => setDiagnosticsOpen(true)}
             />
@@ -1238,8 +1235,6 @@ export function DesktopShell({
             autosavePaused={projectHistory.autosavePaused}
             autosaveUnavailable={projectHistory.autosaveUnavailable}
             compact={layoutOptions.compact}
-            diagnosticsErrorCount={diagnostics.errorCount}
-            diagnosticsWarningCount={diagnostics.warningCount}
             engineRef={mapControllerRef}
             onOpenDiagnostics={() => setDiagnosticsOpen(true)}
           />
@@ -1252,7 +1247,6 @@ export function DesktopShell({
       <DesktopShellDialogs
         mapControllerRef={mapControllerRef}
         mapReadyGeneration={mapReadyGeneration}
-        diagnostics={diagnostics}
         diagnosticsOpen={diagnosticsOpen}
         setDiagnosticsOpen={setDiagnosticsOpen}
         projectHistory={projectHistory}

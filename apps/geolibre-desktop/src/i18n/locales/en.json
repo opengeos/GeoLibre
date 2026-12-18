@@ -3212,6 +3212,8 @@
     "dataUrl3dTilesStyleUnsupported": "A style cannot be applied to a 3D Tiles tileset.",
     "boundsRestricted": "Bounds locked",
     "boundsRestrictedTooltip": "Map bounds are restricted. You can change this in Settings.",
+    "offlineUnavailableArea": "Offline: uncached map tiles unavailable",
+    "offlineUnavailableAreaHint": "Previously cached tiles remain visible. Missing areas will reload automatically when you reconnect.",
     "offscreenArrows": {
       "regionLabel": "Off-screen feature arrows",
       "countBadge": "{{count}}",
@@ -12670,7 +12672,8 @@
     "emptyWarning": "No warning diagnostics captured.",
     "emptyInfo": "No info diagnostics captured.",
     "emptyNetwork": "No network diagnostics captured.",
-    "emptyNetworkError": "No network error diagnostics captured."
+    "emptyNetworkError": "No network error diagnostics captured.",
+    "offlineTilesUnavailable": "Offline: map tiles outside cached coverage are unavailable."
   },
   "notifications": {
     "nativeDocumentCopiesFailed": "Some imported files could not be restored. Open a new workspace or import the affected files again. Details are in Diagnostics.",

@@ -24,6 +24,33 @@ import { isMobile } from "../../lib/is-mobile";
 import { autosavePausedMessage } from "../../lib/autosave-status";
 import { useMapCrsLabel } from "../../hooks/useMapCrsLabel";
 import { EditOutboxStatus } from "./EditOutboxStatus";
+import { useDiagnosticsCounts } from "../../lib/diagnostics";
+
+function StatusBarDiagnosticsButton({
+  compact,
+  onOpenDiagnostics,
+}: {
+  compact: boolean;
+  onOpenDiagnostics: () => void;
+}) {
+  const { t } = useTranslation();
+  const { errorCount, warningCount } = useDiagnosticsCounts();
+  const diagnosticsCount = errorCount + warningCount;
+  return (
+    <button
+      type="button"
+      className={cn(
+        "inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 hover:bg-accent hover:text-accent-foreground",
+        errorCount > 0 && "text-red-700 dark:text-red-300",
+        errorCount === 0 && warningCount > 0 && "text-amber-700 dark:text-amber-300",
+      )}
+      onClick={onOpenDiagnostics}
+    >
+      <Bug className="h-3 w-3" />
+      {compact ? "Diag" : t("diagnostics.title")}: {diagnosticsCount}
+    </button>
+  );
+}
 
 /**
  * Ground elevation for the readout, in the scale bar's unit family: feet for
@@ -47,8 +74,6 @@ interface StatusBarProps {
    */
   autosaveUnavailable?: boolean;
   compact?: boolean;
-  diagnosticsErrorCount: number;
-  diagnosticsWarningCount: number;
   engineRef?: RefObject<MapEngine | null>;
   onOpenDiagnostics: () => void;
 }
@@ -57,8 +82,6 @@ export function StatusBar({
   autosavePaused = false,
   autosaveUnavailable = false,
   compact = false,
-  diagnosticsErrorCount,
-  diagnosticsWarningCount,
   engineRef,
   onOpenDiagnostics,
 }: StatusBarProps) {
@@ -81,7 +104,6 @@ export function StatusBar({
   const switchToTouchUi = () => {
     setTouchUiMode(getIsCoarsePointer() || isMobile() ? "auto" : "touch");
   };
-  const diagnosticsCount = diagnosticsErrorCount + diagnosticsWarningCount;
   // The pointer readout re-renders this bar on every mouse move; build the
   // autosave notice only when its inputs change (#2860).
   const autosaveNotice = useMemo(() => {
@@ -266,21 +288,11 @@ export function StatusBar({
           {t("statusBar.mapCrs")}: {mapCrsLabel}
         </span>
       )}
-      <button
-        type="button"
-        className={cn(
-          "inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 hover:bg-accent hover:text-accent-foreground",
-          diagnosticsErrorCount > 0 && "text-red-700 dark:text-red-300",
-          diagnosticsErrorCount === 0 &&
-            diagnosticsWarningCount > 0 &&
-            "text-amber-700 dark:text-amber-300",
-          compact && !autosaveNotice && "ms-auto",
-        )}
-        onClick={onOpenDiagnostics}
+      <div
+        className={cn("inline-flex shrink-0 items-center", compact && !autosaveNotice && "ms-auto")}
       >
-        <Bug className="h-3 w-3" />
-        {compact ? "Diag" : t("diagnostics.title")}: {diagnosticsCount}
-      </button>
+        <StatusBarDiagnosticsButton compact={compact} onOpenDiagnostics={onOpenDiagnostics} />
+      </div>
       {compact ? null : <EditOutboxStatus />}
     </footer>
   );
