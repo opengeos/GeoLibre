@@ -39,7 +39,13 @@ import {
   type OfflinePackageTileEntry,
 } from "./offline-data-package-store";
 import type { OfflinePackageCoverageMetadata } from "./offline-package-coverage";
-import { clampZoomRange, enumerateTiles, type Bbox, type TileCoord } from "./offline-tiles";
+import {
+  clampZoomRange,
+  countTiles,
+  enumerateTiles,
+  type Bbox,
+  type TileCoord,
+} from "./offline-tiles";
 
 const DEFAULT_CONCURRENCY = 6;
 const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
@@ -56,10 +62,46 @@ export interface OfflinePackageProgress {
   failedTiles: number;
 }
 
+export type OfflinePackageErrorCode =
+  | "noLayersSelected"
+  | "noTileTemplate"
+  | "zoomRangeNoOverlap"
+  | "exceedsTileCap"
+  | "featuresNotLoaded"
+  | "missingRemoteGeoJsonUrl"
+  | "featureServiceUnavailable"
+  | "invalidGeoJson"
+  | "invalidFeatureCollection"
+  | "arcgisQueryFailed"
+  | "someTilesFailed"
+  | "noLayersPackaged";
+
+/**
+ * Structured error thrown by the offline packager so UI callers can translate
+ * every user-visible message through i18next while headless callers still get
+ * a descriptive fallback `message`.
+ */
+export class OfflinePackageError extends Error {
+  readonly code: OfflinePackageErrorCode;
+  readonly params?: Record<string, string | number>;
+
+  constructor(
+    code: OfflinePackageErrorCode,
+    fallbackMessage: string,
+    params?: Record<string, string | number>,
+  ) {
+    super(fallbackMessage);
+    this.name = "OfflinePackageError";
+    this.code = code;
+    this.params = params;
+  }
+}
+
 export interface OfflinePackageLayerFailure {
   layerId: string;
   layerName: string;
   message: string;
+  code?: OfflinePackageErrorCode;
   failedTileCount?: number;
   totalTileCount?: number;
 }
@@ -67,6 +109,8 @@ export interface OfflinePackageLayerFailure {
 export interface CreateOfflineDataPackageOptions {
   project: GeoLibreProject;
   packageName: string;
+  /** Localized fallback project name when `project.name` is empty. */
+  defaultProjectName?: string;
   selectedLayerIds: readonly string[];
   bbox: Bbox;
   minZoom: number;
@@ -105,14 +149,68 @@ function checkAborted(signal?: AbortSignal): void {
   if (signal?.aborted) throw createAbortError();
 }
 
-function combineSignalWithTimeout(
+/**
+ * Combine an optional parent cancellation signal with a per-request timeout.
+ * Always chains the parent signal into a fallback `AbortController` when
+ * `AbortSignal.any` is absent so user cancellation aborts in-flight requests
+ * immediately on older engines too. Callers must invoke `cleanup()` in `finally`.
+ */
+export function createRequestSignal(
   signal: AbortSignal | undefined,
   timeoutMs: number,
-): AbortSignal | undefined {
-  if (timeoutMs <= 0) return signal;
-  const timeout = AbortSignal.timeout(timeoutMs);
-  if (!signal) return timeout;
-  return typeof AbortSignal.any === "function" ? AbortSignal.any([signal, timeout]) : timeout;
+  useNativeAny = true,
+): { signal: AbortSignal | undefined; cleanup: () => void } {
+  if (timeoutMs <= 0) {
+    return { signal, cleanup: () => {} };
+  }
+  if (!signal) {
+    if (typeof AbortSignal.timeout === "function") {
+      return { signal: AbortSignal.timeout(timeoutMs), cleanup: () => {} };
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      controller.abort(
+        typeof DOMException !== "undefined"
+          ? new DOMException("Request timed out.", "TimeoutError")
+          : new Error("Request timed out."),
+      );
+    }, timeoutMs);
+    return {
+      signal: controller.signal,
+      cleanup: () => clearTimeout(timer),
+    };
+  }
+  if (
+    useNativeAny &&
+    typeof AbortSignal.any === "function" &&
+    typeof AbortSignal.timeout === "function"
+  ) {
+    return {
+      signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
+      cleanup: () => {},
+    };
+  }
+  const controller = new AbortController();
+  if (signal.aborted) {
+    controller.abort(signal.reason);
+    return { signal: controller.signal, cleanup: () => {} };
+  }
+  const onParentAbort = () => controller.abort(signal.reason);
+  signal.addEventListener("abort", onParentAbort, { once: true });
+  const timer = setTimeout(() => {
+    controller.abort(
+      typeof DOMException !== "undefined"
+        ? new DOMException("Request timed out.", "TimeoutError")
+        : new Error("Request timed out."),
+    );
+  }, timeoutMs);
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", onParentAbort);
+    },
+  };
 }
 
 function stripExcludedFields(
@@ -141,7 +239,7 @@ function stripExcludedFields(
 
 function parseGeoJsonPayload(raw: unknown): FeatureCollection {
   if (!raw || typeof raw !== "object") {
-    throw new Error("Response was not valid GeoJSON.");
+    throw new OfflinePackageError("invalidGeoJson", "Response was not valid GeoJSON.");
   }
   const obj = raw as Record<string, unknown>;
   if (obj.type === "FeatureCollection" && Array.isArray(obj.features)) {
@@ -156,7 +254,10 @@ function parseGeoJsonPayload(raw: unknown): FeatureCollection {
       features: [obj as unknown as Feature],
     };
   }
-  throw new Error("Response was not a GeoJSON FeatureCollection.");
+  throw new OfflinePackageError(
+    "invalidFeatureCollection",
+    "Response was not a GeoJSON FeatureCollection.",
+  );
 }
 
 async function fetchJson(
@@ -165,14 +266,19 @@ async function fetchJson(
   signal: AbortSignal | undefined,
   timeoutMs: number,
 ): Promise<unknown> {
-  const response = await fetchImpl(url, {
-    signal: combineSignalWithTimeout(signal, timeoutMs),
-    cache: "no-cache",
-  });
-  if (!response.ok) {
-    throw new Error(`HTTP ${response.status} ${response.statusText || "error"}`);
+  const req = createRequestSignal(signal, timeoutMs);
+  try {
+    const response = await fetchImpl(url, {
+      signal: req.signal,
+      cache: "no-cache",
+    });
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status} ${response.statusText || "error"}`);
+    }
+    return await response.json();
+  } finally {
+    req.cleanup();
   }
-  return response.json();
 }
 
 function buildArcGisBboxQueryUrl(
@@ -220,7 +326,8 @@ async function fetchArcGisFeaturesForBbox(
     const payload = (await fetchJson(url, fetchImpl, signal, timeoutMs)) as Record<string, unknown>;
     if (payload && typeof payload === "object" && "error" in payload && payload.error) {
       const errObj = payload.error as { message?: string };
-      throw new Error(errObj.message || "ArcGIS feature query returned an error.");
+      if (errObj.message) throw new Error(errObj.message);
+      throw new OfflinePackageError("arcgisQueryFailed", "ArcGIS feature query returned an error.");
     }
     const collection = parseGeoJsonPayload(payload);
     features.push(...collection.features);
@@ -391,65 +498,75 @@ async function fetchSingleTileBytes(
 ): Promise<{ data: ArrayBuffer; contentType?: string } | null> {
   const effectiveUrl = unwrapWebWmsUrl(expandedUrl);
   if (/^https?:\/\//i.test(effectiveUrl)) {
-    const response = await fetchImpl(effectiveUrl, {
-      signal: combineSignalWithTimeout(signal, timeoutMs),
-      cache: "no-cache",
-    });
-    if (response.status === 204) return null;
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status}`);
+    const req = createRequestSignal(signal, timeoutMs);
+    try {
+      const response = await fetchImpl(effectiveUrl, {
+        signal: req.signal,
+        cache: "no-cache",
+      });
+      if (response.status === 204) return null;
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+      const data = await response.arrayBuffer();
+      if (data.byteLength === 0) return null;
+      return {
+        data,
+        contentType: response.headers.get("content-type") ?? undefined,
+      };
+    } finally {
+      req.cleanup();
     }
-    const data = await response.arrayBuffer();
-    if (data.byteLength === 0) return null;
-    return {
-      data,
-      contentType: response.headers.get("content-type") ?? undefined,
-    };
   }
 
-  const reqSignal = combineSignalWithTimeout(signal, timeoutMs) ?? new AbortController().signal;
-  if (requestProtocolTileImpl) {
-    const result = await requestProtocolTileImpl(effectiveUrl, reqSignal);
-    if (!result || result.byteLength === 0) return null;
-    const buffer =
-      result instanceof ArrayBuffer
-        ? result
-        : result.buffer.slice(result.byteOffset, result.byteOffset + result.byteLength);
-    return { data: buffer as ArrayBuffer };
-  }
-  const { config } = await import("maplibre-gl");
-  const match = /^([a-z][a-z0-9+.-]*):\/\//i.exec(effectiveUrl);
-  const scheme = match?.[1]?.toLowerCase();
-  const protocols =
-    (
-      config as {
-        REGISTERED_PROTOCOLS?: Record<
-          string,
-          (
-            params: { url: string; type?: string },
-            abortController: AbortController,
-          ) => Promise<{ data?: unknown }>
-        >;
-      }
-    ).REGISTERED_PROTOCOLS ?? {};
-  const handler = scheme ? protocols[scheme] : undefined;
-  if (!handler) {
-    throw new Error(`No MapLibre protocol handler registered for "${scheme ?? effectiveUrl}".`);
-  }
-  const controller = new AbortController();
-  const onAbort = () => controller.abort();
-  reqSignal.addEventListener("abort", onAbort, { once: true });
+  const req = createRequestSignal(signal, timeoutMs);
+  const reqSignal = req.signal ?? new AbortController().signal;
   try {
-    const response = await handler({ url: effectiveUrl, type: "image" }, controller);
-    const result = response?.data as ArrayBuffer | Uint8Array | null | undefined;
-    if (!result || result.byteLength === 0) return null;
-    const buffer =
-      result instanceof ArrayBuffer
-        ? result
-        : result.buffer.slice(result.byteOffset, result.byteOffset + result.byteLength);
-    return { data: buffer as ArrayBuffer };
+    if (requestProtocolTileImpl) {
+      const result = await requestProtocolTileImpl(effectiveUrl, reqSignal);
+      if (!result || result.byteLength === 0) return null;
+      const buffer =
+        result instanceof ArrayBuffer
+          ? result
+          : result.buffer.slice(result.byteOffset, result.byteOffset + result.byteLength);
+      return { data: buffer as ArrayBuffer };
+    }
+    const { config } = await import("maplibre-gl");
+    const match = /^([a-z][a-z0-9+.-]*):\/\//i.exec(effectiveUrl);
+    const scheme = match?.[1]?.toLowerCase();
+    const protocols =
+      (
+        config as {
+          REGISTERED_PROTOCOLS?: Record<
+            string,
+            (
+              params: { url: string; type?: string },
+              abortController: AbortController,
+            ) => Promise<{ data?: unknown }>
+          >;
+        }
+      ).REGISTERED_PROTOCOLS ?? {};
+    const handler = scheme ? protocols[scheme] : undefined;
+    if (!handler) {
+      throw new Error(`No MapLibre protocol handler registered for "${scheme ?? effectiveUrl}".`);
+    }
+    const controller = new AbortController();
+    const onAbort = () => controller.abort();
+    reqSignal.addEventListener("abort", onAbort, { once: true });
+    try {
+      const response = await handler({ url: effectiveUrl, type: "image" }, controller);
+      const result = response?.data as ArrayBuffer | Uint8Array | null | undefined;
+      if (!result || result.byteLength === 0) return null;
+      const buffer =
+        result instanceof ArrayBuffer
+          ? result
+          : result.buffer.slice(result.byteOffset, result.byteOffset + result.byteLength);
+      return { data: buffer as ArrayBuffer };
+    } finally {
+      reqSignal.removeEventListener("abort", onAbort);
+    }
   } finally {
-    reqSignal.removeEventListener("abort", onAbort);
+    req.cleanup();
   }
 }
 
@@ -495,6 +612,7 @@ export async function createOfflineDataPackage(
   const {
     project,
     packageName,
+    defaultProjectName = "Untitled Project",
     selectedLayerIds,
     bbox,
     minZoom,
@@ -514,7 +632,10 @@ export async function createOfflineDataPackage(
   const { supported, unsupported } = classifyProjectLayers(project.layers);
   const targets = supported.filter((entry) => selectedSet.has(entry.layer.id));
   if (targets.length === 0) {
-    throw new Error("Select at least one supported layer to package.");
+    throw new OfflinePackageError(
+      "noLayersSelected",
+      "Select at least one supported layer to package.",
+    );
   }
 
   const skippedLayers: OfflinePackageSkippedLayer[] = unsupported.map((entry) => ({
@@ -526,7 +647,8 @@ export async function createOfflineDataPackage(
 
   const packageId = `odpkg-${uuidv4()}`;
   const createdAt = now().toISOString();
-  const trimmedName = packageName.trim() || `${project.name || "Project"} (Offline)`;
+  const effectiveProjectName = project.name || defaultProjectName;
+  const trimmedName = packageName.trim() || `${effectiveProjectName} (Offline)`;
 
   // Resolve TileJSON metadata up front for vector-tile layers so the total tile
   // progress count is accurate before downloading begins.
@@ -606,6 +728,7 @@ export async function createOfflineDataPackage(
       failures.push({
         layerId: entry.layer.id,
         layerName: entry.layer.name,
+        code: "noTileTemplate",
         message: "No tile URL template was available for this layer.",
       });
       continue;
@@ -616,18 +739,22 @@ export async function createOfflineDataPackage(
       failures.push({
         layerId: entry.layer.id,
         layerName: entry.layer.name,
+        code: "zoomRangeNoOverlap",
         message: "Selected zoom range does not overlap this layer's available zoom levels.",
       });
       continue;
     }
 
-    const tiles = [...enumerateTiles(bbox, clampedRange.minZoom, clampedRange.maxZoom)];
-    plannedTileTotal += tiles.length;
-    if (plannedTileTotal > MAX_OFFLINE_PACKAGE_TILES) {
-      throw new Error(
+    const layerTileCount = countTiles(bbox, clampedRange.minZoom, clampedRange.maxZoom);
+    if (plannedTileTotal + layerTileCount > MAX_OFFLINE_PACKAGE_TILES) {
+      throw new OfflinePackageError(
+        "exceedsTileCap",
         `Offline package exceeds the ${MAX_OFFLINE_PACKAGE_TILES.toLocaleString()} tile limit. Reduce the area or maximum zoom level.`,
+        { max: MAX_OFFLINE_PACKAGE_TILES.toLocaleString() },
       );
     }
+    const tiles = [...enumerateTiles(bbox, clampedRange.minZoom, clampedRange.maxZoom)];
+    plannedTileTotal += tiles.length;
 
     tilePlans.set(entry.layer.id, {
       entry,
@@ -667,11 +794,18 @@ export async function createOfflineDataPackage(
         let collection: FeatureCollection;
         const loaded = materializeLayerGeoJson(layer);
         if (kind === "inline-vector") {
-          if (!loaded) throw new Error("Layer features are not loaded in memory.");
+          if (!loaded) {
+            throw new OfflinePackageError(
+              "featuresNotLoaded",
+              "Layer features are not loaded in memory.",
+            );
+          }
           collection = loaded;
         } else if (kind === "remote-geojson") {
           const url = remoteGeoJsonUrl(layer, null);
-          if (!url) throw new Error("Missing remote GeoJSON URL.");
+          if (!url) {
+            throw new OfflinePackageError("missingRemoteGeoJsonUrl", "Missing remote GeoJSON URL.");
+          }
           const payload = await fetchJson(url, fetchImpl, signal, timeoutMs);
           collection = parseGeoJsonPayload(payload);
         } else {
@@ -699,7 +833,10 @@ export async function createOfflineDataPackage(
           } else if (loaded) {
             collection = loaded;
           } else {
-            throw new Error("Feature service source could not be fetched.");
+            throw new OfflinePackageError(
+              "featureServiceUnavailable",
+              "Feature service source could not be fetched.",
+            );
           }
         }
 
@@ -725,6 +862,7 @@ export async function createOfflineDataPackage(
         failures.push({
           layerId: layer.id,
           layerName: layer.name,
+          ...(error instanceof OfflinePackageError ? { code: error.code } : {}),
           message: error instanceof Error ? error.message : String(error),
         });
       }
@@ -737,16 +875,21 @@ export async function createOfflineDataPackage(
         const rawUrl = typeof layer.source?.url === "string" ? layer.source.url.trim() : "";
         let dataUrl = rawUrl;
         if (!rawUrl.startsWith("data:")) {
-          const response = await fetchImpl(rawUrl, {
-            signal: combineSignalWithTimeout(signal, timeoutMs),
-            cache: "no-cache",
-          });
-          if (!response.ok) {
-            throw new Error(`HTTP ${response.status} ${response.statusText || "error"}`);
+          const req = createRequestSignal(signal, timeoutMs);
+          try {
+            const response = await fetchImpl(rawUrl, {
+              signal: req.signal,
+              cache: "no-cache",
+            });
+            if (!response.ok) {
+              throw new Error(`HTTP ${response.status} ${response.statusText || "error"}`);
+            }
+            const mime = response.headers.get("content-type")?.split(";")[0]?.trim() || "image/png";
+            const bytes = new Uint8Array(await response.arrayBuffer());
+            dataUrl = `data:${mime};base64,${bytesToBase64(bytes)}`;
+          } finally {
+            req.cleanup();
           }
-          const mime = response.headers.get("content-type")?.split(";")[0]?.trim() || "image/png";
-          const bytes = new Uint8Array(await response.arrayBuffer());
-          dataUrl = `data:${mime};base64,${bytesToBase64(bytes)}`;
         }
         const { sourcePath: _sp, connection: _conn, ...rest } = layer;
         const packaged: GeoLibreLayer = {
@@ -775,6 +918,7 @@ export async function createOfflineDataPackage(
         failures.push({
           layerId: layer.id,
           layerName: layer.name,
+          ...(error instanceof OfflinePackageError ? { code: error.code } : {}),
           message: error instanceof Error ? error.message : String(error),
         });
       }
@@ -830,8 +974,21 @@ export async function createOfflineDataPackage(
               bytes: fetched.data.byteLength,
             });
           } else {
-            // HTTP 204 or empty tile is a valid empty response, not a failure.
+            // HTTP 204 or empty tile is a valid empty response inside coverage;
+            // store a zero-byte marker so the offline protocol distinguishes it
+            // from an unstored out-of-coverage tile.
             layerSucceededTiles += 1;
+            layerStoredTiles.push({
+              key: offlinePackageTileKey(packageId, layer.id, tile.z, tile.x, tile.y),
+              packageId,
+              layerId: layer.id,
+              z: tile.z,
+              x: tile.x,
+              y: tile.y,
+              data: new ArrayBuffer(0),
+              bytes: 0,
+              empty: true,
+            });
           }
         } catch (error) {
           if (signal?.aborted) return;
@@ -865,6 +1022,7 @@ export async function createOfflineDataPackage(
       failures.push({
         layerId: layer.id,
         layerName: layer.name,
+        ...(firstLayerTileError ? {} : { code: "someTilesFailed" }),
         message: firstLayerTileError ?? "Some tiles failed to download.",
         failedTileCount: layerFailedTiles,
         totalTileCount: tilePlan.tiles.length,
@@ -953,8 +1111,16 @@ export async function createOfflineDataPackage(
   checkAborted(signal);
 
   if (packagedLayers.length === 0) {
-    const firstReason = failures[0]?.message ?? "No layers could be packaged.";
-    throw new Error(`Could not create offline package: ${firstReason}`);
+    const firstFailure = failures[0];
+    if (firstFailure?.code) {
+      throw new OfflinePackageError(firstFailure.code, firstFailure.message);
+    }
+    const firstReason = firstFailure?.message ?? "No layers could be packaged.";
+    throw new OfflinePackageError(
+      "noLayersPackaged",
+      `Could not create offline package: ${firstReason}`,
+      { reason: firstReason },
+    );
   }
 
   const coverageMetadata: OfflinePackageCoverageMetadata = {
@@ -1004,7 +1170,7 @@ export async function createOfflineDataPackage(
   const summary: OfflineDataPackageSummary = {
     id: packageId,
     name: trimmedName,
-    projectName: project.name || "Untitled Project",
+    projectName: effectiveProjectName,
     createdAt,
     bbox: [...bbox] as Bbox,
     areaKm2: computeBboxAreaKm2(bbox),

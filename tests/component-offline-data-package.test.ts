@@ -11,10 +11,15 @@ const { OfflineMapIndicator } =
   await import("../apps/geolibre-desktop/src/components/layout/OfflineMapIndicator");
 const { createMemoryOfflineDataPackageStorage, setOfflineDataPackageStorageBackend } =
   await import("../apps/geolibre-desktop/src/lib/offline-data-package-store");
-const { clearOfflinePackageMissingTiles, readOfflinePackageCoverage } =
-  await import("../apps/geolibre-desktop/src/lib/offline-package-coverage");
+const {
+  clearOfflinePackageMissingTiles,
+  readOfflinePackageCoverage,
+  recordOfflinePackageMissingTile,
+} = await import("../apps/geolibre-desktop/src/lib/offline-package-coverage");
 const { resetOfflineMapStatus } =
   await import("../apps/geolibre-desktop/src/lib/offline-map-status");
+const { registerUnsavedProjectConfirmHandler } =
+  await import("../apps/geolibre-desktop/src/lib/unsaved-project-prompt");
 
 function makeFakeEngine(initial: {
   bounds: [number, number, number, number];
@@ -226,5 +231,79 @@ describe("OfflineDataPackagePanel and OfflineMapIndicator components", () => {
     await waitFor(() =>
       assert.equal(screen.queryByTestId("offline-package-coverage-indicator") === null, true),
     );
+
+    // Missing tile triggers partial coverage pill; moving camera inside clears it.
+    recordOfflinePackageMissingTile("odpkg-demo");
+    const partialPill = await screen.findByTestId("offline-package-coverage-indicator");
+    assert.ok(partialPill.textContent?.includes("Data outside packaged area is unavailable"));
+    fake.moveTo({
+      bounds: [-122.5, 37.7, -122.3, 37.9],
+      center: [-122.4, 37.8],
+      zoom: 12,
+    });
+    await waitFor(() =>
+      assert.equal(screen.queryByTestId("offline-package-coverage-indicator") === null, true),
+    );
+  });
+
+  it("prompts before discarding unsaved edits when opening an offline package", async () => {
+    const storage = createMemoryOfflineDataPackageStorage();
+    setOfflineDataPackageStorageBackend(storage);
+
+    const project = {
+      ...createEmptyProject("Unsaved Work"),
+      layers: [makeVectorLayer("sites", "Sites", [-122.4, 37.8])],
+    };
+    useAppStore.getState().loadProject(project, null, { rememberRecent: false });
+
+    const fake = makeFakeEngine({
+      bounds: [-122.5, 37.7, -122.3, 37.9],
+      center: [-122.4, 37.8],
+      zoom: 12,
+    });
+    let closedCount = 0;
+
+    render(
+      createElement(OfflineDataPackagePanel, {
+        open: true,
+        onClose: () => {
+          closedCount += 1;
+        },
+        mapControllerRef: { current: fake.engine },
+        mapReadyGeneration: 1,
+      }),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Create offline package" }));
+    await screen.findByTestId("offline-package-result");
+
+    // Cancel unsaved-changes prompt: active project must remain untouched and panel stay open.
+    let promptCalls = 0;
+    const unregisterDeny = registerUnsavedProjectConfirmHandler(async () => {
+      promptCalls += 1;
+      return false;
+    });
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "Open offline now" }));
+      await waitFor(() => assert.equal(promptCalls, 1));
+      assert.equal(closedCount, 0);
+      assert.equal(useAppStore.getState().projectName, "Unsaved Work");
+    } finally {
+      unregisterDeny();
+    }
+
+    // Confirming allows opening the offline package.
+    const unregisterAllow = registerUnsavedProjectConfirmHandler(async () => {
+      promptCalls += 1;
+      return true;
+    });
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "Open offline now" }));
+      await waitFor(() => assert.equal(closedCount, 1));
+      assert.equal(promptCalls, 2);
+      assert.equal(useAppStore.getState().projectName, "Unsaved Work (Offline)");
+    } finally {
+      unregisterAllow();
+    }
   });
 });

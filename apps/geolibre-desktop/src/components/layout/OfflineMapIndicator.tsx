@@ -40,45 +40,57 @@ export function OfflineMapIndicator({
   const missingForActivePackage =
     Boolean(coverage) && missingTile.packageId === coverage?.packageId && missingTile.count > 0;
 
-  const evaluateCurrentView = useCallback(() => {
-    if (!coverage) {
-      setPackageStatus("inside");
-      return;
-    }
-    const engine = mapControllerRef?.current;
-    const viewportBbox = engine?.getViewBounds() ?? null;
-    const view = engine?.readView();
-    const next = evaluateOfflinePackageCoverage({
-      viewportBbox,
-      viewportCenter: view?.center ?? null,
-      viewportZoom: view?.zoom ?? null,
-      coverage,
-      missingTileObserved: missingForActivePackage,
-    });
-    setPackageStatus(next);
-    if (next === "inside") {
-      setPackageDismissed(false);
-    }
-  }, [coverage, mapControllerRef, missingForActivePackage]);
+  const evaluateCurrentView = useCallback(
+    (options?: { clearMissingIfInside?: boolean }) => {
+      if (!coverage) {
+        setPackageStatus("inside");
+        return;
+      }
+      const engine = mapControllerRef?.current;
+      const viewportBbox = engine?.getViewBounds() ?? null;
+      const view = engine?.readView();
+      const geoStatus = evaluateOfflinePackageCoverage({
+        viewportBbox,
+        viewportCenter: view?.center ?? null,
+        viewportZoom: view?.zoom ?? null,
+        coverage,
+        missingTileObserved: false,
+      });
+      if (options?.clearMissingIfInside && geoStatus === "inside") {
+        clearOfflinePackageMissingTiles(coverage.packageId);
+        setPackageStatus("inside");
+        setPackageDismissed(false);
+        return;
+      }
+      const next = geoStatus === "inside" && missingForActivePackage ? "partial" : geoStatus;
+      setPackageStatus(next);
+      if (next === "inside") {
+        setPackageDismissed(false);
+      }
+    },
+    [coverage, mapControllerRef, missingForActivePackage],
+  );
 
   // Reset dismissal and missing-tile state whenever the active package changes.
+  const activePackageId = coverage?.packageId ?? null;
   useEffect(() => {
     setPackageDismissed(false);
-    if (!coverage) {
+    if (!activePackageId) {
       setPackageStatus("inside");
       clearOfflinePackageMissingTiles();
-      return;
     }
+  }, [activePackageId]);
+
+  useEffect(() => {
     evaluateCurrentView();
-  }, [coverage, evaluateCurrentView]);
+  }, [evaluateCurrentView]);
 
   useEffect(() => {
     if (!coverage) return;
     const engine = mapControllerRef?.current;
     if (!engine) return;
-    evaluateCurrentView();
     return engine.onCameraIdle(() => {
-      evaluateCurrentView();
+      evaluateCurrentView({ clearMissingIfInside: true });
     });
   }, [coverage, evaluateCurrentView, mapControllerRef, mapReadyGeneration]);
 

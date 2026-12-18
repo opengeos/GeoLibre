@@ -46,10 +46,14 @@ import {
 } from "../../lib/offline-data-package-store";
 import {
   createOfflineDataPackage,
+  OfflinePackageError,
   type CreateOfflineDataPackageResult,
+  type OfflinePackageErrorCode,
+  type OfflinePackageLayerFailure,
   type OfflinePackageProgress,
 } from "../../lib/offline-data-packager";
 import { formatBytes } from "../../lib/offline-regions";
+import { confirmUnsavedProjectBeforeOpen } from "../../lib/unsaved-project-prompt";
 import { MAX_OVERLAY_SPAN_DEG } from "./basemap-extract/basemap-extract-helpers";
 import { OfflineDataPackageSavedList } from "./OfflineDataPackageSavedList";
 
@@ -87,6 +91,8 @@ export function OfflineDataPackagePanel({
   mapReadyGeneration,
 }: OfflineDataPackagePanelProps) {
   const { t } = useTranslation();
+  const tRef = useRef(t);
+  tRef.current = t;
   const layers = useAppStore((s) => s.layers);
   const projectName = useAppStore((s) => s.projectName);
   const loadProject = useAppStore((s) => s.loadProject);
@@ -95,6 +101,9 @@ export function OfflineDataPackagePanel({
   const [packageName, setPackageName] = useState("");
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [coords, setCoords] = useState<CoordFields>(EMPTY_COORDS);
+  // Separate committed coordinates for expensive pre-download GeoJSON byte
+  // estimation so dragging an extent box never runs JSON.stringify on every move.
+  const [planCoords, setPlanCoords] = useState<CoordFields>(EMPTY_COORDS);
   const [drawing, setDrawing] = useState(false);
   const [minZoom, setMinZoom] = useState("0");
   const [maxZoom, setMaxZoom] = useState("12");
@@ -134,7 +143,13 @@ export function OfflineDataPackagePanel({
     });
   }, [open, refreshSavedPackages]);
 
-  // Reset transient state each time the panel opens or closes.
+  const applyCoords = useCallback((next: CoordFields) => {
+    setCoords(next);
+    setPlanCoords(next);
+  }, []);
+
+  // Reset transient state each time the panel opens or closes. Read `t` via
+  // `tRef` so changing the UI language never aborts an active run or wipes form state.
   useEffect(() => {
     abortRef.current?.abort();
     abortRef.current = null;
@@ -146,15 +161,18 @@ export function OfflineDataPackagePanel({
     setPos(null);
     setSize(null);
     if (!open) {
-      setCoords(EMPTY_COORDS);
+      applyCoords(EMPTY_COORDS);
       return;
     }
 
     const state = useAppStore.getState();
     const initialClassified = classifyProjectLayers(state.layers);
     setActiveTab("create");
+    const fallbackProjectName = tRef.current("offlineDataPackage.defaultProjectName");
     setPackageName(
-      t("offlineDataPackage.defaultPackageName", { name: state.projectName || "Project" }),
+      tRef.current("offlineDataPackage.defaultPackageName", {
+        name: state.projectName || fallbackProjectName,
+      }),
     );
     setSelectedIds(new Set(initialClassified.supported.map((entry) => entry.layer.id)));
 
@@ -167,15 +185,15 @@ export function OfflineDataPackagePanel({
     const viewBounds = engine?.getViewBounds();
     const layersExtent = computeLayersExtent(initialClassified.supported.map((e) => e.layer));
     if (viewBounds && viewBounds[2] - viewBounds[0] <= 170) {
-      setCoords(coordsFromBbox(viewBounds));
+      applyCoords(coordsFromBbox(viewBounds));
     } else if (layersExtent) {
-      setCoords(coordsFromBbox(layersExtent));
+      applyCoords(coordsFromBbox(layersExtent));
     } else if (viewBounds) {
-      setCoords(coordsFromBbox(viewBounds));
+      applyCoords(coordsFromBbox(viewBounds));
     } else {
-      setCoords(EMPTY_COORDS);
+      applyCoords(EMPTY_COORDS);
     }
-  }, [open, mapControllerRef, setPos, setSize, t]);
+  }, [open, mapControllerRef, setPos, setSize, applyCoords]);
 
   useEffect(() => () => abortRef.current?.abort(), []);
 
@@ -206,19 +224,28 @@ export function OfflineDataPackagePanel({
   );
 
   const bbox = useMemo(() => parseBbox(coords), [coords]);
+  const planBbox = useMemo(() => parseBbox(planCoords), [planCoords]);
   const bboxInvalid = isBboxInvalid(coords);
   const zoomInvalid = selectedHasTileLayers && isZoomRangeInvalid(minZoom, maxZoom);
 
   const plan: OfflinePackagePlan | null = useMemo(() => {
-    if (!bbox || effectiveSelectedIds.size === 0 || zoomInvalid) return null;
+    if (!planBbox || effectiveSelectedIds.size === 0 || zoomInvalid) return null;
     return estimateOfflinePackagePlan({
       layers,
       selectedLayerIds: effectiveSelectedIds,
-      bbox,
+      bbox: planBbox,
       minZoom: selectedHasTileLayers ? Number(minZoom) : 0,
       maxZoom: selectedHasTileLayers ? Number(maxZoom) : 0,
     });
-  }, [bbox, effectiveSelectedIds, layers, maxZoom, minZoom, selectedHasTileLayers, zoomInvalid]);
+  }, [
+    planBbox,
+    effectiveSelectedIds,
+    layers,
+    maxZoom,
+    minZoom,
+    selectedHasTileLayers,
+    zoomInvalid,
+  ]);
 
   const estimateByLayerId = useMemo(() => {
     const map = new Map<string, OfflinePackagePlan["selectedLayers"][number]>();
@@ -244,14 +271,33 @@ export function OfflineDataPackagePanel({
       setDrawing(false);
       return;
     }
-    return engine.drawExtent({
+    let latestDrawn: CoordFields | null = null;
+    const commitDrawn = () => {
+      if (latestDrawn) {
+        setPlanCoords(latestDrawn);
+        latestDrawn = null;
+      }
+    };
+    const dispose = engine.drawExtent({
       onChange: (extent) => {
-        setCoords(coordsFromBbox(extent));
+        const next = coordsFromBbox(extent);
+        latestDrawn = next;
+        setCoords(next);
         setError(null);
       },
-      onDone: () => setDrawing(false),
-      onCancel: () => setDrawing(false),
+      onDone: () => {
+        commitDrawn();
+        setDrawing(false);
+      },
+      onCancel: () => {
+        commitDrawn();
+        setDrawing(false);
+      },
     });
+    return () => {
+      commitDrawn();
+      dispose();
+    };
   }, [drawing, mapControllerRef, mapReadyGeneration]);
 
   useEffect(() => {
@@ -275,16 +321,28 @@ export function OfflineDataPackagePanel({
   const handleUseView = useCallback(() => {
     const bounds = mapControllerRef.current?.getViewBounds();
     if (bounds) {
-      setCoords(coordsFromBbox(bounds));
+      applyCoords(coordsFromBbox(bounds));
       setError(null);
     }
-  }, [mapControllerRef]);
+  }, [applyCoords, mapControllerRef]);
 
   const handleUseLayersExtent = useCallback(() => {
     if (!selectedLayersExtent) return;
-    setCoords(coordsFromBbox(selectedLayersExtent));
+    applyCoords(coordsFromBbox(selectedLayersExtent));
     setError(null);
-  }, [selectedLayersExtent]);
+  }, [applyCoords, selectedLayersExtent]);
+
+  const translatePackageErrorCode = useCallback(
+    (code: OfflinePackageErrorCode, params?: Record<string, string | number>): string =>
+      t(`offlineDataPackage.errors.${code}`, params as Record<string, unknown>),
+    [t],
+  );
+
+  const formatFailureMessage = useCallback(
+    (failure: OfflinePackageLayerFailure): string =>
+      failure.code ? translatePackageErrorCode(failure.code) : failure.message,
+    [translatePackageErrorCode],
+  );
 
   const handleCreatePackage = useCallback(async () => {
     if (!bbox || !plan || running) return;
@@ -298,11 +356,15 @@ export function OfflineDataPackagePanel({
     abortRef.current = controller;
     try {
       const snapshot = buildProjectSnapshot(mapControllerRef);
+      const fallbackProjectName = t("offlineDataPackage.defaultProjectName");
       const created = await createOfflineDataPackage({
         project: snapshot,
+        defaultProjectName: fallbackProjectName,
         packageName:
           packageName.trim() ||
-          t("offlineDataPackage.defaultPackageName", { name: projectName || "Project" }),
+          t("offlineDataPackage.defaultPackageName", {
+            name: projectName || fallbackProjectName,
+          }),
         selectedLayerIds: [...effectiveSelectedIds],
         bbox,
         minZoom: selectedHasTileLayers ? Number(minZoom) : 0,
@@ -315,6 +377,8 @@ export function OfflineDataPackagePanel({
     } catch (err) {
       if (controller.signal.aborted || (err instanceof Error && err.name === "AbortError")) {
         setError(t("offlineDataPackage.cancelled"));
+      } else if (err instanceof OfflinePackageError) {
+        setError(translatePackageErrorCode(err.code, err.params));
       } else {
         setError(err instanceof Error ? err.message : String(err));
       }
@@ -336,6 +400,7 @@ export function OfflineDataPackagePanel({
     running,
     selectedHasTileLayers,
     t,
+    translatePackageErrorCode,
   ]);
 
   const handleOpenSavedPackage = useCallback(
@@ -343,10 +408,11 @@ export function OfflineDataPackagePanel({
       setOpeningId(entry.id);
       setError(null);
       try {
+        if (!(await confirmUnsavedProjectBeforeOpen())) return;
         ensureOfflineDataPackageProtocol();
         const stored = await getOfflineDataPackage(entry.id);
         if (!stored) {
-          throw new Error("Package data was not found in local storage.");
+          throw new Error(t("offlineDataPackage.errors.packageNotFound"));
         }
         loadProject(stored.project, null, { rememberRecent: false, trustBasemap: true });
         mapControllerRef.current?.fitBounds(stored.summary.bbox);
@@ -684,7 +750,7 @@ export function OfflineDataPackagePanel({
                       className="h-6 px-1.5 text-[11px]"
                       disabled={running}
                       aria-label={t("offlineDataPackage.clearArea")}
-                      onClick={() => setCoords(EMPTY_COORDS)}
+                      onClick={() => applyCoords(EMPTY_COORDS)}
                     >
                       <Eraser className="h-3 w-3" />
                     </Button>
@@ -704,9 +770,10 @@ export function OfflineDataPackagePanel({
                         id={`offline-pkg-${field}`}
                         value={coords[field]}
                         disabled={running}
-                        onChange={(e) =>
-                          setCoords((prev) => ({ ...prev, [field]: e.target.value }))
-                        }
+                        onChange={(e) => {
+                          const next = { ...coords, [field]: e.target.value };
+                          applyCoords(next);
+                        }}
                         className="h-7 text-xs"
                       />
                     </div>
@@ -907,11 +974,11 @@ export function OfflineDataPackagePanel({
                                   layer: failure.layerName,
                                   failed: failure.failedTileCount,
                                   total: failure.totalTileCount,
-                                  message: failure.message,
+                                  message: formatFailureMessage(failure),
                                 })
                               : t("offlineDataPackage.failureLayerError", {
                                   layer: failure.layerName,
-                                  message: failure.message,
+                                  message: formatFailureMessage(failure),
                                 })}
                           </li>
                         ))}

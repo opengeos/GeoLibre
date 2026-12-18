@@ -14763,6 +14763,22 @@
     "cancelDelete": "Keep",
     "openedToast": "Opened offline package \"{{name}}\".",
     "openError": "Could not open offline package: {{message}}",
-    "deleteError": "Could not delete offline package: {{message}}"
+    "deleteError": "Could not delete offline package: {{message}}",
+    "defaultProjectName": "Untitled Project",
+    "errors": {
+      "noLayersSelected": "Select at least one supported layer to package.",
+      "noTileTemplate": "No tile URL template was available for this layer.",
+      "zoomRangeNoOverlap": "Selected zoom range does not overlap this layer's available zoom levels.",
+      "exceedsTileCap": "Offline package exceeds the {{max}} tile limit. Reduce the area or maximum zoom level.",
+      "featuresNotLoaded": "Layer features are not loaded in memory.",
+      "missingRemoteGeoJsonUrl": "Missing remote GeoJSON URL.",
+      "featureServiceUnavailable": "Feature service source could not be fetched.",
+      "invalidGeoJson": "Response was not valid GeoJSON.",
+      "invalidFeatureCollection": "Response was not a GeoJSON FeatureCollection.",
+      "arcgisQueryFailed": "ArcGIS feature query returned an error.",
+      "someTilesFailed": "Some tiles failed to download.",
+      "noLayersPackaged": "Could not create offline package: {{reason}}",
+      "packageNotFound": "Package data was not found in local storage."
+    }
   }
 }

@@ -7,7 +7,11 @@ import {
   type GeoLibreProject,
   type LayerType,
 } from "@geolibre/core";
-import { createOfflineDataPackage } from "../apps/geolibre-desktop/src/lib/offline-data-packager";
+import {
+  createOfflineDataPackage,
+  createRequestSignal,
+  OfflinePackageError,
+} from "../apps/geolibre-desktop/src/lib/offline-data-packager";
 import {
   offlineDataPackageProtocolHandler,
   parseOfflineDataPackageTileUrl,
@@ -627,5 +631,103 @@ describe("offline-data-packager, store, protocol, and coverage", () => {
     assert.deepEqual(getOfflinePackageMissingTileSnapshot(), { packageId: "odpkg-1", count: 1 });
     clearOfflinePackageMissingTiles("odpkg-1");
     assert.deepEqual(getOfflinePackageMissingTileSnapshot(), { packageId: null, count: 0 });
+  });
+
+  it("stores confirmed HTTP 204 empty tiles without triggering missing-coverage signals", async () => {
+    const storage = createMemoryOfflineDataPackageStorage();
+    setOfflineDataPackageStorageBackend(storage);
+
+    const project: GeoLibreProject = {
+      ...createEmptyProject("Ocean Tiles"),
+      layers: [
+        makeLayer({
+          id: "vt-ocean",
+          name: "Ocean Vector",
+          type: "vector-tiles",
+          source: { type: "vector", tiles: ["https://ocean.example.com/{z}/{x}/{y}.pbf"] },
+        }),
+      ],
+    };
+
+    const fetchStub: typeof fetch = async () => new Response(null, { status: 204 });
+
+    const result = await createOfflineDataPackage({
+      project,
+      packageName: "Ocean Pkg",
+      selectedLayerIds: ["vt-ocean"],
+      bbox: [-1, -1, 1, 1],
+      minZoom: 0,
+      maxZoom: 0,
+      fetchImpl: fetchStub,
+      storage,
+    });
+
+    assert.equal(result.failures.length, 0);
+    const inCoverageUrl = offlineDataPackageTileUrl(result.summary.id, "vt-ocean")
+      .replace("{z}", "0")
+      .replace("{x}", "0")
+      .replace("{y}", "0");
+    let missingCalls = 0;
+    const emptyInCoverage = await offlineDataPackageProtocolHandler(
+      { url: inCoverageUrl },
+      undefined,
+      {
+        onMissingTile: () => {
+          missingCalls += 1;
+        },
+      },
+    );
+    assert.equal(emptyInCoverage.data.byteLength, 0);
+    assert.equal(missingCalls, 0, "HTTP 204 packaged tile must not flag missing coverage");
+
+    // A tile outside stored coverage still triggers onMissingTile.
+    const outOfCoverageUrl = offlineDataPackageTileUrl(result.summary.id, "vt-ocean")
+      .replace("{z}", "2")
+      .replace("{x}", "0")
+      .replace("{y}", "0");
+    await offlineDataPackageProtocolHandler({ url: outOfCoverageUrl }, undefined, {
+      onMissingTile: () => {
+        missingCalls += 1;
+      },
+    });
+    assert.equal(missingCalls, 1);
+  });
+
+  it("rejects oversized tile plans via countTiles before materializing coordinates", async () => {
+    const storage = createMemoryOfflineDataPackageStorage();
+    const project: GeoLibreProject = {
+      ...createEmptyProject("Huge World"),
+      layers: [
+        makeLayer({
+          id: "global-xyz",
+          type: "xyz",
+          source: { type: "raster", tiles: ["https://tiles.example.com/{z}/{x}/{y}.png"] },
+        }),
+      ],
+    };
+
+    await assert.rejects(
+      () =>
+        createOfflineDataPackage({
+          project,
+          packageName: "Too Big",
+          selectedLayerIds: ["global-xyz"],
+          bbox: [-180, -85, 180, 85],
+          minZoom: 0,
+          maxZoom: 16,
+          storage,
+        }),
+      (err: unknown) => err instanceof OfflinePackageError && err.code === "exceedsTileCap",
+    );
+  });
+
+  it("chains parent cancellation signal even when AbortSignal.any fallback is used", () => {
+    const parent = new AbortController();
+    const combined = createRequestSignal(parent.signal, 15_000, false);
+    assert.ok(combined.signal);
+    assert.equal(combined.signal.aborted, false);
+    parent.abort("user-cancelled");
+    assert.equal(combined.signal.aborted, true);
+    combined.cleanup();
   });
 });

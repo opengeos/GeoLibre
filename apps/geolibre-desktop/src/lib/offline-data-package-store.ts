@@ -67,6 +67,15 @@ export interface OfflinePackageTileEntry {
   data: ArrayBuffer;
   contentType?: string;
   bytes: number;
+  /** True for confirmed empty tiles (e.g. HTTP 204) stored inside coverage. */
+  empty?: boolean;
+}
+
+export interface OfflinePackageTileReadResult {
+  data: ArrayBuffer;
+  contentType?: string;
+  /** True when the tile was explicitly packaged as an empty (e.g. HTTP 204) tile. */
+  empty?: boolean;
 }
 
 export interface StoredOfflineDataPackage {
@@ -85,7 +94,7 @@ export interface OfflineDataPackageStorageBackend {
     z: number,
     x: number,
     y: number,
-  ): Promise<{ data: ArrayBuffer; contentType?: string } | null>;
+  ): Promise<OfflinePackageTileReadResult | null>;
   savePackage(
     summary: OfflineDataPackageSummary,
     projectJson: string,
@@ -93,6 +102,7 @@ export interface OfflineDataPackageStorageBackend {
   ): Promise<void>;
   deletePackage(id: string): Promise<void>;
   renamePackage(id: string, name: string): Promise<OfflineDataPackageSummary | null>;
+  close?(): void;
 }
 
 /** Custom MapLibre protocol scheme used to serve cached offline package tiles. */
@@ -191,45 +201,85 @@ function sortSummariesNewestFirst(
 }
 
 function createIndexedDbBackend(): OfflineDataPackageStorageBackend {
+  let cachedDbPromise: Promise<IDBDatabase> | null = null;
+  let cachedDb: IDBDatabase | null = null;
+
+  const resetConnection = (dbToClose?: IDBDatabase | null) => {
+    const target = dbToClose ?? cachedDb;
+    cachedDb = null;
+    cachedDbPromise = null;
+    if (target) {
+      try {
+        target.close();
+      } catch {
+        // Ignore close errors on already-closed connections.
+      }
+    }
+  };
+
+  const getDatabase = (): Promise<IDBDatabase> => {
+    if (cachedDbPromise) return cachedDbPromise;
+    const opening = openDatabase()
+      .then((db) => {
+        if (cachedDbPromise !== opening) {
+          db.close();
+          return db;
+        }
+        cachedDb = db;
+        db.onversionchange = () => resetConnection(db);
+        db.onclose = () => {
+          if (cachedDb === db) {
+            cachedDb = null;
+            cachedDbPromise = null;
+          }
+        };
+        return db;
+      })
+      .catch((error) => {
+        if (cachedDbPromise === opening) {
+          cachedDb = null;
+          cachedDbPromise = null;
+        }
+        throw error;
+      });
+    cachedDbPromise = opening;
+    return opening;
+  };
+
   return {
     isAvailable(): boolean {
       return typeof indexedDB !== "undefined";
     },
+    close(): void {
+      resetConnection();
+    },
     async listSummaries(): Promise<OfflineDataPackageSummary[]> {
       if (!this.isAvailable()) return [];
-      const db = await openDatabase();
-      try {
-        const tx = db.transaction(PACKAGES_STORE, "readonly");
-        const rows = (await requestResult(
-          tx.objectStore(PACKAGES_STORE).getAll(),
-        )) as OfflineDataPackageSummary[];
-        return sortSummariesNewestFirst(rows);
-      } finally {
-        db.close();
-      }
+      const db = await getDatabase();
+      const tx = db.transaction(PACKAGES_STORE, "readonly");
+      const rows = (await requestResult(
+        tx.objectStore(PACKAGES_STORE).getAll(),
+      )) as OfflineDataPackageSummary[];
+      return sortSummariesNewestFirst(rows);
     },
     async getPackage(id: string): Promise<StoredOfflineDataPackage | null> {
       if (!this.isAvailable()) return null;
-      const db = await openDatabase();
-      try {
-        const tx = db.transaction([PACKAGES_STORE, PROJECTS_STORE], "readonly");
-        const [summary, projectRow] = await Promise.all([
-          requestResult(tx.objectStore(PACKAGES_STORE).get(id)) as Promise<
-            OfflineDataPackageSummary | undefined
-          >,
-          requestResult(tx.objectStore(PROJECTS_STORE).get(id)) as Promise<
-            StoredProjectRow | undefined
-          >,
-        ]);
-        if (!summary || !projectRow) return null;
-        return {
-          summary,
-          project: parseProject(projectRow.content),
-          projectJson: projectRow.content,
-        };
-      } finally {
-        db.close();
-      }
+      const db = await getDatabase();
+      const tx = db.transaction([PACKAGES_STORE, PROJECTS_STORE], "readonly");
+      const [summary, projectRow] = await Promise.all([
+        requestResult(tx.objectStore(PACKAGES_STORE).get(id)) as Promise<
+          OfflineDataPackageSummary | undefined
+        >,
+        requestResult(tx.objectStore(PROJECTS_STORE).get(id)) as Promise<
+          StoredProjectRow | undefined
+        >,
+      ]);
+      if (!summary || !projectRow) return null;
+      return {
+        summary,
+        project: parseProject(projectRow.content),
+        projectJson: projectRow.content,
+      };
     },
     async getTile(
       packageId: string,
@@ -237,23 +287,20 @@ function createIndexedDbBackend(): OfflineDataPackageStorageBackend {
       z: number,
       x: number,
       y: number,
-    ): Promise<{ data: ArrayBuffer; contentType?: string } | null> {
+    ): Promise<OfflinePackageTileReadResult | null> {
       if (!this.isAvailable()) return null;
-      const db = await openDatabase();
-      try {
-        const tx = db.transaction(TILES_STORE, "readonly");
-        const key = offlinePackageTileKey(packageId, layerId, z, x, y);
-        const row = (await requestResult(tx.objectStore(TILES_STORE).get(key))) as
-          | OfflinePackageTileEntry
-          | undefined;
-        if (!row) return null;
-        return {
-          data: row.data instanceof ArrayBuffer ? row.data.slice(0) : new ArrayBuffer(0),
-          contentType: row.contentType,
-        };
-      } finally {
-        db.close();
-      }
+      const db = await getDatabase();
+      const tx = db.transaction(TILES_STORE, "readonly");
+      const key = offlinePackageTileKey(packageId, layerId, z, x, y);
+      const row = (await requestResult(tx.objectStore(TILES_STORE).get(key))) as
+        | OfflinePackageTileEntry
+        | undefined;
+      if (!row) return null;
+      return {
+        data: row.data instanceof ArrayBuffer ? row.data.slice(0) : new ArrayBuffer(0),
+        contentType: row.contentType,
+        empty: row.empty === true || row.bytes === 0,
+      };
     },
     async savePackage(
       summary: OfflineDataPackageSummary,
@@ -263,74 +310,62 @@ function createIndexedDbBackend(): OfflineDataPackageStorageBackend {
       if (!this.isAvailable()) {
         throw new Error("Local IndexedDB storage is unavailable in this browser context.");
       }
-      const db = await openDatabase();
-      try {
-        const tx = db.transaction([PACKAGES_STORE, PROJECTS_STORE, TILES_STORE], "readwrite");
-        const packagesStore = tx.objectStore(PACKAGES_STORE);
-        const projectsStore = tx.objectStore(PROJECTS_STORE);
-        const tilesStore = tx.objectStore(TILES_STORE);
+      const db = await getDatabase();
+      const tx = db.transaction([PACKAGES_STORE, PROJECTS_STORE, TILES_STORE], "readwrite");
+      const packagesStore = tx.objectStore(PACKAGES_STORE);
+      const projectsStore = tx.objectStore(PROJECTS_STORE);
+      const tilesStore = tx.objectStore(TILES_STORE);
 
-        packagesStore.put(summary);
-        projectsStore.put({
-          id: summary.id,
-          content: projectJson,
-          bytes: new TextEncoder().encode(projectJson).byteLength,
-        } satisfies StoredProjectRow);
-        for (const tile of tiles) {
-          tilesStore.put(tile);
-        }
-        await transactionDone(tx);
-      } finally {
-        db.close();
+      packagesStore.put(summary);
+      projectsStore.put({
+        id: summary.id,
+        content: projectJson,
+        bytes: new TextEncoder().encode(projectJson).byteLength,
+      } satisfies StoredProjectRow);
+      for (const tile of tiles) {
+        tilesStore.put(tile);
       }
+      await transactionDone(tx);
     },
     async deletePackage(id: string): Promise<void> {
       if (!this.isAvailable()) return;
-      const db = await openDatabase();
-      try {
-        const tx = db.transaction([PACKAGES_STORE, PROJECTS_STORE, TILES_STORE], "readwrite");
-        tx.objectStore(PACKAGES_STORE).delete(id);
-        tx.objectStore(PROJECTS_STORE).delete(id);
-        const tilesStore = tx.objectStore(TILES_STORE);
-        const index = tilesStore.index(TILES_BY_PACKAGE_INDEX);
-        const cursorRequest = index.openCursor(IDBKeyRange.only(id));
-        await new Promise<void>((resolve, reject) => {
-          cursorRequest.onsuccess = () => {
-            const cursor = cursorRequest.result;
-            if (!cursor) {
-              resolve();
-              return;
-            }
-            cursor.delete();
-            cursor.continue();
-          };
-          cursorRequest.onerror = () =>
-            reject(cursorRequest.error ?? new Error("Failed to remove packaged tiles."));
-        });
-        await transactionDone(tx);
-      } finally {
-        db.close();
-      }
+      const db = await getDatabase();
+      const tx = db.transaction([PACKAGES_STORE, PROJECTS_STORE, TILES_STORE], "readwrite");
+      tx.objectStore(PACKAGES_STORE).delete(id);
+      tx.objectStore(PROJECTS_STORE).delete(id);
+      const tilesStore = tx.objectStore(TILES_STORE);
+      const index = tilesStore.index(TILES_BY_PACKAGE_INDEX);
+      const cursorRequest = index.openCursor(IDBKeyRange.only(id));
+      await new Promise<void>((resolve, reject) => {
+        cursorRequest.onsuccess = () => {
+          const cursor = cursorRequest.result;
+          if (!cursor) {
+            resolve();
+            return;
+          }
+          cursor.delete();
+          cursor.continue();
+        };
+        cursorRequest.onerror = () =>
+          reject(cursorRequest.error ?? new Error("Failed to remove packaged tiles."));
+      });
+      await transactionDone(tx);
     },
     async renamePackage(id: string, name: string): Promise<OfflineDataPackageSummary | null> {
       if (!this.isAvailable()) return null;
       const trimmed = name.trim();
       if (!trimmed) return null;
-      const db = await openDatabase();
-      try {
-        const tx = db.transaction(PACKAGES_STORE, "readwrite");
-        const store = tx.objectStore(PACKAGES_STORE);
-        const existing = (await requestResult(store.get(id))) as
-          | OfflineDataPackageSummary
-          | undefined;
-        if (!existing) return null;
-        const updated: OfflineDataPackageSummary = { ...existing, name: trimmed };
-        store.put(updated);
-        await transactionDone(tx);
-        return updated;
-      } finally {
-        db.close();
-      }
+      const db = await getDatabase();
+      const tx = db.transaction(PACKAGES_STORE, "readwrite");
+      const store = tx.objectStore(PACKAGES_STORE);
+      const existing = (await requestResult(store.get(id))) as
+        | OfflineDataPackageSummary
+        | undefined;
+      if (!existing) return null;
+      const updated: OfflineDataPackageSummary = { ...existing, name: trimmed };
+      store.put(updated);
+      await transactionDone(tx);
+      return updated;
     },
   };
 }
@@ -366,10 +401,14 @@ export function createMemoryOfflineDataPackageStorage(): OfflineDataPackageStora
       z: number,
       x: number,
       y: number,
-    ): Promise<{ data: ArrayBuffer; contentType?: string } | null> {
+    ): Promise<OfflinePackageTileReadResult | null> {
       const entry = tiles.get(offlinePackageTileKey(packageId, layerId, z, x, y));
       if (!entry) return null;
-      return { data: entry.data.slice(0), contentType: entry.contentType };
+      return {
+        data: entry.data.slice(0),
+        contentType: entry.contentType,
+        empty: entry.empty === true || entry.bytes === 0,
+      };
     },
     async savePackage(
       summary: OfflineDataPackageSummary,
@@ -420,8 +459,14 @@ function emitChange(): void {
 export function setOfflineDataPackageStorageBackend(
   backend: OfflineDataPackageStorageBackend | null,
 ): void {
+  activeBackend.close?.();
   activeBackend = backend ?? createIndexedDbBackend();
   emitChange();
+}
+
+/** Close any cached IndexedDB connection held by the active storage backend. */
+export function closeOfflineDataPackageDatabase(): void {
+  activeBackend.close?.();
 }
 
 export function getOfflineDataPackageStorageBackend(): OfflineDataPackageStorageBackend {
@@ -446,7 +491,7 @@ export function getOfflineDataPackageTile(
   z: number,
   x: number,
   y: number,
-): Promise<{ data: ArrayBuffer; contentType?: string } | null> {
+): Promise<OfflinePackageTileReadResult | null> {
   return activeBackend.getTile(packageId, layerId, z, x, y);
 }
 

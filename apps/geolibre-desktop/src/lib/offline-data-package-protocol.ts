@@ -81,8 +81,13 @@ export async function offlineDataPackageProtocolHandler(
   const onMissingTile = deps.onMissingTile ?? recordOfflinePackageMissingTile;
   const tile = await getTile(parsed.packageId, parsed.layerId, parsed.z, parsed.x, parsed.y);
   if (abortController?.signal.aborted) return empty;
-  if (!tile || tile.data.byteLength === 0) {
+  if (!tile) {
     onMissingTile(parsed.packageId);
+    return empty;
+  }
+  if (tile.empty || tile.data.byteLength === 0) {
+    // Confirmed empty tile (e.g. HTTP 204 over ocean) within packaged coverage:
+    // return an empty buffer without flagging missing coverage.
     return empty;
   }
   return { data: tile.data };
