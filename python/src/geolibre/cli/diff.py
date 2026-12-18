@@ -156,7 +156,7 @@ def decode_png(data: bytes) -> tuple[int, int, bytes]:
         payload = data[pos + 8 : pos + 8 + length]
         if (ctype[0] & 0x20) == 0:
             expected_crc = struct.unpack(">I", data[pos + 8 + length : pos + 12 + length])[0]
-            actual_crc = zlib.crc32(ctype + payload) & 0xFFFFFFFF
+            actual_crc = zlib.crc32(payload, zlib.crc32(ctype))
             if actual_crc != expected_crc:
                 chunk_name = ctype.decode("ascii", errors="replace")
                 raise ValueError(f"Invalid PNG chunk CRC for {chunk_name}.")
