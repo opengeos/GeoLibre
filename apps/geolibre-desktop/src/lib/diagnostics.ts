@@ -212,14 +212,25 @@ function readStoredCaptureNetworkInfo(): boolean {
 }
 
 const listeners = new Set<() => void>();
+const offlineFetchOrigins = new Set<string>();
 let records: DiagnosticRecord[] = [];
 let sequence = 0;
 // Capturing every successful request floods the store and re-renders
 // subscribers on each fetch, so info-level network entries are opt-in.
 let captureNetworkInfo = readStoredCaptureNetworkInfo();
 let snapshot = createSnapshot(records);
+let countsSnapshot: DiagnosticsCounts = {
+  errorCount: snapshot.errorCount,
+  warningCount: snapshot.warningCount,
+};
 let captureRefCount = 0;
 let captureCleanup: (() => void) | null = null;
+
+/** Lightweight badge counters for chrome surfaces that do not render full records. */
+export interface DiagnosticsCounts {
+  readonly errorCount: number;
+  readonly warningCount: number;
+}
 
 function createSnapshot(nextRecords: DiagnosticRecord[]): DiagnosticsSnapshot {
   let errorCount = 0;
@@ -242,6 +253,15 @@ function createSnapshot(nextRecords: DiagnosticRecord[]): DiagnosticsSnapshot {
 
 function emitChange(): void {
   snapshot = createSnapshot(records);
+  if (
+    countsSnapshot.errorCount !== snapshot.errorCount ||
+    countsSnapshot.warningCount !== snapshot.warningCount
+  ) {
+    countsSnapshot = {
+      errorCount: snapshot.errorCount,
+      warningCount: snapshot.warningCount,
+    };
+  }
   for (const listener of [...listeners]) {
     try {
       // A void callback may still return a promise. Observe its rejection without
@@ -402,6 +422,7 @@ export function appendDiagnostic(input: DiagnosticInput): DiagnosticRecord | nul
 }
 
 export function clearDiagnostics(): void {
+  offlineFetchOrigins.clear();
   records = [];
   emitChange();
 }
@@ -430,8 +451,31 @@ export function setCaptureNetworkInfo(enabled: boolean): void {
   emitChange();
 }
 
+function getCountsSnapshot(): DiagnosticsCounts {
+  return countsSnapshot;
+}
+
+function getErrorCountSnapshot(): number {
+  return snapshot.errorCount;
+}
+
 export function useDiagnosticsSnapshot(): DiagnosticsSnapshot {
   return useSyncExternalStore(subscribeDiagnostics, getSnapshot, getSnapshot);
+}
+
+/**
+ * Subscribe only to error and warning counts. Info-only records leave the
+ * returned object identity unchanged, avoiding unrelated UI re-renders.
+ */
+export function useDiagnosticsCounts(): DiagnosticsCounts {
+  return useSyncExternalStore(subscribeDiagnostics, getCountsSnapshot, getCountsSnapshot);
+}
+
+/**
+ * Subscribe only to the diagnostics error count for badge surfaces.
+ */
+export function useDiagnosticsErrorCount(): number {
+  return useSyncExternalStore(subscribeDiagnostics, getErrorCountSnapshot, getErrorCountSnapshot);
 }
 
 /**
@@ -508,6 +552,27 @@ function isTauriCustomProtocolUrl(url: string): boolean {
     return parsed.hostname === "localhost" || parsed.hostname.endsWith(".localhost");
   } catch {
     return false;
+  }
+}
+
+/** Extract a remote HTTP(S) origin (excluding localhost/loopback), or null. */
+function remoteHttpOrigin(url: string): string | null {
+  if (!url || !/^https?:\/\//i.test(url)) return null;
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === "localhost" ||
+      host === "127.0.0.1" ||
+      host === "[::1]" ||
+      host === "::1" ||
+      host.endsWith(".localhost")
+    ) {
+      return null;
+    }
+    return parsed.origin;
+  } catch {
+    return null;
   }
 }
 
@@ -605,6 +670,35 @@ export function installDiagnosticsCapture(): () => void {
       // network failure and must not be mislabeled as a Tauri warm-up (#4141).
       const benignStartup =
         !isAbort && !optional && isBenignStartupFetch(error) && isTauriCustomProtocolUrl(url);
+      // While the browser reports being offline, remote tile/asset fetches
+      // reject en masse during panning. Record a single offline warning per
+      // origin instead of flooding Diagnostics with repeated "CORS" errors
+      // (issue #4140). Local/loopback URLs still report normally.
+      const remoteOrigin =
+        !isAbort &&
+        !optional &&
+        !benignStartup &&
+        typeof navigator !== "undefined" &&
+        navigator.onLine === false &&
+        looksLikeFetchFailure(error)
+          ? remoteHttpOrigin(url)
+          : null;
+      if (remoteOrigin !== null) {
+        const firstForOrigin = !offlineFetchOrigins.has(remoteOrigin);
+        if (firstForOrigin) offlineFetchOrigins.add(remoteOrigin);
+        if (firstForOrigin || captureNetworkInfo) {
+          appendDiagnostic({
+            category: "network",
+            level: firstForOrigin ? "warning" : "info",
+            message: `${method} request failed (offline)`,
+            detail: formatUnknown(error),
+            durationMs: Math.round(performance.now() - startedAt),
+            method,
+            url,
+          });
+        }
+        throw error;
+      }
       // Classify a genuine failure (network/TLS/CORS vs. timeout) so the panel
       // record interprets the otherwise-opaque browser error and carries an
       // actionable hint (issue #1175). Aborts, optional-resource failures, and
@@ -702,16 +796,23 @@ export function installDiagnosticsCapture(): () => void {
     if (benign) event.preventDefault();
   };
 
+  const handleOnline = () => {
+    offlineFetchOrigins.clear();
+  };
+
   window.fetch = patchedFetch;
   window.addEventListener("error", handleWindowError);
   window.addEventListener("unhandledrejection", handleUnhandledRejection);
+  window.addEventListener("online", handleOnline);
 
   captureCleanup = () => {
+    offlineFetchOrigins.clear();
     window.fetch = originalFetch;
     console.error = originalConsoleError;
     console.warn = originalConsoleWarn;
     window.removeEventListener("error", handleWindowError);
     window.removeEventListener("unhandledrejection", handleUnhandledRejection);
+    window.removeEventListener("online", handleOnline);
   };
 
   return () => {

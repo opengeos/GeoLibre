@@ -684,4 +684,39 @@ describe("diagnostics startup transient suppression", () => {
     assert.equal(record.message, "GET request failed");
     assert.ok(!/\(request failed\)/.test(record.message));
   });
+
+  it("coalesces repeated offline remote fetch failures per origin into one warning (#4140)", async () => {
+    const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      get: () => ({ onLine: false }),
+    });
+    try {
+      win.fetch = (() =>
+        Promise.reject(new TypeError("Failed to fetch"))) as unknown as typeof fetch;
+      install();
+      await (win.fetch as typeof fetch)(
+        "https://tiles.openfreemap.org/natural_earth/5/1/2.png",
+      ).catch(() => {});
+      await (win.fetch as typeof fetch)(
+        "https://tiles.openfreemap.org/natural_earth/5/1/3.png",
+      ).catch(() => {});
+      await (win.fetch as typeof fetch)(
+        "https://tiles.openfreemap.org/natural_earth/5/1/4.png",
+      ).catch(() => {});
+      const snap = getDiagnosticsSnapshot();
+      assert.equal(snap.errorCount, 0);
+      assert.equal(snap.warningCount, 1);
+      assert.equal(snap.totalCount, 1);
+      assert.equal(snap.records[0]?.message, "GET request failed (offline)");
+      // Must not be mislabeled as a CORS rejection while offline.
+      assert.ok(!snap.records[0]?.detail?.includes("CORS"));
+    } finally {
+      if (originalNavigator) {
+        Object.defineProperty(globalThis, "navigator", originalNavigator);
+      } else {
+        delete (globalThis as { navigator?: unknown }).navigator;
+      }
+    }
+  });
 });

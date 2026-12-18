@@ -14,6 +14,7 @@ import { useTranslation } from "react-i18next";
 import {
   clearDiagnostics,
   setCaptureNetworkInfo,
+  useDiagnosticsSnapshot,
   type DiagnosticRecord,
   type DiagnosticLevel,
   type DiagnosticsSnapshot,
@@ -21,7 +22,8 @@ import {
 import { reportIssue } from "../../lib/report-issue";
 
 interface DiagnosticsDialogProps {
-  diagnostics: DiagnosticsSnapshot;
+  /** Optional snapshot override (primarily for tests); live callers subscribe when open. */
+  diagnostics?: DiagnosticsSnapshot;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }
@@ -43,14 +45,16 @@ function matchesFilter(
   return record.level === filter;
 }
 
+const TIME_FORMATTER = new Intl.DateTimeFormat(undefined, {
+  hour: "numeric",
+  minute: "2-digit",
+  second: "2-digit",
+});
+
 function formatTime(timestamp: string): string {
   const date = new Date(timestamp);
   if (Number.isNaN(date.getTime())) return timestamp;
-  return new Intl.DateTimeFormat(undefined, {
-    hour: "numeric",
-    minute: "2-digit",
-    second: "2-digit",
-  }).format(date);
+  return TIME_FORMATTER.format(date);
 }
 
 function recordAccent(record: DiagnosticRecord): string {
@@ -70,6 +74,29 @@ function recordLevelClass(record: DiagnosticRecord): string {
 }
 
 export function DiagnosticsDialog({ diagnostics, open, onOpenChange }: DiagnosticsDialogProps) {
+  // Only mount and subscribe to live diagnostic bursts while the dialog is open,
+  // avoiding O(N) list formatting and re-renders during background tile/network errors.
+  if (!open) return null;
+  return (
+    <DiagnosticsDialogOpenBody
+      diagnosticsOverride={diagnostics}
+      open={open}
+      onOpenChange={onOpenChange}
+    />
+  );
+}
+
+function DiagnosticsDialogOpenBody({
+  diagnosticsOverride,
+  open,
+  onOpenChange,
+}: {
+  diagnosticsOverride?: DiagnosticsSnapshot;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const liveDiagnostics = useDiagnosticsSnapshot();
+  const diagnostics = diagnosticsOverride ?? liveDiagnostics;
   const { t } = useTranslation();
   const [copyState, setCopyState] = useState<"copied" | "idle">("idle");
   const copyResetTimerRef = useRef<number | null>(null);

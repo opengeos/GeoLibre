@@ -6,7 +6,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@geolibre/ui";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { ProjectHistorySnapshot } from "../../lib/project-history-store";
 import { autosavePausedMessage } from "../../lib/autosave-status";
@@ -45,11 +45,24 @@ export function ProjectHistoryDialog({
   const compareBase = compare
     ? snapshots.find((snapshot) => snapshot.id === compare.baseId)
     : undefined;
-  const formatDate = (iso: string) =>
-    new Intl.DateTimeFormat(i18n.language, {
-      dateStyle: "medium",
-      timeStyle: "medium",
-    }).format(new Date(iso));
+  const dateFormatter = useMemo(
+    () =>
+      new Intl.DateTimeFormat(i18n.language, {
+        dateStyle: "medium",
+        timeStyle: "medium",
+      }),
+    [i18n.language],
+  );
+  const zoomFormatter = useMemo(
+    () =>
+      new Intl.NumberFormat(i18n.language, {
+        minimumFractionDigits: 1,
+        maximumFractionDigits: 1,
+      }),
+    [i18n.language],
+  );
+  if (!open) return null;
+  const formatDate = (iso: string) => dateFormatter.format(new Date(iso));
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-2xl">
@@ -102,10 +115,7 @@ export function ProjectHistoryDialog({
                   <p className="truncate text-xs text-muted-foreground">
                     {t("projectHistory.summary", {
                       count: snapshot.layerCount,
-                      zoom: new Intl.NumberFormat(i18n.language, {
-                        minimumFractionDigits: 1,
-                        maximumFractionDigits: 1,
-                      }).format(snapshot.camera.zoom),
+                      zoom: zoomFormatter.format(snapshot.camera.zoom),
                     })}
                   </p>
                 </div>

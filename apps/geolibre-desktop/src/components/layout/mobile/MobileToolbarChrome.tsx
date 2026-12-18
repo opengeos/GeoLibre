@@ -5,6 +5,7 @@ import { useMemo } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { useCvdPreviewStore } from "../../../lib/cvd-preview-store";
+import { useDiagnosticsErrorCount } from "../../../lib/diagnostics";
 import type { ThemeMode } from "../../../hooks/useThemeMode";
 import { setTouchUiMode, useDesktopSettingsStore } from "../../../hooks/useDesktopSettings";
 import type { ProjectFileActions } from "../../../hooks/useProjectFileActions";
@@ -28,7 +29,6 @@ export interface MobileToolbarChromeProps {
   viewer: boolean;
   addDataReady: boolean;
   themeMode: ThemeMode;
-  diagnosticsErrorCount: number;
   shareAvailable: boolean;
   measureVisible: boolean;
   measureSupported: boolean;
@@ -55,6 +55,39 @@ export interface MobileToolbarChromeProps {
   onResetPitchBearing: () => void;
 }
 
+function MobileMoreSheetPortal({
+  onClose,
+  title,
+  searchPlaceholder,
+  menuInput,
+}: {
+  onClose: () => void;
+  title: string;
+  searchPlaceholder: string;
+  menuInput: Omit<Parameters<typeof buildMobileMoreMenuItems>[0], "diagnosticsErrorCount">;
+}) {
+  const diagnosticsErrorCount = useDiagnosticsErrorCount();
+  const items = useMemo(
+    () => buildMobileMoreMenuItems({ ...menuInput, diagnosticsErrorCount }),
+    [menuInput, diagnosticsErrorCount],
+  );
+  return (
+    <TouchMenuSheet
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+      title={title}
+      items={items}
+      defaultDetent="full"
+      modal
+      searchable
+      searchPlaceholder={searchPlaceholder}
+      data-testid="mobile-sheet-more"
+    />
+  );
+}
+
 /**
  * Renders the compact {@link MobileTopBar} and portals the Add / Field / More
  * {@link BottomSheet} quick sheets into the workspace container so they sit
@@ -65,7 +98,6 @@ export function MobileToolbarChrome({
   viewer,
   addDataReady,
   themeMode,
-  diagnosticsErrorCount,
   shareAvailable,
   measureVisible,
   measureSupported,
@@ -137,9 +169,8 @@ export function MobileToolbarChrome({
 
   const gridKey = `${mapLayoutRows}x${mapLayoutCols}`;
 
-  const moreMenuItems = useMemo(() => {
-    if (activeMobileTab !== "more") return [];
-    return buildMobileMoreMenuItems({
+  const moreMenuInput = useMemo(
+    () => ({
       t,
       uiProfile,
       primaryRenderer,
@@ -151,7 +182,6 @@ export function MobileToolbarChrome({
       canRunProcessing,
       canManagePlugins,
       canManageSettings,
-      diagnosticsErrorCount,
       processingCommands,
       onOpenCommandPalette: () => dialogs.setCommandPaletteOpen(true),
       onNewProject: () => dialogs.setNewProjectDialogOpen(true),
@@ -170,46 +200,38 @@ export function MobileToolbarChrome({
       onOpenDiagnostics,
       onSwitchToDesktopUi: switchToDesktopUi,
       onOpenAbout: () => dialogs.setAboutOpen(true),
-    });
-  }, [
-    activeMobileTab,
-    t,
-    uiProfile,
-    primaryRenderer,
-    gridKey,
-    cvdMode,
-    viewer,
-    shareAvailable,
-    canRunProcessing,
-    canManagePlugins,
-    canManageSettings,
-    diagnosticsErrorCount,
-    processingCommands,
-    dialogs,
-    projectFiles,
-    onZoomIn,
-    onZoomOut,
-    onResetNorth,
-    onResetPitch,
-    onResetPitchBearing,
-    onOpenDiagnostics,
-  ]);
+    }),
+    [
+      t,
+      uiProfile,
+      primaryRenderer,
+      gridKey,
+      cvdMode,
+      viewer,
+      shareAvailable,
+      canRunProcessing,
+      canManagePlugins,
+      canManageSettings,
+      processingCommands,
+      dialogs,
+      projectFiles,
+      onZoomIn,
+      onZoomOut,
+      onResetNorth,
+      onResetPitch,
+      onResetPitchBearing,
+      onOpenDiagnostics,
+    ],
+  );
 
   const mobileQuickSheet =
     activeMobileTab === "more" && mobileSheetHostEl
       ? createPortal(
-          <TouchMenuSheet
-            open
-            onOpenChange={(open) => {
-              if (!open) onSelectMobileTab?.(null);
-            }}
+          <MobileMoreSheetPortal
+            onClose={() => onSelectMobileTab?.(null)}
             title={t("mobileShell.sheet.moreTitle")}
-            items={moreMenuItems}
-            defaultDetent="full"
-            modal
-            searchable
             searchPlaceholder={t("mobileShell.menu.searchPlaceholder")}
-            data-testid="mobile-sheet-more"
+            menuInput={moreMenuInput}
           />,
           mobileSheetHostEl,
         )

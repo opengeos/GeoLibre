@@ -5,6 +5,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { appendDiagnostic, observeNetworkResponses } from "../../lib/diagnostics";
 import { createLayerFailureNotifier } from "../../lib/layer-failure-notifier";
 import { mapDiagnosticLevel } from "../../lib/map-error-notification";
+import {
+  claimOfflineSourceDiagnostic,
+  isOfflineNetworkMapEvent,
+  markOfflineMapUnavailable,
+} from "../../lib/offline-map-status";
 
 /**
  * Route map-engine diagnostic events and tile responses to Diagnostics and to
@@ -39,6 +44,26 @@ export function useMapDiagnosticEvents(t: TFunction): (event: MapDiagnosticEvent
   );
   return useCallback(
     (event: MapDiagnosticEvent) => {
+      // While offline, panning outside cached coverage fails many tile fetches
+      // in quick succession. Mark the unavailable-area state and coalesce to
+      // one warning per source instead of flooding Diagnostics and error toasts
+      // (issue #4140).
+      if (isOfflineNetworkMapEvent(event)) {
+        markOfflineMapUnavailable();
+        const sourceKey = event.source ?? "__basemap__";
+        if (claimOfflineSourceDiagnostic(sourceKey)) {
+          appendDiagnostic({
+            category: "map",
+            level: "warning",
+            message: String(translateRef.current("diagnostics.offlineTilesUnavailable" as never)),
+            detail: event.detail,
+            source: event.source,
+            status: event.status,
+            url: event.url,
+          });
+        }
+        return;
+      }
       const record = appendDiagnostic({
         category: "map",
         level: mapDiagnosticLevel(event),

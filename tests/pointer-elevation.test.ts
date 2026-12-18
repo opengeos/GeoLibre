@@ -393,4 +393,46 @@ describe("pointer elevation resolver", () => {
     assert.equal(calls(), 0, "a lookup for a pointer that already left is wasted work");
     resolver.dispose();
   });
+
+  it("serves cached elevations but skips remote fetches while offline (#4140)", async () => {
+    const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    let online = true;
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      get: () => ({ onLine: online }),
+    });
+    const emitted: (number | null)[] = [];
+    const { fetch, calls } = stubFetch(712);
+    const resolver = createPointerElevationResolver({
+      getMap: () => ({ getTerrain: () => null }),
+      isEarth: () => true,
+      emit: (v) => emitted.push(v),
+      fetchImpl: fetch,
+      debounceMs: 5,
+    });
+    try {
+      // Populate one cell while online.
+      resolver.update([8, 8]);
+      await tick(25);
+      assert.equal(calls(), 1);
+      assert.equal(emitted.at(-1), 712);
+
+      // Go offline: uncached cell skips network fetch, cached cell still resolves.
+      online = false;
+      resolver.update([9, 9]);
+      await tick(25);
+      assert.equal(calls(), 1, "must not fire remote fetch while offline");
+      assert.equal(emitted.at(-1), null);
+
+      resolver.update([8, 8]);
+      assert.equal(emitted.at(-1), 712, "cached elevation must still work offline");
+    } finally {
+      resolver.dispose();
+      if (originalNavigator) {
+        Object.defineProperty(globalThis, "navigator", originalNavigator);
+      } else {
+        delete (globalThis as { navigator?: unknown }).navigator;
+      }
+    }
+  });
 });
