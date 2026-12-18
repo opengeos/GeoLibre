@@ -515,9 +515,9 @@ describe("SunObstructionSection", () => {
         screen.getByRole("button", { name: i18n.t("toolbar.sun.obstruction.useMapCenter") }),
       );
       await waitFor(() => {
-        assert.equal(screen.queryByText(i18n.t("toolbar.sun.obstruction.loading")), null);
+        assert.equal(Boolean(screen.queryByText(i18n.t("toolbar.sun.obstruction.loading"))), false);
       });
-      assert.equal(screen.queryByTestId("sun-obstruction-result"), null);
+      assert.equal(Boolean(screen.queryByTestId("sun-obstruction-result")), false);
     } finally {
       view.unmount();
     }
