@@ -130,6 +130,18 @@ def _write_point_workflow(
     *,
     coordinates: list[list[float]] | None = None,
 ) -> Path:
+    """Write a point GeoJSON input and a one-step workflow that reads it.
+
+    Args:
+        tmp_path: Directory to write ``input.geojson`` and ``workflow.json`` into.
+        tool_id: The processing tool id for the single workflow step.
+        parameters: The step's parameters.
+        coordinates: Point coordinates for the input features; two nearby
+            points by default.
+
+    Returns:
+        The path to the written workflow file.
+    """
     input_path = tmp_path / "input.geojson"
     input_path.write_text(
         json.dumps(

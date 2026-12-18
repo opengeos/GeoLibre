@@ -353,6 +353,14 @@ def _boolean_param(raw: Any) -> bool | None:
     across packages. Missing or ``None`` values are false; booleans pass through;
     finite numbers use zero/non-zero truthiness; and strings must be one of the
     recognized true/false spellings. Other values are invalid.
+
+    Args:
+        raw: The raw parameter value as read from the workflow step.
+
+    Returns:
+        The parsed boolean, or ``None`` when the value is not a recognized
+        checkbox value (a list, a dict, NaN, an unknown string), so the caller
+        can reject it.
     """
     if raw is None:
         return False
