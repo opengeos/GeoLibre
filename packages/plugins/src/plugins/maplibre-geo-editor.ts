@@ -145,10 +145,14 @@ const GEO_EDITOR_TOOL_SHORTCUTS = { rectangle: "shift+r", union: "shift+u" } as 
  *
  * The help panel's "Reset defaults" reloads the upstream defaults without the
  * `toolShortcuts` option, which puts Rectangle and Union back on plain R and
- * U. Any other rebinding the user picks is left alone.
+ * U. Any other rebinding the user picks is left alone, and an override is not
+ * reapplied while another tool holds its key, since upstream would unbind that
+ * tool to make room.
  *
  * Args:
- *   shortcuts: The editor's current bindings, keyed by tool mode.
+ *   shortcuts: The editor's current bindings, keyed by tool mode, as
+ *     `onShortcutsChange` reports them (upstream normalizes them to lowercase;
+ *     compared case-insensitively anyway).
  *
  * Returns:
  *   The overrides to reapply, or null when none was undone.
@@ -160,7 +164,11 @@ export function geoEditorShortcutsToRestore(
   for (const [mode, override] of Object.entries(GEO_EDITOR_TOOL_SHORTCUTS) as Array<
     [keyof typeof GEO_EDITOR_TOOL_SHORTCUTS, string]
   >) {
-    if (shortcuts[mode] === override.replace(/^shift\+/, "")) restore[mode] = override;
+    if (shortcuts[mode]?.toLowerCase() !== override.replace(/^shift\+/, "")) continue;
+    const taken = Object.entries(shortcuts).some(
+      ([other, key]) => other !== mode && key?.toLowerCase() === override,
+    );
+    if (!taken) restore[mode] = override;
   }
   return Object.keys(restore).length ? restore : null;
 }

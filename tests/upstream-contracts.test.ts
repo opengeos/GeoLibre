@@ -667,8 +667,24 @@ describe("maplibre-gl-geo-editor", () => {
       );
     }
     // "Reset defaults" in the help panel reloads these defaults, so the
-    // onShortcutsChange handler must put each override back.
-    const restored = geoEditorShortcutsToRestore(Object.fromEntries(defaults));
+    // onShortcutsChange handler must put each override back. The handler gets
+    // `ToolShortcutManager.getAll()`: a mode-keyed map of `normalizeShortcut`
+    // output. Check that shape on a bump; the bundle text is passed with its
+    // own casing here.
+    assert.ok(
+      /getAll\(\)\s*\{[\s\S]{0,200}?result\[mode\]\s*=\s*shortcut/.test(text),
+      contractMessage(
+        "maplibre-gl-geo-editor",
+        section,
+        "`ToolShortcutManager.getAll()` no longer returns a mode-keyed map of bindings",
+      ),
+    );
+    const rawDefaults = Object.fromEntries(
+      [...text.matchAll(/\{\s*mode:\s*"(\w+)",[^{}]*?defaultShortcut:\s*"([^"]+)"[^{}]*\}/g)].map(
+        (m) => [m[1], m[2]],
+      ),
+    );
+    const restored = geoEditorShortcutsToRestore(rawDefaults);
     for (const [mode, override] of Object.entries(overrides)) {
       if (override && defaults.get(mode) && appKeys.has(defaults.get(mode)!)) {
         assert.equal(restored?.[mode as keyof typeof restored], override);
