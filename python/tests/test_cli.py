@@ -908,6 +908,7 @@ class TestCliConvert:
         csv_in.write_text("lon,lat\n-122,37\n", encoding="utf-8")
         original = csv_in.read_bytes()
         monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("USERPROFILE", str(home))
         monkeypatch.chdir(tmp_path)
 
         convert_dataset(csv_in, Path("~/points.csv"))
