@@ -133,9 +133,14 @@ describe("SunObstructionSection", () => {
         resultBox.textContent?.includes(i18n.t("toolbar.sun.obstruction.source.cog")),
         "renders terrain source provenance",
       );
+      assert.ok(
+        resultBox.textContent?.includes(i18n.t("toolbar.sun.obstruction.searchRadius")),
+        "renders search radius provenance label",
+      );
+      assert.ok(resultBox.textContent?.includes("25"), "renders 25 km search radius");
       assert.ok(resultBox.textContent?.includes("z13"), "renders sampling resolution zoom");
       assert.equal(resolveCount, 1);
-      assert.equal(disposedCount, 1, "provider disposed after evaluation");
+      assert.equal(disposedCount, 0, "provider stays cached while observer and DEM stay active");
 
       // Save as layer persists full provenance properties without re-fetching terrain.
       fireEvent.click(
@@ -159,6 +164,7 @@ describe("SunObstructionSection", () => {
     } finally {
       view.unmount();
     }
+    assert.equal(disposedCount, 1, "cached provider disposed on unmount");
     assert.equal(stub.sources.size, 0, "transient overlay cleaned up on unmount");
     assert.equal(stub.layers.size, 0, "transient overlay layers cleaned up on unmount");
   });
@@ -324,6 +330,155 @@ describe("SunObstructionSection", () => {
       const box = await screen.findByTestId("sun-obstruction-result");
       assert.equal(box.getAttribute("data-status"), "visible");
       assert.equal(resolveCalls, 1);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it("clears the loading spinner when playback starts mid-evaluation", async () => {
+    const stub = createMapEngineStub(ALPS_CENTER);
+    let resolvePendingProvider!: (provider: TerrainElevationProvider) => void;
+    let disposedCount = 0;
+    const resolveProvider = () =>
+      new Promise<TerrainElevationProvider>((resolve) => {
+        resolvePendingProvider = resolve;
+      });
+
+    const view = render(
+      createElement(SunObstructionSection, {
+        dateMs: DAYTIME_MS,
+        playing: false,
+        mapControllerRef: { current: stub.engine as never },
+        mapReadyGeneration: 1,
+        resolveProvider,
+      }),
+    );
+
+    try {
+      fireEvent.click(
+        screen.getByRole("button", { name: i18n.t("toolbar.sun.obstruction.useMapCenter") }),
+      );
+      // Loading indicator is active while the provider promise is in flight.
+      assert.ok(screen.getByText(i18n.t("toolbar.sun.obstruction.loading")));
+
+      // Flip playing -> true mid-evaluation: loading spinner must clear immediately.
+      view.rerender(
+        createElement(SunObstructionSection, {
+          dateMs: DAYTIME_MS + 60_000,
+          playing: true,
+          mapControllerRef: { current: stub.engine as never },
+          mapReadyGeneration: 1,
+          resolveProvider,
+        }),
+      );
+      assert.equal(screen.queryByText(i18n.t("toolbar.sun.obstruction.loading")), null);
+      assert.ok(screen.getByText(i18n.t("toolbar.sun.obstruction.pausedDuringPlayback")));
+
+      // Resolving the earlier in-flight provider must not leak when unmounted.
+      resolvePendingProvider({
+        tileSize: 256,
+        maxZoom: 13,
+        metadata: { identifier: "cog", urlTemplate: "https://dem.example.com/alps.tif" },
+        fetchTile: async () => ({
+          width: 256,
+          height: 256,
+          values: new Float32Array(256 * 256).fill(500),
+        }),
+        dispose: () => {
+          disposedCount += 1;
+        },
+      });
+      await Promise.resolve();
+    } finally {
+      view.unmount();
+    }
+    assert.equal(disposedCount, 1, "in-flight provider disposed after unmount");
+  });
+
+  it("debounces rapid paused time scrubs and reuses the cached DEM provider", async () => {
+    const stub = createMapEngineStub(ALPS_CENTER);
+    let resolveCalls = 0;
+    let tileBatches = 0;
+    let disposedCount = 0;
+    const provider: TerrainElevationProvider = {
+      tileSize: 256,
+      maxZoom: 13,
+      metadata: { identifier: "cog", urlTemplate: "https://dem.example.com/alps.tif" },
+      fetchTile: async () => {
+        tileBatches += 1;
+        return {
+          width: 256,
+          height: 256,
+          values: new Float32Array(256 * 256).fill(400),
+        };
+      },
+      dispose: () => {
+        disposedCount += 1;
+      },
+    };
+    const resolveProvider = async () => {
+      resolveCalls += 1;
+      return provider;
+    };
+
+    const mapControllerRef = { current: stub.engine as never };
+    const view = render(
+      createElement(SunObstructionSection, {
+        dateMs: DAYTIME_MS,
+        playing: false,
+        mapControllerRef,
+        mapReadyGeneration: 1,
+        resolveProvider,
+        dateDebounceMs: 60,
+      }),
+    );
+
+    try {
+      fireEvent.click(
+        screen.getByRole("button", { name: i18n.t("toolbar.sun.obstruction.useMapCenter") }),
+      );
+      await screen.findByTestId("sun-obstruction-result");
+      assert.equal(resolveCalls, 1);
+      const initialFetches = tileBatches;
+
+      // Rapidly scrub through several timestamps within the debounce window.
+      const finalDateMs = DAYTIME_MS + 4 * 15 * 60_000;
+      for (let step = 1; step <= 4; step += 1) {
+        view.rerender(
+          createElement(SunObstructionSection, {
+            dateMs: DAYTIME_MS + step * 15 * 60_000,
+            playing: false,
+            mapControllerRef,
+            mapReadyGeneration: 1,
+            resolveProvider,
+            dateDebounceMs: 60,
+          }),
+        );
+      }
+
+      // Immediately after scrubbing, no new fetch has fired yet.
+      assert.equal(tileBatches, initialFetches);
+
+      // Once the debounce window elapses, only the final timestamp evaluates and
+      // reuses the cached provider without calling resolveProvider again.
+      await waitFor(() => {
+        const timeEl = screen
+          .getByTestId("sun-obstruction-result")
+          .querySelector("[data-timestamp-iso]");
+        assert.equal(
+          timeEl?.getAttribute("data-timestamp-iso"),
+          new Date(finalDateMs).toISOString(),
+        );
+      });
+      assert.equal(resolveCalls, 1, "cached DEM provider reused across time scrubs");
+      assert.ok(tileBatches > initialFetches, "final scrubbed timestamp evaluated");
+      assert.equal(disposedCount, 0);
+
+      // Clearing the observer disposes the cached provider immediately.
+      fireEvent.click(
+        screen.getByRole("button", { name: i18n.t("toolbar.sun.obstruction.clear") }),
+      );
+      assert.equal(disposedCount, 1, "cached provider disposed when observer is cleared");
     } finally {
       view.unmount();
     }

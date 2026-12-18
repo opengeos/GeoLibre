@@ -8,6 +8,7 @@ import {
   type SunObstructionResult,
   type SunObstructionStatus,
   type SunObstructionUndeterminedReason,
+  type TerrainElevationProvider,
 } from "@geolibre/processing";
 import { Button } from "@geolibre/ui";
 import {
@@ -56,6 +57,9 @@ import {
 import { useTerrainVisibility } from "../../lib/terrain-visibility-settings";
 import { openSettingsSection } from "../layout/settings/settings-sections";
 
+/** Debounce window for rapid time-slider drags while paused. */
+const DEFAULT_DATE_DEBOUNCE_MS = 200;
+
 export interface SunObstructionSectionProps {
   dateMs: number;
   playing: boolean;
@@ -63,6 +67,15 @@ export interface SunObstructionSectionProps {
   mapReadyGeneration?: number;
   /** Test seam to inject a synthetic elevation provider without global fetch stubs. */
   resolveProvider?: typeof resolveQuickAnalysisDemProvider;
+  /** Optional override for paused time-change debounce in milliseconds. */
+  dateDebounceMs?: number;
+}
+
+interface CachedProviderEntry {
+  generation: number;
+  promise: Promise<TerrainElevationProvider>;
+  provider: TerrainElevationProvider | null;
+  disposed: boolean;
 }
 
 const STATUS_COLORS: Record<SunObstructionStatus, string> = {
@@ -128,6 +141,7 @@ export function SunObstructionSection({
   mapControllerRef,
   mapReadyGeneration = 0,
   resolveProvider = resolveQuickAnalysisDemProvider,
+  dateDebounceMs = DEFAULT_DATE_DEBOUNCE_MS,
 }: SunObstructionSectionProps) {
   const { t, i18n } = useTranslation();
   const scaleUnit = useAppStore((s) => s.preferences.map.scaleUnit);
@@ -223,19 +237,88 @@ export function SunObstructionSection({
     overlayRef.current?.setData(sunObstructionOverlayCollection({ observer, result, loading }));
   }, [observer, result, loading, mapReadyGeneration]);
 
+  // Reuse the resolved elevation provider across paused time-slider scrubs
+  // until the DEM configuration changes, the observer is cleared, or unmount.
+  const cachedProviderRef = useRef<CachedProviderEntry | null>(null);
+  const demGenerationRef = useRef(0);
+  const lastEvalKeyRef = useRef<{
+    observer: LineOfSightPoint | null;
+    dateMs: number;
+    demGeneration: number;
+    curvatureKey: string;
+    wasPlaying: boolean;
+  } | null>(null);
+
+  const disposeCachedProvider = useCallback(() => {
+    const entry = cachedProviderRef.current;
+    cachedProviderRef.current = null;
+    if (!entry || entry.disposed) return;
+    entry.disposed = true;
+    if (entry.provider) {
+      entry.provider.dispose?.();
+      entry.provider = null;
+    }
+  }, []);
+
+  // Invalidate and dispose any cached DEM provider whenever the configured DEM
+  // source, active 3D terrain, or map engine generation changes, or on unmount.
+  useEffect(() => {
+    demGenerationRef.current += 1;
+    disposeCachedProvider();
+    return () => {
+      demGenerationRef.current += 1;
+      disposeCachedProvider();
+    };
+  }, [
+    quickAnalysisDem,
+    selectedDemLayer,
+    projectTerrainSource,
+    terrainFillOutside,
+    terrainRevision,
+    mapReadyGeneration,
+    resolveProvider,
+    disposeCachedProvider,
+  ]);
+
   // Re-evaluate whenever observer, timestamp, DEM settings, or Earth model changes.
   // Skip live fetches while clock playback is animating so we do not flood tile
   // requests every frame; pausing immediately evaluates the active timestamp.
   useEffect(() => {
     if (!observer) {
+      disposeCachedProvider();
+      lastEvalKeyRef.current = null;
       setResult(null);
       setDemErrorMessage(null);
       setLoading(false);
       return;
     }
-    if (playing) return;
+    if (playing) {
+      setLoading(false);
+      if (lastEvalKeyRef.current) {
+        lastEvalKeyRef.current = { ...lastEvalKeyRef.current, wasPlaying: true };
+      }
+      return;
+    }
 
     const controller = new AbortController();
+    const demGeneration = demGenerationRef.current;
+    const curvatureKey = `${curvature}:${refractionCoefficient}:${earthRadiusMeters}`;
+    const prev = lastEvalKeyRef.current;
+    const isDateOnlyScrub =
+      prev !== null &&
+      !prev.wasPlaying &&
+      prev.observer === observer &&
+      prev.demGeneration === demGeneration &&
+      prev.curvatureKey === curvatureKey &&
+      prev.dateMs !== dateMs;
+    lastEvalKeyRef.current = {
+      observer,
+      dateMs,
+      demGeneration,
+      curvatureKey,
+      wasPlaying: false,
+    };
+
     const currentLayers = selectedDemLayer ? [selectedDemLayer] : useAppStore.getState().layers;
     const fallbackSource = describeConfiguredTerrainSource({
       settings: quickAnalysisDem,
@@ -263,18 +346,51 @@ export function SunObstructionSection({
       return () => controller.abort();
     }
 
-    setLoading(true);
-    setDemErrorMessage(null);
-    void (async () => {
-      const terrainSource = await resolveProvider({
+    const getOrResolveProvider = (): Promise<TerrainElevationProvider> => {
+      const existing = cachedProviderRef.current;
+      if (existing && !existing.disposed && existing.generation === demGeneration) {
+        return existing.promise;
+      }
+      disposeCachedProvider();
+      const entry: CachedProviderEntry = {
+        generation: demGeneration,
+        promise: Promise.resolve() as unknown as Promise<TerrainElevationProvider>,
+        provider: null,
+        disposed: false,
+      };
+      entry.promise = resolveProvider({
         settings: quickAnalysisDem,
         mapController: mapControllerRef?.current ?? null,
         layers: currentLayers,
         projectTerrainSource,
-      });
-      try {
-        if (controller.signal.aborted) return null;
-        return await analyzeSunObstruction({
+      })
+        .then((provider) => {
+          if (entry.disposed || demGenerationRef.current !== demGeneration) {
+            provider.dispose?.();
+          } else {
+            entry.provider = provider;
+          }
+          return provider;
+        })
+        .catch((error: unknown) => {
+          if (cachedProviderRef.current === entry) {
+            cachedProviderRef.current = null;
+          }
+          throw error;
+        });
+      cachedProviderRef.current = entry;
+      return entry.promise;
+    };
+
+    const runEvaluation = () => {
+      setLoading(true);
+      setDemErrorMessage(null);
+      void (async () => {
+        const terrainSource = await getOrResolveProvider();
+        if (controller.signal.aborted || demGenerationRef.current !== demGeneration) {
+          return null;
+        }
+        return analyzeSunObstruction({
           observer,
           date: dateMs,
           terrainSource,
@@ -283,34 +399,42 @@ export function SunObstructionSection({
           earthRadiusMeters,
           signal: controller.signal,
         });
-      } finally {
-        terrainSource.dispose?.();
-      }
-    })()
-      .then((next) => {
-        if (controller.signal.aborted || !next) return;
-        setResult(next);
-        setLoading(false);
-      })
-      .catch((error: unknown) => {
-        if (controller.signal.aborted) return;
-        setDemErrorMessage(translateQuickAnalysisDemError(error, t));
-        setResult(
-          evaluateSunObstruction({
-            observer,
-            profile: [],
-            timestampMs: dateMs,
-            sun,
-            terrainSource: fallbackSource,
-            curvature,
-            refractionCoefficient,
-            earthRadiusMeters,
-          }),
-        );
-        setLoading(false);
-      });
+      })()
+        .then((next) => {
+          if (controller.signal.aborted || !next) return;
+          setResult(next);
+          setLoading(false);
+        })
+        .catch((error: unknown) => {
+          if (controller.signal.aborted) return;
+          setDemErrorMessage(translateQuickAnalysisDemError(error, t));
+          setResult(
+            evaluateSunObstruction({
+              observer,
+              profile: [],
+              timestampMs: dateMs,
+              sun,
+              terrainSource: fallbackSource,
+              curvature,
+              refractionCoefficient,
+              earthRadiusMeters,
+            }),
+          );
+          setLoading(false);
+        });
+    };
 
-    return () => controller.abort();
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    if (isDateOnlyScrub && dateDebounceMs > 0) {
+      debounceTimer = setTimeout(runEvaluation, dateDebounceMs);
+    } else {
+      runEvaluation();
+    }
+
+    return () => {
+      if (debounceTimer !== null) clearTimeout(debounceTimer);
+      controller.abort();
+    };
   }, [
     observer,
     dateMs,
@@ -325,6 +449,8 @@ export function SunObstructionSection({
     earthRadiusMeters,
     mapControllerRef,
     resolveProvider,
+    dateDebounceMs,
+    disposeCachedProvider,
     t,
   ]);
 
@@ -555,6 +681,11 @@ export function SunObstructionSection({
               title={sourceProvenance.detail ?? sourceProvenance.label}
             >
               {sourceProvenance.label}
+            </dd>
+
+            <dt className="text-muted-foreground">{t("toolbar.sun.obstruction.searchRadius")}</dt>
+            <dd className="text-end tabular-nums">
+              {units.distance(result.sampling.distanceMeters)}
             </dd>
 
             <dt className="text-muted-foreground">

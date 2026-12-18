@@ -4899,6 +4899,7 @@
         "blockingRidge": "Blocking ridge",
         "blockingRidgeValue": "{{distance}} away, {{elevation}}",
         "terrainSource": "Terrain source",
+        "searchRadius": "Search radius",
         "samplingResolution": "Sampling resolution",
         "samplingResolutionValue": "{{resolution}} (z{{zoom}})",
         "samplingNotRun": "Not sampled",
