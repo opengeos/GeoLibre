@@ -35,4 +35,4 @@ export const THIRD_PARTY_NOTICES: readonly ThirdPartyNotice[] = [
     sourceUrl: "https://github.com/Esri/projection-engine-db-doc",
     noticeKey: "about.thirdPartyEsriNotice",
   },
-] as const;
+];

@@ -9,6 +9,8 @@ const { THIRD_PARTY_NOTICES } =
   await import("../apps/geolibre-desktop/src/lib/third-party-notices");
 const { loadThirdPartyLicenseTexts } =
   await import("../apps/geolibre-desktop/src/lib/third-party-license-texts");
+const { crsRegistryNoticeText, gdal3NoticeText } =
+  await import("../apps/geolibre-desktop/src/lib/third-party-notice-text");
 
 const textSources = {
   gdalLicense: "GNU LESSER GENERAL PUBLIC LICENSE test body",
@@ -84,11 +86,7 @@ it("maps the lazy raw files to each notice and reports importer failure", async 
     {
       gdal3: ["licenses/gdal3.js/NOTICE.txt", "licenses/gdal3.js/LICENSE"],
       epsg: ["licenses/crs-registry/NOTICE.txt", "licenses/crs-registry/terrio-crs-NOTICE"],
-      esri: [
-        "licenses/crs-registry/NOTICE.txt",
-        "licenses/crs-registry/terrio-crs-NOTICE",
-        "licenses/crs-registry/terrio-crs-LICENSE-THIRD-PARTY.md",
-      ],
+      esri: ["licenses/crs-registry/terrio-crs-LICENSE-THIRD-PARTY.md"],
     },
   );
   assert.ok(loaded.texts.gdal3.some((document) => document.text.includes("GNU LESSER")));
@@ -118,14 +116,14 @@ it("shows the complete offline texts after the licenses section expands", async 
     assert.ok((document.body.textContent ?? "").includes("GNU LESSER GENERAL PUBLIC LICENSE"));
     assert.ok((document.body.textContent ?? "").includes("Apache License Version 2.0"));
   });
-  assert.equal(screen.getAllByText("licenses/crs-registry/NOTICE.txt").length, 2);
+  assert.equal(screen.getAllByText("licenses/crs-registry/NOTICE.txt").length, 1);
   for (const title of screen.getAllByText(/^licenses\//)) {
     assert.equal(title.getAttribute("dir"), "ltr");
-    assert.ok(title.classList.contains("text-left"));
+    assert.ok(title.classList.contains("text-start"));
   }
   for (const text of document.querySelectorAll("pre")) {
     assert.equal(text.getAttribute("dir"), "ltr");
-    assert.ok(text.classList.contains("text-left"));
+    assert.ok(text.classList.contains("text-start"));
   }
 });
 
@@ -232,62 +230,19 @@ it("retries a failed lazy import when the disclosure is expanded again", async (
   assert.equal(attempts, 2);
 });
 
-it("keeps the in-app fixed notice lines synchronized with the build plugin", async () => {
+it("builds the in-app NOTICE texts with the same helpers as the build plugin", async () => {
   const viteConfig = readFileSync(
     new URL("../apps/geolibre-desktop/vite.config.ts", import.meta.url),
     "utf8",
   );
-  const sentinelVersion = "0.0.0-test";
-  const loaded = await loadThirdPartyLicenseTexts(async () => ({
-    ...textSources,
-    gdalVersion: sentinelVersion,
-    terrioVersion: sentinelVersion,
-  }));
+  assert.match(viteConfig, /source: gdal3NoticeText\(manifest\.version\)/);
+  assert.match(viteConfig, /source: crsRegistryNoticeText\(terrio\.manifest\.version\)/);
+
+  const loaded = await loadThirdPartyLicenseTexts(async () => textSources);
   assert.equal(loaded.status, "loaded");
   if (loaded.status !== "loaded") return;
-
-  const pluginSource = viteConfig.slice(
-    viteConfig.indexOf("function thirdPartyLicensePlugin()"),
-    viteConfig.indexOf("function selectiveJsMinifyPlugin()"),
-  );
-  const pluginNoticeLines = (fileName: string, versionTemplate: string): string[] => {
-    const escapedFileName = fileName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const match = pluginSource.match(
-      new RegExp(
-        `fileName: "${escapedFileName}",\\s+source: \\[([\\s\\S]*?)\\]\\.join\\("\\\\n"\\)`,
-      ),
-    );
-    assert.ok(match, `${fileName} template is present in thirdPartyLicensePlugin`);
-
-    return match[1]
-      .trim()
-      .split("\n")
-      .map((line) => line.trim().replace(/,$/, ""))
-      .map((line) => {
-        if (line.startsWith('"')) return JSON.parse(line) as string;
-        assert.ok(line.startsWith("`") && line.endsWith("`"), `${fileName} line is a literal`);
-        return line.slice(1, -1).replace(versionTemplate, sentinelVersion);
-      });
-  };
-
-  for (const [document, pluginLines] of [
-    [
-      loaded.texts.gdal3[0],
-      pluginNoticeLines("licenses/gdal3.js/NOTICE.txt", "${manifest.version}"),
-    ],
-    [
-      loaded.texts.epsg[0],
-      pluginNoticeLines("licenses/crs-registry/NOTICE.txt", "${terrio.manifest.version}"),
-    ],
-  ] as const) {
-    const appLines = document.text.split("\n");
-    for (const line of pluginLines) {
-      assert.ok(appLines.includes(line), `${document.title} includes plugin line: ${line}`);
-    }
-    for (const line of appLines) {
-      assert.ok(pluginLines.includes(line), `plugin includes ${document.title} line: ${line}`);
-    }
-  }
+  assert.equal(loaded.texts.gdal3[0].text, gdal3NoticeText(textSources.gdalVersion));
+  assert.equal(loaded.texts.epsg[0].text, crsRegistryNoticeText(textSources.terrioVersion));
 });
 
 it("keeps the offline notice data represented in the license documentation", () => {

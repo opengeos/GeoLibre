@@ -475,13 +475,13 @@ export function AboutDialog({
                       ? licenseTexts.texts[notice.id].map((document) => (
                           <div className="space-y-1" key={document.title}>
                             <div
-                              className="text-left text-xs font-medium text-foreground" // eslint-disable-line local/no-physical-tailwind -- redistributed document titles are always English and explicitly LTR.
+                              className="text-start text-xs font-medium text-foreground"
                               dir="ltr"
                             >
                               {document.title}
                             </div>
                             <pre
-                              className="max-h-48 overflow-auto whitespace-pre-wrap rounded bg-muted p-2 text-left font-mono text-[10px] leading-relaxed text-foreground" // eslint-disable-line local/no-physical-tailwind -- redistributed license documents are always English and explicitly LTR.
+                              className="max-h-48 overflow-auto whitespace-pre-wrap rounded bg-muted p-2 text-start font-mono text-[10px] leading-relaxed text-foreground"
                               dir="ltr"
                             >
                               {document.text}
