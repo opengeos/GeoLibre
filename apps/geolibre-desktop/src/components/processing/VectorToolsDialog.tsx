@@ -383,7 +383,12 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
   }, [paramBindings]);
 
   const addResultLayer = useCallback(
-    (name: string, fc: FeatureCollection, crsTransform?: CrsTransformMetadataRecord | null) => {
+    (
+      name: string,
+      fc: FeatureCollection,
+      crsTransform?: CrsTransformMetadataRecord | null,
+      crsTransformSourceExpression?: string,
+    ) => {
       const isLinkedClientRun = keepLinked && engine === "client";
       if (!fc.features.length && !isLinkedClientRun) {
         appendLog(`No features produced for "${name}"`);
@@ -411,11 +416,18 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
             autoUpdate: true,
           }
         : undefined;
+      const metadata =
+        crsTransform || crsTransformSourceExpression
+          ? {
+              ...(crsTransform ? { crsTransform } : {}),
+              ...(crsTransformSourceExpression ? { crsTransformSourceExpression } : {}),
+            }
+          : undefined;
       const extra =
-        derivation || crsTransform
+        derivation || metadata
           ? {
               ...(derivation ? { derivation } : {}),
-              ...(crsTransform ? { metadata: { crsTransform } } : {}),
+              ...(metadata ? { metadata } : {}),
             }
           : undefined;
       const layerId = addGeoJsonLayer(layerName, fc, undefined, null, extra);
@@ -595,6 +607,7 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
     const { signal } = controller;
 
     let reprojectCrsRecord: CrsTransformMetadataRecord | null = null;
+    let reprojectSourceExpression: string | undefined;
     if (tool.id === "reproject") {
       const sourceCrsParam = String(resolvedRun.parameters.source_crs ?? "").trim();
       if (sourceCrsParam) {
@@ -617,6 +630,7 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
           return;
         }
         reprojectCrsRecord = crsCheck.record;
+        reprojectSourceExpression = sourceCrsParam;
       }
     }
 
@@ -639,7 +653,7 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
             }
           }
         }
-        addResultLayer(name, fc, reprojectCrsRecord);
+        addResultLayer(name, fc, reprojectCrsRecord, reprojectSourceExpression);
       },
     };
     const tracker = beginProcessingRun({

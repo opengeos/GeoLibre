@@ -1552,31 +1552,65 @@ export type VectorDataSink = Pick<VectorControl, "addData">;
  * @param control - The vector control (or anything with `addData`).
  * @param picked - The picked files (empty when the dialog was cancelled).
  */
+function attachPickedCrsMetadata(
+  id: string,
+  crsTransform?: GeoLibrePickedVectorFile["crsTransform"],
+  crsTransformByTable?: GeoLibrePickedVectorFile["crsTransformByTable"],
+): void {
+  if (!crsTransform && !crsTransformByTable) return;
+  const store = useAppStore.getState();
+  for (const layer of store.layers) {
+    if (layer.id !== id && !layer.id.startsWith(`${id}-`)) continue;
+    let matched = crsTransform;
+    if (crsTransformByTable) {
+      const sourceEntry =
+        typeof layer.metadata.sourceEntry === "string"
+          ? layer.metadata.sourceEntry.toLowerCase()
+          : undefined;
+      matched =
+        (sourceEntry ? crsTransformByTable[sourceEntry] : undefined) ??
+        crsTransformByTable[layer.name.toLowerCase()];
+    }
+    if (matched) {
+      store.updateLayer(layer.id, {
+        metadata: { ...layer.metadata, crsTransform: matched },
+      });
+    }
+  }
+}
+
 export async function addPickedVectorFiles(
   control: VectorDataSink,
   picked: GeoLibrePickedVectorFile[],
 ): Promise<void> {
-  for (const { file, companionFiles, sourcePath, nativeData, crsTransform } of picked) {
+  for (const {
+    file,
+    companionFiles,
+    sourcePath,
+    nativeData,
+    crsTransform,
+    sourceLayers,
+    crsTransformByTable,
+  } of picked) {
     const source = nativeData ? nativeGeoJsonFile(file, nativeData) : file;
-    const id = crsTransform ? crypto.randomUUID() : undefined;
+    const id = crsTransform || crsTransformByTable ? crypto.randomUUID() : undefined;
     try {
       await control.addData(source, {
         ...(id ? { id } : {}),
         ...(nativeData ? { name: file.name } : {}),
         ...(!nativeData && companionFiles.length > 0 ? { companionFiles } : {}),
+        ...(!nativeData && sourceLayers ? { sourceLayers } : {}),
         ...(sourcePath ? { sourcePath } : {}),
       });
-      if (crsTransform && id) {
-        const store = useAppStore.getState();
-        for (const layer of store.layers) {
-          if (layer.id === id || layer.id.startsWith(`${id}-`)) {
-            store.updateLayer(layer.id, {
-              metadata: { ...layer.metadata, crsTransform },
-            });
-          }
-        }
+      if (id) {
+        attachPickedCrsMetadata(id, crsTransform, crsTransformByTable);
       }
     } catch (error) {
+      // Keep the approved CRS record on any tables a failed multi-table
+      // container import already placed before throwing.
+      if (id) {
+        attachPickedCrsMetadata(id, crsTransform, crsTransformByTable);
+      }
       // A real load failure still propagates (the caller logs it, and the
       // control already surfaced it through its 'error' event).
       if (!isVectorLayerSelectionCancelled(error)) throw error;

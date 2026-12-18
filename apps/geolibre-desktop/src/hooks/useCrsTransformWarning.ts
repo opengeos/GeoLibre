@@ -54,18 +54,6 @@ export interface GeoPackageTableSelectRequest {
   tables: GeoPackageTableChoice[];
 }
 
-interface PendingPrompt {
-  request: CrsTransformWarningRequest;
-  resolve: (proceed: boolean) => void;
-  cleanup?: () => void;
-}
-
-interface PendingTableSelect {
-  request: GeoPackageTableSelectRequest;
-  resolve: (selectedTables: string[] | null) => void;
-  cleanup?: () => void;
-}
-
 interface CrsTransformWarningState {
   /** The active warning request, or null when closed. */
   request: CrsTransformWarningRequest | null;
@@ -103,50 +91,53 @@ interface CrsTransformWarningState {
   reset: () => void;
 }
 
-const queue: PendingPrompt[] = [];
-let activePrompt: PendingPrompt | null = null;
-const tableSelectQueue: PendingTableSelect[] = [];
-let activeTableSelect: PendingTableSelect | null = null;
+type QueuedModalEntry =
+  | {
+      kind: "warning";
+      request: CrsTransformWarningRequest;
+      resolve: (proceed: boolean) => void;
+      cleanup?: () => void;
+    }
+  | {
+      kind: "table-select";
+      request: GeoPackageTableSelectRequest;
+      resolve: (selectedTables: string[] | null) => void;
+      cleanup?: () => void;
+    };
+
+const modalQueue: QueuedModalEntry[] = [];
+let activeEntry: QueuedModalEntry | null = null;
 
 function advanceQueue(set: (partial: Partial<CrsTransformWarningState>) => void): void {
-  const next = queue.shift() ?? null;
-  activePrompt = next;
-  set({ request: next ? next.request : null });
-}
-
-function advanceTableSelectQueue(set: (partial: Partial<CrsTransformWarningState>) => void): void {
-  const next = tableSelectQueue.shift() ?? null;
-  activeTableSelect = next;
-  set({ tableSelectRequest: next ? next.request : null });
+  const next = modalQueue.shift() ?? null;
+  activeEntry = next;
+  set({
+    request: next?.kind === "warning" ? next.request : null,
+    tableSelectRequest: next?.kind === "table-select" ? next.request : null,
+  });
 }
 
 function settleAllPending(
   set: (partial: Partial<CrsTransformWarningState>) => void,
   extra: Partial<CrsTransformWarningState> = {},
 ): void {
-  const pending = [activePrompt, ...queue].filter((item): item is PendingPrompt => item !== null);
-  const pendingTables = [activeTableSelect, ...tableSelectQueue].filter(
-    (item): item is PendingTableSelect => item !== null,
+  const pending = [activeEntry, ...modalQueue].filter(
+    (item): item is QueuedModalEntry => item !== null,
   );
-  activePrompt = null;
-  queue.length = 0;
-  activeTableSelect = null;
-  tableSelectQueue.length = 0;
+  activeEntry = null;
+  modalQueue.length = 0;
   set({ request: null, tableSelectRequest: null, ...extra });
   for (const item of pending) {
     item.cleanup?.();
-    item.resolve(false);
-  }
-  for (const item of pendingTables) {
-    item.cleanup?.();
-    item.resolve(null);
+    if (item.kind === "warning") item.resolve(false);
+    else item.resolve(null);
   }
 }
 
 /**
  * App-wide store backing {@link CrsTransformWarningDialog}. Queues overlapping
- * prompts (e.g. a multi-file drop) so every file requiring confirmation gets
- * its own clear decision without dropping or clobbering another prompt.
+ * CRS warnings and GeoPackage table pickers in a single shared queue so two
+ * sibling Radix modals never open simultaneously.
  */
 export const useCrsTransformWarning = create<CrsTransformWarningState>((set) => ({
   request: null,
@@ -166,29 +157,29 @@ export const useCrsTransformWarning = create<CrsTransformWarningState>((set) => 
       return Promise.resolve(false);
     }
     return new Promise<boolean>((resolve) => {
-      const entry: PendingPrompt = { request, resolve };
+      const entry: QueuedModalEntry = { kind: "warning", request, resolve };
       if (signal) {
         const onAbort = () => {
           entry.cleanup?.();
-          if (activePrompt === entry) {
+          if (activeEntry === entry) {
             advanceQueue(set);
             resolve(false);
             return;
           }
-          const idx = queue.indexOf(entry);
+          const idx = modalQueue.indexOf(entry);
           if (idx >= 0) {
-            queue.splice(idx, 1);
+            modalQueue.splice(idx, 1);
             resolve(false);
           }
         };
         signal.addEventListener("abort", onAbort, { once: true });
         entry.cleanup = () => signal.removeEventListener("abort", onAbort);
       }
-      if (!activePrompt) {
-        activePrompt = entry;
-        set({ request });
+      if (!activeEntry) {
+        activeEntry = entry;
+        set({ request, tableSelectRequest: null });
       } else {
-        queue.push(entry);
+        modalQueue.push(entry);
       }
     });
   },
@@ -197,35 +188,35 @@ export const useCrsTransformWarning = create<CrsTransformWarningState>((set) => 
       return Promise.resolve(null);
     }
     return new Promise<string[] | null>((resolve) => {
-      const entry: PendingTableSelect = { request, resolve };
+      const entry: QueuedModalEntry = { kind: "table-select", request, resolve };
       if (signal) {
         const onAbort = () => {
           entry.cleanup?.();
-          if (activeTableSelect === entry) {
-            advanceTableSelectQueue(set);
+          if (activeEntry === entry) {
+            advanceQueue(set);
             resolve(null);
             return;
           }
-          const idx = tableSelectQueue.indexOf(entry);
+          const idx = modalQueue.indexOf(entry);
           if (idx >= 0) {
-            tableSelectQueue.splice(idx, 1);
+            modalQueue.splice(idx, 1);
             resolve(null);
           }
         };
         signal.addEventListener("abort", onAbort, { once: true });
         entry.cleanup = () => signal.removeEventListener("abort", onAbort);
       }
-      if (!activeTableSelect) {
-        activeTableSelect = entry;
-        set({ tableSelectRequest: request });
+      if (!activeEntry) {
+        activeEntry = entry;
+        set({ request: null, tableSelectRequest: request });
       } else {
-        tableSelectQueue.push(entry);
+        modalQueue.push(entry);
       }
     });
   },
   confirm: (expectedRequest) => {
-    const current = activePrompt;
-    if (!current) return;
+    const current = activeEntry;
+    if (!current || current.kind !== "warning") return;
     if (expectedRequest && current.request !== expectedRequest) return;
     current.cleanup?.();
     const canContinue =
@@ -235,25 +226,25 @@ export const useCrsTransformWarning = create<CrsTransformWarningState>((set) => 
     current.resolve(canContinue);
   },
   cancel: () => {
-    const current = activePrompt;
-    if (!current) return;
+    const current = activeEntry;
+    if (!current || current.kind !== "warning") return;
     current.cleanup?.();
     advanceQueue(set);
     current.resolve(false);
   },
   confirmGeoPackageTables: (selectedTables, expectedRequest) => {
-    const current = activeTableSelect;
-    if (!current) return;
+    const current = activeEntry;
+    if (!current || current.kind !== "table-select") return;
     if (expectedRequest && current.request !== expectedRequest) return;
     current.cleanup?.();
-    advanceTableSelectQueue(set);
+    advanceQueue(set);
     current.resolve(selectedTables.length > 0 ? selectedTables : null);
   },
   cancelGeoPackageTables: () => {
-    const current = activeTableSelect;
-    if (!current) return;
+    const current = activeEntry;
+    if (!current || current.kind !== "table-select") return;
     current.cleanup?.();
-    advanceTableSelectQueue(set);
+    advanceQueue(set);
     current.resolve(null);
   },
   reset: () => {

@@ -1,4 +1,4 @@
-import type { CrsTransformMetadataRecord } from "@geolibre/core";
+import { useAppStore, type CrsTransformMetadataRecord } from "@geolibre/core";
 import { Button, Input, Label, Select } from "@geolibre/ui";
 import { FileUp, Layers } from "lucide-react";
 import { useRef, useState } from "react";
@@ -7,6 +7,7 @@ import { CrsField } from "../../../crs/CrsField";
 import { confirmCrsTransformPlacement } from "../../../../hooks/useCrsTransformWarning";
 import { VectorLoadCancelledError } from "../../../../lib/duckdb-vector-guard";
 import type { CadLayerInfo, DuckDbVectorFile } from "../../../../lib/duckdb-vector-loader";
+import { startProjectImportSession } from "../../../../lib/project-import-session";
 import { openLocalDataFileWithFallback } from "../../../../lib/tauri-io";
 import { COMMON_CRS_PRESETS, CAD_SAMPLES } from "../constants";
 import {
@@ -165,46 +166,81 @@ export function CadSource() {
 
     const name = source.layerName.trim() || defaultName;
     const overrideSourceCrs = normalizeCrs(crs);
+    const startProjectGen = useAppStore.getState().projectGeneration;
+    const session = startProjectImportSession();
 
     let crsTransformRecord: CrsTransformMetadataRecord | null = null;
-    if (overrideSourceCrs) {
-      const crsCheck = await confirmCrsTransformPlacement(overrideSourceCrs, {
-        layerName: name,
-        // DuckDB Spatial (GDAL/PROJ) reprojects CAD layers and may handle codes
-        // not bundled in the browser proj4 evaluator.
-        allowContinueOnUnavailable: true,
-      });
-      if (!crsCheck.proceed) return;
-      crsTransformRecord = crsCheck.record;
-    }
-
     let featureCollection;
     try {
-      const { loadDuckDbVectorFile } = await import("../../../../lib/duckdb-vector-loader");
-      featureCollection = await loadDuckDbVectorFile(buildVectorFile(selectedFile), {
-        layer: selectedLayer,
-        overrideSourceCrs,
-        ...(!overrideSourceCrs
-          ? {
-              onCrsTransform: async (detectedCrs, context) => {
-                const outcome = await confirmCrsTransformPlacement(detectedCrs, {
-                  layerName: context.name || name,
-                  allowContinueOnUnavailable: true,
-                });
-                if (outcome.proceed) crsTransformRecord = outcome.record;
-                return { proceed: outcome.proceed, record: outcome.record };
-              },
-            }
-          : {}),
-      });
-    } catch (err) {
-      if (err instanceof VectorLoadCancelledError) return;
-      if (isUnsupportedGeometryError(err)) {
-        // Keep the raw cause in DevTools while showing the friendly message.
-        console.warn("[GeoLibre] CAD layer geometry could not be decoded", err);
-        throw new Error(t("addData.cad.errorUnsupportedGeometry"));
+      if (overrideSourceCrs) {
+        const crsCheck = await confirmCrsTransformPlacement(overrideSourceCrs, {
+          layerName: name,
+          // DuckDB Spatial (GDAL/PROJ) reprojects CAD layers and may handle codes
+          // not bundled in the browser proj4 evaluator.
+          allowContinueOnUnavailable: true,
+          signal: session.signal,
+        });
+        if (
+          !crsCheck.proceed ||
+          session.signal.aborted ||
+          useAppStore.getState().projectGeneration !== startProjectGen
+        ) {
+          return;
+        }
+        crsTransformRecord = crsCheck.record;
       }
-      throw err;
+
+      try {
+        const { loadDuckDbVectorFile } = await import("../../../../lib/duckdb-vector-loader");
+        featureCollection = await loadDuckDbVectorFile(buildVectorFile(selectedFile), {
+          layer: selectedLayer,
+          overrideSourceCrs,
+          ...(!overrideSourceCrs
+            ? {
+                onCrsTransform: async (detectedCrs, context) => {
+                  if (
+                    session.signal.aborted ||
+                    useAppStore.getState().projectGeneration !== startProjectGen
+                  ) {
+                    return { proceed: false, record: null };
+                  }
+                  const outcome = await confirmCrsTransformPlacement(detectedCrs, {
+                    layerName: context.name || name,
+                    allowContinueOnUnavailable: true,
+                    signal: session.signal,
+                  });
+                  if (
+                    session.signal.aborted ||
+                    useAppStore.getState().projectGeneration !== startProjectGen
+                  ) {
+                    return { proceed: false, record: null };
+                  }
+                  if (outcome.proceed) crsTransformRecord = outcome.record;
+                  return { proceed: outcome.proceed, record: outcome.record };
+                },
+              }
+            : {}),
+        });
+      } catch (err) {
+        if (
+          err instanceof VectorLoadCancelledError ||
+          session.signal.aborted ||
+          useAppStore.getState().projectGeneration !== startProjectGen
+        ) {
+          return;
+        }
+        if (isUnsupportedGeometryError(err)) {
+          // Keep the raw cause in DevTools while showing the friendly message.
+          console.warn("[GeoLibre] CAD layer geometry could not be decoded", err);
+          throw new Error(t("addData.cad.errorUnsupportedGeometry"));
+        }
+        throw err;
+      }
+      if (session.signal.aborted || useAppStore.getState().projectGeneration !== startProjectGen) {
+        return;
+      }
+    } finally {
+      session.dispose();
     }
 
     const baseLayer = createBaseLayer(

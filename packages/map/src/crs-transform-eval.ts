@@ -134,15 +134,115 @@ interface LegResult {
   canonicalId: string | null;
 }
 
-function isValidProj4Converter(converter: {
+interface Proj4Converter {
   forward: (coord: [number, number]) => [number, number];
-}): boolean {
-  try {
-    const pt = converter.forward([0, 0]);
-    return Array.isArray(pt) && Number.isFinite(pt[0]) && Number.isFinite(pt[1]);
-  } catch {
+  inverse?: (coord: [number, number]) => [number, number];
+}
+
+function isFiniteCoord(pt: unknown): pt is [number, number] {
+  return Array.isArray(pt) && pt.length >= 2 && Number.isFinite(pt[0]) && Number.isFinite(pt[1]);
+}
+
+function hasInvalidProjectionParams(definition: string | null | undefined): boolean {
+  if (!definition) return false;
+  if (/(?:^|\s)\+proj=/i.test(definition)) {
+    const params = parseProjParams(definition);
+    for (const key of ["k", "k_0", "a", "b", "r"]) {
+      const raw = params.get(key);
+      if (raw !== undefined && raw !== "") {
+        const val = Number(raw);
+        if (!Number.isFinite(val) || val <= 0) return true;
+      }
+    }
     return false;
   }
+  const scaleMatch = /\bPARAMETER\s*[[(]\s*"scale_factor"\s*,\s*([^,\])]+)/i.exec(definition);
+  if (scaleMatch) {
+    const val = Number(scaleMatch[1].trim());
+    if (!Number.isFinite(val) || val <= 0) return true;
+  }
+  return false;
+}
+
+function extractProjectionCenter(definition: string | null | undefined): {
+  lon0: number;
+  lat0: number;
+  x0: number;
+  y0: number;
+} {
+  let lon0 = 0;
+  let lat0 = 0;
+  let x0 = 0;
+  let y0 = 0;
+  if (!definition) return { lon0, lat0, x0, y0 };
+  if (/(?:^|\s)\+proj=/i.test(definition)) {
+    const params = parseProjParams(definition);
+    const num = (key: string): number | null => {
+      const raw = params.get(key);
+      if (raw === undefined || raw === "") return null;
+      const v = Number(raw);
+      return Number.isFinite(v) ? v : null;
+    };
+    lon0 = num("lon_0") ?? 0;
+    lat0 = num("lat_0") ?? 0;
+    x0 = num("x_0") ?? 0;
+    y0 = num("y_0") ?? 0;
+    const zone = num("zone");
+    if (params.get("proj")?.toLowerCase() === "utm" && zone !== null) {
+      if (num("lon_0") === null) lon0 = (zone - 1) * 6 - 177;
+      if (num("x_0") === null) x0 = 500000;
+      if (num("y_0") === null && params.has("south")) y0 = 10000000;
+    }
+    return { lon0, lat0, x0, y0 };
+  }
+  const wktParam = (name: string): number | null => {
+    const re = new RegExp(`\\bPARAMETER\\s*[[(]\\s*"${name}"\\s*,\\s*([^,\\])]+)`, "i");
+    const m = re.exec(definition);
+    if (!m) return null;
+    const v = Number(m[1].trim());
+    return Number.isFinite(v) ? v : null;
+  };
+  lon0 = wktParam("central_meridian") ?? wktParam("longitude_of_center") ?? 0;
+  lat0 = wktParam("latitude_of_origin") ?? wktParam("latitude_of_center") ?? 0;
+  x0 = wktParam("false_easting") ?? 0;
+  y0 = wktParam("false_northing") ?? 0;
+  return { lon0, lat0, x0, y0 };
+}
+
+function isValidProj4Converter(
+  converter: Proj4Converter,
+  sourceDef?: string | null,
+  targetDef?: string | null,
+): boolean {
+  if (hasInvalidProjectionParams(sourceDef) || hasInvalidProjectionParams(targetDef)) {
+    return false;
+  }
+  const { lon0, lat0, x0, y0 } = extractProjectionCenter(sourceDef);
+  const candidates: Array<[number, number]> = [];
+  if (converter.inverse && !targetDef) {
+    try {
+      const projectedCenter = converter.inverse([lon0, lat0]);
+      if (isFiniteCoord(projectedCenter)) {
+        candidates.push(projectedCenter);
+      }
+    } catch {
+      // Fall through to explicit false-easting/northing and origin samples.
+    }
+  }
+  candidates.push([x0, y0]);
+  if (x0 !== 0 || y0 !== 0) {
+    candidates.push([0, 0]);
+  }
+  for (const sample of candidates) {
+    try {
+      if (isFiniteCoord(converter.forward(sample))) {
+        return true;
+      }
+    } catch {
+      // Try next in-domain sample.
+    }
+  }
+  return false;
 }
 
 async function evaluateLegToWgs84(
@@ -263,7 +363,7 @@ async function evaluateLegToWgs84(
   if (wkt !== null) {
     const shiftedWkt = withWktDatumShift(wkt);
     const { default: proj4 } = await import("proj4");
-    let converter: { forward: (coord: [number, number]) => [number, number] };
+    let converter: Proj4Converter;
     try {
       converter = proj4(shiftedWkt, "EPSG:4326");
     } catch {
@@ -293,7 +393,7 @@ async function evaluateLegToWgs84(
       thresholdMeters,
       extentInOperationArea,
     });
-    if (evaluation.status !== "unavailable" && !isValidProj4Converter(converter)) {
+    if (evaluation.status !== "unavailable" && !isValidProj4Converter(converter, shiftedWkt)) {
       return {
         evaluation: analyzeProj4Transform({
           sourceCrs: canonicalSource,
@@ -359,7 +459,7 @@ async function evaluateLegToWgs84(
     const definition = normalizeProj4Definition(raw, epsgCode);
     try {
       const converter = proj4(definition, "EPSG:4326");
-      if (!isValidProj4Converter(converter)) {
+      if (!isValidProj4Converter(converter, definition)) {
         throw new Error("Non-finite projection transform");
       }
     } catch {
@@ -447,7 +547,7 @@ async function evaluateLegToWgs84(
         };
       }
     }
-    let converter: { forward: (coord: [number, number]) => [number, number] };
+    let converter: Proj4Converter;
     try {
       converter = proj4(definition, "EPSG:4326");
     } catch {
@@ -470,7 +570,7 @@ async function evaluateLegToWgs84(
       proj4Definition: definition,
       thresholdMeters,
     });
-    if (evaluation.status !== "unavailable" && !isValidProj4Converter(converter)) {
+    if (evaluation.status !== "unavailable" && !isValidProj4Converter(converter, definition)) {
       return {
         evaluation: analyzeProj4Transform({
           sourceCrs: canonicalSource,
@@ -495,7 +595,7 @@ async function evaluateLegToWgs84(
   const { default: proj4 } = await import("proj4");
   try {
     const converter = proj4(trimmed, "EPSG:4326");
-    if (!isValidProj4Converter(converter)) {
+    if (!isValidProj4Converter(converter, trimmed)) {
       throw new Error("Non-finite projection transform");
     }
     return {
@@ -580,12 +680,16 @@ function combineLegs(
     };
   }
 
-  // Same resolved canonical CRS -> no transformation required.
-  if (
+  // Same resolved canonical CRS or identical resolved PROJ/WKT definition -> no-op.
+  const sameCanonical =
     sourceLeg.canonicalId !== null &&
     targetLeg.canonicalId !== null &&
-    sourceLeg.canonicalId === targetLeg.canonicalId
-  ) {
+    sourceLeg.canonicalId === targetLeg.canonicalId;
+  const sameResolvedDefinition =
+    sourceLeg.proj4Input !== null &&
+    targetLeg.proj4Input !== null &&
+    sourceLeg.proj4Input.trim() === targetLeg.proj4Input.trim();
+  if (sameCanonical || sameResolvedDefinition) {
     return {
       sourceCrs,
       ...(sourceCrsLabel ? { sourceCrsLabel } : {}),
@@ -744,9 +848,16 @@ export async function evaluateCrsTransform(
     const { default: proj4 } = await import("proj4");
     try {
       const converter = proj4(sourceLeg.proj4Input, targetLeg.proj4Input);
-      if (!isValidProj4Converter(converter)) {
-        throw new Error("Non-finite projection transform");
+      // Both legs already passed parameter and in-domain WGS84 validation; also
+      // verify invalid-parameter guards on the direct pair and avoid rejecting
+      // valid projections merely because [0, 0] is outside one projection's domain.
+      if (
+        hasInvalidProjectionParams(sourceLeg.proj4Input) ||
+        hasInvalidProjectionParams(targetLeg.proj4Input)
+      ) {
+        throw new Error("Invalid projection parameters");
       }
+      void converter;
     } catch {
       return {
         ...combined,

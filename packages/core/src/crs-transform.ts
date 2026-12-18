@@ -337,23 +337,45 @@ export function isWgs84Canonical(crs: string): boolean {
 }
 
 /**
- * Parse a PROJ.4 definition string into a lowercase parameter map matching
- * Proj4's parameter boundaries (including adjacent `+key=val+next=...` tokens
- * and spaces inside values before the next `+<key>` token, while leaving signed
- * numeric signs like `+1` or `1e+5` intact) and last-wins precedence for
- * duplicate keys.
+ * Parse a PROJ.4 definition string in a single linear pass into a lowercase
+ * parameter map matching Proj4's parameter boundaries (including adjacent
+ * `+key=val+next=...` tokens and spaces inside values before the next `+<key>`
+ * token, while leaving signed numeric signs like `+1` or `1e+5` intact) and
+ * last-wins precedence for duplicate keys.
  *
  * Present-but-empty assignments (e.g. `+towgs84=`) map to `""`, distinguishing
  * them from absent parameters (`!map.has(key)`).
  */
 export function parseProjParams(definition: string): Map<string, string> {
   const params = new Map<string, string>();
-  const re = /\+([A-Za-z_][A-Za-z0-9_]*)(?:=([\s\S]*?))?(?=(?:\s*\+[A-Za-z_]|$))/g;
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(definition)) !== null) {
-    const key = match[1].toLowerCase();
-    const rawValue = match[2] === undefined ? "" : match[2].trim();
-    params.set(key, rawValue);
+  const len = definition.length;
+  const isKeyStart = (ch: string | undefined): boolean =>
+    ch !== undefined && ((ch >= "A" && ch <= "Z") || (ch >= "a" && ch <= "z") || ch === "_");
+  const isKeyChar = (ch: string | undefined): boolean =>
+    isKeyStart(ch) || (ch !== undefined && ch >= "0" && ch <= "9");
+
+  let i = 0;
+  while (i < len) {
+    if (definition[i] !== "+" || !isKeyStart(definition[i + 1])) {
+      i += 1;
+      continue;
+    }
+    const keyStart = i + 1;
+    let j = keyStart + 1;
+    while (j < len && isKeyChar(definition[j])) j += 1;
+    const key = definition.slice(keyStart, j).toLowerCase();
+    if (definition[j] === "=") {
+      const valStart = j + 1;
+      let k = valStart;
+      while (k < len && !(definition[k] === "+" && isKeyStart(definition[k + 1]))) {
+        k += 1;
+      }
+      params.set(key, definition.slice(valStart, k).trim());
+      i = k;
+    } else {
+      params.set(key, "");
+      i = j;
+    }
   }
   return params;
 }
@@ -446,6 +468,29 @@ function hasNonGreenwichPrimeMeridian(definition: string, wkt?: string | null): 
 }
 
 function isWgs84Ellipsoid(definition: string): boolean {
+  const a = parseNumericParam(definition, "a");
+  const b = parseNumericParam(definition, "b");
+  const rf = parseNumericParam(definition, "rf");
+  const proj = parseParamValue(definition, "proj")?.toLowerCase();
+  const nadgrids = parseParamValue(definition, "nadgrids");
+  const isWebMercatorSphere =
+    proj === "merc" &&
+    a !== null &&
+    Math.abs(a - 6378137) < 0.01 &&
+    b !== null &&
+    Math.abs(b - 6378137) < 0.01 &&
+    nadgrids !== null &&
+    evaluateNadgridsList(nadgrids)?.kind === "optional-null-shift";
+  if (isWebMercatorSphere) {
+    return true;
+  }
+
+  // Explicit ellipsoid dimensions override named ellipsoid/datum labels in Proj4,
+  // so conflicting +a / +b / +rf must prevent classifying a definition as WGS 84.
+  if (a !== null && Math.abs(a - 6378137) >= 0.01) return false;
+  if (b !== null && Math.abs(b - 6356752.314245) >= 0.00005) return false;
+  if (rf !== null && Math.abs(rf - 298.257223563) >= 0.0000005) return false;
+
   const datum = parseParamValue(definition, "datum")?.toLowerCase();
   if (datum === "wgs84") return true;
   if (datum && datum !== "wgs84") return false;
@@ -454,24 +499,8 @@ function isWgs84Ellipsoid(definition: string): boolean {
   // An explicit non-WGS84 ellipsoid (such as GRS80, whose semi-minor axis
   // differs from WGS84 by only 0.1 mm) must not fall through to the numeric check.
   if (ellps && ellps !== "wgs84") return false;
-  const a = parseNumericParam(definition, "a");
-  const b = parseNumericParam(definition, "b");
-  const rf = parseNumericParam(definition, "rf");
   if (a !== null && Math.abs(a - 6378137) < 0.01) {
-    // WGS 84 ellipsoid, or Web Mercator sphere (+proj=merc with leading @null
-    // grid shift); never classify a custom geographic sphere as WGS 84.
     if (b !== null && Math.abs(b - 6356752.314245) < 0.00005) {
-      return true;
-    }
-    const proj = parseParamValue(definition, "proj")?.toLowerCase();
-    const nadgrids = parseParamValue(definition, "nadgrids");
-    const isWebMercatorSphere =
-      proj === "merc" &&
-      b !== null &&
-      Math.abs(b - 6378137) < 0.01 &&
-      nadgrids !== null &&
-      evaluateNadgridsList(nadgrids)?.kind === "optional-null-shift";
-    if (isWebMercatorSphere) {
       return true;
     }
     if (rf !== null && Math.abs(rf - 298.257223563) < 0.0000005) {
@@ -486,7 +515,10 @@ function knownGeocentricNullShift(
   definition: string,
   wkt?: string | null,
 ): KnownNullShiftOperation | null {
-  if (epsgCode != null) {
+  // Only infer null-shift accuracy from an EPSG code when no explicit WKT was
+  // supplied; an explicit WKT with root AUTHORITY["EPSG","4258"] may still
+  // declare a custom non-ETRS89 datum and must be classified from its DATUM node.
+  if (!wkt && epsgCode != null) {
     if (
       epsgCode === 4258 ||
       epsgCode === 3035 ||
@@ -1194,6 +1226,14 @@ export function parseCrsTransformMetadata(
   if (!sourceCrs || !targetCrs) return null;
   if (typeof candidate.status !== "string" || !VALID_STATUSES.has(candidate.status)) return null;
   if (typeof candidate.decision !== "string" || !VALID_DECISIONS.has(candidate.decision)) {
+    return null;
+  }
+  // Reject contradictory status/decision pairs (e.g. "exact" with "continued-unavailable").
+  if (
+    (candidate.status === "exact" && candidate.decision !== "automatic") ||
+    (candidate.status === "approximate" && candidate.decision === "continued-unavailable") ||
+    (candidate.status === "unavailable" && candidate.decision !== "continued-unavailable")
+  ) {
     return null;
   }
   const reasonCode =

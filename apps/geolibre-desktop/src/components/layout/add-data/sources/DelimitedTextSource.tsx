@@ -506,6 +506,7 @@ export function DelimitedTextSource() {
   };
 
   const handleSubmit = source.runSubmit(async () => {
+    const startProjectGen = useAppStore.getState().projectGeneration;
     const name = source.layerName.trim() || defaultName;
     let read: Awaited<ReturnType<typeof readDelimitedTextSource>>;
     try {
@@ -515,6 +516,7 @@ export function DelimitedTextSource() {
       if (error instanceof DOMException && error.name === "AbortError") return;
       throw error;
     }
+    if (useAppStore.getState().projectGeneration !== startProjectGen) return;
     const { sourcePath, text, workbook } = read;
     const delimiter = workbook
       ? ","
@@ -539,13 +541,14 @@ export function DelimitedTextSource() {
     const needsReprojection = !result.isTable && !isGeographicCrs(sourceCrs);
     let crsTransformRecord = null;
     if (needsReprojection) {
+      if (useAppStore.getState().projectGeneration !== startProjectGen) return;
       const crsCheck = await confirmCrsTransformPlacement(sourceCrs, {
         layerName: name,
         // Delimited text reprojection runs through DuckDB Spatial (GDAL/PROJ),
         // which can handle some CRS codes not bundled in the browser proj4 evaluator.
         allowContinueOnUnavailable: true,
       });
-      if (!crsCheck.proceed) return;
+      if (!crsCheck.proceed || useAppStore.getState().projectGeneration !== startProjectGen) return;
       crsTransformRecord = crsCheck.record;
     }
     const geojson = needsReprojection
@@ -553,6 +556,7 @@ export function DelimitedTextSource() {
           await import("../../../../lib/duckdb-vector-loader")
         ).reprojectFeatureCollectionToWgs84(result.data, sourceCrs)
       : result.data;
+    if (useAppStore.getState().projectGeneration !== startProjectGen) return;
     source.addAndClose(
       {
         ...createBaseLayer(

@@ -628,6 +628,10 @@ export interface GeoLibrePickedVectorFile {
   nativeData?: FeatureCollection;
   /** Recorded CRS transformation details when native vector loading reprojected the file. */
   crsTransform?: CrsTransformMetadataRecord;
+  /** Optional pre-selected GeoPackage table names when chosen prior to CRS confirmation. */
+  sourceLayers?: string[];
+  /** Per-table CRS transformation records (keyed by lowercase table name) for multi-table containers. */
+  crsTransformByTable?: Record<string, CrsTransformMetadataRecord>;
 }
 
 export interface GeoLibreLayerSummary {

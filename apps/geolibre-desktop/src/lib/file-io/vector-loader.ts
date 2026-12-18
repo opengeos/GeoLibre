@@ -9,8 +9,10 @@ import {
   hasPathTraversal,
   isImdfZipBlob,
   isImdfZipRange,
+  isWgs84Canonical,
   pinVectorDataset,
   unpinVectorDataset,
+  useAppStore,
   type CrsTransformMetadataRecord,
 } from "@geolibre/core";
 import { invoke } from "@tauri-apps/api/core";
@@ -342,7 +344,7 @@ async function tryLoadNativeDuckDbVectorPath(
   let checkedSourceCrs: string | undefined;
   let crsTransform: CrsTransformMetadataRecord | undefined;
   try {
-    for (let attempt = 0; attempt < 2; attempt += 1) {
+    for (let attempt = 0; ; attempt += 1) {
       let expectedSourceCrs: string | undefined;
       if (options?.onCrsTransform) {
         const sourceCrs =
@@ -403,13 +405,6 @@ async function tryLoadNativeDuckDbVectorPath(
         throw loadError;
       }
     }
-    return {
-      data: null,
-      featureCountChecked,
-      crsChecked,
-      ...(checkedSourceCrs ? { sourceCrs: checkedSourceCrs } : {}),
-      ...(crsTransform ? { crsTransform } : {}),
-    };
   } catch (error) {
     if (isVectorLoadCancelled(error)) throw error;
     console.warn(
@@ -587,6 +582,10 @@ export interface PickedVectorFile {
   nativeData?: FeatureCollection;
   /** Recorded CRS transformation details when native DuckDB reprojected the picked file. */
   crsTransform?: CrsTransformMetadataRecord;
+  /** Optional pre-selected GeoPackage table names chosen prior to CRS confirmation. */
+  sourceLayers?: string[];
+  /** Per-table CRS transformation records (keyed by lowercase table name) for multi-table containers. */
+  crsTransformByTable?: Record<string, CrsTransformMetadataRecord>;
 }
 
 /**
@@ -603,30 +602,52 @@ export interface PickedVectorFile {
  * @returns The picked vector files, each with its shapefile sidecars.
  */
 export async function pickVectorFilesWithSidecars(): Promise<PickedVectorFile[]> {
+  const startProjectGen = useAppStore.getState().projectGeneration;
   const selected = await pickNativeDataFiles({
     filters: vectorFileDialogFilters(),
     multiple: true,
   });
-  if (!selected) return [];
+  if (!selected || useAppStore.getState().projectGeneration !== startProjectGen) return [];
   const selectedPaths = Array.isArray(selected) ? selected : [selected];
   // `isVectorFileName` drops rasters, project files, and shapefile sidecars, so
   // a sidecar picked on its own never becomes its own (unreadable) layer.
   const paths = selectedPaths.filter(isVectorFileName);
-  const { confirmVectorCrsTransform } = await import("../../hooks/desktop-shell/file-import");
+  const [{ confirmVectorCrsTransform }, { promptGeoPackageTableSelection }] = await Promise.all([
+    import("../../hooks/desktop-shell/file-import"),
+    import("../../hooks/useCrsTransformWarning"),
+  ]);
+  const guardedConfirmCrs = async (sourceCrs: string, context: { name: string }) => {
+    if (useAppStore.getState().projectGeneration !== startProjectGen) {
+      return { proceed: false, record: null };
+    }
+    const result = await confirmVectorCrsTransform(sourceCrs, context);
+    if (useAppStore.getState().projectGeneration !== startProjectGen) {
+      return { proceed: false, record: null };
+    }
+    return result;
+  };
+  const guardedConfirmLargeDataset = (dataset: LargeVectorDataset) => {
+    if (useAppStore.getState().projectGeneration !== startProjectGen) return false;
+    return confirmPickedNativeVectorDataset(dataset);
+  };
   const picked: PickedVectorFile[] = [];
   for (const path of paths) {
+    if (useAppStore.getState().projectGeneration !== startProjectGen) return [];
     // Read each pick independently so one unreadable file (e.g. moved between
     // pick and read, or an unreadable sidecar) does not abandon the rest.
     try {
       const extension = fileExtension(path);
       const file = new File([toArrayBuffer(await readFile(path))], browserSafeFileName(path));
+      if (useAppStore.getState().projectGeneration !== startProjectGen) return [];
       const companionFiles =
         extension === "shp" ? await readShapefileCompanionFiles(path, selectedPaths) : [];
+      if (useAppStore.getState().projectGeneration !== startProjectGen) return [];
       const nativeResult = await tryLoadPickedNativeVectorPath(path, {
-        onLargeDataset: confirmPickedNativeVectorDataset,
-        onCrsTransform: confirmVectorCrsTransform,
+        onLargeDataset: guardedConfirmLargeDataset,
+        onCrsTransform: guardedConfirmCrs,
         propagateCancel: true,
       });
+      if (useAppStore.getState().projectGeneration !== startProjectGen) return [];
       if (nativeResult?.data) {
         picked.push({
           file,
@@ -644,11 +665,13 @@ export async function pickVectorFilesWithSidecars(): Promise<PickedVectorFile[]>
       // and accepted CRS records attach to the resulting layer.
       let fallbackNativeData: FeatureCollection | undefined;
       let fallbackCrsTransform: CrsTransformMetadataRecord | undefined;
+      let fallbackSourceLayers: string[] | undefined;
+      let fallbackCrsByTable: Record<string, CrsTransformMetadataRecord> | undefined;
 
       if (extension === "geojson" || extension === "json") {
         try {
           const parsed = await parseGeoJsonTextWithMetadata(await file.text(), {
-            onCrsTransform: confirmVectorCrsTransform,
+            onCrsTransform: guardedConfirmCrs,
             name: file.name,
           });
           fallbackNativeData = parsed.data;
@@ -664,7 +687,7 @@ export async function pickVectorFilesWithSidecars(): Promise<PickedVectorFile[]>
           fallbackCrsTransform = await confirmCrsTransformGuard(
             prjText || null,
             file.name,
-            confirmVectorCrsTransform,
+            guardedConfirmCrs,
           );
         }
       } else if (extension === "gpkg") {
@@ -672,26 +695,46 @@ export async function pickVectorFilesWithSidecars(): Promise<PickedVectorFile[]>
         const tableEntries = await readGeoPackageTableCrsList(
           new Uint8Array(await file.arrayBuffer()),
         );
-        const seenCrs = new Set<string>();
-        const records: CrsTransformMetadataRecord[] = [];
-        for (const entry of tableEntries) {
-          if (!entry.crs || seenCrs.has(entry.crs)) continue;
-          seenCrs.add(entry.crs);
+        if (useAppStore.getState().projectGeneration !== startProjectGen) return [];
+        let entriesToCheck = tableEntries;
+        if (
+          tableEntries.length > 1 &&
+          tableEntries.some((entry) => entry.crs !== null && !isWgs84Canonical(entry.crs))
+        ) {
+          const chosen = await promptGeoPackageTableSelection(
+            file.name,
+            tableEntries.map((entry) => ({ tableName: entry.table, crsLabel: entry.crs })),
+          );
+          if (useAppStore.getState().projectGeneration !== startProjectGen) return [];
+          if (!chosen || chosen.length === 0) continue;
+          fallbackSourceLayers = chosen;
+          const chosenSet = new Set(chosen);
+          entriesToCheck = tableEntries.filter((entry) => chosenSet.has(entry.table));
+        }
+        const recordByCrs = new Map<string, CrsTransformMetadataRecord | null>();
+        for (const entry of entriesToCheck) {
+          if (!entry.crs || recordByCrs.has(entry.crs)) continue;
+          if (useAppStore.getState().projectGeneration !== startProjectGen) return [];
           const rec = await confirmCrsTransformGuard(
             entry.crs,
-            tableEntries.length > 1 ? `${file.name} (${entry.table})` : file.name,
-            confirmVectorCrsTransform,
+            entriesToCheck.length > 1 ? `${file.name} (${entry.table})` : file.name,
+            guardedConfirmCrs,
           );
-          if (rec) records.push(rec);
+          recordByCrs.set(entry.crs, rec ?? null);
         }
-        if (records.length === 1 && seenCrs.size === 1) {
-          fallbackCrsTransform = records[0];
+        const byTable: Record<string, CrsTransformMetadataRecord> = {};
+        for (const entry of entriesToCheck) {
+          const rec = entry.crs ? (recordByCrs.get(entry.crs) ?? null) : null;
+          if (rec) byTable[entry.table.toLowerCase()] = rec;
+        }
+        if (Object.keys(byTable).length > 0) {
+          fallbackCrsByTable = byTable;
         }
       } else if (extension === "zip") {
         if (!(await isImdfZipBlob(file))) {
           const loadedZip = await loadShapefileZipWithMetadata(await file.arrayBuffer(), {
-            onLargeDataset: confirmPickedNativeVectorDataset,
-            onCrsTransform: confirmVectorCrsTransform,
+            onLargeDataset: guardedConfirmLargeDataset,
+            onCrsTransform: guardedConfirmCrs,
           });
           if (loadedZip.datasetId) deleteVectorDataset(loadedZip.datasetId);
           fallbackNativeData = loadedZip.data;
@@ -711,8 +754,8 @@ export async function pickVectorFilesWithSidecars(): Promise<PickedVectorFile[]>
             siblingFiles: [],
           },
           {
-            onLargeDataset: confirmPickedNativeVectorDataset,
-            onCrsTransform: confirmVectorCrsTransform,
+            onLargeDataset: guardedConfirmLargeDataset,
+            onCrsTransform: guardedConfirmCrs,
           },
         );
         if (loadedWasm.datasetId) deleteVectorDataset(loadedWasm.datasetId);
@@ -720,14 +763,18 @@ export async function pickVectorFilesWithSidecars(): Promise<PickedVectorFile[]>
         fallbackCrsTransform = loadedWasm.crsTransform;
       }
 
+      if (useAppStore.getState().projectGeneration !== startProjectGen) return [];
       picked.push({
         file,
         companionFiles,
         sourcePath: path,
         ...(fallbackNativeData ? { nativeData: fallbackNativeData } : {}),
         ...(fallbackCrsTransform ? { crsTransform: fallbackCrsTransform } : {}),
+        ...(fallbackSourceLayers ? { sourceLayers: fallbackSourceLayers } : {}),
+        ...(fallbackCrsByTable ? { crsTransformByTable: fallbackCrsByTable } : {}),
       });
     } catch (error) {
+      if (useAppStore.getState().projectGeneration !== startProjectGen) return [];
       // User declined the CRS warning or large-dataset prompt: skip this file
       // without falling back to the unguarded browser reader or showing an error.
       if (isVectorLoadCancelled(error)) continue;
@@ -735,6 +782,7 @@ export async function pickVectorFilesWithSidecars(): Promise<PickedVectorFile[]>
       notifyFileReadFailed(path, error);
     }
   }
+  if (useAppStore.getState().projectGeneration !== startProjectGen) return [];
   notifyNativeDataCopies(picked.map(({ sourcePath }) => sourcePath));
   return picked;
 }

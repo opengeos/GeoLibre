@@ -483,10 +483,12 @@ export function useFileDrop({
                   if (result.cancelled) gpkgCancelled = true;
                   return result.added;
                 },
-                onError: (name, error) =>
+                onError: (name, error) => {
+                  if (useAppStore.getState().projectGeneration !== dropProjectGen) return;
                   setDropError(
                     `${name}: ${error instanceof Error ? error.message : String(error)}`,
-                  ),
+                  );
+                },
               });
               if (useAppStore.getState().projectGeneration !== dropProjectGen) return;
               let vectorCancelled = false;
@@ -764,8 +766,10 @@ export function useFileDrop({
               if (result.cancelled) gpkgCancelled = true;
               return result.added;
             },
-            onError: (name, error) =>
-              setDropError(`${name}: ${error instanceof Error ? error.message : String(error)}`),
+            onError: (name, error) => {
+              if (useAppStore.getState().projectGeneration !== dropProjectGen) return;
+              setDropError(`${name}: ${error instanceof Error ? error.message : String(error)}`);
+            },
           });
           if (useAppStore.getState().projectGeneration !== dropProjectGen) return;
           let vectorCancelled = false;

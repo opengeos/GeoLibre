@@ -626,7 +626,10 @@ export function MapSection({ mapControllerRef, liveProjection }: MapSectionProps
             onChange={(event) => {
               const text = event.target.value;
               setThresholdText(text);
-              if (text.trim() === "") return;
+              if (text.trim() === "") {
+                updateMapPreferences({ crsTransformAccuracyThresholdMeters: undefined });
+                return;
+              }
               const numeric = Number(text);
               if (Number.isFinite(numeric) && numeric >= 0) {
                 updateMapPreferences({ crsTransformAccuracyThresholdMeters: numeric });

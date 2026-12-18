@@ -15018,7 +15018,7 @@
     "warning": {
       "titleApproximate": "Approximate CRS transformation",
       "titleUnavailable": "CRS transformation unavailable",
-      "descriptionApproximate": "Placing \"{{name}}\" requires an approximate coordinate transformation whose accuracy is unknown or exceeds the selected threshold.",
+      "descriptionApproximate": "Placing \"{{name}}\" requires an approximate coordinate transformation whose accuracy is unknown or whose estimated error exceeds the selected threshold.",
       "descriptionUnavailable": "\"{{name}}\" cannot be transformed with the coordinate operations or grids available in this runtime.",
       "retainChoiceNote": "If you continue, the selected operation, accuracy, and your approval are saved in the layer's metadata.",
       "continueWithApproximation": "Continue with approximation",

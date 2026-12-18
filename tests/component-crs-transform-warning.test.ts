@@ -608,7 +608,22 @@ describe("CRS transform formatting and raster guard helpers", () => {
     useCrsTransformWarning.getState().confirm(reqB);
     assert.equal(await pB, true);
 
-    // 4. GeoPackage table selection dialog allows picking only a WGS84 table before CRS confirmation.
+    // 4. CRS warning and GeoPackage table picker share a single modal queue (never open simultaneously).
+    const warningPromise = useCrsTransformWarning.getState().prompt(reqA);
+    const queuedPickerPromise = useCrsTransformWarning.getState().promptGeoPackageTables({
+      fileName: "queued.gpkg",
+      tables: [{ tableName: "layer_a", crsLabel: "EPSG:27700" }],
+    });
+    assert.equal(useCrsTransformWarning.getState().request, reqA);
+    assert.equal(useCrsTransformWarning.getState().tableSelectRequest, null);
+    useCrsTransformWarning.getState().cancel();
+    assert.equal(await warningPromise, false);
+    assert.equal(useCrsTransformWarning.getState().request, null);
+    assert.equal(useCrsTransformWarning.getState().tableSelectRequest?.fileName, "queued.gpkg");
+    useCrsTransformWarning.getState().cancelGeoPackageTables();
+    assert.equal(await queuedPickerPromise, null);
+
+    // 5. GeoPackage table selection dialog allows picking only a WGS84 table before CRS confirmation.
     render(createElement(CrsTransformWarningDialog));
     const pickPromise = promptGeoPackageTableSelection("mixed.gpkg", [
       { tableName: "wgs84_points", crsLabel: "EPSG:4326" },

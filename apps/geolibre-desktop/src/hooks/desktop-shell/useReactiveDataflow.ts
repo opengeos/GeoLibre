@@ -534,13 +534,20 @@ export function useReactiveDataflow(mapControllerRef: RefObject<MapEngine | null
               for (const item of result.updated) {
                 const existing = store.layers.find((candidate) => candidate.id === item.layerId);
                 const metadataPatch =
-                  item.crsTransform !== undefined && existing
+                  (item.crsTransform !== undefined ||
+                    item.crsTransformSourceExpression !== undefined) &&
+                  existing
                     ? (() => {
                         const nextMeta = { ...existing.metadata };
                         if (item.crsTransform === null) {
                           delete nextMeta.crsTransform;
-                        } else {
+                        } else if (item.crsTransform !== undefined) {
                           nextMeta.crsTransform = item.crsTransform;
+                        }
+                        if (item.crsTransformSourceExpression === null) {
+                          delete nextMeta.crsTransformSourceExpression;
+                        } else if (item.crsTransformSourceExpression !== undefined) {
+                          nextMeta.crsTransformSourceExpression = item.crsTransformSourceExpression;
                         }
                         return { metadata: nextMeta };
                       })()

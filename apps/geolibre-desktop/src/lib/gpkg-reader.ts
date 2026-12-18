@@ -418,13 +418,10 @@ export function readGeoPackageTableCrsListSync(
       const table = String(rawTable ?? "");
       if (!table) continue;
       const srsId = rawSrsId == null ? null : Number(rawSrsId);
-      if (
-        srsId == null ||
-        !Number.isFinite(srsId) ||
-        srsId === 0 ||
-        srsId === -1 ||
-        WGS84_EPSG_CODES.has(srsId)
-      ) {
+      // Reserved GeoPackage undefined SRS IDs (0 and -1) have no SRS transform.
+      // All other IDs are resolved through `gpkg_spatial_ref_sys` so a custom
+      // row using srs_id 4326/4979 with a different EPSG code is never skipped.
+      if (srsId == null || !Number.isFinite(srsId) || srsId === 0 || srsId === -1) {
         results.push({ table, crs: null });
         continue;
       }

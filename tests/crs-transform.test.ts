@@ -706,9 +706,10 @@ describe("vector loader CRS guard integration", () => {
     assert.equal(adj.status, "approximate");
     assert.equal(adj.reasonCode, "helmert-7param");
 
-    // 2. Quoted TOWGS84 text inside a WKT CRS name must be ignored.
+    // 2. Quoted TOWGS84 text with non-zero parameters inside a WKT CRS name must be ignored
+    // (if parsed as a shift, this would produce helmert-3param instead of ballpark-no-datum-shift).
     const quotedNameWkt =
-      'GEOGCS["Custom TOWGS84(0,0,0) CRS",DATUM["Custom_Datum",SPHEROID["Clarke 1866",6378206.4,294.9786982]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]]';
+      'GEOGCS["Custom TOWGS84(100,200,300) CRS",DATUM["Custom_Datum",SPHEROID["Clarke 1866",6378206.4,294.9786982]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]]';
     const quotedRes = analyzeProj4Transform({
       sourceCrs: quotedNameWkt,
       wkt: quotedNameWkt,
@@ -834,5 +835,69 @@ describe("vector loader CRS guard integration", () => {
     assert.equal(oneApproxLeg.status, "approximate");
     assert.equal(oneApproxLeg.legLimitations?.length, 1);
     assert.equal(oneApproxLeg.legLimitations?.[0].missingGrid, "OSTN15");
+  });
+
+  it("handles Round-5 edge cases (ortho domain, conflicting ellipsoid, WKT authority null-shift, identical explicit PROJ, contradictory metadata)", async () => {
+    // 1. Orthographic projection where [0, 0] is out of domain but [20000000, 0] is valid must succeed as exact.
+    const ortho = await evaluateCrsTransform(
+      "+proj=ortho +lat_0=0 +lon_0=0 +x_0=20000000 +datum=WGS84",
+      { thresholdMeters: 0 },
+    );
+    assert.equal(ortho.status, "exact");
+    assert.equal(ortho.reasonCode, "exact-wgs84-projection");
+
+    // 2. Explicit +b conflicting with +ellps=WGS84 must NOT classify as identity none.
+    const conflictingEllps = analyzeProj4Transform({
+      sourceCrs: "custom-ellps",
+      proj4Definition: "+proj=longlat +ellps=WGS84 +a=6378137 +b=6300000 +towgs84=0,0,0",
+      thresholdMeters: 1,
+    });
+    assert.equal(conflictingEllps.status, "approximate");
+    assert.equal(conflictingEllps.reasonCode, "ballpark-no-datum-shift");
+
+    // 3. Explicit WKT with custom Airy datum and root AUTHORITY["EPSG","4258"] must NOT inherit ETRS89 1 m null shift.
+    const customAiryWkt =
+      'GEOGCS["Custom Airy",DATUM["D_Custom",SPHEROID["Airy 1830",6377563.396,299.3249646]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433],AUTHORITY["EPSG","4258"]]';
+    const customAiry = await evaluateCrsTransform(customAiryWkt, { thresholdMeters: 1 });
+    assert.equal(customAiry.status, "approximate");
+    assert.equal(customAiry.reasonCode, "ballpark-no-datum-shift");
+    assert.equal(customAiry.accuracyMeters, null);
+
+    // 4. Identical explicit PROJ definitions for source and target classify as same-crs (none).
+    const sameProj = await evaluateCrsTransform("+proj=utm +zone=18 +datum=WGS84", {
+      targetCrs: "+proj=utm +zone=18 +datum=WGS84",
+      thresholdMeters: 0,
+    });
+    assert.equal(sameProj.status, "none");
+    assert.equal(sameProj.reasonCode, "same-crs");
+
+    // 5. Contradictory status/decision pairs are rejected by parseCrsTransformMetadata.
+    assert.equal(
+      parseCrsTransformMetadata({
+        crsTransform: {
+          sourceCrs: "EPSG:3857",
+          targetCrs: "EPSG:4326",
+          status: "exact",
+          reasonCode: "exact-wgs84-projection",
+          operationName: "Inverse Pseudo-Mercator on WGS 84",
+          accuracyMeters: 0,
+          isBallpark: false,
+          limitation: null,
+          decision: "continued-unavailable",
+          userApprovedApproximation: true,
+          recordedAt: "2026-01-01T00:00:00Z",
+        },
+      }),
+      null,
+    );
+
+    // 6. Single-pass parseProjParams handles long whitespace runs linearly.
+    const spaced = `+proj=longlat +ellps=WGS84 +towgs84=0,${" ".repeat(16000)}0,0`;
+    const parsedSpaced = analyzeProj4Transform({
+      sourceCrs: "spaced",
+      proj4Definition: spaced,
+      thresholdMeters: 1,
+    });
+    assert.equal(parsedSpaced.status, "none");
   });
 });
