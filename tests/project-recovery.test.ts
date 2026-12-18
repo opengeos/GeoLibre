@@ -388,6 +388,106 @@ describe("resolveDesktopProjectRecovery", () => {
       assert.equal(preferRecoverable.snapshot.id, "sb");
     }
   });
+
+  it("ranks fallback recoverable candidates by snapshot time rather than session heartbeat time", () => {
+    const keyA = "path:/projects/a.geolibre.json";
+    const keyB = "path:/projects/b.geolibre.json";
+    // Session A heartbeated more recently (10:06), but its snapshot is older (10:02).
+    const snapA = makeSnapshot("sa", "2026-01-02T10:02:00.000Z", {
+      name: "Project A",
+      projectKey: keyA,
+    });
+    const sessionA = {
+      ...makeDesktopSession({
+        windowLabel: "main",
+        at: "2026-01-02T10:06:00.000Z",
+        projectKey: keyA,
+        projectName: "Project A",
+        projectPath: "/projects/a.geolibre.json",
+      }),
+      sessionId: "tab-a",
+    };
+    // Session B heartbeated earlier (10:05), but its snapshot is newer (10:04).
+    const snapB = makeSnapshot("sb", "2026-01-02T10:04:00.000Z", {
+      name: "Project B",
+      projectKey: keyB,
+    });
+    const sessionB = {
+      ...makeDesktopSession({
+        windowLabel: "workspace-1",
+        at: "2026-01-02T10:05:00.000Z",
+        projectKey: keyB,
+        projectName: "Project B",
+        projectPath: "/projects/b.geolibre.json",
+      }),
+      sessionId: "tab-b",
+    };
+
+    const resolved = resolveDesktopProjectRecovery({
+      crashedSessions: [sessionA, sessionB],
+      snapshots: [snapA, snapB],
+      lastExplicitSavesByProject: {},
+      currentProjectKey: "unsaved:Untitled Project",
+    });
+    assert.equal(resolved?.kind, "recoverable");
+    if (resolved?.kind === "recoverable") {
+      assert.equal(resolved.snapshot.id, "sb");
+      assert.equal(resolved.sessionId, "tab-b");
+    }
+  });
+
+  it("keeps an edit autosaved during a slow save eligible when cutoff reflects save capture time", () => {
+    const key = "path:/projects/watershed.geolibre.json";
+    const revA = makeSnapshot("rev-a", "2026-01-02T10:00:03.000Z", { projectKey: key });
+    const revB = makeSnapshot("rev-b", "2026-01-02T10:00:09.000Z", { projectKey: key });
+
+    // Save captured revision A at 10:00:05; write finished at 10:00:10 after revB autosaved.
+    const resolved = resolveDesktopProjectRecovery({
+      crashedSessions: [
+        makeDesktopSession({
+          projectKey: key,
+          dirtySince: "2026-01-02T10:00:00.000Z",
+          lastExplicitSaveAt: "2026-01-02T10:00:05.000Z",
+        }),
+      ],
+      snapshots: [revB, revA],
+      lastExplicitSavesByProject: { [key]: "2026-01-02T10:00:05.000Z" },
+    });
+    assert.equal(resolved?.kind, "recoverable");
+    if (resolved?.kind === "recoverable") {
+      assert.equal(resolved.snapshot.id, "rev-b");
+    }
+  });
+
+  it("recovers a pinned snapshot restored from a secondary window under a different projectKey", () => {
+    const secondarySnap = makeSnapshot("snap-ws1", "2026-01-02T10:02:00.000Z", {
+      name: "Draft",
+      projectKey: "unsaved:workspace-1:Draft",
+    });
+
+    const resolved = resolveDesktopProjectRecovery({
+      crashedSessions: [
+        {
+          ...makeDesktopSession({
+            windowLabel: "main",
+            projectKey: "unsaved:Draft",
+            projectName: "Draft",
+            projectPath: null,
+            dirtySince: "2026-01-02T10:10:00.000Z",
+            lastSnapshotId: "snap-ws1",
+          }),
+          sessionId: "main-relaunch",
+        },
+      ],
+      snapshots: [secondarySnap],
+      lastExplicitSavesByProject: {},
+    });
+    assert.equal(resolved?.kind, "recoverable");
+    if (resolved?.kind === "recoverable") {
+      assert.equal(resolved.snapshot.id, "snap-ws1");
+      assert.equal(resolved.sessionId, "main-relaunch");
+    }
+  });
 });
 
 describe("resolveWebProjectRecovery", () => {

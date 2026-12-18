@@ -13,6 +13,8 @@ export type ProjectRecoveryUnavailableReason =
 export interface RecoverableProjectRecovery {
   kind: "recoverable";
   snapshot: ProjectHistorySnapshot;
+  /** Session id of the crashed desktop entry this recovery came from, when known. */
+  sessionId?: string;
   /** Set when a newer snapshot failed validation and this earlier valid one is offered instead. */
   unreadableNewerSnapshotAt?: string;
   /** Set when autosave paused after this snapshot because the project exceeded the size limit. */
@@ -25,6 +27,8 @@ export interface UnavailableProjectRecovery {
   kind: "unavailable";
   reason: ProjectRecoveryUnavailableReason;
   projectName: string;
+  /** Session id of the crashed desktop entry this notice came from, when known. */
+  sessionId?: string;
   /** Snapshot timestamp when `reason === "corrupt-snapshot"`. */
   snapshotCreatedAt?: string;
   /** Snapshot id when `reason === "corrupt-snapshot"`, so the user can discard it if desired. */
@@ -32,6 +36,11 @@ export interface UnavailableProjectRecovery {
 }
 
 export type ProjectRecoveryState = RecoverableProjectRecovery | UnavailableProjectRecovery;
+
+export type DesktopRecoverySessionInput = ProjectSessionEntry & {
+  /** Storage key of this session entry, carried through onto the selected recovery result. */
+  sessionId?: string;
+};
 
 export interface CrashRecoverySuppressionInput {
   embedded?: boolean;
@@ -89,7 +98,7 @@ function snapshotBelongsToDirtySession(
 }
 
 function evaluateDesktopSessionRecovery(
-  session: ProjectSessionEntry,
+  session: DesktopRecoverySessionInput,
   sortedSnapshots: readonly ProjectHistorySnapshot[],
   lastExplicitSavesByProject: Readonly<Record<string, string>>,
   storageLoadFailed: boolean,
@@ -97,11 +106,13 @@ function evaluateDesktopSessionRecovery(
 ): ProjectRecoveryState {
   const projectKey = session.projectKey;
   const projectName = session.projectName?.trim() || DEFAULT_PROJECT_NAME;
+  const sessionTag = session.sessionId !== undefined ? { sessionId: session.sessionId } : {};
   if (storageLoadFailed) {
     return {
       kind: "unavailable",
       reason: "storage-read-failed",
       projectName,
+      ...sessionTag,
     };
   }
 
@@ -111,9 +122,16 @@ function evaluateDesktopSessionRecovery(
   );
 
   const candidates = sortedSnapshots.filter((snapshot) => {
-    if (projectKey !== undefined && snapshot.projectKey !== projectKey) return false;
+    // A session that just restored a snapshot pins its id on `lastSnapshotId`
+    // so a subsequent crash before the next edit or save still finds it even
+    // when an unsaved secondary-window snapshot carries a different projectKey.
+    const isPinnedSnapshot =
+      Boolean(session.lastSnapshotId) && snapshot.id === session.lastSnapshotId;
+    if (!isPinnedSnapshot && projectKey !== undefined && snapshot.projectKey !== projectKey) {
+      return false;
+    }
     if (effectiveLastSave && snapshot.createdAt <= effectiveLastSave) return false;
-    return snapshotBelongsToDirtySession(snapshot, session);
+    return isPinnedSnapshot || snapshotBelongsToDirtySession(snapshot, session);
   });
 
   let firstUnreadable: ProjectHistorySnapshot | null = null;
@@ -122,6 +140,7 @@ function evaluateDesktopSessionRecovery(
       const recoverable: RecoverableProjectRecovery = {
         kind: "recoverable",
         snapshot: candidate,
+        ...sessionTag,
       };
       if (firstUnreadable) {
         recoverable.unreadableNewerSnapshotAt = firstUnreadable.createdAt;
@@ -145,6 +164,7 @@ function evaluateDesktopSessionRecovery(
       projectName: firstUnreadable.name?.trim() || projectName,
       snapshotCreatedAt: firstUnreadable.createdAt,
       corruptSnapshotId: firstUnreadable.id,
+      ...sessionTag,
     };
   }
   if (session.autosaveUnavailable) {
@@ -152,6 +172,7 @@ function evaluateDesktopSessionRecovery(
       kind: "unavailable",
       reason: "autosave-unavailable",
       projectName,
+      ...sessionTag,
     };
   }
   if (session.autosavePaused) {
@@ -159,6 +180,7 @@ function evaluateDesktopSessionRecovery(
       kind: "unavailable",
       reason: "autosave-paused",
       projectName,
+      ...sessionTag,
     };
   }
   if (session.autosaveFailed) {
@@ -166,17 +188,19 @@ function evaluateDesktopSessionRecovery(
       kind: "unavailable",
       reason: "autosave-failed",
       projectName,
+      ...sessionTag,
     };
   }
   return {
     kind: "unavailable",
     reason: "no-snapshot",
     projectName,
+    ...sessionTag,
   };
 }
 
 export interface ResolveDesktopRecoveryInput {
-  crashedSessions: readonly ProjectSessionEntry[];
+  crashedSessions: readonly DesktopRecoverySessionInput[];
   snapshots: readonly ProjectHistorySnapshot[];
   lastExplicitSavesByProject: Readonly<Record<string, string>>;
   currentProjectKey?: string | null;
@@ -190,8 +214,8 @@ export interface ResolveDesktopRecoveryInput {
  * Only crashed desktop sessions that had unsaved edits (`isDirty === true`)
  * trigger recovery. When multiple windows crashed together, any recoverable
  * snapshot matching the currently open project takes priority, followed by the
- * most recent recoverable snapshot, and finally the most relevant unavailable
- * explanation.
+ * recoverable outcome with the newest snapshot timestamp, and finally the most
+ * recent unavailable explanation.
  */
 export function resolveDesktopProjectRecovery({
   crashedSessions,
@@ -232,8 +256,21 @@ export function resolveDesktopProjectRecovery({
   );
   if (currentRecoverable) return currentRecoverable.outcome;
 
-  const anyRecoverable = outcomes.find(({ outcome }) => outcome.kind === "recoverable");
-  if (anyRecoverable) return anyRecoverable.outcome;
+  const fallbackRecoverables = outcomes
+    .filter(
+      (
+        item,
+      ): item is { session: DesktopRecoverySessionInput; outcome: RecoverableProjectRecovery } =>
+        item.outcome.kind === "recoverable",
+    )
+    .sort((a, b) => {
+      const bySnapshotTime = b.outcome.snapshot.createdAt.localeCompare(
+        a.outcome.snapshot.createdAt,
+      );
+      if (bySnapshotTime !== 0) return bySnapshotTime;
+      return b.session.at.localeCompare(a.session.at);
+    });
+  if (fallbackRecoverables.length > 0) return fallbackRecoverables[0].outcome;
 
   return outcomes[0]?.outcome ?? null;
 }

@@ -76,6 +76,42 @@ export function projectPathFromHistoryKey(projectKey?: string): string | null {
 }
 
 /**
+ * Compute the per-project history keys whose explicit-save cutoff should be
+ * updated when a workspace saves.
+ *
+ * Secondary desktop windows (`workspace-*`) use scoped unsaved keys
+ * (`unsaved:<windowLabel>:<name>`) and must never update the unscoped
+ * `unsaved:<name>` cutoff owned by `"main"`. If desktop window resolution
+ * failed (`windowLabel === null`), skip writing an unscoped unsaved key rather
+ * than risking another window's recovery cutoff.
+ */
+export function explicitSaveProjectKeys(
+  savedPath: string | null,
+  savedName: string,
+  previousLocalPath: string | null,
+  runtime: { desktop: boolean; windowLabel: string | null } = { desktop: false, windowLabel: null },
+): string[] {
+  const keys: string[] = [];
+  const unresolvedDesktopWindow = runtime.desktop && runtime.windowLabel === null;
+  const secondaryScope =
+    runtime.desktop && runtime.windowLabel && runtime.windowLabel !== "main"
+      ? runtime.windowLabel
+      : null;
+
+  if (savedPath) {
+    keys.push(formatProjectHistoryKey(savedPath, savedName));
+  } else if (!unresolvedDesktopWindow) {
+    keys.push(formatProjectHistoryKey(null, savedName, secondaryScope));
+  }
+
+  if (!previousLocalPath && !unresolvedDesktopWindow) {
+    const sourceUnsavedKey = formatProjectHistoryKey(null, savedName, secondaryScope);
+    if (!keys.includes(sourceUnsavedKey)) keys.push(sourceUnsavedKey);
+  }
+  return keys;
+}
+
+/**
  * Parse the stored session record, dropping anything unrecognizable.
  *
  * Entries written before sessions carried a timestamp (a bare `"open"`, either
@@ -459,17 +495,28 @@ export function shouldOfferProjectRecovery(
   return candidate.name !== DEFAULT_PROJECT_NAME;
 }
 
-export function recordExplicitProjectSave(projectKeys?: string | readonly string[]): void {
-  const nowIso = new Date().toISOString();
+export function recordExplicitProjectSave(
+  projectKeys?: string | readonly string[],
+  savedAt?: string,
+): void {
+  const timestamp =
+    typeof savedAt === "string" && Number.isFinite(Date.parse(savedAt))
+      ? savedAt
+      : new Date().toISOString();
   try {
-    localStorage.setItem(LAST_SAVE_KEY, nowIso);
+    const previousGlobal = localStorage.getItem(LAST_SAVE_KEY);
+    if (!previousGlobal || timestamp >= previousGlobal) {
+      localStorage.setItem(LAST_SAVE_KEY, timestamp);
+    }
     if (projectKeys !== undefined) {
       const keys = typeof projectKeys === "string" ? [projectKeys] : projectKeys;
       const validKeys = keys.filter((key) => key.length > 0);
       if (validKeys.length > 0) {
         const saves = readLastExplicitProjectSaves();
         for (const key of validKeys) {
-          saves[key] = nowIso;
+          if (!saves[key] || timestamp >= saves[key]) {
+            saves[key] = timestamp;
+          }
         }
         const entries = Object.entries(saves);
         if (entries.length > MAX_PER_PROJECT_SAVE_ENTRIES) {

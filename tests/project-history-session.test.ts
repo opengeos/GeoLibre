@@ -6,6 +6,7 @@ import {
   announceLiveProjectSession,
   beginProjectSession,
   cancelProjectSessionCloseForExit,
+  explicitSaveProjectKeys,
   findCrashedDesktopSessions,
   formatProjectHistoryKey,
   isProjectSessionClosing,
@@ -279,6 +280,53 @@ describe("project history key helpers", () => {
     assert.equal(projectPathFromHistoryKey("unsaved:Site"), null);
     assert.equal(projectPathFromHistoryKey(undefined), null);
   });
+
+  it("scopes explicit save keys per desktop window without overwriting main's unsaved cutoff", () => {
+    // Standalone web keeps unscoped unsaved key.
+    assert.deepEqual(
+      explicitSaveProjectKeys("/tmp/site.geolibre.json", "Site", null, {
+        desktop: false,
+        windowLabel: null,
+      }),
+      ["path:/tmp/site.geolibre.json", "unsaved:Site"],
+    );
+
+    // Main desktop window updates destination and unscoped unsaved key.
+    assert.deepEqual(
+      explicitSaveProjectKeys("/tmp/site.geolibre.json", "Site", null, {
+        desktop: true,
+        windowLabel: "main",
+      }),
+      ["path:/tmp/site.geolibre.json", "unsaved:Site"],
+    );
+
+    // Secondary desktop window updates ONLY its destination and its own scoped unsaved key.
+    assert.deepEqual(
+      explicitSaveProjectKeys("/tmp/other.geolibre.json", "Site", null, {
+        desktop: true,
+        windowLabel: "workspace-1",
+      }),
+      ["path:/tmp/other.geolibre.json", "unsaved:workspace-1:Site"],
+    );
+
+    // Secondary desktop window saving an unsaved shared project also stays scoped.
+    assert.deepEqual(
+      explicitSaveProjectKeys(null, "Site", null, {
+        desktop: true,
+        windowLabel: "workspace-1",
+      }),
+      ["unsaved:workspace-1:Site"],
+    );
+
+    // Unresolved desktop window never writes unscoped unsaved key.
+    assert.deepEqual(
+      explicitSaveProjectKeys("/tmp/other.geolibre.json", "Site", null, {
+        desktop: true,
+        windowLabel: null,
+      }),
+      ["path:/tmp/other.geolibre.json"],
+    );
+  });
 });
 
 describe("desktop session parsing and crash detection", () => {
@@ -441,6 +489,40 @@ describe("per-project explicit save storage and exit close guard", () => {
       assert.equal(savedA, globalSave);
       assert.equal(readLastExplicitProjectSave("path:/b.geolibre.json"), null);
       assert.equal(readLastExplicitProjectSaves()["path:/a.geolibre.json"], savedA);
+    } finally {
+      restore();
+    }
+  });
+
+  it("records a caller-supplied capture timestamp without regressing a newer cutoff", () => {
+    const restore = withMemoryStorage();
+    try {
+      const capturedAt = "2026-01-02T10:00:05.000Z";
+      recordExplicitProjectSave(["path:/a.geolibre.json"], capturedAt);
+      assert.equal(readLastExplicitProjectSave("path:/a.geolibre.json"), capturedAt);
+      // An older timestamp must not move the cutoff backward.
+      recordExplicitProjectSave(["path:/a.geolibre.json"], "2026-01-02T09:59:00.000Z");
+      assert.equal(readLastExplicitProjectSave("path:/a.geolibre.json"), capturedAt);
+    } finally {
+      restore();
+    }
+  });
+
+  it("secondary window first save leaves main window's unsaved cutoff untouched", () => {
+    const restore = withMemoryStorage();
+    try {
+      const secondaryKeys = explicitSaveProjectKeys(
+        "/tmp/secondary.geolibre.json",
+        DEFAULT_PROJECT_NAME,
+        null,
+        { desktop: true, windowLabel: "workspace-1" },
+      );
+      recordExplicitProjectSave(secondaryKeys, "2026-01-02T10:05:00.000Z");
+      assert.equal(
+        readLastExplicitProjectSave(`unsaved:workspace-1:${DEFAULT_PROJECT_NAME}`),
+        "2026-01-02T10:05:00.000Z",
+      );
+      assert.equal(readLastExplicitProjectSave(`unsaved:${DEFAULT_PROJECT_NAME}`), null);
     } finally {
       restore();
     }

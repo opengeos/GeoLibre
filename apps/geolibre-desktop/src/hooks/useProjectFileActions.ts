@@ -84,7 +84,7 @@ import {
   clearPersistedProcessingOutputFlags,
   snapshotPersistedProcessingOutputs,
 } from "../lib/processing-output";
-import { formatProjectHistoryKey, recordExplicitProjectSave } from "../lib/project-history-session";
+import { explicitSaveProjectKeys, recordExplicitProjectSave } from "../lib/project-history-session";
 import { getCurrentWindowLabel } from "../lib/project-window";
 import {
   canSaveVectorFileReferences,
@@ -144,21 +144,15 @@ export {
 function recordExplicitSaveForCurrentProject(
   savedPath: string | null,
   savedName: string,
-  previousLocalPath?: string | null,
+  previousLocalPath: string | null,
+  windowLabel: string | null,
+  savedAt?: string,
 ): void {
-  const keys = [formatProjectHistoryKey(savedPath, savedName)];
-  if (!previousLocalPath) {
-    const unsavedKey = formatProjectHistoryKey(null, savedName);
-    if (!keys.includes(unsavedKey)) keys.push(unsavedKey);
-  }
-  recordExplicitProjectSave(keys);
-  if ((!savedPath || !previousLocalPath) && isTauri()) {
-    void getCurrentWindowLabel().then((label) => {
-      if (label && label !== "main") {
-        recordExplicitProjectSave(formatProjectHistoryKey(null, savedName, label));
-      }
-    });
-  }
+  const keys = explicitSaveProjectKeys(savedPath, savedName, previousLocalPath, {
+    desktop: isTauri(),
+    windowLabel,
+  });
+  recordExplicitProjectSave(keys, savedAt);
 }
 
 /**
@@ -1582,6 +1576,7 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
           remoteProject.oauthSessionRevision !== useShareOAuthStore.getState().sessionRevision)
       )
         return false;
+      const windowLabelPromise = isTauri() ? getCurrentWindowLabel() : Promise.resolve(null);
       const updated = await updateSharedProjectContent({
         token,
         projectId: remoteProject.id,
@@ -1589,6 +1584,7 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
         expectedVersion: remoteProject.versionCount,
         baseUrl: remoteProject.baseUrl,
       });
+      const windowLabel = await windowLabelPromise;
       if (
         useAppStore.getState().projectGeneration !== saveProjectGeneration ||
         remoteProject !== remoteProjectRef.current ||
@@ -1618,6 +1614,7 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
           activeState.projectPath,
           project.name,
           activeState.projectPath,
+          windowLabel,
         );
         markSaved();
         clearPersistedProcessingOutputFlags({
@@ -1773,6 +1770,7 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
       };
       setRemoteSaveWarning(null);
 
+      const windowLabel = isTauri() ? await getCurrentWindowLabel() : null;
       let liveContent: string | null = null;
       try {
         liveContent = serializeProject(
@@ -1787,6 +1785,7 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
           activeState.projectPath,
           activeState.projectName,
           activeState.projectPath,
+          windowLabel,
         );
         markSaved();
         clearPersistedProcessingOutputFlags({
@@ -1872,6 +1871,10 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
     ) {
       return false;
     }
+    const windowLabelPromise = isTauri() ? getCurrentWindowLabel() : Promise.resolve(null);
+    // Capture when this saved revision was read from the store so concurrent
+    // edits made during a slow disk write remain newer than the saved cutoff.
+    const saveCapturedAt = new Date().toISOString();
     const { project, defaultProjectName, projectPath } = buildCurrentProject(
       undefined,
       layersForSave.layers,
@@ -2000,6 +2003,7 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
     }
     if (!path) return false;
     credentials.written = true;
+    const windowLabel = await windowLabelPromise;
     // A native picker can remain open while another project arrives through an
     // external action. The old project may have been written successfully, but
     // never attach its path or saved state to the replacement project.
@@ -2028,7 +2032,13 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
     // Refresh the restorable copy so a startup restore reopens what was just
     // saved rather than the state the project was opened in.
     rememberStartupProjectSnapshot(path, contentToSave);
-    recordExplicitSaveForCurrentProject(path, project.name, existingLocalPath);
+    recordExplicitSaveForCurrentProject(
+      path,
+      project.name,
+      existingLocalPath,
+      windowLabel,
+      mutatedDuringWrite ? saveCapturedAt : new Date().toISOString(),
+    );
     if (!mutatedDuringWrite) {
       markSaved();
     }

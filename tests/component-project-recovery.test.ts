@@ -547,6 +547,7 @@ describe("useProjectHistory desktop crash recovery", () => {
       kind: "unavailable",
       reason: "autosave-paused",
       projectName: "Huge project",
+      sessionId: "crashed-paused",
     });
     unmount();
   });
@@ -721,6 +722,7 @@ describe("useProjectHistory desktop crash recovery", () => {
       kind: "unavailable",
       reason: "storage-read-failed",
       projectName: "Locked DB",
+      sessionId: "crashed-idb",
     });
     unmount();
   });
@@ -765,6 +767,7 @@ describe("useProjectHistory desktop crash recovery", () => {
       projectName: "Corrupt study",
       snapshotCreatedAt: "2026-01-02T10:05:00.000Z",
       corruptSnapshotId: "snap-corrupt",
+      sessionId: "crashed-corrupt",
     });
 
     act(() => result.current.discardRecovery());
@@ -803,5 +806,140 @@ describe("useProjectHistory desktop crash recovery", () => {
     assert.equal(cleanSession.isDirty, false);
     assert.equal(cleanSession.dirtySince, null);
     unmount();
+  });
+
+  it("acknowledges only the shown crashed session and keeps other crashed projects recoverable", async () => {
+    const snapA = makeSnapshot(
+      "snap-a",
+      "2026-01-02T10:02:00.000Z",
+      makeProject("Project A", [makeLayer("rivers")]),
+      { projectKey: "path:/projects/a.geolibre.json" },
+    );
+    const snapB = makeSnapshot(
+      "snap-b",
+      "2026-01-02T10:05:00.000Z",
+      makeProject("Project B", [makeLayer("roads")]),
+      { projectKey: "path:/projects/b.geolibre.json" },
+    );
+    const db = installFakeIndexedDb([snapB, snapA]);
+    restoreDb = db.restore;
+    restoreTauri = installFakeTauri("main", ["main"]);
+
+    const seedBoth = () =>
+      localStorage.setItem(
+        "geolibre-project-session",
+        JSON.stringify({
+          "crashed-a": {
+            state: "open",
+            at: "2026-01-02T10:06:00.000Z",
+            runtime: "desktop",
+            windowLabel: "main",
+            projectKey: "path:/projects/a.geolibre.json",
+            projectName: "Project A",
+            projectPath: "/projects/a.geolibre.json",
+            isDirty: true,
+            dirtySince: "2026-01-02T10:00:00.000Z",
+          },
+          "crashed-b": {
+            state: "open",
+            at: "2026-01-02T10:05:30.000Z",
+            runtime: "desktop",
+            windowLabel: "workspace-1",
+            projectKey: "path:/projects/b.geolibre.json",
+            projectName: "Project B",
+            projectPath: "/projects/b.geolibre.json",
+            isDirty: true,
+            dirtySince: "2026-01-02T10:00:00.000Z",
+          },
+        }),
+      );
+
+    // Case 1: Discard B -> acknowledges only B and immediately offers A.
+    seedBoth();
+    const mapRef = { current: null };
+    const first = renderHook(() => useProjectHistory(mapRef));
+    await waitFor(() => assert.equal(first.result.current.recoverySnapshot?.id, "snap-b"));
+    assert.equal("crashed-a" in readStoredProjectSessions(), true);
+    assert.equal("crashed-b" in readStoredProjectSessions(), true);
+
+    act(() => first.result.current.discardRecovery());
+    assert.equal("crashed-b" in readStoredProjectSessions(), false);
+    assert.equal("crashed-a" in readStoredProjectSessions(), true);
+    assert.equal(first.result.current.recoverySnapshot?.id, "snap-a");
+    await waitFor(() => assert.equal(db.snapshots.has("snap-b"), false));
+
+    act(() => first.result.current.dismissRecovery());
+    assert.equal("crashed-a" in readStoredProjectSessions(), false);
+    assert.equal(first.result.current.recovery, null);
+    first.unmount();
+
+    // Case 2: Restore B -> acknowledges only B and leaves A pending for next launch.
+    db.snapshots.set(snapB.id, snapB);
+    localStorage.clear();
+    sessionStorage.clear();
+    seedBoth();
+    const second = renderHook(() => useProjectHistory(mapRef));
+    await waitFor(() => assert.equal(second.result.current.recoverySnapshot?.id, "snap-b"));
+    act(() => {
+      assert.equal(second.result.current.restoreRecovery(snapB), true);
+    });
+    assert.equal(second.result.current.recovery, null);
+    assert.equal("crashed-b" in readStoredProjectSessions(), false);
+    assert.equal("crashed-a" in readStoredProjectSessions(), true);
+    second.unmount();
+  });
+
+  it("keeps restored secondary-window work recoverable if the app crashes again before saving", async () => {
+    const secondarySnap = makeSnapshot(
+      "snap-ws1",
+      "2026-01-02T10:04:00.000Z",
+      makeProject("Field draft", [makeLayer("plots")]),
+      { projectKey: "unsaved:workspace-1:Field draft" },
+    );
+    const db = installFakeIndexedDb([secondarySnap]);
+    restoreDb = db.restore;
+    restoreTauri = installFakeTauri("main", ["main"]);
+
+    localStorage.setItem(
+      "geolibre-project-session",
+      JSON.stringify({
+        "crashed-ws1": {
+          state: "open",
+          at: "2026-01-02T10:05:00.000Z",
+          runtime: "desktop",
+          windowLabel: "workspace-1",
+          projectKey: "unsaved:workspace-1:Field draft",
+          projectName: "Field draft",
+          projectPath: null,
+          isDirty: true,
+          dirtySince: "2026-01-02T10:00:00.000Z",
+          lastSnapshotId: "snap-ws1",
+        },
+      }),
+    );
+
+    const mapRef = { current: null };
+    const firstLaunch = renderHook(() => useProjectHistory(mapRef));
+    await waitFor(() => assert.equal(firstLaunch.result.current.recoverySnapshot?.id, "snap-ws1"));
+
+    act(() => {
+      assert.equal(firstLaunch.result.current.restoreRecovery(secondarySnap), true);
+    });
+    // Old crashed entry is acknowledged, and the active main session now pins `snap-ws1`.
+    const sessionsAfterRestore = readStoredProjectSessions();
+    assert.equal("crashed-ws1" in sessionsAfterRestore, false);
+    const activeEntries = Object.values(sessionsAfterRestore);
+    assert.equal(activeEntries.length, 1);
+    assert.equal(activeEntries[0].isDirty, true);
+    assert.equal(activeEntries[0].lastSnapshotId, "snap-ws1");
+    firstLaunch.unmount();
+
+    // Simulate an immediate second crash (no clean close, fresh sessionStorage on relaunch).
+    sessionStorage.clear();
+    useAppStore.getState().newProject();
+    const secondLaunch = renderHook(() => useProjectHistory(mapRef));
+    await waitFor(() => assert.equal(secondLaunch.result.current.recovery?.kind, "recoverable"));
+    assert.equal(secondLaunch.result.current.recoverySnapshot?.id, "snap-ws1");
+    secondLaunch.unmount();
   });
 });
