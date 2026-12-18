@@ -218,8 +218,7 @@ describe("assembleTerrainDem bounds", () => {
       assert.ok(requestedUrls.length > 0);
       assert.ok(requestedUrls.every((url) => !url.includes("{") && !url.includes("}")));
     } finally {
-      if (original.fetch === undefined) delete globalThis.fetch;
-      else globalThis.fetch = original.fetch;
+      globalThis.fetch = original.fetch;
       if (original.createImageBitmap === undefined) delete globals.createImageBitmap;
       else globals.createImageBitmap = original.createImageBitmap;
       if (original.OffscreenCanvas === undefined) delete globals.OffscreenCanvas;
