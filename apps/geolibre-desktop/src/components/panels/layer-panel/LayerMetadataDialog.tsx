@@ -434,9 +434,7 @@ export function LayerMetadataDialog({ metadata, getMap }: LayerMetadataDialogPro
                       t("layers.metadataEdit.notRecorded")}
                   </dd>
                   <dt className="font-medium">{t("layers.metadataEdit.terrainZoom")}</dt>
-                  <dd>
-                    {viewshedTerrain.terrainZoom ?? t("layers.metadataEdit.notRecorded")}
-                  </dd>
+                  <dd>{viewshedTerrain.terrainZoom ?? t("layers.metadataEdit.notRecorded")}</dd>
                   <dt className="font-medium">{t("layers.metadataEdit.samplingResolution")}</dt>
                   <dd>
                     {viewshedTerrain.samplingResolutionMeters
