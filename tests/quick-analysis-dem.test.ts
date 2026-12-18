@@ -898,4 +898,95 @@ describe("Quick Analysis DEM settings normalization, validation, and resolution"
       unsubscribe();
     }
   });
+
+  it("resolves a cog layer with source.tiles through the tiled branch and custom fetcher", async () => {
+    const cogBuffer = await makeTestCogBuffer(512, -9999);
+    const requested: string[] = [];
+    const tiledCogLayer = makeLayer("tiled-cog", "Tiled COG DEM", "cog", {
+      tiles: ["https://org.example/cog-tiles/{z}/{x}/{y}.tif"],
+    });
+    assert.deepEqual(quickAnalysisDemLayerOptions([tiledCogLayer]), [
+      { id: "tiled-cog", name: "Tiled COG DEM", kind: "xyz" },
+    ]);
+    const provider = await resolveQuickAnalysisDemProvider({
+      settings: {
+        ...DEFAULT_QUICK_ANALYSIS_DEM_SETTINGS,
+        mode: "layer",
+        layerId: "tiled-cog",
+        layerEncoding: "geotiff",
+      },
+      layers: [tiledCogLayer],
+      fetchWmtsBytes: async (url) => {
+        requested.push(url);
+        return cogBuffer.slice(0);
+      },
+    });
+    assert.equal(provider.metadata.identifier, "layer-xyz");
+    const tile = await provider.fetchTile(10, 12, 34);
+    assert.ok(tile);
+    assert.equal(requested[0], "https://org.example/cog-tiles/10/12/34.tif");
+    assert.ok(Math.abs(tile.values[1] - 512) < 1e-3);
+  });
+
+  it("records only the basename for local filesystem DEM layers and local COG paths", async () => {
+    const fakeOpen = async (): Promise<CogDemSourceRegistration> => ({
+      tiles: ["cog-dem://1/{z}/{x}/{y}"],
+      renderTile: async () => new Uint8ClampedArray(256 * 256 * 4),
+      readElevationTile: async () => new Float32Array(256 * 256).fill(200),
+      dispose: () => {},
+    });
+    const localLayer = makeLayer(
+      "local-dem",
+      "Local DEM",
+      "raster",
+      {},
+      { sourcePath: "/Users/alice/private/site-dem.tif" },
+    );
+    const layerProvider = await resolveQuickAnalysisDemProvider({
+      settings: {
+        ...DEFAULT_QUICK_ANALYSIS_DEM_SETTINGS,
+        mode: "layer",
+        layerId: "local-dem",
+      },
+      layers: [localLayer],
+      openCogDem: fakeOpen,
+      resolveLocalFile: async (path) => `asset://localhost${path}`,
+    });
+    assert.equal(layerProvider.metadata.urlTemplate, "site-dem.tif");
+
+    const cogProvider = await resolveQuickAnalysisDemProvider({
+      settings: {
+        ...DEFAULT_QUICK_ANALYSIS_DEM_SETTINGS,
+        mode: "cog",
+        cogLocalPath: "C:\\Users\\alice\\secret\\terrain.tif",
+        cogLocalName: "",
+      },
+      layers: [],
+      openCogDem: fakeOpen,
+      resolveLocalFile: async (path) => `asset://localhost/${path}`,
+    });
+    assert.equal(cogProvider.metadata.urlTemplate, "terrain.tif");
+  });
+
+  it("routes custom XYZ endpoints through the desktop-aware fetcher and surfaces HTTP 401/403", async () => {
+    const requested: string[] = [];
+    const provider = await resolveQuickAnalysisDemProvider({
+      settings: {
+        ...DEFAULT_QUICK_ANALYSIS_DEM_SETTINGS,
+        mode: "xyz",
+        xyzUrlTemplate: "https://private-dem.example/{z}/{x}/{y}.png",
+        xyzEncoding: "terrarium",
+      },
+      layers: [],
+      fetchWmtsBytes: async (url) => {
+        requested.push(url);
+        throw new Error("WMTS tile request failed with HTTP 403");
+      },
+    });
+    await assert.rejects(
+      assembleTerrainDem({ lng: 0, lat: 0, radiusMeters: 1_000, terrainSource: provider }),
+      (error: unknown) => error instanceof TerrainSourceError && /HTTP 403/.test(error.message),
+    );
+    assert.ok(requested.some((url) => url.startsWith("https://private-dem.example/")));
+  });
 });

@@ -263,9 +263,18 @@ export async function fetchTileBytesWithTimeout(
       return await fetchBytes(url, composed);
     }
     const response = await fetch(url, { signal: composed });
+    if (response.status === 401 || response.status === 403) {
+      throw new TerrainSourceError(
+        `Elevation tile service rejected the request (HTTP ${response.status}).`,
+      );
+    }
     if (!response.ok) return null;
     return await response.arrayBuffer();
-  } catch {
+  } catch (error) {
+    if (error instanceof TerrainSourceError) throw error;
+    if (error instanceof Error && /\bHTTP (401|403)\b/.test(error.message)) {
+      throw new TerrainSourceError(error.message);
+    }
     return null;
   } finally {
     clearTimeout(timer);

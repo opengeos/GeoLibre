@@ -17,6 +17,7 @@ import {
   type TerrainElevationProvider,
   type TerrainTileBytesFetcher,
 } from "@geolibre/processing";
+import { fileBaseName } from "./file-io/paths";
 import { isTauri } from "./is-tauri";
 import { fetchableUrl } from "./url-utils";
 import {
@@ -324,7 +325,10 @@ export async function resolveQuickAnalysisDemProvider(
           "The selected WMTS layer has no readable tile endpoint.",
         );
       }
-      if (layer.type === "xyz" || (layer.type === "raster" && firstLayerTileUrl(layer))) {
+      if (
+        layer.type === "xyz" ||
+        ((layer.type === "cog" || layer.type === "raster") && firstLayerTileUrl(layer))
+      ) {
         const tileUrl = firstLayerTileUrl(layer);
         if (!tileUrl) {
           throw new QuickAnalysisDemError(
@@ -338,6 +342,7 @@ export async function resolveQuickAnalysisDemProvider(
           tileSize: layer.source.tileSize === 512 ? 512 : 256,
           maxZoom: typeof layer.source.maxzoom === "number" ? layer.source.maxzoom : 15,
           identifier: "layer-xyz",
+          fetchBytes: fetchWmtsBytes,
         });
       }
       if (layer.type === "cog" || layer.type === "raster") {
@@ -358,7 +363,9 @@ export async function resolveQuickAnalysisDemProvider(
           (typeof layer.source.url === "string" && HTTP_URL_PATTERN.test(layer.source.url)
             ? layer.source.url
             : null) ??
-          layer.sourcePath ??
+          (typeof layer.sourcePath === "string" && layer.sourcePath.trim()
+            ? fileBaseName(layer.sourcePath.trim())
+            : null) ??
           layer.name;
         return cogEntryProvider(entry, "layer-cog", provenanceLabel);
       }
@@ -384,7 +391,7 @@ export async function resolveQuickAnalysisDemProvider(
         return cogEntryProvider(
           entry,
           "cog",
-          settings.cogLocalName || settings.cogLocalPath.trim(),
+          settings.cogLocalName || fileBaseName(settings.cogLocalPath.trim()),
         );
       }
       if (url && HTTP_URL_PATTERN.test(url)) {
@@ -411,6 +418,7 @@ export async function resolveQuickAnalysisDemProvider(
         tileSize: settings.xyzTileSize,
         maxZoom: settings.xyzMaxZoom,
         identifier: settings.xyzEncoding,
+        fetchBytes: fetchWmtsBytes,
       });
     }
 
