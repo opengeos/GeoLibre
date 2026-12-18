@@ -71,6 +71,12 @@ export interface MapEngine {
    * report one (no map yet, or a projection with no metric altitude).
    */
   readCameraAltitude(): number | null;
+  /**
+   * Ground terrain elevation in metres added into {@link readCameraAltitude}
+   * at `lngLat` (defaults to the camera center), or `0` / `null` when flat or
+   * when camera altitude is already above ground level.
+   */
+  readTerrainElevation?(lngLat?: [number, number]): number | null;
   /** Animate to a partial camera description; omitted fields are left alone. */
   flyTo(camera: FlyToCamera): void;
   /** Animate to a story-chapter location. */

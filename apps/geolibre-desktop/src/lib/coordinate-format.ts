@@ -92,7 +92,7 @@ export interface ProjectedReadout {
   /** Project a WGS84 lng/lat to the CRS's x/y (easting/northing order). */
   forward: (lng: number, lat: number) => [number, number];
   /** Unproject a CRS x/y (easting/northing order) back to WGS84 lng/lat. */
-  inverse?: (x: number, y: number) => [number, number];
+  inverse: (x: number, y: number) => [number, number];
 }
 
 /**

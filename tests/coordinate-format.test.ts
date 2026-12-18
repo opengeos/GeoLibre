@@ -258,6 +258,7 @@ describe("formatCoordinate — EPSG (#2858)", () => {
       code: 1,
       geographic: false,
       forward: () => [Number.POSITIVE_INFINITY, Number.NaN],
+      inverse: () => [0, 0],
     };
     const throwing: ProjectedReadout = {
       code: 2,
@@ -265,6 +266,7 @@ describe("formatCoordinate — EPSG (#2858)", () => {
       forward: () => {
         throw new Error("outside the projection's domain");
       },
+      inverse: () => [0, 0],
     };
     assert.equal(formatCoordinate(10, 20, "epsg", { projected: nonFinite }), dd);
     assert.equal(formatCoordinate(10, 20, "epsg", { projected: throwing }), dd);

@@ -606,6 +606,17 @@ export class MapboxEngine implements MapEngine {
     const p = this.map?.getFreeCameraOptions().position;
     return p ? p.toAltitude() : null;
   }
+  readTerrainElevation(lngLat?: [number, number]): number | null {
+    if (!this.map) return null;
+    if (this.readProjection() === "globe") return 0;
+    try {
+      const target = lngLat ?? this.map.getCenter();
+      const raw = this.map.queryTerrainElevation(target);
+      return typeof raw === "number" && Number.isFinite(raw) ? raw : 0;
+    } catch {
+      return 0;
+    }
+  }
   flyTo(camera: FlyToCamera): void {
     this.map?.flyTo({ duration: 800, ...camera });
   }

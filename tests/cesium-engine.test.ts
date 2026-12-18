@@ -2005,6 +2005,23 @@ it("reports the projected scene modes and the 3D globe", () => {
   engine.destroy();
 });
 
+it("routes flyTo orientation edits in Columbus view through applyView so bearing and pitch take effect", () => {
+  const C = makeCesium();
+  const f = makeViewer();
+  const engine = new CesiumEngine(C, f.viewer);
+  f.setSceneMode(C.SceneMode.COLUMBUS_VIEW);
+  const flightsBefore = f.flights.length;
+  const placementsBefore = f.placements;
+
+  engine.flyTo({ bearing: 45, pitch: 35 });
+
+  assert.equal(f.flights.length, flightsBefore);
+  assert.equal(f.placements, placementsBefore + 1);
+  assert.ok(Math.abs(f.viewer.camera.heading - C.Math.toRadians(45)) < 1e-6);
+  assert.ok(Math.abs(f.viewer.camera.pitch - C.Math.toRadians(35 - 90)) < 1e-6);
+  engine.destroy();
+});
+
 it("dispatches MAP_DISPLAY_CRS_EVENT (not MAP_CRS_CHANGE_EVENT) when a native scene-mode morph completes", () => {
   const C = makeCesium();
   const f = makeViewer();

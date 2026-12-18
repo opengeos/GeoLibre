@@ -95,6 +95,7 @@ describe("status-readout-editor altitude math & units", () => {
     assert.equal(formatAltitudeValueForInput(12_340, "km"), "12.3");
     assert.equal(formatAltitudeValueForInput(4_250, "km"), "4.25");
     assert.equal(formatAltitudeValueForInput(850, "m"), "850");
+    assert.equal(formatAltitudeValueForInput(4, "km"), "0.004");
   });
 
   it("parses plain numbers with fallback unit and explicit inline suffixes", () => {
@@ -141,6 +142,24 @@ describe("status-readout-editor altitude math & units", () => {
     assert.equal(altitudeToZoom(0, context), null);
     assert.equal(altitudeToZoom(-100, context), null);
     assert.equal(zoomToAltitude(Number.NaN, context), null);
+
+    // Terrain elevation offset: 2000 m readout over 1000 m terrain has 1000 m
+    // zoom-dependent height; requesting 4000 m needs 3000 m vertical height
+    // (zoom = 10 - log2(3)), and zoomToAltitude recovers 4000 m.
+    const terrainCtx = {
+      referenceZoom: 10,
+      referenceAltitudeMeters: 2_000,
+      referenceLat: 0,
+      referencePitch: 0,
+      referenceElevationMeters: 1_000,
+      targetElevationMeters: 1_000,
+    };
+    const terrainZoom = altitudeToZoom(4_000, terrainCtx);
+    assert.ok(terrainZoom !== null && Math.abs(terrainZoom - (10 - Math.log2(3))) < 1e-9);
+    const recoveredTerrainAlt = zoomToAltitude(terrainZoom, terrainCtx);
+    assert.ok(recoveredTerrainAlt !== null && Math.abs(recoveredTerrainAlt - 4_000) < 1e-6);
+    // Target altitude at or below terrain surface returns null.
+    assert.equal(altitudeToZoom(1_000, terrainCtx), null);
   });
 });
 
@@ -313,6 +332,39 @@ describe("status-readout-editor active CRS & coordinate parsing", () => {
       text: "not a coordinate",
     });
     assert.deepEqual(invalid, { ok: false, error: { code: "invalidCoordinateText" } });
+
+    // Reject unparsed trailing or embedded garbage characters.
+    const trailingGarbage = await resolveCoordinateInput({
+      format: "dms",
+      epsgCode: 3857,
+      epsgText: "3857",
+      x: "",
+      y: "",
+      text: "12abc, 34",
+    });
+    assert.deepEqual(trailingGarbage, { ok: false, error: { code: "invalidCoordinateText" } });
+
+    const embeddedGarbage = await resolveCoordinateInput({
+      format: "dms",
+      epsgCode: 3857,
+      epsgText: "3857",
+      x: "",
+      y: "",
+      text: `51°30'26"N foo 0°07'39"W`,
+    });
+    assert.deepEqual(embeddedGarbage, { ok: false, error: { code: "invalidCoordinateText" } });
+
+    // Polar fallback for MGRS/UTM/USNG uses hemisphere-tagged DMS so editing round-trips cleanly.
+    for (const gridFmt of ["mgrs", "utm", "usng"] as const) {
+      const polarSeed = seedCoordinateInput([10, 85], gridFmt, 3857, null);
+      assert.match(polarSeed.text, /[NS].*[EW]/);
+      const polarParsed = await resolveCoordinateInput(polarSeed);
+      assert.equal(polarParsed.ok, true);
+      if (polarParsed.ok) {
+        assert.ok(Math.abs(polarParsed.center[0] - 10) < 1e-3, String(polarParsed.center[0]));
+        assert.ok(Math.abs(polarParsed.center[1] - 85) < 1e-3, String(polarParsed.center[1]));
+      }
+    }
   });
 });
 

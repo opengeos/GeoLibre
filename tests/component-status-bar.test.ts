@@ -520,4 +520,69 @@ describe("StatusBar editable readout", () => {
     assert.equal(flights.length, 1);
     assert.deepEqual(flights[0]?.center, [2.352211, 48.856622]);
   });
+
+  it("invalidates cached exact center when EPSG code changes and validates displayed X/Y in the new CRS", async () => {
+    const { engine, flights } = createFakeEngine({ center: [0, 0] });
+    renderStatusBar(engine);
+
+    fireEvent.click(screen.getByTestId("status-bar-edit-coords"));
+    fireEvent.change(screen.getByTestId("status-edit-coord-x"), { target: { value: "2" } });
+    fireEvent.change(screen.getByTestId("status-edit-coord-y"), { target: { value: "48" } });
+
+    // Switch to EPSG:3857 (populates large metre values in X/Y).
+    fireEvent.change(screen.getByTestId("status-edit-coord-format"), { target: { value: "epsg" } });
+    await flushAsync();
+
+    // Change EPSG code directly to 4326 while metre values remain in X/Y.
+    fireEvent.change(screen.getByTestId("status-edit-epsg-code"), { target: { value: "4326" } });
+    await flushAsync();
+
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await flushAsync();
+
+    // Metre X/Y must be rejected under EPSG:4326 rather than reusing the stale DD center.
+    assert.equal(flights.length, 0);
+    assert.equal(screen.getByTestId("status-edit-coord-x").getAttribute("aria-invalid"), "true");
+  });
+
+  it("allows camera-only zoom edits even when an untouched saved EPSG preference is unknown", async () => {
+    const { engine, flights } = createFakeEngine({ center: [-74.006, 40.7128], zoom: 10 });
+    useAppStore.setState((state) => ({
+      preferences: {
+        ...state.preferences,
+        map: {
+          ...state.preferences.map,
+          coordinateFormat: "epsg",
+          coordinateEpsgCode: 999999,
+        },
+      },
+    }));
+    renderStatusBar(engine);
+    await flushAsync();
+
+    fireEvent.click(screen.getByTestId("status-bar-edit-zoom"));
+    fireEvent.change(screen.getByTestId("status-edit-zoom"), { target: { value: "12.5" } });
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await flushAsync();
+
+    assert.deepEqual(flights, [{ zoom: 12.5 }]);
+    assert.equal(screen.queryByTestId("status-readout-editor"), null);
+  });
+
+  it("preserves small typed altitudes when switching units between m and km", () => {
+    const { engine } = createFakeEngine({ zoom: 22, altitude: 4, pitch: 0 });
+    renderStatusBar(engine);
+
+    fireEvent.click(screen.getByTestId("status-bar-edit-altitude"));
+    const altInput = screen.getByTestId("status-edit-altitude") as HTMLInputElement;
+    const unitSelect = screen.getByTestId("status-edit-altitude-unit") as HTMLSelectElement;
+
+    assert.equal(unitSelect.value, "m");
+    fireEvent.change(altInput, { target: { value: "4" } });
+    fireEvent.change(unitSelect, { target: { value: "km" } });
+    assert.equal(altInput.value, "0.004");
+
+    fireEvent.change(unitSelect, { target: { value: "m" } });
+    assert.equal(altInput.value, "4");
+  });
 });

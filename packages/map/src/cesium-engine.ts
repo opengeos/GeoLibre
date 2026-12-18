@@ -620,15 +620,25 @@ export class CesiumEngine implements MapEngine {
 
   flyTo(camera: FlyToCamera): void {
     const current = this.readView();
-    this.animateTo(
-      {
-        center: camera.center ?? current.center,
-        zoom: camera.zoom ?? current.zoom,
-        bearing: camera.bearing ?? current.bearing,
-        pitch: camera.pitch ?? current.pitch,
-      },
-      camera.duration === undefined ? FLY_SECONDS : camera.duration / 1000,
-    );
+    const target: MapViewState = {
+      center: camera.center ?? current.center,
+      zoom: camera.zoom ?? current.zoom,
+      bearing: camera.bearing ?? current.bearing,
+      pitch: camera.pitch ?? current.pitch,
+    };
+    // Cesium's animated flyToBoundingSphere ignores heading/pitch offsets in
+    // Columbus view, while applyView applies them cleanly (preserving all
+    // untouched fields). Route orientation edits through applyView there.
+    const viewer = this.live();
+    const orientationRequested =
+      (camera.bearing !== undefined &&
+        Math.abs(normalizeBearing(target.bearing - current.bearing)) > 1e-4) ||
+      (camera.pitch !== undefined && Math.abs(target.pitch - current.pitch) > 1e-4);
+    if (viewer?.scene.mode === this.Cesium.SceneMode.COLUMBUS_VIEW && orientationRequested) {
+      void this.applyView(target);
+      return;
+    }
+    this.animateTo(target, camera.duration === undefined ? FLY_SECONDS : camera.duration / 1000);
   }
 
   zoomIn(): void {

@@ -658,6 +658,36 @@ export class MapController extends MapControllerHighlight implements MapEngine {
     }
   }
 
+  readTerrainElevation(lngLat?: [number, number]): number | null {
+    if (!this.map) return null;
+    if (this.readProjection() === "globe") return 0;
+    try {
+      if (!lngLat) {
+        const host = this.map as {
+          _camera?: { projectedCamera?: ProjectedCameraLike };
+        };
+        const projected = host._camera?.projectedCamera;
+        const mercatorCam =
+          projected?.projection === "globe"
+            ? (projected.globeness ?? 0) > 0
+              ? null
+              : projected.mercator
+            : projected?.projection === "mercator"
+              ? projected
+              : null;
+        if (typeof mercatorCam?.elevation === "number" && Number.isFinite(mercatorCam.elevation)) {
+          return scaleAltitudeToActiveBody(mercatorCam.elevation) ?? 0;
+        }
+      }
+      const target = lngLat ?? this.map.getCenter();
+      const raw = this.map.queryTerrainElevation?.(target);
+      if (typeof raw !== "number" || !Number.isFinite(raw)) return 0;
+      return scaleAltitudeToActiveBody(raw) ?? 0;
+    } catch {
+      return 0;
+    }
+  }
+
   fitLayer(layer: GeoLibreLayer): boolean {
     if (layer.type === "3d-tiles" && this.map) {
       const center = tilesetCenter(layer);
