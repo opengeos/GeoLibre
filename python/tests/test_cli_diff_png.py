@@ -85,6 +85,14 @@ def test_decode_png_rejects_bad_ihdr_crc() -> None:
         decode_png(bytes(png))
 
 
+def test_decode_png_rejects_bad_iend_crc() -> None:
+    png = bytearray(_png_with_idat(zlib.compress(b"\x00\x00\x00\x00\xff")))
+    png[-4:] = b"\x00\x00\x00\x00"
+
+    with pytest.raises(ValueError, match=r"^Invalid PNG chunk CRC for IEND\.$"):
+        decode_png(bytes(png))
+
+
 def test_decode_png_accepts_bad_ancillary_crc() -> None:
     pixels = b"\x12\x34\x56\x78"
     ancillary = _chunk(b"tEXt", b"note", crc=0)

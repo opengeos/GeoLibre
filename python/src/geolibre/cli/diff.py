@@ -154,6 +154,7 @@ def decode_png(data: bytes) -> tuple[int, int, bytes]:
             raise ValueError("Truncated PNG chunk.")
         ctype = data[pos + 4 : pos + 8]
         payload = data[pos + 8 : pos + 8 + length]
+        # Bit 5 of the first type byte is the ancillary flag; clear means critical.
         if (ctype[0] & 0x20) == 0:
             expected_crc = struct.unpack(">I", data[pos + 8 + length : pos + 12 + length])[0]
             actual_crc = zlib.crc32(payload, zlib.crc32(ctype))
