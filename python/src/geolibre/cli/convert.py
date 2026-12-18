@@ -371,15 +371,17 @@ def _write_tabular_geojson(fc: dict[str, Any], path: Path, *, delimiter: str) ->
                     row["lat"] = coords[1]
             row["wkt"] = _geometry_to_wkt(geom) if geom is not None else ""
             writer.writerow(row)
-        # Absolute but not expanded or resolved: the in-place guard compared the
-        # literal path, and a "~" here must not reach the input under $HOME.
-        absolute_path = path.absolute()
-        try:
-            # Create the temp file with the existing output's mode from the start.
-            mode = stat.S_IMODE(absolute_path.stat().st_mode)
-        except FileNotFoundError:
-            mode = 0o666
-        _authoring.write_bytes_atomic(absolute_path, buffer.getvalue().encode("utf-8"), mode=mode)
+        payload = buffer.getvalue().encode("utf-8")
+
+    # Pass an absolute, unexpanded path: write_bytes_atomic calls expanduser(),
+    # so a literal "~/x" output must not be redirected into $HOME.
+    absolute_path = path.absolute()
+    try:
+        # Create the temp file with the existing output's mode from the start.
+        mode = stat.S_IMODE(absolute_path.stat().st_mode)
+    except FileNotFoundError:
+        mode = 0o666
+    _authoring.write_bytes_atomic(absolute_path, payload, mode=mode)
 
 
 def _read_feature_collection(

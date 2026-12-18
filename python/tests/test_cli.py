@@ -1199,7 +1199,18 @@ class TestCliConvert:
         create_modes: list[int] = []
 
         def recording_open(path: Path, flags: int, mode: int = 0o777) -> int:
-            create_modes.append(mode)
+            """Record the create mode of the atomic writer's sibling temp file.
+
+            Args:
+                path: Path passed to ``os.open``.
+                flags: Open flags passed to ``os.open``.
+                mode: Create mode passed to ``os.open``.
+
+            Returns:
+                The file descriptor from the real ``os.open``.
+            """
+            if Path(path).name.startswith(f".{output.name}."):
+                create_modes.append(mode)
             return original_open(path, flags, mode)
 
         monkeypatch.setattr(authoring.os, "open", recording_open)
