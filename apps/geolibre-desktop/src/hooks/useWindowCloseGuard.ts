@@ -4,6 +4,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { confirmDiscardAttributeDrafts } from "../lib/attribute-draft-guard";
 import { isTauri } from "../lib/is-tauri";
 import { notify } from "../lib/notify";
+import {
+  cancelProjectSessionCloseForExit,
+  markProjectSessionClosedForExit,
+} from "../lib/project-history-session";
 
 /** How the user answered the unsaved-changes prompt raised by a window close. */
 export type WindowCloseChoice = "save" | "discard" | "cancel";
@@ -75,7 +79,11 @@ export function useWindowCloseGuard(saveProject: () => Promise<boolean>): Window
             // Attribute drafts are not part of the project and never mark it
             // dirty, so a clean project still asks about them. Not prevented:
             // the API destroys the window after this returns.
-            if (!confirmDiscardAttributeDrafts()) event.preventDefault();
+            if (!confirmDiscardAttributeDrafts()) {
+              event.preventDefault();
+              return;
+            }
+            markProjectSessionClosedForExit();
             return;
           }
           event.preventDefault();
@@ -141,9 +149,11 @@ export function useWindowCloseGuard(saveProject: () => Promise<boolean>): Window
     // Asked once the close is certain, after Save or Discard: the save prompt's
     // Save does not keep attribute drafts, and a Cancel above keeps them.
     if (!confirmDiscardAttributeDrafts()) return;
+    markProjectSessionClosedForExit();
     try {
       await destroyCurrentWindow();
     } catch (error) {
+      cancelProjectSessionCloseForExit();
       console.error("[GeoLibre] Could not close the window", error);
       notify.error(i18next.t("notifications.windowCloseFailed"), {
         dedupeKey: "window-close",
