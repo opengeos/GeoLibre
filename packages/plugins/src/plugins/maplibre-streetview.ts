@@ -7,6 +7,11 @@ import {
 } from "maplibre-gl-streetview";
 import type { GeoLibreAppAPI, GeoLibreMapControlPosition, GeoLibrePlugin } from "../types";
 import { createCesiumDomMarker } from "./cesium-dom-marker";
+import {
+  attachStreetViewMapSync,
+  type StreetViewMapSyncHandle,
+  type StreetViewSyncMap,
+} from "./streetview-map-sync";
 
 const streetViewEnv = (
   import.meta as ImportMeta & {
@@ -101,14 +106,49 @@ function persistAppliedApiKeys(app: GeoLibreAppAPI, control: StreetViewControl):
   };
 }
 
+/**
+ * Attach the opt-in map sync bar and camera synchronization whenever the
+ * control mounts onto a map, and tear it down when removed (including across
+ * corner moves via `setMapControlPosition`).
+ */
+function attachMapSyncLifecycle(app: GeoLibreAppAPI, control: StreetViewControl): void {
+  const originalOnAdd = control.onAdd.bind(control);
+  const originalOnRemove = control.onRemove.bind(control);
+  let syncHandle: StreetViewMapSyncHandle | null = null;
+
+  control.onAdd = (map) => {
+    syncHandle?.dispose();
+    syncHandle = null;
+    const container = originalOnAdd(map);
+    syncHandle = attachStreetViewMapSync({
+      app,
+      control,
+      map: map as unknown as StreetViewSyncMap,
+      initialFollow: streetViewFollowEnabled,
+      onFollowChange: (enabled) => {
+        streetViewFollowEnabled = enabled;
+      },
+    });
+    return container;
+  };
+
+  control.onRemove = () => {
+    syncHandle?.dispose();
+    syncHandle = null;
+    originalOnRemove();
+  };
+}
+
 /** Build a control seeded with the current keys, saving any the user applies. */
 function createStreetViewControl(app: GeoLibreAppAPI): StreetViewControl {
   const control = new StreetViewControl(getStreetViewOptions(app));
   persistAppliedApiKeys(app, control);
+  attachMapSyncLifecycle(app, control);
   return control;
 }
 
 let streetViewPosition: GeoLibreMapControlPosition = "top-right";
+let streetViewFollowEnabled = false;
 
 const STREET_VIEW_OPTIONS = {
   collapsed: false,
@@ -219,6 +259,7 @@ export const maplibreStreetViewPlugin: GeoLibrePlugin = {
   deactivate: (app: GeoLibreAppAPI) => {
     if (streetViewControl) app.removeMapControl(streetViewControl);
     streetViewControl = null;
+    streetViewFollowEnabled = false;
     appliedCredentialsSignature = null;
     cleanupRuntimeEnvListener();
   },

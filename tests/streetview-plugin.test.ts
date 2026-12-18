@@ -1,11 +1,28 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { parseHTML } from "linkedom";
-import type { StreetViewControl } from "maplibre-gl-streetview";
+import type {
+  ProviderType,
+  StreetViewControl,
+  StreetViewEvent,
+  StreetViewEventData,
+  StreetViewEventHandler,
+  StreetViewState,
+} from "maplibre-gl-streetview";
 import {
   maplibreStreetViewPlugin as plugin,
   streetViewMarkerFactory,
 } from "../packages/plugins/src/plugins/maplibre-streetview";
+import {
+  angularDistanceDegrees,
+  attachStreetViewMapSync,
+  getStreetViewProviderCapabilities,
+  getStreetViewSyncMode,
+  normalizeDegrees,
+  type StreetViewSyncCapabilities,
+  type StreetViewSyncControl,
+  type StreetViewSyncMap,
+} from "../packages/plugins/src/plugins/streetview-map-sync";
 import type { GeoLibreAppAPI } from "../packages/plugins/src/types";
 import * as Cesium from "@cesium/engine";
 import { createCesiumDomMarker } from "../packages/plugins/src/plugins/cesium-dom-marker";
@@ -286,6 +303,541 @@ describe("Street View on the globe", () => {
       assert.equal(postRender.numberOfListeners, 0);
     } finally {
       restore();
+    }
+  });
+});
+
+describe("Street View map synchronization", () => {
+  const dom = parseHTML("<html><body></body></html>");
+  const doc = dom.document;
+
+  function makeFakeState(overrides: Partial<StreetViewState> = {}): StreetViewState {
+    return {
+      collapsed: false,
+      activeProvider: "mapillary",
+      location: null,
+      imagery: null,
+      heading: 0,
+      pitch: 0,
+      loading: false,
+      error: null,
+      ...overrides,
+    };
+  }
+
+  function makeFakeControl(initialState: Partial<StreetViewState> = {}) {
+    let state = makeFakeState(initialState);
+    const handlers = new Map<StreetViewEvent, Set<StreetViewEventHandler>>();
+
+    const panel = doc.createElement("div");
+    panel.className = "streetview-panel expanded";
+    const content = doc.createElement("div");
+    content.className = "streetview-panel-content";
+    const tabs = doc.createElement("div");
+    tabs.className = "streetview-provider-tabs";
+    const viewer = doc.createElement("div");
+    viewer.className = "streetview-viewer";
+    content.appendChild(tabs);
+    content.appendChild(viewer);
+    panel.appendChild(content);
+
+    const control: StreetViewSyncControl = {
+      getState: () => ({ ...state }),
+      getPanelElement: () => panel,
+      on(event, handler) {
+        let set = handlers.get(event);
+        if (!set) {
+          set = new Set();
+          handlers.set(event, set);
+        }
+        set.add(handler);
+      },
+      off(event, handler) {
+        handlers.get(event)?.delete(handler);
+      },
+    };
+
+    const emit = (type: StreetViewEvent, patch: Partial<StreetViewState> = {}) => {
+      state = { ...state, ...patch };
+      const eventData: StreetViewEventData = { type, state: { ...state } };
+      for (const handler of [...(handlers.get(type) ?? [])]) {
+        handler(eventData);
+      }
+    };
+
+    return { control, panel, tabs, viewer, emit, getHandlers: () => handlers };
+  }
+
+  function makeFakeMap(
+    initialCenter: [number, number] = [-122.4194, 37.7749],
+    initialBearing = 0,
+    onCameraCall?: (kind: "easeTo" | "jumpTo", options: Record<string, unknown>) => void,
+  ) {
+    let center: [number, number] = [...initialCenter];
+    let bearing = initialBearing;
+    const listeners = new Map<string, Set<() => void>>();
+    const calls: Array<{
+      kind: "easeTo" | "jumpTo";
+      center?: [number, number];
+      bearing?: number;
+      duration?: number;
+    }> = [];
+
+    const container = doc.createElement("div");
+    const marker = doc.createElement("div");
+    marker.className = "streetview-marker";
+    const direction = doc.createElement("div");
+    direction.className = "streetview-marker-direction";
+    marker.appendChild(direction);
+    container.appendChild(marker);
+
+    const fire = (event: string) => {
+      for (const fn of [...(listeners.get(event) ?? [])]) fn();
+    };
+
+    const map: StreetViewSyncMap = {
+      getContainer: () => container,
+      getCenter: () => ({ lng: center[0], lat: center[1] }),
+      getBearing: () => bearing,
+      easeTo(options) {
+        calls.push({ kind: "easeTo", ...options });
+        if (options.center) center = [...options.center];
+        if (options.bearing !== undefined) bearing = options.bearing;
+        onCameraCall?.("easeTo", options);
+        fire("rotate");
+      },
+      jumpTo(options) {
+        calls.push({ kind: "jumpTo", ...options });
+        if (options.center) center = [...options.center];
+        if (options.bearing !== undefined) bearing = options.bearing;
+        onCameraCall?.("jumpTo", options);
+        fire("rotate");
+      },
+      on(event, listener) {
+        let set = listeners.get(event);
+        if (!set) {
+          set = new Set();
+          listeners.set(event, set);
+        }
+        set.add(listener);
+      },
+      off(event, listener) {
+        listeners.get(event)?.delete(listener);
+      },
+    };
+
+    return {
+      map,
+      container,
+      direction,
+      calls,
+      fire,
+      setBearing(next: number) {
+        bearing = next;
+        fire("rotate");
+      },
+      setCenter(next: [number, number]) {
+        center = [...next];
+      },
+    };
+  }
+
+  function makeLngLat(lng: number, lat: number) {
+    return { lng, lat } as unknown as NonNullable<StreetViewState["location"]>;
+  }
+
+  it("reports provider capabilities and angle helpers accurately", () => {
+    assert.deepEqual(getStreetViewProviderCapabilities("mapillary"), {
+      location: true,
+      heading: true,
+    });
+    assert.deepEqual(getStreetViewProviderCapabilities("google"), {
+      location: false,
+      heading: false,
+    });
+    assert.equal(getStreetViewSyncMode({ location: true, heading: true }), "full");
+    assert.equal(getStreetViewSyncMode({ location: true, heading: false }), "location-only");
+    assert.equal(getStreetViewSyncMode({ location: false, heading: true }), "heading-only");
+    assert.equal(getStreetViewSyncMode({ location: false, heading: false }), "unsupported");
+
+    assert.equal(normalizeDegrees(-90), 270);
+    assert.equal(normalizeDegrees(360), 0);
+    assert.equal(normalizeDegrees(450), 90);
+    assert.equal(angularDistanceDegrees(-90, 270), 0);
+    assert.ok(Math.abs(angularDistanceDegrees(359, 1) - 2) < 1e-9);
+    assert.equal(angularDistanceDegrees(0, 180), 180);
+  });
+
+  it("is opt-in by default and follows Mapillary location, bearing, and marker direction when enabled", () => {
+    let clock = 1000;
+    const { control, panel, emit } = makeFakeControl({ activeProvider: "mapillary" });
+    const { map, direction, calls, setBearing } = makeFakeMap([-122.42, 37.77], 0);
+    const handle = attachStreetViewMapSync({
+      app: null,
+      control,
+      map,
+      now: () => clock,
+    });
+
+    try {
+      const bar = panel.querySelector<HTMLElement>(".streetview-sync-bar");
+      const checkbox = panel.querySelector<HTMLInputElement>(".streetview-sync-checkbox");
+      const status = panel.querySelector<HTMLElement>(".streetview-sync-status");
+      assert.ok(bar && checkbox && status);
+      assert.equal(bar.dataset.syncMode, "full");
+      assert.equal(bar.dataset.syncActive, "false");
+      assert.equal(checkbox.disabled, false);
+      assert.equal(checkbox.checked, false);
+      assert.equal(status.textContent, "Syncs marker, center, and bearing");
+
+      // Load initial panorama while Follow is OFF: map stays still.
+      const loc1 = makeLngLat(-122.4194, 37.7749);
+      emit("load", {
+        location: loc1,
+        imagery: { id: "img-1", location: loc1, provider: "mapillary", heading: 90 },
+        heading: 0,
+        loading: false,
+      });
+      assert.equal(calls.length, 0);
+      assert.equal(direction.style.transform, "translateX(-50%) rotate(90deg)");
+
+      // Turn Follow on map ON: immediately eases map to the active panorama.
+      checkbox.checked = true;
+      checkbox.dispatchEvent(new dom.window.Event("change"));
+      assert.equal(handle.isFollowEnabled(), true);
+      assert.equal(bar.dataset.syncActive, "true");
+      assert.equal(status.textContent, "Following location and heading");
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].kind, "easeTo");
+      assert.deepEqual(calls[0].center, [-122.4194, 37.7749]);
+      assert.equal(calls[0].bearing, 90);
+      // With map bearing == panorama heading (90 deg), the screen arrow points straight up (0 deg).
+      assert.equal(direction.style.transform, "translateX(-50%) rotate(0deg)");
+
+      // Navigate to a second panorama: locationchange eases center, and a headingchange
+      // arriving immediately afterward keeps the center target instead of cancelling it.
+      clock += 500;
+      const loc2 = makeLngLat(-122.418, 37.7755);
+      emit("locationchange", { location: loc2, loading: false });
+      assert.equal(calls.length, 2);
+      assert.equal(calls[1].kind, "easeTo");
+      assert.deepEqual(calls[1].center, [-122.418, 37.7755]);
+      assert.equal(calls[1].bearing, 90);
+
+      clock += 10;
+      emit("headingchange", { heading: 135 });
+      assert.equal(calls.length, 3);
+      assert.equal(calls[2].kind, "easeTo");
+      assert.deepEqual(calls[2].center, [-122.418, 37.7755]);
+      assert.equal(calls[2].bearing, 135);
+      assert.equal(direction.style.transform, "translateX(-50%) rotate(0deg)");
+
+      // After location ease completes, rapid continuous heading drags switch to jumpTo.
+      clock += 500;
+      emit("headingchange", { heading: 150 });
+      assert.equal(calls[3].kind, "easeTo");
+      assert.equal(calls[3].bearing, 150);
+
+      clock += 30;
+      emit("headingchange", { heading: 165 });
+      assert.equal(calls[4].kind, "jumpTo");
+      assert.equal(calls[4].bearing, 165);
+
+      // Duplicate equivalent heading (-195 == 165) does not trigger another map call.
+      clock += 500;
+      emit("headingchange", { heading: -195 });
+      assert.equal(calls.length, 5);
+
+      // Manually rotating the map back to North-up updates the marker arrow to compass heading.
+      setBearing(0);
+      assert.equal(direction.style.transform, "translateX(-50%) rotate(165deg)");
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it("disables follow and states the limitation honestly for Google Street View", () => {
+    const { control, panel, emit } = makeFakeControl({ activeProvider: "google" });
+    const { map, direction, calls } = makeFakeMap([-122.42, 37.77], 25);
+    const handle = attachStreetViewMapSync({ app: null, control, map });
+
+    try {
+      const bar = panel.querySelector<HTMLElement>(".streetview-sync-bar");
+      const checkbox = panel.querySelector<HTMLInputElement>(".streetview-sync-checkbox");
+      const status = panel.querySelector<HTMLElement>(".streetview-sync-status");
+      assert.ok(bar && checkbox && status);
+      assert.equal(bar.dataset.syncMode, "unsupported");
+      assert.equal(bar.dataset.syncActive, "false");
+      assert.equal(checkbox.disabled, true);
+      assert.equal(checkbox.checked, false);
+      assert.equal(checkbox.getAttribute("aria-disabled"), "true");
+      assert.match(status.textContent ?? "", /Google Street View embed does not expose/i);
+
+      // Programmatic enable is refused for unsupported providers.
+      handle.setFollowEnabled(true);
+      assert.equal(handle.isFollowEnabled(), false);
+      assert.equal(checkbox.checked, false);
+
+      // Loading Google imagery retains current behavior: no map movement or arrow override.
+      const loc = makeLngLat(-122.4194, 37.7749);
+      emit("load", {
+        location: loc,
+        imagery: { id: "g-1", location: loc, provider: "google" },
+        loading: false,
+      });
+      emit("headingchange", { heading: 120 });
+      assert.equal(calls.length, 0);
+      assert.equal(direction.style.transform, "");
+
+      // Switching to Mapillary enables the toggle; switching back to Google disables it cleanly.
+      emit("providerchange", { activeProvider: "mapillary", imagery: null });
+      assert.equal(bar.dataset.syncMode, "full");
+      assert.equal(checkbox.disabled, false);
+
+      handle.setFollowEnabled(true);
+      assert.equal(checkbox.checked, true);
+      assert.equal(bar.dataset.syncActive, "true");
+
+      emit("providerchange", { activeProvider: "google", imagery: null });
+      assert.equal(bar.dataset.syncMode, "unsupported");
+      assert.equal(checkbox.disabled, true);
+      assert.equal(checkbox.checked, false);
+      assert.equal(bar.dataset.syncActive, "false");
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it("handles partial-capability providers (location-only and heading-only) without misleading sync", () => {
+    const capabilitiesByProvider: Record<ProviderType, StreetViewSyncCapabilities> = {
+      mapillary: { location: true, heading: false },
+      google: { location: false, heading: true },
+    };
+
+    const { control, panel, emit } = makeFakeControl({ activeProvider: "mapillary" });
+    const { map, calls } = makeFakeMap([-122.42, 37.77], 15);
+    const handle = attachStreetViewMapSync({
+      app: null,
+      control,
+      map,
+      getCapabilities: (provider) => capabilitiesByProvider[provider],
+    });
+
+    try {
+      const bar = panel.querySelector<HTMLElement>(".streetview-sync-bar");
+      const status = panel.querySelector<HTMLElement>(".streetview-sync-status");
+      assert.ok(bar && status);
+
+      // Location-only provider: moves center, leaves bearing untouched, discloses limitation.
+      assert.equal(bar.dataset.syncMode, "location-only");
+      assert.match(status.textContent ?? "", /heading unavailable/i);
+      handle.setFollowEnabled(true);
+      assert.match(status.textContent ?? "", /Following location only/i);
+
+      const loc = makeLngLat(-122.41, 37.78);
+      emit("load", {
+        location: loc,
+        imagery: { id: "loc-1", location: loc, provider: "mapillary", heading: 210 },
+        loading: false,
+      });
+      assert.equal(calls.length, 1);
+      assert.deepEqual(calls[0].center, [-122.41, 37.78]);
+      assert.equal(calls[0].bearing, undefined);
+
+      // Heading-only provider: rotates bearing, leaves center untouched, discloses limitation.
+      emit("providerchange", { activeProvider: "google", imagery: null });
+      assert.equal(bar.dataset.syncMode, "heading-only");
+      assert.match(status.textContent ?? "", /Following heading only/i);
+
+      const loc2 = makeLngLat(-122.4, 37.79);
+      emit("load", {
+        location: loc2,
+        imagery: { id: "hdg-1", location: loc2, provider: "google", heading: 250 },
+        loading: false,
+      });
+      assert.equal(calls.length, 2);
+      assert.equal(calls[1].center, undefined);
+      assert.equal(calls[1].bearing, 250);
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it("ignores loading/error/collapsed states and prevents re-entrant feedback loops", () => {
+    let reentrantEmit: (() => void) | null = null;
+    const { control, emit } = makeFakeControl({ activeProvider: "mapillary" });
+    const { map, calls } = makeFakeMap([-122.42, 37.77], 0, () => {
+      // Simulate a synchronous feedback event fired during easeTo.
+      reentrantEmit?.();
+    });
+    const handle = attachStreetViewMapSync({
+      app: null,
+      control,
+      map,
+      initialFollow: true,
+    });
+
+    try {
+      // Initial map click emits locationchange with loading: true before imagery exists.
+      const clicked = makeLngLat(-122.41, 37.78);
+      emit("locationchange", { location: clicked, loading: true });
+      assert.equal(calls.length, 0);
+
+      // Load panorama and confirm a re-entrant headingchange during easeTo does not recurse.
+      reentrantEmit = () => emit("headingchange", { heading: 180 });
+      emit("load", {
+        location: clicked,
+        imagery: { id: "p-1", location: clicked, provider: "mapillary", heading: 45 },
+        loading: false,
+      });
+      reentrantEmit = null;
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].bearing, 45);
+
+      // Starting a new click query that ends in error/no-data invalidates the stale panorama.
+      emit("locationchange", { location: makeLngLat(-122.39, 37.79), loading: true });
+      emit("error", { loading: false, error: "Not found" });
+      handle.setFollowEnabled(false);
+      handle.setFollowEnabled(true);
+      assert.equal(calls.length, 1, "toggling follow on after no-data does not jump to stale pano");
+
+      // Events while collapsed do not move the map.
+      emit("load", {
+        collapsed: true,
+        location: makeLngLat(-122.38, 37.8),
+        imagery: {
+          id: "p-2",
+          location: makeLngLat(-122.38, 37.8),
+          provider: "mapillary",
+          heading: 90,
+        },
+        loading: false,
+      });
+      assert.equal(calls.length, 1);
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it("integrates with the real StreetViewControl, translates live, hides on Keys, and preserves follow across position moves", () => {
+    const saved = new Map<string, string>([["mapillary", "m-token"]]);
+    const localeListeners = new Set<(locale: string) => void>();
+    let locale = "en";
+    const controls: StreetViewControl[] = [];
+
+    const app = {
+      addMapControl: (control: StreetViewControl) => {
+        controls.push(control);
+        return true;
+      },
+      removeMapControl: (control: StreetViewControl) => {
+        control.onRemove();
+      },
+      credentials: {
+        get: (name: string) => saved.get(name) ?? "",
+        set: (name: string, value: string) => {
+          if (value) saved.set(name, value);
+          else saved.delete(name);
+          return true;
+        },
+        location: () => "browser",
+      },
+      translate: (key: string, fallback: string) =>
+        locale === "es" && key === "plugin.maplibre-gl-streetview.followOnMap"
+          ? "Seguir en el mapa"
+          : fallback,
+      onLocaleChange: (listener: (next: string) => void) => {
+        localeListeners.add(listener);
+        return () => localeListeners.delete(listener);
+      },
+    } as unknown as GeoLibreAppAPI;
+
+    const mapContainer = doc.createElement("div");
+    let mapClickCount = 0;
+    mapContainer.addEventListener("click", () => {
+      mapClickCount++;
+    });
+    const mapStub = {
+      getContainer: () => mapContainer,
+      getCenter: () => ({ lng: 0, lat: 0 }),
+      getBearing: () => 0,
+      easeTo: () => {},
+      jumpTo: () => {},
+      on: () => {},
+      off: () => {},
+      once: () => {},
+    };
+
+    plugin.activate(app);
+    try {
+      const control = controls[0];
+      const ctrlEl = control.onAdd(mapStub as never);
+      mapContainer.appendChild(ctrlEl);
+
+      const bar = mapContainer.querySelector<HTMLElement>(".streetview-sync-bar");
+      const checkbox = mapContainer.querySelector<HTMLInputElement>(".streetview-sync-checkbox");
+      const label = mapContainer.querySelector<HTMLElement>(".streetview-sync-label");
+      assert.ok(bar && checkbox && label);
+      assert.equal(bar.hidden, false);
+      assert.equal(checkbox.disabled, false);
+      assert.equal(label.textContent, "Follow on map");
+
+      // Clicking the sync bar stops propagation so map click handlers are not triggered.
+      bar.dispatchEvent(new dom.window.Event("click", { bubbles: true }));
+      assert.equal(mapClickCount, 0);
+
+      // Opening the Keys tab hides the sync bar; returning to Mapillary shows it again.
+      const keysTab = mapContainer.querySelector<HTMLButtonElement>(
+        'button[data-provider="api-keys"]',
+      );
+      const mapillaryTab = mapContainer.querySelector<HTMLButtonElement>(
+        'button[data-provider="mapillary"]',
+      );
+      assert.ok(keysTab && mapillaryTab);
+      keysTab.click();
+      assert.equal(bar.hidden, true);
+      mapillaryTab.click();
+      assert.equal(bar.hidden, false);
+
+      // Live locale changes re-translate the label.
+      locale = "es";
+      for (const listener of localeListeners) listener("es");
+      assert.equal(label.textContent, "Seguir en el mapa");
+
+      // Enable Follow, then move the control to another corner via setMapControlPosition.
+      checkbox.checked = true;
+      checkbox.dispatchEvent(new dom.window.Event("change"));
+
+      plugin.setMapControlPosition?.(app, "bottom-left");
+      const remountedCtrlEl = control.onAdd(mapStub as never);
+      mapContainer.appendChild(remountedCtrlEl);
+
+      const remountedCheckbox = mapContainer.querySelector<HTMLInputElement>(
+        ".streetview-sync-checkbox",
+      );
+      assert.ok(remountedCheckbox);
+      assert.equal(
+        remountedCheckbox.checked,
+        true,
+        "follow preference persists across dock-corner moves",
+      );
+    } finally {
+      plugin.deactivate?.(app);
+    }
+
+    assert.equal(localeListeners.size, 0, "deactivate cleans up locale listeners");
+
+    // Reactivating resets Follow on map back to opt-in off.
+    plugin.activate(app);
+    try {
+      const control = controls[controls.length - 1];
+      const ctrlEl = control.onAdd(mapStub as never);
+      mapContainer.appendChild(ctrlEl);
+      const checkbox = mapContainer.querySelector<HTMLInputElement>(".streetview-sync-checkbox");
+      assert.ok(checkbox);
+      assert.equal(checkbox.checked, false);
+    } finally {
+      plugin.deactivate?.(app);
     }
   });
 });
