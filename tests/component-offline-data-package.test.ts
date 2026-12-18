@@ -15,6 +15,7 @@ const {
   clearOfflinePackageMissingTiles,
   readOfflinePackageCoverage,
   recordOfflinePackageMissingTile,
+  recordOfflinePackageTileLoaded,
 } = await import("../apps/geolibre-desktop/src/lib/offline-package-coverage");
 const { resetOfflineMapStatus } =
   await import("../apps/geolibre-desktop/src/lib/offline-map-status");
@@ -31,6 +32,8 @@ function makeFakeEngine(initial: {
   let zoom = initial.zoom;
   const idleListeners = new Set<() => void>();
   const fittedBounds: Array<[number, number, number, number]> = [];
+  let drawStartCount = 0;
+  let drawDisposeCount = 0;
 
   const engine = {
     capabilities: { screenOverlays: false },
@@ -41,7 +44,12 @@ function makeFakeEngine(initial: {
       fittedBounds.push(next);
     },
     showExtent: () => () => {},
-    drawExtent: () => () => {},
+    drawExtent: () => {
+      drawStartCount += 1;
+      return () => {
+        drawDisposeCount += 1;
+      };
+    },
     onCameraIdle: (cb: () => void) => {
       idleListeners.add(cb);
       return () => idleListeners.delete(cb);
@@ -51,6 +59,7 @@ function makeFakeEngine(initial: {
   return {
     engine,
     fittedBounds,
+    getDrawCounts: () => ({ starts: drawStartCount, disposes: drawDisposeCount }),
     moveTo(next: {
       bounds: [number, number, number, number];
       center: [number, number];
@@ -232,8 +241,10 @@ describe("OfflineDataPackagePanel and OfflineMapIndicator components", () => {
       assert.equal(screen.queryByTestId("offline-package-coverage-indicator") === null, true),
     );
 
-    // Missing tile triggers partial coverage pill; moving camera inside clears it.
-    recordOfflinePackageMissingTile("odpkg-demo");
+    // Missing tile inside the viewport triggers partial coverage pill and stays visible
+    // across identical in-bounds camera idle events until the tile loads or leaves view.
+    const sfTile = { layerId: "tiles", z: 10, x: 163, y: 395 };
+    recordOfflinePackageMissingTile("odpkg-demo", sfTile);
     const partialPill = await screen.findByTestId("offline-package-coverage-indicator");
     assert.ok(partialPill.textContent?.includes("Data outside packaged area is unavailable"));
     fake.moveTo({
@@ -241,9 +252,43 @@ describe("OfflineDataPackagePanel and OfflineMapIndicator components", () => {
       center: [-122.4, 37.8],
       zoom: 12,
     });
+    assert.equal(screen.queryByTestId("offline-package-coverage-indicator") !== null, true);
+
+    // Tile successfully loading clears its missing evidence.
+    recordOfflinePackageTileLoaded("odpkg-demo", sfTile);
     await waitFor(() =>
       assert.equal(screen.queryByTestId("offline-package-coverage-indicator") === null, true),
     );
+  });
+
+  it("shows truncated-layer indicator when an active offline package has truncated feature layers", () => {
+    const project = {
+      ...createEmptyProject("Truncated Pkg"),
+      metadata: {
+        offlinePackage: {
+          packageId: "odpkg-trunc",
+          name: "Truncated Pkg",
+          bbox: [-122.5, 37.7, -122.3, 37.9],
+          createdAt: "2026-12-18T00:00:00.000Z",
+          layerIds: ["roads"],
+          truncatedLayers: [{ id: "roads", name: "Roads", featureCount: 5000 }],
+        },
+      },
+    };
+    useAppStore.getState().loadProject(project, null, { rememberRecent: false });
+    const fake = makeFakeEngine({
+      bounds: [-122.5, 37.7, -122.3, 37.9],
+      center: [-122.4, 37.8],
+      zoom: 12,
+    });
+    render(
+      createElement(OfflineMapIndicator, {
+        mapControllerRef: { current: fake.engine },
+        mapReadyGeneration: 1,
+      }),
+    );
+    const truncPill = screen.getByTestId("offline-package-truncated-indicator");
+    assert.ok(truncPill.textContent?.includes("1 layer was truncated at the download limit"));
   });
 
   it("prompts before discarding unsaved edits when opening an offline package", async () => {
@@ -304,6 +349,138 @@ describe("OfflineDataPackagePanel and OfflineMapIndicator components", () => {
       assert.equal(useAppStore.getState().projectName, "Unsaved Work (Offline)");
     } finally {
       unregisterAllow();
+    }
+  });
+
+  it("enforces export:data capability gate, stops drawing on tab switch, and preserves localFileReloadable features", async () => {
+    const storage = createMemoryOfflineDataPackageStorage();
+    setOfflineDataPackageStorageBackend(storage);
+
+    const localLayer: GeoLibreLayer = {
+      ...makeVectorLayer("local-gj", "Local Parcels", [-122.4, 37.8]),
+      sourcePath: "/data/parcels.geojson",
+      metadata: { localFileReloadable: true },
+    };
+    useAppStore
+      .getState()
+      .loadProject({ ...createEmptyProject("Desktop Local"), layers: [localLayer] }, null, {
+        rememberRecent: false,
+      });
+
+    const fake = makeFakeEngine({
+      bounds: [-122.5, 37.7, -122.3, 37.9],
+      center: [-122.4, 37.8],
+      zoom: 12,
+    });
+
+    // When deployment withdraws export:data, create is denied and disabled.
+    const prevCaps = useAppStore.getState().deploymentCapabilities;
+    const withoutExport = new Set(prevCaps);
+    withoutExport.delete("export:data");
+    useAppStore.setState({ deploymentCapabilities: withoutExport });
+
+    try {
+      const { unmount } = render(
+        createElement(OfflineDataPackagePanel, {
+          open: true,
+          onClose: () => {},
+          mapControllerRef: { current: fake.engine },
+          mapReadyGeneration: 1,
+        }),
+      );
+      assert.ok(screen.getByTestId("offline-package-export-denied"));
+      const createBtn = screen.getByRole("button", {
+        name: "Create offline package",
+      }) as HTMLButtonElement;
+      assert.equal(createBtn.disabled, true);
+      unmount();
+    } finally {
+      useAppStore.setState({ deploymentCapabilities: prevCaps });
+    }
+
+    render(
+      createElement(OfflineDataPackagePanel, {
+        open: true,
+        onClose: () => {},
+        mapControllerRef: { current: fake.engine },
+        mapReadyGeneration: 1,
+      }),
+    );
+
+    // Switching away from Create tab stops active extent drawing.
+    fireEvent.click(screen.getByRole("button", { name: "Draw area" }));
+    assert.equal(fake.getDrawCounts().starts, 1);
+    fireEvent.click(screen.getByRole("button", { name: /Saved \(0\)/ }));
+    assert.equal(fake.getDrawCounts().disposes, 1);
+    fireEvent.click(screen.getByRole("button", { name: "Create package" }));
+
+    // Packaging a localFileReloadable layer retains its loaded GeoJSON features.
+    fireEvent.click(screen.getByRole("button", { name: "Create offline package" }));
+    await screen.findByTestId("offline-package-result");
+    const saved = await storage.listSummaries();
+    assert.equal(saved.length, 1);
+    const stored = await storage.getPackage(saved[0].id);
+    assert.equal(stored?.project.layers.length, 1);
+    assert.equal(stored?.project.layers[0].geojson?.features.length, 1);
+    assert.equal(stored?.project.layers[0].metadata.localFileReloadable, undefined);
+  });
+
+  it("checks attribute drafts and project generation before replacing the project on open", async () => {
+    const storage = createMemoryOfflineDataPackageStorage();
+    setOfflineDataPackageStorageBackend(storage);
+
+    useAppStore.getState().loadProject(
+      {
+        ...createEmptyProject("Draft Guard"),
+        layers: [makeVectorLayer("sites", "Sites", [-122.4, 37.8])],
+      },
+      null,
+      { rememberRecent: false },
+    );
+
+    const fake = makeFakeEngine({
+      bounds: [-122.5, 37.7, -122.3, 37.9],
+      center: [-122.4, 37.8],
+      zoom: 12,
+    });
+    let closedCount = 0;
+
+    render(
+      createElement(OfflineDataPackagePanel, {
+        open: true,
+        onClose: () => {
+          closedCount += 1;
+        },
+        mapControllerRef: { current: fake.engine },
+        mapReadyGeneration: 1,
+      }),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Create offline package" }));
+    await screen.findByTestId("offline-package-result");
+
+    // Seed an attribute table draft and reject window.confirm: project must not be replaced.
+    const prevUi = useAppStore.getState().ui;
+    useAppStore.setState({
+      ui: {
+        ...prevUi,
+        attributeTableDrafts: { sites: { edits: {} } as unknown as never },
+      },
+    });
+    const origConfirm = window.confirm;
+    let confirmCalls = 0;
+    window.confirm = () => {
+      confirmCalls += 1;
+      return false;
+    };
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "Open offline now" }));
+      await waitFor(() => assert.equal(confirmCalls, 1));
+      assert.equal(closedCount, 0);
+      assert.equal(useAppStore.getState().projectName, "Draft Guard");
+    } finally {
+      window.confirm = origConfirm;
+      useAppStore.setState({ ui: prevUi });
     }
   });
 });

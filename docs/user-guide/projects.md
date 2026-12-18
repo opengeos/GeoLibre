@@ -197,7 +197,7 @@ The dialog warns even before a share token is configured, because uploading a sa
 
 - **Layer fidelity**: Packaged projects preserve layer names, styles, opacity, visibility, layer groups, popups, filters, attribute forms, joins, and virtual fields.
 - **No credentials saved**: All credentials, API keys, tokens, passwords, and authentication headers are stripped via GeoLibre's project credential redaction pass before writing the package to local storage.
-- **Coverage indication**: Opening a packaged project loads all packaged data locally with zero network requests. When you pan or zoom outside the package's stored coverage area (or into tiles that were not cached), GeoLibre displays a non-blocking indicator pill on the map canvas with a **Zoom to area** action to return to the packaged extent.
+- **Coverage indication**: Opening a packaged project loads its packaged layer data locally without network requests. The basemap is not part of the data package and continues to use its saved style unless you pre-cached it with **Project → Offline Basemap…** or chose a blank basemap. When you pan or zoom outside the package's stored coverage area (or into tiles that were not cached), GeoLibre displays a non-blocking indicator pill on the map canvas with a **Zoom to area** action to return to the packaged extent.
 
 ## Print
 

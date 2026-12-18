@@ -1,4 +1,4 @@
-import { useAppStore } from "@geolibre/core";
+import { useAppCapability, useAppStore } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
 import { Button, Input, Label } from "@geolibre/ui";
 import {
@@ -19,6 +19,7 @@ import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } fro
 import { useTranslation } from "react-i18next";
 import { screenOverlayCovers, useExtentScreenOverlay } from "../../hooks/useExtentScreenOverlay";
 import { useFloatingPanelGeometry } from "../../hooks/useFloatingPanelGeometry";
+import { confirmDiscardAttributeDrafts } from "../../lib/attribute-draft-guard";
 import {
   coordsFromBbox,
   EMPTY_COORDS,
@@ -32,6 +33,7 @@ import {
   classifyProjectLayers,
   computeLayersExtent,
   estimateOfflinePackagePlan,
+  formatAreaKm2,
   MAX_OFFLINE_PACKAGE_TILES,
   type OfflinePackagePlan,
 } from "../../lib/offline-data-package-planner";
@@ -66,13 +68,6 @@ export interface OfflineDataPackagePanelProps {
 
 const PANEL_LIMITS = { defaultWidth: 380, margin: 12, minWidth: 300, minHeight: 300 };
 
-function formatAreaKm2(areaKm2: number): string {
-  if (!Number.isFinite(areaKm2) || areaKm2 <= 0) return "0";
-  if (areaKm2 < 1) return areaKm2.toFixed(2);
-  if (areaKm2 < 100) return areaKm2.toFixed(1);
-  return Math.round(areaKm2).toLocaleString();
-}
-
 function isZoomRangeInvalid(minStr: string, maxStr: string): boolean {
   if (minStr.trim() === "" || maxStr.trim() === "") return true;
   const min = Number(minStr);
@@ -96,6 +91,9 @@ export function OfflineDataPackagePanel({
   const layers = useAppStore((s) => s.layers);
   const projectName = useAppStore((s) => s.projectName);
   const loadProject = useAppStore((s) => s.loadProject);
+  const deploymentCapabilities = useAppStore((s) => s.deploymentCapabilities);
+  const exportDataCapability = useAppCapability("export:data");
+  const canExportData = deploymentCapabilities.has("export:data") && exportDataCapability.granted;
 
   const [activeTab, setActiveTab] = useState<"create" | "saved">("create");
   const [packageName, setPackageName] = useState("");
@@ -118,12 +116,17 @@ export function OfflineDataPackagePanel({
 
   const panelRef = useRef<HTMLDivElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const createRunIdRef = useRef(0);
+  const openRunIdRef = useRef(0);
   const { pos, setPos, size, setSize, handleDragStart } = useFloatingPanelGeometry(
     panelRef,
     PANEL_LIMITS,
   );
 
-  const classified = useMemo(() => classifyProjectLayers(layers), [layers]);
+  const classified = useMemo(
+    () => (open ? classifyProjectLayers(layers) : { supported: [], unsupported: [] }),
+    [open, layers],
+  );
   const storageAvailable = isOfflineDataPackageStorageAvailable();
 
   const refreshSavedPackages = useCallback(async () => {
@@ -151,10 +154,13 @@ export function OfflineDataPackagePanel({
   // Reset transient state each time the panel opens or closes. Read `t` via
   // `tRef` so changing the UI language never aborts an active run or wipes form state.
   useEffect(() => {
+    createRunIdRef.current += 1;
+    openRunIdRef.current += 1;
     abortRef.current?.abort();
     abortRef.current = null;
     setDrawing(false);
     setRunning(false);
+    setOpeningId(null);
     setProgress(null);
     setResult(null);
     setError(null);
@@ -195,7 +201,14 @@ export function OfflineDataPackagePanel({
     }
   }, [open, mapControllerRef, setPos, setSize, applyCoords]);
 
-  useEffect(() => () => abortRef.current?.abort(), []);
+  useEffect(
+    () => () => {
+      createRunIdRef.current += 1;
+      openRunIdRef.current += 1;
+      abortRef.current?.abort();
+    },
+    [],
+  );
 
   // Keep selectedIds pruned to existing supported layers as the project edits.
   const effectiveSelectedIds = useMemo(() => {
@@ -219,8 +232,8 @@ export function OfflineDataPackagePanel({
     [selectedSupportedLayers],
   );
   const selectedLayersExtent = useMemo(
-    () => computeLayersExtent(selectedSupportedLayers.map((e) => e.layer)),
-    [selectedSupportedLayers],
+    () => (open ? computeLayersExtent(selectedSupportedLayers.map((e) => e.layer)) : null),
+    [open, selectedSupportedLayers],
   );
 
   const bbox = useMemo(() => parseBbox(coords), [coords]);
@@ -229,7 +242,7 @@ export function OfflineDataPackagePanel({
   const zoomInvalid = selectedHasTileLayers && isZoomRangeInvalid(minZoom, maxZoom);
 
   const plan: OfflinePackagePlan | null = useMemo(() => {
-    if (!planBbox || effectiveSelectedIds.size === 0 || zoomInvalid) return null;
+    if (!open || !planBbox || effectiveSelectedIds.size === 0 || zoomInvalid) return null;
     return estimateOfflinePackagePlan({
       layers,
       selectedLayerIds: effectiveSelectedIds,
@@ -238,6 +251,7 @@ export function OfflineDataPackagePanel({
       maxZoom: selectedHasTileLayers ? Number(maxZoom) : 0,
     });
   }, [
+    open,
     planBbox,
     effectiveSelectedIds,
     layers,
@@ -265,7 +279,7 @@ export function OfflineDataPackagePanel({
   );
 
   useEffect(() => {
-    if (!drawing) return;
+    if (!open || activeTab !== "create" || !drawing) return;
     const engine = mapControllerRef.current;
     if (!engine) {
       setDrawing(false);
@@ -298,7 +312,7 @@ export function OfflineDataPackagePanel({
       commitDrawn();
       dispose();
     };
-  }, [drawing, mapControllerRef, mapReadyGeneration]);
+  }, [activeTab, drawing, mapControllerRef, mapReadyGeneration, open]);
 
   useEffect(() => {
     const engine = mapControllerRef.current;
@@ -345,8 +359,9 @@ export function OfflineDataPackagePanel({
   );
 
   const handleCreatePackage = useCallback(async () => {
-    if (!bbox || !plan || running) return;
+    if (!canExportData || !bbox || !plan || running) return;
     if (plan.warnings.includes("exceedsTileCap")) return;
+    const runId = ++createRunIdRef.current;
     setRunning(true);
     setError(null);
     setResult(null);
@@ -355,26 +370,55 @@ export function OfflineDataPackagePanel({
     const controller = new AbortController();
     abortRef.current = controller;
     try {
-      const snapshot = buildProjectSnapshot(mapControllerRef);
+      const liveLayers = useAppStore.getState().layers;
+      const rawSnapshot = buildProjectSnapshot(mapControllerRef, { layers: liveLayers });
+      const liveById = new Map(liveLayers.map((layer) => [layer.id, layer]));
+      const snapshot = {
+        ...rawSnapshot,
+        layers: rawSnapshot.layers.map((layer) => {
+          const live = liveById.get(layer.id);
+          if (!live) return layer;
+          const restoredGeojson = layer.geojson ?? live.geojson;
+          const restoredGeoarrow = layer.geoarrow ?? live.geoarrow;
+          const restoredDatasetId = layer.datasetId ?? live.datasetId;
+          if (
+            restoredGeojson === layer.geojson &&
+            restoredGeoarrow === layer.geoarrow &&
+            restoredDatasetId === layer.datasetId
+          ) {
+            return layer;
+          }
+          return {
+            ...layer,
+            ...(restoredGeojson !== undefined ? { geojson: restoredGeojson } : {}),
+            ...(restoredGeoarrow !== undefined ? { geoarrow: restoredGeoarrow } : {}),
+            ...(restoredDatasetId !== undefined ? { datasetId: restoredDatasetId } : {}),
+          };
+        }),
+      };
       const fallbackProjectName = t("offlineDataPackage.defaultProjectName");
+      const defaultPackageName = t("offlineDataPackage.defaultPackageName", {
+        name: projectName || fallbackProjectName,
+      });
       const created = await createOfflineDataPackage({
         project: snapshot,
         defaultProjectName: fallbackProjectName,
-        packageName:
-          packageName.trim() ||
-          t("offlineDataPackage.defaultPackageName", {
-            name: projectName || fallbackProjectName,
-          }),
+        defaultPackageName,
+        packageName: packageName.trim() || defaultPackageName,
         selectedLayerIds: [...effectiveSelectedIds],
         bbox,
         minZoom: selectedHasTileLayers ? Number(minZoom) : 0,
         maxZoom: selectedHasTileLayers ? Number(maxZoom) : 0,
         signal: controller.signal,
-        onProgress: (next) => setProgress(next),
+        onProgress: (next) => {
+          if (createRunIdRef.current === runId) setProgress(next);
+        },
       });
+      if (createRunIdRef.current !== runId) return;
       setResult(created);
       await refreshSavedPackages();
     } catch (err) {
+      if (createRunIdRef.current !== runId) return;
       if (controller.signal.aborted || (err instanceof Error && err.name === "AbortError")) {
         setError(t("offlineDataPackage.cancelled"));
       } else if (err instanceof OfflinePackageError) {
@@ -384,11 +428,14 @@ export function OfflineDataPackagePanel({
       }
     } finally {
       if (abortRef.current === controller) abortRef.current = null;
-      setRunning(false);
-      setProgress(null);
+      if (createRunIdRef.current === runId) {
+        setRunning(false);
+        setProgress(null);
+      }
     }
   }, [
     bbox,
+    canExportData,
     effectiveSelectedIds,
     mapControllerRef,
     maxZoom,
@@ -405,24 +452,32 @@ export function OfflineDataPackagePanel({
 
   const handleOpenSavedPackage = useCallback(
     async (entry: OfflineDataPackageSummary) => {
+      const openRunId = ++openRunIdRef.current;
+      const startGeneration = useAppStore.getState().projectGeneration;
       setOpeningId(entry.id);
       setError(null);
       try {
-        if (!(await confirmUnsavedProjectBeforeOpen())) return;
-        ensureOfflineDataPackageProtocol();
         const stored = await getOfflineDataPackage(entry.id);
+        if (openRunIdRef.current !== openRunId) return;
         if (!stored) {
           throw new Error(t("offlineDataPackage.errors.packageNotFound"));
         }
-        loadProject(stored.project, null, { rememberRecent: false, trustBasemap: true });
+        if (!(await confirmUnsavedProjectBeforeOpen())) return;
+        if (openRunIdRef.current !== openRunId) return;
+        if (useAppStore.getState().projectGeneration !== startGeneration) return;
+        if (!confirmDiscardAttributeDrafts()) return;
+        if (openRunIdRef.current !== openRunId) return;
+        ensureOfflineDataPackageProtocol();
+        loadProject(stored.project, null, { rememberRecent: false });
         mapControllerRef.current?.fitBounds(stored.summary.bbox);
         notify.success(t("offlineDataPackage.openedToast", { name: stored.summary.name }));
         onClose();
       } catch (err) {
+        if (openRunIdRef.current !== openRunId) return;
         const message = err instanceof Error ? err.message : String(err);
         setError(t("offlineDataPackage.openError", { message }));
       } finally {
-        setOpeningId(null);
+        if (openRunIdRef.current === openRunId) setOpeningId(null);
       }
     },
     [loadProject, mapControllerRef, onClose, t],
@@ -448,6 +503,7 @@ export function OfflineDataPackagePanel({
   if (!open) return null;
 
   const canCreate =
+    canExportData &&
     storageAvailable &&
     !running &&
     bbox !== null &&
@@ -501,7 +557,7 @@ export function OfflineDataPackagePanel({
         data-testid="offline-data-package-panel"
         style={{
           ...(pos ? { insetInlineStart: pos.x, top: pos.y } : { insetInlineStart: 12, top: 12 }),
-          width: size?.w ?? PANEL_LIMITS.defaultWidth,
+          width: `min(${size?.w ?? PANEL_LIMITS.defaultWidth}px, calc(100% - ${PANEL_LIMITS.margin * 2}px))`,
           ...(size?.h ? { height: size.h } : {}),
         }}
         className="absolute z-20 flex max-h-[calc(100%-24px)] flex-col overflow-hidden rounded-lg border bg-card/95 text-card-foreground shadow-lg backdrop-blur-md"
@@ -541,7 +597,10 @@ export function OfflineDataPackagePanel({
           </button>
           <button
             type="button"
-            onClick={() => setActiveTab("saved")}
+            onClick={() => {
+              setDrawing(false);
+              setActiveTab("saved");
+            }}
             className={`border-b-2 px-2.5 pb-2 font-medium transition-colors ${
               activeTab === "saved"
                 ? "border-primary text-foreground"
@@ -553,6 +612,16 @@ export function OfflineDataPackagePanel({
         </div>
 
         <div className="flex-1 space-y-3 overflow-y-auto p-3 text-xs">
+          {!canExportData && activeTab === "create" ? (
+            <div
+              role="alert"
+              data-testid="offline-package-export-denied"
+              className="rounded-md border border-destructive/40 bg-destructive/10 p-2 text-destructive"
+            >
+              {t("offlineDataPackage.exportDenied")}
+            </div>
+          ) : null}
+
           {!storageAvailable ? (
             <div className="rounded-md border border-destructive/40 bg-destructive/10 p-2 text-destructive">
               {t("offlineDataPackage.storageUnavailable")}
@@ -907,6 +976,13 @@ export function OfflineDataPackagePanel({
                       })}
                     </div>
                   ) : null}
+                  {plan.warnings.includes("provisionalTileCap") ? (
+                    <div className="text-amber-700 dark:text-amber-300">
+                      {t("offlineDataPackage.warningExceedsTileCapProvisional", {
+                        max: MAX_OFFLINE_PACKAGE_TILES.toLocaleString(),
+                      })}
+                    </div>
+                  ) : null}
                   {plan.warnings.includes("tooManyTiles") ? (
                     <div className="text-amber-700 dark:text-amber-300">
                       {t("offlineDataPackage.warningTooManyTiles", { count: plan.totalTileCount })}
@@ -957,6 +1033,28 @@ export function OfflineDataPackagePanel({
                       {t("offlineDataPackage.credentialsStripped", {
                         count: result.credentialsRedactedCount,
                       })}
+                    </div>
+                  ) : null}
+                  {result.truncatedLayers.length > 0 ? (
+                    <div
+                      data-testid="offline-package-truncated-layers"
+                      className="rounded border border-amber-500/40 bg-amber-500/10 p-1.5 text-amber-900 dark:text-amber-200"
+                    >
+                      <div className="font-medium">
+                        {t("offlineDataPackage.truncatedHeading", {
+                          count: result.truncatedLayers.length,
+                        })}
+                      </div>
+                      <ul className="mt-1 space-y-0.5 ps-4">
+                        {result.truncatedLayers.map((item) => (
+                          <li key={item.id} className="list-disc">
+                            {t("offlineDataPackage.truncatedLayerDetail", {
+                              layer: item.name,
+                              count: item.featureCount,
+                            })}
+                          </li>
+                        ))}
+                      </ul>
                     </div>
                   ) : null}
                   {result.failures.length > 0 ? (

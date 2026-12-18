@@ -30,6 +30,8 @@ export interface OfflinePackageLayerRecord {
   featureCount: number | null;
   bytes: number;
   clampedZoomRange?: { minZoom: number; maxZoom: number } | null;
+  /** True when feature-service pagination hit a page/feature budget before the last page. */
+  truncated?: boolean;
 }
 
 export interface OfflinePackageSkippedLayer {
@@ -54,6 +56,8 @@ export interface OfflineDataPackageSummary {
   totalBytes: number;
   totalTiles: number;
   failedTileCount: number;
+  /** Count of packaged feature layers truncated before the service reached its final page. */
+  truncatedLayerCount?: number;
   credentialsRedactedCount: number;
 }
 
@@ -99,6 +103,7 @@ export interface OfflineDataPackageStorageBackend {
     summary: OfflineDataPackageSummary,
     projectJson: string,
     tiles: readonly OfflinePackageTileEntry[],
+    signal?: AbortSignal,
   ): Promise<void>;
   deletePackage(id: string): Promise<void>;
   renamePackage(id: string, name: string): Promise<OfflineDataPackageSummary | null>;
@@ -114,6 +119,52 @@ export const OFFLINE_DATA_PACKAGE_PROTOCOL = "geolibre-offline-pkg";
  */
 export function offlineDataPackageTileUrl(packageId: string, layerId: string): string {
   return `${OFFLINE_DATA_PACKAGE_PROTOCOL}://tile/${encodeURIComponent(packageId)}/${encodeURIComponent(layerId)}/{z}/{x}/{y}`;
+}
+
+export interface ParsedOfflinePackageTileUrl {
+  packageId: string;
+  layerId: string;
+  z: number;
+  x: number;
+  y: number;
+}
+
+const DECIMAL_DIGITS_RE = /^\d+$/;
+
+/**
+ * Parse a `geolibre-offline-pkg://tile/<packageId>/<layerId>/<z>/<x>/<y>` URL.
+ * Returns null for malformed URLs, empty segments, or non-digit coordinates.
+ */
+export function parseOfflineDataPackageTileUrl(url: string): ParsedOfflinePackageTileUrl | null {
+  const prefix = `${OFFLINE_DATA_PACKAGE_PROTOCOL}://tile/`;
+  if (!url.startsWith(prefix)) return null;
+  const rest = url.slice(prefix.length).split("?", 1)[0];
+  const parts = rest.split("/");
+  if (parts.length !== 5) return null;
+  const [rawPackageId, rawLayerId, rawZ, rawX, rawY] = parts;
+  let packageId: string;
+  let layerId: string;
+  try {
+    packageId = decodeURIComponent(rawPackageId);
+    layerId = decodeURIComponent(rawLayerId);
+  } catch {
+    return null;
+  }
+  if (!packageId || !layerId) return null;
+  if (
+    !DECIMAL_DIGITS_RE.test(rawZ) ||
+    !DECIMAL_DIGITS_RE.test(rawX) ||
+    !DECIMAL_DIGITS_RE.test(rawY)
+  ) {
+    return null;
+  }
+  const z = Number(rawZ);
+  const x = Number(rawX);
+  const y = Number(rawY);
+  if (!Number.isSafeInteger(z) || !Number.isSafeInteger(x) || !Number.isSafeInteger(y)) {
+    return null;
+  }
+  return { packageId, layerId, z, x, y };
 }
 
 /** Build the stable primary key for a cached package tile. */
@@ -141,13 +192,61 @@ function requestResult<T>(request: IDBRequest<T>): Promise<T> {
   });
 }
 
-function transactionDone(transaction: IDBTransaction): Promise<void> {
+function createStorageAbortError(): Error {
+  if (typeof DOMException !== "undefined") {
+    return new DOMException("Offline package save cancelled.", "AbortError");
+  }
+  const error = new Error("Offline package save cancelled.");
+  error.name = "AbortError";
+  return error;
+}
+
+function transactionDone(transaction: IDBTransaction, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
-    transaction.oncomplete = () => resolve();
-    transaction.onerror = () =>
-      reject(transaction.error ?? new Error("Offline package storage transaction failed."));
-    transaction.onabort = () =>
-      reject(transaction.error ?? new Error("Offline package storage transaction aborted."));
+    let settled = false;
+    let abortedBySignal = false;
+    const onAbort = () => {
+      if (settled) return;
+      abortedBySignal = true;
+      try {
+        transaction.abort();
+      } catch {
+        // Transaction may already be committing/finished; let its own events settle.
+      }
+    };
+    const cleanup = () => {
+      signal?.removeEventListener("abort", onAbort);
+    };
+    if (signal) {
+      if (signal.aborted) {
+        onAbort();
+      } else {
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
+    }
+    transaction.oncomplete = () => {
+      settled = true;
+      cleanup();
+      resolve();
+    };
+    transaction.onerror = () => {
+      settled = true;
+      cleanup();
+      reject(
+        abortedBySignal
+          ? createStorageAbortError()
+          : (transaction.error ?? new Error("Offline package storage transaction failed.")),
+      );
+    };
+    transaction.onabort = () => {
+      settled = true;
+      cleanup();
+      reject(
+        abortedBySignal
+          ? createStorageAbortError()
+          : (transaction.error ?? new Error("Offline package storage transaction aborted.")),
+      );
+    };
   });
 }
 
@@ -306,11 +405,14 @@ function createIndexedDbBackend(): OfflineDataPackageStorageBackend {
       summary: OfflineDataPackageSummary,
       projectJson: string,
       tiles: readonly OfflinePackageTileEntry[],
+      signal?: AbortSignal,
     ): Promise<void> {
+      if (signal?.aborted) throw createStorageAbortError();
       if (!this.isAvailable()) {
         throw new Error("Local IndexedDB storage is unavailable in this browser context.");
       }
       const db = await getDatabase();
+      if (signal?.aborted) throw createStorageAbortError();
       const tx = db.transaction([PACKAGES_STORE, PROJECTS_STORE, TILES_STORE], "readwrite");
       const packagesStore = tx.objectStore(PACKAGES_STORE);
       const projectsStore = tx.objectStore(PROJECTS_STORE);
@@ -325,7 +427,7 @@ function createIndexedDbBackend(): OfflineDataPackageStorageBackend {
       for (const tile of tiles) {
         tilesStore.put(tile);
       }
-      await transactionDone(tx);
+      await transactionDone(tx, signal);
     },
     async deletePackage(id: string): Promise<void> {
       if (!this.isAvailable()) return;
@@ -414,7 +516,9 @@ export function createMemoryOfflineDataPackageStorage(): OfflineDataPackageStora
       summary: OfflineDataPackageSummary,
       projectJson: string,
       tileEntries: readonly OfflinePackageTileEntry[],
+      signal?: AbortSignal,
     ): Promise<void> {
+      if (signal?.aborted) throw createStorageAbortError();
       summaries.set(summary.id, structuredClone(summary));
       projects.set(summary.id, projectJson);
       for (const tile of tileEntries) {
@@ -499,8 +603,9 @@ export async function saveOfflineDataPackage(
   summary: OfflineDataPackageSummary,
   projectJson: string,
   tiles: readonly OfflinePackageTileEntry[],
+  signal?: AbortSignal,
 ): Promise<void> {
-  await activeBackend.savePackage(summary, projectJson, tiles);
+  await activeBackend.savePackage(summary, projectJson, tiles, signal);
   emitChange();
 }
 

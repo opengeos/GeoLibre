@@ -14732,8 +14732,10 @@
     "credentialsNotice": "Credentials, API keys, tokens, and auth headers are never saved in the package.",
     "basemapNote": "Basemap tiles are managed separately under Project -> Offline basemap.",
     "warningExceedsTileCap": "Too many tiles selected (limit {{max}}). Reduce the area or maximum zoom level.",
+    "warningExceedsTileCapProvisional": "Provisional tile count exceeds {{max}} before TileJSON zoom limits are resolved. Packaging will check actual limits once TileJSON loads.",
     "warningTooManyTiles": "Large tile count ({{count}} tiles). Downloading may take several minutes.",
     "warningLargePackage": "Estimated package size is large ({{size}}). Check available local storage.",
+    "exportDenied": "Offline data packaging is not available with your current permissions.",
     "createButton": "Create offline package",
     "cancelButton": "Cancel",
     "progressPreparing": "Preparing {{layer}}…",
@@ -14750,12 +14752,18 @@
     "failuresHeading_other": "{{count}} download issues reported",
     "failureTilesPartial": "{{layer}}: {{failed}} of {{total}} tiles failed ({{message}})",
     "failureLayerError": "{{layer}}: {{message}}",
+    "truncatedHeading_one": "{{count}} layer was truncated at the download limit",
+    "truncatedHeading_other": "{{count}} layers were truncated at the download limit",
+    "truncatedLayerDetail_one": "{{layer}}: {{count}} feature saved (service reported additional records)",
+    "truncatedLayerDetail_other": "{{layer}}: {{count}} features saved (service reported additional records)",
     "storageUnavailable": "Managed local storage (IndexedDB) is unavailable in this browser context.",
     "savedEmpty": "No offline data packages saved on this device yet.",
     "savedMeta_one": "{{count}} layer · {{size}} · {{area}} km²",
     "savedMeta_other": "{{count}} layers · {{size}} · {{area}} km²",
     "savedTileFailures_one": "{{count}} tile failed during download",
     "savedTileFailures_other": "{{count}} tiles failed during download",
+    "savedTruncatedLayers_one": "{{count}} layer truncated at download limit",
+    "savedTruncatedLayers_other": "{{count}} layers truncated at download limit",
     "openOffline": "Open offline",
     "openingOffline": "Opening…",
     "deletePackage": "Delete",
@@ -14778,7 +14786,12 @@
       "arcgisQueryFailed": "ArcGIS feature query returned an error.",
       "someTilesFailed": "Some tiles failed to download.",
       "noLayersPackaged": "Could not create offline package: {{reason}}",
-      "packageNotFound": "Package data was not found in local storage."
+      "packageNotFound": "Package data was not found in local storage.",
+      "invalidBbox": "Invalid coverage bounding box. Enter ordered coordinates with West < East and South < North.",
+      "exceedsByteCap": "Offline package exceeds the {{max}} size limit. Reduce the area, zoom range, or selected layers.",
+      "tileMissingInSourcePackage": "Tile was missing from the source offline package.",
+      "invalidWmsTile": "WMS response was not a valid image.",
+      "invalidSourceZoomRange": "Layer declares invalid or inverted zoom bounds."
     }
   }
 }

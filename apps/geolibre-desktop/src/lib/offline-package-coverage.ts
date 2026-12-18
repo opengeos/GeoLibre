@@ -1,17 +1,24 @@
 /**
- * Active offline data package coverage evaluation and missing-tile signaling
- * (issue #4173).
+ * Active offline data package coverage evaluation and view-scoped missing-tile
+ * tracking (issue #4173).
  *
  * When a user opens a packaged project, `project.metadata.offlinePackage`
- * carries the package's coverage bounding box and optional tile zoom range.
- * This module evaluates whether the current map view is inside, partially
- * outside, or completely outside that coverage so `OfflineMapIndicator` can
- * surface a clear, non-blocking notice without false alarms right after
- * fitting the map to the packaged area.
+ * carries the package's coverage bounding box, optional tile zoom range, and
+ * any truncated feature layers. This module evaluates whether the current map
+ * view is inside, partially outside, or completely outside that coverage, and
+ * tracks missing tiles per tile coordinate so in-bounds missing tiles stay
+ * reported until they leave the viewport or become available.
  */
 
 import { useSyncExternalStore } from "react";
+import { isValidOrderedBbox } from "./offline-data-package-planner";
 import type { Bbox } from "./offline-tiles";
+
+export interface OfflinePackageTruncatedLayerInfo {
+  id: string;
+  name: string;
+  featureCount: number;
+}
 
 export interface OfflinePackageCoverageMetadata {
   packageId: string;
@@ -21,18 +28,16 @@ export interface OfflinePackageCoverageMetadata {
   minZoom?: number;
   maxZoom?: number;
   layerIds: string[];
+  truncatedLayers?: OfflinePackageTruncatedLayerInfo[];
 }
 
 export type OfflinePackageCoverageStatus = "inside" | "partial" | "outside";
 
-function isValidBbox(value: unknown): value is Bbox {
-  return (
-    Array.isArray(value) &&
-    value.length === 4 &&
-    value.every((n) => typeof n === "number" && Number.isFinite(n)) &&
-    value[0] < value[2] &&
-    value[1] < value[3]
-  );
+export interface MissingPackageTile {
+  layerId: string;
+  z: number;
+  x: number;
+  y: number;
 }
 
 /** Extract validated offline package coverage metadata from `project.metadata`. */
@@ -44,10 +49,21 @@ export function readOfflinePackageCoverage(
   const record = raw as Record<string, unknown>;
   if (typeof record.packageId !== "string" || !record.packageId) return null;
   if (typeof record.name !== "string" || !record.name) return null;
-  if (!isValidBbox(record.bbox)) return null;
+  if (!isValidOrderedBbox(record.bbox)) return null;
   const layerIds = Array.isArray(record.layerIds)
     ? record.layerIds.filter((id): id is string => typeof id === "string")
     : [];
+  const truncatedLayers = Array.isArray(record.truncatedLayers)
+    ? record.truncatedLayers.filter(
+        (item): item is OfflinePackageTruncatedLayerInfo =>
+          Boolean(item) &&
+          typeof item === "object" &&
+          typeof (item as Record<string, unknown>).id === "string" &&
+          typeof (item as Record<string, unknown>).name === "string" &&
+          typeof (item as Record<string, unknown>).featureCount === "number" &&
+          Number.isFinite((item as Record<string, unknown>).featureCount),
+      )
+    : undefined;
   return {
     packageId: record.packageId,
     name: record.name,
@@ -60,34 +76,59 @@ export function readOfflinePackageCoverage(
       ? { maxZoom: record.maxZoom }
       : {}),
     layerIds,
+    ...(truncatedLayers && truncatedLayers.length > 0 ? { truncatedLayers } : {}),
   };
 }
 
-function bboxesIntersect(a: Bbox, b: Bbox): boolean {
-  const [aw, as, ae, an] = a;
-  const [bw, bs, be, bn] = b;
-  if (an < bs || as > bn) return false;
-  if (aw <= ae) {
-    return ae >= bw && aw <= be;
+/** Normalize a longitude into `[-180, 180]` to handle MapLibre world copies. */
+function normalizeLongitude(lng: number): number {
+  let wrapped = ((((lng + 180) % 360) + 360) % 360) - 180;
+  if (wrapped === -180 && lng > 0) wrapped = 180;
+  return wrapped;
+}
+
+/** Convert an XYZ Web Mercator tile `(z, x, y)` into its WGS84 bounding box. */
+export function tileToBbox(z: number, x: number, y: number): Bbox {
+  const n = 2 ** z;
+  const west = (x / n) * 360 - 180;
+  const east = ((x + 1) / n) * 360 - 180;
+  const northRad = Math.atan(Math.sinh(Math.PI * (1 - (2 * y) / n)));
+  const southRad = Math.atan(Math.sinh(Math.PI * (1 - (2 * (y + 1)) / n)));
+  const north = (northRad * 180) / Math.PI;
+  const south = (southRad * 180) / Math.PI;
+  return [west, south, east, north];
+}
+
+function bboxesIntersect(viewport: Bbox, target: Bbox): boolean {
+  const [vw, vs, ve, vn] = viewport;
+  const [tw, ts, te, tn] = target;
+  if (vn < ts || vs > tn) return false;
+  // A full-world or wider viewport intersects every longitude span.
+  if (ve - vw >= 360) return true;
+  if (vw <= ve) {
+    // Check canonical and adjacent world-copy offsets so renderWorldCopies
+    // viewports (e.g. [237.5, 37.7, 237.7, 37.9]) match [-122.5, ..., -122.3].
+    const shift = Math.floor((vw + 180) / 360) * 360;
+    const nw = vw - shift;
+    const ne = ve - shift;
+    return (
+      (ne >= tw && nw <= te) ||
+      (ne - 360 >= tw && nw - 360 <= te) ||
+      (ne + 360 >= tw && nw + 360 <= te)
+    );
   }
-  return (ae >= bw && -180 <= be) || (180 >= bw && aw <= be);
+  return (ve >= tw && -180 <= te) || (180 >= tw && vw <= te);
 }
 
 function pointInsideBbox(lng: number, lat: number, bbox: Bbox): boolean {
   const [w, s, e, n] = bbox;
-  return lng >= w && lng <= e && lat >= s && lat <= n;
+  const normLng = normalizeLongitude(lng);
+  return normLng >= w && normLng <= e && lat >= s && lat <= n;
 }
 
 /**
  * Evaluate how the current map viewport relates to an active offline package's
  * stored coverage.
- *
- * - `"outside"`: the viewport does not intersect the packaged bounding box at all.
- * - `"partial"`: the viewport center moved outside the packaged bounding box,
- *   the zoom fell below the package's stored minimum tile zoom, or a requested
- *   tile was missing from the local package.
- * - `"inside"`: the viewport is centered within the packaged area and no
- *   missing tiles were encountered.
  */
 export function evaluateOfflinePackageCoverage(params: {
   viewportBbox: Bbox | null;
@@ -140,20 +181,29 @@ export function evaluateOfflinePackageCoverage(params: {
   return "inside";
 }
 
-// Lightweight reactive signal for missing packaged tiles observed by the
+// View-scoped reactive tracking for missing packaged tiles observed by the
 // `geolibre-offline-pkg://` protocol handler.
-interface MissingTileSnapshot {
+export interface MissingTileSnapshot {
   readonly packageId: string | null;
   readonly count: number;
+  readonly tiles: readonly MissingPackageTile[];
+  readonly unscoped: boolean;
 }
 
 const listeners = new Set<() => void>();
-let missingSnapshot: MissingTileSnapshot = { packageId: null, count: 0 };
+let missingMap = new Map<string, MissingPackageTile>();
+let missingSnapshot: MissingTileSnapshot = {
+  packageId: null,
+  count: 0,
+  tiles: [],
+  unscoped: false,
+};
+
+function missingTileId(tile: MissingPackageTile): string {
+  return `${tile.layerId}/${tile.z}/${tile.x}/${tile.y}`;
+}
 
 function emitMissingSnapshot(next: MissingTileSnapshot): void {
-  if (missingSnapshot.packageId === next.packageId && missingSnapshot.count === next.count) {
-    return;
-  }
   missingSnapshot = next;
   for (const listener of [...listeners]) {
     try {
@@ -164,19 +214,103 @@ function emitMissingSnapshot(next: MissingTileSnapshot): void {
   }
 }
 
-/** Record that a tile request for `packageId` was absent from local storage. */
-export function recordOfflinePackageMissingTile(packageId: string): void {
+/**
+ * Record that a tile request for `packageId` was absent from local storage.
+ * When `tile` coordinates are supplied, the indicator stays active while that
+ * tile intersects the viewport and clears once it leaves view or loads.
+ */
+export function recordOfflinePackageMissingTile(
+  packageId: string,
+  tile?: MissingPackageTile,
+): void {
   if (!packageId) return;
-  if (missingSnapshot.packageId === packageId) {
-    if (missingSnapshot.count > 0) return;
+  if (missingSnapshot.packageId !== packageId) {
+    missingMap = new Map();
   }
-  emitMissingSnapshot({ packageId, count: 1 });
+  if (tile) {
+    const key = missingTileId(tile);
+    if (missingSnapshot.packageId === packageId && missingMap.has(key)) return;
+    missingMap.set(key, tile);
+    const tiles = [...missingMap.values()];
+    emitMissingSnapshot({
+      packageId,
+      count:
+        tiles.length +
+        (missingSnapshot.packageId === packageId && missingSnapshot.unscoped ? 1 : 0),
+      tiles,
+      unscoped: missingSnapshot.packageId === packageId ? missingSnapshot.unscoped : false,
+    });
+    return;
+  }
+  if (missingSnapshot.packageId === packageId && missingSnapshot.unscoped) return;
+  const tiles = [...missingMap.values()];
+  emitMissingSnapshot({
+    packageId,
+    count: tiles.length + 1,
+    tiles,
+    unscoped: true,
+  });
 }
 
-/** Clear missing-tile tracking (when returning inside coverage or switching projects). */
+/** Remove a tile from the missing set when it successfully loads from local storage. */
+export function recordOfflinePackageTileLoaded(packageId: string, tile: MissingPackageTile): void {
+  if (missingSnapshot.packageId !== packageId) return;
+  const key = missingTileId(tile);
+  if (!missingMap.delete(key)) return;
+  const tiles = [...missingMap.values()];
+  const count = tiles.length + (missingSnapshot.unscoped ? 1 : 0);
+  emitMissingSnapshot({
+    packageId: count > 0 ? packageId : null,
+    count,
+    tiles,
+    unscoped: count > 0 ? missingSnapshot.unscoped : false,
+  });
+}
+
+/**
+ * Remove tracked missing tiles that no longer intersect `viewportBbox`.
+ * Missing tiles that remain visible inside `viewportBbox` are kept so an
+ * in-bounds pan or rotation never hides an active missing-tile warning.
+ */
+export function pruneMissingTilesOutsideView(packageId: string, viewportBbox: Bbox | null): void {
+  if (missingSnapshot.packageId !== packageId || !viewportBbox) return;
+  let changed = false;
+  for (const [key, tile] of [...missingMap.entries()]) {
+    if (!bboxesIntersect(viewportBbox, tileToBbox(tile.z, tile.x, tile.y))) {
+      missingMap.delete(key);
+      changed = true;
+    }
+  }
+  if (!changed) return;
+  const tiles = [...missingMap.values()];
+  const count = tiles.length + (missingSnapshot.unscoped ? 1 : 0);
+  emitMissingSnapshot({
+    packageId: count > 0 ? packageId : null,
+    count,
+    tiles,
+    unscoped: count > 0 ? missingSnapshot.unscoped : false,
+  });
+}
+
+/** Whether any tracked missing tile for `packageId` currently intersects `viewportBbox`. */
+export function hasMissingTileInViewport(
+  snapshot: MissingTileSnapshot,
+  packageId: string,
+  viewportBbox: Bbox | null,
+): boolean {
+  if (snapshot.packageId !== packageId || snapshot.count === 0) return false;
+  if (snapshot.unscoped || !viewportBbox) return true;
+  return snapshot.tiles.some((tile) =>
+    bboxesIntersect(viewportBbox, tileToBbox(tile.z, tile.x, tile.y)),
+  );
+}
+
+/** Clear missing-tile tracking (when switching packages or resetting tests). */
 export function clearOfflinePackageMissingTiles(packageId?: string): void {
   if (packageId && missingSnapshot.packageId !== packageId) return;
-  emitMissingSnapshot({ packageId: null, count: 0 });
+  if (missingSnapshot.packageId === null && missingSnapshot.count === 0) return;
+  missingMap = new Map();
+  emitMissingSnapshot({ packageId: null, count: 0, tiles: [], unscoped: false });
 }
 
 export function getOfflinePackageMissingTileSnapshot(): MissingTileSnapshot {

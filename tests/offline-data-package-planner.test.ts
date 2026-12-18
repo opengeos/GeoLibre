@@ -10,6 +10,7 @@ import {
   estimateOfflinePackagePlan,
   expandOfflineTileUrl,
   filterFeatureCollectionToBbox,
+  formatAreaKm2,
   geometryIntersectsBbox,
   MAX_OFFLINE_PACKAGE_TILES,
   mercatorBboxForTile,
@@ -209,6 +210,60 @@ describe("offline-data-package-planner", () => {
         [makeLayer({ id: "arcgis-raw", type: "arcgis" }), "pluginManaged"],
         [makeLayer({ id: "empty-xyz", type: "xyz", source: {} }), "unsupportedSource"],
         [makeLayer({ id: "empty-gj", type: "geojson", source: {} }), "unsupportedSource"],
+        [
+          makeLayer({
+            id: "bad-image-corners",
+            type: "image",
+            source: {
+              type: "image",
+              url: "data:image/png;base64,iVBORw0KGgo=",
+              coordinates: [null, null, null, null] as unknown as [number, number][],
+            },
+          }),
+          "unsupportedSource",
+        ],
+        [
+          makeLayer({
+            id: "bad-image-nan",
+            type: "image",
+            source: {
+              type: "image",
+              url: "data:image/png;base64,iVBORw0KGgo=",
+              coordinates: [
+                [Number.NaN, 10],
+                [10, 10],
+                [10, -10],
+                [-10, -10],
+              ],
+            },
+          }),
+          "unsupportedSource",
+        ],
+        [
+          makeLayer({
+            id: "inverted-zoom-xyz",
+            type: "xyz",
+            source: {
+              type: "raster",
+              tiles: ["https://tiles.example.com/{z}/{x}/{y}.png"],
+              minzoom: 12,
+              maxzoom: 6,
+            },
+          }),
+          "unsupportedSource",
+        ],
+        [
+          makeLayer({
+            id: "fractional-zoom-vt",
+            type: "vector-tiles",
+            source: {
+              type: "vector",
+              tiles: ["https://vt.example.com/{z}/{x}/{y}.pbf"],
+              minzoom: 1.5,
+            },
+          }),
+          "unsupportedSource",
+        ],
       ];
 
       for (const [layer, expectedReason] of cases) {
@@ -376,6 +431,24 @@ describe("offline-data-package-planner", () => {
         expandOfflineTileUrl("https://wms.example/wms?BBOX={bbox-epsg-3857}", { z: 0, x: 0, y: 0 }),
         "https://wms.example/wms?BBOX=-20037508.342789244,-20037508.342789244,20037508.342789244,20037508.342789244",
       );
+      // TMS flips y relative to XYZ: at z=2, y=1 becomes (2^2 - 1) - 1 = 2.
+      assert.equal(
+        expandOfflineTileUrl(
+          "https://tms.example/{z}/{x}/{y}.png",
+          { z: 2, x: 1, y: 1 },
+          undefined,
+          "tms",
+        ),
+        "https://tms.example/2/1/2.png",
+      );
+      // Bing/quadkey expansion: z=2, x=1 (01b), y=3 (11b) -> bits (y1,x1)=(1,0)=2, (y0,x0)=(1,1)=3 -> "23".
+      assert.equal(
+        expandOfflineTileUrl("https://bing.example/tiles/a{quadkey}.jpeg", { z: 2, x: 1, y: 3 }),
+        "https://bing.example/tiles/a23.jpeg",
+      );
+      assert.equal(formatAreaKm2(0.456), "0.46");
+      assert.equal(formatAreaKm2(12.34), "12.3");
+      assert.equal(formatAreaKm2(-5), "0");
     });
   });
 
@@ -450,6 +523,25 @@ describe("offline-data-package-planner", () => {
       });
       assert.ok(hugePlan.totalTileCount > MAX_OFFLINE_PACKAGE_TILES);
       assert.ok(hugePlan.warnings.includes("exceedsTileCap"));
+
+      // TileJSON-only layer with unknown local maxzoom emits advisory provisionalTileCap
+      // instead of hard-blocking exceedsTileCap before TileJSON limits are resolved.
+      const provisionalPlan = estimateOfflinePackagePlan({
+        layers: [
+          makeLayer({
+            id: "tilejson-vt",
+            type: "vector-tiles",
+            source: { type: "vector", url: "https://vt.example.com/tilejson.json" },
+          }),
+        ],
+        selectedLayerIds: new Set(["tilejson-vt"]),
+        bbox: [-180, -80, 180, 80],
+        minZoom: 0,
+        maxZoom: 8,
+      });
+      assert.ok(provisionalPlan.totalTileCount > MAX_OFFLINE_PACKAGE_TILES);
+      assert.equal(provisionalPlan.warnings.includes("exceedsTileCap"), false);
+      assert.equal(provisionalPlan.warnings.includes("provisionalTileCap"), true);
     });
   });
 });

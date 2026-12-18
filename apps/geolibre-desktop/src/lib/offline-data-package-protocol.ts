@@ -9,58 +9,26 @@ import {
   getOfflineDataPackageTile,
   OFFLINE_DATA_PACKAGE_PROTOCOL,
   offlineDataPackageTileUrl,
+  parseOfflineDataPackageTileUrl,
+  type ParsedOfflinePackageTileUrl,
 } from "./offline-data-package-store";
-import { recordOfflinePackageMissingTile } from "./offline-package-coverage";
+import {
+  recordOfflinePackageMissingTile,
+  recordOfflinePackageTileLoaded,
+  type MissingPackageTile,
+} from "./offline-package-coverage";
 
-export { OFFLINE_DATA_PACKAGE_PROTOCOL, offlineDataPackageTileUrl };
-
-export interface ParsedOfflinePackageTileUrl {
-  packageId: string;
-  layerId: string;
-  z: number;
-  x: number;
-  y: number;
-}
-
-/**
- * Parse a `geolibre-offline-pkg://tile/<packageId>/<layerId>/<z>/<x>/<y>` URL.
- * Returns null for malformed URLs or non-integer coordinates.
- */
-export function parseOfflineDataPackageTileUrl(url: string): ParsedOfflinePackageTileUrl | null {
-  const prefix = `${OFFLINE_DATA_PACKAGE_PROTOCOL}://tile/`;
-  if (!url.startsWith(prefix)) return null;
-  const rest = url.slice(prefix.length).split("?", 1)[0];
-  const parts = rest.split("/");
-  if (parts.length !== 5) return null;
-  const [rawPackageId, rawLayerId, rawZ, rawX, rawY] = parts;
-  let packageId: string;
-  let layerId: string;
-  try {
-    packageId = decodeURIComponent(rawPackageId);
-    layerId = decodeURIComponent(rawLayerId);
-  } catch {
-    return null;
-  }
-  if (!packageId || !layerId) return null;
-  const z = Number(rawZ);
-  const x = Number(rawX);
-  const y = Number(rawY);
-  if (
-    !Number.isInteger(z) ||
-    !Number.isInteger(x) ||
-    !Number.isInteger(y) ||
-    z < 0 ||
-    x < 0 ||
-    y < 0
-  ) {
-    return null;
-  }
-  return { packageId, layerId, z, x, y };
-}
+export {
+  OFFLINE_DATA_PACKAGE_PROTOCOL,
+  offlineDataPackageTileUrl,
+  parseOfflineDataPackageTileUrl,
+  type ParsedOfflinePackageTileUrl,
+};
 
 export interface OfflinePackageProtocolDeps {
   getTile?: typeof getOfflineDataPackageTile;
-  onMissingTile?: (packageId: string) => void;
+  onMissingTile?: (packageId: string, tile: MissingPackageTile) => void;
+  onTileLoaded?: (packageId: string, tile: MissingPackageTile) => void;
 }
 
 /**
@@ -79,12 +47,20 @@ export async function offlineDataPackageProtocolHandler(
   if (!parsed) return empty;
   const getTile = deps.getTile ?? getOfflineDataPackageTile;
   const onMissingTile = deps.onMissingTile ?? recordOfflinePackageMissingTile;
+  const onTileLoaded = deps.onTileLoaded ?? recordOfflinePackageTileLoaded;
+  const tileRef: MissingPackageTile = {
+    layerId: parsed.layerId,
+    z: parsed.z,
+    x: parsed.x,
+    y: parsed.y,
+  };
   const tile = await getTile(parsed.packageId, parsed.layerId, parsed.z, parsed.x, parsed.y);
   if (abortController?.signal.aborted) return empty;
   if (!tile) {
-    onMissingTile(parsed.packageId);
+    onMissingTile(parsed.packageId, tileRef);
     return empty;
   }
+  onTileLoaded(parsed.packageId, tileRef);
   if (tile.empty || tile.data.byteLength === 0) {
     // Confirmed empty tile (e.g. HTTP 204 over ocean) within packaged coverage:
     // return an empty buffer without flagging missing coverage.

@@ -82,7 +82,11 @@ export interface OfflinePackageLayerEstimate {
   isEstimateApproximate: boolean;
 }
 
-export type OfflinePackagePlanWarning = "tooManyTiles" | "largePackage" | "exceedsTileCap";
+export type OfflinePackagePlanWarning =
+  | "tooManyTiles"
+  | "largePackage"
+  | "exceedsTileCap"
+  | "provisionalTileCap";
 
 export interface OfflinePackagePlan {
   bbox: Bbox;
@@ -106,6 +110,10 @@ export interface OfflinePackagePlan {
 
 /** Hard ceiling on tiles per offline data package to protect browser storage. */
 export const MAX_OFFLINE_PACKAGE_TILES = 10_000;
+/** Hard ceiling on total package payload bytes (250 MiB) to protect WebView memory. */
+export const MAX_OFFLINE_PACKAGE_BYTES = 250 * 1024 * 1024;
+/** Highest valid integer zoom bound accepted from inline or TileJSON metadata. */
+export const MAX_SOURCE_ZOOM = 30;
 /** Warning threshold for tile count shown in the pre-download summary. */
 export const WARN_OFFLINE_PACKAGE_TILES = 2_500;
 /** Warning threshold for estimated package size in bytes (50 MB). */
@@ -146,8 +154,86 @@ function isPackageableTileTemplate(value: unknown): value is string {
   );
 }
 
-function readOptionalNumber(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+/**
+ * Validate optional `minzoom`/`maxzoom` bounds from inline layer sources or
+ * TileJSON documents: require bounded, non-negative integers and reject
+ * inverted ranges (`minzoom > maxzoom`).
+ */
+export function normalizeSourceZoomBounds(
+  rawMin: unknown,
+  rawMax: unknown,
+): { valid: true; minzoom?: number; maxzoom?: number } | { valid: false } {
+  const parseBound = (raw: unknown): { ok: true; value?: number } | { ok: false } => {
+    if (raw === undefined || raw === null) return { ok: true, value: undefined };
+    if (typeof raw !== "number" || !Number.isInteger(raw) || raw < 0 || raw > MAX_SOURCE_ZOOM) {
+      return { ok: false };
+    }
+    return { ok: true, value: raw };
+  };
+  const min = parseBound(rawMin);
+  const max = parseBound(rawMax);
+  if (!min.ok || !max.ok) return { valid: false };
+  if (min.value !== undefined && max.value !== undefined && min.value > max.value) {
+    return { valid: false };
+  }
+  return { valid: true, minzoom: min.value, maxzoom: max.value };
+}
+
+/**
+ * Validate four `[lng, lat]` image overlay corners, matching the map
+ * renderer's `isCornerCoordinates` contract.
+ */
+export function isValidImageCorners(value: unknown): boolean {
+  if (
+    !Array.isArray(value) ||
+    value.length !== 4 ||
+    !value.every(
+      (corner) =>
+        Array.isArray(corner) &&
+        corner.length === 2 &&
+        typeof corner[0] === "number" &&
+        typeof corner[1] === "number" &&
+        Number.isFinite(corner[0]) &&
+        Number.isFinite(corner[1]) &&
+        corner[0] >= -360 &&
+        corner[0] <= 360 &&
+        corner[1] >= -90 &&
+        corner[1] <= 90,
+    )
+  ) {
+    return false;
+  }
+  const lngs = (value as [number, number][]).map((corner) => corner[0]);
+  const minLng = Math.min(...lngs);
+  const maxLng = Math.max(...lngs);
+  const centre = (minLng + maxLng) / 2;
+  return centre >= -180 && centre <= 180 && maxLng - minLng <= 360;
+}
+
+/**
+ * Validate an ordered WGS84 bounding box `[west, south, east, north]` matching
+ * the coverage reader's contract (rejects wrapped antimeridian or inverted boxes).
+ */
+export function isValidOrderedBbox(value: unknown): value is Bbox {
+  return (
+    Array.isArray(value) &&
+    value.length === 4 &&
+    value.every((n) => typeof n === "number" && Number.isFinite(n)) &&
+    value[0] < value[2] &&
+    value[1] < value[3] &&
+    value[0] >= -180 &&
+    value[2] <= 180 &&
+    value[1] >= -90 &&
+    value[3] <= 90
+  );
+}
+
+/** Human-readable square-kilometer display shared by the package panel and saved list. */
+export function formatAreaKm2(areaKm2: number): string {
+  if (!Number.isFinite(areaKm2) || areaKm2 <= 0) return "0";
+  if (areaKm2 < 1) return areaKm2.toFixed(2);
+  if (areaKm2 < 100) return areaKm2.toFixed(1);
+  return Math.round(areaKm2).toLocaleString();
 }
 
 function readOptionalStringArray(value: unknown): string[] | undefined {
@@ -291,13 +377,17 @@ export function classifyLayerForOfflinePackage(layer: GeoLibreLayer): Classified
       if (templates.length === 0) {
         return { supported: false, layer, reason: "unsupportedSource" };
       }
+      const zoomBounds = normalizeSourceZoomBounds(source.minzoom, source.maxzoom);
+      if (!zoomBounds.valid) {
+        return { supported: false, layer, reason: "unsupportedSource" };
+      }
       return {
         supported: true,
         layer,
         kind: "raster-tiles",
         tileTemplates: templates,
-        minzoom: readOptionalNumber(source.minzoom),
-        maxzoom: readOptionalNumber(source.maxzoom),
+        minzoom: zoomBounds.minzoom,
+        maxzoom: zoomBounds.maxzoom,
         subdomains: readOptionalStringArray(source.subdomains),
         scheme: asTileScheme(typeof source.scheme === "string" ? source.scheme : undefined),
       };
@@ -313,26 +403,25 @@ export function classifyLayerForOfflinePackage(layer: GeoLibreLayer): Classified
       if (templates.length === 0 && !tileJsonUrl) {
         return { supported: false, layer, reason: "unsupportedSource" };
       }
+      const zoomBounds = normalizeSourceZoomBounds(source.minzoom, source.maxzoom);
+      if (!zoomBounds.valid) {
+        return { supported: false, layer, reason: "unsupportedSource" };
+      }
       return {
         supported: true,
         layer,
         kind: "vector-tiles",
         tileTemplates: templates.length > 0 ? templates : undefined,
         tileJsonUrl,
-        minzoom: readOptionalNumber(source.minzoom),
-        maxzoom: readOptionalNumber(source.maxzoom),
+        minzoom: zoomBounds.minzoom,
+        maxzoom: zoomBounds.maxzoom,
         subdomains: readOptionalStringArray(source.subdomains),
         scheme: asTileScheme(typeof source.scheme === "string" ? source.scheme : undefined),
       };
     }
     case "image": {
       const url = typeof source.url === "string" ? source.url.trim() : "";
-      const coords = source.coordinates;
-      if (
-        Array.isArray(coords) &&
-        coords.length === 4 &&
-        (url.startsWith("data:") || isHttpUrl(url))
-      ) {
+      if (isValidImageCorners(source.coordinates) && (url.startsWith("data:") || isHttpUrl(url))) {
         return {
           supported: true,
           layer,
@@ -589,6 +678,8 @@ export function estimateOfflinePackagePlan(params: {
 
   const selectedLayers: OfflinePackageLayerEstimate[] = [];
   let totalTileCount = 0;
+  let definiteTileCount = 0;
+  let hasProvisionalTileJsonLayer = false;
   let totalVectorBytes = 0;
   let totalTileBytes = 0;
   let hasTileLayers = false;
@@ -618,11 +709,9 @@ export function estimateOfflinePackagePlan(params: {
           isEstimateApproximate: false,
         });
       } else {
-        const fallbackBytes = loaded
-          ? Math.max(
-              ESTIMATED_REMOTE_VECTOR_BYTES,
-              utf8ByteLength(JSON.stringify(filterFeatureCollectionToBbox(loaded, bbox))),
-            )
+        const filteredLoaded = loaded ? filterFeatureCollectionToBbox(loaded, bbox) : null;
+        const fallbackBytes = filteredLoaded
+          ? Math.max(ESTIMATED_REMOTE_VECTOR_BYTES, utf8ByteLength(JSON.stringify(filteredLoaded)))
           : ESTIMATED_REMOTE_VECTOR_BYTES;
         totalVectorBytes += fallbackBytes;
         selectedLayers.push({
@@ -631,7 +720,7 @@ export function estimateOfflinePackagePlan(params: {
           type: layer.type,
           kind,
           tileCount: 0,
-          featureCount: loaded ? filterFeatureCollectionToBbox(loaded, bbox).features.length : null,
+          featureCount: filteredLoaded ? filteredLoaded.features.length : null,
           totalFeatureCount: loaded ? loaded.features.length : null,
           estimatedBytes: fallbackBytes,
           clampedZoomRange: null,
@@ -649,6 +738,13 @@ export function estimateOfflinePackagePlan(params: {
         kind === "raster-tiles" ? ESTIMATED_RASTER_TILE_BYTES : ESTIMATED_VECTOR_TILE_BYTES;
       const estimatedBytes = tileCount * bytesPerTile;
       totalTileCount += tileCount;
+      const isProvisionalTileJson =
+        kind === "vector-tiles" && Boolean(entry.tileJsonUrl) && entry.maxzoom === undefined;
+      if (isProvisionalTileJson) {
+        hasProvisionalTileJsonLayer = true;
+      } else {
+        definiteTileCount += tileCount;
+      }
       totalTileBytes += estimatedBytes;
       selectedLayers.push({
         layerId: layer.id,
@@ -687,8 +783,10 @@ export function estimateOfflinePackagePlan(params: {
 
   const totalEstimatedBytes = totalVectorBytes + totalTileBytes;
   const warnings: OfflinePackagePlanWarning[] = [];
-  if (totalTileCount > MAX_OFFLINE_PACKAGE_TILES) {
+  if (definiteTileCount > MAX_OFFLINE_PACKAGE_TILES) {
     warnings.push("exceedsTileCap");
+  } else if (totalTileCount > MAX_OFFLINE_PACKAGE_TILES && hasProvisionalTileJsonLayer) {
+    warnings.push("provisionalTileCap");
   } else if (totalTileCount > WARN_OFFLINE_PACKAGE_TILES) {
     warnings.push("tooManyTiles");
   }

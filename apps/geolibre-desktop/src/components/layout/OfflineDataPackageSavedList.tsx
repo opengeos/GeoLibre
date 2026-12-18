@@ -2,6 +2,7 @@ import { Button } from "@geolibre/ui";
 import { AlertTriangle, FolderOpen, Loader2, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { formatAreaKm2 } from "../../lib/offline-data-package-planner";
 import type { OfflineDataPackageSummary } from "../../lib/offline-data-package-store";
 import { formatBytes } from "../../lib/offline-regions";
 
@@ -11,13 +12,6 @@ export interface OfflineDataPackageSavedListProps {
   deletingId: string | null;
   onOpenPackage: (entry: OfflineDataPackageSummary) => void;
   onDeletePackage: (entry: OfflineDataPackageSummary) => void;
-}
-
-function formatAreaKm2(areaKm2: number): string {
-  if (!Number.isFinite(areaKm2) || areaKm2 <= 0) return "0";
-  if (areaKm2 < 1) return areaKm2.toFixed(2);
-  if (areaKm2 < 100) return areaKm2.toFixed(1);
-  return Math.round(areaKm2).toLocaleString();
 }
 
 function formatCreatedDate(iso: string): string {
@@ -92,6 +86,16 @@ export function OfflineDataPackageSavedList({
                     <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
                     <span>
                       {t("offlineDataPackage.savedTileFailures", { count: entry.failedTileCount })}
+                    </span>
+                  </div>
+                ) : null}
+                {(entry.truncatedLayerCount ?? 0) > 0 ? (
+                  <div className="mt-1 flex items-center gap-1 text-[11px] text-amber-600 dark:text-amber-400">
+                    <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span>
+                      {t("offlineDataPackage.savedTruncatedLayers", {
+                        count: entry.truncatedLayerCount ?? 0,
+                      })}
                     </span>
                   </div>
                 ) : null}

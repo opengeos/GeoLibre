@@ -1,4 +1,4 @@
-import { useAppStore } from "@geolibre/core";
+import { useAppCapability, useAppStore } from "@geolibre/core";
 import { BASEMAP_CONTROL_PLUGIN_ID, GEO_EDITOR_PLUGIN_ID } from "@geolibre/plugins/plugin-ids";
 import { BottomSheet } from "@geolibre/ui";
 import { useMemo } from "react";
@@ -14,7 +14,12 @@ import { IS_MAS_BUILD } from "../../../lib/build-flags";
 import type { Command } from "../../../lib/commands";
 import { entryMenuOffered } from "../../../lib/deployment-gates";
 import { useFieldCrosshairStore } from "../../../lib/field-crosshair";
-import { isDataSourceVisible, isMenuVisible, isPluginVisible } from "../../../lib/ui-profile";
+import {
+  isDataSourceVisible,
+  isMenuItemVisible,
+  isMenuVisible,
+  isPluginVisible,
+} from "../../../lib/ui-profile";
 import type { AddDataKind } from "../AddDataDialog";
 import { openSettingsSection } from "../SettingsDialog";
 import type { AddLayerHandlers, AppApi } from "../toolbar/constants";
@@ -128,6 +133,7 @@ export function MobileToolbarChrome({
   const { t } = useTranslation();
   const uiProfile = useDesktopSettingsStore((s) => s.desktopSettings.uiProfile);
   const deploymentCapabilities = useAppStore((s) => s.deploymentCapabilities);
+  const exportDataCapability = useAppCapability("export:data");
   const crosshairActive = useFieldCrosshairStore((s) => s.active);
 
   const canAddData = entryMenuOffered("addData", {
@@ -150,6 +156,11 @@ export function MobileToolbarChrome({
   const canManageSettings = !viewer && deploymentCapabilities.has("settings:manage");
   const canManagePlugins =
     !IS_MAS_BUILD && !viewer && deploymentCapabilities.has("plugins:install");
+  const canOpenOfflineDataPackage =
+    !viewer &&
+    deploymentCapabilities.has("export:data") &&
+    exportDataCapability.granted &&
+    isMenuItemVisible(uiProfile, "project.offlineDataPackage");
 
   const runMobileAction = (action: () => void) => {
     onSelectMobileTab?.(null);
@@ -301,7 +312,7 @@ export function MobileToolbarChrome({
                   onToggleMeasure={() => runMobileAction(onToggleMeasure)}
                   onOpenOfflineBasemap={() => runMobileAction(onOpenBasemapExtract)}
                   onOpenOfflineDataPackage={
-                    onOpenOfflineDataPackage
+                    onOpenOfflineDataPackage && canOpenOfflineDataPackage
                       ? () => runMobileAction(onOpenOfflineDataPackage)
                       : undefined
                   }
