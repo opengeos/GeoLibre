@@ -768,6 +768,26 @@ export function redactProjectCredentials(project: GeoLibreProject): CredentialRe
     if (isNoExport && "embeddedGeoJSON" in cleanMetadata) {
       delete cleanMetadata.embeddedGeoJSON;
     }
+    const cleanDescriptiveMetadata = layer.descriptiveMetadata
+      ? {
+          ...layer.descriptiveMetadata,
+          ...(Array.isArray(layer.descriptiveMetadata.links)
+            ? {
+                links: layer.descriptiveMetadata.links.map((link, linkIndex) => {
+                  if (!link || typeof link.href !== "string") return link;
+                  const redactedHref = redactUrlCredentials(link.href);
+                  if (redactedHref === link.href) return link;
+                  recordRedaction(
+                    accumulator,
+                    `layers[${index}].descriptiveMetadata.links[${linkIndex}].href`,
+                    link.href,
+                  );
+                  return { ...link, href: redactedHref };
+                }),
+              }
+            : {}),
+        }
+      : undefined;
     return {
       ...layer,
       ...(isNoExport ? { geojson: undefined } : {}),
@@ -778,6 +798,7 @@ export function redactProjectCredentials(project: GeoLibreProject): CredentialRe
         accumulator,
       ) as Record<string, unknown>,
       metadata: cleanMetadata,
+      ...(cleanDescriptiveMetadata ? { descriptiveMetadata: cleanDescriptiveMetadata } : {}),
       ...(typeof layer.sourcePath === "string"
         ? {
             sourcePath: redactConfigurationValue(

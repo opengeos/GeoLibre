@@ -32,6 +32,7 @@ const COMMAND_CAPABILITY_PREFIXES: ReadonlyArray<readonly [string, DeploymentCap
   // tables disagreeing is what leaves an action hidden in the menu but live in
   // the palette.
   ["project.print-layout", "export:data"],
+  ["project.offline-data-package", "export:data"],
   ["project.share", "export:data"],
   ["project.export-geojson-zip", "export:data"],
   ["project.export-feature-images", "export:data"],
@@ -176,6 +177,7 @@ const COMMAND_PRIVILEGE_PREFIXES: ReadonlyArray<readonly [string, CommandPrivile
   // collaboration both put the project on a server outside this machine. Matches
   // how the Project menu gates the same three actions.
   ["project.print-layout", any("export:image")],
+  ["project.offline-data-package", any("export:data")],
   ["project.export-geojson-zip", any("export:data")],
   ["project.export-feature-images", any("export:data")],
   ["project.share", any("project:share")],
@@ -277,6 +279,7 @@ const PROJECT_MENU_ITEM_CAPABILITIES: Readonly<Record<string, DeploymentCapabili
   "project.print": "export:data",
   "project.printLayout": "export:data",
   "project.offlineRegion": "export:data",
+  "project.offlineDataPackage": "export:data",
 };
 
 /**

@@ -68,6 +68,7 @@ describe("commandCapability", () => {
       ["project.share", "project.share"],
       ["project.collaborate", "project.collaborate"],
       ["project.print-layout", "project.printLayout"],
+      ["project.offline-data-package", "project.offlineDataPackage"],
     ] as const) {
       assert.equal(
         commandCapability(commandId),

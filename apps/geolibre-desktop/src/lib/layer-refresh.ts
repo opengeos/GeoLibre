@@ -421,7 +421,7 @@ async function fetchNativeText(url: string, signal: AbortSignal): Promise<Fetche
 
 // XML honors a charset declared only in its prolog (legacy Latin-2 GML, say);
 // anything else is decoded with the header charset, defaulting to UTF-8.
-function decodeBody(bytes: Uint8Array, contentType: string | null): string {
+export function decodeBody(bytes: Uint8Array, contentType: string | null): string {
   const charset = charsetFromContentType(contentType);
   const head = new TextDecoder("ascii").decode(bytes.subarray(0, 64));
   if (/^\s*</.test(head)) return decodeXmlBytes(bytes, charset);
@@ -1195,7 +1195,7 @@ function isViteDevServer(): boolean {
   );
 }
 
-function proxyWfsRequestUrl(url: string): string {
+export function proxyWfsRequestUrl(url: string): string {
   // Relative endpoints already target the app's origin; the CORS proxy only
   // accepts absolute HTTP(S) targets.
   return isViteDevServer() && isHttpUrl(url)

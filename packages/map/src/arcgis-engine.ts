@@ -31,7 +31,7 @@ import {
   type ArcgisView,
   type ArcgisWidget,
 } from "./arcgis-sdk";
-import { drawExtentOnCanvas } from "./extent-drawing";
+import { createExtentDrawingSlot, drawExtentOnCanvas } from "./extent-drawing";
 import {
   type ArcgisEngineMessages,
   DEFAULT_ARCGIS_MESSAGES,
@@ -605,18 +605,24 @@ export class ArcgisEngine extends ArcgisEngineBasemap implements MapEngine {
     this.disposers.add(dispose);
     return dispose;
   }
+  private readonly extentDrawingSlot = createExtentDrawingSlot();
   drawExtent(options: ExtentDrawingOptions): () => void {
     const view = this.view;
-    if (!view) return () => {};
-    const stop = drawExtentOnCanvas(
-      this.canvas(),
-      (p) => {
-        // A corner outside the projection's domain is no location; the
-        // drawing ignores it (or cancels, on release) rather than using one.
-        return this.lngLatOf(view.toMap({ x: p.x, y: p.y }));
-      },
-      () => this.suspendNavigation(),
-      options,
+    if (!view) {
+      this.extentDrawingSlot.dispose();
+      return () => {};
+    }
+    const stop = this.extentDrawingSlot.start(options, (wrappedOptions) =>
+      drawExtentOnCanvas(
+        this.canvas(),
+        (p) => {
+          // A corner outside the projection's domain is no location; the
+          // drawing ignores it (or cancels, on release) rather than using one.
+          return this.lngLatOf(view.toMap({ x: p.x, y: p.y }));
+        },
+        () => this.suspendNavigation(),
+        wrappedOptions,
+      ),
     );
     const dispose = () => {
       stop();

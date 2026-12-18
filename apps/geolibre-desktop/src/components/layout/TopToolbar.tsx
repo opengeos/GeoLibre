@@ -95,6 +95,7 @@ interface TopToolbarProps {
   // Opens the Offline Basemap Extract panel, mounted in DesktopShell over the
   // map so it can stay non-modal (the map is interactive for drawing a bbox).
   onOpenBasemapExtract: () => void;
+  onOpenOfflineDataPackage?: () => void;
   /** Activates the map tool for placing an anchored review comment. */
   onAddComment: () => void;
   /** Desktop local/network file loader forwarded to the Add Data Hub's Quick Data entries. */
@@ -123,6 +124,7 @@ export function TopToolbar({
   onOpenProjectHistory,
   onToggleThemeMode,
   onOpenBasemapExtract,
+  onOpenOfflineDataPackage,
   onAddComment,
   onAddFilePath,
   viewer = false,
@@ -268,6 +270,7 @@ export function TopToolbar({
     toggleMapControl,
     onAddComment,
     onOpenDiagnostics,
+    onOpenOfflineDataPackage,
     onToggleThemeMode,
     viewer,
     addDataReady,
@@ -389,6 +392,7 @@ export function TopToolbar({
           projectFiles={projectFiles}
           onToggleThemeMode={onToggleThemeMode}
           onOpenBasemapExtract={onOpenBasemapExtract}
+          onOpenOfflineDataPackage={onOpenOfflineDataPackage}
           onAddComment={onAddComment}
           onOpenDiagnostics={onOpenDiagnostics}
           processingCommands={paletteCommands.processingCommands}
@@ -475,6 +479,7 @@ export function TopToolbar({
             onCollaborate={() => setCollaborateDialogOpen(true)}
             onPrintLayout={() => dialogs.setPrintLayoutOpen(true)}
             onOpenOfflineBasemap={onOpenBasemapExtract}
+            onOpenOfflineDataPackage={onOpenOfflineDataPackage}
           />
         )}
         {!viewer && isMenuVisible(uiProfile, "edit") && (

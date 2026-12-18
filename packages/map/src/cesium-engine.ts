@@ -32,7 +32,7 @@ import {
 } from "./cesium-camera";
 import { getPrimaryCesiumControlHost } from "./cesium-control-host";
 import { pickDrawingLocation, placeCesiumPin, suspendCesiumNavigation } from "./cesium-drawing";
-import { drawExtentOnCanvas } from "./extent-drawing";
+import { createExtentDrawingSlot, drawExtentOnCanvas } from "./extent-drawing";
 import { captureEngineImage } from "./map-capture";
 import type { MapDiagnosticEvent } from "./map-diagnostic";
 import { TerrariumTerrainProvider } from "./cesium-terrarium";
@@ -529,6 +529,7 @@ export class CesiumEngine implements MapEngine {
     this.cogTerrain?.dispose();
     this.drawingDispose?.();
     this.drawingDispose = null;
+    this.extentDrawingSlot.dispose();
     for (const dispose of this.extentDisposers) dispose();
     for (const dispose of this.disposers.splice(0)) dispose();
     this.layerSync.destroy();
@@ -1237,6 +1238,7 @@ export class CesiumEngine implements MapEngine {
   }
 
   private drawingDispose: (() => void) | null = null;
+  private extentDrawingSlot = createExtentDrawingSlot();
   private extentDisposers = new Set<() => void>();
   private renderSurface: MapRenderSurface | null = null;
   private cameraMoving = false;
@@ -1364,14 +1366,18 @@ export class CesiumEngine implements MapEngine {
   drawExtent(options: ExtentDrawingOptions): () => void {
     this.drawingDispose?.();
     const viewer = this.live();
-    if (!viewer) return () => {};
-    this.drawingDispose = drawExtentOnCanvas(
-      viewer.canvas,
-      (point) => pickDrawingLocation(this.Cesium, viewer, point),
-      () => suspendCesiumNavigation(viewer),
-      options,
+    if (!viewer) {
+      this.extentDrawingSlot.dispose();
+      return () => {};
+    }
+    return this.extentDrawingSlot.start(options, (wrappedOptions) =>
+      drawExtentOnCanvas(
+        viewer.canvas,
+        (point) => pickDrawingLocation(this.Cesium, viewer, point),
+        () => suspendCesiumNavigation(viewer),
+        wrappedOptions,
+      ),
     );
-    return this.drawingDispose;
   }
 
   getViewBounds(): MapExtent | null {
