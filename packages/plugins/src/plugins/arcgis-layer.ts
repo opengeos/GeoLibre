@@ -408,11 +408,16 @@ const arcgisLayerInstances = new Map<string, ArcGISRuntimeLayer>();
 let arcgisStoreUnsubscribe: (() => void) | null = null;
 
 /** A live viewport-bound FeatureServer download for one GeoJSON layer. */
+interface ArcGISRefreshGuard {
+  signal?: AbortSignal;
+  canCommit?: () => boolean;
+}
+
 interface ArcGISViewportLoader {
   /** The in-flight request, aborted when a newer viewport supersedes it. */
   abort: AbortController | null;
   /** Re-run the query for the map's current extent. */
-  load: () => Promise<FeatureCollection>;
+  load: (requestOptions?: ArcGISRefreshGuard) => Promise<FeatureCollection>;
   map: maplibregl.Map;
   /** The `moveend` handler, kept so it can be detached on removal. */
   move: () => void;
@@ -793,115 +798,140 @@ function startArcGISViewportLoader(
    * reported as a failed refresh (and, under an `onFailure` of `"clear"`, wipe
    * a layer that is perfectly healthy).
    */
-  const load = async (): Promise<FeatureCollection> => {
-    if (arcGISLayerHasPendingEdits(layerId)) return currentArcGISLayerGeojson(layerId);
+  const hasBlockingEdits = (requestOptions?: ArcGISRefreshGuard): boolean =>
+    arcGISLayerHasPendingEdits(layerId) ||
+    Boolean(useAppStore.getState().ui.attributeTableDrafts[layerId]) ||
+    requestOptions?.canCommit?.() === false;
+
+  const load = async (requestOptions?: ArcGISRefreshGuard): Promise<FeatureCollection> => {
+    if (requestOptions?.signal?.aborted || hasBlockingEdits(requestOptions)) {
+      return currentArcGISLayerGeojson(layerId);
+    }
     abort?.abort();
     const controller = new AbortController();
+    const callerSignal = requestOptions?.signal;
+    const onCallerAbort = () => controller.abort();
+    if (callerSignal) {
+      if (callerSignal.aborted) controller.abort();
+      else callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+    }
     abort = controller;
     loader.abort = controller;
     const sequence = ++requestSequence;
-    let layerInfo: ArcGISFeatureLayerInfo;
     try {
-      layerInfo = await resolveLayerInfo();
-    } catch (error) {
-      if (sequence !== requestSequence) return currentArcGISLayerGeojson(layerId);
-      throw error;
-    }
-    // engine-audit-allow: getMap-bounds — this loader needs more than the
-    // extent (it binds `moveend` and reads `isMoving` below), and the plugin
-    // API has no camera-idle hook to answer those on the globe, so it cannot
-    // move to `app.getViewBounds()`. It only runs with a MapLibre map: without
-    // one the layer took the complete paged download above instead, so a null
-    // `getMap()` is a documented branch here, not a silent no-op.
-    const envelopes = arcgisViewportEnvelopes(map.getBounds());
-    // Zoomed out, a pixel hides detail the full geometry would spend megabytes
-    // on, so ask the service to generalize to the pixel grid instead.
-    const generalization = arcgisQuantizationParams(map.getZoom(), layerInfo);
-    // One bucket per envelope, so a viewport split across the antimeridian
-    // publishes both halves together instead of each replacing the other.
-    const pages: Feature[][] = envelopes.map(() => []);
-    const collect = (): FeatureCollection => {
-      const features = mergeArcGISViewportFeatures(pages, layerInfo.objectIdField);
-      // A split viewport issues one request per envelope, each honoring
-      // `maxFeatures` on its own, so the merge is trimmed to keep the option a
-      // bound on what the layer holds for one viewport rather than per half.
-      return {
-        type: "FeatureCollection",
-        features: maxFeatures === null ? features : features.slice(0, maxFeatures),
-      };
-    };
-    const publish = (): void => {
-      if (
-        sequence !== requestSequence ||
-        arcGISLayerHasPendingEdits(layerId) ||
-        !useAppStore.getState().layers.some((l) => l.id === layerId)
-      ) {
-        return;
-      }
-      const data = identifyArcGISFeatures(collect(), layerInfo.objectIdField);
-      const current = useAppStore.getState().layers.find((l) => l.id === layerId)!;
-      // Backfill the extent Zoom to layer reads for a layer restored from a
-      // project saved before it was stored.
-      const bounds = current.metadata.bounds ?? arcgisExtentToBounds(layerInfo.extent);
-      useAppStore.getState().updateLayer(layerId, {
-        geojson: data,
-        metadata: {
-          ...current.metadata,
-          ...(bounds ? { bounds } : {}),
-          arcgisEditBaseline: structuredClone(data),
-          // Generalized shapes must never be written back over the originals.
-          arcgisEditInfo: generalization ? { ...layerInfo, geometryGeneralized: true } : layerInfo,
-        },
-      });
-      // Clear as soon as the service answers at all, not when the whole walk
-      // finishes: a dense extent pages for tens of seconds, and leaving a stale
-      // "zoom in" on screen while its features stream in reads as a live error.
-      reportArcGISViewportError(layerId, null);
-    };
-    // `allSettled`, not `all`: a split viewport must not report a failure while
-    // its surviving half is still running, or that half's later pages would
-    // publish over an already-reported error with nothing to clear it.
-    const walk = async (envelope: ArcGISEnvelope, index: number, attempt = 0): Promise<void> => {
+      let layerInfo: ArcGISFeatureLayerInfo;
       try {
-        const data = await fetchArcGISFeaturePages(
-          queryUrl,
-          await withFreshArcGISToken(queryOptions),
-          layerInfo,
-          {
-            params: {
-              geometry: envelope.join(","),
-              geometryType: "esriGeometryEnvelope",
-              inSR: "4326",
-              spatialRel: "esriSpatialRelIntersects",
-              ...generalization,
-            },
-            signal: controller.signal,
-            onPage: (features) => {
-              pages[index] = features;
-              publish();
-            },
-          },
-        );
-        pages[index] = data.features;
-        publish();
+        layerInfo = await resolveLayerInfo();
       } catch (error) {
-        // The service timing out under load is the common failure on a wide
-        // extent, and it clears on a retry far more often than not, so one is
-        // worth the wait rather than leaving the user an empty layer.
-        if (attempt === 0 && !controller.signal.aborted && isArcGISTransientQueryError(error)) {
-          return walk(envelope, index, attempt + 1);
-        }
+        if (sequence !== requestSequence) return currentArcGISLayerGeojson(layerId);
         throw error;
       }
-    };
-    const results = await Promise.allSettled(envelopes.map((e, index) => walk(e, index)));
-    if (sequence !== requestSequence) return currentArcGISLayerGeojson(layerId);
-    // One half failing still leaves the other's features on the map; the error
-    // says the view is incomplete rather than pretending it is whole.
-    const failed = results.find((result) => result.status === "rejected");
-    if (failed && !arcGISLayerHasPendingEdits(layerId)) throw failed.reason;
-    reportArcGISViewportError(layerId, null);
-    return currentArcGISLayerGeojson(layerId);
+      if (sequence !== requestSequence || controller.signal.aborted) {
+        return currentArcGISLayerGeojson(layerId);
+      }
+      // engine-audit-allow: getMap-bounds: this loader needs more than the
+      // extent (it binds `moveend` and reads `isMoving` below), and the plugin
+      // API has no camera-idle hook to answer those on the globe, so it cannot
+      // move to `app.getViewBounds()`. It only runs with a MapLibre map: without
+      // one the layer took the complete paged download above instead, so a null
+      // `getMap()` is a documented branch here, not a silent no-op.
+      const envelopes = arcgisViewportEnvelopes(map.getBounds());
+      // Zoomed out, a pixel hides detail the full geometry would spend megabytes
+      // on, so ask the service to generalize to the pixel grid instead.
+      const generalization = arcgisQuantizationParams(map.getZoom(), layerInfo);
+      // One bucket per envelope, so a viewport split across the antimeridian
+      // publishes both halves together instead of each replacing the other.
+      const pages: Feature[][] = envelopes.map(() => []);
+      const collect = (): FeatureCollection => {
+        const features = mergeArcGISViewportFeatures(pages, layerInfo.objectIdField);
+        // A split viewport issues one request per envelope, each honoring
+        // `maxFeatures` on its own, so the merge is trimmed to keep the option a
+        // bound on what the layer holds for one viewport rather than per half.
+        return {
+          type: "FeatureCollection",
+          features: maxFeatures === null ? features : features.slice(0, maxFeatures),
+        };
+      };
+      const publish = (): void => {
+        if (
+          sequence !== requestSequence ||
+          controller.signal.aborted ||
+          hasBlockingEdits(requestOptions) ||
+          !useAppStore.getState().layers.some((l) => l.id === layerId)
+        ) {
+          return;
+        }
+        const data = identifyArcGISFeatures(collect(), layerInfo.objectIdField);
+        const current = useAppStore.getState().layers.find((l) => l.id === layerId)!;
+        // Backfill the extent Zoom to layer reads for a layer restored from a
+        // project saved before it was stored.
+        const bounds = current.metadata.bounds ?? arcgisExtentToBounds(layerInfo.extent);
+        useAppStore.getState().updateLayer(layerId, {
+          geojson: data,
+          metadata: {
+            ...current.metadata,
+            ...(bounds ? { bounds } : {}),
+            arcgisEditBaseline: structuredClone(data),
+            // Generalized shapes must never be written back over the originals.
+            arcgisEditInfo: generalization
+              ? { ...layerInfo, geometryGeneralized: true }
+              : layerInfo,
+          },
+        });
+        // Clear as soon as the service answers at all, not when the whole walk
+        // finishes: a dense extent pages for tens of seconds, and leaving a stale
+        // "zoom in" on screen while its features stream in reads as a live error.
+        reportArcGISViewportError(layerId, null);
+      };
+      // `allSettled`, not `all`: a split viewport must not report a failure while
+      // its surviving half is still running, or that half's later pages would
+      // publish over an already-reported error with nothing to clear it.
+      const walk = async (envelope: ArcGISEnvelope, index: number, attempt = 0): Promise<void> => {
+        try {
+          const data = await fetchArcGISFeaturePages(
+            queryUrl,
+            await withFreshArcGISToken(queryOptions),
+            layerInfo,
+            {
+              params: {
+                geometry: envelope.join(","),
+                geometryType: "esriGeometryEnvelope",
+                inSR: "4326",
+                spatialRel: "esriSpatialRelIntersects",
+                ...generalization,
+              },
+              signal: controller.signal,
+              onPage: (features) => {
+                pages[index] = features;
+                publish();
+              },
+            },
+          );
+          pages[index] = data.features;
+          publish();
+        } catch (error) {
+          // The service timing out under load is the common failure on a wide
+          // extent, and it clears on a retry far more often than not, so one is
+          // worth the wait rather than leaving the user an empty layer.
+          if (attempt === 0 && !controller.signal.aborted && isArcGISTransientQueryError(error)) {
+            return walk(envelope, index, attempt + 1);
+          }
+          throw error;
+        }
+      };
+      const results = await Promise.allSettled(envelopes.map((e, index) => walk(e, index)));
+      if (sequence !== requestSequence || controller.signal.aborted) {
+        return currentArcGISLayerGeojson(layerId);
+      }
+      // One half failing still leaves the other's features on the map; the error
+      // says the view is incomplete rather than pretending it is whole.
+      const failed = results.find((result) => result.status === "rejected");
+      if (failed && !hasBlockingEdits(requestOptions)) throw failed.reason;
+      if (!hasBlockingEdits(requestOptions)) reportArcGISViewportError(layerId, null);
+      return currentArcGISLayerGeojson(layerId);
+    } finally {
+      callerSignal?.removeEventListener("abort", onCallerAbort);
+    }
   };
 
   const move = (): void => {
@@ -937,8 +967,11 @@ function startArcGISViewportLoader(
  * @returns The features for the map's current extent, or `null` when the layer
  *   has no live loader (a project restored from disk, or a headless host).
  */
-export function reloadArcGISViewportLayer(layerId: string): Promise<FeatureCollection> | null {
-  return arcgisFeatureLoaders.get(layerId)?.load() ?? null;
+export function reloadArcGISViewportLayer(
+  layerId: string,
+  options?: ArcGISRefreshGuard,
+): Promise<FeatureCollection> | null {
+  return arcgisFeatureLoaders.get(layerId)?.load(options) ?? null;
 }
 
 /**
@@ -2037,27 +2070,42 @@ export async function refreshArcGISFeatureLayer(params: {
   maxFeatures?: number;
   pageSize?: number;
   queryUrl: string;
+  signal?: AbortSignal;
+  canCommit?: () => boolean;
 }): Promise<FeatureCollection> {
-  if (params.layerId && arcGISLayerHasPendingEdits(params.layerId))
-    return currentArcGISLayerGeojson(params.layerId);
+  const blocked = (): boolean =>
+    Boolean(params.signal?.aborted) ||
+    params.canCommit?.() === false ||
+    Boolean(
+      params.layerId &&
+      (arcGISLayerHasPendingEdits(params.layerId) ||
+        useAppStore.getState().ui.attributeTableDrafts[params.layerId]),
+    );
+  if (blocked()) {
+    return params.layerId
+      ? currentArcGISLayerGeojson(params.layerId)
+      : { type: "FeatureCollection", features: [] };
+  }
   const queryUrl = trimTrailingSlash(params.queryUrl).replace(/\/query$/i, "");
   const options: ArcGISLayerOptions = await withFreshArcGISToken({
     ...(params.layerId ? arcgisEditOptions.get(params.layerId) : undefined),
     layerType: "feature",
     maxFeatures: params.maxFeatures,
     pageSize: params.pageSize,
+    signal: params.signal,
     sourceType: "url",
   });
   // Re-read the metadata rather than trusting a stored copy: `maxRecordCount`
   // and the paging capabilities are the service's to change between sessions.
   const layerInfo = await fetchArcGISFeatureLayerInfo(queryUrl, options, undefined);
   const data = identifyArcGISFeatures(
-    await fetchArcGISFeaturePages(`${queryUrl}/query`, options, layerInfo),
+    await fetchArcGISFeaturePages(`${queryUrl}/query`, options, layerInfo, {
+      signal: params.signal,
+    }),
     layerInfo.objectIdField,
   );
   if (params.layerId) {
-    if (arcGISLayerHasPendingEdits(params.layerId))
-      return currentArcGISLayerGeojson(params.layerId);
+    if (blocked()) return currentArcGISLayerGeojson(params.layerId);
     const layer = useAppStore.getState().layers.find((l) => l.id === params.layerId);
     if (layer)
       useAppStore.getState().updateLayer(layer.id, {

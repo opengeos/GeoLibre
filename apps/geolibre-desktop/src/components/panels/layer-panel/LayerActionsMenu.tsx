@@ -1284,7 +1284,7 @@ export function LayerActionsMenuItems({
           {!canRefresh && (
             <>
               <DropdownMenuSeparator />
-              <DropdownMenuItem disabled>{t("layers.refreshWfsGeojsonOnly")}</DropdownMenuItem>
+              <DropdownMenuItem disabled>{t("layers.refreshDynamicSourcesOnly")}</DropdownMenuItem>
             </>
           )}
         </>
