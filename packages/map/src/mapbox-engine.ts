@@ -80,7 +80,11 @@ import { LayerControlHost, normalizeLayerBounds } from "./layer-control-host";
 import { resetOrientation } from "./orientation-reset";
 import { ResetBearingControl } from "./reset-bearing-control";
 import { MapboxGlobeControl } from "./mapbox-globe-control";
-import { registerCogDemSource, type CogDemSourceRegistration } from "./cog-dem-source";
+import {
+  registerCogDemSource,
+  terrainSourceDisplayName,
+  type CogDemSourceRegistration,
+} from "./cog-dem-source";
 import { registerMapboxCogDem, type RegisteredMapboxCogDem } from "./mapbox-cog-terrain";
 
 export const MAPBOX_CAPABILITIES: MapEngineCapabilities = Object.freeze({
@@ -224,6 +228,7 @@ export class MapboxEngine implements MapEngine {
   private cogDemRegistration: CogDemSourceRegistration | null = null;
   private cogDemTileBinding: RegisteredMapboxCogDem | null = null;
   private cogDemUrl: string | null = null;
+  private cogDemSourceName: string | null = null;
   private cogDemGeneration = 0;
   private terrainSourcePending = false;
   private terrainRestorePending = false;
@@ -2080,8 +2085,15 @@ export class MapboxEngine implements MapEngine {
   getTerrainCogSource(): string | null {
     return this.cogDemUrl;
   }
+  getTerrainCogSourceName(): string | null {
+    return this.cogDemSourceName;
+  }
   hasCustomTerrainSource(): boolean {
     return this.cogDemRegistration !== null;
+  }
+  async readTerrainDemTile(z: number, x: number, y: number): Promise<Float32Array | null> {
+    if (!this.cogDemRegistration?.readElevationTile) return null;
+    return this.cogDemRegistration.readElevationTile(z, x, y);
   }
   async setTerrainCogSource(source: string | Blob | null, band = 1): Promise<boolean> {
     const normalized = typeof source === "string" ? source.trim() || null : source;
@@ -2105,6 +2117,7 @@ export class MapboxEngine implements MapEngine {
     this.cogDemRegistration = registration;
     this.cogDemTileBinding = nextBinding;
     this.cogDemUrl = typeof normalized === "string" ? normalized : null;
+    this.cogDemSourceName = terrainSourceDisplayName(normalized);
     if (previousReg || previousBinding) {
       this.retiredCogDems.push({ registration: previousReg, binding: previousBinding });
     }

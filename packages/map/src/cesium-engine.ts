@@ -35,7 +35,11 @@ import { drawExtentOnCanvas } from "./extent-drawing";
 import { captureEngineImage } from "./map-capture";
 import type { MapDiagnosticEvent } from "./map-diagnostic";
 import { TerrariumTerrainProvider } from "./cesium-terrarium";
-import { registerCogDemSource, type CogDemSourceRegistration } from "./cog-dem-source";
+import {
+  registerCogDemSource,
+  terrainSourceDisplayName,
+  type CogDemSourceRegistration,
+} from "./cog-dem-source";
 import type { MapRenderSurface } from "./map-engine";
 import type { ExtentDrawingOptions, MapExtent } from "./map-engine";
 import {
@@ -400,6 +404,7 @@ export class CesiumEngine implements MapEngine {
   private terrainIonAssetId: number | null;
   private cogTerrain: CogDemSourceRegistration | null = null;
   private cogTerrainUrl: string | null = null;
+  private cogTerrainSourceName: string | null = null;
   private cogTerrainRequest = 0;
   private disposers: Array<() => void> = [];
   /**
@@ -1644,8 +1649,17 @@ export class CesiumEngine implements MapEngine {
     return this.cogTerrainUrl;
   }
 
+  getTerrainCogSourceName(): string | null {
+    return this.cogTerrainSourceName;
+  }
+
   hasCustomTerrainSource(): boolean {
     return this.cogTerrain !== null;
+  }
+
+  async readTerrainDemTile(z: number, x: number, y: number): Promise<Float32Array | null> {
+    if (!this.cogTerrain?.readElevationTile) return null;
+    return this.cogTerrain.readElevationTile(z, x, y);
   }
 
   async setTerrainCogSource(source: string | Blob | null, band = 1): Promise<boolean> {
@@ -1673,9 +1687,11 @@ export class CesiumEngine implements MapEngine {
     const previousProvider = this.terrainProvider;
     const previousSource = this.cogTerrain;
     const previousUrl = this.cogTerrainUrl;
+    const previousName = this.cogTerrainSourceName;
     this.terrainProvider = null;
     this.cogTerrain = registration;
     this.cogTerrainUrl = typeof normalized === "string" ? normalized : null;
+    this.cogTerrainSourceName = terrainSourceDisplayName(normalized);
     if (this.terrainEnabled) {
       const before = this.terrainRequest;
       const applied = await this.enableWorldTerrain(false);
@@ -1686,6 +1702,7 @@ export class CesiumEngine implements MapEngine {
         this.terrainProvider = previousProvider;
         this.cogTerrain = previousSource;
         this.cogTerrainUrl = previousUrl;
+        this.cogTerrainSourceName = previousName;
         await this.enableWorldTerrain();
         return false;
       }

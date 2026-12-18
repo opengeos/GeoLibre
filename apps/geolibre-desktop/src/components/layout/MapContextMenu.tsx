@@ -61,6 +61,7 @@ import { useCogoTool } from "../../lib/cogo-store";
 import { useLineOfSightTool } from "../../lib/line-of-sight-store";
 import { useNavigationTool } from "../../lib/navigation/store";
 import { hasRoutingConsent, recordRoutingConsent } from "../../lib/routing-consent";
+import { translateQuickAnalysisDemError } from "../../lib/quick-analysis-dem-settings";
 import { runViewshed } from "../../lib/run-viewshed";
 import { useTerrainVisibility } from "../../lib/terrain-visibility-settings";
 import { requestAssistantBriefing } from "../../lib/assistant-prompt-request";
@@ -325,7 +326,8 @@ export function MapContextMenu({
                   phase: "error",
                   toolName,
                   message:
-                    error instanceof Error ? error.message : t("quickAnalysis.viewshedNoResult"),
+                    translateQuickAnalysisDemError(error, t) ??
+                    (error instanceof Error ? error.message : t("quickAnalysis.viewshedNoResult")),
                 },
           );
         })
