@@ -17,6 +17,7 @@ import { Columns3, FileUp, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { CrsField } from "../../../crs/CrsField";
+import { confirmCrsTransformPlacement } from "../../../../hooks/useCrsTransformWarning";
 import { isGeographicCrs } from "../../../../lib/crs-utils";
 import {
   detectCoordinateFields,
@@ -505,6 +506,7 @@ export function DelimitedTextSource() {
   };
 
   const handleSubmit = source.runSubmit(async () => {
+    const startProjectGen = useAppStore.getState().projectGeneration;
     const name = source.layerName.trim() || defaultName;
     let read: Awaited<ReturnType<typeof readDelimitedTextSource>>;
     try {
@@ -514,6 +516,7 @@ export function DelimitedTextSource() {
       if (error instanceof DOMException && error.name === "AbortError") return;
       throw error;
     }
+    if (useAppStore.getState().projectGeneration !== startProjectGen) return;
     const { sourcePath, text, workbook } = read;
     const delimiter = workbook
       ? ","
@@ -535,12 +538,25 @@ export function DelimitedTextSource() {
     // A projected source CRS leaves the parsed coordinates in their native units
     // (e.g. UTM metres), so reproject them to WGS84 before the map renders them.
     // Attribute tables (null geometry) have nothing to reproject.
-    const geojson =
-      result.isTable || isGeographicCrs(sourceCrs)
-        ? result.data
-        : await (
-            await import("../../../../lib/duckdb-vector-loader")
-          ).reprojectFeatureCollectionToWgs84(result.data, sourceCrs);
+    const needsReprojection = !result.isTable && !isGeographicCrs(sourceCrs);
+    let crsTransformRecord = null;
+    if (needsReprojection) {
+      if (useAppStore.getState().projectGeneration !== startProjectGen) return;
+      const crsCheck = await confirmCrsTransformPlacement(sourceCrs, {
+        layerName: name,
+        // Delimited text reprojection runs through DuckDB Spatial (GDAL/PROJ),
+        // which can handle some CRS codes not bundled in the browser proj4 evaluator.
+        allowContinueOnUnavailable: true,
+      });
+      if (!crsCheck.proceed || useAppStore.getState().projectGeneration !== startProjectGen) return;
+      crsTransformRecord = crsCheck.record;
+    }
+    const geojson = needsReprojection
+      ? await (
+          await import("../../../../lib/duckdb-vector-loader")
+        ).reprojectFeatureCollectionToWgs84(result.data, sourceCrs)
+      : result.data;
+    if (useAppStore.getState().projectGeneration !== startProjectGen) return;
     source.addAndClose(
       {
         ...createBaseLayer(
@@ -561,6 +577,7 @@ export function DelimitedTextSource() {
             // A non-spatial attribute table has no geometry, so a source CRS is
             // meaningless there; only record it for point layers.
             sourceCrs: result.isTable ? null : sourceCrs || null,
+            ...(crsTransformRecord ? { crsTransform: crsTransformRecord } : {}),
             sourceKind: "delimited-text",
             totalRows: result.totalRows,
           },

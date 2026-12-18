@@ -310,6 +310,7 @@ describe("geoPdfCrsConverters", () => {
     );
     assert.ok(converters);
     assert.equal(converters.label, "EPSG:27700");
+    assert.equal(converters.sourceCrs, "EPSG:27700");
     // OSGB36 lat/lon of a grid point, from proj4 without any datum shift.
     const local = proj4(
       `+proj=longlat +ellps=airy +no_defs`,
@@ -335,6 +336,8 @@ describe("geoPdfCrsConverters", () => {
       proj4,
     );
     assert.ok(converters);
+    assert.equal(converters.label, "EPSG:99999");
+    assert.equal(converters.sourceCrs, wkt);
     const [x, y] = converters.latLonToCrs(35.9, -84);
     const [lng, lat] = converters.crsToWgs84(x, y);
     assert.ok(Math.abs(lng + 84) < 1e-9 && Math.abs(lat - 35.9) < 1e-9);
@@ -357,6 +360,8 @@ describe("geoPdfCrsConverters", () => {
       proj4,
     );
     assert.ok(converters);
+    assert.equal(converters.label, "WKT");
+    assert.ok(converters.sourceCrs.includes("TOWGS84["));
     // PROJ 9.7.1 with EPSG:5239 selected, for an EPSG:5514 point in Prague.
     const [lng, lat] = converters.crsToWgs84(-736671.8, -1043435.909);
     const off = metres([lng, lat], [14.50703868, 50.091188892]);

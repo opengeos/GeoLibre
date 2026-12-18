@@ -100,6 +100,7 @@ import {
   scrubPrintLayoutForLayers,
   type PrintLayoutConfig,
 } from "./print-layout-config";
+import { normalizeCrsTransformAccuracyThreshold } from "./crs-transform";
 import { getEllipsoid } from "./ellipsoids";
 import {
   scrubOverviewMapLayerRefs,
@@ -2669,6 +2670,10 @@ function normalizeProjectPreferences(preferences: unknown): ProjectPreferences {
       offscreenFeatureArrows: normalizeBoolean(
         (map as Partial<ProjectPreferences["map"]>).offscreenFeatureArrows,
         DEFAULT_PROJECT_PREFERENCES.map.offscreenFeatureArrows,
+      ),
+      // Older projects omit this field and use the default 1 m CRS transform warning threshold (#4169).
+      crsTransformAccuracyThresholdMeters: normalizeCrsTransformAccuracyThreshold(
+        (map as Partial<ProjectPreferences["map"]>).crsTransformAccuracyThresholdMeters,
       ),
       offscreenFeatureRelationField:
         normalizeString(

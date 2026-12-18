@@ -23,8 +23,12 @@ const {
   setProjectCredentialsWritable,
   useProjectCredentialStore,
 } = await import("../apps/geolibre-desktop/src/lib/project-credentials");
-const { useCredentialStorageStatus } =
+const { credentialStorageLocation, useBrowserCredentialStorageMode, useCredentialStorageStatus } =
   await import("../apps/geolibre-desktop/src/lib/credential-store");
+const { clearSessionOnlyCredentials, switchBrowserCredentialStorageMode } =
+  await import("../apps/geolibre-desktop/src/lib/browser-credential-mode");
+const { BROWSER_CREDENTIAL_STORAGE_MODE_KEY } =
+  await import("../apps/geolibre-desktop/src/lib/storage-keys");
 
 type Section = Parameters<typeof openSettingsSection>[0];
 
@@ -604,6 +608,187 @@ describe("AI Providers Anthropic plan hint", () => {
       assert.ok(within(dialog).getByRole("checkbox", { name: /Allow AI agents to drive the map/ }));
     } finally {
       delete (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+    }
+  });
+});
+
+describe("Browser session-only credential storage choice", () => {
+  it("offers a session-only mode in browser builds, purges localStorage, and updates credential notices", () => {
+    window.localStorage.setItem(
+      browserProjectCredentialKey("project.geocoding.apiKey.mapbox"),
+      "pk.persisted",
+    );
+    hydrateBrowserProjectCredentials();
+    try {
+      renderSettings();
+      const dialog = openAt("environment");
+
+      const persistentRadio = within(dialog).getByRole("radio", {
+        name: /Save in this browser/i,
+      }) as HTMLInputElement;
+      const sessionRadio = within(dialog).getByRole("radio", {
+        name: /Session only \(memory\)/i,
+      }) as HTMLInputElement;
+      assert.equal(persistentRadio.checked, true);
+      assert.equal(sessionRadio.checked, false);
+
+      // Clearly discloses in-page script access and re-entry requirement.
+      assert.match(
+        dialog.textContent ?? "",
+        /Scripts running in the same page can still access values held in memory/i,
+      );
+      assert.match(dialog.textContent ?? "", /must be re-entered next session/i);
+
+      fireEvent.click(sessionRadio);
+
+      assert.equal(credentialStorageLocation(), "session");
+      assert.equal(window.localStorage.getItem(BROWSER_CREDENTIAL_STORAGE_MODE_KEY), "session");
+      assert.equal(
+        window.localStorage.getItem(browserProjectCredentialKey("project.geocoding.apiKey.mapbox")),
+        null,
+      );
+      assert.equal(
+        useProjectCredentialStore.getState().values["project.geocoding.apiKey.mapbox"],
+        "pk.persisted",
+      );
+      assert.match(
+        dialog.textContent ?? "",
+        /Kept in memory for this page session only \(not in browser storage or the project file\)/i,
+      );
+
+      // Saving a new geocoding key keeps it in memory and out of localStorage and project state.
+      fireEvent.click(within(dialog).getByRole("button", { name: "Geocoding" }));
+      fireEvent.change(within(dialog).getByRole("combobox"), { target: { value: "pelias" } });
+      const apiKeyInput = dialog.querySelector("#geocoding-key") as HTMLInputElement;
+      fireEvent.change(apiKeyInput, { target: { value: "pelias-session-only" } });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Save settings" }));
+
+      assert.equal(
+        window.localStorage.getItem(browserProjectCredentialKey("project.geocoding.apiKey.pelias")),
+        null,
+      );
+      assert.equal(useAppStore.getState().preferences.geocoding.apiKeys.pelias, undefined);
+      assert.equal(
+        resolveGeocoderConfig(useAppStore.getState().preferences.geocoding).apiKey,
+        "pelias-session-only",
+      );
+    } finally {
+      switchBrowserCredentialStorageMode("browser");
+      window.localStorage.clear();
+      hydrateBrowserProjectCredentials();
+    }
+  });
+
+  it("hides the browser credential storage mode selector on desktop Tauri builds", () => {
+    Object.defineProperty(window, "__TAURI_INTERNALS__", { configurable: true, value: {} });
+    setProjectCredentialsWritable(true);
+    try {
+      renderSettings();
+      const dialog = openAt("environment");
+
+      assert.equal(within(dialog).queryByRole("radio", { name: /Session only \(memory\)/i }), null);
+      assert.match(dialog.textContent ?? "", /stored in your system keychain/i);
+    } finally {
+      delete (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+      setProjectCredentialsWritable(false);
+    }
+  });
+
+  it("reseeds open Settings drafts when session-only credentials are cleared so Save cannot restore them", () => {
+    switchBrowserCredentialStorageMode("session");
+    useDesktopSettingsStore.getState().setDesktopSettings({
+      ...useDesktopSettingsStore.getState().desktopSettings,
+      mapboxAccessToken: "pk.session-draft",
+    });
+    useProjectCredentialStore.setState({
+      values: { "project.geocoding.apiKey.pelias": "pelias-draft" },
+      failedAccounts: {},
+      browserWritable: true,
+    });
+    try {
+      renderSettings();
+      const dialog = openAt("geocoding");
+      fireEvent.change(within(dialog).getByRole("combobox"), { target: { value: "pelias" } });
+      const apiKeyInput = dialog.querySelector("#geocoding-key") as HTMLInputElement;
+      assert.equal(apiKeyInput.value, "pelias-draft");
+
+      // Simulate pagehide clearing session-only credentials while Settings stays open (bfcache).
+      act(() => {
+        clearSessionOnlyCredentials();
+      });
+
+      // Re-select Pelias (the draft reset to the stored geocoder) and confirm the key is empty.
+      fireEvent.change(within(dialog).getByRole("combobox"), { target: { value: "pelias" } });
+      const clearedInput = dialog.querySelector("#geocoding-key") as HTMLInputElement;
+      assert.equal(clearedInput.value, "");
+
+      // Clicking Save must NOT write back the cleared session credentials.
+      fireEvent.click(within(dialog).getByRole("button", { name: "Save settings" }));
+      assert.equal(useDesktopSettingsStore.getState().desktopSettings.mapboxAccessToken, "");
+      assert.equal(
+        useProjectCredentialStore.getState().values["project.geocoding.apiKey.pelias"],
+        undefined,
+      );
+    } finally {
+      switchBrowserCredentialStorageMode("browser");
+      window.localStorage.clear();
+      hydrateBrowserProjectCredentials();
+    }
+  });
+
+  it("shows a warning when switching back to persistent browser storage fails to save the preference", () => {
+    switchBrowserCredentialStorageMode("session");
+    try {
+      renderSettings();
+      const dialog = openAt("environment");
+      act(() => {
+        useBrowserCredentialStorageMode.setState({
+          modePersistFailed: true,
+          modePersistError: "browser",
+        });
+      });
+      const alert = within(dialog).getByRole("alert");
+      assert.match(
+        alert.textContent ?? "",
+        /Could not save the browser storage preference\. Credentials remain in memory/i,
+      );
+    } finally {
+      switchBrowserCredentialStorageMode("browser");
+      window.localStorage.clear();
+      hydrateBrowserProjectCredentials();
+    }
+  });
+
+  it("clears child-owned new AI profile credential drafts when session-only credentials expire", () => {
+    switchBrowserCredentialStorageMode("session");
+    try {
+      renderSettings();
+      const dialog = openAt("ai");
+
+      fireEvent.click(within(dialog).getByRole("button", { name: /Add profile/i }));
+      const keyInput = dialog.querySelector("input[type='password']") as HTMLInputElement | null;
+      assert.ok(keyInput);
+      fireEvent.change(keyInput, { target: { value: "sk-unsaved-new-profile" } });
+      assert.equal(keyInput.value, "sk-unsaved-new-profile");
+
+      // Session expiry closes the new-profile form and clears its secret draft.
+      act(() => {
+        clearSessionOnlyCredentials();
+      });
+
+      assert.equal(within(dialog).queryByRole("button", { name: /Save profile/i }), null);
+
+      // Reopening Add profile must start with an empty credential input.
+      fireEvent.click(within(dialog).getByRole("button", { name: /Add profile/i }));
+      const reopenedInput = dialog.querySelector(
+        "input[type='password']",
+      ) as HTMLInputElement | null;
+      assert.ok(reopenedInput);
+      assert.equal(reopenedInput.value, "");
+    } finally {
+      switchBrowserCredentialStorageMode("browser");
+      window.localStorage.clear();
+      hydrateBrowserProjectCredentials();
     }
   });
 });

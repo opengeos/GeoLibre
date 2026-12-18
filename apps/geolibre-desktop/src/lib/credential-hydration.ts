@@ -16,6 +16,7 @@ import {
   credentialStorageLocation,
   readSecureCredentials,
   reportCredentialStorageError,
+  syncBrowserCredentialStorageModeFromStorage,
   writeSecureCredential,
 } from "./credential-store";
 import {
@@ -26,6 +27,7 @@ import {
 import {
   POSTGRES_CONNECTION_IDS_STORAGE_KEY,
   POSTGRES_CONNECTIONS_STORAGE_KEY,
+  hydrateBrowserPostgresConnections,
   postgresConnectionAccount,
   readBrowserPostgresConnections,
   readKeychainPostgresIds,
@@ -54,11 +56,27 @@ import {
   readProjectCredentialIndex,
   setProjectCredentialsWritable,
 } from "./project-credentials";
-import { hydratePluginCredentials, readPluginCredentialIndex } from "./plugin-credentials";
+import {
+  hydrateBrowserPluginCredentials,
+  hydratePluginCredentials,
+  readPluginCredentialIndex,
+} from "./plugin-credentials";
+import {
+  installSessionOnlyUnloadCleanup,
+  purgePersistedBrowserCredentialsOnStartup,
+} from "./browser-credential-mode";
 
 export async function hydrateDesktopCredentials(): Promise<void> {
+  syncBrowserCredentialStorageModeFromStorage();
   if (credentialStorageLocation() !== "keychain") {
     hydrateBrowserProjectCredentials();
+    if (credentialStorageLocation() === "session") {
+      purgePersistedBrowserCredentialsOnStartup();
+    } else {
+      hydrateBrowserPluginCredentials();
+      hydrateBrowserPostgresConnections();
+    }
+    installSessionOnlyUnloadCleanup();
     return;
   }
   let postgresIds: string[] | null;

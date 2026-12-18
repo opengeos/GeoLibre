@@ -96,6 +96,7 @@ import {
   setS3AmbientCustomEndpointAllowed,
 } from "../../lib/tauri-s3-media";
 import {
+  SESSION_CREDENTIALS_CLEARED_EVENT,
   credentialStorageLocation,
   hasPendingCredential,
   useCredentialStorageStatus,
@@ -366,6 +367,27 @@ export function SettingsDialog({
     setError(null);
     setLiveProjection(mapControllerRef.current?.readProjection() ?? null);
   }, [open, mapControllerRef]);
+
+  // Clear or reseed open Settings drafts when session-only credentials expire
+  // on `pagehide`, so a bfcache restore with the dialog still open cannot
+  // restore cleared secrets on Save without re-entry.
+  useEffect(() => {
+    const onSessionCredentialsCleared = () => {
+      const rawPreferences = useAppStore.getState().preferences;
+      const storePreferences = overlayStoredPreferenceCredentials(rawPreferences);
+      seededCredentialPreferencesRef.current = storePreferences;
+      initialInlineGeocodingKeysRef.current = { ...rawPreferences.geocoding.apiKeys };
+      setDraftPreferences(clonePreferences(storePreferences));
+      const currentDesktopSettings = useDesktopSettingsStore.getState().desktopSettings;
+      setDraftDesktopSettings(cloneDesktopSettings(currentDesktopSettings, storePreferences));
+      setEditingProfileId(null);
+      setIsCreatingProfile(false);
+      setRevealedValueIds(new Set());
+    };
+    window.addEventListener(SESSION_CREDENTIALS_CLEARED_EVENT, onSessionCredentialsCleared);
+    return () =>
+      window.removeEventListener(SESSION_CREDENTIALS_CLEARED_EVENT, onSessionCredentialsCleared);
+  }, []);
 
   // Let other panels deep-link into a specific Settings section (e.g. the AI
   // Assistant onboarding card opens the AI Providers section to add credentials).
@@ -747,7 +769,9 @@ export function SettingsDialog({
         geocoding: { ...normalized.geocoding, apiKeys: inlineApiKeys },
       };
       const showStorageWarning = () => {
-        if (credentialStorageLocation() === "browser") {
+        const location = credentialStorageLocation();
+        if (location === "session") return;
+        if (location === "browser") {
           notify.warning(t("settings.credentials.browserUnavailable"));
         } else {
           const storeError = useCredentialStorageStatus.getState().error;

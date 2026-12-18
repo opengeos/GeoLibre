@@ -2,7 +2,7 @@ import { Button, Input, Label, Select } from "@geolibre/ui";
 import { Check, Cloud, ExternalLink, Loader2, LogIn, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { credentialStorageLocation } from "../../lib/credential-store";
+import { useCredentialStorageLocation } from "../../lib/credential-store";
 import { isTauri } from "../../lib/is-tauri";
 import { openExternalLink } from "../../lib/open-external";
 import {
@@ -56,7 +56,9 @@ export function CloudStorageSection({
 }: CloudStorageSectionProps) {
   const { t } = useTranslation();
   const desktop = isTauri();
-  const keychain = credentialStorageLocation() === "keychain";
+  const credentialLocation = useCredentialStorageLocation();
+  const keychain = credentialLocation === "keychain";
+  const sessionOnly = credentialLocation === "session";
   const [expandedId, setExpandedId] = useState<string | null>(connections[0]?.id ?? null);
   const [profiles, setProfiles] = useState<AwsProfileSummary[]>([]);
   const [profilesError, setProfilesError] = useState<string | null>(null);
@@ -343,7 +345,9 @@ export function CloudStorageSection({
                       <p className="text-xs text-muted-foreground">
                         {keychain
                           ? t("settings.cloudStorage.storageNoteKeychain")
-                          : t("settings.cloudStorage.storageNote")}
+                          : sessionOnly
+                            ? t("settings.cloudStorage.storageNoteSession")
+                            : t("settings.cloudStorage.storageNote")}
                       </p>
                     </div>
                   </div>

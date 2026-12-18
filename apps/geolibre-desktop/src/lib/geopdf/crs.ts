@@ -15,6 +15,8 @@ import type { GeoPdfCrs } from "./georef";
 export interface GeoPdfCrsConverters {
   /** A label for the CRS, e.g. "EPSG:2100". */
   label: string;
+  /** The CRS identifier or definition actually selected for conversion (EPSG code or WKT). */
+  sourceCrs: string;
   /** GPTS latitude/longitude (on the CRS's datum) to CRS coordinates. */
   latLonToCrs: (lat: number, lon: number) => [number, number];
   /** CRS coordinates to WGS 84 `[lng, lat]`. */
@@ -76,19 +78,24 @@ export async function geoPdfCrsConverters(
   resolveEpsg: (code: number) => Promise<string | null>,
   proj4: typeof proj4Type,
 ): Promise<GeoPdfCrsConverters | null> {
-  const candidates: { label: string; definition: string }[] = [];
+  const candidates: { label: string; sourceCrs: string; definition: string }[] = [];
   if (crs.epsg !== null) {
     const definition = await resolveEpsg(crs.epsg);
-    if (definition) candidates.push({ label: `EPSG:${crs.epsg}`, definition });
+    if (definition) {
+      candidates.push({ label: `EPSG:${crs.epsg}`, sourceCrs: `EPSG:${crs.epsg}`, definition });
+    }
   }
   // An ESRI WKT carries no TOWGS84, so add the datum's known shift as a
   // shapefile's .prj gets, or proj4 reads a national datum as WGS 84.
-  if (crs.wkt)
+  if (crs.wkt) {
+    const shiftedWkt = withWktDatumShift(crs.wkt);
     candidates.push({
       label: crs.epsg !== null ? `EPSG:${crs.epsg}` : "WKT",
-      definition: withWktDatumShift(crs.wkt),
+      sourceCrs: shiftedWkt,
+      definition: shiftedWkt,
     });
-  for (const { label, definition } of candidates) {
+  }
+  for (const { label, sourceCrs, definition } of candidates) {
     try {
       const toWgs84 = proj4(definition);
       const makeProj = (proj4 as unknown as { Proj: ProjFactory }).Proj;
@@ -102,6 +109,7 @@ export async function geoPdfCrsConverters(
       const fromDatum = proj4(geographic as unknown as string, parsed as unknown as string);
       return {
         label,
+        sourceCrs,
         latLonToCrs: (lat, lon) => fromDatum.forward([lon, lat]) as [number, number],
         crsToWgs84: (x, y) => toWgs84.inverse([x, y]) as [number, number],
         wgs84ToCrs: (lng, lat) => toWgs84.forward([lng, lat]) as [number, number],

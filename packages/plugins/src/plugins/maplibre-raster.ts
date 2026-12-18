@@ -4,6 +4,7 @@ import {
   getActiveMapCrsInfo,
   isMapClickClaimed,
   MAP_CRS_CHANGE_EVENT,
+  parseCrsTransformMetadata,
   resolveReadableUrl,
   shouldZoomToNewLayers,
   styleValue,
@@ -1097,10 +1098,17 @@ export function restoreRasterLayers(
           const effective = effectiveLayerRenderState(layer, restoredGroups);
           rememberControlRasterRenderState(layer.id, effective);
 
+          const savedCrsRecord = parseCrsTransformMetadata(layer.metadata);
+          const restoreSource = source;
+          const layerId = layer.id;
+
+          // Call `control.addRaster` synchronously inside `runWithRasterStoreSyncSuspended`
+          // so its synchronous `rasteradd` event lands inside the suspension window and
+          // never prunes not-yet-replayed rasters.
           pending.push(
             control
-              .addRaster(source, {
-                id: layer.id,
+              .addRaster(restoreSource, {
+                id: layerId,
                 name: layer.name,
                 state: {
                   ...savedRasterState(layer),
@@ -1113,6 +1121,65 @@ export function restoreRasterLayers(
                   maxZoom: styleValue(layer.style, "maxZoom"),
                 },
                 zoomTo: false,
+              })
+              .then(async () => {
+                // If a saved raster (Web File, Desktop local URL, or remote URL)
+                // was replaced with a different CRS while the project was closed,
+                // drop the stale approval record so Layer Metadata does not
+                // present an outdated decision.
+                if (
+                  !savedCrsRecord ||
+                  control !== rasterControl ||
+                  useAppStore.getState().projectGeneration !== restoreGeneration
+                ) {
+                  return;
+                }
+                let objectUrl: string | null = null;
+                try {
+                  const inspectUrl =
+                    restoreSource instanceof File
+                      ? ((objectUrl = URL.createObjectURL(restoreSource)), objectUrl)
+                      : typeof restoreSource === "string" &&
+                          /^(?:https?:|blob:|asset:)/i.test(restoreSource)
+                        ? restoreSource
+                        : null;
+                  if (!inspectUrl) return;
+                  const { loadGeoTIFF, summarizeGeoTIFF } = await import("maplibre-gl-raster");
+                  const summary = summarizeGeoTIFF(await loadGeoTIFF(inspectUrl));
+                  if (
+                    control !== rasterControl ||
+                    useAppStore.getState().projectGeneration !== restoreGeneration
+                  ) {
+                    return;
+                  }
+                  const liveCrs =
+                    summary.crs.code !== null
+                      ? `EPSG:${summary.crs.code}`
+                      : summary.crs.label &&
+                          /^(?:EPSG\s*:\s*\d+|urn:ogc:def:crs:|(?:PROJCS|GEOGCS|PROJCRS|GEOGCRS|GEODCRS)\s*[[(])|(?:^|\s)\+proj=/i.test(
+                            summary.crs.label.trim(),
+                          )
+                        ? summary.crs.label.trim()
+                        : null;
+                  if (
+                    liveCrs &&
+                    liveCrs.replace(/\s+/g, "").toUpperCase() !==
+                      savedCrsRecord.sourceCrs.replace(/\s+/g, "").toUpperCase()
+                  ) {
+                    const current = useAppStore
+                      .getState()
+                      .layers.find((candidate) => candidate.id === layerId);
+                    if (current) {
+                      const nextMeta = { ...current.metadata };
+                      delete nextMeta.crsTransform;
+                      useAppStore.getState().updateLayer(layerId, { metadata: nextMeta });
+                    }
+                  }
+                } catch {
+                  // Best-effort verification; keep restored layer regardless.
+                } finally {
+                  if (objectUrl) URL.revokeObjectURL(objectUrl);
+                }
               })
               .catch((error) => {
                 console.error(`[GeoLibre] Failed to restore raster layer "${layer.name}"`, error);
