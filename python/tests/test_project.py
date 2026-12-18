@@ -167,13 +167,39 @@ def test_planetary_computer_render_options():
         ("2024-06-01/2024-08-31", "2024-06-01T00:00:00Z/2024-08-31T23:59:59Z"),
         (("2024-06-01", "2024-08-31"), "2024-06-01T00:00:00Z/2024-08-31T23:59:59Z"),
         ("2024-06-01", "2024-06-01T00:00:00Z/2024-06-01T23:59:59Z"),
+        ("2024-02-29", "2024-02-29T00:00:00Z/2024-02-29T23:59:59Z"),
+        ("2024-06-01T10:00:00Z", "2024-06-01T10:00:00Z"),
+        ("2024-06-01T10:00:00.5+02:00", "2024-06-01T10:00:00.5+02:00"),
+        ("2024-01-01/..", "2024-01-01T00:00:00Z/.."),
         ("../2020-12-31", "../2020-12-31T23:59:59Z"),
+        ("2024-06-01t10:00:00z", "2024-06-01t10:00:00z"),
         ("2024-06-01T10:00:00Z/2024-06-02T10:00:00Z", "2024-06-01T10:00:00Z/2024-06-02T10:00:00Z"),
     ],
 )
 def test_planetary_computer_datetime_is_normalized(value, expected):
     layer = project.planetary_computer_layer("naip", datetime=value)
     assert layer["metadata"]["stacSearchParams"]["datetime"] == expected
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "2024-02-31",
+        "2023-02-29",
+        "2024-13-01",
+        "not-a-dateTwhatever",
+        "2024-06-01T10:00",
+        "2024-06-01T10:00:00",
+        "2024-06-01T25:00:00Z",
+        "2024-06-01T10:00:00+05:99",
+        "2024-06-01T10:00:00+24:00",
+        "2024-01-01/2024-02-30",
+        ("2024-01-01", "2024-02-30"),
+    ],
+)
+def test_planetary_computer_rejects_invalid_datetime_bounds(value):
+    with pytest.raises(ValueError, match="datetime bound"):
+        project.planetary_computer_layer("naip", datetime=value)
 
 
 @pytest.mark.parametrize(
