@@ -352,13 +352,8 @@ export function SunObstructionSection({
         return existing.promise;
       }
       disposeCachedProvider();
-      const entry: CachedProviderEntry = {
-        generation: demGeneration,
-        promise: Promise.resolve() as unknown as Promise<TerrainElevationProvider>,
-        provider: null,
-        disposed: false,
-      };
-      entry.promise = resolveProvider({
+      let entry!: CachedProviderEntry;
+      const promise = resolveProvider({
         settings: quickAnalysisDem,
         mapController: mapControllerRef?.current ?? null,
         layers: currentLayers,
@@ -378,8 +373,14 @@ export function SunObstructionSection({
           }
           throw error;
         });
+      entry = {
+        generation: demGeneration,
+        promise,
+        provider: null,
+        disposed: false,
+      };
       cachedProviderRef.current = entry;
-      return entry.promise;
+      return promise;
     };
 
     const runEvaluation = () => {
@@ -401,8 +402,8 @@ export function SunObstructionSection({
         });
       })()
         .then((next) => {
-          if (controller.signal.aborted || !next) return;
-          setResult(next);
+          if (controller.signal.aborted) return;
+          if (next) setResult(next);
           setLoading(false);
         })
         .catch((error: unknown) => {

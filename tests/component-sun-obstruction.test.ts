@@ -483,4 +483,43 @@ describe("SunObstructionSection", () => {
       view.unmount();
     }
   });
+
+  it("clears the loading spinner when analyzeSunObstruction returns null for non-finite inputs", async () => {
+    const stub = createMapEngineStub(ALPS_CENTER);
+    const provider: TerrainElevationProvider = {
+      tileSize: 256,
+      maxZoom: 13,
+      metadata: {
+        identifier: "terrarium",
+        urlTemplate: "https://tiles.example.com/{z}/{x}/{y}.png",
+      },
+      fetchTile: async () => ({
+        width: 256,
+        height: 256,
+        values: new Float32Array(256 * 256).fill(200),
+      }),
+    };
+
+    const view = render(
+      createElement(SunObstructionSection, {
+        dateMs: Number.NaN,
+        playing: false,
+        mapControllerRef: { current: stub.engine as never },
+        mapReadyGeneration: 1,
+        resolveProvider: async () => provider,
+      }),
+    );
+
+    try {
+      fireEvent.click(
+        screen.getByRole("button", { name: i18n.t("toolbar.sun.obstruction.useMapCenter") }),
+      );
+      await waitFor(() => {
+        assert.equal(screen.queryByText(i18n.t("toolbar.sun.obstruction.loading")), null);
+      });
+      assert.equal(screen.queryByTestId("sun-obstruction-result"), null);
+    } finally {
+      view.unmount();
+    }
+  });
 });
