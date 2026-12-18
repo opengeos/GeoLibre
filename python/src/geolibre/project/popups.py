@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import numbers
 import re
+import sys
 from decimal import Decimal
 from typing import Any
 
@@ -167,17 +168,16 @@ def _popup_boolean(name: str, value: Any) -> bool | None:
     """
     if value is None:
         return None
-    if type(value).__module__.partition(".")[0] == "numpy":
-        import numpy as np
-
-        if isinstance(value, (np.ndarray, np.datetime64, np.timedelta64)):
+    np = sys.modules.get("numpy")
+    if np is not None and isinstance(value, np.generic | np.ndarray):
+        if isinstance(value, np.ndarray | np.datetime64 | np.timedelta64):
             raise ValueError(f"{name} must be true or false, got {value!r}")
         if isinstance(value, np.generic):
             try:
                 value = value.item()
             except (ValueError, TypeError):
-                # Keep the original value so the named validation below rejects it.
-                pass
+                # A failed unwrap is invalid even if the scalar is a real-number subclass.
+                raise ValueError(f"{name} must be true or false, got {value!r}") from None
     # `bool` first: it is an `int` subclass, so preserve the actual bool value.
     if isinstance(value, bool):
         return value

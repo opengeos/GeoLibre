@@ -818,10 +818,9 @@ def test_popup_boolean_options_reject_numpy_temporal_scalars(value):
 
 @pytest.mark.parametrize("error_type", [TypeError, ValueError])
 def test_popup_boolean_rejects_numpy_scalar_when_item_fails(error_type):
-    class BrokenNumpyScalar:
-        __module__ = "numpy"
-        ndim = 0
+    np = pytest.importorskip("numpy")
 
+    class BrokenNumpyScalar(np.float64):
         def item(self):
             raise error_type
 
