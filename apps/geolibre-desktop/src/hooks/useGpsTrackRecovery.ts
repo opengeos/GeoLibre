@@ -9,8 +9,10 @@ import {
 } from "../lib/gps-wake-lock";
 import {
   checkpointMatchesStored,
+  claimGpsRecordingOwnership,
   exportGpsTrackFile,
   hasOtherLiveGpsRecordingTab,
+  readOtherGpsRecordingOwner,
   reconcileCheckpointAfterOutput,
   requestGpsTrackRecovery,
   saveGpsTrackLayer,
@@ -44,7 +46,7 @@ async function verifyCheckpointOwnership(
   target: GpsTrackCheckpoint,
 ): Promise<"ok" | "other-tab" | "stale"> {
   const otherLive = await hasOtherLiveGpsRecordingTab().catch(() => false);
-  if (otherLive) return "other-tab";
+  if (otherLive || readOtherGpsRecordingOwner() !== null) return "other-tab";
   if (!checkpointMatchesStored(target)) return "stale";
   return "ok";
 }
@@ -84,12 +86,14 @@ export function useGpsTrackRecovery({
     let cancelled = false;
     void hasOtherLiveGpsRecordingTab()
       .then((otherLive) => {
-        if (!cancelled && !otherLive) {
+        if (!cancelled && !otherLive && readOtherGpsRecordingOwner() === null) {
           setCheckpoint(candidate);
         }
       })
       .catch(() => {
-        if (!cancelled) setCheckpoint(candidate);
+        if (!cancelled && readOtherGpsRecordingOwner() === null) {
+          setCheckpoint(candidate);
+        }
       });
     return () => {
       cancelled = true;
@@ -103,6 +107,18 @@ export function useGpsTrackRecovery({
     setExporting(false);
   }, []);
 
+  const handleStaleCheckpoint = useCallback(() => {
+    const refreshed = loadGpsTrackCheckpointRecord();
+    if (refreshed) {
+      setCheckpoint(refreshed);
+      setExported(false);
+      setNotice(t("gps.recoveryUpdated"));
+      return;
+    }
+    notify.info(t("gps.recoveryAlreadyResolved"), { dedupeKey: "gps-recovery-resolved" });
+    resetLocalState();
+  }, [resetLocalState, t]);
+
   const handleResume = useCallback(() => {
     if (!checkpoint) return;
     const target = checkpoint;
@@ -115,13 +131,16 @@ export function useGpsTrackRecovery({
         return;
       }
       if (status === "stale") {
-        resetLocalState();
+        handleStaleCheckpoint();
         return;
       }
+      // Reserve storage ownership before handing off so another tab racing on
+      // Resume sees this tab's claim before GpsTrackingDialog mounts.
+      claimGpsRecordingOwnership();
       requestGpsTrackRecovery(target, "resume");
       resetLocalState();
     });
-  }, [checkpoint, resetLocalState, t]);
+  }, [checkpoint, handleStaleCheckpoint, resetLocalState, t]);
 
   const handleSaveAsLayer = useCallback(() => {
     if (!checkpoint) return;
@@ -135,27 +154,29 @@ export function useGpsTrackRecovery({
         return;
       }
       if (status === "stale") {
-        resetLocalState();
+        handleStaleCheckpoint();
         return;
       }
       const name = formatTrackName(target.segments, t("gps.trackLayerName"));
       const id = saveGpsTrackLayer(target.segments, name, useAppStore.getState());
       if (!id) return;
-      const remaining = reconcileCheckpointAfterOutput(target);
+      const reconciled = reconcileCheckpointAfterOutput(target);
       notify.success(t("gps.trackSaved", { name }));
-      if (remaining) {
-        setCheckpoint(remaining);
-        setExported(false);
-        setNotice(
-          t("gps.recoveryRemainingSingletons", {
-            count: trackPointCount(remaining.segments),
-          }),
-        );
+      if (reconciled.status === "cleared") {
+        resetLocalState();
         return;
       }
-      resetLocalState();
+      setCheckpoint(reconciled.checkpoint);
+      setExported(false);
+      setNotice(
+        reconciled.status === "narrowed"
+          ? t("gps.recoveryRemainingSingletons", {
+              count: trackPointCount(reconciled.checkpoint.segments),
+            })
+          : t("gps.recoveryStorageUpdateFailed"),
+      );
     });
-  }, [checkpoint, resetLocalState, t]);
+  }, [checkpoint, handleStaleCheckpoint, resetLocalState, t]);
 
   const handleExport = useCallback(
     async (format: GpsTrackExportFormat) => {
@@ -177,18 +198,22 @@ export function useGpsTrackRecovery({
             setNotice(t("gps.trackExported"));
             return;
           }
-          const remaining = reconcileCheckpointAfterOutput(target);
-          if (remaining) {
-            setCheckpoint(remaining);
+          const reconciled = reconcileCheckpointAfterOutput(target);
+          if (reconciled.status === "cleared") {
+            setExported(true);
+            setNotice(t("gps.recoveryExportedHint"));
+          } else if (reconciled.status === "narrowed") {
+            setCheckpoint(reconciled.checkpoint);
             setExported(false);
             setNotice(
               t("gps.recoveryExportedRemainingSingletons", {
-                count: trackPointCount(remaining.segments),
+                count: trackPointCount(reconciled.checkpoint.segments),
               }),
             );
           } else {
-            setExported(true);
-            setNotice(t("gps.recoveryExportedHint"));
+            setCheckpoint(reconciled.checkpoint);
+            setExported(false);
+            setNotice(t("gps.recoveryStorageUpdateFailed"));
           }
         } else if (result === "downloaded") {
           setNotice(t("gps.recoveryDownloadedHint"));
@@ -217,12 +242,18 @@ export function useGpsTrackRecovery({
         resetLocalState();
         return;
       }
-      if (status === "ok") {
-        clearGpsTrackCheckpoint();
+      if (status === "stale") {
+        handleStaleCheckpoint();
+        return;
+      }
+      const cleared = clearGpsTrackCheckpoint();
+      if (!cleared) {
+        setNotice(t("gps.recoveryStorageUpdateFailed"));
+        return;
       }
       resetLocalState();
     });
-  }, [checkpoint, resetLocalState, t]);
+  }, [checkpoint, handleStaleCheckpoint, resetLocalState, t]);
 
   const handleDismiss = useCallback(() => {
     actionGenerationRef.current += 1;

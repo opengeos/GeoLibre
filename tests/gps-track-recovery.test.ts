@@ -21,11 +21,16 @@ import {
 import {
   announceLiveGpsRecording,
   checkpointMatchesStored,
+  claimGpsRecordingOwnership,
   clearPendingGpsTrackRecovery,
   exportGpsTrackFile,
+  GPS_OWNER_LEASE_TTL_MS,
+  GPS_TRACK_OWNER_KEY,
   hasOtherLiveGpsRecordingTab,
   onGpsTrackRecoveryRequest,
+  readOtherGpsRecordingOwner,
   reconcileCheckpointAfterOutput,
+  releaseGpsRecordingOwnership,
   requestGpsTrackRecovery,
   saveGpsTrackLayer,
   singletonSegments,
@@ -35,7 +40,10 @@ import {
 } from "../apps/geolibre-desktop/src/lib/gps-track-recovery";
 import { computeCheckpointSignature } from "../apps/geolibre-desktop/src/hooks/useGpsBackgroundRecording";
 
-function makeMemoryStorage(options?: { failSetItem?: boolean }): StorageLike {
+function makeMemoryStorage(options?: {
+  failSetItem?: boolean;
+  failRemoveItem?: boolean;
+}): StorageLike {
   const store = new Map<string, string>();
   return {
     getItem: (key) => store.get(key) ?? null,
@@ -48,6 +56,9 @@ function makeMemoryStorage(options?: { failSetItem?: boolean }): StorageLike {
       store.set(key, value);
     },
     removeItem: (key) => {
+      if (options?.failRemoveItem) {
+        throw new Error("Storage removal denied");
+      }
       store.delete(key);
     },
   };
@@ -172,7 +183,7 @@ describe("gps track checkpoint persistence (v2 + legacy v1)", () => {
     assert.equal(saveGpsTrackCheckpoint([[makeFix(0)]], null), false);
   });
 
-  it("rejects out-of-range coordinates, negative accuracy, and normalizes invalid optional fields", () => {
+  it("rejects out-of-range coordinates, invalid timestamps, negative accuracy, and normalizes invalid optional fields", () => {
     const storage = makeMemoryStorage();
     const savedAt = 1_750_000_000_000;
     storage.setItem(
@@ -188,6 +199,8 @@ describe("gps track checkpoint persistence (v2 + legacy v1)", () => {
             { ...makeFix(0), lat: -90.1 },
             { ...makeFix(0), lng: 181 },
             { ...makeFix(0), lng: -180.5 },
+            { ...makeFix(0), timestamp: -10 },
+            { ...makeFix(0), timestamp: 1e20 },
             { ...makeFix(1), lat: -90, lng: 180, satellites: -3, heading: "bad", speed: null },
           ],
         ],
@@ -373,7 +386,7 @@ describe("gps-track-recovery utilities", () => {
     assert.equal(failed, "failed");
   });
 
-  it("reconciles storage after save/export by preserving omitted singleton segments", () => {
+  it("reconciles storage after save/export, preserving singletons and surfacing storage failures", () => {
     const storage = makeMemoryStorage();
     const base: GpsTrackCheckpoint = {
       version: 2,
@@ -395,20 +408,62 @@ describe("gps-track-recovery utilities", () => {
     });
 
     const narrowed = reconcileCheckpointAfterOutput(base, storage, 1_750_000_060_000);
-    assert.ok(narrowed);
-    assert.equal(narrowed.segments.length, 1);
-    assert.equal(narrowed.segments[0].length, 1);
-    assert.equal(narrowed.receiverLabel, "Trimble R2");
-    assert.deepEqual(narrowed.settings, base.settings);
+    assert.equal(narrowed.status, "narrowed");
+    if (narrowed.status !== "narrowed") throw new Error("Expected narrowed");
+    assert.equal(narrowed.checkpoint.segments.length, 1);
+    assert.equal(narrowed.checkpoint.segments[0].length, 1);
+    assert.equal(narrowed.checkpoint.receiverLabel, "Trimble R2");
+    assert.deepEqual(narrowed.checkpoint.settings, base.settings);
     const persisted = loadGpsTrackCheckpointRecord(storage, 1_750_000_065_000);
     assert.ok(persisted);
     assert.equal(persisted.segments.length, 1);
     assert.equal(persisted.segments[0][0].timestamp, makeFix(2).timestamp);
 
+    // When writing the narrowed checkpoint fails, retain the original checkpoint identity.
+    const failingWriteStorage = makeMemoryStorage({ failSetItem: true });
+    const failedNarrow = reconcileCheckpointAfterOutput(
+      base,
+      failingWriteStorage,
+      1_750_000_068_000,
+    );
+    assert.equal(failedNarrow.status, "failed");
+    if (failedNarrow.status !== "failed") throw new Error("Expected failed");
+    assert.equal(failedNarrow.checkpoint, base);
+
     // When no singleton segments exist, storage is cleared completely.
     const clean: GpsTrackCheckpoint = { ...base, segments: [[makeFix(0), makeFix(1)]] };
-    assert.equal(reconcileCheckpointAfterOutput(clean, storage, 1_750_000_070_000), null);
+    assert.deepEqual(reconcileCheckpointAfterOutput(clean, storage, 1_750_000_070_000), {
+      status: "cleared",
+    });
     assert.equal(storage.getItem(GPS_TRACK_CHECKPOINT_KEY), null);
+
+    // When removal fails, report failed and retain the original checkpoint.
+    const failingRemoveStorage = makeMemoryStorage({ failRemoveItem: true });
+    const failedClear = reconcileCheckpointAfterOutput(
+      clean,
+      failingRemoveStorage,
+      1_750_000_072_000,
+    );
+    assert.equal(failedClear.status, "failed");
+    if (failedClear.status !== "failed") throw new Error("Expected failed");
+    assert.equal(failedClear.checkpoint, clean);
+  });
+
+  it("claims, reads, expires, and releases storage-backed recording ownership cleanly", () => {
+    const storage = makeMemoryStorage();
+    const now = 1_750_000_000_000;
+    assert.equal(claimGpsRecordingOwnership(storage, "tab-1", now), true);
+    assert.equal(readOtherGpsRecordingOwner(storage, "tab-1", now + 1_000), null);
+    assert.equal(readOtherGpsRecordingOwner(storage, "tab-2", now + 1_000)?.tabId, "tab-1");
+    assert.equal(
+      readOtherGpsRecordingOwner(storage, "tab-2", now + GPS_OWNER_LEASE_TTL_MS + 1),
+      null,
+    );
+    // Another tab cannot release tab-1's claim.
+    releaseGpsRecordingOwnership(storage, "tab-2");
+    assert.ok(storage.getItem(GPS_TRACK_OWNER_KEY));
+    releaseGpsRecordingOwnership(storage, "tab-1");
+    assert.equal(storage.getItem(GPS_TRACK_OWNER_KEY), null);
   });
 
   it("computes stable checkpoint signatures that change only when track or metadata change", () => {

@@ -140,6 +140,9 @@ function defaultStorage(): StorageLike | null {
   }
 }
 
+/** Upper bound for plausible Unix millisecond timestamps (2100-01-01T00:00:00Z). */
+const MAX_VALID_TIMESTAMP_MS = 4_102_444_800_000;
+
 function isValidFix(value: unknown): value is GpsFix {
   if (!value || typeof value !== "object") return false;
   const candidate = value as Record<string, unknown>;
@@ -154,7 +157,9 @@ function isValidFix(value: unknown): value is GpsFix {
     Number.isFinite(candidate.accuracy) &&
     candidate.accuracy >= 0 &&
     typeof candidate.timestamp === "number" &&
-    Number.isFinite(candidate.timestamp)
+    Number.isFinite(candidate.timestamp) &&
+    candidate.timestamp >= 0 &&
+    candidate.timestamp <= MAX_VALID_TIMESTAMP_MS
   );
 }
 
@@ -396,12 +401,13 @@ export function loadGpsTrackCheckpoint(
   return loadGpsTrackCheckpointRecord(storage, now)?.segments ?? null;
 }
 
-/** Remove any stored active GPS track checkpoint. */
-export function clearGpsTrackCheckpoint(storage: StorageLike | null = defaultStorage()): void {
-  if (!storage) return;
+/** Remove any stored active GPS track checkpoint. Returns true when removal succeeded. */
+export function clearGpsTrackCheckpoint(storage: StorageLike | null = defaultStorage()): boolean {
+  if (!storage) return false;
   try {
     storage.removeItem(GPS_TRACK_CHECKPOINT_KEY);
+    return true;
   } catch {
-    // Ignore storage removal errors.
+    return false;
   }
 }

@@ -140,15 +140,19 @@ export function useGpsBackgroundRecording(
       if (signature === lastSavedSignatureRef.current && !needsHeartbeat) return;
       saver.flush(fixesRef.current, meta);
     };
+    // Page-exit and backgrounding flushes always write non-empty unsaved tracks
+    // regardless of the in-memory signature so the track can still be restored
+    // even if a sibling tab transiently modified or cleared the shared slot.
+    const flushOnExit = () => {
+      if (checkpointClearedRef.current || !fixesRef.current.some((seg) => seg.length > 0)) return;
+      saver.flush(fixesRef.current, readMeta());
+    };
     if (recording === "recording") {
       void controller.start();
-      // Immediately persist the transition to "recording" when resuming a
-      // paused/recovered track that already holds fixes.
-      flushIfDirty();
     } else {
       void controller.stop();
-      flushIfDirty();
     }
+    flushIfDirty();
     const stopAnnouncing = recording !== "off" ? announceLiveGpsRecording() : null;
     const periodicTimer =
       recording !== "off"
@@ -157,18 +161,18 @@ export function useGpsBackgroundRecording(
           }, GPS_CHECKPOINT_PERIODIC_MS)
         : undefined;
     const onVisibility = () => {
-      if (document.visibilityState === "hidden") flushIfDirty();
+      if (document.visibilityState === "hidden") flushOnExit();
     };
     document.addEventListener("visibilitychange", onVisibility);
-    window.addEventListener("pagehide", flushIfDirty);
-    window.addEventListener("beforeunload", flushIfDirty);
+    window.addEventListener("pagehide", flushOnExit);
+    window.addEventListener("beforeunload", flushOnExit);
     return () => {
       if (periodicTimer !== undefined) window.clearInterval(periodicTimer);
       stopAnnouncing?.();
       document.removeEventListener("visibilitychange", onVisibility);
-      window.removeEventListener("pagehide", flushIfDirty);
-      window.removeEventListener("beforeunload", flushIfDirty);
-      flushIfDirty();
+      window.removeEventListener("pagehide", flushOnExit);
+      window.removeEventListener("beforeunload", flushOnExit);
+      flushOnExit();
       // Cancel any pending trailing timer even when the track is now empty so
       // an earlier queued write cannot fire after unmount or discard.
       saver.reset();

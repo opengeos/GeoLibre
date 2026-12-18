@@ -104,23 +104,30 @@ export function checkpointMatchesStored(
   );
 }
 
+/** Outcome of reconciling storage after a confirmed save or export. */
+export type ReconcileCheckpointResult =
+  | { status: "cleared" }
+  | { status: "narrowed"; checkpoint: GpsTrackCheckpoint }
+  | { status: "failed"; checkpoint: GpsTrackCheckpoint };
+
 /**
  * Reconcile persisted checkpoint storage after a confirmed save or export.
- * When `lineSegments()` dropped any 1-point segments, preserve those omitted
- * fixes in storage and return the narrowed checkpoint; otherwise clear storage
- * and return null.
+ * Checks storage mutation acknowledgment so the UI never adopts an uncommitted
+ * state: returns `"cleared"` only when removal succeeds, `"narrowed"` only
+ * when writing omitted 1-point segments succeeds, and `"failed"` (retaining
+ * the original checkpoint identity) if storage refuses the mutation.
  */
 export function reconcileCheckpointAfterOutput(
   checkpoint: GpsTrackCheckpoint,
   storage?: StorageLike | null,
   now: number = Date.now(),
-): GpsTrackCheckpoint | null {
+): ReconcileCheckpointResult {
   const remaining = singletonSegments(checkpoint.segments);
   if (remaining.length === 0) {
-    clearGpsTrackCheckpoint(storage);
-    return null;
+    const cleared = clearGpsTrackCheckpoint(storage);
+    return cleared ? { status: "cleared" } : { status: "failed", checkpoint };
   }
-  saveGpsTrackCheckpoint(
+  const saved = saveGpsTrackCheckpoint(
     remaining,
     storage,
     {
@@ -132,12 +139,18 @@ export function reconcileCheckpointAfterOutput(
     },
     now,
   );
+  if (!saved) {
+    return { status: "failed", checkpoint };
+  }
   return {
-    ...checkpoint,
-    version: 2,
-    savedAt: now,
-    recordingState: "paused",
-    segments: remaining,
+    status: "narrowed",
+    checkpoint: {
+      ...checkpoint,
+      version: 2,
+      savedAt: now,
+      recordingState: "paused",
+      segments: remaining,
+    },
   };
 }
 
@@ -238,6 +251,11 @@ export function onGpsTrackRecoveryRequest(listener: () => void): () => void {
 }
 
 const GPS_LIVE_RECORDING_CHANNEL = "geolibre-gps-recording-live";
+/** Storage key holding the current tab's short-lived recording ownership claim. */
+export const GPS_TRACK_OWNER_KEY = "geolibre.gpsTracking.activeOwner";
+/** Lease duration for a tab's ownership claim when no BroadcastChannel reply arrives. */
+export const GPS_OWNER_LEASE_TTL_MS = 60_000;
+const GPS_OWNER_REFRESH_MS = 20_000;
 /** Default probe window for sibling tabs answering a live-recording ping. */
 export const GPS_LIVE_PROBE_MS = 250;
 /** Longer probe window before starting a new recording when another tab may own storage. */
@@ -252,41 +270,143 @@ const DOCUMENT_GPS_TAB_ID =
   globalThis.crypto?.randomUUID?.() ??
   `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 
+export interface GpsOwnerClaim {
+  tabId: string;
+  claimedAt: number;
+}
+
+function defaultOwnerStorage(): StorageLike | null {
+  try {
+    return typeof window !== "undefined" ? window.localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseOwnerClaim(raw: string | null): GpsOwnerClaim | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as { tabId?: unknown; claimedAt?: unknown };
+    if (
+      typeof parsed?.tabId === "string" &&
+      parsed.tabId.length > 0 &&
+      typeof parsed.claimedAt === "number" &&
+      Number.isFinite(parsed.claimedAt)
+    ) {
+      return { tabId: parsed.tabId, claimedAt: parsed.claimedAt };
+    }
+  } catch {
+    // Ignore corrupt owner claim payloads.
+  }
+  return null;
+}
+
+/**
+ * Record this tab's ownership claim in storage and read it back to narrow
+ * cross-tab races when starting a recording or handing off a resume.
+ */
+export function claimGpsRecordingOwnership(
+  storage: StorageLike | null = defaultOwnerStorage(),
+  tabId: string = DOCUMENT_GPS_TAB_ID,
+  now: number = Date.now(),
+): boolean {
+  if (!storage) return false;
+  try {
+    storage.setItem(GPS_TRACK_OWNER_KEY, JSON.stringify({ tabId, claimedAt: now }));
+    const confirmed = parseOwnerClaim(storage.getItem(GPS_TRACK_OWNER_KEY));
+    return confirmed?.tabId === tabId;
+  } catch {
+    return false;
+  }
+}
+
+/** Release this tab's ownership claim if it still owns the key. */
+export function releaseGpsRecordingOwnership(
+  storage: StorageLike | null = defaultOwnerStorage(),
+  tabId: string = DOCUMENT_GPS_TAB_ID,
+): void {
+  if (!storage) return;
+  try {
+    const current = parseOwnerClaim(storage.getItem(GPS_TRACK_OWNER_KEY));
+    if (!current || current.tabId === tabId) {
+      storage.removeItem(GPS_TRACK_OWNER_KEY);
+    }
+  } catch {
+    // Ignore storage errors on cleanup.
+  }
+}
+
+/**
+ * Read a fresh ownership claim belonging to a *different* tab, or null if
+ * absent, expired, or owned by this tab.
+ */
+export function readOtherGpsRecordingOwner(
+  storage: StorageLike | null = defaultOwnerStorage(),
+  tabId: string = DOCUMENT_GPS_TAB_ID,
+  now: number = Date.now(),
+): GpsOwnerClaim | null {
+  if (!storage) return null;
+  try {
+    const claim = parseOwnerClaim(storage.getItem(GPS_TRACK_OWNER_KEY));
+    if (!claim || claim.tabId === tabId) return null;
+    if (now - claim.claimedAt > GPS_OWNER_LEASE_TTL_MS) return null;
+    return claim;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Answer liveness pings from sibling tabs while this tab owns an active or
- * paused GPS track recording, and broadcast active/inactive transitions so
- * already-open sibling tabs update their recording guard in real time.
+ * paused GPS track recording, maintain its storage ownership lease, and
+ * broadcast active/inactive transitions so sibling tabs stay synchronized.
  */
 export function announceLiveGpsRecording(tabId: string = DOCUMENT_GPS_TAB_ID): () => void {
-  if (typeof BroadcastChannel === "undefined") return () => {};
-  let channel: BroadcastChannel;
-  try {
-    channel = new BroadcastChannel(GPS_LIVE_RECORDING_CHANNEL);
-  } catch {
-    return () => {};
+  claimGpsRecordingOwnership(defaultOwnerStorage(), tabId);
+  let channel: BroadcastChannel | null = null;
+  if (typeof BroadcastChannel !== "undefined") {
+    try {
+      channel = new BroadcastChannel(GPS_LIVE_RECORDING_CHANNEL);
+    } catch {
+      channel = null;
+    }
   }
   const post = (type: "active" | "inactive") => {
+    if (!channel) return;
     try {
       channel.postMessage({ type, tabId });
     } catch {
       // Ignore post errors if the channel closed concurrently.
     }
   };
-  channel.onmessage = (event: MessageEvent<{ type?: string } | null>) => {
-    if (event.data?.type === "ping") post("active");
+  if (channel) {
+    channel.onmessage = (event: MessageEvent<{ type?: string } | null>) => {
+      if (event.data?.type === "ping") {
+        claimGpsRecordingOwnership(defaultOwnerStorage(), tabId);
+        post("active");
+      }
+    };
+  }
+  const refreshTimer = setInterval(() => {
+    claimGpsRecordingOwnership(defaultOwnerStorage(), tabId);
+  }, GPS_OWNER_REFRESH_MS);
+  const onPageHide = () => {
+    releaseGpsRecordingOwnership(defaultOwnerStorage(), tabId);
+    post("inactive");
   };
-  const onPageHide = () => post("inactive");
   if (typeof window !== "undefined") {
     window.addEventListener("pagehide", onPageHide);
   }
   post("active");
   return () => {
+    clearInterval(refreshTimer);
     if (typeof window !== "undefined") {
       window.removeEventListener("pagehide", onPageHide);
     }
+    releaseGpsRecordingOwnership(defaultOwnerStorage(), tabId);
     post("inactive");
     try {
-      channel.close();
+      channel?.close();
     } catch {
       // Ignore close errors.
     }
