@@ -78,7 +78,17 @@ export function StructuredLocatorSearchPopover({
     setValues(Object.create(null));
     setMatches([]);
     setStatus("idle");
+    setLastFilterApplied(false);
   }, [fieldsKey]);
+
+  // Changing the map-area scope aborts any in-flight request and drops stale
+  // results while keeping the typed field values so the user can re-submit.
+  useEffect(() => {
+    abortRef.current?.abort();
+    setMatches([]);
+    setStatus("idle");
+    setLastFilterApplied(false);
+  }, [limitToMapArea]);
 
   // Move focus into the first input once when opened, and dismiss on outside
   // click (excluding the toggle button so clicking it closes cleanly instead

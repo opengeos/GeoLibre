@@ -501,4 +501,125 @@ describe("searchLayerFeatures: spatial extent filter", () => {
       ["Gauge Alpha"],
     );
   });
+
+  it("tests actual geometry intersection rather than bounding box alone", () => {
+    const sparse = layer("sparse", "Sparse Geometries", [
+      {
+        type: "Feature",
+        id: "mp-straddle",
+        properties: { name: "Marker Straddle" },
+        geometry: {
+          type: "MultiPoint",
+          coordinates: [
+            [-2, -2],
+            [2, 2],
+          ],
+        },
+      },
+      {
+        type: "Feature",
+        id: "mp-inside",
+        properties: { name: "Marker Inside" },
+        geometry: {
+          type: "MultiPoint",
+          coordinates: [
+            [-2, -2],
+            [0, 0],
+          ],
+        },
+      },
+      {
+        type: "Feature",
+        id: "line-cross",
+        properties: { name: "Marker Crossing Line" },
+        geometry: {
+          type: "LineString",
+          coordinates: [
+            [-2, -2],
+            [2, 2],
+          ],
+        },
+      },
+      {
+        type: "Feature",
+        id: "line-miss",
+        properties: { name: "Marker Missing Line" },
+        geometry: {
+          type: "LineString",
+          coordinates: [
+            [-2, 1],
+            [2, 2],
+          ],
+        },
+      },
+      {
+        type: "Feature",
+        id: "donut-hole",
+        properties: { name: "Marker Donut Hole" },
+        geometry: {
+          type: "Polygon",
+          coordinates: [
+            [
+              [-5, -5],
+              [5, -5],
+              [5, 5],
+              [-5, 5],
+              [-5, -5],
+            ],
+            [
+              [-1, -1],
+              [1, -1],
+              [1, 1],
+              [-1, 1],
+              [-1, -1],
+            ],
+          ],
+        },
+      },
+    ]);
+
+    const [group] = searchLayerFeatures([sparse], "marker", {
+      bounds: [-0.1, -0.1, 0.1, 0.1],
+    });
+    assert.ok(group);
+    assert.deepEqual(group.matches.map((m) => m.featureId).sort(), ["line-cross", "mp-inside"]);
+  });
+
+  it("skips malformed inline geometries with non-array coordinates without throwing", () => {
+    const malformed = layer("bad", "Malformed", [
+      {
+        type: "Feature",
+        id: "bad-mp",
+        properties: { name: "Beacon Bad MultiPoint" },
+        geometry: { type: "MultiPoint", coordinates: 5 } as unknown as Geometry,
+      },
+      {
+        type: "Feature",
+        id: "bad-poly",
+        properties: { name: "Beacon Bad Polygon" },
+        geometry: { type: "Polygon", coordinates: [5] } as unknown as Geometry,
+      },
+      {
+        type: "Feature",
+        id: "bad-gc",
+        properties: { name: "Beacon Bad Collection" },
+        geometry: { type: "GeometryCollection", geometries: "bad" } as unknown as Geometry,
+      },
+      {
+        type: "Feature",
+        id: "good-pt",
+        properties: { name: "Beacon Good" },
+        geometry: { type: "Point", coordinates: [-83.92, 35.96] },
+      },
+    ]);
+
+    const [group] = searchLayerFeatures([malformed], "beacon", {
+      bounds: [-84.5, 35.8, -83.5, 36.2],
+    });
+    assert.ok(group);
+    assert.deepEqual(
+      group.matches.map((m) => m.featureId),
+      ["good-pt"],
+    );
+  });
 });

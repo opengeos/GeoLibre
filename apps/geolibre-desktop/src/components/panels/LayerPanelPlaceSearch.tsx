@@ -21,6 +21,7 @@ import {
   geocodeSuggest,
   geocoderMinIntervalMs,
   geocoderSupportsSuggest,
+  normalizeSearchBounds,
   resolveGeocoderConfig,
   useAppStore,
   useLayersWhen,
@@ -147,7 +148,11 @@ export function LayerPanelPlaceSearch({
   const [limitToMapArea, setLimitToMapArea] = useState(false);
   const [extentRefreshNonce, setExtentRefreshNonce] = useState(0);
   const [lastPlaceFilterApplied, setLastPlaceFilterApplied] = useState(false);
-  const storeMapBbox = useAppStore((s) => (limitToMapArea ? s.mapView.bbox : undefined));
+  const [trackedMapBounds, setTrackedMapBounds] = useState<readonly number[] | undefined>(
+    undefined,
+  );
+  const storeMapView = useAppStore((s) => (limitToMapArea ? s.mapView : undefined));
+  const activeRenderer = useAppStore((s) => (limitToMapArea ? s.primaryRenderer : undefined));
   const abortRef = useRef<AbortController | null>(null);
   const searchDisposeRef = useRef<(() => void) | null>(null);
   const blurTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -157,14 +162,7 @@ export function LayerPanelPlaceSearch({
   const mapAreaToggleRef = useRef<HTMLButtonElement>(null);
   const lastPlaceSearchKeyRef = useRef<string>("");
   const lastFeatureSearchKeyRef = useRef<string>("");
-  const prevPlaceTriggerRef = useRef<{
-    query: string;
-    debounceMs: number;
-    runSearch: unknown;
-    requiresStructured: boolean;
-    limitToMapArea: boolean;
-    extentRefreshNonce: number;
-  } | null>(null);
+  const lastObservedExtentKeyRef = useRef<string>("");
   // `open` read by the local scan's gate. It is a ref rather than a dependency
   // because the scan is also what opens the dropdown: as a dependency, the
   // first match would re-run the effect and schedule a second, identical scan.
@@ -183,20 +181,40 @@ export function LayerPanelPlaceSearch({
   const ownedSelection = useRef<OwnedSelection | null>(null);
 
   const geocoderConfig = useResolvedGeocoderConfig(geocodingPrefs);
-  const readCurrentRawBounds = useCallback(
-    () => mapControllerRef.current?.readView().bbox ?? useAppStore.getState().mapView.bbox,
-    [mapControllerRef],
-  );
-  const rawMapBounds = limitToMapArea
-    ? (mapControllerRef.current?.readView().bbox ?? storeMapBbox)
-    : undefined;
+  const readCurrentRawBounds = useCallback((): readonly number[] | undefined => {
+    const engine = mapControllerRef.current;
+    // Trust a live map engine even when it reports no 2D bbox (for example a
+    // 3D Cesium view) instead of falling back to a stale bbox left in the store
+    // by a previous renderer.
+    if (engine) return engine.readView().bbox;
+    return useAppStore.getState().mapView.bbox;
+  }, [mapControllerRef]);
+
+  useEffect(() => {
+    if (!limitToMapArea) {
+      setTrackedMapBounds(undefined);
+      return;
+    }
+    const syncBounds = () => {
+      const next = readCurrentRawBounds();
+      setTrackedMapBounds((prev) =>
+        searchExtentKey(prev) === searchExtentKey(next) ? prev : next,
+      );
+    };
+    syncBounds();
+    const detach = mapControllerRef.current?.onCameraIdle?.(syncBounds);
+    return () => {
+      detach?.();
+    };
+  }, [limitToMapArea, storeMapView, activeRenderer, readCurrentRawBounds, mapControllerRef]);
+
   const resolvedExtent = useMemo(
-    () => resolveSearchExtent(limitToMapArea, rawMapBounds, geocoderConfig),
-    [limitToMapArea, rawMapBounds, geocoderConfig],
+    () => resolveSearchExtent(limitToMapArea, trackedMapBounds, geocoderConfig),
+    [limitToMapArea, trackedMapBounds, geocoderConfig],
   );
   const extentKey = useMemo(
-    () => (limitToMapArea ? searchExtentKey(rawMapBounds) : ""),
-    [limitToMapArea, rawMapBounds],
+    () => (limitToMapArea ? searchExtentKey(trackedMapBounds) : ""),
+    [limitToMapArea, trackedMapBounds],
   );
   const mapAreaNoticeText = useMemo(() => {
     if (!resolvedExtent.notice) return null;
@@ -322,11 +340,15 @@ export function LayerPanelPlaceSearch({
       // never cancels this timer.
       if (settledQuery.current !== null) return;
       const currentRawBounds = limitToMapArea ? readCurrentRawBounds() : undefined;
-      const featureExtent = resolveSearchExtent(limitToMapArea, currentRawBounds, geocoderConfig);
+      const normalizedBounds = limitToMapArea ? normalizeSearchBounds(currentRawBounds) : null;
+      const featureBounds =
+        normalizedBounds && normalizedBounds.kind !== "invalid"
+          ? normalizedBounds.bounds
+          : undefined;
       lastFeatureSearchKeyRef.current = limitToMapArea ? searchExtentKey(currentRawBounds) : "";
       const groups = searchLayerFeatures(layers, trimmed, {
         groups: layerGroups,
-        bounds: featureExtent.featureBounds,
+        bounds: featureBounds,
       });
       setFeatureGroups(groups);
       // A layers change re-runs this effect without touching `query`, so the
@@ -348,37 +370,22 @@ export function LayerPanelPlaceSearch({
     limitToMapArea,
     extentKey,
     extentRefreshNonce,
-    geocoderConfig,
     readCurrentRawBounds,
   ]);
 
+  // Panning or zooming while the filter is on only triggers a fresh place
+  // search when the user is actively interacting with the box; panning while
+  // closed leaves the dropdown shut until the input is focused again.
   useEffect(() => {
-    const prevTrigger = prevPlaceTriggerRef.current;
-    prevPlaceTriggerRef.current = {
-      query,
-      debounceMs,
-      runSearch,
-      requiresStructured,
-      limitToMapArea,
-      extentRefreshNonce,
-    };
-    const onlyExtentChanged =
-      prevTrigger !== null &&
-      prevTrigger.query === query &&
-      prevTrigger.debounceMs === debounceMs &&
-      prevTrigger.runSearch === runSearch &&
-      prevTrigger.requiresStructured === requiresStructured &&
-      prevTrigger.limitToMapArea === limitToMapArea &&
-      prevTrigger.extentRefreshNonce === extentRefreshNonce;
-    // Panning the map while the dropdown is closed should not re-open it or
-    // spend geocoder quota; refocusing the input refreshes for the new extent.
-    if (
-      onlyExtentChanged &&
-      !openRef.current &&
-      !containerRef.current?.contains(document.activeElement)
-    ) {
-      return;
-    }
+    const prevKey = lastObservedExtentKeyRef.current;
+    lastObservedExtentKeyRef.current = extentKey;
+    if (!limitToMapArea || !prevKey || prevKey === extentKey) return;
+    if (settledQuery.current !== null || query.trim().length < MIN_QUERY_LENGTH) return;
+    if (!openRef.current && !containerRef.current?.contains(document.activeElement)) return;
+    setExtentRefreshNonce((n) => n + 1);
+  }, [extentKey, limitToMapArea, query]);
+
+  useEffect(() => {
     if (settledQuery.current !== null) return;
     const trimmed = query.trim();
     if (trimmed.length < MIN_QUERY_LENGTH) {
@@ -517,15 +524,7 @@ export function LayerPanelPlaceSearch({
       void runSearch(trimmed);
     }, debounceMs);
     return () => clearTimeout(handle);
-  }, [
-    query,
-    debounceMs,
-    runSearch,
-    requiresStructured,
-    limitToMapArea,
-    extentKey,
-    extentRefreshNonce,
-  ]);
+  }, [query, debounceMs, runSearch, requiresStructured, limitToMapArea, extentRefreshNonce]);
 
   // The place half is a plain list only when the geocoder is idle; otherwise it
   // renders its own status line, which never hides the data groups above it.
@@ -898,7 +897,11 @@ export function LayerPanelPlaceSearch({
               settledQuery.current === null &&
               query.trim().length >= MIN_QUERY_LENGTH
             ) {
-              const currentKey = searchExtentKey(readCurrentRawBounds());
+              const liveBounds = readCurrentRawBounds();
+              const currentKey = searchExtentKey(liveBounds);
+              setTrackedMapBounds((prev) =>
+                searchExtentKey(prev) === currentKey ? prev : liveBounds,
+              );
               if (
                 currentKey !== lastPlaceSearchKeyRef.current ||
                 currentKey !== lastFeatureSearchKeyRef.current
@@ -978,7 +981,9 @@ export function LayerPanelPlaceSearch({
           }}
           onBlur={(event) => scheduleClose(event.relatedTarget)}
           onClick={() => {
-            setLimitToMapArea((prev) => !prev);
+            const next = !limitToMapArea;
+            setLimitToMapArea(next);
+            setTrackedMapBounds(next ? readCurrentRawBounds() : undefined);
             if (
               !structuredOpen &&
               settledQuery.current === null &&

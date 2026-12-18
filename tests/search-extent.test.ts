@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { resolveGeocoderConfig } from "@geolibre/core";
 import {
+  geometryIntersectsBounds,
+  isValidGeometryShape,
   resolveSearchExtent,
   searchExtentKey,
 } from "../apps/geolibre-desktop/src/lib/search-extent";
@@ -74,5 +76,79 @@ describe("searchExtentKey", () => {
       searchExtentKey([-84.5000002, 35.8, -83.5, 36.2]),
     );
     assert.equal(searchExtentKey([170, -20, 190, -10]), "antimeridian:170,-20,-170,-10");
+  });
+});
+
+describe("isValidGeometryShape", () => {
+  it("accepts well-formed geometries and rejects non-array coordinates or geometries", () => {
+    assert.equal(isValidGeometryShape({ type: "Point", coordinates: [0, 0] }), true);
+    assert.equal(isValidGeometryShape({ type: "MultiPoint", coordinates: [[0, 0]] }), true);
+    assert.equal(isValidGeometryShape({ type: "MultiPoint", coordinates: 5 }), false);
+    assert.equal(isValidGeometryShape({ type: "Polygon", coordinates: [5] }), false);
+    assert.equal(isValidGeometryShape({ type: "GeometryCollection", geometries: "bad" }), false);
+    assert.equal(
+      isValidGeometryShape({
+        type: "GeometryCollection",
+        geometries: [{ type: "Point", coordinates: [1, 2] }],
+      }),
+      true,
+    );
+    assert.equal(isValidGeometryShape(null), false);
+  });
+});
+
+describe("geometryIntersectsBounds", () => {
+  it("handles MultiPoint, antimeridian lines and polygons, and 180/-180 meridian points", () => {
+    assert.equal(
+      geometryIntersectsBounds(
+        {
+          type: "MultiPoint",
+          coordinates: [
+            [-2, -2],
+            [2, 2],
+          ],
+        },
+        [-0.1, -0.1, 0.1, 0.1],
+      ),
+      false,
+    );
+    // Point at +180 matches an extent whose west edge is -180.
+    assert.equal(
+      geometryIntersectsBounds({ type: "Point", coordinates: [180, 0] }, [-180, -1, -170, 1]),
+      true,
+    );
+    // Line crossing the antimeridian intersects a viewport straddling 180 degrees.
+    assert.equal(
+      geometryIntersectsBounds(
+        {
+          type: "LineString",
+          coordinates: [
+            [175, -15],
+            [-175, -15],
+          ],
+        },
+        [178, -16, -178, -14],
+      ),
+      true,
+    );
+    // Polygon spanning the antimeridian contains a viewport inside it.
+    assert.equal(
+      geometryIntersectsBounds(
+        {
+          type: "Polygon",
+          coordinates: [
+            [
+              [170, -25],
+              [-170, -25],
+              [-170, -5],
+              [170, -5],
+              [170, -25],
+            ],
+          ],
+        },
+        [178, -16, -178, -14],
+      ),
+      true,
+    );
   });
 });

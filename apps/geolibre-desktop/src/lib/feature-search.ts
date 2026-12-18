@@ -26,6 +26,7 @@ import {
   type LayerGroup,
 } from "@geolibre/core";
 import type { Feature } from "geojson";
+import { geometryIntersectsBounds, isValidGeometryShape } from "./search-extent";
 
 /**
  * How a value matched the query, in ranking order: an exact (case-insensitive)
@@ -185,9 +186,10 @@ function skippedFields(layer: GeoLibreLayer): Set<string> {
 }
 
 /**
- * Whether a single inline GeoJSON or GeoArrow feature has a geometry whose
- * bounding box intersects `bounds`. Null-geometry rows have no map location
- * and therefore return false.
+ * Whether a single inline GeoJSON or GeoArrow feature has a valid geometry that
+ * intersects `bounds`. Uses the feature's bounding box as an initial fast
+ * rejection check before testing the actual geometry against `bounds`.
+ * Null-geometry rows and malformed inline geometries return false.
  */
 function featureIntersectsBounds(
   inlineFeature: Feature | undefined,
@@ -197,12 +199,13 @@ function featureIntersectsBounds(
 ): boolean {
   const feature =
     inlineFeature ?? (geoArrowBatch ? getGeoArrowFeature(geoArrowBatch, index) : null);
-  const geometry = feature?.geometry;
-  if (!geometry) return false;
+  if (!feature || !isValidGeometryShape(feature.geometry)) return false;
+  const geometry = feature.geometry;
   const featureBox = antimeridianAwareBbox(
     feature.bbox ? { type: "Feature", bbox: feature.bbox, geometry, properties: null } : geometry,
   );
-  return featureBox !== null && geocodeBboxesIntersect(featureBox, bounds);
+  if (featureBox === null || !geocodeBboxesIntersect(featureBox, bounds)) return false;
+  return geometryIntersectsBounds(geometry, bounds);
 }
 
 /**

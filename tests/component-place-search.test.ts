@@ -15,15 +15,26 @@ const FAST_ENDPOINT = "https://geocoder.example.org/search";
 
 function mockEngine(initialBbox: [number, number, number, number] | undefined) {
   let currentBbox = initialBbox;
+  let readViewCalls = 0;
+  const idleListeners = new Set<() => void>();
   const engine = {
     kind: "maplibre",
-    readView: () => ({
-      center: [0, 0] as [number, number],
-      zoom: 10,
-      bearing: 0,
-      pitch: 0,
-      ...(currentBbox ? { bbox: currentBbox } : {}),
-    }),
+    readView: () => {
+      readViewCalls += 1;
+      return {
+        center: [0, 0] as [number, number],
+        zoom: 10,
+        bearing: 0,
+        pitch: 0,
+        ...(currentBbox ? { bbox: currentBbox } : {}),
+      };
+    },
+    onCameraIdle: (listener: () => void) => {
+      idleListeners.add(listener);
+      return () => {
+        idleListeners.delete(listener);
+      };
+    },
     fitBounds: () => {},
     flyTo: () => {},
     showSearchResult: () => () => {},
@@ -31,6 +42,13 @@ function mockEngine(initialBbox: [number, number, number, number] | undefined) {
   } as unknown as MapEngine;
   return {
     ref: { current: engine },
+    getReadViewCalls: () => readViewCalls,
+    resetReadViewCalls: () => {
+      readViewCalls = 0;
+    },
+    emitCameraIdle: () => {
+      for (const listener of idleListeners) listener();
+    },
     setBbox(next: [number, number, number, number] | undefined) {
       currentBbox = next;
     },
@@ -484,5 +502,149 @@ describe("LayerPanelPlaceSearch map-area filter", () => {
     await waitFor(() => assert.ok(screen.getByText("Seattle Cafe")), { timeout: 3000 });
     assert.equal(requestedUrls.length, 2);
     assert.equal(new URL(requestedUrls[1]).searchParams.get("viewbox"), "-122.5,47.4,-122.1,47.8");
+  });
+
+  it("does not fall back to a stale stored bbox when the live engine reports no bbox", async () => {
+    const requestedUrls: string[] = [];
+    setGeocodingFetch((input) => {
+      requestedUrls.push(String(input));
+      return Promise.resolve(
+        Response.json([{ lat: "40.71", lon: "-74.01", display_name: "Global Match" }]),
+      );
+    });
+
+    // Store still carries a previous renderer's bbox, while the live engine
+    // (for example Cesium) reports no 2D bbox.
+    useAppStore.setState((state) => ({
+      preferences: {
+        ...state.preferences,
+        geocoding: {
+          ...state.preferences.geocoding,
+          providerId: "nominatim",
+          forwardEndpoint: FAST_ENDPOINT,
+        },
+      },
+      mapView: { ...state.mapView, bbox: KNOXVILLE_BBOX },
+    }));
+
+    const engine = mockEngine(undefined);
+    render(createElement(LayerPanelPlaceSearch, { mapControllerRef: engine.ref }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Current map area" }));
+    assert.match(
+      screen.getByRole("status").textContent ?? "",
+      /Current map area is unavailable for this view/,
+    );
+
+    const input = screen.getByRole("combobox", { name: "Search places" });
+    input.focus();
+    fireEvent.change(input, { target: { value: "coffee" } });
+
+    await waitFor(() => assert.ok(screen.getByText("Global Match")), { timeout: 3000 });
+    assert.equal(new URL(requestedUrls[0]).searchParams.get("viewbox"), null);
+    assert.equal(new URL(requestedUrls[0]).searchParams.get("bounded"), null);
+  });
+
+  it("does not call readView on every keystroke render while the filter is enabled", () => {
+    useAppStore.setState((state) => ({
+      preferences: {
+        ...state.preferences,
+        geocoding: {
+          ...state.preferences.geocoding,
+          providerId: "nominatim",
+          forwardEndpoint: FAST_ENDPOINT,
+        },
+      },
+      mapView: { ...state.mapView, bbox: KNOXVILLE_BBOX },
+    }));
+
+    const engine = mockEngine(KNOXVILLE_BBOX);
+    render(createElement(LayerPanelPlaceSearch, { mapControllerRef: engine.ref }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Current map area" }));
+    engine.resetReadViewCalls();
+
+    const input = screen.getByRole("combobox", { name: "Search places" });
+    fireEvent.change(input, { target: { value: "a" } });
+    fireEvent.change(input, { target: { value: "ab" } });
+    fireEvent.change(input, { target: { value: "abc" } });
+
+    assert.equal(engine.getReadViewCalls(), 0);
+  });
+
+  it("aborts in-flight requests and clears StructuredLocatorSearchPopover results when map-area scope toggles", async () => {
+    let resolvePending: ((response: Response) => void) | null = null;
+    let abortedCount = 0;
+    setGeocodingFetch((_input, init) => {
+      return new Promise<Response>((resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          abortedCount += 1;
+          reject(new DOMException("Aborted", "AbortError"));
+        });
+        resolvePending = resolve;
+      });
+    });
+
+    useAppStore.setState((state) => ({
+      preferences: {
+        ...state.preferences,
+        geocoding: {
+          ...state.preferences.geocoding,
+          providerId: "arcgis-locator",
+          locatorId: "parcels",
+          locators: [
+            {
+              id: "parcels",
+              name: "Parcels",
+              url: "https://gis.example.org/arcgis/rest/services/Parcels/GeocodeServer",
+              addressFields: ["Address", "City"],
+            },
+          ],
+        },
+      },
+      mapView: { ...state.mapView, bbox: KNOXVILLE_BBOX },
+    }));
+
+    const engine = mockEngine(KNOXVILLE_BBOX);
+    render(createElement(LayerPanelPlaceSearch, { mapControllerRef: engine.ref }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Structured locator fields" }));
+    const addressInput = screen.getByLabelText("Address") as HTMLInputElement;
+    fireEvent.change(addressInput, { target: { value: "Parcel 99" } });
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+
+    await waitFor(() => assert.equal(resolvePending !== null, true), { timeout: 1000 });
+
+    // Toggling Current map area aborts the pending unfiltered request while keeping the typed value.
+    const mapAreaButton = screen.getByRole("button", { name: "Current map area" });
+    fireEvent.mouseDown(mapAreaButton);
+    fireEvent.click(mapAreaButton);
+
+    assert.equal(abortedCount, 1);
+    assert.equal(addressInput.value, "Parcel 99");
+    assert.equal(Boolean(screen.queryByText("Searching…")), false);
+
+    // Now test clearing already-displayed results when toggling scope again.
+    setGeocodingFetch(() =>
+      Promise.resolve(
+        Response.json({
+          spatialReference: { wkid: 4326 },
+          candidates: [
+            {
+              address: "Parcel 99, Knoxville",
+              location: { x: -83.92, y: 35.96 },
+              score: 100,
+            },
+          ],
+        }),
+      ),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    await waitFor(() => assert.ok(screen.getByText("Parcel 99, Knoxville")), { timeout: 3000 });
+
+    fireEvent.mouseDown(mapAreaButton);
+    fireEvent.click(mapAreaButton);
+    assert.equal(Boolean(screen.queryByText("Parcel 99, Knoxville")), false);
+    assert.equal(addressInput.value, "Parcel 99");
   });
 });

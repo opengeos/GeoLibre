@@ -1112,6 +1112,10 @@ describe("spatial search bounds normalization and intersection", () => {
     assert.equal(geocodeBboxesIntersect([-175, -15, -175, -15], fiji), true);
     assert.equal(geocodeBboxesIntersect([0, -15, 0, -15], fiji), false);
     assert.equal(geocodeBboxesIntersect([179, -18, 181, -18], fiji), true);
+    // +180 and -180 represent the same meridian boundary.
+    assert.equal(geocodeBboxesIntersect([180, 0, 180, 0], [-180, -1, -170, 1]), true);
+    assert.equal(geocodeBboxesIntersect([-180, 0, -180, 0], [170, -1, 180, 1]), true);
+    assert.equal(geocodeBboxesIntersect([180, 5, 180, 5], [-180, -1, -170, 1]), false);
   });
 });
 
@@ -1268,6 +1272,47 @@ describe("provider spatial extent filtering", () => {
         ymax: 36.2,
         spatialReference: { wkid: 4326 },
       });
+    } finally {
+      setGeocodingFetch(null);
+    }
+  });
+
+  it("drops an out-of-bounds candidate when resolving a magicKey with bounds", async () => {
+    setGeocodingFetch(() =>
+      Promise.resolve(
+        Response.json({
+          spatialReference: { wkid: 4326 },
+          candidates: [
+            {
+              address: "100 Main St, New York",
+              location: { x: -74.01, y: 40.71 },
+              score: 100,
+            },
+          ],
+        }),
+      ),
+    );
+    try {
+      const config = resolveGeocoderConfig({
+        providerId: "arcgis-locator",
+        locators: [
+          {
+            id: "loc-1",
+            name: "City Locator",
+            url: "https://gis.example.org/arcgis/rest/services/City/GeocodeServer",
+            singleLineField: "SingleLine",
+            suggest: true,
+          },
+        ],
+        locatorId: "loc-1",
+      });
+      const resolved = await geocodeForward("100 Main St", {
+        config,
+        magicKey: "mk-nyc",
+        bounds: knoxville,
+        limit: 1,
+      });
+      assert.deepEqual(resolved, []);
     } finally {
       setGeocodingFetch(null);
     }

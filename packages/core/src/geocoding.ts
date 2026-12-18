@@ -336,6 +336,8 @@ export function geocodeBboxesIntersect(a: readonly number[], b: readonly number[
   for (const [aw, ae] of aSegs) {
     for (const [bw, be] of bSegs) {
       if (aw <= be && bw <= ae) return true;
+      // +180 and -180 represent the same meridian on Earth.
+      if ((ae === 180 && bw === -180) || (be === 180 && aw === -180)) return true;
     }
   }
   return false;
@@ -2460,8 +2462,15 @@ export function parseArcGISSuggestions(data: unknown): GeocodeSuggestion[] {
  * Ask the selected locator for suggestions that complete `text`. Resolve one
  * with {@link geocodeForward} and its `magicKey`.
  *
+ * When `options.bounds` is supplied, `searchExtent` is forwarded to the
+ * locator's `suggest` endpoint. Because ArcGIS `suggest` returns only
+ * `{ text, magicKey }` without coordinates, spatial filtering during typing
+ * depends on the locator honoring `searchExtent`; final coordinate-level bounds
+ * verification runs when {@link geocodeForward} resolves the picked `magicKey`
+ * with the same `bounds`.
+ *
  * @param text - What the user has typed so far.
- * @param options - Abort signal, configuration and the most suggestions wanted.
+ * @param options - Abort signal, configuration, optional extent, and max suggestions.
  * @returns The suggestions.
  * @throws GeocoderUnsupportedError When the geocoder does not suggest.
  * @throws GeocoderServiceError For an HTTP or service error.
