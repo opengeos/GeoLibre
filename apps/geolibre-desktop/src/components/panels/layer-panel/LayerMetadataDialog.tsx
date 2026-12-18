@@ -22,7 +22,13 @@ import type { Map as MapLibreMap } from "maplibre-gl";
 import { Copy, FileJson } from "lucide-react";
 import { readRasterInfo } from "../../../lib/raster-info";
 import { exportLayerStacItem } from "../../../lib/layer-stac-export";
-import { layerMetadataPayload, rasterInfoUrl, type RasterInfoState } from "./layer-panel-utils";
+import {
+  formatViewshedResolutionMeters,
+  layerMetadataPayload,
+  rasterInfoUrl,
+  viewshedTerrainMetadata,
+  type RasterInfoState,
+} from "./layer-panel-utils";
 import {
   draftChangesMetadata,
   draftIssues,
@@ -308,7 +314,7 @@ interface LayerMetadataDialogProps {
  * links) with STAC Item export, above the read-only source details as JSON.
  */
 export function LayerMetadataDialog({ metadata, getMap }: LayerMetadataDialogProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const {
     metadataLayer,
     metadataCopied,
@@ -331,6 +337,7 @@ export function LayerMetadataDialog({ metadata, getMap }: LayerMetadataDialogPro
     keepEditingMetadata,
     discardAndCloseMetadata,
   } = metadata;
+  const viewshedTerrain = metadataLayer ? viewshedTerrainMetadata(metadataLayer) : null;
   return (
     <Dialog
       open={!!metadataLayer}
@@ -414,6 +421,37 @@ export function LayerMetadataDialog({ metadata, getMap }: LayerMetadataDialogPro
             </section>
             <section className="flex flex-col gap-2">
               <h3 className="text-sm font-semibold">{t("layers.metadataEdit.sectionSource")}</h3>
+              {viewshedTerrain && (
+                <dl className="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1 rounded-md border p-2 text-xs">
+                  <dt className="font-medium">{t("layers.metadataEdit.elevationSource")}</dt>
+                  <dd>
+                    {viewshedTerrain.elevationSourceIdentifier ??
+                      t("layers.metadataEdit.notRecorded")}
+                  </dd>
+                  <dt className="font-medium">{t("layers.metadataEdit.tileUrlTemplate")}</dt>
+                  <dd className="break-all">
+                    {viewshedTerrain.elevationSourceUrlTemplate ??
+                      t("layers.metadataEdit.notRecorded")}
+                  </dd>
+                  <dt className="font-medium">{t("layers.metadataEdit.terrainZoom")}</dt>
+                  <dd>{viewshedTerrain.terrainZoom ?? t("layers.metadataEdit.notRecorded")}</dd>
+                  <dt className="font-medium">{t("layers.metadataEdit.samplingResolution")}</dt>
+                  <dd>
+                    {viewshedTerrain.samplingResolutionMeters
+                      ? t("layers.metadataEdit.samplingResolutionValue", {
+                          x: formatViewshedResolutionMeters(
+                            viewshedTerrain.samplingResolutionMeters.x,
+                            i18n.language,
+                          ),
+                          y: formatViewshedResolutionMeters(
+                            viewshedTerrain.samplingResolutionMeters.y,
+                            i18n.language,
+                          ),
+                        })
+                      : t("layers.metadataEdit.notRecorded")}
+                  </dd>
+                </dl>
+              )}
               {metadataRasterInfo && metadataRasterInfo.status !== "ready" && (
                 <p className="text-xs text-muted-foreground">
                   {metadataRasterInfo.status === "loading"

@@ -71,6 +71,22 @@ export interface TerrainDem {
   values: Float32Array;
   /** Geographic bounds as [west, south, east, north]. */
   bbox: [number, number, number, number];
+  /** Terrain encoding and tile template used to assemble this grid. */
+  elevationSource?: {
+    identifier: "terrarium";
+    urlTemplate: string;
+  };
+  /** Slippy-map zoom used to fetch the terrain tiles. */
+  terrainZoom?: number;
+  /**
+   * Nominal grid spacing the analysis assumes (`2R / (n - 1)`), in metres per cell.
+   * Crop edges snap to the nearest source pixel, so true ground spacing can differ by
+   * up to about one source pixel at each edge.
+   */
+  samplingResolutionMeters?: {
+    x: number;
+    y: number;
+  };
 }
 
 /** Metres per degree of latitude, near enough for a local viewshed. */
@@ -499,7 +515,23 @@ export async function assembleTerrainDem(
     values.set(mosaic.subarray(source, source + width), row * width);
   }
 
-  return { width, height, values, bbox: [west, south, east, north] };
+  // Report the nominal grid spacing the analysis assumes. computeViewshed uses
+  // the same 2R / (n - 1); crop edges snap to the nearest source pixel, so true
+  // ground spacing can differ by up to about one source pixel at each edge.
+  const samplingResolutionMeters = {
+    x: (radiusMeters * 2) / (width - 1),
+    y: (radiusMeters * 2) / (height - 1),
+  };
+
+  return {
+    width,
+    height,
+    values,
+    bbox: [west, south, east, north],
+    elevationSource: { identifier: "terrarium", urlTemplate: tileUrl },
+    terrainZoom: zoom,
+    samplingResolutionMeters,
+  };
 }
 
 // --- Off-main-thread execution ---------------------------------------------
