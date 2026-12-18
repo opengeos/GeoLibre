@@ -184,6 +184,43 @@ def test_planetary_computer_datetime_is_normalized(value, expected):
 @pytest.mark.parametrize(
     "value",
     [
+        "2024-05-01/2024-01-01",
+        "2024-01-01T10:00:00Z/2024-01-01T09:00:00Z",
+        "2024-01-01T06:00:00Z/2024-01-01T10:00:00+05:00",
+        "2024-01-02t00:00:00z/2024-01-01T00:00:00Z",
+        ("2024-05-01", "2024-01-01"),
+    ],
+)
+def test_planetary_computer_rejects_reversed_datetime_ranges(value):
+    with pytest.raises(ValueError, match=r"datetime range start .+ is after its end .+"):
+        project.planetary_computer_layer("naip", datetime=value)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (
+            "2024-01-01T10:00:00+05:00/2024-01-01T06:00:00Z",
+            "2024-01-01T10:00:00+05:00/2024-01-01T06:00:00Z",
+        ),
+        ("2024-01-01/2024-01-01", "2024-01-01T00:00:00Z/2024-01-01T23:59:59Z"),
+        (
+            "2024-01-01T06:00:00Z/2024-01-01T07:00:00+01:00",
+            "2024-01-01T06:00:00Z/2024-01-01T07:00:00+01:00",
+        ),
+        ("../2024-01-01", "../2024-01-01T23:59:59Z"),
+        ("2024-01-01/..", "2024-01-01T00:00:00Z/.."),
+        (("2024-01-01", "2024-01-02"), "2024-01-01T00:00:00Z/2024-01-02T23:59:59Z"),
+    ],
+)
+def test_planetary_computer_accepts_ordered_datetime_ranges(value, expected):
+    layer = project.planetary_computer_layer("naip", datetime=value)
+    assert layer["metadata"]["stacSearchParams"]["datetime"] == expected
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
         "2024-02-31",
         "2023-02-29",
         "2024-13-01",
