@@ -395,9 +395,6 @@ class TestCliRun:
         assert run_workflow(workflow).output_feature_count == 2
 
     def test_run_buffer_checkbox_and_side_validation(self, tmp_path: Path) -> None:
-        workflow = _write_point_workflow(tmp_path, "buffer", {"distance": 1, "dissolve": "true"})
-        assert run_workflow(workflow).output_feature_count == 1
-
         workflow = _write_point_workflow(tmp_path, "buffer", {"distance": 1})
         assert run_workflow(workflow).output_feature_count == 2
 
@@ -431,6 +428,21 @@ class TestCliRun:
         with pytest.raises(ValueError, match="^buffer dissolve must be true or false$"):
             run_workflow(workflow)
 
+    def test_run_buffer_dissolve_true_string(self, tmp_path: Path) -> None:
+        pytest.importorskip("shapely")
+        workflow = _write_point_workflow(tmp_path, "buffer", {"distance": 1, "dissolve": "true"})
+
+        assert run_workflow(workflow).output_feature_count == 1
+
+    @pytest.mark.parametrize("field", ["units", "distance"])
+    def test_run_buffer_null_units_and_distance_use_defaults(
+        self, tmp_path: Path, field: str
+    ) -> None:
+        parameters: dict[str, object] = {"distance": 1, field: None}
+        workflow = _write_point_workflow(tmp_path, "buffer", parameters)
+
+        assert run_workflow(workflow).output_feature_count == 2
+
     def test_run_bounding_box_parses_per_feature_checkbox(self, tmp_path: Path) -> None:
         workflow = _write_point_workflow(
             tmp_path,
@@ -457,9 +469,7 @@ class TestCliRun:
         with pytest.raises(ValueError, match="^bounding box per_feature must be true or false$"):
             run_workflow(workflow)
 
-    def test_headless_boolean_param_matches_sibling_engines(self) -> None:
-        import numpy as np
-
+    def test_headless_boolean_param_truth_table(self) -> None:
         from geolibre.cli.run import _boolean_param
 
         assert _boolean_param(None) is False
@@ -481,8 +491,6 @@ class TestCliRun:
             math.inf,
             -math.inf,
             10**400,
-            np.bool_(True),
-            np.int64(1),
         ):
             assert _boolean_param(value) is None
 

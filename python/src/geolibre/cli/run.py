@@ -509,7 +509,8 @@ def _execute_step(
         ]
 
     if normalized == "buffer":
-        units = str(params.get("units", "kilometers")).strip().lower()
+        raw_units = params.get("units")
+        units = "kilometers" if raw_units is None else str(raw_units).strip().lower()
         if units not in _BUFFER_UNIT_TO_KM:
             raise ValueError(
                 f"Unsupported buffer units: '{units}' "
@@ -522,7 +523,8 @@ def _execute_step(
         dissolve_result = _boolean_param(params.get("dissolve"))
         if dissolve_result is None:
             raise ValueError("buffer dissolve must be true or false")
-        distance = float(params.get("distance", 1.0))
+        raw_distance = params.get("distance")
+        distance = float(1.0 if raw_distance is None else raw_distance)
         if not math.isfinite(distance) or distance <= 0:
             raise ValueError(f"buffer requires a positive finite distance, got {distance!r}.")
         km = distance * _BUFFER_UNIT_TO_KM[units]
