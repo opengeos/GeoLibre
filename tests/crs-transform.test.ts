@@ -693,4 +693,87 @@ describe("vector loader CRS guard integration", () => {
     );
     assert.equal(seenCrs, "EPSG:27700");
   });
+
+  it("handles Round-3 PROJ/WKT edge cases (adjacent params, quoted TOWGS84, nadgrids precedence, WKT2 ensemble, BNG space)", async () => {
+    // 1. Adjacent PROJ parameters without intervening space (+type=crs+towgs84=...)
+    const adj = analyzeProj4Transform({
+      sourceCrs:
+        "+proj=tmerc +ellps=airy +type=crs+towgs84=446.448,-125.157,542.06,0.15,0.247,0.842,-20.489+no_defs",
+      proj4Definition:
+        "+proj=tmerc +ellps=airy +type=crs+towgs84=446.448,-125.157,542.06,0.15,0.247,0.842,-20.489+no_defs",
+      thresholdMeters: 1,
+    });
+    assert.equal(adj.status, "approximate");
+    assert.equal(adj.reasonCode, "helmert-7param");
+
+    // 2. Quoted TOWGS84 text inside a WKT CRS name must be ignored.
+    const quotedNameWkt =
+      'GEOGCS["Custom TOWGS84(0,0,0) CRS",DATUM["Custom_Datum",SPHEROID["Clarke 1866",6378206.4,294.9786982]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]]';
+    const quotedRes = analyzeProj4Transform({
+      sourceCrs: quotedNameWkt,
+      wkt: quotedNameWkt,
+      thresholdMeters: 1,
+    });
+    assert.equal(quotedRes.status, "approximate");
+    assert.equal(quotedRes.reasonCode, "ballpark-no-datum-shift");
+
+    // 3. Literal +nadgrids=null overrides +towgs84 (no-shift), while +nadgrids=@null preserves +towgs84.
+    const requiredNull = analyzeProj4Transform({
+      sourceCrs: "custom",
+      proj4Definition:
+        "+proj=tmerc +ellps=airy +towgs84=446.448,-125.157,542.06,0.15,0.247,0.842,-20.489 +nadgrids=null",
+      thresholdMeters: 1,
+    });
+    assert.equal(requiredNull.reasonCode, "ballpark-no-datum-shift");
+    assert.equal(requiredNull.isBallpark, true);
+
+    const optionalNull = analyzeProj4Transform({
+      sourceCrs: "custom",
+      proj4Definition:
+        "+proj=tmerc +ellps=airy +towgs84=446.448,-125.157,542.06,0.15,0.247,0.842,-20.489 +nadgrids=@null",
+      thresholdMeters: 1,
+    });
+    assert.equal(optionalNull.reasonCode, "helmert-7param");
+
+    // 4. Space after comma in +nadgrids=@missing, null is NOT a valid null fallback in Proj4.
+    const spacedGrid = await evaluateCrsTransform(
+      "+proj=longlat +ellps=GRS80 +nadgrids=@missing, null +no_defs",
+      { thresholdMeters: 1 },
+    );
+    assert.equal(spacedGrid.status, "unavailable");
+    assert.equal(spacedGrid.reasonCode, "grid-required-unavailable");
+
+    // 5. WKT2 geographic EPSG:4326 with WGS 84 ENSEMBLE classifies as same-crs (none).
+    const wkt2Wgs84 =
+      'GEOGCRS["WGS 84",ENSEMBLE["World Geodetic System 1984 ensemble",MEMBER["World Geodetic System 1984 (Transit)"],ELLIPSOID["WGS 84",6378137,298.257223563,LENGTHUNIT["metre",1]]],PRIMEM["Greenwich",0,ANGLEUNIT["degree",0.0174532925199433]],CS[ellipsoidal,2],AXIS["geodetic latitude (Lat)",north,ORDER[1],ANGLEUNIT["degree",0.0174532925199433]],AXIS["geodetic longitude (Lon)",east,ORDER[2],ANGLEUNIT["degree",0.0174532925199433]],ID["EPSG",4326]]';
+    const wkt2Res = analyzeProj4Transform({
+      sourceCrs: "EPSG:4326",
+      epsgCode: 4326,
+      wkt: wkt2Wgs84,
+      thresholdMeters: 1,
+    });
+    assert.equal(wkt2Res.status, "none");
+    assert.equal(wkt2Res.reasonCode, "same-crs");
+
+    // 6. BNG WKT with DATUM["OSGB 1936"] (space, no TOWGS84) must NOT claim bundled EPSG:1314 accuracy.
+    const bngSpaceWkt =
+      'PROJCS["OSGB36 / British National Grid",GEOGCS["OSGB36",DATUM["OSGB 1936",SPHEROID["Airy 1830",6377563.396,299.3249646]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],PARAMETER["latitude_of_origin",49],PARAMETER["central_meridian",-2],PARAMETER["scale_factor",0.9996012717],PARAMETER["false_easting",400000],PARAMETER["false_northing",-100000],UNIT["metre",1],AUTHORITY["EPSG","27700"]]';
+    const bngSpaceRes = await evaluateCrsTransform(bngSpaceWkt, { thresholdMeters: 1 });
+    assert.equal(bngSpaceRes.status, "approximate");
+    assert.equal(bngSpaceRes.reasonCode, "ballpark-no-datum-shift");
+    assert.equal(bngSpaceRes.accuracyMeters, null);
+
+    // 7. Multi-leg evaluation emits structured legLimitations for localized formatting.
+    const multiLeg = await evaluateCrsTransform("EPSG:27700", {
+      targetCrs: "EPSG:31467",
+      thresholdMeters: 1,
+    });
+    assert.equal(multiLeg.status, "approximate");
+    assert.equal(multiLeg.legLimitations?.length, 2);
+    assert.equal(multiLeg.legLimitations?.[0].missingGrid, "OSTN15");
+    assert.equal(multiLeg.legLimitations?.[1].missingGrid, "BETA2007");
+    const rec = buildCrsTransformRecord(multiLeg, "continued-approximate");
+    const parsed = parseCrsTransformMetadata({ crsTransform: rec });
+    assert.equal(parsed?.legLimitations?.length, 2);
+  });
 });

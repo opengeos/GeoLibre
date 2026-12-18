@@ -411,6 +411,7 @@ export function useLayerImport({
 
   useEffect(() => {
     setKmlFileImportHandler(async (imports) => {
+      const startProjectGen = useAppStore.getState().projectGeneration;
       setDropError(null);
       // Matches the drop handlers: the catch below sets `dropError` without
       // reaching `addImportedVectorLayers`, so without this a previous file's
@@ -436,8 +437,18 @@ export function useLayerImport({
                   onCrsTransform: confirmVectorCrsTransform,
                 },
               );
+        if (useAppStore.getState().projectGeneration !== startProjectGen) {
+          unregisterLoadedKmlSuperOverlays(layers, useAppStore.getState().layers);
+          for (const layer of layers) {
+            if (isLoadedVectorLayer(layer) && layer.datasetId) {
+              deleteVectorDataset(layer.datasetId);
+            }
+          }
+          return;
+        }
         addImportedVectorLayers(layers);
       } catch (error) {
+        if (useAppStore.getState().projectGeneration !== startProjectGen) return;
         setDropError(error instanceof Error ? error.message : t("kml.importFailed"));
       }
     });
@@ -490,7 +501,13 @@ export function useLayerImport({
       let cancelledCount = 0;
       try {
         for (const raster of rasters) {
-          if (runAbort.signal.aborted) break;
+          if (
+            runAbort.signal.aborted ||
+            useAppStore.getState().projectGeneration !== startProjectGen
+          ) {
+            cancelledCount += 1;
+            break;
+          }
           const rasterId = `raster-${crypto.randomUUID().slice(0, 8)}`;
           try {
             const crsCheck = await confirmRasterCrsBeforePlace(raster.source, raster.name, {
@@ -500,6 +517,7 @@ export function useLayerImport({
               runAbort.signal.aborted ||
               useAppStore.getState().projectGeneration !== startProjectGen
             ) {
+              cancelledCount += 1;
               break;
             }
             if (!crsCheck.proceed) {
@@ -525,6 +543,7 @@ export function useLayerImport({
               useAppStore.getState().projectGeneration !== startProjectGen
             ) {
               consumePendingRasterCrsTransform(rasterId);
+              cancelledCount += 1;
               break;
             }
             // A striped GeoTIFF is handed to the convert-to-COG offer, which owns

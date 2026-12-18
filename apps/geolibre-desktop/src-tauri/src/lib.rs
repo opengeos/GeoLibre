@@ -229,6 +229,7 @@ mod native_duckdb {
         _path: String,
         _layer: Option<String>,
         _override_source_crs: Option<String>,
+        _expected_source_crs: Option<String>,
         _bbox: Option<[f64; 4]>,
     ) -> Result<serde_json::Value, String> {
         Err("Native DuckDB is not enabled in this build.".to_string())

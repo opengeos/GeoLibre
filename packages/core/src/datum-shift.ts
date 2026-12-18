@@ -391,7 +391,7 @@ export function withGeoKeysDatumShift(
 }
 
 /** Advance past a WKT double-quoted string (handling doubled `""` quotes). */
-function skipWktQuotedString(text: string, quoteIndex: number): number {
+export function skipWktQuotedString(text: string, quoteIndex: number): number {
   let i = quoteIndex + 1;
   while (i < text.length) {
     if (text[i] === '"') {
@@ -410,14 +410,14 @@ function isWordChar(ch: string | undefined): boolean {
   return ch !== undefined && /[A-Za-z0-9_]/.test(ch);
 }
 
-interface WktNodeMatch {
+export interface WktNodeMatch {
   keywordStart: number;
   openIndex: number;
   openDelim: "[" | "(";
 }
 
 /** Find the first unquoted WKT node matching `keyword` followed by `[` or `(`. */
-function findWktNode(text: string, keyword: string, startIndex = 0): WktNodeMatch | null {
+export function findWktNode(text: string, keyword: string, startIndex = 0): WktNodeMatch | null {
   const upperKeyword = keyword.toUpperCase();
   const kLen = upperKeyword.length;
   let i = startIndex;
@@ -443,10 +443,20 @@ function findWktNode(text: string, keyword: string, startIndex = 0): WktNodeMatc
   return null;
 }
 
-function extractWktDatumName(wkt: string): string | null {
-  const datumNode = findWktNode(wkt, "DATUM");
-  if (!datumNode) return null;
-  let i = datumNode.openIndex + 1;
+/** Return the inner body text of the first unquoted WKT node matching `keyword`, or null. */
+export function extractWktNodeContent(wkt: string, keyword: string): string | null {
+  const node = findWktNode(wkt, keyword);
+  if (!node) return null;
+  const end = closingBracket(wkt, node.openIndex);
+  if (end < 0) return null;
+  return wkt.slice(node.openIndex + 1, end - 1);
+}
+
+/** Return the first quoted string argument of the first unquoted WKT node matching `keyword`. */
+export function extractWktFirstQuotedString(wkt: string, keyword: string): string | null {
+  const node = findWktNode(wkt, keyword);
+  if (!node) return null;
+  let i = node.openIndex + 1;
   while (i < wkt.length && /\s/.test(wkt[i])) i += 1;
   if (wkt[i] !== '"') return null;
   const end = skipWktQuotedString(wkt, i);
@@ -454,8 +464,12 @@ function extractWktDatumName(wkt: string): string | null {
   return wkt.slice(i + 1, end - 1).replace(/""/g, '"');
 }
 
+function extractWktDatumName(wkt: string): string | null {
+  return extractWktFirstQuotedString(wkt, "DATUM");
+}
+
 /** The index just past the bracketed/parenthesized node that opens at `open`, or -1. */
-function closingBracket(text: string, open: number): number {
+export function closingBracket(text: string, open: number): number {
   const openChar = text[open];
   const closeChar = openChar === "(" ? ")" : "]";
   let depth = 0;

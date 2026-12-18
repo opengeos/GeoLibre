@@ -1527,14 +1527,26 @@ export async function addPickedVectorFiles(
   control: VectorDataSink,
   picked: GeoLibrePickedVectorFile[],
 ): Promise<void> {
-  for (const { file, companionFiles, sourcePath, nativeData } of picked) {
+  for (const { file, companionFiles, sourcePath, nativeData, crsTransform } of picked) {
     const source = nativeData ? nativeGeoJsonFile(file, nativeData) : file;
+    const id = crsTransform ? crypto.randomUUID() : undefined;
     try {
       await control.addData(source, {
+        ...(id ? { id } : {}),
         ...(nativeData ? { name: file.name } : {}),
         ...(!nativeData && companionFiles.length > 0 ? { companionFiles } : {}),
         ...(sourcePath ? { sourcePath } : {}),
       });
+      if (crsTransform && id) {
+        const store = useAppStore.getState();
+        for (const layer of store.layers) {
+          if (layer.id === id || layer.id.startsWith(`${id}-`)) {
+            store.updateLayer(layer.id, {
+              metadata: { ...layer.metadata, crsTransform },
+            });
+          }
+        }
+      }
     } catch (error) {
       // A real load failure still propagates (the caller logs it, and the
       // control already surfaced it through its 'error' event).

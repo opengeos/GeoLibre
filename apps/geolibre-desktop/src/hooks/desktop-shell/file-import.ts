@@ -15,6 +15,9 @@ export async function confirmVectorCrsTransform(
 ): Promise<CrsTransformGuardResult> {
   const outcome = await confirmCrsTransformPlacement(sourceCrs, {
     layerName: context.name,
+    // DuckDB Spatial (GDAL/PROJ) can still transform some codes/projections not
+    // bundled in the browser proj4 evaluator; warn clearly and allow explicit continue.
+    allowContinueOnUnavailable: true,
   });
   return { proceed: outcome.proceed, record: outcome.record };
 }

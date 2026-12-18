@@ -60,6 +60,18 @@ pub(super) fn prepare_vector_query(
         Some(crs) => Some(crs),
         None => read_source_crs(conn, options, geo_metadata.as_ref(), &detected.column)?,
     };
+    if options.override_source_crs.is_none() {
+        if let Some(expected) = options.expected_source_crs.as_deref() {
+            let actual = source_crs.as_deref().unwrap_or("").trim();
+            if !actual.eq_ignore_ascii_case(expected.trim()) {
+                return Err(format!(
+                    "NATIVE_CRS_CHANGED: source CRS changed from \"{}\" to \"{}\" since inspection.",
+                    expected.trim(),
+                    actual
+                ));
+            }
+        }
+    }
     let geom_expr = geometry_expr(&detected);
     let geom_wgs84 = geometry_wgs84_sql(&geom_expr, source_crs.as_deref());
     let source_is_wgs84 = geom_wgs84 == geom_expr;

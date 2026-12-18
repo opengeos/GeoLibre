@@ -118,6 +118,7 @@ export async function buildCityJsonLayers(
   }
   const crsCheck = await confirmCrsTransformPlacement(`EPSG:${built.code}`, {
     layerName: name,
+    signal: options.signal,
   });
   options.signal?.throwIfAborted();
   if (!crsCheck.proceed) {

@@ -2,6 +2,25 @@ import { resolveReadableUrl, useAppStore, type CrsTransformMetadataRecord } from
 import { confirmCrsTransformPlacement } from "../hooks/useCrsTransformWarning";
 import { readRasterInfo } from "./raster-info";
 
+const EVALUABLE_RASTER_CRS_RE =
+  /^(?:EPSG\s*:\s*\d+|urn:ogc:def:crs:|(?:PROJCS|GEOGCS|PROJCRS|GEOGCRS|GEODCRS|COMPD_CS|COMPOUNDCRS)\s*[[(])|(?:^|\s)\+proj=/i;
+
+/**
+ * Extract an evaluable CRS string (EPSG code, OGC URN, WKT, or PROJ string)
+ * from a GeoTIFF summary, ignoring human-readable display labels such as
+ * `"User-defined: World_Mollweide"` so custom geokey projections are not
+ * falsely rejected as unknown authority codes.
+ */
+export function extractEvaluableRasterCrs(info: {
+  epsg: number | null;
+  crs?: string | null;
+}): string | null {
+  if (info.epsg !== null) return `EPSG:${info.epsg}`;
+  const raw = info.crs?.trim() ?? "";
+  if (!raw || /unknown|none/i.test(raw)) return null;
+  return EVALUABLE_RASTER_CRS_RE.test(raw) ? raw : null;
+}
+
 /** Result of checking a raster's CRS transformation before placing it on the map. */
 export interface RasterCrsGuardOutcome {
   proceed: boolean;
@@ -38,11 +57,7 @@ export async function confirmRasterCrsBeforePlace(
     }
     if (/^(?:https?:|blob:|asset:)/i.test(url)) {
       const info = await readRasterInfo(url);
-      if (info.epsg !== null) {
-        sourceCrs = `EPSG:${info.epsg}`;
-      } else if (info.crs && !/unknown|none/i.test(info.crs)) {
-        sourceCrs = info.crs;
-      }
+      sourceCrs = extractEvaluableRasterCrs(info);
     }
   } catch {
     return { proceed: !options?.signal?.aborted, record: null };
@@ -76,6 +91,11 @@ export function rememberPendingRasterCrsTransform(
   pendingRasterCrsRecords.set(layerId, record);
 }
 
+/** Read any pending CRS record retained for `layerId` without removing it. */
+export function peekPendingRasterCrsTransform(layerId: string): CrsTransformMetadataRecord | null {
+  return pendingRasterCrsRecords.get(layerId) ?? null;
+}
+
 /** Take and remove any pending CRS record retained for `layerId`. */
 export function consumePendingRasterCrsTransform(
   layerId: string,
@@ -83,6 +103,15 @@ export function consumePendingRasterCrsTransform(
   const record = pendingRasterCrsRecords.get(layerId) ?? null;
   pendingRasterCrsRecords.delete(layerId);
   return record;
+}
+
+/** Drop pending CRS records for layers that have been removed from the store. */
+export function prunePendingRasterCrsTransforms(activeLayerIds: ReadonlySet<string>): void {
+  for (const layerId of pendingRasterCrsRecords.keys()) {
+    if (!activeLayerIds.has(layerId)) {
+      pendingRasterCrsRecords.delete(layerId);
+    }
+  }
 }
 
 /**

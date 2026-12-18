@@ -8,7 +8,14 @@
  * project serialization.
  */
 
-import { datumShiftInfoFor, datumShiftInfoForWkt, type DatumShiftInfo } from "./datum-shift";
+import {
+  datumShiftInfoFor,
+  datumShiftInfoForWkt,
+  extractWktFirstQuotedString,
+  extractWktNodeContent,
+  skipWktQuotedString,
+  type DatumShiftInfo,
+} from "./datum-shift";
 import type { MapPreferences } from "./types/view";
 
 /** Default accuracy threshold in metres above which approximate CRS transforms warn. */
@@ -39,6 +46,15 @@ export type CrsTransformReasonCode =
 /** Recorded user/system decision for how the layer was placed. */
 export type CrsTransformDecision = "automatic" | "continued-approximate" | "continued-unavailable";
 
+/** Per-leg limitation details preserved for multi-leg transforms so formatters can localize every leg. */
+export interface CrsTransformLegLimitation {
+  reasonCode: CrsTransformReasonCode;
+  operationName: string | null;
+  accuracyMeters: number | null;
+  missingGrid?: string;
+  limitation: string | null;
+}
+
 /** Result of evaluating a CRS transformation against the selected accuracy threshold. */
 export interface CrsTransformEvaluation {
   /** Canonical or raw source CRS identifier (e.g. `"EPSG:27700"` or WKT CRS name). */
@@ -65,6 +81,8 @@ export interface CrsTransformEvaluation {
   isBallpark: boolean;
   /** Human-readable English summary of the limitation, or null when exact/none. */
   limitation: string | null;
+  /** Per-leg limitation metadata when a multi-leg transform has limitations on more than one leg. */
+  legLimitations?: CrsTransformLegLimitation[];
   /** True when the user should be prompted before placing data. */
   requiresConfirmation: boolean;
   /** Effective threshold in metres used for this decision (`null` = approximate warnings off). */
@@ -89,6 +107,8 @@ export interface CrsTransformMetadataRecord {
   missingGrid?: string;
   isBallpark: boolean;
   limitation: string | null;
+  /** Per-leg limitation metadata when a multi-leg transform has limitations on more than one leg. */
+  legLimitations?: CrsTransformLegLimitation[];
   /** Threshold in metres (`null` = warnings off; `undefined` = unknown/missing in persisted metadata). */
   thresholdMeters?: number | null;
   decision: CrsTransformDecision;
@@ -98,7 +118,8 @@ export interface CrsTransformMetadataRecord {
 
 /** Result of evaluating an ordered PROJ `+nadgrids=` grid list. */
 export type NadgridsEvaluation =
-  | { kind: "null-shift" }
+  | { kind: "required-null-shift" }
+  | { kind: "optional-null-shift" }
   | { kind: "ballpark-fallback"; missingGrid: string }
   | { kind: "unavailable"; missingGrid: string };
 
@@ -249,30 +270,36 @@ export function shouldWarnForCrsTransform(
  * Evaluate an ordered PROJ `+nadgrids=` grid list against the browser runtime
  * (where external shift grid files are not bundled).
  *
- * - A leading `null` / `@null` (e.g. Web Mercator `+nadgrids=@null` or
- *   `@null,missing.gsb`) succeeds immediately as a null shift.
- * - One or more optional `@<grid>` entries followed by `null` / `@null` skip
+ * - Entries are NOT trimmed because Proj4 splits on `,` literally (so
+ *   `@missing, null` looks for a literal `" null"` grid and fails).
+ * - Leading literal `null` produces `required-null-shift` (in Proj4, `+nadgrids=null`
+ *   sets `PJD_NODATUM` and overrides `+towgs84`).
+ * - Leading `@null` produces `optional-null-shift` (in Proj4, `@null` still lets
+ *   `+towgs84` apply when present).
+ * - One or more optional `@<grid>` entries followed by `null` or `@null` skip
  *   the missing grid and fall back to a ballpark null shift.
  * - Any required grid (no `@` prefix) before a `null` fallback, or optional
  *   `@<grid>` entries with no `null` fallback at all, cannot execute in Proj4
  *   (which either throws or yields `[NaN, NaN]`) and are classified unavailable.
  */
 export function evaluateNadgridsList(nadgridsRaw: string): NadgridsEvaluation | null {
-  const entries = nadgridsRaw
-    .split(",")
-    .map((entry) => entry.trim())
-    .filter(Boolean);
+  const entries = nadgridsRaw.split(",").filter(Boolean);
   if (entries.length === 0) return null;
 
   let firstSkippedOptional: string | null = null;
   for (const entry of entries) {
-    if (entry === "null" || entry === "@null") {
+    if (entry === "null") {
       return firstSkippedOptional
         ? { kind: "ballpark-fallback", missingGrid: firstSkippedOptional }
-        : { kind: "null-shift" };
+        : { kind: "required-null-shift" };
+    }
+    if (entry === "@null") {
+      return firstSkippedOptional
+        ? { kind: "ballpark-fallback", missingGrid: firstSkippedOptional }
+        : { kind: "optional-null-shift" };
     }
     if (entry.startsWith("@")) {
-      const name = entry.slice(1).trim();
+      const name = entry.slice(1);
       if (name && !firstSkippedOptional) firstSkippedOptional = name;
       continue;
     }
@@ -305,15 +332,17 @@ export function isWgs84Canonical(crs: string): boolean {
 
 /**
  * Parse a PROJ.4 definition string into a lowercase parameter map matching
- * Proj4's parameter boundaries (spaces inside a value before the next `+<key>`
- * token are preserved) and last-wins precedence for duplicate keys.
+ * Proj4's parameter boundaries (including adjacent `+key=val+next=...` tokens
+ * and spaces inside values before the next `+<key>` token, while leaving signed
+ * numeric signs like `+1` or `1e+5` intact) and last-wins precedence for
+ * duplicate keys.
  *
  * Present-but-empty assignments (e.g. `+towgs84=`) map to `""`, distinguishing
  * them from absent parameters (`!map.has(key)`).
  */
 export function parseProjParams(definition: string): Map<string, string> {
   const params = new Map<string, string>();
-  const re = /(?:^|\s)\+([A-Za-z_][A-Za-z0-9_]*)(?:=([\s\S]*?))?(?=(?:\s+\+[A-Za-z_]|$))/g;
+  const re = /\+([A-Za-z_][A-Za-z0-9_]*)(?:=([\s\S]*?))?(?=(?:\s*\+[A-Za-z_]|$))/g;
   let match: RegExpExecArray | null;
   while ((match = re.exec(definition)) !== null) {
     const key = match[1].toLowerCase();
@@ -368,6 +397,22 @@ function towgs84ParamsMatch(actual: number[], expectedStr: string): boolean {
   return a.every((v, i) => Math.abs(v - b[i]) < 1e-4);
 }
 
+function extractWktPrimemLongitude(wkt: string): number | null {
+  const content = extractWktNodeContent(wkt, "PRIMEM");
+  if (!content) return null;
+  let i = 0;
+  while (i < content.length && /\s/.test(content[i])) i += 1;
+  if (content[i] === '"') {
+    i = skipWktQuotedString(content, i);
+  }
+  const comma = content.indexOf(",", i);
+  if (comma === -1) return null;
+  let end = content.indexOf(",", comma + 1);
+  if (end === -1) end = content.length;
+  const value = Number(content.slice(comma + 1, end).trim());
+  return Number.isFinite(value) ? value : null;
+}
+
 function hasNonGreenwichPrimeMeridian(definition: string, wkt?: string | null): boolean {
   if (definition) {
     const params = parseProjParams(definition);
@@ -386,11 +431,8 @@ function hasNonGreenwichPrimeMeridian(definition: string, wkt?: string | null): 
     }
   }
   if (wkt) {
-    const match = /\bPRIMEM\s*[[(]\s*"([^"]*)"\s*,\s*([^,\])]+)/i.exec(wkt);
-    if (match) {
-      const value = Number(match[2].trim());
-      if (Number.isFinite(value) && Math.abs(value) > 1e-12) return true;
-    }
+    const value = extractWktPrimemLongitude(wkt);
+    if (value !== null && Math.abs(value) > 1e-12) return true;
   }
   return false;
 }
@@ -458,7 +500,10 @@ function knownGeocentricNullShift(
   }
 
   if (wkt) {
-    const datumName = /\bDATUM\s*[[(]\s*"([^"]*)"/i.exec(wkt)?.[1] ?? "";
+    const datumName =
+      extractWktFirstQuotedString(wkt, "DATUM") ??
+      extractWktFirstQuotedString(wkt, "ENSEMBLE") ??
+      "";
     if (/etrs[_ ]?1?9?89|european[_ ]terrestrial[_ ]reference[_ ]system[_ ]1989/i.test(datumName)) {
       return ETRS89_NULL_SHIFT;
     }
@@ -484,8 +529,10 @@ function knownGeocentricNullShift(
 }
 
 function isWgs84Wkt(wkt: string): boolean {
-  const datum = /\bDATUM\s*[[(]\s*"([^"]*)"/i.exec(wkt)?.[1] ?? "";
-  return /wgs[_ ]?1?9?84/i.test(datum);
+  const datum = extractWktFirstQuotedString(wkt, "DATUM") ?? "";
+  const ensemble = extractWktFirstQuotedString(wkt, "ENSEMBLE") ?? "";
+  const wgs84Re = /wgs[_ ]?1?9?84|world[_ ]geodetic[_ ]system[_ ]1984/i;
+  return wgs84Re.test(datum) || wgs84Re.test(ensemble);
 }
 
 function isGeographicWkt(wkt: string): boolean {
@@ -493,8 +540,7 @@ function isGeographicWkt(wkt: string): boolean {
 }
 
 function extractRawWktTowgs84(wkt: string): string | null {
-  const match = /\bTOWGS84\s*[[(]\s*([^\])]+)[\])]/i.exec(wkt);
-  return match ? match[1] : null;
+  return extractWktNodeContent(wkt, "TOWGS84");
 }
 
 function classifyExplicitTowgs84(
@@ -777,6 +823,7 @@ export function analyzeProj4Transform(input: AnalyzeProj4TransformInput): CrsTra
 
   // Check explicit +nadgrids references in PROJ strings (ordered list semantics).
   const nadgridsRaw = def ? parseParamValue(def, "nadgrids") : null;
+  let nadgridsOverridesTowgs84 = false;
   if (nadgridsRaw !== null) {
     if (nadgridsRaw === "") {
       return makeUnavailable(base, "invalid-crs-definition");
@@ -784,6 +831,9 @@ export function analyzeProj4Transform(input: AnalyzeProj4TransformInput): CrsTra
     const gridEval = evaluateNadgridsList(nadgridsRaw);
     if (gridEval?.kind === "unavailable") {
       return makeUnavailable(base, "grid-required-unavailable", gridEval.missingGrid);
+    }
+    if (gridEval?.kind === "required-null-shift") {
+      nadgridsOverridesTowgs84 = true;
     }
     if (gridEval?.kind === "ballpark-fallback") {
       return {
@@ -844,9 +894,6 @@ export function analyzeProj4Transform(input: AnalyzeProj4TransformInput): CrsTra
         ),
         thresholdMeters,
       };
-    }
-    if (bundledShift) {
-      return buildFromShiftInfo(bundledShift, base);
     }
     if (wgs84) {
       if (isGeographic && !nonGreenwichPm) {
@@ -963,7 +1010,7 @@ export function analyzeProj4Transform(input: AnalyzeProj4TransformInput): CrsTra
 
   const wgs84Ellipsoid = isWgs84Ellipsoid(def);
   const isLongLat = parseParamValue(def, "proj")?.toLowerCase() === "longlat";
-  const rawTowgs84 = parseParamValue(def, "towgs84");
+  const rawTowgs84 = nadgridsOverridesTowgs84 ? null : parseParamValue(def, "towgs84");
   if (rawTowgs84 !== null) {
     const parsed = parseTowgs84Values(rawTowgs84);
     if (!parsed.ok) {
@@ -993,8 +1040,8 @@ export function analyzeProj4Transform(input: AnalyzeProj4TransformInput): CrsTra
     };
   }
 
-  // Only apply bundledShift when no conflicting explicit +datum= was present.
-  if (bundledShift && !parseParamValue(def, "datum")) {
+  // Only apply bundledShift when no conflicting explicit +datum= or +nadgrids=null was present.
+  if (!nadgridsOverridesTowgs84 && bundledShift && !parseParamValue(def, "datum")) {
     return buildFromShiftInfo(bundledShift, base);
   }
 
@@ -1098,6 +1145,9 @@ export function buildCrsTransformRecord(
     ...(evaluation.missingGrid ? { missingGrid: evaluation.missingGrid } : {}),
     isBallpark: evaluation.isBallpark,
     limitation: evaluation.limitation,
+    ...(evaluation.legLimitations && evaluation.legLimitations.length > 0
+      ? { legLimitations: evaluation.legLimitations }
+      : {}),
     thresholdMeters: evaluation.thresholdMeters,
     decision,
     userApprovedApproximation:
@@ -1141,6 +1191,38 @@ export function parseCrsTransformMetadata(
           candidate.thresholdMeters >= 0
         ? candidate.thresholdMeters
         : undefined;
+  const legLimitations = Array.isArray(candidate.legLimitations)
+    ? candidate.legLimitations
+        .map((entry): CrsTransformLegLimitation | null => {
+          if (!entry || typeof entry !== "object" || Array.isArray(entry)) return null;
+          const leg = entry as Record<string, unknown>;
+          if (typeof leg.reasonCode !== "string" || !VALID_REASON_CODES.has(leg.reasonCode)) {
+            return null;
+          }
+          const legAcc =
+            typeof leg.accuracyMeters === "number" &&
+            Number.isFinite(leg.accuracyMeters) &&
+            leg.accuracyMeters >= 0
+              ? leg.accuracyMeters
+              : null;
+          return {
+            reasonCode: leg.reasonCode as CrsTransformReasonCode,
+            operationName:
+              typeof leg.operationName === "string" && leg.operationName.trim()
+                ? leg.operationName.trim()
+                : null,
+            accuracyMeters: legAcc,
+            ...(typeof leg.missingGrid === "string" && leg.missingGrid.trim()
+              ? { missingGrid: leg.missingGrid.trim() }
+              : {}),
+            limitation:
+              typeof leg.limitation === "string" && leg.limitation.trim()
+                ? leg.limitation.trim()
+                : null,
+          };
+        })
+        .filter((leg): leg is CrsTransformLegLimitation => leg !== null)
+    : [];
   const decision = candidate.decision as CrsTransformDecision;
   return {
     sourceCrs,
@@ -1169,6 +1251,7 @@ export function parseCrsTransformMetadata(
       typeof candidate.limitation === "string" && candidate.limitation.trim()
         ? candidate.limitation.trim()
         : null,
+    ...(legLimitations.length > 0 ? { legLimitations } : {}),
     ...(thresholdMeters !== undefined ? { thresholdMeters } : {}),
     decision,
     userApprovedApproximation:

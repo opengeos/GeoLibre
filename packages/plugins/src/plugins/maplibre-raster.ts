@@ -1102,22 +1102,64 @@ export function restoreRasterLayers(
           const restoreSource = source;
           const layerId = layer.id;
 
+          // Call `control.addRaster` synchronously inside `runWithRasterStoreSyncSuspended`
+          // so its synchronous `rasteradd` event lands inside the suspension window and
+          // never prunes not-yet-replayed rasters.
           pending.push(
-            (async () => {
-              // If a saved local raster file was replaced on disk with a different
-              // CRS while the project was closed, drop the stale approval record
-              // so Layer Metadata does not present an outdated decision.
-              if (savedCrsRecord && restoreSource instanceof File) {
+            control
+              .addRaster(restoreSource, {
+                id: layerId,
+                name: layer.name,
+                state: {
+                  ...savedRasterState(layer),
+                  opacity: effective.opacity,
+                  visible: effective.visible,
+                  // The zoom range lives on layer.style (the shared Style-panel
+                  // control), not in metadata.rasterState, so it is replayed here
+                  // to survive a project reload / map reinitialisation.
+                  minZoom: styleValue(layer.style, "minZoom"),
+                  maxZoom: styleValue(layer.style, "maxZoom"),
+                },
+                zoomTo: false,
+              })
+              .then(async () => {
+                // If a saved raster (Web File, Desktop local URL, or remote URL)
+                // was replaced with a different CRS while the project was closed,
+                // drop the stale approval record so Layer Metadata does not
+                // present an outdated decision.
+                if (
+                  !savedCrsRecord ||
+                  control !== rasterControl ||
+                  useAppStore.getState().projectGeneration !== restoreGeneration
+                ) {
+                  return;
+                }
                 let objectUrl: string | null = null;
                 try {
-                  objectUrl = URL.createObjectURL(restoreSource);
+                  const inspectUrl =
+                    restoreSource instanceof File
+                      ? ((objectUrl = URL.createObjectURL(restoreSource)), objectUrl)
+                      : typeof restoreSource === "string" &&
+                          /^(?:https?:|blob:|asset:)/i.test(restoreSource)
+                        ? restoreSource
+                        : null;
+                  if (!inspectUrl) return;
                   const { loadGeoTIFF, summarizeGeoTIFF } = await import("maplibre-gl-raster");
-                  const summary = summarizeGeoTIFF(await loadGeoTIFF(objectUrl));
+                  const summary = summarizeGeoTIFF(await loadGeoTIFF(inspectUrl));
+                  if (
+                    control !== rasterControl ||
+                    useAppStore.getState().projectGeneration !== restoreGeneration
+                  ) {
+                    return;
+                  }
                   const liveCrs =
                     summary.crs.code !== null
                       ? `EPSG:${summary.crs.code}`
-                      : summary.crs.label && !/unknown|none/i.test(summary.crs.label)
-                        ? summary.crs.label
+                      : summary.crs.label &&
+                          /^(?:EPSG\s*:\s*\d+|urn:ogc:def:crs:|(?:PROJCS|GEOGCS|PROJCRS|GEOGCRS|GEODCRS)\s*[[(])|(?:^|\s)\+proj=/i.test(
+                            summary.crs.label.trim(),
+                          )
+                        ? summary.crs.label.trim()
                         : null;
                   if (
                     liveCrs &&
@@ -1134,32 +1176,17 @@ export function restoreRasterLayers(
                     }
                   }
                 } catch {
-                  // Best-effort verification; proceed with restore regardless.
+                  // Best-effort verification; keep restored layer regardless.
                 } finally {
                   if (objectUrl) URL.revokeObjectURL(objectUrl);
                 }
-              }
-              await control.addRaster(restoreSource, {
-                id: layerId,
-                name: layer.name,
-                state: {
-                  ...savedRasterState(layer),
-                  opacity: effective.opacity,
-                  visible: effective.visible,
-                  // The zoom range lives on layer.style (the shared Style-panel
-                  // control), not in metadata.rasterState, so it is replayed here
-                  // to survive a project reload / map reinitialisation.
-                  minZoom: styleValue(layer.style, "minZoom"),
-                  maxZoom: styleValue(layer.style, "maxZoom"),
-                },
-                zoomTo: false,
-              });
-            })().catch((error) => {
-              console.error(`[GeoLibre] Failed to restore raster layer "${layer.name}"`, error);
-              // A re-read local file that no longer opens is reported with the
-              // dropped ones; a remote failure is not a local-raster problem.
-              if (url === undefined) unrestorable.push(layer.name);
-            }),
+              })
+              .catch((error) => {
+                console.error(`[GeoLibre] Failed to restore raster layer "${layer.name}"`, error);
+                // A re-read local file that no longer opens is reported with the
+                // dropped ones; a remote failure is not a local-raster problem.
+                if (url === undefined) unrestorable.push(layer.name);
+              }),
           );
         }
       });

@@ -14,6 +14,7 @@ import {
   shouldWarnForCrsTransform,
   withWktDatumShift,
   type CrsTransformEvaluation,
+  type CrsTransformLegLimitation,
 } from "@geolibre/core/worker-safe";
 
 const EPSG_CODE_RE = /^(?:urn:ogc:def:crs:EPSG:[\d.]*:|EPSG\s*:\s*)(\d+)$/i;
@@ -574,6 +575,25 @@ function combineLegs(
   const operationCode =
     s.status === "approximate" && t.status !== "approximate" ? s.operationCode : undefined;
   const limitations = [s.limitation, t.limitation].filter((text): text is string => Boolean(text));
+  const legLimitations: CrsTransformLegLimitation[] = [];
+  if (s.status === "approximate" && s.limitation) {
+    legLimitations.push({
+      reasonCode: s.reasonCode,
+      operationName: s.operationName,
+      accuracyMeters: s.accuracyMeters,
+      ...(s.missingGrid ? { missingGrid: s.missingGrid } : {}),
+      limitation: s.limitation,
+    });
+  }
+  if (t.status === "approximate" && t.limitation) {
+    legLimitations.push({
+      reasonCode: t.reasonCode,
+      operationName: targetOpName,
+      accuracyMeters: t.accuracyMeters,
+      ...(t.missingGrid ? { missingGrid: t.missingGrid } : {}),
+      limitation: t.limitation,
+    });
+  }
   const isBallpark = s.isBallpark || t.isBallpark;
 
   return {
@@ -589,6 +609,7 @@ function combineLegs(
     ...(missingGrid ? { missingGrid } : {}),
     isBallpark,
     limitation: limitations.length > 0 ? limitations.join(" ") : primaryApprox.limitation,
+    ...(legLimitations.length > 1 ? { legLimitations } : {}),
     requiresConfirmation: shouldWarnForCrsTransform("approximate", accuracyMeters, thresholdMeters),
     thresholdMeters,
   };

@@ -14966,6 +14966,13 @@
     "metadata": {
       "heading": "CRS transformation",
       "approvedBadge": "Approximation accepted"
+    },
+    "gpkgSelect": {
+      "title": "Select GeoPackage layers",
+      "description": "Choose which layers to import from \"{{name}}\". Only selected layers are checked for CRS transformation accuracy.",
+      "selectAll": "Select all",
+      "selectNone": "Select none",
+      "importSelected": "Continue ({{count}})"
     }
   }
 }

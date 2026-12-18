@@ -1,4 +1,8 @@
-import type { CrsTransformEvaluation, CrsTransformMetadataRecord } from "@geolibre/core";
+import type {
+  CrsTransformEvaluation,
+  CrsTransformLegLimitation,
+  CrsTransformMetadataRecord,
+} from "@geolibre/core";
 import type { TFunction } from "i18next";
 
 /** Format a metre value locale-aware without trailing noise. */
@@ -52,80 +56,56 @@ export function formatCrsTransformThreshold(
   });
 }
 
-/**
- * Produce a translated explanation of a transformation's limitation based on
- * its structured `reasonCode`, falling back to any English `limitation` text.
- * Multi-leg evaluations that carry combined explanations from both legs keep
- * their full combined limitation text so neither leg's missing grid is dropped.
- */
-export function formatCrsTransformLimitation(
-  info: Pick<
-    CrsTransformEvaluation,
-    "reasonCode" | "accuracyMeters" | "missingGrid" | "operationName" | "limitation"
+function formatSingleLegLimitation(
+  leg: Pick<
+    CrsTransformLegLimitation,
+    "reasonCode" | "accuracyMeters" | "missingGrid" | "operationName"
   >,
   t: TFunction,
   locale?: string,
 ): string | null {
   const meters =
-    info.accuracyMeters !== null ? formatMetersValue(info.accuracyMeters, locale) : undefined;
-  const isMultiLegCombined =
-    Boolean(info.limitation) &&
-    (Boolean(info.missingGrid?.includes(",")) || Boolean(info.operationName?.includes(" -> ")));
-  switch (info.reasonCode) {
+    leg.accuracyMeters !== null ? formatMetersValue(leg.accuracyMeters, locale) : undefined;
+  const localizedOperation = leg.operationName
+    ? localizeOperationSegment(leg.operationName, t)
+    : "";
+  switch (leg.reasonCode) {
     case "same-crs":
     case "exact-wgs84-projection":
       return null;
     case "grid-unavailable-helmert-fallback":
-      if (isMultiLegCombined && info.limitation) {
-        return info.limitation;
-      }
       return meters !== undefined
         ? t("crsTransform.limitation.gridUnavailableHelmert", {
-            grid: info.missingGrid ?? "",
-            operation: info.operationName ?? "",
+            grid: leg.missingGrid ?? "",
+            operation: localizedOperation,
             meters,
           })
         : t("crsTransform.limitation.gridUnavailableHelmertUnknown", {
-            grid: info.missingGrid ?? "",
-            operation: info.operationName ?? "",
+            grid: leg.missingGrid ?? "",
+            operation: localizedOperation,
           });
     case "helmert-7param":
-      if (isMultiLegCombined && info.limitation) {
-        return info.limitation;
-      }
       return meters !== undefined
         ? t("crsTransform.limitation.helmert7Param", { meters })
         : t("crsTransform.limitation.helmert7ParamUnknown");
     case "helmert-3param":
-      if (isMultiLegCombined && info.limitation) {
-        return info.limitation;
-      }
       return meters !== undefined
         ? t("crsTransform.limitation.helmert3Param", { meters })
         : t("crsTransform.limitation.helmert3ParamUnknown");
     case "geocentric-null-shift":
-      if (isMultiLegCombined && info.limitation) {
-        return info.limitation;
-      }
       return meters !== undefined
         ? t("crsTransform.limitation.geocentricNullShift", { meters })
         : t("crsTransform.limitation.geocentricNullShiftUnknown");
     case "ballpark-no-datum-shift":
-      if (isMultiLegCombined && info.limitation) {
-        return info.limitation;
-      }
       return t("crsTransform.limitation.ballparkNoDatumShift");
     case "missing-grid-ballpark":
-      if (isMultiLegCombined && info.limitation) {
-        return info.limitation;
-      }
       return t("crsTransform.limitation.missingGridBallpark", {
-        grid: info.missingGrid ?? "",
+        grid: leg.missingGrid ?? "",
       });
     case "grid-required-unavailable":
-      return info.missingGrid
+      return leg.missingGrid
         ? t("crsTransform.limitation.gridRequiredUnavailableNamed", {
-            grid: info.missingGrid,
+            grid: leg.missingGrid,
           })
         : t("crsTransform.limitation.gridRequiredUnavailable");
     case "crs-not-found":
@@ -137,6 +117,44 @@ export function formatCrsTransformLimitation(
     case "invalid-crs-definition":
       return t("crsTransform.limitation.invalidCrsDefinition");
   }
+}
+
+/**
+ * Produce a translated explanation of a transformation's limitation based on
+ * its structured `reasonCode`, translating each leg individually when a
+ * multi-leg transform carries `legLimitations`.
+ */
+export function formatCrsTransformLimitation(
+  info: Pick<
+    CrsTransformEvaluation,
+    "reasonCode" | "accuracyMeters" | "missingGrid" | "operationName" | "limitation"
+  > & { legLimitations?: CrsTransformLegLimitation[] },
+  t: TFunction,
+  locale?: string,
+): string | null {
+  if (info.legLimitations && info.legLimitations.length > 0) {
+    const parts = info.legLimitations
+      .map((leg) => formatSingleLegLimitation(leg, t, locale))
+      .filter((text): text is string => Boolean(text));
+    if (parts.length > 0) return parts.join(" ");
+  }
+  const isLegacyMultiLeg =
+    Boolean(info.limitation) &&
+    (Boolean(info.missingGrid?.includes(",")) || Boolean(info.operationName?.includes(" -> ")));
+  if (
+    isLegacyMultiLeg &&
+    info.limitation &&
+    info.reasonCode !== "same-crs" &&
+    info.reasonCode !== "exact-wgs84-projection" &&
+    info.reasonCode !== "grid-required-unavailable" &&
+    info.reasonCode !== "crs-not-found" &&
+    info.reasonCode !== "projection-unsupported" &&
+    info.reasonCode !== "planetary-body-mismatch" &&
+    info.reasonCode !== "invalid-crs-definition"
+  ) {
+    return info.limitation;
+  }
+  return formatSingleLegLimitation(info, t, locale);
 }
 
 /** Format the recorded placement decision for Layer Metadata. */
@@ -183,10 +201,12 @@ function translateGenericOperation(segment: string, t: TFunction): string | null
     case "Prime meridian shift on WGS 84":
       return t("crsTransform.operation.primeMeridianShiftWgs84");
     case "Ballpark ellipsoid-only transformation (no datum shift)":
+    case "Ballpark ellipsoid-only transformation (zero datum shift)":
       return t("crsTransform.operation.ballparkEllipsoidOnly");
     case "Ballpark fallback (optional grid unavailable)":
       return t("crsTransform.operation.ballparkGridFallback");
     case "7-parameter Helmert transformation":
+    case "7-parameter Helmert datum transformation":
       return t("crsTransform.operation.helmert7Param");
     case "3-parameter geocentric translation":
       return t("crsTransform.operation.helmert3Param");

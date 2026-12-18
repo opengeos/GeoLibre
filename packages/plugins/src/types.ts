@@ -1,5 +1,6 @@
 import type { JSONSchema, Tool } from "@strands-agents/sdk";
 import type {
+  CrsTransformMetadataRecord,
   ExternalNativePaintBridge,
   ExternalNativePaintMode,
   GeoLibreLayer,
@@ -625,6 +626,8 @@ export interface GeoLibrePickedVectorFile {
    * still persisting {@link sourcePath} for project restore.
    */
   nativeData?: FeatureCollection;
+  /** Recorded CRS transformation details when native vector loading reprojected the file. */
+  crsTransform?: CrsTransformMetadataRecord;
 }
 
 export interface GeoLibreLayerSummary {

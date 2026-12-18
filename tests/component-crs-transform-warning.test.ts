@@ -12,7 +12,7 @@ import {
 
 const { CrsTransformWarningDialog } =
   await import("../apps/geolibre-desktop/src/components/crs/CrsTransformWarningDialog");
-const { confirmCrsTransformPlacement, useCrsTransformWarning } =
+const { confirmCrsTransformPlacement, promptGeoPackageTableSelection, useCrsTransformWarning } =
   await import("../apps/geolibre-desktop/src/hooks/useCrsTransformWarning");
 const { LayerMetadataDialog, useLayerMetadataDialog } =
   await import("../apps/geolibre-desktop/src/components/panels/layer-panel/LayerMetadataDialog");
@@ -35,6 +35,8 @@ const {
   attachCrsTransformMetadata,
   confirmRasterCrsBeforePlace,
   consumePendingRasterCrsTransform,
+  extractEvaluableRasterCrs,
+  peekPendingRasterCrsTransform,
   rememberPendingRasterCrsTransform,
 } = await import("../apps/geolibre-desktop/src/lib/raster-crs-guard");
 const { default: i18n } = await import("../apps/geolibre-desktop/src/i18n");
@@ -518,14 +520,105 @@ describe("CRS transform formatting and raster guard helpers", () => {
       thresholdMeters: 1,
     });
     const record = buildCrsTransformRecord(evalOsgb, "continued-approximate");
-    // Pending raster CRS handoff preserves records across striped TIFF -> COG recovery.
+    // Pending raster CRS handoff preserves records across peek until explicitly consumed.
     rememberPendingRasterCrsTransform("raster-striped", record);
+    assert.deepEqual(peekPendingRasterCrsTransform("raster-striped"), record);
     assert.deepEqual(consumePendingRasterCrsTransform("raster-striped"), record);
+    assert.equal(peekPendingRasterCrsTransform("raster-striped"), null);
     assert.equal(consumePendingRasterCrsTransform("raster-striped"), null);
+
+    // User-defined display labels from raster-info must not be evaluated as unknown authority codes.
+    assert.equal(
+      extractEvaluableRasterCrs({ epsg: null, crs: "User-defined: World_Mollweide" }),
+      null,
+    );
+    assert.equal(extractEvaluableRasterCrs({ epsg: 27700, crs: "OSGB36" }), "EPSG:27700");
+    assert.equal(
+      extractEvaluableRasterCrs({ epsg: null, crs: "+proj=moll +lon_0=0 +datum=WGS84" }),
+      "+proj=moll +lon_0=0 +datum=WGS84",
+    );
 
     attachCrsTransformMetadata("raster-1", record);
     const updated = useAppStore.getState().layers.find((l) => l.id === "raster-1");
     assert.deepEqual(updated?.metadata.crsTransform, record);
     assert.equal(updated?.metadata.bandCount, 1);
+  });
+
+  it("aborts injected onPrompt immediately on project switch and supports GeoPackage table picker", async () => {
+    // 1. Injected onPrompt receives AbortSignal and settles immediately when projectGeneration advances.
+    let promptSignalAborted = false;
+    const pending = confirmCrsTransformPlacement("EPSG:27700", {
+      layerName: "uk.shp",
+      thresholdMeters: 1,
+      onPrompt: (_request, signal) =>
+        new Promise<boolean>(() => {
+          signal.addEventListener("abort", () => {
+            promptSignalAborted = true;
+          });
+        }),
+    });
+    await waitFor(() => {
+      // Wait for async evaluation to invoke onPrompt before advancing generation.
+      assert.ok(true);
+    });
+    // Yield a couple macrotasks so evaluateCrsTransform enters onPrompt.
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    useAppStore.setState((state) => ({ projectGeneration: state.projectGeneration + 1 }));
+    const outcome = await pending;
+    assert.equal(outcome.proceed, false);
+    assert.equal(outcome.record, null);
+    assert.equal(promptSignalAborted, true);
+
+    // 2. GeoPackage table selection dialog allows picking only a WGS84 table before CRS confirmation.
+    render(createElement(CrsTransformWarningDialog));
+    const pickPromise = promptGeoPackageTableSelection("mixed.gpkg", [
+      { tableName: "wgs84_points", crsLabel: "EPSG:4326" },
+      { tableName: "broken_layer", crsLabel: "EPSG:999999" },
+    ]);
+    await waitFor(() => {
+      assert.ok(screen.getByText("Select GeoPackage layers"));
+    });
+    const checkboxes = screen.getAllByRole("checkbox") as HTMLInputElement[];
+    assert.equal(checkboxes.length, 2);
+    // Uncheck the second (broken) table and confirm.
+    fireEvent.click(checkboxes[1]);
+    fireEvent.click(screen.getByRole("button", { name: "Continue (1)" }));
+    const chosen = await pickPromise;
+    assert.deepEqual(chosen, ["wgs84_points"]);
+  });
+
+  it("localizes both legs of multi-leg legLimitations through t()", () => {
+    const t = i18n.t.bind(i18n);
+    const localized = formatCrsTransformLimitation(
+      {
+        reasonCode: "grid-unavailable-helmert-fallback",
+        accuracyMeters: 5,
+        missingGrid: "OSTN15, BETA2007",
+        operationName: "OSGB36 -> Inverse DHDN",
+        limitation: "Raw English fallback",
+        legLimitations: [
+          {
+            reasonCode: "grid-unavailable-helmert-fallback",
+            operationName: "OSGB36 to WGS 84 (6) (7-parameter Helmert)",
+            accuracyMeters: 2,
+            missingGrid: "OSTN15",
+            limitation: "Raw leg 1",
+          },
+          {
+            reasonCode: "grid-unavailable-helmert-fallback",
+            operationName: "Inverse DHDN to WGS 84 (2) (7-parameter Helmert)",
+            accuracyMeters: 3,
+            missingGrid: "BETA2007",
+            limitation: "Raw leg 2",
+          },
+        ],
+      },
+      t,
+      "en",
+    );
+    assert.ok(localized?.includes("OSTN15"));
+    assert.ok(localized?.includes("BETA2007"));
+    assert.ok(!localized?.includes("Raw leg 1"));
+    assert.ok(!localized?.includes("Raw English fallback"));
   });
 });

@@ -25,8 +25,12 @@ import { startProjectImportSession } from "../../lib/project-import-session";
 import {
   attachCrsTransformMetadata,
   consumePendingRasterCrsTransform,
+  extractEvaluableRasterCrs,
+  peekPendingRasterCrsTransform,
 } from "../../lib/raster-crs-guard";
+import { readRasterInfo } from "../../lib/raster-info";
 import { isTauri, pickLocalRasterFiles, readRasterFileAtPath } from "../../lib/tauri-io";
+import { confirmCrsTransformPlacement } from "../useCrsTransformWarning";
 import { createAppAPI } from "../usePlugins";
 
 /**
@@ -106,6 +110,7 @@ export function useRasterFileHandlers(
         ) {
           // Declined: the striped layer can never draw, so do not leave it
           // behind as an empty row in the Layers panel.
+          consumePendingRasterCrsTransform(layerId);
           dismiss();
           return;
         }
@@ -178,6 +183,46 @@ export function useRasterFileHandlers(
           }
         }
         controller.signal.throwIfAborted();
+        const preConvertLayer = useAppStore.getState().layers.find((layer) => layer.id === layerId);
+        let verifiedCrsRecord =
+          (preConvertLayer ? parseCrsTransformMetadata(preConvertLayer.metadata) : null) ??
+          peekPendingRasterCrsTransform(layerId);
+        // For remote sources, verify the downloaded bytes still match the CRS
+        // approved during pre-placement header inspection before transferring them.
+        if (bytesAreRemote) {
+          let bytesUrl: string | null = null;
+          try {
+            bytesUrl = URL.createObjectURL(new Blob([bytes as BlobPart], { type: "image/tiff" }));
+            const downloadedInfo = await readRasterInfo(bytesUrl);
+            controller.signal.throwIfAborted();
+            const downloadedCrs = extractEvaluableRasterCrs(downloadedInfo);
+            if (
+              downloadedCrs &&
+              (!verifiedCrsRecord ||
+                downloadedCrs.trim().toUpperCase() !==
+                  verifiedCrsRecord.sourceCrs.trim().toUpperCase())
+            ) {
+              const recheck = await confirmCrsTransformPlacement(downloadedCrs, {
+                layerName: name,
+                signal: controller.signal,
+              });
+              controller.signal.throwIfAborted();
+              if (!recheck.proceed) {
+                if (!confirmed) {
+                  consumePendingRasterCrsTransform(layerId);
+                  dismiss();
+                }
+                return;
+              }
+              verifiedCrsRecord = recheck.record;
+            }
+          } catch (inspectError) {
+            if (controller.signal.aborted) throw inspectError;
+            // Best-effort re-inspection: keep the previously approved record.
+          } finally {
+            if (bytesUrl) URL.revokeObjectURL(bytesUrl);
+          }
+        }
         notice = notify.info(translateRef.current("raster.cogConverting", { name }), {
           durationMs: null,
           pinned: true,
@@ -204,8 +249,9 @@ export function useRasterFileHandlers(
           return;
         }
         const inheritedCrsRecord =
+          verifiedCrsRecord ??
           parseCrsTransformMetadata(sourceLayer.metadata) ??
-          consumePendingRasterCrsTransform(layerId);
+          peekPendingRasterCrsTransform(layerId);
         // The cast is required: TS types Uint8Array as Uint8Array<ArrayBufferLike>,
         // which is not directly assignable to BlobPart's ArrayBufferView.
         const file = new File([cog as BlobPart], name, {
@@ -218,6 +264,7 @@ export function useRasterFileHandlers(
         // A replaced project may reuse the original raster's id, so the
         // dismissal below must not run against it.
         controller.signal.throwIfAborted();
+        consumePendingRasterCrsTransform(layerId);
         attachCrsTransformMetadata(replacementId, inheritedCrsRecord);
         // Drop the failed layer only after the replacement is fully loaded, so
         // any failure above (conversion or re-add) leaves the original errored
@@ -283,7 +330,19 @@ export function useRasterFileHandlers(
       noticeCleanups.add(cleanup);
       check();
     });
+    // Drop pending CRS records if an errored raster layer is deleted by the user.
+    let prevLayerIds = new Set(useAppStore.getState().layers.map((layer) => layer.id));
+    const unsubscribePendingCrs = useAppStore.subscribe((state) => {
+      const nextLayerIds = new Set(state.layers.map((layer) => layer.id));
+      for (const prevId of prevLayerIds) {
+        if (!nextLayerIds.has(prevId)) {
+          consumePendingRasterCrsTransform(prevId);
+        }
+      }
+      prevLayerIds = nextLayerIds;
+    });
     return () => {
+      unsubscribePendingCrs();
       setNonTiledRasterHandler(null);
       setOverviewlessRasterHandler(null);
       for (const cleanup of noticeCleanups) cleanup();
