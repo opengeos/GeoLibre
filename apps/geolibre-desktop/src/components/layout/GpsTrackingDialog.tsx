@@ -63,6 +63,7 @@ import {
   type GpsTrackCheckpoint,
   type GpsTrackCheckpointMeta,
 } from "../../lib/gps-wake-lock";
+import { logGpsFailure } from "../../lib/gps-diagnostics";
 import {
   claimGpsRecordingOwnership,
   exportGpsTrackFile,
@@ -561,6 +562,8 @@ export function GpsTrackingDialog({
       otherTabRecordingRef.current = active;
       if (active && recordingRef.current === "off") {
         setNotice(t("gps.otherTabRecording"));
+      } else if (!active) {
+        setNotice((prev) => (prev === t("gps.otherTabRecording") ? null : prev));
       }
     });
   }, [t]);
@@ -859,12 +862,13 @@ export function GpsTrackingDialog({
             const latest = loadGpsTrackCheckpointRecord();
             if (latest) applyRecoveryRef.current(latest, "review");
           })
-          .catch(() => {
+          .catch((error) => {
+            logGpsFailure("GPS: checking live-tab checkpoint ownership failed", error, "warning");
             if (cancelled || recordingRef.current !== "off" || trackRevisionRef.current !== 0) {
               return;
             }
-            const latest = loadGpsTrackCheckpointRecord();
-            if (latest) applyRecoveryRef.current(latest, "review");
+            otherTabRecordingRef.current = true;
+            setNotice(t("gps.otherTabRecording"));
           });
       }
     }
@@ -960,14 +964,11 @@ export function GpsTrackingDialog({
           }
           beginRecording();
         })
-        .catch(() => {
+        .catch((error) => {
+          logGpsFailure("GPS: checking live-tab recording ownership failed", error, "warning");
           if (isStale()) return;
-          const unowned = !ownsCheckpointRef.current ? loadGpsTrackCheckpointRecord() : null;
-          if (unowned) {
-            applyRecoveryRef.current(unowned, "review");
-            return;
-          }
-          beginRecording();
+          otherTabRecordingRef.current = true;
+          setNotice(t("gps.otherTabRecording"));
         });
       return;
     }

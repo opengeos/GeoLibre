@@ -250,7 +250,7 @@ export function onGpsTrackRecoveryRequest(listener: () => void): () => void {
   };
 }
 
-const GPS_LIVE_RECORDING_CHANNEL = "geolibre-gps-recording-live";
+export const GPS_LIVE_RECORDING_CHANNEL = "geolibre-gps-recording-live";
 /** Storage key holding the current tab's short-lived recording ownership claim. */
 export const GPS_TRACK_OWNER_KEY = "geolibre.gpsTracking.activeOwner";
 /** Lease duration for a tab's ownership claim when no BroadcastChannel reply arrives. */
@@ -389,6 +389,7 @@ export function announceLiveGpsRecording(tabId: string = DOCUMENT_GPS_TAB_ID): (
   }
   const refreshTimer = setInterval(() => {
     claimGpsRecordingOwnership(defaultOwnerStorage(), tabId);
+    post("active");
   }, GPS_OWNER_REFRESH_MS);
   const onPageHide = () => {
     releaseGpsRecordingOwnership(defaultOwnerStorage(), tabId);
@@ -413,14 +414,25 @@ export function announceLiveGpsRecording(tabId: string = DOCUMENT_GPS_TAB_ID): (
   };
 }
 
+export interface SubscribeLiveGpsRecordingOptions {
+  /** Expire silent peers after this duration without a heartbeat (defaults to GPS_OWNER_LEASE_TTL_MS). */
+  peerTtlMs?: number;
+  /** Interval for pruning stale peers and pinging active peers (defaults to GPS_OWNER_REFRESH_MS). */
+  pruneIntervalMs?: number;
+  /** Injectable clock for deterministic tests. */
+  now?: () => number;
+}
+
 /**
  * Subscribe to live GPS recording activity in sibling tabs. Sends an immediate
- * ping so any tab already recording replies right away, and tracks active
- * sibling tab IDs across active/inactive broadcasts.
+ * ping so any tab already recording replies right away, tracks active sibling
+ * tab IDs with last-seen timestamps, and expires stale peers whose tab crashed
+ * without sending `inactive`.
  */
 export function subscribeLiveGpsRecording(
   onChange: (otherTabRecording: boolean) => void,
   tabId: string = DOCUMENT_GPS_TAB_ID,
+  options?: SubscribeLiveGpsRecordingOptions,
 ): () => void {
   if (typeof BroadcastChannel === "undefined") return () => {};
   let channel: BroadcastChannel;
@@ -429,9 +441,21 @@ export function subscribeLiveGpsRecording(
   } catch {
     return () => {};
   }
-  const activePeers = new Set<string>();
+  const peerTtlMs = options?.peerTtlMs ?? GPS_OWNER_LEASE_TTL_MS;
+  const pruneIntervalMs = options?.pruneIntervalMs ?? GPS_OWNER_REFRESH_MS;
+  const now = options?.now ?? (() => Date.now());
+  const activePeers = new Map<string, number>();
   let lastReported = false;
+  const pruneStalePeers = () => {
+    const cutoff = now() - peerTtlMs;
+    for (const [peerId, lastSeenAt] of activePeers) {
+      if (lastSeenAt < cutoff) {
+        activePeers.delete(peerId);
+      }
+    }
+  };
   const emit = () => {
+    pruneStalePeers();
     const next = activePeers.size > 0;
     if (next !== lastReported) {
       lastReported = next;
@@ -442,19 +466,31 @@ export function subscribeLiveGpsRecording(
     const peerId = event.data?.tabId;
     if (typeof peerId !== "string" || peerId === tabId) return;
     if (event.data?.type === "active") {
-      activePeers.add(peerId);
+      activePeers.set(peerId, now());
       emit();
     } else if (event.data?.type === "inactive") {
       activePeers.delete(peerId);
       emit();
     }
   };
+  const pruneTimer = setInterval(() => {
+    if (activePeers.size === 0) return;
+    emit();
+    if (activePeers.size > 0) {
+      try {
+        channel.postMessage({ type: "ping" });
+      } catch {
+        // Ignore post errors.
+      }
+    }
+  }, pruneIntervalMs);
   try {
     channel.postMessage({ type: "ping" });
   } catch {
     // Ignore post errors.
   }
   return () => {
+    clearInterval(pruneTimer);
     try {
       channel.close();
     } catch {

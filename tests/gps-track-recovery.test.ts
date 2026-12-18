@@ -24,6 +24,7 @@ import {
   claimGpsRecordingOwnership,
   clearPendingGpsTrackRecovery,
   exportGpsTrackFile,
+  GPS_LIVE_RECORDING_CHANNEL,
   GPS_OWNER_LEASE_TTL_MS,
   GPS_TRACK_OWNER_KEY,
   hasOtherLiveGpsRecordingTab,
@@ -539,6 +540,35 @@ describe("gps-track-recovery utilities", () => {
       unsubscribe();
     }
     assert.deepEqual(states, [true, false]);
+  });
+
+  it("expires silent peers in subscribeLiveGpsRecording after peerTtlMs when a tab crashes", async () => {
+    const states: boolean[] = [];
+    let clock = 1_000_000;
+    const unsubscribe = subscribeLiveGpsRecording((active) => states.push(active), "tab-observer", {
+      peerTtlMs: 50,
+      pruneIntervalMs: 15,
+      now: () => clock,
+    });
+    const crashedTab = new BroadcastChannel(GPS_LIVE_RECORDING_CHANNEL);
+    try {
+      crashedTab.postMessage({ type: "active", tabId: "tab-crashed" });
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      assert.deepEqual(states, [true]);
+
+      // Simulate the peer tab dying silently (no `inactive` message and no ping reply).
+      crashedTab.close();
+      clock += 100;
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      assert.deepEqual(states, [true, false]);
+    } finally {
+      try {
+        crashedTab.close();
+      } catch {
+        // Already closed above.
+      }
+      unsubscribe();
+    }
   });
 
   it("checks whether a checkpoint still matches the stored record", () => {

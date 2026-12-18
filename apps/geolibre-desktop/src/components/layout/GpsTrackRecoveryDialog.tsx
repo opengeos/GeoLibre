@@ -178,6 +178,7 @@ export function GpsTrackRecoveryDialog({
                     <Button
                       size="sm"
                       variant="destructive"
+                      disabled={exporting}
                       onClick={() => {
                         setConfirmingDiscard(false);
                         onDiscard();
@@ -186,12 +187,22 @@ export function GpsTrackRecoveryDialog({
                       <Trash2 className="me-1.5 h-3.5 w-3.5" aria-hidden="true" />
                       {t("gps.confirmDiscard")}
                     </Button>
-                    <Button size="sm" variant="outline" onClick={() => setConfirmingDiscard(false)}>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={exporting}
+                      onClick={() => setConfirmingDiscard(false)}
+                    >
                       {t("common.cancel")}
                     </Button>
                   </div>
                 ) : (
-                  <Button size="sm" variant="ghost" onClick={() => setConfirmingDiscard(true)}>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={exporting}
+                    onClick={() => setConfirmingDiscard(true)}
+                  >
                     <Trash2 className="me-1.5 h-3.5 w-3.5" aria-hidden="true" />
                     {t("gps.discard")}
                   </Button>

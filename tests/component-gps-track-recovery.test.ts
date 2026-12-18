@@ -231,6 +231,49 @@ describe("GpsTrackRecoveryDialog component", () => {
       false,
     );
   });
+
+  it("disables discard alongside resume, save, and export while an export is in progress", () => {
+    const view = render(
+      createElement(GpsTrackRecoveryDialog, {
+        checkpoint: makeCheckpoint(),
+        notice: null,
+        exporting: false,
+        exported: false,
+        onResume: () => {},
+        onSaveAsLayer: () => {},
+        onExport: () => {},
+        onDiscard: () => {},
+        onDismiss: () => {},
+      }),
+    );
+
+    // First verify idle Discard becomes disabled when exporting starts.
+    view.rerender(
+      createElement(GpsTrackRecoveryDialog, {
+        checkpoint: makeCheckpoint(),
+        notice: null,
+        exporting: true,
+        exported: false,
+        onResume: () => {},
+        onSaveAsLayer: () => {},
+        onExport: () => {},
+        onDiscard: () => {},
+        onDismiss: () => {},
+      }),
+    );
+    assert.equal(
+      (screen.getByRole("button", { name: i18n.t("gps.discard") }) as HTMLButtonElement).disabled,
+      true,
+    );
+    assert.equal(
+      (screen.getByRole("button", { name: i18n.t("gps.resume") }) as HTMLButtonElement).disabled,
+      true,
+    );
+    assert.equal(
+      (screen.getByRole("button", { name: i18n.t("gps.saveTrack") }) as HTMLButtonElement).disabled,
+      true,
+    );
+  });
 });
 
 describe("useGpsTrackRecovery startup lifecycle", () => {
