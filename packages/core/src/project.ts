@@ -87,6 +87,7 @@ import { normalizeSavedViewMetadata, supportsServerSavedViews } from "./saved-vi
 import { withRasterSourceDefaults } from "./raster-source-defaults";
 import { validateMapExpression } from "./expressions";
 import { normalizeLayerDescriptiveMetadata } from "./layer-descriptive-metadata";
+import { normalizeLayerConnection } from "./layer-connection";
 import {
   layerPersistedInProjectSave,
   PROCESSING_OUTPUT_METADATA_KEY,
@@ -3072,6 +3073,7 @@ function normalizeLayer(layer: GeoLibreLayer): GeoLibreLayer {
   // back out on the next save.
   const {
     capabilities: rawCapabilities,
+    connection: rawConnection,
     savedView: rawSavedView,
     filterExpression: rawFilterExpression,
     descriptiveMetadata: rawDescriptiveMetadata,
@@ -3081,6 +3083,7 @@ function normalizeLayer(layer: GeoLibreLayer): GeoLibreLayer {
     ...rest
   } = layer;
   const capabilities = normalizeLayerCapabilities(rawCapabilities);
+  const connection = normalizeLayerConnection(rawConnection, layer.id);
   const savedView = supportsServerSavedViews(layer)
     ? normalizeSavedViewMetadata(rawSavedView)
     : undefined;
@@ -3118,6 +3121,7 @@ function normalizeLayer(layer: GeoLibreLayer): GeoLibreLayer {
     metadata: layer.metadata ?? {},
     source: layer.source ?? {},
     ...(capabilities ? { capabilities } : {}),
+    ...(connection ? { connection } : {}),
     ...(savedView ? { savedView } : {}),
     ...(filterExpression ? { filterExpression } : {}),
     ...(descriptiveMetadata ? { descriptiveMetadata } : {}),

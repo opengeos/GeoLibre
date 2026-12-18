@@ -136,4 +136,55 @@ describe("ManagePluginsDialog", () => {
     assert.deepEqual(manifestUrls(), ["https://plugins.example.com/x/plugin.json"]);
     assert.ok(!text().includes("Manifest URLs must use HTTPS"));
   });
+
+  it("flags incompatible pluginApiVersion separately from minGeoLibreVersion and disables install", async () => {
+    registry({
+      status: 200,
+      body: {
+        plugins: [
+          {
+            id: "future-api",
+            name: "Future API Plugin",
+            version: "2.0.0",
+            manifestUrl: "https://plugins.example.com/future-api/plugin.json",
+            minGeoLibreVersion: "0.0.0",
+            pluginApiVersion: "^2.0.0",
+          },
+          {
+            id: "future-app",
+            name: "Future App Plugin",
+            version: "1.0.0",
+            manifestUrl: "https://plugins.example.com/future-app/plugin.json",
+            minGeoLibreVersion: "99.0.0",
+            pluginApiVersion: "^1.0.0",
+          },
+          {
+            id: "compat-both",
+            name: "Compatible Plugin",
+            version: "1.0.0",
+            manifestUrl: "https://plugins.example.com/compat/plugin.json",
+            minGeoLibreVersion: "0.0.0",
+            pluginApiVersion: "^1.0.0",
+          },
+        ],
+      },
+    });
+    renderDialog();
+    await waitFor(() => assert.ok(text().includes("Future API Plugin")));
+
+    const futureApiInstall = screen.getByRole("button", { name: "Install Future API Plugin" });
+    assert.equal(futureApiInstall.hasAttribute("disabled"), true);
+    assert.ok(
+      text().includes(
+        'Plugin "Future API Plugin" requires plugin API ^2.0.0, but this GeoLibre host provides plugin API 1.0.0.',
+      ),
+    );
+
+    const futureAppInstall = screen.getByRole("button", { name: "Install Future App Plugin" });
+    assert.equal(futureAppInstall.hasAttribute("disabled"), true);
+    assert.ok(text().includes("requires GeoLibre 99.0.0+"));
+
+    const compatInstall = screen.getByRole("button", { name: "Install Compatible Plugin" });
+    assert.equal(compatInstall.hasAttribute("disabled"), false);
+  });
 });

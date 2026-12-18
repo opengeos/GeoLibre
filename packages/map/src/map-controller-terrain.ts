@@ -5,6 +5,7 @@ import * as maplibregl from "maplibre-gl";
 import { TerrainControl, DEFAULT_TERRAIN_EXAGGERATION } from "./terrain-control";
 import {
   registerCogDemSource,
+  terrainSourceDisplayName,
   type CogDemFallback,
   type CogDemSourceRegistration,
 } from "./cog-dem-source";
@@ -49,6 +50,8 @@ export class MapControllerTerrain extends MapControllerBase {
   protected cogDemRegistration: CogDemSourceRegistration | null = null;
 
   private cogDemUrl: string | null = null;
+
+  private cogDemSourceName: string | null = null;
 
   protected cogDemGeneration = 0;
 
@@ -132,9 +135,20 @@ export class MapControllerTerrain extends MapControllerBase {
     return this.cogDemUrl;
   }
 
+  /** Human-readable name for the active custom 3D terrain COG (URL or local filename). */
+  getTerrainCogSourceName(): string | null {
+    return this.cogDemSourceName;
+  }
+
   /** Whether terrain is backed by either a local or HTTP COG DEM. */
   hasCustomTerrainSource(): boolean {
     return this.cogDemRegistration !== null;
+  }
+
+  /** Read raw Float32 elevations for one 256 x 256 tile from the active custom 3D terrain COG. */
+  async readTerrainDemTile(z: number, x: number, y: number): Promise<Float32Array | null> {
+    if (!this.cogDemRegistration?.readElevationTile) return null;
+    return this.cogDemRegistration.readElevationTile(z, x, y);
   }
 
   /**
@@ -189,6 +203,7 @@ export class MapControllerTerrain extends MapControllerBase {
     const previous = this.cogDemRegistration;
     this.cogDemRegistration = registration;
     this.cogDemUrl = typeof normalizedSource === "string" ? normalizedSource : null;
+    this.cogDemSourceName = terrainSourceDisplayName(normalizedSource);
     registration?.setFallback?.(this.terrainFillOutside ? this.globalTerrainFallback() : null);
     this.terrainSource = this.cogTerrainSourceSpec(registration);
     previous?.dispose();

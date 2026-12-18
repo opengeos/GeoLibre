@@ -1,7 +1,11 @@
 // ArcgisEngine layer: terrain, elevation and COG DEM terrain.
 // The ArcgisEngine layer chain is documented in arcgis-engine.ts.
 
-import { registerCogDemSource, type CogDemSourceRegistration } from "./cog-dem-source";
+import {
+  registerCogDemSource,
+  terrainSourceDisplayName,
+  type CogDemSourceRegistration,
+} from "./cog-dem-source";
 import { createCogElevationLayer } from "./arcgis-cog-terrain";
 import type { ArcgisElevationLayer, ArcgisSceneSdk } from "./arcgis-sdk";
 import { ArcgisEngineBase } from "./arcgis-engine-base";
@@ -71,6 +75,7 @@ export abstract class ArcgisEngineTerrain extends ArcgisEngineBase {
   protected cogTerrain: CogDemSourceRegistration | null = null;
 
   private cogTerrainUrl: string | null = null;
+  private cogTerrainSourceName: string | null = null;
 
   protected cogTerrainRequest = 0;
 
@@ -141,8 +146,17 @@ export abstract class ArcgisEngineTerrain extends ArcgisEngineBase {
     return this.cogTerrainUrl;
   }
 
+  getTerrainCogSourceName(): string | null {
+    return this.cogTerrainSourceName;
+  }
+
   hasCustomTerrainSource(): boolean {
     return this.cogTerrain !== null;
+  }
+
+  async readTerrainDemTile(z: number, x: number, y: number): Promise<Float32Array | null> {
+    if (!this.cogTerrain?.readElevationTile) return null;
+    return this.cogTerrain.readElevationTile(z, x, y);
   }
 
   private openCogDem = registerCogDemSource;
@@ -165,6 +179,7 @@ export abstract class ArcgisEngineTerrain extends ArcgisEngineBase {
     const previous = this.cogTerrain;
     this.cogTerrain = registration;
     this.cogTerrainUrl = typeof normalized === "string" ? normalized : null;
+    this.cogTerrainSourceName = terrainSourceDisplayName(normalized);
     this.applyElevation();
     previous?.dispose();
     this.options.onTerrainSourceChange?.(normalized, band);

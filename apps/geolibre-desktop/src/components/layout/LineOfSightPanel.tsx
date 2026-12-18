@@ -17,9 +17,26 @@ import {
   type LineOfSightResult,
 } from "@geolibre/processing";
 import { Button, Input, Label } from "@geolibre/ui";
-import { Eye, Layers, Loader2, RotateCcw, X } from "lucide-react";
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type RefObject } from "react";
+import { Eye, Layers, Loader2, RotateCcw, Settings2, X } from "lucide-react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type RefObject,
+} from "react";
 import { useTranslation } from "react-i18next";
+import { useDesktopSettingsStore } from "../../hooks/useDesktopSettings";
+import {
+  getTerrainSourceRevision,
+  resolveQuickAnalysisDemProvider,
+  subscribeTerrainSourceRevision,
+  translateQuickAnalysisDemError,
+} from "../../lib/quick-analysis-dem";
+import { openSettingsSection } from "./settings/settings-sections";
 import {
   createLineOfSightOverlay,
   LOS_HIDDEN_COLOR,
@@ -104,6 +121,15 @@ function LineOfSightTool({
   const [target, setTarget] = useState<LineOfSightPoint | null>(null);
   const [profile, setProfile] = useState<LineOfSightProfile | null>(null);
   const [status, setStatus] = useState<Status>("idle");
+  const [demErrorMessage, setDemErrorMessage] = useState<string | null>(null);
+  const quickAnalysisDem = useDesktopSettingsStore((s) => s.desktopSettings.quickAnalysisDem);
+  const projectTerrainSource = useAppStore((s) => s.preferences.map.terrainSource);
+  const terrainFillOutside = useAppStore((s) => s.preferences.map.terrainFillOutside);
+  const terrainRevision = useSyncExternalStore(
+    subscribeTerrainSourceRevision,
+    getTerrainSourceRevision,
+    getTerrainSourceRevision,
+  );
   const [observerHeight, setObserverHeight] = useState(String(DEFAULT_LOS_OBSERVER_HEIGHT_METERS));
   const [targetHeight, setTargetHeight] = useState(String(DEFAULT_LOS_TARGET_HEIGHT_METERS));
   // The Earth model is shared with the right-click viewshed, so the two tools
@@ -139,6 +165,7 @@ function LineOfSightTool({
     setTarget(null);
     setProfile(null);
     setStatus("idle");
+    setDemErrorMessage(null);
   }, [request, seed]);
 
   const settings = useMemo(
@@ -164,26 +191,57 @@ function LineOfSightTool({
     }
   }, [profile, settings]);
 
-  // Fetch the terrain once both points are placed.
+  // Fetch the terrain once both points are placed (or when the configured DEM
+  // source or active 3D terrain changes).
   useEffect(() => {
     if (!observer || !target) return;
     if (greatCircleDistance(observer, target) > MAX_LINE_OF_SIGHT_METERS) {
       setStatus("tooLong");
+      setDemErrorMessage(null);
       return;
     }
     const controller = new AbortController();
     setStatus("loading");
-    void fetchLineOfSightProfile({ from: observer, to: target, signal: controller.signal })
+    setDemErrorMessage(null);
+    void (async () => {
+      const terrainSource = await resolveQuickAnalysisDemProvider({
+        settings: quickAnalysisDem,
+        mapController: mapControllerRef.current,
+      });
+      try {
+        if (controller.signal.aborted) return null;
+        return await fetchLineOfSightProfile({
+          from: observer,
+          to: target,
+          signal: controller.signal,
+          terrainSource,
+        });
+      } finally {
+        terrainSource.dispose?.();
+      }
+    })()
       .then((next) => {
         if (controller.signal.aborted) return;
         setProfile(next);
         setStatus(next ? "idle" : "noTerrain");
       })
-      .catch(() => {
-        if (!controller.signal.aborted) setStatus("noTerrain");
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        setProfile(null);
+        setDemErrorMessage(translateQuickAnalysisDemError(error, t));
+        setStatus("noTerrain");
       });
     return () => controller.abort();
-  }, [observer, target]);
+  }, [
+    observer,
+    target,
+    quickAnalysisDem,
+    projectTerrainSource,
+    terrainFillOutside,
+    terrainRevision,
+    mapControllerRef,
+    t,
+  ]);
 
   // Map clicks place the observer, then the target; a third click starts a new
   // line from the clicked point.
@@ -209,6 +267,7 @@ function LineOfSightTool({
       }
       setProfile(null);
       setStatus("idle");
+      setDemErrorMessage(null);
     };
     map.on("click", onClick);
     return () => {
@@ -253,22 +312,24 @@ function LineOfSightTool({
     setTarget(null);
     setProfile(null);
     setStatus("idle");
+    setDemErrorMessage(null);
   }, []);
 
   const saveAsLayer = useCallback(() => {
     if (!result) return;
-    useAppStore
-      .getState()
-      .addGeoJsonLayer(
-        t("lineOfSight.layerName", { distance: units.distance(result.totalDistance) }),
-        lineOfSightLayerCollection(result, settings),
-      );
+    useAppStore.getState().addGeoJsonLayer(
+      t("lineOfSight.layerName", { distance: units.distance(result.totalDistance) }),
+      lineOfSightLayerCollection(result, {
+        ...settings,
+        elevationSource: profile?.elevationSource,
+      }),
+    );
     setSavedResult(result);
-  }, [result, settings, t, units]);
+  }, [result, settings, profile, t, units]);
 
   let hint: string;
   if (status === "loading") hint = t("lineOfSight.loading");
-  else if (status === "noTerrain") hint = t("lineOfSight.noTerrain");
+  else if (status === "noTerrain") hint = demErrorMessage ?? t("lineOfSight.noTerrain");
   else if (status === "tooLong")
     hint = t("lineOfSight.tooLong", { max: units.distance(MAX_LINE_OF_SIGHT_METERS) });
   else if (!observer) hint = t("lineOfSight.pickObserver");
@@ -284,6 +345,16 @@ function LineOfSightTool({
       <header className="flex items-center gap-2 border-b px-3 py-2">
         <Eye className="h-4 w-4 shrink-0 text-muted-foreground" />
         <h2 className="flex-1 text-sm font-semibold">{t("lineOfSight.title")}</h2>
+        <Button
+          size="icon"
+          variant="ghost"
+          className="h-7 w-7"
+          title={t("lineOfSight.configureDem")}
+          aria-label={t("lineOfSight.configureDem")}
+          onClick={() => openSettingsSection("terrainAnalysis")}
+        >
+          <Settings2 className="h-4 w-4" />
+        </Button>
         <Button
           size="icon"
           variant="ghost"
@@ -408,6 +479,7 @@ function LineOfSightTool({
             result={result}
             units={units}
             resolution={profile?.resolutionMeters}
+            elevationSource={profile?.elevationSource?.identifier}
           />
         )}
         <div className="flex items-center gap-2">
@@ -434,10 +506,12 @@ function LineOfSightSummary({
   result,
   units,
   resolution,
+  elevationSource,
 }: {
   result: LineOfSightResult;
   units: UnitFormatter;
   resolution: number | undefined;
+  elevationSource: string | undefined;
 }) {
   const { t, i18n } = useTranslation();
   const percent = new Intl.NumberFormat(i18n.language, { style: "percent" }).format(
@@ -467,6 +541,9 @@ function LineOfSightSummary({
   );
   if (resolution !== undefined) {
     rows.push([t("lineOfSight.resolution"), units.distance(resolution)]);
+  }
+  if (elevationSource) {
+    rows.push([t("lineOfSight.elevationSource"), elevationSource]);
   }
   return (
     <div className="flex flex-col gap-2" data-testid="line-of-sight-result">

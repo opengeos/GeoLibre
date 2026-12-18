@@ -23,7 +23,7 @@ import { isCityModelArchive, isZipName } from "../../lib/city-model-zip";
 import { CITYJSON_MAX_BYTES, isCityModelFile, isCityModelPath } from "../../lib/cityjson";
 import { localFileSizeBytes, readLocalFileRange } from "../../lib/file-io/local-fs";
 import { importGeoPackageDrops } from "../../lib/geopackage-drop";
-import { readGeoPackageTableCrsList, type GeoPackageTableCrs } from "../../lib/gpkg-reader";
+import type { GeoPackageTableCrs } from "../../lib/gpkg-reader";
 import { attachCrsTransformMetadata } from "../../lib/raster-crs-guard";
 import { readableDropPaths } from "../../lib/sandbox-drop";
 import {
@@ -86,6 +86,7 @@ async function addGeoPackageWithCrsGuard(
   // rather than silently bypassing confirmation.
   let tableEntries: GeoPackageTableCrs[] = [];
   try {
+    const { readGeoPackageTableCrsList } = await import("../../lib/gpkg-reader");
     const bytes = new Uint8Array(await file.arrayBuffer());
     tableEntries = await readGeoPackageTableCrsList(bytes);
   } catch {

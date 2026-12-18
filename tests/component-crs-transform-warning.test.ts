@@ -295,6 +295,8 @@ describe("MapSection CRS transform accuracy threshold setting", () => {
             setError: () => undefined,
             revealedValueIds: new Set<string>(),
             toggleValueVisibility: () => undefined,
+            stagedDemCogFile: undefined,
+            setStagedDemCogFile: () => undefined,
           },
         },
         createElement(MapSection, {

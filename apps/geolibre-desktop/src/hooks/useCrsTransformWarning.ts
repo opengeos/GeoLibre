@@ -5,7 +5,6 @@ import {
   type CrsTransformEvaluation,
   type CrsTransformMetadataRecord,
 } from "@geolibre/core";
-import { evaluateCrsTransform } from "@geolibre/map/epsg-proj4";
 import { create } from "zustand";
 import {
   crsRecordFor,
@@ -209,6 +208,7 @@ export async function confirmCrsTransformPlacement(
       : effectiveCrsTransformAccuracyThreshold(useAppStore.getState().preferences.map);
 
   let registry = getLoadedCrsRegistry();
+  const { evaluateCrsTransform } = await import("@geolibre/map/epsg-proj4");
   let evaluation = await evaluateCrsTransform(sourceCrs, {
     targetCrs: options.targetCrs,
     thresholdMeters,

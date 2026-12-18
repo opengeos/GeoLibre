@@ -4,6 +4,8 @@ import { updateGeoJsonSourceData } from "./geojson-source-data";
 import {
   compileLayerFilters,
   DEFAULT_LAYER_STYLE,
+  nextSourceReloadRevision,
+  normalizeSourceReloadRevision,
   ruleBasedVisibilityFilter,
   styleValue,
   useAppStore,
@@ -632,23 +634,7 @@ function getProjectReloadRevisions(map: maplibregl.Map): Map<string, number> {
   return ledger.revisions;
 }
 
-/**
- * Normalize a stored `metadata.sourceReloadRevision` value into a safe
- * non-negative integer (`0..=Number.MAX_SAFE_INTEGER`). Out-of-range or
- * non-integer values normalize to `0`.
- */
-export function normalizeSourceReloadRevision(value: unknown): number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : 0;
-}
-
-/**
- * Compute the next reload revision from a stored revision value, wrapping from
- * `Number.MAX_SAFE_INTEGER` back to `1` so increments never saturate.
- */
-export function nextSourceReloadRevision(value: unknown): number {
-  const current = normalizeSourceReloadRevision(value);
-  return current >= Number.MAX_SAFE_INTEGER ? 1 : current + 1;
-}
+export { nextSourceReloadRevision, normalizeSourceReloadRevision };
 
 /**
  * Initialize or reset the applied reload revision for a newly mounted source
