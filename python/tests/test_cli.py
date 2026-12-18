@@ -1114,6 +1114,46 @@ class TestCliConvert:
         assert kml_out.read_text(encoding="utf-8") == "previous"
         assert sorted(path.name for path in tmp_path.iterdir()) == ["point.geojson", "point.kml"]
 
+    @pytest.mark.parametrize("suffix", ["csv", "tsv"])
+    def test_convert_tabular_failed_write_keeps_existing_output(
+        self, tmp_path: Path, suffix: str
+    ) -> None:
+        """A failed tabular write leaves the previous output and no temp file behind."""
+        geojson_in = tmp_path / "features.geojson"
+        geojson_in.write_text(
+            json.dumps(
+                {
+                    "type": "FeatureCollection",
+                    "features": [
+                        {
+                            "type": "Feature",
+                            "geometry": {"type": "Point", "coordinates": [1, 2]},
+                            "properties": {"id": 1},
+                        },
+                        {
+                            "type": "Feature",
+                            "geometry": {
+                                "type": "GeometryCollection",
+                                "geometries": [],
+                            },
+                            "properties": {"id": 2},
+                        },
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        output = tmp_path / f"features.{suffix}"
+        output.write_text("previous", encoding="utf-8")
+
+        with pytest.raises(ValueError, match="Unsupported GeoJSON geometry type"):
+            convert_dataset(geojson_in, output)
+
+        assert output.read_text(encoding="utf-8") == "previous"
+        assert sorted(path.name for path in tmp_path.iterdir()) == sorted(
+            ["features.geojson", f"features.{suffix}"]
+        )
+
     def test_convert_kml_requires_layer_for_multiple_folders(self, tmp_path: Path) -> None:
         _require_kml_driver("r")
 

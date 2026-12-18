@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import io
 import json
 import math
 import re
@@ -10,6 +11,8 @@ import uuid
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
+
+from .. import authoring as _authoring
 
 _LON_CANDIDATES = ("lon", "lng", "longitude", "x")
 _LAT_CANDIDATES = ("lat", "latitude", "y")
@@ -354,8 +357,8 @@ def _write_tabular_geojson(fc: dict[str, Any], path: Path, *, delimiter: str) ->
         headers.extend(["lon", "lat"])
     headers.append("wkt")
 
-    with path.open("w", encoding="utf-8", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=headers, delimiter=delimiter)
+    with io.StringIO(newline="") as buffer:
+        writer = csv.DictWriter(buffer, fieldnames=headers, delimiter=delimiter)
         writer.writeheader()
         for feat in features:
             row = dict(feat.get("properties") or {})
@@ -367,6 +370,7 @@ def _write_tabular_geojson(fc: dict[str, Any], path: Path, *, delimiter: str) ->
                     row["lat"] = coords[1]
             row["wkt"] = _geometry_to_wkt(geom) if geom is not None else ""
             writer.writerow(row)
+        _authoring.write_bytes_atomic(path, buffer.getvalue().encode("utf-8"))
 
 
 def _read_feature_collection(
