@@ -23,6 +23,7 @@ import {
   normalizeBearing,
   canvasHeight,
   groundHeightAt,
+  isSameReadoutView,
   isSameView,
   pickGlobeHit,
   readMapViewFromCamera,
@@ -303,22 +304,6 @@ function rememberPrimaryBuiltInControl(
  */
 export function resetPrimaryCesiumBuiltInControlState(): void {
   primaryBuiltInControlState.clear();
-}
-
-/**
- * Tighter view comparison for explicit programmatic edits (such as status-bar
- * camera edits) so small adjustments that visibly change the status readout
- * (e.g. a 0.06 deg bearing edit rounding to 0.1 deg) still publish to the
- * store, while `isSameView` remains coarse for suppressing renderer echoes.
- */
-function isSameReadoutView(a: MapViewState, b: MapViewState): boolean {
-  return (
-    Math.abs(a.center[0] - b.center[0]) < 1e-6 &&
-    Math.abs(a.center[1] - b.center[1]) < 1e-6 &&
-    Math.abs(a.zoom - b.zoom) < 1e-4 &&
-    Math.abs(normalizeBearing(a.bearing - b.bearing)) < 1e-3 &&
-    Math.abs(a.pitch - b.pitch) < 1e-3
-  );
 }
 
 export class CesiumEngine implements MapEngine {

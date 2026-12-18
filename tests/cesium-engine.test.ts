@@ -14,6 +14,7 @@ import {
   type MapPreferences,
   type MapViewState,
 } from "../packages/core/src/types";
+import { isSameReadoutView } from "../packages/map/src/cesium-camera";
 import {
   CesiumEngine,
   CESIUM_CAPABILITIES,
@@ -2084,15 +2085,38 @@ it("routes flyTo orientation edits in Columbus view cleanly, clamps zoom, and pu
     assert.ok(Math.abs(f.viewer.camera.heading - C.Math.toRadians(15)) < 1e-6);
     assert.ok(Math.abs(f.viewer.camera.pitch - C.Math.toRadians(10 - 90)) < 1e-6);
 
-    // Small explicit bearing edit (0 -> 0.06 deg) that changes the status bar
-    // readout (0.0 -> 0.1) still publishes to mapView even though isSameView
-    // treats deltas under 0.1 deg as equal.
+    // Small explicit bearing edit (0 -> 0.06 deg, and 0.0499 -> 0.05 deg) that
+    // changes the status bar readout still publishes to mapView even though
+    // isSameView treats deltas under 0.1 deg as equal.
     void engine.applyView({ center: [0, 0], zoom: 4, bearing: 0, pitch: 0 });
     useAppStore.setState({ mapView: { center: [0, 0], zoom: 4, bearing: 0, pitch: 0 } });
     engine.flyTo({ bearing: 0.06 });
     assert.ok(
       Math.abs(useAppStore.getState().mapView.bearing - 0.06) < 0.01,
       String(useAppStore.getState().mapView.bearing),
+    );
+    void engine.applyView({ center: [0, 0], zoom: 4, bearing: 0.0499, pitch: 0 });
+    useAppStore.setState({ mapView: { center: [0, 0], zoom: 4, bearing: 0.0499, pitch: 0 } });
+    engine.flyTo({ bearing: 0.05 });
+    assert.ok(
+      Math.abs(useAppStore.getState().mapView.bearing - 0.05) < 1e-4,
+      String(useAppStore.getState().mapView.bearing),
+    );
+    // Synced sibling panes using isSameReadoutView adopt small bearing edits
+    // while still treating identical poses as echoes.
+    assert.equal(
+      isSameReadoutView(
+        { center: [0, 0], zoom: 4, bearing: 0.06, pitch: 0 },
+        { center: [0, 0], zoom: 4, bearing: 0, pitch: 0 },
+      ),
+      false,
+    );
+    assert.equal(
+      isSameReadoutView(
+        { center: [180, 0], zoom: 4, bearing: 0.05, pitch: 0 },
+        { center: [-180, 0], zoom: 4, bearing: 0.05, pitch: 0 },
+      ),
+      true,
     );
 
     // A pending postRender callback from a programmatic placement must NOT

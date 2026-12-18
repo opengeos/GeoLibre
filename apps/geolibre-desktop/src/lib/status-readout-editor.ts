@@ -592,6 +592,56 @@ function parseStrictLocationInput(trimmed: string): LocationInputMatch | null {
 }
 
 /**
+ * Shared EPSG coordinate parser and unprojector used by both
+ * {@link resolveCoordinateInput} (with forward round-trip verification) and
+ * {@link tryResolveCoordinateCenter} (synchronous preview).
+ */
+function invertProjectedInput(
+  input: StatusReadoutCoordinateInput,
+  readout: ProjectedReadout,
+  verifyRoundTrip: boolean,
+): { ok: true; center: [number, number] } | { ok: false; error: StatusReadoutFieldError } {
+  const crsLabel = `EPSG:${readout.code}`;
+  const x = parseStrictNumber(input.x, !readout.geographic);
+  const y = parseStrictNumber(input.y, !readout.geographic);
+  if (x === null || y === null) {
+    return { ok: false, error: { code: "invalidProjectedCoordinates", crs: crsLabel } };
+  }
+  if (readout.geographic) {
+    const xDeg = x * readout.conversionFactors.x;
+    const yDeg = y * readout.conversionFactors.y;
+    if (xDeg < -180 || xDeg > 180) return { ok: false, error: { code: "invalidLongitude" } };
+    if (yDeg < -90 || yDeg > 90) return { ok: false, error: { code: "invalidLatitude" } };
+  }
+  try {
+    const [lon, lat] = readout.inverse(x, y);
+    if (
+      !Number.isFinite(lon) ||
+      !Number.isFinite(lat) ||
+      lon < -180 ||
+      lon > 180 ||
+      lat < -90 ||
+      lat > 90
+    ) {
+      return { ok: false, error: { code: "invalidProjectedCoordinates", crs: crsLabel } };
+    }
+    if (verifyRoundTrip) {
+      const [backX, backY] = readout.forward(lon, lat);
+      if (!Number.isFinite(backX) || !Number.isFinite(backY)) {
+        return { ok: false, error: { code: "invalidProjectedCoordinates", crs: crsLabel } };
+      }
+      const tol = Math.max(1e-3, 1e-6 * Math.max(Math.abs(x), Math.abs(y)));
+      if (Math.hypot(backX - x, backY - y) > tol) {
+        return { ok: false, error: { code: "invalidProjectedCoordinates", crs: crsLabel } };
+      }
+    }
+    return { ok: true, center: [lon, lat] };
+  } catch {
+    return { ok: false, error: { code: "invalidProjectedCoordinates", crs: crsLabel } };
+  }
+}
+
+/**
  * Parse and validate the coordinate input in the active format or CRS,
  * returning WGS84 `[lon, lat]` for camera navigation.
  */
@@ -628,43 +678,7 @@ export async function resolveCoordinateInput(
     if (!readout) {
       return { ok: false, error: { code: "unknownEpsg", crs: crsLabel } };
     }
-
-    const x = parseStrictNumber(input.x, !readout.geographic);
-    const y = parseStrictNumber(input.y, !readout.geographic);
-    if (x === null || y === null) {
-      return { ok: false, error: { code: "invalidProjectedCoordinates", crs: crsLabel } };
-    }
-    if (readout.geographic) {
-      const xDeg = x * readout.conversionFactors.x;
-      const yDeg = y * readout.conversionFactors.y;
-      if (xDeg < -180 || xDeg > 180) return { ok: false, error: { code: "invalidLongitude" } };
-      if (yDeg < -90 || yDeg > 90) return { ok: false, error: { code: "invalidLatitude" } };
-    }
-
-    try {
-      const [lon, lat] = readout.inverse(x, y);
-      if (
-        !Number.isFinite(lon) ||
-        !Number.isFinite(lat) ||
-        lon < -180 ||
-        lon > 180 ||
-        lat < -90 ||
-        lat > 90
-      ) {
-        return { ok: false, error: { code: "invalidProjectedCoordinates", crs: crsLabel } };
-      }
-      const [backX, backY] = readout.forward(lon, lat);
-      if (!Number.isFinite(backX) || !Number.isFinite(backY)) {
-        return { ok: false, error: { code: "invalidProjectedCoordinates", crs: crsLabel } };
-      }
-      const tol = Math.max(1e-3, 1e-6 * Math.max(Math.abs(x), Math.abs(y)));
-      if (Math.hypot(backX - x, backY - y) > tol) {
-        return { ok: false, error: { code: "invalidProjectedCoordinates", crs: crsLabel } };
-      }
-      return { ok: true, center: [lon, lat] };
-    } catch {
-      return { ok: false, error: { code: "invalidProjectedCoordinates", crs: crsLabel } };
-    }
+    return invertProjectedInput(input, readout, true);
   }
 
   const trimmed = input.text.trim();
@@ -703,30 +717,8 @@ export function tryResolveCoordinateCenter(
     if (parsedCode === null || !projected || projected.code !== parsedCode) {
       return null;
     }
-    const x = parseStrictNumber(input.x, !projected.geographic);
-    const y = parseStrictNumber(input.y, !projected.geographic);
-    if (x === null || y === null) return null;
-    if (projected.geographic) {
-      const xDeg = x * projected.conversionFactors.x;
-      const yDeg = y * projected.conversionFactors.y;
-      if (xDeg < -180 || xDeg > 180 || yDeg < -90 || yDeg > 90) return null;
-    }
-    try {
-      const [lon, lat] = projected.inverse(x, y);
-      if (
-        !Number.isFinite(lon) ||
-        !Number.isFinite(lat) ||
-        lon < -180 ||
-        lon > 180 ||
-        lat < -90 ||
-        lat > 90
-      ) {
-        return null;
-      }
-      return [lon, lat];
-    } catch {
-      return null;
-    }
+    const result = invertProjectedInput(input, projected, false);
+    return result.ok ? result.center : null;
   }
 
   const trimmed = input.text.trim();
@@ -833,8 +825,6 @@ export function syncLinkedZoomAltitude(
         altitudeMeters: resolvedMeters,
       };
     }
-    const nextMeters =
-      resolvedMeters !== null && resolvedMeters > targetElevationMeters ? resolvedMeters : null;
     if (
       resolvedMeters !== null &&
       resolvedMeters > targetElevationMeters &&
@@ -855,14 +845,14 @@ export function syncLinkedZoomAltitude(
         return {
           zoom: roundDisplayNumber(estZoom, 2),
           altitude: draft.altitude,
-          altitudeMeters: nextMeters,
+          altitudeMeters: resolvedMeters,
         };
       }
     }
     return {
       zoom: draft.zoom,
       altitude: draft.altitude,
-      altitudeMeters: nextMeters,
+      altitudeMeters: resolvedMeters,
     };
   } else if (draft.zoomSource === "zoom") {
     if (targetElevationMeters === null || !Number.isFinite(targetElevationMeters)) {

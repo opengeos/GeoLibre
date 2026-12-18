@@ -12,7 +12,7 @@ import {
 import type { CesiumWidget, ImageryLayer } from "@cesium/engine";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { applyBasemapAppearance, applyBasemapImagery } from "./cesium-basemap";
-import { isSameView } from "./cesium-camera";
+import { isSameReadoutView } from "./cesium-camera";
 import { installCesiumInteractions } from "./cesium-interactions";
 import { CesiumEngine } from "./cesium-engine";
 import { notifyMapDisplayCrsChange } from "./active-map-crs";
@@ -346,7 +346,7 @@ export const CesiumCanvas = memo(function CesiumCanvas({
    */
   function isEchoOfOurOwnCamera(view: MapViewState): boolean {
     const applied = engineInstanceRef.current?.getLastAppliedView();
-    return Boolean(applied && isSameView(view, applied));
+    return Boolean(applied && isSameReadoutView(view, applied));
   }
 
   // Create the viewer exactly once. The deps are intentionally empty; everything

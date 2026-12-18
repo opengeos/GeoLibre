@@ -441,7 +441,7 @@ describe("status-readout-editor active CRS & coordinate parsing", () => {
       assert.deepEqual(zeroDot.center, [10, 0.5]);
     }
 
-    // Reject malformed bare pairs containing long whitespace runs cleanly.
+    // Reject malformed bare pairs and UTM-like strings containing long whitespace runs cleanly.
     const longSpacesMalformed = await resolveCoordinateInput({
       format: "dms",
       epsgCode: 3857,
@@ -451,6 +451,18 @@ describe("status-readout-editor active CRS & coordinate parsing", () => {
       text: `12${" ".repeat(4096)}abc`,
     });
     assert.deepEqual(longSpacesMalformed, { ok: false, error: { code: "invalidCoordinateText" } });
+    const longUtmSpacesMalformed = await resolveCoordinateInput({
+      format: "dms",
+      epsgCode: 3857,
+      epsgText: "3857",
+      x: "",
+      y: "",
+      text: `18S 323394${" ".repeat(4096)}abc`,
+    });
+    assert.deepEqual(longUtmSpacesMalformed, {
+      ok: false,
+      error: { code: "invalidCoordinateText" },
+    });
 
     // Validate 3-digit apostrophe grouping in tagged EPSG text.
     const badTaggedGrouping = await resolveCoordinateInput({
@@ -719,6 +731,33 @@ describe("validateStatusReadoutDraft", () => {
     if (validated.ok) {
       assert.ok(validated.cameraPatch.zoom! > 10);
     }
+
+    // Detour over higher terrain (2000 m) must NOT discard exact altitudeMeters (1004);
+    // restoring coordinates over 1001 m terrain keeps 1004 m valid on Apply.
+    draft.coords.x = "10";
+    draft.coords.y = "10";
+    draft.dirty.coords = true;
+    const syncedHighTerrain = syncLinkedZoomAltitude(
+      draft,
+      nearTerrainSnapshot,
+      undefined,
+      null,
+      null,
+      ([lon]) => (lon === 10 ? 2000 : 1001),
+    );
+    assert.equal(syncedHighTerrain.altitudeMeters, 1004);
+    draft.altitudeMeters = syncedHighTerrain.altitudeMeters;
+    draft.coords.x = "0";
+    draft.coords.y = "0";
+    const validatedAfterDetour = await validateStatusReadoutDraft(
+      draft,
+      nearTerrainSnapshot,
+      undefined,
+      null,
+      null,
+      ([lon]) => (lon === 10 ? 2000 : 1001),
+    );
+    assert.equal(validatedAfterDetour.ok, true);
 
     // 5432 m switched to km ("5.43") solves for 5432 m, not 5430 m.
     const flatSnapshot: StatusReadoutSnapshot = {

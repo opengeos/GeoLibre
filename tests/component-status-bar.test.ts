@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, useAppStore } from "./helpers/dom";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { createElement } from "react";
+import { MAP_DISPLAY_CRS_EVENT } from "@geolibre/core";
 import type { FlyToCamera, MapEngine } from "@geolibre/map";
 
 const { StatusBar } = await import("../apps/geolibre-desktop/src/components/layout/StatusBar");
@@ -12,6 +13,7 @@ interface FakeEngineOptions {
   bearing?: number;
   pitch?: number;
   altitude?: number | null;
+  terrainElevation?: number | null;
   mapCrs?: { id: string; code: string } | null;
   supportsOrientation?: boolean;
   isMorphing?: boolean;
@@ -25,6 +27,7 @@ function createFakeEngine(options: FakeEngineOptions = {}) {
     bearing: options.bearing ?? -15,
     pitch: options.pitch ?? 30,
     altitude: options.altitude === undefined ? 12_000 : options.altitude,
+    terrainElevation: options.terrainElevation,
     supportsOrientation: options.supportsOrientation ?? true,
     isMorphing: options.isMorphing ?? false,
   };
@@ -37,6 +40,9 @@ function createFakeEngine(options: FakeEngineOptions = {}) {
       pitch: state.pitch,
     }),
     readCameraAltitude: () => state.altitude,
+    ...(options.terrainElevation !== undefined
+      ? { readTerrainElevation: () => state.terrainElevation ?? null }
+      : {}),
     readProjection: () => "mercator",
     getMapCrs: () => options.mapCrs ?? null,
     supportsOrientation: () => state.supportsOrientation,
@@ -735,5 +741,84 @@ describe("StatusBar editable readout", () => {
     await flushAsync();
     assert.equal(applyBtn.disabled, false);
     assert.equal((screen.getByTestId("status-edit-epsg-code") as HTMLInputElement).value, "2056");
+  });
+
+  it("reveals eye altitude once initially missing terrain elevation loads without resetting edits", async () => {
+    const { engine, state } = createFakeEngine({
+      zoom: 10,
+      pitch: 0,
+      altitude: 2_500,
+      terrainElevation: null,
+    });
+    renderStatusBar(engine);
+
+    fireEvent.click(screen.getByTestId("status-bar-edit-zoom"));
+    // Initially hidden because terrain elevation is null.
+    assert.equal(screen.queryByTestId("status-edit-altitude"), null);
+
+    const zoomInput = screen.getByTestId("status-edit-zoom") as HTMLInputElement;
+    fireEvent.change(zoomInput, { target: { value: "11.5" } });
+
+    // Terrain tile finishes loading and reports 500 m elevation.
+    state.terrainElevation = 500;
+    act(() => {
+      window.dispatchEvent(new Event(MAP_DISPLAY_CRS_EVENT));
+    });
+
+    const altInput = screen.getByTestId("status-edit-altitude") as HTMLInputElement;
+    assert.equal(altInput.value, "2.5");
+    // User's typed zoom must remain untouched.
+    assert.equal(zoomInput.value, "11.5");
+  });
+
+  it("refreshes orientation support after morph finishes and reports error for dirty orientation edits", async () => {
+    const { engine, flights, state } = createFakeEngine({
+      zoom: 10,
+      bearing: 0,
+      pitch: 0,
+      supportsOrientation: true,
+      isMorphing: true,
+    });
+    renderStatusBar(engine);
+
+    fireEvent.click(screen.getByTestId("status-bar-edit-bearing"));
+    const bearingInput = screen.getByTestId("status-edit-bearing") as HTMLInputElement;
+    assert.equal(bearingInput.disabled, false);
+    fireEvent.change(bearingInput, { target: { value: "45" } });
+
+    // Morph to 2D finishes while the editor is open.
+    state.isMorphing = false;
+    state.supportsOrientation = false;
+    act(() => {
+      window.dispatchEvent(new Event(MAP_DISPLAY_CRS_EVENT));
+    });
+
+    // Inputs disable without resetting the typed value, and Apply reports an error instead of closing.
+    assert.equal(bearingInput.disabled, true);
+    assert.equal(bearingInput.value, "45");
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await flushAsync();
+
+    assert.equal(flights.length, 0);
+    assert.ok(screen.getByTestId("status-readout-editor"));
+    assert.ok(screen.getByTestId("status-edit-submit-error"));
+  });
+
+  it("does not swallow Escape when focus is in an external element outside the popover", () => {
+    const { engine } = createFakeEngine();
+    renderStatusBar(engine);
+
+    fireEvent.click(screen.getByTestId("status-bar-edit-zoom"));
+    assert.ok(screen.getByTestId("status-readout-editor"));
+
+    const externalInput = document.createElement("input");
+    document.body.appendChild(externalInput);
+    try {
+      externalInput.focus();
+      fireEvent.keyDown(externalInput, { key: "Escape" });
+      assert.ok(screen.getByTestId("status-readout-editor"));
+    } finally {
+      externalInput.remove();
+    }
   });
 });

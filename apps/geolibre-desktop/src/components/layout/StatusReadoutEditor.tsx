@@ -1,4 +1,4 @@
-import { useAppStore, type MapScaleUnit } from "@geolibre/core";
+import { MAP_DISPLAY_CRS_EVENT, useAppStore, type MapScaleUnit } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
 import { Button, cn, Input, Label, Select } from "@geolibre/ui";
 import { X } from "lucide-react";
@@ -23,6 +23,7 @@ import {
 import {
   ALTITUDE_UNITS,
   createStatusReadoutDraft,
+  defaultAltitudeUnit,
   formatAltitudeValueForInput,
   hasEditableCameraAltitude,
   normalizeReadoutBounds,
@@ -110,6 +111,7 @@ function StatusReadoutEditorContent({
   const { t } = useTranslation();
   const mapPrefs = useAppStore((s) => s.preferences.map);
   const primaryRenderer = useAppStore((s) => s.primaryRenderer);
+  const storeCameraAltitude = useAppStore((s) => s.cameraAltitude);
 
   const bounds = useMemo(
     () =>
@@ -123,7 +125,9 @@ function StatusReadoutEditorContent({
 
   // Snapshot the live camera synchronously on mount so every open starts with
   // fresh values and pointer moves never overwrite in-progress typing.
-  const [snapshot] = useState<StatusReadoutSnapshot>(() => readLiveSnapshot(engineRef));
+  const [snapshot, setSnapshot] = useState<StatusReadoutSnapshot>(() =>
+    readLiveSnapshot(engineRef),
+  );
   const initialProjected = projected?.code === coordinateEpsgCode ? projected : null;
   const [draft, setDraft] = useState<StatusReadoutDraft>(() =>
     createStatusReadoutDraft(
@@ -281,10 +285,71 @@ function StatusReadoutEditorContent({
     };
   }, [draftCoordFormat, epsgText, projected, snapshot, bounds, readElevation]);
 
+  // Refresh live capability flags (e.g. after a 2D/3D morph finishes) and
+  // initially-unavailable terrain elevation readiness without resetting any
+  // fields the user has already edited.
+  const waitingForTerrain = snapshot.centerElevation === null;
+  useEffect(() => {
+    const syncCapabilitiesAndTerrain = () => {
+      const live = readLiveSnapshot(engineRef);
+      setSnapshot((prev) => {
+        const elevationReady = prev.centerElevation === null && live.centerElevation !== null;
+        const orientationChanged = prev.supportsOrientation !== live.supportsOrientation;
+        const scaleChanged = prev.latitudeScaledAltitude !== live.latitudeScaledAltitude;
+        if (!elevationReady && !orientationChanged && !scaleChanged) return prev;
+        return {
+          ...prev,
+          supportsOrientation: live.supportsOrientation,
+          latitudeScaledAltitude: live.latitudeScaledAltitude,
+          ...(elevationReady
+            ? {
+                centerElevation: live.centerElevation,
+                cameraAltitude: live.cameraAltitude ?? prev.cameraAltitude,
+              }
+            : {}),
+        };
+      });
+      if (
+        waitingForTerrain &&
+        live.centerElevation !== null &&
+        hasEditableCameraAltitude(live) &&
+        live.cameraAltitude !== null
+      ) {
+        const liveAlt = live.cameraAltitude;
+        setDraft((current) => {
+          if (current.dirty.altitude || current.altitude !== "") return current;
+          const unit = defaultAltitudeUnit(liveAlt, scaleUnit);
+          return {
+            ...current,
+            altitudeUnit: unit,
+            altitude: formatAltitudeValueForInput(liveAlt, unit),
+            altitudeMeters: liveAlt,
+          };
+        });
+      }
+    };
+
+    syncCapabilitiesAndTerrain();
+    window.addEventListener(MAP_DISPLAY_CRS_EVENT, syncCapabilitiesAndTerrain);
+    const shouldPoll = waitingForTerrain || Boolean(engineRef?.current?.isMorphing?.());
+    const intervalId = shouldPoll ? window.setInterval(syncCapabilitiesAndTerrain, 250) : null;
+    return () => {
+      window.removeEventListener(MAP_DISPLAY_CRS_EVENT, syncCapabilitiesAndTerrain);
+      if (intervalId !== null) window.clearInterval(intervalId);
+    };
+  }, [engineRef, scaleUnit, storeCameraAltitude, waitingForTerrain]);
+
   // Dismiss on Escape or clicking outside both the popover and trigger buttons.
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !event.defaultPrevented && !event.isComposing) {
+        const active = document.activeElement;
+        const withinEditor =
+          !active ||
+          active === document.body ||
+          popoverRef.current?.contains(active) ||
+          triggerContainerRef.current?.contains(active);
+        if (!withinEditor) return;
         event.preventDefault();
         onClose(true);
       }
@@ -361,10 +426,6 @@ function StatusReadoutEditorContent({
     draft.dirty.coords,
     draft.coords,
     draft.zoomSource,
-    draft.altitude,
-    draft.altitudeUnit,
-    draft.zoom,
-    draft.pitch,
     snapshot,
     bounds,
     activeProjected,
@@ -677,10 +738,44 @@ function StatusReadoutEditorContent({
         : activeProjected;
     if (seq !== submitSeqRef.current) return;
 
-    // Read live camera state on Apply so untouched camera fields (such as live
-    // pitch or latitude after a keyboard/programmatic camera change) stay
-    // consistent when solving eye altitude to zoom.
+    // Resolve coordinates BEFORE reading the live camera so an asynchronous
+    // projection lookup cannot let the live camera snapshot go stale before
+    // altitude-to-zoom conversion.
+    let resolvedCenter: [number, number] | null = exactEditedCenterRef.current;
+    let preResolvedCoordError: StatusReadoutFieldError | null = null;
+    if (draft.dirty.coords && !resolvedCenter) {
+      const coordResult = await resolveCoordinateInput(draft.coords, pendingEpsgReadout);
+      if (seq !== submitSeqRef.current) return;
+      if (coordResult.ok) {
+        resolvedCenter = coordResult.center;
+      } else {
+        preResolvedCoordError = coordResult.error;
+      }
+    }
+
+    // Read live camera state synchronously right before final validation and
+    // altitude-to-zoom conversion so untouched camera fields (such as live
+    // pitch or latitude) reflect the current camera.
     const liveSnapshot = readLiveSnapshot(engineRef);
+    if (
+      liveSnapshot.supportsOrientation !== snapshot.supportsOrientation ||
+      liveSnapshot.latitudeScaledAltitude !== snapshot.latitudeScaledAltitude
+    ) {
+      setSnapshot((prev) => ({
+        ...prev,
+        supportsOrientation: liveSnapshot.supportsOrientation,
+        latitudeScaledAltitude: liveSnapshot.latitudeScaledAltitude,
+      }));
+    }
+
+    // If orientation editing became unsupported (e.g. a morph to 2D finished
+    // while the editor was open) and the user edited bearing or pitch, retain
+    // the draft and report the error instead of silently skipping the edit.
+    if (liveSnapshot.supportsOrientation === false && (draft.dirty.bearing || draft.dirty.pitch)) {
+      setSubmitError(t("statusBar.editor.orientationUnavailable"));
+      return;
+    }
+
     const submitSnapshot: StatusReadoutSnapshot =
       liveSnapshot.cameraAltitude !== null
         ? liveSnapshot
@@ -689,12 +784,16 @@ function StatusReadoutEditorContent({
             supportsOrientation: liveSnapshot.supportsOrientation,
           };
 
+    const draftForValidation: StatusReadoutDraft = preResolvedCoordError
+      ? { ...draft, dirty: { ...draft.dirty, coords: false } }
+      : draft;
+
     const result = await validateStatusReadoutDraft(
-      draft,
+      draftForValidation,
       submitSnapshot,
       bounds,
       pendingEpsgReadout,
-      exactEditedCenterRef.current,
+      resolvedCenter,
       readElevation,
     );
     if (seq !== submitSeqRef.current) return;
@@ -702,6 +801,9 @@ function StatusReadoutEditorContent({
     const nextErrors: Partial<Record<StatusReadoutField, StatusReadoutFieldError>> = result.ok
       ? {}
       : { ...result.errors };
+    if (preResolvedCoordError) {
+      nextErrors.coords = preResolvedCoordError;
+    }
 
     if (
       needsEpsgValidation &&

@@ -44,8 +44,9 @@ function parseComponent(raw: string): Component | null {
   const hemi = hemiMatch ? hemiMatch[0].toUpperCase() : null;
   const negative = /^\s*-/.test(text);
   // Numbers in order are degrees, then optional minutes, then optional seconds.
-  // Recognize leading-dot decimals (e.g. ".5") so `.5, 10` parses as 0.5, not 5.
-  const numbers = text.match(/(?:\d+(?:\.\d+)?|\.\d+)/g);
+  // Recognize standalone leading-dot decimals (e.g. ".5") without splitting
+  // malformed multi-dot tokens like "51.5.30".
+  const numbers = text.match(/(?:\d+(?:\.\d+)?|(?<![\d.])\.\d+)/g);
   if (!numbers || numbers.length === 0 || numbers.length > 3) return null;
   // Real DMS/DDM always has a whole-number degrees field; only DD (a single
   // number) legitimately carries a fractional degree. Reject e.g. "51.5 30 26N".
