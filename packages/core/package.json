@@ -23,6 +23,10 @@
     "README.md"
   ],
   "type": "module",
+  "sideEffects": [
+    "./src/store.ts",
+    "./dist/index.mjs"
+  ],
   "main": "./src/index.ts",
   "types": "./src/index.ts",
   "exports": {
