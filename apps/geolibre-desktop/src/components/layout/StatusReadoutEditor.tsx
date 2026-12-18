@@ -30,6 +30,7 @@ import {
   resolveCoordinateInput,
   seedCoordinateInput,
   syncLinkedZoomAltitude,
+  tryResolveCoordinateLatitude,
   validateStatusReadoutDraft,
   type AltitudeUnit,
   type StatusReadoutDraft,
@@ -74,8 +75,12 @@ function readLiveSnapshot(engineRef?: RefObject<MapEngine | null>): StatusReadou
   };
 }
 
-export function StatusReadoutEditor({
-  open,
+export function StatusReadoutEditor(props: StatusReadoutEditorProps) {
+  if (!props.open || typeof document === "undefined") return null;
+  return <StatusReadoutEditorContent {...props} />;
+}
+
+function StatusReadoutEditorContent({
   activeField,
   focusRequestKey,
   onClose,
@@ -101,20 +106,26 @@ export function StatusReadoutEditor({
     [mapPrefs.minZoom, mapPrefs.maxZoom, mapPrefs.maxPitch],
   );
 
-  const [snapshot, setSnapshot] = useState<StatusReadoutSnapshot>(() =>
-    readLiveSnapshot(engineRef),
-  );
+  // Snapshot the live camera synchronously on mount so every open starts with
+  // fresh values and pointer moves never overwrite in-progress typing.
+  const [snapshot] = useState<StatusReadoutSnapshot>(() => readLiveSnapshot(engineRef));
+  const initialProjected = projected?.code === coordinateEpsgCode ? projected : null;
   const [draft, setDraft] = useState<StatusReadoutDraft>(() =>
-    createStatusReadoutDraft(snapshot, coordinateFormat, coordinateEpsgCode, projected, scaleUnit),
+    createStatusReadoutDraft(
+      snapshot,
+      coordinateFormat,
+      coordinateEpsgCode,
+      initialProjected,
+      scaleUnit,
+    ),
   );
   const [errors, setErrors] = useState<
     Partial<Record<StatusReadoutField, StatusReadoutFieldError>>
   >({});
-  const [resolvedProjected, setResolvedProjected] = useState<ProjectedReadout | null>(() =>
-    projected?.code === coordinateEpsgCode ? projected : null,
+  const [resolvedProjected, setResolvedProjected] = useState<ProjectedReadout | null>(
+    () => initialProjected,
   );
   const [resolvingProjection, setResolvingProjection] = useState(false);
-  const [openGeneration, setOpenGeneration] = useState(0);
 
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const coordsXRef = useRef<HTMLInputElement | null>(null);
@@ -127,14 +138,10 @@ export function StatusReadoutEditor({
   const baseCenterRef = useRef<[number, number]>(snapshot.center);
   const submitSeqRef = useRef(0);
   const formatSeqRef = useRef(0);
-  const wasOpenRef = useRef(false);
 
   const activeMapEpsg = useMemo(
-    () =>
-      open
-        ? resolveActiveMapEpsgCode(engineRef?.current, { map: mapPrefs }, primaryRenderer)
-        : null,
-    [open, engineRef, mapPrefs, primaryRenderer],
+    () => resolveActiveMapEpsgCode(engineRef?.current, { map: mapPrefs }, primaryRenderer),
+    [engineRef, mapPrefs, primaryRenderer],
   );
 
   const focusField = useCallback((field: StatusReadoutField) => {
@@ -156,49 +163,27 @@ export function StatusReadoutEditor({
     }
   }, []);
 
-  // Snapshot the live camera once on open so pointer movement or background
-  // camera updates never overwrite in-progress typing.
+  // Cancel any in-flight async validation or format conversion on unmount.
   useEffect(() => {
-    if (!open) {
-      wasOpenRef.current = false;
+    return () => {
       submitSeqRef.current += 1;
       formatSeqRef.current += 1;
-      return;
-    }
-    if (wasOpenRef.current) return;
-    wasOpenRef.current = true;
-    const nextSnapshot = readLiveSnapshot(engineRef);
-    const matchingProjected = projected?.code === coordinateEpsgCode ? projected : null;
-    baseCenterRef.current = nextSnapshot.center;
-    setSnapshot(nextSnapshot);
-    setDraft(
-      createStatusReadoutDraft(
-        nextSnapshot,
-        coordinateFormat,
-        coordinateEpsgCode,
-        matchingProjected,
-        scaleUnit,
-      ),
-    );
-    setResolvedProjected(matchingProjected);
-    setResolvingProjection(false);
-    setErrors({});
-    setOpenGeneration((n) => n + 1);
-  }, [open, engineRef, coordinateFormat, coordinateEpsgCode, projected, scaleUnit]);
+    };
+  }, []);
 
-  // Focus the field corresponding to whichever readout button the user clicked
-  // after the fresh draft values have committed to the DOM.
+  // Focus and select the clicked readout's input immediately on mount (after
+  // synchronously seeded values are in the DOM) and whenever the user clicks a
+  // different readout trigger while open.
   useEffect(() => {
-    if (!open || openGeneration === 0) return;
     focusField(activeField);
-  }, [open, openGeneration, activeField, focusRequestKey, focusField]);
+  }, [activeField, focusRequestKey, focusField]);
 
   // Resolve EPSG projection when editing in "epsg" format so X/Y values can be
   // seeded and unprojected cleanly back to WGS84.
   const draftCoordFormat = draft.coords.format;
   const epsgText = draft.coords.epsgText;
   useEffect(() => {
-    if (!open || draftCoordFormat !== "epsg") {
+    if (draftCoordFormat !== "epsg") {
       setResolvingProjection(false);
       return;
     }
@@ -261,11 +246,10 @@ export function StatusReadoutEditor({
     return () => {
       cancelled = true;
     };
-  }, [open, draftCoordFormat, epsgText, projected, snapshot, bounds]);
+  }, [draftCoordFormat, epsgText, projected, snapshot, bounds]);
 
   // Dismiss on Escape or clicking outside both the popover and trigger buttons.
   useEffect(() => {
-    if (!open) return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
@@ -285,7 +269,7 @@ export function StatusReadoutEditor({
       document.removeEventListener("keydown", handleKeyDown);
       document.removeEventListener("mousedown", handlePointerDown);
     };
-  }, [open, onClose, triggerContainerRef]);
+  }, [onClose, triggerContainerRef]);
 
   const clearError = (field: StatusReadoutField) => {
     setErrors((current) => {
@@ -302,6 +286,56 @@ export function StatusReadoutEditor({
       : projected && projected.code === draft.coords.epsgCode
         ? projected
         : null;
+
+  // When edited coordinates require async projection resolution (such as
+  // explicit-EPSG text like "2600000, 1200000 (EPSG:2056)"), resolve the target
+  // latitude asynchronously and update the linked zoom/altitude preview so it
+  // stays consistent with Apply.
+  useEffect(() => {
+    if (
+      !draft.dirty.coords ||
+      draft.zoomSource === null ||
+      snapshot.cameraAltitude === null ||
+      snapshot.cameraAltitude <= 0
+    ) {
+      return;
+    }
+    if (tryResolveCoordinateLatitude(draft.coords, activeProjected) !== null) {
+      return;
+    }
+    let cancelled = false;
+    void resolveCoordinateInput(draft.coords, activeProjected).then((resolved) => {
+      if (cancelled || !resolved.ok) return;
+      const targetLat = resolved.center[1];
+      setDraft((current) => {
+        const synced = syncLinkedZoomAltitude(
+          current,
+          snapshot,
+          bounds,
+          activeProjected,
+          targetLat,
+        );
+        if (synced.zoom === current.zoom && synced.altitude === current.altitude) {
+          return current;
+        }
+        return { ...current, ...synced };
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    draft.dirty.coords,
+    draft.coords,
+    draft.zoomSource,
+    draft.altitude,
+    draft.altitudeUnit,
+    draft.zoom,
+    draft.pitch,
+    snapshot,
+    bounds,
+    activeProjected,
+  ]);
 
   const handleCoordinateFormatChange = async (
     nextFormat: CoordinateFormat,
@@ -568,8 +602,6 @@ export function StatusReadoutEditor({
     }
     onClose(true);
   };
-
-  if (!open || typeof document === "undefined") return null;
 
   const isGeographicEpsg = draft.coords.format === "epsg" && activeProjected?.geographic === true;
   const showUseMapCrs =

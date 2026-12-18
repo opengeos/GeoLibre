@@ -385,4 +385,93 @@ describe("StatusBar editable readout", () => {
     assert.equal(lonInput.getAttribute("aria-invalid"), "true");
     assert.ok(document.body.textContent?.includes("Enter a longitude between -180 and 180."));
   });
+
+  it("labels coordinate editing explicitly as map center when pointer differs from center", () => {
+    const { engine } = createFakeEngine({ center: [-0.12775, 51.507351] });
+    useAppStore.setState({ pointerCoords: [10.5, 20.25] });
+    renderStatusBar(engine);
+
+    const coordsBtn = screen.getByTestId("status-bar-edit-coords");
+    assert.ok(coordsBtn.textContent?.includes("10.50000, 20.25000"));
+    assert.ok(coordsBtn.getAttribute("title")?.includes("map center"));
+    assert.ok(coordsBtn.getAttribute("aria-label")?.includes("map center"));
+
+    fireEvent.click(coordsBtn);
+    assert.ok(screen.getByTestId("status-readout-editor").textContent?.includes("Map center"));
+    assert.equal((screen.getByTestId("status-edit-coord-x") as HTMLInputElement).value, "-0.12775");
+    assert.equal(
+      (screen.getByTestId("status-edit-coord-y") as HTMLInputElement).value,
+      "51.507351",
+    );
+  });
+
+  it("updates linked zoom preview asynchronously for explicit-EPSG text coordinates", async () => {
+    const { engine, flights } = createFakeEngine({
+      center: [0, 0],
+      zoom: 10,
+      altitude: 10_000,
+      pitch: 0,
+    });
+    renderStatusBar(engine);
+
+    fireEvent.click(screen.getByTestId("status-bar-edit-altitude"));
+    const altInput = screen.getByTestId("status-edit-altitude") as HTMLInputElement;
+    const zoomInput = screen.getByTestId("status-edit-zoom") as HTMLInputElement;
+
+    // Halve altitude to 5 km at equator (zoom -> 11).
+    fireEvent.change(altInput, { target: { value: "5" } });
+    assert.equal(zoomInput.value, "11");
+
+    // Switch to DMS text mode and type an explicit-EPSG coordinate in Bern (~46.95 N).
+    fireEvent.change(screen.getByTestId("status-edit-coord-format"), { target: { value: "dms" } });
+    await flushAsync();
+    fireEvent.change(screen.getByTestId("status-edit-coord-text"), {
+      target: { value: "2600000, 1200000 (EPSG:2056)" },
+    });
+    await flushAsync();
+
+    // Preview zoom updates asynchronously to match Bern's latitude (~10.45), not 11.
+    const previewZoom = Number(zoomInput.value);
+    assert.ok(previewZoom < 10.6 && previewZoom > 10.3, zoomInput.value);
+
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await flushAsync();
+
+    assert.equal(flights.length, 1);
+    assert.ok(Math.abs((flights[0]?.zoom ?? 0) - previewZoom) < 0.01);
+  });
+
+  it("mounts fresh camera values synchronously when reopened after camera moves", () => {
+    let currentZoom = 10;
+    const engine = {
+      readView: () => ({
+        center: [0, 0] as [number, number],
+        zoom: currentZoom,
+        bearing: 0,
+        pitch: 0,
+      }),
+      readCameraAltitude: () => 10_000,
+      readProjection: () => "mercator",
+      getMapCrs: () => null,
+      flyTo: () => {},
+    } as unknown as MapEngine;
+    useAppStore.setState({
+      mapView: { center: [0, 0], zoom: 10, bearing: 0, pitch: 0 },
+      pointerCoords: [0, 0],
+      cameraAltitude: 10_000,
+    });
+    renderStatusBar(engine);
+
+    // First open: type a draft value and cancel.
+    fireEvent.click(screen.getByTestId("status-bar-edit-zoom"));
+    fireEvent.change(screen.getByTestId("status-edit-zoom"), { target: { value: "15" } });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    // Move live camera and reopen: input immediately reflects the new live zoom and is focused.
+    currentZoom = 7.25;
+    fireEvent.click(screen.getByTestId("status-bar-edit-zoom"));
+    const zoomInput = screen.getByTestId("status-edit-zoom") as HTMLInputElement;
+    assert.equal(zoomInput.value, "7.25");
+    assert.equal(document.activeElement?.getAttribute("data-testid"), "status-edit-zoom");
+  });
 });

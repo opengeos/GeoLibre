@@ -236,6 +236,13 @@ export function StatusBar({
       editorOpen && activeField === field && "bg-accent text-accent-foreground",
     );
 
+  const coordsHint = t("statusBar.editCoordsHint", {
+    format: t(`statusBar.coordinateFormat.${coordinateFormat}`, {
+      code: coordinateEpsgCode,
+    }),
+  });
+  const coordsReadoutLabel = `${compact ? "XY" : t("statusBar.coords")}: ${coordText}`;
+
   return (
     <footer
       className={cn(
@@ -266,15 +273,12 @@ export function StatusBar({
           data-testid="status-bar-edit-coords"
           aria-haspopup="dialog"
           aria-expanded={editorOpen && activeField === "coords"}
+          aria-label={`${coordsReadoutLabel}. ${coordsHint}`}
           className={readoutButtonClass("coords")}
           onClick={() => openEditorField("coords")}
-          title={t("statusBar.editCoordsHint", {
-            format: t(`statusBar.coordinateFormat.${coordinateFormat}`, {
-              code: coordinateEpsgCode,
-            }),
-          })}
+          title={coordsHint}
         >
-          {compact ? "XY" : t("statusBar.coords")}: {coordText}
+          {coordsReadoutLabel}
         </button>
         {elevationText && (
           <span className="shrink-0" title={t("statusBar.elevationLong")}>

@@ -583,14 +583,14 @@
       "epsg": "Projected (EPSG:{{code}})"
     },
     "coordinateFormatHint": "Coordinate format: {{format}}. Click to switch.",
-    "editCoordsHint": "Coordinate format: {{format}}. Click to edit coordinates or switch format.",
+    "editCoordsHint": "Coordinate format: {{format}}. Click to edit map center coordinates or switch format.",
     "editZoomHint": "Click to edit zoom level.",
     "editAltitudeHint": "Click to edit camera altitude.",
     "editBearingHint": "Click to edit map bearing.",
     "editPitchHint": "Click to edit map pitch.",
     "editor": {
       "title": "Edit map view",
-      "coordinates": "Center coordinates",
+      "coordinates": "Map center",
       "coordinateFormat": "Coordinate format",
       "epsgCode": "EPSG code",
       "useMapCrs": "Use {{crs}}",

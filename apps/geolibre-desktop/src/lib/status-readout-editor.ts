@@ -615,13 +615,23 @@ export function syncLinkedZoomAltitude(
   snapshot: StatusReadoutSnapshot,
   rawBounds?: Partial<StatusReadoutBounds>,
   projected?: ProjectedReadout | null,
+  overrideTargetLat?: number | null,
 ): Pick<StatusReadoutDraft, "zoom" | "altitude"> {
   if (snapshot.cameraAltitude === null || snapshot.cameraAltitude <= 0) {
     return { zoom: draft.zoom, altitude: draft.altitude };
   }
   const bounds = normalizeReadoutBounds(rawBounds);
+  const resolvedOverrideLat =
+    typeof overrideTargetLat === "number" &&
+    Number.isFinite(overrideTargetLat) &&
+    overrideTargetLat >= -90 &&
+    overrideTargetLat <= 90
+      ? overrideTargetLat
+      : null;
   const targetLat = draft.dirty.coords
-    ? (tryResolveCoordinateLatitude(draft.coords, projected) ?? snapshot.center[1])
+    ? (resolvedOverrideLat ??
+      tryResolveCoordinateLatitude(draft.coords, projected) ??
+      snapshot.center[1])
     : snapshot.center[1];
   const parsedPitch = draft.dirty.pitch ? parseStrictNumber(draft.pitch) : null;
   const targetPitch =
