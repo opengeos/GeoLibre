@@ -9,11 +9,31 @@ from geolibre.cli.diff import decode_png, encode_png
 
 
 def _chunk(kind: bytes, payload: bytes, *, crc: int | None = None) -> bytes:
+    """Build one PNG chunk.
+
+    Args:
+        kind: The four-byte chunk type.
+        payload: The chunk data.
+        crc: The CRC to store, or ``None`` to store the correct one.
+
+    Returns:
+        The serialized chunk: length, type, payload and CRC.
+    """
     checksum = zlib.crc32(kind + payload) & 0xFFFFFFFF if crc is None else crc
     return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", checksum)
 
 
 def _png_with_idat(idat: bytes, *extra_chunks: bytes, idat_crc: int | None = None) -> bytes:
+    """Build a 1x1 RGBA PNG around a given IDAT payload.
+
+    Args:
+        idat: The raw IDAT payload (normally zlib-compressed scanlines).
+        *extra_chunks: Serialized chunks to insert between IHDR and IDAT.
+        idat_crc: The CRC to store for IDAT, or ``None`` for the correct one.
+
+    Returns:
+        The PNG file bytes.
+    """
     ihdr = struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0)
     return (
         b"\x89PNG\r\n\x1a\n"
