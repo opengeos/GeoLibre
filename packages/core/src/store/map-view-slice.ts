@@ -246,7 +246,11 @@ export interface MapViewSlice {
   /** Reset all secondary panes' layer visibility and style overrides to mirror the primary map. */
   mirrorPrimaryLayersToAllPanes: () => void;
   /** Patch the on-map overview / minimap configuration. */
-  setOverviewMap: (patch: Partial<OverviewMapConfig>, markDirty?: boolean) => void;
+  setOverviewMap: (
+    patch: Partial<OverviewMapConfig>,
+    markDirty?: boolean,
+    options?: { trustedBasemapChoice?: boolean },
+  ) => void;
   /** Record a user's session consent decision for an overview regional basemap URL. */
   answerRegionalBasemapPrompt: (styleUrl: string, allow: boolean) => void;
   /** Set the primary pane's custom label. */
@@ -547,26 +551,29 @@ export const createMapViewSlice: SliceCreator<MapViewSlice> = (set, get) => ({
       if (!changed) return s;
       return { secondaryMapViews, isDirty: true };
     }),
-  setOverviewMap: (patch, markDirty = true) =>
+  setOverviewMap: (patch, markDirty = true, options) =>
     set((s) => {
       let basemapStyleUrl =
         "basemapStyleUrl" in patch ? patch.basemapStyleUrl : s.overviewMap.basemapStyleUrl;
       let regionalBasemapAnswers = s.regionalBasemapAnswers;
       if ("basemapStyleUrl" in patch && basemapStyleUrl) {
-        // Explicit user/script selection: honor block policy, and record
-        // session consent for a regional basemap (matching explicitBasemapChoice).
+        const trusted = options?.trustedBasemapChoice === true;
+        // Always enforce the block policy; only record session consent when
+        // the user explicitly picked the basemap in the UI (`trusted = true`)
+        // so project `interaction.controls.minimap` or plugins cannot bypass
+        // the `"prompt"` consent bar.
         const gated = gateRegionalBasemap(
           basemapStyleUrl,
           s.regionalBasemapPolicy,
           DEFAULT_BASEMAP,
-          true,
+          trusted,
         );
-        if (gated.held) {
+        if (gated.held === "blocked") {
           console.warn(
             `Regional basemaps are disabled by this deployment; ignoring overview basemap "${basemapStyleUrl}".`,
           );
           basemapStyleUrl = undefined;
-        } else if (getRegionalBasemapByStyleUrl(basemapStyleUrl) !== undefined) {
+        } else if (trusted && getRegionalBasemapByStyleUrl(basemapStyleUrl) !== undefined) {
           regionalBasemapAnswers = { ...s.regionalBasemapAnswers, [basemapStyleUrl]: true };
         }
       }

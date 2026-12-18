@@ -524,16 +524,19 @@ describe("data-aware overview map / minimap (#4139)", () => {
     });
     assert.equal(useAppStore.getState().overviewMap.basemapStyleUrl, undefined);
 
-    // Declining a prompted regional overview basemap clears the override and marks dirty.
+    // Programmatic/untrusted openOverviewMapPanel under prompt policy must NOT auto-grant consent.
     useAppStore.getState().setRegionalBasemapPolicy("prompt");
-    useAppStore.setState((s) => ({
-      overviewMap: {
-        ...s.overviewMap,
-        visible: true,
-        basemapStyleUrl: "geolibre://regional-basemap/amap-street",
-      },
-      isDirty: false,
-    }));
+    openOverviewMapPanel({ basemapStyleUrl: "geolibre://regional-basemap/amap-street" });
+    assert.equal(
+      Object.hasOwn(
+        useAppStore.getState().regionalBasemapAnswers,
+        "geolibre://regional-basemap/amap-street",
+      ),
+      false,
+    );
+
+    // Declining a prompted regional overview basemap clears the override and marks dirty.
+    useAppStore.setState({ isDirty: false });
     useAppStore
       .getState()
       .answerRegionalBasemapPrompt("geolibre://regional-basemap/amap-street", false);

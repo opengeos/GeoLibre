@@ -327,8 +327,8 @@ export function OverviewMapPanel({ mapControllerRef, mapReadyGeneration }: Overv
                 className="h-7 text-xs"
                 value={overviewMap.basemapStyleUrl ?? ""}
                 onChange={(event) =>
-                  setOverviewMap({
-                    basemapStyleUrl: event.target.value || undefined,
+                  setOverviewMap({ basemapStyleUrl: event.target.value || undefined }, true, {
+                    trustedBasemapChoice: true,
                   })
                 }
               >

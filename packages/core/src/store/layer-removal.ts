@@ -80,10 +80,11 @@ export function scrubSecondaryPaneLayerVisibility(
     }
     if (!changed) return pane;
     anyChanged = true;
+    const { layerStyles: _drop, ...rest } = pane;
     return {
-      ...pane,
+      ...rest,
       layerVisibility: Object.fromEntries(visEntries),
-      ...(layerStyles ? { layerStyles } : { layerStyles: undefined }),
+      ...(layerStyles ? { layerStyles } : {}),
     };
   });
   return anyChanged ? next : panes;
