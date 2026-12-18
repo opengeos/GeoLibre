@@ -145,6 +145,8 @@ interface LayerRowProps {
   cancelRename: () => void;
   /** A transient status note (refresh, export, …) for this layer, if any. */
   transientRefreshStatus: LayerRefreshStatus | undefined;
+  /** Session-local ISO timestamp of the latest tile reload request, if any. */
+  lastReloadRequestedAt?: string;
   identifyLayerId: string | null;
   geometryEditLayerId: string | null;
   onToggleGeometryEdit: (layerId: string) => void;
@@ -186,6 +188,7 @@ export function LayerRow({
   commitRename,
   cancelRename,
   transientRefreshStatus,
+  lastReloadRequestedAt,
   identifyLayerId,
   geometryEditLayerId,
   onToggleGeometryEdit,
@@ -341,7 +344,14 @@ export function LayerRow({
               time: relativeSyncTime(layer.connection.lastSyncedAt, i18n.language),
             }),
           }
-        : undefined);
+        : lastReloadRequestedAt
+          ? {
+              type: "info",
+              message: t("layers.reloadRequestedAt", {
+                time: relativeSyncTime(lastReloadRequestedAt, i18n.language),
+              }),
+            }
+          : undefined);
   const isRefreshing = refreshStatus?.type === "refreshing";
   // Compact rows keep only the header line; the selected row (and any row
   // mid-rename or mid-edit) still shows its slider and actions.
@@ -625,7 +635,12 @@ export function LayerRow({
         )}
       {refreshStatus && (
         <p
-          title={layer.connection?.lastError ?? layer.connection?.lastSyncedAt ?? ""}
+          title={
+            layer.connection?.lastError ??
+            layer.connection?.lastSyncedAt ??
+            lastReloadRequestedAt ??
+            ""
+          }
           className={`mt-1 text-[10px] ${
             refreshStatus.type === "error"
               ? "text-destructive"
@@ -639,6 +654,19 @@ export function LayerRow({
           {refreshStatus.message}
         </p>
       )}
+      {!transientRefreshStatus &&
+        lastReloadRequestedAt &&
+        Boolean(layer.connection?.lastError || layer.connection?.lastSyncedAt) && (
+          <p
+            data-testid="layer-row-reload-requested"
+            title={lastReloadRequestedAt}
+            className="mt-0.5 text-[10px] text-muted-foreground"
+          >
+            {t("layers.reloadRequestedAt", {
+              time: relativeSyncTime(lastReloadRequestedAt, i18n.language),
+            })}
+          </p>
+        )}
       {arcgisEditsUnsent && !refreshStatus && (
         <p className="mt-1 text-[10px] text-amber-600">{t("layers.arcgisEditsUnsent")}</p>
       )}

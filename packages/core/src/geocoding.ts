@@ -163,6 +163,12 @@ export interface ForwardRequestOptions {
    * published `addressFields`, they are sent instead of the single search string.
    */
   structuredFields?: Record<string, string>;
+  /**
+   * Optional `[west, south, east, north]` geographic extent in degrees to
+   * restrict forward search results when the provider supports spatial
+   * filtering.
+   */
+  bounds?: GeocodeBbox;
 }
 
 /** Per-request options passed to a provider's reverse URL builder. */
@@ -202,6 +208,152 @@ export interface GeocodeMatch {
 
 /** A `[west, south, east, north]` extent in degrees. */
 export type GeocodeBbox = [number, number, number, number];
+
+/** Result of normalizing a raw map viewport extent for spatial search filtering. */
+export type SearchBoundsStatus =
+  | { kind: "valid"; bounds: GeocodeBbox }
+  | { kind: "antimeridian"; bounds: GeocodeBbox }
+  | { kind: "invalid" };
+
+/** Round a bounding-box coordinate to 6 decimal places (~0.11 m at the equator). */
+function roundBoundsCoord(value: number): number {
+  return Number(value.toFixed(6));
+}
+
+/** Format a `[west, south, east, north]` box as `west,south,east,north`. */
+function formatBoundsCsv([west, south, east, north]: GeocodeBbox): string {
+  return [west, south, east, north].map((v) => String(roundBoundsCoord(v))).join(",");
+}
+
+/** Format a `[west, south, east, north]` box as an ArcGIS WGS 84 envelope JSON string. */
+function formatArcGisSearchExtent([west, south, east, north]: GeocodeBbox): string {
+  return JSON.stringify({
+    xmin: roundBoundsCoord(west),
+    ymin: roundBoundsCoord(south),
+    xmax: roundBoundsCoord(east),
+    ymax: roundBoundsCoord(north),
+    spatialReference: { wkid: 4326 },
+  });
+}
+
+/**
+ * Normalize a raw map viewport `[west, south, east, north]` extent for spatial
+ * search filtering.
+ *
+ * Handles unwrapped longitudes from repeated world copies (wrapping into
+ * `[-180, 180]`), wide spans covering >= 360 degrees (clamping to
+ * `[-180, 180]`), slight latitude overshoot (clamping to `[-90, 90]`), and
+ * antimeridian crossings (reported as `kind: "antimeridian"` with RFC 7946
+ * `west > east` so remote providers that reject inverted boxes do not fail or
+ * invert the search area). Degenerate or non-finite inputs return
+ * `{ kind: "invalid" }`.
+ */
+export function normalizeSearchBounds(
+  raw: readonly number[] | null | undefined,
+): SearchBoundsStatus {
+  if (!raw || raw.length !== 4) return { kind: "invalid" };
+  const [rawW, rawS, rawE, rawN] = raw;
+  if (
+    !Number.isFinite(rawW) ||
+    !Number.isFinite(rawS) ||
+    !Number.isFinite(rawE) ||
+    !Number.isFinite(rawN)
+  ) {
+    return { kind: "invalid" };
+  }
+  const south = Math.max(-90, Math.min(90, rawS));
+  const north = Math.max(-90, Math.min(90, rawN));
+  if (south >= north || rawW === rawE) return { kind: "invalid" };
+
+  if (rawW > rawE) {
+    if (rawW >= -180 && rawW <= 180 && rawE >= -180 && rawE <= 180) {
+      return { kind: "antimeridian", bounds: [rawW, south, rawE, north] };
+    }
+    return { kind: "invalid" };
+  }
+
+  const span = rawE - rawW;
+  if (span >= 360) {
+    return { kind: "valid", bounds: [-180, south, 180, north] };
+  }
+  if (rawW >= -180 && rawE <= 180) {
+    return { kind: "valid", bounds: [rawW, south, rawE, north] };
+  }
+  const west = ((((rawW + 180) % 360) + 360) % 360) - 180;
+  const unwrappedEast = west + span;
+  if (unwrappedEast <= 180) {
+    return { kind: "valid", bounds: [west, south, unwrappedEast, north] };
+  }
+  return { kind: "antimeridian", bounds: [west, south, unwrappedEast - 360, north] };
+}
+
+/** Split a longitude span (normal, unwrapped, or antimeridian-crossing) into 1 or 2 segments in `[-180, 180]`. */
+function longitudeSegments(west: number, east: number): Array<[number, number]> {
+  if (!Number.isFinite(west) || !Number.isFinite(east)) return [];
+  if (west > east) {
+    if (west >= -180 && west <= 180 && east >= -180 && east <= 180) {
+      return [
+        [west, 180],
+        [-180, east],
+      ];
+    }
+    return [];
+  }
+  const span = east - west;
+  if (span >= 360) return [[-180, 180]];
+  if (west >= -180 && east <= 180) return [[west, east]];
+  const wrappedWest = ((((west + 180) % 360) + 360) % 360) - 180;
+  const unwrappedEast = wrappedWest + span;
+  if (unwrappedEast <= 180) return [[wrappedWest, unwrappedEast]];
+  return [
+    [wrappedWest, 180],
+    [-180, unwrappedEast - 360],
+  ];
+}
+
+/**
+ * Whether two `[west, south, east, north]` geographic boxes intersect, handling
+ * both point boxes (`west === east`, `south === north`) and antimeridian
+ * crossings (RFC 7946 `west > east` or unwrapped `east > 180`).
+ */
+export function geocodeBboxesIntersect(a: readonly number[], b: readonly number[]): boolean {
+  if (a.length !== 4 || b.length !== 4) return false;
+  const [aW, aS, aE, aN] = a;
+  const [bW, bS, bE, bN] = b;
+  if (
+    !Number.isFinite(aS) ||
+    !Number.isFinite(aN) ||
+    !Number.isFinite(bS) ||
+    !Number.isFinite(bN) ||
+    aS > aN ||
+    bS > bN
+  ) {
+    return false;
+  }
+  if (aS > bN || bS > aN) return false;
+  const aSegs = longitudeSegments(aW, aE);
+  const bSegs = longitudeSegments(bW, bE);
+  for (const [aw, ae] of aSegs) {
+    for (const [bw, be] of bSegs) {
+      if (aw <= be && bw <= ae) return true;
+      // +180 and -180 represent the same meridian on Earth.
+      if ((ae === 180 && bw === -180) || (be === 180 && aw === -180)) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Whether a forward-geocode match intersects `bounds`. Uses the match's own
+ * `bbox` when reported (so an area overlapping the viewport is kept even if its
+ * centroid lies outside) and falls back to its point coordinates otherwise.
+ */
+export function isGeocodeMatchInBounds(match: GeocodeMatch, bounds: GeocodeBbox): boolean {
+  if (match.bbox) {
+    return geocodeBboxesIntersect(match.bbox, bounds);
+  }
+  return geocodeBboxesIntersect([match.lon, match.lat, match.lon, match.lat], bounds);
+}
 
 /**
  * Whether a raw coordinate is a number or a numeric-looking string
@@ -267,6 +419,13 @@ export interface GeocodingProvider {
   forward: boolean;
   /** Whether reverse (point -> address) geocoding is supported. */
   reverse: boolean;
+  /**
+   * Whether forward search supports strict spatial extent filtering via
+   * `ForwardRequestOptions.bounds`. Providers that only bias results or take
+   * no bounding box leave this false so the UI can show when the filter is not
+   * applied.
+   */
+  supportsBoundsFilter: boolean;
   /**
    * Whether the provider's default configuration cannot work without an API
    * key / access token. Drives the "missing key" warning and disables the run.
@@ -397,7 +556,7 @@ function readString(obj: unknown, key: string): string | undefined {
 export function buildForwardGeocodeUrl(
   endpoint: string,
   query: string,
-  options: { email?: string; limit?: number } = {},
+  options: { email?: string; limit?: number; bounds?: GeocodeBbox } = {},
 ): string {
   const url = new URL(endpoint);
   url.searchParams.set("q", query);
@@ -405,6 +564,13 @@ export function buildForwardGeocodeUrl(
   url.searchParams.set("addressdetails", "1");
   url.searchParams.set("limit", String(options.limit ?? 1));
   if (options.email) url.searchParams.set("email", options.email);
+  if (options.bounds) {
+    const normalized = normalizeSearchBounds(options.bounds);
+    if (normalized.kind === "valid") {
+      url.searchParams.set("viewbox", formatBoundsCsv(normalized.bounds));
+      url.searchParams.set("bounded", "1");
+    }
+  }
   return url.toString();
 }
 
@@ -547,6 +713,7 @@ const nominatimProvider: GeocodingProvider = {
   label: "Nominatim (OpenStreetMap)",
   forward: true,
   reverse: true,
+  supportsBoundsFilter: true,
   requiresApiKey: false,
   acceptsApiKey: false,
   defaultForwardEndpoint: DEFAULT_FORWARD_GEOCODE_ENDPOINT,
@@ -555,6 +722,7 @@ const nominatimProvider: GeocodingProvider = {
     buildForwardGeocodeUrl(config.forwardEndpoint, query, {
       email: options.email,
       limit: options.limit,
+      bounds: options.bounds,
     }),
   parseForward: (data) =>
     Array.isArray(data)
@@ -604,6 +772,7 @@ const peliasProvider: GeocodingProvider = {
   label: "Pelias",
   forward: true,
   reverse: true,
+  supportsBoundsFilter: true,
   // The default endpoint is hosted geocode.earth (key required), but a
   // self-hosted Pelias needs none, so the key is accepted yet not mandatory.
   requiresApiKey: false,
@@ -614,6 +783,16 @@ const peliasProvider: GeocodingProvider = {
     const url = new URL(config.forwardEndpoint);
     url.searchParams.set("text", query);
     if (options.limit) url.searchParams.set("size", String(options.limit));
+    if (options.bounds) {
+      const normalized = normalizeSearchBounds(options.bounds);
+      if (normalized.kind === "valid") {
+        const [west, south, east, north] = normalized.bounds;
+        url.searchParams.set("boundary.rect.min_lon", String(roundBoundsCoord(west)));
+        url.searchParams.set("boundary.rect.min_lat", String(roundBoundsCoord(south)));
+        url.searchParams.set("boundary.rect.max_lon", String(roundBoundsCoord(east)));
+        url.searchParams.set("boundary.rect.max_lat", String(roundBoundsCoord(north)));
+      }
+    }
     if (config.apiKey) url.searchParams.set("api_key", config.apiKey);
     return url.toString();
   },
@@ -654,6 +833,7 @@ const arcgisProvider: GeocodingProvider = {
   label: "ArcGIS World Geocoder",
   forward: true,
   reverse: true,
+  supportsBoundsFilter: true,
   requiresApiKey: true,
   acceptsApiKey: true,
   defaultForwardEndpoint:
@@ -666,6 +846,12 @@ const arcgisProvider: GeocodingProvider = {
     url.searchParams.set("f", "json");
     url.searchParams.set("outFields", "Match_addr");
     if (options.limit) url.searchParams.set("maxLocations", String(options.limit));
+    if (options.bounds) {
+      const normalized = normalizeSearchBounds(options.bounds);
+      if (normalized.kind === "valid") {
+        url.searchParams.set("searchExtent", formatBoundsCsv(normalized.bounds));
+      }
+    }
     if (config.apiKey) url.searchParams.set("token", config.apiKey);
     return url.toString();
   },
@@ -979,6 +1165,7 @@ const RESERVED_ARCGIS_QUERY_PARAMS = new Set([
   "outfields",
   "magickey",
   "maxlocations",
+  "searchextent",
   "token",
 ]);
 
@@ -1077,6 +1264,7 @@ const arcgisLocatorProvider: GeocodingProvider = {
   forward: true,
   // Per locator: see geocoderSupportsReverse.
   reverse: true,
+  supportsBoundsFilter: true,
   // A public locator needs no key; a secured one borrows a portal sign-in.
   requiresApiKey: false,
   acceptsApiKey: false,
@@ -1109,6 +1297,12 @@ const arcgisLocatorProvider: GeocodingProvider = {
     if (options.magicKey && structuredEntries.length === 0) {
       url.searchParams.set("magicKey", options.magicKey);
     }
+    if (options.bounds) {
+      const normalized = normalizeSearchBounds(options.bounds);
+      if (normalized.kind === "valid") {
+        url.searchParams.set("searchExtent", formatArcGisSearchExtent(normalized.bounds));
+      }
+    }
     if (options.limit) url.searchParams.set("maxLocations", String(options.limit));
     return url.toString();
   },
@@ -1132,6 +1326,7 @@ const mapboxProvider: GeocodingProvider = {
   label: "Mapbox",
   forward: true,
   reverse: true,
+  supportsBoundsFilter: true,
   requiresApiKey: true,
   acceptsApiKey: true,
   defaultForwardEndpoint: "https://api.mapbox.com/geocoding/v5/mapbox.places",
@@ -1140,6 +1335,12 @@ const mapboxProvider: GeocodingProvider = {
     const base = config.forwardEndpoint.replace(/\/+$/, "");
     const url = new URL(`${base}/${encodeURIComponent(query)}.json`);
     if (options.limit) url.searchParams.set("limit", String(options.limit));
+    if (options.bounds) {
+      const normalized = normalizeSearchBounds(options.bounds);
+      if (normalized.kind === "valid") {
+        url.searchParams.set("bbox", formatBoundsCsv(normalized.bounds));
+      }
+    }
     if (config.apiKey) url.searchParams.set("access_token", config.apiKey);
     return url.toString();
   },
@@ -1205,6 +1406,9 @@ const googleProvider: GeocodingProvider = {
   label: "Google",
   forward: true,
   reverse: true,
+  // Google Geocoding API `bounds` only biases ranking and does not restrict
+  // results to the bounding box.
+  supportsBoundsFilter: false,
   requiresApiKey: true,
   acceptsApiKey: true,
   browserCorsRestricted: true,
@@ -1373,6 +1577,8 @@ const cartociudadProvider: GeocodingProvider = {
   label: "CartoCiudad (IGN España)",
   forward: true,
   reverse: true,
+  // CartoCiudad `/find` has no bounding-box or extent query parameter.
+  supportsBoundsFilter: false,
   requiresApiKey: false,
   acceptsApiKey: false,
   defaultForwardEndpoint: CARTOCIUDAD_FORWARD_ENDPOINT,
@@ -1452,6 +1658,9 @@ const mapricotProvider: GeocodingProvider = {
   label: "Mapricot",
   forward: true,
   reverse: true,
+  // Mapricot `/search` only supports a `focus` bias point and country codes,
+  // not a bounding-box filter.
+  supportsBoundsFilter: false,
   requiresApiKey: true,
   acceptsApiKey: true,
   fixedEndpoints: true,
@@ -2204,6 +2413,17 @@ export function geocoderSupportsReverse(config: GeocoderConfig): boolean {
 }
 
 /**
+ * Whether `config`'s provider supports strict spatial extent filtering for
+ * forward search.
+ *
+ * @param config - The geocoder configuration.
+ * @returns Whether forward search can be limited to a geographic bounding box.
+ */
+export function geocoderSupportsBoundsFilter(config: GeocoderConfig): boolean {
+  return getGeocodingProvider(config.providerId).supportsBoundsFilter;
+}
+
+/**
  * Whether `config` offers suggestions while typing: a locator whose metadata
  * advertises `suggest`, searched through its single-line field (a suggestion
  * is a whole address, so it does not fit a structured field the user chose).
@@ -2242,15 +2462,27 @@ export function parseArcGISSuggestions(data: unknown): GeocodeSuggestion[] {
  * Ask the selected locator for suggestions that complete `text`. Resolve one
  * with {@link geocodeForward} and its `magicKey`.
  *
+ * When `options.bounds` is supplied, `searchExtent` is forwarded to the
+ * locator's `suggest` endpoint. Because ArcGIS `suggest` returns only
+ * `{ text, magicKey }` without coordinates, spatial filtering during typing
+ * depends on the locator honoring `searchExtent`; final coordinate-level bounds
+ * verification runs when {@link geocodeForward} resolves the picked `magicKey`
+ * with the same `bounds`.
+ *
  * @param text - What the user has typed so far.
- * @param options - Abort signal, configuration and the most suggestions wanted.
+ * @param options - Abort signal, configuration, optional extent, and max suggestions.
  * @returns The suggestions.
  * @throws GeocoderUnsupportedError When the geocoder does not suggest.
  * @throws GeocoderServiceError For an HTTP or service error.
  */
 export async function geocodeSuggest(
   text: string,
-  options: { signal?: AbortSignal; config?: GeocoderConfig; limit?: number } = {},
+  options: {
+    signal?: AbortSignal;
+    config?: GeocoderConfig;
+    limit?: number;
+    bounds?: GeocodeBbox;
+  } = {},
 ): Promise<GeocodeSuggestion[]> {
   const config = options.config ?? getGeocoderConfig();
   if (!geocoderSupportsSuggest(config)) {
@@ -2260,6 +2492,12 @@ export async function geocodeSuggest(
   url.searchParams.set("text", text);
   url.searchParams.set("f", "json");
   if (options.limit) url.searchParams.set("maxSuggestions", String(options.limit));
+  if (options.bounds) {
+    const normalized = normalizeSearchBounds(options.bounds);
+    if (normalized.kind === "valid") {
+      url.searchParams.set("searchExtent", formatArcGisSearchExtent(normalized.bounds));
+    }
+  }
   const request = await withLocatorToken(url.toString(), config);
   const response = await geocodeFetch()(request.url, {
     signal: options.signal,
@@ -2397,11 +2635,18 @@ export async function geocodeForward(
     attributes?: boolean;
     /** Structured field values for an ArcGIS GeocodeServer locator. */
     structuredFields?: Record<string, string>;
+    /** Optional `[west, south, east, north]` extent to limit search results. */
+    bounds?: GeocodeBbox;
   } = {},
 ): Promise<GeocodeMatch[]> {
   const config = options.config ?? getGeocoderConfig();
   assertGeocoderCredentialBinding(config);
   const provider = getGeocodingProvider(config.providerId);
+  const normalizedBounds =
+    provider.supportsBoundsFilter && options.bounds
+      ? normalizeSearchBounds(options.bounds)
+      : undefined;
+  const activeBounds = normalizedBounds?.kind === "valid" ? normalizedBounds.bounds : undefined;
   const request = await withLocatorToken(
     provider.buildForwardUrl(config, query, {
       email: config.email,
@@ -2409,6 +2654,7 @@ export async function geocodeForward(
       magicKey: options.magicKey,
       attributes: options.attributes,
       structuredFields: options.structuredFields,
+      bounds: activeBounds,
     }),
     config,
   );
@@ -2422,7 +2668,10 @@ export async function geocodeForward(
     throw httpStatusError(response);
   }
   const data: unknown = await readGeocodeJson(response);
-  return provider.parseForward(data);
+  const matches = provider.parseForward(data);
+  return activeBounds
+    ? matches.filter((match) => isGeocodeMatchInBounds(match, activeBounds))
+    : matches;
 }
 
 /**

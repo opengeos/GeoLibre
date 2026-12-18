@@ -1,6 +1,12 @@
 // Decides whether a layer change can be applied in place on the globe or needs the entry rebuilt.
 
-import { cesiumKmlSource, cesiumIonAssetId, czmlSource, type GeoLibreLayer } from "@geolibre/core";
+import {
+  cesiumKmlSource,
+  cesiumIonAssetId,
+  czmlSource,
+  normalizeSourceReloadRevision,
+  type GeoLibreLayer,
+} from "@geolibre/core";
 import { cogRenderSignature } from "./cesium-cog-imagery";
 import { zarrOpenSignature } from "./cesium-zarr-imagery";
 import {
@@ -100,6 +106,8 @@ export function needsRebuild(prev: GeoLibreLayer, next: GeoLibreLayer): boolean 
       return prev.geojson !== next.geojson || styleSignature(prev) !== styleSignature(next);
     case "imagery":
       return (
+        normalizeSourceReloadRevision(prev.metadata?.sourceReloadRevision) !==
+          normalizeSourceReloadRevision(next.metadata?.sourceReloadRevision) ||
         cesiumIonAssetId(prev) !== cesiumIonAssetId(next) ||
         (isCogLayer(next) && cogRenderSignature(prev) !== cogRenderSignature(next)) ||
         // Selector, colour limits and ramp are applied to the live provider in

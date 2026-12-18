@@ -16,6 +16,7 @@ import {
   DEFAULT_LAYER_STYLE,
   controlRendersLayer,
   geojsonHasZCoordinates,
+  normalizeSourceReloadRevision,
   redactUrlCredentials,
   styleValue,
 } from "@geolibre/core";
@@ -80,7 +81,11 @@ import { LayerControlHost, normalizeLayerBounds } from "./layer-control-host";
 import { resetOrientation } from "./orientation-reset";
 import { ResetBearingControl } from "./reset-bearing-control";
 import { MapboxGlobeControl } from "./mapbox-globe-control";
-import { registerCogDemSource, type CogDemSourceRegistration } from "./cog-dem-source";
+import {
+  registerCogDemSource,
+  terrainSourceDisplayName,
+  type CogDemSourceRegistration,
+} from "./cog-dem-source";
 import { registerMapboxCogDem, type RegisteredMapboxCogDem } from "./mapbox-cog-terrain";
 
 export const MAPBOX_CAPABILITIES: MapEngineCapabilities = Object.freeze({
@@ -224,6 +229,7 @@ export class MapboxEngine implements MapEngine {
   private cogDemRegistration: CogDemSourceRegistration | null = null;
   private cogDemTileBinding: RegisteredMapboxCogDem | null = null;
   private cogDemUrl: string | null = null;
+  private cogDemSourceName: string | null = null;
   private cogDemGeneration = 0;
   private terrainSourcePending = false;
   private terrainRestorePending = false;
@@ -848,15 +854,7 @@ export class MapboxEngine implements MapEngine {
         const plan = compileMapboxLayer(layer, { textFont: this.textFont, zoom: map.getZoom() });
         const previous = this.previous.get(layer.id);
         const oldPlan = this.plans.get(layer.id);
-        const sourceChanged =
-          oldPlan &&
-          (oldPlan.source.type !== plan.source.type ||
-            (plan.source.type === "geojson" && oldPlan.source.type === "geojson"
-              ? // Clustering is a source option mapbox-gl cannot change in
-                // place, so a renderer switch or new cluster radius/max zoom
-                // rebuilds the source; new data alone goes through setData.
-                clusterOptionsKey(oldPlan.source) !== clusterOptionsKey(plan.source)
-              : JSON.stringify(oldPlan.source) !== JSON.stringify(plan.source)));
+        const sourceChanged = mapboxSourceNeedsRebuild(previous, layer, oldPlan, plan);
         if (sourceChanged) this.removeLayer(layer.id);
         else if (oldPlan) {
           // A companion source that went away or changed shape (the dedup
@@ -2080,8 +2078,15 @@ export class MapboxEngine implements MapEngine {
   getTerrainCogSource(): string | null {
     return this.cogDemUrl;
   }
+  getTerrainCogSourceName(): string | null {
+    return this.cogDemSourceName;
+  }
   hasCustomTerrainSource(): boolean {
     return this.cogDemRegistration !== null;
+  }
+  async readTerrainDemTile(z: number, x: number, y: number): Promise<Float32Array | null> {
+    if (!this.cogDemRegistration?.readElevationTile) return null;
+    return this.cogDemRegistration.readElevationTile(z, x, y);
   }
   async setTerrainCogSource(source: string | Blob | null, band = 1): Promise<boolean> {
     const normalized = typeof source === "string" ? source.trim() || null : source;
@@ -2105,6 +2110,7 @@ export class MapboxEngine implements MapEngine {
     this.cogDemRegistration = registration;
     this.cogDemTileBinding = nextBinding;
     this.cogDemUrl = typeof normalized === "string" ? normalized : null;
+    this.cogDemSourceName = terrainSourceDisplayName(normalized);
     if (previousReg || previousBinding) {
       this.retiredCogDems.push({ registration: previousReg, binding: previousBinding });
     }
@@ -2143,6 +2149,35 @@ export class MapboxEngine implements MapEngine {
       item.registration?.dispose();
     }
   }
+}
+
+/**
+ * True when a Mapbox layer's primary source must be torn down and re-added
+ * (source type/config changed, clustering options changed, or a non-GeoJSON
+ * tile source bumped `metadata.sourceReloadRevision`).
+ */
+export function mapboxSourceNeedsRebuild(
+  previous: GeoLibreLayer | undefined,
+  layer: GeoLibreLayer,
+  oldPlan: MapboxLayerPlan | undefined,
+  plan: MapboxLayerPlan,
+): boolean {
+  if (!oldPlan) return false;
+  if (oldPlan.source.type !== plan.source.type) return true;
+  if (plan.source.type === "geojson" && oldPlan.source.type === "geojson") {
+    // Clustering is a source option mapbox-gl cannot change in place, so a
+    // renderer switch or new cluster radius/max zoom rebuilds the source; new
+    // data alone goes through setData.
+    return clusterOptionsKey(oldPlan.source) !== clusterOptionsKey(plan.source);
+  }
+  if (
+    previous !== undefined &&
+    normalizeSourceReloadRevision(previous.metadata?.sourceReloadRevision) !==
+      normalizeSourceReloadRevision(layer.metadata?.sourceReloadRevision)
+  ) {
+    return true;
+  }
+  return JSON.stringify(oldPlan.source) !== JSON.stringify(plan.source);
 }
 
 /** The clustering options of a GeoJSON source, which mapbox-gl fixes at creation. */

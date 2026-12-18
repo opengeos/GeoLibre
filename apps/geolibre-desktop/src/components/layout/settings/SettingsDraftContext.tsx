@@ -17,6 +17,13 @@ export interface SettingsDraftContextValue {
   revealedValueIds: Set<string>;
   /** Reveal or re-mask the value with `id`. */
   toggleValueVisibility: (id: string) => void;
+  /**
+   * Browser-session local COG DEM File staged in Terrain / Analysis settings:
+   * `undefined` keeps the current session file, `File` replaces it on Save,
+   * and `null` clears it on Save.
+   */
+  stagedDemCogFile: File | null | undefined;
+  setStagedDemCogFile: Dispatch<SetStateAction<File | null | undefined>>;
 }
 
 const SettingsDraftContext = createContext<SettingsDraftContextValue | null>(null);

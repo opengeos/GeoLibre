@@ -59,28 +59,30 @@ export function syncRasterTileLayer(
       ...(addressed.scheme === "tms" ? { scheme: "tms" as const } : {}),
       ...(attribution ? { attribution } : {}),
     });
-  } else if (
-    typeof layer.metadata.stacRendering === "string" ||
-    typeof layer.metadata.arcgisRenderingRule === "string"
-  ) {
-    // A STAC rendering's recipe, or an ArcGIS ImageServer's raster function, is
-    // in its tile URL, and the Style panel, the Earthdata GIS browser (and an
-    // undo) change it. A raster source is otherwise added once and left, so its
-    // tiles are handed over here.
+  } else {
+    const forceReload = consumeSourceReloadRevision(map, layer);
     const source = map.getSource(src) as
       | { tiles?: string[]; setTiles?: (tiles: string[]) => void }
       | undefined;
-    const current = source?.tiles;
-    const same =
-      current !== undefined &&
-      current.length === addressed.tiles.length &&
-      current.every((tile, index) => tile === addressed.tiles[index]);
-    if (source?.setTiles && !same) source.setTiles(addressed.tiles);
-  } else if (consumeSourceReloadRevision(map, layer)) {
-    const source = map.getSource(src) as { setTiles?: (tiles: string[]) => void } | undefined;
-    if (source?.setTiles && addressed.tiles.length > 0) {
-      source.setTiles(addressed.tiles);
-      map.triggerRepaint();
+    if (forceReload) {
+      if (source?.setTiles && addressed.tiles.length > 0) {
+        source.setTiles(addressed.tiles);
+        map.triggerRepaint();
+      }
+    } else if (
+      typeof layer.metadata.stacRendering === "string" ||
+      typeof layer.metadata.arcgisRenderingRule === "string"
+    ) {
+      // A STAC rendering's recipe, or an ArcGIS ImageServer's raster function, is
+      // in its tile URL, and the Style panel, the Earthdata GIS browser (and an
+      // undo) change it. A raster source is otherwise added once and left, so its
+      // tiles are handed over here.
+      const current = source?.tiles;
+      const same =
+        current !== undefined &&
+        current.length === addressed.tiles.length &&
+        current.every((tile, index) => tile === addressed.tiles[index]);
+      if (source?.setTiles && !same) source.setTiles(addressed.tiles);
     }
   }
   ensureLayer(

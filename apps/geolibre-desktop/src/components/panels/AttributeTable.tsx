@@ -41,10 +41,7 @@ import {
   arcGISAttachmentObjectId,
   arcGISAttachmentSupport,
 } from "@geolibre/plugins/arcgis-attachments";
-import {
-  arcGISAttributeConstraints,
-  arcGISLayerHasPendingEdits,
-} from "@geolibre/plugins/arcgis-layer";
+import { arcGISAttributeConstraints } from "@geolibre/plugins/arcgis-layer";
 import {
   arcGISRelatedParentObjectId,
   arcGISRelationships,
@@ -119,6 +116,8 @@ import {
 } from "react";
 import { isTauri } from "../../lib/tauri-io";
 import { isRefreshableLayer } from "../../lib/layer-refresh";
+import { isLayerRefreshBlockedByLiveEdits } from "../../lib/layer-refresh-edits";
+import { getOutboxSnapshot, subscribeOutbox } from "../../lib/edit-sync/edit-outbox-store";
 import { isLocalFileLayer } from "../../lib/local-file-watch";
 import type { LayerRefreshStatus } from "./layer-panel/layer-panel-utils";
 import {
@@ -719,35 +718,33 @@ export function AttributeTable({
     Boolean(refresh) && layer != null && (isLocalFileRefresh || isRefreshableLayer(layer));
   const refreshStatus = layer ? refresh?.refreshStatuses[layer.id] : undefined;
   const isRefreshingLayer = refreshStatus?.type === "refreshing";
-  // An ArcGIS refresh with unsaved edits keeps the local copy rather than
-  // overwrite it, so a click would report success without fetching anything.
+  const attributeTableDrafts = useAppStore((s) => s.ui.attributeTableDrafts);
+  const outboxSnapshot = useSyncExternalStore(subscribeOutbox, getOutboxSnapshot);
+  // A refresh with unsaved edits keeps the local copy rather than overwrite it,
+  // so disable the action while any pending edits exist on this layer.
   const refreshBlockedByEdits =
-    canRefreshLayer && layer != null && arcGISLayerHasPendingEdits(layer.id);
+    canRefreshLayer &&
+    layer != null &&
+    isLayerRefreshBlockedByLiveEdits(layer, {
+      geometryEditLayerId,
+      attributeTableDrafts,
+      outboxEntries: outboxSnapshot.entries,
+    });
 
   /**
-   * Refresh a layer, then drop the row copy this table cached for a tiled
-   * vector-control layer. Its reload keeps the source unchanged, so the store
-   * sync leaves that copy in place and the table would keep showing the old
-   * rows; clearing it makes the loading effect above re-read the control.
+   * Refresh a layer through the shared layer-refresh handler (which also drops
+   * any cached row snapshot on a tiles-mode vector-control layer when the
+   * refresh succeeds, so the table re-reads the reloaded control).
    *
    * @param target - The layer to refresh.
    */
   const refreshLayerRows = async (target: GeoLibreLayer) => {
     // Re-checked here because an in-flight ArcGIS save is module state the
     // render-time check above is not subscribed to.
-    if (!refresh || arcGISLayerHasPendingEdits(target.id)) return;
-    const syncedBefore = target.connection?.lastSyncedAt;
-    await refresh.handleRefreshLayer(target);
-    if (!isVectorControlAttributeSource(target)) return;
-    const current = useAppStore.getState().layers.find((l) => l.id === target.id);
-    // The handler reports failure through the layer, not by throwing: only a
-    // new sync stamp with no error means the control actually reloaded. A
-    // failed, deduped, or skipped refresh keeps the rows the table has.
-    const synced =
-      current?.connection?.lastSyncedAt !== syncedBefore && !current?.connection?.lastError;
-    if (synced && current?.type === "vector-tiles" && current.geojson) {
-      updateLayer(target.id, { geojson: undefined });
+    if (!refresh || isLayerRefreshBlockedByLiveEdits(target)) {
+      return;
     }
+    await refresh.handleRefreshLayer(target);
   };
   useEffect(() => {
     if (attributeTableEditLayerId === null) return;

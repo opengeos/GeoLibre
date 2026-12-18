@@ -1,4 +1,9 @@
-import type { LineOfSightPoint, LineOfSightResult } from "@geolibre/processing";
+import { redactConfigurationCredentials } from "@geolibre/core";
+import type {
+  LineOfSightPoint,
+  LineOfSightResult,
+  TerrainElevationSourceMetadata,
+} from "@geolibre/processing";
 import type { Feature, FeatureCollection } from "geojson";
 import type * as maplibregl from "maplibre-gl";
 
@@ -89,6 +94,8 @@ export interface LineOfSightSettings {
   observerHeightMeters: number;
   targetHeightMeters: number;
   curvature: boolean;
+  /** Optional DEM source provenance recorded on saved observer/target features. */
+  elevationSource?: TerrainElevationSourceMetadata;
 }
 
 /**
@@ -125,6 +132,14 @@ export function lineOfSightLayerCollection(
     target_visible: result.targetVisible,
     distance_m: round(result.totalDistance),
     curvature: settings.curvature,
+    ...(settings.elevationSource
+      ? {
+          elevation_source: settings.elevationSource.identifier,
+          elevation_source_url: redactConfigurationCredentials(
+            settings.elevationSource.urlTemplate,
+          ),
+        }
+      : {}),
   };
   features.push({
     type: "Feature",

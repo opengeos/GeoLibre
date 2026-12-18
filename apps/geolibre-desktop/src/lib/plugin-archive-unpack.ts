@@ -191,6 +191,9 @@ export function isExternalPluginManifest(value: unknown): value is GeoLibreExter
     isRequiredManifestString(manifest.version) &&
     isRequiredManifestString(manifest.entry) &&
     (manifest.entry.endsWith(".js") || manifest.entry.endsWith(".mjs")) &&
+    // Accept any string here so malformed SemVer ranges reach
+    // assertPluginApiCompatible and produce the localized apiVersionInvalid error.
+    (manifest.pluginApiVersion === undefined || typeof manifest.pluginApiVersion === "string") &&
     (manifest.description === undefined || typeof manifest.description === "string") &&
     (manifest.style === undefined ||
       (typeof manifest.style === "string" && manifest.style.endsWith(".css"))) &&
