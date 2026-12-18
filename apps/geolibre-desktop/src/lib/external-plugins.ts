@@ -166,6 +166,11 @@ const inFlightUrlUpgrades = new Map<
 // again (#2318). Recording the attempt instead of the registration covers it.
 const pinnedUrlLoadAttempts = new Set<string>();
 
+// External plugin sources whose bundles were refused for API incompatibility
+// before registration, keyed by source URL or archive name -> plugin id, so
+// uninstalling a URL clears its compatibility deferral on the plugin manager.
+const apiIncompatiblePluginIdsBySource = new Map<string, string>();
+
 // Bundles the pin held back this session, by manifest URL. The marketplace's
 // Update action registers one of these as a fresh plugin (there is no loaded
 // version to replace) and re-pins it.
@@ -315,6 +320,7 @@ export async function loadExternalPlugins(
         resolveHostPluginApiVersion(options.hostApiVersion),
       );
       if (options.signal?.aborted) break;
+      apiIncompatiblePluginIdsBySource.delete(bundle.sourceUrl ?? bundle.archiveName);
       manager.register(plugin);
       // Deployment defaults may opt permitted external plugins in; manifest
       // activeByDefault remains bundled-only. Restore uses these marks only
@@ -340,6 +346,13 @@ export async function loadExternalPlugins(
       }
       loadedPluginIds.push(plugin.id);
     } catch (error) {
+      if (error instanceof PluginApiIncompatibleError) {
+        manager.markApiIncompatible(bundle.manifest.id, error);
+        apiIncompatiblePluginIdsBySource.set(
+          bundle.sourceUrl ?? bundle.archiveName,
+          bundle.manifest.id,
+        );
+      }
       issues.push({
         archiveName: bundle.archiveName,
         sourceUrl: bundle.sourceUrl,
@@ -1081,6 +1094,11 @@ export function unloadRemovedUrlPlugins(
   }
   for (const url of removedUrls) {
     if (pinKeep.has(url)) continue;
+    const refusedPluginId = apiIncompatiblePluginIdsBySource.get(url);
+    if (refusedPluginId !== undefined) {
+      manager.clearApiIncompatible(refusedPluginId);
+      apiIncompatiblePluginIdsBySource.delete(url);
+    }
     pinnedUrlLoadAttempts.delete(url);
     heldBackBundles.delete(url);
     removePluginBundlePin(url);
@@ -1340,7 +1358,7 @@ async function reloadExternalUrlPluginUncoalesced(
     // The timeout only bounds the fetch/stream above; a dynamic import() of a
     // local blob URL can't be aborted, but it evaluates near-instantly so it is
     // not a practical hang risk.
-    plugin = await importExternalPlugin(bundle, manager, resolveHostPluginApiVersion(app));
+    plugin = await importExternalPlugin(bundle, undefined, resolveHostPluginApiVersion(app));
   } finally {
     clearTimeout(timeout);
   }

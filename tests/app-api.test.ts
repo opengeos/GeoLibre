@@ -41,7 +41,10 @@ import {
   unregisterFileHandler,
 } from "../packages/plugins/src/file-handler-registry";
 import { GEO_EDITOR_PLUGIN_ID } from "../packages/plugins/src/plugin-ids";
-import { PLUGIN_API_VERSION } from "../packages/plugins/src/plugin-api-version";
+import {
+  PLUGIN_API_VERSION,
+  PluginApiIncompatibleError,
+} from "../packages/plugins/src/plugin-api-version";
 import { PluginManager } from "../packages/plugins/src/plugin-manager";
 import {
   closeRightPanel,
@@ -2136,6 +2139,24 @@ describe("plugin app API plugin lifecycle", () => {
     assert.equal(await api.activatePlugin("alpha", { zoom: 3 }), true);
     assert.deepEqual(calls.activate, ["alpha", "alpha"]);
     assert.deepEqual(applied, [["alpha", { zoom: 3 }]]);
+  });
+
+  it("resolves false from activatePlugin on PluginApiIncompatibleError while rethrowing other errors", async () => {
+    const { host } = fakeHost();
+    host.plugins.activate = (id) => {
+      if (id === "incompatible") {
+        throw new PluginApiIncompatibleError({
+          pluginId: "incompatible",
+          pluginName: "Incompatible",
+          declaredApiVersion: "^2.0.0",
+          hostApiVersion: PLUGIN_API_VERSION,
+        });
+      }
+      throw new Error("unexpected boom");
+    };
+    const api = createAppAPI(undefined, host);
+    assert.equal(await api.activatePlugin("incompatible"), false);
+    await assert.rejects(() => api.activatePlugin("broken"), /unexpected boom/);
   });
 
   it("deactivates and persists the plugin state, and ignores inactive plugins", async () => {

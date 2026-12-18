@@ -613,6 +613,83 @@ describe("external plugin loader and registry API compatibility", () => {
     assert.ok(result.issues[0].message.includes("^2.0.0"));
     assert.ok(result.issues[0].message.includes("1.0.0"));
     assert.ok(result.issues[0].apiIncompatibleError instanceof PluginApiIncompatibleError);
+
+    // A project restored and re-saved on an incompatible host must preserve the
+    // refused external plugin's saved activation, position, and settings without
+    // registering or evaluating the plugin.
+    const app = { getPluginApiVersion: () => "1.0.0" } as GeoLibreAppAPI;
+    manager.restoreProjectState(
+      {
+        manifestUrls: [MANIFEST_URL],
+        activePluginIds: ["api-compat-demo"],
+        mapControlPositions: { "api-compat-demo": "bottom-right" },
+        settings: { "api-compat-demo": { threshold: 5 } },
+      },
+      app,
+    );
+    assert.equal(manager.list().length, 0);
+    const saved = manager.getProjectState();
+    assert.deepEqual(saved.activePluginIds, ["api-compat-demo"]);
+    assert.equal(saved.mapControlPositions["api-compat-demo"], "bottom-right");
+    assert.deepEqual(saved.settings["api-compat-demo"], { threshold: 5 });
+
+    // Uninstalling the URL clears the compatibility deferral.
+    externalPlugins.unloadRemovedUrlPlugins(manager, [], app);
+    const afterUninstall = manager.getProjectState();
+    assert.deepEqual(afterUninstall.activePluginIds, []);
+    assert.equal(afterUninstall.mapControlPositions["api-compat-demo"], undefined);
+    assert.equal(afterUninstall.settings["api-compat-demo"], undefined);
+  });
+
+  it("preserves a working installed URL plugin when an update declares an incompatible pluginApiVersion", async () => {
+    const app = { getPluginApiVersion: () => "1.0.0" } as GeoLibreAppAPI;
+    served.set(
+      MANIFEST_URL,
+      JSON.stringify({
+        id: "api-compat-demo",
+        name: "API Compat Demo",
+        version: "1.0.0",
+        entry: "entry.js",
+        pluginApiVersion: "^1.0.0",
+      }),
+    );
+    served.set(
+      ENTRY_URL,
+      `export default {
+         id: "api-compat-demo",
+         name: "API Compat Demo",
+         version: "1.0.0",
+         activate() {},
+         deactivate() {},
+       };`,
+    );
+
+    const loaded = await externalPlugins.loadExternalPlugins(manager, [], [MANIFEST_URL], {
+      hostApiVersion: "1.0.0",
+    });
+    assert.deepEqual(loaded.loadedPluginIds, ["api-compat-demo"]);
+    assert.equal(manager.activate("api-compat-demo", app), true);
+
+    // Publish an incompatible v2 update at the same URL and attempt reload.
+    served.set(
+      MANIFEST_URL,
+      JSON.stringify({
+        id: "api-compat-demo",
+        name: "API Compat Demo",
+        version: "2.0.0",
+        entry: "entry.js",
+        pluginApiVersion: "^2.0.0",
+      }),
+    );
+    await assert.rejects(
+      () => externalPlugins.reloadExternalUrlPlugin(manager, MANIFEST_URL, app),
+      PluginApiIncompatibleError,
+    );
+
+    // The previous v1 plugin remains registered and active.
+    const stillLoaded = manager.list().find((p) => p.id === "api-compat-demo");
+    assert.equal(stillLoaded?.version, "1.0.0");
+    assert.equal(manager.isActive("api-compat-demo"), true);
   });
 
   it("surfaces localized apiVersionInvalid error for a malformed manifest pluginApiVersion", async () => {
@@ -744,12 +821,26 @@ describe("external plugin loader and registry API compatibility", () => {
             manifestUrl: "https://example.com/overlong/plugin.json",
             pluginApiVersion: overLong,
           },
+          {
+            id: "numeric-api",
+            name: "Numeric API",
+            version: "1.0.0",
+            manifestUrl: "https://example.com/numeric/plugin.json",
+            pluginApiVersion: 2,
+          },
+          {
+            id: "array-api",
+            name: "Array API",
+            version: "1.0.0",
+            manifestUrl: "https://example.com/array/plugin.json",
+            pluginApiVersion: ["^2.0.0"],
+          },
         ],
       }),
     );
 
     const registry = await fetchPluginRegistryShared(registryUrl);
-    assert.equal(registry.entries.length, 3);
+    assert.equal(registry.entries.length, 5);
     assert.equal(registry.entries[0].minGeoLibreVersion, "3.0.0");
     assert.equal(registry.entries[0].pluginApiVersion, "^1.0.0");
     assert.equal(registry.entries[1].minGeoLibreVersion, "1.0.0");
@@ -759,6 +850,14 @@ describe("external plugin loader and registry API compatibility", () => {
     assert.equal(overlongCompat.compatible, false);
     if (!overlongCompat.compatible) {
       assert.equal(overlongCompat.reason, "invalid-declaration");
+    }
+    // Non-string declarations fail closed as invalid-declaration rather than absent.
+    for (const entry of [registry.entries[3], registry.entries[4]]) {
+      const compat = checkPluginApiCompatibility(entry, "1.0.0");
+      assert.equal(compat.compatible, false, entry.id);
+      if (!compat.compatible) {
+        assert.equal(compat.reason, "invalid-declaration", entry.id);
+      }
     }
   });
 });

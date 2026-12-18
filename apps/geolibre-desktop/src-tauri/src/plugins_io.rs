@@ -68,7 +68,7 @@ pub(crate) const MAX_PLUGIN_ENTRY_BYTES: u64 = 50 * 1024 * 1024;
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct ExternalPluginManifest {
+pub(crate) struct ExternalPluginManifest {
     id: String,
     name: String,
     version: String,
@@ -174,14 +174,47 @@ fn install_external_plugin_archive_to_dir(
     install_external_plugin_archive_to_dir_checked(source_path, plugins_dir, |_| true, |_| Ok(()))
 }
 
+/// Read and validate only `plugin.json` from a local `.zip` archive so the
+/// host can verify `pluginApiVersion` before overwriting an existing plugin on
+/// disk, without reading the entire archive into JS memory.
 #[cfg(not(feature = "mas"))]
-fn install_external_plugin_archive_to_dir_checked(
+#[tauri::command]
+pub(crate) async fn read_external_plugin_archive_manifest(
+    app: tauri::AppHandle,
+    source_path: String,
+) -> Result<ExternalPluginManifest, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        read_external_plugin_archive_manifest_blocking(&app, source_path)
+    })
+    .await
+    .map_err(|error| format!("Plugin manifest read task failed: {error}"))?
+}
+
+#[cfg(not(feature = "mas"))]
+fn read_external_plugin_archive_manifest_blocking(
+    app: &tauri::AppHandle,
+    source_path: String,
+) -> Result<ExternalPluginManifest, String> {
+    let plugins_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("Could not resolve app data directory: {error}"))?
+        .join("plugins");
+    let scope = app.fs_scope();
+    let canonical_plugins_dir = fs::canonicalize(&plugins_dir).ok();
+    read_external_plugin_archive_manifest_checked(&source_path, |canonical| {
+        scope.is_allowed(canonical)
+            || canonical_plugins_dir
+                .as_ref()
+                .is_some_and(|dir| canonical.starts_with(dir))
+    })
+}
+
+#[cfg(not(feature = "mas"))]
+fn resolve_checked_archive_path(
     source_path: &str,
-    plugins_dir: &Path,
     is_allowed_path: impl Fn(&Path) -> bool,
-    check_policy: impl Fn(Option<&str>) -> Result<(), String>,
-) -> Result<String, String> {
-    check_policy(None)?;
+) -> Result<PathBuf, String> {
     if !is_safe_absolute_path(source_path) {
         return Err(format!(
             "Refusing to install \"{source_path}\": plugin path must be an absolute local path"
@@ -205,6 +238,37 @@ fn install_external_plugin_archive_to_dir_checked(
             "Refusing to install \"{source_path}\": plugin archive is outside the authorized filesystem scope"
         ));
     }
+    Ok(canonical_source)
+}
+
+#[cfg(not(feature = "mas"))]
+fn read_external_plugin_archive_manifest_checked(
+    source_path: &str,
+    is_allowed_path: impl Fn(&Path) -> bool,
+) -> Result<ExternalPluginManifest, String> {
+    let canonical_source = resolve_checked_archive_path(source_path, is_allowed_path)?;
+    let file =
+        File::open(&canonical_source).map_err(|error| format!("Could not open zip: {error}"))?;
+    let mut archive =
+        zip::ZipArchive::new(file).map_err(|error| format!("Could not read zip: {error}"))?;
+    let manifest_path = find_zip_manifest_path(&archive)
+        .ok_or_else(|| "Plugin archive is missing a plugin.json".to_string())?;
+    let manifest_text = read_zip_text_entry(&mut archive, &manifest_path, "plugin manifest")?;
+    let manifest: ExternalPluginManifest = serde_json::from_str(&manifest_text)
+        .map_err(|error| format!("Could not parse plugin.json: {error}"))?;
+    validate_external_plugin_manifest(&manifest)?;
+    Ok(manifest)
+}
+
+#[cfg(not(feature = "mas"))]
+fn install_external_plugin_archive_to_dir_checked(
+    source_path: &str,
+    plugins_dir: &Path,
+    is_allowed_path: impl Fn(&Path) -> bool,
+    check_policy: impl Fn(Option<&str>) -> Result<(), String>,
+) -> Result<String, String> {
+    check_policy(None)?;
+    let canonical_source = resolve_checked_archive_path(source_path, is_allowed_path)?;
 
     // Validate the archive up front by loading it the same way the startup scan
     // does; this rejects a malformed manifest, a missing/oversized entry, or an
@@ -1553,6 +1617,15 @@ fn validate_external_plugin_path(field: &str, value: &str) -> Result<(), String>
 // Mac App Store stubs: see the note above the sidecar stubs in sidecar.rs.
 #[cfg(feature = "mas")]
 #[tauri::command]
+pub(crate) async fn read_external_plugin_archive_manifest(
+    _app: tauri::AppHandle,
+    _source_path: String,
+) -> Result<ExternalPluginManifest, String> {
+    Err("External plugin installation is not available in the Mac App Store build.".to_string())
+}
+
+#[cfg(feature = "mas")]
+#[tauri::command]
 pub(crate) async fn install_external_plugin_archive(
     _app: tauri::AppHandle,
     _source_path: String,
@@ -2291,5 +2364,49 @@ mod tests {
             |_| true,
         );
         assert!(missing_errors.is_empty());
+    }
+
+    #[cfg(not(feature = "mas"))]
+    #[test]
+    fn reads_external_plugin_archive_manifest_with_plugin_api_version() {
+        let root = env::temp_dir().join(format!(
+            "geolibre-read-manifest-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let zip_path = root.join("future.zip");
+        let manifest_json = r#"{"id":"future-plugin","name":"Future Plugin","version":"2.0.0","entry":"dist/index.js","pluginApiVersion":"^2.0.0"}"#;
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        writer
+            .start_file("future-plugin/plugin.json", options)
+            .unwrap();
+        writer.write_all(manifest_json.as_bytes()).unwrap();
+        writer
+            .start_file("future-plugin/dist/index.js", options)
+            .unwrap();
+        writer.write_all(b"export default {};").unwrap();
+        let bytes = writer.finish().unwrap().into_inner();
+        fs::write(&zip_path, bytes).unwrap();
+
+        let manifest = super::read_external_plugin_archive_manifest_checked(
+            &zip_path.to_string_lossy(),
+            |_| true,
+        )
+        .unwrap();
+        assert_eq!(manifest.id, "future-plugin");
+        assert_eq!(manifest.name, "Future Plugin");
+        assert_eq!(manifest.plugin_api_version.as_deref(), Some("^2.0.0"));
+
+        let scope_err = super::read_external_plugin_archive_manifest_checked(
+            &zip_path.to_string_lossy(),
+            |_| false,
+        )
+        .err()
+        .expect("out-of-scope path must be rejected");
+        assert!(scope_err.contains("outside the authorized filesystem scope"));
+        let _ = fs::remove_dir_all(&root);
     }
 }

@@ -107,7 +107,11 @@ import { evaluatePlugin, type PluginPolicyDenial } from "../lib/plugin-policy";
 import { fetchPluginRegistryShared } from "../lib/plugin-registry";
 import { bundleFromZipBytes } from "../lib/plugin-archive-unpack";
 import { CesiumEngine, getPrimaryCesiumControlHost, type MapEngine } from "@geolibre/map";
-import type { GeoLibrePlugin, GeoLibreMapControlPosition } from "@geolibre/plugins";
+import type {
+  GeoLibreExternalPluginManifest,
+  GeoLibreMapControlPosition,
+  GeoLibrePlugin,
+} from "@geolibre/plugins";
 import { invoke } from "@tauri-apps/api/core";
 import { readFile } from "@tauri-apps/plugin-fs";
 import type { RefObject } from "react";
@@ -474,7 +478,6 @@ type ExternalPluginLoadIssueDisplay = {
   policyDenial?: PluginPolicyDenial;
 };
 let externalPluginLoadIssues = new Map<string, ExternalPluginLoadIssueDisplay>();
-let externalPluginApiIncompatibleErrors = new Map<string, PluginApiIncompatibleError>();
 let externalPluginHeldBack = new Map<string, HeldBackPluginBundle>();
 const externalPluginsListeners = new Set<() => void>();
 const EMPTY_PLUGIN_MANIFEST_URLS: string[] = [];
@@ -603,8 +606,16 @@ export async function installPluginArchive(
     }
     // Refuse a blocklisted release before the install persists it.
     await assertBundleNotBlocklisted(bundle);
-    // Refuse an API-incompatible archive when the manifest is already parsed.
+    // Refuse an API-incompatible archive before overwriting any existing install.
     assertPluginApiCompatible(bundle.manifest, resolveHostPluginApiVersion(app));
+  } else {
+    // Default path: ask Rust to read only `plugin.json` (avoiding a full-archive
+    // JS read) and check API compatibility before overwriting any existing install.
+    const manifest = await invoke<GeoLibreExternalPluginManifest>(
+      "read_external_plugin_archive_manifest",
+      { sourcePath },
+    );
+    assertPluginApiCompatible(manifest, resolveHostPluginApiVersion(app));
   }
   const pluginId = await invoke<string>("install_external_plugin_archive", {
     sourcePath,
@@ -617,13 +628,6 @@ export async function installPluginArchive(
   await ensureExternalPluginsLoadedWithSettings(desktopSettings, app, {
     force: true,
   });
-  const apiError = externalPluginApiIncompatibleErrors.get(pluginId);
-  if (apiError && !manager.list().some((plugin) => plugin.id === pluginId)) {
-    // Clean up an incompatible archive so it does not linger in the plugins
-    // directory and surface the localized compatibility error immediately.
-    await uninstallDesktopPluginArchive(manager, pluginId, app).catch(() => undefined);
-    throw apiError;
-  }
   if (wasActive && !manager.isActive(pluginId)) {
     try {
       await manager.activate(pluginId, app);
@@ -1129,7 +1133,6 @@ async function runEnsureExternalPluginsLoadedWithSettings(
     }
 
     externalPluginLoadIssues = new Map();
-    externalPluginApiIncompatibleErrors = new Map();
     externalPluginHeldBack = new Map();
     notifyExternalPluginsListeners();
     setExternalPluginsLoaded(false);
@@ -1187,13 +1190,6 @@ async function runEnsureExternalPluginsLoadedWithSettings(
               ...(issue.policyDenial ? { policyDenial: issue.policyDenial } : {}),
             },
           ]),
-        );
-        externalPluginApiIncompatibleErrors = new Map(
-          result.issues.flatMap((issue) =>
-            issue.pluginId && issue.apiIncompatibleError
-              ? [[issue.pluginId, issue.apiIncompatibleError] as const]
-              : [],
-          ),
         );
         externalPluginHeldBack = new Map(
           result.issues.flatMap((issue) =>

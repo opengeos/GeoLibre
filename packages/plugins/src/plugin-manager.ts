@@ -181,6 +181,12 @@ export class PluginManager {
   private plugins = new Map<string, GeoLibrePlugin>();
   private active = new Set<string>();
   private defaultActive = new Set<string>();
+  /**
+   * Plugin ids whose external bundles were refused for API incompatibility
+   * before registration, kept so project restore and save preserve their
+   * saved activation, control positions, and settings for compatible hosts.
+   */
+  private apiIncompatibleIds = new Set<string>();
   private defaultMapControlPositions = new Map<string, GeoLibreMapControlPosition>();
   private handledUrlParametersByContext = new Map<string, Set<string>>();
   private inFlightUrlContexts = new Map<string, number>();
@@ -264,6 +270,7 @@ export class PluginManager {
       }
     }
     this.plugins.set(plugin.id, plugin);
+    this.apiIncompatibleIds.delete(plugin.id);
     // Keep the first registration's claim so another plugin cannot overwrite
     // or clear its published state, even when that owner is inactive.
     const claimed = new Set(
@@ -330,6 +337,25 @@ export class PluginManager {
     return this.defaultActive.has(id);
   }
 
+  /**
+   * Record a plugin id whose external bundle was refused for API
+   * incompatibility before registration so project restore and save preserve
+   * its saved activation, control position, and settings for compatible hosts.
+   */
+  markApiIncompatible(id: string, error?: unknown): void {
+    this.apiIncompatibleIds.add(id);
+    if (error !== undefined) this.lastActivationErrors.set(id, error);
+  }
+
+  /** Clear a previously recorded pre-registration API-incompatibility mark. */
+  clearApiIncompatible(id: string): void {
+    this.apiIncompatibleIds.delete(id);
+    this.deferredActive.delete(id);
+    if (this.lastActivationErrors.get(id) instanceof PluginApiIncompatibleError) {
+      this.lastActivationErrors.delete(id);
+    }
+  }
+
   // Remove a plugin at runtime: deactivate it first (so an active plugin tears
   // down its map control) and drop all of its tracking state, then notify so
   // the Plugins menu updates without a reload. Used when an external plugin's
@@ -355,6 +381,7 @@ export class PluginManager {
     releaseOwnedRegistrations(id);
     this.clearUrlParameters(id, app);
     this.plugins.delete(id);
+    this.apiIncompatibleIds.delete(id);
     this.lazyPlugins.delete(id);
     this.deferredActive.delete(id);
     this.defaultActive.delete(id);
@@ -445,17 +472,36 @@ export class PluginManager {
       }
     }
 
+    for (const id of this.apiIncompatibleIds) {
+      if (this.plugins.has(id)) continue;
+      const position = fallbackState?.mapControlPositions[id];
+      if (position) mapControlPositions[id] = position;
+      if (
+        fallbackState?.settings &&
+        Object.prototype.hasOwnProperty.call(fallbackState.settings, id)
+      ) {
+        settings[id] = fallbackState.settings[id];
+      }
+    }
+
+    const activePluginIds = Array.from(this.plugins.keys()).filter(
+      (id) =>
+        !this.plugins.get(id)?.sessionScoped &&
+        (this.active.has(id) || this.deferredActive.has(id)),
+    );
+    for (const id of this.apiIncompatibleIds) {
+      if (!this.plugins.has(id) && this.deferredActive.has(id)) {
+        activePluginIds.push(id);
+      }
+    }
+
     return {
       // The manager does not track external plugin sources; callers that
       // persist project state must overwrite manifestUrls with the real list
       // (see TopToolbar.handleSave and persistProjectPluginState).
       manifestUrls: [],
       // A session-scoped plugin's activation is not part of the project.
-      activePluginIds: Array.from(this.plugins.keys()).filter(
-        (id) =>
-          !this.plugins.get(id)?.sessionScoped &&
-          (this.active.has(id) || this.deferredActive.has(id)),
-      ),
+      activePluginIds,
       mapControlPositions,
       settings,
     };
@@ -899,29 +945,35 @@ export class PluginManager {
         continue;
       }
       const plugin = this.plugins.get(id);
-      if (plugin) {
-        const apiCompatibility = this.apiCompatibility(id, app);
-        if (!apiCompatibility.compatible) {
-          // Preserve requested activation for future compatible hosts when this
-          // host saves the project, matching unsupported-engine deferral.
+      if (!plugin) {
+        if (this.apiIncompatibleIds.has(id)) {
+          // Preserve requested activation for an external plugin refused before
+          // registration due to API incompatibility.
           this.deferredActive.add(id);
-          if (!rejectedIncompatible.has(id)) {
-            rejectedIncompatible.add(id);
-            const error = new PluginApiIncompatibleError({
-              pluginId: plugin.id,
-              pluginName: plugin.name,
-              declaredApiVersion: apiCompatibility.declaredApiVersion,
-              hostApiVersion: apiCompatibility.hostApiVersion,
-              reason: apiCompatibility.reason,
-            });
-            this.lastActivationErrors.set(id, error);
-            console.warn(`[GeoLibre] ${error.englishMessage}`);
-            this.notifyActivationError(id, error);
-          }
-          continue;
         }
+        continue;
       }
-      const group = plugin?.exclusiveGroup;
+      const apiCompatibility = this.apiCompatibility(id, app);
+      if (!apiCompatibility.compatible) {
+        // Preserve requested activation for future compatible hosts when this
+        // host saves the project, matching unsupported-engine deferral.
+        this.deferredActive.add(id);
+        if (!rejectedIncompatible.has(id)) {
+          rejectedIncompatible.add(id);
+          const error = new PluginApiIncompatibleError({
+            pluginId: plugin.id,
+            pluginName: plugin.name,
+            declaredApiVersion: apiCompatibility.declaredApiVersion,
+            hostApiVersion: apiCompatibility.hostApiVersion,
+            reason: apiCompatibility.reason,
+          });
+          this.lastActivationErrors.set(id, error);
+          console.warn(`[GeoLibre] ${error.englishMessage}`);
+          this.notifyActivationError(id, error);
+        }
+        continue;
+      }
+      const group = plugin.exclusiveGroup;
       const previous = group ? exclusiveTargets.get(group) : undefined;
       if (previous) targetActive.delete(previous);
       if (group) exclusiveTargets.set(group, id);
