@@ -24,6 +24,8 @@ import { entryMenuOffered } from "../../lib/deployment-gates";
 import { isMenuVisible } from "../../lib/ui-profile";
 import { useProjectFileActions } from "../../hooks/useProjectFileActions";
 import { useLiveMapUrl } from "../../hooks/useLiveMapUrl";
+import { isEmbedded } from "../../hooks/embedHost";
+import { useGpsTrackRecovery } from "../../hooks/useGpsTrackRecovery";
 import { useProjectHistory } from "../../hooks/useProjectHistory";
 import { useScreenshotReadiness } from "../../hooks/useScreenshotReadiness";
 import i18n from "../../i18n";
@@ -340,6 +342,10 @@ export function DesktopShell({
   useEffect(() => bindNetcdfProfileSamplesToProject(useAppStore), []);
   useRasterViewportStretch(mapControllerRef, mapReadyGeneration);
   useTerrainRestore(mapControllerRef, mapReadyGeneration, projectGeneration);
+  const gpsTrackRecovery = useGpsTrackRecovery({
+    enabled: !layoutOptions.viewer && layoutOptions.toolbarVisible && !isEmbedded(),
+    suppressed: projectHistory.recovery !== null,
+  });
   useWarehousePushdown(mapControllerRef, mapReadyGeneration);
   useScriptControlRestore(mapControllerRef, mapReadyGeneration, projectGeneration);
   useProjectInteractionRestore(mapControllerRef, mapReadyGeneration, projectGeneration);
@@ -1061,7 +1067,10 @@ export function DesktopShell({
                 </Suspense>
               </MountWhenOpened>
             </SectionErrorBoundary>
-            <DeferredPluginPanels mapControllerRef={mapControllerRef} />
+            <DeferredPluginPanels
+              mapControllerRef={mapControllerRef}
+              mapReadyGeneration={mapReadyGeneration}
+            />
             <KnowledgeCardConsentDialog
               open={knowledgeNoticeOpen}
               onOpenChange={(open) => {
@@ -1272,6 +1281,7 @@ export function DesktopShell({
         projectHistory={projectHistory}
         projectHistoryOpen={projectHistoryOpen}
         setProjectHistoryOpen={setProjectHistoryOpen}
+        gpsTrackRecovery={gpsTrackRecovery}
         projectPluginTrust={projectPluginTrust}
         registryPluginLink={registryPluginLink}
         isDraggingFiles={isDraggingFiles}

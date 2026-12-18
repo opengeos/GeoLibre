@@ -115,20 +115,28 @@ export function browserSaveFallsBackToDownload(): boolean {
   return typeof (window as BrowserFilePickerWindow).showSaveFilePicker !== "function";
 }
 
+/** Result of saving a text file, distinguishing confirmed writes from anchor downloads. */
+export interface SaveTextFileOutcome {
+  /** Saved path or filename, or null when the user cancelled the dialog. */
+  path: string | null;
+  /**
+   * True when the write completed via a confirmed path (Tauri filesystem write,
+   * File System Access save picker, or mobile OS share sheet); false when the
+   * browser fell back to an unconfirmed `<a download>` trigger or cancelled.
+   */
+  confirmed: boolean;
+}
+
 /**
- * Browser text save: the File System Access save picker when available, else
- * an anchor download under the default name (also the fallback when the picker
- * fails for any reason other than the user cancelling).
- *
- * @param content - The text to write.
- * @param options - Suggested name, picker file types, download MIME type and
- *   the warning to log if the picker fails.
- * @returns The saved file name, or null when the picker was cancelled.
+ * Browser text save returning both the saved filename and whether the File
+ * System Access save picker actually confirmed the write (as opposed to
+ * falling back to an unconfirmed anchor download, including after a non-abort
+ * picker error).
  */
-export async function saveTextFileBrowser(
+export async function saveTextFileBrowserWithOutcome(
   content: string,
   options: BrowserSaveTextFileOptions,
-): Promise<string | null> {
+): Promise<SaveTextFileOutcome> {
   const fileName = browserSafeFileName(options.defaultName);
   const pickerWindow = window as BrowserFilePickerWindow;
 
@@ -142,9 +150,9 @@ export async function saveTextFileBrowser(
       const writable = await handle.createWritable();
       await writable.write(content);
       await writable.close();
-      return handle.name || fileName;
+      return { path: handle.name || fileName, confirmed: true };
     } catch (error) {
-      if (isAbortError(error)) return null;
+      if (isAbortError(error)) return { path: null, confirmed: false };
       console.warn(options.pickerFailureWarning ?? "Browser file save picker failed", error);
     }
   }
@@ -159,7 +167,24 @@ export async function saveTextFileBrowser(
   link.click();
   link.remove();
   URL.revokeObjectURL(url);
-  return fileName;
+  return { path: fileName, confirmed: false };
+}
+
+/**
+ * Browser text save: the File System Access save picker when available, else
+ * an anchor download under the default name (also the fallback when the picker
+ * fails for any reason other than the user cancelling).
+ *
+ * @param content - The text to write.
+ * @param options - Suggested name, picker file types, download MIME type and
+ *   the warning to log if the picker fails.
+ * @returns The saved file name, or null when the picker was cancelled.
+ */
+export async function saveTextFileBrowser(
+  content: string,
+  options: BrowserSaveTextFileOptions,
+): Promise<string | null> {
+  return (await saveTextFileBrowserWithOutcome(content, options)).path;
 }
 
 async function saveBinaryFileBrowser(
@@ -468,10 +493,10 @@ async function tryMobileShareWithFallback(
   return { handled: false };
 }
 
-export async function saveTextFileWithFallback(
+export async function saveTextFileWithOutcome(
   content: string,
   options: SaveTextFileOptions,
-): Promise<string | null> {
+): Promise<SaveTextFileOutcome> {
   const fileName = browserSafeFileName(options.defaultName);
   const shared = await tryMobileShareWithFallback(
     fileName,
@@ -480,19 +505,29 @@ export async function saveTextFileWithFallback(
       void saveTextFileBrowser(content, options);
     },
   );
-  if (shared.handled) return shared.result;
+  if (shared.handled) {
+    // OS share sheets cannot confirm whether the receiving app saved the file.
+    return { path: shared.result, confirmed: false };
+  }
 
   if (!isTauri()) {
-    return saveTextFileBrowser(content, options);
+    return saveTextFileBrowserWithOutcome(content, options);
   }
 
   const path = await save({
     filters: options.filters,
     defaultPath: options.defaultName,
   });
-  if (!path) return null;
+  if (!path) return { path: null, confirmed: false };
   await writeTextFile(path, content);
-  return path;
+  return { path, confirmed: true };
+}
+
+export async function saveTextFileWithFallback(
+  content: string,
+  options: SaveTextFileOptions,
+): Promise<string | null> {
+  return (await saveTextFileWithOutcome(content, options)).path;
 }
 
 export async function saveBinaryFileWithFallback(
