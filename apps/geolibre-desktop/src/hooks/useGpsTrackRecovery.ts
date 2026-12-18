@@ -1,7 +1,7 @@
 import { useAppStore } from "@geolibre/core";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { formatTrackName } from "../lib/gps-tracking";
+import { formatTrackName, trackPointCount } from "../lib/gps-tracking";
 import {
   clearGpsTrackCheckpoint,
   loadGpsTrackCheckpointRecord,
@@ -10,6 +10,7 @@ import {
 import {
   exportGpsTrackFile,
   hasOtherLiveGpsRecordingTab,
+  reconcileCheckpointAfterOutput,
   requestGpsTrackRecovery,
   saveGpsTrackLayer,
   type GpsTrackExportFormat,
@@ -90,9 +91,19 @@ export function useGpsTrackRecovery({
     const name = formatTrackName(checkpoint.segments, t("gps.trackLayerName"));
     const id = saveGpsTrackLayer(checkpoint.segments, name, useAppStore.getState());
     if (!id) return;
-    clearGpsTrackCheckpoint();
-    resetLocalState();
+    const remaining = reconcileCheckpointAfterOutput(checkpoint);
     notify.success(t("gps.trackSaved", { name }));
+    if (remaining) {
+      setCheckpoint(remaining);
+      setExported(false);
+      setNotice(
+        t("gps.recoveryRemainingSingletons", {
+          count: trackPointCount(remaining.segments),
+        }),
+      );
+      return;
+    }
+    resetLocalState();
   }, [checkpoint, resetLocalState, t]);
 
   const handleExport = useCallback(
@@ -103,9 +114,21 @@ export function useGpsTrackRecovery({
       try {
         const result = await exportTrack(checkpoint.segments, name, format);
         if (result === "exported") {
-          clearGpsTrackCheckpoint();
-          setExported(true);
-          setNotice(t("gps.recoveryExportedHint"));
+          const remaining = reconcileCheckpointAfterOutput(checkpoint);
+          if (remaining) {
+            setCheckpoint(remaining);
+            setExported(false);
+            setNotice(
+              t("gps.recoveryExportedRemainingSingletons", {
+                count: trackPointCount(remaining.segments),
+              }),
+            );
+          } else {
+            setExported(true);
+            setNotice(t("gps.recoveryExportedHint"));
+          }
+        } else if (result === "downloaded") {
+          setNotice(t("gps.recoveryDownloadedHint"));
         } else if (result === "cancelled") {
           setNotice(t("gps.exportCancelled"));
         } else {

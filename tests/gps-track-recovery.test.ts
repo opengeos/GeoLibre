@@ -24,11 +24,14 @@ import {
   exportGpsTrackFile,
   hasOtherLiveGpsRecordingTab,
   onGpsTrackRecoveryRequest,
+  reconcileCheckpointAfterOutput,
   requestGpsTrackRecovery,
   saveGpsTrackLayer,
+  singletonSegments,
   summarizeGpsCheckpoint,
   takePendingGpsTrackRecovery,
 } from "../apps/geolibre-desktop/src/lib/gps-track-recovery";
+import { computeCheckpointSignature } from "../apps/geolibre-desktop/src/hooks/useGpsBackgroundRecording";
 
 function makeMemoryStorage(options?: { failSetItem?: boolean }): StorageLike {
   const store = new Map<string, string>();
@@ -138,12 +141,20 @@ describe("gps track checkpoint persistence (v2 + legacy v1)", () => {
     assert.deepEqual(record.segments, [seg]);
   });
 
-  it("prunes stale checkpoints past GPS_CHECKPOINT_MAX_AGE_MS", () => {
+  it("prunes stale checkpoints past GPS_CHECKPOINT_MAX_AGE_MS and undated payloads", () => {
     const storage = makeMemoryStorage();
     const savedAt = 1_750_000_000_000;
     saveGpsTrackCheckpoint([[makeFix(0), makeFix(1)]], storage, undefined, savedAt);
     const expired = loadGpsTrackCheckpointRecord(storage, savedAt + GPS_CHECKPOINT_MAX_AGE_MS + 1);
     assert.equal(expired, null);
+    assert.equal(storage.getItem(GPS_TRACK_CHECKPOINT_KEY), null);
+
+    // Missing or non-numeric savedAt is treated as expired (0) and pruned.
+    storage.setItem(
+      GPS_TRACK_CHECKPOINT_KEY,
+      JSON.stringify({ version: 2, segments: [[makeFix(0), makeFix(1)]] }),
+    );
+    assert.equal(loadGpsTrackCheckpointRecord(storage, savedAt), null);
     assert.equal(storage.getItem(GPS_TRACK_CHECKPOINT_KEY), null);
   });
 
@@ -339,10 +350,76 @@ describe("gps-track-recovery utilities", () => {
     const cancelled = await exportGpsTrackFile(segments, "Track", "gpx", async () => null);
     assert.equal(cancelled, "cancelled");
 
+    const downloaded = await exportGpsTrackFile(
+      segments,
+      "Track",
+      "gpx",
+      async () => "track.gpx",
+      () => true,
+    );
+    assert.equal(downloaded, "downloaded");
+
     const failed = await exportGpsTrackFile(segments, "Track", "gpx", async () => {
       throw new Error("disk full");
     });
     assert.equal(failed, "failed");
+  });
+
+  it("reconciles storage after save/export by preserving omitted singleton segments", () => {
+    const storage = makeMemoryStorage();
+    const base: GpsTrackCheckpoint = {
+      version: 2,
+      savedAt: 1_750_000_050_000,
+      startedAt: 1_750_000_000_000,
+      recordingState: "recording",
+      source: "nmea",
+      receiverLabel: "Trimble R2",
+      settings: { minDistanceM: 10, minTimeS: 2, maxAccuracyM: 5 },
+      segments: [[makeFix(0), makeFix(1)], [makeFix(2)]],
+    };
+    assert.equal(singletonSegments(base.segments).length, 1);
+    saveGpsTrackCheckpoint(base.segments, storage, {
+      recordingState: base.recordingState,
+      startedAt: base.startedAt,
+      source: base.source,
+      receiverLabel: base.receiverLabel,
+      settings: base.settings,
+    });
+
+    const narrowed = reconcileCheckpointAfterOutput(base, storage, 1_750_000_060_000);
+    assert.ok(narrowed);
+    assert.equal(narrowed.segments.length, 1);
+    assert.equal(narrowed.segments[0].length, 1);
+    assert.equal(narrowed.receiverLabel, "Trimble R2");
+    assert.deepEqual(narrowed.settings, base.settings);
+    const persisted = loadGpsTrackCheckpointRecord(storage, 1_750_000_065_000);
+    assert.ok(persisted);
+    assert.equal(persisted.segments.length, 1);
+    assert.equal(persisted.segments[0][0].timestamp, makeFix(2).timestamp);
+
+    // When no singleton segments exist, storage is cleared completely.
+    const clean: GpsTrackCheckpoint = { ...base, segments: [[makeFix(0), makeFix(1)]] };
+    assert.equal(reconcileCheckpointAfterOutput(clean, storage, 1_750_000_070_000), null);
+    assert.equal(storage.getItem(GPS_TRACK_CHECKPOINT_KEY), null);
+  });
+
+  it("computes stable checkpoint signatures that change only when track or metadata change", () => {
+    const segA = [[makeFix(0), makeFix(1)]];
+    const metaA = {
+      recordingState: "recording" as const,
+      startedAt: 1_750_000_000_000,
+      source: "device" as const,
+      receiverLabel: null,
+      settings: { minDistanceM: 5, minTimeS: 0, maxAccuracyM: 10 },
+    };
+    const sig1 = computeCheckpointSignature(segA, metaA);
+    const sig2 = computeCheckpointSignature([...segA, []], { ...metaA });
+    assert.equal(sig1, sig2);
+    assert.notEqual(sig1, computeCheckpointSignature(segA, { ...metaA, recordingState: "paused" }));
+    assert.notEqual(
+      sig1,
+      computeCheckpointSignature([[makeFix(0), makeFix(1), makeFix(2)]], metaA),
+    );
   });
 
   it("delivers one-shot recovery handoffs and isolates listener errors", () => {

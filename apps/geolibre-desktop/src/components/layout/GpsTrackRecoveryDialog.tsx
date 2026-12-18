@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import {
   Button,
   Dialog,
@@ -52,6 +53,10 @@ export function GpsTrackRecoveryDialog({
   onDismiss,
 }: GpsTrackRecoveryDialogProps) {
   const { t, i18n } = useTranslation();
+  const [confirmingDiscard, setConfirmingDiscard] = useState(false);
+  useEffect(() => {
+    setConfirmingDiscard(false);
+  }, [checkpoint]);
   const summary = checkpoint ? summarizeGpsCheckpoint(checkpoint) : null;
 
   const sourceLabel = summary
@@ -115,7 +120,13 @@ export function GpsTrackRecoveryDialog({
             )}
 
             <div className="flex flex-wrap gap-2">
-              <Button size="sm" onClick={onResume}>
+              <Button
+                size="sm"
+                onClick={() => {
+                  setConfirmingDiscard(false);
+                  onResume();
+                }}
+              >
                 <Play className="me-1.5 h-3.5 w-3.5" aria-hidden="true" />
                 {t("gps.resume")}
               </Button>
@@ -123,7 +134,10 @@ export function GpsTrackRecoveryDialog({
                 size="sm"
                 variant="outline"
                 disabled={!summary.canSaveOrExport}
-                onClick={onSaveAsLayer}
+                onClick={() => {
+                  setConfirmingDiscard(false);
+                  onSaveAsLayer();
+                }}
               >
                 <Save className="me-1.5 h-3.5 w-3.5" aria-hidden="true" />
                 {t("gps.saveTrack")}
@@ -132,7 +146,10 @@ export function GpsTrackRecoveryDialog({
                 size="sm"
                 variant="outline"
                 disabled={!summary.canSaveOrExport || exporting}
-                onClick={() => onExport("gpx")}
+                onClick={() => {
+                  setConfirmingDiscard(false);
+                  onExport("gpx");
+                }}
               >
                 <Download className="me-1.5 h-3.5 w-3.5" aria-hidden="true" />
                 {t("gps.exportGpx")}
@@ -141,7 +158,10 @@ export function GpsTrackRecoveryDialog({
                 size="sm"
                 variant="outline"
                 disabled={!summary.canSaveOrExport || exporting}
-                onClick={() => onExport("geojson")}
+                onClick={() => {
+                  setConfirmingDiscard(false);
+                  onExport("geojson");
+                }}
               >
                 <Download className="me-1.5 h-3.5 w-3.5" aria-hidden="true" />
                 {t("gps.exportGeojson")}
@@ -150,10 +170,29 @@ export function GpsTrackRecoveryDialog({
 
             <div className="flex items-center justify-between gap-2 pt-1">
               {!exported ? (
-                <Button size="sm" variant="ghost" onClick={onDiscard}>
-                  <Trash2 className="me-1.5 h-3.5 w-3.5" aria-hidden="true" />
-                  {t("gps.discard")}
-                </Button>
+                confirmingDiscard ? (
+                  <div className="flex items-center gap-2">
+                    <Button
+                      size="sm"
+                      variant="destructive"
+                      onClick={() => {
+                        setConfirmingDiscard(false);
+                        onDiscard();
+                      }}
+                    >
+                      <Trash2 className="me-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                      {t("gps.confirmDiscard")}
+                    </Button>
+                    <Button size="sm" variant="outline" onClick={() => setConfirmingDiscard(false)}>
+                      {t("common.cancel")}
+                    </Button>
+                  </div>
+                ) : (
+                  <Button size="sm" variant="ghost" onClick={() => setConfirmingDiscard(true)}>
+                    <Trash2 className="me-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                    {t("gps.discard")}
+                  </Button>
+                )
               ) : (
                 <span />
               )}

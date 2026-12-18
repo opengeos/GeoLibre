@@ -336,13 +336,11 @@ export function loadGpsTrackCheckpointRecord(
     if ((parsed?.version !== 1 && parsed?.version !== 2) || !Array.isArray(parsed.segments)) {
       return null;
     }
+    // Treat a missing or non-numeric savedAt as expired (0) so corrupted or
+    // undated checkpoints cannot linger indefinitely.
     const savedAt =
-      typeof parsed.savedAt === "number" && Number.isFinite(parsed.savedAt) ? parsed.savedAt : now;
-    if (
-      typeof parsed.savedAt === "number" &&
-      Number.isFinite(parsed.savedAt) &&
-      now - parsed.savedAt > GPS_CHECKPOINT_MAX_AGE_MS
-    ) {
+      typeof parsed.savedAt === "number" && Number.isFinite(parsed.savedAt) ? parsed.savedAt : 0;
+    if (now - savedAt > GPS_CHECKPOINT_MAX_AGE_MS) {
       clearGpsTrackCheckpoint(storage);
       return null;
     }

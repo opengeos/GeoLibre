@@ -14,11 +14,42 @@ import { announceLiveGpsRecording } from "../lib/gps-track-recovery";
 import { notify } from "../lib/notify";
 
 /**
+ * Build a lightweight O(segments) signature covering track segments and
+ * recording metadata so periodic checkpoint ticks skip redundant serialization
+ * when nothing has changed since the last successful write.
+ */
+export function computeCheckpointSignature(
+  segments: GpsTrackSegments,
+  meta?: GpsTrackCheckpointMeta,
+): string {
+  let firstTs = 0;
+  let lastTs = 0;
+  const lengths: number[] = [];
+  for (const seg of segments) {
+    if (seg.length === 0) continue;
+    lengths.push(seg.length);
+    if (firstTs === 0) firstTs = seg[0].timestamp;
+    lastTs = seg[seg.length - 1].timestamp;
+  }
+  const s = meta?.settings;
+  return [
+    lengths.join(","),
+    firstTs,
+    lastTs,
+    meta?.recordingState ?? "",
+    meta?.startedAt ?? "",
+    meta?.source ?? "",
+    meta?.receiverLabel ?? "",
+    s ? `${s.minDistanceM}:${s.minTimeS}:${s.maxAccuracyM}` : "",
+  ].join("|");
+}
+
+/**
  * Keep the device screen awake while actively recording a GPS track, throttle
  * per-fix track checkpoint writes, periodically refresh active and paused
- * checkpoints, and flush immediately on `visibilitychange`, `pagehide`,
- * `beforeunload`, pause, resume, or unmount so crashes, reloads, or mobile OS
- * suspension do not lose fixes.
+ * checkpoints when dirty, and flush immediately on `visibilitychange`,
+ * `pagehide`, `beforeunload`, pause, resume, or unmount so crashes, reloads,
+ * or mobile OS suspension do not lose fixes.
  */
 export function useGpsBackgroundRecording(
   recording: "off" | "recording" | "paused",
@@ -37,6 +68,8 @@ export function useGpsBackgroundRecording(
   const restoredOnceRef = useRef(false);
   const checkpointClearedRef = useRef(false);
   const mountedRef = useRef(true);
+  const lastSavedSignatureRef = useRef<string | null>(null);
+  const pendingWriteSignatureRef = useRef<string | null>(null);
   const getMetaRef = useRef(getMeta);
   getMetaRef.current = getMeta;
 
@@ -55,13 +88,19 @@ export function useGpsBackgroundRecording(
     if (!saverRef.current) {
       saverRef.current = createThrottledCheckpointSaver({
         onSaveResult: (ok) => {
-          if (!ok && !warnedQuotaRef.current) {
-            warnedQuotaRef.current = true;
-            notify.warning(i18next.t("gps.checkpointQuotaWarning"), {
-              dedupeKey: "gps-checkpoint-quota",
-            });
-          } else if (ok) {
+          if (!ok) {
+            // Clear the last-saved signature so the periodic tick retries once
+            // storage pressure eases.
+            lastSavedSignatureRef.current = null;
+            if (!warnedQuotaRef.current) {
+              warnedQuotaRef.current = true;
+              notify.warning(i18next.t("gps.checkpointQuotaWarning"), {
+                dedupeKey: "gps-checkpoint-quota",
+              });
+            }
+          } else {
             warnedQuotaRef.current = false;
+            lastSavedSignatureRef.current = pendingWriteSignatureRef.current;
           }
         },
       });
@@ -82,40 +121,43 @@ export function useGpsBackgroundRecording(
     }
     const controller = wakeLockRef.current;
     const saver = getSaver();
-    const flushNow = () => {
-      if (!checkpointClearedRef.current && fixesRef.current.some((seg) => seg.length > 0)) {
-        saver.flush(fixesRef.current, readMeta());
-      }
+    const flushIfDirty = () => {
+      if (checkpointClearedRef.current || !fixesRef.current.some((seg) => seg.length > 0)) return;
+      const meta = readMeta();
+      const signature = computeCheckpointSignature(fixesRef.current, meta);
+      if (signature === lastSavedSignatureRef.current) return;
+      pendingWriteSignatureRef.current = signature;
+      saver.flush(fixesRef.current, meta);
     };
     if (recording === "recording") {
       void controller.start();
       // Immediately persist the transition to "recording" when resuming a
       // paused/recovered track that already holds fixes.
-      flushNow();
+      flushIfDirty();
     } else {
       void controller.stop();
-      flushNow();
+      flushIfDirty();
     }
     const stopAnnouncing = recording !== "off" ? announceLiveGpsRecording() : null;
     const periodicTimer =
       recording !== "off"
         ? window.setInterval(() => {
-            flushNow();
+            flushIfDirty();
           }, GPS_CHECKPOINT_PERIODIC_MS)
         : undefined;
     const onVisibility = () => {
-      if (document.visibilityState === "hidden") flushNow();
+      if (document.visibilityState === "hidden") flushIfDirty();
     };
     document.addEventListener("visibilitychange", onVisibility);
-    window.addEventListener("pagehide", flushNow);
-    window.addEventListener("beforeunload", flushNow);
+    window.addEventListener("pagehide", flushIfDirty);
+    window.addEventListener("beforeunload", flushIfDirty);
     return () => {
       if (periodicTimer !== undefined) window.clearInterval(periodicTimer);
       stopAnnouncing?.();
       document.removeEventListener("visibilitychange", onVisibility);
-      window.removeEventListener("pagehide", flushNow);
-      window.removeEventListener("beforeunload", flushNow);
-      flushNow();
+      window.removeEventListener("pagehide", flushIfDirty);
+      window.removeEventListener("beforeunload", flushIfDirty);
+      flushIfDirty();
       // Cancel any pending trailing timer even when the track is now empty so
       // an earlier queued write cannot fire after unmount or discard.
       saver.reset();
@@ -126,7 +168,9 @@ export function useGpsBackgroundRecording(
   const scheduleCheckpoint = useCallback(
     (segments: GpsTrackSegments) => {
       checkpointClearedRef.current = false;
-      getSaver().schedule(segments, readMeta());
+      const meta = readMeta();
+      pendingWriteSignatureRef.current = computeCheckpointSignature(segments, meta);
+      getSaver().schedule(segments, meta);
     },
     [getSaver, readMeta],
   );
@@ -134,13 +178,17 @@ export function useGpsBackgroundRecording(
   const flushCheckpoint = useCallback(
     (segments: GpsTrackSegments) => {
       checkpointClearedRef.current = false;
-      getSaver().flush(segments, readMeta());
+      const meta = readMeta();
+      pendingWriteSignatureRef.current = computeCheckpointSignature(segments, meta);
+      getSaver().flush(segments, meta);
     },
     [getSaver, readMeta],
   );
 
   const clearCheckpoint = useCallback(() => {
     checkpointClearedRef.current = true;
+    lastSavedSignatureRef.current = null;
+    pendingWriteSignatureRef.current = null;
     getSaver().reset();
     clearGpsTrackCheckpoint();
   }, [getSaver]);

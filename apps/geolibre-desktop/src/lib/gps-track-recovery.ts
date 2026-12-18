@@ -15,9 +15,14 @@ import {
   trackStats,
   type GpsTrackSegments,
 } from "./gps-tracking";
-import type { GpsTrackCheckpoint } from "./gps-wake-lock";
+import {
+  clearGpsTrackCheckpoint,
+  saveGpsTrackCheckpoint,
+  type GpsTrackCheckpoint,
+  type StorageLike,
+} from "./gps-wake-lock";
 import { logGpsFailure } from "./gps-diagnostics";
-import { saveTextFileWithFallback } from "./tauri-io";
+import { browserSaveFallsBackToDownload, saveTextFileWithFallback } from "./tauri-io";
 
 export interface GpsTrackCheckpointSummary {
   pointCount: number;
@@ -73,18 +78,64 @@ export function saveGpsTrackLayer(
   return id;
 }
 
+/** Segments containing a single fix, which `lineSegments()` omits on save/export. */
+export function singletonSegments(segments: GpsTrackSegments): GpsTrackSegments {
+  return segments.filter((seg) => seg.length === 1);
+}
+
+/**
+ * Reconcile persisted checkpoint storage after a confirmed save or export.
+ * When `lineSegments()` dropped any 1-point segments, preserve those omitted
+ * fixes in storage and return the narrowed checkpoint; otherwise clear storage
+ * and return null.
+ */
+export function reconcileCheckpointAfterOutput(
+  checkpoint: GpsTrackCheckpoint,
+  storage?: StorageLike | null,
+  now: number = Date.now(),
+): GpsTrackCheckpoint | null {
+  const remaining = singletonSegments(checkpoint.segments);
+  if (remaining.length === 0) {
+    clearGpsTrackCheckpoint(storage);
+    return null;
+  }
+  saveGpsTrackCheckpoint(
+    remaining,
+    storage,
+    {
+      recordingState: "paused",
+      startedAt: checkpoint.startedAt,
+      source: checkpoint.source,
+      receiverLabel: checkpoint.receiverLabel,
+      settings: checkpoint.settings,
+    },
+    now,
+  );
+  return {
+    ...checkpoint,
+    version: 2,
+    savedAt: now,
+    recordingState: "paused",
+    segments: remaining,
+  };
+}
+
 export type GpsTrackExportFormat = "gpx" | "geojson";
-export type GpsTrackExportResult = "exported" | "cancelled" | "failed";
+export type GpsTrackExportResult = "exported" | "downloaded" | "cancelled" | "failed";
 
 /**
  * Export recorded GPS track segments as GPX 1.1 or GeoJSON using the platform
- * file dialog (or browser download fallback).
+ * file dialog (or browser download fallback). Returns `"exported"` for a
+ * confirmed write (Tauri native dialog or File System Access picker),
+ * `"downloaded"` when the browser silently fell back to an unconfirmed anchor
+ * download, `"cancelled"` when dismissed, or `"failed"` on error.
  */
 export async function exportGpsTrackFile(
   segments: GpsTrackSegments,
   name: string,
   format: GpsTrackExportFormat,
   saveTextFn: typeof saveTextFileWithFallback = saveTextFileWithFallback,
+  isUnconfirmedDownload: () => boolean = browserSaveFallsBackToDownload,
 ): Promise<GpsTrackExportResult> {
   if (lineSegments(segments).length === 0) return "cancelled";
   const content =
@@ -109,7 +160,8 @@ export async function exportGpsTrackFile(
       ],
       mimeType: format === "gpx" ? "application/gpx+xml" : "application/geo+json",
     });
-    return path ? "exported" : "cancelled";
+    if (!path) return "cancelled";
+    return isUnconfirmedDownload() ? "downloaded" : "exported";
   } catch (error) {
     logGpsFailure(`GPS: exporting the track as ${format} failed`, error);
     return "failed";
@@ -165,29 +217,23 @@ export function onGpsTrackRecoveryRequest(listener: () => void): () => void {
 }
 
 const GPS_LIVE_RECORDING_CHANNEL = "geolibre-gps-recording-live";
-const GPS_LIVE_TAB_KEY = "geolibre-gps-recording-tab";
 const GPS_LIVE_PROBE_MS = 120;
 
-function currentGpsTabId(): string {
-  try {
-    const existing = window.sessionStorage.getItem(GPS_LIVE_TAB_KEY);
-    if (existing) return existing;
-    const generated =
-      globalThis.crypto?.randomUUID?.() ??
-      `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-    window.sessionStorage.setItem(GPS_LIVE_TAB_KEY, generated);
-    return generated;
-  } catch {
-    return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-  }
-}
+/**
+ * Unique identifier for this document load. Generated in memory rather than
+ * persisted in sessionStorage so duplicated or opener-spawned tabs never
+ * inherit the same ID and self-filter a sibling tab's live-recording reply.
+ */
+const DOCUMENT_GPS_TAB_ID =
+  globalThis.crypto?.randomUUID?.() ??
+  `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 
 /**
  * Answer liveness pings from sibling tabs while this tab owns an active or
  * paused GPS track recording, so opening a second GeoLibre tab does not show
  * a recovery prompt for the recording still in progress here.
  */
-export function announceLiveGpsRecording(tabId?: string): () => void {
+export function announceLiveGpsRecording(tabId: string = DOCUMENT_GPS_TAB_ID): () => void {
   if (typeof BroadcastChannel === "undefined") return () => {};
   let channel: BroadcastChannel;
   try {
@@ -195,11 +241,10 @@ export function announceLiveGpsRecording(tabId?: string): () => void {
   } catch {
     return () => {};
   }
-  const id = tabId ?? currentGpsTabId();
   channel.onmessage = (event: MessageEvent<{ type?: string } | null>) => {
     if (event.data?.type === "ping") {
       try {
-        channel.postMessage({ type: "active", tabId: id });
+        channel.postMessage({ type: "active", tabId });
       } catch {
         // Ignore post errors if the channel closed concurrently.
       }
@@ -216,11 +261,12 @@ export function announceLiveGpsRecording(tabId?: string): () => void {
 
 /**
  * Probe whether another live tab on the same origin is currently recording a
- * GPS track. Only called when a persisted checkpoint exists on startup.
+ * GPS track. Only called when a persisted checkpoint exists on startup or
+ * when opening the GPS dialog directly.
  */
 export async function hasOtherLiveGpsRecordingTab(
   timeoutMs: number = GPS_LIVE_PROBE_MS,
-  tabId?: string,
+  tabId: string = DOCUMENT_GPS_TAB_ID,
 ): Promise<boolean> {
   if (typeof BroadcastChannel === "undefined") return false;
   let channel: BroadcastChannel;
@@ -229,7 +275,6 @@ export async function hasOtherLiveGpsRecordingTab(
   } catch {
     return false;
   }
-  const selfId = tabId ?? currentGpsTabId();
   return new Promise<boolean>((resolve) => {
     let settled = false;
     const finish = (found: boolean) => {
@@ -248,7 +293,7 @@ export async function hasOtherLiveGpsRecordingTab(
       if (
         event.data?.type === "active" &&
         typeof event.data.tabId === "string" &&
-        event.data.tabId !== selfId
+        event.data.tabId !== tabId
       ) {
         finish(true);
       }
