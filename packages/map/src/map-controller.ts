@@ -37,6 +37,7 @@ export { defaultBlankBackgroundColor };
 import {
   cameraAltitudeFromProjectedCamera,
   installMapTransformCompat,
+  projectedCameraTerrainOffset,
   type ProjectedCameraLike,
 } from "./map-transform-compat";
 import {
@@ -660,31 +661,27 @@ export class MapController extends MapControllerHighlight implements MapEngine {
 
   readTerrainElevation(lngLat?: [number, number]): number | null {
     if (!this.map) return null;
-    if (this.readProjection() === "globe") return 0;
     try {
-      if (!lngLat) {
-        const host = this.map as {
-          _camera?: { projectedCamera?: ProjectedCameraLike };
-        };
-        const projected = host._camera?.projectedCamera;
-        const mercatorCam =
-          projected?.projection === "globe"
-            ? (projected.globeness ?? 0) > 0
-              ? null
-              : projected.mercator
-            : projected?.projection === "mercator"
-              ? projected
-              : null;
-        if (typeof mercatorCam?.elevation === "number" && Number.isFinite(mercatorCam.elevation)) {
-          return scaleAltitudeToActiveBody(mercatorCam.elevation) ?? 0;
-        }
+      const host = this.map as {
+        _camera?: { projectedCamera?: ProjectedCameraLike };
+      };
+      // Use the same rendered-camera selection as readCameraAltitude(): a globe
+      // style at zero globeness renders Mercator and includes terrain elevation,
+      // while vertical-perspective measures from the unit sphere (offset 0).
+      const rendered = projectedCameraTerrainOffset(host._camera?.projectedCamera);
+      if (rendered?.mode === "vertical-perspective") return 0;
+      if (rendered === null && this.readProjection() === "globe") return 0;
+
+      if (!lngLat && rendered?.mode === "mercator" && rendered.elevation !== null) {
+        return scaleAltitudeToActiveBody(rendered.elevation);
       }
+      if (!this.isTerrainEnabled() && !this.map.getTerrain?.()) return 0;
       const target = lngLat ?? this.map.getCenter();
       const raw = this.map.queryTerrainElevation?.(target);
-      if (typeof raw !== "number" || !Number.isFinite(raw)) return 0;
-      return scaleAltitudeToActiveBody(raw) ?? 0;
+      if (typeof raw !== "number" || !Number.isFinite(raw)) return null;
+      return scaleAltitudeToActiveBody(raw);
     } catch {
-      return 0;
+      return null;
     }
   }
 

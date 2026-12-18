@@ -58,6 +58,9 @@ describe("status-readout-editor numeric & bearing helpers", () => {
     assert.equal(parseStrictNumber(" 42.5 "), 42.5);
     assert.equal(parseStrictNumber("-180"), -180);
     assert.equal(parseStrictNumber("2'600'000.25", true), 2_600_000.25);
+    assert.equal(parseStrictNumber("2'60'0000", true), null);
+    assert.equal(parseStrictNumber("2600'00", true), null);
+    assert.equal(parseStrictNumber("'600'000", true), null);
     assert.equal(parseStrictNumber("2'600'000", false), null);
     assert.equal(parseStrictNumber(""), null);
     assert.equal(parseStrictNumber("   "), null);
@@ -160,6 +163,30 @@ describe("status-readout-editor altitude math & units", () => {
     assert.ok(recoveredTerrainAlt !== null && Math.abs(recoveredTerrainAlt - 4_000) < 1e-6);
     // Target altitude at or below terrain surface returns null.
     assert.equal(altitudeToZoom(1_000, terrainCtx), null);
+
+    // Below-datum camera (e.g. Dead Sea at -430 m terrain, camera at -230 m -> 200 m AGL).
+    const belowDatumCtx = {
+      referenceZoom: 12,
+      referenceAltitudeMeters: -230,
+      referenceLat: 31.5,
+      referencePitch: 0,
+      referenceElevationMeters: -430,
+      targetElevationMeters: -430,
+    };
+    // Doubling height above ground (-230 -> -30 m, 200 m -> 400 m AGL) subtracts 1 zoom.
+    const belowDatumZoom = altitudeToZoom(-30, belowDatumCtx);
+    assert.ok(belowDatumZoom !== null && Math.abs(belowDatumZoom - 11) < 1e-9);
+    const recoveredBelowDatum = zoomToAltitude(11, belowDatumCtx);
+    assert.ok(recoveredBelowDatum !== null && Math.abs(recoveredBelowDatum - -30) < 1e-6);
+    assert.equal(altitudeToZoom(-500, belowDatumCtx), null);
+
+    // Columbus view scale (latitudeScaled: false): latitude change does not alter zoom.
+    const columbusZoom = altitudeToZoom(10_000, {
+      ...context,
+      targetLat: 60,
+      latitudeScaled: false,
+    });
+    assert.ok(columbusZoom !== null && Math.abs(columbusZoom - 10) < 1e-9);
   });
 });
 
@@ -272,6 +299,28 @@ describe("status-readout-editor active CRS & coordinate parsing", () => {
       ok: false,
       error: { code: "invalidProjectedCoordinates", crs: "EPSG:3857" },
     });
+
+    // EPSG:4807 (NTF Paris grads, conversionFactors = 0.9): 50 grads -> 45 deg, 100 grads -> 90 deg, 101 grads rejected.
+    const grads = await createProjectedReadout(4807);
+    assert.ok(grads !== null);
+    const fiftyGrads = await resolveCoordinateInput(
+      { format: "epsg", epsgCode: 4807, epsgText: "4807", x: "0", y: "50", text: "" },
+      grads,
+    );
+    assert.equal(fiftyGrads.ok, true);
+    if (fiftyGrads.ok) {
+      assert.ok(Math.abs(fiftyGrads.center[1] - 45) < 0.05, String(fiftyGrads.center[1]));
+    }
+    const hundredGrads = await resolveCoordinateInput(
+      { format: "epsg", epsgCode: 4807, epsgText: "4807", x: "0", y: "100", text: "" },
+      grads,
+    );
+    assert.equal(hundredGrads.ok, true);
+    const overPoleGrads = await resolveCoordinateInput(
+      { format: "epsg", epsgCode: 4807, epsgText: "4807", x: "0", y: "101", text: "" },
+      grads,
+    );
+    assert.deepEqual(overPoleGrads, { ok: false, error: { code: "invalidLatitude" } });
   });
 
   it("resolves DMS, UTM, MGRS, and explicit EPSG coordinate strings", async () => {
@@ -353,6 +402,20 @@ describe("status-readout-editor active CRS & coordinate parsing", () => {
       text: `51°30'26"N foo 0°07'39"W`,
     });
     assert.deepEqual(embeddedGarbage, { ok: false, error: { code: "invalidCoordinateText" } });
+
+    // Reject long malformed digit runs in bounded linear time.
+    const t0 = performance.now();
+    const longMalformed = await resolveCoordinateInput({
+      format: "dms",
+      epsgCode: 3857,
+      epsgText: "3857",
+      x: "",
+      y: "",
+      text: `${"1".repeat(500)}N 0E`,
+    });
+    const elapsedMs = performance.now() - t0;
+    assert.deepEqual(longMalformed, { ok: false, error: { code: "invalidCoordinateText" } });
+    assert.ok(elapsedMs < 50, `Expected linear-time rejection, took ${elapsedMs.toFixed(1)}ms`);
 
     // Polar fallback for MGRS/UTM/USNG uses hemisphere-tagged DMS so editing round-trips cleanly.
     for (const gridFmt of ["mgrs", "utm", "usng"] as const) {

@@ -609,12 +609,23 @@ export class MapboxEngine implements MapEngine {
   readTerrainElevation(lngLat?: [number, number]): number | null {
     if (!this.map) return null;
     if (this.readProjection() === "globe") return 0;
+    if (!this.isTerrainEnabled() && !this.map.getTerrain?.()) return 0;
     try {
+      // Matches readCameraAltitude(), which reports Mapbox Earth-datum metres
+      // without planetary body radius scaling.
       const target = lngLat ?? this.map.getCenter();
       const raw = this.map.queryTerrainElevation(target);
-      return typeof raw === "number" && Number.isFinite(raw) ? raw : 0;
+      if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+      // When no DEM tile is loaded at the center, Mapbox may still retain the
+      // camera's last center elevation offset on transform._centerAltitude.
+      if (!lngLat) {
+        const host = this.map as { transform?: { _centerAltitude?: number } };
+        const retained = host.transform?._centerAltitude;
+        if (typeof retained === "number" && Number.isFinite(retained)) return retained;
+      }
+      return null;
     } catch {
-      return 0;
+      return null;
     }
   }
   flyTo(camera: FlyToCamera): void {

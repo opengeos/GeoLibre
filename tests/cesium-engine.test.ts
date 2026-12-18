@@ -9,7 +9,11 @@ import {
 import { beforeEach, describe, it } from "node:test";
 import { MAP_CRS_CHANGE_EVENT, MAP_DISPLAY_CRS_EVENT } from "../packages/core/src/map-crs";
 import { useAppStore } from "../packages/core/src/store";
-import { DEFAULT_LAYER_STYLE, type MapViewState } from "../packages/core/src/types";
+import {
+  DEFAULT_LAYER_STYLE,
+  type MapPreferences,
+  type MapViewState,
+} from "../packages/core/src/types";
 import {
   CesiumEngine,
   CESIUM_CAPABILITIES,
@@ -2005,21 +2009,74 @@ it("reports the projected scene modes and the 3D globe", () => {
   engine.destroy();
 });
 
-it("routes flyTo orientation edits in Columbus view through applyView so bearing and pitch take effect", () => {
+it("routes flyTo orientation edits in Columbus view cleanly, clamps zoom, and publishes to mapView", () => {
   const C = makeCesium();
   const f = makeViewer();
   const engine = new CesiumEngine(C, f.viewer);
-  f.setSceneMode(C.SceneMode.COLUMBUS_VIEW);
-  const flightsBefore = f.flights.length;
-  const placementsBefore = f.placements;
+  const originalSetMapView = useAppStore.getState().setMapView;
+  const published: MapViewState[] = [];
+  // Seed the camera first so store publication is active.
+  useAppStore.setState((s) => ({
+    mapView: { center: [0, 0], zoom: 4, bearing: 0, pitch: 0 },
+    setMapView: ((view: MapViewState) => {
+      published.push(view);
+      useAppStore.setState({ mapView: view });
+    }) as never,
+    ui: { ...s.ui, storymapPresenting: false },
+  }));
+  try {
+    void engine.applyView({ center: [0, 0], zoom: 4, bearing: 0, pitch: 0 });
+    engine.applyMapPreferences({
+      minZoom: 2,
+      maxZoom: 12,
+      maxPitch: 60,
+      bounds: [-180, -90, 180, 90],
+      restrictBounds: false,
+      renderWorldCopies: true,
+      projection: "mercator",
+      terrainEnabled: false,
+      scaleUnit: "metric",
+    } as unknown as MapPreferences);
+    f.setSceneMode(C.SceneMode.COLUMBUS_VIEW);
+    class FakeWebMercatorProjection {}
+    (C as unknown as { WebMercatorProjection: unknown }).WebMercatorProjection =
+      FakeWebMercatorProjection;
+    (f.viewer.scene as unknown as { mapProjection: unknown }).mapProjection =
+      new FakeWebMercatorProjection();
 
-  engine.flyTo({ bearing: 45, pitch: 35 });
+    // Orientation-only edit places immediately and publishes actual settled view to mapView.
+    const flightsBefore = f.flights.length;
+    const placementsBefore = f.placements;
+    engine.flyTo({ bearing: 45, pitch: 35 });
 
-  assert.equal(f.flights.length, flightsBefore);
-  assert.equal(f.placements, placementsBefore + 1);
-  assert.ok(Math.abs(f.viewer.camera.heading - C.Math.toRadians(45)) < 1e-6);
-  assert.ok(Math.abs(f.viewer.camera.pitch - C.Math.toRadians(35 - 90)) < 1e-6);
-  engine.destroy();
+    assert.equal(f.flights.length, flightsBefore);
+    assert.equal(f.placements, placementsBefore + 1);
+    assert.ok(Math.abs(f.viewer.camera.heading - C.Math.toRadians(45)) < 1e-6);
+    assert.ok(Math.abs(f.viewer.camera.pitch - C.Math.toRadians(35 - 90)) < 1e-6);
+    assert.ok(published.length >= 1);
+    assert.ok(Math.abs(useAppStore.getState().mapView.bearing - 45) < 0.5);
+    assert.ok(Math.abs(useAppStore.getState().mapView.pitch - 35) < 0.5);
+
+    // Combined position + orientation edit animates position with clamped zoom, then applies orientation on arrival.
+    const flightsBeforeCombined = f.flights.length;
+    const placementsBeforeCombined = f.placements;
+    engine.flyTo({ center: [10, 20], zoom: 16, bearing: -30, pitch: 25, duration: 500 });
+    assert.equal(f.flights.length, flightsBeforeCombined + 1);
+    assert.equal(f.placements, placementsBeforeCombined);
+    // Complete the flight -> triggers arrival orientation placement with zoom clamped to maxZoom (12).
+    (f.flights[f.flights.length - 1] as { complete?: () => void }).complete?.();
+    assert.equal(f.placements, placementsBeforeCombined + 1);
+    assert.ok(Math.abs(f.viewer.camera.heading - C.Math.toRadians(-30)) < 1e-6);
+    assert.ok(useAppStore.getState().mapView.zoom <= 12.05);
+
+    // Mercator Columbus view does not scale altitude by cos(latitude); 3D globe does.
+    assert.equal(engine.usesLatitudeScaledAltitude(), false);
+    f.setSceneMode(C.SceneMode.SCENE3D);
+    assert.equal(engine.usesLatitudeScaledAltitude(), true);
+  } finally {
+    useAppStore.setState({ setMapView: originalSetMapView });
+    engine.destroy();
+  }
 });
 
 it("dispatches MAP_DISPLAY_CRS_EVENT (not MAP_CRS_CHANGE_EVENT) when a native scene-mode morph completes", () => {

@@ -24,6 +24,7 @@ import {
   ALTITUDE_UNITS,
   createStatusReadoutDraft,
   formatAltitudeValueForInput,
+  hasEditableCameraAltitude,
   normalizeReadoutBounds,
   parseAltitudeInput,
   resolveActiveMapEpsgCode,
@@ -66,7 +67,7 @@ function readLiveSnapshot(engineRef?: RefObject<MapEngine | null>): StatusReadou
   const engine = engineRef?.current ?? null;
   const view = engine?.readView() ?? store.mapView;
   const altitude = engine ? engine.readCameraAltitude() : store.cameraAltitude;
-  const centerElevation = engine?.readTerrainElevation?.();
+  const centerElevation = engine?.readTerrainElevation ? engine.readTerrainElevation() : 0;
   return {
     center: [view.center[0], view.center[1]],
     zoom: view.zoom,
@@ -74,7 +75,12 @@ function readLiveSnapshot(engineRef?: RefObject<MapEngine | null>): StatusReadou
     pitch: view.pitch,
     cameraAltitude: typeof altitude === "number" && Number.isFinite(altitude) ? altitude : null,
     centerElevation:
-      typeof centerElevation === "number" && Number.isFinite(centerElevation) ? centerElevation : 0,
+      typeof centerElevation === "number" && Number.isFinite(centerElevation)
+        ? centerElevation
+        : centerElevation === null
+          ? null
+          : 0,
+    latitudeScaledAltitude: engine?.usesLatitudeScaledAltitude?.() ?? true,
   };
 }
 
@@ -140,7 +146,6 @@ function StatusReadoutEditorContent({
 
   const baseCenterRef = useRef<[number, number]>(snapshot.center);
   const exactEditedCenterRef = useRef<[number, number] | null>(null);
-  const exactAltitudeMetersRef = useRef<number | null>(snapshot.cameraAltitude);
   const submitSeqRef = useRef(0);
   const formatSeqRef = useRef(0);
 
@@ -303,12 +308,7 @@ function StatusReadoutEditorContent({
   // latitude asynchronously and update the linked zoom/altitude preview so it
   // stays consistent with Apply.
   useEffect(() => {
-    if (
-      !draft.dirty.coords ||
-      draft.zoomSource === null ||
-      snapshot.cameraAltitude === null ||
-      snapshot.cameraAltitude <= 0
-    ) {
+    if (!draft.dirty.coords || draft.zoomSource === null || !hasEditableCameraAltitude(snapshot)) {
       return;
     }
     if (tryResolveCoordinateLatitude(draft.coords, activeProjected) !== null) {
@@ -327,7 +327,11 @@ function StatusReadoutEditorContent({
           targetCenter,
           readElevation,
         );
-        if (synced.zoom === current.zoom && synced.altitude === current.altitude) {
+        if (
+          synced.zoom === current.zoom &&
+          synced.altitude === current.altitude &&
+          synced.altitudeMeters === current.altitudeMeters
+        ) {
           return current;
         }
         return { ...current, ...synced };
@@ -483,20 +487,16 @@ function StatusReadoutEditorContent({
         dirty: { ...current.dirty, zoom: true },
         zoomSource: "zoom",
       };
-      const synced = syncLinkedZoomAltitude(
-        nextDraft,
-        snapshot,
-        bounds,
-        activeProjected,
-        null,
-        readElevation,
-      );
-      const parsedSyncedAlt = parseAltitudeInput(synced.altitude, nextDraft.altitudeUnit);
-      exactAltitudeMetersRef.current =
-        parsedSyncedAlt !== null && parsedSyncedAlt.meters > 0 ? parsedSyncedAlt.meters : null;
       return {
         ...nextDraft,
-        ...synced,
+        ...syncLinkedZoomAltitude(
+          nextDraft,
+          snapshot,
+          bounds,
+          activeProjected,
+          null,
+          readElevation,
+        ),
       };
     });
   };
@@ -506,8 +506,6 @@ function StatusReadoutEditorContent({
     clearError("altitude");
     clearError("zoom");
     setDraft((current) => {
-      const parsed = parseAltitudeInput(value, current.altitudeUnit);
-      exactAltitudeMetersRef.current = parsed !== null && parsed.meters > 0 ? parsed.meters : null;
       const nextDraft: StatusReadoutDraft = {
         ...current,
         altitude: value,
@@ -532,14 +530,15 @@ function StatusReadoutEditorContent({
     submitSeqRef.current += 1;
     setDraft((current) => {
       const meters =
-        exactAltitudeMetersRef.current ??
+        current.altitudeMeters ??
         parseAltitudeInput(current.altitude, current.altitudeUnit)?.meters ??
         null;
       return {
         ...current,
         altitudeUnit: nextUnit,
+        altitudeMeters: meters,
         altitude:
-          meters !== null && meters > 0
+          meters !== null && Number.isFinite(meters)
             ? formatAltitudeValueForInput(meters, nextUnit)
             : current.altitude,
       };
@@ -565,22 +564,16 @@ function StatusReadoutEditorContent({
         pitch: value,
         dirty: { ...current.dirty, pitch: true },
       };
-      const synced = syncLinkedZoomAltitude(
-        nextDraft,
-        snapshot,
-        bounds,
-        activeProjected,
-        null,
-        readElevation,
-      );
-      if (nextDraft.zoomSource === "zoom") {
-        const parsedSyncedAlt = parseAltitudeInput(synced.altitude, nextDraft.altitudeUnit);
-        exactAltitudeMetersRef.current =
-          parsedSyncedAlt !== null && parsedSyncedAlt.meters > 0 ? parsedSyncedAlt.meters : null;
-      }
       return {
         ...nextDraft,
-        ...synced,
+        ...syncLinkedZoomAltitude(
+          nextDraft,
+          snapshot,
+          bounds,
+          activeProjected,
+          null,
+          readElevation,
+        ),
       };
     });
   };
@@ -709,7 +702,7 @@ function StatusReadoutEditorContent({
     (draft.coords.format === "epsg"
       ? activeMapEpsg !== draft.coords.epsgCode
       : activeMapEpsg !== 4326 && activeMapEpsg !== 3857);
-  const showAltitude = snapshot.cameraAltitude !== null && snapshot.cameraAltitude > 0;
+  const showAltitude = hasEditableCameraAltitude(snapshot);
 
   const parsedEpsgTextCode =
     draft.coords.format === "epsg" ? parseEpsgCodeInput(draft.coords.epsgText) : null;

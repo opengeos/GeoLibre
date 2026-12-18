@@ -271,6 +271,25 @@ describe("formatCoordinate — EPSG (#2858)", () => {
     assert.equal(formatCoordinate(10, 20, "epsg", { projected: nonFinite }), dd);
     assert.equal(formatCoordinate(10, 20, "epsg", { projected: throwing }), dd);
   });
+
+  it("applies native-unit conversion factors for grad-based geographic CRSs (EPSG:4807)", async () => {
+    const ntfParis = await createProjectedReadout(4807);
+    assert.ok(ntfParis !== null);
+    assert.equal(ntfParis.geographic, true);
+    assert.ok(ntfParis.conversionFactors);
+    assert.ok(Math.abs(ntfParis.conversionFactors.y - 0.9) < 1e-6);
+
+    // 50 grads latitude equals 45 degrees (50 * 0.9), NOT 50 degrees.
+    const [, lat] = ntfParis.inverse(0, 50);
+    assert.ok(Math.abs(lat - 45) < 0.05, String(lat));
+
+    // Round-trip forward returns native grads (~50).
+    const [x, y] = ntfParis.forward(2.337229, 45);
+    assert.ok(Math.abs(y - 50) < 0.05, String(y));
+    const [lonBack, latBack] = ntfParis.inverse(x, y);
+    assert.ok(Math.abs(lonBack - 2.337229) < 1e-4, String(lonBack));
+    assert.ok(Math.abs(latBack - 45) < 1e-4, String(latBack));
+  });
 });
 
 describe("EPSG code preference", () => {

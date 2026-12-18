@@ -73,10 +73,17 @@ export interface MapEngine {
   readCameraAltitude(): number | null;
   /**
    * Ground terrain elevation in metres added into {@link readCameraAltitude}
-   * at `lngLat` (defaults to the camera center), or `0` / `null` when flat or
-   * when camera altitude is already above ground level.
+   * at `lngLat` (defaults to the camera center). Returns `0` when terrain is
+   * off or altitude is already above ground / vertical-perspective, and `null`
+   * when terrain is enabled but the elevation sample is unavailable.
    */
   readTerrainElevation?(lngLat?: [number, number]): number | null;
+  /**
+   * Whether camera altitude scales with `cos(latitude)` at fixed zoom.
+   * Defaults to `true` (MapLibre, Mapbox, and 3D globe); flat Mercator
+   * Columbus view returns `false`.
+   */
+  usesLatitudeScaledAltitude?(): boolean;
   /** Animate to a partial camera description; omitted fields are left alone. */
   flyTo(camera: FlyToCamera): void;
   /** Animate to a story-chapter location. */

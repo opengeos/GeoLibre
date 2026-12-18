@@ -40,8 +40,13 @@ export interface StatusReadoutSnapshot {
   bearing: number;
   pitch: number;
   cameraAltitude: number | null;
-  /** Center terrain elevation (m) included in `cameraAltitude` on Mercator maps. */
-  centerElevation?: number;
+  /**
+   * Center terrain elevation (m) included in `cameraAltitude` on Mercator maps,
+   * `0` when flat or vertical-perspective, or `null` when unreadable.
+   */
+  centerElevation?: number | null;
+  /** Whether altitude scales with `cos(latitude)` at fixed zoom (false in Mercator Columbus view). */
+  latitudeScaledAltitude?: boolean;
 }
 
 export interface StatusReadoutBounds {
@@ -71,6 +76,8 @@ export interface StatusReadoutDraft {
   coords: StatusReadoutCoordinateInput;
   zoom: string;
   altitude: string;
+  /** Unrounded physical altitude (m) tracked purely in state for lossless unit switching. */
+  altitudeMeters: number | null;
   altitudeUnit: AltitudeUnit;
   bearing: string;
   pitch: string;
@@ -131,12 +138,23 @@ export function normalizeBearingDegrees(deg: number): number {
   return Object.is(bearing, -0) ? 0 : bearing;
 }
 
-/** Parse a strict finite number string (rejecting empty or whitespace-only text). */
+const PLAIN_NUMBER_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
+const GROUPED_NUMBER_RE = /^[+-]?\d{1,3}(?:['\u2019]\d{3})+(?:\.\d+)?$/;
+
+/**
+ * Parse a strict finite number string (rejecting empty text and malformed
+ * apostrophe grouping such as `"2'60'0000"`).
+ */
 export function parseStrictNumber(raw: string, allowApostropheGrouping = false): number | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
-  const cleaned = allowApostropheGrouping ? trimmed.replace(/['\u2019]/g, "") : trimmed;
-  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(cleaned)) return null;
+  let cleaned = trimmed;
+  if (allowApostropheGrouping && /['\u2019]/.test(trimmed)) {
+    if (!GROUPED_NUMBER_RE.test(trimmed)) return null;
+    cleaned = trimmed.replace(/['\u2019]/g, "");
+  } else if (!PLAIN_NUMBER_RE.test(trimmed)) {
+    return null;
+  }
   const value = Number(cleaned);
   return Number.isFinite(value) ? value : null;
 }
@@ -287,6 +305,18 @@ export interface AltitudeZoomContext {
   referenceElevationMeters?: number;
   /** Terrain elevation (m) at the target center when included in cameraAltitude. */
   targetElevationMeters?: number;
+  /** Whether camera range scales with `cos(latitude)` (true except Mercator Columbus view). */
+  latitudeScaled?: boolean;
+}
+
+/** True when the snapshot has a usable camera altitude above its reference ground elevation. */
+export function hasEditableCameraAltitude(snapshot: StatusReadoutSnapshot): boolean {
+  if (snapshot.cameraAltitude === null || !Number.isFinite(snapshot.cameraAltitude)) return false;
+  const refElevation =
+    typeof snapshot.centerElevation === "number" && Number.isFinite(snapshot.centerElevation)
+      ? snapshot.centerElevation
+      : 0;
+  return snapshot.cameraAltitude - refElevation > 0;
 }
 
 function cameraGeometryFactor(
@@ -294,22 +324,27 @@ function cameraGeometryFactor(
   referencePitch: number,
   targetLat: number,
   targetPitch: number,
+  latitudeScaled = true,
 ): number {
+  const cosRefPitch = Math.cos((clamp(referencePitch, 0, MAX_CAMERA_PITCH) * Math.PI) / 180);
+  const cosTargetPitch = Math.cos((clamp(targetPitch, 0, MAX_CAMERA_PITCH) * Math.PI) / 180);
+  if (!latitudeScaled) {
+    return cosTargetPitch / cosRefPitch;
+  }
   const cosRefLat = Math.cos(
     (clamp(referenceLat, -MAX_MERCATOR_LAT, MAX_MERCATOR_LAT) * Math.PI) / 180,
   );
   const cosTargetLat = Math.cos(
     (clamp(targetLat, -MAX_MERCATOR_LAT, MAX_MERCATOR_LAT) * Math.PI) / 180,
   );
-  const cosRefPitch = Math.cos((clamp(referencePitch, 0, MAX_CAMERA_PITCH) * Math.PI) / 180);
-  const cosTargetPitch = Math.cos((clamp(targetPitch, 0, MAX_CAMERA_PITCH) * Math.PI) / 180);
   return (cosTargetLat * cosTargetPitch) / (cosRefLat * cosRefPitch);
 }
 
 /**
- * Convert a desired camera altitude (metres) to the corresponding Web-Mercator
- * zoom level relative to the current camera snapshot, accounting for terrain
- * elevation offset when present.
+ * Convert a desired camera altitude (metres) to the corresponding zoom level
+ * relative to the current camera snapshot, accounting for terrain elevation
+ * offset (including below-datum cameras above sub-sea-level ground) and
+ * whether the active scene scales range with latitude.
  */
 export function altitudeToZoom(
   targetAltitudeMeters: number,
@@ -317,10 +352,8 @@ export function altitudeToZoom(
 ): number | null {
   if (
     !Number.isFinite(targetAltitudeMeters) ||
-    targetAltitudeMeters <= 0 ||
     !Number.isFinite(context.referenceZoom) ||
-    !Number.isFinite(context.referenceAltitudeMeters) ||
-    context.referenceAltitudeMeters <= 0
+    !Number.isFinite(context.referenceAltitudeMeters)
   ) {
     return null;
   }
@@ -343,6 +376,7 @@ export function altitudeToZoom(
     context.referencePitch,
     context.targetLat ?? context.referenceLat,
     context.targetPitch ?? context.referencePitch,
+    context.latitudeScaled ?? true,
   );
   const ratio = (refVertical / targetVertical) * factor;
   if (!Number.isFinite(ratio) || ratio <= 0) return null;
@@ -355,8 +389,7 @@ export function zoomToAltitude(targetZoom: number, context: AltitudeZoomContext)
   if (
     !Number.isFinite(targetZoom) ||
     !Number.isFinite(context.referenceZoom) ||
-    !Number.isFinite(context.referenceAltitudeMeters) ||
-    context.referenceAltitudeMeters <= 0
+    !Number.isFinite(context.referenceAltitudeMeters)
   ) {
     return null;
   }
@@ -378,10 +411,11 @@ export function zoomToAltitude(targetZoom: number, context: AltitudeZoomContext)
     context.referencePitch,
     context.targetLat ?? context.referenceLat,
     context.targetPitch ?? context.referencePitch,
+    context.latitudeScaled ?? true,
   );
   const altitude =
     refVertical * Math.pow(2, context.referenceZoom - targetZoom) * factor + targetElevation;
-  return Number.isFinite(altitude) && altitude > 0 ? altitude : null;
+  return Number.isFinite(altitude) ? altitude : null;
 }
 
 /** Normalize project zoom and pitch limits to safe numeric bounds. */
@@ -482,8 +516,9 @@ export function createStatusReadoutDraft(
   projected: ProjectedReadout | null,
   scaleUnit: MapScaleUnit,
 ): StatusReadoutDraft {
+  const editableAlt = hasEditableCameraAltitude(snapshot);
   const altitudeUnit =
-    snapshot.cameraAltitude !== null && snapshot.cameraAltitude > 0
+    editableAlt && snapshot.cameraAltitude !== null
       ? defaultAltitudeUnit(snapshot.cameraAltitude, scaleUnit)
       : scaleUnit === "imperial"
         ? "ft"
@@ -495,9 +530,10 @@ export function createStatusReadoutDraft(
     coords: seedCoordinateInput(snapshot.center, coordinateFormat, coordinateEpsgCode, projected),
     zoom: roundDisplayNumber(snapshot.zoom, 2),
     altitude:
-      snapshot.cameraAltitude !== null && snapshot.cameraAltitude > 0
+      editableAlt && snapshot.cameraAltitude !== null
         ? formatAltitudeValueForInput(snapshot.cameraAltitude, altitudeUnit)
         : "",
+    altitudeMeters: editableAlt ? snapshot.cameraAltitude : null,
     altitudeUnit,
     bearing: roundDisplayNumber(normalizeBearingDegrees(snapshot.bearing), 1),
     pitch: roundDisplayNumber(snapshot.pitch, 1),
@@ -515,13 +551,24 @@ export function createStatusReadoutDraft(
 const BARE_DECIMAL_PAIR_RE =
   /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)\s*(?:,\s*|\s+)[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/;
 
-const HEMISPHERE_COMPONENT_RE =
-  /^[+-]?\d+(?:\.\d+)?(?:\s*°)?(?:\s*\d+(?:\.\d+)?\s*['\u2032]?)?(?:\s*\d+(?:\.\d+)?\s*["\u2033]?)?\s*[NSEW]$/i;
+// Linear-time O(n) hemisphere component validators: require a non-digit
+// separator (symbol or whitespace) between degrees, minutes, and seconds so
+// malformed long digit runs never trigger polynomial backtracking.
+const HEMISPHERE_DD_RE = /^[+-]?\d+(?:\.\d+)?(?:\s*°)?\s*[NSEW]$/i;
+const HEMISPHERE_DDM_RE = /^[+-]?\d+(?:\s*°\s*|\s+)\d+(?:\.\d+)?(?:\s*['\u2032])?\s*[NSEW]$/i;
+const HEMISPHERE_DMS_RE =
+  /^[+-]?\d+(?:\s*°\s*|\s+)\d+(?:\s*['\u2032]\s*|\s+)\d+(?:\.\d+)?(?:\s*["\u2033])?\s*[NSEW]$/i;
+
+function isValidHemisphereComponent(part: string): boolean {
+  return (
+    HEMISPHERE_DD_RE.test(part) || HEMISPHERE_DDM_RE.test(part) || HEMISPHERE_DMS_RE.test(part)
+  );
+}
 
 /**
  * Parse a location string strictly so unparsed trailing or embedded garbage
- * (such as `"12abc, 34"`) is rejected while preserving DD, DMS, DDM, UTM,
- * MGRS, and USNG support.
+ * (such as `"12abc, 34"`) is rejected in linear time while preserving DD,
+ * DMS, DDM, UTM, MGRS, and USNG support.
  */
 function parseStrictLocationInput(trimmed: string): LocationInputMatch | null {
   const grid = parseGridReference(trimmed);
@@ -532,7 +579,7 @@ function parseStrictLocationInput(trimmed: string): LocationInputMatch | null {
       .split(/(?<=[NSEW])/i)
       .map((part) => part.replace(/^[\s,]+/, "").trim())
       .filter(Boolean);
-    if (parts.length !== 2 || !parts.every((part) => HEMISPHERE_COMPONENT_RE.test(part))) {
+    if (parts.length !== 2 || !parts.every((part) => isValidHemisphereComponent(part))) {
       return null;
     }
   } else if (!BARE_DECIMAL_PAIR_RE.test(trimmed)) {
@@ -587,8 +634,10 @@ export async function resolveCoordinateInput(
       return { ok: false, error: { code: "invalidProjectedCoordinates", crs: crsLabel } };
     }
     if (readout.geographic) {
-      if (x < -180 || x > 180) return { ok: false, error: { code: "invalidLongitude" } };
-      if (y < -90 || y > 90) return { ok: false, error: { code: "invalidLatitude" } };
+      const xDeg = x * (readout.conversionFactors?.x ?? 1);
+      const yDeg = y * (readout.conversionFactors?.y ?? 1);
+      if (xDeg < -180 || xDeg > 180) return { ok: false, error: { code: "invalidLongitude" } };
+      if (yDeg < -90 || yDeg > 90) return { ok: false, error: { code: "invalidLatitude" } };
     }
 
     try {
@@ -656,7 +705,11 @@ export function tryResolveCoordinateCenter(
     const x = parseStrictNumber(input.x, !projected.geographic);
     const y = parseStrictNumber(input.y, !projected.geographic);
     if (x === null || y === null) return null;
-    if (projected.geographic && (x < -180 || x > 180 || y < -90 || y > 90)) return null;
+    if (projected.geographic) {
+      const xDeg = x * (projected.conversionFactors?.x ?? 1);
+      const yDeg = y * (projected.conversionFactors?.y ?? 1);
+      if (xDeg < -180 || xDeg > 180 || yDeg < -90 || yDeg > 90) return null;
+    }
     try {
       const [lon, lat] = projected.inverse(x, y);
       if (
@@ -699,8 +752,8 @@ export function tryResolveCoordinateLatitude(
 
 /**
  * Recompute the linked zoom or eye-altitude preview field using the current
- * edited target latitude, pitch, and terrain elevation so the popover display
- * always matches Apply.
+ * edited target latitude, pitch, scene latitude scaling, and the best
+ * currently available terrain elevation sample.
  */
 export function syncLinkedZoomAltitude(
   draft: StatusReadoutDraft,
@@ -709,9 +762,9 @@ export function syncLinkedZoomAltitude(
   projected?: ProjectedReadout | null,
   overrideTargetCenter?: [number, number] | number | null,
   readElevation?: (center: [number, number]) => number | null,
-): Pick<StatusReadoutDraft, "zoom" | "altitude"> {
-  if (snapshot.cameraAltitude === null || snapshot.cameraAltitude <= 0) {
-    return { zoom: draft.zoom, altitude: draft.altitude };
+): Pick<StatusReadoutDraft, "zoom" | "altitude" | "altitudeMeters"> {
+  if (!hasEditableCameraAltitude(snapshot) || snapshot.cameraAltitude === null) {
+    return { zoom: draft.zoom, altitude: draft.altitude, altitudeMeters: draft.altitudeMeters };
   }
   const bounds = normalizeReadoutBounds(rawBounds);
   const overrideCenter = Array.isArray(overrideTargetCenter) ? overrideTargetCenter : null;
@@ -744,6 +797,7 @@ export function syncLinkedZoomAltitude(
     draft.dirty.coords && syncCenter && readElevation
       ? (readElevation(syncCenter) ?? 0)
       : referenceElevationMeters;
+  const latitudeScaled = snapshot.latitudeScaledAltitude ?? true;
   const parsedPitch = draft.dirty.pitch ? parseStrictNumber(draft.pitch) : null;
   const targetPitch =
     parsedPitch !== null && parsedPitch >= 0 && parsedPitch <= bounds.maxPitch
@@ -752,10 +806,12 @@ export function syncLinkedZoomAltitude(
 
   if (draft.zoomSource === "altitude") {
     const parsedAlt = parseAltitudeInput(draft.altitude, draft.altitudeUnit);
+    const nextMeters =
+      parsedAlt !== null && parsedAlt.meters > targetElevationMeters ? parsedAlt.meters : null;
     if (
       parsedAlt !== null &&
-      parsedAlt.meters > 0 &&
-      parsedAlt.meters <= MAX_CAMERA_ALTITUDE_METERS
+      parsedAlt.meters > targetElevationMeters &&
+      Math.abs(parsedAlt.meters) <= MAX_CAMERA_ALTITUDE_METERS
     ) {
       const estZoom = altitudeToZoom(parsedAlt.meters, {
         referenceZoom: snapshot.zoom,
@@ -766,14 +822,21 @@ export function syncLinkedZoomAltitude(
         targetPitch,
         referenceElevationMeters,
         targetElevationMeters,
+        latitudeScaled,
       });
       if (estZoom !== null && estZoom >= bounds.minZoom && estZoom <= bounds.maxZoom) {
         return {
           zoom: roundDisplayNumber(estZoom, 2),
           altitude: draft.altitude,
+          altitudeMeters: nextMeters,
         };
       }
     }
+    return {
+      zoom: draft.zoom,
+      altitude: draft.altitude,
+      altitudeMeters: nextMeters,
+    };
   } else if (draft.zoomSource === "zoom") {
     const parsedZoom = parseStrictNumber(draft.zoom);
     if (parsedZoom !== null && parsedZoom >= bounds.minZoom && parsedZoom <= bounds.maxZoom) {
@@ -786,17 +849,19 @@ export function syncLinkedZoomAltitude(
         targetPitch,
         referenceElevationMeters,
         targetElevationMeters,
+        latitudeScaled,
       });
       if (estAlt !== null) {
         return {
           zoom: draft.zoom,
           altitude: formatAltitudeValueForInput(estAlt, draft.altitudeUnit),
+          altitudeMeters: estAlt,
         };
       }
     }
   }
 
-  return { zoom: draft.zoom, altitude: draft.altitude };
+  return { zoom: draft.zoom, altitude: draft.altitude, altitudeMeters: draft.altitudeMeters };
 }
 
 /**
@@ -868,21 +933,19 @@ export async function validateStatusReadoutDraft(
     }
   } else if (draft.zoomSource === "altitude" && draft.dirty.altitude) {
     const parsedAlt = parseAltitudeInput(draft.altitude, draft.altitudeUnit);
-    if (parsedAlt === null || parsedAlt.meters <= 0) {
+    const referenceElevationMeters =
+      typeof snapshot.centerElevation === "number" && Number.isFinite(snapshot.centerElevation)
+        ? snapshot.centerElevation
+        : 0;
+    const targetElevationMeters =
+      targetCenter && readElevation ? (readElevation(targetCenter) ?? 0) : referenceElevationMeters;
+    if (parsedAlt === null || parsedAlt.meters <= targetElevationMeters) {
       errors.altitude = { code: "invalidAltitude" };
-    } else if (parsedAlt.meters > MAX_CAMERA_ALTITUDE_METERS) {
+    } else if (Math.abs(parsedAlt.meters) > MAX_CAMERA_ALTITUDE_METERS) {
       errors.altitude = { code: "altitudeOutOfRange" };
-    } else if (snapshot.cameraAltitude === null || snapshot.cameraAltitude <= 0) {
+    } else if (!hasEditableCameraAltitude(snapshot) || snapshot.cameraAltitude === null) {
       errors.altitude = { code: "invalidAltitude" };
     } else {
-      const referenceElevationMeters =
-        typeof snapshot.centerElevation === "number" && Number.isFinite(snapshot.centerElevation)
-          ? snapshot.centerElevation
-          : 0;
-      const targetElevationMeters =
-        targetCenter && readElevation
-          ? (readElevation(targetCenter) ?? 0)
-          : referenceElevationMeters;
       const computedZoom = altitudeToZoom(parsedAlt.meters, {
         referenceZoom: snapshot.zoom,
         referenceAltitudeMeters: snapshot.cameraAltitude,
@@ -892,6 +955,7 @@ export async function validateStatusReadoutDraft(
         targetPitch,
         referenceElevationMeters,
         targetElevationMeters,
+        latitudeScaled: snapshot.latitudeScaledAltitude ?? true,
       });
       if (computedZoom === null || computedZoom < bounds.minZoom || computedZoom > bounds.maxZoom) {
         errors.altitude = { code: "altitudeOutOfRange" };

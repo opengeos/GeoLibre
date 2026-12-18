@@ -585,4 +585,36 @@ describe("StatusBar editable readout", () => {
     fireEvent.change(unitSelect, { target: { value: "m" } });
     assert.equal(altInput.value, "4");
   });
+
+  it("keeps altitude unit conversion synchronized after editing zoom then latitude", async () => {
+    const { engine, flights } = createFakeEngine({
+      center: [0, 0],
+      zoom: 10,
+      altitude: 10_000,
+      pitch: 0,
+    });
+    renderStatusBar(engine);
+
+    fireEvent.click(screen.getByTestId("status-bar-edit-zoom"));
+    const zoomInput = screen.getByTestId("status-edit-zoom") as HTMLInputElement;
+    const altInput = screen.getByTestId("status-edit-altitude") as HTMLInputElement;
+    const unitSelect = screen.getByTestId("status-edit-altitude-unit") as HTMLSelectElement;
+    const latInput = screen.getByTestId("status-edit-coord-y") as HTMLInputElement;
+
+    // Set zoom to 11 (altitude preview -> 5 km), then change latitude to 60 (altitude -> 2.5 km).
+    fireEvent.change(zoomInput, { target: { value: "11" } });
+    assert.equal(altInput.value, "5");
+
+    fireEvent.change(latInput, { target: { value: "60" } });
+    assert.equal(altInput.value, "2.5");
+
+    // Switching unit to metres displays 2500 (not stale 5000).
+    fireEvent.change(unitSelect, { target: { value: "m" } });
+    assert.equal(altInput.value, "2500");
+
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await flushAsync();
+
+    assert.deepEqual(flights, [{ center: [0, 60], zoom: 11 }]);
+  });
 });

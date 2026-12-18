@@ -620,25 +620,95 @@ export class CesiumEngine implements MapEngine {
 
   flyTo(camera: FlyToCamera): void {
     const current = this.readView();
+    const clampedZoom = Math.min(this.maxZoom, Math.max(this.minZoom, camera.zoom ?? current.zoom));
     const target: MapViewState = {
       center: camera.center ?? current.center,
-      zoom: camera.zoom ?? current.zoom,
+      zoom: clampedZoom,
       bearing: camera.bearing ?? current.bearing,
       pitch: camera.pitch ?? current.pitch,
     };
+    const durationSeconds = camera.duration === undefined ? FLY_SECONDS : camera.duration / 1000;
     // Cesium's animated flyToBoundingSphere ignores heading/pitch offsets in
-    // Columbus view, while applyView applies them cleanly (preserving all
-    // untouched fields). Route orientation edits through applyView there.
+    // Columbus view, while direct placement honors them. When not morphing:
+    // - Orientation-only edits (or zero-duration moves) place immediately and
+    //   publish the settled camera readback to mapView.
+    // - Combined position + orientation moves animate the position for the
+    //   requested duration and apply orientation on arrival.
     const viewer = this.live();
     const orientationRequested =
       (camera.bearing !== undefined &&
         Math.abs(normalizeBearing(target.bearing - current.bearing)) > 1e-4) ||
       (camera.pitch !== undefined && Math.abs(target.pitch - current.pitch) > 1e-4);
-    if (viewer?.scene.mode === this.Cesium.SceneMode.COLUMBUS_VIEW && orientationRequested) {
-      void this.applyView(target);
+    if (
+      viewer?.scene.mode === this.Cesium.SceneMode.COLUMBUS_VIEW &&
+      !this.isMorphing() &&
+      orientationRequested
+    ) {
+      const positionChanged =
+        (camera.center !== undefined &&
+          (Math.abs(normalizeBearing(target.center[0] - current.center[0])) > 1e-6 ||
+            Math.abs(target.center[1] - current.center[1]) > 1e-6)) ||
+        (camera.zoom !== undefined && Math.abs(target.zoom - current.zoom) > 1e-4);
+      if (!positionChanged || durationSeconds <= 0) {
+        this.placeProgrammaticView(target);
+        return;
+      }
+      this.animateTo(target, durationSeconds, () => {
+        this.placeProgrammaticView(target);
+      });
       return;
     }
-    this.animateTo(target, camera.duration === undefined ? FLY_SECONDS : camera.duration / 1000);
+    this.animateTo(target, durationSeconds);
+  }
+
+  /**
+   * Place the camera programmatically (without suppressing store publication as
+   * a store-originated echo) and publish the actual settled readback to `mapView`.
+   */
+  private placeProgrammaticView(view: MapViewState): void {
+    const viewer = this.live();
+    if (!viewer || this.isMorphing()) return;
+    const clampedZoom = Math.min(this.maxZoom, Math.max(this.minZoom, view.zoom));
+    const target: MapViewState = { ...view, zoom: clampedZoom };
+    this.placementSuperseded = false;
+    this.flightPending = false;
+    this.runningReset = null;
+    const interrupted = this.flightArrive;
+    this.flightArrive = null;
+    viewer.camera.cancelFlight();
+    this.lastGroundHeight = groundHeightAt(this.Cesium, viewer, target.center[0], target.center[1]);
+    applyMapViewToCamera(this.Cesium, viewer, target);
+    interrupted?.();
+    this.publishSettledProgrammaticView();
+    const remove = viewer.scene.postRender.addEventListener(() => {
+      remove();
+      this.publishSettledProgrammaticView();
+    });
+    viewer.scene.requestRender();
+  }
+
+  /** Publish the actual camera readback after a programmatic placement. */
+  private publishSettledProgrammaticView(): void {
+    const live = this.live();
+    if (!live || this.isMorphing()) return;
+    const actual = readMapViewFromCamera(this.Cesium, live);
+    this.lastApplied = actual;
+    const store = useAppStore.getState();
+    if (store.ui.storymapPresenting) return;
+    if (this.isPrimary) {
+      if (!isSameView(actual, store.mapView)) store.setMapView(actual, false);
+      store.setCameraAltitude(this.readCameraAltitude());
+      return;
+    }
+    if (store.mapLayout.syncView && !isSameView(actual, store.mapView)) {
+      store.setMapView(actual, false);
+    }
+    const paneId = this.viewId;
+    if (paneId === undefined) return;
+    const paneView = store.secondaryMapViews.find((pane) => pane.id === paneId)?.view;
+    if (!paneView || !isSameView(actual, paneView)) {
+      store.setSecondaryMapView(paneId, actual, false);
+    }
   }
 
   zoomIn(): void {
@@ -782,6 +852,21 @@ export class CesiumEngine implements MapEngine {
     return mode === this.Cesium.SceneMode.SCENE2D || mode === this.Cesium.SceneMode.COLUMBUS_VIEW
       ? "mercator"
       : "globe";
+  }
+
+  /**
+   * Mercator Columbus view computes camera range at equator scale (no cos(lat)
+   * factor), while 3D globe and geographic flat views scale with cos(lat).
+   */
+  usesLatitudeScaledAltitude(): boolean {
+    const viewer = this.live();
+    if (!viewer) return true;
+    return !(
+      viewer.scene.mode === this.Cesium.SceneMode.COLUMBUS_VIEW &&
+      !!viewer.scene.mapProjection &&
+      typeof this.Cesium.WebMercatorProjection === "function" &&
+      viewer.scene.mapProjection instanceof this.Cesium.WebMercatorProjection
+    );
   }
 
   applyMapPreferences(preferences: MapPreferences): void {
