@@ -1539,6 +1539,7 @@ export function createSandboxedExternalPlugin(
     id: bundle.manifest.id,
     name: bundle.manifest.name,
     version: bundle.manifest.version,
+    pluginApiVersion: bundle.manifest.pluginApiVersion,
     engines: bundle.manifest.engines,
     assistant: bundle.manifest.assistant,
     async activate(app: GeoLibreAppAPI): Promise<boolean> {

@@ -265,7 +265,15 @@ export interface MapEngine {
   setTerrainExaggeration(exaggeration: number): void;
   /** The COG URL currently backing terrain, or `null` for the default source. */
   getTerrainCogSource(): string | null;
+  /** Human-readable label for the active custom 3D terrain COG (URL or local filename). */
+  getTerrainCogSourceName?(): string | null;
   hasCustomTerrainSource(): boolean;
+  /**
+   * Read raw Float32 elevations (in metres, 256 x 256 Web Mercator tile, NaN for
+   * missing/nodata) from the active custom 3D terrain COG source, or `null` when
+   * no custom 3D terrain source is active.
+   */
+  readTerrainDemTile?(z: number, x: number, y: number): Promise<Float32Array | null>;
   /**
    * `options.fillOutside` sets {@link MapEngine.setTerrainFillOutside} along
    * with the new DEM, applied only once it has opened.

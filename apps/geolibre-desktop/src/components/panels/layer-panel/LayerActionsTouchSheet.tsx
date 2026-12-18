@@ -28,13 +28,18 @@ import {
   ShieldCheck,
   SquareDashed,
   Table2,
+  Timer,
   Trash2,
   ZoomIn,
 } from "lucide-react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { canOpenLayerAttributeTable } from "../../../lib/attribute-table-source";
-import { isRefreshableLayer } from "../../../lib/layer-refresh";
+import {
+  getLayerRefreshConfig,
+  isRefreshableLayer,
+  supportsAutoRefresh,
+} from "../../../lib/layer-refresh";
 import { notify } from "../../../lib/notify";
 import { getWarehouseLayerLifecycleState } from "../../../lib/warehouse-client";
 import {
@@ -118,6 +123,7 @@ export function LayerActionsTouchSheet({
     selectedMoveIds,
     actions,
     handleRefreshLayer,
+    setRefreshSettingsLayerId,
     beginRename,
     onToggleGeometryEdit,
     onMaterializeDuckDBLayer,
@@ -303,6 +309,7 @@ export function LayerActionsTouchSheet({
       onSelect: () => onOpenWarehouseDialog?.(layer.id, "inspect"),
     });
   } else if (isRefreshableLayer(layer)) {
+    const refreshConfig = getLayerRefreshConfig(layer);
     primaryActions.push({
       kind: "action",
       id: "refresh-layer",
@@ -311,6 +318,15 @@ export function LayerActionsTouchSheet({
       icon: <RefreshCw className={`h-4 w-4${isRefreshing ? " animate-spin" : ""}`} />,
       onSelect: () => void handleRefreshLayer(layer),
     });
+    if (supportsAutoRefresh(layer)) {
+      primaryActions.push({
+        kind: "action",
+        id: "auto-refresh-layer",
+        label: refreshConfig.enabled ? t("layers.autoRefreshOn") : t("layers.autoRefresh"),
+        icon: <Timer className="h-4 w-4" />,
+        onSelect: () => setRefreshSettingsLayerId(layer.id),
+      });
+    }
   }
 
   const organizeActions: TouchMenuItem[] = [

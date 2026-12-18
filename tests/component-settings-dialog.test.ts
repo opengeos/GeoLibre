@@ -59,6 +59,7 @@ function layoutSettings() {
 const SECTION_TITLE_KEYS: Record<Section, string> = {
   language: "settings.languagePack.title",
   map: "settings.map.constraintsTitle",
+  terrainAnalysis: "settings.terrainAnalysis.title",
   geoEditor: "settings.geoEditor.title",
   layout: "settings.layout.title",
   appearance: "settings.appearance.title",
@@ -604,5 +605,124 @@ describe("AI Providers Anthropic plan hint", () => {
     } finally {
       delete (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
     }
+  });
+});
+
+describe("Terrain / Analysis DEM source settings", () => {
+  it("validates and saves custom XYZ, WMTS, COG, and project layer DEM sources", () => {
+    renderSettings();
+    const dialog = openAt("terrainAnalysis");
+
+    const modeSelect = within(dialog).getByLabelText("Elevation data source") as HTMLSelectElement;
+    assert.equal(modeSelect.value, "terrain3d");
+
+    // Switching to XYZ and saving without a template reports a validation error.
+    fireEvent.change(modeSelect, { target: { value: "xyz" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save settings" }));
+    assert.match(dialog.textContent ?? "", /Enter an XYZ elevation tile URL template/);
+
+    // Invalid placeholders are rejected before saving.
+    const xyzInput = within(dialog).getByLabelText("XYZ tile URL template") as HTMLInputElement;
+    fireEvent.change(xyzInput, { target: { value: "https://dem.example/tiles/static.png" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save settings" }));
+    assert.match(dialog.textContent ?? "", /must contain \{z\}, \{x\}, and \{y\}/);
+
+    // Valid Mapbox Terrain-RGB XYZ template saves cleanly.
+    fireEvent.change(xyzInput, {
+      target: { value: "https://dem.example/rgb/{z}/{x}/{y}.png" },
+    });
+    const encodingSelect = within(dialog).getByLabelText("Elevation encoding") as HTMLSelectElement;
+    fireEvent.change(encodingSelect, { target: { value: "mapbox" } });
+    const tileSizeSelect = within(dialog).getByLabelText("Tile size") as HTMLSelectElement;
+    fireEvent.change(tileSizeSelect, { target: { value: "512" } });
+    const maxZoomInput = within(dialog).getByLabelText("Max zoom") as HTMLInputElement;
+    fireEvent.change(maxZoomInput, { target: { value: "14" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save settings" }));
+
+    const saved = useDesktopSettingsStore.getState().desktopSettings.quickAnalysisDem;
+    assert.equal(saved.mode, "xyz");
+    assert.equal(saved.xyzUrlTemplate, "https://dem.example/rgb/{z}/{x}/{y}.png");
+    assert.equal(saved.xyzEncoding, "mapbox");
+    assert.equal(saved.xyzTileSize, 512);
+    assert.equal(saved.xyzMaxZoom, 14);
+
+    // Reopen, switch to WMTS, save, and verify.
+    const dialog2 = openAt("terrainAnalysis");
+    const modeSelect2 = within(dialog2).getByLabelText(
+      "Elevation data source",
+    ) as HTMLSelectElement;
+    fireEvent.change(modeSelect2, { target: { value: "wmts" } });
+    const wmtsInput = within(dialog2).getByLabelText("WMTS tile URL template") as HTMLInputElement;
+    fireEvent.change(wmtsInput, {
+      target: { value: "https://wmts.example/dem/{TileMatrix}/{TileCol}/{TileRow}.tif" },
+    });
+    const wmtsEncoding = within(dialog2).getByLabelText("Elevation encoding") as HTMLSelectElement;
+    fireEvent.change(wmtsEncoding, { target: { value: "geotiff" } });
+    fireEvent.click(within(dialog2).getByRole("button", { name: "Save settings" }));
+
+    const savedWmts = useDesktopSettingsStore.getState().desktopSettings.quickAnalysisDem;
+    assert.equal(savedWmts.mode, "wmts");
+    assert.equal(
+      savedWmts.wmtsUrlTemplate,
+      "https://wmts.example/dem/{TileMatrix}/{TileCol}/{TileRow}.tif",
+    );
+    assert.equal(savedWmts.wmtsEncoding, "geotiff");
+
+    // Reopen and reset back to default ("terrain3d").
+    const dialog3 = openAt("terrainAnalysis");
+    fireEvent.click(within(dialog3).getByRole("button", { name: "Reset" }));
+    fireEvent.click(within(dialog3).getByRole("button", { name: "Save settings" }));
+    assert.equal(
+      useDesktopSettingsStore.getState().desktopSettings.quickAnalysisDem.mode,
+      "terrain3d",
+    );
+  });
+
+  it("does not block unrelated Settings saves when a browser-session local COG has expired", () => {
+    const currentDesktop = useDesktopSettingsStore.getState().desktopSettings;
+    useDesktopSettingsStore.getState().setDesktopSettings({
+      ...currentDesktop,
+      quickAnalysisDem: {
+        ...currentDesktop.quickAnalysisDem,
+        mode: "cog",
+        cogUrl: "",
+        cogLocalPath: "",
+        cogLocalName: "expired-session.tif",
+      },
+    });
+    renderSettings();
+    const before = layoutSettings().toolbarLabels;
+    const dialog = openAt("layout");
+    fireEvent.click(checkbox(dialog, "Show toolbar labels"));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save settings" }));
+
+    assert.equal(layoutSettings().toolbarLabels, !before);
+    assert.equal(screen.queryAllByRole("dialog").length, 0);
+  });
+
+  it("preserves live 3D terrain preference updates made while Settings is open", () => {
+    renderSettings();
+    const dialog = openAt("terrainAnalysis");
+
+    // Simulate TerrainSettingsDialog updating live map terrain preferences while Settings is open.
+    act(() => {
+      const prefs = useAppStore.getState().preferences;
+      useAppStore.getState().setPreferences({
+        ...prefs,
+        map: {
+          ...prefs.map,
+          terrainSource: "https://org.example/live-terrain.tif",
+          terrainExaggeration: 2.5,
+          terrainFillOutside: false,
+        },
+      });
+    });
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save settings" }));
+
+    const savedMap = useAppStore.getState().preferences.map;
+    assert.equal(savedMap.terrainSource, "https://org.example/live-terrain.tif");
+    assert.equal(savedMap.terrainExaggeration, 2.5);
+    assert.equal(savedMap.terrainFillOutside, false);
   });
 });

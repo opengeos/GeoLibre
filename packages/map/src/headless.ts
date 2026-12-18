@@ -84,7 +84,9 @@ export {
   encodeTerrariumDem,
   CogDemError,
   type CogDemErrorCode,
+  type CogDemSourceRegistration,
 } from "./cog-dem-source";
+export { fetchWmtsTileBytes } from "./wmts-tile-protocol";
 export {
   registerPMTilesArchive,
   registerPMTilesSource,

@@ -552,7 +552,9 @@
     "reloadedArchive": "Reloaded plugin \"{{id}}\".",
     "reloadNotFound": "Plugin \"{{pluginId}}\" could not be reloaded from its archive.",
     "reloadConflict": "Plugin \"{{pluginId}}\" could not be reloaded because another source already provides that ID.",
-    "reloadReactivateFailed": "Plugin \"{{pluginId}}\" reloaded but could not be reactivated."
+    "reloadReactivateFailed": "Plugin \"{{pluginId}}\" reloaded but could not be reactivated.",
+    "apiIncompatible": "Plugin \"{{name}}\" requires plugin API {{required}}, but this GeoLibre host provides plugin API {{host}}.",
+    "apiVersionInvalid": "Plugin \"{{name}}\" declares an invalid plugin API version \"{{required}}\" (host provides plugin API {{host}})."
   },
   "viewState": {
     "panelTitle": "Info"
@@ -2700,7 +2702,37 @@
       "blendMode": "blend mode",
       "order": "order",
       "features": "features"
-    }
+    },
+    "conflictsTitle": "Resolve feature conflicts",
+    "conflictsDescription": "Multiple participants edited the same feature at the same time. Choose which version to keep before updating the shared map.",
+    "conflictsEmpty": "All feature conflicts have been resolved.",
+    "conflictsBanner_one": "{{count}} feature conflict",
+    "conflictsBanner_other": "{{count}} feature conflicts",
+    "conflictsReview": "Resolve…",
+    "conflictsReviewDialog": "Review conflicts…",
+    "conflictsDetectedToast_one": "{{count}} concurrent feature edit conflict needs resolution.",
+    "conflictsDetectedToast_other": "{{count}} concurrent feature edit conflicts need resolution.",
+    "conflictsZoomToFeature": "Zoom to feature",
+    "conflictsVersionEdited": "Edited",
+    "conflictsVersionDeleted": "Deleted",
+    "conflictsDeletedSummary": "This version removes the feature from the layer.",
+    "conflictsGeometryLabel": "Geometry",
+    "conflictsGeometryChanged": "Changed",
+    "conflictsNoGeometry": "No geometry",
+    "conflictsVertexCount_one": "{{count}} vertex",
+    "conflictsVertexCount_other": "{{count}} vertices",
+    "conflictsPropertiesHeading": "Changed attributes",
+    "conflictsNoPropertyChanges": "No attribute differences between versions.",
+    "conflictsMoreProperties_one": "+{{count}} more attribute",
+    "conflictsMoreProperties_other": "+{{count}} more attributes",
+    "conflictsKeepMine": "Keep mine",
+    "conflictsKeepTheirs": "Keep {{name}}'s version",
+    "conflictsChooseDelete": "Delete feature",
+    "conflictsKeepBoth": "Keep both as separate features",
+    "conflictsReadOnlyHint": "Only participants with edit permission on this layer can resolve this conflict.",
+    "conflictsAlreadyResolved": "This conflict was already resolved by another participant.",
+    "conflictsUpdatedRetry": "Another edit arrived for this feature. Review the updated versions and choose again.",
+    "unknownParticipant": "Collaborator"
   },
   "share": {
     "title": "Share project",
@@ -3686,7 +3718,22 @@
     "viewshedCurvatureOn": "On. Tap to turn off.",
     "viewshedCurvatureOff": "Off. Tap to turn on.",
     "lineOfSightHere": "Line of sight from here",
-    "cogoHere": "Start a COGO traverse here"
+    "cogoHere": "Start a COGO traverse here",
+    "demError": {
+      "missingLayer": "Select an elevation layer in Settings -> Terrain / Analysis.",
+      "layerNotFound": "The configured DEM layer is not in the current project.",
+      "layerUnsupported": "The selected layer cannot be used as an elevation source.",
+      "missingCog": "Configure a remote COG URL or choose a local COG file in Settings -> Terrain / Analysis.",
+      "cogOpenFailed": "Could not open the configured COG DEM.",
+      "cogOpenFailedDetail": "Could not open the configured COG DEM: {{detail}}",
+      "invalidXyz": "Enter a valid XYZ elevation tile URL template with {z}, {x}, and {y}.",
+      "invalidWmts": "Enter a valid WMTS elevation tile URL template with {TileMatrix}, {TileCol}, and {TileRow}.",
+      "unsupportedWmtsCrs": "The WMTS elevation service uses an unsupported CRS ({{crs}}).",
+      "wmtsCrsUnresolved": "The WMTS elevation CRS ({{crs}}) could not be resolved.",
+      "wmtsCrsTransformFailed": "Could not transform coordinates for the WMTS elevation CRS ({{crs}}).",
+      "tileAuthRejected": "The elevation tile service rejected the request (HTTP {{status}}).",
+      "tileAuthRejectedGeneric": "The elevation tile service rejected the request."
+    }
   },
   "cogo": {
     "title": "COGO and trace",
@@ -3765,6 +3812,8 @@
     "highestValue": "{{elevation}} at {{distance}}",
     "groundVisible": "Ground in view",
     "resolution": "Terrain resolution",
+    "elevationSource": "Elevation source",
+    "configureDem": "Configure DEM source…",
     "saveLayer": "Save as layer",
     "saved": "Saved",
     "clear": "Clear",
@@ -3924,7 +3973,8 @@
       "cloudStorage": "Cloud storage",
       "updates": "Updates",
       "startup": "Startup",
-      "geoEditor": "GeoEditor"
+      "geoEditor": "GeoEditor",
+      "terrainAnalysis": "Terrain / Analysis"
     },
     "opfsCache": {
       "title": "Browser workspace cache (OPFS)",
@@ -4018,6 +4068,7 @@
     },
     "menu": {
       "mapPreferences": "Map preferences",
+      "terrainAnalysis": "Terrain / Analysis",
       "layoutSettings": "Layout settings",
       "appearanceSettings": "Appearance settings",
       "interfaceSettings": "Interface settings",
@@ -4571,6 +4622,76 @@
         "planWeb": "Anthropic does not allow third-party apps to sign in with a Claude plan, so the in-app assistant requires an Anthropic API key. In the GeoLibre desktop app, you can drive the open map with your Claude plan from Claude Desktop or Claude Code using the GeoLibre MCP server.",
         "openStartupSettings": "Open Startup settings",
         "mcpDocs": "MCP setup guide"
+      }
+    },
+    "terrainAnalysis": {
+      "title": "Terrain / Analysis",
+      "description": "Choose the elevation-data source sampled by terrain-dependent Quick analysis tools (Viewshed and Line of sight).",
+      "sourceLabel": "Elevation data source",
+      "modes": {
+        "terrain3d": "Reuse configured 3D terrain source",
+        "default": "Default global elevation dataset (AWS Terrarium)",
+        "layer": "Existing DEM layer in project",
+        "cog": "Remote or local COG DEM",
+        "xyz": "Custom XYZ Terrain-RGB / Terrarium tiles",
+        "wmts": "WMTS elevation service"
+      },
+      "modeHints": {
+        "terrain3d": "Uses the active 3D terrain DEM when one is configured (including offline local COGs), and falls back to the default global dataset otherwise.",
+        "default": "Samples public keyless AWS Open Data Terrarium elevation tiles regardless of the 3D terrain setting.",
+        "layer": "Samples an existing COG, raster, WMTS, or XYZ elevation layer loaded in the current project.",
+        "cog": "Samples a single-band Cloud Optimized GeoTIFF directly from a remote URL or a local file on this device.",
+        "xyz": "Samples a custom slippy-map elevation tile service encoded as Terrarium RGB, Mapbox Terrain-RGB, or GeoTIFF.",
+        "wmts": "Samples an OGC WMTS elevation service carrying numerical elevation tiles."
+      },
+      "terrain3dStatusLabel": "Current 3D terrain model",
+      "terrain3dCustom": "Using custom 3D terrain: {{source}}",
+      "terrain3dLocalActive": "Local COG DEM",
+      "terrain3dDefault": "Using the default global elevation dataset (AWS Terrarium).",
+      "openTerrainSettings": "Open 3D terrain settings…",
+      "layerLabel": "Project DEM layer",
+      "layerPlaceholder": "Choose a layer",
+      "layerOption": "{{name}} ({{kind}})",
+      "layerKinds": {
+        "cog": "COG / Raster",
+        "wmts": "WMTS",
+        "xyz": "XYZ tiles"
+      },
+      "layerDescription": "Quick analysis samples directly from this layer's elevation data.",
+      "noLayers": "No COG, raster, WMTS, or XYZ layers are currently loaded in this project.",
+      "bandLabel": "Elevation band",
+      "encodingLabel": "Elevation encoding",
+      "encodings": {
+        "terrarium": "Terrarium RGB",
+        "mapbox": "Mapbox Terrain-RGB",
+        "geotiff": "GeoTIFF (float/int)"
+      },
+      "cogUrlLabel": "Remote COG DEM URL",
+      "cogUrlPlaceholder": "https://example.com/dem.tif",
+      "cogLocalLabel": "Local COG DEM file",
+      "chooseLocalCog": "Choose local file…",
+      "clearLocalCog": "Clear",
+      "cogLocalSelected": "Selected file: {{file}}",
+      "cogLocalDesktopHint": "Works completely offline and stays saved on this device.",
+      "cogLocalBrowserHint": "Works completely offline for the current browser session.",
+      "xyzUrlLabel": "XYZ tile URL template",
+      "xyzUrlPlaceholder": "https://example.com/terrain/{z}/{x}/{y}.png",
+      "xyzUrlHint": "Include {z}, {x}, and {y} (or {-y} for TMS) placeholders.",
+      "wmtsUrlLabel": "WMTS tile URL template",
+      "wmtsUrlPlaceholder": "https://example.com/wmts/dem/{TileMatrix}/{TileCol}/{TileRow}.png",
+      "wmtsUrlHint": "Include {TileMatrix}/{z}, {TileCol}/{x}, and {TileRow}/{y} placeholders.",
+      "tileSizeLabel": "Tile size",
+      "maxZoomLabel": "Max zoom",
+      "errors": {
+        "missingLayer": "Choose an elevation layer in the project before saving.",
+        "missingCog": "Enter a remote COG DEM URL or choose a local COG file.",
+        "invalidCogUrl": "Enter a valid HTTP(S) URL for the COG DEM.",
+        "missingXyzUrl": "Enter an XYZ elevation tile URL template.",
+        "invalidXyzUrl": "Enter a valid HTTP(S) URL template for the XYZ elevation service.",
+        "invalidXyzPlaceholders": "The XYZ tile URL template must contain {z}, {x}, and {y} (or {-y}).",
+        "missingWmtsUrl": "Enter a WMTS elevation tile URL template.",
+        "invalidWmtsUrl": "Enter a valid HTTP(S) URL template for the WMTS elevation service.",
+        "invalidWmtsPlaceholders": "The WMTS tile URL template must contain {TileMatrix}/{z}, {TileCol}/{x}, and {TileRow}/{y}."
       }
     },
     "geoEditor": {
@@ -12395,6 +12516,19 @@
     "refreshFailureClear": "Clear the layer",
     "apply": "Apply",
     "enterPositiveSeconds": "Enter a positive number of seconds.",
+    "enterIntervalRangeSeconds": "Enter a whole number of seconds between {{min}} and {{max}}.",
+    "lastRefreshStatus": "Last refresh",
+    "notRefreshedYet": "Not refreshed yet",
+    "lastRefreshSucceededAt": "Succeeded {{relative}} ({{timestamp}})",
+    "lastSuccessfulRefresh": "Last succeeded {{relative}} ({{timestamp}})",
+    "autoRefreshPausedHidden": "Auto refresh is paused while this layer is hidden.",
+    "refreshPausedPendingEdits": "Refresh is paused until pending edits are saved or discarded.",
+    "refreshBlockedPendingEdits": "Save or discard pending edits before refreshing.",
+    "refreshNow": "Refresh now",
+    "refreshDynamicSourcesOnly": "Supported dynamic sources only",
+    "tileReloadRequested": "Reload requested.",
+    "reloadRequestedAt": "Reload requested {{time}}",
+    "lastReloadRequestedAt": "Reload requested {{relative}} ({{timestamp}})",
     "metadataDialogTitle": "{{name}} metadata",
     "metadataDialogDescription": "Layer metadata and source information",
     "metadataRasterLoading": "Reading raster metadata…",

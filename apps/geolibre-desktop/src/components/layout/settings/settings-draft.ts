@@ -19,6 +19,7 @@ import type { TFunction } from "i18next";
 import type {
   DesktopSettings,
   DesktopLayoutSettings,
+  QuickAnalysisDemSettings,
   UiProfileSettings,
   UpdateSettings,
   StartupSettings,
@@ -61,6 +62,7 @@ export interface DraftDesktopSettings {
   uiProfile: UiProfileSettings;
   updates: UpdateSettings;
   startup: StartupSettings;
+  quickAnalysisDem: QuickAnalysisDemSettings;
 }
 
 /**
@@ -200,6 +202,7 @@ export function cloneDesktopSettings(
     },
     updates: { ...settings.updates },
     startup: { ...settings.startup, center: [...settings.startup.center] },
+    quickAnalysisDem: { ...settings.quickAnalysisDem },
   };
 }
 
