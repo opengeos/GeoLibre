@@ -18,8 +18,9 @@ export interface ProjectedCoordinateMatch {
   displayName: string;
 }
 
-// Linear-time number token: avoid backtracking on long digit strings.
-const NUMBER_TOKEN = String.raw`[+-]?\d+(?:['\u2019]\d+)*(?:\.\d+)?`;
+// Linear-time number token: avoid backtracking on long digit strings and
+// enforce 3-digit apostrophe grouping (e.g. `2'600'000` valid, `2'60'0000` invalid).
+const NUMBER_TOKEN = String.raw`[+-]?(?:\d{1,3}(?:['\u2019]\d{3})+|\d+)(?:\.\d+)?`;
 const SEPARATOR = String.raw`(?:\s*[,;/]\s*|\s+)`;
 const PAIR_RE = new RegExp(`^(${NUMBER_TOKEN})${SEPARATOR}(${NUMBER_TOKEN})$`);
 // Linear-time prefix tag match: slice the coordinate body after the delimiter
@@ -225,11 +226,12 @@ export async function parseProjectedCoordinate(
     if (!projection) return null;
     geographic = projection.geographic;
 
-    // Match `createProjectedReadout` in `coordinate-format.ts`, which passes
-    // coordinates directly to/from proj4 so pasted status-bar readouts always
-    // round-trip in identical units.
+    // Match `createProjectedReadout` in `coordinate-format.ts`, which displays
+    // native CRS units (applying `conversionFactors`, e.g. grads in EPSG:4807),
+    // so pasted status-bar readouts always round-trip in identical units.
+    const { x: fx, y: fy } = projection.conversionFactors;
     const converter = getProj4ToWgs84Converter(projection.proj4, projection.definition);
-    const result = converter.forward([x, y]);
+    const result = converter.forward([x * fx, y * fy]);
     lon = result[0];
     lat = result[1];
     if (
@@ -242,12 +244,14 @@ export async function parseProjectedCoordinate(
     ) {
       return null;
     }
-    // Check numerical invertibility (catches singular/wrapped inputs where
-    // proj4 folds extreme coordinates into a different spot on the sphere).
+    // Check numerical invertibility in native units (catches singular/wrapped
+    // inputs where proj4 folds extreme coordinates into a different spot).
     const back = converter.inverse([lon, lat]);
     if (!back || !Number.isFinite(back[0]) || !Number.isFinite(back[1])) return null;
+    const backX = back[0] / fx;
+    const backY = back[1] / fy;
     const tol = Math.max(1e-3, 1e-6 * Math.max(Math.abs(x), Math.abs(y)));
-    if (Math.hypot(back[0] - x, back[1] - y) > tol) return null;
+    if (Math.hypot(backX - x, backY - y) > tol) return null;
 
     // For bare numeric pairs without an explicit `EPSG:` tag, reject inputs
     // that fall outside the CRS's expected domain (e.g. `150, 200` when

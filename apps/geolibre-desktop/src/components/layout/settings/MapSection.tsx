@@ -32,6 +32,7 @@ import {
   selectActiveOffscreenLayer,
 } from "../../../lib/offscreen-indicators";
 import { CrsField } from "../../crs/CrsField";
+import { useTouchUi } from "../../../hooks/useTouchUi";
 import { roundCoordinate } from "./settings-draft";
 import { useSettingsDraft } from "./SettingsDraftContext";
 
@@ -67,6 +68,7 @@ const isWkidText = (text: string): boolean => parseArcgisWkidText(text) !== unde
  */
 export function MapSection({ mapControllerRef, liveProjection }: MapSectionProps) {
   const { t } = useTranslation();
+  const { mobileShell } = useTouchUi();
   const { draftPreferences, setDraftPreferences, setError } = useSettingsDraft();
   const activeLayerFeatures = useAppStore((s) => selectActiveOffscreenLayer(s)?.geojson?.features);
   const suggestedRelationFields = useMemo(
@@ -602,7 +604,13 @@ export function MapSection({ mapControllerRef, liveProjection }: MapSectionProps
             </option>
           ))}
         </Select>
-        <p className="text-xs text-muted-foreground">{t("settings.map.coordinateFormatHint")}</p>
+        <p className="text-xs text-muted-foreground">
+          {t(
+            mobileShell
+              ? "settings.map.coordinateFormatHint"
+              : "settings.map.coordinateFormatHintDesktop",
+          )}
+        </p>
       </div>
       {coordinateFormat === "epsg" ? (
         <div className="space-y-1.5">
