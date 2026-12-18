@@ -123,6 +123,55 @@ def _sample_project(
     }
 
 
+def _write_point_workflow(
+    tmp_path: Path,
+    tool_id: str,
+    parameters: dict,
+    *,
+    coordinates: list[list[float]] | None = None,
+) -> Path:
+    """Write a point GeoJSON input and a one-step workflow that reads it.
+
+    Args:
+        tmp_path: Directory to write ``input.geojson`` and ``workflow.json`` into.
+        tool_id: The processing tool id for the single workflow step.
+        parameters: The step's parameters.
+        coordinates: Point coordinates for the input features; two nearby
+            points by default.
+
+    Returns:
+        The path to the written workflow file.
+    """
+    input_path = tmp_path / "input.geojson"
+    input_path.write_text(
+        json.dumps(
+            {
+                "type": "FeatureCollection",
+                "features": [
+                    {
+                        "type": "Feature",
+                        "geometry": {"type": "Point", "coordinates": coordinate},
+                        "properties": {},
+                    }
+                    for coordinate in (coordinates or [[0.0, 0.0], [0.001, 0.0]])
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    workflow_path = tmp_path / "workflow.json"
+    workflow_path.write_text(
+        json.dumps(
+            {
+                "input": "input.geojson",
+                "steps": [{"id": "step-1", "toolId": tool_id, "parameters": parameters}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    return workflow_path
+
+
 class TestCliValidate:
     def test_valid_project_passes(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
         proj = tmp_path / "map.geolibre.json"
@@ -346,6 +395,116 @@ class TestCliRun:
             encoding="utf-8",
         )
         assert main(["run", str(bad_model)]) == 2
+
+    @pytest.mark.parametrize("dissolve", ["false", "0", "", "off"])
+    def test_run_buffer_parses_false_checkbox_strings(self, tmp_path: Path, dissolve: str) -> None:
+        workflow = _write_point_workflow(
+            tmp_path,
+            "buffer",
+            {"distance": 1, "units": "kilometers", "dissolve": dissolve},
+        )
+
+        assert run_workflow(workflow).output_feature_count == 2
+
+    def test_run_buffer_checkbox_and_side_validation(self, tmp_path: Path) -> None:
+        workflow = _write_point_workflow(tmp_path, "buffer", {"distance": 1})
+        assert run_workflow(workflow).output_feature_count == 2
+
+        workflow = _write_point_workflow(tmp_path, "buffer", {"distance": 1, "side": None})
+        assert run_workflow(workflow).output_feature_count == 2
+
+        workflow = _write_point_workflow(tmp_path, "buffer", {"distance": 1, "dissolve": "maybe"})
+        with pytest.raises(ValueError, match="^buffer dissolve must be true or false$"):
+            run_workflow(workflow)
+
+        workflow = _write_point_workflow(tmp_path, "buffer", {"distance": 1, "side": ""})
+        with pytest.raises(ValueError, match="^Unsupported buffer side: ''"):
+            run_workflow(workflow)
+
+        # Multi-error calls follow the browser/backend validation order.
+        workflow = _write_point_workflow(
+            tmp_path,
+            "buffer",
+            {"units": "bad", "side": "bad", "dissolve": "maybe", "distance": 0},
+        )
+        with pytest.raises(ValueError, match="^Unsupported buffer units"):
+            run_workflow(workflow)
+
+        workflow = _write_point_workflow(
+            tmp_path, "buffer", {"side": "bad", "dissolve": "maybe", "distance": 0}
+        )
+        with pytest.raises(ValueError, match="^Unsupported buffer side"):
+            run_workflow(workflow)
+
+        workflow = _write_point_workflow(tmp_path, "buffer", {"dissolve": "maybe", "distance": 0})
+        with pytest.raises(ValueError, match="^buffer dissolve must be true or false$"):
+            run_workflow(workflow)
+
+    def test_run_buffer_dissolve_true_string(self, tmp_path: Path) -> None:
+        pytest.importorskip("shapely")
+        workflow = _write_point_workflow(tmp_path, "buffer", {"distance": 1, "dissolve": "true"})
+
+        assert run_workflow(workflow).output_feature_count == 1
+
+    @pytest.mark.parametrize("field", ["units", "distance"])
+    def test_run_buffer_null_units_and_distance_use_defaults(
+        self, tmp_path: Path, field: str
+    ) -> None:
+        parameters: dict[str, object] = {"distance": 1, field: None}
+        workflow = _write_point_workflow(tmp_path, "buffer", parameters)
+
+        assert run_workflow(workflow).output_feature_count == 2
+
+    def test_run_bounding_box_parses_per_feature_checkbox(self, tmp_path: Path) -> None:
+        workflow = _write_point_workflow(
+            tmp_path,
+            "bounding_box",
+            {"per_feature": "false"},
+            coordinates=[[0, 0], [2, 3]],
+        )
+        assert run_workflow(workflow).output_feature_count == 1
+
+        workflow = _write_point_workflow(
+            tmp_path,
+            "bounding_box",
+            {"perFeature": "true"},
+            coordinates=[[0, 0], [2, 3]],
+        )
+        assert run_workflow(workflow).output_feature_count == 2
+
+        workflow = _write_point_workflow(
+            tmp_path,
+            "bounding_box",
+            {"perFeature": "maybe"},
+            coordinates=[[0, 0], [2, 3]],
+        )
+        with pytest.raises(ValueError, match="^bounding box per_feature must be true or false$"):
+            run_workflow(workflow)
+
+    def test_headless_boolean_param_truth_table(self) -> None:
+        from geolibre.cli.run import _boolean_param
+
+        assert _boolean_param(None) is False
+        assert _boolean_param(False) is False
+        assert _boolean_param(True) is True
+        assert _boolean_param(0) is False
+        assert _boolean_param(2) is True
+        assert _boolean_param(-0.0) is False
+        assert _boolean_param(0.25) is True
+        for value in ("true", " 1 ", "YES", "on"):
+            assert _boolean_param(value) is True
+        for value in ("", " false ", "0", "NO", "off"):
+            assert _boolean_param(value) is False
+        for value in (
+            "maybe",
+            [],
+            {},
+            math.nan,
+            math.inf,
+            -math.inf,
+            10**400,
+        ):
+            assert _boolean_param(value) is None
 
 
 class TestCliRenderAndDiff:
