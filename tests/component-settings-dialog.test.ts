@@ -677,4 +677,52 @@ describe("Terrain / Analysis DEM source settings", () => {
       "terrain3d",
     );
   });
+
+  it("does not block unrelated Settings saves when a browser-session local COG has expired", () => {
+    const currentDesktop = useDesktopSettingsStore.getState().desktopSettings;
+    useDesktopSettingsStore.getState().setDesktopSettings({
+      ...currentDesktop,
+      quickAnalysisDem: {
+        ...currentDesktop.quickAnalysisDem,
+        mode: "cog",
+        cogUrl: "",
+        cogLocalPath: "",
+        cogLocalName: "expired-session.tif",
+      },
+    });
+    renderSettings();
+    const before = layoutSettings().toolbarLabels;
+    const dialog = openAt("layout");
+    fireEvent.click(checkbox(dialog, "Show toolbar labels"));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save settings" }));
+
+    assert.equal(layoutSettings().toolbarLabels, !before);
+    assert.equal(screen.queryAllByRole("dialog").length, 0);
+  });
+
+  it("preserves live 3D terrain preference updates made while Settings is open", () => {
+    renderSettings();
+    const dialog = openAt("terrainAnalysis");
+
+    // Simulate TerrainSettingsDialog updating live map terrain preferences while Settings is open.
+    act(() => {
+      const prefs = useAppStore.getState().preferences;
+      useAppStore.getState().setPreferences({
+        ...prefs,
+        map: {
+          ...prefs.map,
+          terrainSource: "https://org.example/live-terrain.tif",
+          terrainExaggeration: 2.5,
+          terrainFillOutside: false,
+        },
+      });
+    });
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save settings" }));
+
+    const savedMap = useAppStore.getState().preferences.map;
+    assert.equal(savedMap.terrainSource, "https://org.example/live-terrain.tif");
+    assert.equal(savedMap.terrainExaggeration, 2.5);
+    assert.equal(savedMap.terrainFillOutside, false);
+  });
 });

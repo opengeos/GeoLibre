@@ -2,16 +2,18 @@ import { useAppStore } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
 import { Button, Input, Label, Select } from "@geolibre/ui";
 import { FolderOpen, RotateCcw, SlidersHorizontal, X } from "lucide-react";
-import { useMemo, type RefObject } from "react";
+import { useMemo, useSyncExternalStore, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { fileBaseName, RASTER_DROP_EXTENSIONS } from "../../../lib/file-io/paths";
 import { isTauri } from "../../../lib/is-tauri";
 import {
   DEFAULT_QUICK_ANALYSIS_DEM_SETTINGS,
   getSessionDemCogFile,
+  getTerrainSourceRevision,
   QUICK_ANALYSIS_DEM_ENCODINGS,
   QUICK_ANALYSIS_DEM_MODES,
   quickAnalysisDemLayerOptions,
+  subscribeTerrainSourceRevision,
   type QuickAnalysisDemEncoding,
   type QuickAnalysisDemMode,
   type QuickAnalysisDemSettings,
@@ -38,6 +40,12 @@ export function TerrainAnalysisSection({ mapControllerRef }: TerrainAnalysisSect
   } = useSettingsDraft();
   const layers = useAppStore((s) => s.layers);
   const projectTerrainSource = useAppStore((s) => s.preferences.map.terrainSource);
+  // Re-read the live engine's 3D terrain status whenever TerrainSettingsDialog updates it.
+  useSyncExternalStore(
+    subscribeTerrainSourceRevision,
+    getTerrainSourceRevision,
+    getTerrainSourceRevision,
+  );
 
   const dem = draftDesktopSettings.quickAnalysisDem;
   const layerOptions = useMemo(() => quickAnalysisDemLayerOptions(layers), [layers]);

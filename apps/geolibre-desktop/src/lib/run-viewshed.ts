@@ -165,21 +165,26 @@ export async function runViewshed(options: RunViewshedOptions): Promise<Viewshed
     refractionCoefficient: override.refractionCoefficient ?? stored.refractionCoefficient,
     earthRadiusMeters: override.earthRadiusMeters ?? stored.earthRadiusMeters,
   });
+  const ownsTerrainSource = !options.terrainSource;
   const terrainSource =
     options.terrainSource ??
     (await resolveQuickAnalysisDemProvider({
       settings: useDesktopSettingsStore.getState().desktopSettings.quickAnalysisDem,
       mapController: options.mapControllerRef?.current,
     }));
-  if (options.signal?.aborted) return null;
-
-  const dem = await assembleTerrainDem({
-    lng: options.lng,
-    lat: options.lat,
-    radiusMeters,
-    signal: options.signal,
-    terrainSource,
-  });
+  let dem: TerrainDem | null;
+  try {
+    if (options.signal?.aborted) return null;
+    dem = await assembleTerrainDem({
+      lng: options.lng,
+      lat: options.lat,
+      radiusMeters,
+      signal: options.signal,
+      terrainSource,
+    });
+  } finally {
+    if (ownsTerrainSource) terrainSource.dispose?.();
+  }
   if (!dem) return null;
 
   const result = await computeViewshedAsync(

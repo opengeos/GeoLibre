@@ -296,6 +296,32 @@ export function onSessionDemCogFileChange(listener: () => void): () => void {
   };
 }
 
+// --- 3D terrain change revision ---------------------------------------------
+
+let terrainSourceRevision = 0;
+const terrainRevisionListeners = new Set<() => void>();
+
+/** Current revision bumped whenever the active 3D terrain DEM or fill-outside setting changes. */
+export function getTerrainSourceRevision(): number {
+  return terrainSourceRevision;
+}
+
+/** Notify listeners (such as Line of Sight and Settings) that the live 3D terrain changed. */
+export function notifyTerrainSourceChanged(): void {
+  terrainSourceRevision += 1;
+  for (const listener of terrainRevisionListeners) {
+    listener();
+  }
+}
+
+/** Subscribe to 3D terrain source changes (compatible with `useSyncExternalStore`). */
+export function subscribeTerrainSourceRevision(listener: () => void): () => void {
+  terrainRevisionListeners.add(listener);
+  return () => {
+    terrainRevisionListeners.delete(listener);
+  };
+}
+
 // --- Resolution errors ------------------------------------------------------
 
 export type QuickAnalysisDemErrorCode =

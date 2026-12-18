@@ -27,6 +27,7 @@ import {
   createTileTerrainProvider,
   decodeTerrariumElevation,
   decodeTerrariumRgba,
+  TerrainSourceError,
   type DecodedElevationTile,
   type TerrainElevationProvider,
   type TerrainElevationSourceMetadata,
@@ -410,6 +411,7 @@ export async function assembleTerrainDem(
   options: AssembleTerrainDemOptions,
 ): Promise<TerrainDem | null> {
   const { lng, lat, signal, tileUrl = TERRARIUM_TILE_URL } = options;
+  if (signal?.aborted) return null;
   const customProvider = options.terrainSource;
   const provider =
     customProvider ??
@@ -418,10 +420,12 @@ export async function assembleTerrainDem(
       encoding: "terrarium",
       tileSize: TERRARIUM_TILE_SIZE,
       maxZoom: TERRARIUM_MAX_ZOOM,
+      missingTileValue: "zero",
       identifier: "terrarium",
     });
   const tileSize = provider.tileSize ?? TERRARIUM_TILE_SIZE;
   const maxZoom = provider.maxZoom ?? TERRARIUM_MAX_ZOOM;
+  const missingTileValue = customProvider ? (customProvider.missingTileValue ?? "nan") : "zero";
   const radiusMeters = Math.min(
     MAX_VIEWSHED_RADIUS_METERS,
     Math.max(MIN_VIEWSHED_RADIUS_METERS, options.radiusMeters),
@@ -454,7 +458,7 @@ export async function assembleTerrainDem(
   const mosaicWidth = tilesWide * tileSize;
   const mosaicHeight = tilesTall * tileSize;
   const mosaic = new Float32Array(mosaicWidth * mosaicHeight);
-  if (customProvider) {
+  if (missingTileValue === "nan") {
     mosaic.fill(Number.NaN);
   }
 
@@ -466,7 +470,10 @@ export async function assembleTerrainDem(
       const tileY = topLeft.y + ty;
       requests.push(
         (customProvider
-          ? customProvider.fetchTile(zoom, tileX, tileY, signal)
+          ? customProvider.fetchTile(zoom, tileX, tileY, signal).catch((error: unknown) => {
+              if (error instanceof TerrainSourceError) throw error;
+              return null;
+            })
           : decodeTile(
               tileUrl
                 .replace("{z}", String(zoom))

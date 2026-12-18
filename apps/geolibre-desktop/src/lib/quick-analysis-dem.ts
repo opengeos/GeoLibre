@@ -38,9 +38,14 @@ const HTTP_URL_PATTERN = /^https?:\/\//i;
 interface CachedCogEntry {
   key: string;
   registration: CogDemSourceRegistration;
+  activeReads: number;
+  retired: boolean;
+  disposed: boolean;
 }
 
 let cachedCog: CachedCogEntry | null = null;
+let cogCacheGeneration = 0;
+const inflightCogOpens = new Map<string, Promise<CachedCogEntry>>();
 const fileIdentity = new WeakMap<Blob, number>();
 let nextFileId = 1;
 
@@ -53,10 +58,25 @@ function blobCacheId(blob: Blob): number {
   return id;
 }
 
-/** Release any cached COG DEM reader held for Quick Analysis. */
+function disposeEntryIfIdle(entry: CachedCogEntry): void {
+  if (entry.retired && entry.activeReads === 0 && !entry.disposed) {
+    entry.disposed = true;
+    entry.registration.dispose();
+  }
+}
+
+function retireCogEntry(entry: CachedCogEntry | null): void {
+  if (!entry) return;
+  entry.retired = true;
+  disposeEntryIfIdle(entry);
+}
+
+/** Release any cached COG DEM reader held for Quick Analysis (deferring disposal while reads are active). */
 export function clearQuickAnalysisDemCache(): void {
-  cachedCog?.registration.dispose();
+  cogCacheGeneration += 1;
+  const previous = cachedCog;
   cachedCog = null;
+  retireCogEntry(previous);
 }
 
 onSessionDemCogFileChange(clearQuickAnalysisDemCache);
@@ -77,38 +97,68 @@ async function defaultFetchWmtsBytes(
   return fetchWmtsTileBytes(url, signal);
 }
 
-async function getOrOpenCogRegistration(
+async function getOrOpenCogEntry(
   source: string | Blob,
   band: number,
   openCogDem: typeof registerCogDemSource,
-): Promise<CogDemSourceRegistration> {
+): Promise<CachedCogEntry> {
   const key =
     typeof source === "string"
       ? `url:${source}|band:${band}`
       : `blob:${blobCacheId(source)}|band:${band}`;
-  if (cachedCog && cachedCog.key === key) {
-    return cachedCog.registration;
+  if (cachedCog && cachedCog.key === key && !cachedCog.retired) {
+    return cachedCog;
   }
-  let registration: CogDemSourceRegistration;
+  const existingOpen = inflightCogOpens.get(key);
+  if (existingOpen) {
+    return existingOpen;
+  }
+  const generation = cogCacheGeneration;
+  const openPromise = (async (): Promise<CachedCogEntry> => {
+    let registration: CogDemSourceRegistration;
+    try {
+      registration = await openCogDem(source, band);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message.trim() : "";
+      throw new QuickAnalysisDemError(
+        "cog-open-failed",
+        detail
+          ? `Could not open the configured COG DEM: ${detail}`
+          : "Could not open the configured COG DEM.",
+        detail || undefined,
+      );
+    }
+    const entry: CachedCogEntry = {
+      key,
+      registration,
+      activeReads: 0,
+      retired: false,
+      disposed: false,
+    };
+    if (generation !== cogCacheGeneration) {
+      // Cache was cleared or superseded while this open was in flight; let this
+      // caller read from it safely and dispose it once its reads finish.
+      entry.retired = true;
+      return entry;
+    }
+    const previous = cachedCog;
+    cachedCog = entry;
+    cogCacheGeneration += 1;
+    retireCogEntry(previous);
+    return entry;
+  })();
+  inflightCogOpens.set(key, openPromise);
   try {
-    registration = await openCogDem(source, band);
-  } catch (error) {
-    const detail = error instanceof Error ? error.message.trim() : "";
-    throw new QuickAnalysisDemError(
-      "cog-open-failed",
-      detail
-        ? `Could not open the configured COG DEM: ${detail}`
-        : "Could not open the configured COG DEM.",
-      detail || undefined,
-    );
+    return await openPromise;
+  } finally {
+    if (inflightCogOpens.get(key) === openPromise) {
+      inflightCogOpens.delete(key);
+    }
   }
-  cachedCog?.registration.dispose();
-  cachedCog = { key, registration };
-  return registration;
 }
 
-function cogRegistrationProvider(
-  registration: CogDemSourceRegistration,
+function cogEntryProvider(
+  entry: CachedCogEntry,
   identifier: string,
   urlTemplate: string,
 ): TerrainElevationProvider {
@@ -117,12 +167,19 @@ function cogRegistrationProvider(
     maxZoom: 22,
     metadata: { identifier, urlTemplate },
     fetchTile: async (z, x, y, signal) => {
-      if (signal?.aborted) return null;
-      if (registration.readElevationTile) {
-        const values = await registration.readElevationTile(z, x, y);
+      if (signal?.aborted || entry.disposed) return null;
+      if (!entry.registration.readElevationTile) return null;
+      entry.activeReads += 1;
+      try {
+        const values = await entry.registration.readElevationTile(z, x, y);
         return { width: 256, height: 256, values };
+      } finally {
+        entry.activeReads -= 1;
+        disposeEntryIfIdle(entry);
       }
-      return null;
+    },
+    dispose: () => {
+      if (entry.retired) disposeEntryIfIdle(entry);
     },
   };
 }
@@ -167,6 +224,7 @@ function defaultGlobalProvider(): TerrainElevationProvider {
     encoding: "terrarium",
     tileSize: 256,
     maxZoom: 15,
+    missingTileValue: "zero",
     identifier: "terrarium",
   });
 }
@@ -214,14 +272,14 @@ export async function resolveQuickAnalysisDemProvider(
         }
         const url = mapController.getTerrainCogSource();
         if (url) {
-          const registration = await getOrOpenCogRegistration(url, 1, openCogDem);
-          return cogRegistrationProvider(registration, "terrain3d", url);
+          const entry = await getOrOpenCogEntry(url, 1, openCogDem);
+          return cogEntryProvider(entry, "terrain3d", url);
         }
       }
       if (projectTerrainSource && HTTP_URL_PATTERN.test(projectTerrainSource.trim())) {
         const trimmed = projectTerrainSource.trim();
-        const registration = await getOrOpenCogRegistration(trimmed, 1, openCogDem);
-        return cogRegistrationProvider(registration, "terrain3d", trimmed);
+        const entry = await getOrOpenCogEntry(trimmed, 1, openCogDem);
+        return cogEntryProvider(entry, "terrain3d", trimmed);
       }
       return defaultGlobalProvider();
     }
@@ -295,14 +353,14 @@ export async function resolveQuickAnalysisDemProvider(
             "The selected raster layer has no readable GeoTIFF source.",
           );
         }
-        const registration = await getOrOpenCogRegistration(source, settings.band, openCogDem);
+        const entry = await getOrOpenCogEntry(source, settings.band, openCogDem);
         const provenanceLabel =
           (typeof layer.source.url === "string" && HTTP_URL_PATTERN.test(layer.source.url)
             ? layer.source.url
             : null) ??
           layer.sourcePath ??
           layer.name;
-        return cogRegistrationProvider(registration, "layer-cog", provenanceLabel);
+        return cogEntryProvider(entry, "layer-cog", provenanceLabel);
       }
       throw new QuickAnalysisDemError(
         "layer-unsupported",
@@ -313,29 +371,25 @@ export async function resolveQuickAnalysisDemProvider(
     case "cog": {
       const url = settings.cogUrl.trim();
       if (sessionCogFile) {
-        const registration = await getOrOpenCogRegistration(
-          sessionCogFile,
-          settings.band,
-          openCogDem,
-        );
-        return cogRegistrationProvider(
-          registration,
+        const entry = await getOrOpenCogEntry(sessionCogFile, settings.band, openCogDem);
+        return cogEntryProvider(
+          entry,
           "cog",
           settings.cogLocalName || sessionCogFile.name || "local-cog",
         );
       }
       if (settings.cogLocalPath.trim()) {
         const localSource = await resolveLocalFile(settings.cogLocalPath.trim());
-        const registration = await getOrOpenCogRegistration(localSource, settings.band, openCogDem);
-        return cogRegistrationProvider(
-          registration,
+        const entry = await getOrOpenCogEntry(localSource, settings.band, openCogDem);
+        return cogEntryProvider(
+          entry,
           "cog",
           settings.cogLocalName || settings.cogLocalPath.trim(),
         );
       }
       if (url && HTTP_URL_PATTERN.test(url)) {
-        const registration = await getOrOpenCogRegistration(url, settings.band, openCogDem);
-        return cogRegistrationProvider(registration, "cog", url);
+        const entry = await getOrOpenCogEntry(url, settings.band, openCogDem);
+        return cogEntryProvider(entry, "cog", url);
       }
       throw new QuickAnalysisDemError(
         "missing-cog",

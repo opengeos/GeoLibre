@@ -30,7 +30,11 @@ import {
   TERRARIUM_TILE_SIZE,
   TERRARIUM_TILE_URL,
 } from "./terrain-viewshed";
-import type { TerrainElevationProvider, TerrainElevationSourceMetadata } from "./terrain-source";
+import {
+  TerrainSourceError,
+  type TerrainElevationProvider,
+  type TerrainElevationSourceMetadata,
+} from "./terrain-source";
 import {
   curvatureDrop,
   DEFAULT_REFRACTION_COEFFICIENT,
@@ -551,6 +555,7 @@ export async function fetchLineOfSightProfile(
   options: FetchLineOfSightProfileOptions,
 ): Promise<LineOfSightProfile | null> {
   const { from, to, signal, tileUrl = TERRARIUM_TILE_URL, terrainSource } = options;
+  if (signal?.aborted) return null;
   const total = greatCircleDistance(from, to);
   if (
     !Number.isFinite(total) ||
@@ -569,7 +574,12 @@ export async function fetchLineOfSightProfile(
     [...plan.tiles].map(async (key) => {
       const [xStr, yStr] = key.split("/");
       const tile = terrainSource
-        ? await terrainSource.fetchTile(plan.zoom, Number(xStr), Number(yStr), signal)
+        ? await terrainSource
+            .fetchTile(plan.zoom, Number(xStr), Number(yStr), signal)
+            .catch((error: unknown) => {
+              if (error instanceof TerrainSourceError) throw error;
+              return null;
+            })
         : await decodeTile(
             tileUrl.replace("{z}", String(plan.zoom)).replace("{x}", xStr).replace("{y}", yStr),
             signal,

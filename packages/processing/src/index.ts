@@ -670,6 +670,8 @@ export {
   decodeMapboxTerrainRgba,
   decodeTerrariumRgba,
   formatTerrainTileUrl,
+  TerrainSourceError,
+  wmtsEffectiveMaxZoom,
   DEFAULT_TERRAIN_TILE_TIMEOUT_MS,
   type DecodedElevationTile,
   type TerrainElevationProvider,

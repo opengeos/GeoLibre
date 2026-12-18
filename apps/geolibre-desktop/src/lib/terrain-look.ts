@@ -1,6 +1,7 @@
 import type { MapPreferences } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
 import { clampExaggeration } from "./terrain-exaggeration";
+import { notifyTerrainSourceChanged } from "./quick-analysis-dem-settings";
 import { resolveTerrainFillOutside } from "./terrain-fill";
 
 /** The engine calls {@link applyTerrainLook} makes (stubbed in tests). */
@@ -46,13 +47,19 @@ export function applyTerrainLook(
     if (!options.reset || !engine.hasCustomTerrainSource()) return;
   } else if (engine.getTerrainCogSource() === source) {
     // Already drawn: only the fill may differ, and the engine skips a no-op.
-    if (fillOutside !== undefined) engine.setTerrainFillOutside?.(fillOutside);
+    if (fillOutside !== undefined) {
+      engine.setTerrainFillOutside?.(fillOutside);
+      notifyTerrainSourceChanged();
+    }
     return;
   }
   // The fill goes with the source, so a restored DEM opens with it rather than
   // being rebuilt a second time.
   void engine
     .setTerrainCogSource(source, undefined, fillOutside === undefined ? undefined : { fillOutside })
+    .then((applied) => {
+      if (applied) notifyTerrainSourceChanged();
+    })
     .catch((error: unknown) => {
       console.warn("[terrain] could not restore the project's terrain source", source, error);
     });

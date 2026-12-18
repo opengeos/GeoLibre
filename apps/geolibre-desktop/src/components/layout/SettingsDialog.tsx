@@ -289,6 +289,7 @@ export function SettingsDialog({
   });
   const [error, setError] = useState<string | null>(null);
   const [stagedDemCogFile, setStagedDemCogFile] = useState<File | null | undefined>(undefined);
+  const initialQuickAnalysisDemRef = useRef(desktopSettings.quickAnalysisDem);
   // Live map projection, captured when the dialog opens. The Globe projection
   // lets the map drift slightly past restricted bounds, so we warn users to
   // switch to Mercator before capturing the current view (see #505).
@@ -354,9 +355,9 @@ export function SettingsDialog({
     syncedUiProfilePolicyRevisionRef.current = getUiProfilePolicyRevision();
     syncedDeploymentPolicyRevisionRef.current = getDeploymentPolicyRevision();
     setDraftPreferences(clonePreferences(storePreferences));
-    setDraftDesktopSettings(
-      cloneDesktopSettings(useDesktopSettingsStore.getState().desktopSettings, storePreferences),
-    );
+    const currentDesktopSettings = useDesktopSettingsStore.getState().desktopSettings;
+    initialQuickAnalysisDemRef.current = currentDesktopSettings.quickAnalysisDem;
+    setDraftDesktopSettings(cloneDesktopSettings(currentDesktopSettings, storePreferences));
     // Show the profile list by default (do not auto-select a profile for editing).
     setEditingProfileId(null);
     setIsCreatingProfile(false);
@@ -547,14 +548,26 @@ export function SettingsDialog({
 
     const effectiveSessionCogFile =
       stagedDemCogFile !== undefined ? stagedDemCogFile : getSessionDemCogFile();
-    const demValidationError = validateQuickAnalysisDemSettings(
-      draftDesktopSettings.quickAnalysisDem,
-      { hasSessionCogFile: Boolean(effectiveSessionCogFile) },
-    );
-    if (demValidationError) {
-      setError(t(`settings.terrainAnalysis.errors.${demValidationError}`));
-      setSection("terrainAnalysis");
-      return;
+    const demDraftChanged =
+      stagedDemCogFile !== undefined ||
+      JSON.stringify(draftDesktopSettings.quickAnalysisDem) !==
+        JSON.stringify(initialQuickAnalysisDemRef.current);
+    // Validate DEM settings only when edited or when saving from Terrain / Analysis,
+    // so an expired browser-session local COG never blocks unrelated Settings saves
+    // or jumps into a section hidden by the active UI profile.
+    if (
+      isSectionVisible("terrainAnalysis") &&
+      (demDraftChanged || effectiveSection === "terrainAnalysis")
+    ) {
+      const demValidationError = validateQuickAnalysisDemSettings(
+        draftDesktopSettings.quickAnalysisDem,
+        { hasSessionCogFile: Boolean(effectiveSessionCogFile) },
+      );
+      if (demValidationError) {
+        setError(t(`settings.terrainAnalysis.errors.${demValidationError}`));
+        setSection("terrainAnalysis");
+        return;
+      }
     }
 
     if (isTauri()) {
@@ -782,7 +795,22 @@ export function SettingsDialog({
         if (!stored) showStorageWarning();
       }, showStorageWarning);
     }
-    setPreferences(preferencesToCommit);
+    // Preserve live 3D terrain preferences managed by TerrainSettingsDialog /
+    // the map terrain control so opening Terrain settings from Settings ->
+    // Terrain / Analysis and then saving Settings never overwrites them with
+    // the stale snapshot taken when Settings opened.
+    const liveMapPreferences = useAppStore.getState().preferences.map;
+    setPreferences({
+      ...preferencesToCommit,
+      map: {
+        ...preferencesToCommit.map,
+        terrainEnabled: liveMapPreferences.terrainEnabled,
+        terrainExaggeration: liveMapPreferences.terrainExaggeration,
+        terrainSource: liveMapPreferences.terrainSource,
+        terrainFillOutside: liveMapPreferences.terrainFillOutside,
+        terrainIonAssetId: liveMapPreferences.terrainIonAssetId,
+      },
+    });
     commitLocatorPortalApprovals(normalized.geocoding.locators ?? []);
     // When a level preset is still active, recompute its hidden lists from the
     // current plugin registry at save time. The draft was snapshotted when the

@@ -12,17 +12,29 @@ import {
   MIN_EARTH_RADIUS_METERS,
   MIN_LINE_OF_SIGHT_METERS,
   MIN_REFRACTION_COEFFICIENT,
+  TerrainSourceError,
   type LineOfSightPoint,
   type LineOfSightProfile,
   type LineOfSightResult,
 } from "@geolibre/processing";
 import { Button, Input, Label } from "@geolibre/ui";
 import { Eye, Layers, Loader2, RotateCcw, Settings2, X } from "lucide-react";
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type RefObject } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type RefObject,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { useDesktopSettingsStore } from "../../hooks/useDesktopSettings";
 import {
+  getTerrainSourceRevision,
   resolveQuickAnalysisDemProvider,
+  subscribeTerrainSourceRevision,
   translateQuickAnalysisDemError,
 } from "../../lib/quick-analysis-dem";
 import { openSettingsSection } from "./settings/settings-sections";
@@ -113,6 +125,12 @@ function LineOfSightTool({
   const [demErrorMessage, setDemErrorMessage] = useState<string | null>(null);
   const quickAnalysisDem = useDesktopSettingsStore((s) => s.desktopSettings.quickAnalysisDem);
   const projectTerrainSource = useAppStore((s) => s.preferences.map.terrainSource);
+  const terrainFillOutside = useAppStore((s) => s.preferences.map.terrainFillOutside);
+  const terrainRevision = useSyncExternalStore(
+    subscribeTerrainSourceRevision,
+    getTerrainSourceRevision,
+    getTerrainSourceRevision,
+  );
   const [observerHeight, setObserverHeight] = useState(String(DEFAULT_LOS_OBSERVER_HEIGHT_METERS));
   const [targetHeight, setTargetHeight] = useState(String(DEFAULT_LOS_TARGET_HEIGHT_METERS));
   // The Earth model is shared with the right-click viewshed, so the two tools
@@ -175,7 +193,7 @@ function LineOfSightTool({
   }, [profile, settings]);
 
   // Fetch the terrain once both points are placed (or when the configured DEM
-  // source changes under Settings -> Terrain / Analysis).
+  // source or active 3D terrain changes).
   useEffect(() => {
     if (!observer || !target) return;
     if (greatCircleDistance(observer, target) > MAX_LINE_OF_SIGHT_METERS) {
@@ -186,19 +204,23 @@ function LineOfSightTool({
     const controller = new AbortController();
     setStatus("loading");
     setDemErrorMessage(null);
-    void resolveQuickAnalysisDemProvider({
-      settings: quickAnalysisDem,
-      mapController: mapControllerRef.current,
-    })
-      .then((terrainSource) => {
+    void (async () => {
+      const terrainSource = await resolveQuickAnalysisDemProvider({
+        settings: quickAnalysisDem,
+        mapController: mapControllerRef.current,
+      });
+      try {
         if (controller.signal.aborted) return null;
-        return fetchLineOfSightProfile({
+        return await fetchLineOfSightProfile({
           from: observer,
           to: target,
           signal: controller.signal,
           terrainSource,
         });
-      })
+      } finally {
+        terrainSource.dispose?.();
+      }
+    })()
       .then((next) => {
         if (controller.signal.aborted) return;
         setProfile(next);
@@ -207,11 +229,23 @@ function LineOfSightTool({
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
         setProfile(null);
-        setDemErrorMessage(translateQuickAnalysisDemError(error, t));
+        setDemErrorMessage(
+          translateQuickAnalysisDemError(error, t) ??
+            (error instanceof TerrainSourceError ? error.message : null),
+        );
         setStatus("noTerrain");
       });
     return () => controller.abort();
-  }, [observer, target, quickAnalysisDem, projectTerrainSource, mapControllerRef, t]);
+  }, [
+    observer,
+    target,
+    quickAnalysisDem,
+    projectTerrainSource,
+    terrainFillOutside,
+    terrainRevision,
+    mapControllerRef,
+    t,
+  ]);
 
   // Map clicks place the observer, then the target; a third click starts a new
   // line from the clicked point.

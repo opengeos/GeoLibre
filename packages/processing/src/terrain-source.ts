@@ -42,12 +42,30 @@ export interface DecodedElevationTile {
   values: Float32Array;
 }
 
+/**
+ * Fatal error in a configured terrain elevation source (such as an unsupported
+ * WMTS CRS) that must surface to the caller rather than degrading as a missing tile.
+ */
+export class TerrainSourceError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "TerrainSourceError";
+  }
+}
+
 /** A unified elevation tile provider consumed by Quick Analysis tools. */
 export interface TerrainElevationProvider {
   /** Pixel width/height of each fetched tile. Defaults to 256. */
   tileSize?: number;
   /** Maximum Web Mercator slippy-map zoom to request. Defaults to 15. */
   maxZoom?: number;
+  /**
+   * Value used for tiles that fail to load during viewshed DEM assembly:
+   * `"zero"` preserves legacy default Terrarium graceful degradation, while
+   * `"nan"` (the default for custom providers) keeps missing/out-of-footprint
+   * tiles as `NaN` so partial DEMs never invent sea-level ground.
+   */
+  missingTileValue?: "zero" | "nan";
   /** Provenance recorded on outputs such as Viewshed layers. */
   metadata: TerrainElevationSourceMetadata;
   /**
@@ -264,6 +282,8 @@ export interface TileTerrainProviderOptions {
   tileSize?: number;
   /** Maximum zoom level offered by the service. Defaults to 15. */
   maxZoom?: number;
+  /** How failed tiles are filled during viewshed assembly (`"nan"` by default). */
+  missingTileValue?: "zero" | "nan";
   /** Provenance identifier recorded on outputs. Defaults to `encoding`. */
   identifier?: string;
   /** Optional custom tile byte fetcher (e.g. Tauri CORS-exempt WMTS fetcher). */
@@ -286,6 +306,7 @@ export function createTileTerrainProvider(
   return {
     tileSize,
     maxZoom,
+    ...(options.missingTileValue ? { missingTileValue: options.missingTileValue } : {}),
     metadata: {
       identifier: options.identifier ?? encoding,
       urlTemplate: options.tileUrl,
@@ -316,11 +337,52 @@ export interface WmtsLayerTerrainProviderOptions {
 
 const EARTH_RADIUS_MERCATOR = 6_378_137;
 const WEB_MERCATOR_HALF_WORLD = Math.PI * EARTH_RADIUS_MERCATOR;
+/** Standardized OGC WMTS scale denominator for Web Mercator zoom 0 at 256 px tiles. */
+const WEB_MERCATOR_ZOOM0_SCALE_DENOM = (WEB_MERCATOR_HALF_WORLD * 2) / (256 * 0.00028);
 
 function mercatorToLngLat(mx: number, my: number): [number, number] {
   const lng = (mx / WEB_MERCATOR_HALF_WORLD) * 180;
   const lat = (Math.atan(Math.sinh(my / EARTH_RADIUS_MERCATOR)) * 180) / Math.PI;
   return [lng, lat];
+}
+
+/**
+ * Derive the effective Web Mercator max zoom from a WMTS layer's advertised
+ * TileMatrix resolutions rather than counting `tileMatrices.length` (so a
+ * partial zoom pyramid such as matrices 10..15 yields maxZoom 15, not 5).
+ */
+export function wmtsEffectiveMaxZoom(
+  config: Pick<WmtsLayerConfig, "tileMatrices" | "epsgCode">,
+  tileSize = 256,
+): number {
+  if (config.tileMatrices.length === 0) return 15;
+  const code = config.epsgCode?.trim().toUpperCase() ?? null;
+  const isMercator =
+    code === null || code === "EPSG:3857" || code === "EPSG:900913" || code === "EPSG:102100";
+  const zoom0Scale = WEB_MERCATOR_ZOOM0_SCALE_DENOM * (256 / tileSize);
+  const zoom0Res = (WEB_MERCATOR_HALF_WORLD * 2) / tileSize;
+  let finestZoom = -Infinity;
+  for (const matrix of config.tileMatrices) {
+    let z = Number.NaN;
+    if (Number.isFinite(matrix.scaleDenominator) && matrix.scaleDenominator > 0) {
+      z = Math.round(Math.log2(zoom0Scale / matrix.scaleDenominator));
+    } else if (isMercator && Number.isFinite(matrix.resolution) && matrix.resolution > 0) {
+      z = Math.round(Math.log2(zoom0Res / matrix.resolution));
+    }
+    if (Number.isFinite(z) && z > finestZoom) {
+      finestZoom = z;
+    }
+  }
+  if (!Number.isFinite(finestZoom)) return 15;
+  return Math.min(22, Math.max(0, finestZoom));
+}
+
+/**
+ * Whether a standard Web Mercator WMTS pyramid covers every zoom from 0 up to
+ * its finest zoom so direct `{z}/{x}/{y}` requests cannot miss coarser levels.
+ */
+function coversWebMercatorFromZoomZero(config: Pick<WmtsLayerConfig, "tileMatrices">): boolean {
+  return config.tileMatrices.some((matrix) => matrix.identifier === "0");
 }
 
 /**
@@ -379,8 +441,10 @@ export function createWmtsLayerTerrainProvider(
   const { config, encoding, fetchBytes } = options;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TERRAIN_TILE_TIMEOUT_MS;
   const tileSize = config.tileWidth === 512 && config.tileHeight === 512 ? 512 : 256;
-  const maxZoom = Math.min(22, Math.max(0, config.tileMatrices.length - 1 || 15));
-  const directMercatorTemplate = standardWebMercatorTileUrl(config);
+  const maxZoom = wmtsEffectiveMaxZoom(config, tileSize);
+  const directMercatorTemplate = coversWebMercatorFromZoomZero(config)
+    ? standardWebMercatorTileUrl(config)
+    : null;
   const metadata: TerrainElevationSourceMetadata = {
     identifier: options.identifier ?? "wmts",
     urlTemplate: options.urlTemplate ?? config.tileUrlTemplate,
@@ -405,25 +469,33 @@ export function createWmtsLayerTerrainProvider(
     ((mx: number, my: number) => [number, number] | null) | null
   > => {
     if (cachedTransform !== undefined) return cachedTransform;
-    const code = config.epsgCode?.toUpperCase() ?? "EPSG:3857";
-    if (code === "EPSG:3857" || code === "EPSG:900913" || code === "EPSG:102100") {
+    const rawCode = config.epsgCode?.trim().toUpperCase() ?? null;
+    if (rawCode === null) {
+      const rawCrs = config.crs?.trim() ?? "";
+      if (rawCrs && !/(?:3857|900913|102100)(?:\D|$)/i.test(rawCrs)) {
+        throw new TerrainSourceError(`Unsupported WMTS elevation CRS: ${rawCrs}.`);
+      }
       cachedTransform = null;
       return null;
     }
-    if (code === "EPSG:4326" || code === "CRS:84") {
+    if (rawCode === "EPSG:3857" || rawCode === "EPSG:900913" || rawCode === "EPSG:102100") {
+      cachedTransform = null;
+      return null;
+    }
+    if (rawCode === "EPSG:4326" || rawCode === "CRS:84") {
       cachedTransform = (mx, my) => mercatorToLngLat(mx, my);
       return cachedTransform;
     }
-    const match = /^EPSG:(\d+)$/.exec(code);
+    const match = /^EPSG:(\d+)$/.exec(rawCode);
     if (!match) {
-      cachedTransform = null;
-      return null;
+      throw new TerrainSourceError(`Unsupported WMTS elevation CRS: ${rawCode}.`);
     }
     const { resolveEpsgProjection } = await import("@geolibre/map/epsg-proj4");
     const resolved = await resolveEpsgProjection(Number(match[1]));
     if (!resolved) {
-      cachedTransform = null;
-      return null;
+      throw new TerrainSourceError(
+        `WMTS elevation CRS ${rawCode} could not be resolved via bundled projections.`,
+      );
     }
     try {
       const conv = resolved.proj4("EPSG:3857", resolved.definition);
@@ -439,8 +511,9 @@ export function createWmtsLayerTerrainProvider(
       };
       return cachedTransform;
     } catch {
-      cachedTransform = null;
-      return null;
+      throw new TerrainSourceError(
+        `Could not build a coordinate transform for WMTS elevation CRS ${rawCode}.`,
+      );
     }
   };
 
@@ -484,7 +557,7 @@ export function createWmtsLayerTerrainProvider(
       const plan = wmtsTilesCoveringBbox(config, queryBbox, queryResolution);
       if (!plan || plan.tiles.length === 0) return null;
 
-      // 1-to-1 aligned fast path (same CRS and tile bounds).
+      // 1-to-1 aligned fast path (same CRS, tile bounds, and decoded pixel size).
       if (!transform && plan.tiles.length === 1) {
         const single = plan.tiles[0];
         const tolX = (mercBbox[2] - mercBbox[0]) * 1e-4;
@@ -497,7 +570,15 @@ export function createWmtsLayerTerrainProvider(
         ) {
           const bytes = await fetchTileBytesWithTimeout(single.url, signal, timeoutMs, fetchBytes);
           if (!bytes) return null;
-          return decodeElevationTileBytes(bytes, encoding);
+          const decoded = await decodeElevationTileBytes(bytes, encoding);
+          if (!decoded) return null;
+          if (decoded.width === tileSize && decoded.height === tileSize) {
+            return decoded;
+          }
+          const values = compositeWmtsElevationTiles(mercBbox, tileSize, [
+            { bbox: single.bbox, tile: decoded },
+          ]);
+          return { width: tileSize, height: tileSize, values };
         }
       }
 

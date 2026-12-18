@@ -26,6 +26,8 @@ import {
   decodeMapboxTerrainElevation,
   decodeMapboxTerrainRgba,
   formatTerrainTileUrl,
+  TerrainSourceError,
+  wmtsEffectiveMaxZoom,
   type TerrainElevationProvider,
 } from "../packages/processing/src/terrain-source";
 import {
@@ -42,11 +44,14 @@ import { resolveCurvature } from "../packages/processing/src/earth-curvature";
 import {
   clearQuickAnalysisDemCache,
   DEFAULT_QUICK_ANALYSIS_DEM_SETTINGS,
+  getTerrainSourceRevision,
   normalizeQuickAnalysisDemSettings,
+  notifyTerrainSourceChanged,
   QuickAnalysisDemError,
   quickAnalysisDemLayerOptions,
   resolveQuickAnalysisDemProvider,
   setSessionDemCogFile,
+  subscribeTerrainSourceRevision,
   translateQuickAnalysisDemError,
   validateQuickAnalysisDemSettings,
   type QuickAnalysisDemSettings,
@@ -278,7 +283,106 @@ describe("WMTS elevation provider and compositing", () => {
     const tile = await provider.fetchTile(0, 0, 0);
     assert.ok(tile);
     assert.equal(requested[0], "https://wmts.example/custom/L0/0/0.tif");
-    assert.ok(Math.abs(tile.values[1] - 888) < 1e-3);
+    // Aligned 4x4 GeoTIFF is resampled onto the advertised 256x256 tile grid.
+    assert.equal(tile.width, 256);
+    assert.equal(tile.height, 256);
+    assert.ok(Math.abs(tile.values[255] - 888) < 1e-3);
+  });
+
+  it("derives WMTS maxZoom from advertised resolutions and routes partial pyramids through compositor", async () => {
+    const cogBuffer = await makeTestCogBuffer(444, -9999);
+    const requested: string[] = [];
+    const baseRes = 156_543.03392804097;
+    const baseScale = 559_082_264.0287178;
+    // Partial pyramid: matrices 10..15 only (length 6, finest zoom 15).
+    const tileMatrices = [10, 11, 12, 13, 14, 15].map((z) => ({
+      identifier: String(z),
+      scaleDenominator: baseScale / 2 ** z,
+      resolution: baseRes / 2 ** z,
+      topLeftCorner: [-20_037_508.342789244, 20_037_508.342789244] as [number, number],
+      tileWidth: 256,
+      tileHeight: 256,
+      matrixWidth: 2 ** z,
+      matrixHeight: 2 ** z,
+    }));
+    const wmtsConfig: WmtsLayerConfig = {
+      layer: "dem",
+      style: "default",
+      format: "image/tiff",
+      tileMatrixSetId: "PartialMercator",
+      crs: "urn:ogc:def:crs:EPSG::3857",
+      epsgCode: "EPSG:3857",
+      requestEncoding: "RESTful",
+      tileUrlTemplate: "https://wmts.example/partial/{TileMatrix}/{TileCol}/{TileRow}.tif",
+      tileWidth: 256,
+      tileHeight: 256,
+      tileMatrices,
+    };
+    assert.equal(wmtsEffectiveMaxZoom(wmtsConfig, 256), 15);
+    const provider = createWmtsLayerTerrainProvider({
+      config: wmtsConfig,
+      encoding: "geotiff",
+      fetchBytes: async (url) => {
+        requested.push(url);
+        return cogBuffer.slice(0);
+      },
+    });
+    assert.equal(provider.maxZoom, 15);
+    // Asking for zoom 9 (coarser than matrix 10) routes through the compositor
+    // and requests matrix 10 tiles instead of nonexistent zoom 9.
+    const tile = await provider.fetchTile(9, 256, 256);
+    assert.ok(tile);
+    assert.equal(tile.width, 256);
+    assert.equal(tile.height, 256);
+    assert.ok(requested.length > 0);
+    assert.ok(
+      requested.every((url) => url.includes("/partial/10/")),
+      `expected matrix 10 requests, got ${requested.join(", ")}`,
+    );
+  });
+
+  it("rejects unresolved WMTS CRS with TerrainSourceError instead of falling back to Web Mercator", async () => {
+    const wmtsConfig: WmtsLayerConfig = {
+      layer: "dem",
+      style: "default",
+      format: "image/png",
+      tileMatrixSetId: "UnknownCrs",
+      crs: "urn:ogc:def:crs:EPSG::999999",
+      epsgCode: "EPSG:999999",
+      requestEncoding: "RESTful",
+      tileUrlTemplate: "https://wmts.example/unknown/{TileMatrix}/{TileCol}/{TileRow}.png",
+      tileWidth: 256,
+      tileHeight: 256,
+      tileMatrices: [
+        {
+          identifier: "0",
+          scaleDenominator: 559_082_264.0287178,
+          resolution: 156_543.03392804097,
+          topLeftCorner: [0, 0],
+          tileWidth: 256,
+          tileHeight: 256,
+          matrixWidth: 1,
+          matrixHeight: 1,
+        },
+      ],
+    };
+    const provider = createWmtsLayerTerrainProvider({
+      config: wmtsConfig,
+      encoding: "terrarium",
+      fetchBytes: async () => new ArrayBuffer(0),
+    });
+    await assert.rejects(
+      assembleTerrainDem({ lng: 0, lat: 0, radiusMeters: 1_000, terrainSource: provider }),
+      (error: unknown) => error instanceof TerrainSourceError,
+    );
+    await assert.rejects(
+      fetchLineOfSightProfile({
+        from: { lng: 0, lat: 0 },
+        to: { lng: 0.01, lat: 0 },
+        terrainSource: provider,
+      }),
+      (error: unknown) => error instanceof TerrainSourceError,
+    );
   });
 });
 
@@ -392,6 +496,82 @@ describe("assembleTerrainDem and fetchLineOfSightProfile with custom terrainSour
       observerFeature?.properties?.elevation_source_url,
       "https://org.example/terrain-rgb/{z}/{x}/{y}.png",
     );
+  });
+
+  it("preserves zero fill for failed default Terrarium tiles while keeping NaN for custom providers", async () => {
+    let seen = 0;
+    const makePartialProvider = (missingTileValue?: "zero" | "nan"): TerrainElevationProvider => {
+      seen = 0;
+      return {
+        tileSize: 256,
+        maxZoom: 15,
+        ...(missingTileValue ? { missingTileValue } : {}),
+        metadata: { identifier: "terrarium", urlTemplate: TERRARIUM_TILE_URL },
+        fetchTile: async () => {
+          seen += 1;
+          if (seen === 1) throw new Error("transient network error");
+          return { width: 256, height: 256, values: new Float32Array(256 * 256).fill(150) };
+        },
+      };
+    };
+
+    // Spanning tile boundary at (0, 0) requests 4 tiles; tile 1 rejects.
+    const defaultDem = await assembleTerrainDem({
+      lng: 0,
+      lat: 0,
+      radiusMeters: 2_000,
+      terrainSource: makePartialProvider("zero"),
+    });
+    assert.ok(defaultDem);
+    assert.ok(
+      Array.from(defaultDem.values).every((v) => Number.isFinite(v)),
+      "missingTileValue='zero' must leave 0 instead of NaN for failed tiles",
+    );
+    assert.ok(Array.from(defaultDem.values).some((v) => v === 0));
+
+    const customDem = await assembleTerrainDem({
+      lng: 0,
+      lat: 0,
+      radiusMeters: 2_000,
+      terrainSource: makePartialProvider("nan"),
+    });
+    assert.ok(customDem);
+    assert.ok(
+      Array.from(customDem.values).some((v) => Number.isNaN(v)),
+      "missingTileValue='nan' must leave NaN for failed tiles",
+    );
+  });
+
+  it("degrades gracefully on single-tile rejection during Line of Sight sampling", async () => {
+    const requestedX = new Set<number>();
+    let rejected = false;
+    const from = { lng: -0.05, lat: 0.01 };
+    const to = { lng: 0.05, lat: 0.01 };
+    const provider: TerrainElevationProvider = {
+      tileSize: 256,
+      maxZoom: 15,
+      metadata: { identifier: "cog", urlTemplate: "local.tif" },
+      fetchTile: async (z, x) => {
+        requestedX.add(x);
+        const midX = Math.floor(((0 + 180) / 360) * 2 ** z);
+        // Reject a strictly interior tile while endpoints succeed.
+        if (x === midX) {
+          rejected = true;
+          throw new Error("transient read failure");
+        }
+        return { width: 256, height: 256, values: new Float32Array(256 * 256).fill(100) };
+      },
+    };
+    const profile = await fetchLineOfSightProfile({
+      from,
+      to,
+      terrainSource: provider,
+    });
+    assert.ok(rejected, "expected an interior tile to reject");
+    assert.ok(requestedX.size >= 3, "expected at least 3 tiles along the path");
+    assert.ok(profile);
+    assert.ok(profile.samples.some((s) => Number.isNaN(s.elevation)));
+    assert.equal(computeLineOfSight(profile.samples, { curvature: false }).targetVisible, true);
   });
 });
 
@@ -635,5 +815,87 @@ describe("Quick Analysis DEM settings normalization, validation, and resolution"
       identifier: "wmts",
       urlTemplate: "https://wmts.example/{z}/{x}/{y}.png",
     });
+  });
+
+  it("deduplicates overlapping COG opens and defers disposal until active tile reads finish", async () => {
+    let openCalls = 0;
+    let releaseReadA: (() => void) | null = null;
+    const disposed: string[] = [];
+    const fakeOpen = async (source: string | Blob): Promise<CogDemSourceRegistration> => {
+      openCalls += 1;
+      const label = String(source);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return {
+        tiles: ["cog-dem://1/{z}/{x}/{y}"],
+        renderTile: async () => new Uint8ClampedArray(256 * 256 * 4),
+        readElevationTile: async () => {
+          if (label === "https://org.example/a.tif") {
+            await new Promise<void>((resolve) => {
+              releaseReadA = resolve;
+            });
+          }
+          return new Float32Array(256 * 256).fill(333);
+        },
+        dispose: () => {
+          disposed.push(label);
+        },
+      };
+    };
+
+    // Two overlapping opens for the same URL share a single openCogDem call.
+    const [pA1, pA2] = await Promise.all([
+      resolveQuickAnalysisDemProvider({
+        settings: {
+          ...DEFAULT_QUICK_ANALYSIS_DEM_SETTINGS,
+          mode: "cog",
+          cogUrl: "https://org.example/a.tif",
+        },
+        layers: [],
+        openCogDem: fakeOpen,
+      }),
+      resolveQuickAnalysisDemProvider({
+        settings: {
+          ...DEFAULT_QUICK_ANALYSIS_DEM_SETTINGS,
+          mode: "cog",
+          cogUrl: "https://org.example/a.tif",
+        },
+        layers: [],
+        openCogDem: fakeOpen,
+      }),
+    ]);
+    assert.equal(openCalls, 1);
+
+    // Start reading from A, then switch the cache to B mid-read.
+    const readPromise = pA1.fetchTile(10, 1, 2);
+    await resolveQuickAnalysisDemProvider({
+      settings: {
+        ...DEFAULT_QUICK_ANALYSIS_DEM_SETTINGS,
+        mode: "cog",
+        cogUrl: "https://org.example/b.tif",
+      },
+      layers: [],
+      openCogDem: fakeOpen,
+    });
+    assert.deepEqual(disposed, [], "must not dispose A while its tile read is active");
+    releaseReadA!();
+    const tile = await readPromise;
+    assert.equal(tile?.values[0], 333);
+    assert.deepEqual(disposed, ["https://org.example/a.tif"]);
+    pA2.dispose?.();
+  });
+
+  it("notifies terrain revision subscribers when active 3D terrain changes", () => {
+    let notified = 0;
+    const before = getTerrainSourceRevision();
+    const unsubscribe = subscribeTerrainSourceRevision(() => {
+      notified += 1;
+    });
+    try {
+      notifyTerrainSourceChanged();
+      assert.equal(notified, 1);
+      assert.equal(getTerrainSourceRevision(), before + 1);
+    } finally {
+      unsubscribe();
+    }
   });
 });
