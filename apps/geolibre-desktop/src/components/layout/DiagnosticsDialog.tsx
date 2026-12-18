@@ -71,19 +71,17 @@ function recordLevelClass(record: DiagnosticRecord): string {
 }
 
 export function DiagnosticsDialog({ open, onOpenChange }: DiagnosticsDialogProps) {
-  // Only mount and subscribe to live diagnostic bursts while the dialog is open,
-  // avoiding O(N) list formatting and re-renders during background tile/network errors.
-  if (!open) return null;
-  return <DiagnosticsDialogOpenBody open={open} onOpenChange={onOpenChange} />;
+  // Keep the Dialog root mounted for Radix focus restoration while mounting
+  // the live diagnostics body only when open, avoiding O(N) list formatting
+  // and re-renders during background tile/network errors.
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      {open ? <DiagnosticsDialogOpenBody /> : null}
+    </Dialog>
+  );
 }
 
-function DiagnosticsDialogOpenBody({
-  open,
-  onOpenChange,
-}: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-}) {
+function DiagnosticsDialogOpenBody() {
   const diagnostics = useDiagnosticsSnapshot();
   const { t } = useTranslation();
   const [copyState, setCopyState] = useState<"copied" | "idle">("idle");
@@ -151,175 +149,173 @@ function DiagnosticsDialogOpenBody({
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
-        className="max-h-[min(760px,92vh)] max-w-5xl"
-        bodyClassName="grid-rows-[auto_auto_minmax(0,1fr)] overflow-hidden p-0"
-      >
-        <DialogHeader className="border-b px-6 py-4 pe-12">
-          <DialogTitle>{t("diagnostics.title")}</DialogTitle>
-          <DialogDescription>{t("diagnostics.description")}</DialogDescription>
-        </DialogHeader>
-        <div className="flex flex-wrap items-center justify-between gap-3 px-6">
-          <div className="flex flex-wrap gap-2 text-xs">
-            <button
-              type="button"
-              aria-pressed={activeFilter === "all"}
-              className={cn(
-                "rounded border px-2 py-1 hover:bg-accent hover:text-accent-foreground",
-                activeFilter === "all" && "bg-accent text-accent-foreground",
-              )}
-              onClick={() => setActiveFilter("all")}
-            >
-              {t("diagnostics.countTotal", { count: diagnostics.totalCount })}
-            </button>
-            <button
-              type="button"
-              aria-pressed={activeFilter === "error"}
-              className={cn(
-                "rounded border px-2 py-1 hover:bg-destructive/10 hover:text-destructive dark:hover:text-red-200",
-                diagnostics.errorCount > 0 &&
-                  "border-destructive/50 text-destructive dark:border-red-400/60 dark:text-red-300",
-                activeFilter === "error" &&
-                  "border-destructive bg-destructive text-destructive-foreground hover:bg-destructive hover:text-destructive-foreground dark:border-red-500 dark:bg-red-600 dark:text-white dark:hover:bg-red-600 dark:hover:text-white",
-              )}
-              onClick={() => setActiveFilter("error")}
-            >
-              {t("diagnostics.countErrors", { count: diagnostics.errorCount })}
-            </button>
-            <button
-              type="button"
-              aria-pressed={activeFilter === "warning"}
-              className={cn(
-                "rounded border px-2 py-1 hover:bg-amber-500/10 hover:text-amber-700 dark:hover:text-amber-200",
-                diagnostics.warningCount > 0 &&
-                  "border-amber-500/50 text-amber-700 dark:border-amber-400/60 dark:text-amber-300",
-                activeFilter === "warning" &&
-                  "border-amber-500 bg-amber-500 text-white hover:bg-amber-500 hover:text-white dark:border-amber-500 dark:bg-amber-500 dark:text-white dark:hover:bg-amber-500 dark:hover:text-white",
-              )}
-              onClick={() => setActiveFilter("warning")}
-            >
-              {t("diagnostics.countWarnings", { count: diagnostics.warningCount })}
-            </button>
-            <button
-              type="button"
-              aria-pressed={activeFilter === "network"}
-              className={cn(
-                "rounded border px-2 py-1",
-                networkAsError
-                  ? "hover:bg-destructive/10 hover:text-destructive dark:hover:text-red-200"
-                  : "hover:bg-accent hover:text-accent-foreground",
-                networkAsError &&
-                  networkErrorCount > 0 &&
-                  "border-destructive/50 text-destructive dark:border-red-400/60 dark:text-red-300",
-                activeFilter === "network" &&
-                  (networkAsError
-                    ? "border-destructive bg-destructive text-destructive-foreground hover:bg-destructive hover:text-destructive-foreground dark:border-red-500 dark:bg-red-600 dark:text-white dark:hover:bg-red-600 dark:hover:text-white"
-                    : "bg-accent text-accent-foreground"),
-              )}
-              onClick={() => setActiveFilter("network")}
-            >
-              {diagnostics.captureNetworkInfo
-                ? t("diagnostics.countNetwork", { count: diagnostics.networkCount })
-                : t("diagnostics.countNetworkErrors", { count: networkErrorCount })}
-            </button>
-            <label
-              className="flex items-center gap-1.5 rounded border px-2 py-1 text-muted-foreground"
-              title={t("diagnostics.logAllRequestsHint")}
-            >
-              <input
-                className="h-3.5 w-3.5"
-                type="checkbox"
-                checked={diagnostics.captureNetworkInfo}
-                onChange={(event) => setCaptureNetworkInfo(event.target.checked)}
-              />
-              {t("diagnostics.logAllRequests")}
-            </label>
-          </div>
-          <div className="flex gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={filteredRecords.length === 0}
-              onClick={() => void copyDiagnostics()}
-            >
-              <Clipboard className="h-3.5 w-3.5" />
-              {copyState === "copied" ? t("diagnostics.copied") : t("diagnostics.copyJson")}
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={diagnostics.records.length === 0}
-              onClick={() => {
-                setActiveFilter("all");
-                clearDiagnostics();
-              }}
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-              {t("diagnostics.clear")}
-            </Button>
-          </div>
+    <DialogContent
+      className="max-h-[min(760px,92vh)] max-w-5xl"
+      bodyClassName="grid-rows-[auto_auto_minmax(0,1fr)] overflow-hidden p-0"
+    >
+      <DialogHeader className="border-b px-6 py-4 pe-12">
+        <DialogTitle>{t("diagnostics.title")}</DialogTitle>
+        <DialogDescription>{t("diagnostics.description")}</DialogDescription>
+      </DialogHeader>
+      <div className="flex flex-wrap items-center justify-between gap-3 px-6">
+        <div className="flex flex-wrap gap-2 text-xs">
+          <button
+            type="button"
+            aria-pressed={activeFilter === "all"}
+            className={cn(
+              "rounded border px-2 py-1 hover:bg-accent hover:text-accent-foreground",
+              activeFilter === "all" && "bg-accent text-accent-foreground",
+            )}
+            onClick={() => setActiveFilter("all")}
+          >
+            {t("diagnostics.countTotal", { count: diagnostics.totalCount })}
+          </button>
+          <button
+            type="button"
+            aria-pressed={activeFilter === "error"}
+            className={cn(
+              "rounded border px-2 py-1 hover:bg-destructive/10 hover:text-destructive dark:hover:text-red-200",
+              diagnostics.errorCount > 0 &&
+                "border-destructive/50 text-destructive dark:border-red-400/60 dark:text-red-300",
+              activeFilter === "error" &&
+                "border-destructive bg-destructive text-destructive-foreground hover:bg-destructive hover:text-destructive-foreground dark:border-red-500 dark:bg-red-600 dark:text-white dark:hover:bg-red-600 dark:hover:text-white",
+            )}
+            onClick={() => setActiveFilter("error")}
+          >
+            {t("diagnostics.countErrors", { count: diagnostics.errorCount })}
+          </button>
+          <button
+            type="button"
+            aria-pressed={activeFilter === "warning"}
+            className={cn(
+              "rounded border px-2 py-1 hover:bg-amber-500/10 hover:text-amber-700 dark:hover:text-amber-200",
+              diagnostics.warningCount > 0 &&
+                "border-amber-500/50 text-amber-700 dark:border-amber-400/60 dark:text-amber-300",
+              activeFilter === "warning" &&
+                "border-amber-500 bg-amber-500 text-white hover:bg-amber-500 hover:text-white dark:border-amber-500 dark:bg-amber-500 dark:text-white dark:hover:bg-amber-500 dark:hover:text-white",
+            )}
+            onClick={() => setActiveFilter("warning")}
+          >
+            {t("diagnostics.countWarnings", { count: diagnostics.warningCount })}
+          </button>
+          <button
+            type="button"
+            aria-pressed={activeFilter === "network"}
+            className={cn(
+              "rounded border px-2 py-1",
+              networkAsError
+                ? "hover:bg-destructive/10 hover:text-destructive dark:hover:text-red-200"
+                : "hover:bg-accent hover:text-accent-foreground",
+              networkAsError &&
+                networkErrorCount > 0 &&
+                "border-destructive/50 text-destructive dark:border-red-400/60 dark:text-red-300",
+              activeFilter === "network" &&
+                (networkAsError
+                  ? "border-destructive bg-destructive text-destructive-foreground hover:bg-destructive hover:text-destructive-foreground dark:border-red-500 dark:bg-red-600 dark:text-white dark:hover:bg-red-600 dark:hover:text-white"
+                  : "bg-accent text-accent-foreground"),
+            )}
+            onClick={() => setActiveFilter("network")}
+          >
+            {diagnostics.captureNetworkInfo
+              ? t("diagnostics.countNetwork", { count: diagnostics.networkCount })
+              : t("diagnostics.countNetworkErrors", { count: networkErrorCount })}
+          </button>
+          <label
+            className="flex items-center gap-1.5 rounded border px-2 py-1 text-muted-foreground"
+            title={t("diagnostics.logAllRequestsHint")}
+          >
+            <input
+              className="h-3.5 w-3.5"
+              type="checkbox"
+              checked={diagnostics.captureNetworkInfo}
+              onChange={(event) => setCaptureNetworkInfo(event.target.checked)}
+            />
+            {t("diagnostics.logAllRequests")}
+          </label>
         </div>
-        <ScrollArea className="min-h-0 border-t">
-          {filteredRecords.length === 0 ? (
-            <div className="flex min-h-48 items-center justify-center px-6 py-12 text-sm text-muted-foreground">
-              {emptyMessage}
-            </div>
-          ) : (
-            <ol className="divide-y">
-              {filteredRecords.map((record) => (
-                <li key={record.id} className={cn("border-s-2 px-6 py-3", recordAccent(record))}>
-                  <div className="mb-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                    <span
-                      className={cn(
-                        "rounded px-1.5 py-0.5 font-medium uppercase",
-                        recordLevelClass(record),
-                      )}
+        <div className="flex gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={filteredRecords.length === 0}
+            onClick={() => void copyDiagnostics()}
+          >
+            <Clipboard className="h-3.5 w-3.5" />
+            {copyState === "copied" ? t("diagnostics.copied") : t("diagnostics.copyJson")}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={diagnostics.records.length === 0}
+            onClick={() => {
+              setActiveFilter("all");
+              clearDiagnostics();
+            }}
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            {t("diagnostics.clear")}
+          </Button>
+        </div>
+      </div>
+      <ScrollArea className="min-h-0 border-t">
+        {filteredRecords.length === 0 ? (
+          <div className="flex min-h-48 items-center justify-center px-6 py-12 text-sm text-muted-foreground">
+            {emptyMessage}
+          </div>
+        ) : (
+          <ol className="divide-y">
+            {filteredRecords.map((record) => (
+              <li key={record.id} className={cn("border-s-2 px-6 py-3", recordAccent(record))}>
+                <div className="mb-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                  <span
+                    className={cn(
+                      "rounded px-1.5 py-0.5 font-medium uppercase",
+                      recordLevelClass(record),
+                    )}
+                  >
+                    {record.level}
+                  </span>
+                  <span className="rounded bg-muted px-1.5 py-0.5 uppercase">
+                    {record.category}
+                  </span>
+                  <time dateTime={record.timestamp}>{formatTime(record.timestamp)}</time>
+                  {record.method ? <span>{record.method}</span> : null}
+                  {record.status ? <span>HTTP {record.status}</span> : null}
+                  {record.durationMs != null ? <span>{record.durationMs} ms</span> : null}
+                  {record.level === "error" ? (
+                    <button
+                      type="button"
+                      className="ms-auto inline-flex items-center gap-1 rounded border px-1.5 py-0.5 hover:bg-accent hover:text-accent-foreground"
+                      onClick={() => reportIssue(record)}
                     >
-                      {record.level}
-                    </span>
-                    <span className="rounded bg-muted px-1.5 py-0.5 uppercase">
-                      {record.category}
-                    </span>
-                    <time dateTime={record.timestamp}>{formatTime(record.timestamp)}</time>
-                    {record.method ? <span>{record.method}</span> : null}
-                    {record.status ? <span>HTTP {record.status}</span> : null}
-                    {record.durationMs != null ? <span>{record.durationMs} ms</span> : null}
-                    {record.level === "error" ? (
-                      <button
-                        type="button"
-                        className="ms-auto inline-flex items-center gap-1 rounded border px-1.5 py-0.5 hover:bg-accent hover:text-accent-foreground"
-                        onClick={() => reportIssue(record)}
-                      >
-                        <Bug aria-hidden="true" className="h-3 w-3" />
-                        {t("diagnostics.reportIssue")}
-                      </button>
-                    ) : null}
+                      <Bug aria-hidden="true" className="h-3 w-3" />
+                      {t("diagnostics.reportIssue")}
+                    </button>
+                  ) : null}
+                </div>
+                <div className="break-words text-sm">{record.message}</div>
+                {record.url ? (
+                  <div className="mt-1 break-all font-mono text-xs text-muted-foreground">
+                    {record.url}
                   </div>
-                  <div className="break-words text-sm">{record.message}</div>
-                  {record.url ? (
-                    <div className="mt-1 break-all font-mono text-xs text-muted-foreground">
-                      {record.url}
-                    </div>
-                  ) : null}
-                  {record.source ? (
-                    <div className="mt-1 break-all font-mono text-xs text-muted-foreground">
-                      {record.source}
-                    </div>
-                  ) : null}
-                  {record.detail ? (
-                    <pre className="mt-2 max-h-44 overflow-auto whitespace-pre-wrap rounded border bg-muted/40 p-2 text-xs">
-                      {record.detail}
-                    </pre>
-                  ) : null}
-                </li>
-              ))}
-            </ol>
-          )}
-        </ScrollArea>
-      </DialogContent>
-    </Dialog>
+                ) : null}
+                {record.source ? (
+                  <div className="mt-1 break-all font-mono text-xs text-muted-foreground">
+                    {record.source}
+                  </div>
+                ) : null}
+                {record.detail ? (
+                  <pre className="mt-2 max-h-44 overflow-auto whitespace-pre-wrap rounded border bg-muted/40 p-2 text-xs">
+                    {record.detail}
+                  </pre>
+                ) : null}
+              </li>
+            ))}
+          </ol>
+        )}
+      </ScrollArea>
+    </DialogContent>
   );
 }

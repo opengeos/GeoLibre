@@ -48,9 +48,9 @@ export function useMapDiagnosticEvents(t: TFunction): (event: MapDiagnosticEvent
       // in quick succession. Mark the unavailable-area state and coalesce to
       // one warning per source instead of flooding Diagnostics and error toasts
       // (issue #4140).
-      if (isOfflineNetworkMapEvent(event)) {
+      if (isOfflineNetworkMapEvent(event, undefined, useAppStore.getState().layers)) {
         markOfflineMapUnavailable();
-        const sourceKey = event.source ?? "__basemap__";
+        const sourceKey = event.layerId ?? event.source ?? "__basemap__";
         if (claimOfflineSourceDiagnostic(sourceKey)) {
           appendDiagnostic({
             category: "map",

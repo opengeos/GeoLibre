@@ -155,6 +155,59 @@ describe("offline-map-status", () => {
       ),
       false,
     );
+    // Remote tile parse/decode error with no status and non-network message must not be swallowed.
+    assert.equal(
+      isOfflineNetworkMapEvent(
+        {
+          message: "Unimplemented type: 4",
+          url: "https://tiles.openfreemap.org/planet/5/12/13.pbf",
+          detail: '{"tile":{"z":5,"x":12,"y":13}}',
+        },
+        true,
+      ),
+      false,
+    );
+    // Remote vs local Cesium tile failures (no URL, layer-prefixed message, tiles tally).
+    const layers = [
+      {
+        id: "remote-xyz",
+        name: "Satellite",
+        type: "raster",
+        source: { type: "raster", tiles: ["https://tiles.example.com/{z}/{x}/{y}.png"] },
+      },
+      {
+        id: "local-mbtiles",
+        name: "Local MBTiles",
+        type: "raster",
+        source: { type: "raster", tiles: ["geolibre-mbtiles://tile/{z}/{x}/{y}?path=foo"] },
+      },
+    ] as unknown as Parameters<typeof isOfflineNetworkMapEvent>[2];
+    assert.equal(
+      isOfflineNetworkMapEvent(
+        {
+          message: "Satellite: Failed to obtain image tile X: 1 Y: 2 Level: 3",
+          source: "cesium",
+          layerId: "remote-xyz",
+          tiles: { loaded: 4, failed: 1 },
+        },
+        true,
+        layers,
+      ),
+      true,
+    );
+    assert.equal(
+      isOfflineNetworkMapEvent(
+        {
+          message: "Local MBTiles: Failed to decode tile",
+          source: "cesium",
+          layerId: "local-mbtiles",
+          tiles: { loaded: 0, failed: 1 },
+        },
+        true,
+        layers,
+      ),
+      false,
+    );
     // Anchored browser network rejections without a URL (e.g. sprite/glyph fetch) still match.
     assert.equal(
       isOfflineNetworkMapEvent(

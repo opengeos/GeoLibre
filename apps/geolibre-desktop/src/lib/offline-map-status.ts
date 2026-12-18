@@ -1,3 +1,4 @@
+import type { GeoLibreLayer } from "@geolibre/core";
 import type { MapDiagnosticEvent } from "@geolibre/map";
 import { useSyncExternalStore } from "react";
 
@@ -66,9 +67,27 @@ function isRemoteHttpUrl(url: string | undefined): boolean {
   return remoteHttpOrigin(url) !== null;
 }
 
-function hasTileDetail(event: MapDiagnosticEvent): boolean {
-  if (event.tiles) return true;
-  return typeof event.detail === "string" && event.detail.includes('"tile":');
+/**
+ * Whether a store layer loads tiles/data from a remote HTTP(S) host (including
+ * `pmtiles://https://...`) rather than a local file, custom local protocol, or
+ * loopback server. Used to distinguish remote from local tile failures for
+ * engines like Cesium whose tile errors omit the request URL.
+ */
+export function layerHasRemoteSource(layer: GeoLibreLayer): boolean {
+  const source = layer.source as { url?: unknown; tiles?: unknown } | undefined;
+  const candidates: string[] = [];
+  if (typeof source?.url === "string") candidates.push(source.url);
+  if (Array.isArray(source?.tiles)) {
+    for (const tile of source.tiles) {
+      if (typeof tile === "string") candidates.push(tile);
+    }
+  }
+  if (typeof layer.sourcePath === "string") candidates.push(layer.sourcePath);
+  for (const raw of candidates) {
+    const unwrapped = raw.startsWith("pmtiles://") ? raw.slice("pmtiles://".length) : raw;
+    if (isRemoteHttpUrl(unwrapped)) return true;
+  }
+  return false;
 }
 
 /**
@@ -79,16 +98,21 @@ function hasTileDetail(event: MapDiagnosticEvent): boolean {
 export function isOfflineNetworkMapEvent(
   event: MapDiagnosticEvent,
   offline = isNavigatorOffline(),
+  layers?: readonly GeoLibreLayer[],
 ): boolean {
   if (!offline) return false;
   if (event.status !== undefined && event.status !== 0) return false;
   if (event.url !== undefined) {
     if (!isRemoteHttpUrl(event.url)) return false;
-    return (
-      event.status === 0 ||
-      hasTileDetail(event) ||
-      BROWSER_FETCH_NETWORK_ERROR_RE.test(event.message)
-    );
+    return event.status === 0 || BROWSER_FETCH_NETWORK_ERROR_RE.test(event.message);
+  }
+  // Engines like Cesium report imagery tile failures without a request URL
+  // (<img> loads) and prefix the message with the layer name. Classify those as
+  // offline only when the referenced layer is backed by a remote HTTP(S) source
+  // so local tile decode errors remain on the normal diagnostic path.
+  if (event.tiles !== undefined && event.layerId && layers) {
+    const layer = layers.find((candidate) => candidate.id === event.layerId);
+    if (layer && layerHasRemoteSource(layer)) return true;
   }
   // Without a URL, only match anchored browser fetch/network rejection messages
   // so local tile or layer errors (e.g. "Layer load failed: invalid GeoJSON")

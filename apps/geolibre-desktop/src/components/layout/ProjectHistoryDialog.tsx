@@ -61,93 +61,96 @@ export function ProjectHistoryDialog({
       }),
     [i18n.language],
   );
-  if (!open) return null;
   const formatDate = (iso: string) => dateFormatter.format(new Date(iso));
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-2xl">
-        <DialogHeader>
-          <DialogTitle>
-            {compare ? t("projectHistory.diff.title") : t("projectHistory.title")}
-          </DialogTitle>
-          <DialogDescription>{t("projectHistory.description")}</DialogDescription>
-        </DialogHeader>
-        <div className="space-y-2">
-          {autosavePaused ? (
-            <p
-              role="status"
-              className="rounded-md border border-amber-500/50 p-3 text-sm text-amber-700 dark:text-amber-300"
-            >
-              {autosavePausedMessage(t, i18n.language)}
-            </p>
-          ) : null}
-          {restoreError ? (
-            <p
-              role="alert"
-              className="rounded-md border border-destructive/50 p-3 text-sm text-destructive"
-            >
-              {restoreError}
-            </p>
-          ) : null}
-          {compare && compareBase && getCurrentProjectContent ? (
-            <ProjectSnapshotDiff
-              base={compareBase}
-              snapshots={snapshots}
-              targetId={compare.targetId}
-              onTargetChange={(targetId) => setCompare({ ...compare, targetId })}
-              onBack={() => setCompare(null)}
-              getCurrentProjectContent={getCurrentProjectContent}
-              onRestoreLayer={onRestoreLayer}
-            />
-          ) : snapshots.length === 0 ? (
-            <p className="py-8 text-center text-sm text-muted-foreground">
-              {t("projectHistory.empty")}
-            </p>
-          ) : (
-            snapshots.map((snapshot) => (
-              <div
-                key={snapshot.id}
-                className="flex items-center justify-between gap-3 rounded-md border p-3"
+      {open ? (
+        <DialogContent className="max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>
+              {compare ? t("projectHistory.diff.title") : t("projectHistory.title")}
+            </DialogTitle>
+            <DialogDescription>{t("projectHistory.description")}</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2">
+            {autosavePaused ? (
+              <p
+                role="status"
+                className="rounded-md border border-amber-500/50 p-3 text-sm text-amber-700 dark:text-amber-300"
               >
-                <div className="min-w-0">
-                  <p className="truncate text-sm font-medium">{snapshot.name}</p>
-                  <p className="text-xs text-muted-foreground">{formatDate(snapshot.createdAt)}</p>
-                  <p className="truncate text-xs text-muted-foreground">
-                    {t("projectHistory.summary", {
-                      count: snapshot.layerCount,
-                      zoom: zoomFormatter.format(snapshot.camera.zoom),
-                    })}
-                  </p>
-                </div>
-                <div className="flex shrink-0 gap-2">
-                  {getCurrentProjectContent ? (
+                {autosavePausedMessage(t, i18n.language)}
+              </p>
+            ) : null}
+            {restoreError ? (
+              <p
+                role="alert"
+                className="rounded-md border border-destructive/50 p-3 text-sm text-destructive"
+              >
+                {restoreError}
+              </p>
+            ) : null}
+            {compare && compareBase && getCurrentProjectContent ? (
+              <ProjectSnapshotDiff
+                base={compareBase}
+                snapshots={snapshots}
+                targetId={compare.targetId}
+                onTargetChange={(targetId) => setCompare({ ...compare, targetId })}
+                onBack={() => setCompare(null)}
+                getCurrentProjectContent={getCurrentProjectContent}
+                onRestoreLayer={onRestoreLayer}
+              />
+            ) : snapshots.length === 0 ? (
+              <p className="py-8 text-center text-sm text-muted-foreground">
+                {t("projectHistory.empty")}
+              </p>
+            ) : (
+              snapshots.map((snapshot) => (
+                <div
+                  key={snapshot.id}
+                  className="flex items-center justify-between gap-3 rounded-md border p-3"
+                >
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-medium">{snapshot.name}</p>
+                    <p className="text-xs text-muted-foreground">
+                      {formatDate(snapshot.createdAt)}
+                    </p>
+                    <p className="truncate text-xs text-muted-foreground">
+                      {t("projectHistory.summary", {
+                        count: snapshot.layerCount,
+                        zoom: zoomFormatter.format(snapshot.camera.zoom),
+                      })}
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 gap-2">
+                    {getCurrentProjectContent ? (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        aria-label={t("projectHistory.diff.compareAria", {
+                          date: formatDate(snapshot.createdAt),
+                        })}
+                        onClick={() =>
+                          setCompare({ baseId: snapshot.id, targetId: CURRENT_PROJECT_TARGET })
+                        }
+                      >
+                        {t("projectHistory.diff.compare")}
+                      </Button>
+                    ) : null}
                     <Button
                       size="sm"
-                      variant="outline"
-                      aria-label={t("projectHistory.diff.compareAria", {
-                        date: formatDate(snapshot.createdAt),
-                      })}
-                      onClick={() =>
-                        setCompare({ baseId: snapshot.id, targetId: CURRENT_PROJECT_TARGET })
-                      }
+                      onClick={() => {
+                        if (onRestore(snapshot)) onOpenChange(false);
+                      }}
                     >
-                      {t("projectHistory.diff.compare")}
+                      {t("projectHistory.restore")}
                     </Button>
-                  ) : null}
-                  <Button
-                    size="sm"
-                    onClick={() => {
-                      if (onRestore(snapshot)) onOpenChange(false);
-                    }}
-                  >
-                    {t("projectHistory.restore")}
-                  </Button>
+                  </div>
                 </div>
-              </div>
-            ))
-          )}
-        </div>
-      </DialogContent>
+              ))
+            )}
+          </div>
+        </DialogContent>
+      ) : null}
     </Dialog>
   );
 }
