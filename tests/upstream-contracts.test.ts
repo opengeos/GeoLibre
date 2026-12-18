@@ -5,7 +5,10 @@ import { describe, it } from "node:test";
 import { isolateMaplibreRegistry } from "../apps/geolibre-desktop/vite-plugins/isolate-maplibre-registry";
 import { MAX_VECTOR_BYTES } from "../packages/plugins/src/plugins/remote-file-formats";
 import { TILER_WINDOW_SAMPLES } from "../packages/plugins/src/plugins/overviewless-raster";
-import { getGeoEditorOptions } from "../packages/plugins/src/plugins/maplibre-geo-editor";
+import {
+  geoEditorShortcutsToRestore,
+  getGeoEditorOptions,
+} from "../packages/plugins/src/plugins/maplibre-geo-editor";
 import {
   citedSections,
   contractMessage,
@@ -610,12 +613,15 @@ describe("maplibre-gl-geo-editor", () => {
   it("binds no enabled tool to an app bare-letter shortcut", () => {
     const text = readPublishedText("maplibre-gl-geo-editor");
     const section = "`maplibre-gl-geo-editor` — tool shortcut keys";
-    const defaults = new Map<string, string>();
-    for (const m of text.matchAll(/mode:\s*"(\w+)",[^{}]*?defaultShortcut:\s*"([^"]+)"/g)) {
-      defaults.set(m[1], m[2].toLowerCase());
+    // Every catalog entry, with its default key when it has one. A mode missing
+    // here (rather than present with no key) means the pattern no longer fits.
+    const defaults = new Map<string, string | undefined>();
+    for (const m of text.matchAll(/\{\s*mode:\s*"(\w+)",[^{}]*\}/g)) {
+      const key = /defaultShortcut:\s*"([^"]+)"/.exec(m[0])?.[1];
+      defaults.set(m[1], key?.toLowerCase());
     }
     assert.ok(
-      defaults.size > 0,
+      [...defaults.values()].some(Boolean),
       contractMessage(
         "maplibre-gl-geo-editor",
         section,
@@ -628,14 +634,28 @@ describe("maplibre-gl-geo-editor", () => {
     const commands = readRepoFile(
       "apps/geolibre-desktop/src/components/layout/toolbar/toolbar-commands.ts",
     );
+    // Unmodified app shortcuts, in the editor's form: "r", or "shift+r" for
+    // `shift: true`. One with `shift` omitted also fires on Shift, but GeoLibre
+    // deliberately gives the shifted key to the editor so the plain key stays
+    // the app's, so it counts as the plain key only.
     const appKeys = new Set(
-      [...commands.matchAll(/shortcut:\s*\{\s*key:\s*"([a-z])"(?:,\s*shift:\s*false)?\s*\}/g)].map(
-        (m) => m[1],
-      ),
+      [
+        ...commands.matchAll(
+          /shortcut:\s*\{\s*key:\s*"([a-z])"(?:,\s*shift:\s*(true|false))?\s*\}/g,
+        ),
+      ].map((m) => (m[2] === "true" ? `shift+${m[1]}` : m[1])),
     );
     assert.ok(appKeys.has("r") && appKeys.has("u"), "expected the camera-reset shortcuts");
     const enabled = [...(options.drawModes ?? []), ...(options.editModes ?? [])];
     for (const mode of enabled) {
+      assert.ok(
+        mode in overrides || defaults.has(mode),
+        contractMessage(
+          "maplibre-gl-geo-editor",
+          section,
+          `the enabled \`${mode}\` tool is missing from the parsed shortcut catalog`,
+        ),
+      );
       const key = (mode in overrides ? overrides[mode] : defaults.get(mode))?.toLowerCase();
       assert.ok(
         !key || !appKeys.has(key),
@@ -645,6 +665,14 @@ describe("maplibre-gl-geo-editor", () => {
           `the \`${mode}\` tool is bound to "${key}", an app shortcut; remap it in GEO_EDITOR_OPTIONS.toolShortcuts`,
         ),
       );
+    }
+    // "Reset defaults" in the help panel reloads these defaults, so the
+    // onShortcutsChange handler must put each override back.
+    const restored = geoEditorShortcutsToRestore(Object.fromEntries(defaults));
+    for (const [mode, override] of Object.entries(overrides)) {
+      if (override && defaults.get(mode) && appKeys.has(defaults.get(mode)!)) {
+        assert.equal(restored?.[mode as keyof typeof restored], override);
+      }
     }
   });
 });
