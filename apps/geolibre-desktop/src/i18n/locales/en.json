@@ -3869,7 +3869,8 @@
       "browserModeSessionLabel": "Session only (memory)",
       "browserModeSessionDescription": "Keep supported service credentials in memory for this page session only, never in browser storage or project files. They are cleared when the page session ends and must be re-entered next session. Scripts running in the same page can still access values held in memory.",
       "browserModeScopeNote": "Applies to all supported service credentials in this browser: API keys, tokens, AI profiles, S3 secrets, saved database connections, and plugin keys. Switching to session-only mode removes previously saved credentials from browser storage.",
-      "browserPurgeFailed": "Some previously saved credentials could not be removed from browser storage. New credentials stay in memory for this session only."
+      "browserPurgeFailed": "Some previously saved credentials could not be removed from browser storage. New credentials stay in memory for this session only.",
+      "browserModePersistFailed": "Could not save the session-only preference in browser storage. Credentials stay in memory for this page session only, but you will need to re-select session-only mode next session."
     },
     "section": {
       "language": "Language",

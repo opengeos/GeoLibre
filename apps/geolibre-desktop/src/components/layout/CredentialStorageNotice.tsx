@@ -21,6 +21,7 @@ export function CredentialStorageNotice() {
   const groupName = useId();
   const location = useCredentialStorageLocation();
   const purgeFailed = useBrowserCredentialStorageMode((s) => s.purgeFailed);
+  const modePersistFailed = useBrowserCredentialStorageMode((s) => s.modePersistFailed);
   const error = useCredentialStorageStatus((s) => s.error);
   const failedAccounts = useProjectCredentialStore((s) => s.failedAccounts);
   const browserWritable = useProjectCredentialStore((s) => s.browserWritable);
@@ -108,6 +109,11 @@ export function CredentialStorageNotice() {
       {purgeFailed ? (
         <p role="alert" className="text-xs text-destructive">
           {t("settings.credentials.browserPurgeFailed")}
+        </p>
+      ) : null}
+      {modePersistFailed ? (
+        <p role="alert" className="text-xs text-destructive">
+          {t("settings.credentials.browserModePersistFailed")}
         </p>
       ) : null}
       {showBrowserUnavailable ? (

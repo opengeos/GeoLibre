@@ -85,7 +85,6 @@ interface AiSectionContentProps {
  */
 function AnthropicPlanNote({ onOpenStartupSettings }: { onOpenStartupSettings?: () => void }) {
   const { t } = useTranslation();
-  const credentialLocation = useCredentialStorageLocation();
   const desktop = isDesktopRuntime();
   return (
     <div className="flex items-start gap-2 rounded-md border border-sky-500/40 bg-sky-500/10 p-3 text-xs text-sky-700 dark:text-sky-300">
@@ -133,7 +132,6 @@ function nonBlankValues(values: Record<string, string>): Record<string, string> 
 /** Shared Ollama discovery state for profile editors. */
 function useOllamaModels() {
   const { t } = useTranslation();
-  const credentialLocation = useCredentialStorageLocation();
   const [models, setModels] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -242,7 +240,6 @@ function OllamaModelField({
   fallbackModel,
 }: OllamaModelFieldProps) {
   const { t } = useTranslation();
-  const credentialLocation = useCredentialStorageLocation();
   const listId = `${inputId}-suggestions`;
   const suggestions = discovery.models.length > 0 ? discovery.models : PROVIDER_MODELS.ollama;
   // Discovery can take seconds, and the user may keep typing meanwhile, so

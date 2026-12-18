@@ -15,6 +15,7 @@ import {
 } from "../hooks/useDesktopSettings";
 import {
   credentialStorageLocation,
+  setBrowserCredentialStorageModePersistFailed,
   setBrowserCredentialStoragePurgeFailed,
   setStoredBrowserCredentialStorageMode,
   syncBrowserCredentialStorageModeFromStorage,
@@ -60,6 +61,8 @@ export interface SwitchBrowserCredentialStorageResult {
   mode: BrowserCredentialStorageMode;
   /** True when at least one previously stored browser credential entry could not be removed. */
   storageCleanupFailed: boolean;
+  /** True when the non-secret mode preference itself could not be saved to localStorage. */
+  modePersistFailed: boolean;
 }
 
 function purgeAllPersistedBrowserCredentials(): boolean {
@@ -86,7 +89,7 @@ export function switchBrowserCredentialStorageMode(
   nextMode: BrowserCredentialStorageMode,
 ): SwitchBrowserCredentialStorageResult {
   if (isTauri()) {
-    return { mode: "browser", storageCleanupFailed: false };
+    return { mode: "browser", storageCleanupFailed: false, modePersistFailed: false };
   }
 
   if (nextMode === "session") {
@@ -98,26 +101,32 @@ export function switchBrowserCredentialStorageMode(
     snapshotBrowserShareSessionsToMemory();
 
     // Persist the mode preference first so any cross-tab storage events fired
-    // by the purge below already observe `"session"`.
-    setStoredBrowserCredentialStorageMode("session");
+    // by the purge below already observe `"session"`. If localStorage is full,
+    // purge stored credentials to free quota and retry persisting the choice.
+    let modePersisted = setStoredBrowserCredentialStorageMode("session");
     const allRemoved = purgeAllPersistedBrowserCredentials();
+    if (!modePersisted) {
+      modePersisted = setStoredBrowserCredentialStorageMode("session");
+    }
     const storageCleanupFailed = !allRemoved;
+    const modePersistFailed = !modePersisted;
     setBrowserCredentialStoragePurgeFailed(storageCleanupFailed);
+    setBrowserCredentialStorageModePersistFailed(modePersistFailed);
 
     usePluginCredentialRevision.setState((state) => ({ revision: state.revision + 1 }));
     if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
       window.dispatchEvent(new Event(POSTGRES_CONNECTIONS_CHANGED_EVENT));
     }
-    return { mode: "session", storageCleanupFailed };
+    return { mode: "session", storageCleanupFailed, modePersistFailed };
   }
 
-  setStoredBrowserCredentialStorageMode("browser");
+  const modePersisted = setStoredBrowserCredentialStorageMode("browser");
   flushDesktopSettingsToBrowserStorage();
   flushSessionProjectCredentialsToBrowserStorage();
   flushSessionPluginCredentialsToBrowserStorage();
   flushSessionPostgresConnectionsToBrowserStorage();
   flushSessionShareSessionsToStorage();
-  return { mode: "browser", storageCleanupFailed: false };
+  return { mode: "browser", storageCleanupFailed: false, modePersistFailed: !modePersisted };
 }
 
 /**
@@ -252,19 +261,30 @@ export function installSessionOnlyUnloadCleanup(): () => void {
   };
 
   const handleStorage = (event: StorageEvent) => {
-    if (event.key !== null && event.key !== BROWSER_CREDENTIAL_STORAGE_MODE_KEY) return;
+    // Ignore `event.key === null` (`localStorage.clear()`): clearing browser
+    // storage in another tab must never revert a session-only tab to persistent
+    // mode or flush its in-memory secrets into localStorage.
+    if (event.key !== BROWSER_CREDENTIAL_STORAGE_MODE_KEY) return;
     const previous = credentialStorageLocation();
     const next = syncBrowserCredentialStorageModeFromStorage();
     if (previous === next) return;
     if (next === "session") {
+      // `sessionStorage` is per tab, so purge this tab's Share OAuth entries
+      // too while keeping any active sign-in working in memory.
+      snapshotBrowserShareSessionsToMemory();
+      if (!purgeBrowserShareSessionsFromStorage()) {
+        setBrowserCredentialStoragePurgeFailed(true);
+      }
       usePluginCredentialRevision.setState((state) => ({ revision: state.revision + 1 }));
     } else if (next === "browser") {
-      // Flush this tab's in-memory session credentials instead of overwriting
-      // them with localStorage so keys entered in this tab are not lost.
-      flushSessionProjectCredentialsToBrowserStorage();
-      flushSessionPluginCredentialsToBrowserStorage();
-      flushSessionPostgresConnectionsToBrowserStorage();
-      flushSessionShareSessionsToStorage();
+      // Only flush in-memory credentials when another tab explicitly selected
+      // `"browser"` (never when the preference key was simply deleted).
+      if (event.newValue === "browser") {
+        flushSessionProjectCredentialsToBrowserStorage();
+        flushSessionPluginCredentialsToBrowserStorage();
+        flushSessionPostgresConnectionsToBrowserStorage();
+        flushSessionShareSessionsToStorage();
+      }
       usePluginCredentialRevision.setState((state) => ({ revision: state.revision + 1 }));
     }
   };

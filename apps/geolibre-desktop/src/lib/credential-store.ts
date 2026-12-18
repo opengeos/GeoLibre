@@ -41,11 +41,14 @@ interface BrowserCredentialStorageModeState {
   mode: BrowserCredentialStorageMode;
   /** True when switching to session-only mode could not remove all old browser entries. */
   purgeFailed: boolean;
+  /** True when switching to session-only mode could not persist the mode preference itself. */
+  modePersistFailed: boolean;
 }
 
 export const useBrowserCredentialStorageMode = create<BrowserCredentialStorageModeState>(() => ({
   mode: isTauri() ? "browser" : readBrowserCredentialStorageModeFromStorage(),
   purgeFailed: false,
+  modePersistFailed: false,
 }));
 
 export function credentialStorageLocation(): CredentialStorageLocation {
@@ -69,7 +72,7 @@ export function syncBrowserCredentialStorageModeFromStorage(): BrowserCredential
   if (useBrowserCredentialStorageMode.getState().mode !== mode) {
     useBrowserCredentialStorageMode.setState({
       mode,
-      ...(mode === "browser" ? { purgeFailed: false } : {}),
+      ...(mode === "browser" ? { purgeFailed: false, modePersistFailed: false } : {}),
     });
   }
   return mode;
@@ -84,7 +87,7 @@ export function setStoredBrowserCredentialStorageMode(mode: BrowserCredentialSto
   if (isTauri()) return false;
   useBrowserCredentialStorageMode.setState({
     mode,
-    ...(mode === "browser" ? { purgeFailed: false } : {}),
+    ...(mode === "browser" ? { purgeFailed: false, modePersistFailed: false } : {}),
   });
   if (typeof window === "undefined") return false;
   try {
@@ -98,6 +101,11 @@ export function setStoredBrowserCredentialStorageMode(mode: BrowserCredentialSto
 export function setBrowserCredentialStoragePurgeFailed(purgeFailed: boolean): void {
   if (isTauri()) return;
   useBrowserCredentialStorageMode.setState({ purgeFailed });
+}
+
+export function setBrowserCredentialStorageModePersistFailed(modePersistFailed: boolean): void {
+  if (isTauri()) return;
+  useBrowserCredentialStorageMode.setState({ modePersistFailed });
 }
 
 /** Whether this document has used or closed its one credential read. */

@@ -8,6 +8,8 @@ const localStore = new Map<string, string>();
 const sessionStore = new Map<string, string>();
 const listeners = new Map<string, Set<EventListener>>();
 let failRemovePattern: RegExp | null = null;
+let failSetHandler: ((key: string, value: string, backing: Map<string, string>) => boolean) | null =
+  null;
 
 function createStorageMock(backing: Map<string, string>): Storage {
   return {
@@ -17,6 +19,7 @@ function createStorageMock(backing: Map<string, string>): Storage {
     key: (index: number) => [...backing.keys()][index] ?? null,
     getItem: (key: string) => backing.get(key) ?? null,
     setItem: (key: string, value: string) => {
+      if (failSetHandler?.(key, value, backing)) throw new Error(`set denied: ${key}`);
       backing.set(key, value);
     },
     removeItem: (key: string) => {
@@ -111,6 +114,7 @@ let disposeLifecycle: (() => void) | null = null;
 
 function resetState() {
   failRemovePattern = null;
+  failSetHandler = null;
   disposeLifecycle?.();
   disposeLifecycle = null;
   delete (mockWindow as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
@@ -118,7 +122,11 @@ function resetState() {
   localStore.clear();
   sessionStore.clear();
   setStoredBrowserCredentialStorageMode("browser");
-  useBrowserCredentialStorageMode.setState({ mode: "browser", purgeFailed: false });
+  useBrowserCredentialStorageMode.setState({
+    mode: "browser",
+    purgeFailed: false,
+    modePersistFailed: false,
+  });
   useDesktopSettingsStore.getState().setDesktopSettings(normalizeDesktopSettings({}));
   useProjectCredentialStore.setState({ values: {}, failedAccounts: {}, browserWritable: true });
   hydrateBrowserProjectCredentials();
@@ -190,7 +198,11 @@ describe("browser session-only service credentials (issue #4183)", () => {
 
     // Switch to session-only mode.
     const result = switchBrowserCredentialStorageMode("session");
-    assert.deepEqual(result, { mode: "session", storageCleanupFailed: false });
+    assert.deepEqual(result, {
+      mode: "session",
+      storageCleanupFailed: false,
+      modePersistFailed: false,
+    });
     assert.equal(credentialStorageLocation(), "session");
     assert.equal(localStore.get(BROWSER_CREDENTIAL_STORAGE_MODE_KEY), "session");
 
@@ -445,7 +457,11 @@ describe("browser session-only service credentials (issue #4183)", () => {
     rememberPostgresConnection("postgresql://u:p@host/rt");
 
     const back = switchBrowserCredentialStorageMode("browser");
-    assert.deepEqual(back, { mode: "browser", storageCleanupFailed: false });
+    assert.deepEqual(back, {
+      mode: "browser",
+      storageCleanupFailed: false,
+      modePersistFailed: false,
+    });
     assert.equal(credentialStorageLocation(), "browser");
     assert.equal(localStore.get(BROWSER_CREDENTIAL_STORAGE_MODE_KEY), "browser");
     assert.ok(localStore.get(DESKTOP_SETTINGS_STORAGE_KEY)?.includes("pk.roundtrip"));
@@ -559,9 +575,51 @@ describe("browser session-only service credentials (issue #4183)", () => {
     assert.equal(useBrowserCredentialStorageMode.getState().purgeFailed, false);
   });
 
-  it("syncs mode across tabs on storage events and flushes this tab's session credentials when another tab restores browser mode", async () => {
+  it("retries persisting session mode after purging credentials frees quota, and reports modePersistFailed if writes stay blocked", () => {
+    // 1. Quota full before purge: first mode write fails, purge frees space, retry succeeds.
+    localStore.set(browserProjectCredentialKey("project.env.LARGE"), "x".repeat(64));
+    let modeAttempts = 0;
+    failSetHandler = (key, _value, backing) => {
+      if (backing === localStore && key === BROWSER_CREDENTIAL_STORAGE_MODE_KEY) {
+        modeAttempts += 1;
+        return modeAttempts === 1;
+      }
+      return false;
+    };
+
+    const recovered = switchBrowserCredentialStorageMode("session");
+    assert.deepEqual(recovered, {
+      mode: "session",
+      storageCleanupFailed: false,
+      modePersistFailed: false,
+    });
+    assert.equal(modeAttempts, 2);
+    assert.equal(localStore.get(BROWSER_CREDENTIAL_STORAGE_MODE_KEY), "session");
+    assert.equal(useBrowserCredentialStorageMode.getState().modePersistFailed, false);
+
+    // 2. Storage permanently unwritable: modePersistFailed is surfaced while session stays in memory.
+    switchBrowserCredentialStorageMode("browser");
+    failSetHandler = (key, _value, backing) =>
+      backing === localStore && key === BROWSER_CREDENTIAL_STORAGE_MODE_KEY;
+    const failed = switchBrowserCredentialStorageMode("session");
+    assert.deepEqual(failed, {
+      mode: "session",
+      storageCleanupFailed: false,
+      modePersistFailed: true,
+    });
+    assert.equal(credentialStorageLocation(), "session");
+    assert.equal(useBrowserCredentialStorageMode.getState().modePersistFailed, true);
+  });
+
+  it("syncs mode across tabs, purges sibling tab sessionStorage on session switch, and ignores localStorage.clear()", async () => {
     disposeLifecycle = installSessionOnlyUnloadCleanup();
     assert.equal(credentialStorageLocation(), "browser");
+
+    // Seed per-tab Share OAuth refresh token in this tab's sessionStorage.
+    sessionStore.set(
+      "geolibre-share-oauth:https://share.geolibre.app",
+      JSON.stringify({ refreshToken: "rt-sibling-tab" }),
+    );
 
     localStore.set(BROWSER_CREDENTIAL_STORAGE_MODE_KEY, "session");
     const event = Object.assign(new Event("storage"), {
@@ -570,13 +628,35 @@ describe("browser session-only service credentials (issue #4183)", () => {
     });
     mockWindow.dispatchEvent(event);
     assert.equal(credentialStorageLocation(), "session");
+    // Sibling tab's sessionStorage token must be purged while the active sign-in moves to memory.
+    assert.equal(sessionStore.has("geolibre-share-oauth:https://share.geolibre.app"), false);
 
     // Enter session-only credentials in this tab while another tab has a separate key in localStorage.
     await rememberProjectCredentials({ "project.geocoding.apiKey.pelias": "pelias-this-tab" });
     pluginCredentialHost.set("tok", "plugin-this-tab", "cross-tab-plugin");
     rememberPostgresConnection("postgresql://u:p@host/this-tab");
-    localStore.set(browserProjectCredentialKey("project.geocoding.apiKey.mapbox"), "mapbox-other");
 
+    // Another tab calling localStorage.clear() (`event.key === null`) must NOT revert
+    // this tab to browser mode or flush its in-memory session-only secrets into localStorage.
+    localStore.clear();
+    const clearEvent = Object.assign(new Event("storage"), {
+      key: null,
+      newValue: null,
+    });
+    mockWindow.dispatchEvent(clearEvent);
+    assert.equal(credentialStorageLocation(), "session");
+    assert.equal(
+      localStore.has(browserProjectCredentialKey("project.geocoding.apiKey.pelias")),
+      false,
+    );
+    assert.equal(
+      localStore.has(`${PLUGIN_CREDENTIAL_BROWSER_KEY_PREFIX}cross-tab-plugin.tok`),
+      false,
+    );
+    assert.equal(localStore.has(POSTGRES_CONNECTIONS_STORAGE_KEY), false);
+
+    // Explicit switch back to `"browser"` in another tab flushes and preserves this tab's keys.
+    localStore.set(browserProjectCredentialKey("project.geocoding.apiKey.mapbox"), "mapbox-other");
     localStore.set(BROWSER_CREDENTIAL_STORAGE_MODE_KEY, "browser");
     const backEvent = Object.assign(new Event("storage"), {
       key: BROWSER_CREDENTIAL_STORAGE_MODE_KEY,
@@ -584,7 +664,6 @@ describe("browser session-only service credentials (issue #4183)", () => {
     });
     mockWindow.dispatchEvent(backEvent);
     assert.equal(credentialStorageLocation(), "browser");
-    // This tab's in-memory session credentials are flushed and preserved alongside other-tab entries.
     assert.equal(lookupProjectCredential("project.geocoding.apiKey.pelias"), "pelias-this-tab");
     assert.equal(lookupProjectCredential("project.geocoding.apiKey.mapbox"), "mapbox-other");
     assert.equal(
@@ -596,6 +675,11 @@ describe("browser session-only service credentials (issue #4183)", () => {
       "plugin-this-tab",
     );
     assert.deepEqual(readSavedPostgresConnections(), ["postgresql://u:p@host/this-tab"]);
+    // The Share OAuth refresh token snapshotted earlier is also flushed back cleanly.
+    assert.equal(
+      sessionStore.get("geolibre-share-oauth:https://share.geolibre.app"),
+      JSON.stringify({ refreshToken: "rt-sibling-tab" }),
+    );
   });
 
   it("keeps desktop Tauri keychain behavior unchanged even when session mode is set in localStorage", () => {
@@ -608,6 +692,7 @@ describe("browser session-only service credentials (issue #4183)", () => {
     assert.deepEqual(switchBrowserCredentialStorageMode("session"), {
       mode: "browser",
       storageCleanupFailed: false,
+      modePersistFailed: false,
     });
     // clearSessionOnlyCredentials is a no-op on desktop.
     useDesktopSettingsStore
