@@ -328,6 +328,8 @@ _FILTER_OPERATORS = frozenset(
     {"==", "eq", "=", "!=", "ne", ">", "gt", ">=", "gte", "<", "lt", "<=", "lte", "contains"}
 )
 _ORDERED_OPERATORS = frozenset({">", "gt", ">=", "gte", "<", "lt", "<=", "lte"})
+_TRUE_STRINGS = frozenset({"true", "1", "yes", "on"})
+_FALSE_STRINGS = frozenset({"", "false", "0", "no", "off"})
 _BUFFER_UNIT_TO_KM: dict[str, float] = {
     "m": 0.001,
     "meter": 0.001,
@@ -342,6 +344,44 @@ _BUFFER_UNIT_TO_KM: dict[str, float] = {
     "foot": 0.0003048,
     "feet": 0.0003048,
 }
+
+
+def _boolean_param(raw: Any) -> bool | None:
+    """Read a checkbox parameter like the sibling backend and browser engines.
+
+    This intentionally mirrors ``vector_ops._boolean_param`` instead of importing
+    across packages. Missing or ``None`` values are false; booleans pass through;
+    finite numbers use zero/non-zero truthiness; and strings must be one of the
+    recognized true/false spellings. Other values are invalid.
+
+    Args:
+        raw: The raw parameter value as read from the workflow step.
+
+    Returns:
+        The parsed boolean, or ``None`` when the value is not a recognized
+        checkbox value (a list, a dict, NaN, an unknown string), so the caller
+        can reject it.
+    """
+    if raw is None:
+        return False
+    # `bool` first: it is an `int` subclass, so the numeric branch would swallow it.
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, (int, float)):
+        try:
+            finite = math.isfinite(raw)
+        except OverflowError:
+            # Match the browser's rejection of an integer that becomes Infinity.
+            return None
+        return raw != 0 if finite else None
+    if isinstance(raw, str):
+        text = raw.strip().lower()
+        if text in _TRUE_STRINGS:
+            return True
+        if text in _FALSE_STRINGS:
+            return False
+        return None
+    return None
 
 
 def _execute_step(
@@ -418,7 +458,9 @@ def _execute_step(
         return out
 
     if normalized in ("bounding_box", "bbox", "envelope"):
-        per_feature = bool(params.get("per_feature", params.get("perFeature", False)))
+        per_feature = _boolean_param(params.get("per_feature", params.get("perFeature")))
+        if per_feature is None:
+            raise ValueError("bounding box per_feature must be true or false")
         if per_feature:
             out: list[dict[str, Any]] = []
             for feat in features:
@@ -475,19 +517,24 @@ def _execute_step(
         ]
 
     if normalized == "buffer":
-        distance = float(params.get("distance", 1.0))
-        if not math.isfinite(distance) or distance <= 0:
-            raise ValueError(f"buffer requires a positive finite distance, got {distance!r}.")
-        units = str(params.get("units", "kilometers")).strip().lower()
+        raw_units = params.get("units")
+        units = "kilometers" if raw_units is None else str(raw_units).strip().lower()
         if units not in _BUFFER_UNIT_TO_KM:
             raise ValueError(
                 f"Unsupported buffer units: '{units}' "
                 "(expected meters, kilometers, miles, or feet)."
             )
-        side = str(params.get("side") or "outside").strip().lower()
+        raw_side = params.get("side")
+        side = "outside" if raw_side is None else str(raw_side).strip().lower()
         if side not in ("outside", "inside"):
             raise ValueError(f"Unsupported buffer side: '{side}' (expected 'outside' or 'inside').")
-        dissolve_result = bool(params.get("dissolve", False))
+        dissolve_result = _boolean_param(params.get("dissolve"))
+        if dissolve_result is None:
+            raise ValueError("buffer dissolve must be true or false")
+        raw_distance = params.get("distance")
+        distance = float(1.0 if raw_distance is None else raw_distance)
+        if not math.isfinite(distance) or distance <= 0:
+            raise ValueError(f"buffer requires a positive finite distance, got {distance!r}.")
         km = distance * _BUFFER_UNIT_TO_KM[units]
         radius_deg = km / 111.32
         signed_radius = -radius_deg if side == "inside" else radius_deg
@@ -1280,7 +1327,11 @@ def run_workflow(
     Tool parity notes: ``bounding-box`` (``bounding_box``, ``bbox``, ``envelope``)
     emits a single collection-wide envelope polygon by default to match the
     desktop processing toolbox; pass ``perFeature: true`` (or ``per_feature: true``)
-    to emit per-feature envelopes instead.
+    to emit per-feature envelopes instead. Checkbox values follow the browser
+    engine: booleans and finite numbers are accepted, recognized strings such as
+    ``"true"`` and ``"off"`` are parsed, and ambiguous values are rejected. A
+    buffer ``side`` defaults to ``"outside"`` only when missing or null; an
+    explicitly empty side is invalid.
     """
     payload = json.loads(target_path.read_text(encoding="utf-8-sig"))
     if not isinstance(payload, dict):

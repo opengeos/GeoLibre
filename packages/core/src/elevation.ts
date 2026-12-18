@@ -323,6 +323,13 @@ export function createPointerElevationResolver(
       return;
     }
 
+    // Do not fire remote elevation lookups while offline: cached cells above
+    // still resolve, and skipping the network request keeps panning responsive.
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      emit(null);
+      return;
+    }
+
     emit(null);
     const requested = generation;
     timer = setTimeout(() => {

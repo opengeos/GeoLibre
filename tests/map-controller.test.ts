@@ -3876,3 +3876,319 @@ describe("MapController basemap label language", () => {
     assert.equal(internal.basemapOriginalTextFields.size, 0);
   });
 });
+
+describe("MapController offline basemap fallback and reconnect recovery (#4141)", () => {
+  type RecoveryInternals = MapControllerInternals & {
+    pendingBasemapRecoveryUrl: string | null;
+    usingOfflineBasemapFallback: boolean;
+    awaitingDeferredMapboxStyle: boolean;
+    failedBasemapSources: Set<string>;
+    failedBasemapMetadataSources: Set<string>;
+    basemapStyleAssetFailed: boolean;
+    basemapRecoveryRetryTimer: ReturnType<typeof setTimeout> | null;
+    onBasemapStyleRecovered: (() => void) | null;
+    handleBasemapMapError(event: maplibregl.ErrorEvent): void;
+    recoverBasemapAfterReconnect(): void;
+    markBasemapStyleLoaded(): boolean;
+    clearBasemapRecoveryState(): void;
+  };
+
+  const cleanupControllers: RecoveryInternals[] = [];
+  afterEach(() => {
+    while (cleanupControllers.length > 0) {
+      cleanupControllers.pop()!.clearBasemapRecoveryState();
+    }
+  });
+
+  function makeRecoveryMap(styleExtras: Record<string, unknown> = {}) {
+    const { map, fake } = makeFakeMap();
+    const setStyleCalls: unknown[] = [];
+    const refreshedSources: string[] = [];
+    const mapRec = map as Record<string, unknown>;
+    const origGetStyle = mapRec.getStyle as () => Record<string, unknown>;
+    mapRec.getStyle = () => ({ ...origGetStyle(), ...styleExtras });
+    mapRec.setStyle = (style: unknown) => {
+      setStyleCalls.push(style);
+    };
+    mapRec.refreshTiles = (sourceId: string) => {
+      refreshedSources.push(sourceId);
+    };
+    return { map, fake, setStyleCalls, refreshedSources };
+  }
+
+  function trackedController(map: unknown) {
+    const controller = controllerWith(map);
+    const internal = controller as unknown as RecoveryInternals;
+    cleanupControllers.push(internal);
+    return { controller, internal };
+  }
+
+  it("verifies MapLibre Map exposes refreshTiles for tile-only reconnect recovery", () => {
+    assert.equal(typeof maplibregl.Map.prototype.refreshTiles, "function");
+  });
+
+  it("falls back to a local blank style when a remote basemap fails while loading and recovers on reconnect", () => {
+    const { map, setStyleCalls } = makeRecoveryMap();
+    const { internal } = trackedController(map);
+    const remoteUrl = "https://tiles.openfreemap.org/styles/liberty";
+    internal.basemapStyleUrl = remoteUrl;
+    internal.styleReady = false;
+
+    let recoveredCalls = 0;
+    internal.onBasemapStyleRecovered = () => {
+      recoveredCalls += 1;
+    };
+
+    // Style-level network failure before styleReady triggers the local blank fallback
+    // and arms a bounded retry while online.
+    internal.handleBasemapMapError({
+      error: new TypeError("Failed to fetch"),
+    } as unknown as maplibregl.ErrorEvent);
+
+    assert.equal(internal.usingOfflineBasemapFallback, true);
+    assert.equal(internal.pendingBasemapRecoveryUrl, remoteUrl);
+    assert.equal(internal.basemapStyleUrl, remoteUrl, "preserves the configured basemap URL");
+    assert.ok(internal.basemapRecoveryRetryTimer !== null, "arms a bounded retry when online");
+    assert.equal(setStyleCalls.length, 1);
+    assert.equal(typeof setStyleCalls[0], "object", "applies an inline blank fallback style");
+
+    // Blank fallback style finishing keeps recovery pending and does not signal recovery yet.
+    internal.styleReady = true;
+    assert.equal(internal.markBasemapStyleLoaded(), false);
+    assert.equal(internal.pendingBasemapRecoveryUrl, remoteUrl);
+    assert.equal(recoveredCalls, 0);
+
+    // Reconnect retries the remote basemap URL.
+    internal.recoverBasemapAfterReconnect();
+    assert.equal(setStyleCalls.length, 2);
+    assert.equal(setStyleCalls[1], remoteUrl);
+    assert.equal(internal.usingOfflineBasemapFallback, false);
+
+    // Once the recovered remote style loads, recovery state clears and host callback triggers.
+    internal.styleReady = true;
+    const recovered = internal.markBasemapStyleLoaded();
+    assert.equal(recovered, true);
+    if (recovered) internal.onBasemapStyleRecovered?.();
+    assert.equal(internal.pendingBasemapRecoveryUrl, null);
+    assert.equal(recoveredCalls, 1);
+  });
+
+  it("preserves Mapbox descriptor recovery when the startup blank placeholder loads afterwards", () => {
+    const { map } = makeRecoveryMap();
+    const { internal } = trackedController(map);
+    const mapboxUrl = "mapbox://styles/mapbox/streets-v12";
+    internal.basemapStyleUrl = mapboxUrl;
+    internal.awaitingDeferredMapboxStyle = true;
+    internal.pendingBasemapRecoveryUrl = mapboxUrl;
+
+    // Startup placeholder blank style finishing must not wipe out the failed descriptor URL.
+    internal.styleReady = true;
+    assert.equal(internal.markBasemapStyleLoaded(), false);
+    assert.equal(internal.pendingBasemapRecoveryUrl, mapboxUrl);
+
+    // Once the real descriptor succeeds, awaitingDeferredMapboxStyle clears and style.load resets recovery.
+    internal.awaitingDeferredMapboxStyle = false;
+    internal.markBasemapStyleLoaded();
+    assert.equal(internal.pendingBasemapRecoveryUrl, null);
+  });
+
+  it("ignores AbortError and source/tile errors before styleReady", () => {
+    const { map, setStyleCalls } = makeRecoveryMap();
+    const { internal } = trackedController(map);
+    internal.basemapStyleUrl = "https://tiles.openfreemap.org/styles/liberty";
+    internal.styleReady = false;
+
+    const abortErr = Object.assign(new Error("Aborted"), { name: "AbortError" });
+    internal.handleBasemapMapError({ error: abortErr } as unknown as maplibregl.ErrorEvent);
+    internal.handleBasemapMapError({
+      error: new TypeError("Failed to fetch"),
+      sourceId: "openmaptiles",
+    } as unknown as maplibregl.ErrorEvent);
+
+    assert.equal(setStyleCalls.length, 0);
+    assert.equal(internal.usingOfflineBasemapFallback, false);
+    assert.equal(internal.pendingBasemapRecoveryUrl, null);
+  });
+
+  it("refreshes failed basemap tile sources on reconnect and schedules a retry if refreshed tiles fail again", () => {
+    const { map, fake, setStyleCalls, refreshedSources } = makeRecoveryMap();
+    fake.sources.set("openmaptiles", {
+      type: "vector",
+      tiles: ["https://tiles.example/{z}/{x}/{y}.pbf"],
+    });
+    fake.sources.set("source-user-1", {
+      type: "geojson",
+      data: { type: "FeatureCollection", features: [] },
+    });
+    const { internal } = trackedController(map);
+    internal.basemapStyleUrl = "https://tiles.openfreemap.org/styles/liberty";
+    internal.styleReady = true;
+    internal.syncedLayers = [
+      {
+        id: "user-1",
+        name: "Local points",
+        type: "geojson",
+        visible: true,
+        opacity: 1,
+        source: { type: "geojson", data: { type: "FeatureCollection", features: [] } },
+        style: DEFAULT_LAYER_STYLE,
+        metadata: {},
+      },
+    ];
+
+    internal.handleBasemapMapError({
+      error: new TypeError("Failed to fetch"),
+      sourceId: "openmaptiles",
+      tile: { tileID: { canonical: { z: 2, x: 1, y: 1 } } },
+    } as unknown as maplibregl.ErrorEvent);
+    internal.handleBasemapMapError({
+      error: new TypeError("Failed to fetch"),
+      sourceId: "source-user-1",
+      tile: { tileID: { canonical: { z: 2, x: 1, y: 1 } } },
+    } as unknown as maplibregl.ErrorEvent);
+
+    assert.deepEqual([...internal.failedBasemapSources], ["openmaptiles"]);
+
+    internal.recoverBasemapAfterReconnect();
+    assert.deepEqual(refreshedSources, ["openmaptiles"]);
+    assert.equal(
+      setStyleCalls.length,
+      0,
+      "does not tear down the loaded style for tile-only failures",
+    );
+    assert.equal(internal.failedBasemapSources.size, 0);
+
+    // If a refreshed tile fails asynchronously before DNS settles, a bounded retry is scheduled.
+    internal.handleBasemapMapError({
+      error: new TypeError("Failed to fetch"),
+      sourceId: "openmaptiles",
+      tile: { tileID: { canonical: { z: 2, x: 1, y: 1 } } },
+    } as unknown as maplibregl.ErrorEvent);
+    assert.deepEqual([...internal.failedBasemapSources], ["openmaptiles"]);
+    assert.ok(internal.basemapRecoveryRetryTimer !== null);
+  });
+
+  it("reloads the basemap style on reconnect when a basemap source fails TileJSON metadata even with loaded() true", () => {
+    const { map, fake, setStyleCalls, refreshedSources } = makeRecoveryMap();
+    fake.sources.set("openmaptiles", {
+      type: "vector",
+      url: "https://tiles.example/tilejson.json",
+    });
+    const { internal } = trackedController(map);
+    const remoteUrl = "https://tiles.openfreemap.org/styles/liberty";
+    internal.basemapStyleUrl = remoteUrl;
+    internal.styleReady = true;
+
+    // MapLibre emits a source error without `tile` when TileJSON fails, while
+    // setting `source._loaded = true` in the catch block.
+    internal.handleBasemapMapError({
+      error: new TypeError("Failed to fetch"),
+      sourceId: "openmaptiles",
+    } as unknown as maplibregl.ErrorEvent);
+
+    assert.deepEqual([...internal.failedBasemapMetadataSources], ["openmaptiles"]);
+    internal.recoverBasemapAfterReconnect();
+    assert.deepEqual(refreshedSources, []);
+    assert.deepEqual(setStyleCalls, [remoteUrl]);
+  });
+
+  it("attributes post-styleReady asset failures only to the basemap's own remote assets", () => {
+    const { map } = makeRecoveryMap({
+      sprite: "https://tiles.openfreemap.org/sprites/liberty",
+      glyphs: "https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf",
+    });
+    const { internal } = trackedController(map);
+    internal.basemapStyleUrl = "https://tiles.openfreemap.org/styles/liberty";
+    internal.styleReady = true;
+
+    // Unrelated user icon / third-party error must not force a full basemap reload.
+    internal.handleBasemapMapError({
+      error: Object.assign(new Error("404"), { url: "https://user.example/icon.png" }),
+    } as unknown as maplibregl.ErrorEvent);
+    internal.handleBasemapMapError({
+      error: new Error('Image "custom-pin" has invalid "stretchX" value'),
+    } as unknown as maplibregl.ErrorEvent);
+    assert.equal(internal.basemapStyleAssetFailed, false);
+
+    // A failure on the basemap's sprite/glyph origin does mark the basemap asset failed.
+    internal.handleBasemapMapError({
+      error: Object.assign(new Error("503"), {
+        url: "https://tiles.openfreemap.org/sprites/liberty.json",
+      }),
+    } as unknown as maplibregl.ErrorEvent);
+    assert.equal(internal.basemapStyleAssetFailed, true);
+  });
+
+  it("clears pending offline recovery when the user explicitly switches basemaps", () => {
+    const { map, setStyleCalls } = makeRecoveryMap();
+    const { controller, internal } = trackedController(map);
+    internal.basemapStyleUrl = "https://tiles.openfreemap.org/styles/liberty";
+    internal.styleReady = false;
+
+    internal.handleBasemapMapError({
+      error: new TypeError("Failed to fetch"),
+    } as unknown as maplibregl.ErrorEvent);
+    assert.equal(
+      internal.pendingBasemapRecoveryUrl,
+      "https://tiles.openfreemap.org/styles/liberty",
+    );
+
+    controller.setStyle(BLANK_BASEMAP);
+    assert.equal(internal.pendingBasemapRecoveryUrl, null);
+    assert.equal(internal.usingOfflineBasemapFallback, false);
+    assert.equal(internal.basemapRecoveryRetryTimer, null);
+    assert.equal(setStyleCalls.length, 2);
+  });
+
+  it("keeps the recovery cycle armed after a recovered style loads so late TileJSON or sprite errors retry, and ignores plugin sources", () => {
+    const { map, fake } = makeRecoveryMap({
+      sprite: "https://tiles.openfreemap.org/sprites/liberty",
+    });
+    fake.sources.set("openmaptiles", {
+      type: "vector",
+      url: "https://tiles.openfreemap.org/planet",
+    });
+    const { internal } = trackedController(map);
+    const remoteUrl = "https://tiles.openfreemap.org/styles/liberty";
+    internal.basemapStyleUrl = remoteUrl;
+    internal.styleReady = false;
+
+    // Initial failure -> fallback -> reconnect -> style.load succeeds.
+    internal.handleBasemapMapError({
+      error: new TypeError("Failed to fetch"),
+    } as unknown as maplibregl.ErrorEvent);
+    internal.recoverBasemapAfterReconnect();
+    internal.styleReady = true;
+    assert.equal(internal.markBasemapStyleLoaded(), true);
+
+    // A plugin source added after style.load must not be classified as a basemap source.
+    fake.sources.set("plugin-cogo-preview", {
+      type: "geojson",
+      data: { type: "FeatureCollection", features: [] },
+    });
+    internal.handleBasemapMapError({
+      error: new TypeError("Failed to fetch"),
+      sourceId: "plugin-cogo-preview",
+    } as unknown as maplibregl.ErrorEvent);
+    assert.equal(internal.failedBasemapMetadataSources.size, 0);
+    assert.equal(internal.basemapRecoveryRetryTimer, null);
+
+    // A late sprite 503 on the recovered style schedules a bounded retry.
+    internal.handleBasemapMapError({
+      error: Object.assign(new Error("503"), {
+        url: "https://tiles.openfreemap.org/sprites/liberty.json",
+      }),
+    } as unknown as maplibregl.ErrorEvent);
+    assert.equal(internal.basemapStyleAssetFailed, true);
+    const firstTimer = internal.basemapRecoveryRetryTimer;
+    assert.ok(firstTimer !== null);
+
+    // Subsequent tile errors in a burst keep the same armed timer rather than starving it.
+    internal.handleBasemapMapError({
+      error: new TypeError("Failed to fetch"),
+      sourceId: "openmaptiles",
+      tile: { tileID: { canonical: { z: 2, x: 1, y: 1 } } },
+    } as unknown as maplibregl.ErrorEvent);
+    assert.equal(internal.basemapRecoveryRetryTimer, firstTimer);
+  });
+});

@@ -5,6 +5,8 @@
  * here means the two surfaces classify and compare releases identically.
  */
 
+import { isDiagnosticsCaptureInstalled, OPTIONAL_RESOURCE_HEADER } from "./diagnostics";
+
 /** Page that lists cross-platform installers. */
 export const UPDATE_URL = "https://geolibre.app/downloads/";
 
@@ -202,23 +204,43 @@ export function installDesktopSignedUpdate(): Promise<boolean> {
   });
 }
 
+export interface FetchLatestReleaseOptions {
+  /**
+   * Mark the request as optional for Diagnostics (used by the automated
+   * background startup check so an offline failure logs as info rather than
+   * a network error or warning).
+   */
+  optional?: boolean;
+}
+
 /**
  * Fetch the latest GeoLibre release from GitHub.
  *
  * @param signal - Optional abort signal to cancel the request.
+ * @param options - Optional flags (e.g. `optional` for background checks).
  * @returns The normalized latest release.
  * @throws {UpdateCheckError} On rate limiting, an HTTP error, a missing tag, or
  *   a network failure. An `AbortError` propagates unchanged so callers can
  *   ignore intentional cancellations.
  */
-export async function fetchLatestRelease(signal?: AbortSignal): Promise<LatestRelease> {
+export async function fetchLatestRelease(
+  signal?: AbortSignal,
+  options?: FetchLatestReleaseOptions,
+): Promise<LatestRelease> {
   let response: Response;
+  const headers: Record<string, string> = {
+    Accept: "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28",
+  };
+  // Only attach the client-only Diagnostics marker when the fetch wrapper is
+  // installed to strip it, so a bare cross-origin fetch never triggers a CORS
+  // preflight rejection on GitHub's API.
+  if (options?.optional && isDiagnosticsCaptureInstalled()) {
+    headers[OPTIONAL_RESOURCE_HEADER] = "1";
+  }
   try {
     response = await fetch(LATEST_RELEASE_URL, {
-      headers: {
-        Accept: "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-      },
+      headers,
       signal,
     });
   } catch (error) {

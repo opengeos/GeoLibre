@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import csv
+import io
 import json
 import math
 import re
+import stat
 import uuid
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
+
+from .. import authoring as _authoring
 
 _LON_CANDIDATES = ("lon", "lng", "longitude", "x")
 _LAT_CANDIDATES = ("lat", "latitude", "y")
@@ -354,8 +358,8 @@ def _write_tabular_geojson(fc: dict[str, Any], path: Path, *, delimiter: str) ->
         headers.extend(["lon", "lat"])
     headers.append("wkt")
 
-    with path.open("w", encoding="utf-8", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=headers, delimiter=delimiter)
+    with io.StringIO(newline="") as buffer:
+        writer = csv.DictWriter(buffer, fieldnames=headers, delimiter=delimiter)
         writer.writeheader()
         for feat in features:
             row = dict(feat.get("properties") or {})
@@ -367,6 +371,17 @@ def _write_tabular_geojson(fc: dict[str, Any], path: Path, *, delimiter: str) ->
                     row["lat"] = coords[1]
             row["wkt"] = _geometry_to_wkt(geom) if geom is not None else ""
             writer.writerow(row)
+        payload = buffer.getvalue().encode("utf-8")
+
+    # Pass an absolute, unexpanded path: write_bytes_atomic calls expanduser(),
+    # so a literal "~/x" output must not be redirected into $HOME.
+    absolute_path = path.absolute()
+    try:
+        # Create the temp file with the existing output's mode from the start.
+        mode = stat.S_IMODE(absolute_path.stat().st_mode)
+    except FileNotFoundError:
+        mode = 0o666
+    _authoring.write_bytes_atomic(absolute_path, payload, mode=mode)
 
 
 def _read_feature_collection(

@@ -615,9 +615,6 @@ describe("diagnostics startup transient suppression", () => {
     win.__TAURI_INTERNALS__ = {};
     win.fetch = (() => Promise.reject(new TypeError("Load failed"))) as unknown as typeof fetch;
     install();
-    // The URL is illustrative of the real warm-up failure (a call to the Tauri
-    // IPC endpoint); the benign-startup downgrade keys off the error message,
-    // not the URL, so any URL would produce the same result here.
     await (win.fetch as typeof fetch)("http://ipc.localhost/main").catch(() => {});
     const [record] = getDiagnosticsSnapshot().records;
     assert.equal(record.category, "network");
@@ -627,6 +624,19 @@ describe("diagnostics startup transient suppression", () => {
     assert.equal(getDiagnosticsSnapshot().errorCount, 0);
     // The panel badge reads warningCount, so assert it tracks the downgrade.
     assert.equal(getDiagnosticsSnapshot().warningCount, 1);
+  });
+
+  it("does not mislabel an external startup fetch failure under Tauri as a custom-protocol warm-up (#4141)", async () => {
+    win.__TAURI_INTERNALS__ = {};
+    win.fetch = (() => Promise.reject(new TypeError("Failed to fetch"))) as unknown as typeof fetch;
+    install();
+    await (win.fetch as typeof fetch)(
+      "https://api.github.com/repos/opengeos/GeoLibre/releases/latest",
+    ).catch(() => {});
+    const [record] = getDiagnosticsSnapshot().records;
+    assert.equal(record.category, "network");
+    assert.equal(record.level, "error");
+    assert.ok(!record.message.includes("benign Tauri custom-protocol warm-up"));
   });
 
   it("keeps a startup fetch failure outside the Tauri runtime as an error", async () => {
@@ -673,5 +683,48 @@ describe("diagnostics startup transient suppression", () => {
     // An "unknown" classification must not render "request failed (request failed)".
     assert.equal(record.message, "GET request failed");
     assert.ok(!/\(request failed\)/.test(record.message));
+  });
+
+  it("coalesces repeated offline remote fetch failures per origin into one warning (#4140)", async () => {
+    const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      get: () => ({ onLine: false }),
+    });
+    try {
+      let rejectError = new TypeError("Failed to fetch");
+      win.fetch = (() => Promise.reject(rejectError)) as unknown as typeof fetch;
+      install();
+      await (win.fetch as typeof fetch)(
+        "https://tiles.openfreemap.org/natural_earth/5/1/2.png",
+      ).catch(() => {});
+      await (win.fetch as typeof fetch)(
+        "https://tiles.openfreemap.org/natural_earth/5/1/3.png",
+      ).catch(() => {});
+      await (win.fetch as typeof fetch)(
+        "https://tiles.openfreemap.org/natural_earth/5/1/4.png",
+      ).catch(() => {});
+      // Firefox rejects offline fetches with "NetworkError when attempting to fetch resource."
+      rejectError = new TypeError("NetworkError when attempting to fetch resource.");
+      await (win.fetch as typeof fetch)(
+        "https://tiles.openfreemap.org/natural_earth/5/1/5.png",
+      ).catch(() => {});
+      await (win.fetch as typeof fetch)("https://api.example.com/tiles/1/0/0.png").catch(() => {});
+      await (win.fetch as typeof fetch)("https://api.example.com/tiles/1/0/1.png").catch(() => {});
+      const snap = getDiagnosticsSnapshot();
+      assert.equal(snap.errorCount, 0);
+      assert.equal(snap.warningCount, 2);
+      assert.equal(snap.totalCount, 2);
+      assert.equal(snap.records[0]?.message, "GET request failed (offline)");
+      assert.equal(snap.records[1]?.message, "GET request failed (offline)");
+      // Must not be mislabeled as a CORS rejection while offline.
+      assert.ok(!snap.records[0]?.detail?.includes("CORS"));
+    } finally {
+      if (originalNavigator) {
+        Object.defineProperty(globalThis, "navigator", originalNavigator);
+      } else {
+        delete (globalThis as { navigator?: unknown }).navigator;
+      }
+    }
   });
 });
