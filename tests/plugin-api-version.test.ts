@@ -10,6 +10,7 @@ import {
   checkPluginApiCompatibility,
   formatPluginApiIncompatibility,
   isValidPluginApiVersionRange,
+  resolveHostPluginApiVersion,
   satisfiesPluginApiVersion,
 } from "../packages/plugins/src/plugin-api-version";
 import { PluginManager } from "../packages/plugins/src/plugin-manager";
@@ -41,9 +42,14 @@ function makePlugin(patch: Partial<GeoLibrePlugin> = {}): GeoLibrePlugin {
 }
 
 describe("PLUGIN_API_VERSION and SemVer range validation", () => {
-  it("exports a valid SemVer canonical host API version", () => {
+  it("exports a valid SemVer canonical host API version and resolves host API version consistently", () => {
     assert.match(PLUGIN_API_VERSION, /^\d+\.\d+\.\d+$/);
     assert.equal(isValidPluginApiVersionRange(PLUGIN_API_VERSION), true);
+    assert.equal(resolveHostPluginApiVersion(), PLUGIN_API_VERSION);
+    assert.equal(resolveHostPluginApiVersion(null), PLUGIN_API_VERSION);
+    assert.equal(resolveHostPluginApiVersion({}), PLUGIN_API_VERSION);
+    assert.equal(resolveHostPluginApiVersion({ getPluginApiVersion: () => "2.3.0" }), "2.3.0");
+    assert.equal(resolveHostPluginApiVersion("3.0.0"), "3.0.0");
   });
 
   it("accepts valid SemVer versions and range expressions", () => {
@@ -428,6 +434,14 @@ describe("PluginManager API compatibility checks before activation", () => {
     assert.equal(reported.length, 1);
     assert.equal(reported[0].id, "bad-tool");
     assert.ok(reported[0].error instanceof PluginApiIncompatibleError);
+
+    // Saving on an older host preserves the API-incompatible plugin's active
+    // status, position, and settings via deferredActive so a compatible host
+    // can restore them later.
+    const saved = manager.getProjectState();
+    assert.deepEqual(saved.activePluginIds, ["ok-tool", "bad-tool"]);
+    assert.equal(saved.mapControlPositions["bad-tool"], "bottom-left");
+    assert.deepEqual(saved.settings["bad-tool"], { x: 1 });
   });
 });
 
@@ -439,17 +453,17 @@ describe("external manifest validation and sandbox propagation", () => {
     entry: "dist/plugin.js",
   };
 
-  it("validates pluginApiVersion in isExternalPluginManifest and bundleFromZipBytes", async () => {
+  it("accepts string pluginApiVersion in isExternalPluginManifest and rejects non-strings", async () => {
     assert.equal(isExternalPluginManifest(baseManifest), true);
     assert.equal(
       isExternalPluginManifest({ ...baseManifest, pluginApiVersion: "^1.0.0 || ^2.0.0" }),
       true,
     );
-    assert.equal(isExternalPluginManifest({ ...baseManifest, pluginApiVersion: "invalid" }), false);
-    assert.equal(
-      isExternalPluginManifest({ ...baseManifest, pluginApiVersion: " ^1.0.0 " }),
-      false,
-    );
+    // Malformed strings are accepted structurally so assertPluginApiCompatible
+    // can surface the localized apiVersionInvalid error naming the plugin.
+    assert.equal(isExternalPluginManifest({ ...baseManifest, pluginApiVersion: "invalid" }), true);
+    assert.equal(isExternalPluginManifest({ ...baseManifest, pluginApiVersion: 123 }), false);
+    assert.equal(isExternalPluginManifest({ ...baseManifest, pluginApiVersion: null }), false);
 
     const validZip = makeZip({
       "plugin.json": JSON.stringify({ ...baseManifest, pluginApiVersion: "^1.0.0" }),
@@ -458,11 +472,29 @@ describe("external manifest validation and sandbox propagation", () => {
     const bundle = await bundleFromZipBytes("demo.zip", validZip);
     assert.equal(bundle.manifest.pluginApiVersion, "^1.0.0");
 
-    const invalidZip = makeZip({
+    const malformedZip = makeZip({
       "plugin.json": JSON.stringify({ ...baseManifest, pluginApiVersion: "not-semver" }),
       "dist/plugin.js": "export default {};",
     });
-    await assert.rejects(bundleFromZipBytes("bad.zip", invalidZip), /manifest is invalid/);
+    const malformedBundle = await bundleFromZipBytes("malformed.zip", malformedZip);
+    assert.equal(malformedBundle.manifest.pluginApiVersion, "not-semver");
+    assert.throws(
+      () => assertPluginApiCompatible(malformedBundle.manifest, "1.0.0"),
+      (error: unknown) => {
+        assert.ok(error instanceof PluginApiIncompatibleError);
+        assert.equal(error.reason, "invalid-declaration");
+        assert.ok(error.message.includes("Demo Plugin"));
+        assert.ok(error.message.includes("not-semver"));
+        assert.ok(error.message.includes("1.0.0"));
+        return true;
+      },
+    );
+
+    const nonStringZip = makeZip({
+      "plugin.json": JSON.stringify({ ...baseManifest, pluginApiVersion: 42 }),
+      "dist/plugin.js": "export default {};",
+    });
+    await assert.rejects(bundleFromZipBytes("bad.zip", nonStringZip), /manifest is invalid/);
   });
 
   it("copies pluginApiVersion onto sandboxed external plugins", () => {
@@ -580,6 +612,42 @@ describe("external plugin loader and registry API compatibility", () => {
     assert.ok(result.issues[0].message.includes("API Compat Demo"));
     assert.ok(result.issues[0].message.includes("^2.0.0"));
     assert.ok(result.issues[0].message.includes("1.0.0"));
+    assert.ok(result.issues[0].apiIncompatibleError instanceof PluginApiIncompatibleError);
+  });
+
+  it("surfaces localized apiVersionInvalid error for a malformed manifest pluginApiVersion", async () => {
+    served.set(
+      MANIFEST_URL,
+      JSON.stringify({
+        id: "api-compat-demo",
+        name: "API Compat Demo",
+        version: "1.0.0",
+        entry: "entry.js",
+        pluginApiVersion: "not-a-semver-range",
+      }),
+    );
+    served.set(
+      ENTRY_URL,
+      `export default {
+         id: "api-compat-demo",
+         name: "API Compat Demo",
+         version: "1.0.0",
+         activate() {},
+         deactivate() {},
+       };`,
+    );
+
+    const result = await externalPlugins.loadExternalPlugins(manager, [], [MANIFEST_URL], {
+      hostApiVersion: "1.0.0",
+    });
+
+    assert.deepEqual(result.loadedPluginIds, []);
+    assert.equal(result.issues.length, 1);
+    assert.ok(result.issues[0].apiIncompatibleError instanceof PluginApiIncompatibleError);
+    assert.equal(result.issues[0].apiIncompatibleError.reason, "invalid-declaration");
+    assert.ok(result.issues[0].message.includes("API Compat Demo"));
+    assert.ok(result.issues[0].message.includes("not-a-semver-range"));
+    assert.ok(result.issues[0].message.includes("1.0.0"));
   });
 
   it("loads a compatible external URL plugin and propagates pluginApiVersion onto the registered plugin", async () => {
@@ -646,8 +714,10 @@ describe("external plugin loader and registry API compatibility", () => {
     assert.match(result.issues[0].message, /pluginApiVersion does not match plugin\.json/);
   });
 
-  it("preserves pluginApiVersion separately from minGeoLibreVersion in plugin registry entries", async () => {
+  it("preserves pluginApiVersion separately from minGeoLibreVersion and rejects over-long values", async () => {
     const registryUrl = "https://example.com/api-version-registry.json";
+    const overLong = `^1.0.0${" || ^2.0.0".repeat(25)}`;
+    assert.ok(overLong.length > MAX_PLUGIN_API_VERSION_LENGTH);
     served.set(
       registryUrl,
       JSON.stringify({
@@ -667,15 +737,28 @@ describe("external plugin loader and registry API compatibility", () => {
             manifestUrl: "https://example.com/legacy/plugin.json",
             minGeoLibreVersion: "1.0.0",
           },
+          {
+            id: "overlong-api",
+            name: "Overlong API",
+            version: "1.0.0",
+            manifestUrl: "https://example.com/overlong/plugin.json",
+            pluginApiVersion: overLong,
+          },
         ],
       }),
     );
 
     const registry = await fetchPluginRegistryShared(registryUrl);
-    assert.equal(registry.entries.length, 2);
+    assert.equal(registry.entries.length, 3);
     assert.equal(registry.entries[0].minGeoLibreVersion, "3.0.0");
     assert.equal(registry.entries[0].pluginApiVersion, "^1.0.0");
     assert.equal(registry.entries[1].minGeoLibreVersion, "1.0.0");
     assert.equal(registry.entries[1].pluginApiVersion, undefined);
+    // An over-long declaration must not silently truncate to its valid "^1.0.0" prefix.
+    const overlongCompat = checkPluginApiCompatibility(registry.entries[2], "1.0.0");
+    assert.equal(overlongCompat.compatible, false);
+    if (!overlongCompat.compatible) {
+      assert.equal(overlongCompat.reason, "invalid-declaration");
+    }
   });
 });

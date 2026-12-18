@@ -1,10 +1,10 @@
 import type { MapEngine } from "@geolibre/map";
 import i18next from "i18next";
 import {
-  PLUGIN_API_VERSION,
-  PluginApiIncompatibleError,
   checkPluginApiCompatibility,
+  formatPluginApiIncompatibility,
   isViewerBlockedPlugin,
+  resolveHostPluginApiVersion,
 } from "@geolibre/plugins/runtime";
 import {
   useCallback,
@@ -252,18 +252,19 @@ export function usePluginDeepLink({
               `[GeoLibre] Ignoring "${entry.id}" in the ?plugin= link: it needs GeoLibre ${entry.minGeoLibreVersion} or newer.`,
             );
           } else {
-            const apiCompatibility = checkPluginApiCompatibility(entry, PLUGIN_API_VERSION);
+            const apiCompatibility = checkPluginApiCompatibility(
+              entry,
+              resolveHostPluginApiVersion(),
+            );
             if (!apiCompatibility.compatible) {
-              const error = new PluginApiIncompatibleError({
-                pluginId: entry.id,
-                pluginName: entry.name,
-                declaredApiVersion: apiCompatibility.declaredApiVersion,
-                hostApiVersion: apiCompatibility.hostApiVersion,
-                reason: apiCompatibility.reason,
-              });
-              console.warn(
-                `[GeoLibre] Ignoring "${entry.id}" in the ?plugin= link: ${error.englishMessage}`,
+              const message = formatPluginApiIncompatibility(
+                entry.name,
+                apiCompatibility.declaredApiVersion,
+                apiCompatibility.hostApiVersion,
+                apiCompatibility.reason,
               );
+              console.warn(`[GeoLibre] Ignoring "${entry.id}" in the ?plugin= link: ${message}`);
+              notify.warning(message);
             } else {
               toPrompt.push(entry);
             }

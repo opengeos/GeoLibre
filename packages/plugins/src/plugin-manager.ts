@@ -3,6 +3,7 @@ import {
   PLUGIN_API_VERSION,
   PluginApiIncompatibleError,
   checkPluginApiCompatibility,
+  resolveHostPluginApiVersion,
   type PluginApiCompatibilityResult,
 } from "./plugin-api-version";
 import {
@@ -61,6 +62,7 @@ function releaseOwnedRegistrations(id: string): void {
 
 export class PluginManager {
   private renderer: MapRendererKind | null = null;
+  private lastHostApiVersion: string = PLUGIN_API_VERSION;
   private deferredState: ProjectPluginState | null = null;
   private deferredActive = new Set<string>();
   /** Bumped by every restoreProjectState so a superseded restore's scopes go stale. */
@@ -71,7 +73,7 @@ export class PluginManager {
   }
 
   private hostApiVersion(app: GeoLibreAppAPI): string {
-    return app.getPluginApiVersion?.() ?? PLUGIN_API_VERSION;
+    return resolveHostPluginApiVersion(app);
   }
 
   private apiCompatibility(id: string, app: GeoLibreAppAPI): PluginApiCompatibilityResult {
@@ -408,7 +410,10 @@ export class PluginManager {
     const mapControlPositions: ProjectPluginState["mapControlPositions"] = {};
     const settings: ProjectPluginState["settings"] = {};
     for (const plugin of this.plugins.values()) {
-      if (this.renderer && !isPluginEngineSupported(plugin, this.renderer)) {
+      if (
+        (this.renderer && !isPluginEngineSupported(plugin, this.renderer)) ||
+        !checkPluginApiCompatibility(plugin, this.lastHostApiVersion).compatible
+      ) {
         const position = fallbackState?.mapControlPositions[plugin.id];
         if (position) mapControlPositions[plugin.id] = position;
         if (
@@ -878,6 +883,7 @@ export class PluginManager {
       }
     }
     this.renderer = renderer;
+    this.lastHostApiVersion = this.hostApiVersion(app);
     this.deferredState = state;
     this.deferredActive.clear();
     const requestedActive = [
@@ -896,6 +902,9 @@ export class PluginManager {
       if (plugin) {
         const apiCompatibility = this.apiCompatibility(id, app);
         if (!apiCompatibility.compatible) {
+          // Preserve requested activation for future compatible hosts when this
+          // host saves the project, matching unsupported-engine deferral.
+          this.deferredActive.add(id);
           if (!rejectedIncompatible.has(id)) {
             rejectedIncompatible.add(id);
             const error = new PluginApiIncompatibleError({

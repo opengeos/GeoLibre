@@ -8,8 +8,8 @@ import type {
 import {
   assertPluginApiCompatible,
   isValidPluginApiVersionRange,
-  PLUGIN_API_VERSION,
   PluginApiIncompatibleError,
+  resolveHostPluginApiVersion,
 } from "@geolibre/plugins/runtime";
 import { invoke } from "@tauri-apps/api/core";
 import { sealSecureCredentialReads } from "./credential-store";
@@ -104,8 +104,10 @@ interface ExternalPluginBundleLoadResult {
 export interface ExternalPluginLoadIssue {
   archiveName: string;
   sourceUrl?: string;
+  pluginId?: string;
   message: string;
   policyDenial?: PluginPolicyDenial;
+  apiIncompatibleError?: PluginApiIncompatibleError;
   integrityStatus?: "changed";
   /** Set when the changed version is a registry-announced update. */
   heldBack?: HeldBackPluginBundle;
@@ -195,7 +197,7 @@ export async function loadExternalPlugins(
     registryManifestUrls?: readonly string[];
     /** Original settings directories when the caller suppresses them for policy. */
     configuredPluginDirectories?: readonly string[];
-    /** Override host plugin API version for compatibility checks (defaults to PLUGIN_API_VERSION). */
+    /** Override host plugin API version for compatibility checks (defaults to resolveHostPluginApiVersion()). */
     hostApiVersion?: string;
     /** Aborts in-flight URL fetches and prevents stale scans from registering plugins. */
     signal?: AbortSignal;
@@ -310,7 +312,7 @@ export async function loadExternalPlugins(
       const plugin = await importExternalPlugin(
         bundle,
         manager,
-        options.hostApiVersion ?? PLUGIN_API_VERSION,
+        resolveHostPluginApiVersion(options.hostApiVersion),
       );
       if (options.signal?.aborted) break;
       manager.register(plugin);
@@ -341,8 +343,10 @@ export async function loadExternalPlugins(
       issues.push({
         archiveName: bundle.archiveName,
         sourceUrl: bundle.sourceUrl,
+        pluginId: bundle.manifest.id,
         message: error instanceof Error ? error.message : "Could not load external plugin.",
         ...(error instanceof PluginPolicyError ? { policyDenial: error.policyDenial } : {}),
+        ...(error instanceof PluginApiIncompatibleError ? { apiIncompatibleError: error } : {}),
       });
     }
   }
@@ -645,7 +649,7 @@ async function fetchPluginText(url: string, label: string, signal?: AbortSignal)
 async function importExternalPlugin(
   bundle: ExternalPluginBundle,
   manager?: PluginManager,
-  hostApiVersion: string = PLUGIN_API_VERSION,
+  hostApiVersion: string = resolveHostPluginApiVersion(),
 ): Promise<GeoLibrePlugin> {
   // Refuse API-incompatible manifests before evaluating plugin code or
   // spawning a sandboxed worker/iframe.
@@ -833,11 +837,7 @@ export async function installWebPluginArchive(
   await assertBundleNotBlocklisted(bundle);
   // importExternalPlugin validates the exported plugin, that it matches the
   // manifest id/name/version, checks pluginApiVersion, and rejects activeByDefault.
-  const plugin = await importExternalPlugin(
-    bundle,
-    manager,
-    app.getPluginApiVersion?.() ?? PLUGIN_API_VERSION,
-  );
+  const plugin = await importExternalPlugin(bundle, manager, resolveHostPluginApiVersion(app));
 
   const existingSource = externallyLoadedPluginSources.get(plugin.id);
   if (existingSource === undefined) {
@@ -1340,11 +1340,7 @@ async function reloadExternalUrlPluginUncoalesced(
     // The timeout only bounds the fetch/stream above; a dynamic import() of a
     // local blob URL can't be aborted, but it evaluates near-instantly so it is
     // not a practical hang risk.
-    plugin = await importExternalPlugin(
-      bundle,
-      manager,
-      app.getPluginApiVersion?.() ?? PLUGIN_API_VERSION,
-    );
+    plugin = await importExternalPlugin(bundle, manager, resolveHostPluginApiVersion(app));
   } finally {
     clearTimeout(timeout);
   }

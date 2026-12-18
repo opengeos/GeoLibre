@@ -9,6 +9,18 @@ import { LocalizedError, localizedMessage } from "./localized-error";
  */
 export const PLUGIN_API_VERSION = "1.0.0";
 
+/**
+ * Resolve the host's plugin API version from a {@link GeoLibreAppAPI}-like
+ * object or an explicit version string, falling back to
+ * {@link PLUGIN_API_VERSION}.
+ */
+export function resolveHostPluginApiVersion(
+  source?: string | { readonly getPluginApiVersion?: () => string } | null,
+): string {
+  if (typeof source === "string") return source;
+  return source?.getPluginApiVersion?.() ?? PLUGIN_API_VERSION;
+}
+
 /** Maximum length accepted for a declared `pluginApiVersion` range string. */
 export const MAX_PLUGIN_API_VERSION_LENGTH = 128;
 

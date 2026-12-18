@@ -14,10 +14,11 @@ import {
 import { DGGS_PLUGIN_IDS, WEB_SERVICE_PLUGIN_IDS } from "@geolibre/plugins/builtin-plugin-metadata";
 import { type GeoLibreMapControlPosition, type GeoLibreToolbarMenu } from "@geolibre/plugins";
 import {
-  PLUGIN_API_VERSION,
   checkPluginApiCompatibility,
   isPluginEngineSupported,
+  resolveHostPluginApiVersion,
   resolveToolbarLabel,
+  type PluginApiCompatibilityResult,
 } from "@geolibre/plugins/runtime";
 import { useAppStore } from "@geolibre/core";
 import {
@@ -36,6 +37,7 @@ import {
   DropdownMenuTrigger,
 } from "@geolibre/ui";
 import { Puzzle } from "lucide-react";
+import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { useDesktopSettingsStore } from "../../../hooks/useDesktopSettings";
 import { useToolbarMenus } from "../../../hooks/usePluginUiSurfaces";
@@ -70,6 +72,28 @@ interface PluginsMenuProps {
    * Omitted where the host has no plugin marketplace (the Mac App Store build).
    */
   onOpenManagePlugins?: () => void;
+}
+
+/** Tooltip text explaining why a plugin menu item cannot be activated. */
+function pluginDisabledReason(
+  pluginName: string,
+  apiCompatibility: PluginApiCompatibilityResult,
+  canToggle: boolean,
+  t: TFunction,
+): string | undefined {
+  if (canToggle) return undefined;
+  if (!apiCompatibility.compatible) {
+    const key =
+      apiCompatibility.reason === "invalid-declaration"
+        ? "managePlugins.apiVersionInvalid"
+        : "managePlugins.apiIncompatible";
+    return t(key, {
+      name: pluginName,
+      required: apiCompatibility.declaredApiVersion,
+      host: apiCompatibility.hostApiVersion,
+    });
+  }
+  return t("renderer.pluginUnsupported");
 }
 
 /** The Plugins menu: one toggle per registered plugin, with position submenus. */
@@ -111,7 +135,7 @@ export function PluginsMenu({
    */
   const renderPluginMenuItem = (p: RegisteredPlugin, ownedMenus: GeoLibreToolbarMenu[] = []) => {
     const isSupported = isPluginEngineSupported(p, primaryRenderer);
-    const apiCompatibility = checkPluginApiCompatibility(p, PLUGIN_API_VERSION);
+    const apiCompatibility = checkPluginApiCompatibility(p, resolveHostPluginApiVersion());
     // A plugin that was activated under another renderer stays active after a
     // renderer switch, so its toggle must keep working even when the new
     // renderer does not support it — otherwise the only way to turn it off is
@@ -119,20 +143,7 @@ export function PluginsMenu({
     const canToggle = (isSupported && apiCompatibility.compatible) || isActive(p.id);
     const pluginPosition = getMapControlPosition(p.id);
     const pluginName = pluginDisplayName(t, p);
-    const disabledReason = !canToggle
-      ? !apiCompatibility.compatible
-        ? t(
-            apiCompatibility.reason === "invalid-declaration"
-              ? "managePlugins.apiVersionInvalid"
-              : "managePlugins.apiIncompatible",
-            {
-              name: pluginName,
-              required: apiCompatibility.declaredApiVersion,
-              host: apiCompatibility.hostApiVersion,
-            },
-          )
-        : t("renderer.pluginUnsupported")
-      : undefined;
+    const disabledReason = pluginDisabledReason(pluginName, apiCompatibility, canToggle, t);
     if (!pluginPosition && ownedMenus.length === 0) {
       return (
         <DropdownMenuItem

@@ -5,7 +5,7 @@ import { setOverpassEndpoint } from "@geolibre/plugins/osm-downloader-api";
 import { useAppStore } from "@geolibre/core";
 import { buildProjectEgressSnapshot } from "../lib/build-project-snapshot";
 import { reserveBuiltInPluginIds } from "../lib/plugin-registry";
-import { ensurePluginBlocklistLoaded } from "../lib/plugin-blocklist";
+import { ensurePluginBlocklistLoaded, hasPluginBlocklistEntries } from "../lib/plugin-blocklist";
 import {
   addRasterToMap,
   readRasterWindow,
@@ -36,10 +36,10 @@ import {
   closeFloatingPanel,
   getOpenFloatingPanels,
   isPluginEngineSupported,
-  PLUGIN_API_VERSION,
   PluginApiIncompatibleError,
   assertPluginApiCompatible,
   checkPluginApiCompatibility,
+  resolveHostPluginApiVersion,
   setLocalizedErrorTranslator,
 } from "@geolibre/plugins/runtime";
 import {
@@ -474,6 +474,7 @@ type ExternalPluginLoadIssueDisplay = {
   policyDenial?: PluginPolicyDenial;
 };
 let externalPluginLoadIssues = new Map<string, ExternalPluginLoadIssueDisplay>();
+let externalPluginApiIncompatibleErrors = new Map<string, PluginApiIncompatibleError>();
 let externalPluginHeldBack = new Map<string, HeldBackPluginBundle>();
 const externalPluginsListeners = new Set<() => void>();
 const EMPTY_PLUGIN_MANIFEST_URLS: string[] = [];
@@ -589,19 +590,25 @@ export async function installPluginArchive(
   if (policy?.plugins?.sideload === false && !sideloadDecision.allowed) {
     throw new PluginPolicyError(sourcePath, sideloadDecision);
   }
-  const bundle = await bundleFromZipBytes(sourcePath, await readFile(sourcePath));
-  const decision = evaluatePlugin(bundle.manifest.id, "zip", policy);
-  if (!decision.allowed) {
-    throw new PluginPolicyError(sourcePath, decision);
+  const app = createAppAPI(mapControllerRef);
+  if (
+    policy?.plugins?.allowed !== undefined ||
+    policy?.plugins?.blocked?.length ||
+    hasPluginBlocklistEntries()
+  ) {
+    const bundle = await bundleFromZipBytes(sourcePath, await readFile(sourcePath));
+    const decision = evaluatePlugin(bundle.manifest.id, "zip", policy);
+    if (!decision.allowed) {
+      throw new PluginPolicyError(sourcePath, decision);
+    }
+    // Refuse a blocklisted release before the install persists it.
+    await assertBundleNotBlocklisted(bundle);
+    // Refuse an API-incompatible archive when the manifest is already parsed.
+    assertPluginApiCompatible(bundle.manifest, resolveHostPluginApiVersion(app));
   }
-  // Refuse a blocklisted release before the install persists it.
-  await assertBundleNotBlocklisted(bundle);
-  // Refuse an API-incompatible archive before copying it into the plugins directory.
-  assertPluginApiCompatible(bundle.manifest, PLUGIN_API_VERSION);
   const pluginId = await invoke<string>("install_external_plugin_archive", {
     sourcePath,
   });
-  const app = createAppAPI(mapControllerRef);
   const wasActive = manager.isActive(pluginId);
   // The archive was overwritten in place for a reinstall; drop the loaded copy
   // so the forced re-scan re-registers the updated version under the same id.
@@ -610,6 +617,13 @@ export async function installPluginArchive(
   await ensureExternalPluginsLoadedWithSettings(desktopSettings, app, {
     force: true,
   });
+  const apiError = externalPluginApiIncompatibleErrors.get(pluginId);
+  if (apiError && !manager.list().some((plugin) => plugin.id === pluginId)) {
+    // Clean up an incompatible archive so it does not linger in the plugins
+    // directory and surface the localized compatibility error immediately.
+    await uninstallDesktopPluginArchive(manager, pluginId, app).catch(() => undefined);
+    throw apiError;
+  }
   if (wasActive && !manager.isActive(pluginId)) {
     try {
       await manager.activate(pluginId, app);
@@ -1115,6 +1129,7 @@ async function runEnsureExternalPluginsLoadedWithSettings(
     }
 
     externalPluginLoadIssues = new Map();
+    externalPluginApiIncompatibleErrors = new Map();
     externalPluginHeldBack = new Map();
     notifyExternalPluginsListeners();
     setExternalPluginsLoaded(false);
@@ -1172,6 +1187,13 @@ async function runEnsureExternalPluginsLoadedWithSettings(
               ...(issue.policyDenial ? { policyDenial: issue.policyDenial } : {}),
             },
           ]),
+        );
+        externalPluginApiIncompatibleErrors = new Map(
+          result.issues.flatMap((issue) =>
+            issue.pluginId && issue.apiIncompatibleError
+              ? [[issue.pluginId, issue.apiIncompatibleError] as const]
+              : [],
+          ),
         );
         externalPluginHeldBack = new Map(
           result.issues.flatMap((issue) =>
@@ -1486,7 +1508,7 @@ export function listAssistantActivatablePlugins(): ActivatablePlugin[] {
     plugin.assistant &&
     !manager.isActive(plugin.id) &&
     isPluginEngineSupported(plugin, renderer) &&
-    checkPluginApiCompatibility(plugin, PLUGIN_API_VERSION).compatible &&
+    checkPluginApiCompatibility(plugin, resolveHostPluginApiVersion()).compatible &&
     isPluginVisible(uiProfile, plugin.id)
       ? [
           {

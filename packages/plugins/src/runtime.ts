@@ -21,6 +21,7 @@ export {
   checkPluginApiCompatibility,
   formatPluginApiIncompatibility,
   isValidPluginApiVersionRange,
+  resolveHostPluginApiVersion,
   satisfiesPluginApiVersion,
   type PluginApiCompatibilityResult,
   type PluginApiIncompatibilityReason,

@@ -246,8 +246,7 @@ function normalizeEntry(value: unknown, registryUrl: string): PluginRegistryEntr
     homepage: httpUrlOrUndefined(trimmedString(record.homepage, 2048)),
     categories: stringArray(record.categories),
     minGeoLibreVersion: trimmedString(record.minGeoLibreVersion, 64) || undefined,
-    pluginApiVersion:
-      trimmedString(record.pluginApiVersion, MAX_PLUGIN_API_VERSION_LENGTH) || undefined,
+    pluginApiVersion: normalizePluginApiVersion(record.pluginApiVersion),
     publishableSettings: normalizePublishableSettings(record.publishableSettings),
     bundleSha256: bundleHashOrUndefined(record.bundleSha256, id),
   };
@@ -287,6 +286,18 @@ function trimmedString(value: unknown, maxLength?: number): string {
   if (typeof value !== "string") return "";
   const trimmed = value.trim();
   return maxLength === undefined ? trimmed : trimmed.slice(0, maxLength);
+}
+
+// Preserve over-long declarations as a bounded invalid sentinel rather than
+// silently truncating them into a potentially valid prefix.
+function normalizePluginApiVersion(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.length > MAX_PLUGIN_API_VERSION_LENGTH) {
+    return `${trimmed.slice(0, MAX_PLUGIN_API_VERSION_LENGTH)}…`;
+  }
+  return trimmed;
 }
 
 // Only http(s) homepages are kept so a registry cannot inject a javascript: or

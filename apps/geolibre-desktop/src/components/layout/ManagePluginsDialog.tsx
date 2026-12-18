@@ -1,6 +1,9 @@
 import { isAllowedPluginManifestUrl } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
-import { PLUGIN_API_VERSION, checkPluginApiCompatibility } from "@geolibre/plugins/runtime";
+import {
+  checkPluginApiCompatibility,
+  resolveHostPluginApiVersion,
+} from "@geolibre/plugins/runtime";
 import { invoke } from "@tauri-apps/api/core";
 import {
   Button,
@@ -746,7 +749,10 @@ export function ManagePluginsDialog({
                       APP_VERSION,
                       entry.minGeoLibreVersion,
                     );
-                    const apiCompatibility = checkPluginApiCompatibility(entry, PLUGIN_API_VERSION);
+                    const apiCompatibility = checkPluginApiCompatibility(
+                      entry,
+                      resolveHostPluginApiVersion(),
+                    );
                     const compatible = appVersionCompatible && apiCompatibility.compatible;
                     const updateAvailable = isUpgradeable(entry);
                     const loadPending = isLoadPending(entry);
@@ -897,6 +903,7 @@ export function ManagePluginsDialog({
                                   type="button"
                                   size="sm"
                                   variant="outline"
+                                  // Prevent updating into a release incompatible with this app or plugin API version.
                                   disabled={busyId === entry.id || !compatible}
                                   aria-label={t("managePlugins.updateAria", { name: displayName })}
                                   onClick={() => void handleUpgrade(entry)}

@@ -1473,9 +1473,6 @@ fn validate_external_plugin_manifest(manifest: &ExternalPluginManifest) -> Resul
         return Err("entry must point to a .js or .mjs file".to_string());
     }
 
-    if let Some(plugin_api_version) = manifest.plugin_api_version.as_deref() {
-        validate_required_manifest_string("pluginApiVersion", plugin_api_version)?;
-    }
     if let Some(description) = manifest.description.as_deref() {
         validate_optional_manifest_string("description", description)?;
     }
