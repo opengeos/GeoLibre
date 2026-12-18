@@ -654,6 +654,19 @@ export function LayerRow({
           {refreshStatus.message}
         </p>
       )}
+      {!transientRefreshStatus &&
+        lastReloadRequestedAt &&
+        Boolean(layer.connection?.lastError || layer.connection?.lastSyncedAt) && (
+          <p
+            data-testid="layer-row-reload-requested"
+            title={lastReloadRequestedAt}
+            className="mt-0.5 text-[10px] text-muted-foreground"
+          >
+            {t("layers.reloadRequestedAt", {
+              time: relativeSyncTime(lastReloadRequestedAt, i18n.language),
+            })}
+          </p>
+        )}
       {arcgisEditsUnsent && !refreshStatus && (
         <p className="mt-1 text-[10px] text-amber-600">{t("layers.arcgisEditsUnsent")}</p>
       )}

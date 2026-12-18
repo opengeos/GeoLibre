@@ -1,5 +1,3 @@
-import { arcGISLayerHasPendingEdits } from "@geolibre/plugins/arcgis-layer";
-import { getGeometryEditTargetLayerId } from "@geolibre/plugins/geo-editor-state";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -18,13 +16,12 @@ import {
   reloadVectorControlLayer,
   replayVectorControlLayerById,
 } from "@geolibre/plugins/maplibre-vector";
-import { getOutboxSnapshot } from "../../../lib/edit-sync/edit-outbox-store";
+import { isLayerRefreshBlockedByLiveEdits } from "../../../lib/layer-refresh-edits";
 import {
   getLayerRefreshConfig,
   getRefreshFailureLayerPatch,
   isLayerEffectivelyVisible,
   isRefreshableLayer,
-  isRefreshBlockedByPendingEdits,
   isTileRefreshLayer,
   isVectorControlRefreshLayer,
   refreshGeoJsonLayer,
@@ -106,16 +103,6 @@ function currentLayer(layerId: string): GeoLibreLayer | undefined {
   return useAppStore.getState().layers.find((candidate) => candidate.id === layerId);
 }
 
-/** Whether pending edits currently block refreshing `layer`. */
-function isLiveRefreshBlockedByPendingEdits(layer: GeoLibreLayer): boolean {
-  return isRefreshBlockedByPendingEdits(layer, {
-    geometryEditLayerId: getGeometryEditTargetLayerId(),
-    attributeTableDrafts: useAppStore.getState().ui.attributeTableDrafts,
-    hasArcGisPendingEdits: arcGISLayerHasPendingEdits(layer.id),
-    outboxEntries: getOutboxSnapshot().entries,
-  });
-}
-
 /** Whether a layer is currently visible after folding ancestor group visibility. */
 function isLiveLayerVisible(layer: GeoLibreLayer): boolean {
   return isLayerEffectivelyVisible(layer, useAppStore.getState().layerGroups);
@@ -191,6 +178,9 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
   // so an undo that restores an older metadata snapshot cannot cause the next
   // tile refresh to reissue a revision the renderer ledger already applied.
   const lastIssuedReloadRevisionRef = useRef(new Map<string, number>());
+  // Baseline timestamps seeded when a tile layer's auto-refresh timer starts so
+  // returning to the tab before one interval elapses does not fire an immediate reload.
+  const tileReloadBaselineAtRef = useRef(new Map<string, number>());
   const observedWfsSourceUrlsRef = useRef(new Map<string, unknown>());
   const observedWfsGenerationRef = useRef(projectGeneration);
   const refreshTimersRef = useRef(new Map<string, LayerRefreshTimer>());
@@ -235,7 +225,7 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
       const mssqlRecoveryRefresh = layer.mssqlWritebackPending === true;
       if (!mssqlRecoveryRefresh) {
         if (automatic && !isLiveLayerVisible(layer)) return;
-        if (isLiveRefreshBlockedByPendingEdits(layer)) {
+        if (isLayerRefreshBlockedByLiveEdits(layer)) {
           if (automatic) return;
           clearRefreshStatusTimer(layer.id);
           setRefreshStatuses((current) => ({
@@ -305,7 +295,7 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
       const canCommitSilently = (latest: GeoLibreLayer): boolean => {
         if (mssqlRecoveryRefresh) return true;
         if (automatic && !isLiveLayerVisible(latest)) return false;
-        return !isLiveRefreshBlockedByPendingEdits(latest);
+        return !isLayerRefreshBlockedByLiveEdits(latest);
       };
       // Guard right before writing refreshed data so edits started while a
       // request was in flight (or hiding the layer during an automatic tick)
@@ -316,7 +306,7 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
           clearLayerRefreshStatus();
           return false;
         }
-        if (isLiveRefreshBlockedByPendingEdits(latest)) {
+        if (isLayerRefreshBlockedByLiveEdits(latest)) {
           if (automatic) {
             clearLayerRefreshStatus();
           } else {
@@ -593,7 +583,9 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
           const nextRev = nextSourceReloadRevision(baseRev);
           lastIssuedReloadRevisionRef.current.set(issuedKey, nextRev);
 
-          const requestedAt = new Date().toISOString();
+          const requestedAtMs = Date.now();
+          const requestedAt = new Date(requestedAtMs).toISOString();
+          tileReloadBaselineAtRef.current.set(issuedKey, requestedAtMs);
           tileReloadRequestedAtRef.current = {
             ...tileReloadRequestedAtRef.current,
             [layer.id]: requestedAt,
@@ -742,7 +734,7 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
             latest,
             message,
             mssqlRecoveryRefresh,
-            isLiveRefreshBlockedByPendingEdits(latest),
+            isLayerRefreshBlockedByLiveEdits(latest),
           ),
         );
         setRefreshStatuses((current) => ({
@@ -789,6 +781,11 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
       for (const issuedKey of lastIssuedReloadRevisionRef.current.keys()) {
         if (!issuedKey.startsWith(generationPrefix)) {
           lastIssuedReloadRevisionRef.current.delete(issuedKey);
+        }
+      }
+      for (const baselineKey of tileReloadBaselineAtRef.current.keys()) {
+        if (!baselineKey.startsWith(generationPrefix)) {
+          tileReloadBaselineAtRef.current.delete(baselineKey);
         }
       }
       for (const [key, entry] of inFlightControllersRef.current) {
@@ -840,6 +837,10 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
       const layerId = issuedKey.slice(issuedKey.indexOf(":") + 1);
       if (!currentIds.has(layerId)) lastIssuedReloadRevisionRef.current.delete(issuedKey);
     }
+    for (const baselineKey of tileReloadBaselineAtRef.current.keys()) {
+      const layerId = baselineKey.slice(baselineKey.indexOf(":") + 1);
+      if (!currentIds.has(layerId)) tileReloadBaselineAtRef.current.delete(baselineKey);
+    }
     for (const [key, entry] of inFlightControllersRef.current) {
       if (!currentIds.has(entry.layerId)) {
         entry.controller.abort();
@@ -881,13 +882,23 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
         continue;
       }
 
+      const baselineKey = `${projectGeneration}:${layerId}`;
+      const liveLayer = currentLayer(layerId);
+      if (
+        liveLayer &&
+        isTileRefreshLayer(liveLayer) &&
+        !tileReloadBaselineAtRef.current.has(baselineKey)
+      ) {
+        tileReloadBaselineAtRef.current.set(baselineKey, Date.now());
+      }
+
       if (existing) window.clearInterval(existing.timer);
       const timer = window.setInterval(() => {
         if (document.hidden) return;
         const latest = currentLayer(layerId);
         if (!latest) return;
         if (!isLiveLayerVisible(latest)) return;
-        if (isLiveRefreshBlockedByPendingEdits(latest)) return;
+        if (isLayerRefreshBlockedByLiveEdits(latest)) return;
 
         const latestConfig = getLayerRefreshConfig(latest);
         if (!latestConfig.enabled || !isRefreshableLayer(latest)) return;
@@ -906,6 +917,7 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
       if (activeLayerIds.has(id)) continue;
       window.clearInterval(entry.timer);
       refreshTimersRef.current.delete(id);
+      tileReloadBaselineAtRef.current.delete(`${entry.generation}:${id}`);
       for (const [key, inflight] of inFlightControllersRef.current) {
         if (inflight.layerId === id && inflight.automatic) {
           inflight.controller.abort();
@@ -924,14 +936,23 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
       for (const layer of useAppStore.getState().layers) {
         const config = getLayerRefreshConfig(layer);
         if (!config.enabled || !isRefreshableLayer(layer) || !supportsAutoRefresh(layer)) continue;
-        if (!isLiveLayerVisible(layer) || isLiveRefreshBlockedByPendingEdits(layer)) continue;
+        if (!isLiveLayerVisible(layer) || isLayerRefreshBlockedByLiveEdits(layer)) continue;
         if (isTileRefreshLayer(layer)) {
-          // MapLibre fetches fresh tiles on initial mount; only catch up tile
-          // layers after returning from a hidden tab.
-          if (isInitialMount) continue;
+          const baselineKey = `${projectGeneration}:${layer.id}`;
+          // MapLibre/Cesium fetch fresh tiles on initial mount; seed the baseline
+          // so returning to the tab before one interval elapses does not fire early.
+          if (isInitialMount) {
+            if (!tileReloadBaselineAtRef.current.has(baselineKey)) {
+              tileReloadBaselineAtRef.current.set(baselineKey, now);
+            }
+            continue;
+          }
           const lastRequested = tileReloadRequestedAtRef.current[layer.id];
-          const lastMs = lastRequested ? new Date(lastRequested).getTime() : 0;
-          if (!Number.isFinite(lastMs) || now - lastMs >= config.intervalMs) {
+          const parsedRequested = lastRequested ? new Date(lastRequested).getTime() : Number.NaN;
+          const lastMs = Number.isFinite(parsedRequested)
+            ? parsedRequested
+            : (tileReloadBaselineAtRef.current.get(baselineKey) ?? now);
+          if (now - lastMs >= config.intervalMs) {
             void handleRefreshLayerRef.current(layer, true);
           }
           continue;
@@ -1040,6 +1061,7 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
     const inFlightControllers = inFlightControllersRef.current;
     const activeStatusOwners = activeStatusOwnerRef.current;
     const lastIssuedReloadRevisions = lastIssuedReloadRevisionRef.current;
+    const tileReloadBaselines = tileReloadBaselineAtRef.current;
     return () => {
       for (const entry of watchers.values()) {
         entry.unwatch();
@@ -1059,6 +1081,7 @@ export function useLayerRefresh({ isCollapsed }: UseLayerRefreshOptions) {
       inFlightControllers.clear();
       activeStatusOwners.clear();
       lastIssuedReloadRevisions.clear();
+      tileReloadBaselines.clear();
     };
   }, []);
 

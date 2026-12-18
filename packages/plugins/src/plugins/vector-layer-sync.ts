@@ -321,7 +321,10 @@ export async function adoptVectorControlLayers(
         }
         const layer = findAdoptionTarget(info.id);
         if (!layer) return;
-        if (hasAdoptionBlockingEdits(layer) || options.canAdopt?.(layer) === false) {
+        // Always evaluate the caller's guard before checking local edits so any
+        // one-shot replay guard is consumed even when local edits short-circuit.
+        const adoptionAllowed = options.canAdopt?.(layer) !== false;
+        if (hasAdoptionBlockingEdits(layer) || !adoptionAllowed) {
           if (isAdoptedVectorLayer(layer)) {
             runWithVectorStoreSyncSuspended(() => {
               control.removeLayer(info.id);

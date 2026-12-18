@@ -216,6 +216,17 @@ interface FetchedText {
 }
 
 /**
+ * Combine an optional caller signal with a timeout budget, falling back to the
+ * timeout alone on older WebViews that do not implement `AbortSignal.any`.
+ */
+function combineAbortSignal(callerSignal: AbortSignal | undefined, timeoutMs: number): AbortSignal {
+  const budget = AbortSignal.timeout(timeoutMs);
+  return callerSignal && typeof AbortSignal.any === "function"
+    ? AbortSignal.any([callerSignal, budget])
+    : budget;
+}
+
+/**
  * @param url - The GeoJSON (or WFS GetFeature) URL.
  * @param options - `useWfsProxy` marks a WFS request that must get past CORS:
  *   under the Vite dev server it goes through the dev proxy, and in the
@@ -233,9 +244,7 @@ export async function fetchGeoJsonFeatureCollection(
   } = {},
 ): Promise<FeatureCollection> {
   // Combine signals so a caller-supplied signal does not drop the timeout.
-  const signal = options.signal
-    ? AbortSignal.any([options.signal, AbortSignal.timeout(FETCH_TIMEOUT_MS)])
-    : AbortSignal.timeout(FETCH_TIMEOUT_MS);
+  const signal = combineAbortSignal(options.signal, FETCH_TIMEOUT_MS);
   let response: FetchedText;
   try {
     response = await fetchText(url, options, signal);
@@ -472,10 +481,7 @@ export async function fetchWfsGeoJson(
   // attempts already spent. Combined with the caller's signal (if any) and
   // passed down; fetchGeoJsonFeatureCollection ANDs its own per-call timeout on
   // top, but these budgets are what bound the total wall time.
-  const phaseSignal = () => {
-    const budget = AbortSignal.timeout(FETCH_TIMEOUT_MS);
-    return options.signal ? AbortSignal.any([options.signal, budget]) : budget;
-  };
+  const phaseSignal = () => combineAbortSignal(options.signal, FETCH_TIMEOUT_MS);
   const geoJsonSignal = phaseSignal();
   let gmlSignal: AbortSignal | undefined;
   const candidates = [
@@ -656,9 +662,7 @@ async function refreshGeoRssLayer(
   url: string,
   callerSignal?: AbortSignal,
 ): Promise<{ geojson: FeatureCollection; featureCount: number }> {
-  const signal = callerSignal
-    ? AbortSignal.any([callerSignal, AbortSignal.timeout(FETCH_TIMEOUT_MS)])
-    : AbortSignal.timeout(FETCH_TIMEOUT_MS);
+  const signal = combineAbortSignal(callerSignal, FETCH_TIMEOUT_MS);
   let response: Response;
   try {
     response = await fetch(proxyFeedRequestUrl(url), {

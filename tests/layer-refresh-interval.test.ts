@@ -18,6 +18,7 @@ import {
   type GeoLibreLayer,
   type LayerGroup,
 } from "@geolibre/core";
+import { needsRebuild } from "../packages/map/src/cesium-layer-rebuild";
 import { syncRasterTileLayer } from "../packages/map/src/layer-sync-tiles";
 import {
   ADOPTED_VECTOR_SOURCE_KIND,
@@ -424,8 +425,15 @@ describe("dynamic tile sources, visibility, and pending edits detection", () => 
       },
     };
 
-    const adopted = await adoptVectorControlLayers(control);
+    let guardInvocations = 0;
+    const adopted = await adoptVectorControlLayers(control, {
+      canAdopt: () => {
+        guardInvocations += 1;
+        return true;
+      },
+    });
     assert.deepEqual(adopted, []);
+    assert.equal(guardInvocations, 1, "one-shot canAdopt guard is consumed even when edited");
     assert.deepEqual(removedFromControl, ["adopted-1"]);
     assert.equal(
       useAppStore.getState().layers[0]?.geojson?.features[0]?.properties?.label,
@@ -565,6 +573,56 @@ describe("dynamic tile sources, visibility, and pending edits detection", () => 
       metadata: { ...wms.metadata, sourceReloadRevision: 1 },
     });
     assert.equal(setTilesCalls.length, 1);
+  });
+
+  it("rebuilds Cesium imagery layers when metadata.sourceReloadRevision changes", () => {
+    const baseWms = makeWmsLayer();
+    assert.equal(needsRebuild(baseWms, { ...baseWms, metadata: { ...baseWms.metadata } }), false);
+    assert.equal(
+      needsRebuild(baseWms, {
+        ...baseWms,
+        metadata: { ...baseWms.metadata, sourceReloadRevision: 1 },
+      }),
+      true,
+      "bumping sourceReloadRevision triggers Cesium imagery rebuild",
+    );
+    assert.equal(
+      needsRebuild(
+        { ...baseWms, metadata: { ...baseWms.metadata, sourceReloadRevision: 1 } },
+        { ...baseWms, metadata: { ...baseWms.metadata, sourceReloadRevision: 1 } },
+      ),
+      false,
+      "identical sourceReloadRevision does not trigger spurious Cesium rebuild",
+    );
+  });
+
+  it("refreshes GeoRSS feeds safely even when AbortSignal.any is unavailable", async () => {
+    const origAny = AbortSignal.any;
+    const feedXml = `<?xml version="1.0" encoding="UTF-8"?>
+      <rss version="2.0" xmlns:georss="http://www.georss.org/georss">
+        <channel>
+          <title>Feed</title>
+          <item>
+            <title>Quake</title>
+            <georss:point>45.0 10.0</georss:point>
+          </item>
+        </channel>
+      </rss>`;
+    globalThis.fetch = (async () =>
+      new Response(feedXml, { headers: { "content-type": "application/xml" } })) as typeof fetch;
+    try {
+      (AbortSignal as unknown as { any?: unknown }).any = undefined;
+      const geoRss = makeDynamicGeoJsonLayer({
+        source: { type: "geojson", url: "https://example.test/feed.xml" },
+        metadata: { sourceKind: "georss" },
+      });
+      const result = await refreshGeoJsonLayer(geoRss, {
+        signal: new AbortController().signal,
+      });
+      assert.equal(result.featureCount, 1);
+    } finally {
+      (AbortSignal as unknown as { any: typeof AbortSignal.any }).any = origAny;
+    }
   });
 });
 
@@ -886,6 +944,12 @@ describe("useLayerRefresh dynamic interval lifecycle and safeguards", () => {
       assert.equal(intervals.activeCount(), 1);
       assert.equal(useAppStore.getState().isDirty, false);
 
+      // Returning to the tab before one interval elapses must not trigger an immediate reload.
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      assert.equal(useAppStore.getState().layers[0]?.metadata.sourceReloadRevision, undefined);
+
       await act(async () => {
         intervals.tickAll();
       });
@@ -1093,6 +1157,13 @@ describe("RefreshSettingsDialog", () => {
 
     const tileRequested = makeWmsLayer({
       id: "clean-1",
+      connection: {
+        layerId: "clean-1",
+        interval: 60,
+        lastSyncedAt: "2026-08-01T10:00:00.000Z",
+        lastError: "Previous error",
+        onFailure: "keep-last",
+      },
       metadata: {
         service: "wms",
       },
@@ -1103,9 +1174,8 @@ describe("RefreshSettingsDialog", () => {
         lastReloadRequestedAt: "2026-08-01T12:00:00.000Z",
       }),
     );
-    assert.match(
-      screen.getByTestId("layer-refresh-last-result").textContent ?? "",
-      /Reload requested/,
-    );
+    const tileStatusText = screen.getByTestId("layer-refresh-last-result").textContent ?? "";
+    assert.match(tileStatusText, /Previous error/);
+    assert.match(tileStatusText, /Reload requested/);
   });
 });

@@ -41,10 +41,7 @@ import {
   arcGISAttachmentObjectId,
   arcGISAttachmentSupport,
 } from "@geolibre/plugins/arcgis-attachments";
-import {
-  arcGISAttributeConstraints,
-  arcGISLayerHasPendingEdits,
-} from "@geolibre/plugins/arcgis-layer";
+import { arcGISAttributeConstraints } from "@geolibre/plugins/arcgis-layer";
 import {
   arcGISRelatedParentObjectId,
   arcGISRelationships,
@@ -118,7 +115,8 @@ import {
   useSyncExternalStore,
 } from "react";
 import { isTauri } from "../../lib/tauri-io";
-import { isRefreshableLayer, isRefreshBlockedByPendingEdits } from "../../lib/layer-refresh";
+import { isRefreshableLayer } from "../../lib/layer-refresh";
+import { isLayerRefreshBlockedByLiveEdits } from "../../lib/layer-refresh-edits";
 import { getOutboxSnapshot, subscribeOutbox } from "../../lib/edit-sync/edit-outbox-store";
 import { isLocalFileLayer } from "../../lib/local-file-watch";
 import type { LayerRefreshStatus } from "./layer-panel/layer-panel-utils";
@@ -727,10 +725,9 @@ export function AttributeTable({
   const refreshBlockedByEdits =
     canRefreshLayer &&
     layer != null &&
-    isRefreshBlockedByPendingEdits(layer, {
+    isLayerRefreshBlockedByLiveEdits(layer, {
       geometryEditLayerId,
       attributeTableDrafts,
-      hasArcGisPendingEdits: arcGISLayerHasPendingEdits(layer.id),
       outboxEntries: outboxSnapshot.entries,
     });
 
@@ -744,15 +741,7 @@ export function AttributeTable({
   const refreshLayerRows = async (target: GeoLibreLayer) => {
     // Re-checked here because an in-flight ArcGIS save is module state the
     // render-time check above is not subscribed to.
-    if (
-      !refresh ||
-      isRefreshBlockedByPendingEdits(target, {
-        geometryEditLayerId: getGeometryEditTargetLayerId(),
-        attributeTableDrafts: useAppStore.getState().ui.attributeTableDrafts,
-        hasArcGisPendingEdits: arcGISLayerHasPendingEdits(target.id),
-        outboxEntries: getOutboxSnapshot().entries,
-      })
-    ) {
+    if (!refresh || isLayerRefreshBlockedByLiveEdits(target)) {
       return;
     }
     await refresh.handleRefreshLayer(target);
