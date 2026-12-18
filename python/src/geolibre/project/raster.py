@@ -57,12 +57,11 @@ def _planetary_computer_datetime(value: str | tuple[str, str] | list[str]) -> st
     def bound(text: str, end: bool) -> str:
         if text == "..":
             return text
-        message = _DATETIME_BOUND_ERROR.format(text)
         if _DATE_ONLY.fullmatch(text):
             try:
                 _dt.date.fromisoformat(text)
             except ValueError:
-                raise ValueError(message) from None
+                raise ValueError(_DATETIME_BOUND_ERROR.format(text)) from None
             return f"{text}T23:59:59Z" if end else f"{text}T00:00:00Z"
         if _RFC3339_DATETIME.fullmatch(text):
             normalized = f"{text[:10]}T{text[11:]}"
@@ -71,11 +70,11 @@ def _planetary_computer_datetime(value: str | tuple[str, str] | list[str]) -> st
             try:
                 _dt.datetime.fromisoformat(normalized)
             except ValueError:
-                raise ValueError(message) from None
+                raise ValueError(_DATETIME_BOUND_ERROR.format(text)) from None
             return text
         # A partial date ("2024-06") would be widened into a timestamp the STAC
         # search rejects, and only when the app opens the project.
-        raise ValueError(message)
+        raise ValueError(_DATETIME_BOUND_ERROR.format(text))
 
     if len(parts) == 1:
         if parts[0] == "..":
