@@ -10,16 +10,18 @@ import { RASTER_DROP_EXTENSIONS, VECTOR_FILE_DIALOG_EXTENSIONS } from "./file-io
 import { pickNativeDataFiles } from "./file-io/native-data-copy";
 import { isTauri } from "./is-tauri";
 
+const MAS_EXCLUDED_MULTI_FILE_EXTENSIONS: ReadonlySet<string> = new Set(["shp", "tab"]);
+
 /**
  * File extensions offered by the Quick Data native picker. Under the Mac App
- * Store sandbox (`masBuild = true`), loose `.shp` files cannot automatically
- * read unpicked `.dbf`/`.shx`/`.prj` siblings and Quick Data stores a single
- * path per entry, so loose `"shp"` is omitted in favor of zipped shapefiles
- * (`.zip`) and other self-contained formats.
+ * Store sandbox (`masBuild = true`), loose multi-file datasets (`.shp`, `.tab`)
+ * cannot automatically read unpicked sibling files and Quick Data stores a
+ * single path per entry, so `"shp"` and `"tab"` are omitted in favor of zipped
+ * archives (`.zip`) and self-contained formats.
  */
 export function quickDataPickerExtensions(masBuild: boolean = IS_MAS_BUILD): string[] {
   const vectorExtensions = masBuild
-    ? VECTOR_FILE_DIALOG_EXTENSIONS.filter((ext) => ext !== "shp")
+    ? VECTOR_FILE_DIALOG_EXTENSIONS.filter((ext) => !MAS_EXCLUDED_MULTI_FILE_EXTENSIONS.has(ext))
     : VECTOR_FILE_DIALOG_EXTENSIONS;
   return [...vectorExtensions, ...RASTER_DROP_EXTENSIONS];
 }

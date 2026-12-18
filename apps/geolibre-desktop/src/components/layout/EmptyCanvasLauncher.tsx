@@ -163,8 +163,8 @@ export function EmptyCanvasLauncher({
                 {t(
                   detectedLocalFile.blockedReason === "uncPathBlocked"
                     ? "addDataHub.localFile.uncBlockedLabel"
-                    : detectedLocalFile.blockedReason === "masLooseShapefile"
-                      ? "addDataHub.localFile.masLooseShapefileLabel"
+                    : detectedLocalFile.blockedReason === "masMultiFileDataset"
+                      ? "addDataHub.localFile.masMultiFileLabel"
                       : !detectedLocalFile.supported
                         ? "addDataHub.localFile.unsupportedLabel"
                         : detectedLocalFile.kind === "raster"

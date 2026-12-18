@@ -7,7 +7,7 @@
  * React dependencies so it unit-tests cleanly in Node.
  */
 
-import { hasPathTraversal } from "@geolibre/core";
+import { hasPathTraversal, urlHasCredentials } from "@geolibre/core";
 import { fileBaseName, fileExtension, isLoadableFilePath, isRasterFileName } from "./file-io/paths";
 import { isSniffableDataUrl } from "./url-sniffer";
 
@@ -32,7 +32,8 @@ export type QuickDataValidationError =
   | "empty"
   | "pathTraversal"
   | "uncPathBlocked"
-  | "masLooseShapefile"
+  | "masMultiFileDataset"
+  | "urlCredentialsNotAllowed"
   | "unsupportedFileType"
   | "invalidLocation"
   | "limitReached";
@@ -59,7 +60,7 @@ export interface SniffedLocalFileMatch {
   readonly kind: "vector" | "raster";
   readonly isNetworkPath: boolean;
   readonly supported: boolean;
-  readonly blockedReason?: "uncPathBlocked" | "masLooseShapefile" | "unsupportedFileType";
+  readonly blockedReason?: "uncPathBlocked" | "masMultiFileDataset" | "unsupportedFileType";
 }
 
 export type QuickDataLoadErrorKind =
@@ -126,12 +127,18 @@ const ARCGIS_SERVICE_SEGMENT =
  * In-memory fallback populated only when `localStorage.setItem` throws (quota
  * exceeded or private mode), so session-only edits survive closing and
  * reopening the Add Data Hub without being clobbered by stale storage reads.
+ * Cross-window `storage` events merge newly persisted entries from other
+ * windows into this fallback (respecting ids explicitly removed in this
+ * session) so recovering from a transient quota failure never drops another
+ * window's entries.
  */
 let sessionFallbackEntries: QuickDataEntry[] | null = null;
+const sessionDeletedIds = new Set<string>();
 
 /** Reset the in-memory session fallback (intended for unit/component tests). */
 export function resetQuickDataSessionFallbackForTests(): void {
   sessionFallbackEntries = null;
+  sessionDeletedIds.clear();
 }
 
 function createQuickDataId(): string {
@@ -244,8 +251,10 @@ export function normalizeQuickDataFilePath(raw: string): string | null {
   return null;
 }
 
-function isMasBlockedLooseShapefile(path: string, options?: QuickDataPathOptions): boolean {
-  return Boolean(options?.masBuild) && fileExtension(path) === "shp";
+const MAS_BLOCKED_MULTI_FILE_EXTENSIONS: ReadonlySet<string> = new Set(["shp", "tab"]);
+
+function isMasBlockedMultiFileDataset(path: string, options?: QuickDataPathOptions): boolean {
+  return Boolean(options?.masBuild) && MAS_BLOCKED_MULTI_FILE_EXTENSIONS.has(fileExtension(path));
 }
 
 /**
@@ -264,6 +273,9 @@ export function classifyQuickDataLocation(
     return { ok: false, error: "invalidLocation" };
   }
   if (isSniffableDataUrl(trimmed)) {
+    if (urlHasCredentials(trimmed)) {
+      return { ok: false, error: "urlCredentialsNotAllowed" };
+    }
     return {
       ok: true,
       type: "url",
@@ -281,8 +293,8 @@ export function classifyQuickDataLocation(
     if (hasPathTraversal(parsed)) {
       return { ok: false, error: "pathTraversal" };
     }
-    if (isMasBlockedLooseShapefile(parsed, options)) {
-      return { ok: false, error: "masLooseShapefile" };
+    if (isMasBlockedMultiFileDataset(parsed, options)) {
+      return { ok: false, error: "masMultiFileDataset" };
     }
     if (!isLoadableFilePath(parsed)) {
       return { ok: false, error: "unsupportedFileType" };
@@ -303,8 +315,8 @@ export function classifyQuickDataLocation(
   if (!normalized) {
     return { ok: false, error: "invalidLocation" };
   }
-  if (isMasBlockedLooseShapefile(normalized, options)) {
-    return { ok: false, error: "masLooseShapefile" };
+  if (isMasBlockedMultiFileDataset(normalized, options)) {
+    return { ok: false, error: "masMultiFileDataset" };
   }
   if (!isLoadableFilePath(normalized)) {
     return { ok: false, error: "unsupportedFileType" };
@@ -344,14 +356,14 @@ export function detectLocalFilePathInput(
   const normalized = normalizeQuickDataFilePath(candidate);
   if (!normalized) return null;
   const fileName = fileBaseName(normalized);
-  if (isMasBlockedLooseShapefile(normalized, options)) {
+  if (isMasBlockedMultiFileDataset(normalized, options)) {
     return {
       path: normalized,
       fileName,
       kind: "vector",
       isNetworkPath: false,
       supported: false,
-      blockedReason: "masLooseShapefile",
+      blockedReason: "masMultiFileDataset",
     };
   }
   const supported = isLoadableFilePath(normalized);
@@ -529,11 +541,7 @@ export function normalizeQuickDataEntries(value: unknown): QuickDataEntry[] {
   return entries;
 }
 
-/** Read saved Quick Data entries from session fallback or localStorage (best-effort). */
-export function readQuickDataEntries(): QuickDataEntry[] {
-  if (sessionFallbackEntries !== null) {
-    return [...sessionFallbackEntries];
-  }
+function readStoredQuickDataEntriesRaw(): QuickDataEntry[] {
   if (typeof window === "undefined") return [];
   try {
     const raw = window.localStorage.getItem(QUICK_DATA_STORAGE_KEY);
@@ -544,25 +552,81 @@ export function readQuickDataEntries(): QuickDataEntry[] {
   }
 }
 
+function mergeSessionFallbackWithStored(
+  localEntries: readonly QuickDataEntry[],
+  storedEntries: readonly QuickDataEntry[],
+): QuickDataEntry[] {
+  const localIds = new Set(localEntries.map((entry) => entry.id));
+  const merged = [...localEntries];
+  for (const stored of storedEntries) {
+    if (localIds.has(stored.id) || sessionDeletedIds.has(stored.id)) continue;
+    merged.push(stored);
+    if (merged.length >= MAX_QUICK_DATA_ENTRIES) break;
+  }
+  return merged;
+}
+
+/** Read saved Quick Data entries from session fallback or localStorage (best-effort). */
+export function readQuickDataEntries(): QuickDataEntry[] {
+  if (sessionFallbackEntries !== null) {
+    return [...sessionFallbackEntries];
+  }
+  return readStoredQuickDataEntriesRaw();
+}
+
+/**
+ * Reconcile Quick Data entries on a cross-window `storage` event. When an
+ * in-memory session fallback is active after a transient write failure, merges
+ * newly saved entries from the other window into the fallback (preserving this
+ * window's session edits and deletions) so a later successful write never drops
+ * another window's entries.
+ */
+export function syncQuickDataFromStorageEvent(): QuickDataEntry[] {
+  const stored = readStoredQuickDataEntriesRaw();
+  if (sessionFallbackEntries === null) {
+    return stored;
+  }
+  const merged = mergeSessionFallbackWithStored(sessionFallbackEntries, stored);
+  sessionFallbackEntries = merged;
+  return [...merged];
+}
+
 /**
  * Persist Quick Data entries to localStorage and announce the update. When
  * `localStorage.setItem` fails (quota or private mode), keeps the updated list
  * in a session-scoped in-memory fallback so reopening the hub preserves the
- * user's changes for the current session.
+ * user's changes for the current session. When recovering from an active
+ * fallback, merges any entries persisted by other windows before writing.
  */
 export function writeQuickDataEntries(entries: readonly QuickDataEntry[]): boolean {
   const sanitized = normalizeQuickDataEntries(entries).slice(0, MAX_QUICK_DATA_ENTRIES);
   if (typeof window === "undefined") {
     sessionFallbackEntries = null;
+    sessionDeletedIds.clear();
     return true;
   }
+  const previous = sessionFallbackEntries ?? readStoredQuickDataEntriesRaw();
+  const nextIds = new Set(sanitized.map((entry) => entry.id));
+  for (const prev of previous) {
+    if (!nextIds.has(prev.id)) {
+      sessionDeletedIds.add(prev.id);
+    }
+  }
+  for (const entry of sanitized) {
+    sessionDeletedIds.delete(entry.id);
+  }
+  const toPersist =
+    sessionFallbackEntries !== null
+      ? mergeSessionFallbackWithStored(sanitized, readStoredQuickDataEntriesRaw())
+      : sanitized;
   try {
-    window.localStorage.setItem(QUICK_DATA_STORAGE_KEY, JSON.stringify(sanitized));
+    window.localStorage.setItem(QUICK_DATA_STORAGE_KEY, JSON.stringify(toPersist));
     sessionFallbackEntries = null;
+    sessionDeletedIds.clear();
     window.dispatchEvent(new Event(QUICK_DATA_CHANGED_EVENT));
     return true;
   } catch {
-    sessionFallbackEntries = sanitized;
+    sessionFallbackEntries = toPersist;
     window.dispatchEvent(new Event(QUICK_DATA_CHANGED_EVENT));
     return false;
   }

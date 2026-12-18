@@ -457,6 +457,7 @@ export function useLayerImport({
     async (rasters: DroppedRaster[], options?: { signal?: AbortSignal }): Promise<number> => {
       if (!rasters.length) return 0;
       const appAPI = createAppAPI(mapControllerRef);
+      let addedCount = 0;
       for (const raster of rasters) {
         if (options?.signal?.aborted) break;
         try {
@@ -467,14 +468,16 @@ export function useLayerImport({
             ...(raster.path ? { localPath: raster.path } : {}),
             ...(options?.signal ? { signal: options.signal } : {}),
           });
+          addedCount += 1;
         } catch (error) {
           // A striped GeoTIFF is handed to the convert-to-COG offer, which owns
           // its layer from here. It is not a failed drop, and must not abort the
           // files dropped with it (a KMZ dropped beside one was skipped).
           if (!isRecoverableNonTiledRasterError(error)) throw error;
+          addedCount += 1;
         }
       }
-      return rasters.length;
+      return addedCount;
     },
     [mapControllerRef],
   );
@@ -531,7 +534,7 @@ export function useLayerImport({
           },
         });
         if (isProjectStale()) {
-          unregisterLoadedKmlSuperOverlays(importedLayers);
+          unregisterLoadedKmlSuperOverlays(importedLayers, useAppStore.getState().layers);
           for (const layer of importedLayers) {
             if ("datasetId" in layer && layer.datasetId) {
               deleteVectorDataset(layer.datasetId);

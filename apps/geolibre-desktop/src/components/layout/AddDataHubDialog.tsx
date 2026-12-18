@@ -43,6 +43,7 @@ import {
   QUICK_DATA_STORAGE_KEY,
   readQuickDataEntries,
   removeQuickDataEntry,
+  syncQuickDataFromStorageEvent,
   tryUpsertQuickDataEntry,
   writeQuickDataEntries,
   type QuickDataEntry,
@@ -174,7 +175,9 @@ export function AddDataHubDialog({
     };
     const handleStorage = (event: StorageEvent) => {
       if (event.key === null || event.key === QUICK_DATA_STORAGE_KEY) {
-        syncEntries();
+        const reconciled = syncQuickDataFromStorageEvent();
+        quickEntriesRef.current = reconciled;
+        setQuickEntries(reconciled);
       }
     };
     window.addEventListener(QUICK_DATA_CHANGED_EVENT, syncEntries);
@@ -423,7 +426,9 @@ export function AddDataHubDialog({
         setLoadError({
           entryId: entry.id,
           name: entry.name,
-          message: t("addDataHub.quickData.loadError.urlInvalid", { location: entry.location }),
+          message: t("addDataHub.quickData.loadError.urlInvalid", {
+            location: redactUrlCredentials(entry.location),
+          }),
         });
         return;
       }
@@ -480,8 +485,8 @@ export function AddDataHubDialog({
   const localFileLabelKey = detectedLocalFile
     ? detectedLocalFile.blockedReason === "uncPathBlocked"
       ? "addDataHub.localFile.uncBlockedLabel"
-      : detectedLocalFile.blockedReason === "masLooseShapefile"
-        ? "addDataHub.localFile.masLooseShapefileLabel"
+      : detectedLocalFile.blockedReason === "masMultiFileDataset"
+        ? "addDataHub.localFile.masMultiFileLabel"
         : !detectedLocalFile.supported
           ? "addDataHub.localFile.unsupportedLabel"
           : detectedLocalFile.kind === "raster"
@@ -491,8 +496,8 @@ export function AddDataHubDialog({
   const localFileBlockedHintKey =
     detectedLocalFile?.blockedReason === "uncPathBlocked"
       ? "addDataHub.localFile.uncBlockedHint"
-      : detectedLocalFile?.blockedReason === "masLooseShapefile"
-        ? "addDataHub.localFile.masLooseShapefileHint"
+      : detectedLocalFile?.blockedReason === "masMultiFileDataset"
+        ? "addDataHub.localFile.masMultiFileHint"
         : "addDataHub.localFile.unsupportedHint";
 
   return (
@@ -562,12 +567,10 @@ export function AddDataHubDialog({
                     variant="outline"
                     size="sm"
                     className="gap-1.5"
-                    onClick={() =>
-                      seedQuickDataForm(
-                        sniffed.pastedUrl ?? sniffed.normalizedUrl,
-                        defaultQuickDataName(sniffed.normalizedUrl, "url"),
-                      )
-                    }
+                    onClick={() => {
+                      const cleanUrl = redactUrlCredentials(sniffed.normalizedUrl);
+                      seedQuickDataForm(cleanUrl, defaultQuickDataName(cleanUrl, "url"));
+                    }}
                   >
                     <BookmarkPlus className="h-3.5 w-3.5" />
                     <span>{t("addDataHub.localFile.saveToQuickData")}</span>

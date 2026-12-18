@@ -320,13 +320,45 @@ describe("AddDataHubDialog Quick Data local file paths", () => {
       target: { value: "/data/roads.shp" },
     });
     fireEvent.click(screen.getByRole("button", { name: en.addDataHub.quickData.saveButton }));
-    assert.ok(screen.getByText(en.addDataHub.quickData.validation.masLooseShapefile));
+    assert.ok(screen.getByText(en.addDataHub.quickData.validation.masMultiFileDataset));
+
+    fireEvent.change(screen.getByLabelText(en.addDataHub.quickData.locationLabel), {
+      target: { value: "/data/roads.tab" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: en.addDataHub.quickData.saveButton }));
+    assert.ok(screen.getByText(en.addDataHub.quickData.validation.masMultiFileDataset));
+
+    fireEvent.change(screen.getByLabelText(en.addDataHub.quickData.locationLabel), {
+      target: { value: "https://user:secret@gis.example.gov/wms" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: en.addDataHub.quickData.saveButton }));
+    assert.ok(screen.getByText(en.addDataHub.quickData.validation.urlCredentialsNotAllowed));
 
     fireEvent.change(screen.getByLabelText(en.addDataHub.quickData.locationLabel), {
       target: { value: "/data/notes.txt" },
     });
     fireEvent.click(screen.getByRole("button", { name: en.addDataHub.quickData.saveButton }));
     assert.ok(screen.getByText(en.addDataHub.quickData.validation.unsupportedFileType));
+  });
+
+  it("redacts embedded URL credentials before seeding Quick Data from a pasted URL", () => {
+    renderHub({ desktopRuntime: true });
+    openHub("https://gis.example.gov/server/rest/services/Roads/FeatureServer/0?token=topsecret");
+
+    fireEvent.click(screen.getByRole("button", { name: en.addDataHub.localFile.saveToQuickData }));
+    const locationInput = screen.getByLabelText<HTMLInputElement>(
+      en.addDataHub.quickData.locationLabel,
+    );
+    assert.equal(
+      locationInput.value,
+      "https://gis.example.gov/server/rest/services/Roads/FeatureServer/0",
+    );
+    fireEvent.click(screen.getByRole("button", { name: en.addDataHub.quickData.saveButton }));
+    assert.equal(readQuickDataEntries().length, 1);
+    assert.equal(
+      readQuickDataEntries()[0].location,
+      "https://gis.example.gov/server/rest/services/Roads/FeatureServer/0",
+    );
   });
 
   it("blocks adding a 101st Quick Data source without evicting saved entries, while still allowing edits", () => {

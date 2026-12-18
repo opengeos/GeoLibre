@@ -1,5 +1,12 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
+import { unregisterLoadedKmlSuperOverlays } from "../apps/geolibre-desktop/src/lib/file-io/loaded-layer";
+import {
+  isKmlSuperOverlayUrl,
+  registerKmlSuperOverlay,
+  unregisterKmlSuperOverlay,
+  type KmlSuperOverlayTile,
+} from "../apps/geolibre-desktop/src/lib/kml-super-overlay";
 import { quickDataPickerExtensions } from "../apps/geolibre-desktop/src/lib/quick-data-picker";
 import {
   classifyLocalFileLoadError,
@@ -20,6 +27,7 @@ import {
   removeQuickDataEntry,
   resetQuickDataSessionFallbackForTests,
   stripSurroundingQuotes,
+  syncQuickDataFromStorageEvent,
   tryUpsertQuickDataEntry,
   upsertQuickDataEntry,
   writeQuickDataEntries,
@@ -172,15 +180,24 @@ describe("quick-data-sources", () => {
       error: "uncPathBlocked",
     });
 
-    // MAS build rejects loose .shp files while accepting zipped shapefiles (.zip).
+    // MAS build rejects loose multi-file datasets (.shp, .tab) while accepting zipped archives (.zip).
     assert.deepEqual(classifyQuickDataLocation("/data/roads.shp", { masBuild: false }), {
       ok: true,
       type: "file",
       location: "/data/roads.shp",
     });
+    assert.deepEqual(classifyQuickDataLocation("/data/roads.tab", { masBuild: false }), {
+      ok: true,
+      type: "file",
+      location: "/data/roads.tab",
+    });
     assert.deepEqual(classifyQuickDataLocation("/data/roads.shp", { masBuild: true }), {
       ok: false,
-      error: "masLooseShapefile",
+      error: "masMultiFileDataset",
+    });
+    assert.deepEqual(classifyQuickDataLocation("/data/roads.tab", { masBuild: true }), {
+      ok: false,
+      error: "masMultiFileDataset",
     });
     assert.deepEqual(classifyQuickDataLocation("/data/roads.zip", { masBuild: true }), {
       ok: true,
@@ -188,8 +205,26 @@ describe("quick-data-sources", () => {
       location: "/data/roads.zip",
     });
     assert.equal(quickDataPickerExtensions(false).includes("shp"), true);
+    assert.equal(quickDataPickerExtensions(false).includes("tab"), true);
     assert.equal(quickDataPickerExtensions(true).includes("shp"), false);
+    assert.equal(quickDataPickerExtensions(true).includes("tab"), false);
     assert.equal(quickDataPickerExtensions(true).includes("zip"), true);
+
+    // Reject URLs containing embedded credentials so secrets are never persisted in localStorage.
+    assert.deepEqual(classifyQuickDataLocation("https://alice:secret@gis.example.gov/wms"), {
+      ok: false,
+      error: "urlCredentialsNotAllowed",
+    });
+    assert.deepEqual(
+      classifyQuickDataLocation(
+        "https://gis.example.gov/arcgis/rest/services/Roads/FeatureServer/0?token=secret123",
+      ),
+      { ok: false, error: "urlCredentialsNotAllowed" },
+    );
+    assert.deepEqual(
+      classifyQuickDataLocation("https://tile.googleapis.com/v1/3dtiles/root.json?key=abc"),
+      { ok: false, error: "urlCredentialsNotAllowed" },
+    );
 
     assert.deepEqual(classifyQuickDataLocation("   "), { ok: false, error: "empty" });
     assert.deepEqual(classifyQuickDataLocation("/data/../etc/hosts.json"), {
@@ -255,7 +290,15 @@ describe("quick-data-sources", () => {
       kind: "vector",
       isNetworkPath: false,
       supported: false,
-      blockedReason: "masLooseShapefile",
+      blockedReason: "masMultiFileDataset",
+    });
+    assert.deepEqual(detectLocalFilePathInput("/data/roads.tab", { masBuild: true }), {
+      path: "/data/roads.tab",
+      fileName: "roads.tab",
+      kind: "vector",
+      isNetworkPath: false,
+      supported: false,
+      blockedReason: "masMultiFileDataset",
     });
     assert.deepEqual(detectLocalFilePathInput("/data/readme.txt"), {
       path: "/data/readme.txt",
@@ -397,15 +440,38 @@ describe("quick-data-sources", () => {
     }
   });
 
-  it("preserves session-only entries in memory when localStorage.setItem fails", () => {
-    const { storage, events } = installMockWindow({ throwOnSet: true });
-    storage.set(
-      QUICK_DATA_STORAGE_KEY,
-      JSON.stringify([
-        { id: "old", name: "Old Entry", type: "file", location: "/data/old.geojson" },
-      ]),
-    );
+  it("reconciles cross-window storage updates while session fallback is active and on recovery write", () => {
+    let throwOnSet = true;
+    const storage = new Map<string, string>();
+    const events: string[] = [];
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      writable: true,
+      value: {
+        localStorage: {
+          getItem: (key: string) => storage.get(key) ?? null,
+          setItem: (key: string, value: string) => {
+            if (throwOnSet) throw new Error("QuotaExceededError");
+            storage.set(key, value);
+          },
+          removeItem: (key: string) => storage.delete(key),
+        },
+        dispatchEvent: (event: Event) => {
+          events.push(event.type);
+          return true;
+        },
+      },
+    });
 
+    const initial: QuickDataEntry = {
+      id: "old",
+      name: "Old Entry",
+      type: "file",
+      location: "/data/old.geojson",
+    };
+    storage.set(QUICK_DATA_STORAGE_KEY, JSON.stringify([initial]));
+
+    // Window A removes "old" and adds "session-1" while storage write fails.
     const added = createQuickDataEntry({
       id: "session-1",
       name: "Session Parcels",
@@ -414,8 +480,88 @@ describe("quick-data-sources", () => {
     });
     assert.equal(writeQuickDataEntries([added]), false);
     assert.deepEqual(events, [QUICK_DATA_CHANGED_EVENT]);
-    // Reading back returns the in-memory session list, not stale localStorage.
     assert.deepEqual(readQuickDataEntries(), [added]);
+
+    // Window B writes a new entry "other-win" to localStorage and triggers a storage event.
+    const fromOtherWindow: QuickDataEntry = {
+      id: "other-win",
+      name: "Other Window",
+      type: "file",
+      location: "/data/other.geojson",
+    };
+    storage.set(QUICK_DATA_STORAGE_KEY, JSON.stringify([initial, fromOtherWindow]));
+
+    const reconciled = syncQuickDataFromStorageEvent();
+    // Keeps "session-1", adopts "other-win", and respects this session's removal of "old".
+    assert.deepEqual(
+      reconciled.map((e) => e.id),
+      ["session-1", "other-win"],
+    );
+
+    // Once storage recovers, writing persists both entries without dropping Window B's entry.
+    throwOnSet = false;
+    assert.equal(writeQuickDataEntries(reconciled), true);
+    assert.deepEqual(
+      readQuickDataEntries().map((e) => e.id),
+      ["session-1", "other-win"],
+    );
+  });
+
+  it("preserves KML Super-Overlay archives still referenced by live layers during stale cleanup", async () => {
+    const sampleTile: KmlSuperOverlayTile = {
+      overlay: {
+        href: "0/tile.png",
+        coordinates: [
+          [0, 1],
+          [1, 1],
+          [1, 0],
+          [0, 0],
+        ],
+        bounds: [0, 0, 1, 1],
+        opacity: 1,
+        drawOrder: 1,
+      },
+      bytes: new Uint8Array([1, 2, 3]),
+    };
+    const live = await registerKmlSuperOverlay([sampleTile], { key: "/data/live-overlay.kmz" });
+    const stale = await registerKmlSuperOverlay([sampleTile], { key: "/data/stale-overlay.kmz" });
+    assert.equal(isKmlSuperOverlayUrl(live.url), true);
+    assert.equal(isKmlSuperOverlayUrl(stale.url), true);
+
+    try {
+      unregisterLoadedKmlSuperOverlays(
+        [
+          {
+            kind: "kml-super-overlay",
+            name: "Live",
+            path: "/data/live-overlay.kmz",
+            url: live.url,
+            bounds: live.bounds,
+            minzoom: live.minzoom,
+            maxzoom: live.maxzoom,
+            tileSize: live.tileSize,
+          },
+          {
+            kind: "kml-super-overlay",
+            name: "Stale",
+            path: "/data/stale-overlay.kmz",
+            url: stale.url,
+            bounds: stale.bounds,
+            minzoom: stale.minzoom,
+            maxzoom: stale.maxzoom,
+            tileSize: stale.tileSize,
+          },
+        ],
+        [{ source: { type: "raster", tiles: [live.url] } }],
+      );
+
+      // The archive referenced by a live layer must still be registered; the stale one was freed.
+      assert.equal(unregisterKmlSuperOverlay(stale.url), false);
+      assert.equal(unregisterKmlSuperOverlay(live.url), true);
+    } finally {
+      unregisterKmlSuperOverlay(live.url);
+      unregisterKmlSuperOverlay(stale.url);
+    }
   });
 
   it("normalizes, persists, updates in place, removes, and filters Quick Data entries", () => {

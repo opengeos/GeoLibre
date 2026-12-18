@@ -14537,14 +14537,14 @@
       "vectorLabel": "Local vector file",
       "rasterLabel": "Local GeoTIFF / Raster",
       "uncBlockedLabel": "Direct UNC network path not supported",
-      "masLooseShapefileLabel": "Loose shapefile (.shp) requires a .zip archive",
+      "masMultiFileLabel": "Multi-file dataset (.shp / .tab) requires a .zip archive",
       "unsupportedLabel": "Unsupported local file type",
       "addFile": "Add to map",
       "adding": "Adding…",
       "saveToQuickData": "Save to Quick Data",
       "desktopOnlyHint": "Opening local or mounted network file paths directly requires the GeoLibre desktop app. In a browser, drag and drop the file onto the map or use Add data.",
       "uncBlockedHint": "Direct UNC network paths (\\\\server\\share) are blocked for security. Map or mount the network share to a local drive letter or folder (for example Z:\\data\\file.geojson or /mnt/share/file.geojson).",
-      "masLooseShapefileHint": "In the Mac App Store build, loose shapefiles (.shp) cannot read sibling .dbf/.prj/.shx files automatically. Compress the shapefile into a .zip archive (or convert to GeoPackage) to add it via Quick Data.",
+      "masMultiFileHint": "In the Mac App Store build, loose multi-file datasets (.shp, .tab) cannot read sibling files automatically. Compress the dataset into a .zip archive (or convert to GeoPackage) to add it via Quick Data.",
       "unsupportedHint": "Quick Data local files support GeoJSON, GeoPackage, GeoParquet, FlatGeobuf, Shapefile, CSV/TSV, KML/KMZ, GPX, GML, DXF, MapInfo TAB, and GeoTIFF (.tif/.tiff)."
     },
     "quickData": {
@@ -14574,7 +14574,8 @@
         "empty": "Enter a URL or an absolute local or mounted network file path.",
         "pathTraversal": "File paths cannot contain parent directory segments (..).",
         "uncPathBlocked": "Direct UNC network paths (\\\\server\\share) are blocked for security. Map or mount the network share to a local drive letter or folder (for example Z:\\data\\file.geojson or /mnt/share/file.geojson).",
-        "masLooseShapefile": "In the Mac App Store build, loose shapefiles (.shp) cannot read sibling .dbf/.prj/.shx files automatically. Compress the shapefile into a .zip archive (or convert to GeoPackage) to save it in Quick Data.",
+        "masMultiFileDataset": "In the Mac App Store build, loose multi-file datasets (.shp, .tab) cannot read sibling files automatically. Compress the dataset into a .zip archive (or convert to GeoPackage) to save it in Quick Data.",
+        "urlCredentialsNotAllowed": "URLs with embedded credentials (usernames, passwords, tokens, or API keys) cannot be stored in Quick Data. Remove the credentials from the URL before saving.",
         "unsupportedFileType": "Unsupported file type. Choose a GeoJSON, GeoPackage, GeoParquet, FlatGeobuf, Shapefile, CSV/TSV, KML/KMZ, GPX, GML, DXF, TAB, or GeoTIFF file.",
         "invalidLocation": "Enter a valid http(s)/ws(s) URL or an absolute file path (for example /data/file.geojson, C:\\data\\file.gpkg, Z:\\share\\file.geojson, or file:///…).",
         "limitReached": "Quick Data is limited to {{max}} entries. Remove an existing entry before adding another."
