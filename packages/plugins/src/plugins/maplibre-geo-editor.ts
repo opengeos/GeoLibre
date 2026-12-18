@@ -170,6 +170,11 @@ const GEO_EDITOR_OPTIONS = {
   attributePanelSideOffset: 54,
   // Avoid zoom/fit on Sketches restore — it retriggers style churn and races with draw.
   fitBoundsOnLoad: false,
+  // The editor's tool keys claim the keydown (preventDefault on `document`),
+  // so a default that matches an app bare-letter shortcut would swallow it
+  // while the toolbar is open. Plain R and U reset the camera
+  // (toolbar-commands.ts), so move Rectangle and Union to Shift.
+  toolShortcuts: { rectangle: "shift+r", union: "shift+u" },
 } satisfies Omit<
   GeoEditorOptions,
   | "position"

@@ -5,6 +5,7 @@ import { describe, it } from "node:test";
 import { isolateMaplibreRegistry } from "../apps/geolibre-desktop/vite-plugins/isolate-maplibre-registry";
 import { MAX_VECTOR_BYTES } from "../packages/plugins/src/plugins/remote-file-formats";
 import { TILER_WINDOW_SAMPLES } from "../packages/plugins/src/plugins/overviewless-raster";
+import { getGeoEditorOptions } from "../packages/plugins/src/plugins/maplibre-geo-editor";
 import {
   citedSections,
   contractMessage,
@@ -600,6 +601,51 @@ describe("maplibre-gl-geo-editor", () => {
         "the keyboard shortcut handler is no longer registered on `document`",
       ),
     );
+  });
+
+  // The editor's tool keys preventDefault on `document`, so a tool key equal to
+  // an app bare-letter command (camera resets etc.) would swallow that command
+  // while the toolbar is open. Compare the published defaults, with GeoLibre's
+  // `toolShortcuts` overrides applied, against the app's unmodified shortcuts.
+  it("binds no enabled tool to an app bare-letter shortcut", () => {
+    const text = readPublishedText("maplibre-gl-geo-editor");
+    const section = "`maplibre-gl-geo-editor` — tool shortcut keys";
+    const defaults = new Map<string, string>();
+    for (const m of text.matchAll(/mode:\s*"(\w+)",[^{}]*?defaultShortcut:\s*"([^"]+)"/g)) {
+      defaults.set(m[1], m[2].toLowerCase());
+    }
+    assert.ok(
+      defaults.size > 0,
+      contractMessage(
+        "maplibre-gl-geo-editor",
+        section,
+        "the published bundle no longer lists `mode` / `defaultShortcut` pairs",
+      ),
+    );
+    const options = getGeoEditorOptions(null);
+    // A `null` override unbinds the tool, so it must not fall back to the default.
+    const overrides: Partial<Record<string, string | null>> = options.toolShortcuts ?? {};
+    const commands = readRepoFile(
+      "apps/geolibre-desktop/src/components/layout/toolbar/toolbar-commands.ts",
+    );
+    const appKeys = new Set(
+      [...commands.matchAll(/shortcut:\s*\{\s*key:\s*"([a-z])"(?:,\s*shift:\s*false)?\s*\}/g)].map(
+        (m) => m[1],
+      ),
+    );
+    assert.ok(appKeys.has("r") && appKeys.has("u"), "expected the camera-reset shortcuts");
+    const enabled = [...(options.drawModes ?? []), ...(options.editModes ?? [])];
+    for (const mode of enabled) {
+      const key = (mode in overrides ? overrides[mode] : defaults.get(mode))?.toLowerCase();
+      assert.ok(
+        !key || !appKeys.has(key),
+        contractMessage(
+          "maplibre-gl-geo-editor",
+          section,
+          `the \`${mode}\` tool is bound to "${key}", an app shortcut; remap it in GEO_EDITOR_OPTIONS.toolShortcuts`,
+        ),
+      );
+    }
   });
 });
 
