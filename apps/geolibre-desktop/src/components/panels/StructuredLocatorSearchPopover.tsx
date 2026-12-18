@@ -11,6 +11,7 @@ import {
   useState,
 } from "react";
 import { useTranslation } from "react-i18next";
+import { resolveSearchExtent } from "../../lib/search-extent";
 
 type SearchStatus = "idle" | "loading" | "error" | "empty";
 
@@ -19,7 +20,10 @@ interface StructuredLocatorSearchPopoverProps {
   fields: readonly string[];
   config: GeocoderConfig;
   maxResults: number;
+  limitToMapArea?: boolean;
+  readMapBounds?: () => readonly number[] | undefined;
   toggleRef?: RefObject<HTMLButtonElement | null>;
+  mapAreaToggleRef?: RefObject<HTMLButtonElement | null>;
   onSelectMatch: (match: GeocodeMatch) => void;
   onClose: () => void;
 }
@@ -38,7 +42,10 @@ export function StructuredLocatorSearchPopover({
   fields,
   config,
   maxResults,
+  limitToMapArea = false,
+  readMapBounds,
   toggleRef,
+  mapAreaToggleRef,
   onSelectMatch,
   onClose,
 }: StructuredLocatorSearchPopoverProps): ReactElement {
@@ -47,6 +54,7 @@ export function StructuredLocatorSearchPopover({
   const [values, setValues] = useState<Record<string, string>>(() => Object.create(null));
   const [matches, setMatches] = useState<GeocodeMatch[]>([]);
   const [status, setStatus] = useState<SearchStatus>("idle");
+  const [lastFilterApplied, setLastFilterApplied] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
   const firstInputRef = useRef<HTMLInputElement>(null);
@@ -54,6 +62,8 @@ export function StructuredLocatorSearchPopover({
   onCloseRef.current = onClose;
   const toggleRefRef = useRef(toggleRef);
   toggleRefRef.current = toggleRef;
+  const mapAreaToggleRefRef = useRef(mapAreaToggleRef);
+  mapAreaToggleRefRef.current = mapAreaToggleRef;
   const fieldsKey = `${config.locator?.id ?? ""}:${fields.join(",")}`;
 
   const hasValues = fields.some((field) => Boolean(readOwnField(values, field).trim()));
@@ -79,6 +89,7 @@ export function StructuredLocatorSearchPopover({
       const target = event.target as Node | null;
       if (popoverRef.current?.contains(target)) return;
       if (toggleRefRef.current?.current?.contains(target)) return;
+      if (mapAreaToggleRefRef.current?.current?.contains(target)) return;
       dismiss();
     };
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -114,11 +125,15 @@ export function StructuredLocatorSearchPopover({
     setStatus("loading");
     setMatches([]);
     try {
+      const rawBounds = limitToMapArea ? readMapBounds?.() : undefined;
+      const extent = resolveSearchExtent(limitToMapArea, rawBounds, config);
+      setLastFilterApplied(extent.placeFilterApplied);
       const found = await geocodeForward("", {
         signal: controller.signal,
         config,
         limit: maxResults,
         structuredFields: filled,
+        bounds: extent.placeBounds,
       });
       if (controller.signal.aborted) return;
       setMatches(found);
@@ -128,7 +143,7 @@ export function StructuredLocatorSearchPopover({
       setMatches([]);
       setStatus("error");
     }
-  }, [config, fields, maxResults, values]);
+  }, [config, fields, limitToMapArea, maxResults, readMapBounds, values]);
 
   return (
     <div
@@ -227,7 +242,9 @@ export function StructuredLocatorSearchPopover({
         </div>
       ) : status === "empty" ? (
         <div className="border-t px-3 py-2 text-xs text-muted-foreground">
-          {t("layers.searchPlacesNoResults")}
+          {lastFilterApplied
+            ? t("layers.searchPlacesNoResultsInArea")
+            : t("layers.searchPlacesNoResults")}
         </div>
       ) : matches.length > 0 ? (
         <div className="max-h-40 overflow-auto border-t py-1">
