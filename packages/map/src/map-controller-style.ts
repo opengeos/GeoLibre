@@ -249,6 +249,13 @@ export class MapControllerStyle extends MapControllerControls {
   protected failedBasemapSources = new Set<string>();
 
   /**
+   * Source IDs owned by the loaded basemap style, captured once at `style.load`
+   * before user layers, plugins, or transient previews add their own sources.
+   * Null before `markBasemapStyleLoaded` has captured the style's sources.
+   */
+  protected basemapSourceIds: Set<string> | null = null;
+
+  /**
    * Basemap source IDs whose metadata/TileJSON fetch failed while the style was
    * loaded. Tracked separately because MapLibre 6 sets `source._loaded = true`
    * even in the TileJSON catch block, so `source.loaded()` cannot detect this.
@@ -370,6 +377,7 @@ export class MapControllerStyle extends MapControllerControls {
    */
   private beginStyleSwap(): void {
     this.styleReady = false;
+    this.basemapSourceIds = null;
     this.resetLayerSyncCache();
     this.basemapOriginalPaintValues.clear();
     this.basemapOriginalTextFields.clear();
@@ -478,6 +486,7 @@ export class MapControllerStyle extends MapControllerControls {
     this.cancelBasemapRecoveryTimer();
     this.clearTileRecoveryIdleListener();
     this.pendingBasemapRecoveryUrl = null;
+    this.basemapSourceIds = null;
     this.failedBasemapSources.clear();
     this.failedBasemapMetadataSources.clear();
     this.basemapStyleAssetFailed = false;
@@ -487,14 +496,66 @@ export class MapControllerStyle extends MapControllerControls {
   }
 
   /**
+   * Disarm the bounded recovery cycle once the map reaches `idle` with no new
+   * basemap source or asset errors recorded during settlement.
+   */
+  private watchRecoveryIdle(map: maplibregl.Map): void {
+    this.clearTileRecoveryIdleListener();
+    const onIdle = () => {
+      if (this.tileRecoveryIdleHandler !== onIdle) return;
+      this.tileRecoveryIdleHandler = null;
+      if (
+        this.failedBasemapSources.size === 0 &&
+        this.failedBasemapMetadataSources.size === 0 &&
+        !this.basemapStyleAssetFailed &&
+        this.basemapRecoveryRetryTimer === null
+      ) {
+        this.basemapRecoveryActive = false;
+        this.basemapRecoveryAttempt = 0;
+      }
+    };
+    this.tileRecoveryIdleHandler = onIdle;
+    map.once?.("idle", onIdle);
+  }
+
+  /**
+   * Capture the source IDs present in the basemap style at `style.load` time
+   * (before plugins, previews, or synced user layers add their own sources),
+   * avoiding per-error `getStyle()` serialization and plugin-source false
+   * positives.
+   */
+  private captureBasemapSourceIds(): void {
+    const styleSources = this.map?.getStyle?.()?.sources;
+    if (!styleSources) {
+      this.basemapSourceIds = null;
+      return;
+    }
+    const ids = new Set<string>();
+    for (const id of Object.keys(styleSources)) {
+      if (!this.isUserSourceId(id)) ids.add(id);
+    }
+    this.basemapSourceIds = ids;
+  }
+
+  /**
    * Called from `style.load` once the active style finishes loading.
-   * Clears pending recovery state when a real (non-fallback, non-placeholder)
-   * style loads, and returns whether this load completed an automatic recovery.
+   * Captures the basemap's source IDs, clears pending style-URL recovery when
+   * a real (non-fallback, non-placeholder) style loads, and keeps the bounded
+   * recovery cycle alive through `idle` when this load came from reconnect
+   * recovery so late TileJSON/tile/sprite failures can still schedule a retry.
    */
   protected markBasemapStyleLoaded(): boolean {
     if (this.usingOfflineBasemapFallback || this.awaitingDeferredMapboxStyle) return false;
     const recovered = this.awaitingRecoveredStyleLoad;
+    const keepRecoveryActive = recovered && this.basemapRecoveryActive;
+    const attempt = this.basemapRecoveryAttempt;
     this.clearBasemapRecoveryState();
+    this.captureBasemapSourceIds();
+    if (keepRecoveryActive && this.map) {
+      this.basemapRecoveryActive = true;
+      this.basemapRecoveryAttempt = attempt;
+      this.watchRecoveryIdle(this.map);
+    }
     return recovered;
   }
 
@@ -541,12 +602,14 @@ export class MapControllerStyle extends MapControllerControls {
    */
   private scheduleBasemapRecoveryRetry(): void {
     if (!this.basemapRecoveryActive || !isBrowserOnline()) return;
+    // Keep an already-armed timer for the current attempt so bursts of failing
+    // tile requests cannot starve the backoff timer by continually resetting it.
+    if (this.basemapRecoveryRetryTimer !== null) return;
     const delayIndex = this.basemapRecoveryAttempt - 1;
     if (delayIndex < 0 || delayIndex >= BASEMAP_RECOVERY_RETRY_DELAYS_MS.length) {
       this.basemapRecoveryActive = false;
       return;
     }
-    this.cancelBasemapRecoveryTimer();
     const delay = BASEMAP_RECOVERY_RETRY_DELAYS_MS[delayIndex];
     this.basemapRecoveryRetryTimer = setTimeout(() => {
       this.basemapRecoveryRetryTimer = null;
@@ -561,6 +624,16 @@ export class MapControllerStyle extends MapControllerControls {
       if (this.getLayerSourceIds(layer).includes(id)) return true;
     }
     return false;
+  }
+
+  /** Whether `sourceId` belongs to the active basemap style. */
+  private isBasemapSourceId(id: string): boolean {
+    if (this.basemapSourceIds !== null) {
+      return this.basemapSourceIds.has(id) && !this.isUserSourceId(id);
+    }
+    if (this.isUserSourceId(id)) return false;
+    const styleSources = this.map?.getStyle?.()?.sources;
+    return Boolean(styleSources && Object.prototype.hasOwnProperty.call(styleSources, id));
   }
 
   /** Whether a post-`styleReady` non-source error can be attributed to the basemap style's remote assets. */
@@ -615,9 +688,7 @@ export class MapControllerStyle extends MapControllerControls {
     if (this.usingOfflineBasemapFallback) return;
 
     if (sourceId !== null) {
-      if (this.isUserSourceId(sourceId)) return;
-      const styleSources = this.map.getStyle?.()?.sources;
-      if (styleSources && Object.prototype.hasOwnProperty.call(styleSources, sourceId)) {
+      if (this.isBasemapSourceId(sourceId)) {
         if (hasTile) {
           this.failedBasemapSources.add(sourceId);
         } else {
@@ -634,6 +705,9 @@ export class MapControllerStyle extends MapControllerControls {
 
     if (!hasTile && this.isBasemapStyleAssetError(event.error)) {
       this.basemapStyleAssetFailed = true;
+      if (this.basemapRecoveryActive) {
+        this.scheduleBasemapRecoveryRetry();
+      }
     }
   }
 
@@ -693,20 +767,7 @@ export class MapControllerStyle extends MapControllerControls {
 
     this.basemapRecoveryActive = true;
     this.basemapRecoveryAttempt += 1;
-    const onIdle = () => {
-      if (this.tileRecoveryIdleHandler !== onIdle) return;
-      this.tileRecoveryIdleHandler = null;
-      if (
-        this.failedBasemapSources.size === 0 &&
-        this.failedBasemapMetadataSources.size === 0 &&
-        this.basemapRecoveryRetryTimer === null
-      ) {
-        this.basemapRecoveryActive = false;
-        this.basemapRecoveryAttempt = 0;
-      }
-    };
-    this.tileRecoveryIdleHandler = onIdle;
-    map.once?.("idle", onIdle);
+    this.watchRecoveryIdle(map);
 
     for (const id of liveTileFailures) {
       if (typeof map.refreshTiles !== "function") continue;

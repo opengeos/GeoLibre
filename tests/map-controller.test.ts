@@ -4139,4 +4139,56 @@ describe("MapController offline basemap fallback and reconnect recovery (#4141)"
     assert.equal(internal.basemapRecoveryRetryTimer, null);
     assert.equal(setStyleCalls.length, 2);
   });
+
+  it("keeps the recovery cycle armed after a recovered style loads so late TileJSON or sprite errors retry, and ignores plugin sources", () => {
+    const { map, fake } = makeRecoveryMap({
+      sprite: "https://tiles.openfreemap.org/sprites/liberty",
+    });
+    fake.sources.set("openmaptiles", {
+      type: "vector",
+      url: "https://tiles.openfreemap.org/planet",
+    });
+    const { internal } = trackedController(map);
+    const remoteUrl = "https://tiles.openfreemap.org/styles/liberty";
+    internal.basemapStyleUrl = remoteUrl;
+    internal.styleReady = false;
+
+    // Initial failure -> fallback -> reconnect -> style.load succeeds.
+    internal.handleBasemapMapError({
+      error: new TypeError("Failed to fetch"),
+    } as unknown as maplibregl.ErrorEvent);
+    internal.recoverBasemapAfterReconnect();
+    internal.styleReady = true;
+    assert.equal(internal.markBasemapStyleLoaded(), true);
+
+    // A plugin source added after style.load must not be classified as a basemap source.
+    fake.sources.set("plugin-cogo-preview", {
+      type: "geojson",
+      data: { type: "FeatureCollection", features: [] },
+    });
+    internal.handleBasemapMapError({
+      error: new TypeError("Failed to fetch"),
+      sourceId: "plugin-cogo-preview",
+    } as unknown as maplibregl.ErrorEvent);
+    assert.equal(internal.failedBasemapMetadataSources.size, 0);
+    assert.equal(internal.basemapRecoveryRetryTimer, null);
+
+    // A late sprite 503 on the recovered style schedules a bounded retry.
+    internal.handleBasemapMapError({
+      error: Object.assign(new Error("503"), {
+        url: "https://tiles.openfreemap.org/sprites/liberty.json",
+      }),
+    } as unknown as maplibregl.ErrorEvent);
+    assert.equal(internal.basemapStyleAssetFailed, true);
+    const firstTimer = internal.basemapRecoveryRetryTimer;
+    assert.ok(firstTimer !== null);
+
+    // Subsequent tile errors in a burst keep the same armed timer rather than starving it.
+    internal.handleBasemapMapError({
+      error: new TypeError("Failed to fetch"),
+      sourceId: "openmaptiles",
+      tile: { tileID: { canonical: { z: 2, x: 1, y: 1 } } },
+    } as unknown as maplibregl.ErrorEvent);
+    assert.equal(internal.basemapRecoveryRetryTimer, firstTimer);
+  });
 });
