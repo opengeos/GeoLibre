@@ -1034,12 +1034,91 @@ describe("a Zarr layer's temporal adapter", () => {
       await instanceB.setSelector({ month: 3 });
       assert.match(controlInstance!._state.error ?? "", /3/);
 
+      // Removing unrelated layer B clears the control's banner inside
+      // removeLayer, so cleanup must restore A's surviving error banner.
+      controlInstance!.removeLayer(layerB);
+      assert.match(controlInstance!._state.error ?? "", /3/);
+
       // Fixing A via setZarrLayerSelector clears A's error banner.
       assert.equal(await setZarrLayerSelector(layerA, { month: 100 }), true);
       assert.equal(controlInstance!._state.error, null);
     } finally {
       console.warn = originalWarn;
       restoreFetch();
+    }
+  });
+
+  it("orders a queued coordinate-waiting edit behind a newer explicit-index update (#4108)", async () => {
+    dimensionValues = { time: [100, 200, 300], lat: [0, 1], lon: [0, 1] };
+    let releaseMetadata!: () => void;
+    const metadataGate = new Promise<void>((resolve) => {
+      releaseMetadata = resolve;
+    });
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      await metadataGate;
+      if (String(input) === `${STORE_URL}/.zmetadata`) {
+        return {
+          ok: true,
+          json: async () => ({
+            metadata: { "time/.zattrs": { units: "days since 2020-01-01" } },
+          }),
+        };
+      }
+      return { ok: false, json: async () => ({}) };
+    }) as unknown as typeof fetch;
+    try {
+      const id = await addZarrRasterLayer(app, { url: STORE_URL, variable: "sst" });
+      const instance = controlInstance!.getLayersMap().get(id) as {
+        setSelector: (selector: ZarrLayerSelector) => Promise<void>;
+      };
+
+      // Older live edit waits on dimension context while a newer explicit-index
+      // update skips the wait and commits index 2 immediately.
+      const queuedLiveEdit = instance.setSelector({ time: 1 });
+      assert.equal(
+        await setZarrLayerSelector(id, { time: { selected: 2, type: "index" } }),
+        true,
+      );
+      releaseMetadata();
+      await queuedLiveEdit;
+
+      assert.deepEqual(
+        useAppStore.getState().layers.find((item) => item.id === id)?.source.selector,
+        { time: { selected: 2, type: "index" } },
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("rejects unknown dimension keys against dimIndices without saving them (#4108)", async () => {
+    instanceShape = "partialRegionRenderer";
+    const originalWarn = console.warn;
+    console.warn = () => {};
+    try {
+      const id = await addZarrRasterLayer(app, {
+        url: STORE_URL,
+        variable: "air",
+        store: nativeTimeReader({ units: "days since 2020-01-01" }),
+      });
+      assert.ok(await waitForAdapter(id));
+      const instance = controlInstance!.getLayersMap().get(id) as {
+        setSelector: (selector: ZarrLayerSelector) => Promise<void>;
+      };
+
+      assert.equal(await setZarrLayerSelector(id, { month: 1 }), false);
+      assert.deepEqual(
+        useAppStore.getState().layers.find((item) => item.id === id)?.source.selector,
+        {},
+      );
+      await assert.rejects(() => instance.setSelector({ month: 1 }), /month/);
+      assert.deepEqual(
+        useAppStore.getState().layers.find((item) => item.id === id)?.source.selector,
+        {},
+      );
+    } finally {
+      console.warn = originalWarn;
     }
   });
 

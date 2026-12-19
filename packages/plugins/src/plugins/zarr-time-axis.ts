@@ -492,14 +492,12 @@ export interface ZarrSelectorResolution {
    */
   selector: ZarrLayerSelector | null;
   /**
-   * Dimensions whose value matched neither a coordinate, a date on the time
-   * axis, nor (for bare numbers) an in-range index.
+   * Dimensions whose key is not selectable or whose value matched neither a
+   * coordinate, a date on the time axis, nor (for bare numbers) an in-range
+   * index.
    */
   unresolved: string[];
 }
-
-/** @deprecated Use {@link ZarrSelectorResolution}. */
-export type ZarrSelectorDateResolution = ZarrSelectorResolution;
 
 /**
  * Resolve date strings and legacy bare numbers in a Zarr selector against the
@@ -516,28 +514,39 @@ export type ZarrSelectorDateResolution = ZarrSelectorResolution;
  *   value first and otherwise rewriting an in-range non-negative integer to
  *   `{ selected: n, type: "index" }` keeps 0.12's meaning on 0.13 without
  *   shifting projects that selected a coordinate value directly.
- * - An explicit numeric `{ selected: n, type: "value" }` never falls back to a
- *   positional index; if it matches no coordinate it is reported as unresolved.
- *   An explicit string date on a CF time axis is still resolved to its nearest
+ * - An object value selector (`{ selected: n }` or `{ selected: n, type: "value" }`)
+ *   never falls back to a positional index when coordinates are loaded; if it
+ *   matches no coordinate it is reported as unresolved (when a dimension has no
+ *   coordinate array, `@carbonplan/zarr-layer` treats numeric values as implicit
+ *   `0..N-1` coordinates and this helper passes them through untouched). An
+ *   explicit string date on a CF time axis is still resolved to its nearest
  *   time step.
  * - An explicit `{ selected: n, type: "index" }` is left alone.
  *
  * @param selector - The layer's selector, e.g. `{ time: "2020-08-01" }` or `{ time: 36 }`.
  * @param dimensionValues - Raw coordinate values keyed by dimension name.
  * @param axis - The decoded time axis, or null when the store has none.
+ * @param selectableDimensions - When known (from `regionRenderer.dimIndices`),
+ *   non-spatial dimension names the variable accepts; keys outside this set are
+ *   reported as unresolved.
  * @returns The rewritten selector (null when unchanged) and the dimensions whose
- *   value could not be matched at all.
+ *   key or value could not be matched.
  */
 export function resolveZarrSelector(
   selector: ZarrLayerSelector | null | undefined,
   dimensionValues: Record<string, ReadonlyArray<number | string> | undefined> | null | undefined,
   axis: ZarrTimeAxis | null,
+  selectableDimensions?: ReadonlySet<string> | null,
 ): ZarrSelectorResolution {
   const unresolved: string[] = [];
   if (!selector) return { selector: null, unresolved };
   let changed = false;
   const next: ZarrLayerSelector = { ...selector };
   for (const [dimension, entry] of Object.entries(selector)) {
+    if (selectableDimensions && !selectableDimensions.has(dimension)) {
+      unresolved.push(dimension);
+      continue;
+    }
     const raw = dimensionValues?.[dimension];
     // With no coordinates loaded for this dimension there is nothing to check
     // against; zarr-layer 0.13 also accepts a bare number as an index when a
@@ -587,22 +596,6 @@ export function resolveZarrSelector(
     }
   }
   return { selector: changed ? next : null, unresolved };
-}
-
-/**
- * Alias for {@link resolveZarrSelector}.
- *
- * @param selector - The layer's selector.
- * @param dimensionValues - Raw coordinate values keyed by dimension name.
- * @param axis - The decoded time axis, or null when the store has none.
- * @returns The rewritten selector (null when unchanged) and unresolved dimensions.
- */
-export function resolveZarrSelectorDates(
-  selector: ZarrLayerSelector | null | undefined,
-  dimensionValues: Record<string, ReadonlyArray<number | string> | undefined> | null | undefined,
-  axis: ZarrTimeAxis | null,
-): ZarrSelectorResolution {
-  return resolveZarrSelector(selector, dimensionValues, axis);
 }
 
 /**

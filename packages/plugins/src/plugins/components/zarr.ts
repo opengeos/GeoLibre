@@ -907,21 +907,9 @@ async function addZarrLayerExclusively(
   return addedLayerId;
 }
 
-/**
- * Re-select the non-spatial dimensions of a live Zarr layer, e.g. to step a
- * plugin's own time slider through `{ time: { selected: n, type: "index" } }`
- * without rebuilding the layer.
- *
- * The renderer keeps the fetched chunks, so this is much cheaper than removing
- * and re-adding the layer. The new selector is written back to the store layer
- * so the Metadata panel and the project file show what is on screen.
- *
- * @param layerId A layer id returned by {@link addZarrRasterLayer}.
- * @param selector The dimension selector, e.g. `{ time: { selected: 3, type: "index" } }`.
- * @returns True when the current project layer accepted and saved the selector,
- *   false when that layer is absent, rejected the selector, or was replaced
- *   while the renderer updated.
- */
+/** Maximum time to wait for a layer's initial dimension load before falling back to raw selector. */
+const ZARR_DIMENSION_WAIT_TIMEOUT_MS = 10_000;
+
 /** Whether `selector` contains any non-index entry that needs coordinate context to resolve. */
 function selectorNeedsDimensionContext(selector: Record<string, unknown>): boolean {
   for (const entry of Object.values(selector)) {
@@ -933,6 +921,15 @@ function selectorNeedsDimensionContext(selector: Record<string, unknown>): boole
     return true;
   }
   return false;
+}
+
+/** Non-spatial dimension names reported by a loaded `@carbonplan/zarr-layer` 0.13 instance. */
+function zarrSelectableDimensions(instance: unknown): Set<string> | null {
+  const dimIndices = (
+    instance as { regionRenderer?: { dimIndices?: Record<string, unknown> } | null } | undefined
+  )?.regionRenderer?.dimIndices;
+  if (!dimIndices || Object.keys(dimIndices).length === 0) return null;
+  return new Set(Object.keys(dimIndices).filter((name) => name !== "lat" && name !== "lon"));
 }
 
 /** Settle and drop a pending dimension-context load entry. */
@@ -960,34 +957,41 @@ async function waitForZarrDimensionContext(
   if (zarrLayerDimensions.has(layerId)) return;
   const pending = pendingZarrDimensionLoads.get(layerId);
   if (!pending || !selectorNeedsDimensionContext(selector)) return;
-  if (!signal) {
-    await pending.promise;
-    return;
-  }
-  if (signal.aborted) {
+  if (signal?.aborted) {
     throw signal.reason instanceof Error
       ? signal.reason
       : new DOMException("The operation was aborted.", "AbortError");
   }
   await new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    };
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve();
+    };
     const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
       reject(
-        signal.reason instanceof Error
+        signal?.reason instanceof Error
           ? signal.reason
           : new DOMException("The operation was aborted.", "AbortError"),
       );
     };
-    signal.addEventListener("abort", onAbort, { once: true });
-    pending.promise.then(
-      () => {
-        signal.removeEventListener("abort", onAbort);
-        resolve();
-      },
-      (error) => {
-        signal.removeEventListener("abort", onAbort);
-        reject(error);
-      },
-    );
+    const timer = setTimeout(finish, ZARR_DIMENSION_WAIT_TIMEOUT_MS);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    pending.promise.then(finish, (error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(error);
+    });
   });
 }
 
@@ -1003,25 +1007,11 @@ function resolveQueryArraySelector(
   const next: Selector = { ...selector };
   for (const [dimension, entry] of Object.entries(selector)) {
     const raw = dimensionValues[dimension];
-    if (!raw || raw.length === 0) continue;
-    const isBareArray = Array.isArray(entry);
-    const isUntypedSpecArray =
-      !isBareArray &&
-      entry !== null &&
-      typeof entry === "object" &&
-      entry.type === undefined &&
-      Array.isArray(entry.selected);
-    if (!isBareArray && !isUntypedSpecArray) continue;
-    const values = isBareArray ? entry : (entry as { selected: unknown[] }).selected;
-    if (
-      values.length === 0 ||
-      !values.every((value): value is number => typeof value === "number")
-    ) {
-      continue;
-    }
-    if (values.every((value) => Number.isFinite(value) && raw.includes(value))) continue;
-    if (values.every((value) => Number.isInteger(value) && value >= 0 && value < raw.length)) {
-      next[dimension] = { selected: values, type: "index" };
+    if (!raw || raw.length === 0 || !Array.isArray(entry) || entry.length === 0) continue;
+    if (!entry.every((value): value is number => typeof value === "number")) continue;
+    if (entry.every((value) => Number.isFinite(value) && raw.includes(value))) continue;
+    if (entry.every((value) => Number.isInteger(value) && value >= 0 && value < raw.length)) {
+      next[dimension] = { selected: entry, type: "index" };
       changed = true;
     }
   }
@@ -1036,6 +1026,21 @@ function cleanupZarrLayerState(layerId: string, clearError = true): void {
   if (clearError) clearZarrSelectorProblem(layerId);
 }
 
+/**
+ * Re-select the non-spatial dimensions of a live Zarr layer, e.g. to step a
+ * plugin's own time slider through `{ time: { selected: n, type: "index" } }`
+ * without rebuilding the layer.
+ *
+ * The renderer keeps the fetched chunks, so this is much cheaper than removing
+ * and re-adding the layer. The new selector is written back to the store layer
+ * so the Metadata panel and the project file show what is on screen.
+ *
+ * @param layerId A layer id returned by {@link addZarrRasterLayer}.
+ * @param selector The dimension selector, e.g. `{ time: { selected: 3, type: "index" } }`.
+ * @returns True when the current project layer accepted and saved the selector,
+ *   false when that layer is absent, rejected the selector, or was replaced
+ *   while the renderer updated.
+ */
 export async function setZarrLayerSelector(
   layerId: string,
   selector: ZarrLayerSelector,
@@ -1051,21 +1056,30 @@ export async function setZarrLayerSelector(
     | undefined;
   if (!native && (!instance || typeof instance.setSelector !== "function")) return false;
 
+  // Claim the sequence before any wait so an older queued update cannot
+  // overtake a newer update that did not need to wait for coordinates.
+  const sequence = (selectorSequence.get(layerId) ?? 0) + 1;
+  selectorSequence.set(layerId, sequence);
+
   // Keep the caller's own entries out of the renderer and the project record.
   let applied = structuredClone(selector);
   if (!native) {
-    await waitForZarrDimensionContext(layerId, applied);
-    if (!ownsLayer()) return false;
-    instance = zarrControl?.getLayersMap().get(layerId) as
-      | { setSelector?: (selector: ZarrLayerSelector) => Promise<void> | void }
-      | undefined;
-    if (!instance || typeof instance.setSelector !== "function") return false;
+    if (!zarrLayerDimensions.has(layerId) && pendingZarrDimensionLoads.has(layerId)) {
+      await waitForZarrDimensionContext(layerId, applied);
+      if (!ownsLayer() || selectorSequence.get(layerId) !== sequence) return false;
+      instance = zarrControl?.getLayersMap().get(layerId) as
+        | { setSelector?: (selector: ZarrLayerSelector) => Promise<void> | void }
+        | undefined;
+      if (!instance || typeof instance.setSelector !== "function") return false;
+    }
     const context = zarrLayerDimensions.get(layerId);
-    if (context) {
+    const selectable = zarrSelectableDimensions(instance);
+    if (context || selectable) {
       const { selector: resolved, unresolved } = resolveZarrSelector(
         applied,
-        context.dimensionValues,
-        context.axis,
+        context?.dimensionValues,
+        context?.axis ?? null,
+        selectable,
       );
       if (unresolved.length > 0) {
         reportZarrSelectorProblem(layerId, unresolved, applied);
@@ -1074,8 +1088,6 @@ export async function setZarrLayerSelector(
       if (resolved) applied = resolved;
     }
   }
-  const sequence = (selectorSequence.get(layerId) ?? 0) + 1;
-  selectorSequence.set(layerId, sequence);
   const rawSetSelector = instance
     ? (rawZarrSetSelectors.get(instance) ?? instance.setSelector?.bind(instance))
     : undefined;
@@ -1316,18 +1328,20 @@ async function readZarrDimensionValues(
         storeReads += 1;
         const layer = useAppStore.getState().layers.find((layer) => layer.id === layerId);
         if (!layer) return null;
-        // The renderer's own store: a local folder, an Icechunk repository or
-        // an authenticated URL reads exactly as the layer does.
+        // Read only dimensions absent from the renderer's cache so an I/O
+        // failure on an already-cached axis cannot block reading missing ones.
+        const missing = expected.filter((name) => (cached?.[name]?.length ?? 0) === 0);
         const read = await readNativeZarrDimensions(
           layer,
           instance.zarrStore?.store,
           onAttributes,
+          missing.length > 0 ? new Set(missing) : undefined,
         ).catch((error) => {
           console.warn("[zarr] Could not read the store's coordinates", error);
           return null;
         });
         if (read && Object.keys(read).length > 0) {
-          return cached ? { ...cached, ...read } : read;
+          return cached ? { ...read, ...cached } : read;
         }
       }
       if (storeReads >= ZARR_DIMENSION_STORE_READS && cached && Object.keys(cached).length > 0) {
@@ -1395,7 +1409,13 @@ async function applyZarrSelectorDates(
 ): Promise<boolean> {
   const layer = useAppStore.getState().layers.find((item) => item.id === layerId);
   const selector = layer?.source.selector as ZarrLayerSelector | undefined;
-  const { selector: resolved, unresolved } = resolveZarrSelector(selector, dimensionValues, axis);
+  const selectable = zarrSelectableDimensions(zarrControl?.getLayersMap().get(layerId));
+  const { selector: resolved, unresolved } = resolveZarrSelector(
+    selector,
+    dimensionValues,
+    axis,
+    selectable,
+  );
   if (unresolved.length > 0) {
     // The renderer throws on any value it cannot resolve, so the whole slice
     // fails and the layer draws nothing; a fresh panel add is dropped rather
@@ -1450,15 +1470,21 @@ function wrapZarrInstanceSelector(layerId: string): void {
     const ownsLayer = zarrLayerOwnership(
       useAppStore.getState().layers.find((item) => item.id === layerId),
     );
-    await waitForZarrDimensionContext(layerId, selector);
-    if (!ownsLayer()) return;
+    const sequence = (selectorSequence.get(layerId) ?? 0) + 1;
+    selectorSequence.set(layerId, sequence);
+    if (!zarrLayerDimensions.has(layerId) && pendingZarrDimensionLoads.has(layerId)) {
+      await waitForZarrDimensionContext(layerId, selector);
+      if (!ownsLayer() || selectorSequence.get(layerId) !== sequence) return;
+    }
     const context = zarrLayerDimensions.get(layerId);
+    const selectable = zarrSelectableDimensions(instance);
     let applied = selector;
-    if (context) {
+    if (context || selectable) {
       const { selector: resolved, unresolved } = resolveZarrSelector(
         selector,
-        context.dimensionValues,
-        context.axis,
+        context?.dimensionValues,
+        context?.axis ?? null,
+        selectable,
       );
       if (unresolved.length > 0) {
         const message = reportZarrSelectorProblem(layerId, unresolved, selector);
@@ -1466,8 +1492,6 @@ function wrapZarrInstanceSelector(layerId: string): void {
       }
       if (resolved) applied = resolved;
     }
-    const sequence = (selectorSequence.get(layerId) ?? 0) + 1;
-    selectorSequence.set(layerId, sequence);
     await originalSetSelector(applied);
     if (!ownsLayer() || selectorSequence.get(layerId) !== sequence) return;
     const store = useAppStore.getState();
@@ -1497,11 +1521,21 @@ function clearZarrSelectorProblem(layerId: string): void {
       changed = true;
     }
   }
-  if (!changed) return;
   const control = zarrControl as unknown as {
     _state?: { error?: string | null; status?: string | null };
     _render?: () => void;
   } | null;
+  if (!changed) {
+    // ZarrLayerControl.removeLayer clears `_state.error` before emitting
+    // `layerremove`; restore a surviving live layer's error if the banner was wiped.
+    const surviving = [...zarrSelectorErrors.values()].at(-1) ?? null;
+    if (surviving && control?._state && !control._state.error) {
+      lastReportedSelectorError = surviving;
+      control._state.error = surviving;
+      control._render?.();
+    }
+    return;
+  }
   if (!control?._state) {
     if (zarrSelectorErrors.size === 0) lastReportedSelectorError = null;
     return;
@@ -2118,10 +2152,12 @@ function createZarrControl(ZarrLayerControlClass: ZarrLayerControlConstructor): 
     for (const layer of previous.layers) {
       if (!isZarrControlLayer(layer)) continue;
       if (currentById.has(layer.id)) continue;
-      cleanupZarrLayerState(layer.id);
       unregisterTemporalLayer(layer.id);
       clearExternalNativePaintBridge(layer.id);
-      zarrControl?.removeLayer(layer.id);
+      if (zarrControl?.getLayersMap().has(layer.id)) {
+        zarrControl.removeLayer(layer.id);
+      }
+      cleanupZarrLayerState(layer.id);
     }
     pruneZarrLocalStoreReaders();
   });

@@ -11,7 +11,6 @@ import {
   pointSeriesFromQueryResult,
   readCoordinateTimeAttributes,
   resolveZarrSelector,
-  resolveZarrSelectorDates,
   resolveZarrTimeAxis,
   zarrIndexSeriesSelector,
   zarrPointValue,
@@ -463,7 +462,7 @@ describe("readCoordinateTimeAttributes", () => {
   });
 });
 
-describe("resolveZarrSelectorDates", () => {
+describe("resolveZarrSelector", () => {
   // NOAA OISST monthly: `time` as days since 1800-01-01, one step per month.
   const days = [safeDays("2020-07-01"), safeDays("2020-08-01"), safeDays("2020-09-01")];
   const axis = {
@@ -475,7 +474,7 @@ describe("resolveZarrSelectorDates", () => {
   }
 
   it("turns a date on a CF time axis into its index (#3470)", () => {
-    const result = resolveZarrSelectorDates({ time: "2020-08-01" }, { time: days }, axis);
+    const result = resolveZarrSelector({ time: "2020-08-01" }, { time: days }, axis);
     assert.deepEqual(result, {
       selector: { time: { selected: 1, type: "index" } },
       unresolved: [],
@@ -483,23 +482,23 @@ describe("resolveZarrSelectorDates", () => {
   });
 
   it("takes a date between steps to the nearest one", () => {
-    const result = resolveZarrSelectorDates({ time: "2020-08-20" }, { time: days }, axis);
+    const result = resolveZarrSelector({ time: "2020-08-20" }, { time: days }, axis);
     assert.deepEqual(result.selector, { time: { selected: 2, type: "index" } });
   });
 
   it("reads a date given in the explicit value form", () => {
     const selector = { time: { selected: "2020-08-01", type: "value" as const } };
-    const result = resolveZarrSelectorDates(selector, { time: days }, axis);
+    const result = resolveZarrSelector(selector, { time: days }, axis);
     assert.deepEqual(result.selector, { time: { selected: 1, type: "index" } });
   });
 
   it("reports a date far outside the axis rather than clamping it", () => {
-    const result = resolveZarrSelectorDates({ time: "1990-01-01" }, { time: days }, axis);
+    const result = resolveZarrSelector({ time: "1990-01-01" }, { time: days }, axis);
     assert.deepEqual(result, { selector: null, unresolved: ["time"] });
   });
 
   it("leaves indices and natively matching labels alone", () => {
-    const result = resolveZarrSelectorDates(
+    const result = resolveZarrSelector(
       { time: { selected: 1, type: "index" }, band: "prec" },
       { time: days, band: ["prec", "tavg"] },
       axis,
@@ -508,12 +507,17 @@ describe("resolveZarrSelectorDates", () => {
   });
 
   it("reports a label that names no coordinate on a non-time axis", () => {
-    const result = resolveZarrSelectorDates(
+    const result = resolveZarrSelector(
       { band: "precip" },
       { time: days, band: ["prec", "tavg"] },
       axis,
     );
     assert.deepEqual(result, { selector: null, unresolved: ["band"] });
+  });
+
+  it("reports unknown dimension keys when selectableDimensions is provided", () => {
+    const result = resolveZarrSelector({ month: 1 }, { time: days }, axis, new Set(["time"]));
+    assert.deepEqual(result, { selector: null, unresolved: ["month"] });
   });
 
   it("rewrites an unmatched in-range bare number to an explicit index (#4108)", () => {
