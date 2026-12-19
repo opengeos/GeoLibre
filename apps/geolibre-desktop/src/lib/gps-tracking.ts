@@ -190,6 +190,11 @@ export function trackPointCount(segments: GpsTrackSegments): number {
   return segments.reduce((n, s) => n + s.length, 0);
 }
 
+/** Number of non-empty segments recorded so far. */
+export function trackSegmentCount(segments: GpsTrackSegments): number {
+  return segments.filter((s) => s.length > 0).length;
+}
+
 export interface TrackStats {
   /**
    * Path length in meters, summed over consecutive fixes within each segment.
@@ -406,4 +411,22 @@ export function formatDuration(seconds: number): string {
 /** Ground speed in km/h with one decimal, e.g. "4.7". */
 export function formatSpeedKmh(speedMps: number): string {
   return (speedMps * 3.6).toFixed(1);
+}
+
+/**
+ * Build a filename-safe layer/export name stamped with the track's local start
+ * time (falling back to `fallbackNow` when the track has no fixes yet).
+ */
+export function formatTrackName(
+  segments: GpsTrackSegments,
+  baseLabel: string,
+  fallbackNow: number = Date.now(),
+): string {
+  const first = segments.flat()[0];
+  const stamp = new Date(first ? first.timestamp : fallbackNow);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const label = `${stamp.getFullYear()}-${pad(stamp.getMonth() + 1)}-${pad(
+    stamp.getDate(),
+  )} ${pad(stamp.getHours())}${pad(stamp.getMinutes())}`;
+  return `${baseLabel} ${label}`;
 }

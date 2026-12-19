@@ -19,10 +19,18 @@ import {
   cn,
 } from "@geolibre/ui";
 import type { Map as MapLibreMap } from "maplibre-gl";
-import { Copy, FileJson } from "lucide-react";
+import { Copy, FileJson, TriangleAlert } from "lucide-react";
+import {
+  formatCrsTransformAccuracy,
+  formatCrsTransformDecision,
+  formatCrsTransformLimitation,
+  formatCrsTransformOperation,
+  formatCrsTransformThreshold,
+} from "../../../lib/crs-transform-format";
 import { readRasterInfo } from "../../../lib/raster-info";
 import { exportLayerStacItem } from "../../../lib/layer-stac-export";
 import {
+  crsTransformMetadata,
   formatViewshedResolutionMeters,
   layerMetadataPayload,
   rasterInfoUrl,
@@ -338,6 +346,10 @@ export function LayerMetadataDialog({ metadata, getMap }: LayerMetadataDialogPro
     discardAndCloseMetadata,
   } = metadata;
   const viewshedTerrain = metadataLayer ? viewshedTerrainMetadata(metadataLayer) : null;
+  const crsTransform = metadataLayer ? crsTransformMetadata(metadataLayer) : null;
+  const crsTransformLimitation = crsTransform
+    ? formatCrsTransformLimitation(crsTransform, t, i18n.language)
+    : null;
   return (
     <Dialog
       open={!!metadataLayer}
@@ -421,6 +433,78 @@ export function LayerMetadataDialog({ metadata, getMap }: LayerMetadataDialogPro
             </section>
             <section className="flex flex-col gap-2">
               <h3 className="text-sm font-semibold">{t("layers.metadataEdit.sectionSource")}</h3>
+              {crsTransform && (
+                <div
+                  className={cn(
+                    "space-y-2 rounded-md border p-2.5 text-xs",
+                    crsTransform.userApprovedApproximation
+                      ? "border-amber-500/40 bg-amber-500/5"
+                      : "bg-muted/30",
+                  )}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold">{t("crsTransform.metadata.heading")}</span>
+                    {crsTransform.userApprovedApproximation ? (
+                      <span className="inline-flex items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 font-medium text-amber-800 dark:text-amber-300">
+                        <TriangleAlert className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        {t("crsTransform.metadata.approvedBadge")}
+                      </span>
+                    ) : null}
+                  </div>
+                  <dl className="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1">
+                    <dt className="font-medium text-muted-foreground">
+                      {t("crsTransform.fields.sourceCrs")}
+                    </dt>
+                    <dd className="break-words text-start">
+                      {crsTransform.sourceCrsLabel ?? crsTransform.sourceCrs}
+                    </dd>
+                    <dt className="font-medium text-muted-foreground">
+                      {t("crsTransform.fields.targetCrs")}
+                    </dt>
+                    <dd className="break-words text-start">
+                      {crsTransform.targetCrsLabel ?? crsTransform.targetCrs}
+                    </dd>
+                    <dt className="font-medium text-muted-foreground">
+                      {t("crsTransform.fields.operation")}
+                    </dt>
+                    <dd className="break-words text-start">
+                      {formatCrsTransformOperation(crsTransform, t)}
+                    </dd>
+                    <dt className="font-medium text-muted-foreground">
+                      {t("crsTransform.fields.accuracy")}
+                    </dt>
+                    <dd className="text-start">
+                      {formatCrsTransformAccuracy(crsTransform, t, i18n.language)}
+                    </dd>
+                    {crsTransform.missingGrid ? (
+                      <>
+                        <dt className="font-medium text-muted-foreground">
+                          {t("crsTransform.fields.missingGrid")}
+                        </dt>
+                        <dd className="break-words text-start">{crsTransform.missingGrid}</dd>
+                      </>
+                    ) : null}
+                    <dt className="font-medium text-muted-foreground">
+                      {t("crsTransform.fields.threshold")}
+                    </dt>
+                    <dd className="text-start">
+                      {formatCrsTransformThreshold(crsTransform.thresholdMeters, t, i18n.language)}
+                    </dd>
+                    <dt className="font-medium text-muted-foreground">
+                      {t("crsTransform.fields.decision")}
+                    </dt>
+                    <dd className="text-start">{formatCrsTransformDecision(crsTransform, t)}</dd>
+                    {crsTransformLimitation ? (
+                      <>
+                        <dt className="font-medium text-muted-foreground">
+                          {t("crsTransform.fields.limitation")}
+                        </dt>
+                        <dd className="break-words text-start">{crsTransformLimitation}</dd>
+                      </>
+                    ) : null}
+                  </dl>
+                </div>
+              )}
               {viewshedTerrain && (
                 <dl className="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1 rounded-md border p-2 text-xs">
                   <dt className="font-medium">{t("layers.metadataEdit.elevationSource")}</dt>

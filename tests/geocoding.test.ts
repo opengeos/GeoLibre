@@ -8,17 +8,23 @@ import {
   csvRowsToGeocodeRequests,
   geocodeMatchToFeature,
   geocodeForward,
+  geocodeSuggest,
+  geocodeBboxesIntersect,
   geocoderMinIntervalMs,
   geocoderNeedsApiKey,
+  geocoderSupportsBoundsFilter,
   geocodeReverse,
   GEOCODING_PROVIDERS,
   getGeocoderConfig,
   getGeocodingProvider,
+  isGeocodeMatchInBounds,
   nextDelayMs,
   setGeocodingFetch,
   nominatimResultToFeature,
   nominatimReverseResultToDisplay,
   normalizeGeocodingProviderId,
+  normalizeSearchBounds,
+  sanitizeArcGISStructuredFields,
   NOMINATIM_MIN_INTERVAL_MS,
   PUBLIC_GEOCODE_ROW_CAP,
   resolveGeocoderConfig,
@@ -1020,5 +1026,352 @@ describe("Mapricot", () => {
       [],
     );
     assert.equal(provider.parseReverse({ results: [] }), null);
+  });
+});
+
+describe("spatial search bounds normalization and intersection", () => {
+  it("preserves standard WGS 84 extents and wraps repeated world copies", () => {
+    assert.deepEqual(normalizeSearchBounds([-84.5, 35.8, -83.5, 36.2]), {
+      kind: "valid",
+      bounds: [-84.5, 35.8, -83.5, 36.2],
+    });
+    assert.deepEqual(normalizeSearchBounds([240, 30, 260, 45]), {
+      kind: "valid",
+      bounds: [-120, 30, -100, 45],
+    });
+    assert.deepEqual(normalizeSearchBounds([-210, -85, 210, 85]), {
+      kind: "valid",
+      bounds: [-180, -85, 180, 85],
+    });
+    assert.deepEqual(normalizeSearchBounds([-10, -95, 10, 95]), {
+      kind: "valid",
+      bounds: [-10, -90, 10, 90],
+    });
+  });
+
+  it("identifies antimeridian crossings in unwrapped and RFC 7946 forms", () => {
+    assert.deepEqual(normalizeSearchBounds([170, -20, 190, -10]), {
+      kind: "antimeridian",
+      bounds: [170, -20, -170, -10],
+    });
+    assert.deepEqual(normalizeSearchBounds([170, -20, -170, -10]), {
+      kind: "antimeridian",
+      bounds: [170, -20, -170, -10],
+    });
+  });
+
+  it("rejects missing, non-finite, zero-area, or inverted extents", () => {
+    for (const bad of [
+      null,
+      undefined,
+      [],
+      [0, 0, 1],
+      [Number.NaN, 0, 10, 10],
+      [0, 10, 10, 10],
+      [0, 20, 10, 10],
+      [10, 0, 10, 10],
+      [200, 0, 190, 10],
+    ]) {
+      assert.deepEqual(normalizeSearchBounds(bad), { kind: "invalid" });
+    }
+  });
+
+  it("tests box and match intersections across normal and antimeridian boxes", () => {
+    const knoxville: [number, number, number, number] = [-84.5, 35.8, -83.5, 36.2];
+    assert.equal(
+      isGeocodeMatchInBounds(
+        { lat: 35.96, lon: -83.92, displayName: "Knoxville", score: null },
+        knoxville,
+      ),
+      true,
+    );
+    assert.equal(
+      isGeocodeMatchInBounds(
+        { lat: 40.71, lon: -74.01, displayName: "New York", score: null },
+        knoxville,
+      ),
+      false,
+    );
+    // An area whose bbox overlaps Knoxville is kept even if its centroid is outside.
+    assert.equal(
+      isGeocodeMatchInBounds(
+        {
+          lat: 36.16,
+          lon: -86.78,
+          displayName: "Tennessee",
+          score: null,
+          bbox: [-90.31, 34.98, -81.65, 36.68],
+        },
+        knoxville,
+      ),
+      true,
+    );
+    // Antimeridian intersection on both sides of 180 degrees.
+    const fiji: [number, number, number, number] = [170, -20, -170, -10];
+    assert.equal(geocodeBboxesIntersect([178, -18, 178, -18], fiji), true);
+    assert.equal(geocodeBboxesIntersect([-175, -15, -175, -15], fiji), true);
+    assert.equal(geocodeBboxesIntersect([0, -15, 0, -15], fiji), false);
+    assert.equal(geocodeBboxesIntersect([179, -18, 181, -18], fiji), true);
+    // +180 and -180 represent the same meridian boundary.
+    assert.equal(geocodeBboxesIntersect([180, 0, 180, 0], [-180, -1, -170, 1]), true);
+    assert.equal(geocodeBboxesIntersect([-180, 0, -180, 0], [170, -1, 180, 1]), true);
+    assert.equal(geocodeBboxesIntersect([180, 5, 180, 5], [-180, -1, -170, 1]), false);
+  });
+});
+
+describe("provider spatial extent filtering", () => {
+  const knoxville: [number, number, number, number] = [-84.5, 35.8, -83.5, 36.2];
+
+  it("reports supportsBoundsFilter accurately across all registered providers", () => {
+    const expected: Record<string, boolean> = {
+      nominatim: true,
+      pelias: true,
+      arcgis: true,
+      "arcgis-locator": true,
+      mapbox: true,
+      google: false,
+      cartociudad: false,
+      mapricot: false,
+    };
+    for (const provider of GEOCODING_PROVIDERS) {
+      assert.equal(
+        provider.supportsBoundsFilter,
+        expected[provider.id],
+        `unexpected supportsBoundsFilter for ${provider.id}`,
+      );
+      assert.equal(
+        geocoderSupportsBoundsFilter(resolveGeocoderConfig({ providerId: provider.id })),
+        expected[provider.id],
+      );
+    }
+  });
+
+  it("adds viewbox and bounded=1 for Nominatim only when bounds are valid", () => {
+    const provider = getGeocodingProvider("nominatim");
+    const config = resolveGeocoderConfig({ providerId: "nominatim" });
+    const filtered = new URL(provider.buildForwardUrl(config, "coffee", { bounds: knoxville }));
+    assert.equal(filtered.searchParams.get("viewbox"), "-84.5,35.8,-83.5,36.2");
+    assert.equal(filtered.searchParams.get("bounded"), "1");
+
+    const unfiltered = new URL(provider.buildForwardUrl(config, "coffee", {}));
+    assert.equal(unfiltered.searchParams.get("viewbox"), null);
+    assert.equal(unfiltered.searchParams.get("bounded"), null);
+
+    const antimeridian = new URL(
+      provider.buildForwardUrl(config, "suva", { bounds: [170, -20, -170, -10] }),
+    );
+    assert.equal(antimeridian.searchParams.get("viewbox"), null);
+    assert.equal(antimeridian.searchParams.get("bounded"), null);
+  });
+
+  it("adds boundary.rect.* parameters for Pelias", () => {
+    const provider = getGeocodingProvider("pelias");
+    const config = resolveGeocoderConfig({ providerId: "pelias" });
+    const url = new URL(provider.buildForwardUrl(config, "coffee", { bounds: knoxville }));
+    assert.equal(url.searchParams.get("boundary.rect.min_lon"), "-84.5");
+    assert.equal(url.searchParams.get("boundary.rect.min_lat"), "35.8");
+    assert.equal(url.searchParams.get("boundary.rect.max_lon"), "-83.5");
+    assert.equal(url.searchParams.get("boundary.rect.max_lat"), "36.2");
+  });
+
+  it("adds searchExtent for ArcGIS World Geocoder and WGS 84 JSON envelope for org locators", () => {
+    const worldProvider = getGeocodingProvider("arcgis");
+    const worldConfig = resolveGeocoderConfig({
+      providerId: "arcgis",
+      apiKeys: { arcgis: "tok" },
+    });
+    const worldUrl = new URL(
+      worldProvider.buildForwardUrl(worldConfig, "coffee", { bounds: knoxville }),
+    );
+    assert.equal(worldUrl.searchParams.get("searchExtent"), "-84.5,35.8,-83.5,36.2");
+
+    const locator = {
+      id: "loc-1",
+      name: "City Locator",
+      url: "https://gis.example.org/arcgis/rest/services/City/GeocodeServer",
+      singleLineField: "SingleLine",
+      addressFields: ["Address", "City", "searchExtent"],
+      suggest: true,
+    };
+    const locatorProvider = getGeocodingProvider("arcgis-locator");
+    const locatorConfig = resolveGeocoderConfig({
+      providerId: "arcgis-locator",
+      locators: [locator],
+      locatorId: "loc-1",
+    });
+    const locatorUrl = new URL(
+      locatorProvider.buildForwardUrl(locatorConfig, "coffee", { bounds: knoxville }),
+    );
+    assert.deepEqual(JSON.parse(locatorUrl.searchParams.get("searchExtent") ?? "{}"), {
+      xmin: -84.5,
+      ymin: 35.8,
+      xmax: -83.5,
+      ymax: 36.2,
+      spatialReference: { wkid: 4326 },
+    });
+    // Reserved parameter name cannot be overwritten by a structured field.
+    assert.deepEqual(
+      sanitizeArcGISStructuredFields(locator, { Address: "100 Main", searchExtent: "0,0,1,1" }),
+      { Address: "100 Main" },
+    );
+  });
+
+  it("adds bbox for Mapbox and leaves unsupported providers without bbox params", () => {
+    const mapbox = getGeocodingProvider("mapbox");
+    const mapboxConfig = resolveGeocoderConfig({
+      providerId: "mapbox",
+      apiKeys: { mapbox: "pk.test" },
+    });
+    const mapboxUrl = new URL(
+      mapbox.buildForwardUrl(mapboxConfig, "coffee", { bounds: knoxville }),
+    );
+    assert.equal(mapboxUrl.searchParams.get("bbox"), "-84.5,35.8,-83.5,36.2");
+
+    for (const id of ["google", "cartociudad", "mapricot"] as const) {
+      const provider = getGeocodingProvider(id);
+      const config = resolveGeocoderConfig({ providerId: id });
+      const url = new URL(provider.buildForwardUrl(config, "coffee", { bounds: knoxville }));
+      assert.equal(url.searchParams.get("bbox"), null);
+      assert.equal(url.searchParams.get("viewbox"), null);
+      assert.equal(url.searchParams.get("bounds"), null);
+      assert.equal(url.searchParams.get("searchExtent"), null);
+    }
+  });
+
+  it("forwards searchExtent on geocodeSuggest for ArcGIS locators", async () => {
+    const urls: string[] = [];
+    setGeocodingFetch((input) => {
+      urls.push(String(input));
+      return Promise.resolve(
+        Response.json({
+          suggestions: [{ text: "100 Main St, Knoxville", magicKey: "mk-1", isCollection: false }],
+        }),
+      );
+    });
+    try {
+      const config = resolveGeocoderConfig({
+        providerId: "arcgis-locator",
+        locators: [
+          {
+            id: "loc-1",
+            name: "City Locator",
+            url: "https://gis.example.org/arcgis/rest/services/City/GeocodeServer",
+            singleLineField: "SingleLine",
+            suggest: true,
+          },
+        ],
+        locatorId: "loc-1",
+      });
+      const suggestions = await geocodeSuggest("100 Main", { config, bounds: knoxville, limit: 5 });
+      assert.equal(suggestions.length, 1);
+      const url = new URL(urls[0]);
+      assert.deepEqual(JSON.parse(url.searchParams.get("searchExtent") ?? "{}"), {
+        xmin: -84.5,
+        ymin: 35.8,
+        xmax: -83.5,
+        ymax: 36.2,
+        spatialReference: { wkid: 4326 },
+      });
+    } finally {
+      setGeocodingFetch(null);
+    }
+  });
+
+  it("drops an out-of-bounds candidate when resolving a magicKey with bounds", async () => {
+    setGeocodingFetch(() =>
+      Promise.resolve(
+        Response.json({
+          spatialReference: { wkid: 4326 },
+          candidates: [
+            {
+              address: "100 Main St, New York",
+              location: { x: -74.01, y: 40.71 },
+              score: 100,
+            },
+          ],
+        }),
+      ),
+    );
+    try {
+      const config = resolveGeocoderConfig({
+        providerId: "arcgis-locator",
+        locators: [
+          {
+            id: "loc-1",
+            name: "City Locator",
+            url: "https://gis.example.org/arcgis/rest/services/City/GeocodeServer",
+            singleLineField: "SingleLine",
+            suggest: true,
+          },
+        ],
+        locatorId: "loc-1",
+      });
+      const resolved = await geocodeForward("100 Main St", {
+        config,
+        magicKey: "mk-nyc",
+        bounds: knoxville,
+        limit: 1,
+      });
+      assert.deepEqual(resolved, []);
+    } finally {
+      setGeocodingFetch(null);
+    }
+  });
+
+  it("filters out-of-bounds matches for supporting providers and keeps unfiltered results for unsupported ones", async () => {
+    const urls: string[] = [];
+    setGeocodingFetch((input) => {
+      urls.push(String(input));
+      if (String(input).includes("nominatim")) {
+        return Promise.resolve(
+          Response.json([
+            { lat: "35.96", lon: "-83.92", display_name: "Knoxville Coffee" },
+            { lat: "40.71", lon: "-74.01", display_name: "NYC Coffee" },
+          ]),
+        );
+      }
+      return Promise.resolve(
+        Response.json({
+          status: "OK",
+          results: [
+            {
+              formatted_address: "NYC Coffee",
+              geometry: { location: { lat: 40.71, lng: -74.01 } },
+            },
+          ],
+        }),
+      );
+    });
+    try {
+      const nominatim = resolveGeocoderConfig({ providerId: "nominatim" });
+      const filtered = await geocodeForward("coffee", { config: nominatim, bounds: knoxville });
+      assert.deepEqual(
+        filtered.map((m) => m.displayName),
+        ["Knoxville Coffee"],
+      );
+      assert.equal(new URL(urls[0]).searchParams.get("bounded"), "1");
+
+      // Antimeridian bounds are not sent inverted and do not drop results.
+      const antimeridian = await geocodeForward("coffee", {
+        config: nominatim,
+        bounds: [170, -20, -170, -10],
+      });
+      assert.equal(antimeridian.length, 2);
+      assert.equal(new URL(urls[1]).searchParams.get("viewbox"), null);
+
+      // Unsupported provider does not add bounds or drop matches.
+      const google = resolveGeocoderConfig({
+        providerId: "google",
+        apiKeys: { google: "g-key" },
+      });
+      const googleMatches = await geocodeForward("coffee", { config: google, bounds: knoxville });
+      assert.deepEqual(
+        googleMatches.map((m) => m.displayName),
+        ["NYC Coffee"],
+      );
+      assert.equal(new URL(urls[2]).searchParams.get("bounds"), null);
+    } finally {
+      setGeocodingFetch(null);
+    }
   });
 });

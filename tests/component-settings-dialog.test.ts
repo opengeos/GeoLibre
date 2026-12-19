@@ -23,8 +23,12 @@ const {
   setProjectCredentialsWritable,
   useProjectCredentialStore,
 } = await import("../apps/geolibre-desktop/src/lib/project-credentials");
-const { useCredentialStorageStatus } =
+const { credentialStorageLocation, useBrowserCredentialStorageMode, useCredentialStorageStatus } =
   await import("../apps/geolibre-desktop/src/lib/credential-store");
+const { clearSessionOnlyCredentials, switchBrowserCredentialStorageMode } =
+  await import("../apps/geolibre-desktop/src/lib/browser-credential-mode");
+const { BROWSER_CREDENTIAL_STORAGE_MODE_KEY } =
+  await import("../apps/geolibre-desktop/src/lib/storage-keys");
 
 type Section = Parameters<typeof openSettingsSection>[0];
 
@@ -59,6 +63,7 @@ function layoutSettings() {
 const SECTION_TITLE_KEYS: Record<Section, string> = {
   language: "settings.languagePack.title",
   map: "settings.map.constraintsTitle",
+  terrainAnalysis: "settings.terrainAnalysis.title",
   geoEditor: "settings.geoEditor.title",
   layout: "settings.layout.title",
   appearance: "settings.appearance.title",
@@ -604,5 +609,305 @@ describe("AI Providers Anthropic plan hint", () => {
     } finally {
       delete (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
     }
+  });
+});
+
+describe("Browser session-only credential storage choice", () => {
+  it("offers a session-only mode in browser builds, purges localStorage, and updates credential notices", () => {
+    window.localStorage.setItem(
+      browserProjectCredentialKey("project.geocoding.apiKey.mapbox"),
+      "pk.persisted",
+    );
+    hydrateBrowserProjectCredentials();
+    try {
+      renderSettings();
+      const dialog = openAt("environment");
+
+      const persistentRadio = within(dialog).getByRole("radio", {
+        name: /Save in this browser/i,
+      }) as HTMLInputElement;
+      const sessionRadio = within(dialog).getByRole("radio", {
+        name: /Session only \(memory\)/i,
+      }) as HTMLInputElement;
+      assert.equal(persistentRadio.checked, true);
+      assert.equal(sessionRadio.checked, false);
+
+      // Clearly discloses in-page script access and re-entry requirement.
+      assert.match(
+        dialog.textContent ?? "",
+        /Scripts running in the same page can still access values held in memory/i,
+      );
+      assert.match(dialog.textContent ?? "", /must be re-entered next session/i);
+
+      fireEvent.click(sessionRadio);
+
+      assert.equal(credentialStorageLocation(), "session");
+      assert.equal(window.localStorage.getItem(BROWSER_CREDENTIAL_STORAGE_MODE_KEY), "session");
+      assert.equal(
+        window.localStorage.getItem(browserProjectCredentialKey("project.geocoding.apiKey.mapbox")),
+        null,
+      );
+      assert.equal(
+        useProjectCredentialStore.getState().values["project.geocoding.apiKey.mapbox"],
+        "pk.persisted",
+      );
+      assert.match(
+        dialog.textContent ?? "",
+        /Kept in memory for this page session only \(not in browser storage or the project file\)/i,
+      );
+
+      // Saving a new geocoding key keeps it in memory and out of localStorage and project state.
+      fireEvent.click(within(dialog).getByRole("button", { name: "Geocoding" }));
+      fireEvent.change(within(dialog).getByRole("combobox"), { target: { value: "pelias" } });
+      const apiKeyInput = dialog.querySelector("#geocoding-key") as HTMLInputElement;
+      fireEvent.change(apiKeyInput, { target: { value: "pelias-session-only" } });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Save settings" }));
+
+      assert.equal(
+        window.localStorage.getItem(browserProjectCredentialKey("project.geocoding.apiKey.pelias")),
+        null,
+      );
+      assert.equal(useAppStore.getState().preferences.geocoding.apiKeys.pelias, undefined);
+      assert.equal(
+        resolveGeocoderConfig(useAppStore.getState().preferences.geocoding).apiKey,
+        "pelias-session-only",
+      );
+    } finally {
+      switchBrowserCredentialStorageMode("browser");
+      window.localStorage.clear();
+      hydrateBrowserProjectCredentials();
+    }
+  });
+
+  it("hides the browser credential storage mode selector on desktop Tauri builds", () => {
+    Object.defineProperty(window, "__TAURI_INTERNALS__", { configurable: true, value: {} });
+    setProjectCredentialsWritable(true);
+    try {
+      renderSettings();
+      const dialog = openAt("environment");
+
+      assert.equal(within(dialog).queryByRole("radio", { name: /Session only \(memory\)/i }), null);
+      assert.match(dialog.textContent ?? "", /stored in your system keychain/i);
+    } finally {
+      delete (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+      setProjectCredentialsWritable(false);
+    }
+  });
+
+  it("reseeds open Settings drafts when session-only credentials are cleared so Save cannot restore them", () => {
+    switchBrowserCredentialStorageMode("session");
+    useDesktopSettingsStore.getState().setDesktopSettings({
+      ...useDesktopSettingsStore.getState().desktopSettings,
+      mapboxAccessToken: "pk.session-draft",
+    });
+    useProjectCredentialStore.setState({
+      values: { "project.geocoding.apiKey.pelias": "pelias-draft" },
+      failedAccounts: {},
+      browserWritable: true,
+    });
+    try {
+      renderSettings();
+      const dialog = openAt("geocoding");
+      fireEvent.change(within(dialog).getByRole("combobox"), { target: { value: "pelias" } });
+      const apiKeyInput = dialog.querySelector("#geocoding-key") as HTMLInputElement;
+      assert.equal(apiKeyInput.value, "pelias-draft");
+
+      // Simulate pagehide clearing session-only credentials while Settings stays open (bfcache).
+      act(() => {
+        clearSessionOnlyCredentials();
+      });
+
+      // Re-select Pelias (the draft reset to the stored geocoder) and confirm the key is empty.
+      fireEvent.change(within(dialog).getByRole("combobox"), { target: { value: "pelias" } });
+      const clearedInput = dialog.querySelector("#geocoding-key") as HTMLInputElement;
+      assert.equal(clearedInput.value, "");
+
+      // Clicking Save must NOT write back the cleared session credentials.
+      fireEvent.click(within(dialog).getByRole("button", { name: "Save settings" }));
+      assert.equal(useDesktopSettingsStore.getState().desktopSettings.mapboxAccessToken, "");
+      assert.equal(
+        useProjectCredentialStore.getState().values["project.geocoding.apiKey.pelias"],
+        undefined,
+      );
+    } finally {
+      switchBrowserCredentialStorageMode("browser");
+      window.localStorage.clear();
+      hydrateBrowserProjectCredentials();
+    }
+  });
+
+  it("shows a warning when switching back to persistent browser storage fails to save the preference", () => {
+    switchBrowserCredentialStorageMode("session");
+    try {
+      renderSettings();
+      const dialog = openAt("environment");
+      act(() => {
+        useBrowserCredentialStorageMode.setState({
+          modePersistFailed: true,
+          modePersistError: "browser",
+        });
+      });
+      const alert = within(dialog).getByRole("alert");
+      assert.match(
+        alert.textContent ?? "",
+        /Could not save the browser storage preference\. Credentials remain in memory/i,
+      );
+    } finally {
+      switchBrowserCredentialStorageMode("browser");
+      window.localStorage.clear();
+      hydrateBrowserProjectCredentials();
+    }
+  });
+
+  it("clears child-owned new AI profile credential drafts when session-only credentials expire", () => {
+    switchBrowserCredentialStorageMode("session");
+    try {
+      renderSettings();
+      const dialog = openAt("ai");
+
+      fireEvent.click(within(dialog).getByRole("button", { name: /Add profile/i }));
+      const keyInput = dialog.querySelector("input[type='password']") as HTMLInputElement | null;
+      assert.ok(keyInput);
+      fireEvent.change(keyInput, { target: { value: "sk-unsaved-new-profile" } });
+      assert.equal(keyInput.value, "sk-unsaved-new-profile");
+
+      // Session expiry closes the new-profile form and clears its secret draft.
+      act(() => {
+        clearSessionOnlyCredentials();
+      });
+
+      assert.equal(within(dialog).queryByRole("button", { name: /Save profile/i }), null);
+
+      // Reopening Add profile must start with an empty credential input.
+      fireEvent.click(within(dialog).getByRole("button", { name: /Add profile/i }));
+      const reopenedInput = dialog.querySelector(
+        "input[type='password']",
+      ) as HTMLInputElement | null;
+      assert.ok(reopenedInput);
+      assert.equal(reopenedInput.value, "");
+    } finally {
+      switchBrowserCredentialStorageMode("browser");
+      window.localStorage.clear();
+      hydrateBrowserProjectCredentials();
+    }
+  });
+});
+
+describe("Terrain / Analysis DEM source settings", () => {
+  it("validates and saves custom XYZ, WMTS, COG, and project layer DEM sources", () => {
+    renderSettings();
+    const dialog = openAt("terrainAnalysis");
+
+    const modeSelect = within(dialog).getByLabelText("Elevation data source") as HTMLSelectElement;
+    assert.equal(modeSelect.value, "terrain3d");
+
+    // Switching to XYZ and saving without a template reports a validation error.
+    fireEvent.change(modeSelect, { target: { value: "xyz" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save settings" }));
+    assert.match(dialog.textContent ?? "", /Enter an XYZ elevation tile URL template/);
+
+    // Invalid placeholders are rejected before saving.
+    const xyzInput = within(dialog).getByLabelText("XYZ tile URL template") as HTMLInputElement;
+    fireEvent.change(xyzInput, { target: { value: "https://dem.example/tiles/static.png" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save settings" }));
+    assert.match(dialog.textContent ?? "", /must contain \{z\}, \{x\}, and \{y\}/);
+
+    // Valid Mapbox Terrain-RGB XYZ template saves cleanly.
+    fireEvent.change(xyzInput, {
+      target: { value: "https://dem.example/rgb/{z}/{x}/{y}.png" },
+    });
+    const encodingSelect = within(dialog).getByLabelText("Elevation encoding") as HTMLSelectElement;
+    fireEvent.change(encodingSelect, { target: { value: "mapbox" } });
+    const tileSizeSelect = within(dialog).getByLabelText("Tile size") as HTMLSelectElement;
+    fireEvent.change(tileSizeSelect, { target: { value: "512" } });
+    const maxZoomInput = within(dialog).getByLabelText("Max zoom") as HTMLInputElement;
+    fireEvent.change(maxZoomInput, { target: { value: "14" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save settings" }));
+
+    const saved = useDesktopSettingsStore.getState().desktopSettings.quickAnalysisDem;
+    assert.equal(saved.mode, "xyz");
+    assert.equal(saved.xyzUrlTemplate, "https://dem.example/rgb/{z}/{x}/{y}.png");
+    assert.equal(saved.xyzEncoding, "mapbox");
+    assert.equal(saved.xyzTileSize, 512);
+    assert.equal(saved.xyzMaxZoom, 14);
+
+    // Reopen, switch to WMTS, save, and verify.
+    const dialog2 = openAt("terrainAnalysis");
+    const modeSelect2 = within(dialog2).getByLabelText(
+      "Elevation data source",
+    ) as HTMLSelectElement;
+    fireEvent.change(modeSelect2, { target: { value: "wmts" } });
+    const wmtsInput = within(dialog2).getByLabelText("WMTS tile URL template") as HTMLInputElement;
+    fireEvent.change(wmtsInput, {
+      target: { value: "https://wmts.example/dem/{TileMatrix}/{TileCol}/{TileRow}.tif" },
+    });
+    const wmtsEncoding = within(dialog2).getByLabelText("Elevation encoding") as HTMLSelectElement;
+    fireEvent.change(wmtsEncoding, { target: { value: "geotiff" } });
+    fireEvent.click(within(dialog2).getByRole("button", { name: "Save settings" }));
+
+    const savedWmts = useDesktopSettingsStore.getState().desktopSettings.quickAnalysisDem;
+    assert.equal(savedWmts.mode, "wmts");
+    assert.equal(
+      savedWmts.wmtsUrlTemplate,
+      "https://wmts.example/dem/{TileMatrix}/{TileCol}/{TileRow}.tif",
+    );
+    assert.equal(savedWmts.wmtsEncoding, "geotiff");
+
+    // Reopen and reset back to default ("terrain3d").
+    const dialog3 = openAt("terrainAnalysis");
+    fireEvent.click(within(dialog3).getByRole("button", { name: "Reset" }));
+    fireEvent.click(within(dialog3).getByRole("button", { name: "Save settings" }));
+    assert.equal(
+      useDesktopSettingsStore.getState().desktopSettings.quickAnalysisDem.mode,
+      "terrain3d",
+    );
+  });
+
+  it("does not block unrelated Settings saves when a browser-session local COG has expired", () => {
+    const currentDesktop = useDesktopSettingsStore.getState().desktopSettings;
+    useDesktopSettingsStore.getState().setDesktopSettings({
+      ...currentDesktop,
+      quickAnalysisDem: {
+        ...currentDesktop.quickAnalysisDem,
+        mode: "cog",
+        cogUrl: "",
+        cogLocalPath: "",
+        cogLocalName: "expired-session.tif",
+      },
+    });
+    renderSettings();
+    const before = layoutSettings().toolbarLabels;
+    const dialog = openAt("layout");
+    fireEvent.click(checkbox(dialog, "Show toolbar labels"));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save settings" }));
+
+    assert.equal(layoutSettings().toolbarLabels, !before);
+    assert.equal(screen.queryAllByRole("dialog").length, 0);
+  });
+
+  it("preserves live 3D terrain preference updates made while Settings is open", () => {
+    renderSettings();
+    const dialog = openAt("terrainAnalysis");
+
+    // Simulate TerrainSettingsDialog updating live map terrain preferences while Settings is open.
+    act(() => {
+      const prefs = useAppStore.getState().preferences;
+      useAppStore.getState().setPreferences({
+        ...prefs,
+        map: {
+          ...prefs.map,
+          terrainSource: "https://org.example/live-terrain.tif",
+          terrainExaggeration: 2.5,
+          terrainFillOutside: false,
+        },
+      });
+    });
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save settings" }));
+
+    const savedMap = useAppStore.getState().preferences.map;
+    assert.equal(savedMap.terrainSource, "https://org.example/live-terrain.tif");
+    assert.equal(savedMap.terrainExaggeration, 2.5);
+    assert.equal(savedMap.terrainFillOutside, false);
   });
 });

@@ -463,6 +463,12 @@ export const MENU_ITEM_CATALOG: readonly MenuItemCatalogEntry[] = [
     tier: "advanced",
   },
   {
+    id: "project.offlineDataPackage",
+    menuId: "project",
+    labelKey: "toolbar.item.offlineDataPackageEllipsis",
+    tier: "advanced",
+  },
+  {
     id: "project.storymap",
     menuId: "project",
     labelKey: "toolbar.item.storymapEllipsis",

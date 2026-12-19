@@ -260,6 +260,11 @@ export function isKmlSuperOverlayUrl(url: string): boolean {
   return url.startsWith(`${PROTOCOL}://`);
 }
 
+/** Extract the archive key from a Super-Overlay tile URL, or `null` if not one. */
+export function kmlSuperOverlayArchiveId(url: string): string | null {
+  return archiveIdFromUrl(url);
+}
+
 function freeArchive(id: string): boolean {
   const archive = archives.get(id);
   if (!archive) return false;

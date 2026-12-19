@@ -3,7 +3,7 @@
  * GeoJSON, GPX, encoded polylines and delimited text (CSV/TSV).
  */
 
-import { batchDecodePolylines } from "@geolibre/core";
+import { batchDecodePolylines, type CrsTransformMetadataRecord } from "@geolibre/core";
 import { readTextFileLines } from "@tauri-apps/plugin-fs";
 import type { FeatureCollection } from "geojson";
 import { projectedGeoJsonCrs } from "../crs-utils";
@@ -18,19 +18,39 @@ import {
   parseDelimitedTextFields,
   parseDelimitedTextLayer,
 } from "../delimited-text";
-import { confirmLargeDataset, type DuckDbVectorLoadOptions } from "../duckdb-vector-guard";
+import {
+  confirmCrsTransformGuard,
+  confirmLargeDataset,
+  type DuckDbVectorLoadOptions,
+} from "../duckdb-vector-guard";
 import { parseGpxLayer } from "../gpx";
 import { isTauri } from "../is-tauri";
 import type { LoadedVectorLayer } from "./loaded-layer";
 import { browserSafeFileName, fileExtension, pathWithoutExtension } from "./paths";
 import { assertFeatureCollection, mergeFeatureCollections } from "./vector-shared";
 
+/** Result of parsing GeoJSON text, including any CRS transformation metadata. */
+export interface ParsedGeoJsonResult {
+  data: FeatureCollection;
+  crsTransform?: CrsTransformMetadataRecord;
+}
+
+export async function parseGeoJsonTextWithMetadata(
+  text: string,
+  options?: Pick<DuckDbVectorLoadOptions, "onCrsTransform"> & { name?: string },
+): Promise<ParsedGeoJsonResult> {
+  return parseGeoJsonValueWithMetadata(JSON.parse(text), options);
+}
+
 export async function parseGeoJsonText(text: string): Promise<FeatureCollection> {
   return parseGeoJsonValue(JSON.parse(text));
 }
 
-/** Validate and normalize decoded GeoJSON without serializing it a second time. */
-export async function parseGeoJsonValue(value: unknown): Promise<FeatureCollection> {
+/** Validate and normalize decoded GeoJSON, returning any CRS transformation details. */
+export async function parseGeoJsonValueWithMetadata(
+  value: unknown,
+  options?: Pick<DuckDbVectorLoadOptions, "onCrsTransform"> & { name?: string },
+): Promise<ParsedGeoJsonResult> {
   const fc = assertFeatureCollection(value);
   // A projected GeoJSON declares a non-WGS84 CRS via a legacy top-level `crs`
   // member and carries raw projected coordinates MapLibre cannot render. When
@@ -39,15 +59,29 @@ export async function parseGeoJsonValue(value: unknown): Promise<FeatureCollecti
   // DuckDB, keeping the common case light.
   const sourceCrs = projectedGeoJsonCrs(fc);
   if (sourceCrs) {
+    const crsTransform = await confirmCrsTransformGuard(
+      sourceCrs,
+      options?.name ?? "GeoJSON",
+      options?.onCrsTransform,
+    );
     const { reprojectFeatureCollectionToWgs84 } = await import("../duckdb-vector-loader");
-    return reprojectFeatureCollectionToWgs84(fc, sourceCrs);
+    return {
+      data: await reprojectFeatureCollectionToWgs84(fc, sourceCrs),
+      ...(crsTransform ? { crsTransform } : {}),
+    };
   }
   // Drop the deprecated `crs` member (RFC 7946 mandates WGS84) so it does not
   // linger on an already-WGS84 collection.
   const { crs: _deprecatedCrs, ...stripped } = fc as FeatureCollection & {
     crs?: unknown;
   };
-  return stripped as FeatureCollection;
+  return { data: stripped as FeatureCollection };
+}
+
+/** Validate and normalize decoded GeoJSON without serializing it a second time. */
+export async function parseGeoJsonValue(value: unknown): Promise<FeatureCollection> {
+  const parsed = await parseGeoJsonValueWithMetadata(value);
+  return parsed.data;
 }
 
 export function parseGpxText(text: string): FeatureCollection {

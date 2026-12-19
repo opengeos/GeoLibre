@@ -243,21 +243,30 @@ function attachCredentialStorageNote(
   }
   const t = createPluginTranslator(app, BASEMAP_CONTROL_PLUGIN_ID);
   let sessionOnly = false;
-  const noteText = () =>
-    sessionOnly
+  const noteText = () => {
+    const location = app.credentials?.location();
+    if (location === "session") {
+      return t(
+        "apiKeysStorageSession",
+        "Keys entered here are kept in memory for this page session only, never in browser storage or project files. They are cleared when the page session ends and must be re-entered next session.",
+      );
+    }
+    if (sessionOnly) {
+      return t(
+        "apiKeysStorageSessionOnly",
+        "Credential storage is unavailable; keys entered here will last only until this session closes.",
+      );
+    }
+    return location === "keychain"
       ? t(
-          "apiKeysStorageSessionOnly",
-          "Credential storage is unavailable; keys entered here will last only until this session closes.",
+          "apiKeysStorageKeychain",
+          "Keys entered here are saved in your system keychain, never in project files.",
         )
-      : app.credentials?.location() === "keychain"
-        ? t(
-            "apiKeysStorageKeychain",
-            "Keys entered here are saved in your system keychain, never in project files.",
-          )
-        : t(
-            "apiKeysStorageBrowser",
-            "Keys entered here are saved in this browser's local storage, never in project files. Scripts running on this site can read local storage.",
-          );
+      : t(
+          "apiKeysStorageBrowser",
+          "Keys entered here are saved in this browser's local storage, never in project files. Scripts running on this site can read local storage.",
+        );
+  };
   const syncNote = () => {
     const intro = container.querySelector<HTMLElement>(".basemap-control-settings-intro");
     if (!intro) return;
@@ -284,11 +293,18 @@ function attachCredentialStorageNote(
   // unit tests, so also re-check right after a view toggle click.
   const handleClick = () => syncNote();
   container.addEventListener("click", handleClick);
+  const handleModeChange = () => syncNote();
+  if (typeof window !== "undefined") {
+    window.addEventListener("geolibre:credential-storage-mode-changed", handleModeChange);
+  }
   const stopLocale = app.onLocaleChange?.(() => syncNote());
   return {
     dispose: () => {
       observer?.disconnect();
       container.removeEventListener("click", handleClick);
+      if (typeof window !== "undefined") {
+        window.removeEventListener("geolibre:credential-storage-mode-changed", handleModeChange);
+      }
       stopLocale?.();
     },
     setSessionOnly: (next) => {
@@ -670,9 +686,62 @@ function addRuntimeEnvListener(app: GeoLibreAppAPI): void {
     }
   };
 
+  const handleSessionCleared = () => {
+    if (!basemapControl) return;
+    // Re-sync every provider key including cleared (`""`) values so a bfcache
+    // restore cannot keep using expired session-only keys held by the control.
+    const credentials = getProviderCredentials(app);
+    const nextGoogle = credentials.googleMapsApiKey ?? "";
+    if ((appliedControlCredentials.googleMapsApiKey ?? "") !== nextGoogle) {
+      appliedControlCredentials.googleMapsApiKey = nextGoogle;
+      basemapControl.setGoogleMapsApiKey(nextGoogle);
+    }
+    const nextTomTom = credentials.tomtomApiKey ?? "";
+    if ((appliedControlCredentials.tomtomApiKey ?? "") !== nextTomTom) {
+      appliedControlCredentials.tomtomApiKey = nextTomTom;
+      basemapControl.setTomTomApiKey(nextTomTom);
+    }
+    const nextHere = credentials.hereApiKey ?? "";
+    if ((appliedControlCredentials.hereApiKey ?? "") !== nextHere) {
+      appliedControlCredentials.hereApiKey = nextHere;
+      basemapControl.setHereApiKey(nextHere);
+    }
+    const nextAmazon = credentials.amazonApiKey ?? "";
+    if (
+      (appliedControlCredentials.amazonApiKey ?? "") !== nextAmazon ||
+      appliedControlCredentials.awsRegion !== credentials.awsRegion
+    ) {
+      appliedControlCredentials.amazonApiKey = nextAmazon;
+      appliedControlCredentials.awsRegion = credentials.awsRegion;
+      basemapControl.setAmazonCredentials(nextAmazon, credentials.awsRegion);
+    }
+    const nextProtomaps = credentials.protomapsApiKey ?? "";
+    if ((appliedControlCredentials.protomapsApiKey ?? "") !== nextProtomaps) {
+      appliedControlCredentials.protomapsApiKey = nextProtomaps;
+      basemapControl.setProtomapsApiKey(nextProtomaps);
+    }
+    const nextStadia = credentials.stadiaApiKey ?? "";
+    if ((appliedControlCredentials.stadiaApiKey ?? "") !== nextStadia) {
+      appliedControlCredentials.stadiaApiKey = nextStadia;
+      basemapControl.setStadiaApiKey(nextStadia);
+    }
+    const nextMapbox = credentials.mapboxAccessToken ?? "";
+    if ((appliedControlCredentials.mapboxAccessToken ?? "") !== nextMapbox) {
+      appliedControlCredentials.mapboxAccessToken = nextMapbox;
+      basemapControl.setMapboxAccessToken(nextMapbox);
+    }
+    const nextTianditu = credentials.tiandituApiKey ?? "";
+    if ((appliedControlCredentials.tiandituApiKey ?? "") !== nextTianditu) {
+      appliedControlCredentials.tiandituApiKey = nextTianditu;
+      basemapControl.setTiandituApiKey(nextTianditu);
+    }
+  };
+
   window.addEventListener("geolibre:runtime-env-change", handleRuntimeEnvChange);
+  window.addEventListener("geolibre:session-credentials-cleared", handleSessionCleared);
   removeRuntimeEnvListener = () => {
     window.removeEventListener("geolibre:runtime-env-change", handleRuntimeEnvChange);
+    window.removeEventListener("geolibre:session-credentials-cleared", handleSessionCleared);
   };
 }
 

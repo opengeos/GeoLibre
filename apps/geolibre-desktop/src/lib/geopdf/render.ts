@@ -57,6 +57,8 @@ export interface RenderedGeoPdf {
   bounds: [number, number, number, number];
   /** The CRS the PDF is georeferenced in, e.g. "EPSG:32617". */
   crsLabel: string;
+  /** The CRS identifier or definition actually selected for conversion (EPSG code or WKT). */
+  crsDefinition: string;
 }
 
 /** Raised when the page has no georeference GeoLibre can place. */
@@ -367,6 +369,7 @@ export async function renderGeoPdfPage(
       number,
     ],
     crsLabel: converters.label,
+    crsDefinition: converters.sourceCrs,
   };
   output.width = output.height = 0;
   return result;

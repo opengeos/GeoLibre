@@ -1,3 +1,4 @@
+import type { MapEngine } from "@geolibre/map";
 import {
   closeSunPanel,
   getSunSettingsSnapshot,
@@ -13,7 +14,12 @@ import {
 } from "@geolibre/plugins/maplibre-sun";
 import { Button, Slider } from "@geolibre/ui";
 import { Clock3, Pause, Play, Repeat, SkipBack, SkipForward, Sun, X } from "lucide-react";
-import { type PointerEvent as ReactPointerEvent, useState, useSyncExternalStore } from "react";
+import {
+  type PointerEvent as ReactPointerEvent,
+  type RefObject,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { clamp } from "../../lib/clamp";
 import {
@@ -21,6 +27,7 @@ import {
   isCompleteDateInput,
   localDateParts,
 } from "../../lib/sun-date-input";
+import { SunObstructionSection } from "./SunObstructionSection";
 
 const MS_PER_MINUTE = 60_000;
 const MINUTES_PER_DAY = 1440;
@@ -56,19 +63,27 @@ function formatClock(dateMs: number): string {
   });
 }
 
-/**
- * Floating time-slider panel driving the sun-position simulation (Controls →
- * Sun). Renders only while the panel is open; subscribes to the sun store so the
- * slider tracks the animation as it plays. All map work lives in the plugin's
- * engine — this component only reads and writes the shared settings.
- */
-export function SunPanel() {
-  const visible = useSyncExternalStore(subscribeSunPanel, isSunPanelVisible, isSunPanelVisible);
-  if (!visible) return null;
-  return <SunPanelCard />;
+export interface SunPanelProps {
+  mapControllerRef?: RefObject<MapEngine | null>;
+  mapReadyGeneration?: number;
 }
 
-function SunPanelCard() {
+/**
+ * Floating time-slider panel driving the sun-position simulation (Controls ->
+ * Sun). Renders only while the panel is open; subscribes to the sun store so the
+ * slider tracks the animation as it plays. All map work for day/night shading
+ * lives in the plugin's engine, while the embedded Terrain obstruction section
+ * evaluates terrain horizon shading at an observer location.
+ */
+export function SunPanel({ mapControllerRef, mapReadyGeneration }: SunPanelProps = {}) {
+  const visible = useSyncExternalStore(subscribeSunPanel, isSunPanelVisible, isSunPanelVisible);
+  if (!visible) return null;
+  return (
+    <SunPanelCard mapControllerRef={mapControllerRef} mapReadyGeneration={mapReadyGeneration} />
+  );
+}
+
+function SunPanelCard({ mapControllerRef, mapReadyGeneration }: SunPanelProps) {
   const { t } = useTranslation();
   const settings = useSyncExternalStore(
     subscribeSunSettings,
@@ -168,13 +183,13 @@ function SunPanelCard() {
 
   return (
     <div
-      className="absolute z-30 rounded-lg border border-border map-glass shadow-lg"
+      className="absolute z-30 flex max-h-[calc(100%-1.5rem)] flex-col rounded-lg border border-border map-glass shadow-lg"
       style={{ left: position.x, top: position.y, width: PANEL_WIDTH }}
       role="dialog"
       aria-label={t("toolbar.sun.title")}
     >
       <div
-        className="flex cursor-grab items-center gap-2 rounded-t-lg border-b border-border bg-muted/40 px-3 py-2 active:cursor-grabbing"
+        className="flex shrink-0 cursor-grab items-center gap-2 rounded-t-lg border-b border-border bg-muted/40 px-3 py-2 active:cursor-grabbing"
         onPointerDown={handleDragStart}
       >
         <Sun className="h-4 w-4 text-amber-500" />
@@ -191,7 +206,7 @@ function SunPanelCard() {
         </Button>
       </div>
 
-      <div className="space-y-3 p-3">
+      <div className="space-y-3 overflow-y-auto p-3">
         <div className="flex items-end gap-2">
           <label className="min-w-0 flex-1 space-y-1">
             <span className="block text-xs text-muted-foreground">{t("toolbar.sun.date")}</span>
@@ -310,6 +325,13 @@ function SunPanelCard() {
           value={shadeOpacity}
           format={(v) => `${Math.round(v * 100)}%`}
           onChange={(v) => setSunSettings({ shadeOpacity: v })}
+        />
+
+        <SunObstructionSection
+          dateMs={dateMs}
+          playing={playing}
+          mapControllerRef={mapControllerRef}
+          mapReadyGeneration={mapReadyGeneration}
         />
       </div>
     </div>

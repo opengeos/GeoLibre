@@ -18,7 +18,7 @@ import * as maplibregl from "maplibre-gl";
 export { layerControlPaintToStyle, restoreControlOrder } from "./layer-control-host";
 import { unregisterAllGeoJsonVtSourcesForOwner } from "./geojson-vt-protocol";
 import { globeSafeMaxZoom } from "./globe-fit-bounds";
-import { drawExtentOnCanvas } from "./extent-drawing";
+import { createExtentDrawingSlot, drawExtentOnCanvas } from "./extent-drawing";
 import { captureEngineImage } from "./map-capture";
 import type { CameraIdleEvent, ExtentDrawingOptions, MapExtent } from "./map-engine";
 import { installLayerBlendModes } from "./layer-blend-modes";
@@ -37,6 +37,7 @@ export { defaultBlankBackgroundColor };
 import {
   cameraAltitudeFromProjectedCamera,
   installMapTransformCompat,
+  projectedCameraTerrainOffset,
   type ProjectedCameraLike,
 } from "./map-transform-compat";
 import {
@@ -393,7 +394,7 @@ export class MapController extends MapControllerHighlight implements MapEngine {
     this.storyOpacities.clear();
     this.pendingViewClamp = false;
     for (const dispose of this.searchDisposers) dispose();
-    this.extentDrawingDispose?.();
+    this.extentDrawingSlot.dispose();
     this.removeNavigationControl();
     this.removeFullscreenControl();
     this.removeCompassControl();
@@ -658,6 +659,32 @@ export class MapController extends MapControllerHighlight implements MapEngine {
     }
   }
 
+  readTerrainElevation(lngLat?: [number, number]): number | null {
+    if (!this.map) return null;
+    try {
+      const host = this.map as {
+        _camera?: { projectedCamera?: ProjectedCameraLike };
+      };
+      // Use the same rendered-camera selection as readCameraAltitude(): a globe
+      // style at zero globeness renders Mercator and includes terrain elevation,
+      // while vertical-perspective measures from the unit sphere (offset 0).
+      const rendered = projectedCameraTerrainOffset(host._camera?.projectedCamera);
+      if (rendered?.mode === "vertical-perspective") return 0;
+      if (rendered === null && this.readProjection() === "globe") return 0;
+
+      if (!lngLat && rendered?.mode === "mercator" && rendered.elevation !== null) {
+        return scaleAltitudeToActiveBody(rendered.elevation);
+      }
+      if (!this.isTerrainEnabled() && !this.map.getTerrain?.()) return 0;
+      const target = lngLat ?? this.map.getCenter();
+      const raw = this.map.queryTerrainElevation?.(target);
+      if (typeof raw !== "number" || !Number.isFinite(raw)) return null;
+      return scaleAltitudeToActiveBody(raw);
+    } catch {
+      return null;
+    }
+  }
+
   fitLayer(layer: GeoLibreLayer): boolean {
     if (layer.type === "3d-tiles" && this.map) {
       const center = tilesetCenter(layer);
@@ -752,7 +779,7 @@ export class MapController extends MapControllerHighlight implements MapEngine {
 
   private searchDisposers = new Set<() => void>();
 
-  private extentDrawingDispose: (() => void) | null = null;
+  private extentDrawingSlot = createExtentDrawingSlot();
   private selectionDragGuardDispose: (() => void) | null = null;
   private pixelRatioWatchDispose: (() => void) | null = null;
 
@@ -853,19 +880,22 @@ export class MapController extends MapControllerHighlight implements MapEngine {
   }
 
   drawExtent(options: ExtentDrawingOptions): () => void {
-    this.extentDrawingDispose?.();
     const map = this.map;
-    if (!map) return () => {};
-    this.extentDrawingDispose = drawExtentOnCanvas(
-      map.getCanvas(),
-      (point) => {
-        const location = map.unproject([point.x, point.y]);
-        return [location.lng, location.lat];
-      },
-      () => this.suspendNavigation(),
-      options,
+    if (!map) {
+      this.extentDrawingSlot.dispose();
+      return () => {};
+    }
+    return this.extentDrawingSlot.start(options, (wrappedOptions) =>
+      drawExtentOnCanvas(
+        map.getCanvas(),
+        (point) => {
+          const location = map.unproject([point.x, point.y]);
+          return [location.lng, location.lat];
+        },
+        () => this.suspendNavigation(),
+        wrappedOptions,
+      ),
     );
-    return this.extentDrawingDispose;
   }
 
   /**

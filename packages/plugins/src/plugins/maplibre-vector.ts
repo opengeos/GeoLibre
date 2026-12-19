@@ -29,6 +29,7 @@ import type {
 } from "../types";
 import {
   adoptVectorControlLayers,
+  isAdoptableVectorInfo,
   isAdoptedVectorLayer,
   isEmbeddableLocalVectorLayer,
   isVectorControlStoreLayer,
@@ -141,6 +142,7 @@ let panelOpenedInGeneration: number | null = null;
  * duplicate-id throw. Claiming the id for the whole replay closes that window.
  */
 const replayingLayerIds = new Set<string>();
+const replayAdoptionGuards = new Map<string, () => boolean>();
 
 /**
  * Layers whose replay failed (a download error, an unreadable source). They are
@@ -265,6 +267,7 @@ export function closeVectorLayerPanel(app: GeoLibreAppAPI): void {
 
   unwireVectorStoreSync();
   resetVectorStoreSyncSuspension();
+  replayAdoptionGuards.clear();
   vectorControl = null;
   vectorControlMounted = false;
 }
@@ -611,6 +614,7 @@ export function replayVectorLayer(
  */
 export async function replayVectorControlLayerById(
   id: string,
+  options: { canCommit?: () => boolean } = {},
 ): Promise<VectorLayerInfo | undefined> {
   const control = vectorControl;
   if (!control) return undefined;
@@ -634,21 +638,37 @@ export async function replayVectorControlLayerById(
   const url = typeof layer.source.url === "string" && layer.source.url ? layer.source.url : null;
   if (!url) return undefined;
 
+  const wasAdopted = isAdoptedVectorLayer(layer);
   const groups = new Map(state.layerGroups.map((group) => [group.id, group] as const));
   // Held across the replay for the same reason restore holds it: addData only
   // registers the layer once loaded, so an intermediate sync would diff a
   // control that does not yet have it and prune it right back out.
   replayingLayerIds.add(id);
+  if (options.canCommit) replayAdoptionGuards.set(id, options.canCommit);
   suspendVectorStoreSync();
+  let abortedByGuard = false;
   try {
     await replayVectorLayer(control, layer, await readableStacLayerHref(layer, url), groups);
+    if (control === vectorControl && options.canCommit && !options.canCommit()) {
+      abortedByGuard = true;
+      replayAdoptionGuards.delete(id);
+      // Only adopted layers use the control as a temporary reload vehicle; a
+      // non-adopted externalNativeLayer stays owned by the control.
+      if (wasAdopted && control.getLayer(id)) control.removeLayer(id);
+    }
+  } catch (error) {
+    replayAdoptionGuards.delete(id);
+    throw error;
   } finally {
     resumeVectorStoreSync();
     replayingLayerIds.delete(id);
   }
-  // A control torn down mid-replay must not have its successor's layers
-  // rewritten from this stale callback.
-  if (control !== vectorControl) return undefined;
+  // A control torn down mid-replay or a refresh rejected by the commit guard
+  // must not overwrite store state or trigger adoption.
+  if (control !== vectorControl || abortedByGuard) {
+    replayAdoptionGuards.delete(id);
+    return undefined;
+  }
   // Additive only. Recovering one layer says nothing about the others: the rest
   // of a multi-layer container may still be waiting for their own replay, and
   // the plain diff would read their absence from the control as a removal and
@@ -662,7 +682,26 @@ export async function replayVectorControlLayerById(
       .filter((candidateId) => !controlIds.has(candidateId)),
   );
   syncVectorLayersToStore(control, { preserveLayerIds: stillMissing });
-  return control.getLayer(id);
+  const replayed = control.getLayer(id);
+  if (!replayed) {
+    replayAdoptionGuards.delete(id);
+    return undefined;
+  }
+  if (wasAdopted && isAdoptableVectorInfo(replayed)) {
+    const adopted = await adoptVectorControlLayers(control, {
+      skip: (candidateId) => candidateId !== id,
+      canAdopt: () => {
+        const guard = replayAdoptionGuards.get(id);
+        replayAdoptionGuards.delete(id);
+        return guard ? guard() : true;
+      },
+    });
+    replayAdoptionGuards.delete(id);
+    // Only report success to the refresh caller after adoption actually committed.
+    return adopted.includes(id) ? replayed : undefined;
+  }
+  replayAdoptionGuards.delete(id);
+  return replayed;
 }
 
 /**
@@ -848,23 +887,72 @@ export async function addVectorLayersFromUrl(
   return addVectorLayersThroughControl(control, url, options);
 }
 
-/** Import a local container with the control's layer picker and rendering path. */
-export async function addVectorFileToMap(
+/** Layer ID and display name created by {@link addVectorFileLayersToMap}. */
+export interface AddedVectorFileLayer {
+  id: string;
+  name: string;
+}
+
+/**
+ * Import a local container with the control's layer picker and rendering path,
+ * returning the exact IDs and names of layers created by this import.
+ */
+export async function addVectorFileLayersToMap(
   app: GeoLibreAppAPI,
   file: File,
   options: VectorLayerOptions = {},
-): Promise<number> {
+): Promise<AddedVectorFileLayer[]> {
   const control = await ensureVectorControl(app);
   if (!control) throw new Error("The vector control is unavailable.");
   const id = crypto.randomUUID();
   try {
     await control.addData(file, { ...options, id });
   } catch (error) {
-    if (isVectorLayerSelectionCancelled(error)) return 0;
+    // Roll back any layers already added for this container before a later table
+    // failed, so a partial multi-table import never remains without its CRS record.
+    for (const partial of control
+      .getLayers()
+      .filter((layer) => layer.id === id || layer.id.startsWith(`${id}-`))) {
+      try {
+        control.removeLayer(partial.id);
+      } catch {
+        // Best-effort cleanup of partial layers.
+      }
+      useAppStore.getState().removeLayer(partial.id);
+    }
+    if (isVectorLayerSelectionCancelled(error)) return [];
     throw error;
   }
-  return control.getLayers().filter((layer) => layer.id === id || layer.id.startsWith(`${id}-`))
-    .length;
+  return control
+    .getLayers()
+    .filter((layer) => layer.id === id || layer.id.startsWith(`${id}-`))
+    .map((layer) => ({ id: layer.id, name: layer.name }));
+}
+
+/** Remove previously added vector-control layers (e.g. if a project switched mid-import). */
+export async function removeVectorFileLayersFromMap(
+  app: GeoLibreAppAPI,
+  layerIds: readonly string[],
+): Promise<void> {
+  if (layerIds.length === 0) return;
+  const control = await ensureVectorControl(app).catch(() => null);
+  for (const layerId of layerIds) {
+    try {
+      control?.removeLayer(layerId);
+    } catch {
+      // Best-effort removal from control.
+    }
+    useAppStore.getState().removeLayer(layerId);
+  }
+}
+
+/** Import a local container with the control's layer picker and rendering path. */
+export async function addVectorFileToMap(
+  app: GeoLibreAppAPI,
+  file: File,
+  options: VectorLayerOptions = {},
+): Promise<number> {
+  return (await addVectorFileLayersToMap(app, file, options)).length;
 }
 
 /** The subset of VectorControl used to add a remote dataset (eases testing). */
@@ -1053,6 +1141,7 @@ function wireVectorAdoption(control: VectorControl): void {
   // they are held back by prefix until their own load settles.
   const loading = new Set<string>();
   const isLoading = (id: string) => {
+    if (replayingLayerIds.has(id)) return true;
     for (const prefix of loading) {
       if (id === prefix || id.startsWith(`${prefix}-`)) return true;
     }
@@ -1065,7 +1154,14 @@ function wireVectorAdoption(control: VectorControl): void {
       timer = null;
       // A control torn down since (a renderer switch) has no layers to hand over.
       if (control !== vectorControl) return;
-      void adoptVectorControlLayers(control, { skip: isLoading });
+      void adoptVectorControlLayers(control, {
+        skip: isLoading,
+        canAdopt: (layer) => {
+          const guard = replayAdoptionGuards.get(layer.id);
+          replayAdoptionGuards.delete(layer.id);
+          return guard ? guard() : true;
+        },
+      });
     }, 0);
   };
 
@@ -1456,19 +1552,65 @@ export type VectorDataSink = Pick<VectorControl, "addData">;
  * @param control - The vector control (or anything with `addData`).
  * @param picked - The picked files (empty when the dialog was cancelled).
  */
+function attachPickedCrsMetadata(
+  id: string,
+  crsTransform?: GeoLibrePickedVectorFile["crsTransform"],
+  crsTransformByTable?: GeoLibrePickedVectorFile["crsTransformByTable"],
+): void {
+  if (!crsTransform && !crsTransformByTable) return;
+  const store = useAppStore.getState();
+  for (const layer of store.layers) {
+    if (layer.id !== id && !layer.id.startsWith(`${id}-`)) continue;
+    let matched = crsTransform;
+    if (crsTransformByTable) {
+      const sourceEntry =
+        typeof layer.metadata.sourceEntry === "string"
+          ? layer.metadata.sourceEntry.toLowerCase()
+          : undefined;
+      matched =
+        (sourceEntry ? crsTransformByTable[sourceEntry] : undefined) ??
+        crsTransformByTable[layer.name.toLowerCase()];
+    }
+    if (matched) {
+      store.updateLayer(layer.id, {
+        metadata: { ...layer.metadata, crsTransform: matched },
+      });
+    }
+  }
+}
+
 export async function addPickedVectorFiles(
   control: VectorDataSink,
   picked: GeoLibrePickedVectorFile[],
 ): Promise<void> {
-  for (const { file, companionFiles, sourcePath, nativeData } of picked) {
+  for (const {
+    file,
+    companionFiles,
+    sourcePath,
+    nativeData,
+    crsTransform,
+    sourceLayers,
+    crsTransformByTable,
+  } of picked) {
     const source = nativeData ? nativeGeoJsonFile(file, nativeData) : file;
+    const id = crsTransform || crsTransformByTable ? crypto.randomUUID() : undefined;
     try {
       await control.addData(source, {
+        ...(id ? { id } : {}),
         ...(nativeData ? { name: file.name } : {}),
         ...(!nativeData && companionFiles.length > 0 ? { companionFiles } : {}),
+        ...(!nativeData && sourceLayers ? { sourceLayers } : {}),
         ...(sourcePath ? { sourcePath } : {}),
       });
+      if (id) {
+        attachPickedCrsMetadata(id, crsTransform, crsTransformByTable);
+      }
     } catch (error) {
+      // Keep the approved CRS record on any tables a failed multi-table
+      // container import already placed before throwing.
+      if (id) {
+        attachPickedCrsMetadata(id, crsTransform, crsTransformByTable);
+      }
       // A real load failure still propagates (the caller logs it, and the
       // control already surfaced it through its 'error' event).
       if (!isVectorLayerSelectionCancelled(error)) throw error;

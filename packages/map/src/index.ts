@@ -32,6 +32,7 @@ export {
   WMTS_PROXY_PATH,
   WMTS_TILE_PROTOCOL,
   ensureWmtsTileProtocol,
+  fetchWmtsTileBytes,
   setWmtsTileFetcher,
   type WmtsTileFetcher,
 } from "./wmts-tile-protocol";

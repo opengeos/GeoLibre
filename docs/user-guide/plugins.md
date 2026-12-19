@@ -202,7 +202,7 @@ Open **Settings → Manage Plugins** to browse the marketplace. The dialog is mo
 - **Uninstall** (after a confirmation) unregisters the plugin at runtime and tears down any active control.
 - The **Settings** section installs a packaged plugin (`.zip`) with **Install from file** and manages additional plugin sources: extra local directories (desktop only) and manual manifest URLs.
 
-Compatibility is checked against each entry's `minGeoLibreVersion`, so incompatible plugins are flagged rather than installed.
+Compatibility is checked against each entry's `minGeoLibreVersion` (GeoLibre application version) and `pluginApiVersion` (supported plugin API version or SemVer range), so incompatible plugins are flagged with an explanation rather than installed or activated.
 
 !!! note "Trust model"
     The registry is a curated source, manifests require HTTPS (or HTTP on localhost, 127.0.0.1, or `[::1]` for development), and installs require explicit consent. Deployment plugin policy also governs whether external plugins load; trust confirmation does not bypass it. This client policy is bypassable and provides neither signing nor sandboxing.

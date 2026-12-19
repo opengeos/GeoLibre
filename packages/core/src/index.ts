@@ -47,6 +47,7 @@ export * from "./external-native-paint";
 export * from "./attribute-form";
 export * from "./qgis-expression";
 export * from "./layer-descriptive-metadata";
+export * from "./layer-connection";
 export * from "./map-click-claims";
 export * from "./popup";
 export * from "./compare";
@@ -211,6 +212,7 @@ export {
   setGeocodingFetch,
   setGeocodingTokenProvider,
   geocoderSupportsReverse,
+  geocoderSupportsBoundsFilter,
   geocoderSupportsSuggest,
   selectedGeocodingLocator,
   normalizeArcGISLocatorUrl,
@@ -226,7 +228,11 @@ export {
   type GeocodingProviderId,
   type GeocodingPreferenceInput,
   normalizeGeocodeBbox,
+  normalizeSearchBounds,
+  geocodeBboxesIntersect,
+  isGeocodeMatchInBounds,
   type GeocodeBbox,
+  type SearchBoundsStatus,
   type GeocodeMatch,
   type GeocodeSuggestion,
   type GeocodeStatus,
@@ -340,12 +346,17 @@ export {
 export { localFileName, uniqueImportedLayerName } from "./file-name";
 export {
   datumShiftFor,
+  datumShiftInfoFor,
+  datumShiftInfoForWkt,
   installCogTilerDatumShift,
   withDatumShift,
   normalizeProj4Definition,
   withGeoKeysDatumShift,
   withWktDatumShift,
+  type DatumShiftInfo,
+  type DatumShiftMethod,
 } from "./datum-shift";
+export * from "./crs-transform";
 
 export {
   convertTiffYCbCrToRgb,

@@ -13,6 +13,7 @@ import {
   parseDelimitedTextLayer,
 } from "../apps/geolibre-desktop/src/lib/delimited-text";
 import {
+  MAX_REFRESH_INTERVAL_MS,
   MIN_REFRESH_INTERVAL_MS,
   createWfsGetFeatureUrl,
   getLayerRefreshConfig,
@@ -515,6 +516,13 @@ describe("layer refresh helpers", () => {
       getLayerRefreshConfig({
         ...source,
         connection: { ...source.connection!, interval: Number.MAX_VALUE },
+      }),
+      { enabled: true, intervalMs: MAX_REFRESH_INTERVAL_MS },
+    );
+    assert.deepEqual(
+      getLayerRefreshConfig({
+        ...source,
+        connection: { ...source.connection!, interval: Number.POSITIVE_INFINITY },
       }),
       { enabled: false, intervalMs: 0 },
     );

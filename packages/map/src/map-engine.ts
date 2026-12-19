@@ -67,10 +67,45 @@ export interface MapEngine {
   /** The camera's current position, in the store's engine-neutral shape. */
   readView(): MapViewState;
   /**
-   * Camera height above the ground in metres, or `null` when the engine cannot
-   * report one (no map yet, or a projection with no metric altitude).
+   * Camera eye altitude in metres, or `null` when the engine cannot report one
+   * (no map yet, or a projection with no metric altitude).
+   *
+   * Renderer-dependent datum:
+   * - MapLibre and Mapbox report datum-relative altitude (including the ground
+   *   elevation under the map center on Mercator views). Callers converting
+   *   between altitude and zoom must subtract {@link readTerrainElevation}.
+   * - Cesium subtracts ground elevation under the eye in `readCameraAltitude`
+   *   and omits {@link readTerrainElevation}; callers treat an omitted method
+   *   as zero additional center offset.
    */
   readCameraAltitude(): number | null;
+  /**
+   * Ground terrain elevation in metres already included in
+   * {@link readCameraAltitude} at `lngLat` (defaults to the camera center).
+   *
+   * Returns `0` when no center offset applies (terrain is disabled, or the
+   * rendered camera is vertical-perspective / globe), and `null` when terrain
+   * is enabled but the elevation sample is currently unavailable. Engines
+   * whose {@link readCameraAltitude} already subtracts ground height (such as
+   * Cesium) omit this method.
+   */
+  readTerrainElevation?(lngLat?: [number, number]): number | null;
+  /**
+   * Whether camera altitude scales with `cos(latitude)` at fixed zoom.
+   * Defaults to `true` (MapLibre, Mapbox, and 3D globe); flat Mercator
+   * Columbus view returns `false`.
+   */
+  usesLatitudeScaledAltitude?(): boolean;
+  /**
+   * Whether the active scene honors heading/bearing and pitch edits. Defaults
+   * to `true`; Cesium's 2D scene returns `false`.
+   */
+  supportsOrientation?(): boolean;
+  /**
+   * Whether the engine is mid-transition between scene modes and cannot accept
+   * camera edits yet. Defaults to `false`.
+   */
+  isMorphing?(): boolean;
   /** Animate to a partial camera description; omitted fields are left alone. */
   flyTo(camera: FlyToCamera): void;
   /** Animate to a story-chapter location. */
@@ -252,7 +287,15 @@ export interface MapEngine {
   setTerrainExaggeration(exaggeration: number): void;
   /** The COG URL currently backing terrain, or `null` for the default source. */
   getTerrainCogSource(): string | null;
+  /** Human-readable label for the active custom 3D terrain COG (URL or local filename). */
+  getTerrainCogSourceName?(): string | null;
   hasCustomTerrainSource(): boolean;
+  /**
+   * Read raw Float32 elevations (in metres, 256 x 256 Web Mercator tile, NaN for
+   * missing/nodata) from the active custom 3D terrain COG source, or `null` when
+   * no custom 3D terrain source is active.
+   */
+  readTerrainDemTile?(z: number, x: number, y: number): Promise<Float32Array | null>;
   /**
    * `options.fillOutside` sets {@link MapEngine.setTerrainFillOutside} along
    * with the new DEM, applied only once it has opened.

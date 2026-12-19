@@ -1,8 +1,13 @@
 /** The layer records a vector-file load produces, and their type guards. */
 
-import type { LayerLevelFilter, LayerStyle } from "@geolibre/core";
+import type {
+  CrsTransformMetadataRecord,
+  GeoLibreLayer,
+  LayerLevelFilter,
+  LayerStyle,
+} from "@geolibre/core";
 import type { FeatureCollection } from "geojson";
-import { unregisterKmlSuperOverlay } from "../kml-super-overlay";
+import { kmlSuperOverlayArchiveId, unregisterKmlSuperOverlay } from "../kml-super-overlay";
 
 export interface LoadedVectorLayer {
   data: FeatureCollection;
@@ -37,6 +42,8 @@ export interface LoadedVectorLayer {
    * when its display name was translated or renamed.
    */
   sourceEntry?: string;
+  /** CRS transformation details recorded at import time (issue #4169). */
+  crsTransform?: CrsTransformMetadataRecord;
 }
 
 /**
@@ -132,10 +139,29 @@ export function isLoadedKmlSuperOverlay(layer: LoadedLayer): layer is LoadedKmlS
   return "kind" in layer && layer.kind === "kml-super-overlay";
 }
 
-/** Free protocol archives accumulated by a batch that ultimately rejects. */
-export function unregisterLoadedKmlSuperOverlays(layers: readonly LoadedLayer[]): void {
+/**
+ * Free protocol archives accumulated by a batch that ultimately rejects or is
+ * discarded on project switch, skipping any archive still referenced by a live
+ * layer in `liveLayers`.
+ */
+export function unregisterLoadedKmlSuperOverlays(
+  layers: readonly LoadedLayer[],
+  liveLayers: readonly Pick<GeoLibreLayer, "source">[] = [],
+): void {
+  const liveArchiveIds = new Set<string>();
+  for (const liveLayer of liveLayers) {
+    const tiles = liveLayer.source?.tiles;
+    if (!Array.isArray(tiles)) continue;
+    for (const tile of tiles) {
+      const id = typeof tile === "string" ? kmlSuperOverlayArchiveId(tile) : null;
+      if (id !== null) liveArchiveIds.add(id);
+    }
+  }
   for (const layer of layers) {
-    if (isLoadedKmlSuperOverlay(layer)) unregisterKmlSuperOverlay(layer.url);
+    if (!isLoadedKmlSuperOverlay(layer)) continue;
+    const id = kmlSuperOverlayArchiveId(layer.url);
+    if (id !== null && liveArchiveIds.has(id)) continue;
+    unregisterKmlSuperOverlay(layer.url);
   }
 }
 

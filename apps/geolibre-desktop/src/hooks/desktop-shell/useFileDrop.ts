@@ -1,6 +1,16 @@
-import { shouldZoomToNewLayers, useAppStore } from "@geolibre/core";
+import {
+  deleteVectorDataset,
+  isWgs84Canonical,
+  shouldZoomToNewLayers,
+  useAppStore,
+  type CrsTransformMetadataRecord,
+} from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
-import { addVectorFileToMap } from "@geolibre/plugins/maplibre-vector";
+import type { GeoLibreAppAPI } from "@geolibre/plugins";
+import {
+  addVectorFileLayersToMap,
+  removeVectorFileLayersFromMap,
+} from "@geolibre/plugins/maplibre-vector";
 import { listFileHandlers } from "@geolibre/plugins/runtime";
 import { prepareRasterControl } from "@geolibre/plugins/maplibre-raster";
 import type { TFunction } from "i18next";
@@ -17,7 +27,10 @@ import {
 import { isCityModelArchive, isZipName } from "../../lib/city-model-zip";
 import { CITYJSON_MAX_BYTES, isCityModelFile, isCityModelPath } from "../../lib/cityjson";
 import { localFileSizeBytes, readLocalFileRange } from "../../lib/file-io/local-fs";
+import { unregisterLoadedKmlSuperOverlays } from "../../lib/file-io/loaded-layer";
 import { importGeoPackageDrops } from "../../lib/geopackage-drop";
+import type { GeoPackageTableCrs } from "../../lib/gpkg-reader";
+import { attachCrsTransformMetadata } from "../../lib/raster-crs-guard";
 import { readableDropPaths } from "../../lib/sandbox-drop";
 import {
   captureDroppedDirectories,
@@ -44,6 +57,7 @@ import {
 } from "../../lib/osm-pbf-loader";
 import {
   isGeoLibreProjectFileName,
+  isLoadedVectorLayer,
   isTauri,
   loadDroppedPhotoFiles,
   loadDroppedPhotoPaths,
@@ -55,13 +69,145 @@ import {
   readLocalFileText,
   type DroppedRaster,
 } from "../../lib/tauri-io";
+import {
+  confirmCrsTransformPlacement,
+  promptGeoPackageTableSelection,
+} from "../useCrsTransformWarning";
 import type { LayoutOptions } from "../useLayoutOptions";
 import { createAppAPI } from "../usePlugins";
 import type { useProjectFileActions } from "../useProjectFileActions";
-import { confirmLargeVectorDataset, type ImportedVectorLayer } from "./file-import";
+import {
+  confirmLargeVectorDataset,
+  confirmVectorCrsTransform,
+  type ImportedVectorLayer,
+} from "./file-import";
 
 function hasDroppedFiles(event: DragEvent<HTMLElement>): boolean {
   return Array.from(event.dataTransfer.types).includes("Files");
+}
+
+function cleanupStaleImportedLayers(layers: ImportedVectorLayer[]): void {
+  unregisterLoadedKmlSuperOverlays(layers, useAppStore.getState().layers);
+  for (const layer of layers) {
+    if (isLoadedVectorLayer(layer) && layer.datasetId) {
+      deleteVectorDataset(layer.datasetId);
+    }
+  }
+}
+
+async function addGeoPackageWithCrsGuard(
+  appAPI: GeoLibreAppAPI,
+  file: File,
+  sourcePath: string | undefined,
+  startProjectGen: number,
+): Promise<{ added: number; cancelled: boolean }> {
+  if (useAppStore.getState().projectGeneration !== startProjectGen) {
+    return { added: 0, cancelled: true };
+  }
+  // Only pre-inspection is best-effort; CRS evaluation/prompt errors propagate
+  // rather than silently bypassing confirmation.
+  let tableEntries: GeoPackageTableCrs[] = [];
+  try {
+    const { readGeoPackageTableCrsList } = await import("../../lib/gpkg-reader");
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    tableEntries = await readGeoPackageTableCrsList(bytes);
+  } catch {
+    // Best-effort pre-inspection; let addVectorFileLayersToMap surface read errors.
+  }
+
+  if (useAppStore.getState().projectGeneration !== startProjectGen) {
+    return { added: 0, cancelled: true };
+  }
+
+  // For multi-table GeoPackages that include at least one non-WGS84 table, let
+  // the user pick which tables to import BEFORE running CRS confirmation so an
+  // unwanted or unavailable table never blocks importing a WGS84 table.
+  let selectedTables: string[] | undefined;
+  let entriesToCheck = tableEntries;
+  if (
+    tableEntries.length > 1 &&
+    tableEntries.some((entry) => entry.crs !== null && !isWgs84Canonical(entry.crs))
+  ) {
+    const chosen = await promptGeoPackageTableSelection(
+      file.name,
+      tableEntries.map((entry) => ({ tableName: entry.table, crsLabel: entry.crs })),
+    );
+    if (
+      !chosen ||
+      chosen.length === 0 ||
+      useAppStore.getState().projectGeneration !== startProjectGen
+    ) {
+      return { added: 0, cancelled: true };
+    }
+    selectedTables = chosen;
+    const chosenSet = new Set(chosen);
+    entriesToCheck = tableEntries.filter((entry) => chosenSet.has(entry.table));
+  }
+
+  // Prompt once per distinct non-WGS84 CRS among selected tables and keep each
+  // table mapped to its own record.
+  const recordByCrs = new Map<string, CrsTransformMetadataRecord | null>();
+  for (const entry of entriesToCheck) {
+    if (!entry.crs || recordByCrs.has(entry.crs)) continue;
+    if (useAppStore.getState().projectGeneration !== startProjectGen) {
+      return { added: 0, cancelled: true };
+    }
+    const crsCheck = await confirmCrsTransformPlacement(entry.crs, {
+      layerName: entriesToCheck.length > 1 ? `${file.name} (${entry.table})` : file.name,
+      // maplibre-gl-vector reads GeoPackages via DuckDB-WASM Spatial (GDAL/PROJ),
+      // which can transform some codes/WKTs not bundled in the browser proj4 evaluator.
+      allowContinueOnUnavailable: true,
+    });
+    if (!crsCheck.proceed) {
+      return { added: 0, cancelled: true };
+    }
+    recordByCrs.set(entry.crs, crsCheck.record);
+  }
+
+  if (useAppStore.getState().projectGeneration !== startProjectGen) {
+    return { added: 0, cancelled: true };
+  }
+
+  const recordByTable = new Map<string, CrsTransformMetadataRecord | null>();
+  for (const entry of entriesToCheck) {
+    recordByTable.set(
+      entry.table.toLowerCase(),
+      entry.crs ? (recordByCrs.get(entry.crs) ?? null) : null,
+    );
+  }
+
+  const addedLayers = await addVectorFileLayersToMap(appAPI, file, {
+    sourcePath,
+    ...(selectedTables ? { sourceLayers: selectedTables } : {}),
+  });
+  if (useAppStore.getState().projectGeneration !== startProjectGen) {
+    await removeVectorFileLayersFromMap(
+      appAPI,
+      addedLayers.map((added) => added.id),
+    );
+    return { added: 0, cancelled: true };
+  }
+  if (addedLayers.length > 0 && recordByCrs.size > 0) {
+    const singleTableRecord =
+      entriesToCheck.length === 1 && addedLayers.length === 1 && entriesToCheck[0].crs
+        ? (recordByCrs.get(entriesToCheck[0].crs) ?? null)
+        : null;
+    for (const added of addedLayers) {
+      const storeLayer = useAppStore.getState().layers.find((layer) => layer.id === added.id);
+      const sourceEntry =
+        typeof storeLayer?.metadata.sourceEntry === "string"
+          ? storeLayer.metadata.sourceEntry.toLowerCase()
+          : undefined;
+      const matchedRecord =
+        (sourceEntry ? recordByTable.get(sourceEntry) : undefined) ??
+        recordByTable.get(added.name.toLowerCase()) ??
+        singleTableRecord;
+      if (matchedRecord) {
+        attachCrsTransformMetadata(added.id, matchedRecord);
+      }
+    }
+  }
+  return { added: addedLayers.length, cancelled: false };
 }
 
 interface FileDropOptions {
@@ -77,7 +223,7 @@ interface FileDropOptions {
     rasterCount: number,
     containerCount?: number,
   ) => void;
-  addDroppedRasters: (rasters: DroppedRaster[]) => Promise<number>;
+  addDroppedRasters: (rasters: DroppedRaster[]) => Promise<{ added: number; cancelled: number }>;
   addDroppedPhotos: (result: GeotaggedPhotoResult | null) => number;
   t: TFunction;
 }
@@ -166,6 +312,7 @@ export function useFileDrop({
           setDropMessage(t("toolbar.fileDrop.importing"));
           // Read before anything is awaited, so a project opened meanwhile is noticed.
           const droppedOn = useAppStore.getState().projectLoadCount;
+          const dropProjectGen = useAppStore.getState().projectGeneration;
 
           try {
             const paths = await readableDropPaths(event.payload.paths, setDropError, t);
@@ -319,37 +466,75 @@ export function useFileDrop({
             const restPaths = otherPaths.filter((path) => !isPhotoDropFileName(path));
 
             if (restPaths.length > 0) {
-              const rasterCount = await addDroppedRasters(await loadDroppedRasterPaths(restPaths));
+              const droppedRasters = await loadDroppedRasterPaths(restPaths);
+              if (useAppStore.getState().projectGeneration !== dropProjectGen) return;
+              const rasterResult = await addDroppedRasters(droppedRasters);
+              if (useAppStore.getState().projectGeneration !== dropProjectGen) return;
+              let gpkgCancelled = false;
               const containers = await importGeoPackageDrops(restPaths, {
                 readPath: readLocalFileBytes,
-                addFile: (file, sourcePath) =>
-                  addVectorFileToMap(createAppAPI(mapControllerRef), file, {
+                addFile: async (file, sourcePath) => {
+                  const result = await addGeoPackageWithCrsGuard(
+                    createAppAPI(mapControllerRef),
+                    file,
                     sourcePath,
-                  }),
-                onError: (name, error) =>
+                    dropProjectGen,
+                  );
+                  if (result.cancelled) gpkgCancelled = true;
+                  return result.added;
+                },
+                onError: (name, error) => {
+                  if (useAppStore.getState().projectGeneration !== dropProjectGen) return;
                   setDropError(
                     `${name}: ${error instanceof Error ? error.message : String(error)}`,
-                  ),
+                  );
+                },
               });
+              if (useAppStore.getState().projectGeneration !== dropProjectGen) return;
+              let vectorCancelled = false;
               const importedLayers = await loadDroppedVectorPaths(containers.remaining, {
-                onLargeDataset: confirmLargeVectorDataset,
+                onLargeDataset: (dataset) => {
+                  if (useAppStore.getState().projectGeneration !== dropProjectGen) {
+                    vectorCancelled = true;
+                    return false;
+                  }
+                  const accepted = confirmLargeVectorDataset(dataset);
+                  if (!accepted) vectorCancelled = true;
+                  return accepted;
+                },
+                onCrsTransform: async (sourceCrs, context) => {
+                  if (useAppStore.getState().projectGeneration !== dropProjectGen) {
+                    vectorCancelled = true;
+                    return { proceed: false, record: null };
+                  }
+                  const result = await confirmVectorCrsTransform(sourceCrs, context);
+                  if (!result.proceed) vectorCancelled = true;
+                  return result;
+                },
               });
+              if (useAppStore.getState().projectGeneration !== dropProjectGen) {
+                cleanupStaleImportedLayers(importedLayers);
+                return;
+              }
+              const anyCancelled = rasterResult.cancelled > 0 || vectorCancelled || gpkgCancelled;
               // See the browser handler: skip finishDrop's empty-input error
-              // when PBF or photo files were present (even if rejected/failed).
-              // See the browser handler: suppress the empty-input error when
-              // photos were present so it can't clobber the GPS error above.
+              // when PBF, photo, or user-cancelled items were present.
               if (
                 importedLayers.length > 0 ||
-                rasterCount > 0 ||
+                rasterResult.added > 0 ||
                 containers.layerCount > 0 ||
-                (!handledElsewhere && photoResult === null && containers.count === 0)
+                (!anyCancelled &&
+                  !handledElsewhere &&
+                  photoResult === null &&
+                  containers.count === 0)
               ) {
-                finishDrop(importedLayers, rasterCount, containers.layerCount);
+                finishDrop(importedLayers, rasterResult.added, containers.layerCount);
               } else if (!handledElsewhere && photoResult === null) {
                 setDropMessage(null);
               }
             }
           } catch (error) {
+            if (useAppStore.getState().projectGeneration !== dropProjectGen) return;
             setDropMessage(null);
             setDropError(
               error instanceof Error ? error.message : t("toolbar.fileDrop.couldNotImport"),
@@ -444,6 +629,7 @@ export function useFileDrop({
       setDropMessage(t("toolbar.fileDrop.importing"));
       // Read before anything is awaited, so a project opened meanwhile is noticed.
       const droppedOn = useAppStore.getState().projectLoadCount;
+      const dropProjectGen = useAppStore.getState().projectGeneration;
 
       try {
         const allFiles = Array.from(event.dataTransfer.files);
@@ -562,41 +748,72 @@ export function useFileDrop({
         const restFiles = otherFiles.filter((file) => !isPhotoDropFileName(file.name));
 
         if (restFiles.length > 0) {
-          const rasterCount = await addDroppedRasters(loadDroppedRasterFiles(restFiles));
+          if (useAppStore.getState().projectGeneration !== dropProjectGen) return;
+          const rasterResult = await addDroppedRasters(loadDroppedRasterFiles(restFiles));
+          if (useAppStore.getState().projectGeneration !== dropProjectGen) return;
           // Use the Add Data control so containers share its layer picker,
           // per-table source metadata, and grouped import behavior.
+          let gpkgCancelled = false;
           const containers = await importGeoPackageDrops(restFiles, {
             readPath: readLocalFileBytes,
-            addFile: (file, sourcePath) =>
-              addVectorFileToMap(createAppAPI(mapControllerRef), file, {
+            addFile: async (file, sourcePath) => {
+              const result = await addGeoPackageWithCrsGuard(
+                createAppAPI(mapControllerRef),
+                file,
                 sourcePath,
-              }),
-            onError: (name, error) =>
-              setDropError(`${name}: ${error instanceof Error ? error.message : String(error)}`),
+                dropProjectGen,
+              );
+              if (result.cancelled) gpkgCancelled = true;
+              return result.added;
+            },
+            onError: (name, error) => {
+              if (useAppStore.getState().projectGeneration !== dropProjectGen) return;
+              setDropError(`${name}: ${error instanceof Error ? error.message : String(error)}`);
+            },
           });
+          if (useAppStore.getState().projectGeneration !== dropProjectGen) return;
+          let vectorCancelled = false;
           const importedLayers = await loadDroppedVectorFiles(containers.remaining, {
-            onLargeDataset: confirmLargeVectorDataset,
+            onLargeDataset: (dataset) => {
+              if (useAppStore.getState().projectGeneration !== dropProjectGen) {
+                vectorCancelled = true;
+                return false;
+              }
+              const accepted = confirmLargeVectorDataset(dataset);
+              if (!accepted) vectorCancelled = true;
+              return accepted;
+            },
+            onCrsTransform: async (sourceCrs, context) => {
+              if (useAppStore.getState().projectGeneration !== dropProjectGen) {
+                vectorCancelled = true;
+                return { proceed: false, record: null };
+              }
+              const result = await confirmVectorCrsTransform(sourceCrs, context);
+              if (!result.proceed) vectorCancelled = true;
+              return result;
+            },
           });
+          if (useAppStore.getState().projectGeneration !== dropProjectGen) {
+            cleanupStaleImportedLayers(importedLayers);
+            return;
+          }
+          const anyCancelled = rasterResult.cancelled > 0 || vectorCancelled || gpkgCancelled;
           // Call finishDrop (which reports success or throws the empty-input
-          // error) only when the other files produced something, or when the
-          // drop contained no PBF/photo files at all. If those were present —
-          // even if they were all rejected or failed — its empty-input error
-          // would wrongly clobber their outcome.
-          // Suppress finishDrop's empty-input error whenever photos were
-          // present (photoResult !== null) — even if all lacked GPS — so its
-          // generic message can't clobber the specific GPS error set above.
+          // error) only when files produced something, or when no PBF, photo,
+          // or user-cancelled items were present.
           if (
             importedLayers.length > 0 ||
-            rasterCount > 0 ||
+            rasterResult.added > 0 ||
             containers.layerCount > 0 ||
-            (!handledElsewhere && photoResult === null && containers.count === 0)
+            (!anyCancelled && !handledElsewhere && photoResult === null && containers.count === 0)
           ) {
-            finishDrop(importedLayers, rasterCount, containers.layerCount);
+            finishDrop(importedLayers, rasterResult.added, containers.layerCount);
           } else if (!handledElsewhere && photoResult === null) {
             setDropMessage(null);
           }
         }
       } catch (error) {
+        if (useAppStore.getState().projectGeneration !== dropProjectGen) return;
         setDropMessage(null);
         setDropError(error instanceof Error ? error.message : t("toolbar.fileDrop.couldNotImport"));
       } finally {

@@ -80,6 +80,12 @@ import {
 /** The `app.credentials` name the user's access token is saved under. */
 const TOKEN_CREDENTIAL_NAME = "token";
 
+/** Window event fired when browser credential storage mode changes. */
+const CREDENTIAL_STORAGE_MODE_CHANGED_EVENT = "geolibre:credential-storage-mode-changed";
+
+/** Window event fired when in-memory session-only credentials are cleared. */
+const SESSION_CREDENTIALS_CLEARED_EVENT = "geolibre:session-credentials-cleared";
+
 /** Where the panel sends a user who has no token yet. */
 const TOKEN_SETTINGS_URL = `${HF_SITE}/settings/tokens`;
 
@@ -234,6 +240,7 @@ export interface HuggingFaceLabels {
   tokenLabel: string;
   tokenHint: string;
   tokenHintKeychain: string;
+  tokenHintSession: string;
   tokenPlaceholder: string;
   tokenSave: string;
   tokenClear: string;
@@ -359,6 +366,10 @@ export const DEFAULT_HUGGINGFACE_LABELS: HuggingFaceLabels = {
   tokenHintKeychain:
     "Creating a dataset repo and uploading files needs a Hugging Face access token with write access. " +
     "It is stored in your system keychain and sent to huggingface.co alone.",
+  tokenHintSession:
+    "Creating a dataset repo and uploading files needs a Hugging Face access token with write access. " +
+    "It is kept in memory for this page session only (not in browser storage or project files), " +
+    "sent to huggingface.co alone, and must be re-entered next session.",
   tokenPlaceholder: "hf_…",
   tokenSave: "Save token",
   tokenClear: "Clear",
@@ -974,6 +985,10 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI | null): () => v
   // Ignore results from a superseded request, and cancel the in-flight one.
   let generation = 0;
   let inflight: AbortController | null = null;
+  // Invalidated on session-only credential expiry so pending create/upload
+  // operations cannot continue with a cleared token after bfcache restore.
+  let sessionGeneration = 0;
+  let writeAbort: AbortController | null = null;
   /** Files being added, mapped to the mode they are being added with, so the
    * card can show the pending label on the button the user actually clicked. */
   const addInFlight = new Map<string, RemoteIngestMode>();
@@ -988,9 +1003,24 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI | null): () => v
     return { signal: inflight.signal, token: generation };
   }
 
+  /** Read the live credential from `app.credentials` when wired, falling back to local state. */
+  function activeToken(): string {
+    return app?.credentials ? app.credentials.get(TOKEN_CREDENTIAL_NAME).trim() : token;
+  }
+
   /** Read options. The token is passed so the user's own repos are listed too. */
   function readOptions(signal?: AbortSignal): HfClientOptions {
-    return { signal, ...(token ? { token } : {}) };
+    const currentToken = activeToken();
+    return { signal, ...(currentToken ? { token: currentToken } : {}) };
+  }
+
+  function tokenHintText(): string {
+    const credentialLocation = app?.credentials?.location();
+    return credentialLocation === "keychain"
+      ? labels.tokenHintKeychain
+      : credentialLocation === "session"
+        ? labels.tokenHintSession
+        : labels.tokenHint;
   }
 
   /**
@@ -1495,25 +1525,30 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI | null): () => v
   // -------------------------------------------------------------------------
 
   async function verifyToken(next: string): Promise<void> {
-    token = next.trim();
+    const candidateToken = next.trim();
+    token = candidateToken;
     // The result is ignored: on a failed write the host keeps the token for
     // this session and raises the credential-storage warning on desktop.
-    app?.credentials?.set(TOKEN_CREDENTIAL_NAME, token);
+    app?.credentials?.set(TOKEN_CREDENTIAL_NAME, candidateToken);
     identity = null;
     tokenError = "";
-    if (!token) {
+    if (!candidateToken) {
       render();
       return;
     }
     tokenBusy = true;
     render();
     try {
-      identity = await whoAmI({ token });
+      const verified = await whoAmI({ token: candidateToken });
+      // Ignore the result if the session cleared or another token replaced it while in flight.
+      if (activeToken() !== candidateToken) return;
+      identity = verified;
       // Default the create form's namespace to the token's own account, which
       // is the one namespace every token can write to.
       createOwner ||= identity.name;
     } catch (caught) {
-      // A bad token is a user-correctable mistake, not a panel failure — keep
+      if (activeToken() !== candidateToken) return;
+      // A bad token is a user-correctable mistake, not a panel failure: keep
       // it saved so the field still shows what was entered and can be edited.
       tokenError = labels.tokenError(errorMessage(caught));
     } finally {
@@ -1523,6 +1558,18 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI | null): () => v
   }
 
   async function handleCreate(): Promise<void> {
+    const currentToken = activeToken();
+    if (!currentToken) {
+      token = "";
+      identity = null;
+      tokenError = labels.createError(labels.tokenPlaceholder);
+      render();
+      return;
+    }
+    const opGeneration = sessionGeneration;
+    const controller = new AbortController();
+    writeAbort?.abort();
+    writeAbort = controller;
     createBusy = true;
     createMessage = "";
     tokenError = "";
@@ -1536,18 +1583,23 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI | null): () => v
           ...(createOwner && createOwner !== identity?.name ? { owner: createOwner } : {}),
           private: createPrivate,
         },
-        { token },
+        { token: currentToken, signal: controller.signal },
       );
+      if (opGeneration !== sessionGeneration || controller.signal.aborted) return;
       createMessage = labels.createdRepo(repoId);
-      // Point the upload form at what was just created — creating a repo and
+      // Point the upload form at what was just created: creating a repo and
       // then filling its id in by hand is the obvious next step.
       uploadTarget = repoId;
       createName = "";
     } catch (caught) {
+      if (opGeneration !== sessionGeneration || controller.signal.aborted) return;
       tokenError = labels.createError(errorMessage(caught));
     } finally {
-      createBusy = false;
-      render();
+      if (writeAbort === controller) writeAbort = null;
+      if (opGeneration === sessionGeneration) {
+        createBusy = false;
+        render();
+      }
     }
   }
 
@@ -1579,6 +1631,14 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI | null): () => v
   }
 
   async function handleUpload(): Promise<void> {
+    const currentToken = activeToken();
+    if (!currentToken) {
+      token = "";
+      identity = null;
+      tokenError = labels.uploadError(labels.tokenPlaceholder);
+      render();
+      return;
+    }
     const target = uploadTarget.trim();
     const ref = parseRepoId(target);
     if (!ref) {
@@ -1606,6 +1666,10 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI | null): () => v
       return;
     }
 
+    const opGeneration = sessionGeneration;
+    const controller = new AbortController();
+    writeAbort?.abort();
+    writeAbort = controller;
     uploadBusy = true;
     // Closed rather than left open with inert cards: the "Choose layer" toggle
     // is disabled during an upload, so an open picker could not be dismissed.
@@ -1622,6 +1686,13 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI | null): () => v
           content: new Uint8Array(await file.arrayBuffer()),
         })),
       );
+      // Re-check session validity after awaiting file reads so a bfcache restore
+      // after pagehide cannot start authenticated requests or commit with an
+      // expired token.
+      const liveToken = activeToken();
+      if (opGeneration !== sessionGeneration || controller.signal.aborted || !liveToken) {
+        return;
+      }
       const repoId = `${ref.owner}/${ref.name}`;
       await uploadDatasetFiles(
         {
@@ -1629,12 +1700,14 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI | null): () => v
           files: payload,
           commitMessage: uploadCommitMessage,
           onProgress: (progress) => {
+            if (opGeneration !== sessionGeneration || controller.signal.aborted) return;
             uploadStatus = uploadProgressText(progress);
             renderCurrentView();
           },
         },
-        { token },
+        { token: liveToken, signal: controller.signal },
       );
+      if (opGeneration !== sessionGeneration || controller.signal.aborted) return;
       uploadStatus = labels.uploadDone(payload.length);
       // Land on what was just uploaded, not the repo's front page: a single
       // file opens its own page, several open the folder that now holds them
@@ -1645,32 +1718,35 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI | null): () => v
           : buildTreeViewUrl(repoId, prefix);
       selectedFiles = [];
     } catch (caught) {
+      if (opGeneration !== sessionGeneration || controller.signal.aborted) return;
       tokenError = labels.uploadError(errorMessage(caught));
       uploadStatus = "";
     } finally {
-      uploadBusy = false;
-      render();
+      if (writeAbort === controller) writeAbort = null;
+      if (opGeneration === sessionGeneration) {
+        uploadBusy = false;
+        render();
+      }
     }
   }
 
   function renderUpload(): void {
+    const currentToken = activeToken();
+    token = currentToken;
+    if (!currentToken) identity = null;
     const form = el("div", CSS.form);
     root.appendChild(form);
 
     // --- Token ---
     const tokenSection = el("div", CSS.section);
     tokenSection.appendChild(el("div", CSS.sectionTitle, labels.tokenLabel));
-    tokenSection.appendChild(
-      el(
-        "div",
-        CSS.hint,
-        app?.credentials?.location() === "keychain" ? labels.tokenHintKeychain : labels.tokenHint,
-      ),
-    );
-    // A token is a secret, so the field is masked — a previously saved token
+    const tokenHintNode = el("div", CSS.hint, tokenHintText());
+    tokenHintNode.dataset.hfTokenHint = "true";
+    tokenSection.appendChild(tokenHintNode);
+    // A token is a secret, so the field is masked; a previously saved token
     // reopened in a shared screen share should not be readable.
     const tokenField = field(labels.tokenLabel, {
-      value: token,
+      value: currentToken,
       placeholder: labels.tokenPlaceholder,
       type: "password",
     });
@@ -1683,7 +1759,7 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI | null): () => v
     tokenActions.appendChild(saveToken);
 
     const clearToken = button(labels.tokenClear, CSS.action);
-    clearToken.disabled = tokenBusy || !token;
+    clearToken.disabled = tokenBusy || !currentToken;
     clearToken.addEventListener("click", () => void verifyToken(""));
     tokenActions.appendChild(clearToken);
 
@@ -2134,9 +2210,38 @@ function buildPanel(container: HTMLElement, app: GeoLibreAppAPI | null): () => v
     if (state.layers !== previous.layers) renderCurrentView();
   });
 
+  const handleSessionCleared = () => {
+    sessionGeneration += 1;
+    writeAbort?.abort();
+    writeAbort = null;
+    token = "";
+    identity = null;
+    tokenBusy = false;
+    createBusy = false;
+    uploadBusy = false;
+    uploadStatus = "";
+    tokenError = "";
+    createMessage = "";
+    render();
+  };
+  const handleStorageModeChanged = () => {
+    const hintNode = root.querySelector<HTMLElement>("[data-hf-token-hint='true']");
+    if (hintNode) hintNode.textContent = tokenHintText();
+  };
+  if (typeof window !== "undefined") {
+    window.addEventListener(SESSION_CREDENTIALS_CLEARED_EVENT, handleSessionCleared);
+    window.addEventListener(CREDENTIAL_STORAGE_MODE_CHANGED_EVENT, handleStorageModeChanged);
+  }
+
   return () => {
+    if (typeof window !== "undefined") {
+      window.removeEventListener(SESSION_CREDENTIALS_CLEARED_EVENT, handleSessionCleared);
+      window.removeEventListener(CREDENTIAL_STORAGE_MODE_CHANGED_EVENT, handleStorageModeChanged);
+    }
     inflight?.abort();
     inflight = null;
+    writeAbort?.abort();
+    writeAbort = null;
     unsubscribe?.();
     root.remove();
   };

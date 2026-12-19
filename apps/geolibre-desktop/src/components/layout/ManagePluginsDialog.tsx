@@ -1,5 +1,9 @@
 import { isAllowedPluginManifestUrl } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
+import {
+  checkPluginApiCompatibility,
+  resolveHostPluginApiVersion,
+} from "@geolibre/plugins/runtime";
 import { invoke } from "@tauri-apps/api/core";
 import {
   Button,
@@ -741,7 +745,15 @@ export function ManagePluginsDialog({
                 {registry.status === "ready" &&
                   visibleEntries.map((entry) => {
                     const installed = isInstalled(entry);
-                    const compatible = satisfiesMinVersion(APP_VERSION, entry.minGeoLibreVersion);
+                    const appVersionCompatible = satisfiesMinVersion(
+                      APP_VERSION,
+                      entry.minGeoLibreVersion,
+                    );
+                    const apiCompatibility = checkPluginApiCompatibility(
+                      entry,
+                      resolveHostPluginApiVersion(),
+                    );
+                    const compatible = appVersionCompatible && apiCompatibility.compatible;
                     const updateAvailable = isUpgradeable(entry);
                     const loadPending = isLoadPending(entry);
                     const heldBackUpdate = isHeldBackUpdate(entry);
@@ -804,11 +816,26 @@ export function ManagePluginsDialog({
                                 {t("managePlugins.updateAvailable")}
                               </span>
                             ) : null}
-                            {!compatible ? (
+                            {!appVersionCompatible ? (
                               <span className="text-destructive">
                                 {t("managePlugins.requiresVersion", {
                                   version: entry.minGeoLibreVersion,
                                 })}
+                              </span>
+                            ) : null}
+                            {!apiCompatibility.compatible ? (
+                              <span className="text-destructive">
+                                {apiCompatibility.reason === "invalid-declaration"
+                                  ? t("managePlugins.apiVersionInvalid", {
+                                      name: displayName,
+                                      required: apiCompatibility.declaredApiVersion,
+                                      host: apiCompatibility.hostApiVersion,
+                                    })
+                                  : t("managePlugins.apiIncompatible", {
+                                      name: displayName,
+                                      required: apiCompatibility.declaredApiVersion,
+                                      host: apiCompatibility.hostApiVersion,
+                                    })}
                               </span>
                             ) : null}
                           </div>
@@ -876,7 +903,8 @@ export function ManagePluginsDialog({
                                   type="button"
                                   size="sm"
                                   variant="outline"
-                                  disabled={busyId === entry.id}
+                                  // Prevent updating into a release incompatible with this app or plugin API version.
+                                  disabled={busyId === entry.id || !compatible}
                                   aria-label={t("managePlugins.updateAria", { name: displayName })}
                                   onClick={() => void handleUpgrade(entry)}
                                 >

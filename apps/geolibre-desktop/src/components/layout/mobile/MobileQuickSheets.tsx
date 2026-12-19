@@ -18,6 +18,7 @@ import {
   MessageSquarePlus,
   Monitor,
   Navigation,
+  Package,
   PenTool,
   Puzzle,
   Ruler,
@@ -202,6 +203,7 @@ export interface MobileFieldSheetProps {
   onToggleGeoEditor: () => void;
   onToggleMeasure: () => void;
   onOpenOfflineBasemap: () => void;
+  onOpenOfflineDataPackage?: () => void;
   onAddComment: () => void;
 }
 
@@ -218,6 +220,7 @@ export function MobileFieldSheetContent({
   onToggleGeoEditor,
   onToggleMeasure,
   onOpenOfflineBasemap,
+  onOpenOfflineDataPackage,
   onAddComment,
 }: MobileFieldSheetProps) {
   const { t } = useTranslation();
@@ -260,6 +263,13 @@ export function MobileFieldSheetContent({
         label={t("mobileShell.field.offlineBasemap")}
         onClick={onOpenOfflineBasemap}
       />
+      {onOpenOfflineDataPackage ? (
+        <SheetActionRow
+          icon={<Package className="h-4 w-4" />}
+          label={t("mobileShell.field.offlineDataPackage")}
+          onClick={onOpenOfflineDataPackage}
+        />
+      ) : null}
       <SheetActionRow
         icon={<MessageSquarePlus className="h-4 w-4" />}
         label={t("mobileShell.field.addComment")}

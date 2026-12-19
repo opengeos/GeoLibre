@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { parseHTML } from "linkedom";
-import { drawExtentOnCanvas, extentFromCorners } from "../packages/map/src/extent-drawing";
+import {
+  createExtentDrawingSlot,
+  drawExtentOnCanvas,
+  extentFromCorners,
+} from "../packages/map/src/extent-drawing";
 
 const originalWindow = globalThis.window;
 afterEach(() => {
@@ -77,3 +81,46 @@ for (const type of ["blur", "pointercancel", "keydown"]) {
     assert.deepEqual(s.state(), { restores: 1, cancelled: 1, done: 0, changes: [] });
   });
 }
+
+test("createExtentDrawingSlot cancels previous owner on handoff without firing onCancel on self-dispose", () => {
+  const slot = createExtentDrawingSlot();
+  let firstDisposed = 0;
+  let firstCancelled = 0;
+  let secondDisposed = 0;
+  let secondCancelled = 0;
+
+  slot.start(
+    {
+      onChange: () => {},
+      onCancel: () => {
+        firstCancelled += 1;
+      },
+    },
+    () => () => {
+      firstDisposed += 1;
+    },
+  );
+
+  // Starting a second draw takes over ownership and notifies the prior owner via onCancel.
+  const disposeSecond = slot.start(
+    {
+      onChange: () => {},
+      onCancel: () => {
+        secondCancelled += 1;
+      },
+    },
+    () => () => {
+      secondDisposed += 1;
+    },
+  );
+
+  assert.equal(firstDisposed, 1);
+  assert.equal(firstCancelled, 1);
+  assert.equal(secondDisposed, 0);
+  assert.equal(secondCancelled, 0);
+
+  // Normal self-disposal cleans up silently without triggering onCancel.
+  disposeSecond();
+  assert.equal(secondDisposed, 1);
+  assert.equal(secondCancelled, 0);
+});

@@ -24,6 +24,8 @@ import { entryMenuOffered } from "../../lib/deployment-gates";
 import { isMenuVisible } from "../../lib/ui-profile";
 import { useProjectFileActions } from "../../hooks/useProjectFileActions";
 import { useLiveMapUrl } from "../../hooks/useLiveMapUrl";
+import { isEmbedded } from "../../hooks/embedHost";
+import { useGpsTrackRecovery } from "../../hooks/useGpsTrackRecovery";
 import { useProjectHistory } from "../../hooks/useProjectHistory";
 import { useScreenshotReadiness } from "../../hooks/useScreenshotReadiness";
 import i18n from "../../i18n";
@@ -61,6 +63,7 @@ import { OfflineMapIndicator } from "./OfflineMapIndicator";
 import { OffscreenFeatureArrows } from "../map/OffscreenFeatureArrows";
 import { CollaborationStatusBadge } from "./CollaborationStatusBadge";
 import { CollaborateDialog } from "./CollaborateDialog";
+import { CollabFeatureConflictsDialog } from "./CollabFeatureConflictsDialog";
 import { useCollaboration } from "../../hooks/useCollaboration";
 import { MapModeBanner } from "./MapModeBanner";
 import { QuickAnalysisBanner } from "./QuickAnalysisBanner";
@@ -76,6 +79,8 @@ import { MapLegendPanel } from "../legend/MapLegendPanel";
 import { OverviewMapPanel } from "./OverviewMapPanel";
 import { RasterSubsetPanel } from "./RasterSubsetPanel";
 import { BasemapExtractPanel } from "./BasemapExtractPanel";
+import { OfflineDataPackagePanel } from "./OfflineDataPackagePanel";
+import { ensureOfflineDataPackageProtocol } from "../../lib/offline-data-package-protocol";
 import { TerrainSettingsDialog } from "./TerrainSettingsDialog";
 import { LineOfSightPanel } from "./LineOfSightPanel";
 import { CogoTracePanel } from "./CogoTracePanel";
@@ -202,7 +207,10 @@ export function DesktopShell({
   useReactiveDataflow(mapControllerRef);
   useStreamingLayers();
 
-  const projectHistory = useProjectHistory(mapControllerRef);
+  const projectHistory = useProjectHistory(mapControllerRef, {
+    suppressRecoveryPrompt: layoutOptions.viewer,
+    startupProjectSettled,
+  });
   const [projectHistoryOpen, setProjectHistoryOpen] = useState(false);
   const {
     knowledgePlace,
@@ -220,6 +228,10 @@ export function DesktopShell({
   // map (so the map stays interactive for drawing a bbox), mounted here beside
   // the Raster Subset panel and opened from the Add Data menu in the toolbar.
   const [basemapExtractOpen, setBasemapExtractOpen] = useState(false);
+  const [offlineDataPackageOpen, setOfflineDataPackageOpen] = useState(false);
+  useEffect(() => {
+    ensureOfflineDataPackageProtocol();
+  }, []);
   const projectGeneration = useAppStore((s) => s.projectGeneration);
   const layerCount = useAppStore((s) => s.layers.length);
   // Register the Browser as a movable/dockable right panel; its body is portaled
@@ -336,6 +348,10 @@ export function DesktopShell({
   useEffect(() => bindNetcdfProfileSamplesToProject(useAppStore), []);
   useRasterViewportStretch(mapControllerRef, mapReadyGeneration);
   useTerrainRestore(mapControllerRef, mapReadyGeneration, projectGeneration);
+  const gpsTrackRecovery = useGpsTrackRecovery({
+    enabled: !layoutOptions.viewer && layoutOptions.toolbarVisible && !isEmbedded(),
+    suppressed: projectHistory.recovery !== null,
+  });
   useWarehousePushdown(mapControllerRef, mapReadyGeneration);
   useScriptControlRestore(mapControllerRef, mapReadyGeneration, projectGeneration);
   useProjectInteractionRestore(mapControllerRef, mapReadyGeneration, projectGeneration);
@@ -579,7 +595,9 @@ export function DesktopShell({
             }}
             onToggleThemeMode={onToggleThemeMode}
             onOpenBasemapExtract={() => setBasemapExtractOpen(true)}
+            onOpenOfflineDataPackage={() => setOfflineDataPackageOpen(true)}
             onAddComment={commentTool.toggleTool}
+            onAddFilePath={addFilePath}
             viewer={layoutOptions.viewer}
             mobileShell={mobileShell}
             activeMobileTab={mobile.activeMobileTab}
@@ -922,6 +940,12 @@ export function DesktopShell({
                     mapControllerRef={mapControllerRef}
                     mapReadyGeneration={mapReadyGeneration}
                   />
+                  <OfflineDataPackagePanel
+                    open={offlineDataPackageOpen}
+                    onClose={() => setOfflineDataPackageOpen(false)}
+                    mapControllerRef={mapControllerRef}
+                    mapReadyGeneration={mapReadyGeneration}
+                  />
                   <SilentErrorBoundary label="Empty canvas launcher">
                     <EmptyCanvasLauncher
                       mapControllerRef={mapControllerRef}
@@ -987,7 +1011,10 @@ export function DesktopShell({
                     />
                   </SilentErrorBoundary>
                   <BoundsRestrictionIndicator />
-                  <OfflineMapIndicator />
+                  <OfflineMapIndicator
+                    mapControllerRef={mapControllerRef}
+                    mapReadyGeneration={mapReadyGeneration}
+                  />
                   <OffscreenFeatureArrows
                     mapControllerRef={mapControllerRef}
                     mapReadyGeneration={mapReadyGeneration}
@@ -1056,7 +1083,10 @@ export function DesktopShell({
                 </Suspense>
               </MountWhenOpened>
             </SectionErrorBoundary>
-            <DeferredPluginPanels mapControllerRef={mapControllerRef} />
+            <DeferredPluginPanels
+              mapControllerRef={mapControllerRef}
+              mapReadyGeneration={mapReadyGeneration}
+            />
             <KnowledgeCardConsentDialog
               open={knowledgeNoticeOpen}
               onOpenChange={(open) => {
@@ -1071,11 +1101,19 @@ export function DesktopShell({
             {/* Rendered here (not in TopToolbar) so the dialog the status badge
               reopens stays mounted even in toolbar-hidden layouts (#754). */}
             {collaboration.enabled && (
-              <CollaborateDialog
-                open={collaborateDialogOpen}
-                onOpenChange={setCollaborateDialogOpen}
-                api={collaboration}
-              />
+              <>
+                <CollaborateDialog
+                  open={collaborateDialogOpen}
+                  onOpenChange={setCollaborateDialogOpen}
+                  api={collaboration}
+                />
+                <CollabFeatureConflictsDialog
+                  open={collaboration.conflictsDialogOpen ?? false}
+                  onOpenChange={(open) => collaboration.setConflictsDialogOpen?.(open)}
+                  api={collaboration}
+                  mapControllerRef={mapControllerRef}
+                />
+              </>
             )}
             {touchUi ? <MobileMapOverlays mapControllerRef={mapControllerRef} /> : null}
           </main>
@@ -1259,6 +1297,7 @@ export function DesktopShell({
         projectHistory={projectHistory}
         projectHistoryOpen={projectHistoryOpen}
         setProjectHistoryOpen={setProjectHistoryOpen}
+        gpsTrackRecovery={gpsTrackRecovery}
         projectPluginTrust={projectPluginTrust}
         registryPluginLink={registryPluginLink}
         isDraggingFiles={isDraggingFiles}

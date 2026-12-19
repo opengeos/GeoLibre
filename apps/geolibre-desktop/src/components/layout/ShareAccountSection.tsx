@@ -2,7 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@geolibre/ui";
 import { CircleCheck, LoaderCircle, LogIn, LogOut } from "lucide-react";
-import { useCredentialStorageStatus } from "../../lib/credential-store";
+import {
+  useCredentialStorageLocation,
+  useCredentialStorageStatus,
+} from "../../lib/credential-store";
 import { isDesktopRuntime } from "../../lib/is-mobile";
 import {
   ShareOAuthError,
@@ -65,6 +68,7 @@ export function ShareAccountSection({
   const startupError = useShareOAuthStore((state) => state.startupError);
   const supported = supportsShareOAuth();
   const desktop = isDesktopRuntime();
+  const credentialLocation = useCredentialStorageLocation();
   // Only this sign-in's own persistence decides the wording: a failure on some
   // other credential (or one that a retry already fixed) must not claim the
   // session is memory-only.
@@ -322,7 +326,9 @@ export function ShareAccountSection({
           <p className="text-xs text-muted-foreground">
             {t(
               !desktop
-                ? "settings.env.oauthWebLifetime"
+                ? credentialLocation === "session"
+                  ? "settings.env.oauthWebSessionOnly"
+                  : "settings.env.oauthWebLifetime"
                 : desktopSessionOnly || refreshSaveFailed
                   ? "settings.env.oauthDesktopSessionOnly"
                   : "settings.env.oauthDesktopKeychain",

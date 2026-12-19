@@ -8,6 +8,7 @@
 import { migrateMapboxTokenSettings } from "../../../lib/mapbox-token-settings";
 import {
   DEFAULT_PROJECT_PREFERENCES,
+  normalizeCrsTransformAccuracyThreshold,
   normalizeGeoEditorSettings,
   normalizeGeocodingLocator,
   normalizeGeocodingProviderId,
@@ -19,6 +20,7 @@ import type { TFunction } from "i18next";
 import type {
   DesktopSettings,
   DesktopLayoutSettings,
+  QuickAnalysisDemSettings,
   UiProfileSettings,
   UpdateSettings,
   StartupSettings,
@@ -61,6 +63,7 @@ export interface DraftDesktopSettings {
   uiProfile: UiProfileSettings;
   updates: UpdateSettings;
   startup: StartupSettings;
+  quickAnalysisDem: QuickAnalysisDemSettings;
 }
 
 /**
@@ -200,6 +203,7 @@ export function cloneDesktopSettings(
     },
     updates: { ...settings.updates },
     startup: { ...settings.startup, center: [...settings.startup.center] },
+    quickAnalysisDem: { ...settings.quickAnalysisDem },
   };
 }
 
@@ -280,6 +284,9 @@ export function normalizePreferences(preferences: ProjectPreferences): ProjectPr
       maxPitch: clamp(preferences.map.maxPitch, 0, 85),
       offscreenFeatureArrows: Boolean(preferences.map.offscreenFeatureArrows),
       offscreenFeatureRelationField: relationField,
+      crsTransformAccuracyThresholdMeters: normalizeCrsTransformAccuracyThreshold(
+        preferences.map.crsTransformAccuracyThresholdMeters,
+      ),
     },
     environmentVariables: preferences.environmentVariables
       .map((variable) => ({

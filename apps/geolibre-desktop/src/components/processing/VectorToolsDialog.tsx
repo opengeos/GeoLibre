@@ -14,6 +14,7 @@ import {
   shouldZoomToNewLayers,
   useAppStore,
   useLayersWhen,
+  type CrsTransformMetadataRecord,
   type LayerDerivation,
 } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
@@ -34,6 +35,7 @@ import {
   type VectorToolResult,
 } from "@geolibre/processing";
 import { rejectOnAbort } from "../../lib/abortable";
+import { confirmCrsTransformPlacement } from "../../hooks/useCrsTransformWarning";
 import { markLayerAsProcessingOutput } from "../../lib/processing-output";
 import { uniqueLayerName } from "../../lib/unique-layer-name";
 import { IS_MAS_BUILD } from "../../lib/build-flags";
@@ -381,7 +383,12 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
   }, [paramBindings]);
 
   const addResultLayer = useCallback(
-    (name: string, fc: FeatureCollection) => {
+    (
+      name: string,
+      fc: FeatureCollection,
+      crsTransform?: CrsTransformMetadataRecord | null,
+      crsTransformSourceExpression?: string,
+    ) => {
       const isLinkedClientRun = keepLinked && engine === "client";
       if (!fc.features.length && !isLinkedClientRun) {
         appendLog(`No features produced for "${name}"`);
@@ -409,13 +416,21 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
             autoUpdate: true,
           }
         : undefined;
-      const layerId = addGeoJsonLayer(
-        layerName,
-        fc,
-        undefined,
-        null,
-        derivation ? { derivation } : undefined,
-      );
+      const metadata =
+        crsTransform || crsTransformSourceExpression
+          ? {
+              ...(crsTransform ? { crsTransform } : {}),
+              ...(crsTransformSourceExpression ? { crsTransformSourceExpression } : {}),
+            }
+          : undefined;
+      const extra =
+        derivation || metadata
+          ? {
+              ...(derivation ? { derivation } : {}),
+              ...(metadata ? { metadata } : {}),
+            }
+          : undefined;
+      const layerId = addGeoJsonLayer(layerName, fc, undefined, null, extra);
       markLayerAsProcessingOutput(layerId);
       runTrackerRef.current?.addOutputLayer(layerName);
       const layer = useAppStore.getState().layers.find((item) => item.id === layerId);
@@ -590,6 +605,35 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
     const controller = new AbortController();
     abortRef.current = controller;
     const { signal } = controller;
+
+    let reprojectCrsRecord: CrsTransformMetadataRecord | null = null;
+    let reprojectSourceExpression: string | undefined;
+    if (tool.id === "reproject") {
+      const sourceCrsParam = String(resolvedRun.parameters.source_crs ?? "").trim();
+      if (sourceCrsParam) {
+        const inputLayerId = resolvedRun.parameters.layer;
+        const inputLayerName =
+          typeof inputLayerId === "string"
+            ? (layers.find((l) => l.id === inputLayerId)?.name ?? tool.name)
+            : tool.name;
+        const crsCheck = await confirmCrsTransformPlacement(sourceCrsParam, {
+          layerName: inputLayerName,
+          signal,
+          allowContinueOnUnavailable: engine !== "client",
+        });
+        if (signal.aborted || abortRef.current !== controller) {
+          return;
+        }
+        if (!crsCheck.proceed) {
+          if (abortRef.current === controller) abortRef.current = null;
+          appendLog(t("crsTransform.warning.cancelledLog"));
+          return;
+        }
+        reprojectCrsRecord = crsCheck.record;
+        reprojectSourceExpression = sourceCrsParam;
+      }
+    }
+
     // Everything the run does to the app goes through these, so a cancelled
     // run's late callbacks (an inline tool that ignores the signal, a sidecar
     // response still in flight) are dropped instead of reaching the map.
@@ -609,7 +653,7 @@ export function VectorToolsDialog({ mapControllerRef }: VectorToolsDialogProps):
             }
           }
         }
-        addResultLayer(name, fc);
+        addResultLayer(name, fc, reprojectCrsRecord, reprojectSourceExpression);
       },
     };
     const tracker = beginProcessingRun({

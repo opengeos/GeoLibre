@@ -412,3 +412,19 @@ export function isSameView(a: MapViewState, b: MapViewState): boolean {
     Math.abs(a.pitch - b.pitch) < 0.1
   );
 }
+
+/**
+ * Fine-grained view comparison used for explicit programmatic edits and store
+ * echo checks across synced panes, so small adjustments (e.g. 0.0499 to 0.05
+ * deg bearing) publish to the store and reach sibling panes while coarse
+ * {@link isSameView} still filters native `moveEnd` round-trip drift.
+ */
+export function isSameReadoutView(a: MapViewState, b: MapViewState): boolean {
+  return (
+    Math.abs(normalizeBearing(a.center[0] - b.center[0])) < 1e-6 &&
+    Math.abs(a.center[1] - b.center[1]) < 1e-6 &&
+    Math.abs(a.zoom - b.zoom) < 1e-4 &&
+    Math.abs(normalizeBearing(a.bearing - b.bearing)) < 1e-6 &&
+    Math.abs(a.pitch - b.pitch) < 1e-6
+  );
+}

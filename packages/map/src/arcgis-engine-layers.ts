@@ -13,6 +13,7 @@ import { renderFillPatternCanvas } from "./fill-patterns";
 import type { FeatureCollection, Position } from "geojson";
 import {
   compileLayerFilters,
+  normalizeSourceReloadRevision,
   portableWmsTileUrl,
   ruleBasedVisibilityFilter,
   type GeoLibreLayer,
@@ -187,7 +188,7 @@ function canUpdateGeoJsonRenderersInPlace(
  * identity, so a visibility toggle skips rebuilding while renderer-only edits
  * can be updated in place when {@link canUpdateGeoJsonRenderersInPlace} holds.
  */
-function planSignature(plan: ArcgisLayerPlan, layer: GeoLibreLayer): string {
+export function planSignature(plan: ArcgisLayerPlan, layer: GeoLibreLayer): string {
   const {
     title: _t,
     visible: _v,
@@ -214,7 +215,10 @@ function planSignature(plan: ArcgisLayerPlan, layer: GeoLibreLayer): string {
       filters: [layer.timeFilter, layer.embedFilter, compileLayerFilters(layer)],
     });
   }
-  return JSON.stringify(rest);
+  return JSON.stringify({
+    ...rest,
+    sourceReloadRevision: normalizeSourceReloadRevision(layer.metadata?.sourceReloadRevision),
+  });
 }
 
 /**

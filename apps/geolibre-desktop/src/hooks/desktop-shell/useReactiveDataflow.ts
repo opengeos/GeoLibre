@@ -23,6 +23,7 @@ import {
   getVectorToolLayerParamKeys,
   setReactiveLayerStatus,
 } from "../../lib/reactive-executor";
+import { confirmCrsTransformPlacement } from "../useCrsTransformWarning";
 
 const REACTIVE_DEBOUNCE_MS = 120;
 
@@ -487,6 +488,13 @@ export function useReactiveDataflow(mapControllerRef: RefObject<MapEngine | null
         viewportBounds: () => mapControllerRef.current?.getViewBounds() ?? null,
         signal: controller.signal,
         isStatusCurrent: () => runSeqRef.current === seq,
+        confirmCrsTransform: async (sourceCrs, layerName, signal) => {
+          const outcome = await confirmCrsTransformPlacement(sourceCrs, {
+            layerName,
+            signal,
+          });
+          return { proceed: outcome.proceed, record: outcome.record };
+        },
       })
         .then((result) => {
           if (result.cancelled || controller.signal.aborted || runSeqRef.current !== seq) {
@@ -524,10 +532,31 @@ export function useReactiveDataflow(mapControllerRef: RefObject<MapEngine | null
             withoutHistory(() => {
               const store = useAppStore.getState();
               for (const item of result.updated) {
+                const existing = store.layers.find((candidate) => candidate.id === item.layerId);
+                const metadataPatch =
+                  (item.crsTransform !== undefined ||
+                    item.crsTransformSourceExpression !== undefined) &&
+                  existing
+                    ? (() => {
+                        const nextMeta = { ...existing.metadata };
+                        if (item.crsTransform === null) {
+                          delete nextMeta.crsTransform;
+                        } else if (item.crsTransform !== undefined) {
+                          nextMeta.crsTransform = item.crsTransform;
+                        }
+                        if (item.crsTransformSourceExpression === null) {
+                          delete nextMeta.crsTransformSourceExpression;
+                        } else if (item.crsTransformSourceExpression !== undefined) {
+                          nextMeta.crsTransformSourceExpression = item.crsTransformSourceExpression;
+                        }
+                        return { metadata: nextMeta };
+                      })()
+                    : {};
                 store.updateLayer(item.layerId, {
                   geojson: item.geojson,
                   datasetId: undefined,
                   geoarrow: undefined,
+                  ...metadataPatch,
                 });
               }
             });

@@ -1,7 +1,17 @@
 import { useAppStore } from "@geolibre/core";
 import { Button, Input } from "@geolibre/ui";
 import type { MapEngine } from "@geolibre/map";
-import { ChevronUp, Eye, GitCompare, MapPin, Send, Settings2, Users, X } from "lucide-react";
+import {
+  AlertTriangle,
+  ChevronUp,
+  Eye,
+  GitCompare,
+  MapPin,
+  Send,
+  Settings2,
+  Users,
+  X,
+} from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { RefObject } from "react";
@@ -76,6 +86,7 @@ export function CollaborationStatusBadge({ api, mapControllerRef }: Collaboratio
     return sync ? sync.presenterName : null;
   });
   const setCollaborateDialogOpen = useAppStore((s) => s.setCollaborateDialogOpen);
+  const featureConflicts = api.featureConflicts ?? [];
   // Shares the bottom-left corner with the MapLibre scale control and the
   // bounds-restriction badge, so lift the badge above whichever of those is
   // showing (see the positioning note below). The KnowledgeCardPanel also opens
@@ -508,6 +519,30 @@ export function CollaborationStatusBadge({ api, mapControllerRef }: Collaboratio
             </Button>
           </div>
         </div>
+      )}
+
+      {/* Non-blocking conflict banner surfaced above the status pill whenever
+          concurrent feature edits require explicit resolution (#4184). */}
+      {featureConflicts.length > 0 && (
+        <button
+          type="button"
+          data-testid="collab-conflicts-banner"
+          onClick={() => api.setConflictsDialogOpen?.(true)}
+          className="pointer-events-auto flex items-center justify-between gap-2 rounded-md border border-amber-500/60 bg-amber-500/15 px-2.5 py-1.5 text-xs font-medium text-amber-950 shadow-sm backdrop-blur transition hover:bg-amber-500/25 dark:text-amber-100"
+        >
+          <span className="flex items-center gap-1.5 truncate">
+            <AlertTriangle
+              className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400"
+              aria-hidden="true"
+            />
+            <span className="truncate">
+              {t("collaborate.conflictsBanner", { count: featureConflicts.length })}
+            </span>
+          </span>
+          <span className="shrink-0 underline underline-offset-2">
+            {t("collaborate.conflictsReview")}
+          </span>
+        </button>
       )}
 
       {/* Collapsed pill, always visible while the session is live. */}

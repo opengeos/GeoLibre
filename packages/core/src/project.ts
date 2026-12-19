@@ -87,6 +87,7 @@ import { normalizeSavedViewMetadata, supportsServerSavedViews } from "./saved-vi
 import { withRasterSourceDefaults } from "./raster-source-defaults";
 import { validateMapExpression } from "./expressions";
 import { normalizeLayerDescriptiveMetadata } from "./layer-descriptive-metadata";
+import { normalizeLayerConnection } from "./layer-connection";
 import {
   layerPersistedInProjectSave,
   PROCESSING_OUTPUT_METADATA_KEY,
@@ -99,6 +100,7 @@ import {
   scrubPrintLayoutForLayers,
   type PrintLayoutConfig,
 } from "./print-layout-config";
+import { normalizeCrsTransformAccuracyThreshold } from "./crs-transform";
 import { getEllipsoid } from "./ellipsoids";
 import {
   scrubOverviewMapLayerRefs,
@@ -2669,6 +2671,10 @@ function normalizeProjectPreferences(preferences: unknown): ProjectPreferences {
         (map as Partial<ProjectPreferences["map"]>).offscreenFeatureArrows,
         DEFAULT_PROJECT_PREFERENCES.map.offscreenFeatureArrows,
       ),
+      // Older projects omit this field and use the default 1 m CRS transform warning threshold (#4169).
+      crsTransformAccuracyThresholdMeters: normalizeCrsTransformAccuracyThreshold(
+        (map as Partial<ProjectPreferences["map"]>).crsTransformAccuracyThresholdMeters,
+      ),
       offscreenFeatureRelationField:
         normalizeString(
           (map as Partial<ProjectPreferences["map"]>).offscreenFeatureRelationField,
@@ -3067,6 +3073,7 @@ function normalizeLayer(layer: GeoLibreLayer): GeoLibreLayer {
   // back out on the next save.
   const {
     capabilities: rawCapabilities,
+    connection: rawConnection,
     savedView: rawSavedView,
     filterExpression: rawFilterExpression,
     descriptiveMetadata: rawDescriptiveMetadata,
@@ -3076,6 +3083,7 @@ function normalizeLayer(layer: GeoLibreLayer): GeoLibreLayer {
     ...rest
   } = layer;
   const capabilities = normalizeLayerCapabilities(rawCapabilities);
+  const connection = normalizeLayerConnection(rawConnection, layer.id);
   const savedView = supportsServerSavedViews(layer)
     ? normalizeSavedViewMetadata(rawSavedView)
     : undefined;
@@ -3113,6 +3121,7 @@ function normalizeLayer(layer: GeoLibreLayer): GeoLibreLayer {
     metadata: layer.metadata ?? {},
     source: layer.source ?? {},
     ...(capabilities ? { capabilities } : {}),
+    ...(connection ? { connection } : {}),
     ...(savedView ? { savedView } : {}),
     ...(filterExpression ? { filterExpression } : {}),
     ...(descriptiveMetadata ? { descriptiveMetadata } : {}),

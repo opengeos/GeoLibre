@@ -205,6 +205,16 @@ mod native_duckdb;
 #[cfg(not(feature = "native-duckdb"))]
 mod native_duckdb {
     #[tauri::command]
+    pub async fn inspect_native_vector_file_crs(
+        _path: String,
+        _layer: Option<String>,
+        _override_source_crs: Option<String>,
+        _bbox: Option<[f64; 4]>,
+    ) -> Result<Option<String>, String> {
+        Err("Native DuckDB is not enabled in this build.".to_string())
+    }
+
+    #[tauri::command]
     pub async fn count_native_vector_file_features(
         _path: String,
         _layer: Option<String>,
@@ -219,6 +229,7 @@ mod native_duckdb {
         _path: String,
         _layer: Option<String>,
         _override_source_crs: Option<String>,
+        _expected_source_crs: Option<String>,
         _bbox: Option<[f64; 4]>,
     ) -> Result<serde_json::Value, String> {
         Err("Native DuckDB is not enabled in this build.".to_string())
@@ -466,6 +477,7 @@ pub fn run() {
             offline_package_commands::update_native_offline_package,
             offline_package_commands::delete_native_offline_package,
             close_oauth_popups,
+            native_duckdb::inspect_native_vector_file_crs,
             native_duckdb::count_native_vector_file_features,
             martin::ensure_martin_binary,
             guarded_http::fetch_url_bytes,
@@ -490,6 +502,7 @@ pub fn run() {
             s3_media_protocol::s3_signed_xml_request,
             s3_media_protocol::s3_set_ambient_custom_endpoint_allowed,
             s3_media_protocol::s3_list_ambient_custom_endpoints,
+            plugins_io::read_external_plugin_archive_manifest,
             plugins_io::install_external_plugin_archive,
             plugins_io::list_installed_plugin_archives,
             plugins_io::uninstall_external_plugin_archive,

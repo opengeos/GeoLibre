@@ -40,7 +40,7 @@ import { isMobile } from "../../lib/is-mobile";
 import { resolveShareHost } from "../../lib/share-geolibre";
 import { isTauri } from "../../lib/tauri-io";
 import { MENU_MANAGED_PLUGIN_IDS, isMenuVisible, isPluginVisible } from "../../lib/ui-profile";
-import { AddDataHubDialog } from "./AddDataHubDialog";
+import { AddDataHubDialog, type AddLocalFilePathHandler } from "./AddDataHubDialog";
 import {
   OPEN_COMMAND_PALETTE_EVENT,
   OPEN_PROJECT_GALLERY_EVENT,
@@ -95,8 +95,11 @@ interface TopToolbarProps {
   // Opens the Offline Basemap Extract panel, mounted in DesktopShell over the
   // map so it can stay non-modal (the map is interactive for drawing a bbox).
   onOpenBasemapExtract: () => void;
+  onOpenOfflineDataPackage?: () => void;
   /** Activates the map tool for placing an anchored review comment. */
   onAddComment: () => void;
+  /** Desktop local/network file loader forwarded to the Add Data Hub's Quick Data entries. */
+  onAddFilePath?: AddLocalFilePathHandler;
   viewer?: boolean;
   /** Render compact MobileTopBar + mobile quick sheets instead of the desktop menubar. */
   mobileShell?: boolean;
@@ -121,7 +124,9 @@ export function TopToolbar({
   onOpenProjectHistory,
   onToggleThemeMode,
   onOpenBasemapExtract,
+  onOpenOfflineDataPackage,
   onAddComment,
+  onAddFilePath,
   viewer = false,
   mobileShell = false,
   activeMobileTab = null,
@@ -265,6 +270,7 @@ export function TopToolbar({
     toggleMapControl,
     onAddComment,
     onOpenDiagnostics,
+    onOpenOfflineDataPackage,
     onToggleThemeMode,
     viewer,
     addDataReady,
@@ -357,6 +363,7 @@ export function TopToolbar({
         }}
         onOpenOsmPbfDialog={() => osmPbf.setDialogOpen(true)}
         onOpenTilePackageDialog={() => tilePackage.setDialogOpen(true)}
+        onAddFilePath={onAddFilePath}
       />
     </>
   );
@@ -385,6 +392,7 @@ export function TopToolbar({
           projectFiles={projectFiles}
           onToggleThemeMode={onToggleThemeMode}
           onOpenBasemapExtract={onOpenBasemapExtract}
+          onOpenOfflineDataPackage={onOpenOfflineDataPackage}
           onAddComment={onAddComment}
           onOpenDiagnostics={onOpenDiagnostics}
           processingCommands={paletteCommands.processingCommands}
@@ -471,6 +479,7 @@ export function TopToolbar({
             onCollaborate={() => setCollaborateDialogOpen(true)}
             onPrintLayout={() => dialogs.setPrintLayoutOpen(true)}
             onOpenOfflineBasemap={onOpenBasemapExtract}
+            onOpenOfflineDataPackage={onOpenOfflineDataPackage}
           />
         )}
         {!viewer && isMenuVisible(uiProfile, "edit") && (

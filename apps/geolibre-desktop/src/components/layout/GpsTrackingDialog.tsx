@@ -1,5 +1,5 @@
 import { updateGeoJsonSourceData } from "@geolibre/map/geojson-source-data";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { Feature, FeatureCollection, Position } from "geojson";
 import * as maplibregl from "maplibre-gl";
@@ -35,7 +35,6 @@ import {
   Unplug,
 } from "lucide-react";
 import {
-  buildTrackGpx,
   capturePointFeature,
   DEFAULT_GPS_SETTINGS,
   accuracyCircle,
@@ -44,8 +43,8 @@ import {
   formatDistance,
   formatDuration,
   formatSpeedKmh,
+  formatTrackName,
   GPS_CAPTURE_FLAG,
-  GPS_TRACK_FLAG,
   type GpsFix,
   type GpsTrackSegments,
   type GpsTrackingSettings,
@@ -53,11 +52,32 @@ import {
   lineSegments,
   normalizeGpsSettings,
   shouldLogFix,
-  trackFeatureCollection,
+  trackPointCount,
   trackPreview,
+  trackSegmentCount,
   trackStats,
 } from "../../lib/gps-tracking";
-import { loadGpsTrackCheckpoint } from "../../lib/gps-wake-lock";
+import {
+  loadGpsTrackCheckpointRecord,
+  type GpsCheckpointRecordingState,
+  type GpsTrackCheckpoint,
+  type GpsTrackCheckpointMeta,
+} from "../../lib/gps-wake-lock";
+import { logGpsFailure } from "../../lib/gps-diagnostics";
+import {
+  claimGpsRecordingOwnership,
+  exportGpsTrackFile,
+  GPS_RECORD_LIVE_PROBE_MS,
+  hasOtherLiveGpsRecordingTab,
+  onGpsTrackRecoveryRequest,
+  readOtherGpsRecordingOwner,
+  releaseGpsRecordingOwnership,
+  saveGpsTrackLayer,
+  singletonSegments,
+  subscribeLiveGpsRecording,
+  takePendingGpsTrackRecovery,
+  type GpsTrackRecoveryAction,
+} from "../../lib/gps-track-recovery";
 import { useGpsBackgroundRecording } from "../../hooks/useGpsBackgroundRecording";
 import type { NmeaStreamStats } from "../../lib/nmea";
 import {
@@ -68,7 +88,6 @@ import {
   serialNmeaSupported,
   tcpNmeaSupported,
 } from "../../lib/nmea-source";
-import { saveTextFileWithFallback } from "../../lib/tauri-io";
 import { AndroidBluetoothControls, DesktopBleControls } from "./GpsBluetoothReceiverControls";
 import { TcpReceiverControls } from "./GpsTcpReceiverControls";
 import { NtripControls } from "./GpsNtripControls";
@@ -76,7 +95,6 @@ import { createGpsOverlay, type GpsOverlay } from "../../lib/gps-overlay";
 import { engineMarkerMap } from "../../lib/engine-style-map";
 import { createAnnotationMarker } from "@geolibre/plugins/annotation-marker";
 import { type AnnotationMarker } from "@geolibre/plugins";
-import { logGpsFailure } from "../../lib/gps-diagnostics";
 import {
   useGpsPositionSource,
   type PositionSource,
@@ -253,6 +271,8 @@ export function GpsTrackingDialog({
   const [settings, setSettings] = useState<GpsTrackingSettings>(loadStoredSettings);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [isRecoveredTrack, setIsRecoveredTrack] = useState(false);
+  const [confirmingDiscard, setConfirmingDiscard] = useState(false);
 
   const markerRef = useRef<maplibregl.Marker | null>(null);
   const markerArrowRef = useRef<HTMLDivElement | null>(null);
@@ -268,20 +288,45 @@ export function GpsTrackingDialog({
   // Logged track fixes as pause/resume segments; a ref so the high-frequency
   // watch callback appends in place without re-creating itself, with
   // `fixCount` mirroring the total for renders. Always holds >= 1 segment.
-  const [initialFixes] = useState<GpsTrackSegments>(() => loadGpsTrackCheckpoint() ?? [[]]);
-  const fixesRef = useRef<GpsTrackSegments>(initialFixes);
-  const { scheduleCheckpoint, clearCheckpoint, reconcileAfterExport } = useGpsBackgroundRecording(
-    recording,
-    fixesRef,
-    setFixCount,
-  );
+  const fixesRef = useRef<GpsTrackSegments>([[]]);
   const trackRevisionRef = useRef(0);
   const lastFixRef = useRef<GpsFix | null>(null);
   const recordingRef = useRef<RecordingState>("off");
+  const startedAtRef = useRef<number | null>(null);
+  const sourceRef = useRef<PositionSource>("device");
+  // Receiver label belonging to the current recording, preserved across
+  // disconnects and only replaced when a receiver connects or the track resets.
+  const recordingReceiverLabelRef = useRef<string | null>(null);
+  // True once this tab has adopted a non-live checkpoint or recorded fixes of
+  // its own, so an idle sibling tab never clears another live tab's checkpoint.
+  const ownsCheckpointRef = useRef(false);
+  const otherTabRecordingRef = useRef(false);
+  // Set when resuming a device checkpoint while the dialog was previously on NMEA,
+  // so handleStart() runs on the render after changeSource("device") takes effect.
+  const pendingDeviceResumeRef = useRef(false);
+  // One-shot guard consumed by the tracking-stop effect so an NMEA-to-device
+  // resume transition does not pause the recording on the same effect flush.
+  const suppressResumePauseRef = useRef(false);
+  const startRecordingGenRef = useRef(0);
   const followRef = useRef(true);
   const settingsRef = useRef(settings);
   // First fix after starting zooms the map in; later fixes only pan.
   const zoomedRef = useRef(false);
+
+  const getCheckpointMeta = useCallback((): GpsTrackCheckpointMeta => {
+    const recState: GpsCheckpointRecordingState =
+      recordingRef.current === "recording" ? "recording" : "paused";
+    return {
+      recordingState: recState,
+      startedAt: startedAtRef.current ?? fixesRef.current.flat()[0]?.timestamp ?? Date.now(),
+      source: sourceRef.current,
+      receiverLabel: recordingReceiverLabelRef.current,
+      settings: settingsRef.current,
+    };
+  }, []);
+
+  const { scheduleCheckpoint, flushCheckpoint, clearCheckpoint, reconcileAfterExport } =
+    useGpsBackgroundRecording(recording, fixesRef, setFixCount, getCheckpointMeta);
 
   // Update the ref before the state so a fix arriving between a transition
   // and the re-render is logged (or not) under the new recording state.
@@ -360,14 +405,34 @@ export function GpsTrackingDialog({
       // depend on whether the map object happens to be available right now.
       let logged = false;
       if (recordingRef.current === "recording") {
-        const segment = fixesRef.current[fixesRef.current.length - 1];
-        const prev = segment[segment.length - 1] ?? null;
-        if (shouldLogFix(prev, fix, settingsRef.current)) {
-          segment.push(fix);
-          trackRevisionRef.current += 1;
-          scheduleCheckpoint(fixesRef.current);
-          setFixCount((n) => n + 1);
-          logged = true;
+        // Verify that no sibling tab holds the storage ownership lease before
+        // logging fixes or writing to the shared checkpoint slot.
+        if (readOtherGpsRecordingOwner() !== null) {
+          otherTabRecordingRef.current = true;
+          ownsCheckpointRef.current = false;
+          changeRecording("off");
+          setNotice(t("gps.otherTabRecording"));
+        } else {
+          const segment = fixesRef.current[fixesRef.current.length - 1];
+          const prev = segment[segment.length - 1] ?? null;
+          if (shouldLogFix(prev, fix, settingsRef.current)) {
+            if (!claimGpsRecordingOwnership()) {
+              const foreign = readOtherGpsRecordingOwner() !== null;
+              otherTabRecordingRef.current = foreign;
+              if (foreign) {
+                ownsCheckpointRef.current = false;
+                changeRecording("off");
+              }
+              setNotice(t(foreign ? "gps.otherTabRecording" : "gps.recoveryStorageUpdateFailed"));
+            } else {
+              segment.push(fix);
+              trackRevisionRef.current += 1;
+              ownsCheckpointRef.current = true;
+              scheduleCheckpoint(fixesRef.current);
+              setFixCount((n) => n + 1);
+              logged = true;
+            }
+          }
         }
       }
 
@@ -384,11 +449,12 @@ export function GpsTrackingDialog({
           // The new map's track source starts empty: draw the whole track.
           logged = true;
         }
+        const hadTrackSource = Boolean(map.getSource(TRACK_SOURCE));
         ensureGpsSources(map);
         setSourceData(map, ACCURACY_SOURCE, accuracyCircle(fix));
-        // Redraw the track only when a fix was actually logged; the styledata
-        // listener below re-seeds the source if a basemap switch wipes it.
-        if (logged) {
+        // Redraw the track when a fix was logged or the track source was just
+        // created (for example after resuming a recovered recording).
+        if (logged || (!hadTrackSource && lineSegments(fixesRef.current).length > 0)) {
           setSourceData(map, TRACK_SOURCE, trackPreview(fixesRef.current));
         }
         if (!markerRef.current) {
@@ -462,7 +528,7 @@ export function GpsTrackingDialog({
         }
       }
     },
-    [getMap, mapControllerRef, recenterOnFix, scheduleCheckpoint, setGpsStatus],
+    [changeRecording, getMap, mapControllerRef, recenterOnFix, scheduleCheckpoint, setGpsStatus, t],
   );
 
   const clearNotice = useCallback(() => setNotice(null), []);
@@ -484,11 +550,73 @@ export function GpsTrackingDialog({
     disconnectNmea,
   } = useGpsPositionSource({ onFix: handleFix, onError: setError, onActivity: clearNotice });
 
+  const canTrackRef = useRef(canTrack);
+  useEffect(() => {
+    sourceRef.current = source;
+    startRecordingGenRef.current += 1;
+  }, [source]);
+  useEffect(() => {
+    canTrackRef.current = canTrack;
+    if (!canTrack) startRecordingGenRef.current += 1;
+  }, [canTrack]);
+  // If resuming a device checkpoint while switching from NMEA, start tracking
+  // as soon as the source flip commits; if device geolocation is unavailable,
+  // pause explicitly so the dialog never stays stuck in "recording" with no source.
+  useEffect(() => {
+    if (!pendingDeviceResumeRef.current) return;
+    if (source !== "device") return;
+    pendingDeviceResumeRef.current = false;
+    if (canTrack) {
+      suppressResumePauseRef.current = true;
+      if (!tracking) handleStart();
+    } else if (recordingRef.current === "recording") {
+      changeRecording("paused");
+    }
+  }, [source, canTrack, tracking, handleStart, changeRecording]);
+  // Preserve the recording's saved receiver label across disconnects; only
+  // update when an NMEA receiver actively connects.
+  useEffect(() => {
+    if (nmeaLabel) recordingReceiverLabelRef.current = nmeaLabel;
+  }, [nmeaLabel]);
+
+  // Listen in real time for sibling tabs starting or stopping GPS recordings
+  // so a second tab blocks concurrent recording before any fix overwrites storage.
+  useEffect(() => {
+    return subscribeLiveGpsRecording((active) => {
+      otherTabRecordingRef.current = active;
+      if (active && recordingRef.current === "off") {
+        setNotice(t("gps.otherTabRecording"));
+      } else if (!active) {
+        setNotice((prev) => (prev === t("gps.otherTabRecording") ? null : prev));
+      }
+    });
+  }, [t]);
+
   // The first fix of every tracking session zooms in, whichever source it came
   // from; later fixes only pan.
   useEffect(() => {
     if (tracking) zoomedRef.current = false;
   }, [tracking]);
+
+  // Ensure the non-MapLibre SVG overlay belongs to the current engine, tearing
+  // down and recreating it whenever the renderer swaps (even while paused).
+  const ensureNeutralOverlay = useCallback((engine: MapEngine): GpsOverlay | null => {
+    if (neutralEngineRef.current !== engine) {
+      markerRef.current?.remove();
+      markerRef.current = null;
+      neutralMarkerRef.current?.remove();
+      neutralMarkerRef.current = null;
+      neutralMarkerRoot.current = null;
+      neutralOverlayRef.current?.remove();
+      neutralOverlayRef.current = null;
+      neutralEngineRef.current = engine;
+    }
+    neutralOverlayRef.current ??= createGpsOverlay(engine, {
+      accuracy: GPS_COLOR,
+      track: TRACK_COLOR,
+    });
+    return neutralOverlayRef.current;
+  }, []);
 
   // Map subscriptions while tracking. Manual panning turns follow mode off,
   // QGIS-style, so the map stays where the user dragged it instead of snapping
@@ -518,11 +646,19 @@ export function GpsTrackingDialog({
       if (map) {
         map.on("dragstart", onDragStart);
         map.on("styledata", onStyleData);
+        if (lineSegments(fixesRef.current).length > 0) {
+          ensureGpsSources(map);
+          setSourceData(map, TRACK_SOURCE, trackPreview(fixesRef.current));
+        }
         return;
       }
       // Another renderer: a press that moves on the map is a drag.
       const container = mapControllerRef.current?.getRenderSurface()?.getContainer();
       if (container) {
+        const engine = mapControllerRef.current;
+        if (engine && lineSegments(fixesRef.current).length > 0) {
+          ensureNeutralOverlay(engine)?.setTrack(neutralTrackLines(fixesRef.current));
+        }
         let start: { x: number; y: number } | null = null;
         // Only a press on the map itself, not on a control inside the same
         // container (a zoom widget, a plugin panel's slider).
@@ -566,38 +702,226 @@ export function GpsTrackingDialog({
     };
     // `mapReadyGeneration`: a renderer swap mid-session re-attaches to the new
     // map, as the ref alone does not re-run this effect.
-  }, [tracking, getMap, mapControllerRef, setFollowMode, mapReadyGeneration]);
+  }, [tracking, getMap, mapControllerRef, ensureNeutralOverlay, setFollowMode, mapReadyGeneration]);
 
-  const clearMapArtifacts = useCallback(() => {
+  const drawTrackOnMap = useCallback(() => {
+    const drawable = lineSegments(fixesRef.current).length > 0;
+    const map = getMap();
+    if (map) {
+      if (drawable) {
+        ensureGpsSources(map);
+        setSourceData(map, TRACK_SOURCE, trackPreview(fixesRef.current));
+      } else {
+        setSourceData(map, TRACK_SOURCE, EMPTY_FC);
+      }
+      return;
+    }
+    const engine = mapControllerRef.current;
+    if (engine?.getRenderSurface()) {
+      if (drawable) {
+        ensureNeutralOverlay(engine)?.setTrack(neutralTrackLines(fixesRef.current));
+      } else {
+        neutralOverlayRef.current?.setTrack([]);
+      }
+    }
+  }, [getMap, mapControllerRef, ensureNeutralOverlay]);
+
+  // Keep a paused or recovered track visible on the map while live GPS
+  // tracking is off (handleFix already draws on every logged fix while live).
+  useEffect(() => {
+    if (tracking || recording === "off" || fixCount < 2) return;
+    drawTrackOnMap();
+    const map = getMap();
+    if (!map) return;
+    const onStyleData = () => {
+      if (!map.getSource(TRACK_SOURCE)) drawTrackOnMap();
+    };
+    map.on("styledata", onStyleData);
+    return () => {
+      map.off("styledata", onStyleData);
+    };
+  }, [tracking, recording, fixCount, drawTrackOnMap, getMap, mapReadyGeneration]);
+
+  const clearPositionArtifacts = useCallback(() => {
     markerRef.current?.remove();
     markerRef.current = null;
     markerArrowRef.current = null;
     neutralMarkerRef.current?.remove();
     neutralMarkerRef.current = null;
     neutralMarkerRoot.current = null;
+    const map = getMap();
+    if (map) setSourceData(map, ACCURACY_SOURCE, EMPTY_FC);
+    neutralOverlayRef.current?.setAccuracy(null);
+  }, [getMap]);
+
+  const clearMapArtifacts = useCallback(() => {
+    clearPositionArtifacts();
     neutralOverlayRef.current?.remove();
     neutralOverlayRef.current = null;
     neutralEngineRef.current = null;
     const map = getMap();
     if (map) removeGpsSources(map);
-  }, [getMap]);
+  }, [clearPositionArtifacts, getMap]);
 
-  // When tracking stops, clear the overlays and the status-bar readout. An
-  // in-progress recording pauses (rather than being lost) so the fixes can
-  // still be saved or exported from the dialog.
+  // When tracking stops, clear the live marker/accuracy circle and status-bar
+  // readout, while keeping any paused/recovered track line drawn until saved
+  // or discarded.
+  const wasTrackingRef = useRef(false);
   useEffect(() => {
+    const wasTracking = wasTrackingRef.current;
+    wasTrackingRef.current = tracking;
+    const suppressPause = suppressResumePauseRef.current;
+    suppressResumePauseRef.current = false;
     if (tracking) return;
-    clearMapArtifacts();
+    if (recordingRef.current === "off" || lineSegments(fixesRef.current).length === 0) {
+      clearMapArtifacts();
+    } else {
+      clearPositionArtifacts();
+    }
     setGpsStatus(null);
     setLastFix(null);
     lastFixRef.current = null;
-    if (recordingRef.current === "recording") changeRecording("paused");
-  }, [tracking, clearMapArtifacts, setGpsStatus, changeRecording]);
+    if (
+      wasTracking &&
+      !suppressPause &&
+      !pendingDeviceResumeRef.current &&
+      recordingRef.current === "recording"
+    ) {
+      changeRecording("paused");
+    }
+  }, [tracking, clearMapArtifacts, clearPositionArtifacts, setGpsStatus, changeRecording]);
+
+  // Apply a recovered checkpoint handed off from the startup recovery dialog
+  // or adopted on mount after confirming no sibling tab owns it.
+  const applyRecovery = useCallback(
+    (checkpoint: GpsTrackCheckpoint, action: GpsTrackRecoveryAction) => {
+      // Invalidate any in-flight Record probe so it cannot later wipe this
+      // adopted track.
+      startRecordingGenRef.current += 1;
+      if (readOtherGpsRecordingOwner() !== null || !claimGpsRecordingOwnership()) {
+        const foreign = readOtherGpsRecordingOwner() !== null;
+        otherTabRecordingRef.current = foreign;
+        setNotice(t(foreign ? "gps.otherTabRecording" : "gps.recoveryStorageUpdateFailed"));
+        return;
+      }
+      const cloned = checkpoint.segments.map((seg) => [...seg]);
+      const count = trackPointCount(cloned);
+      fixesRef.current = cloned.length > 0 ? cloned : [[]];
+      trackRevisionRef.current += 1;
+      ownsCheckpointRef.current = true;
+      startedAtRef.current = checkpoint.startedAt;
+      sourceRef.current = checkpoint.source;
+      recordingReceiverLabelRef.current = checkpoint.receiverLabel;
+      setIsRecoveredTrack(true);
+      setConfirmingDiscard(false);
+      if (checkpoint.settings) {
+        const restoredSettings = normalizeGpsSettings(checkpoint.settings);
+        settingsRef.current = restoredSettings;
+        setSettings(restoredSettings);
+      }
+      setFixCount(count);
+      drawTrackOnMap();
+      if (checkpoint.source === "nmea") {
+        changeSource("nmea");
+        changeRecording("paused");
+        flushCheckpoint(fixesRef.current);
+        setNotice(
+          t(action === "resume" ? "gps.recoveredReconnectNmea" : "gps.recoveredBanner", {
+            count,
+          }),
+        );
+        return;
+      }
+      const switchingFromNmea = source !== "device";
+      if (action === "resume" && switchingFromNmea) {
+        // Set before changeSource("device") drops tracking so the tracking-stop
+        // effect does not pause the resumed device recording mid-transition.
+        pendingDeviceResumeRef.current = true;
+      }
+      changeSource("device");
+      if (action === "resume") {
+        const segments = fixesRef.current;
+        if (segments[segments.length - 1].length > 0) segments.push([]);
+        changeRecording("recording");
+        flushCheckpoint(fixesRef.current);
+        if (!switchingFromNmea && !tracking) {
+          handleStart();
+        }
+        setNotice(t("gps.recoveredResumed", { count }));
+      } else {
+        changeRecording("paused");
+        flushCheckpoint(fixesRef.current);
+        setNotice(t("gps.recoveredBanner", { count }));
+      }
+    },
+    [
+      source,
+      changeSource,
+      changeRecording,
+      drawTrackOnMap,
+      flushCheckpoint,
+      tracking,
+      handleStart,
+      t,
+    ],
+  );
+
+  const applyRecoveryRef = useRef(applyRecovery);
+  useLayoutEffect(() => {
+    applyRecoveryRef.current = applyRecovery;
+  }, [applyRecovery]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const consumePending = (): boolean => {
+      const pending = takePendingGpsTrackRecovery();
+      if (!pending) return false;
+      applyRecoveryRef.current(pending.checkpoint, pending.action);
+      return true;
+    };
+    const unsubscribe = onGpsTrackRecoveryRequest(() => {
+      consumePending();
+    });
+    if (!consumePending()) {
+      // Check live-tab ownership before adopting a checkpoint from storage so
+      // opening GPS in a second tab never overwrites an active recording tab.
+      const stored = loadGpsTrackCheckpointRecord();
+      if (stored) {
+        void hasOtherLiveGpsRecordingTab()
+          .then((otherLive) => {
+            if (cancelled || recordingRef.current !== "off" || trackRevisionRef.current !== 0) {
+              return;
+            }
+            if (otherLive || readOtherGpsRecordingOwner() !== null) {
+              otherTabRecordingRef.current = true;
+              setNotice(t("gps.otherTabRecording"));
+              return;
+            }
+            const latest = loadGpsTrackCheckpointRecord();
+            if (latest) applyRecoveryRef.current(latest, "review");
+          })
+          .catch((error) => {
+            logGpsFailure("GPS: checking live-tab checkpoint ownership failed", error, "warning");
+            if (cancelled || recordingRef.current !== "off" || trackRevisionRef.current !== 0) {
+              return;
+            }
+            otherTabRecordingRef.current = true;
+            setNotice(t("gps.otherTabRecording"));
+          });
+      }
+    }
+    return () => {
+      cancelled = true;
+      startRecordingGenRef.current += 1;
+      unsubscribe();
+    };
+  }, [t]);
 
   // Full teardown on unmount (the component normally stays mounted for the
   // whole session; this covers shell re-composition).
   useEffect(
     () => () => {
+      releaseGpsRecordingOwnership();
       clearMapArtifacts();
       useAppStore.getState().setGpsStatus(null);
     },
@@ -612,32 +936,112 @@ export function GpsTrackingDialog({
     });
   }, []);
 
-  const clearTrack = useCallback(() => {
-    fixesRef.current = [[]];
-    trackRevisionRef.current += 1;
-    clearCheckpoint();
-    setFixCount(0);
-    const map = getMap();
-    if (map) setSourceData(map, TRACK_SOURCE, EMPTY_FC);
-    neutralOverlayRef.current?.setTrack([]);
-  }, [getMap, clearCheckpoint]);
+  const clearTrack = useCallback(
+    (options?: { clearStorage?: boolean; releaseOwnership?: boolean }): boolean => {
+      const shouldClearStorage = options?.clearStorage ?? ownsCheckpointRef.current;
+      const shouldReleaseOwnership = options?.releaseOwnership ?? shouldClearStorage;
+      pendingDeviceResumeRef.current = false;
+      suppressResumePauseRef.current = false;
+      fixesRef.current = [[]];
+      startedAtRef.current = null;
+      recordingReceiverLabelRef.current = null;
+      trackRevisionRef.current += 1;
+      setIsRecoveredTrack(false);
+      setConfirmingDiscard(false);
+      let storageCleared = true;
+      if (shouldClearStorage) {
+        storageCleared = clearCheckpoint();
+        ownsCheckpointRef.current = !storageCleared;
+      }
+      if (shouldReleaseOwnership) {
+        releaseGpsRecordingOwnership();
+      }
+      setFixCount(0);
+      const map = getMap();
+      if (map) setSourceData(map, TRACK_SOURCE, EMPTY_FC);
+      neutralOverlayRef.current?.setTrack([]);
+      return storageCleared;
+    },
+    [getMap, clearCheckpoint],
+  );
 
-  const handleStartRecording = useCallback(() => {
-    if (!canTrack) return;
-    clearTrack();
+  const beginRecording = useCallback(() => {
+    if (readOtherGpsRecordingOwner() !== null || !claimGpsRecordingOwnership()) {
+      const foreign = readOtherGpsRecordingOwner() !== null;
+      otherTabRecordingRef.current = foreign;
+      setNotice(t(foreign ? "gps.otherTabRecording" : "gps.recoveryStorageUpdateFailed"));
+      return;
+    }
+    clearTrack({ clearStorage: ownsCheckpointRef.current, releaseOwnership: false });
+    startedAtRef.current = Date.now();
+    recordingReceiverLabelRef.current = sourceRef.current === "nmea" ? nmeaLabel : null;
     changeRecording("recording");
     setNotice(null);
     if (!tracking) handleStart();
-  }, [canTrack, clearTrack, changeRecording, tracking, handleStart]);
+  }, [clearTrack, nmeaLabel, changeRecording, tracking, handleStart, t]);
+
+  const handleStartRecording = useCallback(() => {
+    if (!canTrack) return;
+    // Re-probe whenever another tab was reported active or holds an ownership
+    // claim, or when an unowned checkpoint exists in storage.
+    const hasOtherOwner = readOtherGpsRecordingOwner() !== null;
+    const hasUnownedCheckpoint = !ownsCheckpointRef.current && loadGpsTrackCheckpointRecord();
+    if (otherTabRecordingRef.current || hasOtherOwner || hasUnownedCheckpoint) {
+      const gen = ++startRecordingGenRef.current;
+      const startRevision = trackRevisionRef.current;
+      const startSource = sourceRef.current;
+      const isStale = () =>
+        gen !== startRecordingGenRef.current ||
+        recordingRef.current !== "off" ||
+        trackRevisionRef.current !== startRevision ||
+        sourceRef.current !== startSource ||
+        !canTrackRef.current;
+      void hasOtherLiveGpsRecordingTab(GPS_RECORD_LIVE_PROBE_MS)
+        .then((otherLive) => {
+          if (isStale()) return;
+          if (otherLive || readOtherGpsRecordingOwner() !== null) {
+            otherTabRecordingRef.current = true;
+            setNotice(t("gps.otherTabRecording"));
+            return;
+          }
+          otherTabRecordingRef.current = false;
+          // If an unrecovered checkpoint sits in storage, adopt it in review
+          // mode so the user explicitly decides whether to resume, save,
+          // export, or discard it rather than silently overwriting it.
+          const unowned = !ownsCheckpointRef.current ? loadGpsTrackCheckpointRecord() : null;
+          if (unowned) {
+            applyRecoveryRef.current(unowned, "review");
+            return;
+          }
+          beginRecording();
+        })
+        .catch((error) => {
+          logGpsFailure("GPS: checking live-tab recording ownership failed", error, "warning");
+          if (isStale()) return;
+          otherTabRecordingRef.current = true;
+          setNotice(t("gps.otherTabRecording"));
+        });
+      return;
+    }
+    beginRecording();
+  }, [canTrack, beginRecording, t]);
 
   const handleDiscardTrack = useCallback(() => {
-    clearTrack();
+    if (ownsCheckpointRef.current && !clearCheckpoint()) {
+      setConfirmingDiscard(false);
+      setNotice(t("gps.recoveryStorageUpdateFailed"));
+      return;
+    }
+    const releaseOwnership = ownsCheckpointRef.current;
+    ownsCheckpointRef.current = false;
+    clearTrack({ clearStorage: false, releaseOwnership });
     changeRecording("off");
     setNotice(null);
-  }, [clearTrack, changeRecording]);
+  }, [clearCheckpoint, clearTrack, changeRecording, t]);
 
   const handleResumeRecording = useCallback(() => {
     if (!canTrack) return;
+    setConfirmingDiscard(false);
     // A pause/resume boundary starts a new segment, so the stretch travelled
     // while paused is never drawn or measured as if it had been walked.
     const segments = fixesRef.current;
@@ -646,58 +1050,58 @@ export function GpsTrackingDialog({
     if (!tracking) handleStart();
   }, [canTrack, changeRecording, tracking, handleStart]);
 
-  const trackName = useCallback(() => {
-    const first = fixesRef.current.flat()[0];
-    const stamp = new Date(first ? first.timestamp : Date.now());
-    // Local wall-clock start time, filename-safe (no colons).
-    const pad = (n: number) => String(n).padStart(2, "0");
-    const label = `${stamp.getFullYear()}-${pad(stamp.getMonth() + 1)}-${pad(
-      stamp.getDate(),
-    )} ${pad(stamp.getHours())}${pad(stamp.getMinutes())}`;
-    return `${t("gps.trackLayerName")} ${label}`;
-  }, [t]);
+  const trackName = useCallback(
+    () => formatTrackName(fixesRef.current, t("gps.trackLayerName")),
+    [t],
+  );
 
   const handleSaveTrack = useCallback(() => {
     if (lineSegments(fixesRef.current).length === 0) return;
+    setConfirmingDiscard(false);
     const name = trackName();
-    const id = addGeoJsonLayer(name, trackFeatureCollection(fixesRef.current));
-    updateLayer(id, { metadata: { [GPS_TRACK_FLAG]: true } });
-    clearTrack();
+    const omittedSingletons = singletonSegments(fixesRef.current);
+    saveGpsTrackLayer(fixesRef.current, name, { addGeoJsonLayer, updateLayer });
+    if (omittedSingletons.length > 0) {
+      // Retain 1-point segments omitted by lineSegments() in memory and storage
+      // so no recorded fix is silently lost on save.
+      fixesRef.current = omittedSingletons.map((seg) => [...seg]);
+      trackRevisionRef.current += 1;
+      const remainingCount = trackPointCount(fixesRef.current);
+      setFixCount(remainingCount);
+      drawTrackOnMap();
+      changeRecording("paused");
+      flushCheckpoint(fixesRef.current);
+      setNotice(t("gps.recoveryRemainingSingletons", { count: remainingCount }));
+      return;
+    }
+    const cleared = clearTrack();
     changeRecording("off");
-    setNotice(t("gps.trackSaved", { name }));
-  }, [trackName, addGeoJsonLayer, updateLayer, clearTrack, changeRecording, t]);
+    setNotice(cleared ? t("gps.trackSaved", { name }) : t("gps.recoveryStorageUpdateFailed"));
+  }, [
+    trackName,
+    addGeoJsonLayer,
+    updateLayer,
+    drawTrackOnMap,
+    changeRecording,
+    flushCheckpoint,
+    clearTrack,
+    t,
+  ]);
 
   const handleExportTrack = useCallback(
     async (format: "gpx" | "geojson") => {
       if (lineSegments(fixesRef.current).length === 0) return;
       const exportRevision = trackRevisionRef.current;
       const name = trackName();
-      const content =
-        format === "gpx"
-          ? buildTrackGpx(fixesRef.current, name)
-          : JSON.stringify(trackFeatureCollection(fixesRef.current), null, 2);
-      try {
-        const path = await saveTextFileWithFallback(content, {
-          defaultName: `${name.replace(/[\\/:]+/g, "-")}.${format}`,
-          filters: [
-            format === "gpx"
-              ? { name: "GPX", extensions: ["gpx"] }
-              : { name: "GeoJSON", extensions: ["geojson", "json"] },
-          ],
-          browserTypes: [
-            format === "gpx"
-              ? { description: "GPX", accept: { "application/gpx+xml": [".gpx"] } }
-              : {
-                  description: "GeoJSON",
-                  accept: { "application/geo+json": [".geojson", ".json"] },
-                },
-          ],
-          mimeType: format === "gpx" ? "application/gpx+xml" : "application/geo+json",
-        });
-        if (path) reconcileAfterExport(trackRevisionRef.current === exportRevision);
-        setNotice(path ? t("gps.trackExported") : t("gps.exportCancelled"));
-      } catch (error) {
-        logGpsFailure(`GPS: exporting the track as ${format} failed`, error);
+      const result = await exportGpsTrackFile(fixesRef.current, name, format);
+      if (result === "exported") {
+        const reconciled = reconcileAfterExport(trackRevisionRef.current === exportRevision);
+        setNotice(reconciled ? t("gps.trackExported") : t("gps.recoveryStorageUpdateFailed"));
+      } else if (result === "downloaded") {
+        setNotice(t("gps.trackDownloaded"));
+      } else if (result === "cancelled") {
+        setNotice(t("gps.exportCancelled"));
+      } else {
         setNotice(t("gps.exportFailed"));
       }
     },
@@ -740,6 +1144,7 @@ export function GpsTrackingDialog({
   }, [t]);
 
   const stats = trackStats(fixesRef.current);
+  const segmentCount = trackSegmentCount(fixesRef.current);
   // `fixCount` in the guard keeps this recomputed as fixes arrive.
   const canSaveTrack = fixCount >= 2 && lineSegments(fixesRef.current).length > 0;
   const showPanel = tracking && !open;
@@ -849,6 +1254,7 @@ export function GpsTrackingDialog({
                 {recording !== "off" && (
                   <div className="flex flex-wrap gap-x-4 gap-y-1 rounded-md bg-muted p-2 text-sm tabular-nums">
                     <span>{t("gps.points", { count: fixCount })}</span>
+                    {segmentCount > 1 && <span>{t("gps.segments", { count: segmentCount })}</span>}
                     <span>{formatDistance(stats.distanceM)}</span>
                     <span>{formatDuration(stats.durationS)}</span>
                   </div>
@@ -861,7 +1267,14 @@ export function GpsTrackingDialog({
                     </Button>
                   )}
                   {recording === "recording" && (
-                    <Button size="sm" variant="outline" onClick={() => changeRecording("paused")}>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        setConfirmingDiscard(false);
+                        changeRecording("paused");
+                      }}
+                    >
                       <Pause className="me-1 h-3.5 w-3.5" />
                       {t("gps.pause")}
                     </Button>
@@ -887,7 +1300,10 @@ export function GpsTrackingDialog({
                         size="sm"
                         variant="outline"
                         disabled={!canSaveTrack}
-                        onClick={() => void handleExportTrack("gpx")}
+                        onClick={() => {
+                          setConfirmingDiscard(false);
+                          void handleExportTrack("gpx");
+                        }}
                       >
                         <Download className="me-1 h-3.5 w-3.5" />
                         {t("gps.exportGpx")}
@@ -896,15 +1312,41 @@ export function GpsTrackingDialog({
                         size="sm"
                         variant="outline"
                         disabled={!canSaveTrack}
-                        onClick={() => void handleExportTrack("geojson")}
+                        onClick={() => {
+                          setConfirmingDiscard(false);
+                          void handleExportTrack("geojson");
+                        }}
                       >
                         <Download className="me-1 h-3.5 w-3.5" />
                         {t("gps.exportGeojson")}
                       </Button>
-                      <Button size="sm" variant="ghost" onClick={handleDiscardTrack}>
-                        <Trash2 className="me-1 h-3.5 w-3.5" />
-                        {t("gps.discard")}
-                      </Button>
+                      {isRecoveredTrack && confirmingDiscard ? (
+                        <>
+                          <Button size="sm" variant="destructive" onClick={handleDiscardTrack}>
+                            <Trash2 className="me-1 h-3.5 w-3.5" />
+                            {t("gps.confirmDiscard")}
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => setConfirmingDiscard(false)}
+                          >
+                            {t("common.cancel")}
+                          </Button>
+                        </>
+                      ) : (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => {
+                            if (isRecoveredTrack) setConfirmingDiscard(true);
+                            else handleDiscardTrack();
+                          }}
+                        >
+                          <Trash2 className="me-1 h-3.5 w-3.5" />
+                          {t("gps.discard")}
+                        </Button>
+                      )}
                     </>
                   )}
                 </div>

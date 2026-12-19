@@ -33,6 +33,7 @@ import {
   Layers,
   LayoutGrid,
   Link2,
+  Package,
   Palette,
   Printer,
   Save,
@@ -99,6 +100,7 @@ interface ProjectMenuProps {
   onCollaborate: () => void;
   onPrintLayout: () => void;
   onOpenOfflineBasemap: () => void;
+  onOpenOfflineDataPackage?: () => void;
 }
 
 /** The Project menu: new/open/save/share, recent projects, print, and storymap. */
@@ -133,6 +135,7 @@ export function ProjectMenu({
   onCollaborate,
   onPrintLayout,
   onOpenOfflineBasemap,
+  onOpenOfflineDataPackage,
 }: ProjectMenuProps) {
   const { t } = useTranslation();
   const projectPath = useAppStore((s) => s.projectPath);
@@ -238,13 +241,17 @@ export function ProjectMenu({
     showSaveAsTemplate;
   // The two `export:data` entries sit in different groups, so their shared note
   // renders at the menu's foot and needs to know whether either is on screen.
+  const showOfflineDataPackage =
+    show("project.offlineDataPackage") && Boolean(onOpenOfflineDataPackage);
   const showExportMenu = exportItems.some((item) => show(`project.${item.name}`));
-  const showExportDataActions = showExportMenu || show("project.offlineRegion");
+  const showExportDataActions =
+    showExportMenu || show("project.offlineRegion") || showOfflineDataPackage;
   // Same for the two `project:share` entries, which straddle Export HTML.
   const showShareActions =
     (!shareHidden && show("project.share")) ||
     (collaborationEnabled && show("project.collaborate"));
-  const showPrintGroup = show("project.printLayout") || show("project.offlineRegion");
+  const showPrintGroup =
+    show("project.printLayout") || show("project.offlineRegion") || showOfflineDataPackage;
   // A deployment that withholds both `project:edit` and `export:data` (e.g.
   // `capabilities: []`) leaves nothing to list, and a button that opens an
   // empty menu reads as broken, so drop the button (issue #3474).
@@ -570,6 +577,16 @@ export function ProjectMenu({
           >
             <HardDriveDownload className="me-2 h-3.5 w-3.5" />
             {t("toolbar.item.offlineBasemapEllipsis")}
+          </DropdownMenuItem>
+        )}
+        {showOfflineDataPackage && onOpenOfflineDataPackage && (
+          <DropdownMenuItem
+            onSelect={onOpenOfflineDataPackage}
+            disabled={!exportDataCapability.granted}
+            aria-describedby={exportDataDeniedBy}
+          >
+            <Package className="me-2 h-3.5 w-3.5" />
+            {t("toolbar.item.offlineDataPackageEllipsis")}
           </DropdownMenuItem>
         )}
         {show("project.storymap") && (

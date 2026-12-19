@@ -7,7 +7,9 @@ import type { Database, SqlJsStatic } from "sql.js";
 import { encodeWkb } from "../apps/geolibre-desktop/src/lib/geometry-wkb";
 import {
   isLikelyGeoPackage,
+  readGeoPackageCrsListSync,
   readGeoPackageSync,
+  readGeoPackageTableCrsListSync,
   readGeoPackageTableRowsSync,
   stripGeoPackageHeader,
 } from "../apps/geolibre-desktop/src/lib/gpkg-reader";
@@ -373,5 +375,44 @@ describe("named GeoPackage layers and attribute tables", () => {
         table,
       );
     }
+  });
+
+  it("extracts distinct non-WGS84 EPSG codes and WKT definitions from feature layers", () => {
+    const db: Database = new SQL.Database();
+    const customWkt =
+      'GEOGCS["OSGB 1936",DATUM["OSGB_1936",SPHEROID["Airy 1830",6377563.396,299.3249646]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]]';
+    db.run(`
+      CREATE TABLE gpkg_spatial_ref_sys (
+        srs_name TEXT, srs_id INTEGER PRIMARY KEY, organization TEXT,
+        organization_coordsys_id INTEGER, definition TEXT
+      );
+      CREATE TABLE gpkg_contents (table_name TEXT NOT NULL PRIMARY KEY, data_type TEXT NOT NULL, srs_id INTEGER);
+      CREATE TABLE gpkg_geometry_columns (
+        table_name TEXT NOT NULL, column_name TEXT NOT NULL,
+        geometry_type_name TEXT NOT NULL, srs_id INTEGER NOT NULL, z TINYINT, m TINYINT
+      );
+      INSERT INTO gpkg_spatial_ref_sys VALUES
+        ('WGS 84', 4326, 'EPSG', 4326, 'undefined'),
+        ('OSGB36', 27700, 'EPSG', 27700, 'undefined'),
+        ('Custom', 900001, 'CUSTOM', 1, '${customWkt}');
+      INSERT INTO gpkg_contents VALUES
+        ('wgs', 'features', 4326),
+        ('uk', 'features', 27700),
+        ('custom', 'features', 900001);
+      INSERT INTO gpkg_geometry_columns VALUES
+        ('wgs', 'geom', 'POINT', 4326, 0, 0),
+        ('uk', 'geom', 'POINT', 27700, 0, 0),
+        ('custom', 'geom', 'POINT', 900001, 0, 0);
+    `);
+    const bytes = db.export();
+    db.close();
+
+    assert.deepEqual(readGeoPackageTableCrsListSync(SQL, bytes), [
+      { table: "wgs", crs: null },
+      { table: "uk", crs: "EPSG:27700" },
+      { table: "custom", crs: customWkt },
+    ]);
+    assert.deepEqual(readGeoPackageCrsListSync(SQL, bytes), ["EPSG:27700", customWkt]);
+    assert.deepEqual(readGeoPackageCrsListSync(SQL, new Uint8Array([1, 2, 3])), []);
   });
 });

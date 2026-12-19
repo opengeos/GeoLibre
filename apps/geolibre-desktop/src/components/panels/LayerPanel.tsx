@@ -42,6 +42,7 @@ import { usePluginRegistry } from "../../hooks/usePlugins";
 import { useDesktopSettingsStore } from "../../hooks/useDesktopSettings";
 import { useLayoutOptions } from "../../hooks/useLayoutOptions";
 import { entryMenuOffered } from "../../lib/deployment-gates";
+import { isLayerEffectivelyVisible } from "../../lib/layer-refresh";
 import { isMobile } from "../../lib/is-mobile";
 import { masHidesDataSource } from "../../lib/mas-build";
 import { shouldSuppressNativeContextMenu } from "../../lib/webview-context-guard";
@@ -922,6 +923,7 @@ export function LayerPanel({
                     commitRename={rename.commitRename}
                     cancelRename={rename.cancelRename}
                     transientRefreshStatus={refresh.refreshStatuses[layer.id]}
+                    lastReloadRequestedAt={refresh.tileReloadRequestedAt[layer.id]}
                     identifyLayerId={identifyLayerId}
                     geometryEditLayerId={geometryEditLayerId}
                     onToggleGeometryEdit={onToggleGeometryEdit}
@@ -972,6 +974,22 @@ export function LayerPanel({
         settings={refreshSettings}
         setRefreshInterval={refresh.setRefreshInterval}
         setRefreshFailurePolicy={refresh.setRefreshFailurePolicy}
+        refreshStatus={
+          refreshSettings.refreshSettingsLayer
+            ? refresh.refreshStatuses[refreshSettings.refreshSettingsLayer.id]
+            : undefined
+        }
+        lastReloadRequestedAt={
+          refreshSettings.refreshSettingsLayer
+            ? refresh.tileReloadRequestedAt[refreshSettings.refreshSettingsLayer.id]
+            : undefined
+        }
+        isLayerHidden={
+          refreshSettings.refreshSettingsLayer
+            ? !isLayerEffectivelyVisible(refreshSettings.refreshSettingsLayer, groupById)
+            : false
+        }
+        onRefreshNow={refresh.handleRefreshLayer}
       />
       <WarehousePushdownDialog
         open={warehouseDialogLayer !== null}
