@@ -700,14 +700,20 @@ export function AttributeTable({
   // Defer heavy table filtering on rapid keystrokes while keeping the input live.
   const deferredAttributeFilter = useDeferredValue(attributeFilter);
   // Deterministic fuzzy eligibility shared between table filtering and the
-  // Identify edit admission check below so both always agree.
-  const activeScopeRowCount =
-    featureView === "selected" ? selectedIdSet.size : attributeRows.length;
-  const sampleColumnCount =
-    attributeRows.length > 0 ? Math.max(1, Object.keys(attributeRows[0].properties).length) : 1;
-  const attributeFuzzyEnabled =
-    activeScopeRowCount <= ATTRIBUTE_FUZZY_MAX_ROWS &&
-    activeScopeRowCount * sampleColumnCount <= ATTRIBUTE_FUZZY_MAX_CELLS;
+  // Identify edit admission check below so both always agree. Counts actual
+  // property cells across the active scope, stopping as soon as either cap is exceeded.
+  const attributeFuzzyEnabled = useMemo(() => {
+    let rowsInScope = 0;
+    let cellsInScope = 0;
+    for (const row of attributeRows) {
+      if (featureView === "selected" && !selectedIdSet.has(row.featureId)) continue;
+      rowsInScope += 1;
+      if (rowsInScope > ATTRIBUTE_FUZZY_MAX_ROWS) return false;
+      cellsInScope += Math.max(1, Object.keys(row.properties).length);
+      if (cellsInScope > ATTRIBUTE_FUZZY_MAX_CELLS) return false;
+    }
+    return true;
+  }, [attributeRows, featureView, selectedIdSet]);
 
   const filtered = useMemo(() => {
     const prepared = prepareAttributeFilter(deferredAttributeFilter);
@@ -793,7 +799,7 @@ export function AttributeTable({
         if (
           targetRow &&
           Object.keys(columnFilters).length > 0 &&
-          !filtered.some((row) => row.featureId === selectedFeatureId)
+          filterAttributeRowsByColumns([targetRow], columnFilters).length === 0
         ) {
           setColumnFilters((prev) => {
             const next: Record<string, ColumnFilterSpec> = {};

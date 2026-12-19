@@ -101,11 +101,14 @@ describe("normalizeSearchText & Unicode fuzzy matching", () => {
     assert.deepEqual(scoreFuzzyText("ab", "axb"), { score: 0, kind: "none" });
     assert.equal(scoreFuzzyText("LA", "LA County").kind, "prefix");
 
-    // Pure-numeric prefix lookups fold Unicode decimal digits (e.g. Devanagari).
+    // Direct prefix type-ahead works for numeric and mixed text+number queries.
     const devanagariPrefix = scoreFuzzyText("१२३", "१२३४");
     assert.equal(devanagariPrefix.kind, "prefix");
     assert.ok(devanagariPrefix.score > 90);
     assert.equal(scoreFuzzyText("0123", "01234").kind, "prefix");
+    assert.equal(scoreFuzzyText("00", "001").kind, "prefix");
+    assert.equal(scoreFuzzyText("Ward 12", "Ward 123").kind, "prefix");
+    assert.equal(scoreFuzzyText("Parcels 2", "Parcels 2024").kind, "prefix");
 
     // Long-string DP bound prevents quadratic blowup.
     assert.deepEqual(scoreFuzzyText(`${"a".repeat(80)}b`, `${"a".repeat(80)}c`), {
@@ -158,6 +161,7 @@ describe("matchesAttributeQuickFilter", () => {
       photo: "data:image/png;base64,AAAA",
       omittedMimeBlob: "data:;base64,QUFBQQ==",
       plainDataUrl: "data:,surveyblob",
+      encodedParamDataUrl: "data:text/plain;name=field%20notes,percentblob",
       note: "Data: Q3 survey",
     };
 
@@ -168,6 +172,7 @@ describe("matchesAttributeQuickFilter", () => {
     assert.equal(matchesAttributeQuickFilter("row-1", row, "base64"), false);
     assert.equal(matchesAttributeQuickFilter("row-1", row, "QUFBQQ"), false);
     assert.equal(matchesAttributeQuickFilter("row-1", row, "surveyblob"), false);
+    assert.equal(matchesAttributeQuickFilter("row-1", row, "percentblob"), false);
     // Ordinary prose beginning with "Data:" remains searchable (only RFC 2397 data URLs are skipped).
     assert.equal(matchesAttributeQuickFilter("row-1", row, "Q3 survey"), true);
 
@@ -256,6 +261,27 @@ describe("searchProjectLayers & fuzzy searchLayerFeatures", () => {
     const typoHits = searchLayerFeatures([layer], "missisippi");
     assert.equal(typoHits[0]?.matches[0]?.featureId, "typo");
     assert.equal(typoHits[0]?.matches[0]?.kind, "fuzzy");
+
+    // Fuzzy pass still runs over the scanned prefix when maxFeaturesPerLayer is reached with time left.
+    const cappedLayer = makeGeoJsonLayer("capped", "Capped", [
+      {
+        type: "Feature",
+        id: "first",
+        properties: { name: "Mississippi" },
+        geometry: { type: "Point", coordinates: [-89.5, 39.8] },
+      },
+      {
+        type: "Feature",
+        id: "second",
+        properties: { name: "Other" },
+        geometry: { type: "Point", coordinates: [-89.5, 39.8] },
+      },
+    ]);
+    const cappedFuzzy = searchLayerFeatures([cappedLayer], "missisippi", {
+      maxFeaturesPerLayer: 1,
+    });
+    assert.equal(cappedFuzzy[0]?.matches[0]?.featureId, "first");
+    assert.equal(cappedFuzzy[0]?.truncated, true);
 
     // Diacritic-folded prefix keeps "prefix" rank rather than demoting to "fuzzy",
     // including single-token values whose length exceeds the edit-distance cap.

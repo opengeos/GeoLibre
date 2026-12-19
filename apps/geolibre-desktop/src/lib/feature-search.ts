@@ -274,6 +274,7 @@ function searchLayer(
   let exactCount = 0;
   let inViewExactCount = 0;
   let truncated = false;
+  let budgetExhausted = false;
   const runPass = (fuzzyPass: boolean): void => {
     let passScanned = 0;
     for (let index = 0; index < featureCount; index += 1) {
@@ -290,6 +291,7 @@ function searchLayer(
         now() - started > layerBudgetMs
       ) {
         truncated = true;
+        budgetExhausted = true;
         break;
       }
       passScanned += 1;
@@ -387,11 +389,12 @@ function searchLayer(
   };
 
   // Run literal exact/prefix/contains first so fuzzy scoring can never starve
-  // exact matches out of the layer time budget; then run fuzzy fallback only
-  // while budget remains and exact matches have not already filled the group.
+  // exact matches out of the layer time budget; then run fuzzy fallback over
+  // the same scanned prefix while time budget remains and exact matches have
+  // not already filled the group.
   runPass(false);
   const exactFull = viewBbox ? inViewExactCount >= maxPerLayer : exactCount >= maxPerLayer;
-  if (allowFuzzy && !truncated && !exactFull && now() - started <= layerBudgetMs) {
+  if (allowFuzzy && !budgetExhausted && !exactFull && now() - started <= layerBudgetMs) {
     runPass(true);
   }
 

@@ -371,8 +371,6 @@ export function scorePreparedFuzzyText(
   const normQ = query.normalized;
   const normC = normalizeSearchText(candidate);
   if (!normQ || !normC) return { score: 0, kind: "none" };
-  const cNums = query.numericTokens.length > 0 ? extractNumericTokens(normC) : [];
-  if (!passesPreparedNumericGuard(query, cNums)) return { score: 0, kind: "none" };
 
   if (normQ === normC) return { score: 100, kind: "exact" };
 
@@ -396,6 +394,12 @@ export function scorePreparedFuzzyText(
   }
 
   if (query.codePoints.length < 3) return { score: 0, kind: "none" };
+
+  // Apply the numeric conflict guard to fuzzy edit scoring (after direct
+  // exact/prefix/contains checks so type-ahead prefixes like "Parcels 2" ->
+  // "Parcels 2024" and "00" -> "001" still match).
+  const cNums = query.numericTokens.length > 0 ? extractNumericTokens(normC) : [];
+  if (!passesPreparedNumericGuard(query, cNums)) return { score: 0, kind: "none" };
 
   let best: FuzzyScoreResult = hasExtraNumericToken(query, cNums)
     ? { score: 0, kind: "none" }
