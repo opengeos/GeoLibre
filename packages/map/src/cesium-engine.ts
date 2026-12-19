@@ -19,12 +19,14 @@ import type * as maplibregl from "maplibre-gl";
 import {
   applyMapViewToCamera,
   cameraFovy,
-  mapLibrePitchToCesiumDeg,
-  normalizeBearing,
   canvasHeight,
+  canvasWidth,
+  fitBoundsZoom,
   groundHeightAt,
   isSameReadoutView,
   isSameView,
+  mapLibrePitchToCesiumDeg,
+  normalizeBearing,
   pickGlobeHit,
   readMapViewFromCamera,
   zoomToRange,
@@ -795,10 +797,22 @@ export class CesiumEngine implements MapEngine {
       );
       return;
     }
+    // Cesium Rectangle.fromDegrees can clip tiny (< ~17 m) sub-cell footprints
+    // such as fine Plus Code or H3 cells; derive a viewport-fitting zoom and
+    // fly to the center directly (allowing zoom-out when starting closer).
     if (Math.max(Math.abs(east - west), Math.abs(north - south)) < 0.00015) {
+      const maxZoom = options?.maxZoom !== undefined ? Math.min(20, options.maxZoom) : 20;
+      const zoom = fitBoundsZoom(
+        bounds,
+        canvasWidth(viewer),
+        canvasHeight(viewer),
+        options?.padding,
+        maxZoom,
+        this.readView().bearing,
+      );
       this.flyTo({
         center: [(west + east) / 2, (south + north) / 2],
-        zoom: options?.maxZoom !== undefined ? Math.min(20, options.maxZoom) : 20,
+        zoom,
         pitch: options?.pitch ?? 0,
       });
       return;

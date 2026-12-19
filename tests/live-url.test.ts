@@ -144,6 +144,7 @@ test("plugin declarations cannot overwrite host launch and layout parameters", (
     "locale",
     "lang",
     "collab",
+    "olc",
   ];
   const initial = new URLSearchParams(names.map((name) => [name, "keep"]));
   const url = address(`?${initial}`);
@@ -456,6 +457,15 @@ test("the live view replaces a compact z/lat/lon launch token", () => {
   const stale = address("?14%2F39.5442%2F-119.8160=&lat=40&lon=-100&zoom=5");
   setMapViewUrl({ center: [-100, 40], zoom: 5, bearing: 0, pitch: 0 });
   assert.equal(new URL(stale.href()).search, "?lat=40&lon=-100&zoom=5");
+
+  // Moving after an ?olc= launch drops olc so reloading or sharing keeps the current view.
+  const olc = address("?olc=849VCWC8%2BR9&url=project.json");
+  setMapViewUrl({ center: [-74.006, 40.7128], zoom: 12, bearing: 0, pitch: 0 });
+  assert.equal(olc.params().has("olc"), false);
+  assert.equal(olc.params().get("url"), "project.json");
+  assert.equal(olc.params().get("lat"), "40.7128");
+  assert.equal(olc.params().get("lon"), "-74.006");
+  assert.equal(olc.params().get("zoom"), "12");
 });
 
 test("compact token detection ignores keyed values and other bare keys", () => {
