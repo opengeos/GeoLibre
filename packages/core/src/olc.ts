@@ -44,10 +44,7 @@ function clipLatitude(latitude: number): number {
 }
 
 function normalizeLongitude(longitude: number): number {
-  let lon = longitude;
-  while (lon < -OLC_LONGITUDE_MAX) lon += 360;
-  while (lon >= OLC_LONGITUDE_MAX) lon -= 360;
-  return lon;
+  return ((((longitude + OLC_LONGITUDE_MAX) % 360) + 360) % 360) - OLC_LONGITUDE_MAX;
 }
 
 function computeOlcLatitudePrecision(codeLength: number): number {
@@ -66,8 +63,10 @@ export function isValidOlc(code: string): boolean {
   const sepIndex = code.indexOf(OLC_SEPARATOR);
   if (sepIndex === -1 || sepIndex !== code.lastIndexOf(OLC_SEPARATOR)) return false;
   if (sepIndex > OLC_SEPARATOR_POSITION || sepIndex % 2 === 1) return false;
-  // Cannot have a single character after the separator.
-  if (code.length - sepIndex - 1 === 1) return false;
+  // Cannot have a single character after the separator, nor exceed the 15-digit spec cap
+  // (at most 7 characters after '+' so even short codes cannot recover past 15 digits).
+  const afterSep = code.length - sepIndex - 1;
+  if (afterSep === 1 || afterSep > OLC_MAX_DIGIT_COUNT - OLC_SEPARATOR_POSITION) return false;
 
   const upper = code.toUpperCase();
   const padIndex = upper.indexOf(OLC_PADDING_CHAR);

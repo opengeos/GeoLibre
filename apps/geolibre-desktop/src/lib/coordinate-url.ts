@@ -1,4 +1,4 @@
-import { decodeOlc, isFullOlc, isShortOlc, recoverNearestOlc } from "@geolibre/core";
+import { parseOlcCell } from "./olc-search";
 
 /** A geographic location supplied by a web link or Android geo URI. */
 export interface CoordinateTarget {
@@ -65,7 +65,7 @@ function restoreUrlOlcPlus(raw: string): string {
   if (midRestored !== trimmed) return midRestored;
   const leadingMatch = raw.match(/^\s+([23456789CFGHJMPQRVWX]{2,7})\s*$/i);
   if (leadingMatch) return `+${leadingMatch[1]}`;
-  const trailingMatch = raw.match(/^\s*([23456789CFGHJMPQRVWX0]{8})\s+$/i);
+  const trailingMatch = raw.match(/^\s*([23456789CFGHJMPQRVWX0]{2,8})\s+$/i);
   if (trailingMatch) return `${trailingMatch[1]}+`;
   return trimmed;
 }
@@ -77,41 +77,24 @@ function restoreUrlOlcPlus(raw: string): string {
  */
 export function coordinateTargetFromSearch(search: string): CoordinateTarget | null {
   const params = new URLSearchParams(search);
+  // An explicit `?olc=` parameter commits to the OLC branch (matching `lat`/`lon`
+  // below) so an invalid or malformed Plus Code returns `null` instead of silently
+  // falling back to coarse reference coordinates or a compact token.
   if (params.has("olc")) {
     const raw = params.get("olc") ?? "";
     if (!raw.trim()) return null;
     const candidate = restoreUrlOlcPlus(raw);
-    let fullCode: string;
-    if (isFullOlc(candidate)) {
-      fullCode = candidate.toUpperCase();
-    } else if (isShortOlc(candidate)) {
-      const refLat = decimal(params.get("lat"));
-      const refLon = decimal(params.get("lon"));
-      if (refLat === null || refLon === null || Math.abs(refLat) > 90 || Math.abs(refLon) > 180) {
-        return null;
-      }
-      try {
-        fullCode = recoverNearestOlc(candidate, refLat, refLon);
-      } catch {
-        return null;
-      }
-    } else {
-      return null;
-    }
-    try {
-      const area = decodeOlc(fullCode);
-      const bbox: [number, number, number, number] = [
-        area.longitudeLo,
-        area.latitudeLo,
-        area.longitudeHi,
-        area.latitudeHi,
-      ];
-      const zoom = resolveZoomParam(params.get("zoom"), zoomFromBbox(bbox));
-      if (zoom === null) return null;
-      return { center: [area.longitudeCenter, area.latitudeCenter], zoom };
-    } catch {
-      return null;
-    }
+    const refLat = decimal(params.get("lat"));
+    const refLon = decimal(params.get("lon"));
+    const referenceCenter: [number, number] | null =
+      refLat !== null && refLon !== null && Math.abs(refLat) <= 90 && Math.abs(refLon) <= 180
+        ? [refLon, refLat]
+        : null;
+    const cell = parseOlcCell(candidate, referenceCenter);
+    if (!cell) return null;
+    const zoom = resolveZoomParam(params.get("zoom"), zoomFromBbox(cell.bbox));
+    if (zoom === null) return null;
+    return { center: [cell.lon, cell.lat], zoom };
   }
   if (params.has("lat") || params.has("lon")) {
     return target(params.get("lat"), params.get("lon"), params.get("zoom"));

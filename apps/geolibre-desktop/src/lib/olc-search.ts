@@ -36,10 +36,10 @@ function toValidReference(
 ): readonly [number, number] | null {
   if (!referenceCenter || referenceCenter.length < 2) return null;
   const [lon, lat] = referenceCenter;
-  if (!Number.isFinite(lon) || !Number.isFinite(lat) || Math.abs(lat) > 90 || Math.abs(lon) > 180) {
+  if (!Number.isFinite(lon) || !Number.isFinite(lat) || Math.abs(lat) > 90) {
     return null;
   }
-  return [lon, lat];
+  return [((((lon + 180) % 360) + 360) % 360) - 180, lat];
 }
 
 /**

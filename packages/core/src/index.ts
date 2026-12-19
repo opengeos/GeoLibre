@@ -241,7 +241,16 @@ export {
   type GeocodeRequest,
   type ReverseGeocodeDisplay,
 } from "./geocoding";
-export * from "./olc";
+export {
+  decodeOlc,
+  encodeOlc,
+  isFullOlc,
+  isShortOlc,
+  isValidOlc,
+  OLC_ALPHABET,
+  recoverNearestOlc,
+  type OlcCodeArea,
+} from "./olc";
 export {
   getArcgisApiKey,
   getBuildEnvironment,

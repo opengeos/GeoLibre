@@ -777,6 +777,29 @@ describe("CesiumEngine terrain correction", () => {
     engine.destroy();
   });
 
+  it("flies to the center at zoom 19 for tiny non-zero footprints instead of clipping a rectangle", () => {
+    const fakes = makeViewer(0);
+    const engine = new CesiumEngine(makeCesium(), fakes.viewer);
+    engine.applyView({ ...VIEW, zoom: 10 });
+    engine.fitBounds([-122.08409, 37.42206, -122.08406, 37.42209]);
+    assert.equal(fakes.flights.length, 1);
+    const flight = fakes.flights[0] as {
+      destination?: unknown;
+      sphere?: { center: { x: number; y: number } };
+    };
+    assert.equal(
+      flight.destination,
+      undefined,
+      "uses bounding-sphere flight rather than Rectangle",
+    );
+    assert.ok(flight.sphere);
+    assert.ok(Math.abs(flight.sphere.center.x - -122.084075) < 1e-6);
+    assert.ok(Math.abs(flight.sphere.center.y - 37.422075) < 1e-6);
+    fakes.moveEnd.emit();
+    assert.ok(Math.abs(engine.readView().zoom - 19) < 0.01);
+    engine.destroy();
+  });
+
   it("does not start a point fit mid-morph", () => {
     const fakes = makeViewer(0);
     const engine = new CesiumEngine(makeCesium(), fakes.viewer);

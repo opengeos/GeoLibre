@@ -682,14 +682,7 @@ export function LayerPanelPlaceSearch({
             type: "Polygon",
             coordinates: [row.cell.boundary],
           });
-          const [minLon, minLat, maxLon, maxLat] = row.cell.bbox;
-          const span = Math.max(maxLon - minLon, maxLat - minLat);
-          // eslint-disable-next-line local/no-renderer-kind-checks -- Cesium Rectangle.fromDegrees can clip tiny (<15 m) sub-cell footprints; flyTo lands cleanly above ground
-          if (engine.kind === "cesium" && span < 0.00015) {
-            engine.flyTo({ center: [row.cell.lon, row.cell.lat], zoom: 19 });
-          } else {
-            engine.fitBounds(row.cell.bbox);
-          }
+          engine.fitBounds(row.cell.bbox);
         } else {
           const center: [number, number] = [row.match.lon, row.match.lat];
           searchDisposeRef.current = engine.showSearchResult({

@@ -54,15 +54,25 @@ describe("Open Location Code (Plus Code) codec", () => {
     // Official Google OLC pole/antimeridian boundary vectors:
     assert.equal(encodeOlc(90, 180, 10), "C2X2X2X2+X2");
     assert.equal(encodeOlc(-90, -180, 10), "22222222+22");
+    // Constant-time longitude normalization must handle huge finite longitudes without looping.
+    assert.equal(encodeOlc(0, 540, 10), encodeOlc(0, 180, 10));
+    assert.ok(isFullOlc(encodeOlc(0, 1e20, 10)));
+    assert.ok(isFullOlc(encodeOlc(0, -1e20, 10)));
   });
 
   it("validates syntax strictly and rejects malformed codes", () => {
-    for (const validFull of ["849VCWC8+R9", "849vCwc8+r9", "849V0000+", "849VCWC8+R94"]) {
+    for (const validFull of [
+      "849VCWC8+R9",
+      "849vCwc8+r9",
+      "849V0000+",
+      "849VCWC8+R94",
+      "849VCWC8+R922222", // exact 15-digit spec maximum
+    ]) {
       assert.equal(isValidOlc(validFull), true, validFull);
       assert.equal(isFullOlc(validFull), true, validFull);
       assert.equal(isShortOlc(validFull), false, validFull);
     }
-    for (const validShort of ["CWC8+R9", "C8+R9", "+R9", "CWC8+R94"]) {
+    for (const validShort of ["CWC8+R9", "C8+R9", "+R9", "CWC8+R94", "CWC8+"]) {
       assert.equal(isValidOlc(validShort), true, validShort);
       assert.equal(isShortOlc(validShort), true, validShort);
       assert.equal(isFullOlc(validShort), false, validShort);
@@ -78,9 +88,12 @@ describe("Open Location Code (Plus Code) codec", () => {
       "849V0C00+",
       "849VCWC8+R1", // '1' is not in OLC alphabet
       "W49VCWC8+R9", // latitude > 90°
+      "849VCWC8+R9222222", // > 15 digits
+      "849VCWC8+R9ABCDEFGHI", // > 15 digits
     ]) {
       assert.equal(isFullOlc(invalid), false, `should not be full OLC: ${invalid}`);
     }
+    assert.equal(isShortOlc("CWC8+R9222222"), false, "short code recovering past 15 digits");
     assert.throws(() => decodeOlc("CWC8+R9"));
     assert.throws(() => encodeOlc(0, 0, 3));
   });
@@ -118,6 +131,11 @@ describe("parseOlcCell", () => {
     assert.ok(recovered);
     assert.equal(recovered.code, "849VCWC8+R9");
     assert.equal(recovered.wasShort, true);
+
+    // Unwrapped world-copy longitude (-122.08 + 360 = 237.92) still resolves short codes.
+    const wrapped = parseOlcCell("CWC8+R9", [237.92, 37.42]);
+    assert.ok(wrapped);
+    assert.equal(wrapped.code, "849VCWC8+R9");
   });
 
   it("rejects short codes without a reference center and locality-suffixed queries", () => {
@@ -159,6 +177,11 @@ describe("coordinateTargetFromSearch — ?olc= links", () => {
     const leadingPlus = coordinateTargetFromSearch("?olc=+R9&lat=37.422&lon=-122.084");
     assert.ok(leadingPlus);
     assert.deepEqual(leadingPlus, full);
+
+    const trailingShortUnencoded = coordinateTargetFromSearch("?olc=CWC8+&lat=37.42&lon=-122.08");
+    const trailingShortEncoded = coordinateTargetFromSearch("?olc=CWC8%2B&lat=37.42&lon=-122.08");
+    assert.ok(trailingShortUnencoded && trailingShortEncoded);
+    assert.deepEqual(trailingShortUnencoded, trailingShortEncoded);
   });
 
   it("rejects malformed ?olc= values, invalid zoom, and short codes without lat/lon", () => {
@@ -243,7 +266,7 @@ describe("LayerPanelPlaceSearch — Open Location Code (Plus Code) short-circuit
     assert.equal(engine.flyToCalls.length, 0);
   });
 
-  it("uses flyTo at zoom 19 on Cesium for very fine Plus Code cells", async () => {
+  it("delegates fine Plus Code framing to engine.fitBounds without engine-kind branching", async () => {
     setGeocodingFetch(() => Promise.resolve(Response.json([])));
     useAppStore.setState((state) => ({
       mapView: { ...state.mapView, center: [-122.08, 37.42] },
@@ -263,8 +286,7 @@ describe("LayerPanelPlaceSearch — Open Location Code (Plus Code) short-circuit
     fireEvent.mouseDown(option);
     assert.equal(engine.shownGeometries.length, 1);
     assert.equal(engine.shownGeometries[0].type, "Polygon");
-    assert.equal(engine.fitBoundsCalls.length, 0);
-    assert.equal(engine.flyToCalls.length, 1);
-    assert.equal(engine.flyToCalls[0].zoom, 19);
+    assert.equal(engine.fitBoundsCalls.length, 1);
+    assert.equal(engine.flyToCalls.length, 0);
   });
 });
