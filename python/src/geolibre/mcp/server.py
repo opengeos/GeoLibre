@@ -877,9 +877,10 @@ def build_server(workspace: Workspace) -> MCPServer:
             endpoint: The WFS service endpoint.
             type_name: The feature type, e.g. `topp:states`.
             version: Explicit WFS protocol version, e.g. `2.0.0` or `1.1.0`.
-                When omitted or blank, infer a desktop-supported version from
-                the endpoint if its `SERVICE` is absent or WFS; otherwise use
-                `2.0.0`. Explicit values are stripped but not remapped.
+                When omitted or blank, infer a version the desktop form offers
+                from the endpoint if its `SERVICE` is absent, blank, or WFS;
+                otherwise use `2.0.0`. Explicit values are stripped but not
+                remapped.
             output_format: Requested format; it must yield GeoJSON.
             srs_name: Response CRS, or null to omit it.
             max_features: Feature cap per request, or null for all.

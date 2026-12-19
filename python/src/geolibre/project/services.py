@@ -96,9 +96,9 @@ _WFS_OPERATION_KEYS = frozenset(
 )
 
 _WFS_VERSION_PATTERNS = (
-    (re.compile(r"2\.0(?:\.\d+)?"), "2.0.0"),
-    (re.compile(r"1\.1(?:\.\d+)?"), "1.1.0"),
-    (re.compile(r"1\.0(?:\.\d+)?"), "1.0.0"),
+    (re.compile(r"2\.0(?:\.[0-9]+)?"), "2.0.0"),
+    (re.compile(r"1\.1(?:\.[0-9]+)?"), "1.1.0"),
+    (re.compile(r"1\.0(?:\.[0-9]+)?"), "1.0.0"),
 )
 
 
@@ -159,7 +159,7 @@ def _resolve_wfs_version(endpoint: str, version: str | None) -> str:
             raw_key, _, raw_value = item.partition("=")
             key = unquote_plus(raw_key).lower()
             value = unquote_plus(raw_value).strip()
-            if key == "service" and service is None:
+            if key == "service" and service is None and value:
                 service = value
             elif key == "version" and inferred is None and value:
                 inferred = value
@@ -392,11 +392,12 @@ def wfs_getfeature_url(
     ``typeName(s)``, ``outputFormat``, ``srsName``, ``bbox``, ``count``,
     ``maxFeatures``, and ``resultType``, in any case) are removed, and only
     values written here are sent. When ``version`` is None or blank, the first
-    non-empty endpoint ``VERSION`` value is considered only if its decoded
-    ``SERVICE`` is absent or ``WFS``. Numeric ``2.0``, ``1.1``, and ``1.0``
-    patch variants map to the corresponding version supported by the desktop
-    form; other values fall back to ``"2.0.0"``. A nonblank explicit
-    ``version`` is stripped and always replaces the endpoint value unchanged.
+    non-empty endpoint ``VERSION`` value is considered only if the first
+    non-empty decoded ``SERVICE`` is absent or ``WFS``. Numeric ``2.0``,
+    ``1.1``, and ``1.0`` patch variants map to the corresponding version
+    offered by the desktop form; other values fall back to ``"2.0.0"``. A
+    nonblank explicit ``version`` is stripped and always replaces the endpoint
+    value unchanged.
     Endpoint ``srsName`` or ``count`` is dropped when ``srs_name`` or
     ``max_features`` is unset. Other parameters are kept byte for byte, as in
     :func:`wms_layer`.

@@ -176,9 +176,10 @@ add_streaming_layer(path, name, protocol, url, topic=None, entity_id_field=None,
 - `add_wfs_layer` stores only the GetFeature request; the app downloads the
   features when the project opens, so nothing is inlined. Omit `version` (or
   pass a blank value) to infer `2.0.0`, `1.1.0`, or `1.0.0` from the endpoint's
-  first non-empty `VERSION` when decoded `SERVICE` is absent or WFS. Numeric
-  patch variants map to those form-supported versions; all other inferred
-  values use `2.0.0`. A nonblank explicit version is stripped and used as-is.
+  first non-empty `VERSION` when decoded `SERVICE` is absent, blank, or WFS.
+  Numeric patch variants map to those form-supported versions; all other
+  inferred values use `2.0.0`. A nonblank explicit version is stripped and used
+  as-is.
 - `add_arcgis_layer`: `map` and `image` draw raster tiles from the service's
   `/export` or `/exportImage` endpoint (`sublayers` like `"0,2"` for a
   MapServer, `rendering_rule` such as `{"rasterFunction": "Hillshade"}` for

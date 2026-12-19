@@ -95,6 +95,7 @@ def test_wfs_version_uses_first_nonempty_value_and_emits_it_once():
         ("1.1.1", "1.1.0"),
         ("1.0", "1.0.0"),
         ("1.0.7", "1.0.0"),
+        ("1.1.\u0661", "2.0.0"),
         ("1.3.0", "2.0.0"),
         ("latest", "2.0.0"),
     ],
@@ -112,6 +113,7 @@ def test_inferred_wfs_version_maps_to_desktop_supported_value(endpoint_version, 
     [
         "https://example.com/ows?service=WMS&version=1.3.0&request=GetCapabilities",
         "https://example.com/ows?%53ERVICE=wMs&%56ERSION=1.1.0",
+        "https://example.com/ows?SERVICE=&SERVICE=WMS&VERSION=1.1.0",
     ],
 )
 def test_wfs_version_is_not_inferred_from_an_explicitly_non_wfs_endpoint(endpoint):
@@ -124,6 +126,15 @@ def test_wfs_version_is_not_inferred_from_an_explicitly_non_wfs_endpoint(endpoin
 def test_wfs_version_is_inferred_when_decoded_service_is_wfs():
     url = _project.wfs_getfeature_url(
         "https://example.com/ows?%53ERVICE=wFs&%56ERSION=1.1", "topp:states"
+    )
+
+    assert _query_values(url, "version") == ["1.1.0"]
+    assert _query_values(url, "typeName") == ["topp:states"]
+
+
+def test_wfs_version_is_inferred_when_service_is_blank():
+    url = _project.wfs_getfeature_url(
+        "https://example.com/wfs?SERVICE=&VERSION=1.1.0", "topp:states"
     )
 
     assert _query_values(url, "version") == ["1.1.0"]
