@@ -1,4 +1,4 @@
-import { useAppStore } from "@geolibre/core";
+import { unwrapPolygonal, useAppStore } from "@geolibre/core";
 import type { Point, Polygon } from "geojson";
 import { mercatorFitZoom } from "./globe-fit-bounds";
 import type { MapEngine, MapExtent } from "./map-engine";
@@ -49,18 +49,20 @@ export function focusSearchResult(
     // Keep the short crossing continuous for GL and for the polygon outline.
     const east = rawEast < west ? rawEast + 360 : rawEast;
     if (east > west && north > south) {
-      geometry = polygon ?? {
-        type: "Polygon",
-        coordinates: [
-          [
-            [west, south],
-            [east, south],
-            [east, north],
-            [west, north],
-            [west, south],
-          ],
-        ],
-      };
+      geometry = polygon
+        ? (unwrapPolygonal(polygon, (west + east) / 2) as Polygon)
+        : {
+            type: "Polygon",
+            coordinates: [
+              [
+                [west, south],
+                [east, south],
+                [east, north],
+                [west, north],
+                [west, south],
+              ],
+            ],
+          };
     }
     if (!Number.isFinite(zoom) && (east > west || north > south)) {
       const canvas = engine?.getRenderSurface?.()?.getCanvas();
@@ -75,7 +77,7 @@ export function focusSearchResult(
         level = clamp(fitZoom);
         target = boundsCenter(bounds);
         if (engine && engine.kind !== "cesium") {
-          engine.fitBounds(extent, { padding, maxZoom: ceiling });
+          engine.fitBounds(extent, { padding, maxZoom: ceiling, pitch });
           fit = true;
         }
       }

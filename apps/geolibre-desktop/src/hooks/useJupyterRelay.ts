@@ -164,6 +164,7 @@ export function useJupyterRelay(mapControllerRef: RefObject<MapEngine | null>): 
     );
     const stopDesktop = isDesktopRuntime() ? connectDesktopRelay(handlers, mapControllerRef) : null;
     return () => {
+      void handlers.focusLocation?.({ clear: true });
       stopJupyter();
       stopDesktop?.();
     };

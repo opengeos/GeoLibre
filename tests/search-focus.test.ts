@@ -1,7 +1,7 @@
 import { useAppStore } from "./helpers/dom";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { MapEngine } from "@geolibre/map";
+import type { FitBoundsOptions, MapEngine } from "@geolibre/map";
 import type { Geometry, Polygon } from "geojson";
 import { showGlSearchResult } from "../packages/map/src/gl-search-result";
 import { boundsCenter, focusSearchResult, searchBounds } from "../packages/map/src/search-focus";
@@ -9,10 +9,10 @@ import { boundsCenter, focusSearchResult, searchBounds } from "../packages/map/s
 const { createScriptingHandlers } =
   await import("../apps/geolibre-desktop/src/lib/scripting/scriptingApi");
 
-function createFakeEngine(kind: "maplibre" | "cesium") {
+function createFakeEngine(kind: "maplibre" | "cesium" | "mapbox" | "arcgis") {
   const fitBoundsCalls: {
     bounds: [number, number, number, number];
-    options?: { padding: number; maxZoom: number };
+    options?: FitBoundsOptions;
   }[] = [];
   const flyToCalls: {
     center: [number, number];
@@ -29,10 +29,7 @@ function createFakeEngine(kind: "maplibre" | "cesium") {
     getRenderSurface: () => ({
       getCanvas: () => ({ clientWidth: 800, clientHeight: 600 }),
     }),
-    fitBounds: (
-      bounds: [number, number, number, number],
-      options?: { padding: number; maxZoom: number },
-    ) => {
+    fitBounds: (bounds: [number, number, number, number], options?: FitBoundsOptions) => {
       fitBoundsCalls.push({ bounds, options });
     },
     flyTo: (opts: {
@@ -106,22 +103,40 @@ describe("focusSearchResult", () => {
     const bbox: [number, number, number, number] = [-122.45, 37.75, -122.4, 37.8];
 
     const ml = createFakeEngine("maplibre");
-    const mlDispose = focusSearchResult(ml.engine, [-122.425, 37.775], bbox);
+    const mlDispose = focusSearchResult(
+      ml.engine,
+      [-122.425, 37.775],
+      bbox,
+      undefined,
+      undefined,
+      13,
+      35,
+    );
     assert.ok(mlDispose);
     assert.equal(ml.fitBoundsCalls.length, 1);
     assert.deepEqual(ml.fitBoundsCalls[0].bounds, bbox);
     assert.equal(ml.fitBoundsCalls[0].options?.padding, 40);
+    assert.equal(ml.fitBoundsCalls[0].options?.pitch, 35);
     assert.equal(ml.flyToCalls.length, 0);
     assert.equal(ml.shownGeometries[0].type, "Polygon");
     mlDispose();
     assert.equal(ml.getDisposedCount(), 1);
 
     const cesium = createFakeEngine("cesium");
-    const cesiumDispose = focusSearchResult(cesium.engine, [-122.425, 37.775], bbox);
+    const cesiumDispose = focusSearchResult(
+      cesium.engine,
+      [-122.425, 37.775],
+      bbox,
+      undefined,
+      undefined,
+      13,
+      35,
+    );
     assert.ok(cesiumDispose);
     assert.equal(cesium.fitBoundsCalls.length, 0);
     assert.equal(cesium.flyToCalls.length, 1);
     assert.equal(cesium.flyToCalls[0].bearing, 0);
+    assert.equal(cesium.flyToCalls[0].pitch, 35);
     assert.equal(cesium.shownGeometries[0].type, "Polygon");
   });
 });
@@ -269,5 +284,55 @@ describe("scriptingApi.focusLocation", () => {
     assert.equal(fake.getDisposedCount(), 2);
 
     assert.throws(() => handlers.focusLocation({}), /focusLocation requires valid/);
+  });
+
+  it("handles antimeridian-crossing polygons, preserves partial lat/lon with bbox, and shares highlights across transports", async () => {
+    const fake = createFakeEngine("maplibre");
+    const bridgeA = createScriptingHandlers({ getController: () => fake.engine });
+    const bridgeB = createScriptingHandlers({ getController: () => fake.engine });
+
+    const crossingPolygon = {
+      type: "Polygon",
+      coordinates: [
+        [
+          [179, -1],
+          [-179, -1],
+          [-179, 1],
+          [179, 1],
+          [179, -1],
+        ],
+      ],
+    };
+    const crossing = await bridgeA.focusLocation({ geojson: crossingPolygon, pitch: 25 });
+    assert.deepEqual(crossing, {
+      focused: true,
+      center: [180, 0],
+      bbox: [179, -1, -179, 1],
+    });
+    assert.deepEqual(fake.fitBoundsCalls[0].bounds, [179, -1, 181, 1]);
+    assert.equal(fake.fitBoundsCalls[0].options?.pitch, 25);
+    assert.equal(fake.shownGeometries[0].type, "Polygon");
+    const shownRing = (fake.shownGeometries[0] as Polygon).coordinates[0];
+    assert.ok(
+      shownRing.every((pt) => pt[0] >= 179 && pt[0] <= 181),
+      `expected unwrapped antimeridian ring, got ${JSON.stringify(shownRing)}`,
+    );
+
+    // Partial explicit coordinate is preserved when bbox is also provided.
+    const partial = await bridgeB.focusLocation({
+      lat: 37.9,
+      bbox: [-122.5, 37.7, -122.4, 37.8],
+    });
+    assert.deepEqual(partial, {
+      focused: true,
+      center: [-122.45, 37.9],
+      bbox: [-122.5, 37.7, -122.4, 37.8],
+    });
+    // Focusing from bridgeB replaced bridgeA's highlight on the shared engine.
+    assert.equal(fake.getDisposedCount(), 1);
+
+    // Clearing from bridgeA removes the highlight placed by bridgeB.
+    await bridgeA.focusLocation({ clear: true });
+    assert.equal(fake.getDisposedCount(), 2);
   });
 });

@@ -57,6 +57,7 @@ import type {
   ManualPlacementOptions,
   MapEngine,
   MapEngineCapabilities,
+  FitBoundsOptions,
   FlyToCamera,
 } from "./map-engine";
 
@@ -769,7 +770,7 @@ export class CesiumEngine implements MapEngine {
     if (!landed) this.runningReset = merged;
   }
 
-  fitBounds(bounds: [number, number, number, number]): void {
+  fitBounds(bounds: [number, number, number, number], options?: FitBoundsOptions): void {
     const viewer = this.live();
     // Cesium throws from `flyTo` mid-morph; skip the fit as `animateTo` does.
     if (!viewer || this.isMorphing()) return;
@@ -782,12 +783,13 @@ export class CesiumEngine implements MapEngine {
     // including its zoom floor, so a single marker frames the same on both
     // engines. `animateTo` starts its own flight (or none, mid-morph).
     if (west === east && south === north) {
+      const pointZoom = Math.max(this.readView().zoom, POINT_FIT_ZOOM);
       this.animateTo(
         {
           center: [west, south],
-          zoom: Math.max(this.readView().zoom, POINT_FIT_ZOOM),
+          zoom: options?.maxZoom !== undefined ? Math.min(pointZoom, options.maxZoom) : pointZoom,
           bearing: 0,
-          pitch: 0,
+          pitch: options?.pitch ?? 0,
         },
         FLY_SECONDS,
       );
@@ -796,8 +798,8 @@ export class CesiumEngine implements MapEngine {
     if (Math.max(Math.abs(east - west), Math.abs(north - south)) < 0.00015) {
       this.flyTo({
         center: [(west + east) / 2, (south + north) / 2],
-        zoom: 20,
-        pitch: 0,
+        zoom: options?.maxZoom !== undefined ? Math.min(20, options.maxZoom) : 20,
+        pitch: options?.pitch ?? 0,
       });
       return;
     }
@@ -1411,12 +1413,13 @@ export class CesiumEngine implements MapEngine {
     const C = this.Cesium;
     const color = C.Color.fromCssColorString(SEARCH_HIGHLIGHT_COLOR);
     const primitives: unknown[] = [];
-    const surfacePosition = ([lon, lat]: number[]) =>
-      C.Cartesian3.fromDegrees(lon, lat, groundHeightAt(C, viewer, lon, lat));
+    let unsubscribeTileLoad: (() => void) | null = null;
     if (geometry.type === "Point") {
+      const [lon, lat] = geometry.coordinates;
+      let lastHeight = groundHeightAt(C, viewer, lon, lat);
       const points = new C.PointPrimitiveCollection();
-      points.add({
-        position: surfacePosition(geometry.coordinates),
+      const marker = points.add({
+        position: C.Cartesian3.fromDegrees(lon, lat, lastHeight),
         color,
         disableDepthTestDistance: Number.POSITIVE_INFINITY,
         pixelSize: 12,
@@ -1424,6 +1427,23 @@ export class CesiumEngine implements MapEngine {
         outlineWidth: 2,
       });
       primitives.push(viewer.scene.primitives.add(points));
+      const tileEvent = viewer.scene.globe?.tileLoadProgressEvent;
+      if (tileEvent) {
+        const onTileLoad = (queued: number) => {
+          if (queued > 0 || viewer.isDestroyed() || points.isDestroyed()) return;
+          const height = groundHeightAt(C, viewer, lon, lat);
+          if (Math.abs(height - lastHeight) < 0.5) return;
+          lastHeight = height;
+          marker.position = C.Cartesian3.fromDegrees(lon, lat, height);
+          viewer.scene.requestRender();
+        };
+        tileEvent.addEventListener(onTileLoad);
+        unsubscribeTileLoad = () => {
+          if (!viewer.isDestroyed()) {
+            viewer.scene.globe?.tileLoadProgressEvent?.removeEventListener(onTileLoad);
+          }
+        };
+      }
     } else {
       const positions = geometry.coordinates[0].map((p) => C.Cartesian3.fromDegrees(p[0], p[1]));
       const holeRings = geometry.coordinates
@@ -1468,6 +1488,7 @@ export class CesiumEngine implements MapEngine {
     }
     const dispose = () => {
       if (!this.extentDisposers.delete(dispose)) return;
+      unsubscribeTileLoad?.();
       if (!viewer.isDestroyed()) {
         for (const primitive of primitives) viewer.scene.primitives.remove(primitive);
         viewer.scene.requestRender();

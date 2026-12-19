@@ -38,6 +38,7 @@ import {
 import { createMapCrsStyle, registerMapCrs, resolveMapCrs } from "./map-crs";
 import { cameraForMapCrsBox, placeExtentInMapCrs, type MapCrsConverter } from "./map-crs-fit";
 import { MapControllerControls } from "./map-controller-controls";
+import type { FitBoundsOptions } from "./map-engine";
 
 const DEFAULT_PROJECTION: maplibregl.ProjectionSpecification = {
   type: "globe",
@@ -906,6 +907,7 @@ export class MapControllerStyle extends MapControllerControls {
       duration?: number;
       animate?: boolean;
       maxZoom?: number;
+      pitch?: number;
       /** Passed on to the camera move, as MapLibre's own fitBounds does. */
       eventData?: unknown;
     } = {},
@@ -939,6 +941,7 @@ export class MapControllerStyle extends MapControllerControls {
         center: camera.center,
         zoom,
         bearing: 0,
+        ...(options.pitch === undefined ? {} : { pitch: options.pitch }),
         duration: options.duration ?? 800,
         ...(options.animate === undefined ? {} : { animate: options.animate }),
       },
@@ -974,21 +977,22 @@ export class MapControllerStyle extends MapControllerControls {
     return width > 0 && height > 0 ? { width, height } : null;
   }
 
-  fitBounds(
-    bounds: [number, number, number, number],
-    options?: { padding: number; maxZoom: number },
-  ): void {
+  fitBounds(bounds: [number, number, number, number], options?: FitBoundsOptions): void {
     if (!this.map) return;
     if (bounds.some((value) => !Number.isFinite(value))) return;
     // A plugin's own fit (the PMTiles header bounds, #3516) comes through here
     // rather than fitLayer: keep it on the custom CRS's grid too.
-    if (this.fitInMapCrs(bounds, null) !== null) return;
+    if (this.fitInMapCrs(bounds, null, options) !== null) return;
     // A degenerate point-sized box cannot be fit; fly to the point instead.
     if (bounds[0] === bounds[2] && bounds[1] === bounds[3]) {
+      const pointZoom = Math.max(this.map.getZoom(), 14);
+      const zoom =
+        options?.maxZoom !== undefined ? Math.min(pointZoom, options.maxZoom) : pointZoom;
       this.map.flyTo({
         center: [bounds[0], bounds[1]],
-        zoom: Math.max(this.map.getZoom(), 14),
+        zoom,
         duration: 800,
+        ...(options?.pitch === undefined ? {} : { pitch: options.pitch }),
       });
       return;
     }
@@ -1007,6 +1011,7 @@ export class MapControllerStyle extends MapControllerControls {
         padding,
         duration: 800,
         ...(maxZoom === null ? {} : { maxZoom }),
+        ...(options?.pitch === undefined ? {} : { pitch: options.pitch }),
       },
     );
   }

@@ -2329,4 +2329,102 @@ describe("CesiumEngine search result lifecycle", () => {
     assert.doesNotThrow(clear);
     assert.doesNotThrow(() => engine.destroy());
   });
+
+  it("drapes polygon highlights on terrain and re-samples point height after terrain tiles load", async () => {
+    const C = await import("@cesium/engine");
+    const f = makeViewer();
+    const viewer = f.viewer as import("@cesium/engine").CesiumWidget;
+    const primitives = new C.PrimitiveCollection();
+    const tileListeners = new Set<(queued: number) => void>();
+    let terrainHeight: number | undefined = undefined;
+    let renderRequests = 0;
+
+    Object.assign(viewer, { isDestroyed: () => false });
+    Object.assign(viewer.scene, {
+      primitives,
+      globe: {
+        getHeight: () => terrainHeight,
+        tileLoadProgressEvent: {
+          addEventListener: (fn: (queued: number) => void) => tileListeners.add(fn),
+          removeEventListener: (fn: (queued: number) => void) => tileListeners.delete(fn),
+        },
+      },
+      requestRender: () => {
+        renderRequests += 1;
+      },
+    });
+
+    class FakeGroundPrimitive {
+      destroyed = false;
+      constructor(public readonly opts: unknown) {}
+      isDestroyed() {
+        return this.destroyed;
+      }
+      destroy() {
+        this.destroyed = true;
+      }
+    }
+    class FakeGroundPolylinePrimitive extends FakeGroundPrimitive {}
+    class FakeGroundPolylineGeometry {
+      constructor(public readonly opts: unknown) {}
+    }
+
+    const engine = new CesiumEngine(
+      {
+        ...makeCesium(),
+        Cartesian3: C.Cartesian3,
+        Cartographic: C.Cartographic,
+        Color: C.Color,
+        PointPrimitiveCollection: C.PointPrimitiveCollection,
+        Primitive: C.Primitive,
+        GroundPrimitive: FakeGroundPrimitive as unknown as typeof C.GroundPrimitive,
+        GroundPolylinePrimitive:
+          FakeGroundPolylinePrimitive as unknown as typeof C.GroundPolylinePrimitive,
+        GroundPolylineGeometry:
+          FakeGroundPolylineGeometry as unknown as typeof C.GroundPolylineGeometry,
+        GeometryInstance: C.GeometryInstance,
+        PolygonGeometry: C.PolygonGeometry,
+        PolygonHierarchy: C.PolygonHierarchy,
+        PolylineGeometry: C.PolylineGeometry,
+        ColorGeometryInstanceAttribute: C.ColorGeometryInstanceAttribute,
+        PerInstanceColorAppearance: C.PerInstanceColorAppearance,
+        PolylineColorAppearance: C.PolylineColorAppearance,
+      },
+      viewer,
+    );
+    (engine as unknown as { terrainEnabled: boolean }).terrainEnabled = true;
+
+    const listenersBefore = tileListeners.size;
+    const clearPoint = engine.showSearchResult({ type: "Point", coordinates: [-115.14, 36.17] });
+    const points = primitives.get(0) as import("@cesium/engine").PointPrimitiveCollection;
+    assert.ok(points.get(0).position.equals(C.Cartesian3.fromDegrees(-115.14, 36.17, 0)));
+    assert.equal(tileListeners.size, listenersBefore + 1);
+
+    // Simulate terrain tiles finishing load at 620 m elevation.
+    terrainHeight = 620;
+    const rendersBefore = renderRequests;
+    for (const fn of [...tileListeners]) fn(0);
+    assert.ok(points.get(0).position.equals(C.Cartesian3.fromDegrees(-115.14, 36.17, 620)));
+    assert.ok(renderRequests > rendersBefore);
+
+    clearPoint();
+    assert.equal(tileListeners.size, listenersBefore);
+
+    const clearPoly = engine.showSearchResult({
+      type: "Polygon",
+      coordinates: [
+        [
+          [-115.2, 36.1],
+          [-115.1, 36.1],
+          [-115.1, 36.2],
+          [-115.2, 36.2],
+          [-115.2, 36.1],
+        ],
+      ],
+    });
+    assert.ok(primitives.get(0) instanceof FakeGroundPrimitive);
+    assert.ok(primitives.get(1) instanceof FakeGroundPolylinePrimitive);
+    clearPoly();
+    primitives.destroy();
+  });
 });

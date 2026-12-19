@@ -1,4 +1,9 @@
-import { materializeLayerGeoJson, normalizeModelGraph, useAppStore } from "@geolibre/core";
+import {
+  contiguousGeometryBounds,
+  materializeLayerGeoJson,
+  normalizeModelGraph,
+  useAppStore,
+} from "@geolibre/core";
 import {
   ALGORITHMS,
   VECTOR_TOOLS,
@@ -213,25 +218,21 @@ function extractFocusGeometry(raw: unknown): Point | Polygon | null {
 }
 
 function polygonBbox(polygon: Polygon): [number, number, number, number] | null {
-  let minLon = Infinity;
-  let minLat = Infinity;
-  let maxLon = -Infinity;
-  let maxLat = -Infinity;
-  for (const ring of polygon.coordinates) {
-    if (!Array.isArray(ring) || ring.length < 4) return null;
-    for (const pt of ring) {
-      if (!Array.isArray(pt)) return null;
-      const [lon, lat] = pt;
-      if (!Number.isFinite(lon) || !Number.isFinite(lat)) return null;
-      if (lon < minLon) minLon = lon;
-      if (lat < minLat) minLat = lat;
-      if (lon > maxLon) maxLon = lon;
-      if (lat > maxLat) maxLat = lat;
-    }
-  }
-  if (!Number.isFinite(minLon) || !Number.isFinite(minLat)) return null;
-  return searchBounds([minLon, minLat, maxLon, maxLat]);
+  const bounds = contiguousGeometryBounds(polygon);
+  if (bounds.invalid || bounds.count === 0) return null;
+  const east =
+    bounds.maxLon > 180 && bounds.maxLon - bounds.minLon < 360
+      ? bounds.maxLon - 360
+      : bounds.maxLon;
+  return searchBounds([bounds.minLon, bounds.minLat, east, bounds.maxLat]);
 }
+
+/**
+ * Shared focus-highlight disposer per live map engine so transports
+ * (command bridge, notebook bridge, Jupyter relay, Python console) replace
+ * and clear each other's highlight consistently without leaking across engines.
+ */
+const activeFocusDisposers = new WeakMap<MapEngine, () => void>();
 
 /**
  * Build the scripting command handlers over the live store + map controller.
@@ -241,7 +242,16 @@ function polygonBbox(polygon: Polygon): [number, number, number, number] | null 
  */
 export function createScriptingHandlers(deps: ScriptingDeps): ScriptingHandlers {
   const { getController } = deps;
-  let disposeFocusHighlight: (() => void) | null = null;
+  let ownedFocusDispose: (() => void) | null = null;
+  const clearFocusHighlight = (engine: MapEngine | null): void => {
+    const active = engine ? activeFocusDisposers.get(engine) : undefined;
+    if (engine) activeFocusDisposers.delete(engine);
+    active?.();
+    if (ownedFocusDispose && ownedFocusDispose !== active) {
+      ownedFocusDispose();
+    }
+    ownedFocusDispose = null;
+  };
 
   const handlers: ScriptingHandlers = {
     // -- view / camera ------------------------------------------------------
@@ -264,8 +274,7 @@ export function createScriptingHandlers(deps: ScriptingDeps): ScriptingHandlers 
     },
     focusLocation: (params) => {
       if (params.clear === true) {
-        disposeFocusHighlight?.();
-        disposeFocusHighlight = null;
+        clearFocusHighlight(getController());
         return { cleared: true };
       }
 
@@ -284,13 +293,15 @@ export function createScriptingHandlers(deps: ScriptingDeps): ScriptingHandlers 
       if (geometry?.type === "Point") {
         [lon, lat] = geometry.coordinates;
       } else if (bbox && (lat === null || lon === null)) {
-        [lon, lat] = boundsCenter(bbox);
+        const [cx, cy] = boundsCenter(bbox);
+        lon ??= cx;
+        lat ??= cy;
       }
       if (lat === null || lon === null || Math.abs(lat) > 90 || Math.abs(lon) > 180) {
         throw new Error("focusLocation requires valid coordinates, bbox, or geojson");
       }
-      disposeFocusHighlight?.();
-      disposeFocusHighlight = focusSearchResult(
+      clearFocusHighlight(engine);
+      const rawDispose = focusSearchResult(
         engine,
         [lon, lat],
         bbox,
@@ -299,6 +310,16 @@ export function createScriptingHandlers(deps: ScriptingDeps): ScriptingHandlers 
         13,
         typeof params.pitch === "number" ? params.pitch : undefined,
       );
+      let disposed = false;
+      const nextDispose = rawDispose
+        ? () => {
+            if (disposed) return;
+            disposed = true;
+            rawDispose();
+          }
+        : null;
+      ownedFocusDispose = nextDispose;
+      if (engine && nextDispose) activeFocusDisposers.set(engine, nextDispose);
 
       return {
         focused: true,

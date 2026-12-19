@@ -138,6 +138,7 @@ export {
   MAPLIBRE_CAPABILITIES,
   type BuiltInMapControl,
   type CameraIdleEvent,
+  type FitBoundsOptions,
   type FlyToCamera,
   type IdentifiedFeature,
   type ManualPlacementOptions,

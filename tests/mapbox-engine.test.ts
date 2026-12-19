@@ -1422,6 +1422,18 @@ describe("MapboxEngine camera and preferences", () => {
     );
   });
 
+  it("forwards padding, maxZoom, and pitch options in fitBounds", () => {
+    const { engine, map } = makeEngine();
+    map.calls.length = 0;
+    engine.fitBounds([-122.45, 37.75, -122.4, 37.8], { padding: 24, maxZoom: 18, pitch: 35 });
+    const options = JSON.parse(
+      map.calls.find((c) => c.startsWith("fitBoundsOptions:"))!.slice("fitBoundsOptions:".length),
+    );
+    assert.equal(options.padding, 24);
+    assert.equal(options.maxZoom, 18);
+    assert.equal(options.pitch, 35);
+  });
+
   it("resolves fitLayer bounds from metadata and then the native source plan", () => {
     const { engine, map } = makeEngine();
     // metadata.bounds (resolved via getLayerBounds) still reaches the

@@ -32,8 +32,10 @@ export function showGlSearchResult(
     const id = `geolibre-search-${crypto.randomUUID()}`;
     // A style swap or terrain load can overlap the search. Draw at the next
     // ready frame and detach the listener if this result is superseded first.
+    let drawn = false;
     const draw = () => {
-      if (!map.isStyleLoaded()) return;
+      if (drawn || !map.isStyleLoaded()) return;
+      drawn = true;
       map.off("idle", draw);
       map.addSource(id, {
         type: "geojson",
@@ -57,6 +59,7 @@ export function showGlSearchResult(
     else map.on("idle", draw);
     remove = () => {
       map.off("idle", draw);
+      if (!drawn) return;
       for (const suffix of ["-line", "-fill"])
         if (map.getLayer(id + suffix)) map.removeLayer(id + suffix);
       if (map.getSource(id)) map.removeSource(id);
