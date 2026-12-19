@@ -75,9 +75,11 @@ const selectorCalls: {
 }[] = [];
 let dimensionValues: Record<string, (number | string)[]> = {};
 // How the stub's layer instance keeps its coordinates: on the layer (up to
-// zarr-layer 0.12) or on a loaded `regionRenderer` whose cache a selector by
-// index leaves empty (0.13).
-let instanceShape: "layer" | "layerWithRenderer" | "emptyRegionRenderer" = "layer";
+// zarr-layer 0.12), on a loaded `regionRenderer` whose cache a selector by
+// index leaves empty (0.13), or with only a subset of dimensions cached (0.13
+// mixed value + index selector).
+let instanceShape: "layer" | "layerWithRenderer" | "emptyRegionRenderer" | "partialRegionRenderer" =
+  "layer";
 // Keys read through the renderer's own store, to tell it apart from the reader
 // registered under the layer id.
 const rendererStoreReads: string[] = [];
@@ -176,10 +178,23 @@ class ZarrLayerControlStub {
               regionRenderer: { dimensionValues: {} },
               zarrStore: { store: spyStore(options?.store) },
             }
-          : {
-              regionRenderer: { dimensionValues: {} },
-              zarrStore: { store: spyStore(options?.store) },
-            }),
+          : instanceShape === "partialRegionRenderer"
+            ? {
+                regionRenderer: {
+                  dimensionValues: { band: ["prec", "tavg"] },
+                  dimIndices: {
+                    band: { index: 0 },
+                    time: { index: 1 },
+                    lat: { index: 2 },
+                    lon: { index: 3 },
+                  },
+                },
+                zarrStore: { store: spyStore(options?.store) },
+              }
+            : {
+                regionRenderer: { dimensionValues: {} },
+                zarrStore: { store: spyStore(options?.store) },
+              }),
       setSelector: (selector: ZarrLayerSelector) => {
         selectorCalls.push({ layerId: id, selector });
       },
@@ -217,12 +232,11 @@ const app = {
 } as unknown as GeoLibreAppAPI;
 
 function installStubModule(): void {
-  __setComponentsModuleLoaderForTests(
-    (): Promise<ComponentsModules> =>
-      Promise.resolve([
-        { ZarrLayerControl: ZarrLayerControlStub } as unknown as NonNullable<ComponentsModules[0]>,
-        null,
-      ]),
+  __setComponentsModuleLoaderForTests((): Promise<ComponentsModules> =>
+    Promise.resolve([
+      { ZarrLayerControl: ZarrLayerControlStub } as unknown as NonNullable<ComponentsModules[0]>,
+      null,
+    ]),
   );
 }
 
@@ -800,6 +814,97 @@ describe("a Zarr layer's temporal adapter", () => {
       assert.ok(useAppStore.getState().layers.some((layer) => layer.id === id));
       assert.deepEqual(selectorCalls.at(-1)?.selector, { time: { selected: 2, type: "index" } });
     } finally {
+      restoreFetch();
+    }
+  });
+
+  it("reads missing axes from the store when zarr-layer 0.13 cached only another dimension (#4108)", async () => {
+    instanceShape = "partialRegionRenderer";
+    const id = await addZarrRasterLayer(app, {
+      url: STORE_URL,
+      variable: "air",
+      store: nativeTimeReader({ units: "days since 2020-01-01" }),
+    });
+    const adapter = await waitForAdapter(id);
+    assert.ok(adapter, "expected Time Slider binding even when regionRenderer only cached band");
+    assert.deepEqual(adapter.getTimeValues(), [Date.UTC(2020, 0, 1), Date.UTC(2020, 0, 2)]);
+    assert.ok(rendererStoreReads.length > 0);
+  });
+
+  it("resolves bare-number selectors on add and on live panel edits (#4108)", async () => {
+    dimensionValues = { time: [29919, 29949, 29979], lat: [0, 1], lon: [0, 1] };
+    const restoreFetch = installFetchStub({ units: "days since 1800-01-01" });
+    const originalWarn = console.warn;
+    console.warn = () => {};
+    try {
+      const id = await addZarrRasterLayer(app, {
+        url: STORE_URL,
+        variable: "sst",
+        selector: { time: 2 },
+      });
+      assert.ok(await waitForAdapter(id));
+      assert.deepEqual(selectorCalls.at(-1), {
+        layerId: id,
+        selector: { time: { selected: 2, type: "index" } },
+      });
+      assert.deepEqual(
+        useAppStore.getState().layers.find((item) => item.id === id)?.source.selector,
+        {
+          time: { selected: 2, type: "index" },
+        },
+      );
+
+      // Simulate a live Selector (JSON) box edit from ZarrLayerControl calling
+      // instance.setSelector directly with a bare index.
+      const instance = controlInstance!.getLayersMap().get(id) as {
+        setSelector: (selector: ZarrLayerSelector) => Promise<void>;
+      };
+      await instance.setSelector({ time: 1 });
+      assert.deepEqual(selectorCalls.at(-1), {
+        layerId: id,
+        selector: { time: { selected: 1, type: "index" } },
+      });
+      assert.deepEqual(
+        useAppStore.getState().layers.find((item) => item.id === id)?.source.selector,
+        {
+          time: { selected: 1, type: "index" },
+        },
+      );
+
+      // An out-of-range bare number in a live panel edit rejects and displays a
+      // visible error rather than being silently swallowed.
+      await assert.rejects(() => instance.setSelector({ time: 999 }), /Selector value not found/);
+      assert.match(controlInstance!._state.error ?? "", /999/);
+
+      // A subsequent valid edit clears the panel error banner.
+      await instance.setSelector({ time: 0 });
+      assert.equal(controlInstance!._state.error, null);
+    } finally {
+      console.warn = originalWarn;
+      restoreFetch();
+    }
+  });
+
+  it("drops a Zarr panel add with an out-of-range bare number even without a time axis (#4108)", async () => {
+    dimensionValues = { month: [1, 2, 3], band: ["prec", "tavg"] };
+    const restoreFetch = installFetchStub(null);
+    const originalWarn = console.warn;
+    console.warn = () => {};
+    try {
+      await addZarrRasterLayer(app, { url: STORE_URL, variable: "climate" });
+      await controlInstance!.addLayer(STORE_URL, "climate2", { selector: { month: 99 } });
+      const id = controlInstance!.idForVariable("climate2");
+      assert.ok(id);
+      for (let i = 0; i < 40 && controlInstance!.getLayersMap().has(id); i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      assert.equal(
+        useAppStore.getState().layers.some((layer) => layer.id === id),
+        false,
+      );
+      assert.match(controlInstance!._state.error ?? "", /99/);
+    } finally {
+      console.warn = originalWarn;
       restoreFetch();
     }
   });

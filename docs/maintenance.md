@@ -819,25 +819,28 @@ also jumps the map to the minimum zoom before adding, which covers the common
 case). `tests/upstream-contracts.test.ts` checks the field and its use; on a
 bump, check whether the Zarr control now forwards `minzoom` so the write can go.
 
-### `@carbonplan/zarr-layer` — private coordinate cache, held at 0.12.1
+### `@carbonplan/zarr-layer` — private coordinate cache and 0.13 selector semantics
 
-The Zarr Time Slider binding needs the time coordinate values. zarr-layer
-keeps the ones it loaded in a private cache: on the layer as `dimensionValues`
-up to 0.12, filled as the layer loads, and from 0.13 on its private
-`regionRenderer`, filled only for selectors that name a value (#4100).
-`readZarrDimensionValues` in `packages/plugins/src/plugins/components/zarr.ts`
-reads either through a structural cast and, once `regionRenderer` exists with
-nothing cached, reads the coordinates through the store the renderer opened.
-`tests/zarr-time-axis.test.ts` checks the installed package still has one of
-the two fields.
+The Zarr Time Slider binding and bare-number selector resolution need the
+store's non-spatial coordinate values. From 0.13, zarr-layer keeps cached
+coordinates on its private `regionRenderer.dimensionValues` (and fills it only
+for dimensions queried by value) and exposes the opened zarrita store on
+`zarrStore.store` and the dimension table on `regionRenderer.dimIndices`
+(#4100, #4108). `readZarrDimensionValues` in
+`packages/plugins/src/plugins/components/zarr.ts` reads the renderer cache when
+every non-spatial dimension is present and otherwise reads the missing
+coordinates from `zarrStore.store` via `readNativeZarrDimensions`.
+`tests/zarr-time-axis.test.ts` checks that `ZarrLayer` still keeps
+`regionRenderer` and `zarrStore` and that the published bundle still defines
+`dimensionValues`, `dimIndices`, and `this.store =`.
 
-The package is held at 0.12.1 because 0.13 also changed selectors: a bare
-number is now a coordinate value and throws when no coordinate matches, where
-0.12 fell back to reading it as an index. GeoLibre now writes
+Because 0.13 reads a bare number in a selector as a coordinate value and throws
+`SelectorResolutionError` when nothing matches, GeoLibre writes
 `{ selected: n, type: "index" }` (`zarrIndexSelector` in `@geolibre/core`)
-wherever it means an index, but projects saved before that, and numbers typed
-in the Zarr panel's Selector (JSON) box, are still bare. Taking 0.13 means
-resolving those first, or such a layer draws nothing (#4108).
+wherever it means an index, and `resolveZarrSelector` resolves bare numbers from
+older saved projects, programmatic callers, and the Zarr panel's Selector (JSON)
+box (matching a coordinate value first, otherwise rewriting an in-range integer
+to explicit index form).
 
 ### `zarr-cesium` (`packages/map/package.json`) — private internals
 
@@ -1030,8 +1033,7 @@ shift: it uses Czechia's EPSG:5239, which is within 3 m of Slovakia's EPSG:4836
 at the Slovak points checked (Bratislava, Zilina, Kosice, Humenne; the test
 asserts Kosice).
 
-One definition is replaced whole, not only shifted: EPSG:31300 (Belge Lambert
-72) uses Lambert Conic Conformal (2SP Belgium), which proj4 lacks and the tables
+One definition is replaced whole, not only shifted: EPSG:31300 (Belge Lambert 72) uses Lambert Conic Conformal (2SP Belgium), which proj4 lacks and the tables
 give as a plain LCC 2SP, about 745 m off. `REPLACED` in `datum-shift.ts` gives it
 the parameters of EPSG:31370, the same grid as a plain LCC 2SP. PROJ has the same
 gap (it uses the plain LCC 2SP formulas for that method), so check it against the
@@ -1253,14 +1255,14 @@ the old one. The packaged app then hits a CSP block that `tauri dev` never
 shows, because `tauri dev` does not apply the CSP. `tests/tauri-csp.test.ts`
 re-derives every path from its owner and fails when they disagree:
 
-| `script-src` path | Owner (bump this, then update the CSP) | Loaded by |
-| --- | --- | --- |
-| `pyodide/v<ver>/full/` | `PYODIDE_VERSION` in `pyodide-config.ts` | Pyodide's `import()` of `pyodide.asm.js` (Python Console) |
-| `npm/@electric-sql/pglite@<ver>/`, `npm/@electric-sql/pglite-postgis@<ver>/` | lockfile | `pglite-loader.cdn.ts` (SQL Workspace → PostGIS) |
-| `npm/onnxruntime-web@<ver>/dist/` | `ORT_VERSION` in `packages/processing/src/ort.ts` | onnxruntime's `import()` of its wasm glue (object detection, SAM) |
-| `npm/@duckdb/duckdb-wasm@<ver>/dist/` | lockfile (`apps/geolibre-desktop`) | `maplibre-gl-components`' DuckDB converter: a blob worker that calls `importScripts()` on the worker URL from `getJsDelivrBundles()` |
-| `npm/@duckdb/duckdb-wasm@1.31.0/`, `npm/sql.js@1.13.0/dist/`, `npm/geojson-vt@4.0.2/`, `npm/vt-pbf@3.1.3/` | URLs hard-coded in `maplibre-gl-vector` | Add Data → Vector Layer (DuckDB, the GeoPackage patch, the MVT fallback) |
-| `npm/apache-arrow@…`, `npm/tslib@…`, `npm/flatbuffers@…`, `npm/pbf@…`, `npm/ieee754@…`, `npm/@mapbox/point-geometry@…`, `npm/@mapbox/vector-tile@…` | jsDelivr's `/+esm` builds of the `maplibre-gl-vector` URLs above | the `import` statements inside those bundles |
+| `script-src` path                                                                                                                                   | Owner (bump this, then update the CSP)                           | Loaded by                                                                                                                            |
+| --------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `pyodide/v<ver>/full/`                                                                                                                              | `PYODIDE_VERSION` in `pyodide-config.ts`                         | Pyodide's `import()` of `pyodide.asm.js` (Python Console)                                                                            |
+| `npm/@electric-sql/pglite@<ver>/`, `npm/@electric-sql/pglite-postgis@<ver>/`                                                                        | lockfile                                                         | `pglite-loader.cdn.ts` (SQL Workspace → PostGIS)                                                                                     |
+| `npm/onnxruntime-web@<ver>/dist/`                                                                                                                   | `ORT_VERSION` in `packages/processing/src/ort.ts`                | onnxruntime's `import()` of its wasm glue (object detection, SAM)                                                                    |
+| `npm/@duckdb/duckdb-wasm@<ver>/dist/`                                                                                                               | lockfile (`apps/geolibre-desktop`)                               | `maplibre-gl-components`' DuckDB converter: a blob worker that calls `importScripts()` on the worker URL from `getJsDelivrBundles()` |
+| `npm/@duckdb/duckdb-wasm@1.31.0/`, `npm/sql.js@1.13.0/dist/`, `npm/geojson-vt@4.0.2/`, `npm/vt-pbf@3.1.3/`                                          | URLs hard-coded in `maplibre-gl-vector`                          | Add Data → Vector Layer (DuckDB, the GeoPackage patch, the MVT fallback)                                                             |
+| `npm/apache-arrow@…`, `npm/tslib@…`, `npm/flatbuffers@…`, `npm/pbf@…`, `npm/ieee754@…`, `npm/@mapbox/point-geometry@…`, `npm/@mapbox/vector-tile@…` | jsDelivr's `/+esm` builds of the `maplibre-gl-vector` URLs above | the `import` statements inside those bundles                                                                                         |
 
 Blob workers inherit the page's CSP, so `importScripts()` in one is checked
 against `script-src`. Workers started from the app's own files
@@ -1514,11 +1516,11 @@ CI runs them so every build reports coverage. They are **gated on a floor**:
 `test:frontend:coverage` fails below 78% lines / 78% branches / 63% functions.
 The three Python suites are gated with pytest-cov:
 
-| Suite | Command | Floor | Where the floor lives | CI |
-| --- | --- | --- | --- | --- |
-| Sidecar (`backend/geolibre_server`) | `npm run test:backend:coverage` | 76% | `--cov-fail-under` in the root `package.json` | `ci.yml` "Backend tests" (`ci:backend`) |
-| Projects and identity server (`backend/geolibre_server_api`) | `npm run test:server-api:coverage` | 87% | `--cov-fail-under` in the root `package.json` | `ci.yml` "Backend tests" (`ci:backend`) |
-| Python package (`python/`) | `npm run test:python:coverage` | 88% | `fail_under` in `python/pyproject.toml` | `publish-python.yml` "Test Python package" |
+| Suite                                                        | Command                            | Floor | Where the floor lives                         | CI                                         |
+| ------------------------------------------------------------ | ---------------------------------- | ----- | --------------------------------------------- | ------------------------------------------ |
+| Sidecar (`backend/geolibre_server`)                          | `npm run test:backend:coverage`    | 76%   | `--cov-fail-under` in the root `package.json` | `ci.yml` "Backend tests" (`ci:backend`)    |
+| Projects and identity server (`backend/geolibre_server_api`) | `npm run test:server-api:coverage` | 87%   | `--cov-fail-under` in the root `package.json` | `ci.yml` "Backend tests" (`ci:backend`)    |
+| Python package (`python/`)                                   | `npm run test:python:coverage`     | 88%   | `fail_under` in `python/pyproject.toml`       | `publish-python.yml` "Test Python package" |
 
 The Python package's floor sits in its own `pyproject.toml` rather than in
 `package.json` because `publish-python.yml` only runs for changes under
@@ -1637,10 +1639,10 @@ A local comparison on 2026-11-24 used the original ESLint configuration and
 the new complete command sequentially on the same source snapshot (Linux,
 16 available CPUs, Node 26.10.0, one run each):
 
-| Lint command | Wall time | Largest child peak RSS |
-| --- | ---: | ---: |
-| Original type-aware ESLint | 95.79 s | 9.58 GiB |
-| Syntax ESLint + typed Oxlint | 52.28 s | 2.12 GiB |
+| Lint command                 | Wall time | Largest child peak RSS |
+| ---------------------------- | --------: | ---------------------: |
+| Original type-aware ESLint   |   95.79 s |               9.58 GiB |
+| Syntax ESLint + typed Oxlint |   52.28 s |               2.12 GiB |
 
 All 114 diagnostic locations and rules matched. The baseline used a 16 GiB
 Node heap limit; the new command used the default heap. RSS was measured with
@@ -1730,10 +1732,10 @@ output.
 in `apps/geolibre-desktop/boot-budget.json`, or when it contains Cesium. The
 check is `bootBundleBudgetPlugin` in `apps/geolibre-desktop/vite-chunking.ts`.
 
-| Budget      | Limit                     | Measured when set |
-| ----------- | ------------------------- | ----------------- |
-| `rawBytes`  | 3 MiB, minified           | ~2.2 MB           |
-| `gzipBytes` | 900 KiB, gzip level 9     | ~680 kB           |
+| Budget      | Limit                 | Measured when set |
+| ----------- | --------------------- | ----------------- |
+| `rawBytes`  | 3 MiB, minified       | ~2.2 MB           |
+| `gzipBytes` | 900 KiB, gzip level 9 | ~680 kB           |
 
 Gzip is the closer proxy for what a browser downloads; raw is what it parses.
 Most regressions trip both, because they come from a chunk-grouping change

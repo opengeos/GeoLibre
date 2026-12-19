@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, it } from "node:test";
 import {
   __resetZarrTimeAttributeCacheForTests,
@@ -8,6 +10,7 @@ import {
   pickTimeDimension,
   pointSeriesFromQueryResult,
   readCoordinateTimeAttributes,
+  resolveZarrSelector,
   resolveZarrSelectorDates,
   resolveZarrTimeAxis,
   zarrIndexSeriesSelector,
@@ -371,17 +374,15 @@ describe("resolveZarrTimeAxis", () => {
 });
 
 describe("the @carbonplan/zarr-layer coordinate mirror", () => {
-  it("still keeps its coordinate cache where readZarrDimensionValues looks", async () => {
-    // The renderer keeps the coordinates it loaded in a private cache: on the
-    // layer as `dimensionValues` up to 0.12, filled as it loads, and from 0.13
-    // on its `regionRenderer` (created when the layer loads), filled only for
-    // selectors that name a value. `readZarrDimensionValues` in
-    // components/zarr.ts reads either through a structural cast and, once
-    // `regionRenderer` exists with nothing cached, reads the store instead.
-    // TypeScript cannot catch a rename, and with neither field the read finds
-    // nothing: Zarr layers would silently stop offering a Time Slider binding.
-    // Imported dynamically: the package publishes an `import`-only exports map,
-    // which the test loader cannot resolve from a static specifier.
+  it("still keeps its coordinate cache and store where readZarrDimensionValues looks", async () => {
+    // From 0.13, `@carbonplan/zarr-layer` stores loaded coordinates on its
+    // private `regionRenderer.dimensionValues` (only for dimensions queried by
+    // value), keeps its dimension table on `regionRenderer.dimIndices`, and
+    // exposes the opened zarrita store on `zarrStore.store`.
+    // `readZarrDimensionValues` in components/zarr.ts reads those through a
+    // structural cast and falls back to `readNativeZarrDimensions` when any
+    // non-spatial dimension is missing. TypeScript cannot catch a rename, so
+    // pin both the instance fields and the published bundle tokens here.
     const { ZarrLayer } = await import("@carbonplan/zarr-layer");
     const layer = new ZarrLayer({
       id: "drift-guard",
@@ -391,13 +392,27 @@ describe("the @carbonplan/zarr-layer coordinate mirror", () => {
       clim: [0, 1],
     });
     assert.ok(
-      "dimensionValues" in layer,
-      "@carbonplan/zarr-layer moved its dimensionValues cache; update readZarrDimensionValues",
+      "regionRenderer" in layer,
+      "@carbonplan/zarr-layer moved its regionRenderer field; update readZarrDimensionValues",
     );
     assert.ok(
-      "regionRenderer" in layer,
-      "@carbonplan/zarr-layer moved its regionRenderer cache; update readZarrDimensionValues",
+      "zarrStore" in layer,
+      "@carbonplan/zarr-layer moved its zarrStore field; update readZarrDimensionValues",
     );
+    const bundle = readFileSync(
+      fileURLToPath(import.meta.resolve("@carbonplan/zarr-layer")),
+      "utf8",
+    );
+    for (const [token, what] of [
+      ["this.dimensionValues", "RegionRenderer no longer keeps `dimensionValues`"],
+      ["this.dimIndices", "RegionRenderer no longer keeps `dimIndices`"],
+      ["this.store =", "ZarrStore no longer keeps `store`"],
+    ]) {
+      assert.ok(
+        bundle.includes(token),
+        `@carbonplan/zarr-layer changed private layout (${what}); update readZarrDimensionValues`,
+      );
+    }
   });
 });
 
@@ -499,6 +514,49 @@ describe("resolveZarrSelectorDates", () => {
       axis,
     );
     assert.deepEqual(result, { selector: null, unresolved: ["band"] });
+  });
+
+  it("rewrites an unmatched in-range bare number to an explicit index (#4108)", () => {
+    const result = resolveZarrSelector({ time: 2 }, { time: days }, axis);
+    assert.deepEqual(result, {
+      selector: { time: { selected: 2, type: "index" } },
+      unresolved: [],
+    });
+  });
+
+  it("keeps a bare number that matches a coordinate value (value first, then index)", () => {
+    const months = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+    const result = resolveZarrSelector(
+      { band: 0, month: 6 },
+      { band: ["prec", "tavg"], month: months },
+      null,
+    );
+    assert.deepEqual(result, {
+      selector: { band: { selected: 0, type: "index" }, month: 6 },
+      unresolved: [],
+    });
+  });
+
+  it("reports bare numbers that match neither a coordinate nor an in-range index", () => {
+    const coords = [10, 20, 30];
+    for (const bad of [-1, 3, 99, 1.5, Number.NaN]) {
+      const result = resolveZarrSelector({ month: bad }, { month: coords }, null);
+      assert.deepEqual(result, { selector: null, unresolved: ["month"] });
+    }
+  });
+
+  it("never falls back to an index for explicit value mode", () => {
+    const result = resolveZarrSelector(
+      { time: { selected: 1, type: "value" } },
+      { time: days },
+      axis,
+    );
+    assert.deepEqual(result, { selector: null, unresolved: ["time"] });
+  });
+
+  it("leaves a bare number alone when no coordinates are loaded for that dimension", () => {
+    const result = resolveZarrSelector({ time: 0 }, {}, null);
+    assert.deepEqual(result, { selector: null, unresolved: [] });
   });
 });
 
