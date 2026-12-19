@@ -493,6 +493,26 @@ def test_add_wfs_inlines_geojson(monkeypatch, m):
     assert layer["source"]["outputFormat"] == "application/json"
 
 
+def test_add_wfs_infers_endpoint_version(monkeypatch, m):
+    fake_fc = {
+        "type": "FeatureCollection",
+        "features": [{"type": "Feature", "properties": {}, "geometry": None}],
+    }
+    captured = {}
+
+    def fake_load(url):
+        captured["url"] = url
+        return fake_fc
+
+    monkeypatch.setattr(gmod._project, "load_featurecollection", fake_load)
+    m.add_wfs("https://e/wfs?SERVICE=WFS&VERSION=1.1.0", "topp:states", max_features=25)
+    layer = _last_layer(m)
+    assert layer["source"]["version"] == "1.1.0"
+    assert "version=1.1.0" in captured["url"]
+    assert "typeName=topp%3Astates" in captured["url"]
+    assert "maxFeatures=25" in captured["url"]
+
+
 def test_add_vector_local_file_inlined(monkeypatch, m):
     fake_fc = {"type": "FeatureCollection", "features": []}
     captured = {}
