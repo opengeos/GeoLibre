@@ -2039,10 +2039,7 @@ const corestackProvider: GeocodingProvider = {
         effectiveBbox[0] <= effectiveBbox[2] &&
         effectiveBbox[1] <= effectiveBbox[3]
       ) {
-        url.searchParams.set(
-          "view_bbox",
-          effectiveBbox.map((v) => Number(v).toFixed(4)).join(","),
-        );
+        url.searchParams.set("view_bbox", effectiveBbox.map((v) => Number(v).toFixed(4)).join(","));
       }
       if (effectiveScope && effectiveScope !== "auto") {
         url.searchParams.set("search_scope", effectiveScope);
@@ -3096,7 +3093,10 @@ export async function geocodeReverse(
   assertGeocoderCredentialBinding(config);
   const provider = getGeocodingProvider(config.providerId);
   const local = localOnlyEnabled(config.localOnly);
-  if (provider.id === "none" || (local && (!provider.reverse || !isLocalUrl(config.reverseEndpoint)))) {
+  if (
+    provider.id === "none" ||
+    (local && (!provider.reverse || !isLocalUrl(config.reverseEndpoint)))
+  ) {
     return null;
   }
   if (!geocoderSupportsReverse(config)) {

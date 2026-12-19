@@ -630,9 +630,8 @@ describe("Desktop layer fuzzy search, feature fuzzy search, attribute filter, UR
   });
 
   it("executes focusLocation command, fits/flies camera, highlights via showSearchResult, and clears prior highlight", async () => {
-    const { createScriptingHandlers } = await import(
-      "../apps/geolibre-desktop/src/lib/scripting/scriptingApi"
-    );
+    const { createScriptingHandlers } =
+      await import("../apps/geolibre-desktop/src/lib/scripting/scriptingApi");
     const fitted: Array<[number, number, number, number]> = [];
     const flown: Array<Record<string, unknown>> = [];
     const shown: Array<Record<string, unknown>> = [];
@@ -689,15 +688,12 @@ describe("Desktop layer fuzzy search, feature fuzzy search, attribute filter, UR
   });
 
   it("renders AttributeTable fuzzy filter, ViewerLayerPanel search, and LayerPanelPlaceSearch spatial codes", async () => {
-    const { AttributeTable } = await import(
-      "../apps/geolibre-desktop/src/components/panels/AttributeTable"
-    );
-    const { ViewerLayerPanel } = await import(
-      "../apps/geolibre-desktop/src/components/panels/ViewerLayerPanel"
-    );
-    const { LayerPanelPlaceSearch } = await import(
-      "../apps/geolibre-desktop/src/components/panels/LayerPanelPlaceSearch"
-    );
+    const { AttributeTable } =
+      await import("../apps/geolibre-desktop/src/components/panels/AttributeTable");
+    const { ViewerLayerPanel } =
+      await import("../apps/geolibre-desktop/src/components/panels/ViewerLayerPanel");
+    const { LayerPanelPlaceSearch } =
+      await import("../apps/geolibre-desktop/src/components/panels/LayerPanelPlaceSearch");
 
     stubLayout(1024, 600);
     const districtsLayer = makeLayer("dist-1", "Indian Districts", [
@@ -827,9 +823,8 @@ describe("Everyday Indian inputs and small search extents", () => {
     assert.ok(Math.abs(haversineKm(24.28, 87.25, north.lat, north.lon) - 5) < 1e-6);
   });
   it("preserves L10 geometry, bounds camera zoom and handles zero-area targets", async () => {
-    const { createScriptingHandlers } = await import(
-      "../apps/geolibre-desktop/src/lib/scripting/scriptingApi"
-    );
+    const { createScriptingHandlers } =
+      await import("../apps/geolibre-desktop/src/lib/scripting/scriptingApi");
     const cell = parseSpatialCodeOrCoords("39J.49LL.8T4")!;
     for (const kind of ["maplibre", "cesium"]) {
       const views: Array<{
@@ -874,9 +869,8 @@ describe("Everyday Indian inputs and small search extents", () => {
 });
 
 it("uses local GeoTIFF command sources without handing external URLs to the engine", async () => {
-  const { createScriptingHandlers } = await import(
-    "../apps/geolibre-desktop/src/lib/scripting/scriptingApi"
-  );
+  const { createScriptingHandlers } =
+    await import("../apps/geolibre-desktop/src/lib/scripting/scriptingApi");
   const calls: unknown[] = [];
   const engine = {
     setTerrainCogSource: async (url: string) => {

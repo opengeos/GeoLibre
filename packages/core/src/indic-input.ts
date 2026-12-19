@@ -52,7 +52,8 @@ export function transliterateIndic(input: string): string {
       }
       out += letter;
       const sign = next();
-      if (sign === 77) i++; // halant
+      if (sign === 77)
+        i++; // halant
       else if (sign >= 62 && sign <= 76) {
         out += vowels[sign - 61];
         i++;
@@ -70,8 +71,8 @@ export function transliterateIndic(input: string): string {
         (next() >= 21 && next() <= 25) || text[i] === "ং"
           ? "ng"
           : next() >= 42 && next() <= 46
-          ? "m"
-          : "n";
+            ? "m"
+            : "n";
     else if (offset === 3) out += "h";
     else out += special[text[i]] ?? " ";
   }
