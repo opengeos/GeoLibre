@@ -1,6 +1,7 @@
 import { builtInPluginMetadata } from "@geolibre/plugins/builtin-plugin-metadata";
 import {
   CLOUDS_PLUGIN_ID,
+  COMPONENTS_PLUGIN_ID,
   EFFECTS_PLUGIN_ID,
   LAYER_CONTROL_PLUGIN_ID,
   DIRECTIONS_PLUGIN_ID,
@@ -190,6 +191,8 @@ export function ControlsMenu({
   const reverseGeocodeDisabled = !reverseGeocodeSupported && !reverseGeocodeActive;
   const uiProfile = useDesktopSettingsStore((s) => s.desktopSettings.uiProfile);
   const deploymentPolicy = useDeploymentPolicy();
+  const cloudsEnabled = !isBuiltInPluginDisabled(CLOUDS_PLUGIN_ID, deploymentPolicy);
+  const precipitationEnabled = !isBuiltInPluginDisabled(PRECIPITATION_PLUGIN_ID, deploymentPolicy);
   const isDisabledControlItem = (id: string): boolean => {
     switch (id) {
       case "controls.layerControl":
@@ -197,10 +200,7 @@ export function ControlsMenu({
       case "controls.atmosphereEffects":
         return isBuiltInPluginDisabled(EFFECTS_PLUGIN_ID, deploymentPolicy);
       case "controls.clouds":
-        return (
-          isBuiltInPluginDisabled(CLOUDS_PLUGIN_ID, deploymentPolicy) &&
-          isBuiltInPluginDisabled(PRECIPITATION_PLUGIN_ID, deploymentPolicy)
-        );
+        return !cloudsEnabled && !precipitationEnabled;
       case "controls.sun":
         return isBuiltInPluginDisabled(SUN_PLUGIN_ID, deploymentPolicy);
       case "controls.routeAnimation":
@@ -213,6 +213,15 @@ export function ControlsMenu({
         return isBuiltInPluginDisabled(DIRECTIONS_PLUGIN_ID, deploymentPolicy);
       case "controls.reverseGeocode":
         return isBuiltInPluginDisabled(REVERSE_GEOCODE_PLUGIN_ID, deploymentPolicy);
+      case "controls.search":
+      case "controls.spinGlobe":
+      case "controls.colorbar":
+      case "controls.html":
+      case "controls.image":
+      case "controls.measure":
+      case "controls.bookmark":
+      case "controls.viewState":
+        return isBuiltInPluginDisabled(COMPONENTS_PLUGIN_ID, deploymentPolicy);
       default:
         return false;
     }
@@ -362,8 +371,10 @@ export function ControlsMenu({
           )}
           {show("controls.clouds") && (
             <WeatherSubmenu
+              showClouds={cloudsEnabled}
               cloudsActive={cloudsActive}
               onToggleClouds={onToggleClouds}
+              showPrecipitation={precipitationEnabled}
               precipitationActive={precipitationActive}
               onTogglePrecipitation={onTogglePrecipitation}
             />
@@ -837,8 +848,10 @@ function AtmosphereEffectsSubmenu({
 }
 
 interface WeatherSubmenuProps {
+  showClouds: boolean;
   cloudsActive: boolean;
   onToggleClouds: () => void;
+  showPrecipitation: boolean;
   precipitationActive: boolean;
   onTogglePrecipitation: () => void;
 }
@@ -851,8 +864,10 @@ interface WeatherSubmenuProps {
  * animation.
  */
 function WeatherSubmenu({
+  showClouds,
   cloudsActive,
   onToggleClouds,
+  showPrecipitation,
   precipitationActive,
   onTogglePrecipitation,
 }: WeatherSubmenuProps) {
@@ -863,27 +878,31 @@ function WeatherSubmenu({
         {t("toolbar.item.weather")}
         {/* Aggregate indicator so an active overlay shows without opening the
             submenu (parity with the old top-level Clouds entry). */}
-        {cloudsActive || precipitationActive ? " ✓" : ""}
+        {(showClouds && cloudsActive) || (showPrecipitation && precipitationActive) ? " ✓" : ""}
       </DropdownMenuSubTrigger>
       <DropdownMenuSubContent>
-        <WeatherLayerSubmenu
-          label={t("toolbar.item.clouds")}
-          showLabel={t("toolbar.item.cloudsShow")}
-          tooltip={t("toolbar.item.cloudsTooltip")}
-          sliderLabel={t("toolbar.item.cloudsDate")}
-          active={cloudsActive}
-          onToggle={onToggleClouds}
-          controller={CLOUDS_CONTROLLER}
-        />
-        <WeatherLayerSubmenu
-          label={t("toolbar.item.precipitation")}
-          showLabel={t("toolbar.item.precipitationShow")}
-          tooltip={t("toolbar.item.precipitationTooltip")}
-          sliderLabel={t("toolbar.item.precipitationTime")}
-          active={precipitationActive}
-          onToggle={onTogglePrecipitation}
-          controller={PRECIPITATION_CONTROLLER}
-        />
+        {showClouds && (
+          <WeatherLayerSubmenu
+            label={t("toolbar.item.clouds")}
+            showLabel={t("toolbar.item.cloudsShow")}
+            tooltip={t("toolbar.item.cloudsTooltip")}
+            sliderLabel={t("toolbar.item.cloudsDate")}
+            active={cloudsActive}
+            onToggle={onToggleClouds}
+            controller={CLOUDS_CONTROLLER}
+          />
+        )}
+        {showPrecipitation && (
+          <WeatherLayerSubmenu
+            label={t("toolbar.item.precipitation")}
+            showLabel={t("toolbar.item.precipitationShow")}
+            tooltip={t("toolbar.item.precipitationTooltip")}
+            sliderLabel={t("toolbar.item.precipitationTime")}
+            active={precipitationActive}
+            onToggle={onTogglePrecipitation}
+            controller={PRECIPITATION_CONTROLLER}
+          />
+        )}
       </DropdownMenuSubContent>
     </DropdownMenuSub>
   );

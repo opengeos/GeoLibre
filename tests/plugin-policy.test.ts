@@ -71,7 +71,8 @@ test("disabledBuiltins helper filters to built-in ids without affecting external
     },
   };
   assert.equal(evaluatePlugin("demo", "registry", policy).allowed, true);
-  assert.equal(isBuiltInPluginDisabled("maplibre-atmosphere-effects", policy), false);
+  assert.equal(isBuiltInPluginDisabled("maplibre-atmosphere-effects", policy), true);
+  assert.equal(isBuiltInPluginDisabled("   ", policy), false);
   assert.equal(
     isBuiltInPluginDisabled("maplibre-atmosphere-effects", {
       version: 1,

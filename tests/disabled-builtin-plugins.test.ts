@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import type { ProjectPluginState } from "@geolibre/core";
-import type { LazyPluginRegistration } from "../packages/plugins/src/builtin-plugin-lifecycle";
+import {
+  PluginOperationSupersededError,
+  type LazyPluginRegistration,
+} from "../packages/plugins/src/builtin-plugin-lifecycle";
 import { PluginManager } from "../packages/plugins/src/plugin-manager";
 import type { GeoLibreAppAPI, GeoLibrePlugin } from "../packages/plugins/src/types";
 import {
@@ -323,5 +326,177 @@ describe("PluginManager disabledBuiltins lifecycle", () => {
     assert.equal(manager.isActive("maplibre-deckgl-viz"), false);
     assert.equal(manager.isDefaultActive("maplibre-deckgl-viz"), false);
     unsubscribe();
+  });
+
+  test("disabling a live plugin preserves its edited settings, position, and activation in snapshots", async () => {
+    const manager = new PluginManager();
+    const effects = makeLazyBuiltIn("maplibre-atmosphere-effects", { activeByDefault: true });
+    manager.registerLazy(effects.registration);
+
+    const { app } = makeStubApp();
+    manager.restoreProjectState(
+      {
+        manifestUrls: [],
+        activePluginIds: ["maplibre-atmosphere-effects"],
+        mapControlPositions: { "maplibre-atmosphere-effects": "top-right" },
+        settings: { "maplibre-atmosphere-effects": { haloColor: "#112233" } },
+      },
+      app,
+    );
+    await manager.pendingActivation("maplibre-atmosphere-effects");
+    assert.equal(manager.isActive("maplibre-atmosphere-effects"), true);
+
+    // Simulate user editing settings and moving the control before group policy disables it.
+    manager.applyPluginState("maplibre-atmosphere-effects", app, { haloColor: "#ff0000" });
+    manager.setMapControlPosition("maplibre-atmosphere-effects", app, "top-left");
+
+    const deactivated = manager.setDisabledPlugins(["maplibre-atmosphere-effects"], app);
+    assert.deepEqual(deactivated, ["maplibre-atmosphere-effects"]);
+    assert.equal(effects.stats().deactivateCalls, 1);
+    assert.equal(manager.isActive("maplibre-atmosphere-effects"), false);
+
+    const snapshot = manager.getProjectState();
+    assert.ok(snapshot.activePluginIds.includes("maplibre-atmosphere-effects"));
+    assert.equal(snapshot.mapControlPositions["maplibre-atmosphere-effects"], "top-left");
+    assert.deepEqual(snapshot.settings["maplibre-atmosphere-effects"], { haloColor: "#ff0000" });
+  });
+
+  test("disabling while lazy restore, helper preparation, or activation is in flight cancels pending work", async () => {
+    const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
+    const deferred = <T>() => {
+      let resolve!: (value: T) => void;
+      const promise = new Promise<T>((res) => {
+        resolve = res;
+      });
+      return { promise, resolve };
+    };
+
+    // 1. Pending lazy saved-settings restore on an inactive plugin.
+    const restoreManager = new PluginManager();
+    const restoreDeferred = deferred<GeoLibrePlugin>();
+    let appliedCount = 0;
+    const restoreImpl: GeoLibrePlugin = {
+      id: "maplibre-atmosphere-effects",
+      name: "Atmospheric Effects",
+      version: "1.0.0",
+      activate: () => true,
+      deactivate: () => {},
+      applyProjectState: () => {
+        appliedCount += 1;
+        return true;
+      },
+      getProjectState: () => ({ haloColor: "#abcdef" }),
+    };
+    let restoreLoaded = false;
+    restoreManager.registerLazy({
+      metadata: {
+        id: "maplibre-atmosphere-effects",
+        name: "Atmospheric Effects",
+        version: "1.0.0",
+        category: "map",
+        hooks: ["applyProjectState", "getProjectState"],
+      },
+      peek: () => (restoreLoaded ? restoreImpl : undefined),
+      load: async () => {
+        const impl = await restoreDeferred.promise;
+        restoreLoaded = true;
+        return impl;
+      },
+    });
+    const { app } = makeStubApp();
+    restoreManager.restoreProjectState(
+      {
+        manifestUrls: [],
+        activePluginIds: [],
+        mapControlPositions: {},
+        settings: { "maplibre-atmosphere-effects": { haloColor: "#abcdef" } },
+      },
+      app,
+    );
+    restoreManager.setDisabledPlugins(["maplibre-atmosphere-effects"], app);
+    restoreDeferred.resolve(restoreImpl);
+    await tick();
+    assert.equal(appliedCount, 0);
+
+    // 2. Pending preparePlugin / runPluginHelper disabled mid-load.
+    const helperManager = new PluginManager();
+    const helperDeferred = deferred<GeoLibrePlugin>();
+    let helperApplyCalls = 0;
+    let helperRan = false;
+    const helperImpl: GeoLibrePlugin = {
+      id: "maplibre-gl-components",
+      name: "Components",
+      version: "1.0.0",
+      activate: () => true,
+      deactivate: () => {},
+      applyProjectState: () => {
+        helperApplyCalls += 1;
+        return true;
+      },
+    };
+    let helperLoaded = false;
+    helperManager.registerLazy({
+      metadata: {
+        id: "maplibre-gl-components",
+        name: "Components",
+        version: "1.0.0",
+        category: "map",
+        hooks: ["applyProjectState"],
+      },
+      peek: () => (helperLoaded ? helperImpl : undefined),
+      load: async () => {
+        const impl = await helperDeferred.promise;
+        helperLoaded = true;
+        return impl;
+      },
+    });
+    const helperPromise = helperManager.runPluginHelper("maplibre-gl-components", app, () => {
+      helperRan = true;
+      return "ran";
+    });
+    helperManager.setDisabledPlugins(["maplibre-gl-components"], app);
+    helperDeferred.resolve(helperImpl);
+    await assert.rejects(helperPromise, (err: unknown) => {
+      return err instanceof PluginOperationSupersededError;
+    });
+    assert.equal(helperApplyCalls, 0);
+    assert.equal(helperRan, false);
+
+    // 3. Pending async activation disabled before chunk resolves.
+    const actManager = new PluginManager();
+    const actDeferred = deferred<GeoLibrePlugin>();
+    let actActivateCalls = 0;
+    const actImpl: GeoLibrePlugin = {
+      id: "geolibre-sun",
+      name: "Sun",
+      version: "1.0.0",
+      activate: () => {
+        actActivateCalls += 1;
+        return true;
+      },
+      deactivate: () => {},
+    };
+    let actLoaded = false;
+    actManager.registerLazy({
+      metadata: {
+        id: "geolibre-sun",
+        name: "Sun",
+        version: "1.0.0",
+        category: "map",
+        hooks: [],
+      },
+      peek: () => (actLoaded ? actImpl : undefined),
+      load: async () => {
+        const impl = await actDeferred.promise;
+        actLoaded = true;
+        return impl;
+      },
+    });
+    const activation = actManager.activate("geolibre-sun", app);
+    actManager.setDisabledPlugins(["geolibre-sun"], app);
+    actDeferred.resolve(actImpl);
+    assert.equal(await activation, false);
+    assert.equal(actManager.isActive("geolibre-sun"), false);
+    assert.equal(actActivateCalls, 0);
   });
 });

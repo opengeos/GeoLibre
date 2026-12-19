@@ -224,7 +224,7 @@ export function usePluginStateRestore({
     // The lazy proxy retains later previews while the implementation loads.
     // When Atmospheric Effects is disabled by policy (`plugins.disabledBuiltins`),
     // skip restoring it altogether so the lazy effects chunk and star catalog
-    // stay off the startup path.
+    // stay off the startup path (leaving Cesium's native default sky untouched).
     if (!pluginManager.isDisabled(EFFECTS_PLUGIN_ID)) {
       const effectsPlugin = pluginManager.list().find(({ id }) => id === EFFECTS_PLUGIN_ID);
       if (useAppStore.getState().projectPlugins?.settings?.[EFFECTS_PLUGIN_ID] === undefined)

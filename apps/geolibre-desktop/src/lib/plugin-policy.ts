@@ -117,7 +117,9 @@ export function getDisabledBuiltInPluginIds(
 
 /** Whether a built-in plugin id is disabled by `plugins.disabledBuiltins`. */
 export function isBuiltInPluginDisabled(id: string, policy: DeploymentPolicy | null): boolean {
+  const normalized = id.trim();
+  if (!normalized) return false;
   const configured = policy?.plugins?.disabledBuiltins;
   if (!configured?.length) return false;
-  return configured.includes(id);
+  return configured.some((entry) => entry.trim() === normalized);
 }
