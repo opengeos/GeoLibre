@@ -556,9 +556,16 @@ function readString(obj: unknown, key: string): string | undefined {
   return undefined;
 }
 
+function isRootRelativeEndpoint(trimmed: string): boolean {
+  return trimmed.startsWith("/") && !trimmed.startsWith("//");
+}
+
 function buildRelativeOrAbsoluteUrl(endpoint: string, mutate: (url: URL) => void): string {
   const trimmed = endpoint.trim();
   if (!/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) {
+    if (!isRootRelativeEndpoint(trimmed)) {
+      throw new TypeError(`Invalid geocoder endpoint: ${endpoint}`);
+    }
     const url = new URL(trimmed, "http://geolibre.local");
     mutate(url);
     return `${url.pathname}${url.search}${url.hash}`;
@@ -1962,8 +1969,9 @@ function isCartociudadHost(hostname: string | null): boolean {
 /**
  * Whether requests to `endpoint` must be throttled AND row-capped. True for the
  * public Nominatim host (its usage policy applies) and, defensively, for any
- * endpoint that does not parse as a URL. Every other host (a self-hosted
- * Nominatim or a keyed provider) returns false.
+ * endpoint that is neither a valid URL nor a root-relative proxy path (`/...`,
+ * excluding protocol-relative `//...`). Every other host (a self-hosted
+ * Nominatim, root-relative proxy, or keyed provider) returns false.
  *
  * Note this is the *Nominatim policy* gate, not "is this host paced at all" —
  * see {@link geocoderMinIntervalMs}, which paces CartoCiudad more gently
@@ -1971,7 +1979,7 @@ function isCartociudadHost(hostname: string | null): boolean {
  */
 export function shouldThrottle(endpoint: string): boolean {
   const trimmed = endpoint.trim();
-  if (trimmed.startsWith("/")) return false;
+  if (isRootRelativeEndpoint(trimmed)) return false;
   const hostname = geocoderHostname(trimmed);
   return hostname === null || hostname === NOMINATIM_PUBLIC_HOST;
 }
@@ -2525,6 +2533,7 @@ export async function geocodeSuggest(
   } = {},
 ): Promise<GeocodeSuggestion[]> {
   const config = options.config ?? getGeocoderConfig();
+  if (config.providerId === "none") return [];
   if (!geocoderSupportsSuggest(config)) {
     throw new GeocoderUnsupportedError("The selected geocoder does not offer suggestions.");
   }
@@ -2735,15 +2744,13 @@ export async function geocodeReverse(
   const config = options.config ?? getGeocoderConfig();
   assertGeocoderCredentialBinding(config);
   const provider = getGeocodingProvider(config.providerId);
-  const local = localOnlyEnabled(config.localOnly);
-  if (
-    provider.id === "none" ||
-    (local && (!provider.reverse || !isLocalUrl(config.reverseEndpoint)))
-  ) {
-    return null;
-  }
+  if (provider.id === "none") return null;
   if (!geocoderSupportsReverse(config)) {
     throw new GeocoderUnsupportedError("The selected geocoder does not support reverse geocoding.");
+  }
+  const local = localOnlyEnabled(config.localOnly);
+  if (local && !isLocalUrl(config.reverseEndpoint)) {
+    return null;
   }
   const request = await withLocatorToken(
     provider.buildReverseUrl(config, wrappedLon, lat, {

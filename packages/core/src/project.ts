@@ -2628,9 +2628,6 @@ function normalizeProjectPreferences(preferences: unknown): ProjectPreferences {
         (map as Partial<ProjectPreferences["map"]>).cesiumBasemap,
       ),
       // Older projects omit this field and continue to open with terrain off.
-      ...((map as Partial<ProjectPreferences["map"]>).localOnly === true && {
-        localOnly: true,
-      }),
       terrainEnabled: normalizeBoolean(
         (map as Partial<ProjectPreferences["map"]>).terrainEnabled,
         DEFAULT_PROJECT_PREFERENCES.map.terrainEnabled,

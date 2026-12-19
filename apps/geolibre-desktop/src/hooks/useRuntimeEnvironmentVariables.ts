@@ -21,7 +21,6 @@ import { useProjectCredentialStore } from "../lib/project-credentials";
 
 export function useRuntimeEnvironmentVariables() {
   const environmentVariables = useAppStore((s) => s.preferences.environmentVariables);
-  const mapLocalOnly = useAppStore((s) => s.preferences.map.localOnly);
   const geocoding = useAppStore((s) => s.preferences.geocoding);
   // Stored values for project credentials (OS keychain on Tauri, localStorage
   // on the web). Subscribed so a Settings edit re-projects the runtime env.
@@ -146,7 +145,7 @@ export function useRuntimeEnvironmentVariables() {
 
     // Always keep the global env in sync so plugins can read it when they
     // activate, even before the first change event.
-    if (geocoding.localOnly || mapLocalOnly) runtimeEnv.VITE_GEOCODER_LOCAL_ONLY = "1";
+    if (geocoding.localOnly) runtimeEnv.VITE_GEOCODER_LOCAL_ONLY = "1";
     if (geocoding.providerId === "none") runtimeEnv.VITE_GEOCODER_PROVIDER = "none";
     window.__GEOLIBRE_RUNTIME_ENV__ = runtimeEnv;
 
@@ -171,7 +170,6 @@ export function useRuntimeEnvironmentVariables() {
   }, [
     environmentVariables,
     geocoding,
-    mapLocalOnly,
     cesiumIonToken,
     mapboxAccessToken,
     arcgisApiKey,

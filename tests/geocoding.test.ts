@@ -14,6 +14,7 @@ import {
   geocoderNeedsApiKey,
   geocoderSupportsBoundsFilter,
   geocodeReverse,
+  GeocoderUnsupportedError,
   GEOCODING_PROVIDERS,
   getGeocoderConfig,
   getGeocodingProvider,
@@ -1396,6 +1397,7 @@ describe('offline "none" provider, relative endpoints, and localOnly guard', () 
 
       const config = resolveGeocoderConfig({ providerId: "none" });
       assert.deepEqual(await geocodeForward("Knoxville", { config }), []);
+      assert.deepEqual(await geocodeSuggest("Knoxville", { config }), []);
       assert.equal(await geocodeReverse(-83.92, 35.96, { config }), null);
       assert.equal(fetchCalls, 0);
     } finally {
@@ -1417,6 +1419,10 @@ describe('offline "none" provider, relative endpoints, and localOnly guard', () 
     assert.equal(parsedReverse.searchParams.get("lon"), "-83.92");
 
     assert.equal(shouldThrottle("/api/geocode/search"), false);
+    // Protocol-relative URLs are rejected rather than silently rewritten to same-origin paths.
+    assert.throws(() => buildForwardGeocodeUrl("//evil.example/search", "Knoxville"), TypeError);
+    assert.throws(() => buildReverseGeocodeUrl("//evil.example/reverse", -83.92, 35.96), TypeError);
+    assert.equal(shouldThrottle("//nominatim.openstreetmap.org/search"), true);
   });
 
   it("validates local URLs strictly and rejects deceptive hosts or schemes", () => {
@@ -1482,6 +1488,24 @@ describe('offline "none" provider, relative endpoints, and localOnly guard', () 
       await geocodeForward("Knoxville", { config: allowedIpv6 });
       assert.equal(seen.length, 2);
       assert.equal(seen[1].redirect, "error");
+
+      // Unsupported reverse providers still throw GeocoderUnsupportedError even in localOnly mode.
+      const unsupportedReverse: GeocoderConfig = {
+        providerId: "arcgis-locator",
+        localOnly: true,
+        forwardEndpoint: "http://localhost:8080/GeocodeServer/findAddressCandidates",
+        reverseEndpoint: "http://localhost:8080/GeocodeServer/reverseGeocode",
+        locator: {
+          id: "org-no-reverse",
+          name: "Org Locator",
+          url: "http://localhost:8080/GeocodeServer",
+          reverse: false,
+        },
+      };
+      await assert.rejects(
+        geocodeReverse(-83.92, 35.96, { config: unsupportedReverse }),
+        GeocoderUnsupportedError,
+      );
     } finally {
       setGeocodingFetch(null);
     }
