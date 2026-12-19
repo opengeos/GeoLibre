@@ -508,6 +508,24 @@ describe("ArcgisEngine camera moves", () => {
     assert.equal(goTo.length, 1);
     assert.ok("xmin" in (goTo[0] as { target: object }).target);
   });
+  it("applies maxZoom and pitch options in fitBounds", () => {
+    const { engine, goTo } = makeSceneEngine();
+    engine.fitBounds([-0.00001, -0.00001, 0.00001, 0.00001], {
+      padding: 40,
+      maxZoom: 18,
+      pitch: 30,
+    });
+    const capped = (goTo.at(-1) as { target: { center?: number[]; zoom?: number; tilt?: number } })
+      .target;
+    assert.deepEqual(capped.center, [0, 0]);
+    assert.equal(capped.zoom, 18);
+    assert.equal(capped.tilt, 30);
+
+    engine.fitBounds([-10, -10, 10, 10], { padding: 40, maxZoom: 20, pitch: 25 });
+    const pitched = (goTo.at(-1) as { target: { target?: object; tilt?: number } }).target;
+    assert.ok(pitched.target && "xmin" in pitched.target);
+    assert.equal(pitched.tilt, 25);
+  });
   it("flies to a point-sized extent at zoom 14 or closer", () => {
     const { engine, goTo, rawView } = makeEngine();
     engine.fitBounds([3, 4, 3, 4]);

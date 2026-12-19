@@ -53,6 +53,39 @@ export function rangeToZoom(range: number, latDeg: number, heightPx: number, fov
   return Math.log2((Math.cos(latRad) * EARTH_CIRCUMFERENCE) / (TILE_SIZE * gr));
 }
 
+/**
+ * Derive a Web-Mercator zoom that fits `[west, south, east, north]` inside a
+ * `widthPx x heightPx` Cesium viewport without clipping high-latitude cells.
+ */
+export function fitBoundsZoom(
+  bounds: readonly [number, number, number, number],
+  widthPx: number,
+  heightPx: number,
+  paddingPx?: number,
+  maxZoom = 20,
+): number {
+  const [west, south, east, north] = bounds;
+  const centerLat = (south + north) / 2;
+  const metersPerDegree = EARTH_CIRCUMFERENCE / 360;
+  const latMeters = Math.abs(north - south) * metersPerDegree;
+  const lonMeters =
+    Math.abs(east - west) * metersPerDegree * Math.cos((Math.abs(centerLat) * Math.PI) / 180);
+  const availW =
+    paddingPx !== undefined && Number.isFinite(paddingPx) && paddingPx > 0
+      ? Math.max(1, widthPx - 2 * paddingPx)
+      : Math.max(1, widthPx * 0.75);
+  const availH =
+    paddingPx !== undefined && Number.isFinite(paddingPx) && paddingPx > 0
+      ? Math.max(1, heightPx - 2 * paddingPx)
+      : Math.max(1, heightPx * 0.75);
+  const requiredResolution = Math.max(latMeters / availH, lonMeters / availW);
+  if (!Number.isFinite(requiredResolution) || requiredResolution <= 0) {
+    return clamp(maxZoom, 0, maxZoom);
+  }
+  const zoom = Math.log2(groundResolution(0, centerLat) / requiredResolution);
+  return clamp(zoom, 0, maxZoom);
+}
+
 /** MapLibre pitch (0 = nadir) → Cesium pitch (−90° = nadir), in degrees. */
 export function mapLibrePitchToCesiumDeg(pitchDeg: number): number {
   return clamp(pitchDeg, 0, MAX_PITCH) - 90;

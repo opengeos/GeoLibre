@@ -131,8 +131,8 @@ export interface MapEngine {
   resetNorthPitch(): void;
   /** Reset pitch to nadir, keeping the current bearing. */
   resetPitch(): void;
-  /** Frame `bounds` (`[west, south, east, north]`) with the standard padding. */
-  fitBounds(bounds: [number, number, number, number]): void;
+  /** Frame `bounds` (`[west, south, east, north]`) with optional padding, zoom ceiling, and pitch. */
+  fitBounds(bounds: [number, number, number, number], options?: FitBoundsOptions): void;
   /**
    * Frame a layer's extent. Returns false, without moving the camera, when the
    * layer's extent is unknown or lies wholly off the map CRS's grid
@@ -524,6 +524,13 @@ export interface FlyToCamera {
   bearing?: number;
   pitch?: number;
   duration?: number;
+}
+
+/** Optional framing overrides for {@link MapEngine.fitBounds}. */
+export interface FitBoundsOptions {
+  padding?: number;
+  maxZoom?: number;
+  pitch?: number;
 }
 
 /** Options for {@link MapEngine.startManualPlacement}. */
