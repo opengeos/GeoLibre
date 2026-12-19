@@ -793,6 +793,14 @@ export class CesiumEngine implements MapEngine {
       );
       return;
     }
+    if (Math.max(Math.abs(east - west), Math.abs(north - south)) < 0.00015) {
+      this.flyTo({
+        center: [(west + east) / 2, (south + north) / 2],
+        zoom: 20,
+        pitch: 0,
+      });
+      return;
+    }
     this.startFlight();
     const [rectWest, rectEast] = cesiumLongitudes(west, east);
     viewer.camera.flyTo({
@@ -1403,11 +1411,14 @@ export class CesiumEngine implements MapEngine {
     const C = this.Cesium;
     const color = C.Color.fromCssColorString(SEARCH_HIGHLIGHT_COLOR);
     const primitives: unknown[] = [];
+    const surfacePosition = ([lon, lat]: number[]) =>
+      C.Cartesian3.fromDegrees(lon, lat, groundHeightAt(C, viewer, lon, lat));
     if (geometry.type === "Point") {
       const points = new C.PointPrimitiveCollection();
       points.add({
-        position: C.Cartesian3.fromDegrees(geometry.coordinates[0], geometry.coordinates[1]),
+        position: surfacePosition(geometry.coordinates),
         color,
+        disableDepthTestDistance: Number.POSITIVE_INFINITY,
         pixelSize: 12,
         outlineColor: C.Color.WHITE,
         outlineWidth: 2,
@@ -1420,11 +1431,15 @@ export class CesiumEngine implements MapEngine {
         .filter((ring) => ring.length >= 3)
         .map((ring) => ring.map((p) => C.Cartesian3.fromDegrees(p[0], p[1])));
       const holes = holeRings.map((ring) => new C.PolygonHierarchy(ring));
-      const fill = new C.Primitive({
+      const ground = this.terrainEnabled;
+      const Fill = ground ? C.GroundPrimitive : C.Primitive;
+      const Line = ground ? C.GroundPolylinePrimitive : C.Primitive;
+      const LineGeometry = ground ? C.GroundPolylineGeometry : C.PolylineGeometry;
+      const fill = new Fill({
         geometryInstances: new C.GeometryInstance({
           geometry: new C.PolygonGeometry({
             polygonHierarchy: new C.PolygonHierarchy(positions, holes),
-            perPositionHeight: true,
+            ...(ground ? {} : { perPositionHeight: true }),
           }),
           attributes: {
             color: C.ColorGeometryInstanceAttribute.fromColor(color.withAlpha(0.15)),
@@ -1439,13 +1454,13 @@ export class CesiumEngine implements MapEngine {
       const outlineInstances = [positions, ...holeRings].map(
         (ringPositions) =>
           new C.GeometryInstance({
-            geometry: new C.PolylineGeometry({ positions: ringPositions, width: 2 }),
+            geometry: new LineGeometry({ positions: ringPositions, width: 2 }),
             attributes: {
               color: C.ColorGeometryInstanceAttribute.fromColor(color),
             },
           }),
       );
-      const outline = new C.Primitive({
+      const outline = new Line({
         geometryInstances: outlineInstances,
         appearance: new C.PolylineColorAppearance({ translucent: true }),
       });

@@ -20,12 +20,17 @@ import {
 } from "@geolibre/processing";
 import { SKETCHES_SOURCE_KIND } from "@geolibre/plugins/geo-editor-state";
 import { addRasterToMap } from "@geolibre/plugins/maplibre-raster";
-import type { Feature, FeatureCollection } from "geojson";
+import type { Feature, FeatureCollection, Point, Polygon } from "geojson";
 import type { RefObject } from "react";
-import type { MapEngine } from "@geolibre/map";
+import {
+  boundsCenter,
+  focusSearchResult,
+  imageBlobToDataUrl,
+  searchBounds,
+  type MapEngine,
+} from "@geolibre/map";
 import { isTiff } from "./binary-output";
 import { beginProcessingRun } from "../processing-history";
-import { imageBlobToDataUrl } from "@geolibre/map";
 import { styleParamPatch } from "./style-params";
 import {
   base64ToBytes,
@@ -157,6 +162,77 @@ function requireLayerId(params: Record<string, unknown>): string {
   return id;
 }
 
+function extractFocusGeometry(raw: unknown): Point | Polygon | null {
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as Record<string, unknown>;
+  if (obj.type === "FeatureCollection" && Array.isArray(obj.features)) {
+    return obj.features.length > 0 ? extractFocusGeometry(obj.features[0]) : null;
+  }
+  if (obj.type === "Feature") {
+    return extractFocusGeometry(obj.geometry);
+  }
+  if (
+    obj.type === "Point" &&
+    Array.isArray(obj.coordinates) &&
+    obj.coordinates.length >= 2 &&
+    Number.isFinite(obj.coordinates[0]) &&
+    Number.isFinite(obj.coordinates[1])
+  ) {
+    return {
+      type: "Point",
+      coordinates: [Number(obj.coordinates[0]), Number(obj.coordinates[1])],
+    };
+  }
+  if (obj.type === "Polygon" && Array.isArray(obj.coordinates) && obj.coordinates.length > 0) {
+    for (const ring of obj.coordinates) {
+      if (
+        !Array.isArray(ring) ||
+        ring.length < 4 ||
+        !ring.every(
+          (pt) =>
+            Array.isArray(pt) &&
+            Number.isFinite(pt[0]) &&
+            Number.isFinite(pt[1]) &&
+            Math.abs(pt[0]) <= 180 &&
+            Math.abs(pt[1]) <= 90,
+        )
+      )
+        return null;
+      const last = ring.at(-1) as unknown[];
+      if (ring[0][0] !== last[0] || ring[0][1] !== last[1]) return null;
+    }
+    return obj as unknown as Polygon;
+  }
+  if (obj.type === "MultiPolygon" && Array.isArray(obj.coordinates) && obj.coordinates.length > 0) {
+    const firstPoly = obj.coordinates[0];
+    if (Array.isArray(firstPoly) && firstPoly.length > 0) {
+      return extractFocusGeometry({ type: "Polygon", coordinates: firstPoly });
+    }
+  }
+  return null;
+}
+
+function polygonBbox(polygon: Polygon): [number, number, number, number] | null {
+  let minLon = Infinity;
+  let minLat = Infinity;
+  let maxLon = -Infinity;
+  let maxLat = -Infinity;
+  for (const ring of polygon.coordinates) {
+    if (!Array.isArray(ring) || ring.length < 4) return null;
+    for (const pt of ring) {
+      if (!Array.isArray(pt)) return null;
+      const [lon, lat] = pt;
+      if (!Number.isFinite(lon) || !Number.isFinite(lat)) return null;
+      if (lon < minLon) minLon = lon;
+      if (lat < minLat) minLat = lat;
+      if (lon > maxLon) maxLon = lon;
+      if (lat > maxLat) maxLat = lat;
+    }
+  }
+  if (!Number.isFinite(minLon) || !Number.isFinite(minLat)) return null;
+  return searchBounds([minLon, minLat, maxLon, maxLat]);
+}
+
 /**
  * Build the scripting command handlers over the live store + map controller.
  *
@@ -165,6 +241,7 @@ function requireLayerId(params: Record<string, unknown>): string {
  */
 export function createScriptingHandlers(deps: ScriptingDeps): ScriptingHandlers {
   const { getController } = deps;
+  let disposeFocusHighlight: (() => void) | null = null;
 
   const handlers: ScriptingHandlers = {
     // -- view / camera ------------------------------------------------------
@@ -184,6 +261,51 @@ export function createScriptingHandlers(deps: ScriptingDeps): ScriptingHandlers 
         .getState()
         .setMapView(params as Parameters<ReturnType<typeof useAppStore.getState>["setMapView"]>[0]);
       return null;
+    },
+    focusLocation: (params) => {
+      if (params.clear === true) {
+        disposeFocusHighlight?.();
+        disposeFocusHighlight = null;
+        return { cleared: true };
+      }
+
+      const engine = getController();
+      let lat = typeof params.lat === "number" && Number.isFinite(params.lat) ? params.lat : null;
+      let lon = typeof params.lon === "number" && Number.isFinite(params.lon) ? params.lon : null;
+      let bbox = searchBounds(params.bbox);
+      const geometry = extractFocusGeometry(params.geojson);
+      const label = typeof params.label === "string" ? params.label : undefined;
+
+      if (geometry?.type === "Polygon") {
+        const extent = polygonBbox(geometry);
+        if (!extent) throw new Error("Invalid focusLocation polygon");
+        bbox ??= extent;
+      }
+      if (geometry?.type === "Point") {
+        [lon, lat] = geometry.coordinates;
+      } else if (bbox && (lat === null || lon === null)) {
+        [lon, lat] = boundsCenter(bbox);
+      }
+      if (lat === null || lon === null || Math.abs(lat) > 90 || Math.abs(lon) > 180) {
+        throw new Error("focusLocation requires valid coordinates, bbox, or geojson");
+      }
+      disposeFocusHighlight?.();
+      disposeFocusHighlight = focusSearchResult(
+        engine,
+        [lon, lat],
+        bbox,
+        geometry?.type === "Polygon" ? geometry : undefined,
+        typeof params.zoom === "number" ? params.zoom : undefined,
+        13,
+        typeof params.pitch === "number" ? params.pitch : undefined,
+      );
+
+      return {
+        focused: true,
+        ...(label ? { label } : {}),
+        center: [lon, lat] as [number, number],
+        ...(bbox ? { bbox } : {}),
+      };
     },
 
     // -- queries ------------------------------------------------------------

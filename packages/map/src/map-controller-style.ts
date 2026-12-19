@@ -974,7 +974,10 @@ export class MapControllerStyle extends MapControllerControls {
     return width > 0 && height > 0 ? { width, height } : null;
   }
 
-  fitBounds(bounds: [number, number, number, number]): void {
+  fitBounds(
+    bounds: [number, number, number, number],
+    options?: { padding: number; maxZoom: number },
+  ): void {
     if (!this.map) return;
     if (bounds.some((value) => !Number.isFinite(value))) return;
     // A plugin's own fit (the PMTiles header bounds, #3516) comes through here
@@ -993,14 +996,15 @@ export class MapControllerStyle extends MapControllerControls {
     // contains it, and MapLibre's globe fit answers one of those by zooming *in*,
     // leaving the data behind the horizon. Cap those at the flat-map zoom so they
     // settle on a whole-globe view instead; narrower fits are untouched.
-    const maxZoom = globeSafeMaxZoom(bounds, this.getViewportSize(), FIT_BOUNDS_PADDING);
+    const padding = options?.padding ?? FIT_BOUNDS_PADDING;
+    const maxZoom = globeSafeMaxZoom(bounds, this.getViewportSize(), padding, options?.maxZoom);
     this.map.fitBounds(
       [
         [bounds[0], bounds[1]],
         [bounds[2], bounds[3]],
       ],
       {
-        padding: FIT_BOUNDS_PADDING,
+        padding,
         duration: 800,
         ...(maxZoom === null ? {} : { maxZoom }),
       },
