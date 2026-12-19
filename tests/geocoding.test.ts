@@ -7,6 +7,8 @@ import {
   CARTOCIUDAD_PUBLIC_HOST,
   createEmptyProject,
   csvRowsToGeocodeRequests,
+  fetchArcGISLocatorInfo,
+  GeocoderServiceError,
   geocodeMatchToFeature,
   geocodeForward,
   geocodeSuggest,
@@ -1589,6 +1591,41 @@ describe('offline "none" provider, relative endpoints, and localOnly guard', () 
       assert.equal(fetchCalls, 1);
     } finally {
       setGeocodingTokenProvider(null);
+      setGeocodingFetch(null);
+    }
+  });
+
+  it("blocks remote fetchArcGISLocatorInfo calls and enforces redirect: 'error' in localOnly mode", async () => {
+    const seen: { url: string; redirect?: RequestRedirect }[] = [];
+    setGeocodingFetch((input, init) => {
+      seen.push({ url: String(input), redirect: init?.redirect });
+      return Promise.resolve(
+        Response.json({
+          singleLineAddressField: { name: "SingleLine" },
+          capabilities: "Geocode,ReverseGeocode,Suggest",
+        }),
+      );
+    });
+    try {
+      await assert.rejects(
+        fetchArcGISLocatorInfo(
+          "https://geocode.example.org/arcgis/rest/services/Loc/GeocodeServer",
+          {
+            localOnly: true,
+          },
+        ),
+        GeocoderServiceError,
+      );
+      assert.equal(seen.length, 0);
+
+      const caps = await fetchArcGISLocatorInfo(
+        "http://localhost:6443/arcgis/rest/services/Loc/GeocodeServer",
+        { localOnly: true },
+      );
+      assert.equal(caps.singleLineField, "SingleLine");
+      assert.equal(seen.length, 1);
+      assert.equal(seen[0].redirect, "error");
+    } finally {
       setGeocodingFetch(null);
     }
   });

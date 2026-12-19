@@ -1974,7 +1974,11 @@ function isCartociudadHost(hostname: string | null): boolean {
  * excluding protocol-relative `//...`). Every other host (a self-hosted
  * Nominatim, root-relative proxy, or keyed provider) returns false.
  *
- * Note this is the *Nominatim policy* gate, not "is this host paced at all" —
+ * Root-relative proxies skip client-side Nominatim pacing and row caps, so
+ * operators must target a self-hosted geocoder or enforce upstream rate limits
+ * in the proxy rather than forwarding unpaced traffic to public Nominatim.
+ *
+ * Note this is the *Nominatim policy* gate, not "is this host paced at all":
  * see {@link geocoderMinIntervalMs}, which paces CartoCiudad more gently
  * without capping its row count.
  */
@@ -2577,18 +2581,22 @@ export async function geocodeSuggest(
  */
 export async function fetchArcGISLocatorInfo(
   url: string,
-  options: { signal?: AbortSignal; token?: string } = {},
+  options: { signal?: AbortSignal; token?: string; localOnly?: boolean } = {},
 ): Promise<ArcGISLocatorCapabilities> {
   const base = normalizeArcGISLocatorUrl(url);
   if (!base) throw new GeocoderServiceError("Not an ArcGIS GeocodeServer URL.");
+  const local = localOnlyEnabled(options.localOnly ?? getGeocoderConfig().localOnly);
+  if (local && !isLocalUrl(base)) {
+    throw new GeocoderServiceError("Geocoding is restricted to local endpoints.");
+  }
   const request = new URL(base);
   request.searchParams.set("f", "json");
   if (options.token) request.searchParams.set("token", options.token);
   const response = await geocodeFetch()(request.toString(), {
     signal: options.signal,
     headers: { Accept: "application/json" },
-    // A redirect would replay the token to wherever it points.
-    ...(options.token ? { redirect: "error" as const } : {}),
+    // A redirect would replay the token to wherever it points or escape localOnly.
+    ...(local || options.token ? { redirect: "error" as const } : {}),
   });
   if (!response.ok) {
     throw httpStatusError(response);
