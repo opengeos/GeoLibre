@@ -516,8 +516,10 @@ export type ZarrSelectorDateResolution = ZarrSelectorResolution;
  *   value first and otherwise rewriting an in-range non-negative integer to
  *   `{ selected: n, type: "index" }` keeps 0.12's meaning on 0.13 without
  *   shifting projects that selected a coordinate value directly.
- * - An explicit `{ selected: n, type: "value" }` never falls back to an index;
- *   if it matches no coordinate it is reported as unresolved.
+ * - An explicit numeric `{ selected: n, type: "value" }` never falls back to a
+ *   positional index; if it matches no coordinate it is reported as unresolved.
+ *   An explicit string date on a CF time axis is still resolved to its nearest
+ *   time step.
  * - An explicit `{ selected: n, type: "index" }` is left alone.
  *
  * @param selector - The layer's selector, e.g. `{ time: "2020-08-01" }` or `{ time: 36 }`.

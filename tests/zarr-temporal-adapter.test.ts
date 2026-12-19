@@ -5,6 +5,7 @@ import {
   __setComponentsModuleLoaderForTests,
   addCloudNetcdfLayer,
   addZarrRasterLayer,
+  queryZarrLayer,
   setZarrLayerSelector,
   type ComponentsModules,
 } from "../packages/plugins/src/plugins/maplibre-components.ts";
@@ -73,6 +74,13 @@ const selectorCalls: {
   layerId: string;
   selector: ZarrLayerSelector;
 }[] = [];
+const queryCalls: {
+  layerId: string;
+  selector: unknown;
+}[] = [];
+let setSelectorHook:
+  | ((layerId: string, selector: ZarrLayerSelector) => Promise<void> | void)
+  | null = null;
 let dimensionValues: Record<string, (number | string)[]> = {};
 // How the stub's layer instance keeps its coordinates: on the layer (up to
 // zarr-layer 0.12), on a loaded `regionRenderer` whose cache a selector by
@@ -195,8 +203,13 @@ class ZarrLayerControlStub {
                 regionRenderer: { dimensionValues: {} },
                 zarrStore: { store: spyStore(options?.store) },
               }),
-      setSelector: (selector: ZarrLayerSelector) => {
+      setSelector: async (selector: ZarrLayerSelector) => {
         selectorCalls.push({ layerId: id, selector });
+        await setSelectorHook?.(id, selector);
+      },
+      queryData: async (_geometry: unknown, selector?: unknown) => {
+        queryCalls.push({ layerId: id, selector });
+        return { dimensions: [], coordinates: {} };
       },
     });
     this.emit("layeradd", { url, layerId: id, state: { layers: this.layers } });
@@ -232,12 +245,11 @@ const app = {
 } as unknown as GeoLibreAppAPI;
 
 function installStubModule(): void {
-  __setComponentsModuleLoaderForTests(
-    (): Promise<ComponentsModules> =>
-      Promise.resolve([
-        { ZarrLayerControl: ZarrLayerControlStub } as unknown as NonNullable<ComponentsModules[0]>,
-        null,
-      ]),
+  __setComponentsModuleLoaderForTests((): Promise<ComponentsModules> =>
+    Promise.resolve([
+      { ZarrLayerControl: ZarrLayerControlStub } as unknown as NonNullable<ComponentsModules[0]>,
+      null,
+    ]),
   );
 }
 
@@ -274,6 +286,8 @@ beforeEach(() => {
   instanceShape = "layer";
   rendererStoreReads.length = 0;
   selectorCalls.length = 0;
+  queryCalls.length = 0;
+  setSelectorHook = null;
   addsInFlight = 0;
   maxAddsInFlight = 0;
   installStubModule();
@@ -904,6 +918,146 @@ describe("a Zarr layer's temporal adapter", () => {
         false,
       );
       assert.match(controlInstance!._state.error ?? "", /99/);
+    } finally {
+      console.warn = originalWarn;
+      restoreFetch();
+    }
+  });
+
+  it("waits for dimension context before resolving immediate queries and bare numeric arrays (#4108)", async () => {
+    dimensionValues = { time: [29919, 29949, 29979], lat: [0, 1], lon: [0, 1] };
+    const restoreFetch = installFetchStub({ units: "days since 1800-01-01" });
+    try {
+      const id = await addZarrRasterLayer(app, {
+        url: STORE_URL,
+        variable: "sst",
+      });
+      // Immediately query before waitForAdapter(id): must wait for coordinates
+      // and resolve both bare scalars and bare numeric arrays to explicit indices.
+      await queryZarrLayer(id, { type: "Point", coordinates: [0, 0] }, { time: 2 });
+      assert.deepEqual(queryCalls.at(-1), {
+        layerId: id,
+        selector: { time: { selected: 2, type: "index" } },
+      });
+
+      await queryZarrLayer(id, { type: "Point", coordinates: [0, 0] }, { time: [0, 2] });
+      assert.deepEqual(queryCalls.at(-1), {
+        layerId: id,
+        selector: { time: { selected: [0, 2], type: "index" } },
+      });
+    } finally {
+      restoreFetch();
+    }
+  });
+
+  it("orders overlapping internal and live panel selector writes and gates on ownership (#4108)", async () => {
+    dimensionValues = { time: [29919, 29949, 29979], lat: [0, 1], lon: [0, 1] };
+    const restoreFetch = installFetchStub({ units: "days since 1800-01-01" });
+    try {
+      const id = await addZarrRasterLayer(app, { url: STORE_URL, variable: "sst" });
+      assert.ok(await waitForAdapter(id));
+      const instance = controlInstance!.getLayersMap().get(id) as {
+        setSelector: (selector: ZarrLayerSelector) => Promise<void>;
+      };
+
+      // Pause the first internal update while a newer live panel edit completes.
+      let releaseFirst!: () => void;
+      const firstPaused = new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      });
+      let firstCall = true;
+      setSelectorHook = async () => {
+        if (firstCall) {
+          firstCall = false;
+          await firstPaused;
+        }
+      };
+
+      const internalPromise = setZarrLayerSelector(id, { time: { selected: 1, type: "index" } });
+      await instance.setSelector({ time: 2 });
+      assert.deepEqual(
+        useAppStore.getState().layers.find((item) => item.id === id)?.source.selector,
+        { time: { selected: 2, type: "index" } },
+      );
+
+      releaseFirst();
+      assert.equal(await internalPromise, false);
+      assert.deepEqual(
+        useAppStore.getState().layers.find((item) => item.id === id)?.source.selector,
+        { time: { selected: 2, type: "index" } },
+      );
+
+      // A live panel edit that finishes after a project switch must not write
+      // onto a replacement layer reusing the same id.
+      let releaseSwitched!: () => void;
+      const switchedPaused = new Promise<void>((resolve) => {
+        releaseSwitched = resolve;
+      });
+      setSelectorHook = () => switchedPaused;
+      const staleEdit = instance.setSelector({ time: 0 });
+      const prevGeneration = useAppStore.getState().projectGeneration;
+      useAppStore.setState({ projectGeneration: prevGeneration + 1 });
+      releaseSwitched();
+      await staleEdit;
+      assert.deepEqual(
+        useAppStore.getState().layers.find((item) => item.id === id)?.source.selector,
+        { time: { selected: 2, type: "index" } },
+      );
+    } finally {
+      restoreFetch();
+    }
+  });
+
+  it("clears a layer's error on internal update without clearing another layer's error (#4108)", async () => {
+    const restoreFetch = installFetchStub(null);
+    const originalWarn = console.warn;
+    console.warn = () => {};
+    try {
+      dimensionValues = { month: [100, 200] };
+      const layerA = await addZarrRasterLayer(app, { url: STORE_URL, variable: "a" });
+      await new Promise((resolve) => setTimeout(resolve, 40));
+
+      dimensionValues = { month: [3, 4] };
+      const layerB = await addZarrRasterLayer(app, { url: STORE_URL, variable: "b" });
+      await new Promise((resolve) => setTimeout(resolve, 40));
+
+      const instanceA = controlInstance!.getLayersMap().get(layerA) as {
+        setSelector: (selector: ZarrLayerSelector) => Promise<void>;
+      };
+      const instanceB = controlInstance!.getLayersMap().get(layerB) as {
+        setSelector: (selector: ZarrLayerSelector) => Promise<void>;
+      };
+
+      // Broadcast { month: 3 }: A rejects, B succeeds; A's error must remain visible.
+      await assert.rejects(() => instanceA.setSelector({ month: 3 }), /3/);
+      await instanceB.setSelector({ month: 3 });
+      assert.match(controlInstance!._state.error ?? "", /3/);
+
+      // Fixing A via setZarrLayerSelector clears A's error banner.
+      assert.equal(await setZarrLayerSelector(layerA, { month: 100 }), true);
+      assert.equal(controlInstance!._state.error, null);
+    } finally {
+      console.warn = originalWarn;
+      restoreFetch();
+    }
+  });
+
+  it("rejects adapter.setTime when a blocking selector prevents applying the step (#4108)", async () => {
+    dimensionValues = { time: [0, 1, 2], band: ["prec", "tavg"] };
+    const restoreFetch = installFetchStub({ units: "days since 2020-01-01" });
+    const originalWarn = console.warn;
+    console.warn = () => {};
+    try {
+      const id = await addZarrRasterLayer(app, {
+        url: STORE_URL,
+        variable: "climate",
+        selector: { band: "nonexistent" },
+      });
+      const adapter = await waitForAdapter(id);
+      assert.ok(adapter);
+      await assert.rejects(async () => {
+        await adapter.setTime(new Date(Date.UTC(2020, 0, 2)));
+      }, /Could not apply Zarr time selector/);
     } finally {
       console.warn = originalWarn;
       restoreFetch();
