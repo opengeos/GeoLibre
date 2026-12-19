@@ -7,6 +7,10 @@ the bundled web app, so they run in plain CI.
 from __future__ import annotations
 
 import json
+import sys
+import types
+from decimal import Decimal
+from fractions import Fraction
 
 import pytest
 
@@ -784,6 +788,194 @@ def test_popup_field_builds_format_block():
 
 def test_popup_field_omits_the_default_kind_and_empty_format():
     assert project.popup_field("name") == {"field": "name"}
+
+
+def _popup_boolean_option(option, value):
+    if option == "field_hover":
+        return project.popup_field("name", hover=value), "hover"
+    if option == "thousands":
+        config = project.popup_field("population", thousands=value)
+        return config.get("format", {}), "thousands"
+    if option == "click":
+        return project.popup_config(click=value), "click"
+    if option == "config_hover":
+        return project.popup_config(hover=value), "hover"
+    return project.popup_config(show_feature_id=value), "showFeatureId"
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (False, False),
+        (True, True),
+        (0, False),
+        (1, True),
+        (2, True),
+        (0.0, False),
+        (Decimal("0"), False),
+        (Decimal("1.5"), True),
+        (Fraction(0), False),
+        (Fraction(1, 2), True),
+        pytest.param(10**400, True, id="large-int"),
+        pytest.param(Fraction(10**400), True, id="large-fraction"),
+        ("true", True),
+        ("1", True),
+        ("yes", True),
+        ("on", True),
+        ("false", False),
+        ("0", False),
+        ("no", False),
+        ("off", False),
+        (" TrUe ", True),
+        (" FaLsE ", False),
+        (None, None),
+    ],
+)
+@pytest.mark.parametrize(
+    "option", ["field_hover", "thousands", "click", "config_hover", "show_feature_id"]
+)
+def test_popup_boolean_options_parse_supported_values(option, value, expected):
+    config, key = _popup_boolean_option(option, value)
+    if expected is None:
+        assert key not in config
+    else:
+        assert config[key] is expected
+
+
+def test_popup_boolean_options_parse_numpy_scalars():
+    np = pytest.importorskip("numpy")
+
+    assert project.popup_config(click=np.True_, hover=np.False_) == {
+        "click": True,
+        "hover": False,
+    }
+    assert project.popup_config(click=np.int32(0), hover=np.int32(1)) == {
+        "click": False,
+        "hover": True,
+    }
+    config = project.popup_config(hover=np.longdouble(1.5))
+    assert config == {"hover": True}
+    assert config["hover"] is True
+    assert project.popup_config(
+        click=np.longdouble(0),
+        hover=np.finfo(np.longdouble).max,
+        show_feature_id=np.str_("false"),
+    ) == {"click": False, "hover": True, "showFeatureId": False}
+    assert project.popup_config(click=np.str_("yes")) == {"click": True}
+
+
+def test_popup_boolean_handles_partially_initialized_numpy_module(monkeypatch):
+    monkeypatch.setitem(sys.modules, "numpy", types.SimpleNamespace())
+
+    assert project.popup_config(click=False, hover=1, show_feature_id="yes") == {
+        "click": False,
+        "hover": True,
+        "showFeatureId": True,
+    }
+    with pytest.raises(ValueError, match="click must be true or false"):
+        project.popup_config(click="maybe")
+
+
+def test_popup_boolean_options_reject_numpy_arrays():
+    np = pytest.importorskip("numpy")
+
+    for value in (np.array(1), np.array([1]), np.array([0, 1])):
+        with pytest.raises(ValueError) as exc_info:
+            project.popup_config(click=value)
+        assert str(exc_info.value) == f"click must be true or false, got {value!r}"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [pytest.param("datetime", id="datetime64"), pytest.param("timedelta", id="timedelta64")],
+)
+def test_popup_boolean_options_reject_numpy_temporal_scalars(value):
+    np = pytest.importorskip("numpy")
+    scalar = np.datetime64("2024-01-01", "ns") if value == "datetime" else np.timedelta64(1, "ns")
+
+    with pytest.raises(ValueError) as exc_info:
+        project.popup_config(click=scalar)
+    assert str(exc_info.value) == f"click must be true or false, got {scalar!r}"
+
+
+@pytest.mark.parametrize("error_type", [TypeError, ValueError])
+def test_popup_boolean_rejects_numpy_scalar_when_item_fails(error_type):
+    np = pytest.importorskip("numpy")
+
+    class BrokenNumpyScalar(np.float64):
+        def item(self):
+            raise error_type
+
+    value = BrokenNumpyScalar()
+    with pytest.raises(ValueError) as exc_info:
+        project._popup_boolean("click", value)
+    assert str(exc_info.value) == f"click must be true or false, got {value!r}"
+
+
+def test_popup_boolean_options_reject_numpy_nan():
+    np = pytest.importorskip("numpy")
+
+    for value in (np.float64("nan"), np.longdouble("nan"), np.longdouble("inf")):
+        with pytest.raises(ValueError, match="click must be true or false"):
+            project.popup_config(click=value)
+
+
+def test_popup_boolean_options_reject_empty_string_instead_of_matching_cli():
+    with pytest.raises(ValueError) as exc_info:
+        project.popup_config(click="")
+    assert str(exc_info.value) == "click must be true or false, got ''"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        float("nan"),
+        float("inf"),
+        Decimal("NaN"),
+        Decimal("Infinity"),
+        b"true",
+        "maybe",
+        [],
+        {},
+    ],
+)
+@pytest.mark.parametrize(
+    ("option", "name"),
+    [
+        ("field_hover", "hover"),
+        ("thousands", "thousands"),
+        ("click", "click"),
+        ("config_hover", "hover"),
+        ("show_feature_id", "show_feature_id"),
+    ],
+)
+def test_popup_boolean_options_reject_unsupported_values(option, name, value):
+    with pytest.raises(ValueError) as exc_info:
+        _popup_boolean_option(option, value)
+    assert str(exc_info.value) == f"{name} must be true or false, got {value!r}"
+
+
+def test_normalize_popup_parses_boolean_values_in_mappings():
+    config = project.normalize_popup(
+        {
+            "click": " yes ",
+            "hover": 2,
+            "showFeatureId": " OfF ",
+            "fields": [
+                {
+                    "field": "population",
+                    "hover": " 1 ",
+                    "format": {"thousands": 0.0},
+                }
+            ],
+        }
+    )
+    assert config == {
+        "click": True,
+        "hover": True,
+        "showFeatureId": False,
+        "fields": [{"field": "population", "hover": True, "format": {"thousands": False}}],
+    }
 
 
 def test_popup_field_rejects_an_unknown_kind():

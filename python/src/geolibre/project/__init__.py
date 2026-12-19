@@ -192,6 +192,7 @@ from .popups import (
     _assert_tooltip_can_render,
     _coerce_popup_field,
     _normalize_key,
+    _popup_boolean,
     _popup_pixel_size,
     apply_tooltip,
     normalize_hex_color,
