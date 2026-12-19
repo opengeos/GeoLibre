@@ -19,12 +19,14 @@ import type * as maplibregl from "maplibre-gl";
 import {
   applyMapViewToCamera,
   cameraFovy,
-  mapLibrePitchToCesiumDeg,
-  normalizeBearing,
   canvasHeight,
+  canvasWidth,
+  fitBoundsZoom,
   groundHeightAt,
   isSameReadoutView,
   isSameView,
+  mapLibrePitchToCesiumDeg,
+  normalizeBearing,
   pickGlobeHit,
   readMapViewFromCamera,
   zoomToRange,
@@ -57,6 +59,7 @@ import type {
   ManualPlacementOptions,
   MapEngine,
   MapEngineCapabilities,
+  FitBoundsOptions,
   FlyToCamera,
 } from "./map-engine";
 
@@ -769,7 +772,7 @@ export class CesiumEngine implements MapEngine {
     if (!landed) this.runningReset = merged;
   }
 
-  fitBounds(bounds: [number, number, number, number]): void {
+  fitBounds(bounds: [number, number, number, number], options?: FitBoundsOptions): void {
     const viewer = this.live();
     // Cesium throws from `flyTo` mid-morph; skip the fit as `animateTo` does.
     if (!viewer || this.isMorphing()) return;
@@ -782,15 +785,36 @@ export class CesiumEngine implements MapEngine {
     // including its zoom floor, so a single marker frames the same on both
     // engines. `animateTo` starts its own flight (or none, mid-morph).
     if (west === east && south === north) {
+      const pointZoom = Math.max(this.readView().zoom, POINT_FIT_ZOOM);
       this.animateTo(
         {
           center: [west, south],
-          zoom: Math.max(this.readView().zoom, POINT_FIT_ZOOM),
+          zoom: options?.maxZoom !== undefined ? Math.min(pointZoom, options.maxZoom) : pointZoom,
           bearing: 0,
-          pitch: 0,
+          pitch: options?.pitch ?? 0,
         },
         FLY_SECONDS,
       );
+      return;
+    }
+    // Cesium Rectangle.fromDegrees can clip tiny (< ~17 m) sub-cell footprints
+    // such as fine Plus Code or H3 cells; derive a viewport-fitting zoom and
+    // fly to the center directly (allowing zoom-out when starting closer).
+    if (Math.max(Math.abs(east - west), Math.abs(north - south)) < 0.00015) {
+      const maxZoom = options?.maxZoom !== undefined ? Math.min(20, options.maxZoom) : 20;
+      const zoom = fitBoundsZoom(
+        bounds,
+        canvasWidth(viewer),
+        canvasHeight(viewer),
+        options?.padding,
+        maxZoom,
+        this.readView().bearing,
+      );
+      this.flyTo({
+        center: [(west + east) / 2, (south + north) / 2],
+        zoom,
+        pitch: options?.pitch ?? 0,
+      });
       return;
     }
     this.startFlight();
@@ -1403,16 +1427,37 @@ export class CesiumEngine implements MapEngine {
     const C = this.Cesium;
     const color = C.Color.fromCssColorString(SEARCH_HIGHLIGHT_COLOR);
     const primitives: unknown[] = [];
+    let unsubscribeTileLoad: (() => void) | null = null;
     if (geometry.type === "Point") {
+      const [lon, lat] = geometry.coordinates;
+      let lastHeight = groundHeightAt(C, viewer, lon, lat);
       const points = new C.PointPrimitiveCollection();
-      points.add({
-        position: C.Cartesian3.fromDegrees(geometry.coordinates[0], geometry.coordinates[1]),
+      const marker = points.add({
+        position: C.Cartesian3.fromDegrees(lon, lat, lastHeight),
         color,
+        disableDepthTestDistance: Number.POSITIVE_INFINITY,
         pixelSize: 12,
         outlineColor: C.Color.WHITE,
         outlineWidth: 2,
       });
       primitives.push(viewer.scene.primitives.add(points));
+      const tileEvent = viewer.scene.globe?.tileLoadProgressEvent;
+      if (tileEvent) {
+        const onTileLoad = (queued: number) => {
+          if (queued > 0 || viewer.isDestroyed() || points.isDestroyed()) return;
+          const height = groundHeightAt(C, viewer, lon, lat);
+          if (Math.abs(height - lastHeight) < 0.5) return;
+          lastHeight = height;
+          marker.position = C.Cartesian3.fromDegrees(lon, lat, height);
+          viewer.scene.requestRender();
+        };
+        tileEvent.addEventListener(onTileLoad);
+        unsubscribeTileLoad = () => {
+          if (!viewer.isDestroyed()) {
+            viewer.scene.globe?.tileLoadProgressEvent?.removeEventListener(onTileLoad);
+          }
+        };
+      }
     } else {
       const positions = geometry.coordinates[0].map((p) => C.Cartesian3.fromDegrees(p[0], p[1]));
       const holeRings = geometry.coordinates
@@ -1420,11 +1465,15 @@ export class CesiumEngine implements MapEngine {
         .filter((ring) => ring.length >= 3)
         .map((ring) => ring.map((p) => C.Cartesian3.fromDegrees(p[0], p[1])));
       const holes = holeRings.map((ring) => new C.PolygonHierarchy(ring));
-      const fill = new C.Primitive({
+      const ground = this.terrainEnabled;
+      const Fill = ground ? C.GroundPrimitive : C.Primitive;
+      const Line = ground ? C.GroundPolylinePrimitive : C.Primitive;
+      const LineGeometry = ground ? C.GroundPolylineGeometry : C.PolylineGeometry;
+      const fill = new Fill({
         geometryInstances: new C.GeometryInstance({
           geometry: new C.PolygonGeometry({
             polygonHierarchy: new C.PolygonHierarchy(positions, holes),
-            perPositionHeight: true,
+            ...(ground ? {} : { perPositionHeight: true }),
           }),
           attributes: {
             color: C.ColorGeometryInstanceAttribute.fromColor(color.withAlpha(0.15)),
@@ -1439,13 +1488,13 @@ export class CesiumEngine implements MapEngine {
       const outlineInstances = [positions, ...holeRings].map(
         (ringPositions) =>
           new C.GeometryInstance({
-            geometry: new C.PolylineGeometry({ positions: ringPositions, width: 2 }),
+            geometry: new LineGeometry({ positions: ringPositions, width: 2 }),
             attributes: {
               color: C.ColorGeometryInstanceAttribute.fromColor(color),
             },
           }),
       );
-      const outline = new C.Primitive({
+      const outline = new Line({
         geometryInstances: outlineInstances,
         appearance: new C.PolylineColorAppearance({ translucent: true }),
       });
@@ -1453,6 +1502,7 @@ export class CesiumEngine implements MapEngine {
     }
     const dispose = () => {
       if (!this.extentDisposers.delete(dispose)) return;
+      unsubscribeTileLoad?.();
       if (!viewer.isDestroyed()) {
         for (const primitive of primitives) viewer.scene.primitives.remove(primitive);
         viewer.scene.requestRender();

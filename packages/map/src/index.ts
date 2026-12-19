@@ -2,6 +2,7 @@
 // headless entry leaves this out and tiles inline).
 import "./geojson-vt-worker-factory";
 
+export { boundsCenter, focusSearchResult, searchBounds } from "./search-focus";
 export { MapboxCanvas, type MapboxCanvasProps } from "./MapboxCanvas";
 export { ArcgisCanvas, type ArcgisCanvasProps } from "./ArcgisCanvas";
 export {
@@ -137,6 +138,7 @@ export {
   MAPLIBRE_CAPABILITIES,
   type BuiltInMapControl,
   type CameraIdleEvent,
+  type FitBoundsOptions,
   type FlyToCamera,
   type IdentifiedFeature,
   type ManualPlacementOptions,

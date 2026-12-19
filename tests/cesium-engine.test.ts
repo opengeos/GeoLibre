@@ -14,7 +14,7 @@ import {
   type MapPreferences,
   type MapViewState,
 } from "../packages/core/src/types";
-import { isSameReadoutView } from "../packages/map/src/cesium-camera";
+import { fitBoundsZoom, isSameReadoutView } from "../packages/map/src/cesium-camera";
 import {
   CesiumEngine,
   CESIUM_CAPABILITIES,
@@ -774,6 +774,71 @@ describe("CesiumEngine terrain correction", () => {
     fakes.setGroundHeight(1200);
     fakes.tileLoadProgressEvent.emit(0);
     assert.equal(fakes.placements, placements + 1, "the placement is still corrected");
+    engine.destroy();
+  });
+
+  it("frames tiny non-zero footprints from bounds and viewport, including zooming out and high latitudes", () => {
+    for (const startZoom of [10, 24]) {
+      const fakes = makeViewer(0);
+      const engine = new CesiumEngine(makeCesium(), fakes.viewer);
+      engine.applyView({ ...VIEW, zoom: startZoom });
+      engine.fitBounds([-122.08409, 37.42206, -122.08406, 37.42209]);
+      assert.equal(fakes.flights.length, 1);
+      const flight = fakes.flights[0] as {
+        destination?: unknown;
+        sphere?: { center: { x: number; y: number } };
+      };
+      assert.equal(
+        flight.destination,
+        undefined,
+        "uses bounding-sphere flight rather than Rectangle",
+      );
+      assert.ok(flight.sphere);
+      assert.ok(Math.abs(flight.sphere.center.x - -122.084075) < 1e-6);
+      assert.ok(Math.abs(flight.sphere.center.y - 37.422075) < 1e-6);
+      fakes.moveEnd.emit();
+      assert.ok(
+        Math.abs(engine.readView().zoom - 20) < 0.01,
+        `expected zoom 20 from startZoom=${startZoom}, got ${engine.readView().zoom}`,
+      );
+      engine.destroy();
+    }
+
+    // High-latitude 10-digit Plus Code cell (~13.9 m tall at 85°N) must zoom out
+    // below 19 so the full vertical span fits in a 600 px viewport, and account
+    // for camera bearing when rotated on a narrow canvas.
+    const fakes = makeViewer(0);
+    const engine = new CesiumEngine(makeCesium(), fakes.viewer);
+    engine.applyView({ ...VIEW, zoom: 24 });
+    engine.fitBounds([0, 85, 0.000125, 85.000125]);
+    fakes.moveEnd.emit();
+    const highLatZoom = engine.readView().zoom;
+    assert.ok(
+      highLatZoom > 16 && highLatZoom < 18.2,
+      `expected fitting zoom ~17.75, got ${highLatZoom}`,
+    );
+
+    // Rotated 90° on a 300x800 canvas: the N-S span maps to the 300 px width.
+    Object.assign(fakes.viewer.scene.canvas, { clientWidth: 300, clientHeight: 800 });
+    engine.applyView({ ...VIEW, zoom: 24, bearing: 90 });
+    engine.fitBounds([0, 85, 0.000125, 85.000125]);
+    fakes.moveEnd.emit();
+    const rotatedZoom = engine.readView().zoom;
+    assert.ok(
+      rotatedZoom > 15.5 && rotatedZoom < 17.0,
+      `expected rotated fitting zoom ~16.75, got ${rotatedZoom}`,
+    );
+
+    // options.maxZoom above 20 remains capped at 20 on tiny footprints.
+    Object.assign(fakes.viewer.scene.canvas, { clientWidth: 800, clientHeight: 600 });
+    engine.applyView({ ...VIEW, zoom: 10, bearing: 0 });
+    engine.fitBounds([-122.08409, 37.42206, -122.08406, 37.42209], { maxZoom: 22 });
+    fakes.moveEnd.emit();
+    assert.ok(Math.abs(engine.readView().zoom - 20) < 0.01);
+
+    // Unsized canvas (width/height <= 1) falls back to maxZoom instead of zooming far out.
+    assert.equal(fitBoundsZoom([0, 85, 0.000125, 85.000125], 1, 1, undefined, 20), 20);
+    assert.equal(fitBoundsZoom([0, 85, 0.000125, 85.000125], 0, 0, undefined, 18), 18);
     engine.destroy();
   });
 
@@ -2328,5 +2393,103 @@ describe("CesiumEngine search result lifecycle", () => {
     assert.doesNotThrow(clear);
     assert.doesNotThrow(clear);
     assert.doesNotThrow(() => engine.destroy());
+  });
+
+  it("drapes polygon highlights on terrain and re-samples point height after terrain tiles load", async () => {
+    const C = await import("@cesium/engine");
+    const f = makeViewer();
+    const viewer = f.viewer as import("@cesium/engine").CesiumWidget;
+    const primitives = new C.PrimitiveCollection();
+    const tileListeners = new Set<(queued: number) => void>();
+    let terrainHeight: number | undefined = undefined;
+    let renderRequests = 0;
+
+    Object.assign(viewer, { isDestroyed: () => false });
+    Object.assign(viewer.scene, {
+      primitives,
+      globe: {
+        getHeight: () => terrainHeight,
+        tileLoadProgressEvent: {
+          addEventListener: (fn: (queued: number) => void) => tileListeners.add(fn),
+          removeEventListener: (fn: (queued: number) => void) => tileListeners.delete(fn),
+        },
+      },
+      requestRender: () => {
+        renderRequests += 1;
+      },
+    });
+
+    class FakeGroundPrimitive {
+      destroyed = false;
+      constructor(public readonly opts: unknown) {}
+      isDestroyed() {
+        return this.destroyed;
+      }
+      destroy() {
+        this.destroyed = true;
+      }
+    }
+    class FakeGroundPolylinePrimitive extends FakeGroundPrimitive {}
+    class FakeGroundPolylineGeometry {
+      constructor(public readonly opts: unknown) {}
+    }
+
+    const engine = new CesiumEngine(
+      {
+        ...makeCesium(),
+        Cartesian3: C.Cartesian3,
+        Cartographic: C.Cartographic,
+        Color: C.Color,
+        PointPrimitiveCollection: C.PointPrimitiveCollection,
+        Primitive: C.Primitive,
+        GroundPrimitive: FakeGroundPrimitive as unknown as typeof C.GroundPrimitive,
+        GroundPolylinePrimitive:
+          FakeGroundPolylinePrimitive as unknown as typeof C.GroundPolylinePrimitive,
+        GroundPolylineGeometry:
+          FakeGroundPolylineGeometry as unknown as typeof C.GroundPolylineGeometry,
+        GeometryInstance: C.GeometryInstance,
+        PolygonGeometry: C.PolygonGeometry,
+        PolygonHierarchy: C.PolygonHierarchy,
+        PolylineGeometry: C.PolylineGeometry,
+        ColorGeometryInstanceAttribute: C.ColorGeometryInstanceAttribute,
+        PerInstanceColorAppearance: C.PerInstanceColorAppearance,
+        PolylineColorAppearance: C.PolylineColorAppearance,
+      },
+      viewer,
+    );
+    (engine as unknown as { terrainEnabled: boolean }).terrainEnabled = true;
+
+    const listenersBefore = tileListeners.size;
+    const clearPoint = engine.showSearchResult({ type: "Point", coordinates: [-115.14, 36.17] });
+    const points = primitives.get(0) as import("@cesium/engine").PointPrimitiveCollection;
+    assert.ok(points.get(0).position.equals(C.Cartesian3.fromDegrees(-115.14, 36.17, 0)));
+    assert.equal(tileListeners.size, listenersBefore + 1);
+
+    // Simulate terrain tiles finishing load at 620 m elevation.
+    terrainHeight = 620;
+    const rendersBefore = renderRequests;
+    for (const fn of [...tileListeners]) fn(0);
+    assert.ok(points.get(0).position.equals(C.Cartesian3.fromDegrees(-115.14, 36.17, 620)));
+    assert.ok(renderRequests > rendersBefore);
+
+    clearPoint();
+    assert.equal(tileListeners.size, listenersBefore);
+
+    const clearPoly = engine.showSearchResult({
+      type: "Polygon",
+      coordinates: [
+        [
+          [-115.2, 36.1],
+          [-115.1, 36.1],
+          [-115.1, 36.2],
+          [-115.2, 36.2],
+          [-115.2, 36.1],
+        ],
+      ],
+    });
+    assert.ok(primitives.get(0) instanceof FakeGroundPrimitive);
+    assert.ok(primitives.get(1) instanceof FakeGroundPolylinePrimitive);
+    clearPoly();
+    primitives.destroy();
   });
 });

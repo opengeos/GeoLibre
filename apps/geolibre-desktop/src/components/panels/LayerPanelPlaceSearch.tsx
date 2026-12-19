@@ -29,6 +29,7 @@ import {
 import type { MapEngine } from "@geolibre/map";
 import { Input } from "@geolibre/ui";
 import {
+  Grid2x2,
   Hexagon,
   Info,
   Loader2,
@@ -44,6 +45,7 @@ import { useResolvedGeocoderConfig } from "../../hooks/useResolvedGeocoderConfig
 import { formatLatLon, parseLatLon } from "../../lib/coordinates";
 import { parseGridReference } from "../../lib/grid-reference";
 import { type H3CellMatch, parseH3Cell } from "../../lib/h3-search";
+import { type OlcCellMatch, parseOlcCell } from "../../lib/olc-search";
 import {
   activeSearchEpsgCode,
   looksLikeProjectedCoordinate,
@@ -106,6 +108,7 @@ type SearchRow =
     }
   | { kind: "coordinate"; match: GeocodeMatch }
   | { kind: "h3"; match: GeocodeMatch; cell: H3CellMatch }
+  | { kind: "olc"; match: GeocodeMatch; cell: OlcCellMatch }
   | { kind: "feature"; match: FeatureSearchMatch };
 
 /**
@@ -121,11 +124,11 @@ type SearchRow =
  *   and the matches are listed below the data groups; selecting one flies the
  *   map to the place and drops a marker.
  *
- * Three query forms bypass the geocoder entirely and resolve locally: a lat/lon
+ * Four query forms bypass the geocoder entirely and resolve locally: a lat/lon
  * coordinate (see `coordinates.ts`), an MGRS/USNG or UTM grid reference (see
- * `grid-reference.ts`), and an H3 cell index in either spelling (see
- * `h3-search.ts`), the latter fitting the view to the cell and outlining it on
- * the map.
+ * `grid-reference.ts`), an H3 cell index in either spelling (see `h3-search.ts`),
+ * and an Open Location Code / Plus Code (see `olc-search.ts`), the latter two
+ * fitting the view to the cell and outlining it on the map.
  */
 export function LayerPanelPlaceSearch({
   mapControllerRef,
@@ -414,6 +417,29 @@ export function LayerPanelPlaceSearch({
       setOpen(true);
       return;
     }
+    // Open Location Code (Plus Code) short-circuit: full codes resolve globally,
+    // and short codes recover relative to the store's current map center
+    // without triggering a live `engine.readView()` on keystrokes.
+    const olc = parseOlcCell(trimmed, useAppStore.getState().mapView.center);
+    if (olc) {
+      abortRef.current?.abort();
+      setPlaceRows([
+        {
+          kind: "olc",
+          cell: olc,
+          match: {
+            lat: olc.lat,
+            lon: olc.lon,
+            displayName: olc.code,
+            bbox: olc.bbox,
+            score: null,
+          },
+        },
+      ]);
+      setStatus("idle");
+      setOpen(true);
+      return;
+    }
     // Grid-reference short-circuit: MGRS/USNG (`18SUJ2337106519`,
     // `18S UJ 23371 06519`) or UTM (`18N 323394 4307395`) resolves locally to
     // the referenced point, like a lat/lon below. Checked first because a UTM
@@ -651,6 +677,12 @@ export function LayerPanelPlaceSearch({
             Math.max(...longitudes),
             Math.max(...latitudes),
           ]);
+        } else if (row.kind === "olc") {
+          searchDisposeRef.current = engine.showSearchResult({
+            type: "Polygon",
+            coordinates: [row.cell.boundary],
+          });
+          engine.fitBounds(row.cell.bbox);
         } else {
           const center: [number, number] = [row.match.lon, row.match.lat];
           searchDisposeRef.current = engine.showSearchResult({
@@ -727,6 +759,8 @@ export function LayerPanelPlaceSearch({
         <Table2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
       ) : row.kind === "h3" ? (
         <Hexagon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+      ) : row.kind === "olc" ? (
+        <Grid2x2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
       ) : row.kind === "coordinate" ? (
         <LocateFixed className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
       ) : (
@@ -748,11 +782,15 @@ export function LayerPanelPlaceSearch({
                 cell: row.cell.cell,
                 resolution: row.cell.resolution,
               })
-            : row.kind === "coordinate"
-              ? t("layers.searchPlacesGoToCoordinate", {
-                  coordinate: row.match.displayName,
+            : row.kind === "olc"
+              ? t("layers.searchPlacesGoToOlcCell", {
+                  code: row.cell.code,
                 })
-              : row.match.displayName}
+              : row.kind === "coordinate"
+                ? t("layers.searchPlacesGoToCoordinate", {
+                    coordinate: row.match.displayName,
+                  })
+                : row.match.displayName}
         </span>
       )}
     </button>
