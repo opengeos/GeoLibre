@@ -1630,6 +1630,40 @@ describe('offline "none" provider, relative endpoints, and localOnly guard', () 
     }
   });
 
+  it("applies VITE_GEOCODER_LOCAL_ONLY=1 to resolveGeocoderConfig and explicit configs", async () => {
+    const g = globalThis as Record<string, unknown>;
+    const prevWindow = g.window;
+    let fetchCalls = 0;
+    setGeocodingFetch(() => {
+      fetchCalls += 1;
+      return Promise.resolve(Response.json([]));
+    });
+    try {
+      g.window = { __GEOLIBRE_RUNTIME_ENV__: { VITE_GEOCODER_LOCAL_ONLY: "1" } };
+      const resolved = resolveGeocoderConfig({ providerId: "nominatim" });
+      assert.equal(resolved.localOnly, true);
+
+      const explicitConfig: GeocoderConfig = {
+        providerId: "nominatim",
+        forwardEndpoint: PUBLIC_FORWARD,
+        reverseEndpoint: PUBLIC_REVERSE,
+      };
+      assert.deepEqual(await geocodeForward("Knoxville", { config: explicitConfig }), []);
+      assert.equal(await geocodeReverse(-83.92, 35.96, { config: explicitConfig }), null);
+      await assert.rejects(
+        fetchArcGISLocatorInfo(
+          "https://geocode.example.org/arcgis/rest/services/Loc/GeocodeServer",
+        ),
+        GeocoderServiceError,
+      );
+      assert.equal(fetchCalls, 0);
+    } finally {
+      if (prevWindow === undefined) delete g.window;
+      else g.window = prevWindow;
+      setGeocodingFetch(null);
+    }
+  });
+
   it("round-trips geocoding.localOnly through project normalization", () => {
     const offline = createEmptyProject();
     offline.preferences.geocoding = {

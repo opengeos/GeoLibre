@@ -336,9 +336,9 @@ export function DelimitedTextSource() {
       throw new Error(t("addData.delimitedText.errorNoAddressesFound"));
     }
     const skippedEmpty = rows.length - requests.length;
-    const cap = rowCap(config.forwardEndpoint);
+    const cap = provider.forward ? rowCap(config.forwardEndpoint) : Number.POSITIVE_INFINITY;
     const toProcess = Number.isFinite(cap) ? requests.slice(0, cap) : requests;
-    const interval = geocoderMinIntervalMs(config.forwardEndpoint);
+    const interval = provider.forward ? geocoderMinIntervalMs(config.forwardEndpoint) : 0;
 
     const controller = new AbortController();
     geocodeAbortRef.current = controller;

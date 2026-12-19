@@ -5,7 +5,7 @@ import {
   lookupProjectCredential,
   type ProjectCredentialLookup,
 } from "./project-credential-lookup";
-import { getRuntimeEnvironment } from "./runtime-env";
+import { getBuildEnvironment, getRuntimeEnvironment } from "./runtime-env";
 import type { GeocodingLocator } from "./types";
 
 /**
@@ -1807,6 +1807,14 @@ export function getGeocodingProvider(id: string | undefined | null): GeocodingPr
   return PROVIDERS_BY_ID.get(normalizeGeocodingProviderId(id)) ?? nominatimProvider;
 }
 
+/** Whether build-time or runtime environment variables enforce local-only geocoding. */
+function isEnvLocalOnly(): boolean {
+  return (
+    getBuildEnvironment().VITE_GEOCODER_LOCAL_ONLY === "1" ||
+    getRuntimeEnvironment().VITE_GEOCODER_LOCAL_ONLY === "1"
+  );
+}
+
 /**
  * Resolve the geocoder configuration from runtime env, falling back to the
  * selected provider's default endpoints. `VITE_GEOCODER_PROVIDER` selects the
@@ -1835,7 +1843,7 @@ export function getGeocoderConfig(): GeocoderConfig {
   const overrides = provider.id === "arcgis-locator" || provider.fixedEndpoints ? {} : env;
   return {
     providerId: provider.id,
-    ...(env.VITE_GEOCODER_LOCAL_ONLY === "1" ? { localOnly: true } : {}),
+    ...(isEnvLocalOnly() ? { localOnly: true } : {}),
     forwardEndpoint: overrides.VITE_GEOCODER_ENDPOINT?.trim() || endpoints.defaultForwardEndpoint,
     reverseEndpoint:
       overrides.VITE_GEOCODER_REVERSE_ENDPOINT?.trim() || endpoints.defaultReverseEndpoint,
@@ -1918,6 +1926,7 @@ export function resolveGeocoderConfig(
   lookup: ProjectCredentialLookup = lookupProjectCredential,
 ): GeocoderConfig {
   const provider = getGeocodingProvider(input.providerId);
+  const localOnly = input.localOnly === true || isEnvLocalOnly();
   if (provider.id === "arcgis-locator") {
     // A locator's endpoints come from its own URL; the project-wide overrides
     // belong to the built-in providers.
@@ -1925,7 +1934,7 @@ export function resolveGeocoderConfig(
     const endpoints = locator ? locatorEndpoints(locator) : provider;
     return {
       providerId: provider.id,
-      ...(input.localOnly ? { localOnly: true } : {}),
+      ...(localOnly ? { localOnly: true } : {}),
       forwardEndpoint: endpoints.defaultForwardEndpoint,
       reverseEndpoint: endpoints.defaultReverseEndpoint,
       email: input.email?.trim() || undefined,
@@ -1944,7 +1953,7 @@ export function resolveGeocoderConfig(
     : undefined;
   return {
     providerId: provider.id,
-    ...(input.localOnly ? { localOnly: true } : {}),
+    ...(localOnly ? { localOnly: true } : {}),
     forwardEndpoint,
     reverseEndpoint,
     email: input.email?.trim() || undefined,
@@ -2554,7 +2563,7 @@ export async function geocodeSuggest(
       url.searchParams.set("searchExtent", formatArcGisSearchExtent(normalized.bounds));
     }
   }
-  const local = localOnlyEnabled(config.localOnly);
+  const local = localOnlyEnabled(config.localOnly || isEnvLocalOnly());
   const targetUrl = url.toString();
   if (local && !isLocalUrl(targetUrl)) return [];
   const request = await withLocatorToken(targetUrl, config, local);
@@ -2585,7 +2594,7 @@ export async function fetchArcGISLocatorInfo(
 ): Promise<ArcGISLocatorCapabilities> {
   const base = normalizeArcGISLocatorUrl(url);
   if (!base) throw new GeocoderServiceError("Not an ArcGIS GeocodeServer URL.");
-  const local = localOnlyEnabled(options.localOnly ?? getGeocoderConfig().localOnly);
+  const local = localOnlyEnabled(options.localOnly || isEnvLocalOnly());
   if (local && !isLocalUrl(base)) {
     throw new GeocoderServiceError("Geocoding is restricted to local endpoints.");
   }
@@ -2706,7 +2715,7 @@ export async function geocodeForward(
   const config = options.config ?? getGeocoderConfig();
   assertGeocoderCredentialBinding(config);
   const provider = getGeocodingProvider(config.providerId);
-  const local = localOnlyEnabled(config.localOnly);
+  const local = localOnlyEnabled(config.localOnly || isEnvLocalOnly());
   if (!provider.forward || (local && !isLocalUrl(config.forwardEndpoint))) return [];
   const normalizedBounds =
     provider.supportsBoundsFilter && options.bounds
@@ -2762,7 +2771,7 @@ export async function geocodeReverse(
   if (!geocoderSupportsReverse(config)) {
     throw new GeocoderUnsupportedError("The selected geocoder does not support reverse geocoding.");
   }
-  const local = localOnlyEnabled(config.localOnly);
+  const local = localOnlyEnabled(config.localOnly || isEnvLocalOnly());
   if (local && !isLocalUrl(config.reverseEndpoint)) {
     return null;
   }
