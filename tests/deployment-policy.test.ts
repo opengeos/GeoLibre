@@ -184,9 +184,16 @@ test("omitted differs from empty", () => {
 test("id lists are trimmed", () => {
   const policy = resolveDeploymentPolicy({
     version: 1,
-    plugins: { blocked: [" a "] },
+    plugins: {
+      blocked: [" a "],
+      disabledBuiltins: [" maplibre-atmosphere-effects ", " maplibre-deckgl-viz "],
+    },
   });
   assert.deepEqual(policy?.plugins?.blocked, ["a"]);
+  assert.deepEqual(policy?.plugins?.disabledBuiltins, [
+    "maplibre-atmosphere-effects",
+    "maplibre-deckgl-viz",
+  ]);
 });
 
 test("plugins.fileAccess is parsed, trimmed, and drops invalid entries", () => {

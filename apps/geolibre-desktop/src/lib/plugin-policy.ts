@@ -89,3 +89,35 @@ export function evaluatePlugin(
   }
   return { allowed: true };
 }
+
+/**
+ * Return built-in plugin ids disabled by `plugins.disabledBuiltins`.
+ *
+ * When `builtInIds` is supplied, only ids belonging to the built-in registry
+ * are returned so stray external ids cannot be disabled through this key
+ * (external plugins remain governed by `plugins.blocked` and `plugins.allowed`).
+ */
+export function getDisabledBuiltInPluginIds(
+  policy: DeploymentPolicy | null,
+  builtInIds?: ReadonlySet<string>,
+): string[] {
+  const configured = policy?.plugins?.disabledBuiltins;
+  if (!configured?.length) return [];
+  const seen = new Set<string>();
+  const disabled: string[] = [];
+  for (const raw of configured) {
+    const id = raw.trim();
+    if (!id || seen.has(id)) continue;
+    if (builtInIds && !builtInIds.has(id)) continue;
+    seen.add(id);
+    disabled.push(id);
+  }
+  return disabled;
+}
+
+/** Whether a built-in plugin id is disabled by `plugins.disabledBuiltins`. */
+export function isBuiltInPluginDisabled(id: string, policy: DeploymentPolicy | null): boolean {
+  const configured = policy?.plugins?.disabledBuiltins;
+  if (!configured?.length) return false;
+  return configured.includes(id);
+}

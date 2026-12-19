@@ -1,9 +1,11 @@
 import { builtInPluginMetadata } from "@geolibre/plugins/builtin-plugin-metadata";
 import {
+  CLOUDS_PLUGIN_ID,
   EFFECTS_PLUGIN_ID,
   LAYER_CONTROL_PLUGIN_ID,
   DIRECTIONS_PLUGIN_ID,
   GRATICULE_PLUGIN_ID,
+  PRECIPITATION_PLUGIN_ID,
   REVERSE_GEOCODE_PLUGIN_ID,
   ROUTE_ANIMATION_PLUGIN_ID,
   SUN_PLUGIN_ID,
@@ -50,7 +52,9 @@ import { Clapperboard, ClipboardList, LocateFixed, SlidersHorizontal, Video } fr
 import { type MouseEvent as ReactMouseEvent, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { ToolbarPanels } from "../../../hooks/useToolbarPanels";
+import { useDeploymentPolicy } from "../../../hooks/useDeploymentPolicy";
 import { useDesktopSettingsStore } from "../../../hooks/useDesktopSettings";
+import { isBuiltInPluginDisabled } from "../../../lib/plugin-policy";
 import { isMaptoolkitBasemapActive } from "../../../lib/maptoolkit-basemap";
 import { useNavigationTool } from "../../../lib/navigation/store";
 import { isMenuItemVisible } from "../../../lib/ui-profile";
@@ -185,8 +189,38 @@ export function ControlsMenu({
   );
   const reverseGeocodeDisabled = !reverseGeocodeSupported && !reverseGeocodeActive;
   const uiProfile = useDesktopSettingsStore((s) => s.desktopSettings.uiProfile);
+  const deploymentPolicy = useDeploymentPolicy();
+  const isDisabledControlItem = (id: string): boolean => {
+    switch (id) {
+      case "controls.layerControl":
+        return isBuiltInPluginDisabled(LAYER_CONTROL_PLUGIN_ID, deploymentPolicy);
+      case "controls.atmosphereEffects":
+        return isBuiltInPluginDisabled(EFFECTS_PLUGIN_ID, deploymentPolicy);
+      case "controls.clouds":
+        return (
+          isBuiltInPluginDisabled(CLOUDS_PLUGIN_ID, deploymentPolicy) &&
+          isBuiltInPluginDisabled(PRECIPITATION_PLUGIN_ID, deploymentPolicy)
+        );
+      case "controls.sun":
+        return isBuiltInPluginDisabled(SUN_PLUGIN_ID, deploymentPolicy);
+      case "controls.routeAnimation":
+        return isBuiltInPluginDisabled(ROUTE_ANIMATION_PLUGIN_ID, deploymentPolicy);
+      case "controls.flightSimulator":
+        return isBuiltInPluginDisabled(FLIGHT_SIMULATOR_PLUGIN_ID, deploymentPolicy);
+      case "controls.graticule":
+        return isBuiltInPluginDisabled(GRATICULE_PLUGIN_ID, deploymentPolicy);
+      case "controls.directions":
+        return isBuiltInPluginDisabled(DIRECTIONS_PLUGIN_ID, deploymentPolicy);
+      case "controls.reverseGeocode":
+        return isBuiltInPluginDisabled(REVERSE_GEOCODE_PLUGIN_ID, deploymentPolicy);
+      default:
+        return false;
+    }
+  };
   const show = (id: string) =>
-    viewer && AUTHORING_CONTROL_ITEMS.includes(id) ? false : isMenuItemVisible(uiProfile, id);
+    isDisabledControlItem(id) || (viewer && AUTHORING_CONTROL_ITEMS.includes(id))
+      ? false
+      : isMenuItemVisible(uiProfile, id);
   // Atmospheric effects only render on the globe (the engine idles in Mercator),
   // so the submenu is disabled while the map is in a flat projection (#783). The
   // globe control syncs this preference on every engine that has one — MapLibre

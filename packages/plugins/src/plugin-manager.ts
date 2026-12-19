@@ -181,6 +181,8 @@ export class PluginManager {
   private plugins = new Map<string, GeoLibrePlugin>();
   private active = new Set<string>();
   private defaultActive = new Set<string>();
+  /** Plugin ids disabled by deployment policy (never activated or lazily loaded). */
+  private disabled = new Set<string>();
   /**
    * Plugin ids whose external bundles were refused for API incompatibility
    * before registration, kept so project restore and save preserve their
@@ -224,6 +226,7 @@ export class PluginManager {
 
   /** Prepare saved settings before a host invokes a module's data/UI helper. */
   async preparePlugin(id: string, app: GeoLibreAppAPI): Promise<GeoLibrePlugin | undefined> {
+    if (this.disabled.has(id)) return undefined;
     const plugin = this.plugins.get(id);
     if (!plugin) return undefined;
     const controller = this.lazyPlugins.get(id);
@@ -303,7 +306,7 @@ export class PluginManager {
     // layer control is added by MapController.init regardless of plugin state).
     if (plugin.activeByDefault) {
       this.defaultActive.add(plugin.id);
-      if (!deferDefaultActivation) this.active.add(plugin.id);
+      if (!deferDefaultActivation && !this.disabled.has(plugin.id)) this.active.add(plugin.id);
     } else {
       this.defaultActive.delete(plugin.id);
     }
@@ -334,7 +337,61 @@ export class PluginManager {
 
   /** Whether a plugin is currently marked active by default for fresh projects. */
   isDefaultActive(id: string): boolean {
-    return this.defaultActive.has(id);
+    return this.defaultActive.has(id) && !this.disabled.has(id);
+  }
+
+  /** Whether a plugin id is disabled by deployment policy. */
+  isDisabled(id: string): boolean {
+    return this.disabled.has(id);
+  }
+
+  /** Return all plugin ids currently disabled by deployment policy. */
+  getDisabledIds(): string[] {
+    return Array.from(this.disabled);
+  }
+
+  /**
+   * Replace the set of policy-disabled plugin ids. Any currently active plugin
+   * in the new set is deactivated (via `app` when provided, or cleared in place
+   * during pre-mount startup). Returns the ids deactivated by this call.
+   */
+  setDisabledPlugins(ids: Iterable<string>, app?: GeoLibreAppAPI): string[] {
+    const next = new Set<string>();
+    for (const raw of ids) {
+      const id = raw.trim();
+      if (id) next.add(id);
+    }
+    const setChanged =
+      next.size !== this.disabled.size || Array.from(next).some((id) => !this.disabled.has(id));
+    this.disabled = next;
+    const deactivated: string[] = [];
+    for (const id of next) {
+      if (!this.active.has(id)) continue;
+      if (app) {
+        try {
+          this.deactivate(id, app);
+        } catch (error) {
+          console.warn(
+            `[GeoLibre] Plugin '${id}' threw while deactivating for deployment policy.`,
+            error,
+          );
+          this.active.delete(id);
+          this.nextActivationGeneration(id);
+          this.activationResults.delete(id);
+          releaseOwnedRegistrations(id);
+        }
+      } else {
+        this.active.delete(id);
+        this.nextActivationGeneration(id);
+        this.activationResults.delete(id);
+        releaseOwnedRegistrations(id);
+      }
+      deactivated.push(id);
+    }
+    if (setChanged || (deactivated.length > 0 && !app)) {
+      this.notify();
+    }
+    return deactivated;
   }
 
   /**
@@ -441,6 +498,7 @@ export class PluginManager {
     const settings: ProjectPluginState["settings"] = {};
     for (const plugin of this.plugins.values()) {
       if (
+        this.disabled.has(plugin.id) ||
         (this.renderer && !isPluginEngineSupported(plugin, this.renderer)) ||
         !checkPluginApiCompatibility(plugin, this.lastHostApiVersion).compatible
       ) {
@@ -579,6 +637,7 @@ export class PluginManager {
    * `app.activatePlugin` receive `false` instead).
    */
   activate(id: string, app: GeoLibreAppAPI): boolean | Promise<boolean> {
+    if (this.disabled.has(id)) return false;
     const plugin = this.plugins.get(id);
     if (!plugin || !this.supportsEngine(id, app) || this.activating.has(id)) return false;
     const pendingResult = this.activationResults.get(id);
@@ -777,6 +836,7 @@ export class PluginManager {
   applyPluginState(id: string, app: GeoLibreAppAPI, state: unknown): boolean {
     const plugin = this.plugins.get(id);
     if (
+      this.disabled.has(id) ||
       !plugin?.applyProjectState ||
       !this.supportsEngine(id, app) ||
       !this.isApiCompatible(id, app)
@@ -824,7 +884,9 @@ export class PluginManager {
 
     try {
       for (const [id, plugin] of this.plugins) {
-        if (!plugin.handleUrlParameters || !this.supportsEngine(id, app)) continue;
+        if (this.disabled.has(id) || !plugin.handleUrlParameters || !this.supportsEngine(id, app)) {
+          continue;
+        }
 
         const parameterNames = this.urlParameterNamesById.get(id) ?? [];
         if (parameterNames.length === 0 || !parameterNames.some((name) => params.has(name))) {
@@ -895,6 +957,7 @@ export class PluginManager {
   ): void {
     const plugin = this.plugins.get(id);
     if (
+      this.disabled.has(id) ||
       !plugin?.setMapControlPosition ||
       !this.supportsEngine(id, app) ||
       !this.isApiCompatible(id, app)
@@ -944,13 +1007,23 @@ export class PluginManager {
     this.deferredState = state;
     this.deferredActive.clear();
     const requestedActive = [
-      ...(state?.activePluginIds ?? Array.from(this.defaultActive)),
+      ...(state?.activePluginIds ??
+        Array.from(this.defaultActive).filter((id) => !this.disabled.has(id))),
       ...pendingSessions,
     ];
     const targetActive = new Set<string>();
     const exclusiveTargets = new Map<string, string>();
     const rejectedIncompatible = new Set<string>();
     for (const id of requestedActive) {
+      if (this.disabled.has(id)) {
+        // Keep a saved project's activation list intact when re-saved under a
+        // deployment that disables a built-in plugin, without loading or
+        // activating the plugin here.
+        if (state?.activePluginIds?.includes(id)) {
+          this.deferredActive.add(id);
+        }
+        continue;
+      }
       if (!this.supportsEngine(id, app)) {
         this.deferredActive.add(id);
         continue;
@@ -1058,7 +1131,13 @@ export class PluginManager {
     // are inactive at this point, so applyProjectState only caches their state
     // for the upcoming activate() call rather than doing live DOM work.
     for (const [id, plugin] of this.plugins) {
-      if (!this.supportsEngine(id, app) || !this.isApiCompatible(id, app)) continue;
+      if (
+        this.disabled.has(id) ||
+        !this.supportsEngine(id, app) ||
+        !this.isApiCompatible(id, app)
+      ) {
+        continue;
+      }
       // One scoped app per plugin so any menu it (re)registers from
       // setMapControlPosition/applyProjectState is owner-tagged correctly.
       const scopedApp = scopeForRestore(id);

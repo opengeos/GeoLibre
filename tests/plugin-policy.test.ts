@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   evaluatePlugin,
+  getDisabledBuiltInPluginIds,
+  isBuiltInPluginDisabled,
   pluginPolicyDenialMessage,
   type PluginSource,
 } from "../apps/geolibre-desktop/src/lib/plugin-policy";
@@ -59,4 +61,26 @@ test("translated denials interpolate IDs and diagnostic messages stay separate",
   ] as const) {
     assert.equal(pluginPolicyDenialMessage({ kind, pluginId: "custom-id" }, translate), key);
   }
+});
+
+test("disabledBuiltins helper filters to built-in ids without affecting external evaluatePlugin", () => {
+  const policy: DeploymentPolicy = {
+    version: 1,
+    plugins: {
+      disabledBuiltins: [" maplibre-atmosphere-effects ", "demo"],
+    },
+  };
+  assert.equal(evaluatePlugin("demo", "registry", policy).allowed, true);
+  assert.equal(isBuiltInPluginDisabled("maplibre-atmosphere-effects", policy), false);
+  assert.equal(
+    isBuiltInPluginDisabled("maplibre-atmosphere-effects", {
+      version: 1,
+      plugins: { disabledBuiltins: ["maplibre-atmosphere-effects"] },
+    }),
+    true,
+  );
+  assert.deepEqual(
+    getDisabledBuiltInPluginIds(policy, new Set(["maplibre-atmosphere-effects"])),
+    ["maplibre-atmosphere-effects"],
+  );
 });
