@@ -11,7 +11,19 @@
  *   the geocoder can resolve the named locality first.
  */
 
-import { decodeOlc, isFullOlc, isShortOlc, recoverNearestOlc } from "@geolibre/core";
+import OpenLocationCodeModule from "open-location-code-typescript";
+
+// CommonJS with an `exports.default` class: depending on the loader, the default
+// import is the class or the exports object wrapping it (see `maplibre-olc.ts`).
+const OpenLocationCode = ((OpenLocationCodeModule as { default?: unknown }).default ??
+  OpenLocationCodeModule) as typeof OpenLocationCodeModule;
+
+/**
+ * The shape of a Plus Code of at most 15 digits. The library neither caps the
+ * length nor rejects characters that only become valid once uppercased (the
+ * ligature "\ufb00" turns into "FF"), so both are checked here first.
+ */
+const OLC_SHAPE = /^[02-9CFGHJMPQRVWX]{0,8}\+[2-9CFGHJMPQRVWX]{0,7}$/i;
 
 /** A resolved Open Location Code cell: canonical code, center, bounds, and outline. */
 export interface OlcCellMatch {
@@ -61,19 +73,19 @@ export function parseOlcCell(
     .replace(/^olc\s*:\s*/i, "")
     .trim();
   // Reject empty input or locality-suffixed codes (e.g. "CWC8+R9 Mountain View").
-  if (!stripped || /\s/.test(stripped)) return null;
+  if (!OLC_SHAPE.test(stripped)) return null;
 
   let fullCode: string;
   let wasShort = false;
 
-  if (isFullOlc(stripped)) {
+  if (OpenLocationCode.isFull(stripped)) {
     fullCode = stripped.toUpperCase();
-  } else if (isShortOlc(stripped)) {
+  } else if (OpenLocationCode.isShort(stripped)) {
     const ref = toValidReference(referenceCenter);
     if (!ref) return null;
     try {
-      // `referenceCenter` is `[lon, lat]`; `recoverNearestOlc` expects `(code, lat, lon)`.
-      fullCode = recoverNearestOlc(stripped, ref[1], ref[0]);
+      // `referenceCenter` is `[lon, lat]`; `recoverNearest` expects `(code, lat, lon)`.
+      fullCode = OpenLocationCode.recoverNearest(stripped, ref[1], ref[0]);
       wasShort = true;
     } catch {
       return null;
@@ -84,7 +96,7 @@ export function parseOlcCell(
 
   let area;
   try {
-    area = decodeOlc(fullCode);
+    area = OpenLocationCode.decode(fullCode);
   } catch {
     return null;
   }

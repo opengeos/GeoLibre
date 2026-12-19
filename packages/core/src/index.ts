@@ -242,16 +242,6 @@ export {
   type ReverseGeocodeDisplay,
 } from "./geocoding";
 export {
-  decodeOlc,
-  encodeOlc,
-  isFullOlc,
-  isShortOlc,
-  isValidOlc,
-  OLC_ALPHABET,
-  recoverNearestOlc,
-  type OlcCodeArea,
-} from "./olc";
-export {
   getArcgisApiKey,
   getBuildEnvironment,
   getCesiumIonToken,

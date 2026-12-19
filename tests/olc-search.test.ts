@@ -2,15 +2,7 @@ import { fireEvent, render, screen, useAppStore, waitFor } from "./helpers/dom";
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import { createElement } from "react";
-import {
-  decodeOlc,
-  encodeOlc,
-  isFullOlc,
-  isShortOlc,
-  isValidOlc,
-  recoverNearestOlc,
-  setGeocodingFetch,
-} from "@geolibre/core";
+import { setGeocodingFetch } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
 import type { Geometry } from "geojson";
 import { coordinateTargetFromSearch } from "../apps/geolibre-desktop/src/lib/coordinate-url";
@@ -19,64 +11,27 @@ import { parseOlcCell } from "../apps/geolibre-desktop/src/lib/olc-search";
 const { LayerPanelPlaceSearch } =
   await import("../apps/geolibre-desktop/src/components/panels/LayerPanelPlaceSearch");
 
-describe("Open Location Code (Plus Code) codec", () => {
-  it("matches official Google OLC encoding and decoding vectors", () => {
-    // Null Island (0, 0)
-    assert.equal(encodeOlc(0, 0, 10), "6FG22222+22");
-    const nullIsland = decodeOlc("6FG22222+22");
-    assert.ok(Math.abs(nullIsland.latitudeCenter - 0.0000625) < 1e-6);
-    assert.ok(Math.abs(nullIsland.longitudeCenter - 0.0000625) < 1e-6);
-    assert.equal(nullIsland.codeLength, 10);
-
-    // Googleplex, Mountain View, CA (37.4220656, -122.0840897) -> 849VCWC8+R9
-    assert.equal(encodeOlc(37.4220656, -122.0840897, 10), "849VCWC8+R9");
-    const gplex = decodeOlc("849VCWC8+R9");
-    assert.ok(gplex.latitudeLo <= 37.4220656 && 37.4220656 <= gplex.latitudeHi);
-    assert.ok(gplex.longitudeLo <= -122.0840897 && -122.0840897 <= gplex.longitudeHi);
-
-    // Zurich (47.36559, 8.524997) -> 8FVC9G8F+6X
-    assert.equal(encodeOlc(47.36559, 8.524997, 10), "8FVC9G8F+6X");
-    // Tokyo Tower (35.65858, 139.74543) -> 8Q7XMP5W+C5
-    assert.equal(encodeOlc(35.65858, 139.74543, 10), "8Q7XMP5W+C5");
+describe("parseOlcCell validation", () => {
+  it("decodes known codes to cells containing the original point", () => {
+    for (const [code, lat, lon, length] of [
+      ["6FG22222+22", 0, 0, 10],
+      ["849VCWC8+R9", 37.4220656, -122.0840897, 10],
+      ["8FVC9G8F+6X", 47.36559, 8.524997, 10],
+      ["8Q7XMP5W+C5", 35.65858, 139.74543, 10],
+      ["849V0000+", 37.4220656, -122.0840897, 4],
+    ] as const) {
+      const cell = parseOlcCell(code);
+      assert.ok(cell, code);
+      assert.equal(cell.codeLength, length);
+      const [west, south, east, north] = cell.bbox;
+      assert.ok(south <= lat && lat <= north, code);
+      assert.ok(west <= lon && lon <= east, code);
+    }
+    // The 15-digit maximum.
+    assert.equal(parseOlcCell("849VCWC8+R922222")?.codeLength, 15);
   });
 
-  it("supports padded coarse codes (2..8) and high-precision grid codes (11..15)", () => {
-    for (const length of [2, 4, 6, 8, 10, 11, 12, 13, 14, 15]) {
-      const code = encodeOlc(37.4220656, -122.0840897, length);
-      assert.ok(isFullOlc(code), `expected full OLC for length ${length}: ${code}`);
-      const area = decodeOlc(code);
-      assert.equal(area.codeLength, length);
-      assert.ok(area.latitudeLo <= 37.4220656 && 37.4220656 <= area.latitudeHi);
-      assert.ok(area.longitudeLo <= -122.0840897 && -122.0840897 <= area.longitudeHi);
-    }
-
-    assert.equal(encodeOlc(37.4220656, -122.0840897, 4), "849V0000+");
-    // Official Google OLC pole/antimeridian boundary vectors:
-    assert.equal(encodeOlc(90, 180, 10), "C2X2X2X2+X2");
-    assert.equal(encodeOlc(-90, -180, 10), "22222222+22");
-    // Constant-time longitude normalization must handle huge finite longitudes accurately.
-    assert.equal(encodeOlc(0, 540, 10), encodeOlc(0, 180, 10));
-    assert.equal(encodeOlc(0, 1e20, 10), encodeOlc(0, -80, 10));
-    assert.equal(encodeOlc(0, -1e20, 10), encodeOlc(0, 80, 10));
-  });
-
-  it("validates syntax strictly and rejects malformed codes", () => {
-    for (const validFull of [
-      "849VCWC8+R9",
-      "849vCwc8+r9",
-      "849V0000+",
-      "849VCWC8+R94",
-      "849VCWC8+R922222", // exact 15-digit spec maximum
-    ]) {
-      assert.equal(isValidOlc(validFull), true, validFull);
-      assert.equal(isFullOlc(validFull), true, validFull);
-      assert.equal(isShortOlc(validFull), false, validFull);
-    }
-    for (const validShort of ["CWC8+R9", "C8+R9", "+R9", "CWC8+R94", "CWC8+"]) {
-      assert.equal(isValidOlc(validShort), true, validShort);
-      assert.equal(isShortOlc(validShort), true, validShort);
-      assert.equal(isFullOlc(validShort), false, validShort);
-    }
+  it("rejects malformed and oversized codes", () => {
     for (const invalid of [
       "",
       "+",
@@ -86,26 +41,25 @@ describe("Open Location Code (Plus Code) codec", () => {
       "849V0000+R9",
       "00000000+",
       "849V0C00+",
-      "849VCWC8+R1", // '1' is not in OLC alphabet
+      "849VCWC8+R1", // '1' is not in the OLC alphabet
       "W49VCWC8+R9", // latitude > 90°
       "849VCWC8+R9222222", // > 15 digits
-      "849VCWC8+R9ABCDEFGHI", // > 15 digits
+      "CWC8+R9222222", // recovers past 15 digits
+      "7JWV439\ufb00+26", // a ligature that uppercases to "FF"
     ]) {
-      assert.equal(isFullOlc(invalid), false, `should not be full OLC: ${invalid}`);
+      assert.equal(parseOlcCell(invalid, [-122.08, 37.42]), null, invalid);
     }
-    assert.equal(isShortOlc("CWC8+R9222222"), false, "short code recovering past 15 digits");
-    assert.throws(() => decodeOlc("CWC8+R9"));
-    assert.throws(() => encodeOlc(0, 0, 3));
   });
 
-  it("recovers short Plus Codes around San Francisco and Tokyo reference coordinates", () => {
-    assert.equal(recoverNearestOlc("CWC8+R9", 37.42, -122.08), "849VCWC8+R9");
-    assert.equal(recoverNearestOlc("+R9", 37.422, -122.084), "849VCWC8+R9");
-    assert.equal(recoverNearestOlc("MP5W+C5", 35.66, 139.75), "8Q7XMP5W+C5");
-    // Boundary crossing: reference just north of a 1° boundary recovers the nearer southern cell.
-    assert.equal(recoverNearestOlc("XX22+22", 38.01, -122.08), "849VXX22+22");
-    // Full code passed to recoverNearestOlc returns itself uppercased.
-    assert.equal(recoverNearestOlc("849vcwc8+r9", 0, 0), "849VCWC8+R9");
+  it("recovers short codes to the cell nearest the reference", () => {
+    for (const [short, center, full] of [
+      ["+R9", [-122.084, 37.422], "849VCWC8+R9"],
+      ["MP5W+C5", [139.75, 35.66], "8Q7XMP5W+C5"],
+      // Just north of a 1° boundary: the nearer cell is the southern one.
+      ["XX22+22", [-122.08, 38.01], "849VXX22+22"],
+    ] as const) {
+      assert.equal(parseOlcCell(short, center)?.code, full);
+    }
   });
 });
 
