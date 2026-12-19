@@ -115,9 +115,9 @@ export function normalizeSearchText(text: string): string {
   return text
     .normalize("NFKD")
     .replace(COMBINING_DIACRITICS_RE, "")
-    .normalize("NFC")
     .toLowerCase()
     .replace(APOSTROPHE_RE, "")
+    .normalize("NFC")
     .replace(NON_ALNUM_UNICODE_RE, " ")
     .trim();
 }
@@ -205,10 +205,9 @@ export function passesFuzzyPrefilter(candidate: string, query: PreparedFuzzyQuer
  * Returns `false` when the query specifies a number (`"Ward 1"`) that is absent
  * or contradicted by the candidate (`"Ward 2"`).
  */
-function passesPreparedNumericGuard(query: PreparedFuzzyQuery, normC: string): boolean {
+function passesPreparedNumericGuard(query: PreparedFuzzyQuery, cNums: readonly string[]): boolean {
   const qNums = query.numericTokens;
   if (qNums.length === 0) return true;
-  const cNums = extractNumericTokens(normC);
   if (cNums.length === 0) return false;
 
   // Pure numeric prefix lookup (e.g. "2746" matching "2746000", "१२३" matching "१२३४").
@@ -221,6 +220,14 @@ function passesPreparedNumericGuard(query: PreparedFuzzyQuery, normC: string): b
     if (!cNums.includes(qNums[i])) return false;
   }
   return true;
+}
+
+function hasExtraNumericToken(query: PreparedFuzzyQuery, cNums: readonly string[]): boolean {
+  if (query.numericTokens.length === 0) return false;
+  for (let i = 0; i < cNums.length; i += 1) {
+    if (!query.numericTokens.includes(cNums[i])) return true;
+  }
+  return false;
 }
 
 // Reusable 3-row Int32Array buffer for synchronous banded Damerau-Levenshtein.
@@ -325,21 +332,22 @@ export function damerauLevenshtein(a: string, b: string, maxDist?: number): numb
 
 function scorePairEditCodes(aCodes: readonly number[], b: string, penalty = 0): FuzzyScoreResult {
   const lenA = aCodes.length;
-  // Cheap UTF-16 length guard before allocating codepoints for long candidates.
-  if (lenA > MAX_FUZZY_EDIT_CODEPOINTS || b.length > MAX_FUZZY_EDIT_CODEPOINTS * 2) {
+  // Require at least 3 query code points for fuzzy edits (exact/prefix/contains still
+  // work for 1-2 char queries) and cap DP length to avoid quadratic work.
+  if (lenA < 3 || lenA > MAX_FUZZY_EDIT_CODEPOINTS || b.length > MAX_FUZZY_EDIT_CODEPOINTS * 2) {
     return { score: 0, kind: "none" };
   }
   if (!hasNonAscii(b)) {
     const lenB = b.length;
     const maxLen = Math.max(lenA, lenB);
-    if (maxLen < 3 || maxLen > MAX_FUZZY_EDIT_CODEPOINTS) return { score: 0, kind: "none" };
+    if (lenB < 3 || maxLen > MAX_FUZZY_EDIT_CODEPOINTS) return { score: 0, kind: "none" };
     const maxDist = Math.max(1, Math.floor(maxLen * 0.38));
     if (Math.abs(lenA - lenB) > maxDist) return { score: 0, kind: "none" };
   }
   const bCodes = toCodePoints(b);
   const lenB = bCodes.length;
   const maxLen = Math.max(lenA, lenB);
-  if (maxLen < 3 || maxLen > MAX_FUZZY_EDIT_CODEPOINTS) return { score: 0, kind: "none" };
+  if (lenB < 3 || maxLen > MAX_FUZZY_EDIT_CODEPOINTS) return { score: 0, kind: "none" };
   const maxDist = Math.max(1, Math.floor(maxLen * 0.38));
   if (Math.abs(lenA - lenB) > maxDist) return { score: 0, kind: "none" };
   const dist = damerauLevenshteinCodes(aCodes, bCodes, maxDist);
@@ -363,7 +371,8 @@ export function scorePreparedFuzzyText(
   const normQ = query.normalized;
   const normC = normalizeSearchText(candidate);
   if (!normQ || !normC) return { score: 0, kind: "none" };
-  if (!passesPreparedNumericGuard(query, normC)) return { score: 0, kind: "none" };
+  const cNums = query.numericTokens.length > 0 ? extractNumericTokens(normC) : [];
+  if (!passesPreparedNumericGuard(query, cNums)) return { score: 0, kind: "none" };
 
   if (normQ === normC) return { score: 100, kind: "exact" };
 
@@ -386,10 +395,9 @@ export function scorePreparedFuzzyText(
     return { score: Math.round(86 + 5 * lenRatio), kind: "contains" };
   }
 
-  const hasConflictingNumber =
-    query.numericTokens.length > 0 &&
-    extractNumericTokens(normC).some((n) => !query.numericTokens.includes(n));
-  let best: FuzzyScoreResult = hasConflictingNumber
+  if (query.codePoints.length < 3) return { score: 0, kind: "none" };
+
+  let best: FuzzyScoreResult = hasExtraNumericToken(query, cNums)
     ? { score: 0, kind: "none" }
     : scorePairEditCodes(query.codePoints, normC);
 
@@ -403,7 +411,16 @@ export function scorePreparedFuzzyText(
     const winLen = qWords.length;
     for (let i = 0; i <= cWords.length - winLen; i += 1) {
       const sliceNorm = winLen === 1 ? cWords[i] : cWords.slice(i, i + winLen).join(" ");
-      if (!sliceNorm || !passesPreparedNumericGuard(query, sliceNorm)) continue;
+      if (!sliceNorm) continue;
+      if (query.numericTokens.length > 0) {
+        const sliceNums = extractNumericTokens(sliceNorm);
+        if (
+          !passesPreparedNumericGuard(query, sliceNums) ||
+          hasExtraNumericToken(query, sliceNums)
+        ) {
+          continue;
+        }
+      }
       best = pickBetter(best, scorePairEditCodes(query.codePoints, sliceNorm, 2));
     }
   }

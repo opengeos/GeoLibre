@@ -46,10 +46,12 @@ describe("normalizeSearchText & Unicode fuzzy matching", () => {
     assert.equal(normalizeSearchText("Москва"), "москва");
     assert.equal(normalizeSearchText("house 123  456"), "house 123 456");
 
-    for (const sample of ["São Paulo", "北京", "house 123  456", "O'Brien's Creek"]) {
+    for (const sample of ["São Paulo", "北京", "house 123  456", "O'Brien's Creek", "カ'\u3099"]) {
       const once = normalizeSearchText(sample);
       assert.equal(normalizeSearchText(once), once);
     }
+    assert.equal(normalizeSearchText("カ'\u3099"), "ガ");
+    assert.equal(scoreFuzzyText("ガ", "カ'\u3099").kind, "exact");
   });
 
   it("handles multi-space text without throwing and matches CJK strings accurately", () => {
@@ -85,10 +87,19 @@ describe("normalizeSearchText & Unicode fuzzy matching", () => {
     assert.deepEqual(scoreFuzzyText("Ward 1", "Ward 2"), { score: 0, kind: "none" });
     assert.deepEqual(scoreFuzzyText("Ward 1", "Ward 2 District 1"), { score: 0, kind: "none" });
     assert.deepEqual(scoreFuzzyText("Ward 1", "Ward 2 1"), { score: 0, kind: "none" });
+    assert.deepEqual(scoreFuzzyText("District Ward 1", "District Ward 2a1 Survey"), {
+      score: 0,
+      kind: "none",
+    });
     assert.equal(scoreFuzzyText("Ward 1", "Wrd 1 2").kind, "fuzzy");
     assert.deepEqual(scoreFuzzyText("वार्ड १", "वार्ड २"), { score: 0, kind: "none" });
     assert.deepEqual(scoreFuzzyText("Ward ᪃", "Ward 4"), { score: 0, kind: "none" });
     assert.equal(scoreFuzzyText("Ward 1", "Ward 1").kind, "exact");
+
+    // Queries shorter than 3 code points do not fuzzy-edit match (exact/prefix/contains still work).
+    assert.deepEqual(scoreFuzzyText("LA", "LGA"), { score: 0, kind: "none" });
+    assert.deepEqual(scoreFuzzyText("ab", "axb"), { score: 0, kind: "none" });
+    assert.equal(scoreFuzzyText("LA", "LA County").kind, "prefix");
 
     // Pure-numeric prefix lookups fold Unicode decimal digits (e.g. Devanagari).
     const devanagariPrefix = scoreFuzzyText("१२३", "१२३४");
@@ -145,6 +156,8 @@ describe("matchesAttributeQuickFilter", () => {
       population: 9007199254740993n,
       secretColumnName: "Mississippi",
       photo: "data:image/png;base64,AAAA",
+      omittedMimeBlob: "data:;base64,QUFBQQ==",
+      plainDataUrl: "data:,surveyblob",
       note: "Data: Q3 survey",
     };
 
@@ -153,6 +166,8 @@ describe("matchesAttributeQuickFilter", () => {
     assert.equal(matchesAttributeQuickFilter("row-1", row, "9007199254740993"), true);
     assert.equal(matchesAttributeQuickFilter("row-1", row, "missisippi"), true);
     assert.equal(matchesAttributeQuickFilter("row-1", row, "base64"), false);
+    assert.equal(matchesAttributeQuickFilter("row-1", row, "QUFBQQ"), false);
+    assert.equal(matchesAttributeQuickFilter("row-1", row, "surveyblob"), false);
     // Ordinary prose beginning with "Data:" remains searchable (only RFC 2397 data URLs are skipped).
     assert.equal(matchesAttributeQuickFilter("row-1", row, "Q3 survey"), true);
 

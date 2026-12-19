@@ -24,6 +24,12 @@ export const ATTRIBUTE_FUZZY_MIN_QUERY_LENGTH = 3;
  */
 export const ATTRIBUTE_FUZZY_MAX_ROWS = 5_000;
 
+/**
+ * Deterministic maximum cell count (`rows * columns`) for Attribute Table fuzzy
+ * fallback so wide tables (e.g. 5,000 rows x 50 columns) also stay responsive.
+ */
+export const ATTRIBUTE_FUZZY_MAX_CELLS = 100_000;
+
 /** Precomputed Attribute Table quick-filter state reused across all rows in a pass. */
 export interface PreparedAttributeFilter {
   readonly filterLower: string;
@@ -63,8 +69,8 @@ export function prepareAttributeFilter(rawFilter: string): PreparedAttributeFilt
  * Fuzzy-only fallback predicate for Attribute Table rows whose fast substring
  * check (`featureId` / `attributeValuesMatchQuery`) already missed.
  *
- * Uses the shared `@geolibre/core` pre-filter and prepared query scoring, and
- * never allocates per-row value arrays or touches property names/keys (`BigInt`-safe).
+ * Uses the shared `@geolibre/core` pre-filter and prepared query scoring without
+ * touching property names/keys (`BigInt`-safe).
  */
 export function matchesAttributeFuzzyFallback(
   featureId: string,

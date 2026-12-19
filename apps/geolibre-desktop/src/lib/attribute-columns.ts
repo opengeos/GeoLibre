@@ -631,7 +631,7 @@ export function formatAttributeCellText(value: unknown, locale?: string): string
   return formatAttributeValue(value);
 }
 
-const DATA_URL_RE = /^data:[\w.+-]+\/[\w.+-]+(?:;[\w=.+-]+)*,/i;
+const DATA_URL_RE = /^data:(?:[\w.+-]+\/[\w.+-]+)?(?:;[\w=.+-]+)*,/i;
 
 /** Whether `value` is an embedded RFC 2397 `data:<mime>,...` URL blob. */
 export function isDataUrl(value: string): boolean {

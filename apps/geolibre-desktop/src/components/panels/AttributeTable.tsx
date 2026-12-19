@@ -174,6 +174,7 @@ import {
 import { useTableResize } from "./attribute-table/useTableResize";
 import { createLazyGeoArrowFeatureMap } from "./attribute-table/lazy-geoarrow-feature-map";
 import {
+  ATTRIBUTE_FUZZY_MAX_CELLS,
   ATTRIBUTE_FUZZY_MAX_ROWS,
   matchesAttributeQuickFilter,
   prepareAttributeFilter,
@@ -702,7 +703,11 @@ export function AttributeTable({
   // Identify edit admission check below so both always agree.
   const activeScopeRowCount =
     featureView === "selected" ? selectedIdSet.size : attributeRows.length;
-  const attributeFuzzyEnabled = activeScopeRowCount <= ATTRIBUTE_FUZZY_MAX_ROWS;
+  const sampleColumnCount =
+    attributeRows.length > 0 ? Math.max(1, Object.keys(attributeRows[0].properties).length) : 1;
+  const attributeFuzzyEnabled =
+    activeScopeRowCount <= ATTRIBUTE_FUZZY_MAX_ROWS &&
+    activeScopeRowCount * sampleColumnCount <= ATTRIBUTE_FUZZY_MAX_CELLS;
 
   const filtered = useMemo(() => {
     const prepared = prepareAttributeFilter(deferredAttributeFilter);
@@ -769,11 +774,10 @@ export function AttributeTable({
     if (attributeTableEditLayerId === null) return;
     if (layer?.id === attributeTableEditLayerId && canEnterEditMode) {
       // Clear only filters that hide the requested row; filters that already
-      // admit it are the user's to keep.
-      if (
-        selectedFeatureId !== null &&
-        !filtered.some((row) => row.featureId === selectedFeatureId)
-      ) {
+      // admit it are the user's to keep. Check live `attributeFilter` directly
+      // rather than gating on deferred `filtered` so a rapid keystroke cannot
+      // leave a hiding search intact when edit mode opens.
+      if (selectedFeatureId !== null) {
         const targetRow = attributeRows.find((row) => row.featureId === selectedFeatureId);
         if (attributeFilter) {
           const admittedBySearch =
@@ -786,7 +790,11 @@ export function AttributeTable({
             );
           if (!admittedBySearch) setAttributeFilter("");
         }
-        if (targetRow && Object.keys(columnFilters).length > 0) {
+        if (
+          targetRow &&
+          Object.keys(columnFilters).length > 0 &&
+          !filtered.some((row) => row.featureId === selectedFeatureId)
+        ) {
           setColumnFilters((prev) => {
             const next: Record<string, ColumnFilterSpec> = {};
             for (const [col, spec] of Object.entries(prev)) {

@@ -273,114 +273,126 @@ function searchLayer(
   const started = now();
   let exactCount = 0;
   let inViewExactCount = 0;
-  let scanned = 0;
   let truncated = false;
+  const runPass = (fuzzyPass: boolean): void => {
+    let passScanned = 0;
+    for (let index = 0; index < featureCount; index += 1) {
+      if (passScanned >= maxFeaturesPerLayer) {
+        truncated = true;
+        break;
+      }
+      // Check after the first feature as well as every interval: a layer smaller
+      // than one interval would otherwise never have its budget enforced at all,
+      // however expensive its property sets are.
+      if (
+        passScanned > 0 &&
+        (passScanned === 1 || passScanned % BUDGET_CHECK_INTERVAL === 0) &&
+        now() - started > layerBudgetMs
+      ) {
+        truncated = true;
+        break;
+      }
+      passScanned += 1;
 
-  for (let index = 0; index < featureCount; index += 1) {
-    if (scanned >= maxFeaturesPerLayer) {
-      truncated = true;
-      break;
-    }
-    // Check after the first feature as well as every interval: a layer smaller
-    // than one interval would otherwise never have its budget enforced at all,
-    // however expensive its property sets are.
-    if (
-      scanned > 0 &&
-      (scanned === 1 || scanned % BUDGET_CHECK_INTERVAL === 0) &&
-      now() - started > layerBudgetMs
-    ) {
-      truncated = true;
-      break;
-    }
-    scanned += 1;
+      let properties: Record<string, unknown> | null | undefined;
+      let featureId: string;
+      let inlineFeature: Feature | undefined;
+      if (inlineFeatures) {
+        inlineFeature = inlineFeatures[index];
+        if (!inlineFeature) continue;
+        properties = inlineFeature.properties;
+        if (!properties) continue;
+        featureId = featureSelectionId(inlineFeature, index);
+      } else if (geoArrowBatch) {
+        properties = getGeoArrowFeatureProperties(geoArrowBatch, index);
+        const rawId = geoArrowBatch.featureIds ? geoArrowBatch.featureIds[index] : undefined;
+        featureId = String(rawId ?? index);
+      } else {
+        continue;
+      }
 
-    let properties: Record<string, unknown> | null | undefined;
-    let featureId: string;
-    let inlineFeature: Feature | undefined;
-    if (inlineFeatures) {
-      inlineFeature = inlineFeatures[index];
-      if (!inlineFeature) continue;
-      properties = inlineFeature.properties;
-      if (!properties) continue;
-      featureId = featureSelectionId(inlineFeature, index);
-    } else if (geoArrowBatch) {
-      properties = getGeoArrowFeatureProperties(geoArrowBatch, index);
-      const rawId = geoArrowBatch.featureIds ? geoArrowBatch.featureIds[index] : undefined;
-      featureId = String(rawId ?? index);
-    } else {
-      continue;
-    }
+      if (fuzzyPass && best.has(featureId)) continue;
 
-    // Checked lazily on the first matching text field so non-matching rows pay
-    // no geometry cost.
-    let inBounds: boolean | null = bounds ? null : true;
-    let inView: boolean | null = null;
+      // Checked lazily on the first matching text field so non-matching rows pay
+      // no geometry cost.
+      let inBounds: boolean | null = bounds ? null : true;
+      let inView: boolean | null = null;
 
-    for (const [field, raw] of Object.entries(properties)) {
-      // `isInternalPopupField` is the codebase's existing answer to "not a field
-      // the user authored" (`photo_full`, `__geolibre_*`); `photo` is a real
-      // field but holds a thumbnail data URL, so it is no more searchable.
-      if (skip.has(field) || field === PHOTO_PROPERTY || isInternalPopupField(field)) continue;
-      const text = searchableText(raw);
-      if (text === null) continue;
-      let kind = classify(text.toLowerCase(), needle);
-      let fuzzyScore = 0;
-      if (!kind && allowFuzzy) {
+      for (const [field, raw] of Object.entries(properties)) {
+        // `isInternalPopupField` is the codebase's existing answer to "not a field
+        // the user authored" (`photo_full`, `__geolibre_*`); `photo` is a real
+        // field but holds a thumbnail data URL, so it is no more searchable.
+        if (skip.has(field) || field === PHOTO_PROPERTY || isInternalPopupField(field)) continue;
+        const text = searchableText(raw);
+        if (text === null) continue;
+        let kind: FeatureMatchKind | null = null;
+        let fuzzyScore = 0;
+        if (!fuzzyPass) {
+          kind = classify(text.toLowerCase(), needle);
+        } else {
+          if (!passesFuzzyPrefilter(text, preparedQuery)) continue;
+          const scored = scorePreparedFuzzyText(preparedQuery, text);
+          if (scored.kind !== "none" && scored.score >= FUZZY_MIN_SCORE) {
+            // Preserve exact/prefix/contains classification for diacritic-folded
+            // matches (e.g. "sao" matching "São Paulo" as a prefix) instead of
+            // demoting them to "fuzzy".
+            kind =
+              scored.kind === "exact" || scored.kind === "prefix" || scored.kind === "contains"
+                ? scored.kind
+                : "fuzzy";
+            fuzzyScore = scored.score;
+          }
+        }
+        if (!kind) continue;
+        if (inBounds === null) {
+          inBounds = featureIntersectsBounds(inlineFeature, geoArrowBatch, index, bounds!);
+        }
+        if (!inBounds) break;
+        if (viewBbox && inView === null) {
+          inView = featureIntersectsBounds(inlineFeature, geoArrowBatch, index, viewBbox);
+        }
+        if (restrictToView && viewBbox && !inView) break;
         const previous = best.get(featureId);
-        if (previous && previous.kind === "exact") continue;
-        if (!passesFuzzyPrefilter(text, preparedQuery)) continue;
-        const scored = scorePreparedFuzzyText(preparedQuery, text);
-        if (scored.kind !== "none" && scored.score >= FUZZY_MIN_SCORE) {
-          // Preserve exact/prefix/contains classification for diacritic-folded
-          // matches (e.g. "sao" matching "São Paulo" as a prefix) instead of
-          // demoting them to "fuzzy".
-          kind =
-            scored.kind === "exact" || scored.kind === "prefix" || scored.kind === "contains"
-              ? scored.kind
-              : "fuzzy";
-          fuzzyScore = scored.score;
+        if (previous) {
+          const prevRank = KIND_RANK[previous.kind];
+          const nextRank = KIND_RANK[kind];
+          if (prevRank < nextRank) continue;
+          if (prevRank === nextRank) {
+            if (kind !== "fuzzy") continue;
+            if ((fuzzyScores.get(featureId) ?? 0) >= fuzzyScore) continue;
+          }
         }
-      }
-      if (!kind) continue;
-      if (inBounds === null) {
-        inBounds = featureIntersectsBounds(inlineFeature, geoArrowBatch, index, bounds!);
-      }
-      if (!inBounds) break;
-      if (viewBbox && inView === null) {
-        inView = featureIntersectsBounds(inlineFeature, geoArrowBatch, index, viewBbox);
-      }
-      if (restrictToView && viewBbox && !inView) break;
-      const previous = best.get(featureId);
-      if (previous) {
-        const prevRank = KIND_RANK[previous.kind];
-        const nextRank = KIND_RANK[kind];
-        if (prevRank < nextRank) continue;
-        if (prevRank === nextRank) {
-          if (kind !== "fuzzy") continue;
-          if ((fuzzyScores.get(featureId) ?? 0) >= fuzzyScore) continue;
+        if (kind === "exact") {
+          exactCount += 1;
+          if (inView) inViewExactCount += 1;
         }
+        if (kind === "fuzzy") fuzzyScores.set(featureId, fuzzyScore);
+        else fuzzyScores.delete(featureId);
+        best.set(featureId, {
+          layerId: layer.id,
+          layerName: layer.name,
+          featureId,
+          field,
+          value: text,
+          kind,
+          ...(inView !== null ? { inView } : {}),
+        });
       }
-      if (kind === "exact") {
-        exactCount += 1;
-        if (inView) inViewExactCount += 1;
+      // Enough exact matches to fill the group: no later feature can outrank them.
+      if (viewBbox ? inViewExactCount >= maxPerLayer : exactCount >= maxPerLayer) {
+        truncated = index < featureCount - 1;
+        break;
       }
-      if (kind === "fuzzy") fuzzyScores.set(featureId, fuzzyScore);
-      else fuzzyScores.delete(featureId);
-      best.set(featureId, {
-        layerId: layer.id,
-        layerName: layer.name,
-        featureId,
-        field,
-        value: text,
-        kind,
-        ...(inView !== null ? { inView } : {}),
-      });
     }
-    // Enough exact matches to fill the group: no later feature can outrank them.
-    if (viewBbox ? inViewExactCount >= maxPerLayer : exactCount >= maxPerLayer) {
-      truncated = index < featureCount - 1;
-      break;
-    }
+  };
+
+  // Run literal exact/prefix/contains first so fuzzy scoring can never starve
+  // exact matches out of the layer time budget; then run fuzzy fallback only
+  // while budget remains and exact matches have not already filled the group.
+  runPass(false);
+  const exactFull = viewBbox ? inViewExactCount >= maxPerLayer : exactCount >= maxPerLayer;
+  if (allowFuzzy && !truncated && !exactFull && now() - started <= layerBudgetMs) {
+    runPass(true);
   }
 
   if (best.size === 0) return null;
