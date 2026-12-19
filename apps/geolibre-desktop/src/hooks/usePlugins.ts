@@ -83,6 +83,7 @@ import {
   REVERSE_GEOCODE_PLUGIN_ID,
   EFFECTS_PLUGIN_ID,
   GEO_EDITOR_PLUGIN_ID,
+  LAYER_CONTROL_PLUGIN_ID,
 } from "@geolibre/plugins/plugin-ids";
 import { type TemporalLayerAdapter, type EffectsSettings } from "@geolibre/plugins";
 import {
@@ -103,11 +104,16 @@ import {
 import { getDeploymentPolicy, readDeploymentEnvValue } from "../lib/deployment-env";
 import type { DeploymentPolicy } from "../lib/deployment-policy";
 import { useDeploymentPolicy, useDeploymentPolicyRevision } from "./useDeploymentPolicy";
-import { evaluatePlugin, type PluginPolicyDenial } from "../lib/plugin-policy";
+import {
+  evaluatePlugin,
+  getDisabledBuiltInPluginIds,
+  type PluginPolicyDenial,
+} from "../lib/plugin-policy";
 import { fetchPluginRegistryShared } from "../lib/plugin-registry";
 import { bundleFromZipBytes } from "../lib/plugin-archive-unpack";
 import { CesiumEngine, getPrimaryCesiumControlHost, type MapEngine } from "@geolibre/map";
 import type {
+  GeoLibreAppAPI,
   GeoLibreExternalPluginManifest,
   GeoLibreMapControlPosition,
   GeoLibrePlugin,
@@ -205,6 +211,26 @@ export function initOverpassEndpoint(): void {
 /** Current registered plugin ids (built-in plus loaded external plugins). */
 export function getRegisteredPluginIds(): string[] {
   return manager.list().map((plugin) => plugin.id);
+}
+
+const BUILT_IN_PLUGIN_ID_SET: ReadonlySet<string> = new Set(
+  BUILT_IN_PLUGINS.map(({ metadata }) => metadata.id),
+);
+
+/**
+ * Applies `plugins.disabledBuiltins` from the active deployment policy to the
+ * shared plugin manager. Called once during startup (before the first render)
+ * and again whenever a group deployment policy is applied or cleared.
+ *
+ * Only built-in plugin ids are honoured here; external plugins remain governed
+ * by `plugins.blocked` and `plugins.allowed`.
+ */
+export function initBuiltInPluginPolicy(app?: GeoLibreAppAPI): void {
+  const disabledIds = getDisabledBuiltInPluginIds(getDeploymentPolicy(), BUILT_IN_PLUGIN_ID_SET);
+  manager.setDisabledPlugins(disabledIds, app);
+  if (app && manager.isDisabled(LAYER_CONTROL_PLUGIN_ID)) {
+    app.setBuiltInMapControlVisible("layer-control", false);
+  }
 }
 
 for (const registration of BUILT_IN_PLUGINS) manager.registerLazy(registration);
@@ -748,9 +774,11 @@ export function usePluginRegistry() {
   return {
     plugins: manager.list(),
     isActive: (id: string) => manager.isActive(id),
+    isDisabled: (id: string) => manager.isDisabled(id),
     getMapControlPosition: (id: string) => manager.getMapControlPosition(id),
     getProjectState: () => manager.getProjectState(),
     toggle: (id: string, appApi: ReturnType<typeof createAppAPI>) => {
+      if (manager.isDisabled(id)) return;
       const before = JSON.stringify(projectPluginStateSnapshot());
       // Layer Swipe and split view are mutually exclusive comparison modes:
       // stacking the swipe slider over a multi-pane grid fragments the
@@ -821,6 +849,7 @@ export function usePluginRegistry() {
     // persistence out to avoid marking the
     // project dirty and sweeping Zustand subscribers on every pixel of movement.
     previewEffectsSettings: (next: Partial<EffectsSettings>) => {
+      if (manager.isDisabled(EFFECTS_PLUGIN_ID)) return;
       // Contained like toggle/reposition: setEffectsSettings drives imperative
       // canvas code (engine.applySettings) that can throw and escape React's
       // error boundaries; surface it in diagnostics instead of crashing.
@@ -845,6 +874,7 @@ export function usePluginRegistry() {
     // appearance actually differs from what the project already holds, so a
     // no-op gesture does not flag the project dirty.
     commitEffectsSettings: () => {
+      if (manager.isDisabled(EFFECTS_PLUGIN_ID)) return;
       try {
         const storedSettings = useAppStore.getState().projectPlugins?.settings?.[EFFECTS_PLUGIN_ID];
         const currentSettings = manager
@@ -887,8 +917,10 @@ export function useExternalPluginsReady(mapControllerRef: RefObject<MapEngine | 
     // the bundled drop-ins. Untrusted project URLs are surfaced by
     // useProjectPluginTrust and only reach this scan after the user trusts them
     // (which adds them to desktopSettings and re-runs this effect). See #1062.
+    const appApi = createAppAPI(mapControllerRef);
+    initBuiltInPluginPolicy(appApi);
     const desktopSettings = useDesktopSettingsStore.getState().desktopSettings;
-    void ensureExternalPluginsLoadedWithSettings(desktopSettings, createAppAPI(mapControllerRef), {
+    void ensureExternalPluginsLoadedWithSettings(desktopSettings, appApi, {
       cancelPending: true,
     });
   }, [pluginManifestUrls, additionalPluginDirectories, deploymentPolicyRevision, mapControllerRef]);
@@ -1502,6 +1534,7 @@ export function listAssistantActivatablePlugins(): ActivatablePlugin[] {
   const { uiProfile } = useDesktopSettingsStore.getState().desktopSettings;
   return manager.list().flatMap((plugin) =>
     plugin.assistant &&
+    !manager.isDisabled(plugin.id) &&
     !manager.isActive(plugin.id) &&
     isPluginEngineSupported(plugin, renderer) &&
     checkPluginApiCompatibility(plugin, resolveHostPluginApiVersion()).compatible &&

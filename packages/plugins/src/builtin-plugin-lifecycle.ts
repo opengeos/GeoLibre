@@ -16,6 +16,7 @@ export interface LazyPluginRegistration {
 export interface LazyPluginContext {
   restoreGeneration: () => number;
   isRegistered: () => boolean;
+  isDisabled?: () => boolean;
   changed: () => void;
   reportError: (error: unknown) => void;
 }
@@ -28,6 +29,7 @@ export function createLazyPlugin(registration: LazyPluginRegistration, context: 
     throw new Error(`Plugin '${metadata.id}' has no default control position.`);
   let activationGeneration = 0;
   let restoreTicket = 0;
+  let cancelGeneration = 0;
   let lastRestoreGeneration = -1;
   let statePending = false;
   let state: unknown;
@@ -63,11 +65,12 @@ export function createLazyPlugin(registration: LazyPluginRegistration, context: 
     const renderer = app.getMapRenderer?.() ?? "maplibre";
     lastRestoreGeneration = generation;
     // An untouched/reset plugin needs no implementation until it is used.
-    if (!statePending || state === undefined) return;
+    if (!statePending || state === undefined || context.isDisabled?.()) return;
     void registration.load().then(
       (implementation) => {
         if (
           !context.isRegistered() ||
+          context.isDisabled?.() ||
           ticket !== restoreTicket ||
           generation !== context.restoreGeneration() ||
           activation !== activationGeneration ||
@@ -85,6 +88,7 @@ export function createLazyPlugin(registration: LazyPluginRegistration, context: 
       (error: unknown) => {
         if (
           context.isRegistered() &&
+          !context.isDisabled?.() &&
           ticket === restoreTicket &&
           generation === context.restoreGeneration() &&
           activation === activationGeneration &&
@@ -99,11 +103,18 @@ export function createLazyPlugin(registration: LazyPluginRegistration, context: 
     app: GeoLibreAppAPI,
     isCurrent: () => boolean = () => true,
   ): Promise<GeoLibrePlugin> => {
+    if (context.isDisabled?.())
+      throw new PluginOperationSupersededError(
+        `Plugin '${metadata.id}' preparation was superseded.`,
+      );
     const generation = context.restoreGeneration();
+    const cancel = cancelGeneration;
     const renderer = app.getMapRenderer?.() ?? "maplibre";
     const implementation = await registration.load();
     if (
       !context.isRegistered() ||
+      context.isDisabled?.() ||
+      cancel !== cancelGeneration ||
       !isCurrent() ||
       generation !== context.restoreGeneration() ||
       renderer !== (app.getMapRenderer?.() ?? "maplibre")
@@ -129,12 +140,14 @@ export function createLazyPlugin(registration: LazyPluginRegistration, context: 
     clearsStateOnProjectLoad: metadata.clearsStateOnProjectLoad,
     sessionScoped: metadata.sessionScoped,
     activate: async (app) => {
+      if (context.isDisabled?.()) return false;
       const generation = ++activationGeneration;
       const renderer = app.getMapRenderer?.() ?? "maplibre";
       const task = (async () => {
         const implementation = await registration.load();
         if (
           !context.isRegistered() ||
+          context.isDisabled?.() ||
           generation !== activationGeneration ||
           renderer !== (app.getMapRenderer?.() ?? "maplibre")
         )
@@ -144,6 +157,7 @@ export function createLazyPlugin(registration: LazyPluginRegistration, context: 
         const result = await implementation.activate(app);
         return generation === activationGeneration &&
           context.isRegistered() &&
+          !context.isDisabled?.() &&
           renderer === (app.getMapRenderer?.() ?? "maplibre")
           ? result
           : false;
@@ -212,6 +226,14 @@ export function createLazyPlugin(registration: LazyPluginRegistration, context: 
   return {
     plugin,
     prepare: (app: GeoLibreAppAPI) => prepare(app),
+    cancelPending: (): void => {
+      activationGeneration++;
+      restoreTicket++;
+      cancelGeneration++;
+    },
+    teardownLoaded: (app: GeoLibreAppAPI): void => {
+      currentImplementation()?.deactivate(app);
+    },
     retargetRestore: (app: GeoLibreAppAPI): void => {
       if (statePending && lastRestoreGeneration !== context.restoreGeneration()) queueRestore(app);
     },

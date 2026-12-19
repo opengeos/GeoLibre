@@ -8,6 +8,7 @@ const { ControlsMenu } =
   await import("../apps/geolibre-desktop/src/components/layout/toolbar/ControlsMenu");
 const { useToolbarPanels } = await import("../apps/geolibre-desktop/src/hooks/useToolbarPanels");
 const { createAppAPI } = await import("../apps/geolibre-desktop/src/hooks/usePlugins");
+const { setDeploymentPolicy } = await import("../apps/geolibre-desktop/src/lib/deployment-env");
 const { DEFAULT_EFFECTS_SETTINGS } =
   await import("../packages/plugins/src/plugins/maplibre-effects");
 
@@ -84,4 +85,51 @@ it("uses catalog engine capabilities and keeps an unsupported active plugin reac
     screen.getByRole("menuitem", { name: /Directions.*✓/ }).getAttribute("aria-disabled"),
     "true",
   );
+  view.unmount();
+});
+
+it("hides Components-backed controls and per-plugin Weather children when disabled by policy", async () => {
+  useAppStore.getState().setPrimaryRenderer("maplibre");
+  try {
+    setDeploymentPolicy({
+      version: 1,
+      plugins: {
+        disabledBuiltins: ["maplibre-gl-components", "maplibre-gl-clouds"],
+      },
+    });
+    const view = render(createElement(Menu));
+    fireEvent.keyDown(screen.getByRole("button", { name: "Controls" }), { key: "Enter" });
+
+    // Components-backed items are hidden while independent Legend and Minimap stay visible.
+    assert.equal(screen.queryByRole("menuitem", { name: "Search" }), null);
+    assert.equal(screen.queryByRole("menuitem", { name: "Spin globe" }), null);
+    assert.equal(screen.queryByRole("menuitem", { name: "Colorbar" }), null);
+    assert.equal(screen.queryByRole("menuitem", { name: "HTML" }), null);
+    assert.equal(screen.queryByRole("menuitem", { name: "Image" }), null);
+    assert.equal(screen.queryByRole("menuitem", { name: "Measure" }), null);
+    assert.equal(screen.queryByRole("menuitem", { name: "Bookmark" }), null);
+    assert.equal(screen.queryByRole("menuitem", { name: "View state" }), null);
+    assert.ok(await screen.findByRole("menuitem", { name: "Legend" }));
+    assert.ok(screen.getByRole("menuitem", { name: "Minimap" }));
+
+    // Weather stays visible when only Clouds is disabled; opening it shows only Precipitation.
+    const weatherTrigger = screen.getByRole("menuitem", { name: "Weather" });
+    fireEvent.keyDown(weatherTrigger, { key: "ArrowRight" });
+    assert.ok(await screen.findByRole("menuitem", { name: "Precipitation" }));
+    assert.equal(screen.queryByRole("menuitem", { name: "Clouds" }), null);
+
+    // Disabling both Clouds and Precipitation hides the Weather submenu itself.
+    act(() => {
+      setDeploymentPolicy({
+        version: 1,
+        plugins: {
+          disabledBuiltins: ["maplibre-gl-clouds", "maplibre-gl-precipitation"],
+        },
+      });
+    });
+    assert.equal(screen.queryByRole("menuitem", { name: "Weather" }), null);
+    view.unmount();
+  } finally {
+    setDeploymentPolicy(null);
+  }
 });

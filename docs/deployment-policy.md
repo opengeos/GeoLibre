@@ -45,8 +45,9 @@ What each section does today:
   whole; fields are not merged. An omitted, empty (`{}`), or invalid interface
   leaves the legacy profile eligible.
 - `plugins.registryUrl` sets the plugin registry. `allowed`, `blocked` and
-  `sideload` gate external plugin loads and installs; `defaultActive` seeds
-  activation in fresh projects.
+  `sideload` gate external plugin loads and installs; `disabledBuiltins` turns
+  built-in plugins off so they stay inactive and are not loaded on startup;
+  `defaultActive` seeds activation in fresh projects.
 - `services`, `sharing`, `geolens`, `osm` and `branding.appName` override the
   matching `GEOLIBRE_*` deployment settings. `sharing.embedOrigins: []` turns
   the embed API off.
@@ -90,6 +91,7 @@ For capability details and Docker route enforcement, see
     "registryUrl": "https://plugins.example.com/registry.json",
     "allowed": ["acme-tools"],
     "blocked": ["bad-plugin"],
+    "disabledBuiltins": ["maplibre-atmosphere-effects", "maplibre-deckgl-viz"],
     "sideload": false,
     "defaultActive": ["acme-tools"]
   },
@@ -156,6 +158,7 @@ An array of the capability names from
 | `registryUrl` | string | Plugin marketplace registry URL, absolute or relative to the app. |
 | `allowed` | string[] | External plugin ids allowed to load. Omit for any; `[]` for none. |
 | `blocked` | string[] | External plugin ids never loaded. |
+| `disabledBuiltins` | string[] | Built-in plugin ids disabled by policy (inactive on startup and project restore, prevented from activating or loading lazily). |
 | `sideload` | boolean | Allow installing from a manifest URL, zip, directory or project file (default true). |
 | `defaultActive` | string[] | Plugin ids active in a fresh project. |
 | `openPanel` | string | Panel id to open automatically on startup in a fresh project. |
@@ -222,7 +225,21 @@ An id in `blocked` is never loaded, even if it is also in `allowed`. When
 The evaluator checks sideload permission first, then `blocked`, then `allowed`.
 Bundled drop-ins under `public/plugins/` are exempt from `allowed` and
 `sideload`, but still honor `blocked`. Built-in plugins are not external plugins
-and are not governed by these load restrictions.
+and are not governed by `allowed`, `blocked`, or `sideload`; use
+`disabledBuiltins` to turn built-in plugins off.
+
+`disabledBuiltins` disables built-in plugins by id (for example
+`maplibre-atmosphere-effects` or `maplibre-deckgl-viz`). Unlike
+`interface.hiddenPlugins` — which only hides menu toggles while leaving
+`activeByDefault` built-ins running — a built-in plugin listed in
+`disabledBuiltins` is not activated in a fresh project, is skipped during
+project restore (preserving any saved project entries for compatible
+deployments), cannot be activated from menus, deep links (`?plugin=`), URL
+parameter handlers, or the AI assistant, and never triggers its lazy module
+import. Non-built-in ids listed in `disabledBuiltins` are ignored. Note that
+disabling `maplibre-layer-control` hides the on-map layer control widget across
+engines while leaving the Layers sidebar intact, and does not remove the shared
+map-controller bundle bytes.
 
 For URL plugins, GeoLibre must fetch `plugin.json` to learn the id. A denied id
 never has its entry or stylesheet fetched or its code imported. Denials appear
