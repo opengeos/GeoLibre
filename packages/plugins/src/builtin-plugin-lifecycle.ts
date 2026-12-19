@@ -29,6 +29,7 @@ export function createLazyPlugin(registration: LazyPluginRegistration, context: 
     throw new Error(`Plugin '${metadata.id}' has no default control position.`);
   let activationGeneration = 0;
   let restoreTicket = 0;
+  let cancelGeneration = 0;
   let lastRestoreGeneration = -1;
   let statePending = false;
   let state: unknown;
@@ -107,11 +108,13 @@ export function createLazyPlugin(registration: LazyPluginRegistration, context: 
         `Plugin '${metadata.id}' preparation was superseded.`,
       );
     const generation = context.restoreGeneration();
+    const cancel = cancelGeneration;
     const renderer = app.getMapRenderer?.() ?? "maplibre";
     const implementation = await registration.load();
     if (
       !context.isRegistered() ||
       context.isDisabled?.() ||
+      cancel !== cancelGeneration ||
       !isCurrent() ||
       generation !== context.restoreGeneration() ||
       renderer !== (app.getMapRenderer?.() ?? "maplibre")
@@ -226,6 +229,10 @@ export function createLazyPlugin(registration: LazyPluginRegistration, context: 
     cancelPending: (): void => {
       activationGeneration++;
       restoreTicket++;
+      cancelGeneration++;
+    },
+    teardownLoaded: (app: GeoLibreAppAPI): void => {
+      currentImplementation()?.deactivate(app);
     },
     retargetRestore: (app: GeoLibreAppAPI): void => {
       if (statePending && lastRestoreGeneration !== context.restoreGeneration()) queueRestore(app);

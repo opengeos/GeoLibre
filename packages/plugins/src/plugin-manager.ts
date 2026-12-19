@@ -449,8 +449,19 @@ export class PluginManager {
       }
       if (!this.active.has(id)) {
         if (!previousDisabled.has(id) || this.activating.has(id)) {
+          if (app) {
+            try {
+              this.lazyPlugins.get(id)?.teardownLoaded(this.scopeAppToPlugin(app, id));
+            } catch (error) {
+              console.warn(
+                `[GeoLibre] Plugin '${id}' threw while tearing down helper UI for deployment policy.`,
+                error,
+              );
+            }
+          }
           this.nextActivationGeneration(id);
           this.activationResults.delete(id);
+          releaseOwnedRegistrations(id);
         }
         continue;
       }

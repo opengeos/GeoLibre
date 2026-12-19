@@ -498,5 +498,65 @@ describe("PluginManager disabledBuiltins lifecycle", () => {
     assert.equal(await activation, false);
     assert.equal(actManager.isActive("geolibre-sun"), false);
     assert.equal(actActivateCalls, 0);
+
+    // 4. Disable-then-reenable during prepare still rejects the cancelled helper,
+    // while a new helper started after re-enable succeeds.
+    const toggleManager = new PluginManager();
+    const toggleDeferred = deferred<GeoLibrePlugin>();
+    let toggleHelperRan = 0;
+    const toggleImpl: GeoLibrePlugin = {
+      id: "maplibre-gl-components",
+      name: "Components",
+      version: "1.0.0",
+      activate: () => true,
+      deactivate: () => {},
+    };
+    let toggleLoaded = false;
+    toggleManager.registerLazy({
+      metadata: {
+        id: "maplibre-gl-components",
+        name: "Components",
+        version: "1.0.0",
+        category: "map",
+        hooks: [],
+      },
+      peek: () => (toggleLoaded ? toggleImpl : undefined),
+      load: async () => {
+        const impl = await toggleDeferred.promise;
+        toggleLoaded = true;
+        return impl;
+      },
+    });
+    const staleHelper = toggleManager.runPluginHelper("maplibre-gl-components", app, () => {
+      toggleHelperRan += 1;
+      return "stale";
+    });
+    toggleManager.setDisabledPlugins(["maplibre-gl-components"], app);
+    toggleManager.setDisabledPlugins([], app);
+    const freshHelper = toggleManager.runPluginHelper("maplibre-gl-components", app, () => {
+      toggleHelperRan += 1;
+      return "fresh";
+    });
+    toggleDeferred.resolve(toggleImpl);
+    await assert.rejects(staleHelper, (err: unknown) => {
+      return err instanceof PluginOperationSupersededError;
+    });
+    assert.equal(await freshHelper, "fresh");
+    assert.equal(toggleHelperRan, 1);
+
+    // 5. Disabling an inactive plugin whose implementation was loaded via helper
+    // tears down helper-opened UI without loading untouched lazy plugins.
+    const helperUiManager = new PluginManager();
+    const loadedComp = makeLazyBuiltIn("maplibre-gl-components", { activeByDefault: false });
+    const untouched = makeLazyBuiltIn("geolibre-sun", { activeByDefault: false });
+    helperUiManager.registerLazy(loadedComp.registration);
+    helperUiManager.registerLazy(untouched.registration);
+    await helperUiManager.runPluginHelper("maplibre-gl-components", app, () => "opened-colorbar");
+    assert.equal(helperUiManager.isActive("maplibre-gl-components"), false);
+    assert.equal(loadedComp.stats().loadCalls, 1);
+    helperUiManager.setDisabledPlugins(["maplibre-gl-components", "geolibre-sun"], app);
+    assert.equal(loadedComp.stats().deactivateCalls, 1);
+    assert.equal(untouched.stats().loadCalls, 0);
+    assert.equal(untouched.stats().deactivateCalls, 0);
   });
 });
