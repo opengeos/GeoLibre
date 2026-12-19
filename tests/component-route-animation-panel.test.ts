@@ -338,5 +338,45 @@ describe("RouteAnimationPanel", () => {
       fireEvent.click(chip("Plane"));
       assert.equal(screen.queryByLabelText("Nose direction"), null);
     });
+
+    it("replaces a stale invalid draft when a project restores a different model URL", () => {
+      openWithModel();
+      fireEvent.click(chip("Custom"));
+      typeCharByChar("https:");
+      fireEvent.blur(urlField()!);
+      assert.equal(urlField()!.value, "https:");
+      assert.ok(screen.getByRole("alert"));
+
+      // Simulate loading a project with a saved modelUrl while the panel stays open.
+      act(() => routeAnimation.setRouteAnimationSettings({ modelUrl: LINK }));
+      assert.equal(urlField()!.value, LINK);
+      assert.equal(screen.queryByRole("alert"), null);
+    });
+
+    it("displays the stored custom modelScale even above the slider's 100× range", () => {
+      openWithModel();
+      fireEvent.click(chip("Custom"));
+      act(() => routeAnimation.setRouteAnimationSettings({ modelScale: 200 }));
+      assert.ok(screen.getByText("200×"));
+    });
+
+    it("ignores Enter during IME composition and clears a no-op paste before the next keystroke", async () => {
+      openWithModel();
+      fireEvent.click(chip("Custom"));
+      const { seen, stop } = watchModelUrl();
+      try {
+        fireEvent.change(urlField()!, { target: { value: LINK } });
+        fireEvent.keyDown(urlField()!, { key: "Enter", keyCode: 229 });
+        assert.deepEqual(seen, [], "IME Enter does not commit");
+
+        // Paste that causes no change should not stick for the next keystroke.
+        fireEvent.paste(urlField()!, { clipboardData: { getData: () => "" } });
+        await Promise.resolve();
+        fireEvent.change(urlField()!, { target: { value: `${LINK}x` } });
+        assert.deepEqual(seen, [], "subsequent keystroke is not treated as paste");
+      } finally {
+        stop();
+      }
+    });
   });
 });

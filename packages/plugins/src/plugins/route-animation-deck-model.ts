@@ -64,14 +64,17 @@ export function buildRouteModelDeckLayer(
   options: RouteModelDeckOptions,
 ): Layer {
   const { id, position, attitude, headingOffset, model, color, modelScale, onError } = options;
+  const isCustom = model.kind === "custom" && Boolean(model.url);
   const data = [{ position }];
   const common = {
     id,
     data,
     getPosition: (d: { position: [number, number, number] }) => d.position,
-    getTransformMatrix: routeModelTransformMatrix(attitude, headingOffset),
+    // Nose correction only applies to a resolved custom model; built-ins (and the
+    // fallback drone when a custom link is empty or fails) always face +Z.
+    getTransformMatrix: routeModelTransformMatrix(attitude, isCustom ? headingOffset : 0),
   };
-  if (model.kind === "custom" && model.url) {
+  if (isCustom && model.url) {
     return new deck.meshLayers.ScenegraphLayer<{ position: [number, number, number] }>({
       ...common,
       scenegraph: model.url,

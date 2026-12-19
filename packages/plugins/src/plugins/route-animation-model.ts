@@ -16,7 +16,11 @@
  */
 
 import type { RouteMarkerStyle } from "./maplibre-route-animation";
-import { type AircraftKind, getAircraftHeightUnits } from "./route-aircraft-meshes";
+import {
+  type AircraftKind,
+  getAircraftHeightUnits,
+  getAircraftMesh,
+} from "./route-aircraft-meshes";
 import {
   bearingBetween,
   haversineMeters,
@@ -386,6 +390,36 @@ export function aircraftModelScale(kind: RouteAircraftChoice, modelScale: number
  */
 export function aircraftHalfHeightMeters(kind: AircraftKind, metersPerUnit: number): number {
   return (getAircraftHeightUnits(kind) * metersPerUnit) / 2;
+}
+
+/**
+ * Vertical lift in meters so the lowest vertex of a built-in aircraft sits on
+ * the ground after applying `attitude` and scaling by `metersPerUnit`. When
+ * level (zero pitch and roll) this matches {@link aircraftHalfHeightMeters};
+ * when banked into a turn it adds clearance so the dipped wingtip does not clip
+ * below ground.
+ *
+ * @param kind - Built-in aircraft kind
+ * @param metersPerUnit - Rendered meters per model unit
+ * @param attitude - Aircraft attitude in degrees
+ * @returns The lift in meters
+ */
+export function aircraftGroundLiftMeters(
+  kind: AircraftKind,
+  metersPerUnit: number,
+  attitude: RouteModelAttitude,
+): number {
+  if (attitude.pitch === 0 && attitude.roll === 0) {
+    return aircraftHalfHeightMeters(kind, metersPerUnit);
+  }
+  const m = routeModelTransformMatrix(attitude, 0);
+  const { positions } = getAircraftMesh(kind);
+  let minUp = Infinity;
+  for (let i = 0; i < positions.length; i += 3) {
+    const up = m[2] * positions[i] + m[6] * positions[i + 1] + m[10] * positions[i + 2];
+    if (up < minUp) minUp = up;
+  }
+  return Number.isFinite(minUp) && minUp < 0 ? -minUp * metersPerUnit : 0;
 }
 
 /** Meters per screen pixel of a 512 px-tile map at `zoom` and `latitude`. */

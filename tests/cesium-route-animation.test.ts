@@ -25,6 +25,10 @@ import {
   getAircraftGltfUri,
   getAircraftHeightUnits,
 } from "../packages/plugins/src/plugins/route-aircraft-meshes";
+import {
+  aircraftDrawScale,
+  aircraftGroundLiftMeters,
+} from "../packages/plugins/src/plugins/route-animation-model";
 import type { LngLat } from "../packages/plugins/src/plugins/route-animation-geometry";
 import type { GeoLibreAppAPI } from "../packages/plugins/src/types";
 
@@ -111,7 +115,11 @@ function unwrap<T>(prop: unknown): T {
   return prop as T;
 }
 
-function createMockGlobe(initialHeading = 0, options: { deferDataSourceAdd?: boolean } = {}) {
+function createMockGlobe(
+  initialHeading = 0,
+  options: { deferDataSourceAdd?: boolean; zoom?: number } = {},
+) {
+  let currentZoom = options.zoom ?? 5;
   const addedDataSources: MockCustomDataSource[] = [];
   const removedDataSources: { ds: MockCustomDataSource; destroy: boolean }[] = [];
   const pendingAdds: Array<() => void> = [];
@@ -229,7 +237,7 @@ function createMockGlobe(initialHeading = 0, options: { deferDataSourceAdd?: boo
       registerMovingPointLayer: () => () => {},
       readView: () => ({
         center: [0, 0],
-        zoom: 5,
+        zoom: currentZoom,
         pitch: 0,
         bearing: (camera.heading * 180) / Math.PI,
       }),
@@ -253,6 +261,9 @@ function createMockGlobe(initialHeading = 0, options: { deferDataSourceAdd?: boo
     },
     setDestroyed(value: boolean) {
       destroyed = value;
+    },
+    setZoom(value: number) {
+      currentZoom = value;
     },
   };
 }
@@ -682,8 +693,8 @@ describe("CesiumRouteAnimationEngine", () => {
     engine.destroy();
   });
 
-  it("rests a built-in on a flat route by half its height, and a custom model on the ground (M8)", () => {
-    const mock = createMockGlobe(0);
+  it("rests a built-in on a flat route using pixel-floored and banked clearance, and a custom model on the ground (M8)", () => {
+    const mock = createMockGlobe(0, { zoom: 18 });
     const settings: RouteAnimationSettings = {
       ...DEFAULT_ROUTE_ANIMATION_SETTINGS,
       progress: 0.25,
@@ -694,9 +705,32 @@ describe("CesiumRouteAnimationEngine", () => {
     const engine = new CesiumRouteAnimationEngine(mock.handle, settings, ROUTE, [], FLAT);
     const model = mock.addedDataSources[0].entityList[2];
     assert.equal(unwrap(model.model?.heightReference), 2 /* RELATIVE_TO_GROUND */);
+    // Zoomed in closely (48 px < 35 m): uses physical half-height.
     const half = (getAircraftHeightUnits("plane") * 35) / 2;
-    const lift = unwrap<MockCartesian3>(model.position).height;
-    assert.ok(Math.abs(lift - half) < 1e-9, `lift ${lift} expected ${half}`);
+    const closeLift = unwrap<MockCartesian3>(model.position).height;
+    assert.ok(Math.abs(closeLift - half) < 1e-9, `closeLift ${closeLift} expected ${half}`);
+
+    // Banking at a corner increases clearance so the dipped wingtip stays above ground.
+    engine.applyProgress(0.5);
+    const bankedLift = unwrap<MockCartesian3>(model.position).height;
+    assert.ok(
+      bankedLift > closeLift,
+      `expected banked lift (${bankedLift}) > level (${closeLift})`,
+    );
+
+    // Zoomed out where Cesium's 48 px minimum enlarges the aircraft: lift scales up with it.
+    engine.applyProgress(0.25);
+    mock.setZoom(5);
+    const zoomedOutLift = unwrap<MockCartesian3>(model.position).height;
+    const expectedZoomedOut = aircraftGroundLiftMeters(
+      "plane",
+      aircraftDrawScale("plane", 1, 5, 0),
+      { heading: 90, pitch: 0, roll: 0 },
+    );
+    assert.ok(
+      Math.abs(zoomedOutLift - expectedZoomedOut) < 1e-6,
+      `zoomedOutLift ${zoomedOutLift} expected ${expectedZoomedOut}`,
+    );
 
     // A custom model has no known extent: clamped to the ground as before.
     engine.applySettings({
@@ -712,6 +746,159 @@ describe("CesiumRouteAnimationEngine", () => {
     engine.applySettings({ ...settings, aircraft: "plane" });
     assert.equal(unwrap(model.model?.heightReference), 0 /* NONE */);
     engine.destroy();
+  });
+
+  it("ignores modelHeadingOffset for built-in aircraft and fallback drone", async () => {
+    const warn = mock.method(console, "warn", () => {});
+    try {
+      const globe = createMockGlobe(0);
+      const settings: RouteAnimationSettings = {
+        ...DEFAULT_ROUTE_ANIMATION_SETTINGS,
+        progress: 0.25,
+        markerStyle: "model",
+        aircraft: "plane",
+        modelHeadingOffset: 180,
+      };
+      const engine = new CesiumRouteAnimationEngine(globe.handle, settings, ROUTE, [], FLAT);
+      const model = globe.addedDataSources[0].entityList[2];
+      // Built-in plane has no Quaternion.multiply wrapper (headingOffset = 0).
+      const orientation = unwrap<{ right?: unknown; hpr?: MockHeadingPitchRoll }>(
+        model.orientation,
+      );
+      assert.equal(orientation.right, undefined, "built-in ignores custom headingOffset");
+      assert.ok(orientation.hpr, "base HPR quaternion used directly");
+
+      // Custom model with failing probe falls back to drone and drops headingOffset too.
+      const failingEngine = new CesiumRouteAnimationEngine(
+        globe.handle,
+        {
+          ...settings,
+          aircraft: "custom",
+          modelUrl: "https://example.com/bad-offset.glb",
+          modelHeadingOffset: 180,
+        },
+        ROUTE,
+        [],
+        FLAT,
+        () => {},
+        { probeModel: async () => false },
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+      const fallbackModel = globe.addedDataSources[1].entityList[2];
+      const fallbackOrientation = unwrap<{ right?: unknown }>(fallbackModel.orientation);
+      assert.equal(fallbackOrientation.right, undefined, "fallback drone ignores custom offset");
+      engine.destroy();
+      failingEngine.destroy();
+    } finally {
+      warn.mock.restore();
+    }
+  });
+
+  it("ignores failures from invalidated earlier probe attempts", async () => {
+    const warn = mock.method(console, "warn", () => {});
+    try {
+      const globe = createMockGlobe(0);
+      const urlA = "https://example.com/a.glb";
+      const urlB = "https://example.com/b.glb";
+      const pending: Array<{ url: string; resolve: (ok: boolean) => void }> = [];
+      const settings: RouteAnimationSettings = {
+        ...DEFAULT_ROUTE_ANIMATION_SETTINGS,
+        progress: 0.25,
+        markerStyle: "model",
+        aircraft: "custom",
+        modelUrl: urlA,
+      };
+      const engine = new CesiumRouteAnimationEngine(
+        globe.handle,
+        settings,
+        ROUTE,
+        [],
+        FLAT,
+        () => {},
+        {
+          probeModel: (u) =>
+            new Promise<boolean>((resolve) => {
+              pending.push({ url: u, resolve });
+            }),
+        },
+      );
+      // Switch A -> B -> A so a fresh attempt for A starts while attempt #1 is still in flight.
+      engine.applySettings({ ...settings, modelUrl: urlB });
+      engine.applySettings({ ...settings, modelUrl: urlA });
+      assert.equal(pending.length, 3);
+      // Attempt #2 for A succeeds.
+      pending[2].resolve(true);
+      await Promise.resolve();
+      // Original attempt #1 for A fails late; it must NOT override attempt #2.
+      pending[0].resolve(false);
+      await Promise.resolve();
+      await Promise.resolve();
+      const model = globe.addedDataSources[0].entityList[2];
+      assert.equal(unwrap(model.model?.uri), urlA, "stale probe failure must not override retry");
+      engine.destroy();
+    } finally {
+      warn.mock.restore();
+    }
+  });
+
+  it("falls back to the drone when Cesium primitive errorEvent fires after probe passes", async () => {
+    const warn = mock.method(console, "warn", () => {});
+    try {
+      const globe = createMockGlobe(0);
+      const primitiveAddedListeners: Array<(p: unknown) => void> = [];
+      const errorListeners: Array<(err: unknown) => void> = [];
+      (globe.handle.scene as unknown as Record<string, unknown>).primitives = {
+        primitiveAdded: {
+          addEventListener: (cb: (p: unknown) => void) => {
+            primitiveAddedListeners.push(cb);
+            return () => {
+              const i = primitiveAddedListeners.indexOf(cb);
+              if (i >= 0) primitiveAddedListeners.splice(i, 1);
+            };
+          },
+        },
+      };
+      const url = "https://example.com/missing-bin.gltf";
+      const settings: RouteAnimationSettings = {
+        ...DEFAULT_ROUTE_ANIMATION_SETTINGS,
+        progress: 0.25,
+        markerStyle: "model",
+        aircraft: "custom",
+        modelUrl: url,
+      };
+      const engine = new CesiumRouteAnimationEngine(
+        globe.handle,
+        settings,
+        ROUTE,
+        [],
+        FLAT,
+        () => {},
+        { probeModel: async () => true },
+      );
+      await Promise.resolve();
+      const modelEntity = globe.addedDataSources[0].entityList[2];
+      assert.equal(unwrap(modelEntity.model?.uri), url);
+
+      // Simulate ModelVisualizer adding the primitive and emitting a runtime buffer error.
+      const fakePrimitive = {
+        id: modelEntity,
+        incrementallyLoadTextures: true,
+        errorEvent: {
+          addEventListener: (cb: (err: unknown) => void) => {
+            errorListeners.push(cb);
+            return () => {};
+          },
+        },
+      };
+      for (const cb of primitiveAddedListeners) cb(fakePrimitive);
+      assert.equal(errorListeners.length, 1);
+      errorListeners[0](new Error("404 missing.bin"));
+      assert.equal(unwrap(modelEntity.model?.uri), getAircraftGltfUri("drone"));
+      engine.destroy();
+    } finally {
+      warn.mock.restore();
+    }
   });
 
   it("forgets a failed custom URL when modelUrl changes, so re-entering it retries (M12)", async () => {
@@ -786,17 +973,68 @@ describe("CesiumRouteAnimationEngine", () => {
     }
   });
 
-  it("accepts a GLB or a glTF JSON body and rejects anything else (I5)", async () => {
+  it("accepts a GLB or a glTF JSON body across chunks and rejects truncated or HTML bodies (I5)", async () => {
     const realFetch = globalThis.fetch;
     const answer = (body: BodyInit, ok = true) => {
       globalThis.fetch = (async () =>
         new Response(body, { status: ok ? 200 : 404 })) as typeof fetch;
     };
+    const answerChunks = (chunks: Uint8Array[]) => {
+      globalThis.fetch = (async () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              for (const chunk of chunks) controller.enqueue(chunk);
+              controller.close();
+            },
+          }),
+          { status: 200 },
+        )) as typeof fetch;
+    };
+    // Valid 20-byte GLB 2.0 header + JSON chunk header ("JSON" = 0x4e4f534a).
+    const validGlb = new Uint8Array([
+      0x67,
+      0x6c,
+      0x54,
+      0x46, // magic "glTF"
+      2,
+      0,
+      0,
+      0, // version 2
+      24,
+      0,
+      0,
+      0, // total byteLength
+      4,
+      0,
+      0,
+      0, // first chunk length
+      0x4a,
+      0x53,
+      0x4f,
+      0x4e, // chunk type "JSON"
+      0x7b,
+      0x7d,
+      0x20,
+      0x20, // "{}"
+    ]);
     try {
-      answer(new Uint8Array([0x67, 0x6c, 0x54, 0x46, 2, 0, 0, 0]));
-      assert.equal(await defaultProbeModel("https://x/a.glb"), true, "GLB magic");
+      answer(validGlb);
+      assert.equal(await defaultProbeModel("https://x/a.glb"), true, "GLB header");
+      // Split GLB magic across two chunks ("gl" then "TF...").
+      answerChunks([validGlb.subarray(0, 2), validGlb.subarray(2)]);
+      assert.equal(await defaultProbeModel("https://x/chunked.glb"), true, "chunked GLB");
+      // Truncated 4-byte GLB magic (e.g. data:model/gltf-binary,glTF) is rejected.
+      answer(new Uint8Array([0x67, 0x6c, 0x54, 0x46]));
+      assert.equal(await defaultProbeModel("https://x/trunc.glb"), false, "truncated GLB");
       answer('  \n {"asset":{"version":"2.0"}}');
       assert.equal(await defaultProbeModel("https://x/a.gltf"), true, "glTF JSON");
+      // Whitespace-only first chunk followed by JSON in second chunk.
+      answerChunks([
+        new TextEncoder().encode("   \n\t"),
+        new TextEncoder().encode('{"asset":{"version":"2.0"}}'),
+      ]);
+      assert.equal(await defaultProbeModel("https://x/chunked.gltf"), true, "chunked glTF JSON");
       answer("<!DOCTYPE html><html></html>");
       assert.equal(await defaultProbeModel("https://x/blob"), false, "HTML");
       answer("");

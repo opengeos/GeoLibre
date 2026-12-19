@@ -838,18 +838,21 @@ function AircraftOptions({
   const [draft, setDraft] = useState(modelUrl);
   const [touched, setTouched] = useState(false);
   const pasted = useRef(false);
+  const committedUrl = useRef(modelUrl);
 
-  // Follow a link changed from outside (a project load), but never overwrite a
-  // draft that cannot be saved: the settings hold "" for it.
+  // Follow a link changed from outside (e.g. project restore), even over an
+  // unsavable draft, while keeping own invalid commits visible for editing.
   useEffect(() => {
-    setDraft((current) =>
-      isSavableModelUrl(current) && current.trim() !== modelUrl ? modelUrl : current,
-    );
+    if (modelUrl === committedUrl.current) return;
+    committedUrl.current = modelUrl;
+    setDraft(modelUrl);
+    setTouched(false);
   }, [modelUrl]);
 
   /** Save the draft: a usable link as typed, anything else as "" (the drone is drawn). */
   const commitUrl = (value: string) => {
     const next = isSavableModelUrl(value) ? value.trim() : "";
+    committedUrl.current = next;
     if (next !== modelUrl) setRouteAnimationSettings({ modelUrl: next });
   };
 
@@ -900,9 +903,11 @@ function AircraftOptions({
         step={SIZE_SLIDER_STEP}
         value={sliderValue}
         disabled={disabled}
-        format={(position) => {
-          const size = sizeFromSlider(position);
-          return `${size}×`;
+        format={() => {
+          const displayed = custom
+            ? clamp(modelScale, ROUTE_MODEL_SCALE_MIN, ROUTE_MODEL_SCALE_MAX)
+            : clamp(modelScale, sizeMin, sizeMax);
+          return `${Number(displayed.toPrecision(3))}×`;
         }}
         onChange={(position) => setRouteAnimationSettings({ modelScale: sizeFromSlider(position) })}
       />
@@ -933,17 +938,25 @@ function AircraftOptions({
               setDraft(next);
               setTouched(false);
               // A pasted link is complete, so it is saved at once; typing waits for blur or Enter.
-              if (pasted.current) {
-                pasted.current = false;
+              const fromPaste =
+                pasted.current ||
+                (e.nativeEvent as InputEvent | undefined)?.inputType === "insertFromPaste";
+              pasted.current = false;
+              if (fromPaste) {
                 setTouched(true);
                 commitUrl(next);
               }
             }}
             onPaste={() => {
               pasted.current = true;
+              // Clear on the next microtask if the paste didn't change the value so
+              // the next keystroke isn't treated as a paste.
+              queueMicrotask(() => {
+                pasted.current = false;
+              });
             }}
             onKeyDown={(e) => {
-              if (e.key === "Enter") {
+              if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
                 setTouched(true);
                 commitUrl(draft);
               }

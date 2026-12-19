@@ -6,6 +6,7 @@ import {
   ROUTE_MODEL_MIN_PIXELS,
   RouteModelLoadFallback,
   aircraftDrawScale,
+  aircraftGroundLiftMeters,
   aircraftHalfHeightMeters,
   aircraftModelScale,
   cesiumModelHeadingPitchRoll,
@@ -429,5 +430,17 @@ describe("Cesium attitude order and sign", () => {
   it("turns heading counter-clockwise (negative) for a north-bound leg and banks left into it", () => {
     near(hprAt(0.75).heading, -Math.PI / 2, 1e-3, "north heading");
     assert.ok(hprAt(0.5).roll < 0, "left turn banks left");
+  });
+});
+
+describe("aircraftGroundLiftMeters", () => {
+  it("matches aircraftHalfHeightMeters when level and adds wingtip clearance when banked", () => {
+    const level = aircraftGroundLiftMeters("plane", 35, { heading: 90, pitch: 0, roll: 0 });
+    near(level, aircraftHalfHeightMeters("plane", 35), 1e-9, "level lift");
+
+    const banked = aircraftGroundLiftMeters("plane", 35, { heading: 90, pitch: 0, roll: 30 });
+    assert.ok(banked > level, `expected banked lift (${banked}) > level lift (${level})`);
+    // Plane wingspan is ~0.9 units, so a 30° roll dips the wingtip by ~0.45 * sin(30°) * 35 ≈ 7.9 m.
+    assert.ok(banked > 7, `expected wingtip clearance > 7 m, got ${banked}`);
   });
 });

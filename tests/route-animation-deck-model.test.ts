@@ -93,14 +93,26 @@ describe("buildRouteModelDeckLayer", () => {
     assert.ok(built[0].props.sizeScale > AIRCRAFT_BASE_LENGTH_M.drone);
   });
 
-  it("applies the heading offset to the transform", () => {
+  it("applies the heading offset only to resolved custom models, not built-ins", () => {
     const { deck, built } = createFakeDeck();
+    buildRouteModelDeckLayer(deck, {
+      ...baseOptions,
+      model: { kind: "custom", url: "https://example.com/plane.glb" },
+      headingOffset: 180,
+    });
+    assert.deepEqual(built[0].props.getTransformMatrix, routeModelTransformMatrix(attitude, 180));
+
+    built.length = 0;
     buildRouteModelDeckLayer(deck, {
       ...baseOptions,
       model: { kind: "drone" },
       headingOffset: 180,
     });
-    assert.deepEqual(built[0].props.getTransformMatrix, routeModelTransformMatrix(attitude, 180));
+    assert.deepEqual(
+      built[0].props.getTransformMatrix,
+      routeModelTransformMatrix(attitude, 0),
+      "built-in aircraft ignores custom heading offset",
+    );
   });
 
   it("builds a ScenegraphLayer for a custom model, keeping the scale as metres", () => {
@@ -268,7 +280,10 @@ describe("route animation deck model wiring", () => {
       });
       const custom = fake.built.filter((b) => b.type === "ScenegraphLayer").at(-1);
       assert.ok(custom, "the custom layer was built");
-      assert.equal(custom.props.id, "route-anim-model-custom");
+      assert.ok(
+        custom.props.id.startsWith("route-anim-model-custom-"),
+        `expected per-URL custom layer id, got ${custom.props.id}`,
+      );
       const before = warnings.length;
 
       fake.built.length = 0;
@@ -479,5 +494,43 @@ describe("route animation deck model wiring", () => {
         "normals are not all zero",
       );
     }
+  });
+
+  it("assigns distinct stable deck.gl layer ids to different custom model URLs", async () => {
+    const fake = await openWithDeck(createMap(), { n: 0 });
+    setRouteAnimationSettings({
+      markerStyle: "model",
+      aircraft: "custom",
+      modelUrl: "https://example.com/model-a.glb",
+      progress: 0.25,
+    });
+    const firstA = fake.built.filter((b) => b.type === "ScenegraphLayer").at(-1)?.props.id;
+    setRouteAnimationSettings({ progress: 0.3 });
+    const secondA = fake.built.filter((b) => b.type === "ScenegraphLayer").at(-1)?.props.id;
+    assert.equal(firstA, secondA, "same URL keeps a stable layer id across frames");
+
+    setRouteAnimationSettings({ modelUrl: "https://example.com/model-b.glb" });
+    const firstB = fake.built.filter((b) => b.type === "ScenegraphLayer").at(-1)?.props.id;
+    assert.notEqual(firstA, firstB, "different custom URLs get distinct layer ids");
+  });
+
+  it("increases flat-route ground clearance when banking through a turn", async () => {
+    const fake = await openWithDeck(createMap(), { n: 0 });
+    setRouteAnimationSettings({
+      markerStyle: "model",
+      aircraft: "plane",
+      modelScale: 1,
+      modelBank: true,
+      progress: 0.25,
+    });
+    const straightZ = fake.built.filter((b) => b.type === "SimpleMeshLayer").at(-1)?.props.data[0]
+      .position[2];
+    setRouteAnimationSettings({ progress: 0.5 });
+    const cornerZ = fake.built.filter((b) => b.type === "SimpleMeshLayer").at(-1)?.props.data[0]
+      .position[2];
+    assert.ok(
+      typeof straightZ === "number" && typeof cornerZ === "number" && cornerZ > straightZ,
+      `expected corner lift (${cornerZ}) > straight lift (${straightZ})`,
+    );
   });
 });

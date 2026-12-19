@@ -31,7 +31,7 @@ import {
   type RouteAircraftChoice,
   RouteModelLoadFallback,
   aircraftDrawScale,
-  aircraftHalfHeightMeters,
+  aircraftGroundLiftMeters,
   isAllowedRouteModelUrl,
   resolveAircraftModel,
   routeModelAttitudeForRoute,
@@ -60,6 +60,19 @@ const FLAT_ELEVATION: RouteElevationConfig = {
 };
 
 const ROUTE_ANIM_DECK_SOURCE = "route-anim";
+
+/** Short, stable FNV-1a suffix so each custom model URL gets its own deck.gl layer id. */
+function customModelLayerId(url: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < url.length; i += 1) {
+    const code = url.charCodeAt(i);
+    h1 = Math.imul(h1 ^ code, 0x01000193);
+    h2 = Math.imul(h2 ^ code, 0x85ebca6b);
+  }
+  const hex = `${(h1 >>> 0).toString(16).padStart(8, "0")}${(h2 >>> 0).toString(16).padStart(8, "0")}`;
+  return `${ROUTE_ANIM_DECK_SOURCE}-model-custom-${hex}-${url.length}`;
+}
 
 /**
  * GeoLibre route-animation plugin.
@@ -768,7 +781,7 @@ class RouteAnimationEngine {
 
   /**
    * The deck marker (model/arrow/point) for the current position, or null for
-   * "none". A model marker with no URL draws the arrow.
+   * "none". A custom model with no URL draws the built-in drone.
    */
   private deckMarkerLayer(
     deck: GeoLibreDeckGL,
@@ -828,16 +841,6 @@ class RouteAnimationEngine {
     const model = resolveAircraftModel(this.settings, this.modelFallback.failedUrls);
     const zoom = this.map.getZoom();
     const latitude = point.coord[1];
-    let height = lift(point.elevation);
-    if (onGround) {
-      // A flat route: rest on the terrain (0 when it is off or not loaded), and a
-      // built-in mesh, which is centred on its box, rises by half its height.
-      height = this.terrainElevation(point.coord);
-      if (model.kind !== "custom") {
-        const drawn = aircraftDrawScale(model.kind, this.settings.modelScale, zoom, latitude);
-        height += aircraftHalfHeightMeters(model.kind, drawn);
-      }
-    }
     const attitude = routeModelAttitudeForRoute(
       this.coords,
       this.cumulative,
@@ -846,10 +849,24 @@ class RouteAnimationEngine {
       this.elevations,
       this.elevation,
     );
+    let height = lift(point.elevation);
+    if (onGround) {
+      // A flat route: rest on the terrain (0 when it is off or not loaded), and a
+      // built-in mesh rises by its rotated ground clearance so wings stay clear.
+      height = this.terrainElevation(point.coord);
+      if (model.kind !== "custom") {
+        const drawn = aircraftDrawScale(model.kind, this.settings.modelScale, zoom, latitude);
+        height += aircraftGroundLiftMeters(model.kind, drawn, attitude);
+      }
+    }
     const failedUrl = model.url;
     return buildRouteModelDeckLayer(deck, {
-      // A different id per layer type, so deck.gl never reuses a mesh layer as a scenegraph.
-      id: `${ROUTE_ANIM_DECK_SOURCE}-model-${model.kind === "custom" ? "custom" : "builtin"}`,
+      // Distinct id per layer type and custom URL so deck.gl never reuses an
+      // earlier failed/in-flight custom ScenegraphLayer state for a newer URL.
+      id:
+        model.kind === "custom" && model.url
+          ? customModelLayerId(model.url)
+          : `${ROUTE_ANIM_DECK_SOURCE}-model-builtin`,
       position: [point.coord[0], point.coord[1], height],
       attitude,
       headingOffset: this.settings.modelHeadingOffset,
