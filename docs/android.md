@@ -435,8 +435,10 @@ adb shell am start -a android.intent.action.VIEW -d 'geo:0,0?q=40.7128,-74.006&z
 ```
 
 Web links can open the same location with
-`https://geolibre.app/?lat=40.7128&lon=-74.006&zoom=12` or the compact form
-`https://geolibre.app/?12/40.7128/-74.006`. A coordinate-only launch takes
+`https://geolibre.app/?lat=40.7128&lon=-74.006&zoom=12`, the compact form
+`https://geolibre.app/?12/40.7128/-74.006`, or an Open Location Code (Plus Code)
+via `https://geolibre.app/?olc=849VCWC8%2BR9` (with optional `lat`/`lon`
+reference coordinates for short codes and optional `zoom`). A coordinate-only launch takes
 precedence over saved startup settings and skips onboarding. An explicit
 project or data link retains its existing camera/loading behavior when combined
 with coordinate parameters.

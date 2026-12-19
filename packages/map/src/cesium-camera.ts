@@ -53,6 +53,50 @@ export function rangeToZoom(range: number, latDeg: number, heightPx: number, fov
   return Math.log2((Math.cos(latRad) * EARTH_CIRCUMFERENCE) / (TILE_SIZE * gr));
 }
 
+/**
+ * Derive a Web-Mercator zoom that fits `[west, south, east, north]` inside a
+ * `widthPx x heightPx` Cesium viewport at `bearingDeg`, falling back to
+ * `maxZoom` when the canvas has not been laid out yet.
+ */
+export function fitBoundsZoom(
+  bounds: readonly [number, number, number, number],
+  widthPx: number,
+  heightPx: number,
+  paddingPx?: number,
+  maxZoom = 20,
+  bearingDeg = 0,
+): number {
+  const cap = Number.isFinite(maxZoom) ? Math.max(0, maxZoom) : 20;
+  if (!Number.isFinite(widthPx) || !Number.isFinite(heightPx) || widthPx <= 1 || heightPx <= 1) {
+    return cap;
+  }
+  const [west, south, east, north] = bounds;
+  const centerLat = (south + north) / 2;
+  const metersPerDegree = EARTH_CIRCUMFERENCE / 360;
+  const latMeters = Math.abs(north - south) * metersPerDegree;
+  const lonMeters =
+    Math.abs(east - west) * metersPerDegree * Math.cos((Math.abs(centerLat) * Math.PI) / 180);
+  const availW =
+    paddingPx !== undefined && Number.isFinite(paddingPx) && paddingPx > 0
+      ? Math.max(1, widthPx - 2 * paddingPx)
+      : Math.max(1, widthPx * 0.75);
+  const availH =
+    paddingPx !== undefined && Number.isFinite(paddingPx) && paddingPx > 0
+      ? Math.max(1, heightPx - 2 * paddingPx)
+      : Math.max(1, heightPx * 0.75);
+  const theta = (bearingDeg * Math.PI) / 180;
+  const cosT = Math.abs(Math.cos(theta));
+  const sinT = Math.abs(Math.sin(theta));
+  const screenW = lonMeters * cosT + latMeters * sinT;
+  const screenH = lonMeters * sinT + latMeters * cosT;
+  const requiredResolution = Math.max(screenH / availH, screenW / availW);
+  if (!Number.isFinite(requiredResolution) || requiredResolution <= 0) {
+    return cap;
+  }
+  const zoom = Math.log2(groundResolution(0, centerLat) / requiredResolution);
+  return clamp(zoom, 0, cap);
+}
+
 /** MapLibre pitch (0 = nadir) → Cesium pitch (−90° = nadir), in degrees. */
 export function mapLibrePitchToCesiumDeg(pitchDeg: number): number {
   return clamp(pitchDeg, 0, MAX_PITCH) - 90;
