@@ -1,5 +1,5 @@
 import type { Feature, Point } from "geojson";
-import { isLocalUrl, localOnlyEnabled } from "./local-only";
+import { isLocalUrl, isRootRelativeUrl, localOnlyEnabled } from "./local-only";
 import {
   geocodingApiKeyAccount,
   lookupProjectCredential,
@@ -556,20 +556,10 @@ function readString(obj: unknown, key: string): string | undefined {
   return undefined;
 }
 
-function isRootRelativeEndpoint(trimmed: string): boolean {
-  if (!trimmed.startsWith("/") || trimmed.startsWith("//")) return false;
-  try {
-    const url = new URL(trimmed, "http://geolibre.local");
-    return url.origin === "http://geolibre.local" && !url.pathname.startsWith("//");
-  } catch {
-    return false;
-  }
-}
-
 function buildRelativeOrAbsoluteUrl(endpoint: string, mutate: (url: URL) => void): string {
   const trimmed = endpoint.trim();
   if (!/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) {
-    if (!isRootRelativeEndpoint(trimmed)) {
+    if (!isRootRelativeUrl(trimmed)) {
       throw new TypeError(`Invalid geocoder endpoint: ${endpoint}`);
     }
     const url = new URL(trimmed, "http://geolibre.local");
@@ -1990,7 +1980,7 @@ function isCartociudadHost(hostname: string | null): boolean {
  */
 export function shouldThrottle(endpoint: string): boolean {
   const trimmed = endpoint.trim();
-  if (isRootRelativeEndpoint(trimmed)) return false;
+  if (isRootRelativeUrl(trimmed)) return false;
   const hostname = geocoderHostname(trimmed);
   return hostname === null || hostname === NOMINATIM_PUBLIC_HOST;
 }

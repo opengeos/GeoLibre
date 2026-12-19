@@ -184,7 +184,7 @@ To avoid sending queries to a different provider than intended, leave geocoder-s
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `VITE_GEOCODER_PROVIDER` | `nominatim` | Provider id: `nominatim`, `cartociudad`, `pelias`, `arcgis`, `arcgis-locator`, `mapbox`, `mapricot`, `google`, or `none` (offline). |
-| `VITE_GEOCODER_LOCAL_ONLY` | unset | Set to `1` to restrict geocoder requests to same-origin relative paths or loopback HTTP(S) origins, with redirects disabled. |
+| `VITE_GEOCODER_LOCAL_ONLY` | unset | Set to `1` to restrict geocoder requests to loopback HTTP(S) origins or (for Nominatim endpoints in web/Docker deployments) same-origin root-relative proxy paths, with redirects disabled. |
 | `VITE_GEOCODER_API_KEY` | unset | API key / access token for the selected provider. |
 | `VITE_GEOCODER_ENDPOINT` | provider default | Forward (address to point) search endpoint override. |
 | `VITE_GEOCODER_REVERSE_ENDPOINT` | provider default | Reverse (point to address) endpoint override. |

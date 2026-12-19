@@ -1443,7 +1443,6 @@ describe('offline "none" provider, relative endpoints, and localOnly guard', () 
   it("validates local URLs strictly and rejects deceptive hosts or schemes", () => {
     for (const allowed of [
       "/api/geocode/search",
-      "geocode/search",
       "http://localhost:8080/search",
       "https://localhost/search",
       "http://127.0.0.1:8000/search",
@@ -1454,6 +1453,7 @@ describe('offline "none" provider, relative endpoints, and localOnly guard', () 
     for (const rejected of [
       "",
       "   ",
+      "geocode/search",
       "//evil.example/search",
       "/.//evil.example/search",
       "https://nominatim.openstreetmap.org/search",
@@ -1484,6 +1484,14 @@ describe('offline "none" provider, relative endpoints, and localOnly guard', () 
       });
       assert.deepEqual(await geocodeForward("Knoxville", { config: blockedConfig }), []);
       assert.equal(await geocodeReverse(-83.92, 35.96, { config: blockedConfig }), null);
+      assert.equal(seen.length, 0);
+
+      const bareRelative = resolveGeocoderConfig({
+        providerId: "nominatim",
+        forwardEndpoint: "geocode/search",
+        localOnly: true,
+      });
+      assert.deepEqual(await geocodeForward("Knoxville", { config: bareRelative }), []);
       assert.equal(seen.length, 0);
 
       const allowedRelative = resolveGeocoderConfig({
