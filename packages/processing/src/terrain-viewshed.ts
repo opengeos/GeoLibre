@@ -57,6 +57,15 @@ export interface TerrainDem {
   /** Slippy-map zoom used to fetch the terrain tiles. */
   terrainZoom?: number;
   /**
+   * Tile coverage used to assemble this grid. A tile counts as loaded only
+   * when it decoded at the expected size, was written into the mosaic, and
+   * contains at least one finite elevation value.
+   */
+  terrainTiles?: {
+    loaded: number;
+    requested: number;
+  };
+  /**
    * Nominal grid spacing the analysis assumes (`2R / (n - 1)`), in metres per cell.
    * Crop edges snap to the nearest source pixel, so true ground spacing can differ by
    * up to about one source pixel at each edge.
@@ -454,6 +463,7 @@ export async function assembleTerrainDem(
   const tilesWide = bottomRight.x - topLeft.x + 1;
   const tilesTall = bottomRight.y - topLeft.y + 1;
   if (tilesWide <= 0 || tilesTall <= 0) return null;
+  const requested = tilesWide * tilesTall;
 
   const mosaicWidth = tilesWide * tileSize;
   const mosaicHeight = tilesTall * tileSize;
@@ -463,7 +473,10 @@ export async function assembleTerrainDem(
   }
 
   const requests: Promise<void>[] = [];
-  let loaded = 0;
+  // Preserve the existing all-missing behaviour independently from the
+  // stricter finite-data count exposed in metadata.
+  let decodedTiles = 0;
+  let loadedWithFiniteElevation = 0;
   for (let ty = 0; ty < tilesTall; ty += 1) {
     for (let tx = 0; tx < tilesWide; tx += 1) {
       const tileX = topLeft.x + tx;
@@ -487,17 +500,23 @@ export async function assembleTerrainDem(
           // copied at the wrong stride, shearing the elevations. Skipping it
           // degrades that patch instead.
           if (tile.width !== tileSize || tile.height !== tileSize) return;
-          loaded += 1;
+          decodedTiles += 1;
+          let hasFiniteElevation = false;
           for (let row = 0; row < tileSize; row += 1) {
             const target = (ty * tileSize + row) * mosaicWidth + tx * tileSize;
-            mosaic.set(tile.values.subarray(row * tileSize, (row + 1) * tileSize), target);
+            const sourceStart = row * tileSize;
+            mosaic.set(tile.values.subarray(sourceStart, sourceStart + tileSize), target);
+            for (let col = 0; col < tileSize && !hasFiniteElevation; col += 1) {
+              if (Number.isFinite(tile.values[sourceStart + col])) hasFiniteElevation = true;
+            }
           }
+          if (hasFiniteElevation) loadedWithFiniteElevation += 1;
         }),
       );
     }
   }
   await Promise.all(requests);
-  if (signal?.aborted || loaded === 0) return null;
+  if (signal?.aborted || decodedTiles === 0) return null;
 
   // Crop the tile mosaic down to the requested square.
   const [mosaicWest, mosaicNorth] = tileNorthWest(topLeft.x, topLeft.y, zoom);
@@ -553,6 +572,7 @@ export async function assembleTerrainDem(
     bbox: [west, south, east, north],
     elevationSource: { ...provider.metadata },
     terrainZoom: zoom,
+    terrainTiles: { loaded: loadedWithFiniteElevation, requested },
     samplingResolutionMeters,
   };
 }

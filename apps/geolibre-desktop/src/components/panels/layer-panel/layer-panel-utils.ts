@@ -172,6 +172,7 @@ export interface ViewshedTerrainMetadata {
   elevationSourceIdentifier: string | null;
   elevationSourceUrlTemplate: string | null;
   terrainZoom: number | null;
+  terrainTiles: { loaded: number; requested: number } | null;
   samplingResolutionMeters: { x: number; y: number } | null;
 }
 
@@ -203,6 +204,9 @@ export function viewshedTerrainMetadata(layer: GeoLibreLayer): ViewshedTerrainMe
   const identifier = source.identifier;
   const urlTemplate = source.urlTemplate;
   const rawZoom = viewshed.terrainZoom;
+  const tiles = asRecord(viewshed.terrainTiles);
+  const loaded = tiles.loaded;
+  const requested = tiles.requested;
   const resolution = asRecord(viewshed.samplingResolutionMeters);
   const x = resolution.x;
   const y = resolution.y;
@@ -215,6 +219,16 @@ export function viewshedTerrainMetadata(layer: GeoLibreLayer): ViewshedTerrainMe
         : null,
     terrainZoom:
       typeof rawZoom === "number" && Number.isInteger(rawZoom) && rawZoom >= 0 ? rawZoom : null,
+    terrainTiles:
+      typeof loaded === "number" &&
+      Number.isSafeInteger(loaded) &&
+      loaded >= 0 &&
+      typeof requested === "number" &&
+      Number.isSafeInteger(requested) &&
+      requested > 0 &&
+      loaded <= requested
+        ? { loaded, requested }
+        : null,
     samplingResolutionMeters:
       typeof x === "number" &&
       Number.isFinite(x) &&
