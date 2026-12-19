@@ -78,7 +78,7 @@
     },
     "plugins": {
       "type": "object",
-      "description": "Plugin marketplace and loading policy for external plugins.",
+      "description": "Plugin marketplace, external plugin loading, and built-in plugin policy.",
       "additionalProperties": false,
       "properties": {
         "registryUrl": {
@@ -92,6 +92,10 @@
         "blocked": {
           "$ref": "#/$defs/idList",
           "description": "External plugin ids never loaded, even if also allowed."
+        },
+        "disabledBuiltins": {
+          "$ref": "#/$defs/idList",
+          "description": "Built-in plugin ids disabled by policy. Disabled built-ins stay inactive on startup and project restore and cannot be activated."
         },
         "sideload": {
           "type": "boolean",
