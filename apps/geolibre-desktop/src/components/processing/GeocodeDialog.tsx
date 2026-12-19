@@ -185,7 +185,7 @@ export function GeocodeDialog({ mapControllerRef }: GeocodeDialogProps): ReactEl
   }, [appendLog, t]);
 
   const handleRun = useCallback(async () => {
-    if (!csv || missingLocator) return;
+    if (!csv || !provider.forward || missingLocator) return;
     if (structuredActive ? !hasMappedStructuredField : !addressColumn) return;
     const controller = new AbortController();
     abortRef.current = controller;
@@ -392,6 +392,7 @@ export function GeocodeDialog({ mapControllerRef }: GeocodeDialogProps): ReactEl
               onChange={(e) => setProviderId(e.target.value)}
               disabled={running}
             >
+              {!provider.forward ? <option value={provider.id}>{provider.label}</option> : null}
               {GEOCODING_PROVIDERS.filter((p) => p.forward).map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.label}
@@ -451,6 +452,7 @@ export function GeocodeDialog({ mapControllerRef }: GeocodeDialogProps): ReactEl
               disabled={
                 running ||
                 !csv ||
+                !provider.forward ||
                 missingApiKey ||
                 missingLocator ||
                 (structuredActive ? !hasMappedStructuredField : !addressColumn)
