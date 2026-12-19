@@ -29,6 +29,7 @@ import {
   type MapEngine,
   type MapEngineCapabilities,
   type MapRenderSurface,
+  type FitBoundsOptions,
   type FlyToCamera,
   type BuiltInMapControl,
   type CameraIdleEvent,
@@ -705,16 +706,20 @@ export class MapboxEngine implements MapEngine {
   resetPitch(): void {
     if (this.map) resetOrientation(this.map, { pitch: 0 });
   }
-  fitBounds(bounds: MapExtent): void {
+  fitBounds(bounds: MapExtent, options?: FitBoundsOptions): void {
     const map = this.map;
     if (!map) return;
     if (bounds.some((value) => !Number.isFinite(value))) return;
     // A degenerate point-sized box cannot be fit; fly to the point instead.
     if (bounds[0] === bounds[2] && bounds[1] === bounds[3]) {
+      const pointZoom = Math.max(map.getZoom(), 14);
+      const zoom =
+        options?.maxZoom !== undefined ? Math.min(pointZoom, options.maxZoom) : pointZoom;
       map.flyTo({
         center: [bounds[0], bounds[1]],
-        zoom: Math.max(map.getZoom(), 14),
+        zoom,
         duration: 800,
+        ...(options?.pitch === undefined ? {} : { pitch: options.pitch }),
       });
       return;
     }
@@ -723,13 +728,19 @@ export class MapboxEngine implements MapEngine {
     // *in*, leaving the data behind the horizon. Cap those at the flat-map
     // zoom so they settle on a whole-globe view instead; narrower fits are
     // untouched. (Same rule the MapLibre engine applies.)
-    const maxZoom = globeSafeMaxZoom(bounds, this.getViewportSize(), FIT_BOUNDS_PADDING);
+    const padding = options?.padding ?? FIT_BOUNDS_PADDING;
+    const maxZoom = globeSafeMaxZoom(bounds, this.getViewportSize(), padding, options?.maxZoom);
     map.fitBounds(
       [
         [bounds[0], bounds[1]],
         [bounds[2], bounds[3]],
       ],
-      { padding: FIT_BOUNDS_PADDING, duration: 800, ...(maxZoom === null ? {} : { maxZoom }) },
+      {
+        padding,
+        duration: 800,
+        ...(maxZoom === null ? {} : { maxZoom }),
+        ...(options?.pitch === undefined ? {} : { pitch: options.pitch }),
+      },
     );
   }
   fitLayer(layer: GeoLibreLayer): boolean {
