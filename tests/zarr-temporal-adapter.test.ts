@@ -946,6 +946,16 @@ describe("a Zarr layer's temporal adapter", () => {
         layerId: id,
         selector: { time: { selected: [0, 2], type: "index" } },
       });
+
+      // Mixed value + index array: for month coordinates [1, 2, 3], 0 falls
+      // back to index 0 while 2 matches coordinate value 2 at position 1.
+      dimensionValues = { month: [1, 2, 3] };
+      const monthId = await addZarrRasterLayer(app, { url: STORE_URL, variable: "month" });
+      await queryZarrLayer(monthId, { type: "Point", coordinates: [0, 0] }, { month: [0, 2] });
+      assert.deepEqual(queryCalls.at(-1), {
+        layerId: monthId,
+        selector: { month: { selected: [0, 1], type: "index" } },
+      });
     } finally {
       restoreFetch();
     }
@@ -1113,6 +1123,22 @@ describe("a Zarr layer's temporal adapter", () => {
       assert.deepEqual(
         useAppStore.getState().layers.find((item) => item.id === id)?.source.selector,
         {},
+      );
+
+      // A rejected edit while a valid renderer update is in flight must not
+      // prevent the valid update from saving its selector when it completes.
+      let releaseValid!: () => void;
+      const validPaused = new Promise<void>((resolve) => {
+        releaseValid = resolve;
+      });
+      setSelectorHook = () => validPaused;
+      const validPromise = setZarrLayerSelector(id, { time: { selected: 1, type: "index" } });
+      assert.equal(await setZarrLayerSelector(id, { month: 1 }), false);
+      releaseValid();
+      assert.equal(await validPromise, true);
+      assert.deepEqual(
+        useAppStore.getState().layers.find((item) => item.id === id)?.source.selector,
+        { time: { selected: 1, type: "index" } },
       );
     } finally {
       console.warn = originalWarn;

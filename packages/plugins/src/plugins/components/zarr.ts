@@ -184,8 +184,10 @@ const rawZarrSetSelectors = new WeakMap<
   object,
   (selector: ZarrLayerSelector) => Promise<void> | void
 >();
-/** Monotonic per-layer selector sequence shared by programmatic and live-panel updates. */
+/** Monotonic per-layer selector sequence for ordering waits across programmatic and panel edits. */
 const selectorSequence = new Map<string, number>();
+/** Latest accepted renderer `setSelector` token per layer, so rejected edits never block saves. */
+const rendererSelectorToken = new Map<string, object>();
 /** Active selector error banners keyed by layer id, so one layer's success never clears another's. */
 const zarrSelectorErrors = new Map<string, string>();
 /** Last banner text written by {@link reportZarrSelectorProblem}, to avoid clearing unrelated errors. */
@@ -948,31 +950,34 @@ function settlePendingZarrDimensionLoad(
   current.settle();
 }
 
-/** Wait for a layer's initial dimension load when `selector` needs coordinate context. */
+/**
+ * Wait for a layer's initial dimension load when `selector` needs coordinate
+ * context. Returns `false` if the wait timed out while loading is still pending.
+ */
 async function waitForZarrDimensionContext(
   layerId: string,
   selector: Record<string, unknown>,
   signal?: AbortSignal,
-): Promise<void> {
-  if (zarrLayerDimensions.has(layerId)) return;
+): Promise<boolean> {
+  if (zarrLayerDimensions.has(layerId)) return true;
   const pending = pendingZarrDimensionLoads.get(layerId);
-  if (!pending || !selectorNeedsDimensionContext(selector)) return;
+  if (!pending || !selectorNeedsDimensionContext(selector)) return true;
   if (signal?.aborted) {
     throw signal.reason instanceof Error
       ? signal.reason
       : new DOMException("The operation was aborted.", "AbortError");
   }
-  await new Promise<void>((resolve, reject) => {
+  return new Promise<boolean>((resolve, reject) => {
     let settled = false;
     const cleanup = () => {
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
     };
-    const finish = () => {
+    const finish = (ready: boolean) => {
       if (settled) return;
       settled = true;
       cleanup();
-      resolve();
+      resolve(ready);
     };
     const onAbort = () => {
       if (settled) return;
@@ -984,20 +989,23 @@ async function waitForZarrDimensionContext(
           : new DOMException("The operation was aborted.", "AbortError"),
       );
     };
-    const timer = setTimeout(finish, ZARR_DIMENSION_WAIT_TIMEOUT_MS);
+    const timer = setTimeout(() => finish(false), ZARR_DIMENSION_WAIT_TIMEOUT_MS);
     signal?.addEventListener("abort", onAbort, { once: true });
-    pending.promise.then(finish, (error) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(error);
-    });
+    pending.promise.then(
+      () => finish(true),
+      (error) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(error);
+      },
+    );
   });
 }
 
 /**
  * Rewrite bare numeric arrays in a `queryData` selector to explicit index
- * arrays when they do not match coordinate values but are valid positions.
+ * arrays, resolving each member value-first before falling back to an index.
  */
 function resolveQueryArraySelector(
   selector: Selector,
@@ -1009,9 +1017,23 @@ function resolveQueryArraySelector(
     const raw = dimensionValues[dimension];
     if (!raw || raw.length === 0 || !Array.isArray(entry) || entry.length === 0) continue;
     if (!entry.every((value): value is number => typeof value === "number")) continue;
-    if (entry.every((value) => Number.isFinite(value) && raw.includes(value))) continue;
-    if (entry.every((value) => Number.isInteger(value) && value >= 0 && value < raw.length)) {
-      next[dimension] = { selected: entry, type: "index" };
+    const indices: number[] = [];
+    let allMatchedValue = true;
+    let allResolved = true;
+    for (const value of entry) {
+      const valueIndex = Number.isFinite(value) ? raw.indexOf(value) : -1;
+      if (valueIndex >= 0) {
+        indices.push(valueIndex);
+      } else if (Number.isInteger(value) && value >= 0 && value < raw.length) {
+        allMatchedValue = false;
+        indices.push(value);
+      } else {
+        allResolved = false;
+        break;
+      }
+    }
+    if (!allMatchedValue && allResolved) {
+      next[dimension] = { selected: indices, type: "index" };
       changed = true;
     }
   }
@@ -1022,6 +1044,7 @@ function resolveQueryArraySelector(
 function cleanupZarrLayerState(layerId: string, clearError = true): void {
   zarrLayerDimensions.delete(layerId);
   selectorSequence.delete(layerId);
+  rendererSelectorToken.delete(layerId);
   settlePendingZarrDimensionLoad(layerId);
   if (clearError) clearZarrSelectorProblem(layerId);
 }
@@ -1065,8 +1088,8 @@ export async function setZarrLayerSelector(
   let applied = structuredClone(selector);
   if (!native) {
     if (!zarrLayerDimensions.has(layerId) && pendingZarrDimensionLoads.has(layerId)) {
-      await waitForZarrDimensionContext(layerId, applied);
-      if (!ownsLayer() || selectorSequence.get(layerId) !== sequence) return false;
+      const ready = await waitForZarrDimensionContext(layerId, applied);
+      if (!ready || !ownsLayer() || selectorSequence.get(layerId) !== sequence) return false;
       instance = zarrControl?.getLayersMap().get(layerId) as
         | { setSelector?: (selector: ZarrLayerSelector) => Promise<void> | void }
         | undefined;
@@ -1088,11 +1111,13 @@ export async function setZarrLayerSelector(
       if (resolved) applied = resolved;
     }
   }
+  const token = {};
+  rendererSelectorToken.set(layerId, token);
   const rawSetSelector = instance
     ? (rawZarrSetSelectors.get(instance) ?? instance.setSelector?.bind(instance))
     : undefined;
   await rawSetSelector?.(applied);
-  if (!ownsLayer() || selectorSequence.get(layerId) !== sequence) return false;
+  if (!ownsLayer() || rendererSelectorToken.get(layerId) !== token) return false;
 
   const store = useAppStore.getState();
   const layer = store.layers.find((item) => item.id === layerId);
@@ -1161,7 +1186,10 @@ export async function queryZarrLayer(
 
   let querySelector = selector;
   if (selector) {
-    await waitForZarrDimensionContext(layerId, selector, options?.signal);
+    const ready = await waitForZarrDimensionContext(layerId, selector, options?.signal);
+    if (!ready) {
+      throw new Error("Timed out waiting for Zarr layer dimension coordinates.");
+    }
     instance = zarrControl?.getLayersMap().get(layerId) as Pick<ZarrLayer, "queryData"> | undefined;
     if (!instance || typeof instance.queryData !== "function") return null;
     const context = zarrLayerDimensions.get(layerId);
@@ -1473,7 +1501,10 @@ function wrapZarrInstanceSelector(layerId: string): void {
     const sequence = (selectorSequence.get(layerId) ?? 0) + 1;
     selectorSequence.set(layerId, sequence);
     if (!zarrLayerDimensions.has(layerId) && pendingZarrDimensionLoads.has(layerId)) {
-      await waitForZarrDimensionContext(layerId, selector);
+      const ready = await waitForZarrDimensionContext(layerId, selector);
+      if (!ready) {
+        throw new Error("Timed out waiting for Zarr layer dimension coordinates.");
+      }
       if (!ownsLayer() || selectorSequence.get(layerId) !== sequence) return;
     }
     const context = zarrLayerDimensions.get(layerId);
@@ -1492,8 +1523,10 @@ function wrapZarrInstanceSelector(layerId: string): void {
       }
       if (resolved) applied = resolved;
     }
+    const token = {};
+    rendererSelectorToken.set(layerId, token);
     await originalSetSelector(applied);
-    if (!ownsLayer() || selectorSequence.get(layerId) !== sequence) return;
+    if (!ownsLayer() || rendererSelectorToken.get(layerId) !== token) return;
     const store = useAppStore.getState();
     const layer = store.layers.find((item) => item.id === layerId);
     if (layer) {
@@ -2196,6 +2229,7 @@ export function teardownZarrControl(app: GeoLibreAppAPI): void {
   zarrControlMounted = false;
   zarrLayerDimensions.clear();
   selectorSequence.clear();
+  rendererSelectorToken.clear();
   for (const pending of pendingZarrDimensionLoads.values()) pending.settle();
   pendingZarrDimensionLoads.clear();
   zarrSelectorErrors.clear();
