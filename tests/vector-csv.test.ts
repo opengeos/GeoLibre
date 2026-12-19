@@ -82,3 +82,17 @@ test("escapes spreadsheet formulas in text and headers while retaining numeric c
     "feature_id,'@column,note,amount,longitude,latitude\n'=1+1,'+SUM(1),'-text,-3,-84,-35",
   );
 });
+
+test("missing attributes that match Object prototype names stay empty", () => {
+  assert.equal(
+    geojsonToCsv({
+      type: "FeatureCollection",
+      features: [
+        { type: "Feature", properties: { constructor: "builder", toString: "A" }, geometry: null },
+        { type: "Feature", properties: {}, geometry: null },
+        { type: "Feature", properties: null, geometry: null },
+      ],
+    }),
+    "feature_id,constructor,toString\n0,builder,A\n1,,\n2,,",
+  );
+});

@@ -29,7 +29,10 @@ export function geojsonToCsv(geojson: FeatureCollection<Geometry | null>): strin
   if (hasPoints) headers.push(unique("longitude"), unique("latitude"));
   const rows = geojson.features.map((feature, index) => {
     const properties = feature.properties ?? {};
-    const values: unknown[] = [feature.id ?? index, ...orderedKeys.map((key) => properties[key])];
+    const values: unknown[] = [
+      feature.id ?? index,
+      ...orderedKeys.map((key) => (Object.hasOwn(properties, key) ? properties[key] : undefined)),
+    ];
     if (hasPoints) {
       const coordinates = feature.geometry?.type === "Point" ? feature.geometry.coordinates : [];
       values.push(...[coordinates[0], coordinates[1]].map((n) => (Number.isFinite(n) ? n : "")));
