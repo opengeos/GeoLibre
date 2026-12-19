@@ -12,10 +12,10 @@
     "@geolibre/ui": "*",
     "@modelcontextprotocol/client": "^2.5.0",
     "@modelcontextprotocol/core": "^2.3.1",
-    "@modelcontextprotocol/ext-apps": "^2.0.4",
+    "@modelcontextprotocol/ext-apps": "^2.1.0",
     "geotiff": "^3.0.5",
-    "i18next": "^27.2.12",
-    "lucide": "^1.91.0",
+    "i18next": "^27.2.13",
+    "lucide": "^1.92.0",
     "maplibre-gl": "6.22.0",
     "pmtiles": "^4.5.0",
     "zod": "^4.6.7"
@@ -23,7 +23,7 @@
   "devDependencies": {
     "esbuild": "^0.28.2",
     "typescript": "^7.0.2",
-    "vite": "^8.4.2",
+    "vite": "^8.4.4",
     "vite-plugin-singlefile": "^2.3.4"
   }
 }
