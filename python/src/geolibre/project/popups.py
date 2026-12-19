@@ -163,34 +163,67 @@ def _popup_boolean(name: str, value: Any) -> bool | None:
     Unlike the CLI helper, ``None`` means unset and ``""`` is rejected (the CLI
     reads both as false); finite real numbers and :class:`~decimal.Decimal`
     values are accepted as zero or nonzero, not only ``int``/``float``; and
-    numeric NumPy scalars are unwrapped, while arrays and temporal scalars are
+    NumPy scalars are unwrapped, while arrays and temporal scalars are
     rejected.
     """
     if value is None:
         return None
-    np = sys.modules.get("numpy")
-    if np is not None and isinstance(value, np.generic | np.ndarray):
-        if isinstance(value, np.ndarray | np.datetime64 | np.timedelta64):
-            raise ValueError(f"{name} must be true or false, got {value!r}")
-        if isinstance(value, np.generic):
-            try:
-                value = value.item()
-            except (ValueError, TypeError):
-                # A failed unwrap is invalid even if the scalar is a real-number subclass.
-                raise ValueError(f"{name} must be true or false, got {value!r}") from None
-    # `bool` first: it is an `int` subclass, so preserve the actual bool value.
+    # `bool` first: it is an `int` subclass, and returning early avoids looking
+    # up NumPy for ordinary Python booleans.
     if isinstance(value, bool):
         return value
+    np = sys.modules.get("numpy")
+    np_generic: type | None = None
+    if np is not None:
+        raw_generic = getattr(np, "generic", None)
+        raw_ndarray = getattr(np, "ndarray", None)
+        if isinstance(raw_ndarray, type) and isinstance(value, raw_ndarray):
+            raise ValueError(f"{name} must be true or false, got {value!r}")
+        if isinstance(raw_generic, type):
+            np_generic = raw_generic
+            if isinstance(value, np_generic):
+                temporal_types = tuple(
+                    t
+                    for t in (getattr(np, "datetime64", None), getattr(np, "timedelta64", None))
+                    if isinstance(t, type)
+                )
+                if temporal_types and isinstance(value, temporal_types):
+                    raise ValueError(f"{name} must be true or false, got {value!r}")
+                try:
+                    value = value.item()
+                except (ValueError, TypeError):
+                    # A failed unwrap is invalid even if the scalar is a real-number subclass.
+                    raise ValueError(f"{name} must be true or false, got {value!r}") from None
+                if isinstance(value, bool):
+                    return value
     if isinstance(value, Decimal):
-        if value.is_finite():
-            return bool(value != 0)
+        if not value.is_finite():
+            raise ValueError(f"{name} must be true or false, got {value!r}")
+        return bool(value != 0)
+    if isinstance(value, numbers.Rational):
+        return bool(value != 0)
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError(f"{name} must be true or false, got {value!r}")
+        return bool(value != 0)
     if isinstance(value, numbers.Real):
+        if np is not None and np_generic is not None and isinstance(value, np_generic):
+            np_isfinite = getattr(np, "isfinite", None)
+            if callable(np_isfinite):
+                try:
+                    finite = bool(np_isfinite(value))
+                except (TypeError, ValueError):
+                    finite = False
+                if not finite:
+                    raise ValueError(f"{name} must be true or false, got {value!r}")
+                return bool(value != 0)
         try:
-            finite = math.isfinite(value)
-        except OverflowError:
+            finite = bool(value - value == 0)
+        except (TypeError, ValueError, OverflowError, ArithmeticError):
             finite = False
-        if finite:
-            return bool(value != 0)
+        if not finite:
+            raise ValueError(f"{name} must be true or false, got {value!r}")
+        return bool(value != 0)
     if isinstance(value, str):
         token = value.strip().lower()
         if token in {"true", "1", "yes", "on"}:

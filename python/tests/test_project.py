@@ -7,6 +7,8 @@ the bundled web app, so they run in plain CI.
 from __future__ import annotations
 
 import json
+import sys
+import types
 from decimal import Decimal
 from fractions import Fraction
 
@@ -754,6 +756,8 @@ def _popup_boolean_option(option, value):
         (Decimal("1.5"), True),
         (Fraction(0), False),
         (Fraction(1, 2), True),
+        pytest.param(10**400, True, id="large-int"),
+        pytest.param(Fraction(10**400), True, id="large-fraction"),
         ("true", True),
         ("1", True),
         ("yes", True),
@@ -792,6 +796,24 @@ def test_popup_boolean_options_parse_numpy_scalars():
     config = project.popup_config(hover=np.longdouble(1.5))
     assert config == {"hover": True}
     assert config["hover"] is True
+    assert project.popup_config(
+        click=np.longdouble(0),
+        hover=np.finfo(np.longdouble).max,
+        show_feature_id=np.str_("false"),
+    ) == {"click": False, "hover": True, "showFeatureId": False}
+    assert project.popup_config(click=np.str_("yes")) == {"click": True}
+
+
+def test_popup_boolean_handles_partially_initialized_numpy_module(monkeypatch):
+    monkeypatch.setitem(sys.modules, "numpy", types.SimpleNamespace())
+
+    assert project.popup_config(click=False, hover=1, show_feature_id="yes") == {
+        "click": False,
+        "hover": True,
+        "showFeatureId": True,
+    }
+    with pytest.raises(ValueError, match="click must be true or false"):
+        project.popup_config(click="maybe")
 
 
 def test_popup_boolean_options_reject_numpy_arrays():
@@ -833,8 +855,9 @@ def test_popup_boolean_rejects_numpy_scalar_when_item_fails(error_type):
 def test_popup_boolean_options_reject_numpy_nan():
     np = pytest.importorskip("numpy")
 
-    with pytest.raises(ValueError, match="click must be true or false"):
-        project.popup_config(click=np.float64("nan"))
+    for value in (np.float64("nan"), np.longdouble("nan"), np.longdouble("inf")):
+        with pytest.raises(ValueError, match="click must be true or false"):
+            project.popup_config(click=value)
 
 
 def test_popup_boolean_options_reject_empty_string_instead_of_matching_cli():
@@ -850,7 +873,7 @@ def test_popup_boolean_options_reject_empty_string_instead_of_matching_cli():
         float("inf"),
         Decimal("NaN"),
         Decimal("Infinity"),
-        10**400,
+        b"true",
         "maybe",
         [],
         {},
