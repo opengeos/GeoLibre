@@ -359,6 +359,91 @@ describe("PluginManager disabledBuiltins lifecycle", () => {
     assert.ok(snapshot.activePluginIds.includes("maplibre-atmosphere-effects"));
     assert.equal(snapshot.mapControlPositions["maplibre-atmosphere-effects"], "top-left");
     assert.deepEqual(snapshot.settings["maplibre-atmosphere-effects"], { haloColor: "#ff0000" });
+
+    // A policy-triggered restore for the same project state (for example after
+    // useExternalPluginsReady finishes rescanning) must keep the captured live
+    // settings and activation intact, while a New Project reset clears them.
+    const sameState: ProjectPluginState = {
+      manifestUrls: [],
+      activePluginIds: ["maplibre-atmosphere-effects"],
+      mapControlPositions: { "maplibre-atmosphere-effects": "top-right" },
+      settings: { "maplibre-atmosphere-effects": { haloColor: "#112233" } },
+    };
+    const sameManager = new PluginManager();
+    const sameEffects = makeLazyBuiltIn("maplibre-atmosphere-effects", { activeByDefault: true });
+    sameManager.registerLazy(sameEffects.registration);
+    sameManager.restoreProjectState(sameState, app);
+    await sameManager.pendingActivation("maplibre-atmosphere-effects");
+    sameManager.applyPluginState("maplibre-atmosphere-effects", app, { haloColor: "#00ff00" });
+    sameManager.setMapControlPosition("maplibre-atmosphere-effects", app, "top-left");
+    sameManager.setDisabledPlugins(["maplibre-atmosphere-effects"], app);
+    sameManager.restoreProjectState(sameState, app);
+    const afterSameRestore = sameManager.getProjectState();
+    assert.ok(afterSameRestore.activePluginIds.includes("maplibre-atmosphere-effects"));
+    assert.equal(afterSameRestore.mapControlPositions["maplibre-atmosphere-effects"], "top-left");
+    assert.deepEqual(afterSameRestore.settings["maplibre-atmosphere-effects"], {
+      haloColor: "#00ff00",
+    });
+
+    // A New Project reset clears the policy snapshot.
+    sameManager.restoreProjectState(null, app, { resetMissingSettings: true });
+    const afterReset = sameManager.getProjectState();
+    assert.ok(!afterReset.activePluginIds.includes("maplibre-atmosphere-effects"));
+    assert.equal(afterReset.settings["maplibre-atmosphere-effects"], undefined);
+  });
+
+  test("re-enabling an inactive plugin restores helper-created settings cleared by teardown", async () => {
+    const manager = new PluginManager();
+    let storedImageState: unknown = undefined;
+    const compImpl: GeoLibrePlugin = {
+      id: "maplibre-gl-components",
+      name: "Components",
+      version: "1.0.0",
+      activate: () => true,
+      deactivate: () => {
+        // Mirrors closeMaplibreComponentControls clearing helper-created controls.
+        storedImageState = undefined;
+      },
+      getProjectState: () => storedImageState,
+      applyProjectState: (_app, next) => {
+        storedImageState = next;
+        return true;
+      },
+    };
+    let loaded = false;
+    manager.registerLazy({
+      metadata: {
+        id: "maplibre-gl-components",
+        name: "Components",
+        version: "1.0.0",
+        category: "map",
+        hooks: ["getProjectState", "applyProjectState"],
+      },
+      peek: () => (loaded ? compImpl : undefined),
+      load: async () => {
+        loaded = true;
+        return compImpl;
+      },
+    });
+
+    const { app } = makeStubApp();
+    manager.restoreProjectState(null, app);
+    await manager.runPluginHelper("maplibre-gl-components", app, () => {
+      storedImageState = { images: [{ id: "img-1", url: "https://example.com/logo.png" }] };
+    });
+
+    // Disabling tears down the helper control while preserving its settings in the snapshot.
+    manager.setDisabledPlugins(["maplibre-gl-components"], app);
+    assert.equal(storedImageState, undefined);
+    assert.deepEqual(manager.getProjectState().settings["maplibre-gl-components"], {
+      images: [{ id: "img-1", url: "https://example.com/logo.png" }],
+    });
+
+    // Re-enabling restores the captured settings back into the plugin so snapshots keep them.
+    manager.setDisabledPlugins([], app);
+    assert.deepEqual(manager.getProjectState().settings["maplibre-gl-components"], {
+      images: [{ id: "img-1", url: "https://example.com/logo.png" }],
+    });
   });
 
   test("disabling while lazy restore, helper preparation, or activation is in flight cancels pending work", async () => {

@@ -432,13 +432,51 @@ export class PluginManager {
       }
       this.disabledSnapshots.set(id, { position, hasSettings, settings });
     }
+    const reEnabledSnapshots = new Map<
+      string,
+      {
+        position?: GeoLibreMapControlPosition;
+        hasSettings: boolean;
+        settings?: unknown;
+      }
+    >();
     for (const id of previousDisabled) {
       if (!next.has(id)) {
+        const snapshot = this.disabledSnapshots.get(id);
+        if (snapshot) reEnabledSnapshots.set(id, snapshot);
         this.disabledSnapshots.delete(id);
       }
     }
 
     this.disabled = next;
+
+    // Restore captured live settings/positions for plugins re-enabled after a
+    // policy teardown (for example helper-created Components controls cleared
+    // by `teardownLoaded`) so re-enabling does not discard project content.
+    if (app && reEnabledSnapshots.size > 0) {
+      for (const [id, snapshot] of reEnabledSnapshots) {
+        const plugin = this.plugins.get(id);
+        if (!plugin || !this.supportsEngine(id, app) || !this.isApiCompatible(id, app)) continue;
+        const scopedApp = this.scopeAppToPlugin(app, id, { hostHelper: true }, this.restorePass);
+        try {
+          if (
+            snapshot.position &&
+            plugin.setMapControlPosition &&
+            plugin.getMapControlPosition?.() !== snapshot.position
+          ) {
+            plugin.setMapControlPosition(scopedApp, snapshot.position);
+          }
+          if (snapshot.hasSettings && snapshot.settings !== undefined && plugin.applyProjectState) {
+            plugin.applyProjectState(scopedApp, snapshot.settings);
+          }
+        } catch (error) {
+          console.warn(
+            `[GeoLibre] Plugin '${id}' threw while restoring state after re-enabling from deployment policy.`,
+            error,
+          );
+        }
+      }
+    }
     const deactivated: string[] = [];
     for (const id of next) {
       // Cancel any pending lazy restore or activation even when the plugin is
@@ -1132,11 +1170,24 @@ export class PluginManager {
         }
       }
     }
+    const isSameProjectState = !options.resetMissingSettings && state === this.deferredState;
+    const preservedDisabledActive = new Set<string>();
+    if (isSameProjectState) {
+      for (const id of this.deferredActive) {
+        if (this.disabled.has(id) && this.disabledSnapshots.has(id)) {
+          preservedDisabledActive.add(id);
+        }
+      }
+    } else {
+      this.disabledSnapshots.clear();
+    }
     this.renderer = renderer;
     this.lastHostApiVersion = this.hostApiVersion(app);
-    this.disabledSnapshots.clear();
     this.deferredState = state;
     this.deferredActive.clear();
+    for (const id of preservedDisabledActive) {
+      this.deferredActive.add(id);
+    }
     const requestedActive = [
       ...(state?.activePluginIds ??
         Array.from(this.defaultActive).filter((id) => !this.disabled.has(id))),
