@@ -6,12 +6,13 @@ import {
 } from "@geolibre/core";
 import type { GeoLibreLayer, LayerGroup, LayerQuickFilter } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
-import { Button } from "@geolibre/ui";
-import { Eye, EyeOff, Filter, Folder, Layers } from "lucide-react";
-import { Fragment, useMemo, type RefObject } from "react";
+import { Button, Input } from "@geolibre/ui";
+import { Eye, EyeOff, Filter, Folder, Layers, Search, X } from "lucide-react";
+import { Fragment, useMemo, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { useQuickFilterProfiles } from "../../hooks/useQuickFilterProfiles";
 import { layerFilteredHintKey } from "../../lib/layer-filter-hint";
+import { searchProjectLayers } from "../../lib/layer-search";
 import { LayerHoverControls } from "./layer-panel/LayerHoverControls";
 import { QuickFilterControl } from "./QuickFilterControl";
 import { AppControlsPanel } from "./AppControlsPanel";
@@ -104,18 +105,40 @@ export function ViewerLayerPanel({ mapControllerRef, mapReadyGeneration }: Viewe
   const layers = useAppStore((state) => state.layers);
   const layerGroups = useAppStore((state) => state.layerGroups);
   const setLayerVisibility = useAppStore((state) => state.setLayerVisibility);
+  const [layerQuery, setLayerQuery] = useState("");
 
   const groupById = useMemo(
     () => new Map(layerGroups.map((group) => [group.id, group] as const)),
     [layerGroups],
   );
 
+  const filteredLayerIds = useMemo(() => {
+    const trimmed = layerQuery.trim();
+    if (!trimmed) return null;
+    if (trimmed.length === 1) {
+      const needle = trimmed.toLowerCase();
+      return new Set(
+        layers
+          .filter((layer) => layer.name.toLowerCase().includes(needle))
+          .map((layer) => layer.id),
+      );
+    }
+    const matches = searchProjectLayers(layers, layerGroups, trimmed, {
+      limit: Math.max(layers.length, 20),
+      minScore: 60,
+    });
+    return new Set(matches.map((match) => match.layer.id));
+  }, [layerGroups, layerQuery, layers]);
+
   // Each layer paired with the folder headers to draw above it: the chain from
   // the outermost ancestor down to its own group, emitted once, at the group's
   // first member. `visited` guards a parent cycle in a hand-edited project.
   const rows = useMemo(() => {
     const emitted = new Set<string>();
-    return [...layers].reverse().map((layer) => {
+    const ordered = filteredLayerIds
+      ? [...layers].reverse().filter((layer) => filteredLayerIds.has(layer.id))
+      : [...layers].reverse();
+    return ordered.map((layer) => {
       const chain: LayerGroup[] = [];
       let groupId = layer.groupId;
       const visited = new Set<string>();
@@ -130,7 +153,7 @@ export function ViewerLayerPanel({ mapControllerRef, mapReadyGeneration }: Viewe
       for (const group of headers) emitted.add(group.id);
       return { layer, headers, depth: chain.length };
     });
-  }, [groupById, layers]);
+  }, [filteredLayerIds, groupById, layers]);
 
   return (
     <aside className="w-72 shrink-0 overflow-y-auto border-e bg-card p-3">
@@ -139,12 +162,37 @@ export function ViewerLayerPanel({ mapControllerRef, mapReadyGeneration }: Viewe
         editable={false}
         className="mb-3 rounded-md border"
       />
-      <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold">
+      <h2 className="mb-2 flex items-center gap-2 text-sm font-semibold">
         <Layers className="h-4 w-4" />
         {t("sharedRail.layers")}
       </h2>
+      <div className="relative mb-2">
+        <Search className="pointer-events-none absolute start-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+        <Input
+          value={layerQuery}
+          onChange={(event) => setLayerQuery(event.target.value)}
+          placeholder={t("layers.searchLayersPlaceholder")}
+          aria-label={t("layers.searchLayersPlaceholder")}
+          className="h-7 pe-7 ps-7 text-xs"
+        />
+        {layerQuery ? (
+          <button
+            type="button"
+            onClick={() => setLayerQuery("")}
+            aria-label={t("layers.searchLayersClear")}
+            className="absolute end-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:text-foreground"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        ) : null}
+      </div>
       <LayerHoverControls className="mb-2 border-b pb-2" />
       <div className="space-y-1">
+        {rows.length === 0 && filteredLayerIds ? (
+          <p className="px-2 py-3 text-xs text-muted-foreground">
+            {t("layers.searchLayersNoResults")}
+          </p>
+        ) : null}
         {rows.map(({ layer, headers, depth }) => (
           <Fragment key={layer.id}>
             {headers.map((group, index) => (

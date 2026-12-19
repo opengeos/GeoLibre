@@ -1,0 +1,183 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  damerauLevenshtein,
+  haversineKm,
+  normalizeSearchText,
+  rankFuzzyItems,
+  scoreFuzzyText,
+  scoreSpatialFuzzy,
+  type GeoLibreLayer,
+  type LayerGroup,
+} from "@geolibre/core";
+import { matchesAttributeQuickFilter } from "../apps/geolibre-desktop/src/lib/attribute-filter";
+import { searchLayerFeatures } from "../apps/geolibre-desktop/src/lib/feature-search";
+import { searchProjectLayers } from "../apps/geolibre-desktop/src/lib/layer-search";
+
+function makeGeoJsonLayer(
+  id: string,
+  name: string,
+  features: GeoJSON.Feature[],
+  extra: Partial<GeoLibreLayer> = {},
+): GeoLibreLayer {
+  return {
+    id,
+    name,
+    type: "geojson",
+    visible: true,
+    opacity: 1,
+    geojson: { type: "FeatureCollection", features },
+    ...extra,
+  } as GeoLibreLayer;
+}
+
+describe("normalizeSearchText & Unicode fuzzy matching", () => {
+  it("normalizes diacritics and preserves non-Latin Unicode scripts idempotently", () => {
+    assert.equal(normalizeSearchText("São Paulo"), "sao paulo");
+    assert.equal(normalizeSearchText("Zürich"), "zurich");
+    assert.equal(normalizeSearchText("北京"), "北京");
+    assert.equal(normalizeSearchText("Москва"), "москва");
+    assert.equal(normalizeSearchText("house 123  456"), "house 123 456");
+
+    for (const sample of ["São Paulo", "北京", "house 123  456", "O'Brien's Creek"]) {
+      const once = normalizeSearchText(sample);
+      assert.equal(normalizeSearchText(once), once);
+    }
+  });
+
+  it("handles multi-space text without throwing and matches CJK strings accurately", () => {
+    const res = scoreFuzzyText("tower", "house 123  456");
+    assert.deepEqual(res, { score: 0, kind: "none" });
+
+    assert.deepEqual(scoreFuzzyText("北京", "北京"), { score: 100, kind: "exact" });
+    const cjkPrefix = scoreFuzzyText("北京", "北京市");
+    assert.equal(cjkPrefix.kind, "prefix");
+    assert.ok(cjkPrefix.score > 90);
+
+    const diacritic = scoreFuzzyText("Sao Paulo", "São Paulo");
+    assert.deepEqual(diacritic, { score: 100, kind: "exact" });
+  });
+
+  it("matches typos with Damerau-Levenshtein while guarding numeric conflicts", () => {
+    assert.equal(damerauLevenshtein("calfornia", "california", 2), 1);
+    const typo = scoreFuzzyText("missisippi", "Mississippi River Basin");
+    assert.equal(typo.kind, "fuzzy");
+    assert.ok(typo.score >= 80);
+
+    // Numeric conflict guard: "Ward 1" must never match "Ward 2".
+    assert.deepEqual(scoreFuzzyText("Ward 1", "Ward 2"), { score: 0, kind: "none" });
+    assert.equal(scoreFuzzyText("Ward 1", "Ward 1").kind, "exact");
+  });
+
+  it("supports optional spatial proximity ranking", () => {
+    const dist = haversineKm(37.7749, -122.4194, 34.0522, -118.2437);
+    assert.ok(dist > 540 && dist < 570);
+
+    const near = scoreSpatialFuzzy("springfield", "Springfield", {
+      biasCenter: [-89.65, 39.78],
+      candidateCenter: [-89.64, 39.79],
+    });
+    const far = scoreSpatialFuzzy("springfield", "Springfield", {
+      biasCenter: [-89.65, 39.78],
+      candidateCenter: [-123.02, 44.05],
+    });
+    assert.ok(near.score > far.score);
+
+    const ranked = rankFuzzyItems(
+      "springfield",
+      [
+        { name: "Springfield, OR", center: [-123.02, 44.05] as [number, number] },
+        { name: "Springfield, IL", center: [-89.64, 39.79] as [number, number] },
+      ],
+      (item) => item.name,
+      { biasCenter: [-89.65, 39.78], getCenter: (item) => item.center },
+    );
+    assert.equal(ranked[0]?.item.name, "Springfield, IL");
+  });
+});
+
+describe("matchesAttributeQuickFilter", () => {
+  it("never throws on BigInt values and never matches property names", () => {
+    const row = {
+      population: 9007199254740993n,
+      secretColumnName: "Mississippi",
+      photo: "data:image/png;base64,AAAA",
+    };
+
+    assert.equal(matchesAttributeQuickFilter("row-1", row, "nomatchxyz"), false);
+    assert.equal(matchesAttributeQuickFilter("row-1", row, "secretColumnName"), false);
+    assert.equal(matchesAttributeQuickFilter("row-1", row, "9007199254740993"), true);
+    assert.equal(matchesAttributeQuickFilter("row-1", row, "missisippi"), true);
+    assert.equal(matchesAttributeQuickFilter("row-1", row, "base64"), false);
+  });
+});
+
+describe("searchProjectLayers & fuzzy searchLayerFeatures", () => {
+  it("fuzzy-searches layers by name, group, metadata tags, and field names", () => {
+    const groups: LayerGroup[] = [
+      { id: "g1", name: "Hydrology", visible: true, collapsed: false, opacity: 1 },
+    ];
+    const layers: GeoLibreLayer[] = [
+      makeGeoJsonLayer("l1", "Watershed Boundaries", [], {
+        groupId: "g1",
+        metadata: { description: "River catchment polygons", tags: ["basin", "runoff"] },
+      }),
+      makeGeoJsonLayer("l2", "Parcel Cadastre", [
+        {
+          type: "Feature",
+          properties: { owner_name: "Alice", parcel_code: "P-100" },
+          geometry: { type: "Point", coordinates: [0, 0] },
+        },
+      ]),
+    ];
+
+    const byTypo = searchProjectLayers(layers, groups, "watershd");
+    assert.equal(byTypo[0]?.layer.id, "l1");
+    assert.equal(byTypo[0]?.groupName, "Hydrology");
+
+    const byTag = searchProjectLayers(layers, groups, "catchment");
+    assert.equal(byTag[0]?.layer.id, "l1");
+
+    const byField = searchProjectLayers(layers, groups, "parcel_code");
+    assert.equal(byField[0]?.layer.id, "l2");
+  });
+
+  it("supports fuzzy feature matching and viewBbox prioritization/restriction", () => {
+    const layer = makeGeoJsonLayer("cities", "Cities", [
+      {
+        type: "Feature",
+        id: "far",
+        properties: { name: "Springfield" },
+        geometry: { type: "Point", coordinates: [-123.02, 44.05] },
+      },
+      {
+        type: "Feature",
+        id: "near",
+        properties: { name: "Springfield" },
+        geometry: { type: "Point", coordinates: [-89.64, 39.79] },
+      },
+      {
+        type: "Feature",
+        id: "typo",
+        properties: { name: "Mississippi Station" },
+        geometry: { type: "Point", coordinates: [-89.5, 39.8] },
+      },
+    ]);
+
+    const typoHits = searchLayerFeatures([layer], "missisippi");
+    assert.equal(typoHits[0]?.matches[0]?.featureId, "typo");
+    assert.equal(typoHits[0]?.matches[0]?.kind, "fuzzy");
+
+    const viewBbox = [-90.5, 39.0, -89.0, 40.5];
+    const rankedByView = searchLayerFeatures([layer], "Springfield", { viewBbox });
+    assert.equal(rankedByView[0]?.matches[0]?.featureId, "near");
+    assert.equal(rankedByView[0]?.matches[0]?.inView, true);
+
+    const restricted = searchLayerFeatures([layer], "Springfield", {
+      viewBbox,
+      restrictToView: true,
+    });
+    assert.equal(restricted[0]?.matches.length, 1);
+    assert.equal(restricted[0]?.matches[0]?.featureId, "near");
+  });
+});
