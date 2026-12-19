@@ -18,6 +18,7 @@ import {
   getLayerFeatureCount,
   isInternalPopupField,
   normalizeSearchBounds,
+  normalizeSearchText,
   PHOTO_PROPERTY,
   resolveLayerGeoArrow,
   scoreFuzzyText,
@@ -224,6 +225,24 @@ function featureIntersectsBounds(
   return geometryIntersectsBounds(geometry, bounds);
 }
 
+const TOKEN_BOUNDARY_RE = /[^\p{L}\p{M}\p{N}]/u;
+
+/**
+ * Cheap pre-filter before invoking `scoreFuzzyText` across 50k-feature layers:
+ * skips huge prose values and single-token candidates whose length ratio is far
+ * outside any plausible edit distance. Uses the same token boundaries as
+ * `normalizeSearchText` so period- or slash-separated identifiers are treated as
+ * multi-token candidates.
+ */
+function passesFuzzyPrefilter(text: string, queryLength: number): boolean {
+  if (text.length === 0 || text.length > Math.max(160, queryLength * 8)) return false;
+  if (!TOKEN_BOUNDARY_RE.test(text)) {
+    const maxLenDiff = Math.max(3, Math.ceil(queryLength * 0.45));
+    if (Math.abs(text.length - queryLength) > maxLenDiff) return false;
+  }
+  return true;
+}
+
 /**
  * Search one layer's features for `needle` (already trimmed and lowercased).
  *
@@ -235,27 +254,14 @@ function featureIntersectsBounds(
  *
  * @param layer The layer to scan.
  * @param needle The lowercased query.
+ * @param normalizedQuery Query pre-normalized with `normalizeSearchText`.
  * @param options Cost caps and limits.
  * @returns The layer's group, or null when nothing matched.
  */
-/**
- * Cheap pre-filter before invoking `scoreFuzzyText` across 50k-feature layers:
- * skips huge prose values and single-token candidates whose length ratio is far
- * outside any plausible edit distance.
- */
-function passesFuzzyPrefilter(text: string, needleLength: number): boolean {
-  if (text.length === 0 || text.length > Math.max(160, needleLength * 8)) return false;
-  if (!/[\s\-_,/]/.test(text)) {
-    const maxLenDiff = Math.max(3, Math.ceil(needleLength * 0.45));
-    if (Math.abs(text.length - needleLength) > maxLenDiff) return false;
-  }
-  return true;
-}
-
 function searchLayer(
   layer: GeoLibreLayer,
   needle: string,
-  rawQuery: string,
+  normalizedQuery: string,
   options: {
     maxPerLayer: number;
     maxFeaturesPerLayer: number;
@@ -274,7 +280,7 @@ function searchLayer(
   const skip = skippedFields(layer);
   const best = new Map<string, FeatureSearchMatch>();
   const fuzzyScores = new Map<string, number>();
-  const allowFuzzy = needle.length >= FUZZY_MIN_QUERY_LENGTH;
+  const allowFuzzy = normalizedQuery.length >= FUZZY_MIN_QUERY_LENGTH;
   const started = now();
   let exactCount = 0;
   let inViewExactCount = 0;
@@ -332,11 +338,17 @@ function searchLayer(
       let fuzzyScore = 0;
       if (!kind && allowFuzzy) {
         const previous = best.get(featureId);
-        if (previous && KIND_RANK[previous.kind] < KIND_RANK.fuzzy) continue;
-        if (!passesFuzzyPrefilter(text, needle.length)) continue;
-        const scored = scoreFuzzyText(rawQuery, text);
+        if (previous && previous.kind === "exact") continue;
+        if (!passesFuzzyPrefilter(text, normalizedQuery.length)) continue;
+        const scored = scoreFuzzyText(normalizedQuery, text);
         if (scored.kind !== "none" && scored.score >= FUZZY_MIN_SCORE) {
-          kind = "fuzzy";
+          // Preserve exact/prefix/contains classification for diacritic-folded
+          // matches (e.g. "sao" matching "São Paulo" as a prefix) instead of
+          // demoting them to "fuzzy".
+          kind =
+            scored.kind === "exact" || scored.kind === "prefix" || scored.kind === "contains"
+              ? scored.kind
+              : "fuzzy";
           fuzzyScore = scored.score;
         }
       }
@@ -459,6 +471,7 @@ export function searchLayerFeatures(
   const rawQuery = query.trim();
   const needle = rawQuery.toLowerCase();
   if (needle.length < MIN_FEATURE_QUERY_LENGTH) return [];
+  const normalizedQuery = normalizeSearchText(rawQuery);
   const maxLayers = options.maxLayers ?? DEFAULT_MAX_LAYERS;
   const layerBudgetMs = options.layerBudgetMs ?? DEFAULT_LAYER_BUDGET_MS;
   const totalBudgetMs = options.totalBudgetMs ?? DEFAULT_TOTAL_BUDGET_MS;
@@ -481,7 +494,7 @@ export function searchLayerFeatures(
     const remaining = totalBudgetMs - (now() - started);
     if (remaining <= 0) break;
     if (!isSearchableLayer(layer, groupById)) continue;
-    const group = searchLayer(layer, needle, rawQuery, {
+    const group = searchLayer(layer, needle, normalizedQuery, {
       maxPerLayer: options.maxPerLayer ?? DEFAULT_MAX_PER_LAYER,
       maxFeaturesPerLayer: options.maxFeaturesPerLayer ?? DEFAULT_MAX_FEATURES_PER_LAYER,
       // Never let one layer spend more than the call has left.

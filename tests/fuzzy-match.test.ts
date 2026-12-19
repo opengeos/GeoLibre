@@ -56,17 +56,35 @@ describe("normalizeSearchText & Unicode fuzzy matching", () => {
 
     const diacritic = scoreFuzzyText("Sao Paulo", "São Paulo");
     assert.deepEqual(diacritic, { score: 100, kind: "exact" });
+
+    // Preserve Indic vowel signs, Thai vowel/tone marks, and Japanese dakuten.
+    assert.notEqual(normalizeSearchText("कि"), normalizeSearchText("का"));
+    assert.notEqual(normalizeSearchText("กิน"), normalizeSearchText("กน"));
+    assert.notEqual(normalizeSearchText("ガ"), normalizeSearchText("カ"));
+    assert.equal(scoreFuzzyText("कि", "का").kind, "none");
+    assert.notEqual(scoreFuzzyText("กิน", "กน").kind, "exact");
+    assert.equal(scoreFuzzyText("ガ", "カ").kind, "none");
+    assert.equal(scoreFuzzyText("कि", "कि").kind, "exact");
+    assert.equal(scoreFuzzyText("ガ", "ガ").kind, "exact");
   });
 
-  it("matches typos with Damerau-Levenshtein while guarding numeric conflicts", () => {
+  it("matches typos with Damerau-Levenshtein while guarding numeric conflicts and long inputs", () => {
     assert.equal(damerauLevenshtein("calfornia", "california", 2), 1);
     const typo = scoreFuzzyText("missisippi", "Mississippi River Basin");
     assert.equal(typo.kind, "fuzzy");
     assert.ok(typo.score >= 80);
 
-    // Numeric conflict guard: "Ward 1" must never match "Ward 2".
+    // Numeric conflict guard (ASCII, Unicode decimal digits, and per-window).
     assert.deepEqual(scoreFuzzyText("Ward 1", "Ward 2"), { score: 0, kind: "none" });
+    assert.deepEqual(scoreFuzzyText("Ward 1", "Ward 2 District 1"), { score: 0, kind: "none" });
+    assert.deepEqual(scoreFuzzyText("वार्ड १", "वार्ड २"), { score: 0, kind: "none" });
     assert.equal(scoreFuzzyText("Ward 1", "Ward 1").kind, "exact");
+
+    // Long-string DP bound prevents quadratic blowup.
+    assert.deepEqual(scoreFuzzyText(`${"a".repeat(80)}b`, `${"a".repeat(80)}c`), {
+      score: 0,
+      kind: "none",
+    });
   });
 
   it("supports optional spatial proximity ranking", () => {
@@ -159,14 +177,25 @@ describe("searchProjectLayers & fuzzy searchLayerFeatures", () => {
       {
         type: "Feature",
         id: "typo",
-        properties: { name: "Mississippi Station" },
+        properties: { name: "Mississippi.River.Basin" },
         geometry: { type: "Point", coordinates: [-89.5, 39.8] },
+      },
+      {
+        type: "Feature",
+        id: "diacritic",
+        properties: { name: "São Paulo" },
+        geometry: { type: "Point", coordinates: [-46.63, -23.55] },
       },
     ]);
 
     const typoHits = searchLayerFeatures([layer], "missisippi");
     assert.equal(typoHits[0]?.matches[0]?.featureId, "typo");
     assert.equal(typoHits[0]?.matches[0]?.kind, "fuzzy");
+
+    // Diacritic-folded prefix keeps "prefix" rank rather than demoting to "fuzzy".
+    const diacriticHits = searchLayerFeatures([layer], "sao");
+    assert.equal(diacriticHits[0]?.matches[0]?.featureId, "diacritic");
+    assert.equal(diacriticHits[0]?.matches[0]?.kind, "prefix");
 
     const viewBbox = [-90.5, 39.0, -89.0, 40.5];
     const rankedByView = searchLayerFeatures([layer], "Springfield", { viewBbox });

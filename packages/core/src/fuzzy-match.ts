@@ -50,16 +50,48 @@ export interface RankedFuzzyItem<T> {
   distanceKm: number | null;
 }
 
-const COMBINING_MARKS_RE = /\p{M}+/gu;
+// Strip only Latin/Greek/Cyrillic combining diacritics (U+0300..U+036F) so
+// accents fold ("São Paulo" -> "sao paulo") while Indic/Thai vowel signs and
+// Japanese dakuten (recomposed via NFC) remain distinct.
+const COMBINING_DIACRITICS_RE = /[\u0300-\u036f]+/g;
 const APOSTROPHE_RE = /['’\u2018\u2019]/g;
-const NON_ALNUM_UNICODE_RE = /[^\p{L}\p{N}]+/gu;
+const NON_ALNUM_UNICODE_RE = /[^\p{L}\p{M}\p{N}]+/gu;
 const NUMERIC_TOKEN_RE = /\d+/g;
+const MAX_FUZZY_EDIT_CODEPOINTS = 64;
+
+// Unicode decimal digit block zeros (ASCII, Arabic-Indic, Extended Arabic-Indic,
+// NKo, Devanagari, Bengali, Gurmukhi, Gujarati, Odia, Tamil, Telugu, Kannada,
+// Malayalam, Sinhala, Thai, Lao, Tibetan, Myanmar, Khmer, Mongolian, Fullwidth).
+const UNICODE_DIGIT_ZEROS = [
+  0x0660, 0x06f0, 0x07c0, 0x0966, 0x09e6, 0x0a66, 0x0ae6, 0x0b66, 0x0be6, 0x0c66, 0x0ce6, 0x0d66,
+  0x0de6, 0x0e50, 0x0ed0, 0x0f20, 0x1040, 0x1090, 0x17e0, 0x1810, 0xff10,
+] as const;
+
+function foldUnicodeDecimalDigits(text: string): string {
+  let out = "";
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    let mapped = false;
+    if (code >= 0x0660) {
+      for (let z = 0; z < UNICODE_DIGIT_ZEROS.length; z += 1) {
+        const zero = UNICODE_DIGIT_ZEROS[z];
+        if (code >= zero && code <= zero + 9) {
+          out += String(code - zero);
+          mapped = true;
+          break;
+        }
+      }
+    }
+    if (!mapped) out += text[i];
+  }
+  return out;
+}
 
 /**
  * Normalize text for global Unicode-aware search matching: NFKD decomposition,
- * strip combining marks (diacritics), lowercase, drop apostrophes, and collapse
- * non-alphanumeric separators to single spaces while preserving all Unicode
- * letters and digits (Latin, CJK, Cyrillic, Arabic, Devanagari, etc.).
+ * strip combining diacritics (`U+0300..U+036F`), NFC recomposition (preserving
+ * Indic/Thai vowel signs and Japanese dakuten), lowercase, drop apostrophes,
+ * and collapse non-alphanumeric separators to single spaces.
  *
  * Strictly idempotent: `normalizeSearchText(normalizeSearchText(x)) === normalizeSearchText(x)`.
  */
@@ -67,7 +99,8 @@ export function normalizeSearchText(text: string): string {
   if (typeof text !== "string" || !text) return "";
   return text
     .normalize("NFKD")
-    .replace(COMBINING_MARKS_RE, "")
+    .replace(COMBINING_DIACRITICS_RE, "")
+    .normalize("NFC")
     .toLowerCase()
     .replace(APOSTROPHE_RE, "")
     .replace(NON_ALNUM_UNICODE_RE, " ")
@@ -75,7 +108,8 @@ export function normalizeSearchText(text: string): string {
 }
 
 function extractNumericTokens(normalized: string): string[] {
-  const matches = normalized.match(NUMERIC_TOKEN_RE);
+  const folded = foldUnicodeDecimalDigits(normalized);
+  const matches = folded.match(NUMERIC_TOKEN_RE);
   if (!matches) return [];
   return matches.map((m) => m.replace(/^0+(?=\d)/, ""));
 }
@@ -201,7 +235,7 @@ function scorePairEdit(a: string, b: string, penalty = 0): FuzzyScoreResult {
   const lenA = toCodePoints(a).length;
   const lenB = toCodePoints(b).length;
   const maxLen = Math.max(lenA, lenB);
-  if (maxLen < 3) return { score: 0, kind: "none" };
+  if (maxLen < 3 || maxLen > MAX_FUZZY_EDIT_CODEPOINTS) return { score: 0, kind: "none" };
   const maxDist = Math.max(1, Math.floor(maxLen * 0.38));
   if (Math.abs(lenA - lenB) > maxDist) return { score: 0, kind: "none" };
   const dist = damerauLevenshtein(a, b, maxDist);
@@ -253,7 +287,7 @@ export function scoreFuzzyText(query: string, candidate: string): FuzzyScoreResu
     const winLen = qWords.length;
     for (let i = 0; i <= cWords.length - winLen; i += 1) {
       const sliceNorm = winLen === 1 ? cWords[i] : cWords.slice(i, i + winLen).join(" ");
-      if (!sliceNorm) continue;
+      if (!sliceNorm || !passesNumericGuard(normQ, sliceNorm)) continue;
       best = pickBetter(best, scorePairEdit(normQ, sliceNorm, 2));
     }
   }
