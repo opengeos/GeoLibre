@@ -583,7 +583,7 @@ describe("CesiumRouteAnimationEngine", () => {
   });
 
   it("draws each built-in aircraft at its real size times the scale, in the marker colour", () => {
-    const mock = createMockGlobe(0);
+    const mock = createMockGlobe(0, { zoom: 20 });
     const settings: RouteAnimationSettings = {
       ...DEFAULT_ROUTE_ANIMATION_SETTINGS,
       progress: 0.25,
@@ -597,7 +597,8 @@ describe("CesiumRouteAnimationEngine", () => {
     const model = mock.addedDataSources[0].entityList[2];
     assert.equal(unwrap(model.model?.uri), getAircraftGltfUri("plane"));
     assert.equal(unwrap(model.model?.scale), 70);
-    assert.equal(unwrap(model.model?.minimumPixelSize), 48);
+    // Built-ins apply the 48 px floor directly through scale so geometry and ground lift match.
+    assert.equal(unwrap(model.model?.minimumPixelSize), 0);
 
     engine.applySettings({ ...settings, aircraft: "helicopter" });
     assert.equal(unwrap(model.model?.uri), getAircraftGltfUri("helicopter"));
@@ -611,6 +612,10 @@ describe("CesiumRouteAnimationEngine", () => {
     assert.equal(unwrap(model.model?.uri), white);
     assert.equal(unwrap<{ css: string }>(model.model?.color).css, "#00ff00");
     assert.equal(unwrap(model.model?.scale), 12);
+
+    // Zooming out enlarges scale to the 48 px floor, matching the ground lift.
+    mock.setZoom(5);
+    assert.equal(unwrap(model.model?.scale), aircraftDrawScale("helicopter", 1, 5, 0));
 
     // Frames do not rebuild the data URI: it is the cached string.
     const uri = unwrap(model.model?.uri);
@@ -626,7 +631,7 @@ describe("CesiumRouteAnimationEngine", () => {
       warnings.push(args);
     });
     try {
-      const globe = createMockGlobe(0);
+      const globe = createMockGlobe(0, { zoom: 20 });
       const url = "https://example.com/broken.glb";
       const probed: string[] = [];
       const settings: RouteAnimationSettings = {
@@ -880,9 +885,24 @@ describe("CesiumRouteAnimationEngine", () => {
       const modelEntity = globe.addedDataSources[0].entityList[2];
       assert.equal(unwrap(modelEntity.model?.uri), url);
 
+      // A stale primitive from a different URL is ignored and does not bind to the active URL.
+      const stalePrimitive = {
+        id: modelEntity,
+        _resource: { url: "https://example.com/older.gltf" },
+        incrementallyLoadTextures: true,
+        errorEvent: {
+          addEventListener: () => {
+            throw new Error("stale primitive should not attach error listener");
+          },
+        },
+      };
+      for (const cb of primitiveAddedListeners) cb(stalePrimitive);
+      assert.equal(unwrap(modelEntity.model?.uri), url);
+
       // Simulate ModelVisualizer adding the primitive and emitting a runtime buffer error.
       const fakePrimitive = {
         id: modelEntity,
+        _resource: { url },
         incrementallyLoadTextures: true,
         errorEvent: {
           addEventListener: (cb: (err: unknown) => void) => {

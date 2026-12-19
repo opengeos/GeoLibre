@@ -211,6 +211,7 @@ export class CesiumRouteAnimationEngine {
   private markerCoord: LngLat = [0, 0];
   private modelOrientation: unknown = undefined;
   private modelAttitude: RouteModelAttitude = { heading: 0, pitch: 0, roll: 0 };
+  private modelResolvedKind: AircraftKind | "custom" = "drone";
   private modelGroundAircraft: AircraftKind | null = null;
 
   private lastTrailColor = "";
@@ -218,7 +219,7 @@ export class CesiumRouteAnimationEngine {
   private lastElevationActive: boolean;
   private lastBillboardKey = "";
   private lastModelUri = "";
-  private lastModelScale = 0;
+  private lastModelMinPixelSize = -1;
   private lastModelHeightReference = -1;
   private lastModelColorKey = "";
   private readonly probeModel: (url: string) => Promise<boolean>;
@@ -573,7 +574,8 @@ export class CesiumRouteAnimationEngine {
     const model = resolveAircraftModel(this.settings, this.modelFallback.failedUrls);
     const isCustom = model.kind === "custom" && Boolean(model.url);
     const url = this.modelUri(model);
-    const scale = aircraftModelScale(model.kind, this.settings.modelScale);
+    this.modelResolvedKind = isCustom ? "custom" : (model.kind as AircraftKind);
+    const minPixelSize = isCustom ? MODEL_MIN_PIXEL_SIZE : 0;
     if (isCustom && model.url) {
       this.probeCustomModel(model.url);
       this.activeCustomModelUrl = model.url;
@@ -606,7 +608,7 @@ export class CesiumRouteAnimationEngine {
     // colour change does not reload the model. A custom model keeps its own colours.
     const tint = isCustom ? "#ffffff" : this.settings.color;
 
-    const entity = this.ensureModelEntity(url, scale, heightReference, tint);
+    const entity = this.ensureModelEntity(url, minPixelSize, heightReference, tint);
     this.modelOrientation = this.makeModelOrientation(
       attitude,
       isCustom ? this.settings.modelHeadingOffset : 0,
@@ -618,9 +620,9 @@ export class CesiumRouteAnimationEngine {
         graphics.uri = this.makeConstProp(url) as never;
         this.lastModelUri = url;
       }
-      if (scale !== this.lastModelScale) {
-        graphics.scale = this.makeConstProp(scale) as never;
-        this.lastModelScale = scale;
+      if (minPixelSize !== this.lastModelMinPixelSize) {
+        graphics.minimumPixelSize = this.makeConstProp(minPixelSize) as never;
+        this.lastModelMinPixelSize = minPixelSize;
       }
       if (heightReference !== this.lastModelHeightReference) {
         graphics.heightReference = this.makeConstProp(heightReference) as never;
@@ -635,19 +637,31 @@ export class CesiumRouteAnimationEngine {
   }
 
   /**
-   * Compute the model entity position dynamically so ground clearance tracks
-   * both Cesium's 48 px minimum enlargement (live camera zoom) and banking.
+   * Compute the rendered scale in meters per model unit. Built-in aircraft use
+   * the same pixel-floored draw scale for both geometry and ground clearance so
+   * the 48 px floor never floats above or clips below flat terrain.
    */
-  private computeModelPosition(): unknown {
-    const kind = this.modelGroundAircraft;
-    if (!kind) return this.markerPosition;
+  private computeModelScale(): number {
+    if (this.modelResolvedKind === "custom") {
+      return aircraftModelScale("custom", this.settings.modelScale);
+    }
     const zoom = this.globe.readView?.().zoom ?? Number.NaN;
-    const renderedScale = aircraftDrawScale(
-      kind,
+    return aircraftDrawScale(
+      this.modelResolvedKind,
       this.settings.modelScale,
       zoom,
       this.markerCoord[1],
     );
+  }
+
+  /**
+   * Compute the model entity position dynamically so ground clearance matches
+   * the exact rendered scale from {@link computeModelScale} and banking.
+   */
+  private computeModelPosition(): unknown {
+    const kind = this.modelGroundAircraft;
+    if (!kind) return this.markerPosition;
+    const renderedScale = this.computeModelScale();
     const lift = aircraftGroundLiftMeters(kind, renderedScale, this.modelAttitude);
     return this.globe.Cesium.Cartesian3.fromDegrees(this.markerCoord[0], this.markerCoord[1], lift);
   }
@@ -671,17 +685,21 @@ export class CesiumRouteAnimationEngine {
     const modelPrim = primitive as {
       id?: unknown;
       incrementallyLoadTextures?: boolean;
+      _resource?: { url?: string };
       errorEvent?: {
         addEventListener?: (cb: (err: unknown) => void) => (() => void) | void;
         removeEventListener?: (cb: (err: unknown) => void) => void;
       };
     };
     if (modelPrim.id !== this.modelEntity || !modelPrim.errorEvent?.addEventListener) return;
-    this.removeModelErrorListener?.();
-    this.removeModelErrorListener = null;
     const url = this.activeCustomModelUrl;
     const token = this.activeCustomModelToken;
     if (!url || token === null) return;
+    // Ignore a late-arriving primitive created for a previously selected URL.
+    const primUrl = modelPrim._resource?.url;
+    if (typeof primUrl === "string" && primUrl !== url) return;
+    this.removeModelErrorListener?.();
+    this.removeModelErrorListener = null;
     const onError = (error: unknown): void => {
       const name =
         error && typeof error === "object" && "name" in error
@@ -732,14 +750,14 @@ export class CesiumRouteAnimationEngine {
 
   private ensureModelEntity(
     url: string,
-    scale: number,
+    minPixelSize: number,
     heightReference: number,
     tint: string,
   ): Entity {
     if (this.modelEntity) return this.modelEntity;
     const { Cesium } = this.globe;
     this.lastModelUri = url;
-    this.lastModelScale = scale;
+    this.lastModelMinPixelSize = minPixelSize;
     this.lastModelHeightReference = heightReference;
     this.lastModelColorKey = tint;
     this.modelEntity = this.dataSource.entities.add({
@@ -749,8 +767,8 @@ export class CesiumRouteAnimationEngine {
       orientation: new Cesium.CallbackProperty(() => this.modelOrientation, false) as never,
       model: {
         uri: url,
-        scale,
-        minimumPixelSize: MODEL_MIN_PIXEL_SIZE,
+        scale: new Cesium.CallbackProperty(() => this.computeModelScale(), false) as never,
+        minimumPixelSize: minPixelSize,
         heightReference,
         color: Cesium.Color.fromCssColorString(tint),
         colorBlendMode: Cesium.ColorBlendMode?.HIGHLIGHT,

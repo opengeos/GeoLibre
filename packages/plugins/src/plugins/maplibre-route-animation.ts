@@ -369,6 +369,9 @@ class RouteAnimationEngine {
   private deckActive = false;
   // Custom model URLs that failed to load; they fall back to the drone.
   private readonly modelFallback = new RouteModelLoadFallback();
+  // Cache the custom-model deck.gl layer id so large data: URIs are not rehashed every frame.
+  private lastCustomLayerUrl = "";
+  private lastCustomLayerId = "";
 
   constructor(
     map: MapLibreMap,
@@ -860,13 +863,18 @@ class RouteAnimationEngine {
       }
     }
     const failedUrl = model.url;
+    let layerId = `${ROUTE_ANIM_DECK_SOURCE}-model-builtin`;
+    if (model.kind === "custom" && model.url) {
+      if (model.url !== this.lastCustomLayerUrl) {
+        this.lastCustomLayerUrl = model.url;
+        this.lastCustomLayerId = customModelLayerId(model.url);
+      }
+      layerId = this.lastCustomLayerId;
+    }
     return buildRouteModelDeckLayer(deck, {
       // Distinct id per layer type and custom URL so deck.gl never reuses an
       // earlier failed/in-flight custom ScenegraphLayer state for a newer URL.
-      id:
-        model.kind === "custom" && model.url
-          ? customModelLayerId(model.url)
-          : `${ROUTE_ANIM_DECK_SOURCE}-model-builtin`,
+      id: layerId,
       position: [point.coord[0], point.coord[1], height],
       attitude,
       headingOffset: this.settings.modelHeadingOffset,
