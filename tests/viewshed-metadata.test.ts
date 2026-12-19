@@ -179,9 +179,8 @@ describe("viewshed terrain metadata", () => {
   ] as const) {
     it(`does not display ${label} tile coverage as recorded`, () => {
       assert.equal(
-        viewshedTerrainMetadata(
-          makeLayer({ sourceKind: "viewshed", viewshed: { terrainTiles } }),
-        )?.terrainTiles,
+        viewshedTerrainMetadata(makeLayer({ sourceKind: "viewshed", viewshed: { terrainTiles } }))
+          ?.terrainTiles,
         null,
       );
     });

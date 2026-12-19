@@ -327,9 +327,7 @@ export function ViewshedTerrainMetadataSection({
   return (
     <dl className="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1 rounded-md border p-2 text-xs">
       <dt className="font-medium">{t("layers.metadataEdit.elevationSource")}</dt>
-      <dd>
-        {viewshedTerrain.elevationSourceIdentifier ?? t("layers.metadataEdit.notRecorded")}
-      </dd>
+      <dd>{viewshedTerrain.elevationSourceIdentifier ?? t("layers.metadataEdit.notRecorded")}</dd>
       <dt className="font-medium">{t("layers.metadataEdit.tileUrlTemplate")}</dt>
       <dd className="break-all">
         {viewshedTerrain.elevationSourceUrlTemplate ?? t("layers.metadataEdit.notRecorded")}
