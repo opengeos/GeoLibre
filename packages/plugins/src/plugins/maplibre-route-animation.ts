@@ -21,6 +21,21 @@ import {
 } from "./route-animation-geometry";
 import { LocalizedError } from "../localized-error";
 import { CesiumRouteAnimationEngine } from "./cesium-route-animation";
+import { buildRouteModelDeckLayer } from "./route-animation-deck-model";
+import {
+  ROUTE_AIRCRAFT_CHOICES,
+  ROUTE_MODEL_HEADING_OFFSET_MAX,
+  ROUTE_MODEL_HEADING_OFFSET_MIN,
+  ROUTE_MODEL_SCALE_MAX,
+  ROUTE_MODEL_SCALE_MIN,
+  type RouteAircraftChoice,
+  RouteModelLoadFallback,
+  aircraftDrawScale,
+  aircraftHalfHeightMeters,
+  isAllowedRouteModelUrl,
+  resolveAircraftModel,
+  routeModelAttitudeForRoute,
+} from "./route-animation-model";
 
 /**
  * How the selected route layer is being drawn, so the animated marker/trail can
@@ -60,6 +75,8 @@ const ROUTE_ANIM_DECK_SOURCE = "route-anim";
  * mode, the marker and trail instead render through the shared deck.gl overlay
  * at the same `z * verticalScale + offset` altitude as the line, so they ride
  * the elevated track rather than its flat ground projection (see #1210). The
+ * `model` marker style draws a glTF model through that overlay in both modes
+ * (at ground level on a flat route), oriented by `route-animation-model`. The
  * route geometry itself is resolved by the panel (it has store + map access) and
  * handed to the engine via {@link setRouteAnimationRoute}; only the lightweight
  * settings persist with the project, so a saved file reopens on the same layer
@@ -77,11 +94,25 @@ const ARROW_ICON_ID = "geolibre-route-anim-arrow";
  * How the moving position is drawn:
  * - `arrow` — a chevron that rotates to point along the direction of travel;
  * - `point` — a plain circle (no rotation), for when heading is ambiguous;
- * - `none`  — nothing (useful with a trail and/or camera follow only).
+ * - `none`  — nothing (useful with a trail and/or camera follow only);
+ * - `model` — a 3D aircraft turned to the heading, pitched with the climb and
+ *   optionally banked into turns: a built-in drone, plane or helicopter, or a
+ *   user-supplied glTF/GLB (`aircraft: "custom"` with `modelUrl`). A custom link
+ *   that is empty or fails to load draws the drone (see `resolveAircraftModel`).
  */
-export type RouteMarkerStyle = "arrow" | "point" | "none";
+export type RouteMarkerStyle = "arrow" | "point" | "none" | "model";
 
-export const ROUTE_MARKER_STYLES: readonly RouteMarkerStyle[] = ["arrow", "point", "none"] as const;
+/**
+ * Styles offered by the panel's marker picker, which are also every style a
+ * saved project may hold. Typed as its literal values so each option has a
+ * catalog label.
+ */
+export const ROUTE_MARKER_STYLES = [
+  "arrow",
+  "point",
+  "none",
+  "model",
+] as const satisfies readonly RouteMarkerStyle[];
 
 /** Persisted, user-tunable state of the route animation. */
 export interface RouteAnimationSettings {
@@ -116,6 +147,26 @@ export interface RouteAnimationSettings {
   showTrail: boolean;
   /** Hex color (`#rgb`/`#rrggbb`) of the marker and trail. */
   color: string;
+  /** Which aircraft the `model` marker draws. */
+  aircraft: RouteAircraftChoice;
+  /**
+   * glTF/GLB model drawn when `aircraft` is `"custom"`. Empty draws the drone.
+   */
+  modelUrl: string;
+  /**
+   * Size multiplier for the model. A custom model's units are meters at 1; a
+   * built-in aircraft is drawn at its real length (drone 1.5 m, helicopter
+   * 12 m, plane 35 m) times this.
+   */
+  modelScale: number;
+  /** When true, the model rolls into turns (up to `ROUTE_MODEL_MAX_BANK_DEG`). */
+  modelBank: boolean;
+  /**
+   * Clockwise turn (degrees, seen from above) applied to the model about its up
+   * axis, for a model whose nose does not face glTF's +Z (180 for one that flies
+   * backwards).
+   */
+  modelHeadingOffset: number;
 }
 
 const HEX_COLOR = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
@@ -161,11 +212,35 @@ export function normalizeRouteAnimationSettings(
       base.followZoom,
     ),
     followRotate: typeof c.followRotate === "boolean" ? c.followRotate : base.followRotate,
-    markerStyle: ROUTE_MARKER_STYLES.includes(c.markerStyle as RouteMarkerStyle)
+    markerStyle: (ROUTE_MARKER_STYLES as readonly string[]).includes(c.markerStyle as string)
       ? (c.markerStyle as RouteMarkerStyle)
       : base.markerStyle,
     showTrail: typeof c.showTrail === "boolean" ? c.showTrail : base.showTrail,
     color: typeof c.color === "string" && HEX_COLOR.test(c.color) ? c.color : base.color,
+    aircraft: ROUTE_AIRCRAFT_CHOICES.includes(c.aircraft as RouteAircraftChoice)
+      ? (c.aircraft as RouteAircraftChoice)
+      : base.aircraft,
+    // A link with a scheme other than http, https, data or blob (a saved project
+    // can hold anything) is cleared, so the drone is drawn instead.
+    modelUrl:
+      typeof c.modelUrl === "string"
+        ? isAllowedRouteModelUrl(c.modelUrl)
+          ? c.modelUrl
+          : ""
+        : base.modelUrl,
+    modelScale: clampNumber(
+      c.modelScale,
+      ROUTE_MODEL_SCALE_MIN,
+      ROUTE_MODEL_SCALE_MAX,
+      base.modelScale,
+    ),
+    modelBank: typeof c.modelBank === "boolean" ? c.modelBank : base.modelBank,
+    modelHeadingOffset: clampNumber(
+      c.modelHeadingOffset,
+      ROUTE_MODEL_HEADING_OFFSET_MIN,
+      ROUTE_MODEL_HEADING_OFFSET_MAX,
+      base.modelHeadingOffset,
+    ),
   };
 }
 
@@ -182,7 +257,12 @@ function settingsEqual(a: RouteAnimationSettings, b: RouteAnimationSettings): bo
     a.followRotate === b.followRotate &&
     a.markerStyle === b.markerStyle &&
     a.showTrail === b.showTrail &&
-    a.color === b.color
+    a.color === b.color &&
+    a.aircraft === b.aircraft &&
+    a.modelUrl === b.modelUrl &&
+    a.modelScale === b.modelScale &&
+    a.modelBank === b.modelBank &&
+    a.modelHeadingOffset === b.modelHeadingOffset
   );
 }
 
@@ -274,6 +354,8 @@ class RouteAnimationEngine {
   // Whether deck layers are currently contributed to the shared overlay, so we
   // only clear the "route-anim" source when it actually holds something.
   private deckActive = false;
+  // Custom model URLs that failed to load; they fall back to the drone.
+  private readonly modelFallback = new RouteModelLoadFallback();
 
   constructor(
     map: MapLibreMap,
@@ -288,6 +370,9 @@ class RouteAnimationEngine {
     this.elevation = elevation;
     this.getDeck = getDeck;
     this.handleStyleData = this.handleStyleData.bind(this);
+    this.handleZoom = this.handleZoom.bind(this);
+    this.handleTerrain = this.handleTerrain.bind(this);
+    this.handleTerrainSource = this.handleTerrainSource.bind(this);
     this.tick = this.tick.bind(this);
     map.on("styledata", this.handleStyleData);
     // `isStyleLoaded()` is also false while any source is still fetching
@@ -296,6 +381,12 @@ class RouteAnimationEngine {
     // Sources report their own completion; the handler is a no-op once the
     // marker source exists.
     map.on("sourcedata", this.handleStyleData);
+    // A built-in mesh's minimum pixel size depends on the zoom.
+    map.on("zoomend", this.handleZoom);
+    // A model on a flat route rests on the terrain, so it moves when terrain is
+    // toggled or exaggerated, and when the DEM tiles under it finish loading.
+    map.on("terrain", this.handleTerrain);
+    map.on("sourcedata", this.handleTerrainSource);
     // setRoute() starts the animation loop itself when settings.playing and the
     // route has length, so no extra play() call is needed here.
     this.setRoute(coords, elevations);
@@ -339,6 +430,11 @@ class RouteAnimationEngine {
 
   applySettings(settings: RouteAnimationSettings): void {
     const wasPlaying = this.settings.playing;
+    // Editing the model link away from a URL that failed forgets that failure,
+    // so typing the same link again tries it again.
+    if (settings.modelUrl !== this.settings.modelUrl) {
+      this.modelFallback.forget(this.settings.modelUrl.trim());
+    }
     this.settings = settings;
     this.updateLayerProps();
     this.render();
@@ -361,6 +457,9 @@ class RouteAnimationEngine {
     this.pause();
     this.map.off("styledata", this.handleStyleData);
     this.map.off("sourcedata", this.handleStyleData);
+    this.map.off("zoomend", this.handleZoom);
+    this.map.off("terrain", this.handleTerrain);
+    this.map.off("sourcedata", this.handleTerrainSource);
     // A renderer swap tears the map down before the host rebinds the engine,
     // and a removed mapbox-gl map throws from `getLayer` (its style is gone);
     // there is nothing left to remove from it either way.
@@ -370,6 +469,31 @@ class RouteAnimationEngine {
       // Already torn down with the map.
     }
     this.clearDeck();
+  }
+
+  // Redraw the model marker at the new zoom (its minimum pixel size changed)
+  // without touching the follow camera, which would fight a manual zoom.
+  private handleZoom(): void {
+    if (this.destroyed || this.settings.markerStyle !== "model") return;
+    this.draw();
+  }
+
+  // Redraw the model at the new terrain height, again without moving the camera.
+  private handleTerrain(): void {
+    if (this.destroyed || this.settings.markerStyle !== "model") return;
+    this.draw();
+  }
+
+  // Only the terrain DEM source finishing a load matters; tiles of every other
+  // source are ignored so a busy map does no extra work.
+  private handleTerrainSource(e: { sourceId?: string; isSourceLoaded?: boolean }): void {
+    if (this.destroyed || this.settings.markerStyle !== "model") return;
+    if (!e?.isSourceLoaded) return;
+    const source = (
+      this.map as unknown as { getTerrain?: () => { source?: string } | null | undefined }
+    ).getTerrain?.()?.source;
+    if (!source || e.sourceId !== source) return;
+    this.draw();
   }
 
   // A basemap style swap wipes custom layers/images; re-add on next styledata.
@@ -460,10 +584,12 @@ class RouteAnimationEngine {
   private updateLayerProps(): void {
     const style = this.settings.markerStyle;
     if (this.map.getLayer(MARKER_LAYER_ID)) {
+      // The model draws through deck.gl; until deck.gl is ready the arrow stands
+      // in for it, and render() empties the marker source once the model draws.
       this.map.setLayoutProperty(
         MARKER_LAYER_ID,
         "visibility",
-        style === "arrow" ? "visible" : "none",
+        style === "arrow" || style === "model" ? "visible" : "none",
       );
     }
     if (this.map.getLayer(POINT_LAYER_ID)) {
@@ -521,7 +647,16 @@ class RouteAnimationEngine {
 
   /** Draw the marker (and trail) at the current progress; optionally follow. */
   render(): void {
-    if (this.destroyed) return;
+    const drawn = this.draw();
+    if (drawn) this.applyFollowCamera(drawn.coord, drawn.bearing);
+  }
+
+  /**
+   * Draw the marker and trail at the current progress, without moving the
+   * camera. Returns the marker position, or null when nothing was drawn.
+   */
+  private draw(): { coord: LngLat; bearing: number } | null {
+    if (this.destroyed) return null;
     const markerSource = this.map.getSource(MARKER_SOURCE_ID) as GeoJSONSource | undefined;
     const trailSource = this.map.getSource(TRAIL_SOURCE_ID) as GeoJSONSource | undefined;
 
@@ -535,7 +670,7 @@ class RouteAnimationEngine {
       });
       updateGeoJsonSourceData(trailSource, emptyLine());
       this.clearDeck();
-      return;
+      return null;
     }
 
     const distance = this.settings.progress * this.totalMeters;
@@ -553,8 +688,22 @@ class RouteAnimationEngine {
       });
       updateGeoJsonSourceData(trailSource, emptyLine());
     } else {
-      this.clearDeck();
-      if (markerSource) updateGeoJsonSourceData(markerSource, markerFeature(coord, bearing));
+      // A model marker on a flat route still draws through deck.gl, at ground
+      // level, while the trail stays a MapLibre line.
+      // Only a model marker needs deck.gl here; skip it for every other style.
+      const deck = this.settings.markerStyle === "model" ? this.getDeck() : null;
+      const model = deck ? this.deckModelLayer(deck, distance, point, () => 0, true) : null;
+      if (model) {
+        setSharedDeckLayers(ROUTE_ANIM_DECK_SOURCE, [model]);
+        this.deckActive = true;
+        updateGeoJsonSourceData(markerSource, {
+          type: "FeatureCollection",
+          features: [],
+        });
+      } else {
+        this.clearDeck();
+        if (markerSource) updateGeoJsonSourceData(markerSource, markerFeature(coord, bearing));
+      }
       if (this.settings.showTrail) {
         updateGeoJsonSourceData(
           trailSource,
@@ -565,7 +714,7 @@ class RouteAnimationEngine {
       }
     }
 
-    this.applyFollowCamera(coord, bearing);
+    return { coord, bearing };
   }
 
   /**
@@ -609,7 +758,7 @@ class RouteAnimationEngine {
       }
     }
 
-    const markerLayer = this.deckMarkerLayer(deck, point, lift, color);
+    const markerLayer = this.deckMarkerLayer(deck, distance, point, lift, color);
     if (markerLayer) layers.push(markerLayer);
 
     setSharedDeckLayers(ROUTE_ANIM_DECK_SOURCE, layers);
@@ -617,15 +766,20 @@ class RouteAnimationEngine {
     return true;
   }
 
-  /** The deck marker (arrow/point) for the current position, or null for "none". */
+  /**
+   * The deck marker (model/arrow/point) for the current position, or null for
+   * "none". A model marker with no URL draws the arrow.
+   */
   private deckMarkerLayer(
     deck: GeoLibreDeckGL,
+    distance: number,
     point: { coord: LngLat; bearing: number; elevation: number },
     lift: (z: number) => number,
     color: string,
   ): Layer | null {
     const style = this.settings.markerStyle;
     if (style === "none") return null;
+    if (style === "model") return this.deckModelLayer(deck, distance, point, lift);
     const position: [number, number, number] = [
       point.coord[0],
       point.coord[1],
@@ -655,6 +809,76 @@ class RouteAnimationEngine {
       billboard: true,
       parameters: { depthCompare: "always" },
     });
+  }
+
+  /**
+   * The model marker at the current position, turned to the heading, pitched
+   * with the drawn climb and banked into turns; null when the marker is not a
+   * model. A custom model that fails to load is remembered and replaced by the
+   * built-in drone, with one warning.
+   */
+  private deckModelLayer(
+    deck: GeoLibreDeckGL,
+    distance: number,
+    point: { coord: LngLat; elevation: number },
+    lift: (z: number) => number,
+    onGround = false,
+  ): Layer | null {
+    if (this.settings.markerStyle !== "model") return null;
+    const model = resolveAircraftModel(this.settings, this.modelFallback.failedUrls);
+    const zoom = this.map.getZoom();
+    const latitude = point.coord[1];
+    let height = lift(point.elevation);
+    if (onGround) {
+      // A flat route: rest on the terrain (0 when it is off or not loaded), and a
+      // built-in mesh, which is centred on its box, rises by half its height.
+      height = this.terrainElevation(point.coord);
+      if (model.kind !== "custom") {
+        const drawn = aircraftDrawScale(model.kind, this.settings.modelScale, zoom, latitude);
+        height += aircraftHalfHeightMeters(model.kind, drawn);
+      }
+    }
+    const attitude = routeModelAttitudeForRoute(
+      this.coords,
+      this.cumulative,
+      distance,
+      this.settings,
+      this.elevations,
+      this.elevation,
+    );
+    const failedUrl = model.url;
+    return buildRouteModelDeckLayer(deck, {
+      // A different id per layer type, so deck.gl never reuses a mesh layer as a scenegraph.
+      id: `${ROUTE_ANIM_DECK_SOURCE}-model-${model.kind === "custom" ? "custom" : "builtin"}`,
+      position: [point.coord[0], point.coord[1], height],
+      attitude,
+      headingOffset: this.settings.modelHeadingOffset,
+      model,
+      color: this.settings.color,
+      modelScale: this.settings.modelScale,
+      zoom,
+      latitude,
+      onError: failedUrl
+        ? (error) => {
+            if (this.modelFallback.fail(failedUrl, error) && !this.destroyed) this.render();
+            return true;
+          }
+        : undefined,
+    });
+  }
+
+  /**
+   * Height of the 3D terrain under a position, as drawn, or 0 when terrain is
+   * off or its tile has not loaded (the same reading the flight simulator uses).
+   */
+  private terrainElevation(coord: LngLat): number {
+    try {
+      const elevation = this.map.queryTerrainElevation?.(coord);
+      return typeof elevation === "number" && Number.isFinite(elevation) ? elevation : 0;
+    } catch {
+      // Terrain can be mid-teardown (style reload); sea level is a safe floor.
+      return 0;
+    }
   }
 
   /** Remove this engine's contribution to the shared deck overlay, if any. */

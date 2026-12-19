@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, it, mock } from "node:test";
 import type { MapViewState } from "@geolibre/core";
 import type { CesiumSceneHandle } from "@geolibre/map";
 import {
   CesiumRouteAnimationEngine,
+  defaultProbeModel,
   routeArrowIconUri,
   routeDotIconUri,
 } from "../packages/plugins/src/plugins/cesium-route-animation";
@@ -20,6 +21,10 @@ import {
   type RouteAnimationSettings,
   type RouteElevationConfig,
 } from "../packages/plugins/src/plugins/maplibre-route-animation";
+import {
+  getAircraftGltfUri,
+  getAircraftHeightUnits,
+} from "../packages/plugins/src/plugins/route-aircraft-meshes";
 import type { LngLat } from "../packages/plugins/src/plugins/route-animation-geometry";
 import type { GeoLibreAppAPI } from "../packages/plugins/src/types";
 
@@ -62,8 +67,16 @@ interface MockEntity {
   id?: string;
   show?: boolean;
   position?: unknown;
+  orientation?: unknown;
   polyline?: Record<string, unknown>;
   billboard?: Record<string, unknown>;
+  model?: Record<string, unknown>;
+}
+
+interface MockHeadingPitchRoll {
+  heading: number;
+  pitch: number;
+  roll: number;
 }
 
 class MockCustomDataSource {
@@ -173,6 +186,7 @@ function createMockGlobe(initialHeading = 0, options: { deferDataSourceAdd?: boo
         return out;
       },
     },
+    ColorBlendMode: { HIGHLIGHT: 0, REPLACE: 1, MIX: 2 },
     HeightReference: {
       NONE: 0,
       CLAMP_TO_GROUND: 1,
@@ -180,7 +194,25 @@ function createMockGlobe(initialHeading = 0, options: { deferDataSourceAdd?: boo
     },
     HorizontalOrigin: { CENTER: 0 },
     VerticalOrigin: { CENTER: 0 },
+    HeadingPitchRoll: class implements MockHeadingPitchRoll {
+      constructor(
+        public heading = 0,
+        public pitch = 0,
+        public roll = 0,
+      ) {}
+    },
+    Transforms: {
+      headingPitchRollQuaternion: (position: MockCartesian3, hpr: MockHeadingPitchRoll) => ({
+        position,
+        hpr: { heading: hpr.heading, pitch: hpr.pitch, roll: hpr.roll },
+      }),
+    },
+    Quaternion: {
+      fromAxisAngle: (axis: unknown, angle: number) => ({ axis, angle }),
+      multiply: (left: unknown, right: unknown) => ({ left, right }),
+    },
   };
+  Object.assign(Cesium.Cartesian3, { UNIT_Z: { x: 0, y: 0, z: 1 } });
 
   const makeHandle = (): CesiumSceneHandle =>
     ({
@@ -455,6 +487,325 @@ describe("CesiumRouteAnimationEngine", () => {
 
     // Leave module store clean for sibling test files.
     restoreRouteAnimation(cesiumApp, undefined);
+  });
+
+  it("draws a 3D model oriented along the route when the model marker has a URL", () => {
+    const mock = createMockGlobe(0);
+    const url = "https://example.com/models/plane.glb";
+    const settings: RouteAnimationSettings = {
+      ...DEFAULT_ROUTE_ANIMATION_SETTINGS,
+      progress: 0.25,
+      markerStyle: "model",
+      aircraft: "custom",
+      modelUrl: url,
+      modelScale: 20,
+    };
+    const engine = new CesiumRouteAnimationEngine(mock.handle, settings, ROUTE, [], FLAT);
+    const ds = mock.addedDataSources[0];
+    assert.equal(ds.entityList.length, 3);
+    const marker = ds.entityList[1];
+    const model = ds.entityList[2];
+    assert.equal(marker.show, false);
+    assert.equal(model.show, true);
+    assert.equal(unwrap(model.model?.uri), url);
+    assert.equal(unwrap(model.model?.scale), 20);
+    assert.ok((unwrap<number>(model.model?.minimumPixelSize) ?? 0) > 0);
+    assert.equal(unwrap(model.model?.heightReference), 1 /* CLAMP_TO_GROUND */);
+    // The model rides the same position as the marker.
+    const pos = unwrap<MockCartesian3>(model.position);
+    assert.ok(Math.abs(pos.lng - 0.5) < 0.01);
+
+    // Eastbound: Cesium heading 0 (its +X forward faces east), level.
+    const east = unwrap<{ hpr: MockHeadingPitchRoll }>(model.orientation).hpr;
+    assert.ok(Math.abs(east.heading) < 1e-3, `expected heading 0, got ${east.heading}`);
+    assert.equal(east.pitch, 0);
+    assert.equal(east.roll, 0);
+
+    // At the corner (east, then north: a left turn) it banks left.
+    engine.applyProgress(0.5);
+    const corner = unwrap<{ hpr: MockHeadingPitchRoll }>(model.orientation).hpr;
+    assert.ok(corner.roll < 0, `expected a left bank, got ${corner.roll}`);
+    engine.applySettings({ ...settings, progress: 0.5, modelBank: false });
+    assert.equal(unwrap<{ hpr: MockHeadingPitchRoll }>(model.orientation).hpr.roll, 0);
+
+    // A heading offset turns the model about its own up axis.
+    engine.applySettings({ ...settings, modelHeadingOffset: 180 });
+    const turned = unwrap<{ right: { angle: number } }>(model.orientation);
+    assert.ok(Math.abs(turned.right.angle - -Math.PI) < 1e-9);
+
+    // Elevated routes pitch the nose up on the climbing first leg.
+    engine.applyElevation(ELEVATED);
+    engine.setRoute(ROUTE, ELEVATIONS);
+    engine.applySettings(settings);
+    assert.equal(unwrap(model.model?.heightReference), 0 /* NONE */);
+    const climbing = unwrap<{ hpr: MockHeadingPitchRoll }>(model.orientation).hpr;
+    assert.ok(climbing.pitch > 0, `expected nose up, got ${climbing.pitch}`);
+
+    // Back to the arrow: the model hides and the billboard returns.
+    engine.applySettings({ ...settings, markerStyle: "arrow" });
+    assert.equal(model.show, false);
+    assert.equal(marker.show, true);
+    assert.equal(unwrap(marker.billboard?.image), routeArrowIconUri(settings.color));
+    assert.equal(ds.entityList.length, 3);
+
+    engine.destroy();
+  });
+
+  it("draws the built-in drone for a model marker with no URL", () => {
+    const mock = createMockGlobe(0);
+    const settings: RouteAnimationSettings = {
+      ...DEFAULT_ROUTE_ANIMATION_SETTINGS,
+      progress: 0.25,
+      markerStyle: "model",
+      aircraft: "custom",
+      modelUrl: "  ",
+    };
+    const engine = new CesiumRouteAnimationEngine(mock.handle, settings, ROUTE, [], FLAT);
+    const ds = mock.addedDataSources[0];
+    assert.equal(ds.entityList.length, 3);
+    const marker = ds.entityList[1];
+    const model = ds.entityList[2];
+    assert.equal(marker.show, false);
+    assert.equal(model.show, true);
+    assert.equal(unwrap(model.model?.uri), getAircraftGltfUri("drone"));
+    engine.destroy();
+  });
+
+  it("draws each built-in aircraft at its real size times the scale, in the marker colour", () => {
+    const mock = createMockGlobe(0);
+    const settings: RouteAnimationSettings = {
+      ...DEFAULT_ROUTE_ANIMATION_SETTINGS,
+      progress: 0.25,
+      markerStyle: "model",
+      aircraft: "plane",
+      modelUrl: "https://example.com/ignored.glb",
+      color: "#ff0000",
+      modelScale: 2,
+    };
+    const engine = new CesiumRouteAnimationEngine(mock.handle, settings, ROUTE, [], FLAT);
+    const model = mock.addedDataSources[0].entityList[2];
+    assert.equal(unwrap(model.model?.uri), getAircraftGltfUri("plane"));
+    assert.equal(unwrap(model.model?.scale), 70);
+    assert.equal(unwrap(model.model?.minimumPixelSize), 48);
+
+    engine.applySettings({ ...settings, aircraft: "helicopter" });
+    assert.equal(unwrap(model.model?.uri), getAircraftGltfUri("helicopter"));
+    assert.equal(unwrap(model.model?.scale), 24);
+
+    // M7: a colour change tints the same white model, so the glTF is not reloaded.
+    const white = unwrap(model.model?.uri);
+    assert.equal(unwrap<{ css: string }>(model.model?.color).css, "#ff0000");
+    assert.equal(unwrap(model.model?.colorBlendMode), 0 /* HIGHLIGHT */);
+    engine.applySettings({ ...settings, aircraft: "helicopter", color: "#00ff00", modelScale: 1 });
+    assert.equal(unwrap(model.model?.uri), white);
+    assert.equal(unwrap<{ css: string }>(model.model?.color).css, "#00ff00");
+    assert.equal(unwrap(model.model?.scale), 12);
+
+    // Frames do not rebuild the data URI: it is the cached string.
+    const uri = unwrap(model.model?.uri);
+    engine.applyProgress(0.3);
+    engine.applyProgress(0.35);
+    assert.equal(unwrap(model.model?.uri), uri);
+    engine.destroy();
+  });
+
+  it("falls back to the built-in drone once, quietly, when a custom model fails to load", async () => {
+    const warnings: unknown[][] = [];
+    const warn = mock.method(console, "warn", (...args: unknown[]) => {
+      warnings.push(args);
+    });
+    try {
+      const globe = createMockGlobe(0);
+      const url = "https://example.com/broken.glb";
+      const probed: string[] = [];
+      const settings: RouteAnimationSettings = {
+        ...DEFAULT_ROUTE_ANIMATION_SETTINGS,
+        progress: 0.25,
+        markerStyle: "model",
+        aircraft: "custom",
+        modelUrl: url,
+        modelScale: 5,
+      };
+      const engine = new CesiumRouteAnimationEngine(
+        globe.handle,
+        settings,
+        ROUTE,
+        [],
+        FLAT,
+        () => {},
+        {
+          probeModel: async (u) => {
+            probed.push(u);
+            return false;
+          },
+        },
+      );
+      const model = globe.addedDataSources[0].entityList[2];
+      assert.equal(unwrap(model.model?.uri), url, "tries the custom model first");
+      await Promise.resolve();
+      await Promise.resolve();
+      assert.equal(unwrap(model.model?.uri), getAircraftGltfUri("drone"));
+      assert.equal(unwrap(model.model?.scale), 6, "drone size, clamped to 4x");
+      for (let i = 0; i < 5; i++) engine.applyProgress(0.25 + i * 0.05);
+      assert.deepEqual(probed, [url], "probed once");
+      assert.equal(warnings.length, 1, "one warning, not one per frame");
+      engine.destroy();
+    } finally {
+      warn.mock.restore();
+    }
+  });
+
+  it("keeps a custom model that probes fine", async () => {
+    const globe = createMockGlobe(0);
+    const url = "https://example.com/ok.glb";
+    const settings: RouteAnimationSettings = {
+      ...DEFAULT_ROUTE_ANIMATION_SETTINGS,
+      progress: 0.25,
+      markerStyle: "model",
+      aircraft: "custom",
+      modelUrl: url,
+    };
+    const engine = new CesiumRouteAnimationEngine(
+      globe.handle,
+      settings,
+      ROUTE,
+      [],
+      FLAT,
+      () => {},
+      {
+        probeModel: async () => true,
+      },
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(unwrap(globe.addedDataSources[0].entityList[2].model?.uri), url);
+    engine.destroy();
+  });
+
+  it("rests a built-in on a flat route by half its height, and a custom model on the ground (M8)", () => {
+    const mock = createMockGlobe(0);
+    const settings: RouteAnimationSettings = {
+      ...DEFAULT_ROUTE_ANIMATION_SETTINGS,
+      progress: 0.25,
+      markerStyle: "model",
+      aircraft: "plane",
+      modelScale: 1,
+    };
+    const engine = new CesiumRouteAnimationEngine(mock.handle, settings, ROUTE, [], FLAT);
+    const model = mock.addedDataSources[0].entityList[2];
+    assert.equal(unwrap(model.model?.heightReference), 2 /* RELATIVE_TO_GROUND */);
+    const half = (getAircraftHeightUnits("plane") * 35) / 2;
+    const lift = unwrap<MockCartesian3>(model.position).height;
+    assert.ok(Math.abs(lift - half) < 1e-9, `lift ${lift} expected ${half}`);
+
+    // A custom model has no known extent: clamped to the ground as before.
+    engine.applySettings({
+      ...settings,
+      aircraft: "custom",
+      modelUrl: "https://example.com/a.glb",
+    });
+    assert.equal(unwrap(model.model?.heightReference), 1 /* CLAMP_TO_GROUND */);
+    assert.equal(unwrap<MockCartesian3>(model.position).height, 0);
+
+    // An elevated route draws the aircraft centred on the line, as before.
+    engine.applyElevation(ELEVATED);
+    engine.applySettings({ ...settings, aircraft: "plane" });
+    assert.equal(unwrap(model.model?.heightReference), 0 /* NONE */);
+    engine.destroy();
+  });
+
+  it("forgets a failed custom URL when modelUrl changes, so re-entering it retries (M12)", async () => {
+    const warn = mock.method(console, "warn", () => {});
+    try {
+      const globe = createMockGlobe(0);
+      const url = "https://example.com/retry.glb";
+      const probed: string[] = [];
+      const settings: RouteAnimationSettings = {
+        ...DEFAULT_ROUTE_ANIMATION_SETTINGS,
+        progress: 0.25,
+        markerStyle: "model",
+        aircraft: "custom",
+        modelUrl: url,
+      };
+      const engine = new CesiumRouteAnimationEngine(
+        globe.handle,
+        settings,
+        ROUTE,
+        [],
+        FLAT,
+        () => {},
+        {
+          probeModel: async (u) => {
+            probed.push(u);
+            return false;
+          },
+        },
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+      engine.applySettings({ ...settings, modelUrl: "https://example.com/other.glb" });
+      engine.applySettings({ ...settings, modelUrl: url });
+      assert.deepEqual(probed, [url, "https://example.com/other.glb", url]);
+      engine.destroy();
+    } finally {
+      warn.mock.restore();
+    }
+  });
+
+  it("uses the drone, with one warning, when a custom link answers with an HTML page (I5)", async () => {
+    const warnings: unknown[][] = [];
+    const warn = mock.method(console, "warn", (...args: unknown[]) => {
+      warnings.push(args);
+    });
+    const realFetch = globalThis.fetch;
+    // What a GitHub /blob/ link returns: a 200 with an HTML page.
+    globalThis.fetch = (async () =>
+      new Response("<!DOCTYPE html><html><body>Not a model</body></html>", {
+        status: 200,
+        headers: { "content-type": "text/html" },
+      })) as typeof fetch;
+    try {
+      const globe = createMockGlobe(0);
+      const settings: RouteAnimationSettings = {
+        ...DEFAULT_ROUTE_ANIMATION_SETTINGS,
+        progress: 0.25,
+        markerStyle: "model",
+        aircraft: "custom",
+        modelUrl: "https://github.com/x/y/blob/main/plane.glb",
+      };
+      const engine = new CesiumRouteAnimationEngine(globe.handle, settings, ROUTE, [], FLAT);
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      const model = globe.addedDataSources[0].entityList[2];
+      assert.equal(unwrap(model.model?.uri), getAircraftGltfUri("drone"));
+      assert.equal(warnings.length, 1);
+      engine.destroy();
+    } finally {
+      globalThis.fetch = realFetch;
+      warn.mock.restore();
+    }
+  });
+
+  it("accepts a GLB or a glTF JSON body and rejects anything else (I5)", async () => {
+    const realFetch = globalThis.fetch;
+    const answer = (body: BodyInit, ok = true) => {
+      globalThis.fetch = (async () =>
+        new Response(body, { status: ok ? 200 : 404 })) as typeof fetch;
+    };
+    try {
+      answer(new Uint8Array([0x67, 0x6c, 0x54, 0x46, 2, 0, 0, 0]));
+      assert.equal(await defaultProbeModel("https://x/a.glb"), true, "GLB magic");
+      answer('  \n {"asset":{"version":"2.0"}}');
+      assert.equal(await defaultProbeModel("https://x/a.gltf"), true, "glTF JSON");
+      answer("<!DOCTYPE html><html></html>");
+      assert.equal(await defaultProbeModel("https://x/blob"), false, "HTML");
+      answer("");
+      assert.equal(await defaultProbeModel("https://x/empty"), false, "empty body");
+      answer('{"asset":{}}', false);
+      assert.equal(await defaultProbeModel("https://x/404"), false, "error status");
+    } finally {
+      globalThis.fetch = realFetch;
+    }
   });
 
   it("removes a late-resolved DataSource if the route panel closes while add is pending", async () => {

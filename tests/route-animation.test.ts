@@ -25,6 +25,10 @@ import {
   videoExtensionForMime,
 } from "../packages/plugins/src/plugins/maplibre-route-animation";
 import {
+  ROUTE_MODEL_SCALE_MAX,
+  ROUTE_MODEL_SCALE_MIN,
+} from "../packages/plugins/src/plugins/route-animation-model";
+import {
   bearingBetween,
   flattenToLine,
   flattenToRoute,
@@ -138,6 +142,112 @@ describe("normalizeRouteAnimationSettings", () => {
       }).markerStyle,
       "arrow",
     );
+  });
+
+  it("accepts the 3D model marker style", () => {
+    assert.equal(normalizeRouteAnimationSettings({ markerStyle: "model" }).markerStyle, "model");
+  });
+
+  it("gives settings saved before the model marker existed the model defaults", () => {
+    const old = {
+      layerId: "track-1",
+      speedMps: 120,
+      markerStyle: "point",
+      color: "#ff0000",
+      showTrail: false,
+    };
+    const s = normalizeRouteAnimationSettings(old);
+    assert.equal(s.layerId, "track-1");
+    assert.equal(s.speedMps, 120);
+    assert.equal(s.markerStyle, "point");
+    assert.equal(s.modelUrl, "");
+    assert.equal(s.modelScale, 1);
+    assert.equal(s.modelBank, true);
+    assert.equal(s.modelHeadingOffset, 0);
+    assert.equal(DEFAULT_ROUTE_ANIMATION_SETTINGS.modelUrl, "");
+    assert.equal(DEFAULT_ROUTE_ANIMATION_SETTINGS.modelScale, 1);
+    assert.equal(DEFAULT_ROUTE_ANIMATION_SETTINGS.modelBank, true);
+    assert.equal(DEFAULT_ROUTE_ANIMATION_SETTINGS.modelHeadingOffset, 0);
+  });
+
+  it("keeps model links on http, https, data and blob and clears every other scheme", () => {
+    for (const url of [
+      "https://example.com/plane.glb",
+      "http://localhost:8000/plane.glb",
+      "data:model/gltf-binary;base64,AAAA",
+      "blob:https://example.com/1234",
+      "HTTPS://EXAMPLE.COM/plane.glb",
+    ]) {
+      assert.equal(normalizeRouteAnimationSettings({ modelUrl: url }).modelUrl, url, url);
+    }
+    for (const url of [
+      "javascript:alert(1)",
+      " JavaScript:alert(1)",
+      "file:///etc/passwd",
+      "ftp://example.com/plane.glb",
+      "//example.com/plane.glb",
+      "plane.glb",
+    ]) {
+      assert.equal(normalizeRouteAnimationSettings({ modelUrl: url }).modelUrl, "", url);
+    }
+  });
+
+  it("clears a bad saved model link even when the base holds a good one", () => {
+    const base = { ...DEFAULT_ROUTE_ANIMATION_SETTINGS, modelUrl: "https://example.com/a.glb" };
+    assert.equal(
+      normalizeRouteAnimationSettings({ modelUrl: "javascript:alert(1)" }, base).modelUrl,
+      "",
+    );
+    assert.equal(normalizeRouteAnimationSettings({}, base).modelUrl, base.modelUrl);
+  });
+
+  it("defaults the aircraft to the drone and ignores unknown values", () => {
+    assert.equal(DEFAULT_ROUTE_ANIMATION_SETTINGS.aircraft, "drone");
+    assert.equal(normalizeRouteAnimationSettings({}).aircraft, "drone");
+    assert.equal(normalizeRouteAnimationSettings({ aircraft: "jet" as never }).aircraft, "drone");
+    assert.equal(normalizeRouteAnimationSettings({ aircraft: 3 as never }).aircraft, "drone");
+    assert.equal(normalizeRouteAnimationSettings({ aircraft: null as never }).aircraft, "drone");
+    for (const aircraft of ["drone", "plane", "helicopter", "custom"] as const) {
+      assert.equal(normalizeRouteAnimationSettings({ aircraft }).aircraft, aircraft);
+    }
+  });
+
+  it("keeps a string model URL and falls back for other types", () => {
+    const url = "https://example.com/models/plane.glb";
+    assert.equal(normalizeRouteAnimationSettings({ modelUrl: url }).modelUrl, url);
+    assert.equal(normalizeRouteAnimationSettings({ modelUrl: 42 as never }).modelUrl, "");
+    assert.equal(normalizeRouteAnimationSettings({ modelUrl: null as never }).modelUrl, "");
+  });
+
+  it("clamps the model scale and heading offset, falling back on bad numbers", () => {
+    assert.equal(
+      normalizeRouteAnimationSettings({ modelScale: 0 }).modelScale,
+      ROUTE_MODEL_SCALE_MIN,
+    );
+    assert.equal(
+      normalizeRouteAnimationSettings({ modelScale: 1e9 }).modelScale,
+      ROUTE_MODEL_SCALE_MAX,
+    );
+    assert.equal(normalizeRouteAnimationSettings({ modelScale: 25 }).modelScale, 25);
+    assert.equal(normalizeRouteAnimationSettings({ modelScale: Number.NaN }).modelScale, 1);
+    assert.equal(normalizeRouteAnimationSettings({ modelScale: "5" as never }).modelScale, 1);
+    assert.equal(
+      normalizeRouteAnimationSettings({ modelHeadingOffset: 400 }).modelHeadingOffset,
+      180,
+    );
+    assert.equal(
+      normalizeRouteAnimationSettings({ modelHeadingOffset: -400 }).modelHeadingOffset,
+      -180,
+    );
+    assert.equal(
+      normalizeRouteAnimationSettings({ modelHeadingOffset: 90 }).modelHeadingOffset,
+      90,
+    );
+  });
+
+  it("preserves the bank toggle", () => {
+    assert.equal(normalizeRouteAnimationSettings({ modelBank: false }).modelBank, false);
+    assert.equal(normalizeRouteAnimationSettings({ modelBank: "no" as never }).modelBank, true);
   });
 });
 
@@ -468,6 +578,40 @@ describe("route-animation store", () => {
     // Restoring an empty/closed project closes the panel again.
     restoreRouteAnimation(mapLessApp, undefined);
     assert.equal(isRouteAnimationPanelVisible(), false);
+  });
+
+  it("treats model settings as changes and persists them", () => {
+    resetStore();
+    assert.equal(
+      setRouteAnimationSettings({
+        markerStyle: "model",
+        modelUrl: "https://example.com/plane.glb",
+      }),
+      true,
+    );
+    assert.equal(setRouteAnimationSettings({ modelScale: 40 }), true);
+    assert.equal(setRouteAnimationSettings({ modelBank: false }), true);
+    assert.equal(setRouteAnimationSettings({ modelHeadingOffset: 180 }), true);
+    assert.equal(setRouteAnimationSettings({ modelHeadingOffset: 180 }), false);
+    assert.equal(setRouteAnimationSettings({ aircraft: "plane" }), true);
+    assert.equal(setRouteAnimationSettings({ aircraft: "plane" }), false);
+    assert.equal(getRouteAnimationSettings().aircraft, "plane");
+    const state = maplibreRouteAnimationPlugin.getProjectState?.() as Record<string, unknown>;
+    assert.equal(state.markerStyle, "model");
+    assert.equal(state.modelUrl, "https://example.com/plane.glb");
+    assert.equal(state.modelScale, 40);
+    assert.equal(state.modelBank, false);
+    assert.equal(state.modelHeadingOffset, 180);
+    assert.equal(state.aircraft, "plane");
+
+    // Only the model URL differs from the defaults: still persisted.
+    resetStore();
+    setRouteAnimationSettings({ modelUrl: "https://example.com/drone.glb" });
+    assert.ok(maplibreRouteAnimationPlugin.getProjectState?.());
+    resetStore();
+    setRouteAnimationSettings({ aircraft: "helicopter" });
+    assert.ok(maplibreRouteAnimationPlugin.getProjectState?.());
+    resetStore();
   });
 });
 

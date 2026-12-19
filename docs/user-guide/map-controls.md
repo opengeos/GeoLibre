@@ -119,7 +119,7 @@ The Controls menu also carries tools that move the camera, drape live data over 
 | **Weather** | Overlay near-realtime **Clouds** (NASA satellite imagery, animated day by day) and **Precipitation** (RainViewer radar, animated over roughly the last two hours). |
 | **Gridlines** | Draw a coordinate grid with edge labels, including a UTM easting/northing mode and an MGRS/USNG mode (grid zones with the Norway and Svalbard exceptions, lettered 100 km squares, then 10 km and 1 km lines as you zoom in). |
 | **Spinning Globe** | Slowly rotate the globe, optionally bounded to a region. |
-| **Route Animation** | Animate a marker along a line layer with play/pause, speed, a trail, and camera follow. |
+| **Route Animation** | Animate a marker along a line layer with play/pause, speed, a trail, and camera follow. The marker can be an arrow, a point, or a 3D aircraft (drone, plane, helicopter, or your own .glb or .gltf model link) with its own Size and Bank in turns options. |
 | **Flight Simulator** | Fly over terrain and 3D layers with continuous keyboard controls. |
 | **Atmospheric Effects** | Render a deep-space backdrop, starfield, comets, and an atmospheric halo at low zoom. |
 | **Directions** | Click the map to add waypoints and get a route. Waypoints are sent to the public OSRM demo server. |
@@ -129,6 +129,8 @@ The Controls menu also carries tools that move the camera, drape live data over 
 
 !!! warning "Some tools call external services"
     Directions and Reverse Geocode send your coordinates to a third-party service — the OSRM demo server and your configured geocoding provider. Weather fetches overlay imagery from NASA and RainViewer. The rest of the table runs locally against tiles the map already fetches.
+
+In Route Animation, choose **3D aircraft** in the Marker list to fly a model along the route. Pick **Drone**, **Plane**, **Helicopter**, or **Custom**. The **Size** slider scales the built-in aircraft from a quarter to four times their real size. For a custom model it multiplies the model's own size (from 0.01× to 100×), and glTF models are usually authored in meters. **Bank in turns** leans the aircraft into corners. For **Custom**, paste a link to a `.glb` or `.gltf` file that starts with `https://`, `http://`, `data:`, or `blob:`. Built-in aircraft face along the route; a custom model should face +Z (glTF forward), otherwise pick its nose direction under **Nose direction**. Until a usable link is entered, or if the file fails to load, the drone is shown instead.
 
 ## Annotations and the Elements panel
 

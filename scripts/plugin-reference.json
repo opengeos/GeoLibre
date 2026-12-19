@@ -230,7 +230,7 @@
   },
   "geolibre-route-animation": {
     "menu": "Controls → Route animation",
-    "description": "Animate a marker along a line layer with play/pause, speed, a trail, and camera follow."
+    "description": "Animate a marker along a line layer with play/pause, speed, a trail, and camera follow. The marker can be an arrow, a point, or a 3D aircraft (drone, plane, helicopter, or your own .glb or .gltf model link) with its own Size and Bank in turns options."
   },
   "geolibre-flight-simulator": {
     "menu": "Plugins; also Controls → Flight simulator",
