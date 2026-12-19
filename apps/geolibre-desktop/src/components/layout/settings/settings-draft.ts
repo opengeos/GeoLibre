@@ -322,6 +322,9 @@ export function normalizeGeocodingPreferences(
   return {
     providerId,
     apiKeys,
+    ...(geocoding.localOnly === true ? { localOnly: true } : {}),
+    ...(geocoding.useRuntimeDefaults === false ? { useRuntimeDefaults: false } : {}),
+    ...(geocoding.baseUrl?.trim() ? { baseUrl: geocoding.baseUrl.trim() } : {}),
     forwardEndpoint: geocoding.forwardEndpoint?.trim() || undefined,
     reverseEndpoint: geocoding.reverseEndpoint?.trim() || undefined,
     email: geocoding.email?.trim() || undefined,

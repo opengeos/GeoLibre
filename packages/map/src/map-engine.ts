@@ -132,7 +132,10 @@ export interface MapEngine {
   /** Reset pitch to nadir, keeping the current bearing. */
   resetPitch(): void;
   /** Frame `bounds` (`[west, south, east, north]`) with the standard padding. */
-  fitBounds(bounds: [number, number, number, number]): void;
+  fitBounds(
+    bounds: [number, number, number, number],
+    options?: { padding: number; maxZoom: number },
+  ): void;
   /**
    * Frame a layer's extent. Returns false, without moving the camera, when the
    * layer's extent is unknown or lies wholly off the map CRS's grid

@@ -72,6 +72,7 @@ const FEATURE_RANK: Record<FeatureSearchMatch["kind"], CommandRank> = {
   exact: 0,
   prefix: 1,
   contains: 2,
+  fuzzy: 2,
 };
 
 /**

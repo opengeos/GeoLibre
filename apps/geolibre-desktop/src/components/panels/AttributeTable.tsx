@@ -173,6 +173,7 @@ import {
 } from "./attribute-table/table-sizes";
 import { useTableResize } from "./attribute-table/useTableResize";
 import { createLazyGeoArrowFeatureMap } from "./attribute-table/lazy-geoarrow-feature-map";
+import { matchesAttributeQuickFilter } from "../../lib/attribute-filter";
 
 const EMPTY_DRAFTS: AttributeDrafts = {};
 
@@ -698,7 +699,8 @@ export function AttributeTable({
       if (featureView === "selected" && !selectedIdSet.has(featureId)) return false;
       if (!filterLower) return true;
       if (featureId.toLowerCase().includes(filterLower)) return true;
-      return attributeValuesMatchQuery(properties, filterLower);
+      if (attributeValuesMatchQuery(properties, filterLower)) return true;
+      return matchesAttributeQuickFilter(featureId, properties, attributeFilter);
     });
     return filterAttributeRowsByColumns(base, columnFilters);
   }, [attributeFilter, attributeRows, columnFilters, featureView, selectedIdSet]);
@@ -761,7 +763,12 @@ export function AttributeTable({
           const admittedBySearch =
             targetRow !== undefined &&
             (targetRow.featureId.toLowerCase().includes(filterLower) ||
-              attributeValuesMatchQuery(targetRow.properties, filterLower));
+              attributeValuesMatchQuery(targetRow.properties, filterLower) ||
+              matchesAttributeQuickFilter(
+                targetRow.featureId,
+                targetRow.properties,
+                attributeFilter,
+              ));
           if (!admittedBySearch) setAttributeFilter("");
         }
         if (targetRow && Object.keys(columnFilters).length > 0) {

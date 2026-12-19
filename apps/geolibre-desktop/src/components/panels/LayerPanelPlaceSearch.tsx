@@ -12,6 +12,7 @@ import { useTranslation } from "react-i18next";
 import {
   arcgisLocatorRequiresStructuredInput,
   arcgisLocatorStructuredFields,
+  destinationPoint,
   type GeocodeBbox,
   type GeocodeMatch,
   type GeocodeSuggestion,
@@ -21,16 +22,27 @@ import {
   geocodeSuggest,
   geocoderMinIntervalMs,
   geocoderSupportsSuggest,
+  getGeocoderConfig,
+  inheritsGeocoderDefaults,
+  isShortMapLink,
+  normalizeIndianPin,
   normalizeSearchBounds,
+  parseDirectionalOffset,
+  parseSpatialCodeOrCoords,
+  type ParsedSpatialCode,
   resolveGeocoderConfig,
   useAppStore,
   useLayersWhen,
 } from "@geolibre/core";
-import type { MapEngine } from "@geolibre/map";
+import { focusSearchResult, searchBounds, type MapEngine } from "@geolibre/map";
 import { Input } from "@geolibre/ui";
 import {
+  Eye,
+  EyeOff,
+  Grid2x2,
   Hexagon,
   Info,
+  Layers,
   Loader2,
   LocateFixed,
   MapPin,
@@ -57,6 +69,7 @@ import {
   type OwnedSelection,
   searchLayerFeatures,
 } from "../../lib/feature-search";
+import { type LayerSearchMatch, searchProjectLayers } from "../../lib/layer-search";
 import { flyToGeocodeMatch, selectFeatureMatch } from "../../lib/search-actions";
 import { resolveSearchExtent, searchExtentKey } from "../../lib/search-extent";
 import { StructuredLocatorSearchPopover } from "./StructuredLocatorSearchPopover";
@@ -95,6 +108,8 @@ function searchFailureStatus(error: unknown): "error" | "auth-error" {
  * two halves still render as visually separate groups.
  */
 type SearchRow =
+  | { kind: "layer"; match: LayerSearchMatch }
+  | { kind: "feature"; match: FeatureSearchMatch }
   | { kind: "place"; match: GeocodeMatch }
   | {
       kind: "suggestion";
@@ -106,7 +121,7 @@ type SearchRow =
     }
   | { kind: "coordinate"; match: GeocodeMatch }
   | { kind: "h3"; match: GeocodeMatch; cell: H3CellMatch }
-  | { kind: "feature"; match: FeatureSearchMatch };
+  | { kind: "spatial-code"; match: GeocodeMatch; parsed: ParsedSpatialCode };
 
 /**
  * A compact "Search places" geocoder input pinned to the bottom of the Layers
@@ -139,6 +154,7 @@ export function LayerPanelPlaceSearch({
   // The layers are only scanned for a query long enough to search features, so
   // subscribe to them only then; an empty box ignores layer edits entirely.
   const layers = useLayersWhen(query.trim().length >= MIN_FEATURE_QUERY_LENGTH);
+  const [layerMatches, setLayerMatches] = useState<LayerSearchMatch[]>([]);
   const [placeRows, setPlaceRows] = useState<SearchRow[]>([]);
   const [featureGroups, setFeatureGroups] = useState<FeatureSearchGroup[]>([]);
   const [open, setOpen] = useState(false);
@@ -151,6 +167,13 @@ export function LayerPanelPlaceSearch({
   const [trackedMapBounds, setTrackedMapBounds] = useState<readonly number[] | undefined>(
     undefined,
   );
+  const mapLocalOnly = useAppStore((s) => s.preferences.map.localOnly);
+  const [runtimeDefaults, setRuntimeDefaults] = useState(() => getGeocoderConfig());
+  useEffect(() => {
+    const refresh = () => setRuntimeDefaults(getGeocoderConfig());
+    window.addEventListener("geolibre:runtime-env-change", refresh);
+    return () => window.removeEventListener("geolibre:runtime-env-change", refresh);
+  }, []);
   const storeMapView = useAppStore((s) => (limitToMapArea ? s.mapView : undefined));
   const activeRenderer = useAppStore((s) => (limitToMapArea ? s.primaryRenderer : undefined));
   const abortRef = useRef<AbortController | null>(null);
@@ -180,7 +203,31 @@ export function LayerPanelPlaceSearch({
   // longer be the one it made.
   const ownedSelection = useRef<OwnedSelection | null>(null);
 
-  const geocoderConfig = useResolvedGeocoderConfig(geocodingPrefs);
+  const baseGeocoderConfig = useResolvedGeocoderConfig(geocodingPrefs);
+  const geocoderConfig = useMemo(() => {
+    const defaults = runtimeDefaults;
+    const inherit = inheritsGeocoderDefaults(geocodingPrefs);
+    const providerId = inherit ? defaults.providerId : baseGeocoderConfig.providerId;
+    const runtime = providerId === defaults.providerId ? defaults : undefined;
+    const resolved =
+      providerId === baseGeocoderConfig.providerId && !runtime?.baseUrl && !geocodingPrefs.baseUrl
+        ? baseGeocoderConfig
+        : resolveGeocoderConfig({
+            ...geocodingPrefs,
+            providerId,
+            baseUrl: geocodingPrefs.baseUrl || runtime?.baseUrl,
+            forwardEndpoint:
+              geocodingPrefs.forwardEndpoint ||
+              (geocodingPrefs.baseUrl ? undefined : runtime?.forwardEndpoint),
+            reverseEndpoint: geocodingPrefs.reverseEndpoint || runtime?.reverseEndpoint,
+            email: geocodingPrefs.email || runtime?.email,
+          });
+    return {
+      ...resolved,
+      localOnly: mapLocalOnly || geocodingPrefs.localOnly || defaults.localOnly,
+      apiKey: resolved.apiKey || baseGeocoderConfig.apiKey || runtime?.apiKey,
+    };
+  }, [baseGeocoderConfig, geocodingPrefs, mapLocalOnly, runtimeDefaults]);
   const readCurrentRawBounds = useCallback((): readonly number[] | undefined => {
     const engine = mapControllerRef.current;
     // Trust a live map engine even when it reports no 2D bbox (for example a
@@ -274,16 +321,30 @@ export function LayerPanelPlaceSearch({
       setStatus("loading");
       setOpen(true);
       try {
-        const config = resolveGeocoderConfig(geocodingPrefs);
-        const currentRawBounds = limitToMapArea ? readCurrentRawBounds() : undefined;
+        const config = geocoderConfig;
+        const offset = parseDirectionalOffset(text);
+        const targetText = offset?.target ?? text;
+        const normalizedTarget = normalizeIndianPin(targetText) ?? targetText;
+        const liveView = mapControllerRef.current?.readView();
+        const storeView = useAppStore.getState().mapView;
+        const currentRawBounds = limitToMapArea
+          ? liveView
+            ? liveView.bbox
+            : storeView.bbox
+          : undefined;
         const extent = resolveSearchExtent(limitToMapArea, currentRawBounds, config);
         lastPlaceSearchKeyRef.current = limitToMapArea ? searchExtentKey(currentRawBounds) : "";
         setLastPlaceFilterApplied(extent.placeFilterApplied);
+        const center = liveView?.center ?? storeView.center;
+        const zoom = liveView?.zoom ?? storeView.zoom;
+        const rawViewBbox = liveView ? liveView.bbox : storeView.bbox;
+        const normalizedView = normalizeSearchBounds(rawViewBbox);
+        const viewBbox = normalizedView.kind === "valid" ? normalizedView.bounds : undefined;
         // A locator that suggests answers partial text cheaply; a suggestion is
         // resolved to a location only when it is picked (see handleSelect).
         const rows: SearchRow[] = geocoderSupportsSuggest(config)
           ? (
-              await geocodeSuggest(text, {
+              await geocodeSuggest(normalizedTarget, {
                 signal: controller.signal,
                 config,
                 limit: MAX_RESULTS,
@@ -296,13 +357,29 @@ export function LayerPanelPlaceSearch({
               bounds: extent.placeBounds,
             }))
           : (
-              await geocodeForward(text, {
+              await geocodeForward(normalizedTarget, {
                 signal: controller.signal,
                 config,
                 limit: MAX_RESULTS,
                 bounds: extent.placeBounds,
+                biasLat: Number.isFinite(center?.[1]) ? center[1] : undefined,
+                biasLon: Number.isFinite(center?.[0]) ? center[0] : undefined,
+                zoom: Number.isFinite(zoom) ? zoom : undefined,
+                viewBbox,
+                searchScope: limitToMapArea ? "view" : "auto",
+                softScope: true,
               })
-            ).map((match) => ({ kind: "place", match }));
+            ).map((match) => ({
+              kind: "place",
+              match: offset
+                ? {
+                    ...destinationPoint(match, offset),
+                    displayName:
+                      text.slice(0, text.length - offset.target.length) + match.displayName,
+                    score: match.score,
+                  }
+                : match,
+            }));
         if (controller.signal.aborted) return;
         setPlaceRows(rows);
         setStatus(rows.length ? "idle" : "empty");
@@ -312,7 +389,7 @@ export function LayerPanelPlaceSearch({
         setStatus(searchFailureStatus(error));
       }
     },
-    [geocodingPrefs, limitToMapArea, readCurrentRawBounds],
+    [geocoderConfig, limitToMapArea, mapControllerRef],
   );
 
   // The local half: match the query against the loaded layers' attributes. It
@@ -330,6 +407,7 @@ export function LayerPanelPlaceSearch({
     if (!openRef.current && !containerRef.current?.contains(document.activeElement)) return;
     const trimmed = query.trim();
     if (trimmed.length < MIN_FEATURE_QUERY_LENGTH) {
+      setLayerMatches([]);
       setFeatureGroups([]);
       setActiveIndex(-1);
       return;
@@ -339,17 +417,23 @@ export function LayerPanelPlaceSearch({
       // makes `setQuery` a no-op, so this effect never re-runs and its cleanup
       // never cancels this timer.
       if (settledQuery.current !== null) return;
+      const matchedLayers = searchProjectLayers(layers, layerGroups, trimmed, {
+        limit: MAX_RESULTS,
+      });
       const currentRawBounds = limitToMapArea ? readCurrentRawBounds() : undefined;
       const normalizedBounds = limitToMapArea ? normalizeSearchBounds(currentRawBounds) : null;
       const featureBounds =
         normalizedBounds && normalizedBounds.kind !== "invalid"
           ? normalizedBounds.bounds
           : undefined;
+      const liveViewBounds = limitToMapArea ? featureBounds : useAppStore.getState().mapView.bbox;
       lastFeatureSearchKeyRef.current = limitToMapArea ? searchExtentKey(currentRawBounds) : "";
       const groups = searchLayerFeatures(layers, trimmed, {
         groups: layerGroups,
         bounds: featureBounds,
+        viewBbox: liveViewBounds,
       });
+      setLayerMatches(matchedLayers);
       setFeatureGroups(groups);
       // A layers change re-runs this effect without touching `query`, so the
       // query-change effect below never gets to reset the highlight: rebuilding
@@ -358,7 +442,10 @@ export function LayerPanelPlaceSearch({
       // Only pop the dropdown open while the user is actively interacting here:
       // a later layer change re-runs this effect, and reopening then would be a
       // dropdown appearing out of nowhere.
-      if (groups.length > 0 && containerRef.current?.contains(document.activeElement)) {
+      if (
+        (matchedLayers.length > 0 || groups.length > 0) &&
+        containerRef.current?.contains(document.activeElement)
+      ) {
         setOpen(true);
       }
     }, FEATURE_DEBOUNCE_MS);
@@ -453,6 +540,31 @@ export function LayerPanelPlaceSearch({
       setOpen(true);
       return;
     }
+    // Spatial code short-circuit (full OLC, viewport-relative short OLC, DIGIPIN, CS-* handles)
+    const storeCenter = useAppStore.getState().mapView.center;
+    const spatialCode = parseSpatialCodeOrCoords(trimmed, {
+      referenceLon: Number.isFinite(storeCenter?.[0]) ? storeCenter[0] : undefined,
+      referenceLat: Number.isFinite(storeCenter?.[1]) ? storeCenter[1] : undefined,
+    });
+    if (spatialCode) {
+      abortRef.current?.abort();
+      setPlaceRows([
+        {
+          kind: "spatial-code",
+          parsed: spatialCode,
+          match: {
+            lat: spatialCode.lat,
+            lon: spatialCode.lon,
+            displayName: spatialCode.label,
+            score: null,
+            bbox: spatialCode.bbox,
+          },
+        },
+      ]);
+      setStatus("idle");
+      setOpen(true);
+      return;
+    }
     const storeState = useAppStore.getState();
     const defaultEpsgCode = activeSearchEpsgCode(
       storeState.preferences,
@@ -516,6 +628,11 @@ export function LayerPanelPlaceSearch({
     // otherwise show a heading over nothing, or over the previous query's rows.
     abortRef.current?.abort();
     setPlaceRows([]);
+    if (isShortMapLink(trimmed) || geocoderConfig.providerId === "none") {
+      setStatus(isShortMapLink(trimmed) ? "error" : "idle");
+      setOpen(true);
+      return;
+    }
     setStatus("loading");
     const handle = setTimeout(() => {
       // Same re-check as the local scan: a settled input must not be searched,
@@ -524,7 +641,15 @@ export function LayerPanelPlaceSearch({
       void runSearch(trimmed);
     }, debounceMs);
     return () => clearTimeout(handle);
-  }, [query, debounceMs, runSearch, requiresStructured, limitToMapArea, extentRefreshNonce]);
+  }, [
+    query,
+    debounceMs,
+    runSearch,
+    requiresStructured,
+    limitToMapArea,
+    extentRefreshNonce,
+    geocoderConfig.providerId,
+  ]);
 
   // The place half is a plain list only when the geocoder is idle; otherwise it
   // renders its own status line, which never hides the data groups above it.
@@ -538,8 +663,9 @@ export function LayerPanelPlaceSearch({
   // something under it — a list, a spinner, or a message. Keeping it tied to
   // what renders rather than to the two minimum-length constants agreeing means
   // a query short enough for one half but not the other cannot strand it.
+  const hasLocalMatches = layerMatches.length > 0 || featureGroups.length > 0;
   const showPlaceHeading =
-    featureGroups.length > 0 && (showPlaceRows || status !== "idle" || showStructuredPrompt);
+    hasLocalMatches && (showPlaceRows || status !== "idle" || showStructuredPrompt);
 
   /**
    * Every selectable row, data groups first, in the order they render. Place
@@ -549,12 +675,13 @@ export function LayerPanelPlaceSearch({
    */
   const rows = useMemo<SearchRow[]>(
     () => [
+      ...layerMatches.map((match): SearchRow => ({ kind: "layer", match })),
       ...featureGroups.flatMap((group) =>
         group.matches.map((match): SearchRow => ({ kind: "feature", match })),
       ),
       ...(showPlaceRows ? placeRows : []),
     ],
-    [featureGroups, placeRows, showPlaceRows],
+    [layerMatches, featureGroups, placeRows, showPlaceRows],
   );
 
   /** Reset the input and dropdown after a row has been acted on. */
@@ -566,6 +693,7 @@ export function LayerPanelPlaceSearch({
     abortRef.current?.abort();
     settledQuery.current = label;
     setQuery(label);
+    setLayerMatches([]);
     setPlaceRows([]);
     setFeatureGroups([]);
     setActiveIndex(-1);
@@ -612,6 +740,20 @@ export function LayerPanelPlaceSearch({
       // headless) or when the next result is of a different kind.
       clearSearchResult();
 
+      if (row.kind === "layer") {
+        const store = useAppStore.getState();
+        const liveLayer = store.layers.find((item) => item.id === row.match.layer.id);
+        if (liveLayer) {
+          if (!liveLayer.visible) {
+            store.setLayerVisibility(liveLayer.id, true);
+          }
+          store.selectLayer(liveLayer.id);
+          engine?.fitLayer(liveLayer);
+        }
+        settle(row.match.layer.name);
+        return;
+      }
+
       // A place, a coordinate, or a cell takes the box's attention off the
       // feature it had selected, so release that selection the way clearing the
       // box does — otherwise the map flies away while the old feature stays
@@ -651,6 +793,16 @@ export function LayerPanelPlaceSearch({
             Math.max(...longitudes),
             Math.max(...latitudes),
           ]);
+        } else if (row.kind === "spatial-code" || row.match.polygon) {
+          const { lon, lat, bbox, polygon } = row.match;
+          searchDisposeRef.current = focusSearchResult(
+            engine,
+            [lon, lat],
+            searchBounds(bbox),
+            row.kind === "spatial-code" ? row.parsed.polygon : polygon,
+            undefined,
+            row.kind === "spatial-code" ? 14 : 12,
+          );
         } else {
           const center: [number, number] = [row.match.lon, row.match.lat];
           searchDisposeRef.current = engine.showSearchResult({
@@ -674,6 +826,21 @@ export function LayerPanelPlaceSearch({
     handleSelectRef.current = handleSelect;
   }, [handleSelect]);
 
+  const handleToggleLayerVisibility = useCallback(
+    (match: LayerSearchMatch) => {
+      const store = useAppStore.getState();
+      const liveLayer = store.layers.find((item) => item.id === match.layer.id);
+      if (!liveLayer) return;
+      const nextVisible = !liveLayer.visible;
+      store.setLayerVisibility(liveLayer.id, nextVisible);
+      if (nextVisible) {
+        store.selectLayer(liveLayer.id);
+        mapControllerRef.current?.fitLayer(liveLayer);
+      }
+    },
+    [mapControllerRef],
+  );
+
   const handleClear = useCallback(() => {
     abortRef.current?.abort();
     clearSearchResult();
@@ -691,6 +858,7 @@ export function LayerPanelPlaceSearch({
     lastFeatureSearchKeyRef.current = "";
     setLastPlaceFilterApplied(false);
     setQuery("");
+    setLayerMatches([]);
     setPlaceRows([]);
     setFeatureGroups([]);
     setActiveIndex(-1);
@@ -705,64 +873,158 @@ export function LayerPanelPlaceSearch({
    * `rows` list, which is what the keyboard navigation and `aria-activedescendant`
    * address.
    */
-  const renderRow = (row: SearchRow, index: number): ReactElement => (
-    <button
-      key={`${row.kind}-${index}`}
-      type="button"
-      role="option"
-      aria-selected={index === activeIndex}
-      id={`${resultsId}-option-${index}`}
-      className={`flex w-full items-start gap-2 px-3 py-1.5 text-start text-xs hover:bg-muted ${
-        index === activeIndex ? "bg-muted" : ""
-      }`}
-      // Use mousedown so the selection runs before the input's blur handler
-      // closes the dropdown.
-      onMouseDown={(event) => {
-        event.preventDefault();
-        handleSelect(row);
-      }}
-      onMouseEnter={() => setActiveIndex(index)}
-    >
-      {row.kind === "feature" ? (
-        <Table2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-      ) : row.kind === "h3" ? (
-        <Hexagon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-      ) : row.kind === "coordinate" ? (
-        <LocateFixed className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-      ) : (
-        <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-      )}
-      {row.kind === "suggestion" ? (
-        <span className="line-clamp-2">{row.suggestion.text}</span>
-      ) : row.kind === "feature" ? (
-        <span className="min-w-0 flex-1">
-          <span className="line-clamp-2 block">{row.match.value}</span>
-          <span className="block truncate text-[10px] text-muted-foreground">
-            {row.match.field}
+  const renderRow = (row: SearchRow, index: number): ReactElement => {
+    if (row.kind === "layer") {
+      const { layer, groupName } = row.match;
+      return (
+        <div
+          key={`layer-${layer.id}-${index}`}
+          role="option"
+          aria-selected={index === activeIndex}
+          id={`${resultsId}-option-${index}`}
+          className={`flex w-full items-center gap-1 px-2 py-1 text-xs hover:bg-muted ${
+            index === activeIndex ? "bg-muted" : ""
+          }`}
+          onMouseEnter={() => setActiveIndex(index)}
+        >
+          <button
+            type="button"
+            className="flex min-w-0 flex-1 items-start gap-2 rounded px-1 py-0.5 text-start"
+            onMouseDown={(event) => {
+              event.preventDefault();
+              handleSelect(row);
+            }}
+          >
+            <Layers className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+            <span className="min-w-0 flex-1">
+              <span className="line-clamp-2 block">{layer.name}</span>
+              {groupName ? (
+                <span className="block truncate text-[10px] text-muted-foreground">
+                  {groupName}
+                </span>
+              ) : null}
+            </span>
+          </button>
+          <button
+            type="button"
+            className="shrink-0 rounded p-1 text-muted-foreground hover:bg-background hover:text-foreground"
+            aria-label={layer.visible ? t("layers.hideLayer") : t("layers.showLayer")}
+            title={layer.visible ? t("layers.hideLayer") : t("layers.showLayer")}
+            onMouseDown={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              handleToggleLayerVisibility(row.match);
+            }}
+          >
+            {layer.visible ? (
+              <Eye className="h-3.5 w-3.5 text-primary" />
+            ) : (
+              <EyeOff className="h-3.5 w-3.5" />
+            )}
+          </button>
+        </div>
+      );
+    }
+
+    return (
+      <button
+        key={`${row.kind}-${index}`}
+        type="button"
+        role="option"
+        aria-selected={index === activeIndex}
+        id={`${resultsId}-option-${index}`}
+        className={`flex w-full items-start gap-2 px-3 py-1.5 text-start text-xs hover:bg-muted ${
+          index === activeIndex ? "bg-muted" : ""
+        }`}
+        // Use mousedown so the selection runs before the input's blur handler
+        // closes the dropdown.
+        onMouseDown={(event) => {
+          event.preventDefault();
+          handleSelect(row);
+        }}
+        onMouseEnter={() => setActiveIndex(index)}
+      >
+        {row.kind === "feature" ? (
+          <Table2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+        ) : row.kind === "h3" ? (
+          <Hexagon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+        ) : row.kind === "spatial-code" ? (
+          <Grid2x2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+        ) : row.kind === "coordinate" ? (
+          <LocateFixed className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+        ) : (
+          <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+        )}
+        {row.kind === "suggestion" ? (
+          <span className="line-clamp-2">{row.suggestion.text}</span>
+        ) : row.kind === "feature" ? (
+          <span className="min-w-0 flex-1">
+            <span className="flex items-center justify-between gap-1">
+              <span className="line-clamp-2 block">{row.match.value}</span>
+              {row.match.inView ? (
+                <span className="shrink-0 rounded bg-emerald-500/15 px-1 py-0.5 text-[9px] font-medium text-emerald-700 dark:text-emerald-300">
+                  In view
+                </span>
+              ) : null}
+            </span>
+            <span className="block truncate text-[10px] text-muted-foreground">
+              {row.match.field}
+            </span>
           </span>
-        </span>
-      ) : (
-        <span className="line-clamp-2">
-          {row.kind === "h3"
-            ? t("layers.searchPlacesGoToH3Cell", {
-                cell: row.cell.cell,
-                resolution: row.cell.resolution,
-              })
-            : row.kind === "coordinate"
-              ? t("layers.searchPlacesGoToCoordinate", {
-                  coordinate: row.match.displayName,
+        ) : row.kind === "place" &&
+          (row.match.entityType ||
+            row.match.inView ||
+            row.match.locationCodes?.digipin ||
+            row.match.locationCodes?.olc) ? (
+          <span className="min-w-0 flex-1">
+            <span className="flex items-center justify-between gap-1">
+              <span className="line-clamp-2 block">{row.match.displayName}</span>
+              {row.match.inView ? (
+                <span className="shrink-0 rounded bg-emerald-500/15 px-1 py-0.5 text-[9px] font-medium text-emerald-700 dark:text-emerald-300">
+                  In view
+                </span>
+              ) : null}
+            </span>
+            <span className="block truncate text-[10px] text-muted-foreground">
+              {[
+                row.match.entityType,
+                row.match.locationCodes?.digipin,
+                row.match.locationCodes?.olc,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </span>
+          </span>
+        ) : (
+          <span className="line-clamp-2">
+            {row.kind === "h3"
+              ? t("layers.searchPlacesGoToH3Cell", {
+                  cell: row.cell.cell,
+                  resolution: row.cell.resolution,
                 })
-              : row.match.displayName}
-        </span>
-      )}
-    </button>
-  );
+              : row.kind === "spatial-code"
+                ? t("layers.searchPlacesGoToSpatialCode", {
+                    label: row.parsed.label,
+                  })
+                : row.kind === "coordinate"
+                  ? t("layers.searchPlacesGoToCoordinate", {
+                      coordinate: row.match.displayName,
+                    })
+                  : row.match.displayName}
+          </span>
+        )}
+      </button>
+    );
+  };
 
   // Flat row index each group starts at: the groups render in order and every
   // group's rows are contiguous, so a running total is all it takes to keep the
   // grouped markup addressing the one flat index space the keyboard walks.
+  const featureOffset = layerMatches.length;
   const groupOffsets = featureGroups.reduce<number[]>((offsets, _group, index) => {
-    offsets.push(index === 0 ? 0 : offsets[index - 1] + featureGroups[index - 1].matches.length);
+    offsets.push(
+      index === 0 ? featureOffset : offsets[index - 1] + featureGroups[index - 1].matches.length,
+    );
     return offsets;
   }, []);
   /** Row index of the first place row: every feature row precedes them. */
@@ -800,6 +1062,16 @@ export function LayerPanelPlaceSearch({
             aria-label={t("layers.searchPlaces")}
             className="max-h-60 overflow-auto"
           >
+            {layerMatches.length > 0 ? (
+              <div role="group" aria-label={t("layers.searchLayersGroup")}>
+                <div className="border-b bg-muted/50 px-3 py-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                  {t("layers.searchLayersGroup")}
+                </div>
+                <div className="py-1">
+                  {layerMatches.map((match, offset) => renderRow({ kind: "layer", match }, offset))}
+                </div>
+              </div>
+            ) : null}
             {featureGroups.map((group, groupIndex) => (
               <div key={group.layerId} role="group" aria-label={group.layerName}>
                 <div className="flex items-baseline gap-1 border-b bg-muted/50 px-3 py-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
@@ -833,7 +1105,9 @@ export function LayerPanelPlaceSearch({
               <div className="px-3 py-2 text-xs text-destructive">
                 {status === "auth-error"
                   ? t("geocode.authRequired")
-                  : t("layers.searchPlacesError")}
+                  : isShortMapLink(query)
+                    ? "Short Google Maps link. Paste the full map URL or coordinates."
+                    : t("layers.searchPlacesError")}
               </div>
             ) : status === "empty" ? (
               <div className="px-3 py-2 text-xs text-muted-foreground">

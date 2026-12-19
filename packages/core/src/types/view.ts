@@ -304,6 +304,10 @@ export interface MapPreferences {
   showPointerElevation: boolean;
   /** Whether the built-in 3D terrain control and terrain surface are enabled. */
   terrainEnabled: boolean;
+  /** Optional local/custom DEM URL override for terrain rendering. */
+  terrainUrl?: string;
+  /** Restrict map/geocoder network calls to local/loopback origins only. */
+  localOnly?: boolean;
   /**
    * Optional Cesium Ion terrain asset used by the globe when terrain is enabled.
    * Ignored by 2D renderers; absent means the renderer's normal global source.
@@ -432,9 +436,15 @@ declare global {
  * endpoint overrides fall back to the provider's default endpoints.
  */
 export interface GeocodingPreferences {
+  /** Restrict geocoding requests to local/loopback origins only. */
+  localOnly?: boolean;
+  /** When false, ignore runtime environment geocoder defaults. */
+  useRuntimeDefaults?: boolean;
   providerId: string;
   /** Per-provider API key / access token, keyed by provider id. */
   apiKeys: Record<string, string>;
+  /** Optional base URL for providers such as `"corestack"` (resolves to `/api/v2/search/`). */
+  baseUrl?: string;
   /** Optional custom forward endpoint (else the provider default). */
   forwardEndpoint?: string;
   /** Optional custom reverse endpoint (else the provider default). */

@@ -672,7 +672,7 @@ export function redactProjectCredentials(project: GeoLibreProject): CredentialRe
     ? { ...project.preferences.geocoding, apiKeys: {} }
     : project.preferences?.geocoding;
   if (geocoding) {
-    for (const field of ["forwardEndpoint", "reverseEndpoint"] as const) {
+    for (const field of ["baseUrl", "forwardEndpoint", "reverseEndpoint"] as const) {
       const endpoint = geocoding[field];
       if (typeof endpoint !== "string") continue;
       const redacted = redactUrlCredentials(endpoint);

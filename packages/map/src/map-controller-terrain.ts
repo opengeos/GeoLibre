@@ -2,6 +2,7 @@
 // The MapController layer chain is documented in map-controller.ts.
 
 import * as maplibregl from "maplibre-gl";
+import { localOnlyEnabled, terrainSourceUrl, useAppStore } from "@geolibre/core";
 import { TerrainControl, DEFAULT_TERRAIN_EXAGGERATION } from "./terrain-control";
 import {
   registerCogDemSource,
@@ -79,8 +80,16 @@ export class MapControllerTerrain extends MapControllerBase {
   // silently dropped; cleared whenever terrain is turned off.
   protected terrainEnablePending = false;
 
+  protected terrainLocalOnly(): boolean {
+    const { map, geocoding } = useAppStore.getState().preferences;
+    return localOnlyEnabled(map.localOnly || geocoding.localOnly);
+  }
+
   protected addTerrainSource(): boolean {
     // Terrain tiles are Web Mercator, and a custom CRS map is flat.
+    if (this.terrainLocalOnly() && !this.cogDemRegistration) {
+      return false;
+    }
     if (!this.map || !this.isStyleReady() || this.activeCrs) {
       return false;
     }
@@ -116,7 +125,10 @@ export class MapControllerTerrain extends MapControllerBase {
    * reconciled by handleStyleReady once the source lands.
    */
   protected autoEnableTerrain(): void {
-    if (!this.terrainControl) return;
+    if (!this.terrainControl) {
+      if (this.cogDemRegistration) this.terrainEnablePending = !this.setTerrainEnabled(true);
+      return;
+    }
     if (this.map?.getSource(TERRAIN_SOURCE_ID)) {
       this.terrainControl.setEnabled(true);
       this.terrainEnablePending = false;
@@ -168,6 +180,9 @@ export class MapControllerTerrain extends MapControllerBase {
     band = 1,
     options: { fillOutside?: boolean } = {},
   ): Promise<boolean> {
+    if (typeof source === "string" && source.trim()) {
+      source = terrainSourceUrl(source, this.terrainLocalOnly());
+    }
     const normalizedSource = typeof source === "string" ? source.trim() || null : source;
     const generation = ++this.cogDemGeneration;
     const fillGeneration = this.terrainFillGeneration;
@@ -296,7 +311,10 @@ export class MapControllerTerrain extends MapControllerBase {
   setTerrainEnabled(enabled: boolean): boolean {
     if (!this.map) return false;
     if (enabled) {
-      if (!this.addTerrainSource()) return false;
+      if (!this.addTerrainSource()) {
+        if (this.cogDemRegistration) this.terrainEnablePending = true;
+        return false;
+      }
       if (this.terrainControl) {
         this.terrainControl.setEnabled(true);
       } else if (!this.isTerrainEnabled()) {
@@ -307,6 +325,7 @@ export class MapControllerTerrain extends MapControllerBase {
       }
       return this.isTerrainEnabled();
     }
+    this.terrainEnablePending = false;
     if (this.isTerrainEnabled()) {
       if (this.terrainControl) {
         this.terrainControl.setEnabled(false);

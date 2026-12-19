@@ -174,9 +174,12 @@ export {
   GEOCODE_STATUS_KEY,
   GEOCODE_ATTRIBUTE_PREFIX,
   DEFAULT_GEOCODING_PROVIDER_ID,
+  CORESTACK_DEFAULT_SEARCH_PATH,
   GEOCODING_PROVIDERS,
   getGeocoderConfig,
+  inheritsGeocoderDefaults,
   resolveGeocoderConfig,
+  normalizeCoreStackSearchUrl,
   usesBuiltInGeocoderEndpoints,
   getGeocodingProvider,
   normalizeGeocodingProviderId,
@@ -233,7 +236,9 @@ export {
   isGeocodeMatchInBounds,
   type GeocodeBbox,
   type SearchBoundsStatus,
+  type GeocodeLocationCodes,
   type GeocodeMatch,
+  type GeocodeResult,
   type GeocodeSuggestion,
   type GeocodeStatus,
   type NominatimForwardResult,
@@ -241,6 +246,11 @@ export {
   type GeocodeRequest,
   type ReverseGeocodeDisplay,
 } from "./geocoding";
+export * from "./local-only";
+export * from "./location-codes";
+export * from "./fuzzy-match";
+export * from "./indic-input";
+export * from "./coordinate-input";
 export {
   getArcgisApiKey,
   getBuildEnvironment,

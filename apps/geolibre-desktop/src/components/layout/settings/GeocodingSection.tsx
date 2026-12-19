@@ -92,6 +92,9 @@ export function GeocodingSection() {
                 onChange={(event) =>
                   updateGeocoding({
                     providerId: event.target.value,
+                    useRuntimeDefaults: false,
+                    forwardEndpoint: undefined,
+                    reverseEndpoint: undefined,
                   })
                 }
               >
@@ -189,6 +192,20 @@ export function GeocodingSection() {
               <>
                 {provider.fixedEndpoints ? null : (
                   <>
+                    {provider.id === "corestack" ? (
+                      <div className="space-y-1.5">
+                        <Label className="text-xs" htmlFor="geocoding-base">
+                          Base URL
+                        </Label>
+                        <Input
+                          id="geocoding-base"
+                          placeholder="http://localhost:8000"
+                          value={draftPreferences.geocoding.baseUrl ?? ""}
+                          onChange={(event) => updateGeocoding({ baseUrl: event.target.value })}
+                        />
+                      </div>
+                    ) : null}
+
                     <div className="space-y-1.5">
                       <Label className="text-xs" htmlFor="geocoding-forward">
                         {t("settings.geocoding.forwardEndpoint")}

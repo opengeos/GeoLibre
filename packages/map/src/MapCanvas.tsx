@@ -1,3 +1,4 @@
+import { useProjectTerrain } from "./use-project-terrain";
 import {
   createHoverTooltipElement,
   createIdentifyPopupElement,
@@ -578,6 +579,7 @@ export const MapCanvas = memo(function MapCanvas({
   useEffect(() => {
     controller.current?.applyMapPreferences(mapPreferences);
   }, [mapPreferences]);
+  useProjectTerrain(controller);
 
   // Fold group visibility/opacity into each child layer before syncing so the
   // map sync keeps treating every layer independently. This also re-runs when

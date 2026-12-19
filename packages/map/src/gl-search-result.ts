@@ -10,6 +10,8 @@ type SearchMap = Pick<
   // Each SDK has a different generic Source constraint; cleanup only tests
   // presence, so it does not need either SDK's source implementation type.
   getSource(id: string): unknown;
+  on(event: "idle", listener: () => void): unknown;
+  off(event: "idle", listener: () => void): unknown;
 };
 
 /** Draw a GL search highlight and register its teardown with the owning engine. */
@@ -27,22 +29,34 @@ export function showGlSearchResult(
       marker.remove();
     };
   } else {
-    if (!map.isStyleLoaded()) return () => {};
     const id = `geolibre-search-${crypto.randomUUID()}`;
-    map.addSource(id, { type: "geojson", data: { type: "Feature", properties: {}, geometry } });
-    map.addLayer({
-      id: id + "-fill",
-      type: "fill",
-      source: id,
-      paint: { "fill-color": color, "fill-opacity": 0.15 },
-    });
-    map.addLayer({
-      id: id + "-line",
-      type: "line",
-      source: id,
-      paint: { "line-color": color, "line-width": 2 },
-    });
+    // A style swap or terrain load can overlap the search. Draw at the next
+    // ready frame and detach the listener if this result is superseded first.
+    const draw = () => {
+      if (!map.isStyleLoaded()) return;
+      map.off("idle", draw);
+      map.addSource(id, {
+        type: "geojson",
+        data: { type: "Feature", properties: {}, geometry },
+      });
+      map.addLayer({
+        id: id + "-fill",
+        type: "fill",
+        source: id,
+        paint: { "fill-color": color, "fill-opacity": 0.15 },
+      });
+      map.addLayer({
+        id: id + "-line",
+        type: "line",
+        source: id,
+        layout: { "line-join": "round" },
+        paint: { "line-color": color, "line-width": 2 },
+      });
+    };
+    if (map.isStyleLoaded()) draw();
+    else map.on("idle", draw);
     remove = () => {
+      map.off("idle", draw);
       for (const suffix of ["-line", "-fill"])
         if (map.getLayer(id + suffix)) map.removeLayer(id + suffix);
       if (map.getSource(id)) map.removeSource(id);

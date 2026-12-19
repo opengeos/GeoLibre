@@ -20,6 +20,7 @@ import {
   normalizeSearchBounds,
   PHOTO_PROPERTY,
   resolveLayerGeoArrow,
+  scoreFuzzyText,
   type GeoArrowBatch,
   type GeocodeBbox,
   type GeoLibreLayer,
@@ -30,12 +31,21 @@ import { geometryIntersectsBounds, isValidGeometryShape } from "./search-extent"
 
 /**
  * How a value matched the query, in ranking order: an exact (case-insensitive)
- * equality beats a prefix, which beats a match anywhere in the value.
+ * equality beats a prefix, which beats a match anywhere in the value, which
+ * beats a fuzzy/phonetic match.
  */
-export type FeatureMatchKind = "exact" | "prefix" | "contains";
+export type FeatureMatchKind = "exact" | "prefix" | "contains" | "fuzzy";
 
 /** Rank order for {@link FeatureMatchKind}; lower sorts first. */
-const KIND_RANK: Record<FeatureMatchKind, number> = { exact: 0, prefix: 1, contains: 2 };
+const KIND_RANK: Record<FeatureMatchKind, number> = {
+  exact: 0,
+  prefix: 1,
+  contains: 2,
+  fuzzy: 3,
+};
+
+const FUZZY_MIN_SCORE = 76;
+const FUZZY_MIN_QUERY_LENGTH = 3;
 
 /** One matched feature of one layer. */
 export interface FeatureSearchMatch {
@@ -48,6 +58,8 @@ export interface FeatureSearchMatch {
   /** The matched value, stringified for display. */
   value: string;
   kind: FeatureMatchKind;
+  /** True when the matched feature intersects the active `viewBbox`. */
+  inView?: boolean;
 }
 
 /** The matches found in one layer, ready to render as a labeled group. */
@@ -87,6 +99,10 @@ export interface FeatureSearchOptions {
    * features without geometry are skipped.
    */
   bounds?: readonly number[];
+  /** Optional active viewport bounds `[west, south, east, north]` for in-view ranking/filtering. */
+  viewBbox?: readonly number[];
+  /** When true (and `viewBbox` is set), omit features outside `viewBbox`. */
+  restrictToView?: boolean;
   /** Clock source, injectable so the budget can be exercised in tests. */
   now?: () => number;
 }
@@ -222,25 +238,46 @@ function featureIntersectsBounds(
  * @param options Cost caps and limits.
  * @returns The layer's group, or null when nothing matched.
  */
+/**
+ * Cheap pre-filter before invoking `scoreFuzzyText` across 50k-feature layers:
+ * skips huge prose values and single-token candidates whose length ratio is far
+ * outside any plausible edit distance.
+ */
+function passesFuzzyPrefilter(text: string, needleLength: number): boolean {
+  if (text.length === 0 || text.length > Math.max(160, needleLength * 8)) return false;
+  if (!/[\s\-_,/]/.test(text)) {
+    const maxLenDiff = Math.max(3, Math.ceil(needleLength * 0.45));
+    if (Math.abs(text.length - needleLength) > maxLenDiff) return false;
+  }
+  return true;
+}
+
 function searchLayer(
   layer: GeoLibreLayer,
   needle: string,
+  rawQuery: string,
   options: {
     maxPerLayer: number;
     maxFeaturesPerLayer: number;
     layerBudgetMs: number;
     bounds?: GeocodeBbox;
+    viewBbox?: GeocodeBbox;
+    restrictToView?: boolean;
     now: () => number;
   },
 ): FeatureSearchGroup | null {
-  const { maxPerLayer, maxFeaturesPerLayer, layerBudgetMs, bounds, now } = options;
+  const { maxPerLayer, maxFeaturesPerLayer, layerBudgetMs, bounds, viewBbox, restrictToView, now } =
+    options;
   const inlineFeatures = layer.geojson?.features;
   const geoArrowBatch = inlineFeatures ? undefined : resolveLayerGeoArrow(layer);
   const featureCount = inlineFeatures ? inlineFeatures.length : (geoArrowBatch?.featureCount ?? 0);
   const skip = skippedFields(layer);
   const best = new Map<string, FeatureSearchMatch>();
+  const fuzzyScores = new Map<string, number>();
+  const allowFuzzy = needle.length >= FUZZY_MIN_QUERY_LENGTH;
   const started = now();
   let exactCount = 0;
+  let inViewExactCount = 0;
   let scanned = 0;
   let truncated = false;
 
@@ -282,6 +319,7 @@ function searchLayer(
     // Checked lazily on the first matching text field so non-matching rows pay
     // no geometry cost.
     let inBounds: boolean | null = bounds ? null : true;
+    let inView: boolean | null = viewBbox ? null : null;
 
     for (const [field, raw] of Object.entries(properties)) {
       // `isInternalPopupField` is the codebase's existing answer to "not a field
@@ -290,18 +328,43 @@ function searchLayer(
       if (skip.has(field) || field === PHOTO_PROPERTY || isInternalPopupField(field)) continue;
       const text = searchableText(raw);
       if (text === null) continue;
-      const kind = classify(text.toLowerCase(), needle);
+      let kind = classify(text.toLowerCase(), needle);
+      let fuzzyScore = 0;
+      if (!kind && allowFuzzy) {
+        const previous = best.get(featureId);
+        if (previous && KIND_RANK[previous.kind] < KIND_RANK.fuzzy) continue;
+        if (!passesFuzzyPrefilter(text, needle.length)) continue;
+        const scored = scoreFuzzyText(rawQuery, text);
+        if (scored.kind !== "none" && scored.score >= FUZZY_MIN_SCORE) {
+          kind = "fuzzy";
+          fuzzyScore = scored.score;
+        }
+      }
       if (!kind) continue;
       if (inBounds === null) {
         inBounds = featureIntersectsBounds(inlineFeature, geoArrowBatch, index, bounds!);
       }
       if (!inBounds) break;
+      if (viewBbox && inView === null) {
+        inView = featureIntersectsBounds(inlineFeature, geoArrowBatch, index, viewBbox);
+      }
+      if (restrictToView && viewBbox && !inView) break;
       const previous = best.get(featureId);
-      // A previous match of equal or better rank stands, so nothing reaching
-      // past this guard can be downgrading an exact match: `exactCount` only
-      // ever counts up.
-      if (previous && KIND_RANK[previous.kind] <= KIND_RANK[kind]) continue;
-      if (kind === "exact") exactCount += 1;
+      if (previous) {
+        const prevRank = KIND_RANK[previous.kind];
+        const nextRank = KIND_RANK[kind];
+        if (prevRank < nextRank) continue;
+        if (prevRank === nextRank) {
+          if (kind !== "fuzzy") continue;
+          if ((fuzzyScores.get(featureId) ?? 0) >= fuzzyScore) continue;
+        }
+      }
+      if (kind === "exact") {
+        exactCount += 1;
+        if (inView) inViewExactCount += 1;
+      }
+      if (kind === "fuzzy") fuzzyScores.set(featureId, fuzzyScore);
+      else fuzzyScores.delete(featureId);
       best.set(featureId, {
         layerId: layer.id,
         layerName: layer.name,
@@ -309,10 +372,11 @@ function searchLayer(
         field,
         value: text,
         kind,
+        ...(inView !== null ? { inView } : {}),
       });
     }
     // Enough exact matches to fill the group: no later feature can outrank them.
-    if (exactCount >= maxPerLayer) {
+    if (viewBbox ? inViewExactCount >= maxPerLayer : exactCount >= maxPerLayer) {
       truncated = index < featureCount - 1;
       break;
     }
@@ -322,12 +386,23 @@ function searchLayer(
   // Rows dropped by the row cap make the group partial just as surely as a scan
   // that ran out of budget: the layer holds matches this group does not show.
   if (best.size > maxPerLayer) truncated = true;
-  // Within a rank, the shorter value is the closer match ("India" before
-  // "Indonesia" for "ind"), which matters because only a handful of rows
-  // survive the cap. Ties keep the layer's own order: Map preserves insertion
-  // (feature) order and sort is stable.
+  // Within a rank, higher fuzzy score wins (for fuzzy matches), then in-view
+  // features when `viewBbox` is provided, then shorter value. Ties keep the
+  // layer's own order: Map preserves insertion (feature) order and sort is stable.
   const matches = Array.from(best.values())
-    .sort((a, b) => KIND_RANK[a.kind] - KIND_RANK[b.kind] || a.value.length - b.value.length)
+    .sort((a, b) => {
+      const rankDiff = KIND_RANK[a.kind] - KIND_RANK[b.kind];
+      if (rankDiff !== 0) return rankDiff;
+      if (a.kind === "fuzzy") {
+        const scoreDiff = (fuzzyScores.get(b.featureId) ?? 0) - (fuzzyScores.get(a.featureId) ?? 0);
+        if (scoreDiff !== 0) return scoreDiff;
+      }
+      if (viewBbox) {
+        const inViewDiff = Number(Boolean(b.inView)) - Number(Boolean(a.inView));
+        if (inViewDiff !== 0) return inViewDiff;
+      }
+      return a.value.length - b.value.length;
+    })
     .slice(0, maxPerLayer);
   return { layerId: layer.id, layerName: layer.name, matches, truncated };
 }
@@ -381,7 +456,8 @@ export function searchLayerFeatures(
   query: string,
   options: FeatureSearchOptions = {},
 ): FeatureSearchGroup[] {
-  const needle = query.trim().toLowerCase();
+  const rawQuery = query.trim();
+  const needle = rawQuery.toLowerCase();
   if (needle.length < MIN_FEATURE_QUERY_LENGTH) return [];
   const maxLayers = options.maxLayers ?? DEFAULT_MAX_LAYERS;
   const layerBudgetMs = options.layerBudgetMs ?? DEFAULT_LAYER_BUDGET_MS;
@@ -392,6 +468,11 @@ export function searchLayerFeatures(
   const normalizedBounds = options.bounds ? normalizeSearchBounds(options.bounds) : null;
   const searchBounds =
     normalizedBounds && normalizedBounds.kind !== "invalid" ? normalizedBounds.bounds : undefined;
+  const normalizedViewBbox = options.viewBbox ? normalizeSearchBounds(options.viewBbox) : null;
+  const viewBbox =
+    normalizedViewBbox && normalizedViewBbox.kind !== "invalid"
+      ? normalizedViewBbox.bounds
+      : undefined;
   const started = now();
 
   const groups: FeatureSearchGroup[] = [];
@@ -400,12 +481,14 @@ export function searchLayerFeatures(
     const remaining = totalBudgetMs - (now() - started);
     if (remaining <= 0) break;
     if (!isSearchableLayer(layer, groupById)) continue;
-    const group = searchLayer(layer, needle, {
+    const group = searchLayer(layer, needle, rawQuery, {
       maxPerLayer: options.maxPerLayer ?? DEFAULT_MAX_PER_LAYER,
       maxFeaturesPerLayer: options.maxFeaturesPerLayer ?? DEFAULT_MAX_FEATURES_PER_LAYER,
       // Never let one layer spend more than the call has left.
       layerBudgetMs: Math.min(layerBudgetMs, remaining),
       bounds: searchBounds,
+      viewBbox,
+      restrictToView: options.restrictToView,
       now,
     });
     if (group) groups.push(group);

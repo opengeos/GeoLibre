@@ -2,7 +2,9 @@ import { SEARCH_HIGHLIGHT_COLOR } from "./map-engine";
 import { ORIENTATION_RESET_MS, type OrientationTarget } from "./orientation-reset";
 import { notifyMapDisplayCrsChange } from "./active-map-crs";
 import {
+  localOnlyEnabled,
   shortestLongitudeExtent,
+  terrainSourceUrl,
   useAppStore,
   type GeoLibreLayer,
   type MapPreferences,
@@ -793,6 +795,14 @@ export class CesiumEngine implements MapEngine {
       );
       return;
     }
+    if (Math.max(Math.abs(east - west), Math.abs(north - south)) < 0.00015) {
+      this.flyTo({
+        center: [(west + east) / 2, (south + north) / 2],
+        zoom: 20,
+        pitch: 0,
+      });
+      return;
+    }
     this.startFlight();
     const [rectWest, rectEast] = cesiumLongitudes(west, east);
     viewer.camera.flyTo({
@@ -1403,11 +1413,14 @@ export class CesiumEngine implements MapEngine {
     const C = this.Cesium;
     const color = C.Color.fromCssColorString(SEARCH_HIGHLIGHT_COLOR);
     const primitives: unknown[] = [];
+    const surfacePosition = ([lon, lat]: number[]) =>
+      C.Cartesian3.fromDegrees(lon, lat, groundHeightAt(C, viewer, lon, lat));
     if (geometry.type === "Point") {
       const points = new C.PointPrimitiveCollection();
       points.add({
-        position: C.Cartesian3.fromDegrees(geometry.coordinates[0], geometry.coordinates[1]),
+        position: surfacePosition(geometry.coordinates),
         color,
+        disableDepthTestDistance: Number.POSITIVE_INFINITY,
         pixelSize: 12,
         outlineColor: C.Color.WHITE,
         outlineWidth: 2,
@@ -1420,11 +1433,15 @@ export class CesiumEngine implements MapEngine {
         .filter((ring) => ring.length >= 3)
         .map((ring) => ring.map((p) => C.Cartesian3.fromDegrees(p[0], p[1])));
       const holes = holeRings.map((ring) => new C.PolygonHierarchy(ring));
-      const fill = new C.Primitive({
+      const ground = this.terrainEnabled;
+      const Fill = ground ? C.GroundPrimitive : C.Primitive;
+      const Line = ground ? C.GroundPolylinePrimitive : C.Primitive;
+      const LineGeometry = ground ? C.GroundPolylineGeometry : C.PolylineGeometry;
+      const fill = new Fill({
         geometryInstances: new C.GeometryInstance({
           geometry: new C.PolygonGeometry({
             polygonHierarchy: new C.PolygonHierarchy(positions, holes),
-            perPositionHeight: true,
+            ...(ground ? {} : { perPositionHeight: true }),
           }),
           attributes: {
             color: C.ColorGeometryInstanceAttribute.fromColor(color.withAlpha(0.15)),
@@ -1439,13 +1456,13 @@ export class CesiumEngine implements MapEngine {
       const outlineInstances = [positions, ...holeRings].map(
         (ringPositions) =>
           new C.GeometryInstance({
-            geometry: new C.PolylineGeometry({ positions: ringPositions, width: 2 }),
+            geometry: new LineGeometry({ positions: ringPositions, width: 2 }),
             attributes: {
               color: C.ColorGeometryInstanceAttribute.fromColor(color),
             },
           }),
       );
-      const outline = new C.Primitive({
+      const outline = new Line({
         geometryInstances: outlineInstances,
         appearance: new C.PolylineColorAppearance({ translucent: true }),
       });
@@ -1661,6 +1678,7 @@ export class CesiumEngine implements MapEngine {
   setTerrainEnabled(enabled: boolean): boolean {
     const viewer = this.live();
     if (!viewer) return false;
+    if (enabled && this.terrainLocalOnly() && !this.cogTerrain) return false;
     if (this.terrainEnabled === enabled) return true;
     if (!enabled) {
       this.terrainEnabled = false;
@@ -1688,6 +1706,10 @@ export class CesiumEngine implements MapEngine {
    * and can keep the previous source.
    */
   async enableWorldTerrain(fallbackFromIon = true): Promise<boolean> {
+    if (this.terrainLocalOnly() && !this.cogTerrain) {
+      this.setTerrainEnabled(false);
+      return false;
+    }
     this.terrainEnabled = true;
     const request = ++this.terrainRequest;
     try {
@@ -1782,7 +1804,15 @@ export class CesiumEngine implements MapEngine {
     return this.cogTerrain.readElevationTile(z, x, y);
   }
 
+  private terrainLocalOnly(): boolean {
+    const { map, geocoding } = useAppStore.getState().preferences;
+    return localOnlyEnabled(map.localOnly || geocoding.localOnly);
+  }
+
   async setTerrainCogSource(source: string | Blob | null, band = 1): Promise<boolean> {
+    if (typeof source === "string" && source.trim()) {
+      source = terrainSourceUrl(source, this.terrainLocalOnly());
+    }
     if (!this.live()) return false;
     const normalized = typeof source === "string" ? source.trim() || null : source;
     if (this.cogTerrain === null && normalized === null) {
