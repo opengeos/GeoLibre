@@ -631,9 +631,19 @@ export function formatAttributeCellText(value: unknown, locale?: string): string
   return formatAttributeValue(value);
 }
 
+const DATA_URL_RE = /^data:(?:[\w.+-]+\/[\w.+-]+)?(?:;[\w=.+%-]+)*,/i;
+
+/** Whether `value` is an embedded RFC 2397 `data:<mime>,...` URL blob. */
+export function isDataUrl(value: string): boolean {
+  return DATA_URL_RE.test(value);
+}
+
 function valueMatchesQuery(value: unknown, queryLower: string, seen: WeakSet<object>): boolean {
   if (value == null) return false;
-  if (typeof value === "string") return value.toLowerCase().includes(queryLower);
+  if (typeof value === "string") {
+    if (isDataUrl(value)) return false;
+    return value.toLowerCase().includes(queryLower);
+  }
   if (typeof value === "bigint") return value.toString().includes(queryLower);
   if (typeof value === "number" || typeof value === "boolean") {
     return String(value).toLowerCase().includes(queryLower);
