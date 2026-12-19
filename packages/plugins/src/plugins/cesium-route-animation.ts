@@ -8,10 +8,137 @@ import {
   sliceLineAtDistance,
   sliceRouteAtDistance,
 } from "./route-animation-geometry";
+import { type AircraftKind, getAircraftGltfUri } from "./route-aircraft-meshes";
+import {
+  ROUTE_MODEL_MIN_PIXELS,
+  type ResolvedAircraftModel,
+  type RouteModelAttitude,
+  RouteModelLoadFallback,
+  aircraftDrawScale,
+  aircraftGroundLiftMeters,
+  aircraftModelScale,
+  cesiumModelHeadingPitchRoll,
+  resolveAircraftModel,
+  routeModelAttitudeForRoute,
+} from "./route-animation-model";
 
 const ROUTE_ANIM_DATASOURCE_NAME = "geolibre-route-animation";
 const ROUTE_ANIM_TRAIL_ID = "geolibre-route-anim-trail";
 const ROUTE_ANIM_MARKER_ID = "geolibre-route-anim-marker";
+const ROUTE_ANIM_MODEL_ID = "geolibre-route-anim-model";
+// Keeps the model marker visible when zoomed out, like the billboard markers.
+const MODEL_MIN_PIXEL_SIZE = ROUTE_MODEL_MIN_PIXELS;
+
+/** Options for {@link CesiumRouteAnimationEngine}. */
+export interface CesiumRouteAnimationOptions {
+  /**
+   * Checks that a custom model URL loads. Cesium reports a failed entity model
+   * only to the console, so the engine checks the URL itself once. Defaults to
+   * a `fetch` that accepts only a body starting like a GLB or glTF JSON.
+   */
+  probeModel?: (url: string) => Promise<boolean>;
+}
+
+const MAX_PROBE_BYTES = 4096;
+const GLB_MIN_HEADER_BYTES = 20;
+
+/**
+ * Inspect accumulated leading bytes of a response body:
+ * - `"valid"` when it has a valid GLB header or begins with a glTF JSON `{`;
+ * - `"invalid"` when it definitely cannot be a GLB or glTF JSON;
+ * - `"more"` when more bytes are needed (e.g., split magic or leading whitespace).
+ */
+function classifyModelPrefix(bytes: Uint8Array, done: boolean): "valid" | "invalid" | "more" {
+  if (bytes.length === 0) return done ? "invalid" : "more";
+
+  // Check GLB magic prefix ("glTF" = 0x67 0x6c 0x54 0x46).
+  const magic = [0x67, 0x6c, 0x54, 0x46];
+  let matchesMagic = true;
+  const checkLen = Math.min(bytes.length, 4);
+  for (let i = 0; i < checkLen; i += 1) {
+    if (bytes[i] !== magic[i]) {
+      matchesMagic = false;
+      break;
+    }
+  }
+  if (matchesMagic) {
+    if (bytes.length < GLB_MIN_HEADER_BYTES) return done ? "invalid" : "more";
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const version = view.getUint32(4, true);
+    const totalLength = view.getUint32(8, true);
+    if ((version !== 1 && version !== 2) || totalLength < GLB_MIN_HEADER_BYTES) {
+      return "invalid";
+    }
+    if (version === 2) {
+      const firstChunkLength = view.getUint32(12, true);
+      const firstChunkType = view.getUint32(16, true);
+      // First chunk in a GLB 2.0 file must be JSON (0x4e4f534a).
+      if (firstChunkLength === 0 || firstChunkType !== 0x4e4f534a) return "invalid";
+    }
+    return "valid";
+  }
+
+  // Otherwise expect optional UTF-8 BOM + ASCII whitespace followed by "{".
+  let offset = 0;
+  if (bytes[0] === 0xef) {
+    if (bytes.length < 3) return done ? "invalid" : "more";
+    if (bytes[1] === 0xbb && bytes[2] === 0xbf) offset = 3;
+  }
+  for (let i = offset; i < bytes.length; i += 1) {
+    const byte = bytes[i];
+    if (byte === 0x20 || byte === 0x09 || byte === 0x0a || byte === 0x0d) continue;
+    return byte === 0x7b ? "valid" : "invalid";
+  }
+  return done || bytes.length >= MAX_PROBE_BYTES ? "invalid" : "more";
+}
+
+/**
+ * Checks that `url` answers with a model: a successful response whose leading
+ * bytes form a valid GLB header or glTF JSON object. Reads across chunk
+ * boundaries up to a bounded prefix, then cancels the rest of the stream.
+ *
+ * @param url - The custom model URL
+ * @returns True when the response header looks like a glTF/GLB model
+ */
+export async function defaultProbeModel(url: string): Promise<boolean> {
+  if (typeof fetch !== "function") return true;
+  const response = await fetch(url);
+  if (!response.ok) {
+    void response.body?.cancel().catch(() => {});
+    return false;
+  }
+  const reader = response.body?.getReader();
+  if (!reader) {
+    if (typeof response.arrayBuffer === "function") {
+      const buf = await response.arrayBuffer();
+      return (
+        classifyModelPrefix(
+          new Uint8Array(buf, 0, Math.min(buf.byteLength, MAX_PROBE_BYTES)),
+          true,
+        ) === "valid"
+      );
+    }
+    return false;
+  }
+  const collected = new Uint8Array(MAX_PROBE_BYTES);
+  let length = 0;
+  try {
+    while (length < MAX_PROBE_BYTES) {
+      const { value, done } = await reader.read();
+      if (value && value.byteLength > 0) {
+        const copyLen = Math.min(value.byteLength, MAX_PROBE_BYTES - length);
+        collected.set(value.subarray(0, copyLen), length);
+        length += copyLen;
+      }
+      const verdict = classifyModelPrefix(collected.subarray(0, length), Boolean(done));
+      if (verdict === "valid") return true;
+      if (verdict === "invalid" || done) return false;
+    }
+    return false;
+  } finally {
+    void reader.cancel().catch(() => {});
+  }
+}
 const ICON_SIZE = 64;
 
 function svgDataUri(svg: string): string {
@@ -59,7 +186,9 @@ function cancelFrame(id: number): void {
  *
  * Uses a single `CustomDataSource` holding two persistent entities (a trail
  * polyline and a moving billboard marker) backed by `CallbackProperty`
- * accessors so per-frame updates incur zero entity churn at 60 fps.
+ * accessors so per-frame updates incur zero entity churn at 60 fps. The `model`
+ * marker style adds a third entity, a glTF model with a heading/pitch/roll
+ * orientation, created the first time it is needed.
  */
 export class CesiumRouteAnimationEngine {
   private readonly globe: CesiumSceneHandle;
@@ -67,6 +196,7 @@ export class CesiumRouteAnimationEngine {
   private readonly dataSource: CustomDataSource;
   private readonly trailEntity: Entity;
   private readonly markerEntity: Entity;
+  private modelEntity: Entity | null = null;
 
   private settings: RouteAnimationSettings;
   private coords: LngLat[] = [];
@@ -78,11 +208,29 @@ export class CesiumRouteAnimationEngine {
   private trailPositions: unknown[] = [];
   private markerPosition: unknown = undefined;
   private markerBearing = 0;
+  private markerCoord: LngLat = [0, 0];
+  private modelOrientation: unknown = undefined;
+  private modelAttitude: RouteModelAttitude = { heading: 0, pitch: 0, roll: 0 };
+  private modelResolvedKind: AircraftKind | "custom" = "drone";
+  private modelGroundAircraft: AircraftKind | null = null;
 
   private lastTrailColor = "";
   private lastClampToGround: boolean;
   private lastElevationActive: boolean;
   private lastBillboardKey = "";
+  private lastModelUri = "";
+  private lastModelMinPixelSize = -1;
+  private lastModelHeightReference = -1;
+  private lastModelColorKey = "";
+  private readonly probeModel: (url: string) => Promise<boolean>;
+  private readonly hasCustomProbe: boolean;
+  private readonly modelFallback = new RouteModelLoadFallback();
+  private readonly probeTokens = new Map<string, number>();
+  private nextProbeToken = 1;
+  private activeCustomModelUrl: string | null = null;
+  private activeCustomModelToken: number | null = null;
+  private removePrimitiveAddedListener: (() => void) | null = null;
+  private removeModelErrorListener: (() => void) | null = null;
 
   private rafId: number | null = null;
   private lastFrame: number | null = null;
@@ -95,7 +243,10 @@ export class CesiumRouteAnimationEngine {
     elevations: number[],
     elevation: RouteElevationConfig,
     onAdvance: (delta: number) => void = () => {},
+    options: CesiumRouteAnimationOptions = {},
   ) {
+    this.probeModel = options.probeModel ?? defaultProbeModel;
+    this.hasCustomProbe = options.probeModel !== undefined;
     this.globe = globe;
     this.settings = settings;
     this.elevation = elevation;
@@ -141,6 +292,25 @@ export class CesiumRouteAnimationEngine {
         verticalOrigin: Cesium.VerticalOrigin?.CENTER,
       },
     });
+
+    const primitives = globe.scene?.primitives as
+      | {
+          primitiveAdded?: {
+            addEventListener?: (cb: (primitive: unknown) => void) => (() => void) | void;
+            removeEventListener?: (cb: (primitive: unknown) => void) => void;
+          };
+        }
+      | undefined;
+    if (primitives?.primitiveAdded?.addEventListener) {
+      const onPrimitiveAdded = (primitive: unknown): void => {
+        this.attachModelPrimitiveErrorListener(primitive);
+      };
+      const maybeUnsub = primitives.primitiveAdded.addEventListener(onPrimitiveAdded);
+      this.removePrimitiveAddedListener =
+        typeof maybeUnsub === "function"
+          ? maybeUnsub
+          : () => primitives.primitiveAdded?.removeEventListener?.(onPrimitiveAdded);
+    }
 
     if (!viewer.isDestroyed?.()) {
       const added = viewer.dataSources?.add(this.dataSource);
@@ -200,6 +370,13 @@ export class CesiumRouteAnimationEngine {
   /** Apply full settings update (play/pause, style, follow camera, trail, color). */
   applySettings(settings: RouteAnimationSettings): void {
     const wasPlaying = this.settings.playing;
+    // Editing the model link away from a URL that failed forgets that failure,
+    // so typing the same link again probes and tries it again.
+    if (settings.modelUrl !== this.settings.modelUrl) {
+      const previous = this.settings.modelUrl.trim();
+      this.modelFallback.forget(previous);
+      this.probeTokens.delete(previous);
+    }
     this.settings = settings;
     this.render();
     if (settings.playing && !wasPlaying && this.totalMeters > 0) this.play();
@@ -226,6 +403,7 @@ export class CesiumRouteAnimationEngine {
       this.markerPosition = undefined;
       this.trailEntity.show = false;
       this.markerEntity.show = false;
+      if (this.modelEntity) this.modelEntity.show = false;
       this.globe.requestRender();
       return;
     }
@@ -236,6 +414,7 @@ export class CesiumRouteAnimationEngine {
     const { Cesium } = this.globe;
 
     this.markerBearing = bearing;
+    this.markerCoord = coord;
 
     if (this.elevation.active) {
       const { verticalScale, offset } = this.elevation;
@@ -283,7 +462,9 @@ export class CesiumRouteAnimationEngine {
       }
     }
 
-    this.markerEntity.show = this.settings.markerStyle !== "none";
+    const style = this.settings.markerStyle;
+    this.markerEntity.show = style === "arrow" || style === "point";
+    this.syncModel(distance);
     this.syncEntityAppearance();
     this.applyFollowCamera(coord, bearing);
     this.globe.requestRender();
@@ -307,6 +488,11 @@ export class CesiumRouteAnimationEngine {
     if (this.destroyed) return;
     this.destroyed = true;
     this.pause();
+    this.removeModelErrorListener?.();
+    this.removeModelErrorListener = null;
+    this.removePrimitiveAddedListener?.();
+    this.removePrimitiveAddedListener = null;
+    this.probeTokens.clear();
     this.trailPositions = [];
     this.markerPosition = undefined;
     try {
@@ -355,8 +541,9 @@ export class CesiumRouteAnimationEngine {
         billboard.heightReference = this.makeConstProp(this.markerHeightReference()) as never;
         this.lastElevationActive = this.elevation.active;
       }
-      if (this.settings.markerStyle !== "none") {
-        const isArrow = this.settings.markerStyle === "arrow";
+      const style = this.settings.markerStyle;
+      if (style === "arrow" || style === "point") {
+        const isArrow = style === "arrow";
         const key = `${isArrow ? "arrow" : "point"}:${this.settings.color}`;
         if (key !== this.lastBillboardKey) {
           billboard.image = this.makeConstProp(
@@ -369,6 +556,243 @@ export class CesiumRouteAnimationEngine {
         }
       }
     }
+  }
+
+  /**
+   * Show, update or hide the model marker. It rides the marker position, turned
+   * to the heading, pitched with the drawn climb and banked into turns. A
+   * built-in aircraft is a cached runtime glTF in the marker colour; a custom
+   * link that fails to load is replaced by the drone.
+   */
+  private syncModel(distance: number): void {
+    if (this.settings.markerStyle !== "model") {
+      this.activeCustomModelUrl = null;
+      this.activeCustomModelToken = null;
+      if (this.modelEntity) this.modelEntity.show = false;
+      return;
+    }
+    const model = resolveAircraftModel(this.settings, this.modelFallback.failedUrls);
+    const isCustom = model.kind === "custom" && Boolean(model.url);
+    const url = this.modelUri(model);
+    this.modelResolvedKind = isCustom ? "custom" : (model.kind as AircraftKind);
+    const minPixelSize = isCustom ? MODEL_MIN_PIXEL_SIZE : 0;
+    if (isCustom && model.url) {
+      this.probeCustomModel(model.url);
+      this.activeCustomModelUrl = model.url;
+      this.activeCustomModelToken = this.probeTokens.get(model.url) ?? null;
+    } else {
+      this.activeCustomModelUrl = null;
+      this.activeCustomModelToken = null;
+    }
+
+    const attitude = routeModelAttitudeForRoute(
+      this.coords,
+      this.cumulative,
+      distance,
+      this.settings,
+      this.elevations,
+      this.elevation,
+    );
+    this.modelAttitude = attitude;
+
+    // On a flat route a built-in aircraft (centred on its box) rests on the
+    // ground: positioned above terrain by its rotated, pixel-floored clearance.
+    // A custom model has no known extent, so it stays clamped to the ground.
+    const { Cesium } = this.globe;
+    const restOnGround = !this.elevation.active && !isCustom;
+    this.modelGroundAircraft = restOnGround ? (model.kind as AircraftKind) : null;
+    const heightReference = restOnGround
+      ? Cesium.HeightReference.RELATIVE_TO_GROUND
+      : this.markerHeightReference();
+    // Built-ins are one white glTF per kind, tinted by the marker colour, so a
+    // colour change does not reload the model. A custom model keeps its own colours.
+    const tint = isCustom ? "#ffffff" : this.settings.color;
+
+    const entity = this.ensureModelEntity(url, minPixelSize, heightReference, tint);
+    this.modelOrientation = this.makeModelOrientation(
+      attitude,
+      isCustom ? this.settings.modelHeadingOffset : 0,
+    );
+
+    const graphics = entity.model;
+    if (graphics) {
+      if (url !== this.lastModelUri) {
+        graphics.uri = this.makeConstProp(url) as never;
+        this.lastModelUri = url;
+      }
+      if (minPixelSize !== this.lastModelMinPixelSize) {
+        graphics.minimumPixelSize = this.makeConstProp(minPixelSize) as never;
+        this.lastModelMinPixelSize = minPixelSize;
+      }
+      if (heightReference !== this.lastModelHeightReference) {
+        graphics.heightReference = this.makeConstProp(heightReference) as never;
+        this.lastModelHeightReference = heightReference;
+      }
+      if (tint !== this.lastModelColorKey) {
+        graphics.color = this.makeConstProp(Cesium.Color.fromCssColorString(tint)) as never;
+        this.lastModelColorKey = tint;
+      }
+    }
+    entity.show = true;
+  }
+
+  /**
+   * Compute the rendered scale in meters per model unit. Built-in aircraft use
+   * the same pixel-floored draw scale for both geometry and ground clearance so
+   * the 48 px floor never floats above or clips below flat terrain.
+   */
+  private computeModelScale(): number {
+    if (this.modelResolvedKind === "custom") {
+      return aircraftModelScale("custom", this.settings.modelScale);
+    }
+    const zoom = this.globe.readView?.().zoom ?? Number.NaN;
+    return aircraftDrawScale(
+      this.modelResolvedKind,
+      this.settings.modelScale,
+      zoom,
+      this.markerCoord[1],
+    );
+  }
+
+  /**
+   * Compute the model entity position dynamically so ground clearance matches
+   * the exact rendered scale from {@link computeModelScale} and banking.
+   */
+  private computeModelPosition(): unknown {
+    const kind = this.modelGroundAircraft;
+    if (!kind) return this.markerPosition;
+    const renderedScale = this.computeModelScale();
+    const lift = aircraftGroundLiftMeters(kind, renderedScale, this.modelAttitude);
+    return this.globe.Cesium.Cartesian3.fromDegrees(this.markerCoord[0], this.markerCoord[1], lift);
+  }
+
+  private modelUri(model: ResolvedAircraftModel): string {
+    if (model.kind === "custom" && model.url) return model.url;
+    const kind = model.kind === "custom" ? "drone" : model.kind;
+    return getAircraftGltfUri(kind);
+  }
+
+  /** Record a custom URL failure only if it still matches the active probe attempt. */
+  private failCustomModel(url: string, token: number, error?: unknown): void {
+    if (this.destroyed || this.probeTokens.get(url) !== token) return;
+    if (!this.modelFallback.fail(url, error)) return;
+    this.render();
+  }
+
+  /** Hook Cesium's live Model primitive errorEvent so runtime .bin/resource errors fall back. */
+  private attachModelPrimitiveErrorListener(primitive: unknown): void {
+    if (!this.modelEntity || !primitive || typeof primitive !== "object") return;
+    const modelPrim = primitive as {
+      id?: unknown;
+      incrementallyLoadTextures?: boolean;
+      _resource?: { url?: string };
+      errorEvent?: {
+        addEventListener?: (cb: (err: unknown) => void) => (() => void) | void;
+        removeEventListener?: (cb: (err: unknown) => void) => void;
+      };
+    };
+    if (modelPrim.id !== this.modelEntity || !modelPrim.errorEvent?.addEventListener) return;
+    const url = this.activeCustomModelUrl;
+    const token = this.activeCustomModelToken;
+    if (!url || token === null) return;
+    // Ignore a late-arriving primitive created for a previously selected URL.
+    const primUrl = modelPrim._resource?.url;
+    if (typeof primUrl === "string" && primUrl !== url) return;
+    this.removeModelErrorListener?.();
+    this.removeModelErrorListener = null;
+    const onError = (error: unknown): void => {
+      const name =
+        error && typeof error === "object" && "name" in error
+          ? String((error as { name?: unknown }).name)
+          : "";
+      if (name === "TextureError" && modelPrim.incrementallyLoadTextures) return;
+      this.failCustomModel(url, token, error);
+    };
+    const maybeUnsub = modelPrim.errorEvent.addEventListener(onError);
+    this.removeModelErrorListener =
+      typeof maybeUnsub === "function"
+        ? maybeUnsub
+        : () => modelPrim.errorEvent?.removeEventListener?.(onError);
+  }
+
+  /** Check a custom URL once; if it fails, remember it and redraw with the drone. */
+  private probeCustomModel(url: string): void {
+    if (this.probeTokens.has(url)) return;
+    const token = this.nextProbeToken++;
+    this.probeTokens.set(url, token);
+    const validate = async (): Promise<void> => {
+      const ok = await this.probeModel(url);
+      if (!ok) {
+        this.failCustomModel(url, token, new Error("model request failed"));
+        return;
+      }
+      // In real Cesium (when no test probe override is injected), also validate
+      // glTF/GLB parsing via Model.fromGltfAsync so truncated/malformed models
+      // fall back instead of silently rendering blank.
+      if (!this.hasCustomProbe) {
+        const fromGltfAsync = (
+          this.globe.Cesium as unknown as {
+            Model?: {
+              fromGltfAsync?: (opts: {
+                url: string;
+              }) => Promise<{ destroy?: () => void } | undefined>;
+            };
+          }
+        ).Model?.fromGltfAsync;
+        if (typeof fromGltfAsync === "function") {
+          const parsed = await fromGltfAsync({ url });
+          parsed?.destroy?.();
+        }
+      }
+    };
+    void validate().catch((error) => this.failCustomModel(url, token, error));
+  }
+
+  private ensureModelEntity(
+    url: string,
+    minPixelSize: number,
+    heightReference: number,
+    tint: string,
+  ): Entity {
+    if (this.modelEntity) return this.modelEntity;
+    const { Cesium } = this.globe;
+    this.lastModelUri = url;
+    this.lastModelMinPixelSize = minPixelSize;
+    this.lastModelHeightReference = heightReference;
+    this.lastModelColorKey = tint;
+    this.modelEntity = this.dataSource.entities.add({
+      id: ROUTE_ANIM_MODEL_ID,
+      show: false,
+      position: new Cesium.CallbackProperty(() => this.computeModelPosition(), false) as never,
+      orientation: new Cesium.CallbackProperty(() => this.modelOrientation, false) as never,
+      model: {
+        uri: url,
+        scale: new Cesium.CallbackProperty(() => this.computeModelScale(), false) as never,
+        minimumPixelSize: minPixelSize,
+        heightReference,
+        color: Cesium.Color.fromCssColorString(tint),
+        colorBlendMode: Cesium.ColorBlendMode?.HIGHLIGHT,
+      },
+    });
+    return this.modelEntity;
+  }
+
+  /** The model's orientation quaternion at the current marker position. */
+  private makeModelOrientation(attitude: RouteModelAttitude, headingOffset = 0): unknown {
+    const { Cartesian3, HeadingPitchRoll, Quaternion, Transforms } = this.globe.Cesium;
+    if (!this.markerPosition || !Transforms?.headingPitchRollQuaternion || !HeadingPitchRoll) {
+      return undefined;
+    }
+    const hpr = cesiumModelHeadingPitchRoll(attitude);
+    const base = Transforms.headingPitchRollQuaternion(
+      this.markerPosition as never,
+      new HeadingPitchRoll(hpr.heading, hpr.pitch, hpr.roll),
+    );
+    if (!headingOffset || !Quaternion?.fromAxisAngle) return base;
+    // Clockwise seen from above is a negative turn about the model's own up
+    // axis (+Z in Cesium's model frame), applied before the attitude.
+    const turn = Quaternion.fromAxisAngle(Cartesian3.UNIT_Z, (-headingOffset * Math.PI) / 180);
+    return Quaternion.multiply(base, turn, base);
   }
 
   private applyFollowCamera(coord: LngLat, bearing: number): void {

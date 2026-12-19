@@ -5043,8 +5043,20 @@
       "markerStyle": {
         "arrow": "Arrow (heading)",
         "point": "Point",
-        "none": "None"
+        "none": "None",
+        "model": "3D aircraft"
       },
+      "aircraft": "Aircraft",
+      "aircraftDrone": "Drone",
+      "aircraftPlane": "Plane",
+      "aircraftHelicopter": "Helicopter",
+      "aircraftCustom": "Custom",
+      "modelSize": "Size",
+      "modelBank": "Bank in turns",
+      "modelUrl": "Model URL",
+      "modelUrlHelp": "Link to a .glb or .gltf file (https, http, data: or blob:). Without a link the drone is shown.",
+      "modelNose": "Nose direction",
+      "modelUrlInvalid": "This link can't be used. Start it with https://, http://, data: or blob:.",
       "trail": "Trail",
       "saveVideoMp4": "Save as MP4",
       "saveVideoWebm": "Save as WebM",

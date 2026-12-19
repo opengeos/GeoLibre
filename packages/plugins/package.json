@@ -67,6 +67,7 @@
     "./raster-palette": "./src/plugins/raster-palette.ts",
     "./raster-symbology-texture": "./src/plugins/raster-symbology-texture.ts",
     "./route-animation-geometry": "./src/plugins/route-animation-geometry.ts",
+    "./route-animation-model": "./src/plugins/route-animation-model.ts",
     "./maplibre-time-slider": "./src/plugins/maplibre-time-slider.ts",
     "./time-slider-histogram": "./src/plugins/time-slider-histogram.ts",
     "./time-slider-symbology": "./src/plugins/time-slider-symbology.ts",

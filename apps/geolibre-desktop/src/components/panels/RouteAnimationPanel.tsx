@@ -28,18 +28,31 @@ import {
 import { LocalizedError } from "@geolibre/plugins/runtime";
 import { type RouteMarkerStyle } from "@geolibre/plugins";
 import { flattenToLine, flattenToRoute } from "@geolibre/plugins/route-animation-geometry";
-import { Button, Select, Slider } from "@geolibre/ui";
 import {
+  ROUTE_BUILTIN_MODEL_SCALE_MAX,
+  ROUTE_BUILTIN_MODEL_SCALE_MIN,
+  ROUTE_MODEL_SCALE_MAX,
+  ROUTE_MODEL_SCALE_MIN,
+  type RouteAircraftChoice,
+  isAllowedRouteModelUrl,
+} from "@geolibre/plugins/route-animation-model";
+import { Button, Input, Select, Slider } from "@geolibre/ui";
+import {
+  Box,
   ChevronDown,
   ChevronUp,
   Circle,
   Compass,
+  Drone,
   Film,
+  Helicopter,
   Mountain,
   Navigation,
   Pause,
+  Plane,
   Play,
   Repeat,
+  Rotate3d,
   Search,
   Spline,
   Video,
@@ -49,6 +62,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type RefObject,
   useEffect,
+  useId,
   useRef,
   useState,
   useSyncExternalStore,
@@ -65,6 +79,61 @@ const VIDEO_MIME = pickRouteVideoMimeType();
 // Which container the browser will actually produce, so the button can honestly
 // say "MP4" or fall back to "WebM" (Firefox can't encode MP4 via MediaRecorder).
 const VIDEO_EXTENSION = VIDEO_MIME ? videoExtensionForMime(VIDEO_MIME) : "mp4";
+
+/** The aircraft chips, in display order, with their icon and catalog label key. */
+const AIRCRAFT_OPTIONS = [
+  { value: "drone", Icon: Drone, labelKey: "toolbar.routeAnimation.aircraftDrone" },
+  { value: "plane", Icon: Plane, labelKey: "toolbar.routeAnimation.aircraftPlane" },
+  { value: "helicopter", Icon: Helicopter, labelKey: "toolbar.routeAnimation.aircraftHelicopter" },
+  { value: "custom", Icon: Box, labelKey: "toolbar.routeAnimation.aircraftCustom" },
+] as const satisfies readonly {
+  value: RouteAircraftChoice;
+  Icon: typeof Drone;
+  labelKey: string;
+}[];
+
+// The Size slider moves on a log scale, so every step changes the size by the
+// same percentage. Both ranges are multipliers: a built-in scales its real
+// size (0.25x to 4x), and a custom model multiplies the model's own size
+// (glTF models are usually authored in meters). The stored value stays inside
+// ROUTE_MODEL_SCALE_MIN..MAX; saved projects may hold any value in that range.
+const BUILTIN_SIZE_RANGE = [ROUTE_BUILTIN_MODEL_SCALE_MIN, ROUTE_BUILTIN_MODEL_SCALE_MAX] as const;
+const CUSTOM_SIZE_RANGE = [0.01, 100] as const;
+const SIZE_SLIDER_STEP = 0.01;
+
+/** Round a log-scale slider position back to a size with 3 significant digits. */
+function sizeFromSlider(position: number): number {
+  const size = Number((10 ** position).toPrecision(3));
+  return clamp(size, ROUTE_MODEL_SCALE_MIN, ROUTE_MODEL_SCALE_MAX);
+}
+
+/** Nose directions a custom model can be turned to, in degrees clockwise from the route direction. */
+const NOSE_DIRECTIONS = [0, 90, 180, 270] as const;
+
+/** A heading offset as one of {@link NOSE_DIRECTIONS}: the setting holds -180..180, so -90 is 270. */
+function noseDirectionOf(offset: number): number {
+  const wrapped = (((Math.round(offset / 90) * 90) % 360) + 360) % 360;
+  return wrapped;
+}
+
+/**
+ * Whether a typed link can be saved: an allowed scheme and, for http and https,
+ * a link that parses with a host. A half-typed link such as `https:` or
+ * `https://` cannot.
+ */
+function isSavableModelUrl(url: string): boolean {
+  const trimmed = url.trim();
+  if (!isAllowedRouteModelUrl(trimmed)) return false;
+  if (!/^https?:/i.test(trimmed)) return true;
+  try {
+    return new URL(trimmed).host.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+/** Whether a link has a scheme we can't load (so the panel should say so). */
+const HAS_SCHEME = /^\s*[a-z][a-z0-9+.-]*:/i;
 
 /** Recording lifecycle: idle, capturing the canvas, or writing the file. */
 type RecordStatus = "idle" | "recording" | "saving";
@@ -169,6 +238,11 @@ function RouteAnimationCard({ mapControllerRef }: RouteAnimationPanelProps) {
     markerStyle,
     showTrail,
     color,
+    aircraft,
+    modelUrl,
+    modelScale,
+    modelBank,
+    modelHeadingOffset,
   } = settings;
 
   // Discover which geojson layers contain line geometry. Resolution is async for
@@ -526,6 +600,19 @@ function RouteAnimationCard({ mapControllerRef }: RouteAnimationPanelProps) {
             </div>
           </div>
 
+          {/* 3D aircraft options: which aircraft, its size, banking and (for a custom
+            model) the link. Only shown while the marker is the 3D aircraft. */}
+          {markerStyle === "model" && (
+            <AircraftOptions
+              aircraft={aircraft}
+              modelUrl={modelUrl}
+              modelScale={modelScale}
+              modelBank={modelBank}
+              modelHeadingOffset={modelHeadingOffset}
+              disabled={busy}
+            />
+          )}
+
           <div className="flex flex-wrap items-center gap-1.5">
             <input
               type="color"
@@ -717,6 +804,203 @@ function SliderRow({
         disabled={disabled}
         onValueChange={([v]: number[]) => onChange(v ?? value)}
       />
+    </div>
+  );
+}
+
+interface AircraftOptionsProps {
+  aircraft: RouteAircraftChoice;
+  modelUrl: string;
+  modelScale: number;
+  modelBank: boolean;
+  modelHeadingOffset: number;
+  disabled: boolean;
+}
+
+/**
+ * The inset box under the Marker picker for the 3D aircraft marker. Keeps the
+ * link as typed in local state and saves it on blur, Enter or paste, never per
+ * keystroke (each save would fetch a partial address). The settings only ever
+ * hold a link the engine can load, so the typed text would otherwise vanish
+ * while an error is being shown.
+ */
+function AircraftOptions({
+  aircraft,
+  modelUrl,
+  modelScale,
+  modelBank,
+  modelHeadingOffset,
+  disabled,
+}: AircraftOptionsProps) {
+  const { t } = useTranslation();
+  const urlId = useId();
+  const noseId = useId();
+  const [draft, setDraft] = useState(modelUrl);
+  const [touched, setTouched] = useState(false);
+  const pasted = useRef(false);
+  const committedUrl = useRef(modelUrl);
+
+  // Follow a link changed from outside (e.g. project restore), even over an
+  // unsavable draft, while keeping own invalid commits visible for editing.
+  useEffect(() => {
+    if (modelUrl === committedUrl.current) return;
+    committedUrl.current = modelUrl;
+    setDraft(modelUrl);
+    setTouched(false);
+  }, [modelUrl]);
+
+  /** Save the draft: a usable link as typed, anything else as "" (the drone is drawn). */
+  const commitUrl = (value: string) => {
+    const next = isSavableModelUrl(value) ? value.trim() : "";
+    committedUrl.current = next;
+    if (next !== modelUrl) setRouteAnimationSettings({ modelUrl: next });
+  };
+
+  const custom = aircraft === "custom";
+  const [sizeMin, sizeMax] = custom ? CUSTOM_SIZE_RANGE : BUILTIN_SIZE_RANGE;
+  const logMin = Math.log10(sizeMin);
+  const logMax = Math.log10(sizeMax);
+  const sliderValue = clamp(
+    Math.log10(Math.max(modelScale, ROUTE_MODEL_SCALE_MIN)),
+    logMin,
+    logMax,
+  );
+  // A bad scheme is flagged at once; a half-typed http(s) link only after blur or Enter.
+  const urlInvalid =
+    !isSavableModelUrl(draft) &&
+    (touched || (HAS_SCHEME.test(draft) && !isAllowedRouteModelUrl(draft)));
+
+  return (
+    <div className="space-y-2 rounded-md border border-border bg-muted/30 p-2">
+      <div
+        role="group"
+        aria-label={t("toolbar.routeAnimation.aircraft")}
+        className="flex flex-wrap items-center gap-1.5"
+      >
+        {AIRCRAFT_OPTIONS.map(({ value, Icon, labelKey }) => (
+          <ToggleChip
+            key={value}
+            active={aircraft === value}
+            icon={<Icon className="h-3.5 w-3.5" />}
+            label={t(labelKey)}
+            disabled={disabled}
+            onClick={() =>
+              // Built-in sizes are 0.25x to 4x and a custom size is a multiplier of the
+              // model's own size, so moving between the two starts again at 1x.
+              setRouteAnimationSettings(
+                (value === "custom") !== (aircraft === "custom")
+                  ? { aircraft: value, modelScale: 1 }
+                  : { aircraft: value },
+              )
+            }
+          />
+        ))}
+      </div>
+      <SliderRow
+        label={t("toolbar.routeAnimation.modelSize")}
+        min={logMin}
+        max={logMax}
+        step={SIZE_SLIDER_STEP}
+        value={sliderValue}
+        disabled={disabled}
+        format={() => {
+          const displayed = custom
+            ? clamp(modelScale, ROUTE_MODEL_SCALE_MIN, ROUTE_MODEL_SCALE_MAX)
+            : clamp(modelScale, sizeMin, sizeMax);
+          return `${Number(displayed.toPrecision(3))}×`;
+        }}
+        onChange={(position) => setRouteAnimationSettings({ modelScale: sizeFromSlider(position) })}
+      />
+      <ToggleChip
+        active={modelBank}
+        icon={<Rotate3d className="h-3.5 w-3.5" />}
+        label={t("toolbar.routeAnimation.modelBank")}
+        disabled={disabled}
+        onClick={() => setRouteAnimationSettings({ modelBank: !modelBank })}
+      />
+      {custom && (
+        <div className="space-y-1">
+          <label htmlFor={urlId} className="text-xs text-muted-foreground">
+            {t("toolbar.routeAnimation.modelUrl")}
+          </label>
+          <Input
+            id={urlId}
+            type="url"
+            inputMode="url"
+            className="h-8 text-xs"
+            placeholder="https://"
+            value={draft}
+            disabled={disabled}
+            aria-invalid={urlInvalid}
+            aria-describedby={`${urlId}-help${urlInvalid ? ` ${urlId}-error` : ""}`}
+            onChange={(e) => {
+              const next = e.target.value;
+              setDraft(next);
+              setTouched(false);
+              // A pasted link is complete, so it is saved at once; typing waits for blur or Enter.
+              const fromPaste =
+                pasted.current ||
+                (e.nativeEvent as InputEvent | undefined)?.inputType === "insertFromPaste";
+              pasted.current = false;
+              if (fromPaste) {
+                setTouched(true);
+                commitUrl(next);
+              }
+            }}
+            onPaste={() => {
+              pasted.current = true;
+              // Clear on the next microtask if the paste didn't change the value so
+              // the next keystroke isn't treated as a paste.
+              queueMicrotask(() => {
+                pasted.current = false;
+              });
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                setTouched(true);
+                commitUrl(draft);
+              }
+            }}
+            onBlur={() => {
+              setTouched(true);
+              commitUrl(draft);
+            }}
+          />
+          <p id={`${urlId}-help`} className="text-xs text-muted-foreground">
+            {t("toolbar.routeAnimation.modelUrlHelp")}
+          </p>
+          {urlInvalid && (
+            <p id={`${urlId}-error`} role="alert" className="text-xs text-destructive">
+              {t("toolbar.routeAnimation.modelUrlInvalid")}
+            </p>
+          )}
+        </div>
+      )}
+      {custom && (
+        <div className="space-y-1">
+          <label htmlFor={noseId} className="text-xs text-muted-foreground">
+            {t("toolbar.routeAnimation.modelNose")}
+          </label>
+          <Select
+            id={noseId}
+            value={String(noseDirectionOf(modelHeadingOffset))}
+            disabled={disabled}
+            onChange={(e) => {
+              // The setting holds -180..180, so 270 degrees is stored as -90.
+              const degrees = Number(e.target.value);
+              setRouteAnimationSettings({
+                modelHeadingOffset: degrees > 180 ? degrees - 360 : degrees,
+              });
+            }}
+          >
+            {NOSE_DIRECTIONS.map((degrees) => (
+              <option key={degrees} value={degrees}>
+                {`${degrees}°`}
+              </option>
+            ))}
+          </Select>
+        </div>
+      )}
     </div>
   );
 }
