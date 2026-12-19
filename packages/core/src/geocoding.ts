@@ -557,7 +557,13 @@ function readString(obj: unknown, key: string): string | undefined {
 }
 
 function isRootRelativeEndpoint(trimmed: string): boolean {
-  return trimmed.startsWith("/") && !trimmed.startsWith("//");
+  if (!trimmed.startsWith("/") || trimmed.startsWith("//")) return false;
+  try {
+    const url = new URL(trimmed, "http://geolibre.local");
+    return url.origin === "http://geolibre.local" && !url.pathname.startsWith("//");
+  } catch {
+    return false;
+  }
 }
 
 function buildRelativeOrAbsoluteUrl(endpoint: string, mutate: (url: URL) => void): string {
@@ -568,7 +574,11 @@ function buildRelativeOrAbsoluteUrl(endpoint: string, mutate: (url: URL) => void
     }
     const url = new URL(trimmed, "http://geolibre.local");
     mutate(url);
-    return `${url.pathname}${url.search}${url.hash}`;
+    const relative = `${url.pathname}${url.search}${url.hash}`;
+    if (url.origin !== "http://geolibre.local" || relative.startsWith("//")) {
+      throw new TypeError(`Invalid geocoder endpoint: ${endpoint}`);
+    }
+    return relative;
   }
   const url = new URL(trimmed);
   mutate(url);
@@ -1768,6 +1778,7 @@ const noneProvider: GeocodingProvider = {
   supportsBoundsFilter: false,
   requiresApiKey: false,
   acceptsApiKey: false,
+  fixedEndpoints: true,
   defaultForwardEndpoint: "",
   defaultReverseEndpoint: "",
   buildForwardUrl: () => "",
@@ -2416,9 +2427,10 @@ export function setGeocodingTokenProvider(provider: GeocodingTokenProvider | nul
 }
 
 /** The token to send with a request for `config`, when its locator is secured. */
-async function locatorToken(config: GeocoderConfig): Promise<string | undefined> {
+async function locatorToken(config: GeocoderConfig, local: boolean): Promise<string | undefined> {
   const locator = config.providerId === "arcgis-locator" ? config.locator : undefined;
   if (!locator?.portalUrl || !geocodingTokenProvider) return undefined;
+  if (local && (!isLocalUrl(locator.url) || !isLocalUrl(locator.portalUrl))) return undefined;
   return geocodingTokenProvider(locator);
 }
 
@@ -2433,8 +2445,9 @@ async function locatorToken(config: GeocoderConfig): Promise<string | undefined>
 async function withLocatorToken(
   url: string,
   config: GeocoderConfig,
+  local = false,
 ): Promise<{ url: string; token: boolean }> {
-  const token = await locatorToken(config);
+  const token = await locatorToken(config, local);
   if (!token) return { url, token: false };
   const withToken = new URL(url);
   const base = `${config.locator?.url}/`;
@@ -2547,8 +2560,10 @@ export async function geocodeSuggest(
       url.searchParams.set("searchExtent", formatArcGisSearchExtent(normalized.bounds));
     }
   }
-  const request = await withLocatorToken(url.toString(), config);
   const local = localOnlyEnabled(config.localOnly);
+  const targetUrl = url.toString();
+  if (local && !isLocalUrl(targetUrl)) return [];
+  const request = await withLocatorToken(targetUrl, config, local);
   if (local && !isLocalUrl(request.url)) return [];
   const response = await geocodeFetch()(request.url, {
     signal: options.signal,
@@ -2710,6 +2725,7 @@ export async function geocodeForward(
       bounds: activeBounds,
     }),
     config,
+    local,
   );
   if (local && !isLocalUrl(request.url)) return [];
   const authHeaders = provider.requestHeaders?.(config, request.url);
@@ -2758,6 +2774,7 @@ export async function geocodeReverse(
       zoom: options.zoom,
     }),
     config,
+    local,
   );
   if (local && !isLocalUrl(request.url)) return null;
   const authHeaders = provider.requestHeaders?.(config, request.url);

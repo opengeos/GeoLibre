@@ -86,6 +86,15 @@ describe("settings draft helpers", () => {
     assert.equal(geocoding.forwardEndpoint, undefined);
     assert.equal(geocoding.reverseEndpoint, "https://example.com/reverse");
     assert.equal(geocoding.email, undefined);
+    assert.equal("localOnly" in geocoding, false);
+
+    const localOnlyGeocoding = normalizeGeocodingPreferences({
+      providerId: "none",
+      localOnly: true,
+      apiKeys: {},
+    });
+    assert.equal(localOnlyGeocoding.providerId, "none");
+    assert.equal(localOnlyGeocoding.localOnly, true);
   });
 
   it("reports the first invalid or duplicate environment variable name", () => {

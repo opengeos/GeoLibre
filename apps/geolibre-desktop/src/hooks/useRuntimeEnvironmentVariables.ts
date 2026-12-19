@@ -84,6 +84,7 @@ export function useRuntimeEnvironmentVariables() {
         geocoderEnv.VITE_GEOCODER_REVERSE_ENDPOINT = geocoding.reverseEndpoint.trim();
     }
     if (geocoding.email?.trim()) geocoderEnv.VITE_GEOCODER_EMAIL = geocoding.email.trim();
+    if (geocoding.localOnly) geocoderEnv.VITE_GEOCODER_LOCAL_ONLY = "1";
 
     const projectEnv = Object.fromEntries(
       overlayStoredEnvironmentVariables(environmentVariables)
@@ -145,8 +146,6 @@ export function useRuntimeEnvironmentVariables() {
 
     // Always keep the global env in sync so plugins can read it when they
     // activate, even before the first change event.
-    if (geocoding.localOnly) runtimeEnv.VITE_GEOCODER_LOCAL_ONLY = "1";
-    if (geocoding.providerId === "none") runtimeEnv.VITE_GEOCODER_PROVIDER = "none";
     window.__GEOLIBRE_RUNTIME_ENV__ = runtimeEnv;
 
     // Skip the change event on the initial mount: plugins read the global

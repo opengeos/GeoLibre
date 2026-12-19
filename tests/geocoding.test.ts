@@ -5,6 +5,7 @@ import {
   buildReverseGeocodeUrl,
   CARTOCIUDAD_MIN_INTERVAL_MS,
   CARTOCIUDAD_PUBLIC_HOST,
+  createEmptyProject,
   csvRowsToGeocodeRequests,
   geocodeMatchToFeature,
   geocodeForward,
@@ -22,7 +23,10 @@ import {
   isLocalUrl,
   localOnlyEnabled,
   nextDelayMs,
+  parseProject,
+  serializeProject,
   setGeocodingFetch,
+  setGeocodingTokenProvider,
   nominatimResultToFeature,
   nominatimReverseResultToDisplay,
   normalizeGeocodingProviderId,
@@ -1394,8 +1398,13 @@ describe('offline "none" provider, relative endpoints, and localOnly guard', () 
       assert.equal(provider.forward, false);
       assert.equal(provider.reverse, false);
       assert.equal(provider.supportsBoundsFilter, false);
+      assert.equal(provider.fixedEndpoints, true);
 
-      const config = resolveGeocoderConfig({ providerId: "none" });
+      const config = resolveGeocoderConfig({
+        providerId: "none",
+        forwardEndpoint: "https://nominatim.openstreetmap.org/search",
+      });
+      assert.equal(config.forwardEndpoint, "");
       assert.deepEqual(await geocodeForward("Knoxville", { config }), []);
       assert.deepEqual(await geocodeSuggest("Knoxville", { config }), []);
       assert.equal(await geocodeReverse(-83.92, 35.96, { config }), null);
@@ -1419,10 +1428,16 @@ describe('offline "none" provider, relative endpoints, and localOnly guard', () 
     assert.equal(parsedReverse.searchParams.get("lon"), "-83.92");
 
     assert.equal(shouldThrottle("/api/geocode/search"), false);
-    // Protocol-relative URLs are rejected rather than silently rewritten to same-origin paths.
+    // Protocol-relative URLs and paths normalizing to // are rejected rather than rewritten.
     assert.throws(() => buildForwardGeocodeUrl("//evil.example/search", "Knoxville"), TypeError);
+    assert.throws(() => buildForwardGeocodeUrl("/.//evil.example/search", "Knoxville"), TypeError);
     assert.throws(() => buildReverseGeocodeUrl("//evil.example/reverse", -83.92, 35.96), TypeError);
+    assert.throws(
+      () => buildReverseGeocodeUrl("/.//evil.example/reverse", -83.92, 35.96),
+      TypeError,
+    );
     assert.equal(shouldThrottle("//nominatim.openstreetmap.org/search"), true);
+    assert.equal(shouldThrottle("/.//evil.example/search"), true);
   });
 
   it("validates local URLs strictly and rejects deceptive hosts or schemes", () => {
@@ -1440,6 +1455,7 @@ describe('offline "none" provider, relative endpoints, and localOnly guard', () 
       "",
       "   ",
       "//evil.example/search",
+      "/.//evil.example/search",
       "https://nominatim.openstreetmap.org/search",
       "http://localhost.evil.example/search",
       "http://127.0.0.1.evil.example/search",
@@ -1447,6 +1463,7 @@ describe('offline "none" provider, relative endpoints, and localOnly guard', () 
       "file:///etc/passwd",
       "/api/\\evil",
       "/api/\nsearch",
+      "/api/\x7fsearch",
     ]) {
       assert.equal(isLocalUrl(rejected), false, rejected);
     }
@@ -1509,6 +1526,84 @@ describe('offline "none" provider, relative endpoints, and localOnly guard', () 
     } finally {
       setGeocodingFetch(null);
     }
+  });
+
+  it("skips locator token auth I/O when localOnly blocks remote locator or remote portal", async () => {
+    let tokenCalls = 0;
+    let fetchCalls = 0;
+    setGeocodingTokenProvider(() => {
+      tokenCalls += 1;
+      return Promise.resolve("secret-token");
+    });
+    setGeocodingFetch(() => {
+      fetchCalls += 1;
+      return Promise.resolve(Response.json({ suggestions: [], candidates: [] }));
+    });
+    try {
+      const remoteLocatorConfig = resolveGeocoderConfig({
+        providerId: "arcgis-locator",
+        localOnly: true,
+        locatorId: "remote",
+        locators: [
+          {
+            id: "remote",
+            name: "Remote Locator",
+            url: "https://geocode.example.org/arcgis/rest/services/Loc/GeocodeServer",
+            portalUrl: "https://portal.example.org",
+            suggest: true,
+            singleLineField: "SingleLine",
+          },
+        ],
+      });
+      assert.deepEqual(await geocodeSuggest("Knox", { config: remoteLocatorConfig }), []);
+      assert.deepEqual(await geocodeForward("Knox", { config: remoteLocatorConfig }), []);
+      assert.equal(await geocodeReverse(-83.92, 35.96, { config: remoteLocatorConfig }), null);
+      assert.equal(tokenCalls, 0);
+      assert.equal(fetchCalls, 0);
+
+      const localLocatorRemotePortal = resolveGeocoderConfig({
+        providerId: "arcgis-locator",
+        localOnly: true,
+        locatorId: "local-remote-portal",
+        locators: [
+          {
+            id: "local-remote-portal",
+            name: "Local Locator",
+            url: "https://localhost:6443/arcgis/rest/services/Loc/GeocodeServer",
+            portalUrl: "https://www.arcgis.com",
+            suggest: true,
+            singleLineField: "SingleLine",
+          },
+        ],
+      });
+      assert.deepEqual(await geocodeSuggest("Knox", { config: localLocatorRemotePortal }), []);
+      assert.equal(tokenCalls, 0);
+      assert.equal(fetchCalls, 1);
+    } finally {
+      setGeocodingTokenProvider(null);
+      setGeocodingFetch(null);
+    }
+  });
+
+  it("round-trips geocoding.localOnly through project normalization", () => {
+    const offline = createEmptyProject();
+    offline.preferences.geocoding = {
+      providerId: "none",
+      localOnly: true,
+      apiKeys: {},
+    };
+    const roundTripped = parseProject(serializeProject(offline));
+    assert.equal(roundTripped.preferences.geocoding.providerId, "none");
+    assert.equal(roundTripped.preferences.geocoding.localOnly, true);
+
+    const online = createEmptyProject();
+    online.preferences.geocoding = {
+      providerId: "nominatim",
+      localOnly: false,
+      apiKeys: {},
+    };
+    const normal = parseProject(serializeProject(online));
+    assert.equal("localOnly" in normal.preferences.geocoding, false);
   });
 
   it("enforces local-only mode when __NO_EXTERNAL_CDN__ is true", async () => {
