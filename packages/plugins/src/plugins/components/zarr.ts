@@ -64,7 +64,7 @@ import {
   pickTimeDimension,
   pointSeriesFromQueryResult,
   readCoordinateTimeAttributes,
-  resolveZarrSelectorDates,
+  resolveZarrSelector,
   resolveZarrTimeAxis,
   type ZarrTimeAttributes,
   type ZarrTimeAxis,
@@ -172,6 +172,26 @@ let zarrStoreUnsubscribe: (() => void) | null = null;
 const arcgisZarrTemporalUnsubscribes = new Map<string, () => void>();
 const restoredArcgisZarrLayerIds = new Set<string>();
 let restoredArcgisZarrStoreUnsubscribe: (() => void) | null = null;
+/** Cached non-spatial coordinates and decoded time axis per live Zarr layer. */
+const zarrLayerDimensions = new Map<
+  string,
+  { dimensionValues: Record<string, (number | string)[]>; axis: ZarrTimeAxis | null }
+>();
+/** Pending dimension-context loads per live Zarr layer, settled once coordinates land or fail. */
+const pendingZarrDimensionLoads = new Map<string, { promise: Promise<void>; settle: () => void }>();
+/** Unwrapped `setSelector` per wrapped ZarrLayer instance (also marks wrapped instances). */
+const rawZarrSetSelectors = new WeakMap<
+  object,
+  (selector: ZarrLayerSelector) => Promise<void> | void
+>();
+/** Monotonic per-layer selector sequence for ordering waits across programmatic and panel edits. */
+const selectorSequence = new Map<string, number>();
+/** Latest accepted renderer `setSelector` token per layer, so rejected edits never block saves. */
+const rendererSelectorToken = new Map<string, object>();
+/** Active selector error banners keyed by layer id, so one layer's success never clears another's. */
+const zarrSelectorErrors = new Map<string, string>();
+/** Last banner text written by {@link reportZarrSelectorProblem}, to avoid clearing unrelated errors. */
+let lastReportedSelectorError: string | null = null;
 
 export function openZarrLayerPanel(app: GeoLibreAppAPI): void {
   void openStandaloneZarrControl(app);
@@ -889,9 +909,150 @@ async function addZarrLayerExclusively(
   return addedLayerId;
 }
 
+/** Maximum time to wait for a layer's initial dimension load before falling back to raw selector. */
+const ZARR_DIMENSION_WAIT_TIMEOUT_MS = 10_000;
+
+/** Whether `selector` contains any non-index entry that needs coordinate context to resolve. */
+function selectorNeedsDimensionContext(selector: Record<string, unknown>): boolean {
+  for (const entry of Object.values(selector)) {
+    if (entry === null || entry === undefined) continue;
+    if (typeof entry === "object" && !Array.isArray(entry)) {
+      if ((entry as { type?: string }).type !== "index") return true;
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
+
+/** Non-spatial dimension names reported by a loaded `@carbonplan/zarr-layer` 0.13 instance. */
+function zarrSelectableDimensions(instance: unknown): Set<string> | null {
+  const dimIndices = (
+    instance as { regionRenderer?: { dimIndices?: Record<string, unknown> } | null } | undefined
+  )?.regionRenderer?.dimIndices;
+  if (!dimIndices || Object.keys(dimIndices).length === 0) return null;
+  return new Set(Object.keys(dimIndices).filter((name) => name !== "lat" && name !== "lon"));
+}
+
+/** Settle and drop a pending dimension-context load entry. */
+function settlePendingZarrDimensionLoad(
+  layerId: string,
+  entry?: { promise: Promise<void>; settle: () => void },
+): void {
+  const current = pendingZarrDimensionLoads.get(layerId);
+  if (entry) {
+    if (current === entry) pendingZarrDimensionLoads.delete(layerId);
+    entry.settle();
+    return;
+  }
+  if (!current) return;
+  pendingZarrDimensionLoads.delete(layerId);
+  current.settle();
+}
+
+/**
+ * Wait for a layer's initial dimension load when `selector` needs coordinate
+ * context. Returns `false` if the wait timed out while loading is still pending.
+ */
+async function waitForZarrDimensionContext(
+  layerId: string,
+  selector: Record<string, unknown>,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  if (zarrLayerDimensions.has(layerId)) return true;
+  const pending = pendingZarrDimensionLoads.get(layerId);
+  if (!pending || !selectorNeedsDimensionContext(selector)) return true;
+  if (signal?.aborted) {
+    throw signal.reason instanceof Error
+      ? signal.reason
+      : new DOMException("The operation was aborted.", "AbortError");
+  }
+  return new Promise<boolean>((resolve, reject) => {
+    let settled = false;
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    };
+    const finish = (ready: boolean) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(ready);
+    };
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(
+        signal?.reason instanceof Error
+          ? signal.reason
+          : new DOMException("The operation was aborted.", "AbortError"),
+      );
+    };
+    const timer = setTimeout(() => finish(false), ZARR_DIMENSION_WAIT_TIMEOUT_MS);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    pending.promise.then(
+      () => finish(true),
+      (error) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(error);
+      },
+    );
+  });
+}
+
+/**
+ * Rewrite bare numeric arrays in a `queryData` selector to explicit index
+ * arrays, resolving each member value-first before falling back to an index.
+ */
+function resolveQueryArraySelector(
+  selector: Selector,
+  dimensionValues: Record<string, ReadonlyArray<number | string> | undefined>,
+): Selector {
+  let changed = false;
+  const next: Selector = { ...selector };
+  for (const [dimension, entry] of Object.entries(selector)) {
+    const raw = dimensionValues[dimension];
+    if (!raw || raw.length === 0 || !Array.isArray(entry) || entry.length === 0) continue;
+    if (!entry.every((value): value is number => typeof value === "number")) continue;
+    const indices: number[] = [];
+    let allMatchedValue = true;
+    let allResolved = true;
+    for (const value of entry) {
+      const valueIndex = Number.isFinite(value) ? raw.indexOf(value) : -1;
+      if (valueIndex >= 0) {
+        indices.push(valueIndex);
+      } else if (Number.isInteger(value) && value >= 0 && value < raw.length) {
+        allMatchedValue = false;
+        indices.push(value);
+      } else {
+        allResolved = false;
+        break;
+      }
+    }
+    if (!allMatchedValue && allResolved) {
+      next[dimension] = { selected: indices, type: "index" };
+      changed = true;
+    }
+  }
+  return changed ? next : selector;
+}
+
+/** Drop cached selector/dimension state for a removed Zarr layer. */
+function cleanupZarrLayerState(layerId: string, clearError = true): void {
+  zarrLayerDimensions.delete(layerId);
+  selectorSequence.delete(layerId);
+  rendererSelectorToken.delete(layerId);
+  settlePendingZarrDimensionLoad(layerId);
+  if (clearError) clearZarrSelectorProblem(layerId);
+}
+
 /**
  * Re-select the non-spatial dimensions of a live Zarr layer, e.g. to step a
- * plugin's own time slider through `{ time: n }` without rebuilding the layer.
+ * plugin's own time slider through `{ time: { selected: n, type: "index" } }`
+ * without rebuilding the layer.
  *
  * The renderer keeps the fetched chunks, so this is much cheaper than removing
  * and re-adding the layer. The new selector is written back to the store layer
@@ -900,7 +1061,8 @@ async function addZarrLayerExclusively(
  * @param layerId A layer id returned by {@link addZarrRasterLayer}.
  * @param selector The dimension selector, e.g. `{ time: { selected: 3, type: "index" } }`.
  * @returns True when the current project layer accepted and saved the selector,
- *   false when that layer is absent or was replaced while the renderer updated.
+ *   false when that layer is absent, rejected the selector, or was replaced
+ *   while the renderer updated.
  */
 export async function setZarrLayerSelector(
   layerId: string,
@@ -909,18 +1071,53 @@ export async function setZarrLayerSelector(
   const ownsLayer = zarrLayerOwnership(
     useAppStore.getState().layers.find((layer) => layer.id === layerId),
   );
-  const instance = zarrControl?.getLayersMap().get(layerId) as
-    | { setSelector?: (selector: ZarrLayerSelector) => Promise<void> | void }
-    | undefined;
   const native =
     isNativeZarrRenderer(useAppStore.getState().primaryRenderer) &&
     useAppStore.getState().layers.some((layer) => layer.id === layerId && layer.type === "zarr");
+  let instance = zarrControl?.getLayersMap().get(layerId) as
+    | { setSelector?: (selector: ZarrLayerSelector) => Promise<void> | void }
+    | undefined;
   if (!native && (!instance || typeof instance.setSelector !== "function")) return false;
 
+  // Claim the sequence before any wait so an older queued update cannot
+  // overtake a newer update that did not need to wait for coordinates.
+  const sequence = (selectorSequence.get(layerId) ?? 0) + 1;
+  selectorSequence.set(layerId, sequence);
+
   // Keep the caller's own entries out of the renderer and the project record.
-  const applied = structuredClone(selector);
-  await instance?.setSelector?.(applied);
-  if (!ownsLayer()) return false;
+  let applied = structuredClone(selector);
+  if (!native) {
+    if (!zarrLayerDimensions.has(layerId) && pendingZarrDimensionLoads.has(layerId)) {
+      const ready = await waitForZarrDimensionContext(layerId, applied);
+      if (!ready || !ownsLayer() || selectorSequence.get(layerId) !== sequence) return false;
+      instance = zarrControl?.getLayersMap().get(layerId) as
+        | { setSelector?: (selector: ZarrLayerSelector) => Promise<void> | void }
+        | undefined;
+      if (!instance || typeof instance.setSelector !== "function") return false;
+    }
+    const context = zarrLayerDimensions.get(layerId);
+    const selectable = zarrSelectableDimensions(instance);
+    if (context || selectable) {
+      const { selector: resolved, unresolved } = resolveZarrSelector(
+        applied,
+        context?.dimensionValues,
+        context?.axis ?? null,
+        selectable,
+      );
+      if (unresolved.length > 0) {
+        reportZarrSelectorProblem(layerId, unresolved, applied);
+        return false;
+      }
+      if (resolved) applied = resolved;
+    }
+  }
+  const token = {};
+  rendererSelectorToken.set(layerId, token);
+  const rawSetSelector = instance
+    ? (rawZarrSetSelectors.get(instance) ?? instance.setSelector?.bind(instance))
+    : undefined;
+  await rawSetSelector?.(applied);
+  if (!ownsLayer() || rendererSelectorToken.get(layerId) !== token) return false;
 
   const store = useAppStore.getState();
   const layer = store.layers.find((item) => item.id === layerId);
@@ -930,6 +1127,7 @@ export async function setZarrLayerSelector(
       metadata: { ...layer.metadata, selector: applied },
     });
   }
+  clearZarrSelectorProblem(layerId);
   return true;
 }
 
@@ -969,7 +1167,7 @@ function zarrLayerVariable(layerId: string): string | undefined {
  *   the Zarr panel added).
  * @param geometry The query geometry, in WGS84.
  * @param selector Dimensions to read instead of the layer's current selector,
- *   e.g. `{ time: 12 }`. Omit to read the slice on screen.
+ *   e.g. `{ time: { selected: 12, type: "index" } }`. Omit to read the slice on screen.
  * @param options `signal` to cancel the read, `includeSpatialCoordinates` to
  *   drop the per-pixel coordinate arrays (default: included).
  * @returns The renderer's result, or null when there is no live Zarr layer with
@@ -981,12 +1179,33 @@ export async function queryZarrLayer(
   selector?: Selector,
   options?: QueryOptions,
 ): Promise<QueryResult | null> {
-  const instance = zarrControl?.getLayersMap().get(layerId) as
+  let instance = zarrControl?.getLayersMap().get(layerId) as
     | Pick<ZarrLayer, "queryData">
     | undefined;
   if (!instance || typeof instance.queryData !== "function") return null;
 
-  return instance.queryData(geometry, selector, options);
+  let querySelector = selector;
+  if (selector) {
+    const ready = await waitForZarrDimensionContext(layerId, selector, options?.signal);
+    if (!ready) {
+      throw new Error("Timed out waiting for Zarr layer dimension coordinates.");
+    }
+    instance = zarrControl?.getLayersMap().get(layerId) as Pick<ZarrLayer, "queryData"> | undefined;
+    if (!instance || typeof instance.queryData !== "function") return null;
+    const context = zarrLayerDimensions.get(layerId);
+    if (context) {
+      const { selector: resolved } = resolveZarrSelector(
+        selector as ZarrLayerSelector,
+        context.dimensionValues,
+        context.axis,
+      );
+      querySelector = resolveQueryArraySelector(
+        (resolved as Selector | null) ?? selector,
+        context.dimensionValues,
+      );
+    }
+  }
+  return instance.queryData(geometry, querySelector, options);
 }
 // ----- Zarr time axis --------------------------------------------------------
 // A Zarr cube's time is an internal dimension, so the Time Slider drives it
@@ -1065,17 +1284,16 @@ interface ZarrDimensionCache {
  * layer.
  *
  * The renderer's coordinate cache is **not** part of the package's public type
- * surface: since 0.13 it lives on the layer's private `regionRenderer`
- * (created when the layer loads), and before that on the layer itself, so this
- * reads both through a structural cast. Up to 0.12 the renderer filled it with
- * every non-spatial coordinate as it loaded; 0.13 reads a coordinate only when
- * a selector names one of its values, so an index selector (`{ time: 0 }`)
- * leaves it empty. Once the layer has loaded with nothing cached, the values
- * are read from the store the renderer opened (its private `zarrStore.store`,
- * or the layer's own when that is missing), as the globe renderers do.
- * `tests/zarr-time-axis.test.ts` checks the installed package still has one of
- * the two fields (0.12.1, pinned today, has both), so a move of both shows up
- * in CI rather than as a missing binding.
+ * surface: from 0.13 it lives on the layer's private `regionRenderer` (created
+ * when the layer loads), and fills only for dimensions whose selector names a
+ * value, so an index selector (`{ time: { selected: 0, type: "index" } }`) or
+ * omitted dimension leaves that axis out. Once the renderer exists and any
+ * non-spatial dimension is missing from its cache, the coordinates are read
+ * from the store the renderer opened (its private `zarrStore.store`, or the
+ * layer's own when that is missing), as the globe renderers do.
+ * `tests/zarr-time-axis.test.ts` checks that the installed package still keeps
+ * `regionRenderer`, `zarrStore`, `dimensionValues`, `dimIndices`, and
+ * `this.store =`, so a move shows up in CI rather than as a missing binding.
  *
  * @param layerId - A live Zarr layer id.
  * @param onAttributes - Receives each coordinate's attributes when the values
@@ -1094,38 +1312,69 @@ async function readZarrDimensionValues(
   for (let attempt = 0; attempt < ZARR_DIMENSION_ATTEMPTS; attempt += 1) {
     const instance = zarrControl?.getLayersMap().get(layerId) as
       | (ZarrDimensionCache & {
-          regionRenderer?: ZarrDimensionCache | null;
+          regionRenderer?:
+            | (ZarrDimensionCache & {
+                dimIndices?: Record<string, unknown>;
+              })
+            | null;
           zarrStore?: { store?: AsyncReadable } | null;
         })
       | undefined;
     if (!instance) return null;
-    const values = [instance.regionRenderer?.dimensionValues, instance.dimensionValues].find(
-      (cache) => cache && Object.keys(cache).length > 0,
-    );
-    if (values) return values;
-    // Up to 0.12 the layer fills its own cache as it loads (its renderer may
-    // exist first, with an empty one), so keep waiting for it. From 0.13 the
-    // layer has no cache of its own, and its renderer's fills only for
-    // selectors that name a value: read the store once the renderer exists.
-    if (
-      instance.regionRenderer &&
-      !("dimensionValues" in instance) &&
-      storeReads < ZARR_DIMENSION_STORE_READS
-    ) {
-      storeReads += 1;
-      const layer = useAppStore.getState().layers.find((layer) => layer.id === layerId);
-      if (!layer) return null;
-      // The renderer's own store: a local folder, an Icechunk repository or
-      // an authenticated URL reads exactly as the layer does.
-      const read = await readNativeZarrDimensions(
-        layer,
-        instance.zarrStore?.store,
-        onAttributes,
-      ).catch((error) => {
-        console.warn("[zarr] Could not read the store's coordinates", error);
-        return null;
-      });
-      if (read && Object.keys(read).length > 0) return read;
+    if (!("dimensionValues" in instance) && !("regionRenderer" in instance)) return null;
+    if ("dimensionValues" in instance) {
+      // Pre-0.13 shape (and legacy test stubs): the layer caches every
+      // non-spatial dimension on itself as it loads.
+      const values = [instance.regionRenderer?.dimensionValues, instance.dimensionValues].find(
+        (cache) => cache && Object.keys(cache).length > 0,
+      );
+      if (values) return values;
+    } else if (instance.regionRenderer) {
+      // 0.13+: `regionRenderer.dimensionValues` only caches dimensions queried
+      // by value, so a multi-dimension cube with mixed value + index selectors
+      // can have a non-empty cache that still omits `time` or other axes.
+      // zarr-layer's `identifyDimensionIndices` keys the spatial dimensions as
+      // "lat"/"lon" in `dimIndices` even for x/y or latitude/longitude cubes.
+      const cached = instance.regionRenderer.dimensionValues;
+      const expected = Object.keys(instance.regionRenderer.dimIndices ?? {}).filter(
+        (name) => name !== "lat" && name !== "lon",
+      );
+      const hasAllExpected =
+        expected.length > 0 &&
+        Boolean(cached) &&
+        expected.every((name) => (cached?.[name]?.length ?? 0) > 0);
+      if (hasAllExpected) return cached!;
+      if (
+        expected.length === 0 &&
+        !instance.zarrStore?.store &&
+        cached &&
+        Object.keys(cached).length > 0
+      ) {
+        return cached;
+      }
+      if (storeReads < ZARR_DIMENSION_STORE_READS) {
+        storeReads += 1;
+        const layer = useAppStore.getState().layers.find((layer) => layer.id === layerId);
+        if (!layer) return null;
+        // Read only dimensions absent from the renderer's cache so an I/O
+        // failure on an already-cached axis cannot block reading missing ones.
+        const missing = expected.filter((name) => (cached?.[name]?.length ?? 0) === 0);
+        const read = await readNativeZarrDimensions(
+          layer,
+          instance.zarrStore?.store,
+          onAttributes,
+          missing.length > 0 ? new Set(missing) : undefined,
+        ).catch((error) => {
+          console.warn("[zarr] Could not read the store's coordinates", error);
+          return null;
+        });
+        if (read && Object.keys(read).length > 0) {
+          return cached ? { ...read, ...cached } : read;
+        }
+      }
+      if (storeReads >= ZARR_DIMENSION_STORE_READS && cached && Object.keys(cached).length > 0) {
+        return cached;
+      }
     }
     await new Promise((resolve) => setTimeout(resolve, ZARR_DIMENSION_POLL_MS));
   }
@@ -1188,29 +1437,156 @@ async function applyZarrSelectorDates(
 ): Promise<boolean> {
   const layer = useAppStore.getState().layers.find((item) => item.id === layerId);
   const selector = layer?.source.selector as ZarrLayerSelector | undefined;
-  const { selector: resolved, unresolved } = resolveZarrSelectorDates(
+  const selectable = zarrSelectableDimensions(zarrControl?.getLayersMap().get(layerId));
+  const { selector: resolved, unresolved } = resolveZarrSelector(
     selector,
     dimensionValues,
     axis,
+    selectable,
   );
   if (unresolved.length > 0) {
-    // The renderer throws on any one string value it cannot resolve, so the
-    // whole slice fails and the layer draws nothing; a fresh add is dropped
-    // rather than left as an empty layer row (#3492). Removing it from the
-    // store also removes it from the control; the error is reported after,
-    // so the control's re-render on removal does not clear it.
-    // Only on a decoded axis: with no axis (its metadata failed to load) the
-    // value was never checked, so the layer is kept as before.
-    const removed = removeIfUnmatched && axis !== null && Boolean(layer);
+    // The renderer throws on any value it cannot resolve, so the whole slice
+    // fails and the layer draws nothing; a fresh panel add is dropped rather
+    // than left as an empty layer row (#3492, #4108). Removing it from the
+    // store also removes it from the control; the error is reported after, so
+    // the control's re-render on removal does not clear it.
+    // A string on the time dimension when CF metadata failed to load (`axis ===
+    // null`) was never checked against dates, so keep the layer in that case.
+    const timeDimension = pickTimeDimension(dimensionValues);
+    const hasDefiniteMismatch =
+      axis !== null ||
+      unresolved.some((dimension) => {
+        const entry = selector?.[dimension];
+        const value = entry !== null && typeof entry === "object" ? entry.selected : entry;
+        return typeof value === "number" || dimension !== timeDimension;
+      });
+    const removed = removeIfUnmatched && hasDefiniteMismatch && Boolean(layer);
     if (removed) {
+      cleanupZarrLayerState(layerId, false);
       unregisterTemporalLayer(layerId);
       useAppStore.getState().removeLayer(layerId);
     }
-    reportZarrSelectorProblem(unresolved, selector ?? {});
+    reportZarrSelectorProblem(layerId, unresolved, selector ?? {});
     if (removed) return true;
   }
-  if (resolved) await setZarrLayerSelector(layerId, resolved);
+  if (unresolved.length === 0 && resolved) await setZarrLayerSelector(layerId, resolved);
   return false;
+}
+
+/**
+ * Wrap a live `ZarrLayer` instance's public `setSelector` method so live edits
+ * from `ZarrLayerControl`'s Selector (JSON) input resolve bare numbers and date
+ * strings against the loaded coordinates, show a visible error on unmatched
+ * values instead of swallowing it, and keep the layer store in sync (#4108).
+ *
+ * @param layerId - The live layer id in `zarrControl`.
+ */
+function wrapZarrInstanceSelector(layerId: string): void {
+  const instance = zarrControl?.getLayersMap().get(layerId) as
+    | { setSelector?: (selector: ZarrLayerSelector) => Promise<void> | void }
+    | undefined;
+  if (
+    !instance ||
+    typeof instance.setSelector !== "function" ||
+    rawZarrSetSelectors.has(instance)
+  ) {
+    return;
+  }
+  const originalSetSelector = instance.setSelector.bind(instance);
+  rawZarrSetSelectors.set(instance, originalSetSelector);
+  instance.setSelector = async (selector: ZarrLayerSelector) => {
+    const ownsLayer = zarrLayerOwnership(
+      useAppStore.getState().layers.find((item) => item.id === layerId),
+    );
+    const sequence = (selectorSequence.get(layerId) ?? 0) + 1;
+    selectorSequence.set(layerId, sequence);
+    if (!zarrLayerDimensions.has(layerId) && pendingZarrDimensionLoads.has(layerId)) {
+      const ready = await waitForZarrDimensionContext(layerId, selector);
+      if (!ready) {
+        throw new Error("Timed out waiting for Zarr layer dimension coordinates.");
+      }
+      if (!ownsLayer() || selectorSequence.get(layerId) !== sequence) return;
+    }
+    const context = zarrLayerDimensions.get(layerId);
+    const selectable = zarrSelectableDimensions(instance);
+    let applied = selector;
+    if (context || selectable) {
+      const { selector: resolved, unresolved } = resolveZarrSelector(
+        selector,
+        context?.dimensionValues,
+        context?.axis ?? null,
+        selectable,
+      );
+      if (unresolved.length > 0) {
+        const message = reportZarrSelectorProblem(layerId, unresolved, selector);
+        throw new Error(message);
+      }
+      if (resolved) applied = resolved;
+    }
+    const token = {};
+    rendererSelectorToken.set(layerId, token);
+    await originalSetSelector(applied);
+    if (!ownsLayer() || rendererSelectorToken.get(layerId) !== token) return;
+    const store = useAppStore.getState();
+    const layer = store.layers.find((item) => item.id === layerId);
+    if (layer) {
+      const stored = structuredClone(applied);
+      store.updateLayer(layerId, {
+        source: { ...layer.source, selector: stored },
+        metadata: { ...layer.metadata, selector: stored },
+      });
+    }
+    clearZarrSelectorProblem(layerId);
+  };
+}
+
+/**
+ * Clear an error banner previously written for `layerId` by
+ * {@link reportZarrSelectorProblem}, without clearing another live layer's
+ * active selector error.
+ */
+function clearZarrSelectorProblem(layerId: string): void {
+  const liveIds = new Set(useAppStore.getState().layers.map((layer) => layer.id));
+  let changed = zarrSelectorErrors.delete(layerId);
+  for (const id of zarrSelectorErrors.keys()) {
+    if (!liveIds.has(id)) {
+      zarrSelectorErrors.delete(id);
+      changed = true;
+    }
+  }
+  const control = zarrControl as unknown as {
+    _state?: { error?: string | null; status?: string | null };
+    _render?: () => void;
+  } | null;
+  if (!changed) {
+    // ZarrLayerControl.removeLayer clears `_state.error` before emitting
+    // `layerremove`; restore a surviving live layer's error if the banner was wiped.
+    const surviving = [...zarrSelectorErrors.values()].at(-1) ?? null;
+    if (surviving && control?._state && !control._state.error) {
+      lastReportedSelectorError = surviving;
+      control._state.error = surviving;
+      control._render?.();
+    }
+    return;
+  }
+  if (!control?._state) {
+    if (zarrSelectorErrors.size === 0) lastReportedSelectorError = null;
+    return;
+  }
+  const remaining = [...zarrSelectorErrors.values()].at(-1) ?? null;
+  if (remaining) {
+    if (control._state.error === lastReportedSelectorError || !control._state.error) {
+      lastReportedSelectorError = remaining;
+      control._state.error = remaining;
+      control._render?.();
+    }
+    return;
+  }
+  if (control._state.error && control._state.error === lastReportedSelectorError) {
+    control._state.error = null;
+    control._render?.();
+  }
+  lastReportedSelectorError = null;
 }
 
 /**
@@ -1219,10 +1595,16 @@ async function applyZarrSelectorDates(
  * is set the same way its own failure path does. Logged as well, for a layer
  * added while the panel is hidden.
  *
+ * @param layerId - The layer whose selector failed to resolve.
  * @param dimensions - The dimensions whose values matched nothing.
  * @param selector - The selector those values came from.
+ * @returns The localized error message.
  */
-function reportZarrSelectorProblem(dimensions: string[], selector: ZarrLayerSelector): void {
+function reportZarrSelectorProblem(
+  layerId: string,
+  dimensions: string[],
+  selector: ZarrLayerSelector,
+): string {
   const values = dimensions
     .map((dimension) => {
       const entry = selector[dimension];
@@ -1239,10 +1621,13 @@ function reportZarrSelectorProblem(dimensions: string[], selector: ZarrLayerSele
     _state?: { error?: string | null; status?: string | null };
     _render?: () => void;
   } | null;
-  if (!control?._state) return;
+  if (!control?._state) return message;
+  zarrSelectorErrors.set(layerId, message);
+  lastReportedSelectorError = message;
   control._state.error = message;
   control._state.status = null;
   control._render?.();
+  return message;
 }
 
 /**
@@ -1274,122 +1659,152 @@ function registerZarrTemporalAdapter(
   // add did not create, so it is dropped once the project changes.
   const target = useAppStore.getState().layers.find((layer) => layer.id === layerId);
   const ownsLayer = zarrLayerOwnership(target);
-  return (async () => {
-    if (!ownsLayer() || String(target?.source.url).trim() !== storeUrl) return true;
-    const repository = parseIcechunkLayerUrl(storeUrl ?? "");
-    if (!readAttributes && repository) {
-      const reader = await openIcechunkStore(repository.url, repository.branch);
-      readAttributes = icechunkTimeAttributesReader(reader);
-    }
-    if (!ownsLayer()) return true;
-    const nodeAttributes = new Map<string, Record<string, unknown>>();
-    const dimensionValues = await readZarrDimensionValues(layerId, (name, attrs) =>
-      nodeAttributes.set(name, attrs),
-    );
-    if (!ownsLayer()) return true;
-    if (!dimensionValues) return true;
-    const dimension = pickTimeDimension(dimensionValues) ?? "time";
-    // Units read with the values come from the same node, so they win: the other
-    // sources look the coordinate up by name, at the root and level 0 only. A
-    // store's own reader may still supply units the node lacks or writes in a form
-    // that cannot be decoded, but the node's calendar stands. Any source
-    // replaces the HTTP metadata walk, which for a manifest, a folder or a
-    // repository would only produce a run of failed requests.
-    const nodeRead = nodeAttributes.has(dimension);
-    const own = pickTimeAttributes(nodeAttributes.get(dimension));
-    let attributes: ZarrTimeAttributes | null | undefined;
-    if (parseCfTimeUnits(own?.units) || (nodeRead && (refs || !readAttributes))) attributes = own;
-    else if (refs) attributes = zarrTimeAttributesFromRefs(refs, dimension);
-    else if (readAttributes) {
-      const read = await readAttributes(dimension).catch(() => null);
-      attributes = { ...read, ...own, units: read?.units ?? own?.units };
-    }
-    const axis = await resolveZarrTimeAxis(storeUrl ?? "", dimensionValues, {
-      ...(headers ? { headers } : {}),
-      ...(attributes !== undefined ? { attributes } : {}),
+  const startSequence = selectorSequence.get(layerId) ?? 0;
+  let pendingLoad: { promise: Promise<void>; settle: () => void } | undefined;
+  if (!isNativeZarrRenderer(useAppStore.getState().primaryRenderer)) {
+    settlePendingZarrDimensionLoad(layerId);
+    let settle!: () => void;
+    const promise = new Promise<void>((resolve) => {
+      settle = resolve;
     });
-    if (!ownsLayer()) return true;
-    // Non-fatal: a rejected setSelector must not stop the Time Slider binding below.
+    pendingLoad = { promise, settle };
+    pendingZarrDimensionLoads.set(layerId, pendingLoad);
+  }
+  return (async () => {
     try {
+      if (!ownsLayer() || String(target?.source.url).trim() !== storeUrl) return true;
+      const repository = parseIcechunkLayerUrl(storeUrl ?? "");
+      if (!readAttributes && repository) {
+        const reader = await openIcechunkStore(repository.url, repository.branch);
+        readAttributes = icechunkTimeAttributesReader(reader);
+      }
+      if (!ownsLayer()) return true;
+      const nodeAttributes = new Map<string, Record<string, unknown>>();
+      const dimensionValues = await readZarrDimensionValues(layerId, (name, attrs) =>
+        nodeAttributes.set(name, attrs),
+      );
+      if (!ownsLayer()) return true;
+      if (!dimensionValues) return true;
+      const dimension = pickTimeDimension(dimensionValues) ?? "time";
+      // Units read with the values come from the same node, so they win: the other
+      // sources look the coordinate up by name, at the root and level 0 only. A
+      // store's own reader may still supply units the node lacks or writes in a form
+      // that cannot be decoded, but the node's calendar stands. Any source
+      // replaces the HTTP metadata walk, which for a manifest, a folder or a
+      // repository would only produce a run of failed requests.
+      const nodeRead = nodeAttributes.has(dimension);
+      const own = pickTimeAttributes(nodeAttributes.get(dimension));
+      let attributes: ZarrTimeAttributes | null | undefined;
+      if (parseCfTimeUnits(own?.units) || (nodeRead && (refs || !readAttributes))) attributes = own;
+      else if (refs) attributes = zarrTimeAttributesFromRefs(refs, dimension);
+      else if (readAttributes) {
+        const read = await readAttributes(dimension).catch(() => null);
+        attributes = { ...read, ...own, units: read?.units ?? own?.units };
+      }
+      const axis = await resolveZarrTimeAxis(storeUrl ?? "", dimensionValues, {
+        ...(headers ? { headers } : {}),
+        ...(attributes !== undefined ? { attributes } : {}),
+      });
+      if (!ownsLayer()) return true;
+      const nativeRenderer = isNativeZarrRenderer(useAppStore.getState().primaryRenderer);
+      if (!nativeRenderer) {
+        zarrLayerDimensions.set(layerId, { dimensionValues, axis });
+        wrapZarrInstanceSelector(layerId);
+      }
+      settlePendingZarrDimensionLoad(layerId, pendingLoad);
+      // Non-fatal: a rejected setSelector must not stop the Time Slider binding below.
+      // Skip if a newer selector update already ran while coordinates were loading.
+      if ((selectorSequence.get(layerId) ?? 0) === startSequence) {
+        try {
+          if (
+            await applyZarrSelectorDates(
+              layerId,
+              dimensionValues,
+              axis,
+              context.removeIfUnmatched === true,
+            )
+          )
+            return true;
+        } catch (error) {
+          console.warn("[zarr] Could not apply date selector values", error);
+        }
+      }
+      if (!ownsLayer() || !axis) return true;
+      // The layer may have been removed while the axis was being resolved.
+      if (!useAppStore.getState().layers.some((layer) => layer.id === layerId)) return true;
       if (
-        await applyZarrSelectorDates(
-          layerId,
-          dimensionValues,
-          axis,
-          context.removeIfUnmatched === true,
-        )
+        !isNativeZarrRenderer(useAppStore.getState().primaryRenderer) &&
+        !zarrControl?.getLayersMap().has(layerId)
       )
         return true;
-    } catch (error) {
-      console.warn("[zarr] Could not apply date selector values", error);
-    }
-    if (!ownsLayer() || !axis) return true;
-    // The layer may have been removed while the axis was being resolved.
-    if (!useAppStore.getState().layers.some((layer) => layer.id === layerId)) return true;
-    if (
-      !isNativeZarrRenderer(useAppStore.getState().primaryRenderer) &&
-      !zarrControl?.getLayersMap().has(layerId)
-    )
-      return true;
-    registerTemporalLayer(layerId, {
-      dimension: axis.dimension,
-      getTimeValues: () => axis.values,
-      setTime: async (date) => {
-        if (!ownsLayer()) return;
-        const index = nearestTimeIndex(axis.values, date.getTime());
-        if (index < 0) return;
-        const current = useAppStore.getState().layers.find((layer) => layer.id === layerId);
-        await setZarrLayerSelector(layerId, {
-          ...((current?.source.selector as ZarrLayerSelector) ?? {}),
-          // Explicit: a bare number may be read as a coordinate value (#4108).
-          [axis.dimension]: { selected: index, type: "index" },
-        });
-      },
-      valueName: zarrLayerVariable(layerId),
-      // Lets the Time Slider's pixel time-series chart plot this cube: one query
-      // reads every requested slice at the click, without moving the map off
-      // the slice on screen. A getter, read when the chart looks for layers:
-      // on a native renderer (ArcGIS, Cesium) the layer is not in zarrControl,
-      // so queryZarrLayer has nothing to ask and the chart is not offered.
-      get readPointSeries() {
-        if (!ownsLayer()) return undefined;
-        if (isNativeZarrRenderer(useAppStore.getState().primaryRenderer)) return undefined;
-        return async (
-          lngLat: [number, number],
-          indices: readonly number[],
-          signal?: AbortSignal,
-        ): Promise<Map<number, number | null>> => {
-          const result = await queryZarrLayer(
-            layerId,
-            { type: "Point", coordinates: [wrapLongitude(lngLat[0]), lngLat[1]] },
-            zarrIndexSeriesSelector(axis.dimension, indices),
-            { signal, includeSpatialCoordinates: false },
-          );
-          return pointSeriesFromQueryResult(
-            result as Record<string, unknown> | null,
-            zarrLayerVariable(layerId),
-            indices,
-          );
-        };
-      },
-    });
-    if (isNativeZarrRenderer(useAppStore.getState().primaryRenderer)) {
-      // Native layers have no Zarr control to own their temporal cleanup.
-      arcgisZarrTemporalUnsubscribes.get(layerId)?.();
-      const unsubscribe = useAppStore.subscribe((state, previous) => {
-        if (
-          state.layers === previous.layers &&
-          state.projectGeneration === previous.projectGeneration
-        )
-          return;
-        if (ownsLayer()) return;
-        unregisterTemporalLayer(layerId);
-        unsubscribe();
-        arcgisZarrTemporalUnsubscribes.delete(layerId);
+      registerTemporalLayer(layerId, {
+        dimension: axis.dimension,
+        getTimeValues: () => axis.values,
+        setTime: async (date) => {
+          if (!ownsLayer()) return;
+          const index = nearestTimeIndex(axis.values, date.getTime());
+          if (index < 0) return;
+          const current = useAppStore.getState().layers.find((layer) => layer.id === layerId);
+          const applied = await setZarrLayerSelector(layerId, {
+            ...((current?.source.selector as ZarrLayerSelector) ?? {}),
+            // Explicit: a bare number may be read as a coordinate value (#4108).
+            [axis.dimension]: { selected: index, type: "index" },
+          });
+          // Reject while the layer is still owned so the Time Slider drops its
+          // memoized index and retries once any blocking selector is fixed.
+          if (!applied && ownsLayer()) {
+            throw new Error("Could not apply Zarr time selector.");
+          }
+        },
+        valueName: zarrLayerVariable(layerId),
+        // Lets the Time Slider's pixel time-series chart plot this cube: one query
+        // reads every requested slice at the click, without moving the map off
+        // the slice on screen. A getter, read when the chart looks for layers:
+        // on a native renderer (ArcGIS, Cesium) the layer is not in zarrControl,
+        // so queryZarrLayer has nothing to ask and the chart is not offered.
+        get readPointSeries() {
+          if (!ownsLayer()) return undefined;
+          if (isNativeZarrRenderer(useAppStore.getState().primaryRenderer)) return undefined;
+          return async (
+            lngLat: [number, number],
+            indices: readonly number[],
+            signal?: AbortSignal,
+          ): Promise<Map<number, number | null>> => {
+            const result = await queryZarrLayer(
+              layerId,
+              { type: "Point", coordinates: [wrapLongitude(lngLat[0]), lngLat[1]] },
+              zarrIndexSeriesSelector(axis.dimension, indices),
+              { signal, includeSpatialCoordinates: false },
+            );
+            return pointSeriesFromQueryResult(
+              result as Record<string, unknown> | null,
+              zarrLayerVariable(layerId),
+              indices,
+            );
+          };
+        },
       });
-      arcgisZarrTemporalUnsubscribes.set(layerId, unsubscribe);
+      if (isNativeZarrRenderer(useAppStore.getState().primaryRenderer)) {
+        // Native layers have no Zarr control to own their temporal cleanup.
+        arcgisZarrTemporalUnsubscribes.get(layerId)?.();
+        const unsubscribe = useAppStore.subscribe((state, previous) => {
+          if (
+            state.layers === previous.layers &&
+            state.projectGeneration === previous.projectGeneration
+          )
+            return;
+          if (ownsLayer()) return;
+          cleanupZarrLayerState(layerId);
+          unregisterTemporalLayer(layerId);
+          unsubscribe();
+          arcgisZarrTemporalUnsubscribes.delete(layerId);
+        });
+        arcgisZarrTemporalUnsubscribes.set(layerId, unsubscribe);
+      }
+      return true;
+    } finally {
+      settlePendingZarrDimensionLoad(layerId, pendingLoad);
     }
-    return true;
   })().catch((error) => {
     console.warn("[zarr] Could not register the time axis", error);
     return false;
@@ -1753,6 +2168,7 @@ function createZarrControl(ZarrLayerControlClass: ZarrLayerControlConstructor): 
         ? layer.id === event.layerId
         : !activeLayerIds.has(layer.id);
       if (shouldRemove) {
+        cleanupZarrLayerState(layer.id);
         unregisterTemporalLayer(layer.id);
         store.removeLayer(layer.id);
       }
@@ -1771,7 +2187,10 @@ function createZarrControl(ZarrLayerControlClass: ZarrLayerControlConstructor): 
       if (currentById.has(layer.id)) continue;
       unregisterTemporalLayer(layer.id);
       clearExternalNativePaintBridge(layer.id);
-      zarrControl?.removeLayer(layer.id);
+      if (zarrControl?.getLayersMap().has(layer.id)) {
+        zarrControl.removeLayer(layer.id);
+      }
+      cleanupZarrLayerState(layer.id);
     }
     pruneZarrLocalStoreReaders();
   });
@@ -1808,6 +2227,13 @@ export function teardownZarrControl(app: GeoLibreAppAPI): void {
   }
   zarrControl = null;
   zarrControlMounted = false;
+  zarrLayerDimensions.clear();
+  selectorSequence.clear();
+  rendererSelectorToken.clear();
+  for (const pending of pendingZarrDimensionLoads.values()) pending.settle();
+  pendingZarrDimensionLoads.clear();
+  zarrSelectorErrors.clear();
+  lastReportedSelectorError = null;
 }
 
 function createZarrLayerAddHandler(): ZarrLayerEventHandler {
@@ -1821,6 +2247,7 @@ function createZarrLayerAddHandler(): ZarrLayerEventHandler {
     // The renderer owns the pixels, so the panel's opacity/visibility reach it
     // through the control's setters rather than MapLibre paint properties.
     registerZarrPaintBridge(layer.id);
+    wrapZarrInstanceSelector(layer.id);
     // A saved layer being drawn again: take over its record (restoreZarrLayers
     // registers the time axis itself, with the record's headers).
     const restore = activeZarrRestore;

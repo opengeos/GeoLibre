@@ -44,9 +44,6 @@ updates:
           - "maplibre-gl"
           - "@maplibre/maplibre-gl-style-spec"
           - "mapbox-gl"
-          # Held until GeoLibre adapts: zarr-layer 0.13 reads a bare number in a
-          # selector as a coordinate value, not an index (docs/maintenance.md).
-          - "@carbonplan/zarr-layer"
 
   # Python — the FastAPI sidecar.
   - package-ecosystem: pip
