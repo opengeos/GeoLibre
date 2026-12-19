@@ -54,10 +54,10 @@ describe("Open Location Code (Plus Code) codec", () => {
     // Official Google OLC pole/antimeridian boundary vectors:
     assert.equal(encodeOlc(90, 180, 10), "C2X2X2X2+X2");
     assert.equal(encodeOlc(-90, -180, 10), "22222222+22");
-    // Constant-time longitude normalization must handle huge finite longitudes without looping.
+    // Constant-time longitude normalization must handle huge finite longitudes accurately.
     assert.equal(encodeOlc(0, 540, 10), encodeOlc(0, 180, 10));
-    assert.ok(isFullOlc(encodeOlc(0, 1e20, 10)));
-    assert.ok(isFullOlc(encodeOlc(0, -1e20, 10)));
+    assert.equal(encodeOlc(0, 1e20, 10), encodeOlc(0, -80, 10));
+    assert.equal(encodeOlc(0, -1e20, 10), encodeOlc(0, 80, 10));
   });
 
   it("validates syntax strictly and rejects malformed codes", () => {

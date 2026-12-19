@@ -794,12 +794,13 @@ export class CesiumEngine implements MapEngine {
       return;
     }
     // Cesium Rectangle.fromDegrees can clip tiny (< ~17 m) sub-cell footprints
-    // such as fine Plus Code or H3 cells; fly to the center at zoom 19 instead.
+    // such as fine Plus Code or H3 cells; fly to the center at zoom 19 instead,
+    // allowing the camera to zoom out when starting closer than zoom 19.
     if (Math.max(Math.abs(east - west), Math.abs(north - south)) < 0.00015) {
       this.animateTo(
         {
           center: [(west + east) / 2, (south + north) / 2],
-          zoom: Math.max(this.readView().zoom, 19),
+          zoom: 19,
           bearing: 0,
           pitch: 0,
         },

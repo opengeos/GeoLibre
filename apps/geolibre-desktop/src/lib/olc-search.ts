@@ -39,7 +39,8 @@ function toValidReference(
   if (!Number.isFinite(lon) || !Number.isFinite(lat) || Math.abs(lat) > 90) {
     return null;
   }
-  return [((((lon + 180) % 360) + 360) % 360) - 180, lat];
+  const wrapped = ((lon % 360) + 360) % 360;
+  return [wrapped >= 180 ? wrapped - 360 : wrapped, lat];
 }
 
 /**

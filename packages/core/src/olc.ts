@@ -44,7 +44,8 @@ function clipLatitude(latitude: number): number {
 }
 
 function normalizeLongitude(longitude: number): number {
-  return ((((longitude + OLC_LONGITUDE_MAX) % 360) + 360) % 360) - OLC_LONGITUDE_MAX;
+  const wrapped = ((longitude % 360) + 360) % 360;
+  return wrapped >= OLC_LONGITUDE_MAX ? wrapped - 360 : wrapped;
 }
 
 function computeOlcLatitudePrecision(codeLength: number): number {
