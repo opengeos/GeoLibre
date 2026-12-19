@@ -241,6 +241,7 @@ export {
   type GeocodeRequest,
   type ReverseGeocodeDisplay,
 } from "./geocoding";
+export * from "./olc";
 export {
   getArcgisApiKey,
   getBuildEnvironment,
