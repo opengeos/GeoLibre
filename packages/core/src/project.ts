@@ -2722,6 +2722,7 @@ function normalizeGeocodingPreferences(geocoding: unknown): ProjectPreferences["
         ? candidate.providerId.trim()
         : DEFAULT_PROJECT_PREFERENCES.geocoding.providerId,
     apiKeys,
+    ...(candidate.localOnly === true && { localOnly: true }),
     forwardEndpoint:
       typeof candidate.forwardEndpoint === "string" && candidate.forwardEndpoint.trim()
         ? candidate.forwardEndpoint.trim()

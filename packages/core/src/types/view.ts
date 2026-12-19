@@ -432,6 +432,8 @@ declare global {
  * endpoint overrides fall back to the provider's default endpoints.
  */
 export interface GeocodingPreferences {
+  /** Restrict geocoding requests to relative or loopback origins only. */
+  localOnly?: boolean;
   providerId: string;
   /** Per-provider API key / access token, keyed by provider id. */
   apiKeys: Record<string, string>;

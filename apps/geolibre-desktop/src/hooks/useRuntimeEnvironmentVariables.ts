@@ -84,6 +84,7 @@ export function useRuntimeEnvironmentVariables() {
         geocoderEnv.VITE_GEOCODER_REVERSE_ENDPOINT = geocoding.reverseEndpoint.trim();
     }
     if (geocoding.email?.trim()) geocoderEnv.VITE_GEOCODER_EMAIL = geocoding.email.trim();
+    if (geocoding.localOnly) geocoderEnv.VITE_GEOCODER_LOCAL_ONLY = "1";
 
     const projectEnv = Object.fromEntries(
       overlayStoredEnvironmentVariables(environmentVariables)

@@ -4,6 +4,9 @@ import {
   fetchArcGISLocatorInfo,
   GeocoderServiceError,
   GeocoderUnsupportedError,
+  getGeocoderConfig,
+  isLocalUrl,
+  localOnlyEnabled,
   normalizeArcGISLocatorUrl,
   type GeocodingLocator,
 } from "@geolibre/core";
@@ -168,8 +171,14 @@ export function GeocodingLocatorsEditor() {
     const current = () => pendingChecks.current.get(locator.id) === ticket;
     setStatuses((s) => ({ ...s, [locator.id]: { kind: "checking" } }));
     try {
+      const local = localOnlyEnabled(
+        draftPreferences.geocoding.localOnly || getGeocoderConfig().localOnly,
+      );
+      if (local && !isLocalUrl(url)) {
+        throw new GeocoderServiceError("Geocoding is restricted to local endpoints.");
+      }
       let token: string | undefined;
-      if (locator.portalUrl?.trim()) {
+      if (locator.portalUrl?.trim() && (!local || isLocalUrl(locator.portalUrl))) {
         if (!(await locatorAcceptsPortalToken(url, locator.portalUrl))) {
           if (current()) {
             setStatuses((s) => ({
@@ -182,7 +191,7 @@ export function GeocodingLocatorsEditor() {
         if (!current()) return;
         token = await tryGetArcGISAccessToken(locator.portalUrl);
       }
-      const capabilities = await fetchArcGISLocatorInfo(url, { token });
+      const capabilities = await fetchArcGISLocatorInfo(url, { token, localOnly: local });
       if (!current()) return;
       // A successful check with a portal while signed in is the user's consent
       // to send its sign-in to this server from this device, granted when

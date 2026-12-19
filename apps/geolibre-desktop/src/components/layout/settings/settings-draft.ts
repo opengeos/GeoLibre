@@ -322,6 +322,7 @@ export function normalizeGeocodingPreferences(
   return {
     providerId,
     apiKeys,
+    ...(geocoding.localOnly === true ? { localOnly: true } : {}),
     forwardEndpoint: geocoding.forwardEndpoint?.trim() || undefined,
     reverseEndpoint: geocoding.reverseEndpoint?.trim() || undefined,
     email: geocoding.email?.trim() || undefined,

@@ -185,7 +185,7 @@ export function GeocodingSection() {
 
             {provider.id === "arcgis-locator" ? <GeocodingLocatorsEditor /> : null}
 
-            {provider.id === "arcgis-locator" ? null : (
+            {provider.id === "arcgis-locator" || provider.id === "none" ? null : (
               <>
                 {provider.fixedEndpoints ? null : (
                   <>

@@ -169,7 +169,7 @@ Requests to the public Nominatim endpoint are paced to one per second and a sing
 
 The public CartoCiudad endpoint is paced to roughly five requests per second and is not row-capped. IGN publishes no rate limit, so this is a courtesy default rather than their policy: it keeps a large batch from bursting at a free public service without borrowing Nominatim's much stricter numbers.
 
-Self-hosted Nominatim and the keyed providers (Mapbox, Mapricot, ArcGIS, Google, hosted Pelias) are not paced or capped by GeoLibre; their own quotas apply.
+Self-hosted Nominatim (including same-origin root-relative proxy endpoints) and the keyed providers (Mapbox, Mapricot, ArcGIS, Google, hosted Pelias) are not paced or capped by GeoLibre; their own quotas apply. Because root-relative proxy endpoints skip client-side Nominatim pacing and row caps, configure them to target a self-hosted geocoder or enforce upstream rate limits in the proxy rather than forwarding unpaced traffic to public `nominatim.openstreetmap.org`.
 
 When a provider refuses a request during a batch (Geocode Addresses, or geocoding while adding delimited text) with HTTP 429 (too many requests) or 503 (unavailable), GeoLibre waits and sends that row again rather than recording it as a miss. It waits as long as the provider's `Retry-After` header asks, but never less than the usual pause between requests. Without one, it waits about 2, 4, 8 and then 16 seconds. The log says when it is waiting and for how long. If the provider still refuses after four retries, or asks for a wait longer than a minute, the batch stops instead of sending the rest of the rows into the same refusal. The rows matched so far are kept, and the log says how many were not sent. When adding delimited text, the rows not sent are added without a location, the same as rows with no match, and a notification says how many. In the web build a cross-origin provider has to expose `Retry-After` for the browser to read it; otherwise the fixed waits apply.
 
@@ -183,7 +183,8 @@ To avoid sending queries to a different provider than intended, leave geocoder-s
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `VITE_GEOCODER_PROVIDER` | `nominatim` | Provider id: `nominatim`, `cartociudad`, `pelias`, `arcgis`, `arcgis-locator`, `mapbox`, `mapricot`, or `google`. |
+| `VITE_GEOCODER_PROVIDER` | `nominatim` | Provider id: `nominatim`, `cartociudad`, `pelias`, `arcgis`, `arcgis-locator`, `mapbox`, `mapricot`, `google`, or `none` (offline). |
+| `VITE_GEOCODER_LOCAL_ONLY` | unset | Set to `1` to restrict geocoder requests to loopback HTTP(S) origins or (for Nominatim endpoints in web/Docker deployments) same-origin root-relative proxy paths, with redirects disabled. |
 | `VITE_GEOCODER_API_KEY` | unset | API key / access token for the selected provider. |
 | `VITE_GEOCODER_ENDPOINT` | provider default | Forward (address to point) search endpoint override. |
 | `VITE_GEOCODER_REVERSE_ENDPOINT` | provider default | Reverse (point to address) endpoint override. |
