@@ -18,6 +18,8 @@ export interface LayerSearchMatch {
 export interface LayerSearchOptions {
   limit?: number;
   minScore?: number;
+  /** Minimum trimmed query length required before returning matches (default `2`). */
+  minQueryLength?: number;
 }
 
 function collectLayerGroupNames(
@@ -124,7 +126,8 @@ export function searchProjectLayers(
   options: LayerSearchOptions = {},
 ): LayerSearchMatch[] {
   const trimmed = query.trim();
-  if (trimmed.length < 2 || layers.length === 0) return [];
+  const minQueryLength = options.minQueryLength ?? 2;
+  if (trimmed.length < minQueryLength || layers.length === 0) return [];
 
   const groupById = new Map(groups.map((group) => [group.id, group] as const));
   // Present top-of-panel layers first on score ties.

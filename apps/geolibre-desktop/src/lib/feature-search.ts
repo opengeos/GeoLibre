@@ -18,14 +18,16 @@ import {
   getLayerFeatureCount,
   isInternalPopupField,
   normalizeSearchBounds,
-  normalizeSearchText,
+  passesFuzzyPrefilter,
   PHOTO_PROPERTY,
+  prepareFuzzyQuery,
   resolveLayerGeoArrow,
-  scoreFuzzyText,
+  scorePreparedFuzzyText,
   type GeoArrowBatch,
   type GeocodeBbox,
   type GeoLibreLayer,
   type LayerGroup,
+  type PreparedFuzzyQuery,
 } from "@geolibre/core";
 import type { Feature } from "geojson";
 import { geometryIntersectsBounds, isValidGeometryShape } from "./search-extent";
@@ -45,8 +47,13 @@ const KIND_RANK: Record<FeatureMatchKind, number> = {
   fuzzy: 3,
 };
 
-const FUZZY_MIN_SCORE = 76;
-const FUZZY_MIN_QUERY_LENGTH = 3;
+/**
+ * Minimum fuzzy score for ranked feature search results. Slightly more
+ * permissive than `ATTRIBUTE_FUZZY_MIN_SCORE` (82) because matches are capped
+ * to top `maxPerLayer` and ranked strictly below exact/prefix/contains hits.
+ */
+export const FUZZY_MIN_SCORE = 76;
+export const FUZZY_MIN_QUERY_LENGTH = 3;
 
 /** One matched feature of one layer. */
 export interface FeatureSearchMatch {
@@ -225,24 +232,6 @@ function featureIntersectsBounds(
   return geometryIntersectsBounds(geometry, bounds);
 }
 
-const TOKEN_BOUNDARY_RE = /[^\p{L}\p{M}\p{N}]/u;
-
-/**
- * Cheap pre-filter before invoking `scoreFuzzyText` across 50k-feature layers:
- * skips huge prose values and single-token candidates whose length ratio is far
- * outside any plausible edit distance. Uses the same token boundaries as
- * `normalizeSearchText` so period- or slash-separated identifiers are treated as
- * multi-token candidates.
- */
-function passesFuzzyPrefilter(text: string, queryLength: number): boolean {
-  if (text.length === 0 || text.length > Math.max(160, queryLength * 8)) return false;
-  if (!TOKEN_BOUNDARY_RE.test(text)) {
-    const maxLenDiff = Math.max(3, Math.ceil(queryLength * 0.45));
-    if (Math.abs(text.length - queryLength) > maxLenDiff) return false;
-  }
-  return true;
-}
-
 /**
  * Search one layer's features for `needle` (already trimmed and lowercased).
  *
@@ -254,14 +243,14 @@ function passesFuzzyPrefilter(text: string, queryLength: number): boolean {
  *
  * @param layer The layer to scan.
  * @param needle The lowercased query.
- * @param normalizedQuery Query pre-normalized with `normalizeSearchText`.
+ * @param preparedQuery Query pre-prepared with `prepareFuzzyQuery`.
  * @param options Cost caps and limits.
  * @returns The layer's group, or null when nothing matched.
  */
 function searchLayer(
   layer: GeoLibreLayer,
   needle: string,
-  normalizedQuery: string,
+  preparedQuery: PreparedFuzzyQuery,
   options: {
     maxPerLayer: number;
     maxFeaturesPerLayer: number;
@@ -280,7 +269,7 @@ function searchLayer(
   const skip = skippedFields(layer);
   const best = new Map<string, FeatureSearchMatch>();
   const fuzzyScores = new Map<string, number>();
-  const allowFuzzy = normalizedQuery.length >= FUZZY_MIN_QUERY_LENGTH;
+  const allowFuzzy = preparedQuery.normalized.length >= FUZZY_MIN_QUERY_LENGTH;
   const started = now();
   let exactCount = 0;
   let inViewExactCount = 0;
@@ -339,8 +328,8 @@ function searchLayer(
       if (!kind && allowFuzzy) {
         const previous = best.get(featureId);
         if (previous && previous.kind === "exact") continue;
-        if (!passesFuzzyPrefilter(text, normalizedQuery.length)) continue;
-        const scored = scoreFuzzyText(normalizedQuery, text);
+        if (!passesFuzzyPrefilter(text, preparedQuery)) continue;
+        const scored = scorePreparedFuzzyText(preparedQuery, text);
         if (scored.kind !== "none" && scored.score >= FUZZY_MIN_SCORE) {
           // Preserve exact/prefix/contains classification for diacritic-folded
           // matches (e.g. "sao" matching "São Paulo" as a prefix) instead of
@@ -471,7 +460,7 @@ export function searchLayerFeatures(
   const rawQuery = query.trim();
   const needle = rawQuery.toLowerCase();
   if (needle.length < MIN_FEATURE_QUERY_LENGTH) return [];
-  const normalizedQuery = normalizeSearchText(rawQuery);
+  const preparedQuery = prepareFuzzyQuery(rawQuery);
   const maxLayers = options.maxLayers ?? DEFAULT_MAX_LAYERS;
   const layerBudgetMs = options.layerBudgetMs ?? DEFAULT_LAYER_BUDGET_MS;
   const totalBudgetMs = options.totalBudgetMs ?? DEFAULT_TOTAL_BUDGET_MS;
@@ -494,7 +483,7 @@ export function searchLayerFeatures(
     const remaining = totalBudgetMs - (now() - started);
     if (remaining <= 0) break;
     if (!isSearchableLayer(layer, groupById)) continue;
-    const group = searchLayer(layer, needle, normalizedQuery, {
+    const group = searchLayer(layer, needle, preparedQuery, {
       maxPerLayer: options.maxPerLayer ?? DEFAULT_MAX_PER_LAYER,
       maxFeaturesPerLayer: options.maxFeaturesPerLayer ?? DEFAULT_MAX_FEATURES_PER_LAYER,
       // Never let one layer spend more than the call has left.

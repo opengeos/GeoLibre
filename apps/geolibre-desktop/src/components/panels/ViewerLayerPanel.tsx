@@ -115,17 +115,10 @@ export function ViewerLayerPanel({ mapControllerRef, mapReadyGeneration }: Viewe
   const filteredLayerIds = useMemo(() => {
     const trimmed = layerQuery.trim();
     if (!trimmed) return null;
-    if (trimmed.length === 1) {
-      const needle = trimmed.toLowerCase();
-      return new Set(
-        layers
-          .filter((layer) => layer.name.toLowerCase().includes(needle))
-          .map((layer) => layer.id),
-      );
-    }
     const matches = searchProjectLayers(layers, layerGroups, trimmed, {
       limit: Math.max(layers.length, 20),
       minScore: 60,
+      minQueryLength: 1,
     });
     return new Set(matches.map((match) => match.layer.id));
   }, [layerGroups, layerQuery, layers]);

@@ -9,11 +9,18 @@
  * matching and the ranking can be unit tested.
  */
 
-import type { GeoLibreLayer, LayerGroup } from "@geolibre/core";
+import {
+  prepareFuzzyQuery,
+  scorePreparedFuzzyText,
+  type GeoLibreLayer,
+  type LayerGroup,
+} from "@geolibre/core";
 import type { LucideIcon } from "lucide-react";
 import type { Command, CommandRank, RankedCommand } from "./commands";
 import { sortRanked } from "./commands";
 import {
+  FUZZY_MIN_QUERY_LENGTH,
+  FUZZY_MIN_SCORE,
   type FeatureSearchMatch,
   type FeatureSearchOptions,
   searchLayerFeatures,
@@ -164,12 +171,21 @@ export function refineFeatureResults(
   results: readonly RankedCommand[],
   query: string,
 ): RankedCommand[] {
-  const needle = query.trim().toLowerCase();
+  const trimmed = query.trim();
+  const needle = trimmed.toLowerCase();
   if (!needle) return [];
+  const prepared = prepareFuzzyQuery(trimmed);
+  const allowFuzzy = prepared.normalized.length >= FUZZY_MIN_QUERY_LENGTH;
   return results.flatMap((result): RankedCommand[] => {
     const value = result.command.title.toLowerCase();
-    if (!value.includes(needle)) return [];
-    const rank: CommandRank = value === needle ? 0 : value.startsWith(needle) ? 1 : 2;
+    if (value.includes(needle)) {
+      const rank: CommandRank = value === needle ? 0 : value.startsWith(needle) ? 1 : 2;
+      return [{ command: result.command, rank }];
+    }
+    if (!allowFuzzy) return [];
+    const scored = scorePreparedFuzzyText(prepared, result.command.title);
+    if (scored.kind === "none" || scored.score < FUZZY_MIN_SCORE) return [];
+    const rank: CommandRank = scored.kind === "exact" ? 0 : scored.kind === "prefix" ? 1 : 2;
     return [{ command: result.command, rank }];
   });
 }

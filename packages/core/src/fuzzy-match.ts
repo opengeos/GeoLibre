@@ -54,10 +54,19 @@ export interface RankedFuzzyItem<T> {
 // accents fold ("São Paulo" -> "sao paulo") while Indic/Thai vowel signs and
 // Japanese dakuten (recomposed via NFC) remain distinct.
 const COMBINING_DIACRITICS_RE = /[\u0300-\u036f]+/g;
-const APOSTROPHE_RE = /['’\u2018\u2019]/g;
+const APOSTROPHE_RE = /['\u2018\u2019]/g;
 const NON_ALNUM_UNICODE_RE = /[^\p{L}\p{M}\p{N}]+/gu;
-const NUMERIC_TOKEN_RE = /\d+/g;
+const PLAIN_ASCII_WORD_RE = /^[A-Za-z0-9]+$/;
+const ASCII_NON_ALNUM_RE = /[^a-z0-9]+/g;
+const NUMERIC_TOKEN_RE = /\p{Nd}+/gu;
 const MAX_FUZZY_EDIT_CODEPOINTS = 64;
+
+function hasNonAscii(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    if (text.charCodeAt(i) > 0x7f) return true;
+  }
+  return false;
+}
 
 // Unicode decimal digit block zeros (ASCII, Arabic-Indic, Extended Arabic-Indic,
 // NKo, Devanagari, Bengali, Gurmukhi, Gujarati, Odia, Tamil, Telugu, Kannada,
@@ -97,6 +106,9 @@ function foldUnicodeDecimalDigits(text: string): string {
  */
 export function normalizeSearchText(text: string): string {
   if (typeof text !== "string" || !text) return "";
+  if (!hasNonAscii(text)) {
+    return text.toLowerCase().replaceAll("'", "").replace(ASCII_NON_ALNUM_RE, " ").trim();
+  }
   return text
     .normalize("NFKD")
     .replace(COMBINING_DIACRITICS_RE, "")
@@ -115,18 +127,88 @@ function extractNumericTokens(normalized: string): string[] {
 }
 
 /**
- * Check whether numeric tokens in `normQ` conflict with `normC`.
+ * Precomputed query representation for hot-loop fuzzy scoring so callers do not
+ * re-normalize, re-tokenize, or re-extract digits on every row or field.
+ */
+export interface PreparedFuzzyQuery {
+  readonly rawLower: string;
+  readonly normalized: string;
+  /** True when `rawLower === normalized` (pure ASCII lowercase alnum). */
+  readonly isPlainAscii: boolean;
+  readonly words: readonly string[];
+  readonly numericTokens: readonly string[];
+  readonly isPureNumeric: boolean;
+  readonly codePoints: readonly number[];
+}
+
+/** Prepare `query` once for repeated {@link scorePreparedFuzzyText} calls. */
+export function prepareFuzzyQuery(query: string): PreparedFuzzyQuery {
+  const trimmed = typeof query === "string" ? query.trim() : "";
+  const rawLower = trimmed.toLowerCase();
+  const normalized = normalizeSearchText(trimmed);
+  const words = normalized ? normalized.split(" ").filter(Boolean) : [];
+  const numericTokens = normalized ? extractNumericTokens(normalized) : [];
+  const foldedNorm = normalized ? foldUnicodeDecimalDigits(normalized) : "";
+  const isPureNumeric =
+    numericTokens.length === 1 && foldedNorm.replace(/^0+(?=\d)/, "") === numericTokens[0];
+  return {
+    rawLower,
+    normalized,
+    isPlainAscii: rawLower === normalized && !hasNonAscii(normalized),
+    words,
+    numericTokens,
+    isPureNumeric,
+    codePoints: normalized ? toCodePoints(normalized) : [],
+  };
+}
+
+/**
+ * Cheap pre-filter for fuzzy fallback paths where a literal case-insensitive
+ * substring check has already missed.
+ *
+ * Skips single-token plain-ASCII candidates whose length is outside any
+ * plausible edit distance, and caps huge plain-ASCII prose values. Candidates
+ * containing non-ASCII characters (e.g. `"SãoPaulo"` against `"sao"`),
+ * apostrophes, or token boundaries (e.g. `"Mississippi.River.Basin"`) pass so
+ * normalized exact/prefix/contains and sliding-window matching still run.
+ */
+export function passesFuzzyPrefilter(candidate: string, query: PreparedFuzzyQuery): boolean {
+  const queryLength = query.normalized.length;
+  if (candidate.length === 0 || queryLength === 0) return false;
+
+  const candidateIsAscii = !hasNonAscii(candidate);
+  const maxFuzzyLen = Math.max(160, queryLength * 8);
+  if (candidate.length > maxFuzzyLen) {
+    // Plain-ASCII candidate with a plain-ASCII query already failed literal
+    // substring matching, so a long string cannot match within edit distance.
+    if (candidateIsAscii && query.isPlainAscii) return false;
+    return candidate.length <= 1024;
+  }
+
+  // Only apply the edit-distance length difference bound when both candidate
+  // and query are plain ASCII single tokens: in that case normalization is a
+  // no-op and literal substring matching already ruled out exact/prefix/contains.
+  if (candidateIsAscii && query.isPlainAscii && PLAIN_ASCII_WORD_RE.test(candidate)) {
+    const maxLenDiff = Math.max(3, Math.ceil(queryLength * 0.45));
+    if (Math.abs(candidate.length - queryLength) > maxLenDiff) return false;
+  }
+
+  return true;
+}
+
+/**
+ * Check whether numeric tokens in a prepared query conflict with `normC`.
  * Returns `false` when the query specifies a number (`"Ward 1"`) that is absent
  * or contradicted by the candidate (`"Ward 2"`).
  */
-function passesNumericGuard(normQ: string, normC: string): boolean {
-  const qNums = extractNumericTokens(normQ);
+function passesPreparedNumericGuard(query: PreparedFuzzyQuery, normC: string): boolean {
+  const qNums = query.numericTokens;
   if (qNums.length === 0) return true;
   const cNums = extractNumericTokens(normC);
   if (cNums.length === 0) return false;
 
-  // Pure numeric prefix lookup (e.g. "2746" matching "2746000").
-  if (qNums.length === 1 && normQ === qNums[0]) {
+  // Pure numeric prefix lookup (e.g. "2746" matching "2746000", "१२३" matching "१२३४").
+  if (query.isPureNumeric) {
     const qVal = qNums[0];
     return cNums.some((n) => n === qVal || n.startsWith(qVal));
   }
@@ -156,15 +238,11 @@ function toCodePoints(str: string): number[] {
   return out;
 }
 
-/**
- * Restricted Damerau-Levenshtein (Optimal String Alignment) distance over
- * Unicode code points with optional `maxDist` banded early-exit. When `maxDist`
- * is exceeded, returns a value strictly greater than `maxDist` (`maxDist + 1`).
- */
-export function damerauLevenshtein(a: string, b: string, maxDist?: number): number {
-  if (a === b) return 0;
-  const aCodes = toCodePoints(a);
-  const bCodes = toCodePoints(b);
+function damerauLevenshteinCodes(
+  aCodes: readonly number[],
+  bCodes: readonly number[],
+  maxDist?: number,
+): number {
   const m = aCodes.length;
   const n = bCodes.length;
   if (maxDist !== undefined && maxDist < 0) return 1;
@@ -231,14 +309,36 @@ export function damerauLevenshtein(a: string, b: string, maxDist?: number): numb
   return maxDist !== undefined && result > maxDist ? maxDist + 1 : result;
 }
 
-function scorePairEdit(a: string, b: string, penalty = 0): FuzzyScoreResult {
-  const lenA = toCodePoints(a).length;
-  const lenB = toCodePoints(b).length;
+/**
+ * Restricted Damerau-Levenshtein (Optimal String Alignment) distance over
+ * Unicode code points with optional `maxDist` banded early-exit. When `maxDist`
+ * is exceeded, returns a value strictly greater than `maxDist` (`maxDist + 1`).
+ */
+export function damerauLevenshtein(a: string, b: string, maxDist?: number): number {
+  if (a === b) return 0;
+  return damerauLevenshteinCodes(toCodePoints(a), toCodePoints(b), maxDist);
+}
+
+function scorePairEditCodes(aCodes: readonly number[], b: string, penalty = 0): FuzzyScoreResult {
+  const lenA = aCodes.length;
+  // Cheap UTF-16 length guard before allocating codepoints for long candidates.
+  if (lenA > MAX_FUZZY_EDIT_CODEPOINTS || b.length > MAX_FUZZY_EDIT_CODEPOINTS * 2) {
+    return { score: 0, kind: "none" };
+  }
+  if (!hasNonAscii(b)) {
+    const lenB = b.length;
+    const maxLen = Math.max(lenA, lenB);
+    if (maxLen < 3 || maxLen > MAX_FUZZY_EDIT_CODEPOINTS) return { score: 0, kind: "none" };
+    const maxDist = Math.max(1, Math.floor(maxLen * 0.38));
+    if (Math.abs(lenA - lenB) > maxDist) return { score: 0, kind: "none" };
+  }
+  const bCodes = toCodePoints(b);
+  const lenB = bCodes.length;
   const maxLen = Math.max(lenA, lenB);
   if (maxLen < 3 || maxLen > MAX_FUZZY_EDIT_CODEPOINTS) return { score: 0, kind: "none" };
   const maxDist = Math.max(1, Math.floor(maxLen * 0.38));
   if (Math.abs(lenA - lenB) > maxDist) return { score: 0, kind: "none" };
-  const dist = damerauLevenshtein(a, b, maxDist);
+  const dist = damerauLevenshteinCodes(aCodes, bCodes, maxDist);
   if (dist > maxDist) return { score: 0, kind: "none" };
   const score = Math.round((1 - dist / (maxLen + 1)) * 100) - penalty;
   return score >= 55 ? { score, kind: "fuzzy" } : { score: 0, kind: "none" };
@@ -249,14 +349,17 @@ function pickBetter(a: FuzzyScoreResult, b: FuzzyScoreResult): FuzzyScoreResult 
 }
 
 /**
- * Score `query` against `candidate` on a `[0, 100]` scale with match kind
- * `"exact" | "prefix" | "contains" | "fuzzy" | "none"`.
+ * Score a {@link PreparedFuzzyQuery} against `candidate` on a `[0, 100]` scale
+ * with match kind `"exact" | "prefix" | "contains" | "fuzzy" | "none"`.
  */
-export function scoreFuzzyText(query: string, candidate: string): FuzzyScoreResult {
-  const normQ = normalizeSearchText(query);
+export function scorePreparedFuzzyText(
+  query: PreparedFuzzyQuery,
+  candidate: string,
+): FuzzyScoreResult {
+  const normQ = query.normalized;
   const normC = normalizeSearchText(candidate);
   if (!normQ || !normC) return { score: 0, kind: "none" };
-  if (!passesNumericGuard(normQ, normC)) return { score: 0, kind: "none" };
+  if (!passesPreparedNumericGuard(query, normC)) return { score: 0, kind: "none" };
 
   if (normQ === normC) return { score: 100, kind: "exact" };
 
@@ -279,20 +382,30 @@ export function scoreFuzzyText(query: string, candidate: string): FuzzyScoreResu
     return { score: Math.round(86 + 5 * lenRatio), kind: "contains" };
   }
 
-  let best = scorePairEdit(normQ, normC);
+  let best = scorePairEditCodes(query.codePoints, normC);
 
   // Multi-word candidate sliding window matching (e.g. "Missisippi" vs "Mississippi River Basin").
-  const qWords = normQ.split(" ").filter(Boolean);
+  const qWords = query.words;
   if (qWords.length > 0 && cWords.length > qWords.length) {
     const winLen = qWords.length;
     for (let i = 0; i <= cWords.length - winLen; i += 1) {
       const sliceNorm = winLen === 1 ? cWords[i] : cWords.slice(i, i + winLen).join(" ");
-      if (!sliceNorm || !passesNumericGuard(normQ, sliceNorm)) continue;
-      best = pickBetter(best, scorePairEdit(normQ, sliceNorm, 2));
+      if (!sliceNorm || !passesPreparedNumericGuard(query, sliceNorm)) continue;
+      best = pickBetter(best, scorePairEditCodes(query.codePoints, sliceNorm, 2));
     }
   }
 
   return best;
+}
+
+/**
+ * Score `query` against `candidate` on a `[0, 100]` scale with match kind
+ * `"exact" | "prefix" | "contains" | "fuzzy" | "none"`.
+ */
+export function scoreFuzzyText(query: string, candidate: string): FuzzyScoreResult {
+  const prepared = prepareFuzzyQuery(query);
+  if (!prepared.normalized) return { score: 0, kind: "none" };
+  return scorePreparedFuzzyText(prepared, candidate);
 }
 
 const EARTH_RADIUS_KM = 6371.0088;
@@ -381,10 +494,14 @@ export function rankFuzzyItems<T>(
 ): RankedFuzzyItem<T>[] {
   const trimmed = query.trim();
   if (!trimmed) return [];
+  const prepared = prepareFuzzyQuery(trimmed);
+  if (!prepared.normalized) return [];
 
   const limit = options.limit ?? 10;
   const minScore = options.minScore ?? 60;
   const hasBias = isValidCenter(options.biasCenter) && typeof options.getCenter === "function";
+  const scaleKm = options.scaleKm && options.scaleKm > 0 ? options.scaleKm : 100;
+  const spatialWeight = Math.min(1, Math.max(0, options.spatialWeight ?? 0.15));
 
   const scored: Array<RankedFuzzyItem<T> & { fieldIndex: number; textScore: number }> = [];
 
@@ -398,7 +515,7 @@ export function rankFuzzyItems<T>(
     for (let i = 0; i < texts.length; i += 1) {
       const candidate = texts[i];
       if (!candidate) continue;
-      const res = scoreFuzzyText(trimmed, candidate);
+      const res = scorePreparedFuzzyText(prepared, candidate);
       if (res.score > bestText.score) {
         bestText = res;
         bestFieldIndex = i;
@@ -413,14 +530,15 @@ export function rankFuzzyItems<T>(
     if (hasBias) {
       const center = options.getCenter!(item);
       if (isValidCenter(center)) {
-        const spatial = scoreSpatialFuzzy(trimmed, bestMatchedText, {
-          biasCenter: options.biasCenter,
-          candidateCenter: center,
-          spatialWeight: options.spatialWeight,
-          scaleKm: options.scaleKm,
-        });
-        finalScore = spatial.score;
-        distanceKm = spatial.distanceKm;
+        distanceKm = haversineKm(
+          options.biasCenter![1],
+          options.biasCenter![0],
+          center[1],
+          center[0],
+        );
+        const spatialScore = 100 / (1 + distanceKm / scaleKm);
+        const combined = (1 - spatialWeight) * bestText.score + spatialWeight * spatialScore;
+        finalScore = Math.round(combined * 100) / 100;
       }
     }
 

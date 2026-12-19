@@ -378,13 +378,17 @@ export * from "./change-detection";
 export * from "./zarr-selector";
 export {
   normalizeSearchText,
+  prepareFuzzyQuery,
+  passesFuzzyPrefilter,
   damerauLevenshtein,
+  scorePreparedFuzzyText,
   scoreFuzzyText,
   haversineKm,
   scoreSpatialFuzzy,
   rankFuzzyItems,
   type FuzzyMatchKind,
   type FuzzyScoreResult,
+  type PreparedFuzzyQuery,
   type SpatialFuzzyOptions,
   type SpatialFuzzyScoreResult,
   type RankFuzzyOptions,

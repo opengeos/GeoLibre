@@ -108,6 +108,7 @@ import {
 import {
   type MouseEvent as ReactMouseEvent,
   type RefObject,
+  useDeferredValue,
   useEffect,
   useMemo,
   useRef,
@@ -125,7 +126,6 @@ import {
   hiddenColumns,
   visibleColumns,
   type NewColumnType,
-  attributeValuesMatchQuery,
   numericColumnSet,
 } from "../../lib/attribute-columns";
 import { type CalcOutputType } from "../../lib/attribute-expression";
@@ -173,7 +173,11 @@ import {
 } from "./attribute-table/table-sizes";
 import { useTableResize } from "./attribute-table/useTableResize";
 import { createLazyGeoArrowFeatureMap } from "./attribute-table/lazy-geoarrow-feature-map";
-import { matchesAttributeFuzzyFallback } from "../../lib/attribute-filter";
+import {
+  ATTRIBUTE_FUZZY_BUDGET_MS,
+  matchesAttributeQuickFilter,
+  prepareAttributeFilter,
+} from "../../lib/attribute-filter";
 
 const EMPTY_DRAFTS: AttributeDrafts = {};
 
@@ -692,18 +696,28 @@ export function AttributeTable({
   // O(1) lookups for the multi-selection while rendering thousands of rows.
   const selectedIdSet = useMemo(() => new Set(selectedFeatureIds), [selectedFeatureIds]);
 
+  // Defer heavy table filtering on rapid keystrokes while keeping the input live.
+  const deferredAttributeFilter = useDeferredValue(attributeFilter);
+
   const filtered = useMemo(() => {
-    const filterLower = attributeFilter.toLowerCase();
-    const base = attributeRows.filter(({ properties, featureId }) => {
+    const prepared = prepareAttributeFilter(deferredAttributeFilter);
+    const started = performance.now();
+    let fuzzyAllowed = prepared.preparedFuzzy !== null;
+    const base = attributeRows.filter(({ properties, featureId }, index) => {
       // "Show Selected Features" restricts the table to the current selection.
       if (featureView === "selected" && !selectedIdSet.has(featureId)) return false;
-      if (!filterLower) return true;
-      if (featureId.toLowerCase().includes(filterLower)) return true;
-      if (attributeValuesMatchQuery(properties, filterLower)) return true;
-      return matchesAttributeFuzzyFallback(featureId, properties, attributeFilter);
+      if (!prepared.filterLower) return true;
+      if (
+        fuzzyAllowed &&
+        (index & 127) === 0 &&
+        performance.now() - started >= ATTRIBUTE_FUZZY_BUDGET_MS
+      ) {
+        fuzzyAllowed = false;
+      }
+      return matchesAttributeQuickFilter(featureId, properties, prepared, fuzzyAllowed);
     });
     return filterAttributeRowsByColumns(base, columnFilters);
-  }, [attributeFilter, attributeRows, columnFilters, featureView, selectedIdSet]);
+  }, [attributeRows, columnFilters, deferredAttributeFilter, featureView, selectedIdSet]);
 
   // Identify's Edit attributes action asks for edit mode on its layer (#2932).
   // Declared after the layer-change reset above so, when the request arrives
@@ -759,16 +773,9 @@ export function AttributeTable({
       ) {
         const targetRow = attributeRows.find((row) => row.featureId === selectedFeatureId);
         if (attributeFilter) {
-          const filterLower = attributeFilter.toLowerCase();
           const admittedBySearch =
             targetRow !== undefined &&
-            (targetRow.featureId.toLowerCase().includes(filterLower) ||
-              attributeValuesMatchQuery(targetRow.properties, filterLower) ||
-              matchesAttributeFuzzyFallback(
-                targetRow.featureId,
-                targetRow.properties,
-                attributeFilter,
-              ));
+            matchesAttributeQuickFilter(targetRow.featureId, targetRow.properties, attributeFilter);
           if (!admittedBySearch) setAttributeFilter("");
         }
         if (targetRow && Object.keys(columnFilters).length > 0) {

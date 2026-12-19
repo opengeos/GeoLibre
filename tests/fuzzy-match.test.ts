@@ -10,9 +10,16 @@ import {
   type GeoLibreLayer,
   type LayerGroup,
 } from "@geolibre/core";
-import { matchesAttributeQuickFilter } from "../apps/geolibre-desktop/src/lib/attribute-filter";
+import {
+  matchesAttributeQuickFilter,
+  prepareAttributeFilter,
+} from "../apps/geolibre-desktop/src/lib/attribute-filter";
 import { searchLayerFeatures } from "../apps/geolibre-desktop/src/lib/feature-search";
 import { searchProjectLayers } from "../apps/geolibre-desktop/src/lib/layer-search";
+import {
+  paletteFeatureResults,
+  refineFeatureResults,
+} from "../apps/geolibre-desktop/src/lib/palette-search";
 
 function makeGeoJsonLayer(
   id: string,
@@ -74,11 +81,18 @@ describe("normalizeSearchText & Unicode fuzzy matching", () => {
     assert.equal(typo.kind, "fuzzy");
     assert.ok(typo.score >= 80);
 
-    // Numeric conflict guard (ASCII, Unicode decimal digits, and per-window).
+    // Numeric conflict guard (ASCII, Unicode decimal digits across all Nd blocks, and per-window).
     assert.deepEqual(scoreFuzzyText("Ward 1", "Ward 2"), { score: 0, kind: "none" });
     assert.deepEqual(scoreFuzzyText("Ward 1", "Ward 2 District 1"), { score: 0, kind: "none" });
     assert.deepEqual(scoreFuzzyText("वार्ड १", "वार्ड २"), { score: 0, kind: "none" });
+    assert.deepEqual(scoreFuzzyText("Ward ᪃", "Ward 4"), { score: 0, kind: "none" });
     assert.equal(scoreFuzzyText("Ward 1", "Ward 1").kind, "exact");
+
+    // Pure-numeric prefix lookups fold Unicode decimal digits (e.g. Devanagari).
+    const devanagariPrefix = scoreFuzzyText("१२३", "१२३४");
+    assert.equal(devanagariPrefix.kind, "prefix");
+    assert.ok(devanagariPrefix.score > 90);
+    assert.equal(scoreFuzzyText("0123", "01234").kind, "prefix");
 
     // Long-string DP bound prevents quadratic blowup.
     assert.deepEqual(scoreFuzzyText(`${"a".repeat(80)}b`, `${"a".repeat(80)}c`), {
@@ -127,6 +141,15 @@ describe("matchesAttributeQuickFilter", () => {
     assert.equal(matchesAttributeQuickFilter("row-1", row, "9007199254740993"), true);
     assert.equal(matchesAttributeQuickFilter("row-1", row, "missisippi"), true);
     assert.equal(matchesAttributeQuickFilter("row-1", row, "base64"), false);
+
+    // Diacritic-folded single-token prefix must not be dropped by edit-distance length caps.
+    assert.equal(matchesAttributeQuickFilter("row-2", { name: "SãoPaulo" }, "sao"), true);
+    const preparedSao = prepareAttributeFilter("sao");
+    assert.equal(matchesAttributeQuickFilter("row-2", { name: "SãoPaulo" }, preparedSao), true);
+    assert.equal(
+      matchesAttributeQuickFilter("row-1", row, prepareAttributeFilter("missisippi"), false),
+      false,
+    );
   });
 });
 
@@ -158,6 +181,13 @@ describe("searchProjectLayers & fuzzy searchLayerFeatures", () => {
 
     const byField = searchProjectLayers(layers, groups, "parcel_code");
     assert.equal(byField[0]?.layer.id, "l2");
+
+    // Single-character queries with minQueryLength: 1 search the same fields as longer queries.
+    const singleCharByGroup = searchProjectLayers(layers, groups, "h", {
+      minQueryLength: 1,
+      minScore: 60,
+    });
+    assert.equal(singleCharByGroup[0]?.layer.id, "l1");
   });
 
   it("supports fuzzy feature matching and viewBbox prioritization/restriction", () => {
@@ -186,16 +216,28 @@ describe("searchProjectLayers & fuzzy searchLayerFeatures", () => {
         properties: { name: "São Paulo" },
         geometry: { type: "Point", coordinates: [-46.63, -23.55] },
       },
+      {
+        type: "Feature",
+        id: "diacritic-single",
+        properties: { name: "SãoPaulo" },
+        geometry: { type: "Point", coordinates: [-46.63, -23.55] },
+      },
     ]);
 
     const typoHits = searchLayerFeatures([layer], "missisippi");
     assert.equal(typoHits[0]?.matches[0]?.featureId, "typo");
     assert.equal(typoHits[0]?.matches[0]?.kind, "fuzzy");
 
-    // Diacritic-folded prefix keeps "prefix" rank rather than demoting to "fuzzy".
+    // Diacritic-folded prefix keeps "prefix" rank rather than demoting to "fuzzy",
+    // including single-token values whose length exceeds the edit-distance cap.
     const diacriticHits = searchLayerFeatures([layer], "sao");
-    assert.equal(diacriticHits[0]?.matches[0]?.featureId, "diacritic");
-    assert.equal(diacriticHits[0]?.matches[0]?.kind, "prefix");
+    assert.deepEqual(
+      diacriticHits[0]?.matches.map((m) => [m.featureId, m.kind]),
+      [
+        ["diacritic-single", "prefix"],
+        ["diacritic", "prefix"],
+      ],
+    );
 
     const viewBbox = [-90.5, 39.0, -89.0, 40.5];
     const rankedByView = searchLayerFeatures([layer], "Springfield", { viewBbox });
@@ -208,5 +250,39 @@ describe("searchProjectLayers & fuzzy searchLayerFeatures", () => {
     });
     assert.equal(restricted[0]?.matches.length, 1);
     assert.equal(restricted[0]?.matches[0]?.featureId, "near");
+
+    // viewBbox scans remain bounded by layerBudgetMs even when out-of-view exact hits exceed maxPerLayer.
+    let tick = 0;
+    const budgeted = searchLayerFeatures([layer], "Springfield", {
+      viewBbox,
+      maxPerLayer: 1,
+      layerBudgetMs: 1,
+      now: () => {
+        tick += 2;
+        return tick;
+      },
+    });
+    assert.equal(budgeted[0]?.truncated, true);
+
+    // Command palette refinement preserves fuzzy and diacritic-folded matches between scans.
+    const paletteOptions = {
+      actions: { openLayer: () => {}, openFeature: () => {}, searchPlace: () => {} },
+      labels: {
+        layersGroup: "Layers",
+        featuresGroup: (name: string) => name,
+        placesGroup: "Places",
+        searchPlace: (q: string) => q,
+      },
+    };
+    const earlierFuzzy = paletteFeatureResults([layer], "missisipp", paletteOptions);
+    assert.deepEqual(
+      refineFeatureResults(earlierFuzzy, "missisippi").map((r) => r.command.title),
+      ["Mississippi.River.Basin"],
+    );
+    const earlierDiacritic = paletteFeatureResults([layer], "sao", paletteOptions);
+    assert.deepEqual(
+      refineFeatureResults(earlierDiacritic, "sao p").map((r) => r.command.title),
+      ["São Paulo"],
+    );
   });
 });
