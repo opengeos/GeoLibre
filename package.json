@@ -84,11 +84,11 @@
     "fflate": "^0.8.4",
     "happy-dom": "^21.0.4",
     "linkedom": "^0.18.15",
-    "oxlint": "1.97.0",
+    "oxlint": "1.98.0",
     "oxlint-tsgolint": "7.0.2009",
-    "terrio-crs": "0.3.3",
-    "tsx": "^4.23.15",
-    "typescript-eslint": "^8.75.0"
+    "terrio-crs": "0.4.0",
+    "tsx": "^4.23.16",
+    "typescript-eslint": "^8.76.0"
   },
   "overrides": {
     "@deck.gl/geo-layers": {
