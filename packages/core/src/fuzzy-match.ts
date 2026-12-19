@@ -68,9 +68,12 @@ function hasNonAscii(text: string): boolean {
   return false;
 }
 
-// Unicode decimal digit block zeros (ASCII, Arabic-Indic, Extended Arabic-Indic,
-// NKo, Devanagari, Bengali, Gurmukhi, Gujarati, Odia, Tamil, Telugu, Kannada,
-// Malayalam, Sinhala, Thai, Lao, Tibetan, Myanmar, Khmer, Mongolian, Fullwidth).
+// Common BMP Unicode decimal digit block zeros folded to ASCII for cross-script
+// digit matching (Arabic-Indic, Extended Arabic-Indic, NKo, Devanagari, Bengali,
+// Gurmukhi, Gujarati, Odia, Tamil, Telugu, Kannada, Malayalam, Sinhala, Thai,
+// Lao, Tibetan, Myanmar, Khmer, Mongolian, Fullwidth). Unlisted Nd blocks are
+// still extracted by `NUMERIC_TOKEN_RE` (`\p{Nd}+`) so numeric conflicts guard
+// every Unicode decimal digit script.
 const UNICODE_DIGIT_ZEROS = [
   0x0660, 0x06f0, 0x07c0, 0x0966, 0x09e6, 0x0a66, 0x0ae6, 0x0b66, 0x0be6, 0x0c66, 0x0ce6, 0x0d66,
   0x0de6, 0x0e50, 0x0ed0, 0x0f20, 0x1040, 0x1090, 0x17e0, 0x1810, 0xff10,
@@ -180,7 +183,8 @@ export function passesFuzzyPrefilter(candidate: string, query: PreparedFuzzyQuer
   const maxFuzzyLen = Math.max(160, queryLength * 8);
   if (candidate.length > maxFuzzyLen) {
     // Plain-ASCII candidate with a plain-ASCII query already failed literal
-    // substring matching, so a long string cannot match within edit distance.
+    // substring matching; skip long prose values to keep large-layer scans
+    // bounded (trades off fuzzy typos inside long prose paragraphs).
     if (candidateIsAscii && query.isPlainAscii) return false;
     return candidate.length <= 1024;
   }
@@ -382,11 +386,20 @@ export function scorePreparedFuzzyText(
     return { score: Math.round(86 + 5 * lenRatio), kind: "contains" };
   }
 
-  let best = scorePairEditCodes(query.codePoints, normC);
+  const hasConflictingNumber =
+    query.numericTokens.length > 0 &&
+    extractNumericTokens(normC).some((n) => !query.numericTokens.includes(n));
+  let best: FuzzyScoreResult = hasConflictingNumber
+    ? { score: 0, kind: "none" }
+    : scorePairEditCodes(query.codePoints, normC);
 
   // Multi-word candidate sliding window matching (e.g. "Missisippi" vs "Mississippi River Basin").
   const qWords = query.words;
-  if (qWords.length > 0 && cWords.length > qWords.length) {
+  if (
+    qWords.length > 0 &&
+    cWords.length > qWords.length &&
+    query.codePoints.length <= MAX_FUZZY_EDIT_CODEPOINTS
+  ) {
     const winLen = qWords.length;
     for (let i = 0; i <= cWords.length - winLen; i += 1) {
       const sliceNorm = winLen === 1 ? cWords[i] : cWords.slice(i, i + winLen).join(" ");
@@ -432,6 +445,36 @@ function isValidCenter(center: [number, number] | null | undefined): center is [
   );
 }
 
+function computeSpatialBlend(
+  textScore: number,
+  biasCenter: [number, number],
+  candidateCenter: [number, number],
+  options: Pick<SpatialFuzzyOptions, "spatialWeight" | "scaleKm">,
+): { score: number; spatialScore: number; distanceKm: number } {
+  const distanceKm = haversineKm(
+    biasCenter[1],
+    biasCenter[0],
+    candidateCenter[1],
+    candidateCenter[0],
+  );
+  const scaleKm =
+    options.scaleKm !== undefined && Number.isFinite(options.scaleKm) && options.scaleKm > 0
+      ? options.scaleKm
+      : 100;
+  const rawWeight =
+    options.spatialWeight !== undefined && Number.isFinite(options.spatialWeight)
+      ? options.spatialWeight
+      : 0.15;
+  const spatialWeight = Math.min(1, Math.max(0, rawWeight));
+  const spatialScore = 100 / (1 + distanceKm / scaleKm);
+  const combined = (1 - spatialWeight) * textScore + spatialWeight * spatialScore;
+  return {
+    score: Math.round(combined * 100) / 100,
+    spatialScore,
+    distanceKm,
+  };
+}
+
 /**
  * Combine text similarity with optional radial proximity to `biasCenter` (`[lon, lat]`).
  */
@@ -461,23 +504,19 @@ export function scoreSpatialFuzzy(
     };
   }
 
-  const distanceKm = haversineKm(
-    options.biasCenter[1],
-    options.biasCenter[0],
-    options.candidateCenter[1],
-    options.candidateCenter[0],
+  const blended = computeSpatialBlend(
+    text.score,
+    options.biasCenter,
+    options.candidateCenter,
+    options,
   );
-  const scaleKm = options.scaleKm && options.scaleKm > 0 ? options.scaleKm : 100;
-  const spatialWeight = Math.min(1, Math.max(0, options.spatialWeight ?? 0.15));
-  const spatialScore = 100 / (1 + distanceKm / scaleKm);
-  const combined = (1 - spatialWeight) * text.score + spatialWeight * spatialScore;
 
   return {
-    score: Math.round(combined * 100) / 100,
+    score: blended.score,
     kind: text.kind,
     textScore: text.score,
-    spatialScore,
-    distanceKm,
+    spatialScore: blended.spatialScore,
+    distanceKm: blended.distanceKm,
   };
 }
 
@@ -500,8 +539,6 @@ export function rankFuzzyItems<T>(
   const limit = options.limit ?? 10;
   const minScore = options.minScore ?? 60;
   const hasBias = isValidCenter(options.biasCenter) && typeof options.getCenter === "function";
-  const scaleKm = options.scaleKm && options.scaleKm > 0 ? options.scaleKm : 100;
-  const spatialWeight = Math.min(1, Math.max(0, options.spatialWeight ?? 0.15));
 
   const scored: Array<RankedFuzzyItem<T> & { fieldIndex: number; textScore: number }> = [];
 
@@ -530,15 +567,9 @@ export function rankFuzzyItems<T>(
     if (hasBias) {
       const center = options.getCenter!(item);
       if (isValidCenter(center)) {
-        distanceKm = haversineKm(
-          options.biasCenter![1],
-          options.biasCenter![0],
-          center[1],
-          center[0],
-        );
-        const spatialScore = 100 / (1 + distanceKm / scaleKm);
-        const combined = (1 - spatialWeight) * bestText.score + spatialWeight * spatialScore;
-        finalScore = Math.round(combined * 100) / 100;
+        const blended = computeSpatialBlend(bestText.score, options.biasCenter!, center, options);
+        finalScore = blended.score;
+        distanceKm = blended.distanceKm;
       }
     }
 

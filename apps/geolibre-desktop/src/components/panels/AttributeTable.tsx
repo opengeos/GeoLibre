@@ -174,7 +174,7 @@ import {
 import { useTableResize } from "./attribute-table/useTableResize";
 import { createLazyGeoArrowFeatureMap } from "./attribute-table/lazy-geoarrow-feature-map";
 import {
-  ATTRIBUTE_FUZZY_BUDGET_MS,
+  ATTRIBUTE_FUZZY_MAX_ROWS,
   matchesAttributeQuickFilter,
   prepareAttributeFilter,
 } from "../../lib/attribute-filter";
@@ -698,26 +698,29 @@ export function AttributeTable({
 
   // Defer heavy table filtering on rapid keystrokes while keeping the input live.
   const deferredAttributeFilter = useDeferredValue(attributeFilter);
+  // Deterministic fuzzy eligibility shared between table filtering and the
+  // Identify edit admission check below so both always agree.
+  const activeScopeRowCount =
+    featureView === "selected" ? selectedIdSet.size : attributeRows.length;
+  const attributeFuzzyEnabled = activeScopeRowCount <= ATTRIBUTE_FUZZY_MAX_ROWS;
 
   const filtered = useMemo(() => {
     const prepared = prepareAttributeFilter(deferredAttributeFilter);
-    const started = performance.now();
-    let fuzzyAllowed = prepared.preparedFuzzy !== null;
-    const base = attributeRows.filter(({ properties, featureId }, index) => {
+    const base = attributeRows.filter(({ properties, featureId }) => {
       // "Show Selected Features" restricts the table to the current selection.
       if (featureView === "selected" && !selectedIdSet.has(featureId)) return false;
       if (!prepared.filterLower) return true;
-      if (
-        fuzzyAllowed &&
-        (index & 127) === 0 &&
-        performance.now() - started >= ATTRIBUTE_FUZZY_BUDGET_MS
-      ) {
-        fuzzyAllowed = false;
-      }
-      return matchesAttributeQuickFilter(featureId, properties, prepared, fuzzyAllowed);
+      return matchesAttributeQuickFilter(featureId, properties, prepared, attributeFuzzyEnabled);
     });
     return filterAttributeRowsByColumns(base, columnFilters);
-  }, [attributeRows, columnFilters, deferredAttributeFilter, featureView, selectedIdSet]);
+  }, [
+    attributeFuzzyEnabled,
+    attributeRows,
+    columnFilters,
+    deferredAttributeFilter,
+    featureView,
+    selectedIdSet,
+  ]);
 
   // Identify's Edit attributes action asks for edit mode on its layer (#2932).
   // Declared after the layer-change reset above so, when the request arrives
@@ -775,7 +778,12 @@ export function AttributeTable({
         if (attributeFilter) {
           const admittedBySearch =
             targetRow !== undefined &&
-            matchesAttributeQuickFilter(targetRow.featureId, targetRow.properties, attributeFilter);
+            matchesAttributeQuickFilter(
+              targetRow.featureId,
+              targetRow.properties,
+              attributeFilter,
+              attributeFuzzyEnabled,
+            );
           if (!admittedBySearch) setAttributeFilter("");
         }
         if (targetRow && Object.keys(columnFilters).length > 0) {
@@ -904,7 +912,7 @@ export function AttributeTable({
     attributeTableOpen,
     sortSpecs,
     sorted.length,
-    attributeFilter,
+    deferredAttributeFilter,
     columnFilters,
     isEditing,
     collapsed,

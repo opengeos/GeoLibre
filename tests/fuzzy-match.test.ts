@@ -81,9 +81,11 @@ describe("normalizeSearchText & Unicode fuzzy matching", () => {
     assert.equal(typo.kind, "fuzzy");
     assert.ok(typo.score >= 80);
 
-    // Numeric conflict guard (ASCII, Unicode decimal digits across all Nd blocks, and per-window).
+    // Numeric conflict guard (ASCII, folded BMP scripts, unlisted Nd scripts, whole-candidate and per-window).
     assert.deepEqual(scoreFuzzyText("Ward 1", "Ward 2"), { score: 0, kind: "none" });
     assert.deepEqual(scoreFuzzyText("Ward 1", "Ward 2 District 1"), { score: 0, kind: "none" });
+    assert.deepEqual(scoreFuzzyText("Ward 1", "Ward 2 1"), { score: 0, kind: "none" });
+    assert.equal(scoreFuzzyText("Ward 1", "Wrd 1 2").kind, "fuzzy");
     assert.deepEqual(scoreFuzzyText("वार्ड १", "वार्ड २"), { score: 0, kind: "none" });
     assert.deepEqual(scoreFuzzyText("Ward ᪃", "Ward 4"), { score: 0, kind: "none" });
     assert.equal(scoreFuzzyText("Ward 1", "Ward 1").kind, "exact");
@@ -125,6 +127,15 @@ describe("normalizeSearchText & Unicode fuzzy matching", () => {
       { biasCenter: [-89.65, 39.78], getCenter: (item) => item.center },
     );
     assert.equal(ranked[0]?.item.name, "Springfield, IL");
+
+    // Non-finite spatialWeight/scaleKm fall back cleanly instead of producing NaN.
+    const nanSafe = scoreSpatialFuzzy("springfield", "Springfield", {
+      biasCenter: [-89.65, 39.78],
+      candidateCenter: [-89.64, 39.79],
+      spatialWeight: Number.NaN,
+      scaleKm: Number.NaN,
+    });
+    assert.ok(Number.isFinite(nanSafe.score) && nanSafe.score > 90);
   });
 });
 
@@ -134,6 +145,7 @@ describe("matchesAttributeQuickFilter", () => {
       population: 9007199254740993n,
       secretColumnName: "Mississippi",
       photo: "data:image/png;base64,AAAA",
+      note: "Data: Q3 survey",
     };
 
     assert.equal(matchesAttributeQuickFilter("row-1", row, "nomatchxyz"), false);
@@ -141,6 +153,8 @@ describe("matchesAttributeQuickFilter", () => {
     assert.equal(matchesAttributeQuickFilter("row-1", row, "9007199254740993"), true);
     assert.equal(matchesAttributeQuickFilter("row-1", row, "missisippi"), true);
     assert.equal(matchesAttributeQuickFilter("row-1", row, "base64"), false);
+    // Ordinary prose beginning with "Data:" remains searchable (only RFC 2397 data URLs are skipped).
+    assert.equal(matchesAttributeQuickFilter("row-1", row, "Q3 survey"), true);
 
     // Diacritic-folded single-token prefix must not be dropped by edit-distance length caps.
     assert.equal(matchesAttributeQuickFilter("row-2", { name: "SãoPaulo" }, "sao"), true);

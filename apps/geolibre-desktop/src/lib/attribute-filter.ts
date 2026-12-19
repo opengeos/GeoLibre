@@ -4,7 +4,7 @@ import {
   scorePreparedFuzzyText,
   type PreparedFuzzyQuery,
 } from "@geolibre/core";
-import { attributeValuesMatchQuery } from "./attribute-columns";
+import { attributeValuesMatchQuery, isDataUrl } from "./attribute-columns";
 
 /**
  * Minimum fuzzy score for Attribute Table filtering. Kept stricter than
@@ -17,11 +17,12 @@ export const ATTRIBUTE_FUZZY_MIN_SCORE = 82;
 export const ATTRIBUTE_FUZZY_MIN_QUERY_LENGTH = 3;
 
 /**
- * Per-pass time budget (ms) for fuzzy fallback across large attribute tables.
- * Exact/substring checks always scan 100% of rows; only the fuzzy fallback
- * yields when a large table exhausts this budget so typing stays responsive.
+ * Deterministic maximum candidate row count for Attribute Table fuzzy fallback.
+ * Tables within this limit run fuzzy fallback on every row; larger tables stay
+ * fast by running exact/substring filtering across 100% of rows without fuzzy
+ * edit-distance scans or wall-clock-dependent cutoffs.
  */
-export const ATTRIBUTE_FUZZY_BUDGET_MS = 40;
+export const ATTRIBUTE_FUZZY_MAX_ROWS = 5_000;
 
 /** Precomputed Attribute Table quick-filter state reused across all rows in a pass. */
 export interface PreparedAttributeFilter {
@@ -31,7 +32,7 @@ export interface PreparedAttributeFilter {
 
 function toSearchableAttributeValue(raw: unknown): string | null {
   if (typeof raw === "string") {
-    if (raw.slice(0, 5).toLowerCase() === "data:") return null;
+    if (isDataUrl(raw)) return null;
     return raw;
   }
   if (typeof raw === "number") {
