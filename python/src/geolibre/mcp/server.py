@@ -860,7 +860,7 @@ def build_server(workspace: Workspace) -> MCPServer:
         name: str,
         endpoint: str,
         type_name: str,
-        version: str = "2.0.0",
+        version: str | None = None,
         output_format: str = "application/json",
         srs_name: str | None = "EPSG:4326",
         max_features: int | None = 1000,
@@ -876,7 +876,11 @@ def build_server(workspace: Workspace) -> MCPServer:
             name: The layer's display name.
             endpoint: The WFS service endpoint.
             type_name: The feature type, e.g. `topp:states`.
-            version: WFS protocol version, e.g. `2.0.0` or `1.1.0`.
+            version: Explicit WFS protocol version, e.g. `2.0.0` or `1.1.0`.
+                When omitted or blank, infer a version the desktop form offers
+                from the endpoint if its `SERVICE` is absent, blank, or WFS;
+                otherwise use `2.0.0`. Explicit values are stripped but not
+                remapped.
             output_format: Requested format; it must yield GeoJSON.
             srs_name: Response CRS, or null to omit it.
             max_features: Feature cap per request, or null for all.

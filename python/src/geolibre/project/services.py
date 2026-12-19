@@ -95,6 +95,12 @@ _WFS_OPERATION_KEYS = frozenset(
     }
 )
 
+_WFS_VERSION_PATTERNS = (
+    (re.compile(r"2\.0(?:\.[0-9]+)?"), "2.0.0"),
+    (re.compile(r"1\.1(?:\.[0-9]+)?"), "1.1.0"),
+    (re.compile(r"1\.0(?:\.[0-9]+)?"), "1.0.0"),
+)
+
 
 def _drop_query_keys(endpoint: str, keys: frozenset[str]) -> str:
     """Remove query parameters named in ``keys`` (case-insensitive) from a URL.
@@ -119,6 +125,52 @@ def _drop_query_keys(endpoint: str, keys: frozenset[str]) -> str:
         part for part in query.split("&") if unquote_plus(part.split("=", 1)[0]).lower() not in keys
     ]
     return f"{path}?{'&'.join(kept)}{sep}{fragment}"
+
+
+def _resolve_wfs_version(endpoint: str, version: str | None) -> str:
+    """Resolve the explicit or inferred WFS version to emit.
+
+    Args:
+        endpoint: WFS service endpoint, which may contain query parameters.
+        version: Explicit WFS protocol version, or None to infer it.
+
+    Returns:
+        The stripped explicit version, a canonical supported endpoint version,
+        or ``"2.0.0"`` when no supported WFS endpoint version is available.
+
+    Raises:
+        TypeError: If ``version`` is neither a string nor None.
+    """
+    if version is not None and not isinstance(version, str):
+        raise TypeError("version must be a string or None")
+    wfs_version = version.strip() if isinstance(version, str) else ""
+    if wfs_version:
+        return wfs_version
+
+    # Keep this partition-based parsing aligned with _drop_query_keys. In
+    # particular, do not ask urlsplit() to validate an authority that is
+    # irrelevant to decoding the query string.
+    base, _, _fragment = endpoint.partition("#")
+    _path, separator, query = base.partition("?")
+    service: str | None = None
+    inferred: str | None = None
+    if separator:
+        for item in query.split("&"):
+            raw_key, _, raw_value = item.partition("=")
+            key = unquote_plus(raw_key).lower()
+            value = unquote_plus(raw_value).strip()
+            if key == "service" and service is None and value:
+                service = value
+            elif key == "version" and inferred is None and value:
+                inferred = value
+
+    if (service is None or service.lower() == "wfs") and inferred is not None:
+        # The desktop form supports these three versions. Accept their numeric
+        # major/minor forms and patch variants, then emit the canonical form.
+        for pattern, canonical in _WFS_VERSION_PATTERNS:
+            if pattern.fullmatch(inferred):
+                return canonical
+    return "2.0.0"
 
 
 def _normalize_wms_version(version: str | None) -> str:
@@ -324,7 +376,7 @@ def wfs_getfeature_url(
     endpoint: str,
     type_name: str,
     *,
-    version: str = "2.0.0",
+    version: str | None = None,
     output_format: str = "application/json",
     srs_name: str = "EPSG:4326",
     max_features: int | None = None,
@@ -333,19 +385,29 @@ def wfs_getfeature_url(
 
     Mirrors ``createWfsGetFeatureUrl`` plus the app's
     ``stripOgcOperationParams(..., "WFS")`` step in
-    ``apps/geolibre-desktop/src/components/layout/add-data/apply-service.ts``.
+    ``apps/geolibre-desktop/src/components/layout/add-data/apply-service.ts``,
+    except that the app ignores a pasted endpoint ``VERSION`` and uses its form
+    value (default ``"2.0.0"``), while this Python helper can infer it.
     Existing WFS operation parameters (``service``, ``request``, ``version``,
     ``typeName(s)``, ``outputFormat``, ``srsName``, ``bbox``, ``count``,
     ``maxFeatures``, and ``resultType``, in any case) are removed, and only
-    values written here are sent. Thus an endpoint ``VERSION`` is replaced by
-    ``version`` (pass ``version="1.1.0"`` for a 1.x-only server), while endpoint
-    ``srsName`` or ``count`` is dropped when ``srs_name`` or ``max_features`` is
-    unset. Other parameters are kept byte for byte, as in :func:`wms_layer`.
+    values written here are sent. When ``version`` is None or blank, the first
+    non-empty endpoint ``VERSION`` value is considered only if the first
+    non-empty decoded ``SERVICE`` is absent or ``WFS``. Numeric ``2.0``,
+    ``1.1``, and ``1.0`` patch variants map to the corresponding version
+    offered by the desktop form; other values fall back to ``"2.0.0"``. A
+    nonblank explicit ``version`` is stripped and always replaces the endpoint
+    value unchanged.
+    Endpoint ``srsName`` or ``count`` is dropped when ``srs_name`` or
+    ``max_features`` is unset. Other parameters are kept byte for byte, as in
+    :func:`wms_layer`.
 
     Args:
         endpoint: WFS service endpoint.
         type_name: WFS feature type name (e.g. ``"topp:states"``).
-        version: WFS protocol version (e.g. ``"2.0.0"`` or ``"1.1.0"``).
+        version: Explicit WFS protocol version (e.g. ``"2.0.0"`` or
+            ``"1.1.0"``). None or a blank string infers a supported version
+            from a WFS endpoint, then defaults to ``"2.0.0"``.
         output_format: Requested output format.
         srs_name: Spatial reference of the response.
         max_features: Optional cap on the number of returned features.
@@ -353,11 +415,12 @@ def wfs_getfeature_url(
     Returns:
         The fully-formed GetFeature request URL.
     """
-    is_wfs2 = version.startswith("2")
+    wfs_version = _resolve_wfs_version(endpoint, version)
+    is_wfs2 = wfs_version.startswith("2")
     params: list[tuple[str, str]] = [
         ("service", "WFS"),
         ("request", "GetFeature"),
-        ("version", version),
+        ("version", wfs_version),
         ("typeNames" if is_wfs2 else "typeName", type_name),
         ("outputFormat", output_format),
     ]
@@ -373,14 +436,14 @@ def wfs_layer(
     endpoint: str,
     type_name: str,
     *,
-    version: str = "2.0.0",
+    version: str | None = None,
     output_format: str = "application/json",
     srs_name: str | None = "EPSG:4326",
     max_features: int | None = 1000,
     data: dict[str, Any] | None = None,
     **style: Any,
 ) -> dict[str, Any]:
-    """Build a WFS layer, mirroring ``buildWfsGeoJsonLayer`` in the Add Data dialog.
+    """Build a WFS layer based on ``buildWfsGeoJsonLayer`` in the Add Data dialog.
 
     Without ``data`` the layer is a reference only: the app fetches the
     GetFeature URL when the project opens (``useLayerRefresh``'s bootstrap for a
@@ -388,11 +451,17 @@ def wfs_layer(
     saves an unedited WFS layer. Pass ``data`` to inline a response you already
     fetched.
 
+    Unlike the desktop form, which ignores a pasted endpoint ``VERSION`` and
+    keeps its selected version (default ``"2.0.0"``), the Python builder can
+    infer a supported WFS version when ``version`` is omitted or blank.
+
     Args:
         name: Layer display name.
         endpoint: WFS service endpoint.
         type_name: WFS feature type name (e.g. ``"topp:states"``).
-        version: WFS protocol version (e.g. ``"2.0.0"`` or ``"1.1.0"``).
+        version: Explicit WFS protocol version (e.g. ``"2.0.0"`` or
+            ``"1.1.0"``). None or a blank string infers a supported version
+            from a WFS endpoint, then defaults to ``"2.0.0"``.
         output_format: Requested output format; it must yield GeoJSON.
         srs_name: Spatial reference of the response, or None to omit it.
         max_features: Cap on the number of returned features, or None for all.
@@ -410,11 +479,13 @@ def wfs_layer(
         raise ValueError("wfs_layer: endpoint must be a non-empty URL")
     if not isinstance(type_name, str) or not type_name.strip():
         raise ValueError("wfs_layer: type_name must be a non-empty string")
-    _assert_no_url_userinfo(endpoint.strip())
+    endpoint = endpoint.strip()
+    _assert_no_url_userinfo(endpoint)
+    wfs_version = _resolve_wfs_version(endpoint, version)
     url = wfs_getfeature_url(
-        endpoint.strip(),
+        endpoint,
         type_name.strip(),
-        version=version,
+        version=wfs_version,
         output_format=output_format,
         srs_name=srs_name or "",
         max_features=max_features,
@@ -425,7 +496,7 @@ def wfs_layer(
         "url": url,
         "service": "wfs",
         "typeName": type_name.strip(),
-        "version": version,
+        "version": wfs_version,
         "outputFormat": output_format,
     }
     if srs_name:
