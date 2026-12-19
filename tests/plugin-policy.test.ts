@@ -79,8 +79,7 @@ test("disabledBuiltins helper filters to built-in ids without affecting external
     }),
     true,
   );
-  assert.deepEqual(
-    getDisabledBuiltInPluginIds(policy, new Set(["maplibre-atmosphere-effects"])),
-    ["maplibre-atmosphere-effects"],
-  );
+  assert.deepEqual(getDisabledBuiltInPluginIds(policy, new Set(["maplibre-atmosphere-effects"])), [
+    "maplibre-atmosphere-effects",
+  ]);
 });

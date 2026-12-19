@@ -268,8 +268,7 @@ export function PluginsMenu({
   let webServicesRendered = false;
 
   const dggsPlugins = plugins.filter(
-    (p) =>
-      DGGS_PLUGIN_ID_SET.has(p.id) && !hiddenPluginIds.has(p.id) && !isDisabledBuiltIn(p.id),
+    (p) => DGGS_PLUGIN_ID_SET.has(p.id) && !hiddenPluginIds.has(p.id) && !isDisabledBuiltIn(p.id),
   );
   // The DGGS grid plugins (H3, S2, A5) render as one grouped submenu, placed
   // where the first of them appears in registration order.
