@@ -56,4 +56,16 @@ describe("ViewshedTerrainMetadataSection", () => {
     assert.equal(value.textContent, i18n.t("layers.metadataEdit.notRecorded"));
     assert.equal(value.classList.contains("text-amber-600"), false);
   });
+
+  it("formats tile counts with the active locale", () => {
+    render(
+      createElement(ViewshedTerrainMetadataSection, {
+        viewshedTerrain: { ...COMPLETE_TERRAIN, terrainTiles: { loaded: 1200, requested: 1500 } },
+      }),
+    );
+
+    const value = terrainTilesValue();
+    assert.equal(value.textContent, "1,200 of 1,500 loaded");
+    assert.equal(value.classList.contains("text-amber-600"), true);
+  });
 });

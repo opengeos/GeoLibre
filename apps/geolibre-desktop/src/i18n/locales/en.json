@@ -12667,7 +12667,7 @@
       "tileUrlTemplate": "Tile URL template",
       "terrainZoom": "Terrain zoom",
       "terrainTiles": "Terrain tiles",
-      "terrainTilesValue": "{{loaded}} of {{requested}} loaded",
+      "terrainTilesValue": "{{loaded, number}} of {{requested, number}} loaded",
       "samplingResolution": "Sampling resolution",
       "samplingResolutionValue": "{{x}} × {{y}} m/cell",
       "notRecorded": "Not recorded",

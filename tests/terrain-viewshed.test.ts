@@ -62,14 +62,13 @@ async function withMockTerrariumTiles(
     globalThis.fetch = (async () => {
       const response = responseForRequest(requestIndex);
       requestIndex += 1;
-      const encodedSize = response.size === undefined || response.size === 256 ? 0 : response.size;
-      return new Response(new Uint8Array([encodedSize]), {
+      const size = response.size ?? 256;
+      return new Response(String(size), {
         status: response.ok ? 200 : 500,
       });
     }) as typeof fetch;
     globals.createImageBitmap = async (blob: Blob) => {
-      const [encodedSize = 0] = new Uint8Array(await blob.arrayBuffer());
-      const size = encodedSize === 0 ? 256 : encodedSize;
+      const size = Number(await blob.text());
       return { width: size, height: size, close() {} };
     };
     globals.OffscreenCanvas = class {
