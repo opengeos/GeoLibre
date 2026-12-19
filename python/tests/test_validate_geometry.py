@@ -177,3 +177,73 @@ def test_validate_accepts_valid_coordinate_structure(tmp_path: Path, geometry: d
 
     assert passed is True
     assert errors == []
+
+
+@pytest.mark.parametrize("invalid_child", [None, "not-a-geometry", 7, [], True, False])
+def test_validate_rejects_non_object_geometry_collection_children(
+    tmp_path: Path, invalid_child: object
+) -> None:
+    passed, errors = _validate_geometry(
+        tmp_path,
+        {
+            "type": "GeometryCollection",
+            "geometries": [
+                {"type": "Point", "coordinates": [1, 2]},
+                invalid_child,
+            ],
+        },
+    )
+
+    assert passed is False
+    assert len(errors) == 1
+    assert errors[0].code == "invalid_geometry"
+    assert errors[0].message.endswith("1 invalid geometries and 0 non-finite coordinates.")
+
+
+def test_validate_rejects_nested_non_object_geometry_collection_child(tmp_path: Path) -> None:
+    passed, errors = _validate_geometry(
+        tmp_path,
+        {
+            "type": "GeometryCollection",
+            "geometries": [
+                {"type": "GeometryCollection", "geometries": [None]},
+            ],
+        },
+    )
+
+    assert passed is False
+    assert len(errors) == 1
+    assert errors[0].code == "invalid_geometry"
+    assert errors[0].message.endswith("1 invalid geometries and 0 non-finite coordinates.")
+
+
+def test_validate_preserves_feature_level_non_object_geometry_warning(tmp_path: Path) -> None:
+    project = {
+        "version": 1,
+        "layers": [
+            {
+                "id": "geometry",
+                "name": "Geometry",
+                "type": "geojson",
+                "geojson": {
+                    "type": "FeatureCollection",
+                    "features": [
+                        {
+                            "type": "Feature",
+                            "properties": {},
+                            "geometry": "not-a-geometry",
+                        }
+                    ],
+                },
+            }
+        ],
+    }
+    path = tmp_path / "project.geolibre.json"
+    path.write_text(json.dumps(project), encoding="utf-8")
+
+    report = validate_project(path, strict=False)
+
+    assert report.passed is True
+    assert report.errors == []
+    assert len(report.warnings) == 1
+    assert report.warnings[0].code == "null_geometry"
