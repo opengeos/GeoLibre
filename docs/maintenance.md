@@ -819,25 +819,28 @@ also jumps the map to the minimum zoom before adding, which covers the common
 case). `tests/upstream-contracts.test.ts` checks the field and its use; on a
 bump, check whether the Zarr control now forwards `minzoom` so the write can go.
 
-### `@carbonplan/zarr-layer` — private coordinate cache, held at 0.12.1
+### `@carbonplan/zarr-layer`: private coordinate cache and 0.13 selector semantics
 
-The Zarr Time Slider binding needs the time coordinate values. zarr-layer
-keeps the ones it loaded in a private cache: on the layer as `dimensionValues`
-up to 0.12, filled as the layer loads, and from 0.13 on its private
-`regionRenderer`, filled only for selectors that name a value (#4100).
-`readZarrDimensionValues` in `packages/plugins/src/plugins/components/zarr.ts`
-reads either through a structural cast and, once `regionRenderer` exists with
-nothing cached, reads the coordinates through the store the renderer opened.
-`tests/zarr-time-axis.test.ts` checks the installed package still has one of
-the two fields.
+The Zarr Time Slider binding and bare-number selector resolution need the
+store's non-spatial coordinate values. From 0.13, zarr-layer keeps cached
+coordinates on its private `regionRenderer.dimensionValues` (and fills it only
+for dimensions queried by value) and exposes the opened zarrita store on
+`zarrStore.store` and the dimension table on `regionRenderer.dimIndices`
+(#4100, #4108). `readZarrDimensionValues` in
+`packages/plugins/src/plugins/components/zarr.ts` reads the renderer cache when
+every non-spatial dimension is present and otherwise reads the missing
+coordinates from `zarrStore.store` via `readNativeZarrDimensions`.
+`tests/zarr-time-axis.test.ts` checks that `ZarrLayer` still keeps
+`regionRenderer` and `zarrStore` and that the published bundle still defines
+`dimensionValues`, `dimIndices`, and `this.store =`.
 
-The package is held at 0.12.1 because 0.13 also changed selectors: a bare
-number is now a coordinate value and throws when no coordinate matches, where
-0.12 fell back to reading it as an index. GeoLibre now writes
+Because 0.13 reads a bare number in a selector as a coordinate value and throws
+`SelectorResolutionError` when nothing matches, GeoLibre writes
 `{ selected: n, type: "index" }` (`zarrIndexSelector` in `@geolibre/core`)
-wherever it means an index, but projects saved before that, and numbers typed
-in the Zarr panel's Selector (JSON) box, are still bare. Taking 0.13 means
-resolving those first, or such a layer draws nothing (#4108).
+wherever it means an index, and `resolveZarrSelector` resolves bare numbers from
+older saved projects, programmatic callers, and the Zarr panel's Selector (JSON)
+box (matching a coordinate value first, otherwise rewriting an in-range integer
+to explicit index form).
 
 ### `zarr-cesium` (`packages/map/package.json`) — private internals
 

@@ -145,12 +145,15 @@ function firstPyramidLevel(multiscales: unknown): string | null {
  *   in place of one resolved from the layer record.
  * @param onAttributes - Receives the attributes of each coordinate returned,
  *   from the same node as its values (a pyramid level's, not the root's).
+ * @param onlyDimensions - When provided, read only coordinate arrays whose
+ *   dimension name is in this set (skipping dimensions already cached).
  * @returns Numeric or string coordinate values keyed by non-spatial dimension name.
  */
 export async function readNativeZarrDimensions(
   layer: import("@geolibre/core").GeoLibreLayer,
   openedStore?: AsyncReadable,
   onAttributes?: (dimension: string, attributes: Record<string, unknown>) => void,
+  onlyDimensions?: ReadonlySet<string>,
 ): Promise<Record<string, (number | string)[]> | null> {
   const zarr = await import("zarrita");
   const source = layer.source;
@@ -183,6 +186,7 @@ export async function readNativeZarrDimensions(
       (spatial?.lon ? name === spatial.lon : /^(lon|longitude|x)$/i.test(name))
     )
       continue;
+    if (onlyDimensions && !onlyDimensions.has(name)) continue;
     try {
       const coordinate = await zarr.open(root.resolve(parent + name), { kind: "array" });
       // CF time axes are often int64 ("days since ..."), which zarrita reads as
