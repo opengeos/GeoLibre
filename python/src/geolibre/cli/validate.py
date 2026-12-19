@@ -146,6 +146,9 @@ def _inspect_geometry(geom: Any, stats: dict[str, Any]) -> None:
             stats["invalid_geoms"] += 1
             return
         for child in children:
+            if not isinstance(child, dict):
+                stats["invalid_geoms"] += 1
+                continue
             _inspect_geometry(child, stats)
         return
     coords = geom.get("coordinates")
