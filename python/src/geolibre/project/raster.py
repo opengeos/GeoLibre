@@ -44,7 +44,8 @@ def _planetary_computer_datetime(value: str | tuple[str, str] | list[str]) -> st
 
     Raises:
         ValueError: If the value is empty, has more than two bounds, or has an
-            invalid date or RFC 3339 datetime bound.
+            invalid date or RFC 3339 datetime bound, or if the range start is
+            after its normalized end.
     """
     if isinstance(value, (tuple, list)):
         parts = [str(part) for part in value]
@@ -53,6 +54,16 @@ def _planetary_computer_datetime(value: str | tuple[str, str] | list[str]) -> st
     parts = [part.strip() for part in parts]
     if not 1 <= len(parts) <= 2 or not all(parts):
         raise ValueError("datetime must be a date, a 'start/end' range, or a (start, end) pair")
+
+    def instant(text: str) -> _dt.datetime:
+        normalized = f"{text[:10]}T{text[11:]}"
+        if normalized.endswith(("Z", "z")):
+            normalized = f"{normalized[:-1]}+00:00"
+        return _dt.datetime.fromisoformat(normalized)
+
+    def submicrosecond_tail(text: str) -> str:
+        match = re.search(r"\.([0-9]+)(?:[Zz]|[+-])", text)
+        return match.group(1)[6:] if match else ""
 
     def bound(text: str, end: bool) -> str:
         if text == "..":
@@ -64,11 +75,8 @@ def _planetary_computer_datetime(value: str | tuple[str, str] | list[str]) -> st
                 raise ValueError(_DATETIME_BOUND_ERROR.format(text)) from None
             return f"{text}T23:59:59Z" if end else f"{text}T00:00:00Z"
         if _RFC3339_DATETIME.fullmatch(text):
-            normalized = f"{text[:10]}T{text[11:]}"
-            if normalized.endswith(("Z", "z")):
-                normalized = f"{normalized[:-1]}+00:00"
             try:
-                _dt.datetime.fromisoformat(normalized)
+                instant(text)
             except ValueError:
                 raise ValueError(_DATETIME_BOUND_ERROR.format(text)) from None
             return text
@@ -83,7 +91,25 @@ def _planetary_computer_datetime(value: str | tuple[str, str] | list[str]) -> st
         if _DATE_ONLY.fullmatch(parts[0]):
             return f"{bound(parts[0], False)}/{bound(parts[0], True)}"
         return bound(parts[0], False)
-    return f"{bound(parts[0], False)}/{bound(parts[1], True)}"
+    start = bound(parts[0], False)
+    end = bound(parts[1], True)
+    if start != ".." and end != "..":
+        start_instant = instant(start)
+        end_instant = instant(end)
+        start_tail = submicrosecond_tail(start)
+        end_tail = submicrosecond_tail(end)
+        tail_width = max(len(start_tail), len(end_tail))
+        # fromisoformat truncates fractions beyond microseconds, so ties are broken
+        # on the dropped digits, padded with ljust so they compare as fractions.
+        submicrosecond_reversed = start_tail.ljust(tail_width, "0") > end_tail.ljust(
+            tail_width, "0"
+        )
+        reversed_range = start_instant > end_instant or (
+            start_instant == end_instant and submicrosecond_reversed
+        )
+        if reversed_range:
+            raise ValueError(f"datetime range start {parts[0]!r} is after its end {parts[1]!r}")
+    return f"{start}/{end}"
 
 
 def planetary_computer_layer(
