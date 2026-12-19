@@ -1,14 +1,11 @@
-declare const __NO_EXTERNAL_CDN__: boolean | undefined;
-
 /**
- * Whether external network calls must be blocked (explicit local-only flag or
- * a build compiled with `__NO_EXTERNAL_CDN__ === true`).
+ * Whether external network calls must be blocked via an explicit local-only
+ * flag (`geocoding.localOnly` or `VITE_GEOCODER_LOCAL_ONLY=1`). Kept
+ * independent of `__NO_EXTERNAL_CDN__` so CDN-stripped builds can still reach
+ * approved intranet or configured geocoders unless local-only mode is set.
  */
 export function localOnlyEnabled(requested?: boolean): boolean {
-  return (
-    requested === true ||
-    (typeof __NO_EXTERNAL_CDN__ !== "undefined" && __NO_EXTERNAL_CDN__ === true)
-  );
+  return requested === true;
 }
 
 /**

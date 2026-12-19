@@ -1685,7 +1685,7 @@ describe('offline "none" provider, relative endpoints, and localOnly guard', () 
     assert.equal("localOnly" in normal.preferences.geocoding, false);
   });
 
-  it("enforces local-only mode when __NO_EXTERNAL_CDN__ is true", async () => {
+  it("keeps local-only mode decoupled from __NO_EXTERNAL_CDN__", async () => {
     const g = globalThis as Record<string, unknown>;
     const prev = g.__NO_EXTERNAL_CDN__;
     let fetchCalls = 0;
@@ -1695,10 +1695,12 @@ describe('offline "none" provider, relative endpoints, and localOnly guard', () 
     });
     try {
       g.__NO_EXTERNAL_CDN__ = true;
-      assert.equal(localOnlyEnabled(false), true);
+      assert.equal(localOnlyEnabled(false), false);
+      assert.equal(localOnlyEnabled(undefined), false);
+      assert.equal(localOnlyEnabled(true), true);
       const config = resolveGeocoderConfig({ providerId: "nominatim" });
       assert.deepEqual(await geocodeForward("Knoxville", { config }), []);
-      assert.equal(fetchCalls, 0);
+      assert.equal(fetchCalls, 1);
     } finally {
       if (prev === undefined) delete g.__NO_EXTERNAL_CDN__;
       else g.__NO_EXTERNAL_CDN__ = prev;
