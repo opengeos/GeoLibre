@@ -1076,10 +1076,7 @@ describe("a Zarr layer's temporal adapter", () => {
       // Older live edit waits on dimension context while a newer explicit-index
       // update skips the wait and commits index 2 immediately.
       const queuedLiveEdit = instance.setSelector({ time: 1 });
-      assert.equal(
-        await setZarrLayerSelector(id, { time: { selected: 2, type: "index" } }),
-        true,
-      );
+      assert.equal(await setZarrLayerSelector(id, { time: { selected: 2, type: "index" } }), true);
       releaseMetadata();
       await queuedLiveEdit;
 
