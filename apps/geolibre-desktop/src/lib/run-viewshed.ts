@@ -105,6 +105,7 @@ export function viewshedLayerMetadata(options: ViewshedLayerMetadataOptions) {
           }
         : {}),
       ...(dem.terrainZoom !== undefined ? { terrainZoom: dem.terrainZoom } : {}),
+      ...(dem.terrainTiles ? { terrainTiles: dem.terrainTiles } : {}),
       ...(dem.samplingResolutionMeters
         ? { samplingResolutionMeters: dem.samplingResolutionMeters }
         : {}),

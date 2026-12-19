@@ -247,17 +247,21 @@ def test_wfs_layer_is_a_reference_the_app_fetches_on_open():
         _project.wfs_layer("x", "https://example.com/wfs", " ")
 
 
-def test_wfs_getfeature_replaces_pasted_getcapabilities_parameters():
-    url = _project.wfs_getfeature_url(
-        "https://example.com/wfs?SERVICE=WFS&REQUEST=GetCapabilities&VERSION=1.1.0",
-        "topp:states",
-    )
+def test_wfs_getfeature_infers_pasted_getcapabilities_version_unlike_desktop_form():
+    """Python infers a pasted WFS VERSION when omitted; the desktop form keeps 2.0.0."""
+    endpoint = "https://example.com/wfs?SERVICE=WFS&REQUEST=GetCapabilities&VERSION=1.1.0"
+    url = _project.wfs_getfeature_url(endpoint, "topp:states")
     lowered = url.lower()
     for key in ("service=", "request=", "version="):
         assert lowered.count(key) == 1, key
     assert "request=GetFeature" in url
-    assert "version=2.0.0" in url
+    assert "version=1.1.0" in url
+    assert "typeName=topp%3Astates" in url
     assert "GetCapabilities" not in url
+
+    explicit_url = _project.wfs_getfeature_url(endpoint, "topp:states", version="2.0.0")
+    assert "version=2.0.0" in explicit_url
+    assert "typeNames=topp%3Astates" in explicit_url
 
 
 def test_wfs_getfeature_preserves_vendor_parameters_and_fragment_in_place():

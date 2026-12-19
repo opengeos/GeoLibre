@@ -17,6 +17,7 @@ import re
 import sys
 from collections import deque
 from pathlib import Path
+from urllib.parse import parse_qsl, urlsplit
 
 import pytest
 
@@ -866,6 +867,25 @@ def test_each_layer_tool_adds_a_layer_of_its_type(
     described = call(server, "describe_project", path=project_path)
     assert described["layers"][0]["name"] == "Added"
     assert described["layers"][0]["type"] == expected_type
+
+
+def test_add_wfs_layer_infers_endpoint_version(server, project_path, tmp_path):
+    call(
+        server,
+        "add_wfs_layer",
+        path=project_path,
+        name="States",
+        endpoint="https://example.com/wfs?VERSION=1.1.0",
+        type_name="topp:states",
+        max_features=20,
+    )
+
+    layer = json.loads((tmp_path / project_path).read_text())["layers"][0]
+    query = parse_qsl(urlsplit(layer["sourcePath"]).query)
+    assert layer["source"]["version"] == "1.1.0"
+    assert ("version", "1.1.0") in query
+    assert ("typeName", "topp:states") in query
+    assert ("maxFeatures", "20") in query
 
 
 def test_get_point_cloud_annotations_counts_labels_and_lists_boxes(server, project_path, tmp_path):
