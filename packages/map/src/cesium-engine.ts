@@ -801,13 +801,14 @@ export class CesiumEngine implements MapEngine {
     // such as fine Plus Code or H3 cells; derive a viewport-fitting zoom and
     // fly to the center directly (allowing zoom-out when starting closer).
     if (Math.max(Math.abs(east - west), Math.abs(north - south)) < 0.00015) {
-      const maxZoom = options?.maxZoom ?? 20;
+      const maxZoom = options?.maxZoom !== undefined ? Math.min(20, options.maxZoom) : 20;
       const zoom = fitBoundsZoom(
         bounds,
         canvasWidth(viewer),
         canvasHeight(viewer),
         options?.padding,
         maxZoom,
+        this.readView().bearing,
       );
       this.flyTo({
         center: [(west + east) / 2, (south + north) / 2],

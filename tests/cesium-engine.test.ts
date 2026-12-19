@@ -14,7 +14,7 @@ import {
   type MapPreferences,
   type MapViewState,
 } from "../packages/core/src/types";
-import { isSameReadoutView } from "../packages/map/src/cesium-camera";
+import { fitBoundsZoom, isSameReadoutView } from "../packages/map/src/cesium-camera";
 import {
   CesiumEngine,
   CESIUM_CAPABILITIES,
@@ -805,7 +805,8 @@ describe("CesiumEngine terrain correction", () => {
     }
 
     // High-latitude 10-digit Plus Code cell (~13.9 m tall at 85°N) must zoom out
-    // below 19 so the full vertical span fits in a 600 px viewport.
+    // below 19 so the full vertical span fits in a 600 px viewport, and account
+    // for camera bearing when rotated on a narrow canvas.
     const fakes = makeViewer(0);
     const engine = new CesiumEngine(makeCesium(), fakes.viewer);
     engine.applyView({ ...VIEW, zoom: 24 });
@@ -816,6 +817,28 @@ describe("CesiumEngine terrain correction", () => {
       highLatZoom > 16 && highLatZoom < 18.2,
       `expected fitting zoom ~17.75, got ${highLatZoom}`,
     );
+
+    // Rotated 90° on a 300x800 canvas: the N-S span maps to the 300 px width.
+    Object.assign(fakes.viewer.scene.canvas, { clientWidth: 300, clientHeight: 800 });
+    engine.applyView({ ...VIEW, zoom: 24, bearing: 90 });
+    engine.fitBounds([0, 85, 0.000125, 85.000125]);
+    fakes.moveEnd.emit();
+    const rotatedZoom = engine.readView().zoom;
+    assert.ok(
+      rotatedZoom > 15.5 && rotatedZoom < 17.0,
+      `expected rotated fitting zoom ~16.75, got ${rotatedZoom}`,
+    );
+
+    // options.maxZoom above 20 remains capped at 20 on tiny footprints.
+    Object.assign(fakes.viewer.scene.canvas, { clientWidth: 800, clientHeight: 600 });
+    engine.applyView({ ...VIEW, zoom: 10, bearing: 0 });
+    engine.fitBounds([-122.08409, 37.42206, -122.08406, 37.42209], { maxZoom: 22 });
+    fakes.moveEnd.emit();
+    assert.ok(Math.abs(engine.readView().zoom - 20) < 0.01);
+
+    // Unsized canvas (width/height <= 1) falls back to maxZoom instead of zooming far out.
+    assert.equal(fitBoundsZoom([0, 85, 0.000125, 85.000125], 1, 1, undefined, 20), 20);
+    assert.equal(fitBoundsZoom([0, 85, 0.000125, 85.000125], 0, 0, undefined, 18), 18);
     engine.destroy();
   });
 
