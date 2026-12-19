@@ -18,6 +18,8 @@ import {
   getGeocoderConfig,
   getGeocodingProvider,
   isGeocodeMatchInBounds,
+  isLocalUrl,
+  localOnlyEnabled,
   nextDelayMs,
   setGeocodingFetch,
   nominatimResultToFeature,
@@ -275,6 +277,7 @@ describe("provider registry", () => {
       "mapbox",
       "mapricot",
       "nominatim",
+      "none",
       "pelias",
     ]);
   });
@@ -1132,6 +1135,7 @@ describe("provider spatial extent filtering", () => {
       google: false,
       cartociudad: false,
       mapricot: false,
+      none: false,
     };
     for (const provider of GEOCODING_PROVIDERS) {
       assert.equal(
@@ -1371,6 +1375,135 @@ describe("provider spatial extent filtering", () => {
       );
       assert.equal(new URL(urls[2]).searchParams.get("bounds"), null);
     } finally {
+      setGeocodingFetch(null);
+    }
+  });
+});
+
+describe('offline "none" provider, relative endpoints, and localOnly guard', () => {
+  it('makes zero network requests for the offline "none" provider', async () => {
+    let fetchCalls = 0;
+    setGeocodingFetch(() => {
+      fetchCalls += 1;
+      return Promise.resolve(Response.json([]));
+    });
+    try {
+      const provider = getGeocodingProvider("none");
+      assert.equal(provider.id, "none");
+      assert.equal(provider.forward, false);
+      assert.equal(provider.reverse, false);
+      assert.equal(provider.supportsBoundsFilter, false);
+
+      const config = resolveGeocoderConfig({ providerId: "none" });
+      assert.deepEqual(await geocodeForward("Knoxville", { config }), []);
+      assert.equal(await geocodeReverse(-83.92, 35.96, { config }), null);
+      assert.equal(fetchCalls, 0);
+    } finally {
+      setGeocodingFetch(null);
+    }
+  });
+
+  it("supports root-relative proxy endpoints without throttling", () => {
+    const forward = buildForwardGeocodeUrl("/api/geocode/search", "Knoxville", { limit: 3 });
+    assert.ok(forward.startsWith("/api/geocode/search?"));
+    const parsedForward = new URL(forward, "http://localhost");
+    assert.equal(parsedForward.searchParams.get("q"), "Knoxville");
+    assert.equal(parsedForward.searchParams.get("limit"), "3");
+
+    const reverse = buildReverseGeocodeUrl("/api/geocode/reverse", -83.92, 35.96, { zoom: 14 });
+    assert.ok(reverse.startsWith("/api/geocode/reverse?"));
+    const parsedReverse = new URL(reverse, "http://localhost");
+    assert.equal(parsedReverse.searchParams.get("lat"), "35.96");
+    assert.equal(parsedReverse.searchParams.get("lon"), "-83.92");
+
+    assert.equal(shouldThrottle("/api/geocode/search"), false);
+  });
+
+  it("validates local URLs strictly and rejects deceptive hosts or schemes", () => {
+    for (const allowed of [
+      "/api/geocode/search",
+      "geocode/search",
+      "http://localhost:8080/search",
+      "https://localhost/search",
+      "http://127.0.0.1:8000/search",
+      "http://[::1]:8000/search",
+    ]) {
+      assert.equal(isLocalUrl(allowed), true, allowed);
+    }
+    for (const rejected of [
+      "",
+      "   ",
+      "//evil.example/search",
+      "https://nominatim.openstreetmap.org/search",
+      "http://localhost.evil.example/search",
+      "http://127.0.0.1.evil.example/search",
+      "javascript:alert(1)",
+      "file:///etc/passwd",
+      "/api/\\evil",
+      "/api/\nsearch",
+    ]) {
+      assert.equal(isLocalUrl(rejected), false, rejected);
+    }
+  });
+
+  it("blocks remote requests and enforces redirect: 'error' in localOnly mode", async () => {
+    const seen: { url: string; redirect?: RequestRedirect }[] = [];
+    setGeocodingFetch((input, init) => {
+      seen.push({ url: String(input), redirect: init?.redirect });
+      return Promise.resolve(
+        Response.json([{ lat: "35.96", lon: "-83.92", display_name: "Local Hit" }]),
+      );
+    });
+    try {
+      const blockedConfig = resolveGeocoderConfig({
+        providerId: "nominatim",
+        localOnly: true,
+      });
+      assert.deepEqual(await geocodeForward("Knoxville", { config: blockedConfig }), []);
+      assert.equal(await geocodeReverse(-83.92, 35.96, { config: blockedConfig }), null);
+      assert.equal(seen.length, 0);
+
+      const allowedRelative = resolveGeocoderConfig({
+        providerId: "nominatim",
+        forwardEndpoint: "/api/geocode/search",
+        localOnly: true,
+      });
+      const matches = await geocodeForward("Knoxville", { config: allowedRelative });
+      assert.equal(matches.length, 1);
+      assert.equal(seen.length, 1);
+      assert.ok(seen[0].url.startsWith("/api/geocode/search?"));
+      assert.equal(seen[0].redirect, "error");
+
+      const allowedIpv6 = resolveGeocoderConfig({
+        providerId: "nominatim",
+        forwardEndpoint: "http://[::1]:8080/search",
+        localOnly: true,
+      });
+      await geocodeForward("Knoxville", { config: allowedIpv6 });
+      assert.equal(seen.length, 2);
+      assert.equal(seen[1].redirect, "error");
+    } finally {
+      setGeocodingFetch(null);
+    }
+  });
+
+  it("enforces local-only mode when __NO_EXTERNAL_CDN__ is true", async () => {
+    const g = globalThis as Record<string, unknown>;
+    const prev = g.__NO_EXTERNAL_CDN__;
+    let fetchCalls = 0;
+    setGeocodingFetch(() => {
+      fetchCalls += 1;
+      return Promise.resolve(Response.json([]));
+    });
+    try {
+      g.__NO_EXTERNAL_CDN__ = true;
+      assert.equal(localOnlyEnabled(false), true);
+      const config = resolveGeocoderConfig({ providerId: "nominatim" });
+      assert.deepEqual(await geocodeForward("Knoxville", { config }), []);
+      assert.equal(fetchCalls, 0);
+    } finally {
+      if (prev === undefined) delete g.__NO_EXTERNAL_CDN__;
+      else g.__NO_EXTERNAL_CDN__ = prev;
       setGeocodingFetch(null);
     }
   });

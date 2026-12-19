@@ -304,6 +304,8 @@ export interface MapPreferences {
   showPointerElevation: boolean;
   /** Whether the built-in 3D terrain control and terrain surface are enabled. */
   terrainEnabled: boolean;
+  /** Restrict map and geocoder network calls to relative or loopback origins only. */
+  localOnly?: boolean;
   /**
    * Optional Cesium Ion terrain asset used by the globe when terrain is enabled.
    * Ignored by 2D renderers; absent means the renderer's normal global source.
@@ -432,6 +434,8 @@ declare global {
  * endpoint overrides fall back to the provider's default endpoints.
  */
 export interface GeocodingPreferences {
+  /** Restrict geocoding requests to relative or loopback origins only. */
+  localOnly?: boolean;
   providerId: string;
   /** Per-provider API key / access token, keyed by provider id. */
   apiKeys: Record<string, string>;
