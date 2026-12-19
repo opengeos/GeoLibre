@@ -34,6 +34,9 @@ export function useGroupDeploymentPolicy(): void {
       syncRuntime: async () => {
         await syncRuntimeForActivePolicy({
           onPolicyApplied: async () => {
+            // Built-in plugin policy (`plugins.disabledBuiltins`) is reconciled
+            // by `useExternalPluginsReady` on `deploymentPolicyRevision` changes
+            // so active plugins receive the live app API and run `deactivate`.
             initGeoLensDefaultUrl();
             initOverpassEndpoint();
             const pluginIds = toggleablePluginIds(getRegisteredPluginIds().map((id) => ({ id })));

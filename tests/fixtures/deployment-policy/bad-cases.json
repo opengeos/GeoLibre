@@ -90,6 +90,34 @@
       "dropped": ["plugins"]
     }
   },
+  "plugins-disabled-builtins-blank": {
+    "input": {
+      "version": 1,
+      "capabilities": ["data:add"],
+      "plugins": {
+        "disabledBuiltins": ["maplibre-atmosphere-effects", "   "]
+      }
+    },
+    "container": "plugins.disabledBuiltins[1] must be a nonblank string",
+    "schema": "reject",
+    "parser": {
+      "dropped": ["plugins"]
+    }
+  },
+  "plugins-disabled-builtins-trimmed-duplicate": {
+    "input": {
+      "version": 1,
+      "capabilities": ["data:add"],
+      "plugins": {
+        "disabledBuiltins": ["maplibre-atmosphere-effects", " maplibre-atmosphere-effects "]
+      }
+    },
+    "container": "plugins.disabledBuiltins[1] is a duplicate after trimming",
+    "schema": "accept",
+    "parser": {
+      "dropped": ["plugins"]
+    }
+  },
   "plugins-open-panel-blank": {
     "input": {
       "version": 1,

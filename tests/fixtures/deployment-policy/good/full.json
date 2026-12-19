@@ -21,6 +21,7 @@
     "registryUrl": "https://plugins.example.com/registry.json",
     "allowed": ["acme-tools"],
     "blocked": ["bad-plugin"],
+    "disabledBuiltins": ["maplibre-atmosphere-effects"],
     "sideload": false,
     "defaultActive": ["acme-tools"],
     "openPanel": "acme-tools",

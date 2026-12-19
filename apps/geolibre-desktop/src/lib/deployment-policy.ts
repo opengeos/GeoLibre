@@ -32,11 +32,13 @@ export interface InterfacePolicy {
   hiddenMenuItems?: string[];
 }
 
-/** External plugin loading policy. */
+/** Plugin marketplace, external loading, and built-in plugin policy. */
 export interface PluginsPolicy {
   registryUrl?: string;
   allowed?: string[];
   blocked?: string[];
+  /** Built-in plugin ids disabled by deployment policy. */
+  disabledBuiltins?: string[];
   sideload?: boolean;
   defaultActive?: string[];
   openPanel?: string;
@@ -280,6 +282,7 @@ function readPlugins(v: unknown): Result<PluginsPolicy> {
     "registryUrl",
     "allowed",
     "blocked",
+    "disabledBuiltins",
     "sideload",
     "defaultActive",
     "openPanel",
@@ -290,6 +293,7 @@ function readPlugins(v: unknown): Result<PluginsPolicy> {
     registryUrl: (x) => readNonBlank(x, "registryUrl"),
     allowed: (x) => readIdList(x, "allowed"),
     blocked: (x) => readIdList(x, "blocked"),
+    disabledBuiltins: (x) => readIdList(x, "disabledBuiltins"),
     sideload: (x) => readBoolean(x, "sideload"),
     defaultActive: (x) => readIdList(x, "defaultActive"),
     openPanel: (x) => {

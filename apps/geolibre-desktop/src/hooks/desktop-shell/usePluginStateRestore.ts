@@ -18,6 +18,7 @@ import {
   DECK_VIZ_PLUGIN_ID,
   DIRECTIONS_PLUGIN_ID,
   EFFECTS_PLUGIN_ID,
+  LAYER_CONTROL_PLUGIN_ID,
   REVERSE_GEOCODE_PLUGIN_ID,
 } from "@geolibre/plugins/plugin-ids";
 import {
@@ -185,6 +186,11 @@ export function usePluginStateRestore({
     pluginManager.restoreProjectState(useAppStore.getState().projectPlugins, appAPI, {
       mapReplaced: restoredPluginEngine.current !== null && restoredPluginEngine.current !== engine,
     });
+    // MapController.init mounts the on-map layer control by default, so hide it
+    // explicitly when policy disables the layer-control built-in plugin.
+    if (pluginManager.isDisabled(LAYER_CONTROL_PLUGIN_ID)) {
+      appAPI.setBuiltInMapControlVisible("layer-control", false);
+    }
     // This device's consent applies on every renderer, before a lazy activation
     // can attach a map-click listener and before renderer-specific restores.
     if (pluginManager.isActive(REVERSE_GEOCODE_PLUGIN_ID) && !hasReverseGeocodeConsent()) {
@@ -216,25 +222,30 @@ export function usePluginStateRestore({
     //
     // Missing appearance settings reset this project's look before preparation.
     // The lazy proxy retains later previews while the implementation loads.
-    const effectsPlugin = pluginManager.list().find(({ id }) => id === EFFECTS_PLUGIN_ID);
-    if (useAppStore.getState().projectPlugins?.settings?.[EFFECTS_PLUGIN_ID] === undefined)
-      effectsPlugin?.applyProjectState?.(appAPI, undefined);
-    // Even an inactive effects plugin must turn off Cesium's default sky.
-    // Prepare the current project scope before reattaching either engine.
-    void pluginManager
-      .runPluginHelper(EFFECTS_PLUGIN_ID, appAPI, (_implementation, preparedApp) => {
-        const module = peekBuiltInPluginModule("effects");
-        if (!module) throw new Error("Prepared effects implementation is unavailable.");
-        module.restoreEffects(
-          preparedApp,
-          pluginManager.isActive(EFFECTS_PLUGIN_ID),
-          effectsPlugin?.getProjectState?.(),
-        );
-      })
-      .catch((error: unknown) => {
-        if (error instanceof PluginOperationSupersededError) return;
-        reportPluginError(EFFECTS_PLUGIN_ID, "restore", error);
-      });
+    // When Atmospheric Effects is disabled by policy (`plugins.disabledBuiltins`),
+    // skip restoring it altogether so the lazy effects chunk and star catalog
+    // stay off the startup path (leaving Cesium's native default sky untouched).
+    if (!pluginManager.isDisabled(EFFECTS_PLUGIN_ID)) {
+      const effectsPlugin = pluginManager.list().find(({ id }) => id === EFFECTS_PLUGIN_ID);
+      if (useAppStore.getState().projectPlugins?.settings?.[EFFECTS_PLUGIN_ID] === undefined)
+        effectsPlugin?.applyProjectState?.(appAPI, undefined);
+      // Even an inactive effects plugin must turn off Cesium's default sky.
+      // Prepare the current project scope before reattaching either engine.
+      void pluginManager
+        .runPluginHelper(EFFECTS_PLUGIN_ID, appAPI, (_implementation, preparedApp) => {
+          const module = peekBuiltInPluginModule("effects");
+          if (!module) throw new Error("Prepared effects implementation is unavailable.");
+          module.restoreEffects(
+            preparedApp,
+            pluginManager.isActive(EFFECTS_PLUGIN_ID),
+            effectsPlugin?.getProjectState?.(),
+          );
+        })
+        .catch((error: unknown) => {
+          if (error instanceof PluginOperationSupersededError) return;
+          reportPluginError(EFFECTS_PLUGIN_ID, "restore", error);
+        });
+    }
     // The sun simulation reads/writes native map layers, so it must re-bind to
     // the (possibly new) map instance after a map re-init or basemap change.
     // Reattach only — it must NOT derive open/closed state here, which would

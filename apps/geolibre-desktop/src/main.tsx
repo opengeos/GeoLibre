@@ -424,6 +424,7 @@ void Promise.all([
   // policy has been.
   Promise.all([import("./App"), import("./hooks/usePlugins"), deploymentPolicyReady]).then(
     ([app, plugins]) => {
+      plugins.initBuiltInPluginPolicy();
       plugins.initGeoLensDefaultUrl();
       plugins.initOverpassEndpoint();
       return app;
