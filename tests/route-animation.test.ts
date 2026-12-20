@@ -64,6 +64,30 @@ describe("normalizeRouteAnimationSettings", () => {
     assert.deepEqual(normalizeRouteAnimationSettings({}), DEFAULT_ROUTE_ANIMATION_SETTINGS);
   });
 
+  it("loads old settings without a flight plan as null and cleans a junk one", () => {
+    assert.equal(normalizeRouteAnimationSettings({ speedMps: 20 }).flightPlan, null);
+    assert.equal(normalizeRouteAnimationSettings({ flightPlan: "junk" }).flightPlan, null);
+    assert.equal(normalizeRouteAnimationSettings({ flightPlan: { points: [] } }).flightPlan, null);
+    const cleaned = normalizeRouteAnimationSettings({
+      flightPlan: {
+        points: [
+          [0, 0],
+          [NaN, 1],
+          [2, 2],
+        ],
+        mode: "x",
+        height: -5,
+      },
+    }).flightPlan;
+    assert.deepEqual(cleaned?.points, [
+      [0, 0],
+      [2, 2],
+    ]);
+    assert.equal(cleaned?.mode, "agl");
+    assert.equal(cleaned?.height, 0);
+    assert.equal(cleaned?.transitionMeters, 200);
+  });
+
   it("clamps speed into its allowed range", () => {
     assert.equal(normalizeRouteAnimationSettings({ speedMps: -50 }).speedMps, ROUTE_ANIM_SPEED_MIN);
     assert.equal(

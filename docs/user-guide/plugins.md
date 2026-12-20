@@ -95,7 +95,7 @@ GeoLibre registers 72 built-in plugins.
 | **Precipitation** | Controls → Weather | `precipitation` | RainViewer precipitation radar, animated over roughly the last two hours. |
 | **Atmospheric effects** | Controls → Atmospheric effects | `atmosphere-effects` | A deep-space backdrop, starfield, comets, and an atmospheric halo at low zoom. |
 | **Sun simulation** | Controls → Sun | `sun` | The sun's position and the day/night terminator for any date and time. |
-| **Route animation** | Controls → Route animation | `route-animation` | Animate a marker along a line layer with play/pause, speed, a trail, and camera follow. The marker can be an arrow, a point, or a 3D aircraft (drone, plane, helicopter, or your own .glb or .gltf model link) with its own Size and Bank in turns options. |
+| **Route animation** | Controls → Route animation | `route-animation` | Animate a marker along a line layer with play/pause, speed, a trail, and camera follow. The marker can be an arrow, a point, or a 3D aircraft (drone, plane, helicopter, or your own .glb or .gltf model link) with its own Size and Bank in turns options. A flight can be planned by clicking points on the map, with a height for each stretch. |
 | **Flight simulator** | Plugins; also Controls → Flight simulator | `flight-simulator` | Fly over terrain and 3D layers with keyboard controls. |
 | **God's eye view** | Plugins | `gods-eye-view` | Live earthquakes, satellite orbits, flights, transit, public cameras, and more on the Cesium globe. See [God's eye view](#gods-eye-view). |
 | **SamGeo** | Plugins | `samgeo` | Segment imagery into vector features. See [SamGeo](segmentation.md). |

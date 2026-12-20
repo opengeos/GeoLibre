@@ -23,6 +23,11 @@ import { LocalizedError } from "../localized-error";
 import { CesiumRouteAnimationEngine } from "./cesium-route-animation";
 import { buildRouteModelDeckLayer } from "./route-animation-deck-model";
 import {
+  flightPlansEqual,
+  normalizeFlightPlan,
+  type FlightPlan,
+} from "./route-flight-plan-feature";
+import {
   ROUTE_AIRCRAFT_CHOICES,
   ROUTE_MODEL_HEADING_OFFSET_MAX,
   ROUTE_MODEL_HEADING_OFFSET_MIN,
@@ -180,6 +185,11 @@ export interface RouteAnimationSettings {
    * backwards).
    */
   modelHeadingOffset: number;
+  /**
+   * The planned flight (click points, heights, take-off and landing), saved with
+   * the project. Null when no flight is planned. See route-flight-plan-tool.ts.
+   */
+  flightPlan: FlightPlan | null;
 }
 
 const HEX_COLOR = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
@@ -254,6 +264,8 @@ export function normalizeRouteAnimationSettings(
       ROUTE_MODEL_HEADING_OFFSET_MAX,
       base.modelHeadingOffset,
     ),
+    // Saved projects from before flight plans have no value: they load as null.
+    flightPlan: c.flightPlan === undefined ? base.flightPlan : normalizeFlightPlan(c.flightPlan),
   };
 }
 
@@ -275,7 +287,8 @@ function settingsEqual(a: RouteAnimationSettings, b: RouteAnimationSettings): bo
     a.modelUrl === b.modelUrl &&
     a.modelScale === b.modelScale &&
     a.modelBank === b.modelBank &&
-    a.modelHeadingOffset === b.modelHeadingOffset
+    a.modelHeadingOffset === b.modelHeadingOffset &&
+    flightPlansEqual(a.flightPlan, b.flightPlan)
   );
 }
 
@@ -1077,12 +1090,34 @@ function attachEngine(app: GeoLibreAppAPI): boolean {
 }
 
 function detachEngine(): void {
+  const had = engine !== null;
   engine?.destroy();
   engine = null;
+  if (had) for (const listener of engineDetachListeners) listener();
+}
+
+// The host API the panel was last opened or re-bound with, so panel features
+// that need it (the flight-plan tool) can reach the map without a prop.
+let boundApp: GeoLibreAppAPI | null = null;
+const engineDetachListeners = new Set<() => void>();
+
+/** The host API the Route Animation panel was last opened or re-bound with. */
+export function getRouteAnimationApp(): GeoLibreAppAPI | null {
+  return boundApp;
+}
+
+/**
+ * Subscribe to the marker engine going away: the panel closing, or the map or
+ * globe it was drawn on being swapped. Returns an unsubscribe function.
+ */
+export function subscribeRouteAnimationEngineDetach(listener: () => void): () => void {
+  engineDetachListeners.add(listener);
+  return () => engineDetachListeners.delete(listener);
 }
 
 /** Open the route-animation panel and attach the marker engine. Idempotent. */
 export function openRouteAnimationPanel(app: GeoLibreAppAPI): void {
+  boundApp = app;
   if (!panelVisible) {
     panelVisible = true;
     notifyPanel();
@@ -1096,6 +1131,7 @@ export function closeRouteAnimationPanel(_app?: GeoLibreAppAPI): void {
     settings = { ...settings, playing: false };
   }
   detachEngine();
+  boundApp = null;
   if (panelVisible) {
     panelVisible = false;
     notifyPanel();
@@ -1288,6 +1324,7 @@ export function restoreRouteAnimation(app: GeoLibreAppAPI, state?: unknown): boo
  * Called after a map re-init or basemap change; must never reset the panel.
  */
 export function reattachRouteAnimation(app: GeoLibreAppAPI): void {
+  boundApp = app;
   if (panelVisible) attachEngine(app);
   else detachEngine();
 }

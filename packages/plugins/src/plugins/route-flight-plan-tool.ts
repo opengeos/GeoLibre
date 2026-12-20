@@ -1,0 +1,525 @@
+/**
+ * The "Plan flight" tool of Route Animation: collects map clicks into a flight
+ * plan, saves it in the Route Animation settings (so it travels with the
+ * project) and keeps a "Flight plan" line layer with Z in step with it. Route
+ * Animation flies that layer, so the aircraft follows the planned heights.
+ *
+ * The panel drives it through the exported functions only. Typical call
+ * sequence: `startFlightPlan(app)`, the user clicks A, B and any waypoints,
+ * `updateFlightPlanOptions(app, { height: 300 })` as the controls change,
+ * `finishFlightPlan()` to stop collecting clicks, and `clearFlightPlan(app)` to
+ * throw the plan away.
+ */
+import {
+  normalizeLongitude,
+  sampleMapTerrain,
+  useAppStore,
+  type TerrainMapLike,
+} from "@geolibre/core";
+import type { FeatureCollection } from "geojson";
+import type { GeoLibreAppAPI } from "../types";
+import {
+  getRouteAnimationSettings,
+  setRouteAnimationSettings,
+  subscribeRouteAnimationEngineDetach,
+} from "./maplibre-route-animation";
+import {
+  FLIGHT_PLAN_FLAG,
+  FLIGHT_PLAN_LAYER_NAME,
+  FLIGHT_PLAN_MIN_POINT_GAP_M,
+  buildFlightPlanFeature,
+  flightPlanPath,
+  type FlightPlan,
+} from "./route-flight-plan-feature";
+import { haversineMeters } from "./route-flight-plan";
+import { getStyleMap } from "./style-map";
+
+type LngLat = [number, number];
+
+/** The options the panel can change; the points change only through clicks. */
+export type FlightPlanOptions = Partial<Omit<FlightPlan, "points">>;
+
+/** Style of the plan line: a distinct colour, drawn in 3D from its Z values. */
+const PLAN_LAYER_STYLE = {
+  strokeColor: "#f97316",
+  strokeWidth: 3,
+  elevation3dEnabled: true,
+  elevation3dVerticalScale: 1,
+  elevation3dOffset: 0,
+} as const;
+
+let planning = false;
+let layerId: string | null = null;
+let groundMissing = false;
+let generation = 0;
+let detachClicks: (() => void) | null = null;
+const listeners = new Set<() => void>();
+
+function notify(): void {
+  for (const listener of listeners) listener();
+}
+
+/** Subscribe to changes of the planning flag and the terrain notice. */
+export function subscribeFlightPlanTool(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+/** True while map clicks are being collected as plan points. */
+export function isFlightPlanning(): boolean {
+  return planning;
+}
+
+/**
+ * True when the last build found no terrain under the path, so the heights
+ * count from sea level. The panel shows "No terrain: heights use sea level".
+ */
+export function getFlightPlanGroundMissing(): boolean {
+  return groundMissing;
+}
+
+// ---------------------------------------------------------------------------
+// Ground sampling
+// ---------------------------------------------------------------------------
+
+/** MapLibre is synchronous: null for every point when terrain is off, and for points whose DEM tile is not loaded. */
+function sampleMapLibreGround(
+  map: TerrainMapLike,
+  path: LngLat[],
+  drawnOnly: boolean,
+): (number | null)[] {
+  // Sample with wrapped longitudes; the plan line itself is drawn unwrapped.
+  const wrapped = path.map(([lng, lat]): LngLat => [normalizeLongitude(lng), lat]);
+  return sampleMapTerrain(map, wrapped, { drawnOnly }) ?? path.map(() => null);
+}
+
+interface CesiumLike {
+  Cartographic: { fromDegrees: (lng: number, lat: number) => unknown };
+  sampleTerrainMostDetailed: (
+    provider: unknown,
+    points: unknown[],
+  ) => Promise<{ height: number }[]>;
+}
+
+/** Cesium is asynchronous. Any failure leaves the ground unknown (all null). */
+async function sampleCesiumGround(app: GeoLibreAppAPI, path: LngLat[]): Promise<(number | null)[]> {
+  const none = path.map(() => null);
+  try {
+    const handle = app.getCesiumScene?.();
+    if (!handle) return none;
+    const C = handle.Cesium as unknown as CesiumLike;
+    const provider = (handle.viewer as unknown as { terrainProvider?: unknown }).terrainProvider;
+    if (!provider || typeof C.sampleTerrainMostDetailed !== "function") return none;
+    const sampled = await C.sampleTerrainMostDetailed(
+      provider,
+      path.map(([lng, lat]) => C.Cartographic.fromDegrees(lng, lat)),
+    );
+    return path.map((_, i) => {
+      const h = sampled[i]?.height;
+      return typeof h === "number" && Number.isFinite(h) ? h : null;
+    });
+  } catch {
+    return none;
+  }
+}
+
+function sampleGround(
+  app: GeoLibreAppAPI,
+  path: LngLat[],
+  drawnOnly: boolean,
+): (number | null)[] | Promise<(number | null)[]> {
+  const map = getStyleMap(app);
+  if (map) return sampleMapLibreGround(map as unknown as TerrainMapLike, path, drawnOnly);
+  return sampleCesiumGround(app, path);
+}
+
+// ---------------------------------------------------------------------------
+// Layer
+// ---------------------------------------------------------------------------
+
+function layerExists(app: GeoLibreAppAPI, id: string | null): id is string {
+  return id !== null && (app.getLayers?.() ?? []).includes(id);
+}
+
+/** True when the data carries the tool's flag on the collection or on its first feature. */
+function hasPlanFlag(data: FeatureCollection | undefined): boolean {
+  if (!data) return false;
+  if ((data as unknown as Record<string, unknown>)[FLIGHT_PLAN_FLAG] === true) return true;
+  return data.features?.[0]?.properties?.[FLIGHT_PLAN_FLAG] === true;
+}
+
+/** The plan's layer: the one made in this session, else the saved route layer if it carries our flag. */
+function findPlanLayer(app: GeoLibreAppAPI): string | null {
+  if (layerExists(app, layerId)) return layerId;
+  const saved = getRouteAnimationSettings().layerId;
+  if (
+    layerExists(app, saved) &&
+    useAppStore.getState().layers.some((l) => {
+      if (l.id !== saved || l.type !== "geojson") return false;
+      return hasPlanFlag(l.geojson);
+    })
+  ) {
+    layerId = saved;
+    return saved;
+  }
+  layerId = null;
+  return null;
+}
+
+/** A feature collection carrying the tool's provenance flag, so the layer can be recognised later. */
+function planCollection(features: FeatureCollection["features"]): FeatureCollection {
+  return {
+    type: "FeatureCollection",
+    features,
+    [FLIGHT_PLAN_FLAG]: true,
+  } as FeatureCollection;
+}
+
+/** Options of {@link refreshFlightPlanLayer}. */
+export interface FlightPlanRefreshOptions {
+  /**
+   * True for clicks and edits made in the tool: the plan layer becomes the
+   * Route Animation route. False for passive refreshes (the panel opening, the
+   * terrain loading), which never move the selection or reset progress.
+   */
+  select: boolean;
+}
+
+/** Z values closer than this to the layer's current ones are not written again. */
+const Z_CHANGE_TOLERANCE_M = 1;
+
+/** The coordinates last written to the plan layer, to skip no-change writes when the store has no copy. */
+let lastWritten: { id: string; coordinates: number[][] } | null = null;
+
+function currentCoordinates(id: string): number[][] | null {
+  const stored = useAppStore.getState().layers.find((l) => l.id === id);
+  if (stored?.type === "geojson") {
+    const geometry = stored.geojson?.features?.[0]?.geometry;
+    return geometry?.type === "LineString" ? geometry.coordinates : null;
+  }
+  return lastWritten?.id === id ? lastWritten.coordinates : null;
+}
+
+/** True when both lines have the same vertices and no Z differs by more than the tolerance. */
+function sameLine(a: number[][] | null, b: number[][]): boolean {
+  if (!a || a.length !== b.length) return false;
+  return a.every(
+    (c, i) =>
+      Math.abs(c[0] - b[i][0]) < 1e-9 &&
+      Math.abs(c[1] - b[i][1]) < 1e-9 &&
+      Math.abs((c[2] ?? 0) - (b[i][2] ?? 0)) <= Z_CHANGE_TOLERANCE_M,
+  );
+}
+
+/** True when terrain is switched on in a MapLibre map. */
+function terrainEnabled(app: GeoLibreAppAPI): boolean {
+  const map = getStyleMap(app) as unknown as TerrainMapLike | null;
+  return Boolean(map?.getTerrain?.());
+}
+
+/**
+ * Rebuild the plan layer from the saved plan: sample the ground along the
+ * densified path, build the Z line and write it to the layer, creating the
+ * layer once the plan has two points and (with `select`) making it the Route
+ * Animation route. A plan below two points removes the layer. A newer call
+ * supersedes an older one still waiting on an async ground sample.
+ *
+ * A passive refresh (`select: false`) leaves the selection and progress alone,
+ * keeps the layer as it is while terrain is on but its DEM is not drawn under
+ * the whole path, and skips the write when no Z moved by more than a metre.
+ */
+export async function refreshFlightPlanLayer(
+  app: GeoLibreAppAPI,
+  options: FlightPlanRefreshOptions = { select: true },
+): Promise<void> {
+  generation += 1;
+  const mine = generation;
+  const plan = getRouteAnimationSettings().flightPlan;
+  const path = plan ? flightPlanPath(plan) : [];
+  if (!plan || path.length < 2) {
+    const existing = findPlanLayer(app);
+    if (existing) {
+      deselectRoute(existing);
+      app.removeLayer?.(existing);
+    }
+    layerId = null;
+    lastWritten = null;
+    setMissing(false);
+    return;
+  }
+  // A passive refresh rebuilds the heights on its own, so it only trusts the
+  // terrain as drawn: elsewhere MapLibre answers from a coarse parent tile.
+  const sampled = sampleGround(app, path, !options.select);
+  const ground = Array.isArray(sampled) ? sampled : await sampled;
+  if (mine !== generation) return;
+  const existing = findPlanLayer(app);
+  // Terrain is on but its DEM is not drawn under the whole path (still loading,
+  // or part of the path is off screen): heights built now would count from sea
+  // level or a coarse parent tile and overwrite good ones. Keep the layer as is;
+  // the next terrain event tries again.
+  if (!options.select && existing && terrainEnabled(app) && ground.some((g) => g === null)) {
+    return;
+  }
+  const built = buildFlightPlanFeature(plan, ground);
+  if (!built.feature) return;
+  const fc: FeatureCollection = {
+    type: "FeatureCollection",
+    features: [built.feature],
+  };
+  setMissing(built.groundMissing);
+
+  let id = existing;
+  if (id) {
+    if (!options.select && sameLine(currentCoordinates(id), built.feature.geometry.coordinates)) {
+      return;
+    }
+    if (app.updateGeoJsonLayer?.(id, planCollection(fc.features)) === false) return;
+  } else {
+    id = app.addGeoJsonLayer(FLIGHT_PLAN_LAYER_NAME, planCollection(fc.features));
+    layerId = id;
+    useAppStore.getState().setLayerStyle(id, { ...PLAN_LAYER_STYLE });
+  }
+  lastWritten = { id, coordinates: built.feature.geometry.coordinates };
+  // Select it as the route only when it is not already, so editing heights
+  // never rewinds a flight in progress.
+  if (options.select && getRouteAnimationSettings().layerId !== id) {
+    setRouteAnimationSettings({ layerId: id, progress: 0, playing: false });
+  }
+}
+
+/** Stop Route Animation using the plan layer as its route while the layer is empty. */
+function deselectRoute(id: string): void {
+  if (getRouteAnimationSettings().layerId === id) {
+    setRouteAnimationSettings({ layerId: null, progress: 0, playing: false });
+  }
+}
+
+function setMissing(value: boolean): void {
+  if (groundMissing === value) return;
+  groundMissing = value;
+  notify();
+}
+
+// ---------------------------------------------------------------------------
+// Plan edits
+// ---------------------------------------------------------------------------
+
+function savePlan(app: GeoLibreAppAPI, plan: FlightPlan | null): void {
+  setRouteAnimationSettings({ flightPlan: plan });
+  if (plan) watchTerrain(app);
+  else stopWatchingTerrain();
+  refreshQuietly(app, { select: true });
+}
+
+function refreshQuietly(app: GeoLibreAppAPI, options: FlightPlanRefreshOptions): void {
+  refreshFlightPlanLayer(app, options).catch((err) =>
+    console.warn("Flight plan refresh failed", err),
+  );
+}
+
+/**
+ * The panel opened with a plan in the project: keep the plan fresh without
+ * touching the user's route choice. A layer that already exists is left alone
+ * (its saved heights are right); a missing one is built, not selected. Either
+ * way the tool starts following the terrain so heights catch up once the DEM
+ * loads.
+ */
+export function resumeFlightPlan(app: GeoLibreAppAPI): void {
+  const plan = getRouteAnimationSettings().flightPlan;
+  if (!plan) return;
+  watchTerrain(app);
+  if (!findPlanLayer(app)) refreshQuietly(app, { select: false });
+}
+
+// ---------------------------------------------------------------------------
+// Terrain watch
+// ---------------------------------------------------------------------------
+
+/** Wait this long after the last terrain or DEM event before re-sampling. */
+const TERRAIN_REFRESH_DEBOUNCE_MS = 300;
+
+let stopWatch: (() => void) | null = null;
+
+/** Stop following the terrain: drop the map listeners, the timer and the detach subscription. */
+function stopWatchingTerrain(): void {
+  stopWatch?.();
+  stopWatch = null;
+}
+
+/**
+ * While a plan exists, re-sample the ground when the terrain is switched on or
+ * off or its DEM source finishes loading a tile (MapLibre reports 0 under an
+ * unloaded tile, so the heights first built may be wrong). Idempotent.
+ */
+function watchTerrain(app: GeoLibreAppAPI): void {
+  if (stopWatch) return;
+  const map = getStyleMap(app);
+  if (!map) return;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const schedule = (): void => {
+    if (timer !== null) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = null;
+      refreshQuietly(app, { select: false });
+    }, TERRAIN_REFRESH_DEBOUNCE_MS);
+  };
+  const onTerrain = (): void => schedule();
+  const onSourceData = (e: { sourceId?: string; isSourceLoaded?: boolean }): void => {
+    if (!e?.isSourceLoaded) return;
+    const source = (
+      map as unknown as { getTerrain?: () => { source?: string } | null | undefined }
+    ).getTerrain?.()?.source;
+    if (source && e.sourceId === source) schedule();
+  };
+  map.on("terrain", onTerrain);
+  map.on("sourcedata", onSourceData);
+  const unsubscribe = subscribeRouteAnimationEngineDetach(stopWatchingTerrain);
+  stopWatch = () => {
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
+    map.off("terrain", onTerrain);
+    map.off("sourcedata", onSourceData);
+    unsubscribe();
+  };
+}
+
+const DEFAULT_PLAN_OPTIONS: Omit<FlightPlan, "points"> = {
+  mode: "agl",
+  height: 150,
+  takeoffMeters: 500,
+  landingMeters: 500,
+  segments: [],
+  transitionMeters: 200,
+};
+
+/**
+ * Add a point to the plan (A, then B, then waypoints in order). Does nothing
+ * unless the tool is planning. A click calls this; the panel may too.
+ */
+export function addFlightPlanPoint(app: GeoLibreAppAPI, point: LngLat): void {
+  if (!planning) return;
+  const current = getRouteAnimationSettings().flightPlan;
+  const base = current ?? { points: [], ...DEFAULT_PLAN_OPTIONS };
+  const last = base.points[base.points.length - 1];
+  if (last && haversineMeters(last, point) < FLIGHT_PLAN_MIN_POINT_GAP_M) return;
+  savePlan(app, { ...base, points: [...base.points, point] });
+}
+
+/** Remove the last point. The plan becomes null when no point is left. */
+export function removeLastFlightPlanPoint(app: GeoLibreAppAPI): void {
+  const current = getRouteAnimationSettings().flightPlan;
+  if (!current) return;
+  const points = current.points.slice(0, -1);
+  savePlan(app, points.length > 0 ? { ...current, points } : null);
+}
+
+/**
+ * Change height, mode, take-off and landing lengths, segments or transition
+ * length. The values are normalised (clamped) on the way in. Without a plan
+ * this does nothing, since the options belong to the plan.
+ */
+export function updateFlightPlanOptions(app: GeoLibreAppAPI, options: FlightPlanOptions): void {
+  const current = getRouteAnimationSettings().flightPlan;
+  if (!current) return;
+  savePlan(app, { ...current, ...options });
+}
+
+// ---------------------------------------------------------------------------
+// Click collection
+// ---------------------------------------------------------------------------
+
+interface CesiumClickHandler {
+  setInputAction: (action: (m: { position: unknown }) => void, type: unknown) => void;
+  destroy: () => void;
+}
+
+function attachClicks(app: GeoLibreAppAPI): (() => void) | null {
+  const onPoint = (lng: number, lat: number): void => {
+    // Another map tool (Identify, selection, GeoEditor) owns the pointer.
+    if ((app.getActiveMapTool?.() ?? null) !== null) return;
+    addFlightPlanPoint(app, [lng, lat]);
+  };
+
+  const map = getStyleMap(app);
+  if (map) {
+    const handler = (e: { lngLat: { lng: number; lat: number } }): void =>
+      onPoint(e.lngLat.lng, e.lngLat.lat);
+    map.on("click", handler);
+    const canvas = map.getCanvas?.();
+    const previous = canvas?.style.cursor ?? "";
+    if (canvas) canvas.style.cursor = "crosshair";
+    return () => {
+      map.off("click", handler);
+      if (canvas) canvas.style.cursor = previous;
+    };
+  }
+
+  const globe = app.getCesiumScene?.();
+  if (!globe) return null;
+  const C = globe.Cesium as unknown as {
+    ScreenSpaceEventHandler: new (canvas: unknown) => CesiumClickHandler;
+    ScreenSpaceEventType: { LEFT_CLICK: unknown };
+    Cartographic: {
+      fromCartesian: (c: unknown) => { longitude: number; latitude: number };
+    };
+    Math: { toDegrees: (r: number) => number };
+  };
+  const screen = new C.ScreenSpaceEventHandler(globe.canvas);
+  screen.setInputAction((m) => {
+    const scene = globe.scene as unknown as { globe: { ellipsoid: unknown } };
+    const cart = (
+      globe.camera as unknown as {
+        pickEllipsoid: (p: unknown, e: unknown) => unknown;
+      }
+    ).pickEllipsoid(m.position, scene.globe.ellipsoid);
+    if (!cart) return;
+    const geo = C.Cartographic.fromCartesian(cart);
+    onPoint(C.Math.toDegrees(geo.longitude), C.Math.toDegrees(geo.latitude));
+  }, C.ScreenSpaceEventType.LEFT_CLICK);
+  return () => screen.destroy();
+}
+
+/**
+ * Start collecting map clicks as plan points. Returns false when no map is
+ * available. Clicks are ignored while another map tool is active.
+ */
+export function startFlightPlan(app: GeoLibreAppAPI): boolean {
+  detachClicks?.();
+  detachClicks = attachClicks(app);
+  if (!detachClicks) {
+    planning = false;
+    notify();
+    return false;
+  }
+  planning = true;
+  notify();
+  return true;
+}
+
+/** Stop collecting clicks and keep the plan. */
+export function finishFlightPlan(): void {
+  detachClicks?.();
+  detachClicks = null;
+  if (planning) {
+    planning = false;
+    notify();
+  }
+}
+
+/** Stop planning, drop the plan and remove its layer (and the route selection on it). */
+export function clearFlightPlan(app: GeoLibreAppAPI): void {
+  finishFlightPlan();
+  generation += 1;
+  stopWatchingTerrain();
+  setRouteAnimationSettings({ flightPlan: null });
+  const id = findPlanLayer(app);
+  if (id) {
+    app.removeLayer?.(id);
+    if (getRouteAnimationSettings().layerId === id) {
+      setRouteAnimationSettings({ layerId: null, progress: 0, playing: false });
+    }
+  }
+  layerId = null;
+  lastWritten = null;
+  setMissing(false);
+}
