@@ -496,6 +496,17 @@ describe("route animation deck model wiring", () => {
     }
   });
 
+  it("passes per-vertex colors to SimpleMeshLayer so the marker colour multiplies them", () => {
+    const { deck, built } = createFakeDeck();
+    for (const kind of ["drone", "plane", "helicopter"] as const) {
+      built.length = 0;
+      buildRouteModelDeckLayer(deck, { ...baseOptions, model: { kind } });
+      const mesh = built[0].props.mesh;
+      assert.equal(mesh.attributes.colors.size, 3);
+      assert.equal(mesh.attributes.colors.value.length, mesh.attributes.positions.value.length);
+    }
+  });
+
   it("assigns distinct stable deck.gl layer ids to different custom model URLs", async () => {
     const fake = await openWithDeck(createMap(), { n: 0 });
     setRouteAnimationSettings({
