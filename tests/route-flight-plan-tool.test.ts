@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it, mock } from "node:test";
-import { createEmptyProject, parseProject, serializeProject, useAppStore } from "@geolibre/core";
+import {
+  createEmptyProject,
+  parseProject,
+  serializeProject,
+  setActiveEllipsoidId,
+  useAppStore,
+} from "@geolibre/core";
 import type { FeatureCollection } from "geojson";
 import {
   DEFAULT_ROUTE_ANIMATION_SETTINGS,
@@ -504,6 +510,25 @@ describe("flight plan click tool", () => {
     startFlightPlan(s.app);
     addFlightPlanPoint(s.app, [5, 5]);
     assert.equal(plan()?.points.length, 1);
+  });
+});
+
+describe("body radius", () => {
+  afterEach(() => setActiveEllipsoidId("earth"));
+
+  it("builds the line on the active body's surface", () => {
+    setActiveEllipsoidId("moon");
+    const s = setup();
+    startFlightPlan(s.app);
+    s.click(0, 0);
+    s.click(0.1, 0);
+    const coords = (onlyLayer(s).features[0].geometry as { coordinates: number[][] }).coordinates;
+    const moonLength = (0.1 * Math.PI * 1737400) / 180;
+    // The landing ramp starts 500 m from the end on the Moon, which is a vertex of the line.
+    const rampStart = 0.1 * (1 - 500 / moonLength);
+    const vertex = coords.find((c) => Math.abs(c[0] - rampStart) < 1e-4);
+    assert.ok(vertex, "a vertex where the landing ramp starts");
+    assert.ok(vertex[2] >= 140, `ramp starts at ${vertex[2]}`);
   });
 });
 

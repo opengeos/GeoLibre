@@ -860,7 +860,11 @@ describe("RouteAnimationPanel", () => {
     it("keeps the speed of an older project that has no speedManual key", () => {
       openPanel();
       act(() => {
-        routeAnimation.restoreRouteAnimation(stub.app, { speedMps: 40, markerStyle: "model", open: true });
+        routeAnimation.restoreRouteAnimation(stub.app, {
+          speedMps: 40,
+          markerStyle: "model",
+          open: true,
+        });
       });
       fireEvent.click(btn("Plane"));
       assert.equal(speed(), 40);

@@ -1,4 +1,9 @@
-import { geojsonHasZCoordinates, styleValue, useAppStore } from "@geolibre/core";
+import {
+  geojsonHasZCoordinates,
+  getActiveMeanRadiusMeters,
+  styleValue,
+  useAppStore,
+} from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
 import {
   ROUTE_ANIM_SPEED_MAX,
@@ -927,7 +932,7 @@ const PLAN_HEIGHT_SLIDER_MAX = { agl: 3000, msl: 9000 } as const;
 function planLengthMeters(plan: FlightPlan): number {
   let total = 0;
   for (let i = 1; i < plan.points.length; i += 1) {
-    total += haversineMeters(plan.points[i - 1]!, plan.points[i]!);
+    total += haversineMeters(plan.points[i - 1]!, plan.points[i]!, getActiveMeanRadiusMeters());
   }
   return total;
 }

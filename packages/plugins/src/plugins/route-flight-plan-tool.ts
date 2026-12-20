@@ -11,6 +11,7 @@
  * throw the plan away.
  */
 import {
+  getActiveMeanRadiusMeters,
   normalizeLongitude,
   sampleMapTerrain,
   useAppStore,
@@ -273,7 +274,8 @@ export async function refreshFlightPlanLayer(
   const mine = generation;
   if (options.select) pendingSelect = true;
   const plan = getRouteAnimationSettings().flightPlan;
-  const path = plan ? flightPlanPath(plan) : [];
+  const radiusM = getActiveMeanRadiusMeters();
+  const path = plan ? flightPlanPath(plan, radiusM) : [];
   if (!plan || path.length < 2) {
     const existing = findPlanLayer(app);
     if (existing) {
@@ -351,7 +353,7 @@ export async function refreshFlightPlanLayer(
     finishRefresh(existing, select);
     return;
   }
-  const built = buildFlightPlanFeature(plan, ground);
+  const built = buildFlightPlanFeature(plan, ground, radiusM);
   if (!built.feature) return;
   const fc: FeatureCollection = {
     type: "FeatureCollection",
@@ -609,7 +611,11 @@ export function addFlightPlanPoint(app: GeoLibreAppAPI, point: LngLat): void {
   // The plan keeps at most this many points, so a further click would vanish.
   if (base.points.length >= FLIGHT_PLAN_MAX_POINTS) return;
   const last = base.points[base.points.length - 1];
-  if (last && haversineMeters(last, point) < FLIGHT_PLAN_MIN_POINT_GAP_M) return;
+  if (
+    last &&
+    haversineMeters(last, point, getActiveMeanRadiusMeters()) < FLIGHT_PLAN_MIN_POINT_GAP_M
+  )
+    return;
   savePlan(app, { ...base, points: [...base.points, point] });
 }
 
