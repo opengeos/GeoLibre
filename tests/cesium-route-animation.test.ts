@@ -631,7 +631,7 @@ describe("CesiumRouteAnimationEngine", () => {
       warnings.push(args);
     });
     try {
-      const globe = createMockGlobe(0, { zoom: 20 });
+      const globe = createMockGlobe(0, { zoom: 24 });
       const url = "https://example.com/broken.glb";
       const probed: string[] = [];
       const settings: RouteAnimationSettings = {
@@ -736,6 +736,21 @@ describe("CesiumRouteAnimationEngine", () => {
       Math.abs(zoomedOutLift - expectedZoomedOut) < 1e-6,
       `zoomedOutLift ${zoomedOutLift} expected ${expectedZoomedOut}`,
     );
+
+    // A small size setting shrinks the floor, and the lift follows the drawn size.
+    engine.applySettings({ ...settings, modelScale: 0.25 });
+    const smallLift = unwrap<MockCartesian3>(model.position).height;
+    const expectedSmall = aircraftGroundLiftMeters(
+      "plane",
+      aircraftDrawScale("plane", 0.25, 5, 0),
+      { heading: 90, pitch: 0, roll: 0 },
+    );
+    assert.ok(
+      Math.abs(smallLift - expectedSmall) < 1e-6,
+      `smallLift ${smallLift} vs ${expectedSmall}`,
+    );
+    assert.ok(smallLift < zoomedOutLift, "smaller size lifts less");
+    engine.applySettings(settings);
 
     // A custom model has no known extent: clamped to the ground as before.
     engine.applySettings({

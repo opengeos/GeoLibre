@@ -431,7 +431,8 @@ function metersPerPixel(zoom: number, latitude: number): number {
 /**
  * Size scale for a built-in mesh on deck.gl's SimpleMeshLayer, which has no
  * minimum-pixel option: the real size, or a length of
- * {@link ROUTE_MODEL_MIN_PIXELS} pixels when that is larger (zoomed out).
+ * {@link ROUTE_MODEL_MIN_PIXELS} pixels times the size multiplier when that is
+ * larger (zoomed out), so a small size can shrink the aircraft below the floor.
  *
  * @param kind - Built-in aircraft kind
  * @param modelScale - The user's size multiplier
@@ -447,7 +448,11 @@ export function aircraftDrawScale(
 ): number {
   const real = aircraftModelScale(kind, modelScale);
   if (!Number.isFinite(zoom)) return real;
-  return Math.max(real, ROUTE_MODEL_MIN_PIXELS * metersPerPixel(zoom, latitude));
+  const sizeFactor = Math.max(
+    ROUTE_BUILTIN_MODEL_SCALE_MIN,
+    Math.min(ROUTE_BUILTIN_MODEL_SCALE_MAX, modelScale),
+  );
+  return Math.max(real, ROUTE_MODEL_MIN_PIXELS * sizeFactor * metersPerPixel(zoom, latitude));
 }
 
 /**
