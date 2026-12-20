@@ -20,10 +20,10 @@ import {
   refreshFlightPlanLayer,
   removeLastFlightPlanPoint,
   startFlightPlan,
+  subscribeFlightPlanTool,
   updateFlightPlanOptions,
 } from "../packages/plugins/src/plugins/route-flight-plan-tool";
 import type { GeoLibreAppAPI } from "../packages/plugins/src/types";
-import { getFlightPlanGroundMissing as groundMissingNow, subscribeFlightPlanTool } from "../packages/plugins/src/plugins/route-flight-plan-tool";
 
 interface Stub {
   app: GeoLibreAppAPI;
@@ -36,6 +36,8 @@ interface Stub {
   setDemState: (state: "loaded" | "loading" | "none") => void;
   /** Which points have a drawn tile with its own DEM (default: all while loaded). */
   setDrawnWhere: (fn: ((p: [number, number]) => boolean) | null) => void;
+  /** What MapLibre answers from a parent tile for points that are not drawn. */
+  setCoarse: (fn: ((p: [number, number]) => number) | null) => void;
   fire: (event: string, payload?: unknown) => void;
   queried: [number, number][];
   updates: number;
@@ -50,6 +52,7 @@ function makeStub(loose = false): Stub {
   let next = 0;
   let demState: "loaded" | "loading" | "none" = "loaded";
   let drawnWhere: ((p: [number, number]) => boolean) | null = null;
+  let coarse: ((p: [number, number]) => number) | null = null;
   const stub = { updates: 0, extraIds: [], queried: [] } as unknown as Stub;
   const map = {
     on(ev: string, fn: (e: unknown) => void) {
@@ -69,7 +72,8 @@ function makeStub(loose = false): Stub {
       const point: [number, number] = Array.isArray(p) ? p : [p.lng, p.lat];
       stub.queried.push(point);
       const drawn = demState === "loaded" && (!drawnWhere || drawnWhere(point));
-      return drawn ? terrain(point) : 0;
+      if (drawn) return terrain(point);
+      return coarse ? coarse(point) : 0;
     },
     getZoom: () => 12,
     terrain: {
@@ -133,6 +137,9 @@ function makeStub(loose = false): Stub {
     },
     setDrawnWhere: (fn: typeof drawnWhere) => {
       drawnWhere = fn;
+    },
+    setCoarse: (fn: typeof coarse) => {
+      coarse = fn;
     },
     fire: (event: string, payload?: unknown) => {
       for (const fn of [...(handlers.get(event) ?? [])]) fn(payload);
@@ -680,16 +687,52 @@ describe("heights fill in as terrain loads later", () => {
     mock.timers.enable({ apis: ["setTimeout"] });
     const s = setup();
     longPlan(s);
+    // The near part is drawn now; the far end stays unresolved.
+    s.setDrawnWhere(([lng]) => lng < 0.15);
+    s.setTerrain(([lng]) => (lng < 0.1 ? 400 : 1200));
+    s.fire("sourcedata", sourceLoaded);
+    mock.timers.tick(400);
+    assert.equal(s.handlers.get("sourcedata")?.size, 1, "still waiting for the far end");
+    const mid = zs(onlyLayer(s));
+    // The near ground now reads differently, but a sampled point is not asked again.
+    s.setTerrain(([lng]) => (lng < 0.1 ? 9000 : 3000));
+    s.setDrawnWhere(([lng]) => lng < 0.15);
+    s.fire("sourcedata", sourceLoaded);
+    mock.timers.tick(400);
+    const after = zs(onlyLayer(s));
+    assert.equal(after[0], mid[0], "the near point kept its height");
     s.setDrawnWhere(null);
-    s.queried.length = 0;
+    s.setTerrain(([lng]) => (lng < 0.1 ? 9000 : 3000));
     s.fire("sourcedata", sourceLoaded);
     mock.timers.tick(400);
-    assert.ok(s.queried.length === 0, "drawn sampling does not use the query path");
-    // The near half keeps its sample even when the DEM now answers differently there.
-    s.setTerrain(([lng]) => (lng < 0.1 ? 9000 : 1200));
+    const last = zs(onlyLayer(s));
+    assert.equal(last[0], mid[0], "still not re-sampled");
+    assert.ok(last[last.length - 1] >= 2999, "the far end took the new ground");
+  });
+
+  it("keeps a good height when a full re-sample finds nothing for that point", () => {
+    mock.timers.enable({ apis: ["setTimeout"] });
+    const s = setup();
+    longPlan(s);
+    const good = zs(onlyLayer(s));
+    s.setDrawnWhere(() => false);
+    s.fire("terrain");
+    mock.timers.tick(400);
+    assert.equal(zs(onlyLayer(s))[0], good[0]);
+  });
+
+  it("does not change heights when a passive event resolves nothing (coarse fallback kept)", () => {
+    mock.timers.enable({ apis: ["setTimeout"] });
+    const s = setup();
+    s.setCoarse(() => 700);
+    const before = longPlan(s);
+    const updates = s.updates;
     s.fire("sourcedata", sourceLoaded);
     mock.timers.tick(400);
-    assert.ok(zs(onlyLayer(s))[0] < 1000, "a good height is not re-sampled");
+    assert.equal(s.updates, updates, "no write");
+    assert.deepEqual(zs(onlyLayer(s)), before);
+    // The far half stays above its coarse 700 m ground, not pulled down to the near 400 m.
+    assert.ok(Math.max(...before) > 800);
   });
 
   it("never replaces a good height with a null sample", () => {
@@ -705,7 +748,7 @@ describe("heights fill in as terrain loads later", () => {
     assert.deepEqual(zs(onlyLayer(s)), good);
   });
 
-  it("writes nothing when a DEM event brings no change, and stops watching the DEM when all is known", () => {
+  it("stops watching the DEM once all points are known, and a terrain event then writes nothing", () => {
     mock.timers.enable({ apis: ["setTimeout"] });
     const s = setup();
     longPlan(s);
@@ -727,15 +770,15 @@ describe("heights fill in as terrain loads later", () => {
     startFlightPlan(s.app);
     s.click(0, 0);
     s.click(0.1, 0);
-    assert.equal(groundMissingNow(), true);
+    assert.equal(getFlightPlanGroundMissing(), true);
     let notified = 0;
     const off = subscribeFlightPlanTool(() => (notified += 1));
     s.setTerrain(() => 300);
     s.fire("terrain");
-    assert.equal(groundMissingNow(), false, "updates before the debounce");
+    assert.equal(getFlightPlanGroundMissing(), false, "updates before the debounce");
     s.setTerrain(null);
     s.fire("terrain");
-    assert.equal(groundMissingNow(), true);
+    assert.equal(getFlightPlanGroundMissing(), true);
     assert.ok(notified >= 2);
     off();
   });

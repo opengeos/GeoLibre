@@ -199,6 +199,13 @@ export interface FlightPlanRefreshOptions {
  */
 let groundMemo: (number | null)[] | null = null;
 
+/**
+ * The coarse parent-tile height an edit used for points that were not drawn.
+ * Kept beside {@link groundMemo} so a passive refresh that resolves nothing
+ * builds the same heights instead of filling those points from their neighbours.
+ */
+let coarseMemo: (number | null)[] | null = null;
+
 /** Z values closer than this to the layer's current ones are not written again. */
 const Z_CHANGE_TOLERANCE_M = 1;
 
@@ -259,6 +266,7 @@ export async function refreshFlightPlanLayer(
     layerId = null;
     lastWritten = null;
     groundMemo = null;
+    coarseMemo = null;
     setMissing(false);
     return;
   }
@@ -276,6 +284,7 @@ export async function refreshFlightPlanLayer(
     const loose = Array.isArray(looseRaw) ? looseRaw : await looseRaw;
     if (mine !== generation) return;
     groundMemo = drawn;
+    coarseMemo = drawn.map((g, i) => (g === null ? (loose[i] ?? null) : null));
     ground = drawn.map((g, i) => g ?? loose[i] ?? null);
   } else {
     // Only the points still unknown are sampled again, unless the terrain changed.
@@ -294,7 +303,8 @@ export async function refreshFlightPlanLayer(
       if (fresh[k] !== null && fresh[k] !== undefined) merged[i] = fresh[k];
     });
     groundMemo = merged;
-    ground = merged;
+    const coarse = memo && terrainOn && coarseMemo?.length === path.length ? coarseMemo : null;
+    ground = merged.map((g, i) => g ?? coarse?.[i] ?? null);
   }
   syncDemWatch?.();
   const existing = findPlanLayer(app);
@@ -431,7 +441,7 @@ function watchTerrain(app: GeoLibreAppAPI): void {
   };
   const onTerrain = (): void => {
     // The notice follows the terrain switch right away; the heights follow the debounce.
-    if (groundMemo) setMissing(!terrainEnabled(app));
+    if (getRouteAnimationSettings().flightPlan) setMissing(!terrainEnabled(app));
     attachDem();
     schedule(true);
   };
@@ -459,6 +469,7 @@ function watchTerrain(app: GeoLibreAppAPI): void {
   const unsubscribe = subscribeRouteAnimationEngineDetach(() => {
     // The old map's samples mean nothing on the next one.
     groundMemo = null;
+    coarseMemo = null;
     stopWatchingTerrain();
   });
   stopWatch = () => {
@@ -609,5 +620,6 @@ export function clearFlightPlan(app: GeoLibreAppAPI): void {
   layerId = null;
   lastWritten = null;
   groundMemo = null;
+  coarseMemo = null;
   setMissing(false);
 }
