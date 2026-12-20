@@ -1069,6 +1069,7 @@ function attachEngine(app: GeoLibreAppAPI): boolean {
         routeElevation,
         () => deckGLBundle,
       );
+      for (const listener of engineAttachListeners) listener(app);
     }
     ensureDeck(app);
     return true;
@@ -1085,6 +1086,7 @@ function attachEngine(app: GeoLibreAppAPI): boolean {
       routeElevation,
       advanceRouteProgress,
     );
+    for (const listener of engineAttachListeners) listener(app);
   }
   return true;
 }
@@ -1113,6 +1115,19 @@ export function getRouteAnimationApp(): GeoLibreAppAPI | null {
 export function subscribeRouteAnimationEngineDetach(listener: () => void): () => void {
   engineDetachListeners.add(listener);
   return () => engineDetachListeners.delete(listener);
+}
+
+const engineAttachListeners = new Set<(app: GeoLibreAppAPI) => void>();
+
+/**
+ * Subscribe to a marker engine being created on a map or globe (the panel
+ * opening, or the map swapped). Returns an unsubscribe function.
+ */
+export function subscribeRouteAnimationEngineAttach(
+  listener: (app: GeoLibreAppAPI) => void,
+): () => void {
+  engineAttachListeners.add(listener);
+  return () => engineAttachListeners.delete(listener);
 }
 
 /** Open the route-animation panel and attach the marker engine. Idempotent. */

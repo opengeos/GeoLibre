@@ -23,6 +23,7 @@ import {
   updateFlightPlanOptions,
 } from "../packages/plugins/src/plugins/route-flight-plan-tool";
 import type { GeoLibreAppAPI } from "../packages/plugins/src/types";
+import { getFlightPlanGroundMissing as groundMissingNow, subscribeFlightPlanTool } from "../packages/plugins/src/plugins/route-flight-plan-tool";
 
 interface Stub {
   app: GeoLibreAppAPI;
@@ -67,11 +68,15 @@ function makeStub(loose = false): Stub {
       if (!terrain) return null;
       const point: [number, number] = Array.isArray(p) ? p : [p.lng, p.lat];
       stub.queried.push(point);
-      return demState === "loaded" ? terrain(point) : 0;
+      const drawn = demState === "loaded" && (!drawnWhere || drawnWhere(point));
+      return drawn ? terrain(point) : 0;
     },
     getZoom: () => 12,
     terrain: {
-      getElevationAndDEMStateForLngLat: () => ({ elevation: 0, demState }),
+      getElevationAndDEMStateForLngLat: (ll: { lng: number; lat: number }) => ({
+        elevation: 0,
+        demState: drawnWhere && !drawnWhere([ll.lng, ll.lat]) ? "loading" : demState,
+      }),
       getDrawnElevationForLngLat: (ll: { lng: number; lat: number }) => {
         const point: [number, number] = [ll.lng, ll.lat];
         if (!terrain || demState !== "loaded" || (drawnWhere && !drawnWhere(point))) {
@@ -575,11 +580,11 @@ describe("terrain loading (I2)", () => {
     s.click(0.1, 0);
     const updates = s.updates;
     s.setTerrain(() => 500.4);
-    s.fire("sourcedata", sourceLoaded);
+    s.fire("terrain");
     mock.timers.tick(400);
     assert.equal(s.updates, updates);
     s.setTerrain(() => 503);
-    s.fire("sourcedata", sourceLoaded);
+    s.fire("terrain");
     mock.timers.tick(400);
     assert.equal(s.updates, updates + 1);
   });
@@ -638,5 +643,130 @@ describe("terrain loading (I2)", () => {
     updateFlightPlanOptions(s.app, { height: 250 });
     assert.equal(s.handlers.get("terrain")?.size, 1);
     assert.equal(s.handlers.get("sourcedata")?.size, 1);
+  });
+});
+
+describe("heights fill in as terrain loads later", () => {
+  const sourceLoaded = { sourceId: "dem", isSourceLoaded: true };
+
+  afterEach(() => {
+    mock.timers.reset();
+  });
+
+  /** A plan whose far half is off screen when it is built. */
+  function longPlan(s: Stub): number[] {
+    s.setTerrain(([lng]) => (lng < 0.1 ? 400 : 1200));
+    s.setDrawnWhere(([lng]) => lng < 0.1);
+    startFlightPlan(s.app);
+    s.click(0, 0);
+    s.click(0.2, 0);
+    return zs(onlyLayer(s));
+  }
+
+  it("fills the unresolved points on a later DEM event without an edit", () => {
+    mock.timers.enable({ apis: ["setTimeout"] });
+    const s = setup();
+    const before = longPlan(s);
+    assert.ok(Math.max(...before) < 1000, "the far half had no ground yet");
+    s.setDrawnWhere(null);
+    const updates = s.updates;
+    s.fire("sourcedata", sourceLoaded);
+    mock.timers.tick(400);
+    assert.equal(s.updates, updates + 1, "one write");
+    assert.ok(Math.max(...zs(onlyLayer(s))) > 1300, "the far half now follows the DEM");
+  });
+
+  it("re-samples only the points that had no ground", () => {
+    mock.timers.enable({ apis: ["setTimeout"] });
+    const s = setup();
+    longPlan(s);
+    s.setDrawnWhere(null);
+    s.queried.length = 0;
+    s.fire("sourcedata", sourceLoaded);
+    mock.timers.tick(400);
+    assert.ok(s.queried.length === 0, "drawn sampling does not use the query path");
+    // The near half keeps its sample even when the DEM now answers differently there.
+    s.setTerrain(([lng]) => (lng < 0.1 ? 9000 : 1200));
+    s.fire("sourcedata", sourceLoaded);
+    mock.timers.tick(400);
+    assert.ok(zs(onlyLayer(s))[0] < 1000, "a good height is not re-sampled");
+  });
+
+  it("never replaces a good height with a null sample", () => {
+    mock.timers.enable({ apis: ["setTimeout"] });
+    const s = setup();
+    longPlan(s);
+    const good = zs(onlyLayer(s));
+    s.setDrawnWhere(() => false);
+    const updates = s.updates;
+    s.fire("sourcedata", sourceLoaded);
+    mock.timers.tick(400);
+    assert.equal(s.updates, updates, "nothing new, nothing written");
+    assert.deepEqual(zs(onlyLayer(s)), good);
+  });
+
+  it("writes nothing when a DEM event brings no change, and stops watching the DEM when all is known", () => {
+    mock.timers.enable({ apis: ["setTimeout"] });
+    const s = setup();
+    longPlan(s);
+    assert.equal(s.handlers.get("sourcedata")?.size, 1);
+    s.setDrawnWhere(null);
+    s.fire("sourcedata", sourceLoaded);
+    mock.timers.tick(400);
+    assert.equal(s.handlers.get("sourcedata")?.size ?? 0, 0, "nothing left unresolved");
+    assert.equal(s.handlers.get("terrain")?.size, 1, "terrain switches are still followed");
+    const updates = s.updates;
+    s.fire("terrain");
+    mock.timers.tick(400);
+    assert.equal(s.updates, updates);
+  });
+
+  it("makes the no-terrain notice follow the terrain switch", () => {
+    mock.timers.enable({ apis: ["setTimeout"] });
+    const s = setup();
+    startFlightPlan(s.app);
+    s.click(0, 0);
+    s.click(0.1, 0);
+    assert.equal(groundMissingNow(), true);
+    let notified = 0;
+    const off = subscribeFlightPlanTool(() => (notified += 1));
+    s.setTerrain(() => 300);
+    s.fire("terrain");
+    assert.equal(groundMissingNow(), false, "updates before the debounce");
+    s.setTerrain(null);
+    s.fire("terrain");
+    assert.equal(groundMissingNow(), true);
+    assert.ok(notified >= 2);
+    off();
+  });
+
+  it("re-arms the watcher after the engine is swapped", () => {
+    mock.timers.enable({ apis: ["setTimeout"] });
+    const s = setup(true);
+    const terrainListeners = () => s.handlers.get("terrain")?.size ?? 0;
+    openRouteAnimationPanel(s.app);
+    const engineOnly = terrainListeners();
+    startFlightPlan(s.app);
+    s.click(0, 0);
+    s.click(0.1, 0);
+    assert.equal(terrainListeners(), engineOnly + 1);
+    // Swap: the engine detaches, then a new one attaches to the same plan.
+    closeRouteAnimationPanel(s.app);
+    assert.equal(terrainListeners(), 0);
+    openRouteAnimationPanel(s.app);
+    assert.equal(terrainListeners(), engineOnly + 1, "watching again");
+    s.setTerrain(() => 700);
+    s.fire("terrain");
+    mock.timers.tick(400);
+    assert.ok(zs(onlyLayer(s))[0] >= 700, "heights follow the terrain again");
+  });
+
+  it("does not re-arm when no plan exists", () => {
+    const s = setup(true);
+    openRouteAnimationPanel(s.app);
+    const engineOnly = s.handlers.get("terrain")?.size ?? 0;
+    closeRouteAnimationPanel(s.app);
+    openRouteAnimationPanel(s.app);
+    assert.equal(s.handlers.get("terrain")?.size ?? 0, engineOnly);
   });
 });

@@ -403,6 +403,7 @@ describe("RouteAnimationPanel", () => {
       const layers = new Map<string, FeatureCollection>();
       let next = 0;
       let tool: string | null = null;
+      let terrainOn = false;
       const toolListeners = new Set<(t: string | null) => void>();
       const map = {
         on: (ev: string, fn: (e: unknown) => void) => {
@@ -419,8 +420,11 @@ describe("RouteAnimationPanel", () => {
         updateImage: () => undefined,
         getLayer: () => undefined,
         triggerRepaint: () => undefined,
-        getTerrain: () => null,
-        queryTerrainElevation: () => null,
+        getTerrain: () => (terrainOn ? { exaggeration: 1, source: "dem" } : null),
+        queryTerrainElevation: () => (terrainOn ? 300 : null),
+      };
+      const fire = (ev: string) => {
+        for (const fn of [...(handlers.get(ev) ?? [])]) fn({});
       };
       const app = {
         getMap: () => map,
@@ -448,6 +452,10 @@ describe("RouteAnimationPanel", () => {
         map,
         layers,
         toolListeners,
+        setTerrainOn: (on: boolean) => {
+          terrainOn = on;
+          fire("terrain");
+        },
         setTool: (next: string | null) => {
           tool = next;
           for (const cb of [...toolListeners]) cb(next);
@@ -659,6 +667,17 @@ describe("RouteAnimationPanel", () => {
       // The fake map has no terrain, so building the layer reports the ground missing.
       assert.equal(flightTool.getFlightPlanGroundMissing(), true);
       assert.ok(screen.getByText("No terrain: heights are measured from sea level."));
+    });
+
+    it("hides the no-terrain notice when terrain is turned on, and shows it again when off", async () => {
+      openPanel(PLAN);
+      await settle();
+      const notice = "No terrain: heights are measured from sea level.";
+      assert.ok(screen.getByText(notice));
+      act(() => stub.setTerrainOn(true));
+      assert.equal(screen.queryByText(notice), null);
+      act(() => stub.setTerrainOn(false));
+      assert.ok(screen.getByText(notice));
     });
 
     it("builds the layer once when it opens with a saved plan", async () => {

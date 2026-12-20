@@ -20,7 +20,9 @@ import type { FeatureCollection } from "geojson";
 import type { GeoLibreAppAPI } from "../types";
 import {
   getRouteAnimationSettings,
+  getRouteAnimationApp,
   setRouteAnimationSettings,
+  subscribeRouteAnimationEngineAttach,
   subscribeRouteAnimationEngineDetach,
 } from "./maplibre-route-animation";
 import {
@@ -183,7 +185,19 @@ export interface FlightPlanRefreshOptions {
    * terrain loading), which never move the selection or reset progress.
    */
   select: boolean;
+  /**
+   * Passive refreshes only: sample every point again instead of just the ones
+   * that had no ground sample yet. Set when the terrain itself changed.
+   */
+  resampleAll?: boolean;
 }
+
+/**
+ * The drawn ground sample of each densified path point, null where none was
+ * available yet (off screen, or its DEM tile not loaded). Later passive
+ * refreshes fill the nulls in and never replace a sample with null.
+ */
+let groundMemo: (number | null)[] | null = null;
 
 /** Z values closer than this to the layer's current ones are not written again. */
 const Z_CHANGE_TOLERANCE_M = 1;
@@ -244,20 +258,50 @@ export async function refreshFlightPlanLayer(
     }
     layerId = null;
     lastWritten = null;
+    groundMemo = null;
     setMissing(false);
     return;
   }
-  // A passive refresh rebuilds the heights on its own, so it only trusts the
-  // terrain as drawn: elsewhere MapLibre answers from a coarse parent tile.
-  const sampled = sampleGround(app, path, !options.select);
-  const ground = Array.isArray(sampled) ? sampled : await sampled;
-  if (mine !== generation) return;
+  // The terrain as drawn is the only ground a passive refresh trusts: elsewhere
+  // MapLibre answers from a coarse parent tile. An edit also falls back to that
+  // answer for the points that are not drawn, so a plan never starts blank.
+  const terrainOn = terrainEnabled(app);
+  const memo = groundMemo && groundMemo.length === path.length ? groundMemo : null;
+  let ground: (number | null)[];
+  if (options.select) {
+    // Arrays are used as they are: awaiting one would delay the MapLibre path by a tick.
+    const drawnRaw = sampleGround(app, path, true);
+    const drawn = Array.isArray(drawnRaw) ? drawnRaw : await drawnRaw;
+    const looseRaw = getStyleMap(app) ? sampleGround(app, path, false) : drawn;
+    const loose = Array.isArray(looseRaw) ? looseRaw : await looseRaw;
+    if (mine !== generation) return;
+    groundMemo = drawn;
+    ground = drawn.map((g, i) => g ?? loose[i] ?? null);
+  } else {
+    // Only the points still unknown are sampled again, unless the terrain changed.
+    const todo = path
+      .map((_, i) => i)
+      .filter((i) => !memo || !terrainOn || options.resampleAll || memo[i] === null);
+    const freshRaw = sampleGround(
+      app,
+      todo.map((i) => path[i]),
+      true,
+    );
+    const fresh = Array.isArray(freshRaw) ? freshRaw : await freshRaw;
+    if (mine !== generation) return;
+    const merged: (number | null)[] = memo && terrainOn ? memo.slice() : path.map(() => null);
+    todo.forEach((i, k) => {
+      if (fresh[k] !== null && fresh[k] !== undefined) merged[i] = fresh[k];
+    });
+    groundMemo = merged;
+    ground = merged;
+  }
+  syncDemWatch?.();
   const existing = findPlanLayer(app);
-  // Terrain is on but its DEM is not drawn under the whole path (still loading,
-  // or part of the path is off screen): heights built now would count from sea
-  // level or a coarse parent tile and overwrite good ones. Keep the layer as is;
-  // the next terrain event tries again.
-  if (!options.select && existing && terrainEnabled(app) && ground.some((g) => g === null)) {
+  // Terrain is on but nothing is drawn under the path yet (the DEM is still
+  // loading): heights built now would count from sea level and overwrite good
+  // ones. Keep the layer as it is; the next DEM event tries again.
+  if (!options.select && existing && terrainOn && ground.every((g) => g === null)) {
     return;
   }
   const built = buildFlightPlanFeature(plan, ground);
@@ -339,46 +383,89 @@ export function resumeFlightPlan(app: GeoLibreAppAPI): void {
 const TERRAIN_REFRESH_DEBOUNCE_MS = 300;
 
 let stopWatch: (() => void) | null = null;
+/** Attaches or drops the DEM listener to match whether any point is still unresolved. */
+let syncDemWatch: (() => void) | null = null;
+let stopAttachWatch: (() => void) | null = null;
 
 /** Stop following the terrain: drop the map listeners, the timer and the detach subscription. */
 function stopWatchingTerrain(): void {
   stopWatch?.();
   stopWatch = null;
+  syncDemWatch = null;
+}
+
+/** True while some point of the plan path has no drawn ground sample. */
+function hasUnresolved(): boolean {
+  return !groundMemo || groundMemo.some((g) => g === null);
 }
 
 /**
  * While a plan exists, re-sample the ground when the terrain is switched on or
  * off or its DEM source finishes loading a tile (MapLibre reports 0 under an
- * unloaded tile, so the heights first built may be wrong). Idempotent.
+ * unloaded tile, so the heights first built may be wrong). The DEM listener
+ * stays on only while some point is still unresolved. After the map engine is
+ * swapped the watcher is re-armed for the active plan. Idempotent.
  */
 function watchTerrain(app: GeoLibreAppAPI): void {
+  if (!stopAttachWatch) {
+    stopAttachWatch = subscribeRouteAnimationEngineAttach((attachedApp) => {
+      if (!getRouteAnimationSettings().flightPlan) return;
+      watchTerrain(attachedApp ?? getRouteAnimationApp() ?? app);
+    });
+  }
   if (stopWatch) return;
-  const map = getStyleMap(app);
-  if (!map) return;
+  const found = getStyleMap(app);
+  if (!found) return;
+  const map = found;
   let timer: ReturnType<typeof setTimeout> | null = null;
-  const schedule = (): void => {
+  let all = false;
+  const schedule = (terrainChanged: boolean): void => {
+    if (terrainChanged) all = true;
     if (timer !== null) clearTimeout(timer);
     timer = setTimeout(() => {
       timer = null;
-      refreshQuietly(app, { select: false });
+      const resampleAll = all;
+      all = false;
+      refreshQuietly(app, { select: false, resampleAll });
     }, TERRAIN_REFRESH_DEBOUNCE_MS);
   };
-  const onTerrain = (): void => schedule();
+  const onTerrain = (): void => {
+    // The notice follows the terrain switch right away; the heights follow the debounce.
+    if (groundMemo) setMissing(!terrainEnabled(app));
+    attachDem();
+    schedule(true);
+  };
   const onSourceData = (e: { sourceId?: string; isSourceLoaded?: boolean }): void => {
     if (!e?.isSourceLoaded) return;
     const source = (
       map as unknown as { getTerrain?: () => { source?: string } | null | undefined }
     ).getTerrain?.()?.source;
-    if (source && e.sourceId === source) schedule();
+    if (source && e.sourceId === source) schedule(false);
   };
+  let demAttached = false;
+  function attachDem(): void {
+    if (demAttached) return;
+    demAttached = true;
+    map.on("sourcedata", onSourceData);
+  }
+  function detachDem(): void {
+    if (!demAttached) return;
+    demAttached = false;
+    map.off("sourcedata", onSourceData);
+  }
   map.on("terrain", onTerrain);
-  map.on("sourcedata", onSourceData);
-  const unsubscribe = subscribeRouteAnimationEngineDetach(stopWatchingTerrain);
+  attachDem();
+  syncDemWatch = () => (hasUnresolved() ? attachDem() : detachDem());
+  const unsubscribe = subscribeRouteAnimationEngineDetach(() => {
+    // The old map's samples mean nothing on the next one.
+    groundMemo = null;
+    stopWatchingTerrain();
+  });
   stopWatch = () => {
     if (timer !== null) clearTimeout(timer);
     timer = null;
     map.off("terrain", onTerrain);
-    map.off("sourcedata", onSourceData);
+    detachDem();
     unsubscribe();
   };
 }
@@ -521,5 +608,6 @@ export function clearFlightPlan(app: GeoLibreAppAPI): void {
   }
   layerId = null;
   lastWritten = null;
+  groundMemo = null;
   setMissing(false);
 }
