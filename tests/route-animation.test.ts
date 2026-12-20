@@ -64,6 +64,16 @@ describe("normalizeRouteAnimationSettings", () => {
     assert.deepEqual(normalizeRouteAnimationSettings({}), DEFAULT_ROUTE_ANIMATION_SETTINGS);
   });
 
+  it("keeps a stored speedManual and infers it from the speed when the key is missing", () => {
+    assert.equal(DEFAULT_ROUTE_ANIMATION_SETTINGS.speedManual, false);
+    assert.equal(normalizeRouteAnimationSettings({ speedMps: 70, speedManual: false }).speedManual, false);
+    assert.equal(normalizeRouteAnimationSettings({ speedMps: 60, speedManual: true }).speedManual, true);
+    assert.equal(normalizeRouteAnimationSettings({ speedMps: 40 }).speedManual, true);
+    assert.equal(normalizeRouteAnimationSettings({ speedMps: 60 }).speedManual, false);
+    assert.equal(normalizeRouteAnimationSettings({}).speedManual, false);
+    assert.equal(normalizeRouteAnimationSettings({ speedManual: "yes", speedMps: 25 }).speedManual, true);
+  });
+
   it("loads old settings without a flight plan as null and cleans a junk one", () => {
     assert.equal(normalizeRouteAnimationSettings({ speedMps: 20 }).flightPlan, null);
     assert.equal(normalizeRouteAnimationSettings({ flightPlan: "junk" }).flightPlan, null);

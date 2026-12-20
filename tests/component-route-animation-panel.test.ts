@@ -508,6 +508,7 @@ describe("RouteAnimationPanel", () => {
       routeAnimation.setRouteAnimationSettings({
         flightPlan: null,
         speedMps: 60,
+        speedManual: false,
         markerStyle: "arrow",
         aircraft: "drone",
       });
@@ -825,11 +826,55 @@ describe("RouteAnimationPanel", () => {
       assert.equal(speed(), 11, "a speed set by hand is kept");
     });
 
-    it("keeps a speed that came from a saved project", () => {
-      routeAnimation.setRouteAnimationSettings({ speedMps: 25 });
+    it("keeps a manual speed that equals an aircraft default after a reopen", () => {
       openPanel();
       fireEvent.change(screen.getByRole("combobox", { name: "Marker" }), {
         target: { value: "model" },
+      });
+      fireEvent.keyDown(screen.getByRole("slider", { name: "Speed" }), { key: "ArrowLeft" });
+      assert.equal(speed(), 9);
+      routeAnimation.setRouteAnimationSettings({ speedMps: 40 });
+      cleanup();
+      renderPanel();
+      fireEvent.change(screen.getByRole("combobox", { name: "Marker" }), {
+        target: { value: "model" },
+      });
+      fireEvent.click(btn("Plane"));
+      assert.equal(speed(), 40, "a manual 40 survives the reopen");
+    });
+
+    it("keeps a manual speed through a project restore while the panel is open", () => {
+      openPanel();
+      act(() => {
+        routeAnimation.restoreRouteAnimation(stub.app, {
+          speedMps: 70,
+          speedManual: true,
+          markerStyle: "model",
+          open: true,
+        });
+      });
+      fireEvent.click(btn("Helicopter"));
+      assert.equal(speed(), 70, "the restored manual 70 is kept");
+    });
+
+    it("keeps the speed of an older project that has no speedManual key", () => {
+      openPanel();
+      act(() => {
+        routeAnimation.restoreRouteAnimation(stub.app, { speedMps: 40, markerStyle: "model", open: true });
+      });
+      fireEvent.click(btn("Plane"));
+      assert.equal(speed(), 40);
+    });
+
+    it("keeps a speed that came from a saved project", () => {
+      openPanel();
+      act(() => {
+        routeAnimation.restoreRouteAnimation(stub.app, {
+          speedMps: 25,
+          speedManual: true,
+          markerStyle: "model",
+          open: true,
+        });
       });
       fireEvent.click(btn("Plane"));
       assert.equal(speed(), 25);

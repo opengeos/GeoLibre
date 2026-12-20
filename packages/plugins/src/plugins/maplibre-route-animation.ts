@@ -140,6 +140,12 @@ export interface RouteAnimationSettings {
   playing: boolean;
   /** Ground speed of the marker in meters per real second of playback. */
   speedMps: number;
+  /**
+   * True once the user has set the speed themselves; picking an aircraft then
+   * leaves it alone. False while the speed is the app default or one the panel
+   * applied from an aircraft.
+   */
+  speedManual: boolean;
   /** When true, playback wraps to the start instead of stopping at the end. */
   loop: boolean;
   /** Fraction of the route traversed, in `[0, 1]`. */
@@ -215,10 +221,22 @@ export function normalizeRouteAnimationSettings(
   base: RouteAnimationSettings = DEFAULT_ROUTE_ANIMATION_SETTINGS,
 ): RouteAnimationSettings {
   const c = (value ?? {}) as Partial<RouteAnimationSettings>;
+  const speedMps = clampNumber(
+    c.speedMps,
+    ROUTE_ANIM_SPEED_MIN,
+    ROUTE_ANIM_SPEED_MAX,
+    base.speedMps,
+  );
   return {
     layerId: typeof c.layerId === "string" && c.layerId.length > 0 ? c.layerId : base.layerId,
     playing: typeof c.playing === "boolean" ? c.playing : base.playing,
-    speedMps: clampNumber(c.speedMps, ROUTE_ANIM_SPEED_MIN, ROUTE_ANIM_SPEED_MAX, base.speedMps),
+    speedMps,
+    // Saved projects from before this setting infer it: a speed that is not the
+    // app default was chosen by the user.
+    speedManual:
+      typeof c.speedManual === "boolean"
+        ? c.speedManual
+        : speedMps !== DEFAULT_ROUTE_ANIMATION_SETTINGS.speedMps,
     loop: typeof c.loop === "boolean" ? c.loop : base.loop,
     progress: clampNumber(c.progress, 0, 1, base.progress),
     followCamera: typeof c.followCamera === "boolean" ? c.followCamera : base.followCamera,
@@ -274,6 +292,7 @@ function settingsEqual(a: RouteAnimationSettings, b: RouteAnimationSettings): bo
     a.layerId === b.layerId &&
     a.playing === b.playing &&
     a.speedMps === b.speedMps &&
+    a.speedManual === b.speedManual &&
     a.loop === b.loop &&
     a.progress === b.progress &&
     a.followCamera === b.followCamera &&

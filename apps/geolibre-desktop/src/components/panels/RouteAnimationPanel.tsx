@@ -1,7 +1,6 @@
 import { geojsonHasZCoordinates, styleValue, useAppStore } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
 import {
-  DEFAULT_ROUTE_ANIMATION_SETTINGS,
   ROUTE_ANIM_SPEED_MAX,
   ROUTE_ANIM_SPEED_MIN,
   ROUTE_FOLLOW_PITCH_MAX,
@@ -162,14 +161,6 @@ function isSavableModelUrl(url: string): boolean {
 /** Whether a link has a scheme we can't load (so the panel should say so). */
 const HAS_SCHEME = /^\s*[a-z][a-z0-9+.-]*:/i;
 
-/** True for a speed the panel itself would set: the app default or an aircraft's default. */
-function isDefaultSpeed(speed: number): boolean {
-  return (
-    speed === DEFAULT_ROUTE_ANIMATION_SETTINGS.speedMps ||
-    Object.values(AIRCRAFT_DEFAULT_SPEED_MPS).includes(speed)
-  );
-}
-
 /** Recording lifecycle: idle, capturing the canvas, or writing the file. */
 type RecordStatus = "idle" | "recording" | "saving";
 
@@ -276,12 +267,6 @@ function RouteAnimationCard({ mapControllerRef }: RouteAnimationPanelProps) {
     if (busy) finishFlightPlan();
   }, [busy]);
 
-  // Picking an aircraft sets its default speed, unless the user has set the
-  // speed by hand. Starts as "set by hand" when the speed the panel opens with
-  // is not one of the defaults (a saved project's own speed); the speed slider
-  // sets it. Applying a default never clears it.
-  const speedByHand = useRef(!isDefaultSpeed(getRouteAnimationSnapshot().speedMps));
-
   // Whether the selected layer is drawn elevated ("3D (Z values)") and how, kept
   // in a store-derived key so tweaking the exaggeration/offset in the Style
   // panel re-pushes the transform without re-resolving the geometry. Empty when
@@ -309,6 +294,7 @@ function RouteAnimationCard({ mapControllerRef }: RouteAnimationPanelProps) {
     layerId,
     playing,
     speedMps,
+    speedManual,
     loop,
     progress,
     followCamera,
@@ -670,8 +656,7 @@ function RouteAnimationCard({ mapControllerRef }: RouteAnimationPanelProps) {
             disabled={busy}
             format={(v) => `${Math.round(v)} m/s`}
             onChange={(v) => {
-              speedByHand.current = true;
-              setRouteAnimationSettings({ speedMps: v });
+              setRouteAnimationSettings({ speedMps: v, speedManual: true });
             }}
           />
 
@@ -689,8 +674,9 @@ function RouteAnimationCard({ mapControllerRef }: RouteAnimationPanelProps) {
                   const patch: Partial<RouteAnimationSettings> = { markerStyle: next };
                   // The 3D aircraft flies at its own pace (the drone's, unless the
                   // user has set one); the other markers keep the speed.
-                  if (next === "model" && aircraft !== "custom" && !speedByHand.current) {
+                  if (next === "model" && aircraft !== "custom" && !speedManual) {
                     patch.speedMps = AIRCRAFT_DEFAULT_SPEED_MPS[aircraft];
+                    patch.speedManual = false;
                   }
                   setRouteAnimationSettings(patch);
                 }}
@@ -713,7 +699,7 @@ function RouteAnimationCard({ mapControllerRef }: RouteAnimationPanelProps) {
               modelScale={modelScale}
               modelBank={modelBank}
               modelHeadingOffset={modelHeadingOffset}
-              speedByHand={speedByHand}
+              speedManual={speedManual}
               disabled={busy}
             />
           )}
@@ -1324,7 +1310,7 @@ interface AircraftOptionsProps {
   modelBank: boolean;
   modelHeadingOffset: number;
   /** True once the user has set the speed themselves; the aircraft defaults then stay out of the way. */
-  speedByHand: RefObject<boolean>;
+  speedManual: boolean;
   disabled: boolean;
 }
 
@@ -1341,7 +1327,7 @@ function AircraftOptions({
   modelScale,
   modelBank,
   modelHeadingOffset,
-  speedByHand,
+  speedManual,
   disabled,
 }: AircraftOptionsProps) {
   const { t } = useTranslation();
@@ -1404,8 +1390,9 @@ function AircraftOptions({
                   ? { aircraft: value, modelScale: 1 }
                   : { aircraft: value };
               // A built-in aircraft brings its usual speed, unless the user chose one.
-              if (value !== "custom" && !speedByHand.current) {
+              if (value !== "custom" && !speedManual) {
                 patch.speedMps = AIRCRAFT_DEFAULT_SPEED_MPS[value];
+                patch.speedManual = false;
               }
               setRouteAnimationSettings(patch);
             }}
