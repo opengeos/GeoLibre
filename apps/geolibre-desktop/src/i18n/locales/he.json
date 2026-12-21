@@ -12768,7 +12768,7 @@
     "searchCurrentMapAreaTitle": "הגבלת תוצאות החיפוש לאזור המפה הנוכחי",
     "searchPlacesNoResultsInArea": "לא נמצאו מקומות באזור המפה הנוכחי",
     "searchMapAreaProviderUnsupported": "{{provider}} אינו תומך בסינון לפי אזור מפה. מוצגות תוצאות מקומות לא מסוננות.",
-    "searchMapAreaAntimeridianUnsupported": "לא ניתן להחיל את מסנן אזור המפה על חיפוש מקומות שחוצה את קו התאריך.",
+    "searchMapAreaAntimeridianUnsupported": "לא ניתן להחיל את מסנן אזור המפה על חיפוש מקומות שחוצה את קו האורך 180°.",
     "searchMapAreaUnavailable": "אזור המפה הנוכחי אינו זמין בתצוגה זו.",
     "background": "רקע",
     "typeBackground": "רקע",
@@ -15066,7 +15066,7 @@
       "noArea": "לא צוין",
       "box": "תיבה תוחמת",
       "boxValue": "W {{west}}°  S {{south}}°  E {{east}}°  N {{north}}°",
-      "crossesAntimeridian": "חוצה את קו התאריך",
+      "crossesAntimeridian": "חוצה את קו האורך 180°",
       "definition": "הגדרה"
     },
     "coverage": {
@@ -15581,7 +15581,7 @@
       "invalidImageOverlay": "התגובה של שכבת־העל של התמונה המרוחקת לא הייתה תמונה חוקית.",
       "invalidTileTemplate": "תבנית כתובת ה־URL של האריחים משלבת מצייני מקום של שורות שאינם תואמים.",
       "invalidZoomRange": "יש להזין רמות זום שלמות חוקיות בין 0 ל־24 שבהן מינימום <= מקסימום.",
-      "antimeridianUnsupported": "אזורים שחוצים את קו התאריך אינם נתמכים עדיין בחבילות לא מקוונות. יש לבחור אזור בין קו אורך -180° ל־180°."
+      "antimeridianUnsupported": "אזורים שחוצים את קו האורך 180° אינם נתמכים עדיין בחבילות לא מקוונות. יש לבחור אזור בין קו אורך -180° ל־180°."
     }
   }
 }

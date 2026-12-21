@@ -4816,7 +4816,7 @@
       "statusIncomplete": "Wypełnij poniższe wymagane pola, aby włączyć {{provider}}.",
       "secretsNote": "Dane uwierzytelniające są zapisywane lokalnie na tym urządzeniu, a nie w udostępnianym pliku projektu, więc zachowują się po ponownym uruchomieniu. Każdy, kto ma dostęp do tego urządzenia, może je odczytać.",
       "secretsNoteKeychain": "Klucze API i inne tajne pola są przechowywane w systemowym pęku kluczy, a nie w udostępnianym pliku projektu, więc zachowują się po ponownym uruchomieniu. Inne pola, takie jak nazwy modeli i adresy URL, są zapisywane w ustawieniach GeoLibre na tym urządzeniu.",
-      "secretsNoteSession": "Klucze API i inne tajne pola są przechowywane w pamięci tylko na czas tej sesji strony, nigdy w pamięci przeglądarki ani w udostępnianym pliku projektu. Są usuwane po zakończeniu sesji strony i trzeba je wprowadzić ponownie w następnej sesji. Pola niejawne, takie jak nazwy modeli i adresy URL, są zapisywane w ustawieniach GeoLibre w tej przeglądarce.",
+      "secretsNoteSession": "Klucze API i inne tajne pola są przechowywane w pamięci tylko na czas tej sesji strony, nigdy w pamięci przeglądarki ani w udostępnianym pliku projektu. Są usuwane po zakończeniu sesji strony i trzeba je wprowadzić ponownie w następnej sesji. Pola niebędące sekretami, takie jak nazwy modeli i adresy URL, są zapisywane w ustawieniach GeoLibre w tej przeglądarce.",
       "getCredentials": "Gdzie uzyskać dane uwierzytelniające {{provider}}",
       "showValue": "Pokaż {{name}}",
       "hideValue": "Ukryj {{name}}",
