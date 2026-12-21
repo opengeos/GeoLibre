@@ -146,7 +146,7 @@ async function readRasterLayerBytes(
  * in memory.
  */
 function vectorLayerBytes(layer: GeoLibreLayer): ArrayBuffer | null {
-  const geojson = materializeLayerGeoJson(layer);
+  const geojson = materializeLayerGeoJson(layer, { cache: true });
   if (!geojson) return null;
   // `encode` returns a view over an exactly sized buffer, so `.buffer` holds
   // only the encoded bytes.
@@ -809,9 +809,16 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
       // A failed replacement drops the input's earlier pick, so a run cannot
       // silently use the old layer or file behind the error.
       const dropPreviousPick = () => {
+        clientRunIdRef.current += 1;
+        clientAbortRef.current?.abort();
+        setClientRunning(false);
         if (kind === "raster")
           setClientAdditionalInputs((prev) => omitClientSecondaryInput(prev, key));
         else setClientVectorInputs((prev) => omitClientSecondaryInput(prev, key));
+        // The last result was computed from the dropped input; do not keep
+        // offering it for download.
+        setClientResult(null);
+        setClientLog([]);
       };
       try {
         let bytes: ArrayBuffer | null;
@@ -1483,7 +1490,7 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
                   inputKind={clientParam?.kind}
                   layerOptions={paramLayerOptions(param)}
                   onPickLayer={(layerId) => void chooseParamLayer(param, layerId)}
-                  layerLoading={resolvingParamLayers.has(param.id)}
+                  layerLoading={engine === "client" && resolvingParamLayers.has(param.id)}
                   layerPickDisabled={running}
                   onClear={
                     clientParam && entry
