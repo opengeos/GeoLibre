@@ -253,6 +253,9 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
   // Per-letter pick sequence tokens so a superseded secondary file read cannot
   // overwrite a newer selection or a Clear action.
   const secondaryPickTokensRef = useRef<Record<string, number>>({});
+  // Per-input file-dialog sequence, separate from the pick tokens above, so
+  // the newest file selection wins even when an older read finishes first.
+  const secondaryFileSeqRef = useRef<Record<string, number>>({});
   // In-flight map-layer reads for secondary inputs, keyed like the pick tokens
   // (`raster:B`, `vector:mask_path`), aborted on reset, clear, or a newer pick.
   const secondaryFetchAbortRef = useRef<Record<string, AbortController>>({});
@@ -490,10 +493,13 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
         // Claim the input only once a file is chosen, so cancelling the
         // dialog keeps an in-flight map-layer pick. A layer pick, Clear, or
         // another file made while the dialog was open moves the token on and
-        // wins instead.
+        // wins instead; among overlapping file picks the newest one wins.
         const startToken = secondaryPickTokensRef.current[token] ?? 0;
+        const fileSeq = (secondaryFileSeqRef.current[token] ?? 0) + 1;
+        secondaryFileSeqRef.current[token] = fileSeq;
         const stale = () =>
           session !== formSessionRef.current ||
+          secondaryFileSeqRef.current[token] !== fileSeq ||
           (secondaryPickTokensRef.current[token] ?? 0) !== startToken;
         try {
           const picked = await openLocalDataFileWithFallback({
@@ -1195,6 +1201,12 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
   }, [clientResult, tool, t]);
 
   const running = Boolean(job && RUNNING_JOB_STATUSES.has(job.status)) || clientRunning;
+  // A map-layer read still loading for a visible input blocks Run; one for an
+  // input hidden since (e.g. Cut and fill's reference surface after switching
+  // to a plane) does not, since the run skips hidden inputs.
+  const pendingVisibleLayerRead = tool.parameters.some(
+    (param) => resolvingParamLayers.has(param.id) && isParamVisible(param),
+  );
   // One caption for the client progress line and its bar's accessible name.
   const clientProgressCaption = clientProgress
     ? clientProgress.stage === "strips"
@@ -1468,7 +1480,7 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
                   (engine === "sidecar" && !sidecarAllowed) ||
                   (engine === "sidecar" && runtimeAvailable !== true) ||
                   (engine === "client" && !clientInput) ||
-                  resolvingParamLayers.size > 0
+                  pendingVisibleLayerRead
                 }
                 className="gap-2"
               >

@@ -405,6 +405,34 @@ describe("Raster tools browser inputs", () => {
       mock.restoreAll();
     }
   });
+  it("keeps the newest Raster B file when an older read finishes first", async () => {
+    const reads: ReturnType<typeof Promise.withResolvers<ArrayBuffer>>[] = [];
+    mock.method(HTMLInputElement.prototype, "click", function (this: HTMLInputElement) {
+      const pending = Promise.withResolvers<ArrayBuffer>();
+      reads.push(pending);
+      Object.defineProperty(this, "files", {
+        configurable: true,
+        value: [{ name: `b${reads.length}.tif`, arrayBuffer: () => pending.promise }],
+      });
+      this.dispatchEvent(new Event("change"));
+    });
+    try {
+      useAppStore.getState().setRasterToolOpen("raster-calc");
+      render(createElement(RasterToolsDialog, { mapControllerRef: { current: null } }));
+      await screen.findByLabelText(/Raster B/);
+      const pickB = () =>
+        fireEvent.click(screen.getAllByTitle(i18n.t("processing.filePicker.chooseFile"))[0]);
+      pickB();
+      pickB();
+      assert.equal(reads.length, 2);
+      await act(async () => reads[0].resolve(new ArrayBuffer(8)));
+      await act(async () => reads[1].resolve(new ArrayBuffer(8)));
+      assert.equal((document.getElementById("b_path") as HTMLInputElement).value, "b2.tif");
+    } finally {
+      cleanup();
+      mock.restoreAll();
+    }
+  });
   it("keeps Run disabled while a Raster B layer is still loading", async () => {
     const pending = Promise.withResolvers<Response>();
     mock.method(globalThis, "fetch", async (url: string) =>
