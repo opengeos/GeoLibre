@@ -113,10 +113,13 @@ export function syncExternalNativeLayer(
   // properties to set, so the panel's opacity/visibility only reach it through
   // the setters the registration supplied. Forward them before the branches
   // below, which cover the native visibility/zoom/order work the custom layer
-  // still honors. Secondary panes and overview maps pass
-  // `allowExternalBridge = false` because the global bridge targets the
-  // primary map's plugin control.
+  // still honors. When a full basemap style swap dropped the plugin's native
+  // layer(s), run the bridge's `restore` hook first so the visibility/order
+  // sync below finds the re-attached layer(s). Secondary panes and overview
+  // maps pass `allowExternalBridge = false` because the global bridge targets
+  // the primary map's plugin control.
   if (allowExternalBridge) {
+    restoreExternalNativeLayer(map, layer, nativeLayerIds, beforeId);
     applyExternalNativePaintBridge(layer);
   }
 
@@ -435,6 +438,29 @@ export const appliedBridgeState = new Map<
   string,
   { bridge: ExternalNativePaintBridge; opacity: number; visible: boolean }
 >();
+
+// Re-attach a plugin-owned native layer (for example a Zarr custom WebGL layer)
+// when a full style swap dropped it from the map.
+function restoreExternalNativeLayer(
+  map: maplibregl.Map,
+  layer: GeoLibreLayer,
+  nativeLayerIds: string[],
+  beforeId?: string,
+): void {
+  if (nativeLayerIds.length === 0) return;
+  const bridge = getExternalNativePaintBridge(layer.id);
+  if (!bridge?.restore) return;
+  if (nativeLayerIds.every((id) => map.getLayer(id))) return;
+  try {
+    bridge.restore(beforeId);
+  } catch (error) {
+    console.warn(`[layer-sync] restore hook failed for layer "${layer.id}":`, error);
+  }
+  // A restored layer may have recreated its renderer or lost its last applied
+  // opacity/visibility, so clear the cache and let applyExternalNativePaintBridge
+  // push the current store state once.
+  appliedBridgeState.delete(layer.id);
+}
 
 // Forward the panel's generic controls to a plugin-painted layer's own API. The
 // setters are optional, so a plugin can bridge opacity only (the common case:

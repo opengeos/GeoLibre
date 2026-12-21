@@ -33,6 +33,13 @@ export interface ExternalNativePaintBridge {
    * resources or stop fetching while hidden.
    */
   setVisibility?: (visible: boolean) => void;
+  /**
+   * Re-attach or recreate the plugin's native MapLibre layer(s) when a full
+   * style swap (such as a basemap change via `setStyle(..., { diff: false })`)
+   * has dropped them from the map. Called by layer sync on the primary map
+   * whenever a registered `nativeLayerId` is missing.
+   */
+  restore?: (beforeId?: string) => void;
 }
 
 /** Serializable paint-ownership marker stored in `GeoLibreLayer.metadata`. */
@@ -75,7 +82,7 @@ export function setExternalNativePaintBridge(
   layerId: string,
   bridge: ExternalNativePaintBridge | undefined,
 ): void {
-  if (bridge && (bridge.setOpacity || bridge.setVisibility)) {
+  if (bridge && (bridge.setOpacity || bridge.setVisibility || bridge.restore)) {
     paintBridges.set(layerId, bridge);
   } else {
     paintBridges.delete(layerId);
