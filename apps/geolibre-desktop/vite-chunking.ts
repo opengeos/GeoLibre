@@ -168,8 +168,12 @@ export function bootBundleBudgetPlugin(): Plugin {
   return {
     name: "geolibre-boot-bundle-budget",
     apply: "build",
-    generateBundle(_, bundle) {
-      // Sizes are only meaningful once selectiveJsMinifyPlugin has run.
+    // writeBundle, not generateBundle: it runs after every plugin's
+    // generateBundle, so the chunks are minified (selectiveJsMinifyPlugin) and
+    // carry Vite's __vite__mapDeps preload table, matching what
+    // scripts/bundle-report.mjs measures from disk.
+    writeBundle(_, bundle) {
+      // Debug builds skip minification, so their sizes mean nothing.
       if (process.env.TAURI_DEBUG) return;
       const chunks = Object.values(bundle).filter(
         (chunk): chunk is OutputChunk => chunk.type === "chunk",
