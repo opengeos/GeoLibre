@@ -1745,7 +1745,9 @@ It also fails when the first view grows past its budget. The first view is the
 boot set plus `App`'s static import graph: `main.tsx` imports `App`
 dynamically, so it is not modulepreloaded, but nothing renders until it has
 loaded. The check is `bootBundleBudgetPlugin` in
-`apps/geolibre-desktop/vite-chunking.ts`.
+`apps/geolibre-desktop/vite-chunking.ts`. The first view does not count CSS or
+the Clerk or Auth0 gate chunk, which `main.tsx` also loads before the first
+render when a deployment configures one.
 
 | Budget                | Limit                     | Measured when set |
 | --------------------- | ------------------------- | ----------------- |
@@ -1755,9 +1757,10 @@ loaded. The check is `bootBundleBudgetPlugin` in
 | `firstView.gzipBytes` | 3.75 MiB, gzip level 9    | ~3.67 MiB         |
 
 The first-view budgets are the measured size rounded up to the next quarter
-MiB, so they act as a ratchet with 2-4% headroom. The Tauri, embed, store and
-no-CDN builds measured the same or smaller. When a change makes the first view
-smaller, lower them in the same PR.
+MiB, so they act as a tight ratchet: about 1% raw and 2% gzip headroom on the
+report's figures when set. The Tauri, embed, store and no-CDN builds measured
+the same or smaller. When a change makes the first view smaller, lower them in
+the same PR.
 
 Gzip is the closer proxy for what a browser downloads; raw is what it parses.
 Most regressions trip both, because they come from a chunk-grouping change
