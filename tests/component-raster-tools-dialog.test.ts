@@ -310,6 +310,44 @@ describe("Raster tools browser inputs", () => {
       mock.restoreAll();
     }
   });
+  it("keeps Run disabled while a Raster B layer is still loading", async () => {
+    const pending = Promise.withResolvers<Response>();
+    mock.method(globalThis, "fetch", async (url: string) =>
+      String(url).includes("nir") ? pending.promise : new Response(new Uint8Array(8)),
+    );
+    try {
+      const raster = (id: string, name: string) =>
+        geojsonLayer({
+          id,
+          name,
+          type: "cog",
+          source: { type: "cog", url: `https://example.com/${id}.tif` },
+          geojson: undefined,
+        });
+      useAppStore.setState({ layers: [raster("red", "Red band"), raster("nir", "NIR band")] });
+      useAppStore.getState().setRasterToolOpen("raster-calc");
+      render(createElement(RasterToolsDialog, { mapControllerRef: { current: null } }));
+      const run = () => screen.getByRole("button", { name: "Run" }) as HTMLButtonElement;
+
+      fireEvent.change(await screen.findByLabelText(i18n.t("toolbar.rasterTool.useAddedLayer")), {
+        target: { value: "red" },
+      });
+      await waitFor(() => assert.equal(run().disabled, false));
+
+      const bLabel = i18n.t("toolbar.rasterTool.useAddedLayerFor", {
+        label: "Raster B (optional)",
+      });
+      fireEvent.change(screen.getByLabelText(bLabel), { target: { value: "nir" } });
+      await waitFor(() => assert.equal(run().disabled, true));
+
+      await act(async () => pending.resolve(new Response(new Uint8Array(8))));
+      await waitFor(() => assert.equal(run().disabled, false));
+      assert.equal((document.getElementById("b_path") as HTMLInputElement).value, "NIR band");
+    } finally {
+      cleanup();
+      mock.restoreAll();
+    }
+  });
   it("fills a clip mask from a vector layer on the map", async () => {
     useAppStore.setState({
       layers: [

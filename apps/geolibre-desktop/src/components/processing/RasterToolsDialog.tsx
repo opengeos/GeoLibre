@@ -118,16 +118,29 @@ function sidecarRasterUrl(layer: GeoLibreLayer): string | null {
 }
 
 /**
+ * The local GeoTIFF path the sidecar can open for a secondary raster input, or
+ * null. The sidecar confines secondary inputs (Raster B/C, mosaic operands) to
+ * files inside its allowed roots, so a URL-backed or browser-loaded layer
+ * cannot fill one; only a desktop layer loaded from a `.tif`/`.tiff` file can.
+ */
+function sidecarRasterFilePath(layer: GeoLibreLayer): string | null {
+  if (layer.type !== "cog" && layer.type !== "raster") return null;
+  const path = layer.metadata.localFilePath;
+  return typeof path === "string" && /\.tiff?$/i.test(path.trim()) ? path.trim() : null;
+}
+
+/**
  * Read an added raster layer's GeoTIFF bytes for the client engine, capped at
  * {@link MAX_CLIENT_RASTER_BYTES}. A desktop-local file is size-checked before
- * it is read so an oversized raster fails fast.
+ * it is read so an oversized raster fails fast. Null when the layer has no
+ * readable raster source.
  */
 async function readRasterLayerBytes(
   layer: GeoLibreLayer,
   signal: AbortSignal,
-): Promise<ArrayBuffer> {
+): Promise<ArrayBuffer | null> {
   const url = rasterExportUrl(layer);
-  if (!url) throw new Error(`Layer "${layer.name}" has no readable raster source.`);
+  if (!url) return null;
   const localFilePath = layer.metadata.localFilePath;
   if (typeof localFilePath === "string" && localFilePath.trim()) {
     const fileSize = await localFileSizeBytes(localFilePath);
@@ -289,8 +302,11 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
   const [clientComputing, setClientComputing] = useState(false);
   // True while fetching a picked layer's bytes for the client engine.
   const [resolvingLayer, setResolvingLayer] = useState(false);
-  // Parameter id whose map-layer pick is still being read, if any.
-  const [resolvingParamLayer, setResolvingParamLayer] = useState<string | null>(null);
+  // Parameter ids whose map-layer pick is still being read. Run stays
+  // disabled until they settle so it cannot compute with a replaced input.
+  const [resolvingParamLayers, setResolvingParamLayers] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const [clientResult, setClientResult] = useState<{
     name: string;
     bytes: ArrayBuffer;
@@ -340,7 +356,7 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
     layerFetchAbortRef.current?.abort();
     abortSecondaryFetches(secondaryFetchAbortRef.current);
     setResolvingLayer(false);
-    setResolvingParamLayer(null);
+    setResolvingParamLayers(new Set());
     if (!open) return;
     secondaryPickTokensRef.current = {};
     setInputPath("");
@@ -485,9 +501,14 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
         const { kind, key } = clientParam;
         const token = `${kind}:${key}`;
         const session = formSessionRef.current;
-        const pickToken = (secondaryPickTokensRef.current[token] ?? 0) + 1;
-        secondaryPickTokensRef.current[token] = pickToken;
-        secondaryFetchAbortRef.current[token]?.abort();
+        // Claim the input only once a file is chosen, so cancelling the
+        // dialog keeps an in-flight map-layer pick. A layer pick, Clear, or
+        // another file made while the dialog was open moves the token on and
+        // wins instead.
+        const startToken = secondaryPickTokensRef.current[token] ?? 0;
+        const stale = () =>
+          session !== formSessionRef.current ||
+          (secondaryPickTokensRef.current[token] ?? 0) !== startToken;
         try {
           const picked = await openLocalDataFileWithFallback({
             filters: param.fileFilters ?? tool.inputFilters,
@@ -498,13 +519,9 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
             readBinary: true,
             maxBytes: kind === "vector" ? MAX_CLIENT_VECTOR_BYTES : MAX_CLIENT_RASTER_BYTES,
           });
-          if (
-            session !== formSessionRef.current ||
-            secondaryPickTokensRef.current[token] !== pickToken ||
-            !picked?.data
-          ) {
-            return;
-          }
+          if (stale() || !picked?.data) return;
+          secondaryPickTokensRef.current[token] = startToken + 1;
+          secondaryFetchAbortRef.current[token]?.abort();
           clientRunIdRef.current += 1;
           clientAbortRef.current?.abort();
           setClientRunning(false);
@@ -515,12 +532,7 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
           if (kind === "raster") setClientAdditionalInputs((prev) => ({ ...prev, [key]: entry }));
           else setClientVectorInputs((prev) => ({ ...prev, [key]: entry }));
         } catch (err) {
-          if (
-            session !== formSessionRef.current ||
-            secondaryPickTokensRef.current[token] !== pickToken
-          ) {
-            return;
-          }
+          if (stale()) return;
           setError(
             err instanceof FileTooLargeError
               ? kind === "vector"
@@ -687,7 +699,7 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
       setResolvingLayer(true);
       try {
         const bytes = await readRasterLayerBytes(layer, controller.signal);
-        if (controller.signal.aborted || stale()) return;
+        if (controller.signal.aborted || stale() || !bytes) return;
         clientRunIdRef.current += 1;
         clientAbortRef.current?.abort();
         setClientRunning(false);
@@ -728,12 +740,12 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
   // Layers on the map that can fill a secondary path parameter (Raster B/C, a
   // mosaic's other rasters, a clip mask, ...), mirroring the primary input's
   // quick-pick (#4237). The client engine reads any exportable raster or any
-  // in-memory vector layer; the sidecar can only open `http(s)` raster URLs,
-  // and has no path for an in-memory vector layer.
+  // in-memory vector layer; the sidecar needs a local GeoTIFF path, and has no
+  // path for an in-memory vector layer.
   const rasterParamLayerOptions = useMemo(
     () =>
       layers.filter((layer) =>
-        engine === "client" ? canExportRasterLayer(layer) : sidecarRasterUrl(layer) !== null,
+        engine === "client" ? canExportRasterLayer(layer) : sidecarRasterFilePath(layer) !== null,
       ),
     [layers, engine],
   );
@@ -764,8 +776,8 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
       if (!layer) return;
       setError(null);
       if (engine === "sidecar") {
-        const url = sidecarRasterUrl(layer);
-        if (url) setParam(param.id, url);
+        const path = sidecarRasterFilePath(layer);
+        if (path) setParam(param.id, path);
         return;
       }
       const clientParam = clientInputForParam(param);
@@ -780,7 +792,7 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
       secondaryFetchAbortRef.current[token]?.abort();
       const controller = new AbortController();
       secondaryFetchAbortRef.current[token] = controller;
-      setResolvingParamLayer(param.id);
+      setResolvingParamLayers((prev) => new Set(prev).add(param.id));
       try {
         let bytes: ArrayBuffer | null;
         if (kind === "raster") {
@@ -793,6 +805,11 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
         }
         if (controller.signal.aborted || stale()) return;
         if (!bytes) {
+          // Drop any earlier pick for this input so the run cannot use it
+          // behind the error.
+          if (kind === "raster")
+            setClientAdditionalInputs((prev) => omitClientSecondaryInput(prev, key));
+          else setClientVectorInputs((prev) => omitClientSecondaryInput(prev, key));
           setError(t("toolbar.rasterTool.layerLoadError"));
           return;
         }
@@ -824,7 +841,12 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
           delete secondaryFetchAbortRef.current[token];
           // Also clears after a file pick or Clear aborted this read; a newer
           // layer pick for the same input owns the spinner instead.
-          setResolvingParamLayer((cur) => (cur === param.id ? null : cur));
+          setResolvingParamLayers((prev) => {
+            if (!prev.has(param.id)) return prev;
+            const next = new Set(prev);
+            next.delete(param.id);
+            return next;
+          });
         }
       }
     },
@@ -1438,7 +1460,7 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
                   inputKind={clientParam?.kind}
                   layerOptions={paramLayerOptions(param)}
                   onPickLayer={(layerId) => void chooseParamLayer(param, layerId)}
-                  layerLoading={resolvingParamLayer === param.id}
+                  layerLoading={resolvingParamLayers.has(param.id)}
                   layerPickDisabled={running}
                   onClear={
                     clientParam && entry
@@ -1457,7 +1479,8 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
                   !processingCap.granted ||
                   (engine === "sidecar" && !sidecarAllowed) ||
                   (engine === "sidecar" && runtimeAvailable !== true) ||
-                  (engine === "client" && !clientInput)
+                  (engine === "client" && !clientInput) ||
+                  resolvingParamLayers.size > 0
                 }
                 className="gap-2"
               >
