@@ -433,6 +433,38 @@ describe("Raster tools browser inputs", () => {
       mock.restoreAll();
     }
   });
+  it("drops the previous Raster B when a replacement layer fails to load", async () => {
+    mock.method(globalThis, "fetch", async (url: string) =>
+      String(url).includes("broken")
+        ? new Response("nope", { status: 500 })
+        : new Response(new Uint8Array(8)),
+    );
+    try {
+      const raster = (id: string) =>
+        geojsonLayer({
+          id,
+          name: id,
+          type: "cog",
+          source: { type: "cog", url: `https://example.com/${id}.tif` },
+          geojson: undefined,
+        });
+      useAppStore.setState({ layers: [raster("nir"), raster("broken")] });
+      useAppStore.getState().setRasterToolOpen("raster-calc");
+      render(createElement(RasterToolsDialog, { mapControllerRef: { current: null } }));
+      const bPick = await screen.findByLabelText(
+        i18n.t("toolbar.rasterTool.useAddedLayerFor", { label: "Raster B (optional)" }),
+      );
+      const bValue = () => (document.getElementById("b_path") as HTMLInputElement).value;
+      fireEvent.change(bPick, { target: { value: "nir" } });
+      await waitFor(() => assert.equal(bValue(), "nir"));
+      fireEvent.change(bPick, { target: { value: "broken" } });
+      await screen.findByText("HTTP 500");
+      assert.equal(bValue(), "");
+    } finally {
+      cleanup();
+      mock.restoreAll();
+    }
+  });
   it("keeps Run disabled while a Raster B layer is still loading", async () => {
     const pending = Promise.withResolvers<Response>();
     mock.method(globalThis, "fetch", async (url: string) =>

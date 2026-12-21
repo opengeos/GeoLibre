@@ -111,7 +111,7 @@ import {
  */
 function sidecarRasterFilePath(layer: GeoLibreLayer): string | null {
   if (layer.type !== "cog" && layer.type !== "raster") return null;
-  const path = layer.metadata.localFilePath;
+  const path = layer.metadata?.localFilePath;
   return typeof path === "string" && /\.tiff?$/i.test(path.trim()) ? path.trim() : null;
 }
 
@@ -127,7 +127,7 @@ async function readRasterLayerBytes(
 ): Promise<ArrayBuffer | null> {
   const url = rasterExportUrl(layer);
   if (!url) return null;
-  const localFilePath = layer.metadata.localFilePath;
+  const localFilePath = layer.metadata?.localFilePath;
   if (typeof localFilePath === "string" && localFilePath.trim()) {
     const fileSize = await localFileSizeBytes(localFilePath);
     if (fileSize !== undefined && fileSize > MAX_CLIENT_RASTER_BYTES) {
@@ -148,6 +148,8 @@ async function readRasterLayerBytes(
 function vectorLayerBytes(layer: GeoLibreLayer): ArrayBuffer | null {
   const geojson = materializeLayerGeoJson(layer);
   if (!geojson) return null;
+  // `encode` returns a view over an exactly sized buffer, so `.buffer` holds
+  // only the encoded bytes.
   return new TextEncoder().encode(JSON.stringify(geojson)).buffer as ArrayBuffer;
 }
 
@@ -718,6 +720,23 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
     [layers, engine, t],
   );
 
+  // Cancel a map-layer read whose input has just been hidden (e.g. Cut and
+  // fill's reference surface after switching to a plane): its completion
+  // would otherwise invalidate a run that no longer uses it. Aborting also
+  // releases its pending entry, so it no longer blocks Run.
+  useEffect(() => {
+    for (const param of tool.parameters) {
+      if (isParamVisible(param)) continue;
+      const clientParam = clientInputForParam(param);
+      if (!clientParam) continue;
+      const token = `${clientParam.kind}:${clientParam.key}`;
+      const controller = secondaryFetchAbortRef.current[token];
+      if (!controller) continue;
+      secondaryPickTokensRef.current[token] = (secondaryPickTokensRef.current[token] ?? 0) + 1;
+      controller.abort();
+    }
+  }, [tool, isParamVisible]);
+
   // Abort any in-flight layer-bytes fetch when the dialog unmounts.
   useEffect(
     () => () => {
@@ -787,6 +806,13 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
       const controller = new AbortController();
       secondaryFetchAbortRef.current[token] = controller;
       setResolvingParamLayers((prev) => new Set(prev).add(param.id));
+      // A failed replacement drops the input's earlier pick, so a run cannot
+      // silently use the old layer or file behind the error.
+      const dropPreviousPick = () => {
+        if (kind === "raster")
+          setClientAdditionalInputs((prev) => omitClientSecondaryInput(prev, key));
+        else setClientVectorInputs((prev) => omitClientSecondaryInput(prev, key));
+      };
       try {
         let bytes: ArrayBuffer | null;
         if (kind === "raster") {
@@ -799,11 +825,7 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
         }
         if (controller.signal.aborted || stale()) return;
         if (!bytes) {
-          // Drop any earlier pick for this input so the run cannot use it
-          // behind the error.
-          if (kind === "raster")
-            setClientAdditionalInputs((prev) => omitClientSecondaryInput(prev, key));
-          else setClientVectorInputs((prev) => omitClientSecondaryInput(prev, key));
+          dropPreviousPick();
           setError(t("toolbar.rasterTool.layerLoadError"));
           return;
         }
@@ -817,6 +839,7 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
         else setClientVectorInputs((prev) => ({ ...prev, [key]: entry }));
       } catch (err) {
         if (controller.signal.aborted || stale()) return;
+        dropPreviousPick();
         setError(
           err instanceof ResponseLimitError
             ? kind === "vector"
@@ -1204,9 +1227,9 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
   // A map-layer read still loading for a visible input blocks Run; one for an
   // input hidden since (e.g. Cut and fill's reference surface after switching
   // to a plane) does not, since the run skips hidden inputs.
-  const pendingVisibleLayerRead = tool.parameters.some(
-    (param) => resolvingParamLayers.has(param.id) && isParamVisible(param),
-  );
+  const pendingVisibleLayerRead =
+    engine === "client" &&
+    tool.parameters.some((param) => resolvingParamLayers.has(param.id) && isParamVisible(param));
   // One caption for the client progress line and its bar's accessible name.
   const clientProgressCaption = clientProgress
     ? clientProgress.stage === "strips"
