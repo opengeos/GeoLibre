@@ -159,6 +159,101 @@ describe("Raster tools browser inputs", () => {
       useAppStore.getState().resetAppCapabilities();
     }
   });
+  it("offers only local GeoTIFF layers to the sidecar and submits their paths (#4240)", async () => {
+    Object.defineProperty(window, "__TAURI_INTERNALS__", { configurable: true, value: {} });
+    useAppStore.getState().resetAppCapabilities();
+    const requests: { input_path: string; parameters: Record<string, unknown> }[] = [];
+    setSidecarFetch(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/raster/status"))
+        return Response.json({ available: true, message: "Runtime available" });
+      if (url.endsWith("/raster/run")) {
+        requests.push(JSON.parse(String(init?.body)));
+        return Response.json({
+          id: "raster-local-job",
+          tool_id: "raster-calc",
+          status: "running",
+          messages: [],
+          outputs: {},
+          created_at: "2026-01-01",
+          updated_at: "2026-01-01",
+        });
+      }
+      return Response.json({ id: "raster-local-job", status: "running", messages: [] });
+    });
+    try {
+      const raster = (id: string, metadata: Record<string, unknown>) =>
+        geojsonLayer({
+          id,
+          name: id,
+          type: "cog",
+          source: { type: "cog", url: `https://example.com/${id}.tif` },
+          geojson: undefined,
+          metadata,
+        });
+      useAppStore.setState({
+        layers: [
+          raster("remote", {}),
+          raster("red", { localFilePath: "/data/red.tif" }),
+          raster("nir", { localFilePath: "/data/nir.TIFF" }),
+        ],
+      });
+      useAppStore.getState().setRasterToolOpen("raster-calc");
+      render(createElement(RasterToolsDialog, { mapControllerRef: { current: null } }));
+      await waitFor(() =>
+        assert.equal(
+          (
+            screen.getByRole("option", {
+              name: i18n.t("toolbar.rasterTool.engineSidecar"),
+            }) as HTMLOptionElement
+          ).selected,
+          true,
+        ),
+      );
+
+      const primary = (await screen.findByLabelText(
+        i18n.t("toolbar.rasterTool.useAddedLayer"),
+      )) as HTMLSelectElement;
+      const bPick = screen.getByLabelText(
+        i18n.t("toolbar.rasterTool.useAddedLayerFor", { label: "Raster B (optional)" }),
+      ) as HTMLSelectElement;
+      for (const select of [primary, bPick]) {
+        assert.deepEqual(
+          Array.from(select.options)
+            .slice(1)
+            .map((o) => o.value),
+          ["red", "nir"],
+        );
+      }
+      fireEvent.change(primary, { target: { value: "red" } });
+      fireEvent.change(bPick, { target: { value: "nir" } });
+      assert.equal(
+        (document.getElementById("raster-input") as HTMLInputElement).value,
+        "/data/red.tif",
+      );
+      fireEvent.change(document.getElementById("raster-output") as HTMLInputElement, {
+        target: { value: "/data/out.tif" },
+      });
+      fireEvent.change(document.getElementById("expression") as HTMLInputElement, {
+        target: { value: "A - B" },
+      });
+      await waitFor(() =>
+        assert.equal(
+          (screen.getByRole("button", { name: "Run" }) as HTMLButtonElement).disabled,
+          false,
+        ),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Run" }));
+      await waitFor(() => assert.equal(requests.length, 1));
+      assert.equal(requests[0].input_path, "/data/red.tif");
+      assert.equal(requests[0].parameters.b_path, "/data/nir.TIFF");
+    } finally {
+      cleanup();
+      setSidecarFetch(null);
+      Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
+      useAppStore.getState().resetAppCapabilities();
+    }
+  });
   it("sends the spectral index's reflectance scale and offset to the sidecar", async () => {
     Object.defineProperty(window, "__TAURI_INTERNALS__", { configurable: true, value: {} });
     useAppStore.getState().resetAppCapabilities();

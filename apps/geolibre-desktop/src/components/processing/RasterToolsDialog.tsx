@@ -94,7 +94,6 @@ import { layerMatchesGeometryFilter } from "../../lib/processing-tool-defaults";
 import { readLimitedBody, ResponseLimitError } from "../../lib/bounded-response";
 import { localFileSizeBytes } from "../../lib/file-io/local-fs";
 import { canExportRasterLayer, rasterExportUrl } from "../../lib/raster-export";
-import { fetchableUrl } from "../../lib/url-utils";
 import {
   translateParameter,
   translateToolDescription,
@@ -103,25 +102,12 @@ import {
 } from "../../lib/processing-tool-i18n";
 
 /**
- * The input URL the Python sidecar can read for an added raster layer, or null
- * if there is none. Only raster layers with an `http(s)` source qualify:
- * rasterio/GDAL fetches remote COGs over the network (via `/vsicurl`), but
- * file-loaded rasters keep only a blob URL plus a bare file name in the store —
- * neither is readable by the backend process — and blob/data URLs cannot be
- * opened server-side. `fetchableUrl` unwraps `scheme://` wrappers (e.g.
- * `cog://https://…`) before the `http(s)` check.
- */
-function sidecarRasterUrl(layer: GeoLibreLayer): string | null {
-  if (layer.type !== "cog" && layer.type !== "raster") return null;
-  const url = fetchableUrl((layer.source as { url?: unknown }).url);
-  return url && /^https?:\/\//i.test(url) ? url : null;
-}
-
-/**
- * The local GeoTIFF path the sidecar can open for a secondary raster input, or
- * null. The sidecar confines secondary inputs (Raster B/C, mosaic operands) to
- * files inside its allowed roots, so a URL-backed or browser-loaded layer
- * cannot fill one; only a desktop layer loaded from a `.tif`/`.tiff` file can.
+ * The local GeoTIFF path the sidecar can open for an added raster layer, or
+ * null. The sidecar validates the primary input and every secondary input
+ * (Raster B/C, mosaic operands) as a file inside its allowed roots, so a
+ * URL-backed or browser-loaded layer cannot fill one (#4240); only a desktop
+ * layer loaded from a `.tif`/`.tiff` file, which records its path in
+ * `metadata.localFilePath`, can.
  */
 function sidecarRasterFilePath(layer: GeoLibreLayer): string | null {
   if (layer.type !== "cog" && layer.type !== "raster") return null;
@@ -653,7 +639,7 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
 
   // Raster layers already on the map that can seed this tool's input, so the
   // user need not browse to a file again. The client engine reads any raster's
-  // bytes (URL or local file); the sidecar can only open `http(s)` COGs. The
+  // bytes (URL or local file); the sidecar can only open local GeoTIFFs. The
   // quick-pick is skipped for tools whose primary input is a vector (e.g.
   // interpolation reads point GeoJSON), since those want a different layer kind.
   const toolTakesRasterInput = useMemo(
@@ -667,22 +653,24 @@ export function RasterToolsDialog({ mapControllerRef }: RasterToolsDialogProps):
     () =>
       toolTakesRasterInput
         ? layers.filter((layer) =>
-            engine === "client" ? canExportRasterLayer(layer) : sidecarRasterUrl(layer) !== null,
+            engine === "client"
+              ? canExportRasterLayer(layer)
+              : sidecarRasterFilePath(layer) !== null,
           )
         : [],
     [layers, engine, toolTakesRasterInput],
   );
 
-  // Populate the input from a layer chosen in the quick-pick dropdown: a URL for
-  // the sidecar, or the fetched bytes for the in-browser engine.
+  // Populate the input from a layer chosen in the quick-pick dropdown: a local
+  // path for the sidecar, or the fetched bytes for the in-browser engine.
   const chooseInputLayer = useCallback(
     async (layerId: string) => {
       const layer = layers.find((l) => l.id === layerId);
       if (!layer) return;
       setError(null);
       if (engine === "sidecar") {
-        const url = sidecarRasterUrl(layer);
-        if (url) setInputPath(url);
+        const path = sidecarRasterFilePath(layer);
+        if (path) setInputPath(path);
         return;
       }
       if (!rasterExportUrl(layer)) return;
