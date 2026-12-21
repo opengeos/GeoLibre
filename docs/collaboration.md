@@ -76,9 +76,12 @@ writer wins on that one value. A layer's `geojson` FeatureCollection is stored
 feature by feature (`meta`, `features` keyed by a generated key, and an `order`
 array), so concurrent edits to different features of one layer merge too, and
 editing one feature of a large layer sends a few hundred bytes rather than the
-layer. Each feature is one value, though: two people editing the same feature
-at once (even different attributes of it) resolve to one of the two edits. A
-delete wins over a concurrent edit of the deleted layer or feature.
+layer. Each feature is one value, though, so two people editing the same
+feature at once (even different attributes of it) is a conflict. The document
+records each feature's revisions, so a concurrent edit to the same feature, or
+an edit racing a delete of that feature, is kept as a conflict rather than
+applied: both versions are preserved with their authors, the shared feature is
+neither replaced nor deleted, and a participant chooses which version wins.
 
 `ProjectDoc.write(project, origin)` diffs a whole project against the document
 and records only the differences in one transaction tagged with `origin`;
@@ -572,9 +575,11 @@ environment. Until that env var is set, the feature stays dark.
 ## Limitations / v2
 
 - **Conflict granularity**: concurrent edits merge per property and per
-  feature. Two people changing the *same* property (or the same feature) at
-  once still resolve to one of the two values, and arrays other than a
-  layer's features (layer groups, bookmarks, widgets) are single values.
+  feature. Two people changing the *same* property at once still resolve to
+  one of the two values, and arrays other than a layer's features (layer
+  groups, bookmarks, widgets) are single values. Concurrent edits to the same
+  feature are held for a participant to resolve instead (op-level sessions
+  only; the snapshot fallback keeps last-write-wins).
 - **Payload size**: op-level sessions are bounded by `COLLAB_MAX_DOC_BYTES`
   (32 MiB by default) rather than the 10 MB frame cap. Clients on the
   snapshot fallback are still bound by `COLLAB_MAX_SNAPSHOT_BYTES` and stop
