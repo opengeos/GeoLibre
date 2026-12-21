@@ -120,6 +120,9 @@ export function policyEnvOverlay(policy: DeploymentPolicy | null): Record<string
   if (policy.services?.builtins !== undefined) {
     out.VITE_GEOLIBRE_BUILTIN_SERVICES = policy.services.builtins ? "on" : "off";
   }
+  if (policy.layerLibrary?.url !== undefined) {
+    out.VITE_GEOLIBRE_LAYER_LIBRARY_URL = policy.layerLibrary.url;
+  }
   if (policy.basemaps?.regional !== undefined) {
     out.VITE_GEOLIBRE_DISABLE_REGIONAL_BASEMAPS = policy.basemaps.regional ? "0" : "1";
   }

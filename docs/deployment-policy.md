@@ -355,6 +355,25 @@ data source.
 Like the rest of the policy this is client-side: it stops GeoLibre from
 requesting those tiles, not a modified client.
 
+## Read-only deployment Layer Library (`layerLibrary`)
+
+A deployment can publish a curated set of preconfigured layers (PMTiles, Zarr, vector/raster tiles, GeoJSON URLs, and other Layer Library entries) by pointing `layerLibrary.url` at a standard `geolibre-layer-library` JSON bundle (the same format exported by **Browser -> My Data**):
+
+```json
+{
+  "version": 1,
+  "layerLibrary": {
+    "url": "/layers/library.json"
+  }
+}
+```
+
+- `url` may be absolute (`https://...`) or relative to the app (such as `/layers/library.json`). On Docker, `GEOLIBRE_LAYER_LIBRARY_URL` sets the same field.
+- GeoLibre fetches the bundle separately after startup so a slow or unreachable bundle never delays initial rendering. If loading or parsing fails, the Browser panel's **Shared layers** section reports the failure and logs details to the console while the rest of the app continues working.
+- Entries appear in the read-only **Shared layers** section of the Browser panel next to **My Data** (without Rename, Delete, or Export actions), are kept separate from IndexedDB persistence, and have their IDs prefixed with `deployment:` so user imports cannot overwrite them.
+- Each entry may include a `capabilities` object of boolean UI flags (for example `{ "export": false }`), which is copied onto layers added from the entry. Capabilities only limit what the UI offers; they are not access control.
+- Plugins can inspect and add entries through `app.listLayerLibrary?.()` and `app.addLayerFromLibrary?.(entryId, options)`.
+
 ## Group-specific deployment policies
 
 Organizations running a compatible projects server can assign complete
@@ -526,6 +545,7 @@ require rebuilding the image.
 | `GEOLIBRE_CAPABILITIES` | `capabilities`: comma-separated names, or `none` for no grants |
 | `GEOLIBRE_SERVICES_FILE` | `services.catalog` |
 | `GEOLIBRE_BUILTIN_SERVICES=off` | `services.builtins: false` |
+| `GEOLIBRE_LAYER_LIBRARY_URL` | `layerLibrary.url` |
 | `GEOLIBRE_DISABLE_REGIONAL_BASEMAPS` | `basemaps.regional`: `1`/`true` sets `false`, `0`/`false` sets `true` |
 | `GEOLIBRE_SHARE_URL` | `sharing.shareUrl` |
 | `GEOLIBRE_COLLAB_URL` | `sharing.collabUrl` |

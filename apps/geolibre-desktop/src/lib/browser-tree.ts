@@ -75,6 +75,8 @@ export interface BrowserNode {
   removable?: boolean;
   /** The Layer Library entry this node re-adds (kind `library-layer`). */
   libraryLayerId?: string;
+  /** Optional short subtitle shown under the row label (kind `library-layer`). */
+  description?: string;
   /** True when the node can be renamed in place (kind `library-layer`). */
   renamable?: boolean;
   /** True when the node can be deleted from its library (kind `library-layer`). */
@@ -156,6 +158,15 @@ export interface BrowserTreeInput {
    */
   libraryLayers?: readonly LibraryLayerNodeInput[];
   /**
+   * Read-only deployment Layer Library entries (issue #4242) loaded from the
+   * policy's `layerLibrary.url` bundle. Rendered in its own read-only section
+   * next to My Data whenever entries are present or `deploymentLibraryStatus`
+   * is `"loading"`, `"loaded"`, or `"error"`.
+   */
+  deploymentLibraryLayers?: readonly LibraryLayerNodeInput[];
+  /** Load state of the deployment Layer Library bundle. */
+  deploymentLibraryStatus?: "idle" | "loading" | "loaded" | "error";
+  /**
    * Translated labels for the top-level sections. Optional so the pure module
    * (and its tests) default to English; the app passes `t()` values.
    */
@@ -167,6 +178,9 @@ export interface BrowserTreeInput {
     files?: string;
     favorites?: string;
     myData?: string;
+    sharedLayers?: string;
+    loadingSharedLayers?: string;
+    sharedLayersLoadFailed?: string;
     sqlServer?: string;
   };
 }
@@ -175,6 +189,8 @@ export interface BrowserTreeInput {
 export interface LibraryLayerNodeInput {
   id: string;
   name: string;
+  /** Optional short description shown under the label or as a tooltip. */
+  description?: string;
   /** True when only a filesystem-capable host can re-add it. */
   needsLocalFile?: boolean;
 }
@@ -220,21 +236,19 @@ function buildServiceKinds(services: readonly ServiceLibraryEntry[]): BrowserNod
       // The panel's "New connection" (＋) action opens this Add Data source.
       newConnectionKind: kind,
       count: entries.length,
-      children: entries.map(
-        (entry): BrowserNode => ({
-          id: `service:${entry.id}`,
-          kind: "service",
-          label: entry.name,
-          addable: true,
-          serviceId: entry.id,
-          serviceKind: entry.kind,
-          builtin: entry.builtin,
-          deployment: entry.deployment,
-          // A MapServer expands to its sublayers, filled lazily on first
-          // expand (GeoLibre#2780); see augmentArcGISServices.
-          ...(isArcGISMapServiceEntry(entry) ? { children: [] } : {}),
-        }),
-      ),
+      children: entries.map((entry): BrowserNode => ({
+        id: `service:${entry.id}`,
+        kind: "service",
+        label: entry.name,
+        addable: true,
+        serviceId: entry.id,
+        serviceKind: entry.kind,
+        builtin: entry.builtin,
+        deployment: entry.deployment,
+        // A MapServer expands to its sublayers, filled lazily on first
+        // expand (GeoLibre#2780); see augmentArcGISServices.
+        ...(isArcGISMapServiceEntry(entry) ? { children: [] } : {}),
+      })),
     };
   });
 }
@@ -267,15 +281,13 @@ export function buildBrowserTree(input: BrowserTreeInput): BrowserNode[] {
     children: kinds,
   };
 
-  const recentChildren = input.recentProjects.map(
-    (entry): BrowserNode => ({
-      id: `recent:${entry.path}`,
-      kind: "recent-project",
-      label: entry.name,
-      addable: true,
-      projectPath: entry.path,
-    }),
-  );
+  const recentChildren = input.recentProjects.map((entry): BrowserNode => ({
+    id: `recent:${entry.path}`,
+    kind: "recent-project",
+    label: entry.name,
+    addable: true,
+    projectPath: entry.path,
+  }));
   const recentSection: BrowserNode = {
     id: "section:recent",
     kind: "section",
@@ -302,6 +314,57 @@ export function buildBrowserTree(input: BrowserTreeInput): BrowserNode[] {
     });
   }
 
+  // Read-only deployment Layer Library (issue #4242) sits next to My Data when
+  // the deployment policy configures a bundle URL (or entries are loaded).
+  const deploymentLayers = input.deploymentLibraryLayers ?? [];
+  const deploymentStatus = input.deploymentLibraryStatus;
+  if (
+    deploymentLayers.length > 0 ||
+    deploymentStatus === "loading" ||
+    deploymentStatus === "loaded" ||
+    deploymentStatus === "error"
+  ) {
+    let children: BrowserNode[];
+    if (deploymentStatus === "loading" && deploymentLayers.length === 0) {
+      children = [
+        {
+          id: "info:shared-layers-loading",
+          kind: "info",
+          label: labels.loadingSharedLayers ?? "Loading layers…",
+          addable: false,
+        },
+      ];
+    } else if (deploymentStatus === "error") {
+      children = [
+        {
+          id: "info:shared-layers-error",
+          kind: "info",
+          label: labels.sharedLayersLoadFailed ?? "Could not load the deployment layer library.",
+          addable: false,
+        },
+      ];
+    } else {
+      children = deploymentLayers.map((entry): BrowserNode => ({
+        id: `library-layer:${entry.id}`,
+        kind: "library-layer",
+        label: entry.name,
+        ...(entry.description ? { description: entry.description } : {}),
+        addable: true,
+        libraryLayerId: entry.id,
+        deployment: true,
+        ...(entry.needsLocalFile ? { needsLocalFile: true } : {}),
+      }));
+    }
+    sections.push({
+      id: "section:shared-layers",
+      kind: "section",
+      label: labels.sharedLayers ?? "Shared layers",
+      addable: false,
+      count: deploymentLayers.length,
+      children,
+    });
+  }
+
   // My Data (the Layer Library) sits directly under Favorites: it is the user's
   // own saved content, so it reads before the app's service catalog. Rendered
   // whenever the input is provided, even when empty, so the Import action is
@@ -314,18 +377,17 @@ export function buildBrowserTree(input: BrowserTreeInput): BrowserNode[] {
       addable: false,
       libraryImportExport: true,
       count: input.libraryLayers.length,
-      children: input.libraryLayers.map(
-        (entry): BrowserNode => ({
-          id: `library-layer:${entry.id}`,
-          kind: "library-layer",
-          label: entry.name,
-          addable: true,
-          libraryLayerId: entry.id,
-          renamable: true,
-          deletable: true,
-          ...(entry.needsLocalFile ? { needsLocalFile: true } : {}),
-        }),
-      ),
+      children: input.libraryLayers.map((entry): BrowserNode => ({
+        id: `library-layer:${entry.id}`,
+        kind: "library-layer",
+        label: entry.name,
+        ...(entry.description ? { description: entry.description } : {}),
+        addable: true,
+        libraryLayerId: entry.id,
+        renamable: true,
+        deletable: true,
+        ...(entry.needsLocalFile ? { needsLocalFile: true } : {}),
+      })),
     });
   }
 
@@ -343,18 +405,16 @@ export function buildBrowserTree(input: BrowserTreeInput): BrowserNode[] {
         addable: false,
         newConnectionKind: "postgres",
         count: input.databaseConnections.length,
-        children: input.databaseConnections.map(
-          (connection): BrowserNode => ({
-            id: `connection:${connection.connectionString}`,
-            kind: "connection",
-            label: connection.label,
-            addable: false,
-            connectionString: connection.connectionString,
-            // An empty child list marks it as an expandable group; the panel
-            // lazily fills it with schema/table nodes on first expand.
-            children: [],
-          }),
-        ),
+        children: input.databaseConnections.map((connection): BrowserNode => ({
+          id: `connection:${connection.connectionString}`,
+          kind: "connection",
+          label: connection.label,
+          addable: false,
+          connectionString: connection.connectionString,
+          // An empty child list marks it as an expandable group; the panel
+          // lazily fills it with schema/table nodes on first expand.
+          children: [],
+        })),
       });
     }
     if (input.mssqlConnections) {
@@ -365,17 +425,15 @@ export function buildBrowserTree(input: BrowserTreeInput): BrowserNode[] {
         addable: false,
         newConnectionKind: "mssql",
         count: input.mssqlConnections.length,
-        children: input.mssqlConnections.map(
-          (connection): BrowserNode => ({
-            id: `mssql-connection:${connection.id}`,
-            kind: "connection",
-            label: connection.label,
-            addable: false,
-            mssqlConnectionId: connection.id,
-            // Lazily filled with schema/table nodes on first expand.
-            children: [],
-          }),
-        ),
+        children: input.mssqlConnections.map((connection): BrowserNode => ({
+          id: `mssql-connection:${connection.id}`,
+          kind: "connection",
+          label: connection.label,
+          addable: false,
+          mssqlConnectionId: connection.id,
+          // Lazily filled with schema/table nodes on first expand.
+          children: [],
+        })),
       });
     }
     sections.push({
@@ -399,19 +457,17 @@ export function buildBrowserTree(input: BrowserTreeInput): BrowserNode[] {
       addable: false,
       addFolderAction: true,
       count: input.files.folders.length,
-      children: input.files.folders.map(
-        (folder): BrowserNode => ({
-          id: `folder:${folder.path}`,
-          kind: "folder",
-          label: folder.label,
-          addable: false,
-          path: folder.path,
-          // Pinned roots can be unpinned; subfolders (added on expand) cannot.
-          removable: true,
-          // Expandable group, lazily filled with subfolders/files on expand.
-          children: [],
-        }),
-      ),
+      children: input.files.folders.map((folder): BrowserNode => ({
+        id: `folder:${folder.path}`,
+        kind: "folder",
+        label: folder.label,
+        addable: false,
+        path: folder.path,
+        // Pinned roots can be unpinned; subfolders (added on expand) cannot.
+        removable: true,
+        // Expandable group, lazily filled with subfolders/files on expand.
+        children: [],
+      })),
     });
   }
 
@@ -449,28 +505,24 @@ export function buildDirectoryNodes(
   const folders = visible
     .filter((entry) => entry.isDirectory)
     .sort((a, b) => byLabel(a.name, b.name))
-    .map(
-      (entry): BrowserNode => ({
-        id: `folder:${entry.path}`,
-        kind: "folder",
-        label: entry.name,
-        addable: false,
-        path: entry.path,
-        children: [],
-      }),
-    );
+    .map((entry): BrowserNode => ({
+      id: `folder:${entry.path}`,
+      kind: "folder",
+      label: entry.name,
+      addable: false,
+      path: entry.path,
+      children: [],
+    }));
   const files = visible
     .filter((entry) => !entry.isDirectory && isLoadable(entry.name))
     .sort((a, b) => byLabel(a.name, b.name))
-    .map(
-      (entry): BrowserNode => ({
-        id: `file:${entry.path}`,
-        kind: "file",
-        label: entry.name,
-        addable: true,
-        path: entry.path,
-      }),
-    );
+    .map((entry): BrowserNode => ({
+      id: `file:${entry.path}`,
+      kind: "file",
+      label: entry.name,
+      addable: true,
+      path: entry.path,
+    }));
   return [...folders, ...files];
 }
 
@@ -569,17 +621,15 @@ export function buildPostgisTableNodes(
       count: bySchema.get(schema)?.length ?? 0,
       children: [...(bySchema.get(schema) ?? [])]
         .sort((a, b) => byLabel(a.table, b.table))
-        .map(
-          (entry): BrowserNode => ({
-            id: `table:${connectionString}:${schema}.${entry.table}`,
-            kind: "table",
-            label: entry.table,
-            addable: true,
-            connectionString,
-            tableSchema: schema,
-            tableName: entry.table,
-          }),
-        ),
+        .map((entry): BrowserNode => ({
+          id: `table:${connectionString}:${schema}.${entry.table}`,
+          kind: "table",
+          label: entry.table,
+          addable: true,
+          connectionString,
+          tableSchema: schema,
+          tableName: entry.table,
+        })),
     }));
 }
 
@@ -626,17 +676,15 @@ export function buildMssqlTableNodes(
         count: entries.length,
         children: entries
           .sort((a, b) => byLabel(a.table, b.table))
-          .map(
-            (entry): BrowserNode => ({
-              id: `mssql-table:${connectionId}:${schema}.${entry.table}`,
-              kind: "table",
-              label: entry.table,
-              addable: true,
-              mssqlConnectionId: connectionId,
-              tableSchema: schema,
-              tableName: entry.table,
-            }),
-          ),
+          .map((entry): BrowserNode => ({
+            id: `mssql-table:${connectionId}:${schema}.${entry.table}`,
+            kind: "table",
+            label: entry.table,
+            addable: true,
+            mssqlConnectionId: connectionId,
+            tableSchema: schema,
+            tableName: entry.table,
+          })),
       };
     });
 }

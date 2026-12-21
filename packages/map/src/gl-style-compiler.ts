@@ -681,9 +681,13 @@ export function compileMapboxLayer(
     const names = layer.source.sourceLayers;
     if (!Array.isArray(names) || !names.length)
       throw new Error("Vector tiles need a source-layer name");
+    const attribution =
+      typeof layer.source.attribution === "string" && layer.source.attribution.trim()
+        ? layer.source.attribution.trim()
+        : undefined;
     return {
       sourceId,
-      source: { type: "vector", url },
+      source: { type: "vector", url, ...(attribution ? { attribution } : {}) },
       layers: names.flatMap((name) => vectorLayers(String(name))),
     };
   }

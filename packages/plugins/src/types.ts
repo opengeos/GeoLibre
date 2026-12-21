@@ -5,6 +5,9 @@ import type {
   ExternalNativePaintMode,
   GeoLibreLayer,
   GeoLibreProject,
+  LayerCapabilityFlags,
+  LayerLibraryEntry,
+  LayerPopupConfig,
   LayerStyle,
   MapRendererKind,
   ZarrLayerSelector,
@@ -261,6 +264,28 @@ export interface GeoLibrePMTilesLayerOptions {
    * GeoLibre's shared PMTiles reader. Nonempty headers are rejected for archives
    * GeoLibre signs for S3. Headers stay in memory for the session. Replace them
    * with {@link GeoLibreAppAPI.setLayerRequestHeaders} after a token refresh.
+   */
+  headers?: Record<string, string>;
+  /**
+   * Attribution string shown in the map's attribution control, as for
+   * {@link GeoLibreTileLayerOptions.attribution}. Saved with the project.
+   */
+  attribution?: string;
+}
+
+/** A Layer Library entry, with where it came from. */
+export interface GeoLibreLayerLibraryItem extends LayerLibraryEntry {
+  /** `"deployment"` for the policy's bundle, `"user"` for My Data. */
+  origin: "deployment" | "user";
+}
+
+/** Options for {@link GeoLibreAppAPI.addLayerFromLibrary}. */
+export interface GeoLibreAddLayerFromLibraryOptions {
+  /** Insert the new layer directly beneath the layer with this id. */
+  beforeLayerId?: string;
+  /**
+   * Request headers, as for {@link GeoLibrePMTilesLayerOptions.headers}.
+   * Held in memory for the session and never saved with the project.
    */
   headers?: Record<string, string>;
 }
@@ -1005,6 +1030,38 @@ export interface GeoLibreAppAPI {
    * optional chaining.
    */
   setUrlRequestHeaders?: (urlPrefix: string, headers: Record<string, string> | null) => void;
+  /**
+   * Set a layer's capability flags, such as `{ export: false }`. Unset flags
+   * keep the default for the layer's source. Only the boolean capability flags
+   * are accepted (never a server saved-view reference). Capabilities limit what
+   * the UI offers; they are not access control. Saved with the project. Returns
+   * false when there is no layer with that id. Typed optional for
+   * forward-compatibility, so call it with optional chaining.
+   */
+  setLayerCapabilities?: (layerId: string, capabilities: Partial<LayerCapabilityFlags>) => boolean;
+  /**
+   * Set or clear (`null`) a layer's popup, as the Popup section of the Style
+   * panel does. Saved with the project. Returns false when there is no layer
+   * with that id. Typed optional for forward-compatibility, so call it with
+   * optional chaining.
+   */
+  setLayerPopup?: (layerId: string, popup: LayerPopupConfig | null) => boolean;
+  /**
+   * Copies of the Layer Library's entries: the deployment's first, then the
+   * user's. Resolves once the deployment's bundle has loaded or failed. Typed
+   * optional for forward-compatibility, so call it with optional chaining.
+   */
+  listLayerLibrary?: () => Promise<GeoLibreLayerLibraryItem[]>;
+  /**
+   * Add the Layer Library entry with this id to the map, as the Browser panel
+   * does, and resolve with the new layer's id. Rejects on an unknown id, or on
+   * an entry that requires a local file in the browser build. Typed optional
+   * for forward-compatibility, so call it with optional chaining.
+   */
+  addLayerFromLibrary?: (
+    entryId: string,
+    options?: GeoLibreAddLayerFromLibraryOptions,
+  ) => Promise<string>;
   /**
    * Add a native WMS raster layer and return its layer id. The host builds the
    * GetMap tile URL from {@link GeoLibreWmsLayerOptions.url} and

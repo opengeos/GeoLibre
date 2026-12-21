@@ -59,11 +59,13 @@ export function ensurePMTilesExternalLayer(
     // `sourceReloadRevision: 1` without triggering an immediate redundant reload.
     resetSourceReloadRevision(map, layer);
     const tileUrl = normalizePMTilesUrl(rawUrl);
+    const attribution = stringSource(layer.source.attribution);
     if (getPMTilesTileType(layer) === "raster") {
       map.addSource(sourceId, {
         type: "raster",
         url: tileUrl,
         tileSize: 256,
+        ...(attribution ? { attribution } : {}),
       });
     } else {
       const encoding = layer.source.encoding;
@@ -72,6 +74,7 @@ export function ensurePMTilesExternalLayer(
         url: tileUrl,
         // An MLT archive decodes through a different worker path than plain MVT.
         ...(encoding === "mlt" ? { encoding } : {}),
+        ...(attribution ? { attribution } : {}),
       });
     }
   } else if (consumeSourceReloadRevision(map, layer)) {

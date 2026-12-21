@@ -35,6 +35,7 @@ import type { AppState } from "./store/types";
 import { bindHistoryStore, createHistoryOptions } from "./store/undo-history";
 
 export type { AppState } from "./store/types";
+export type { DeploymentLayerLibraryStatus } from "./store/libraries-slice";
 export type {
   AttributeTableDrafts,
   AttributeTableDraftTarget,

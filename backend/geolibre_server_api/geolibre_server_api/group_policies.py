@@ -133,6 +133,7 @@ CONTAINER_FIELD_KINDS: dict[str, dict[str, str]] = {
         "fileAccess": "file_access",
     },
     "services": {"builtins": "bool", "catalog": "catalog"},
+    "layerLibrary": {"url": "nonblank"},
     "basemaps": {"regional": "bool"},
     "sharing": {"shareUrl": "share", "collabUrl": "collab", "embedOrigins": "origins"},
     "geolens": {"url": "geolens"},
@@ -153,6 +154,7 @@ FIELD_KINDS: dict[str, dict[str, str]] = {
         "defaultActive": "ids",
         "openPanel": "trimmed_nonblank",
     },
+    "layerLibrary": {"url": "registry"},
 }
 
 SECTION_KEYS = {

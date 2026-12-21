@@ -18,6 +18,8 @@ import {
   LAYER_TYPES,
   type AttributeFormConfig,
   type GeoLibreLayer,
+  type LayerCapabilities,
+  type LayerCapabilityFlags,
   type LayerDescriptiveMetadata,
   type LayerJoin,
   type LayerLibraryEntry,
@@ -325,6 +327,7 @@ export function captureLayerLibraryEntry(
     delete metadata.localFileReloadable;
   }
 
+  const capturedCapabilities = validCapabilities(layer.capabilities);
   const base: LayerLibraryEntry = {
     id: options.id,
     name: options.name?.trim() || layer.name,
@@ -340,6 +343,7 @@ export function captureLayerLibraryEntry(
     ...(layer.virtualFields?.length ? { virtualFields: structuredClone(layer.virtualFields) } : {}),
     ...(layer.attributeForm ? { attributeForm: structuredClone(layer.attributeForm) } : {}),
     ...(layer.popup ? { popup: structuredClone(layer.popup) } : {}),
+    ...(capturedCapabilities ? { capabilities: capturedCapabilities } : {}),
     ...(layer.descriptiveMetadata
       ? { descriptiveMetadata: structuredClone(layer.descriptiveMetadata) }
       : {}),
@@ -384,6 +388,7 @@ export interface LayerLibraryConfigPatch {
   virtualFields?: LayerVirtualField[];
   attributeForm?: AttributeFormConfig;
   popup?: LayerPopupConfig;
+  capabilities?: LayerCapabilities;
   descriptiveMetadata?: LayerDescriptiveMetadata;
 }
 
@@ -406,6 +411,83 @@ export type LayerLibraryAddPlan =
  * @param options - The fresh layer `id` to create it under.
  * @returns Either the layer record to add, or the local file to re-read.
  */
+/**
+ * Mirror of `encodeVectorTileLayerPart` in `@geolibre/map` so a hand-authored
+ * PMTiles library entry that omits `metadata.nativeLayerIds` receives the exact
+ * style layer ids `ensurePMTilesExternalLayer` creates.
+ */
+function encodePMTilesSourceLayerPart(value: string): string {
+  return encodeURIComponent(value).replaceAll("%", "_");
+}
+
+/**
+ * Fill in rendering metadata that a hand-written Layer Library entry (such as
+ * a deployment bundle) may omit, deriving it from `source` the same way
+ * `createPMTilesStoreLayer` and `createZarrStoreLayer` do.
+ */
+function completePlannedLibraryLayerFields(
+  entry: LayerLibraryEntry,
+  id: string,
+  source: Record<string, unknown>,
+  metadata: Record<string, unknown>,
+): { source: Record<string, unknown>; metadata: Record<string, unknown>; sourcePath?: string } {
+  let sourcePath = entry.sourcePath;
+  if (entry.layerType === "pmtiles" && nonEmptyString(source.url)) {
+    const tileType: "raster" | "vector" =
+      source.tileType === "raster" || source.type === "raster" || metadata.tileType === "raster"
+        ? "raster"
+        : "vector";
+    const rawSourceLayers = Array.isArray(source.sourceLayers)
+      ? source.sourceLayers
+      : Array.isArray(metadata.sourceLayers)
+        ? metadata.sourceLayers
+        : [];
+    const sourceLayers = rawSourceLayers.filter(nonEmptyString);
+    const sourceId = nonEmptyString(metadata.sourceId)
+      ? metadata.sourceId
+      : nonEmptyString(source.sourceId)
+        ? source.sourceId
+        : id;
+    if (!nonEmptyString(source.sourceId)) source.sourceId = sourceId;
+    if (!nonEmptyString(source.tileType)) source.tileType = tileType;
+    if (!nonEmptyString(source.type)) source.type = tileType;
+    if (tileType === "vector" && sourceLayers.length > 0 && !Array.isArray(source.sourceLayers)) {
+      source.sourceLayers = sourceLayers;
+    }
+    if (!nonEmptyString(metadata.sourceKind)) metadata.sourceKind = "pmtiles-url";
+    if (metadata.externalNativeLayer === undefined) metadata.externalNativeLayer = true;
+    if (!nonEmptyString(metadata.sourceId)) metadata.sourceId = sourceId;
+    if (!nonEmptyString(metadata.tileType)) metadata.tileType = tileType;
+    if (!Array.isArray(metadata.sourceLayers)) metadata.sourceLayers = sourceLayers;
+    if (metadata.pickable === undefined) metadata.pickable = true;
+    const hasNativeIds =
+      Array.isArray(metadata.nativeLayerIds) && metadata.nativeLayerIds.some(nonEmptyString);
+    if (!hasNativeIds) {
+      metadata.nativeLayerIds =
+        tileType === "raster"
+          ? [`${sourceId}-raster`]
+          : sourceLayers.flatMap((sl) => {
+              const part = encodePMTilesSourceLayerPart(sl);
+              return [
+                `${sourceId}-${part}-fill`,
+                `${sourceId}-${part}-line`,
+                `${sourceId}-${part}-circle`,
+              ];
+            });
+    }
+    if (!sourcePath) {
+      sourcePath = source.url.startsWith("pmtiles://") ? source.url : `pmtiles://${source.url}`;
+    }
+  } else if (entry.layerType === "zarr" && nonEmptyString(source.url)) {
+    if (!nonEmptyString(source.type)) source.type = "raster";
+    if (!nonEmptyString(metadata.sourceKind)) metadata.sourceKind = "zarr-url";
+    if (metadata.externalNativeLayer === undefined) metadata.externalNativeLayer = true;
+    if (metadata.paintMode === undefined) metadata.paintMode = "plugin";
+    if (!sourcePath) sourcePath = source.url;
+  }
+  return { source, metadata, sourcePath };
+}
+
 export function planLayerLibraryAdd(
   entry: LayerLibraryEntry,
   options: { id: string },
@@ -418,24 +500,32 @@ export function planLayerLibraryAdd(
       config: layerLibraryConfigPatch(entry),
     };
   }
+  const { source, metadata, sourcePath } = completePlannedLibraryLayerFields(
+    entry,
+    options.id,
+    structuredClone(entry.source),
+    structuredClone(entry.metadata),
+  );
+  const capabilities = validCapabilities(entry.capabilities);
   return {
     kind: "layer",
     layer: {
       id: options.id,
       name: entry.name,
       type: entry.layerType,
-      source: structuredClone(entry.source),
+      source,
       // Always added visible: the user just asked for this layer.
       visible: true,
       opacity: entry.opacity,
       style: structuredClone(entry.style),
-      metadata: structuredClone(entry.metadata),
-      ...(entry.sourcePath ? { sourcePath: entry.sourcePath } : {}),
+      metadata,
+      ...(sourcePath ? { sourcePath } : {}),
       ...(entry.geojson ? { geojson: structuredClone(entry.geojson) } : {}),
       ...(entry.joins ? { joins: structuredClone(entry.joins) } : {}),
       ...(entry.virtualFields ? { virtualFields: structuredClone(entry.virtualFields) } : {}),
       ...(entry.attributeForm ? { attributeForm: structuredClone(entry.attributeForm) } : {}),
       ...(entry.popup ? { popup: structuredClone(entry.popup) } : {}),
+      ...(capabilities ? { capabilities } : {}),
       ...(entry.descriptiveMetadata
         ? { descriptiveMetadata: structuredClone(entry.descriptiveMetadata) }
         : {}),
@@ -451,6 +541,7 @@ export function planLayerLibraryAdd(
  * @returns The patch to merge onto the imported layer.
  */
 export function layerLibraryConfigPatch(entry: LayerLibraryEntry): LayerLibraryConfigPatch {
+  const capabilities = validCapabilities(entry.capabilities);
   return {
     name: entry.name,
     style: structuredClone(entry.style),
@@ -459,6 +550,7 @@ export function layerLibraryConfigPatch(entry: LayerLibraryEntry): LayerLibraryC
     ...(entry.virtualFields ? { virtualFields: structuredClone(entry.virtualFields) } : {}),
     ...(entry.attributeForm ? { attributeForm: structuredClone(entry.attributeForm) } : {}),
     ...(entry.popup ? { popup: structuredClone(entry.popup) } : {}),
+    ...(capabilities ? { capabilities } : {}),
     ...(entry.descriptiveMetadata
       ? { descriptiveMetadata: structuredClone(entry.descriptiveMetadata) }
       : {}),
@@ -557,6 +649,31 @@ function validAttributeForm(value: unknown): AttributeFormConfig | undefined {
   );
   if (fields.length === 0) return undefined;
   return structuredClone({ ...config, fields }) as unknown as AttributeFormConfig;
+}
+
+const CAPABILITY_FLAG_KEYS = [
+  "query",
+  "create",
+  "update",
+  "delete",
+  "export",
+] as const satisfies readonly (keyof LayerCapabilityFlags)[];
+
+/**
+ * Keep only the five boolean UI capability flags from a layer or bundle entry.
+ * Server saved-view references (`view`) are deliberately omitted so a shared or
+ * deployment library entry cannot attach a server-view name to a layer.
+ */
+function validCapabilities(value: unknown): LayerCapabilities | undefined {
+  const config = plainObject(value);
+  if (!config) return undefined;
+  const out: Partial<LayerCapabilityFlags> = {};
+  for (const key of CAPABILITY_FLAG_KEYS) {
+    if (typeof config[key] === "boolean") {
+      out[key] = config[key];
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 /**
@@ -687,6 +804,7 @@ export function normalizeLayerLibraryEntries(value: unknown): LayerLibraryEntry[
         const virtualFields = validVirtualFields(candidate.virtualFields);
         const attributeForm = validAttributeForm(candidate.attributeForm);
         const popup = validPopup(candidate.popup);
+        const capabilities = validCapabilities(candidate.capabilities);
         const descriptiveMetadata = normalizeLayerDescriptiveMetadata(
           candidate.descriptiveMetadata,
         );
@@ -695,6 +813,7 @@ export function normalizeLayerLibraryEntries(value: unknown): LayerLibraryEntry[
           ...(virtualFields ? { virtualFields } : {}),
           ...(attributeForm ? { attributeForm } : {}),
           ...(popup ? { popup } : {}),
+          ...(capabilities ? { capabilities } : {}),
           ...(descriptiveMetadata ? { descriptiveMetadata } : {}),
         };
       })(),

@@ -27,6 +27,7 @@ import { useBeforeUnloadGuard } from "./hooks/useBeforeUnloadGuard";
 import { useDesktopWebviewGuard } from "./hooks/useDesktopWebviewGuard";
 import { useRecentProjectsPersistence } from "./hooks/useRecentProjectsPersistence";
 import { useLayerLibraryPersistence } from "./hooks/useLayerLibraryPersistence";
+import { useDeploymentLayerLibrary } from "./hooks/useDeploymentLayerLibrary";
 import { useLastBasemapPersistence } from "./hooks/useLastBasemapPersistence";
 import { useLastRendererPersistence } from "./hooks/useLastRendererPersistence";
 import { useStyleLibraryPersistence } from "./hooks/useStyleLibraryPersistence";
@@ -79,6 +80,7 @@ export default function App() {
   useStyleLibraryPersistence();
   useStartupLayerStyles();
   useLayerLibraryPersistence();
+  useDeploymentLayerLibrary();
   useTemplateLibraryPersistence();
   useRuntimeEnvironmentVariables();
   useUndoRedoShortcuts();

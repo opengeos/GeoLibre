@@ -1035,3 +1035,72 @@ describe("isRepeatClick", () => {
     assert.equal(isRepeatClick(2, 5000), false);
   });
 });
+
+describe("deployment Layer Library section in Browser tree (#4242)", () => {
+  it("omits Shared layers when idle and empty", () => {
+    const tree = buildBrowserTree({
+      services: [],
+      recentProjects: [],
+      libraryLayers: [],
+      deploymentLibraryLayers: [],
+      deploymentLibraryStatus: "idle",
+    });
+    assert.equal(
+      tree.some((node) => node.id === "section:shared-layers"),
+      false,
+    );
+  });
+
+  it("renders read-only deployment entries next to My Data without rename/delete/import-export", () => {
+    const tree = buildBrowserTree({
+      services: [],
+      recentProjects: [],
+      deploymentLibraryLayers: [
+        {
+          id: "deployment:protected-areas",
+          name: "Protected areas",
+          description: "Nationally designated protected areas.",
+        },
+      ],
+      deploymentLibraryStatus: "loaded",
+      libraryLayers: [{ id: "user-1", name: "My points" }],
+    });
+    const sharedIdx = tree.findIndex((node) => node.id === "section:shared-layers");
+    const myDataIdx = tree.findIndex((node) => node.id === "section:my-data");
+    assert.ok(sharedIdx >= 0);
+    assert.equal(myDataIdx, sharedIdx + 1);
+
+    const shared = tree[sharedIdx];
+    assert.equal(shared.libraryImportExport, undefined);
+    assert.equal(shared.count, 1);
+    const entry = shared.children?.[0];
+    assert.equal(entry?.kind, "library-layer");
+    assert.equal(entry?.libraryLayerId, "deployment:protected-areas");
+    assert.equal(entry?.deployment, true);
+    assert.equal(entry?.renamable, undefined);
+    assert.equal(entry?.deletable, undefined);
+    assert.equal(entry?.description, "Nationally designated protected areas.");
+  });
+
+  it("shows loading and error info rows for the deployment Layer Library", () => {
+    const loadingTree = buildBrowserTree({
+      services: [],
+      recentProjects: [],
+      deploymentLibraryLayers: [],
+      deploymentLibraryStatus: "loading",
+    });
+    const loadingSection = loadingTree.find((n) => n.id === "section:shared-layers");
+    assert.equal(loadingSection?.children?.[0]?.kind, "info");
+    assert.match(loadingSection?.children?.[0]?.label ?? "", /Loading/);
+
+    const errorTree = buildBrowserTree({
+      services: [],
+      recentProjects: [],
+      deploymentLibraryLayers: [],
+      deploymentLibraryStatus: "error",
+    });
+    const errorSection = errorTree.find((n) => n.id === "section:shared-layers");
+    assert.equal(errorSection?.children?.[0]?.kind, "info");
+    assert.match(errorSection?.children?.[0]?.label ?? "", /Could not load/);
+  });
+});

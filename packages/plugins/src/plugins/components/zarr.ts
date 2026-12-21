@@ -73,6 +73,9 @@ import {
 import { getComponentsConstructors, type ZarrLayerControlConstructor } from "./constructors";
 import { layerNameFromUrl } from "./shared";
 
+/** `metadata.sourceKind` written onto Zarr store layers. */
+export const ZARR_SOURCE_KIND = "zarr-url";
+
 const zarrControlPosition: GeoLibreMapControlPosition = "top-left";
 
 /**
@@ -1929,14 +1932,12 @@ export async function restoreZarrLayers(app: GeoLibreAppAPI): Promise<void> {
     .layers.filter(
       (layer) => isRestorableZarrLayer(layer) && !live?.has(layer.id) && !queued.has(layer.id),
     )
-    .map(
-      (layer): PendingZarrRestore => ({
-        placeholderId: layer.id,
-        layer,
-        url: String(layer.source.url).trim(),
-        generation: useAppStore.getState().projectGeneration,
-      }),
-    );
+    .map((layer): PendingZarrRestore => ({
+      placeholderId: layer.id,
+      layer,
+      url: String(layer.source.url).trim(),
+      generation: useAppStore.getState().projectGeneration,
+    }));
   for (const entry of restores) pendingZarrRestores.add(entry);
   await Promise.all(
     restores.map((entry) =>
@@ -2327,7 +2328,7 @@ function createZarrStoreLayer(id: string, layerInfo: ZarrLayerInfo): GeoLibreLay
       ...(layerInfo.proj4 ? { proj4: layerInfo.proj4 } : {}),
       selector: layerInfo.selector,
       sourceId: layerInfo.id,
-      sourceKind: "zarr-url",
+      sourceKind: ZARR_SOURCE_KIND,
       tileType: "raster",
       variable: layerInfo.variable,
     },
@@ -2338,7 +2339,7 @@ function createZarrStoreLayer(id: string, layerInfo: ZarrLayerInfo): GeoLibreLay
 function isZarrControlLayer(layer: GeoLibreLayer): boolean {
   return (
     layer.type === "zarr" &&
-    layer.metadata.sourceKind === "zarr-url" &&
+    layer.metadata.sourceKind === ZARR_SOURCE_KIND &&
     layer.metadata.externalNativeLayer === true
   );
 }

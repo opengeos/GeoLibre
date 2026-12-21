@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { syncLayer } from "../packages/map/src/layer-sync";
+import { compileMapboxLayer } from "../packages/map/src/gl-style-compiler";
 import {
   createPMTilesArchiveLayers,
   createPMTilesStoreLayer,
@@ -99,6 +100,38 @@ describe("syncing a layer from createPMTilesStoreLayer", () => {
     assert.deepEqual(
       addedLayers.map((added) => added.id),
       ["layer-1-raster"],
+    );
+  });
+
+  it("passes attribution to MapLibre vector and raster PMTiles sources and Mapbox compiler (#4245)", () => {
+    const vectorLayer = createPMTilesStoreLayer({
+      ...archive,
+      attribution: "  Example Conservation Agency  ",
+    });
+    const { map: vecMap, addedSources: vecSources } = makeMapStub();
+    syncLayer(vecMap as never, vectorLayer);
+    assert.equal(vecSources[0]?.source.attribution, "Example Conservation Agency");
+
+    const rasterLayer = createPMTilesStoreLayer({
+      ...archive,
+      tileType: "raster",
+      sourceLayers: [],
+      attribution: "NOAA Imagery",
+    });
+    const { map: rasMap, addedSources: rasSources } = makeMapStub();
+    syncLayer(rasMap as never, rasterLayer);
+    assert.equal(rasSources[0]?.source.attribution, "NOAA Imagery");
+
+    const mapboxCompiled = compileMapboxLayer(
+      createPMTilesStoreLayer({
+        ...archive,
+        url: "https://example.org/units.pmtiles",
+        attribution: "Mapbox PMTiles Credit",
+      }),
+    );
+    assert.equal(
+      (mapboxCompiled.source as { attribution?: string }).attribution,
+      "Mapbox PMTiles Credit",
     );
   });
 

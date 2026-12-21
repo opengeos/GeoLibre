@@ -1,0 +1,301 @@
+import assert from "node:assert/strict";
+import { afterEach, describe, it } from "node:test";
+import {
+  canSaveLayerToLibrary,
+  captureLayerLibraryEntry,
+  DEFAULT_LAYER_STYLE,
+  LAYER_LIBRARY_BUNDLE_TYPE,
+  LAYER_LIBRARY_BUNDLE_VERSION,
+  planLayerLibraryAdd,
+  useAppStore,
+  type GeoLibreLayer,
+} from "@geolibre/core";
+import type { GeoLibreAppAPI } from "@geolibre/plugins";
+import {
+  __setComponentsModuleLoaderForTests,
+  type ComponentsModules,
+  ZARR_SOURCE_KIND,
+} from "../packages/plugins/src/plugins/maplibre-components.ts";
+import { teardownZarrControl } from "../packages/plugins/src/plugins/components/zarr";
+import {
+  policyEnvOverlay,
+  setDeploymentPolicy,
+} from "../apps/geolibre-desktop/src/lib/deployment-env";
+import { resolveDeploymentPolicy } from "../apps/geolibre-desktop/src/lib/deployment-policy";
+import {
+  __resetDeploymentLayerLibraryForTests,
+  DEPLOYMENT_LAYER_LIBRARY_ID_PREFIX,
+  loadDeploymentLayerLibrary,
+  parseDeploymentLayerLibraryBundle,
+  waitForDeploymentLayerLibrary,
+} from "../apps/geolibre-desktop/src/lib/deployment-layer-library";
+import {
+  canRestoreLibraryLayer,
+  restoreLibraryLayer,
+} from "../apps/geolibre-desktop/src/lib/restore-library-layer";
+
+const SAMPLE_BUNDLE = {
+  type: LAYER_LIBRARY_BUNDLE_TYPE,
+  version: LAYER_LIBRARY_BUNDLE_VERSION,
+  entries: [
+    {
+      id: "protected-areas",
+      name: "Protected areas",
+      layerType: "pmtiles",
+      source: {
+        type: "vector",
+        tileType: "vector",
+        url: "https://tiles.example.org/protected-areas.pmtiles",
+        sourceLayers: ["protected_areas"],
+      },
+      style: { fillColor: "#2e7d32", fillOpacity: 0.25, strokeWidth: 1.5 },
+      opacity: 1,
+      metadata: {
+        sourceKind: "pmtiles-url",
+        tileType: "vector",
+        sourceLayers: ["protected_areas"],
+      },
+      capabilities: { create: false, update: false, delete: false, export: false },
+    },
+    {
+      id: "surface-temperature",
+      name: "Surface temperature",
+      layerType: "zarr",
+      source: {
+        type: "raster",
+        url: "https://data.example.org/climate/surface-temperature.zarr",
+        variable: "t2m",
+        selector: { time: { selected: 0, type: "index" } },
+        clim: [250, 320],
+        colormap: ["#313695", "#a50026"],
+      },
+      opacity: 0.8,
+      metadata: { sourceKind: ZARR_SOURCE_KIND, paintMode: "plugin" },
+      capabilities: { export: false },
+    },
+  ],
+};
+
+afterEach(() => {
+  __resetDeploymentLayerLibraryForTests();
+  setDeploymentPolicy(null);
+  useAppStore.getState().setDeploymentLayerLibrary([], "idle", null);
+  useAppStore.getState().setLayerLibrary([]);
+  useAppStore.setState({ layers: [] });
+});
+
+describe("deployment Layer Library policy and loader (#4242)", () => {
+  it("parses layerLibrary.url in deployment policy and exposes VITE_GEOLIBRE_LAYER_LIBRARY_URL", () => {
+    const policy = resolveDeploymentPolicy({
+      version: 1,
+      layerLibrary: { url: "/layers/library.json" },
+    });
+    assert.deepEqual(policy?.layerLibrary, { url: "/layers/library.json" });
+    assert.equal(policyEnvOverlay(policy).VITE_GEOLIBRE_LAYER_LIBRARY_URL, "/layers/library.json");
+  });
+
+  it("prefixes deployment entry ids and accepts empty bundles", () => {
+    const entries = parseDeploymentLayerLibraryBundle(JSON.stringify(SAMPLE_BUNDLE));
+    assert.deepEqual(
+      entries.map((entry) => entry.id),
+      [
+        `${DEPLOYMENT_LAYER_LIBRARY_ID_PREFIX}protected-areas`,
+        `${DEPLOYMENT_LAYER_LIBRARY_ID_PREFIX}surface-temperature`,
+      ],
+    );
+    const empty = parseDeploymentLayerLibraryBundle(
+      JSON.stringify({
+        type: LAYER_LIBRARY_BUNDLE_TYPE,
+        version: LAYER_LIBRARY_BUNDLE_VERSION,
+        entries: [],
+      }),
+    );
+    assert.deepEqual(empty, []);
+  });
+
+  it("loads deployment entries into deploymentLayerLibrary without touching user layerLibrary", async () => {
+    useAppStore.getState().setLayerLibrary([
+      {
+        id: "user-1",
+        name: "User layer",
+        addedAt: "2026-12-21T00:00:00Z",
+        layerType: "geojson",
+        source: { data: "https://example.org/user.geojson" },
+        style: { ...DEFAULT_LAYER_STYLE },
+        opacity: 1,
+        metadata: {},
+      },
+    ]);
+
+    const loaded = await loadDeploymentLayerLibrary({
+      url: "https://example.org/layers/library.json",
+      fetchImpl: async () =>
+        new Response(JSON.stringify(SAMPLE_BUNDLE), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+    });
+
+    assert.equal(loaded.length, 2);
+    const state = useAppStore.getState();
+    assert.equal(state.deploymentLayerLibraryStatus, "loaded");
+    assert.equal(state.deploymentLayerLibraryError, null);
+    assert.equal(state.deploymentLayerLibrary.length, 2);
+    // User library is completely untouched.
+    assert.deepEqual(
+      state.layerLibrary.map((e) => e.id),
+      ["user-1"],
+    );
+  });
+
+  it("records error status without throwing when the bundle fetch or parse fails", async () => {
+    const loaded = await loadDeploymentLayerLibrary({
+      url: "https://example.org/layers/missing.json",
+      fetchImpl: async () => new Response("not found", { status: 404, statusText: "Not Found" }),
+    });
+    assert.deepEqual(loaded, []);
+    const state = useAppStore.getState();
+    assert.equal(state.deploymentLayerLibraryStatus, "error");
+    assert.match(state.deploymentLayerLibraryError ?? "", /404/);
+    assert.deepEqual(state.deploymentLayerLibrary, []);
+  });
+
+  it("waits on an in-flight load via waitForDeploymentLayerLibrary", async () => {
+    setDeploymentPolicy({
+      version: 1,
+      layerLibrary: { url: "https://example.org/layers/deferred.json" },
+    });
+    let resolveFetch!: (response: Response) => void;
+    const pending = loadDeploymentLayerLibrary({
+      fetchImpl: () =>
+        new Promise<Response>((resolve) => {
+          resolveFetch = resolve;
+        }),
+    });
+    assert.equal(useAppStore.getState().deploymentLayerLibraryStatus, "loading");
+
+    const waiting = waitForDeploymentLayerLibrary();
+    resolveFetch(new Response(JSON.stringify(SAMPLE_BUNDLE), { status: 200 }));
+    await Promise.all([pending, waiting]);
+    assert.equal(useAppStore.getState().deploymentLayerLibraryStatus, "loaded");
+    assert.equal(useAppStore.getState().deploymentLayerLibrary.length, 2);
+  });
+});
+
+describe("Zarr Layer Library restore (#4242)", () => {
+  it("recognizes Zarr layers as saveable/restorable and invokes restoreZarrLayers", async () => {
+    const zarrLayer: GeoLibreLayer = {
+      id: "zarr-layer-0",
+      name: "NOAA SST",
+      type: "zarr",
+      source: {
+        type: "raster",
+        url: "https://data.source.coop/opengeos/data/zarr/noaa-oisst-v2-monthly.zarr",
+        variable: "sst",
+        selector: {},
+        clim: [-2, 32],
+        colormap: ["#313695", "#a50026"],
+      },
+      visible: true,
+      opacity: 0.85,
+      style: { ...DEFAULT_LAYER_STYLE },
+      metadata: {
+        externalNativeLayer: true,
+        nativeLayerIds: ["zarr-layer-0"],
+        paintMode: "plugin",
+        sourceKind: ZARR_SOURCE_KIND,
+      },
+    };
+
+    assert.equal(canRestoreLibraryLayer(zarrLayer), true);
+    assert.equal(
+      canSaveLayerToLibrary(zarrLayer, { canRestoreControlPainted: canRestoreLibraryLayer }),
+      true,
+    );
+
+    const captured = captureLayerLibraryEntry(zarrLayer, {
+      id: "entry-sst",
+      addedAt: "2026-12-21T00:00:00Z",
+    });
+    assert.equal(captured.ok, true);
+    if (!captured.ok) return;
+
+    const planned = planLayerLibraryAdd(captured.entry, { id: "readded-sst" });
+    assert.equal(planned.kind, "layer");
+    if (planned.kind !== "layer") return;
+    useAppStore.getState().addLayer(planned.layer);
+
+    const addCalls: { url?: string; variable?: string }[] = [];
+    class StubZarrControl {
+      private handlers = new Map<string, Set<(e: unknown) => void>>();
+      private layers = new Map<string, unknown>();
+      on(event: string, fn: (e: unknown) => void) {
+        if (!this.handlers.has(event)) this.handlers.set(event, new Set());
+        this.handlers.get(event)!.add(fn);
+      }
+      off(event: string, fn: (e: unknown) => void) {
+        this.handlers.get(event)?.delete(fn);
+      }
+      hide() {}
+      getLayersMap() {
+        return this.layers;
+      }
+      setLayerOpacity() {}
+      setLayerVisibility() {}
+      removeLayer(id?: string) {
+        if (id) this.layers.delete(id);
+      }
+      async addLayer(url?: string, variable?: string) {
+        addCalls.push({ url, variable });
+        const id = "zarr-layer-restored";
+        this.layers.set(id, { id });
+        for (const fn of this.handlers.get("layeradd") ?? []) {
+          fn({
+            layerId: id,
+            url,
+            state: {
+              layers: [
+                {
+                  id,
+                  url: url ?? "",
+                  variable: variable ?? "",
+                  colormap: ["#313695", "#a50026"],
+                  clim: [-2, 32],
+                  opacity: 0.85,
+                  selector: {},
+                },
+              ],
+            },
+          });
+        }
+      }
+    }
+
+    const fakeApp = {
+      addMapControl: () => true,
+      removeMapControl: () => {},
+      getMap: () => null,
+    } as unknown as GeoLibreAppAPI;
+
+    teardownZarrControl(fakeApp);
+    __setComponentsModuleLoaderForTests((): Promise<ComponentsModules> =>
+      Promise.resolve([
+        { ZarrLayerControl: StubZarrControl } as unknown as NonNullable<ComponentsModules[0]>,
+        null,
+      ]),
+    );
+    try {
+      await restoreLibraryLayer(planned.layer, fakeApp);
+      assert.deepEqual(addCalls, [
+        {
+          url: "https://data.source.coop/opengeos/data/zarr/noaa-oisst-v2-monthly.zarr",
+          variable: "sst",
+        },
+      ]);
+      // Placeholder layer was swapped for the live control layer id.
+      assert.ok(useAppStore.getState().layers.some((layer) => layer.id === "zarr-layer-restored"));
+    } finally {
+      teardownZarrControl(fakeApp);
+    }
+  });
+});

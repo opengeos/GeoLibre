@@ -1262,3 +1262,129 @@ it("strips geometry edit flags when capturing and importing library entries", ()
   ]);
   assert.equal(normalized.metadata.geometryEdited, undefined);
 });
+
+describe("LayerLibraryEntry capabilities and hand-written bundle entries (#4242)", () => {
+  it("preserves boolean capability flags and strips view across capture, normalize, and plan", () => {
+    const original = layer({
+      source: { url: "https://example.com/protected.pmtiles" },
+      capabilities: {
+        create: false,
+        update: false,
+        delete: false,
+        export: false,
+        view: "server_saved_view",
+      },
+    });
+    const captured = captureLayerLibraryEntry(original, CAPTURE_OPTIONS);
+    assert.equal(captured.ok, true);
+    if (!captured.ok) return;
+    assert.deepEqual(captured.entry.capabilities, {
+      create: false,
+      update: false,
+      delete: false,
+      export: false,
+    });
+
+    const [normalized] = normalizeLayerLibraryEntries([
+      {
+        ...captured.entry,
+        capabilities: {
+          query: true,
+          export: false,
+          view: "spoofed_view",
+          create: "nope",
+        },
+      },
+    ]);
+    assert.deepEqual(normalized.capabilities, { query: true, export: false });
+
+    const planned = planLayerLibraryAdd(normalized, { id: "added-1" });
+    assert.equal(planned.kind, "layer");
+    if (planned.kind !== "layer") return;
+    assert.deepEqual(planned.layer.capabilities, { query: true, export: false });
+  });
+
+  it("fills rendering metadata for hand-written PMTiles and Zarr bundle entries", () => {
+    const bundle = JSON.stringify({
+      type: LAYER_LIBRARY_BUNDLE_TYPE,
+      version: LAYER_LIBRARY_BUNDLE_VERSION,
+      entries: [
+        {
+          id: "protected-areas",
+          name: "Protected areas",
+          layerType: "pmtiles",
+          source: {
+            type: "vector",
+            tileType: "vector",
+            url: "https://tiles.example.org/protected-areas.pmtiles",
+            sourceLayers: ["protected_areas"],
+            attribution: "Example Conservation Agency",
+          },
+          style: { fillColor: "#2e7d32", fillOpacity: 0.25, strokeWidth: 1.5 },
+          opacity: 1,
+          metadata: {
+            sourceKind: "pmtiles-url",
+            tileType: "vector",
+            sourceLayers: ["protected_areas"],
+          },
+          popup: {
+            titleField: "name",
+            fields: [{ field: "designation", label: "Designation" }],
+          },
+          capabilities: { create: false, update: false, delete: false, export: false },
+          descriptiveMetadata: {
+            abstract: "Nationally designated protected areas.",
+            attribution: "Example Conservation Agency",
+          },
+        },
+        {
+          id: "surface-temperature",
+          name: "Surface temperature",
+          layerType: "zarr",
+          source: {
+            type: "raster",
+            url: "https://data.example.org/climate/surface-temperature.zarr",
+            variable: "t2m",
+            selector: { time: { selected: 0, type: "index" } },
+            clim: [250, 320],
+            colormap: ["#313695", "#a50026"],
+          },
+          opacity: 0.8,
+          metadata: { sourceKind: "zarr-url", paintMode: "plugin" },
+          capabilities: { export: false },
+        },
+      ],
+    });
+
+    const entries = parseLayerLibrary(bundle);
+    assert.equal(entries.length, 2);
+
+    const pmtilesPlan = planLayerLibraryAdd(entries[0], { id: "pm-1" });
+    assert.equal(pmtilesPlan.kind, "layer");
+    if (pmtilesPlan.kind !== "layer") return;
+    assert.equal(pmtilesPlan.layer.metadata.externalNativeLayer, true);
+    assert.equal(pmtilesPlan.layer.metadata.sourceKind, "pmtiles-url");
+    assert.equal(pmtilesPlan.layer.metadata.sourceId, "pm-1");
+    assert.deepEqual(pmtilesPlan.layer.metadata.nativeLayerIds, [
+      "pm-1-protected_areas-fill",
+      "pm-1-protected_areas-line",
+      "pm-1-protected_areas-circle",
+    ]);
+    assert.equal(pmtilesPlan.layer.source.attribution, "Example Conservation Agency");
+    assert.deepEqual(pmtilesPlan.layer.capabilities, {
+      create: false,
+      update: false,
+      delete: false,
+      export: false,
+    });
+    assert.equal(pmtilesPlan.layer.popup?.titleField, "name");
+
+    const zarrPlan = planLayerLibraryAdd(entries[1], { id: "zr-1" });
+    assert.equal(zarrPlan.kind, "layer");
+    if (zarrPlan.kind !== "layer") return;
+    assert.equal(zarrPlan.layer.metadata.externalNativeLayer, true);
+    assert.equal(zarrPlan.layer.metadata.sourceKind, "zarr-url");
+    assert.equal(zarrPlan.layer.metadata.paintMode, "plugin");
+    assert.deepEqual(zarrPlan.layer.capabilities, { export: false });
+  });
+});

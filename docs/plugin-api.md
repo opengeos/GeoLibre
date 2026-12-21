@@ -215,6 +215,16 @@ export interface GeoLibreAppAPI {
     urlPrefix: string,
     headers: Record<string, string> | null
   ) => void;
+  setLayerCapabilities?: (
+    layerId: string,
+    capabilities: Partial<LayerCapabilityFlags>
+  ) => boolean;
+  setLayerPopup?: (layerId: string, popup: LayerPopupConfig | null) => boolean;
+  listLayerLibrary?: () => Promise<GeoLibreLayerLibraryItem[]>;
+  addLayerFromLibrary?: (
+    entryId: string,
+    options?: GeoLibreAddLayerFromLibraryOptions
+  ) => Promise<string>;
   addWmsLayer?: (name: string, options: GeoLibreWmsLayerOptions) => string;
   addWfsLayer?: (name: string, options: GeoLibreWfsLayerOptions) => Promise<string>;
   // Native client-side COG (reads the GeoTIFF directly; band/rescale/colormap/
@@ -1229,12 +1239,17 @@ export interface GeoLibrePMTilesLayerOptions {
   beforeLayerId?: string; // insert beneath this layer
   metadata?: Record<string, unknown>; // provenance merged into layer.metadata
   headers?: Record<string, string>; // sent with the archive's range requests; see below
+  attribution?: string; // shown in the map's attribution control
 }
 
 const layerId = await app.addPMTilesLayer?.(
   "Project boundary",
   "https://tiles.example.org/boundaries/site-42.pmtiles",
-  { sourceLayers: ["boundary"], style: { fillColor: "#0f766e", fillOpacity: 0.2 } },
+  {
+    sourceLayers: ["boundary"],
+    style: { fillColor: "#0f766e", fillOpacity: 0.2 },
+    attribution: "Example Conservation Agency",
+  },
 );
 if (layerId) app.fitLayer?.(layerId);
 ```
@@ -1246,6 +1261,38 @@ For vector archives, `sourceLayers` defaults to all `vector_layers` in the archi
 GeoLibre merges `style` over its defaults after discarding unknown fields and incorrectly typed values. Out-of-range fill opacity and negative circle radii use the defaults. The outline takes `fillColor` unless `strokeColor` is set. Use this option to style the layer as it is added. `importLayerStyle` supports other layer formats.
 
 The call also rejects a blank or non-string `name`, an unreadable archive, invalid options, or a project switch while it reads the archive. The layer's `metadata.sourceKind` is `"pmtiles-url"`. GeoLibre removes the same render-routing keys as `addVectorTileLayer`, plus `controlArchiveId`, from `options.metadata`. The ArcGIS renderer supports MVT vector archives. An MLT archive can be added to the project for use in a renderer that supports it.
+
+### Layer capabilities, popups, and the Layer Library
+
+Plugins can finish configuring any layer they add with `setLayerCapabilities` and `setLayerPopup`, and can list or add entries from the deployment and user Layer Libraries with `listLayerLibrary` and `addLayerFromLibrary`:
+
+```typescript
+// Limit UI actions offered for a licensed layer (saved with the project).
+// Unset flags keep the source's defaults. Only boolean flags are accepted
+// (never a server saved-view reference). Capabilities limit what the UI offers;
+// they are not access control.
+app.setLayerCapabilities?.(layerId, { export: false });
+
+// Configure (or pass null to clear) the layer's Identify popup.
+app.setLayerPopup?.(layerId, {
+  titleField: "name",
+  fields: [{ field: "designation", label: "Designation" }],
+});
+
+// List deployment entries first, then user ("My Data") entries, and add one.
+const items = (await app.listLayerLibrary?.()) ?? [];
+const entry = items.find((item) => item.origin === "deployment");
+if (entry) {
+  const addedId = await app.addLayerFromLibrary?.(entry.id, {
+    beforeLayerId: layerId,
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+}
+```
+
+- `setLayerCapabilities` and `setLayerPopup` both return `false` when no layer matches `layerId`, and throw on invalid argument types.
+- `listLayerLibrary` resolves once the deployment policy's Layer Library bundle (if configured) has finished loading or failed, returning deep copies so mutating an item does not alter store state.
+- `addLayerFromLibrary` runs the same add and plugin-restore path as the Browser panel, returning the new layer's live ID. It rejects on an unknown `entryId`, invalid headers, or an entry that requires a local file unavailable in the browser build.
 
 ### Authenticated tile requests
 
@@ -2240,7 +2287,7 @@ Uninstalling prompts for confirmation, then unregisters the plugin at runtime (d
 
 ### API versioning and deprecation policy
 
-GeoLibre versions its plugin API contract independently from the GeoLibre application version. The host exports the canonical SemVer constant `PLUGIN_API_VERSION` (currently `"1.0.0"`) from `@geolibre/plugins` and `@geolibre/plugins/runtime`, and exposes it to plugins at runtime via `app.getPluginApiVersion?.()`.
+GeoLibre versions its plugin API contract independently from the GeoLibre application version. The host exports the canonical SemVer constant `PLUGIN_API_VERSION` (currently `"1.1.0"`) from `@geolibre/plugins` and `@geolibre/plugins/runtime`, and exposes it to plugins at runtime via `app.getPluginApiVersion?.()`.
 
 #### Why plugin API versioning is separate from `minGeoLibreVersion`
 
