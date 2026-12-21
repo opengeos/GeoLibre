@@ -279,7 +279,7 @@ function RouteAnimationCard({ mapControllerRef }: RouteAnimationPanelProps) {
   // Picking an aircraft sets its default speed, unless the user has set the
   // speed by hand. Starts as "set by hand" when the speed the panel opens with
   // is not one of the defaults (a saved project's own speed); the speed slider
-  // sets it, and applying a default clears it.
+  // sets it. Applying a default never clears it.
   const speedByHand = useRef(!isDefaultSpeed(getRouteAnimationSnapshot().speedMps));
 
   // Whether the selected layer is drawn elevated ("3D (Z values)") and how, kept
@@ -1074,7 +1074,17 @@ function FlightPlanSection({ plan, planning, groundMissing, disabled }: FlightPl
               id={modeId}
               value={plan.mode}
               disabled={disabled}
-              onChange={(e) => update({ mode: e.target.value === "msl" ? "msl" : "agl" })}
+              onChange={(e) => {
+                const mode = e.target.value === "msl" ? "msl" : "agl";
+                // Heights below 0 are only valid as altitudes: lift them when
+                // switching to above ground, so the plan stays as shown.
+                const floor = mode === "msl" ? FLIGHT_PLAN_HEIGHT_MIN_M : 0;
+                update({
+                  mode,
+                  height: Math.max(floor, plan.height),
+                  segments: plan.segments.map((s) => ({ ...s, height: Math.max(floor, s.height) })),
+                });
+              }}
             >
               <option value="agl">{t("toolbar.routeAnimation.flightPlan.modeAgl")}</option>
               <option value="msl">{t("toolbar.routeAnimation.flightPlan.modeMsl")}</option>

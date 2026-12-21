@@ -44,6 +44,8 @@ interface Stub {
   extraIds: string[];
   /** Layer ids GeoEditor holds: writes to them are refused, as in the desktop host. */
   locked: Set<string>;
+  /** Report a GeoEditor session on a layer ending. */
+  endSession: (layerId: string) => void;
 }
 
 function makeStub(loose = false): Stub {
@@ -57,6 +59,7 @@ function makeStub(loose = false): Stub {
   let coarse: ((p: [number, number]) => number) | null = null;
   const stub = { updates: 0, extraIds: [], queried: [], locked: new Set() } as unknown as Stub;
   const toolListeners = new Set<(t: string | null) => void>();
+  const sessionListeners = new Set<(c: { layerId: string; state: string }) => void>();
   const map = {
     on(ev: string, fn: (e: unknown) => void) {
       if (!handlers.has(ev)) handlers.set(ev, new Set());
@@ -108,6 +111,10 @@ function makeStub(loose = false): Stub {
   const app = {
     getMap: () => used,
     getActiveMapTool: () => tool,
+    onEditSessionChange: (fn: (c: { layerId: string; state: string }) => void) => {
+      sessionListeners.add(fn);
+      return () => sessionListeners.delete(fn);
+    },
     onActiveMapToolChange: (fn: (t: string | null) => void) => {
       toolListeners.add(fn);
       return () => toolListeners.delete(fn);
@@ -148,6 +155,9 @@ function makeStub(loose = false): Stub {
     },
     setCoarse: (fn: typeof coarse) => {
       coarse = fn;
+    },
+    endSession: (layerId: string) => {
+      for (const fn of [...sessionListeners]) fn({ layerId, state: "ended" });
     },
     fire: (event: string, payload?: unknown) => {
       for (const fn of [...(handlers.get(event) ?? [])]) fn(payload);
@@ -454,7 +464,7 @@ describe("flight plan click tool", () => {
     assert.deepEqual(plan()?.points[499], points[499]);
   });
 
-  it("writes the plan again when GeoEditor lets go of the layer", () => {
+  it("writes the plan again when GeoEditor lets go of the layer", async () => {
     const s = setup();
     startFlightPlan(s.app);
     s.click(0, 0);
@@ -467,6 +477,23 @@ describe("flight plan click tool", () => {
     assert.deepEqual(zs(onlyLayer(s)), before, "refused while the editor holds it");
     s.locked.delete(id);
     s.setTool(null);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.ok(Math.max(...zs(onlyLayer(s))) > Math.max(...before) + 200, "written after");
+  });
+
+  it("writes the plan again when the edit session ends while GeoEditor stays active", async () => {
+    const s = setup();
+    startFlightPlan(s.app);
+    s.click(0, 0);
+    s.click(0.1, 0);
+    const id = [...s.layers.keys()][0];
+    const before = zs(onlyLayer(s));
+    s.locked.add(id);
+    updateFlightPlanOptions(s.app, { height: 400 });
+    assert.deepEqual(zs(onlyLayer(s)), before, "refused while the session is open");
+    s.locked.delete(id);
+    s.endSession(id);
+    await new Promise((resolve) => setTimeout(resolve, 5));
     assert.ok(Math.max(...zs(onlyLayer(s))) > Math.max(...before) + 200, "written after");
   });
 

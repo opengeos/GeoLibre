@@ -5,6 +5,7 @@ import { createElement } from "react";
 import { DEFAULT_LAYER_STYLE, type GeoLibreLayer } from "@geolibre/core";
 import type { GeoLibreAppAPI } from "@geolibre/plugins";
 import type { FeatureCollection } from "geojson";
+import type { FlightPlan } from "../packages/plugins/src/plugins/route-flight-plan-feature";
 
 // Loaded after the harness so the panel's CSS imports and Vite globals resolve.
 const { RouteAnimationPanel } =
@@ -495,7 +496,7 @@ describe("RouteAnimationPanel", () => {
       transitionMeters: 200,
     };
 
-    function openPanel(flightPlan: typeof PLAN | null = null) {
+    function openPanel(flightPlan: FlightPlan | null = null) {
       stub = makeFlightStub();
       routeAnimation.setRouteAnimationSettings({ flightPlan });
       act(() => routeAnimation.openRouteAnimationPanel(stub.app));
@@ -542,6 +543,21 @@ describe("RouteAnimationPanel", () => {
       openPanel();
       assert.equal(screen.queryByLabelText("Height"), null);
       assert.equal(screen.queryByRole("button", { name: "Clear" }), null);
+    });
+
+    it("lifts negative heights to 0 when switching back to above ground", () => {
+      openPanel({
+        ...PLAN,
+        mode: "msl",
+        height: -100,
+        segments: [{ lengthMeters: 1000, height: -200 }],
+      });
+      fireEvent.change(screen.getByLabelText("Height measured from"), {
+        target: { value: "agl" },
+      });
+      assert.equal(plan()?.mode, "agl");
+      assert.equal(plan()?.height, 0);
+      assert.equal(plan()?.segments[0].height, 0);
     });
 
     it("changes the height reference, height and take-off distance", async () => {

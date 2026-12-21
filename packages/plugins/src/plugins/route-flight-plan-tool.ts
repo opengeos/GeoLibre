@@ -20,7 +20,6 @@ import type { FeatureCollection } from "geojson";
 import type { GeoLibreAppAPI } from "../types";
 import {
   getRouteAnimationSettings,
-  getRouteAnimationApp,
   setRouteAnimationSettings,
   subscribeRouteAnimationEngineAttach,
   subscribeRouteAnimationEngineDetach,
@@ -68,6 +67,8 @@ let detachClicks: (() => void) | null = null;
 let pendingSelect = false;
 /** Drops the wait for the editor lock on the plan layer to end, if one is armed. */
 let stopRetryWatch: (() => void) | null = null;
+/** True from a write refused by an editor lock until a write succeeds. */
+let writePending = false;
 const listeners = new Set<() => void>();
 
 function notify(): void {
@@ -378,6 +379,7 @@ export async function refreshFlightPlanLayer(
     useAppStore.getState().setLayerStyle(id, { ...PLAN_LAYER_STYLE });
   }
   lastWritten = { id, coordinates: built.feature.geometry.coordinates };
+  if (writePending) stopRetryWatching();
   finishRefresh(id, select);
 }
 
@@ -414,17 +416,31 @@ function keepSavedHeights(
   });
 }
 
-/** After a write refused by an editor lock, refresh again when the active map tool next changes. */
+/**
+ * After a write refused by an editor lock, refresh again when a GeoEditor
+ * session ends or the active map tool changes, until a write succeeds. A
+ * passive refresh that does not write (terrain still loading) leaves the retry
+ * armed. The retry runs after the event, once the host has released the lock.
+ */
 function retryWhenUnlocked(app: GeoLibreAppAPI): void {
-  if (stopRetryWatch || !app.onActiveMapToolChange) return;
-  const unsubscribe = app.onActiveMapToolChange(() => {
-    stopRetryWatching();
-    refreshQuietly(app, { select: false });
-  });
-  stopRetryWatch = typeof unsubscribe === "function" ? unsubscribe : null;
+  writePending = true;
+  if (stopRetryWatch) return;
+  const retry = (): void => {
+    setTimeout(() => {
+      if (writePending) refreshQuietly(app, { select: false });
+    }, 0);
+  };
+  const unsubscribes = [
+    app.onEditSessionChange?.((change) => {
+      if (change.state === "ended") retry();
+    }),
+    app.onActiveMapToolChange?.(() => retry()),
+  ].filter((u): u is () => void => typeof u === "function");
+  stopRetryWatch = unsubscribes.length > 0 ? () => unsubscribes.forEach((u) => u()) : null;
 }
 
 function stopRetryWatching(): void {
+  writePending = false;
   stopRetryWatch?.();
   stopRetryWatch = null;
 }
@@ -485,7 +501,11 @@ let stopWatch: (() => void) | null = null;
 let syncDemWatch: (() => void) | null = null;
 let stopAttachWatch: (() => void) | null = null;
 
-/** Stop following the terrain: drop the map listeners, the timer and the detach subscription. */
+/**
+ * Stop following the terrain: drop the map listeners, the timer and the detach
+ * subscription. The engine-attach subscription stays for the session (it does
+ * nothing without a plan) so a later plan re-arms on a swapped map.
+ */
 function stopWatchingTerrain(): void {
   stopWatch?.();
   stopWatch = null;
@@ -508,7 +528,7 @@ function watchTerrain(app: GeoLibreAppAPI): void {
   if (!stopAttachWatch) {
     stopAttachWatch = subscribeRouteAnimationEngineAttach((attachedApp) => {
       if (!getRouteAnimationSettings().flightPlan) return;
-      watchTerrain(attachedApp ?? getRouteAnimationApp() ?? app);
+      watchTerrain(attachedApp);
     });
   }
   if (stopWatch) return;
