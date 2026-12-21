@@ -26,11 +26,17 @@ import {
   subscribeRouteAnimationEngineDetach,
 } from "./maplibre-route-animation";
 import {
+  FLIGHT_PLAN_DEFAULT_HEIGHT_M,
+  FLIGHT_PLAN_DEFAULT_LANDING_M,
+  FLIGHT_PLAN_DEFAULT_TAKEOFF_M,
+  FLIGHT_PLAN_DEFAULT_TRANSITION_M,
   FLIGHT_PLAN_FLAG,
   FLIGHT_PLAN_LAYER_NAME,
+  FLIGHT_PLAN_MAX_POINTS,
   FLIGHT_PLAN_MIN_POINT_GAP_M,
   buildFlightPlanFeature,
   flightPlanPath,
+  flightPlansEqual,
   type FlightPlan,
 } from "./route-flight-plan-feature";
 import { haversineMeters } from "./route-flight-plan";
@@ -55,6 +61,13 @@ let layerId: string | null = null;
 let groundMissing = false;
 let generation = 0;
 let detachClicks: (() => void) | null = null;
+/**
+ * Set when a selecting refresh starts and cleared when a refresh completes, so
+ * a passive refresh that supersedes a selecting one still selects the layer.
+ */
+let pendingSelect = false;
+/** Drops the wait for the editor lock on the plan layer to end, if one is armed. */
+let stopRetryWatch: (() => void) | null = null;
 const listeners = new Set<() => void>();
 
 function notify(): void {
@@ -150,22 +163,24 @@ function hasPlanFlag(data: FeatureCollection | undefined): boolean {
   return data.features?.[0]?.properties?.[FLIGHT_PLAN_FLAG] === true;
 }
 
-/** The plan's layer: the one made in this session, else the saved route layer if it carries our flag. */
+/**
+ * The plan's layer: the one made in this session, else the saved route layer if
+ * it carries our flag, else any layer that does (the route may have been moved
+ * to another layer before the project was saved).
+ */
 function findPlanLayer(app: GeoLibreAppAPI): string | null {
   if (layerExists(app, layerId)) return layerId;
   const saved = getRouteAnimationSettings().layerId;
-  if (
-    layerExists(app, saved) &&
-    useAppStore.getState().layers.some((l) => {
-      if (l.id !== saved || l.type !== "geojson") return false;
-      return hasPlanFlag(l.geojson);
-    })
-  ) {
-    layerId = saved;
-    return saved;
-  }
-  layerId = null;
-  return null;
+  const flagged = useAppStore
+    .getState()
+    .layers.filter((l) => l.type === "geojson" && hasPlanFlag(l.geojson))
+    .map((l) => l.id);
+  const found =
+    saved !== null && flagged.includes(saved) && layerExists(app, saved)
+      ? saved
+      : (flagged.find((id) => layerExists(app, id)) ?? null);
+  layerId = found;
+  return found;
 }
 
 /** A feature collection carrying the tool's provenance flag, so the layer can be recognised later. */
@@ -255,6 +270,7 @@ export async function refreshFlightPlanLayer(
 ): Promise<void> {
   generation += 1;
   const mine = generation;
+  if (options.select) pendingSelect = true;
   const plan = getRouteAnimationSettings().flightPlan;
   const path = plan ? flightPlanPath(plan) : [];
   if (!plan || path.length < 2) {
@@ -267,9 +283,13 @@ export async function refreshFlightPlanLayer(
     lastWritten = null;
     groundMemo = null;
     coarseMemo = null;
+    pendingSelect = false;
     setMissing(false);
     return;
   }
+  // A newer call, or a project opened while a sample was pending, wins.
+  const stale = (): boolean =>
+    mine !== generation || !flightPlansEqual(getRouteAnimationSettings().flightPlan, plan);
   // The terrain as drawn is the only ground a passive refresh trusts: elsewhere
   // MapLibre answers from a coarse parent tile. An edit also falls back to that
   // answer for the points that are not drawn, so a plan never starts blank.
@@ -282,7 +302,7 @@ export async function refreshFlightPlanLayer(
     const drawn = Array.isArray(drawnRaw) ? drawnRaw : await drawnRaw;
     const looseRaw = getStyleMap(app) ? sampleGround(app, path, false) : drawn;
     const loose = Array.isArray(looseRaw) ? looseRaw : await looseRaw;
-    if (mine !== generation) return;
+    if (stale()) return;
     groundMemo = drawn;
     coarseMemo = drawn.map((g, i) => (g === null ? (loose[i] ?? null) : null));
     ground = drawn.map((g, i) => g ?? loose[i] ?? null);
@@ -297,21 +317,32 @@ export async function refreshFlightPlanLayer(
       true,
     );
     const fresh = Array.isArray(freshRaw) ? freshRaw : await freshRaw;
-    if (mine !== generation) return;
-    const merged: (number | null)[] = memo && terrainOn ? memo.slice() : path.map(() => null);
+    if (stale()) return;
+    const prev = memo && terrainOn ? memo : null;
+    // After a terrain change every point starts unresolved, so the ones the new
+    // terrain has not drawn yet stay watched. Their old samples only stand in
+    // for the heights, like the coarse heights of an edit.
+    const merged: (number | null)[] =
+      prev && !options.resampleAll ? prev.slice() : path.map(() => null);
     todo.forEach((i, k) => {
       if (fresh[k] !== null && fresh[k] !== undefined) merged[i] = fresh[k];
     });
+    if (prev && options.resampleAll) {
+      const before = coarseMemo?.length === path.length ? coarseMemo : null;
+      coarseMemo = merged.map((g, i) => (g === null ? (prev[i] ?? before?.[i] ?? null) : null));
+    }
     groundMemo = merged;
-    const coarse = memo && terrainOn && coarseMemo?.length === path.length ? coarseMemo : null;
+    const coarse = prev && coarseMemo?.length === path.length ? coarseMemo : null;
     ground = merged.map((g, i) => g ?? coarse?.[i] ?? null);
   }
+  const select = options.select || pendingSelect;
   syncDemWatch?.();
   const existing = findPlanLayer(app);
   // Terrain is on but nothing is drawn under the path yet (the DEM is still
   // loading): heights built now would count from sea level and overwrite good
   // ones. Keep the layer as it is; the next DEM event tries again.
   if (!options.select && existing && terrainOn && ground.every((g) => g === null)) {
+    finishRefresh(existing, select);
     return;
   }
   const built = buildFlightPlanFeature(plan, ground);
@@ -324,21 +355,73 @@ export async function refreshFlightPlanLayer(
 
   let id = existing;
   if (id) {
+    if (!options.select && terrainOn) {
+      keepSavedHeights(currentCoordinates(id), built.feature.geometry.coordinates, ground);
+    }
     if (!options.select && sameLine(currentCoordinates(id), built.feature.geometry.coordinates)) {
+      finishRefresh(id, select);
       return;
     }
-    if (app.updateGeoJsonLayer?.(id, planCollection(fc.features)) === false) return;
+    if (app.updateGeoJsonLayer?.(id, planCollection(fc.features)) === false) {
+      // GeoEditor holds the layer: write again once its session ends.
+      retryWhenUnlocked(app);
+      return;
+    }
   } else {
     id = app.addGeoJsonLayer(FLIGHT_PLAN_LAYER_NAME, planCollection(fc.features));
     layerId = id;
     useAppStore.getState().setLayerStyle(id, { ...PLAN_LAYER_STYLE });
   }
   lastWritten = { id, coordinates: built.feature.geometry.coordinates };
-  // Select it as the route only when it is not already, so editing heights
-  // never rewinds a flight in progress.
-  if (options.select && getRouteAnimationSettings().layerId !== id) {
+  finishRefresh(id, select);
+}
+
+/**
+ * End a refresh that ran to completion: with `select`, make the layer the
+ * route, but only when it is not already, so editing heights never rewinds a
+ * flight in progress.
+ */
+function finishRefresh(id: string, select: boolean): void {
+  pendingSelect = false;
+  if (select && getRouteAnimationSettings().layerId !== id) {
     setRouteAnimationSettings({ layerId: id, progress: 0, playing: false });
   }
+}
+
+/**
+ * Where a passive refresh still has no ground for a point, keep the height the
+ * layer already has there instead of one filled in from the neighbours. Only
+ * when both lines have the same vertices (the plan did not change).
+ */
+function keepSavedHeights(
+  saved: number[][] | null,
+  next: number[][],
+  ground: (number | null)[],
+): void {
+  if (!saved || saved.length !== next.length || ground.length !== next.length) return;
+  const aligned = saved.every(
+    (c, i) => Math.abs(c[0] - next[i][0]) < 1e-9 && Math.abs(c[1] - next[i][1]) < 1e-9,
+  );
+  if (!aligned) return;
+  next.forEach((c, i) => {
+    const z = saved[i][2];
+    if (ground[i] === null && typeof z === "number" && Number.isFinite(z)) c[2] = z;
+  });
+}
+
+/** After a write refused by an editor lock, refresh again when the active map tool next changes. */
+function retryWhenUnlocked(app: GeoLibreAppAPI): void {
+  if (stopRetryWatch || !app.onActiveMapToolChange) return;
+  const unsubscribe = app.onActiveMapToolChange(() => {
+    stopRetryWatching();
+    refreshQuietly(app, { select: false });
+  });
+  stopRetryWatch = typeof unsubscribe === "function" ? unsubscribe : null;
+}
+
+function stopRetryWatching(): void {
+  stopRetryWatch?.();
+  stopRetryWatch = null;
 }
 
 /** Stop Route Animation using the plan layer as its route while the layer is empty. */
@@ -483,11 +566,11 @@ function watchTerrain(app: GeoLibreAppAPI): void {
 
 const DEFAULT_PLAN_OPTIONS: Omit<FlightPlan, "points"> = {
   mode: "agl",
-  height: 150,
-  takeoffMeters: 500,
-  landingMeters: 500,
+  height: FLIGHT_PLAN_DEFAULT_HEIGHT_M,
+  takeoffMeters: FLIGHT_PLAN_DEFAULT_TAKEOFF_M,
+  landingMeters: FLIGHT_PLAN_DEFAULT_LANDING_M,
   segments: [],
-  transitionMeters: 200,
+  transitionMeters: FLIGHT_PLAN_DEFAULT_TRANSITION_M,
 };
 
 /**
@@ -498,6 +581,8 @@ export function addFlightPlanPoint(app: GeoLibreAppAPI, point: LngLat): void {
   if (!planning) return;
   const current = getRouteAnimationSettings().flightPlan;
   const base = current ?? { points: [], ...DEFAULT_PLAN_OPTIONS };
+  // The plan keeps at most this many points, so a further click would vanish.
+  if (base.points.length >= FLIGHT_PLAN_MAX_POINTS) return;
   const last = base.points[base.points.length - 1];
   if (last && haversineMeters(last, point) < FLIGHT_PLAN_MIN_POINT_GAP_M) return;
   savePlan(app, { ...base, points: [...base.points, point] });
@@ -621,5 +706,7 @@ export function clearFlightPlan(app: GeoLibreAppAPI): void {
   lastWritten = null;
   groundMemo = null;
   coarseMemo = null;
+  pendingSelect = false;
+  stopRetryWatching();
   setMissing(false);
 }

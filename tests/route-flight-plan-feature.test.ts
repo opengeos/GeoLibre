@@ -309,6 +309,53 @@ describe("flight plan profile fidelity (short features)", () => {
     assert.equal(c[c.length - 1][2], 0);
   });
 
+  it("keeps a short stretch when the transition is zero", () => {
+    const p = stretched({
+      transitionMeters: 0,
+      segments: [
+        { lengthMeters: 1300, height: 300 },
+        { lengthMeters: 100, height: 150 },
+        { lengthMeters: 3600, height: 300 },
+      ],
+    });
+    const ground = flightPlanPath(p).map(() => 0);
+    const { feature } = buildFlightPlanFeature(p, ground);
+    assert.ok(feature);
+    const c = feature.geometry.coordinates;
+    assert.ok(Math.abs(zAt(c, 1350) - 150) < 1, `z(1350) = ${zAt(c, 1350)}`);
+    assert.ok(Math.abs(zAt(c, 1250) - 300) < 1, `z(1250) = ${zAt(c, 1250)}`);
+    assert.ok(Math.abs(zAt(c, 1450) - 300) < 1, `z(1450) = ${zAt(c, 1450)}`);
+  });
+
+  it("smooths the ground by distance, not by vertex count", () => {
+    // 100 points over the first 100 m (ground 0), then one every 100 m to 1 km
+    // (ground 100). Over the whole path the ground averages 90 m by distance;
+    // a plain average of the vertices would give about 8 m.
+    const path: [number, number][] = [];
+    const ground: number[] = [];
+    for (let m = 0; m < 100; m += 1) {
+      path.push([m / 111195, 0]);
+      ground.push(0);
+    }
+    for (let m = 100; m <= 1000; m += 100) {
+      path.push([m / 111195, 0]);
+      ground.push(100);
+    }
+    const { heights } = planHeights(path, ground, {
+      mode: "agl",
+      height: 0,
+      clearance: 0,
+      takeoffMeters: 0,
+      landingMeters: 0,
+      smoothingMeters: 4000,
+      transitionMeters: 0,
+    });
+    const mid = path.findIndex((p) => Math.abs(p[0] * 111195 - 500) < 1e-6);
+    assert.ok(Math.abs(heights[mid] - 100) < 1e-9, "the floor keeps it on the ground there");
+    const low = 50;
+    assert.ok(Math.abs(heights[low] - 90) < 5, `h(50 m) = ${heights[low]}`);
+  });
+
   it("keeps a long path near the 5000 point cap", () => {
     const p = stretched({
       points: [

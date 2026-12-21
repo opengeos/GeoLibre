@@ -68,9 +68,15 @@ export const FLIGHT_PLAN_MAX_SEGMENT_M = 1000;
 export const FLIGHT_PLAN_MAX_PATH_POINTS = 5000;
 /** Clicks closer than this to the previous point (a double click) are ignored. */
 export const FLIGHT_PLAN_MIN_POINT_GAP_M = 1;
-const MAX_POINTS = 500;
-const MAX_SEGMENTS = 100;
-const MAX_DISTANCE_M = 1e7;
+/** Most waypoints a plan keeps; the tool ignores clicks past it. */
+export const FLIGHT_PLAN_MAX_POINTS = 500;
+/** Most height stretches a plan keeps; the panel stops offering more. */
+export const FLIGHT_PLAN_MAX_SEGMENTS = 100;
+/** Longest take-off, landing, transition or stretch length a plan keeps. */
+export const FLIGHT_PLAN_MAX_DISTANCE_M = 1e7;
+const MAX_POINTS = FLIGHT_PLAN_MAX_POINTS;
+const MAX_SEGMENTS = FLIGHT_PLAN_MAX_SEGMENTS;
+const MAX_DISTANCE_M = FLIGHT_PLAN_MAX_DISTANCE_M;
 
 function finite(v: unknown): v is number {
   return typeof v === "number" && Number.isFinite(v);

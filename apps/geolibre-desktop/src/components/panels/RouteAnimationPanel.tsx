@@ -34,7 +34,10 @@ import { type GeoLibreAppAPI, type RouteMarkerStyle } from "@geolibre/plugins";
 import { flattenToLine, flattenToRoute } from "@geolibre/plugins/route-animation-geometry";
 import { AIRCRAFT_DEFAULT_SPEED_MPS, haversineMeters } from "@geolibre/plugins/route-flight-plan";
 import {
+  FLIGHT_PLAN_HEIGHT_MAX_M,
   FLIGHT_PLAN_HEIGHT_MIN_M,
+  FLIGHT_PLAN_MAX_DISTANCE_M,
+  FLIGHT_PLAN_MAX_SEGMENTS,
   type FlightPlan,
 } from "@geolibre/plugins/route-flight-plan-feature";
 import {
@@ -267,6 +270,11 @@ function RouteAnimationCard({ mapControllerRef }: RouteAnimationPanelProps) {
       finishFlightPlan();
     };
   }, []);
+
+  // A recording captures the route as it is, so map clicks must not change it.
+  useEffect(() => {
+    if (busy) finishFlightPlan();
+  }, [busy]);
 
   // Picking an aircraft sets its default speed, unless the user has set the
   // speed by hand. Starts as "set by hand" when the speed the panel opens with
@@ -1094,6 +1102,7 @@ function FlightPlanSection({ plan, planning, groundMissing, disabled }: FlightPl
               label={t("toolbar.routeAnimation.flightPlan.takeoff")}
               value={plan.takeoffMeters}
               min={0}
+              max={FLIGHT_PLAN_MAX_DISTANCE_M}
               step={50}
               disabled={disabled}
               onCommit={(v) => update({ takeoffMeters: v })}
@@ -1102,6 +1111,7 @@ function FlightPlanSection({ plan, planning, groundMissing, disabled }: FlightPl
               label={t("toolbar.routeAnimation.flightPlan.landing")}
               value={plan.landingMeters}
               min={0}
+              max={FLIGHT_PLAN_MAX_DISTANCE_M}
               step={50}
               disabled={disabled}
               onCommit={(v) => update({ landingMeters: v })}
@@ -1120,6 +1130,7 @@ function FlightPlanSection({ plan, planning, groundMissing, disabled }: FlightPl
                   })}
                   value={Number((segment.lengthMeters / 1000).toFixed(3))}
                   min={0}
+                  max={FLIGHT_PLAN_MAX_DISTANCE_M / 1000}
                   positive
                   step={0.1}
                   disabled={disabled}
@@ -1137,6 +1148,7 @@ function FlightPlanSection({ plan, planning, groundMissing, disabled }: FlightPl
                   })}
                   value={segment.height}
                   min={plan.mode === "msl" ? FLIGHT_PLAN_HEIGHT_MIN_M : 0}
+                  max={FLIGHT_PLAN_HEIGHT_MAX_M}
                   step={10}
                   disabled={disabled}
                   onCommit={(h) =>
@@ -1169,7 +1181,8 @@ function FlightPlanSection({ plan, planning, groundMissing, disabled }: FlightPl
               variant="outline"
               size="sm"
               className="h-7 gap-1.5 px-2 text-xs"
-              disabled={disabled || !app}
+              // The plan keeps at most this many stretches.
+              disabled={disabled || !app || plan.segments.length >= FLIGHT_PLAN_MAX_SEGMENTS}
               onClick={() => {
                 const last = plan.segments[plan.segments.length - 1];
                 update({
@@ -1190,6 +1203,7 @@ function FlightPlanSection({ plan, planning, groundMissing, disabled }: FlightPl
               label={t("toolbar.routeAnimation.flightPlan.transition")}
               value={plan.transitionMeters}
               min={0}
+              max={FLIGHT_PLAN_MAX_DISTANCE_M}
               step={50}
               disabled={disabled}
               onCommit={(v) => update({ transitionMeters: v })}
@@ -1198,7 +1212,11 @@ function FlightPlanSection({ plan, planning, groundMissing, disabled }: FlightPl
             {plan.segments.length > 0 && plan.points.length >= 2 && (
               <p className="text-xs text-muted-foreground">
                 {t("toolbar.routeAnimation.flightPlan.coverage", {
-                  covered: plan.segments.reduce((sum, s) => sum + s.lengthMeters, 0) / 1000,
+                  covered:
+                    Math.min(
+                      plan.segments.reduce((sum, s) => sum + s.lengthMeters, 0),
+                      planLengthMeters(plan),
+                    ) / 1000,
                   totalKm: planLengthMeters(plan) / 1000,
                 })}
               </p>
@@ -1220,6 +1238,8 @@ interface NumberFieldProps {
   label: string;
   value: number;
   min: number;
+  /** Largest value the plan keeps; a bigger entry is saved as this. */
+  max: number;
   step: number;
   /** Reject zero: a stretch of no length would vanish from the plan. */
   positive?: boolean;
@@ -1232,7 +1252,16 @@ interface NumberFieldProps {
  * Enter, never per keystroke (each save re-samples the terrain along the plan).
  * An empty, invalid or out-of-range entry falls back to the saved value.
  */
-function NumberField({ label, value, min, step, positive, disabled, onCommit }: NumberFieldProps) {
+function NumberField({
+  label,
+  value,
+  min,
+  max,
+  step,
+  positive,
+  disabled,
+  onCommit,
+}: NumberFieldProps) {
   const id = useId();
   const [draft, setDraft] = useState(String(value));
   const [seen, setSeen] = useState(value);
@@ -1247,7 +1276,11 @@ function NumberField({ label, value, min, step, positive, disabled, onCommit }: 
       setDraft(String(value));
       return;
     }
-    if (next !== value) onCommit(next);
+    // The plan clamps too, but then the saved value may not change and the
+    // field would keep showing what was typed.
+    const clamped = Math.min(next, max);
+    setDraft(String(clamped));
+    if (clamped !== value) onCommit(clamped);
   };
   return (
     <div className="min-w-0 flex-1 space-y-1">
@@ -1260,6 +1293,7 @@ function NumberField({ label, value, min, step, positive, disabled, onCommit }: 
         inputMode="decimal"
         className="h-8 text-xs"
         min={min}
+        max={max}
         step={step}
         value={draft}
         disabled={disabled}

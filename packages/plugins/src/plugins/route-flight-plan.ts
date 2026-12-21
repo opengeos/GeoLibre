@@ -22,11 +22,15 @@ export interface FlightHeightSegment {
 }
 
 export interface FlightHeightOptions {
-  /** "agl" heights are above ground, "msl" heights are absolute altitudes. */
+  /**
+   * "agl" heights are above ground, "msl" heights are absolute altitudes. In
+   * both modes the path is lifted to at least ground + `clearance`, so a fixed
+   * altitude below a ridge climbs over it.
+   */
   mode: "agl" | "msl";
   /** Target height, used when there are no segments. */
   height: number;
-  /** Minimum gap kept above the raw ground. */
+  /** Minimum gap kept above the raw ground, in either mode. */
   clearance: number;
   takeoffMeters: number;
   landingMeters: number;
@@ -39,6 +43,13 @@ export interface FlightHeightOptions {
 }
 
 const DEG = Math.PI / 180;
+
+/**
+ * Distance from a height step with no transition to the vertex placed on each
+ * side of it. It stays above the 0.01 m that {@link insertVerticesAtDistances}
+ * merges, and clear of float error in the path length.
+ */
+const STEP_VERTEX_GAP_M = 0.05;
 
 /** Points closer than this are treated as the same point. */
 const MIN_SEGMENT_METERS = 1e-6;
@@ -199,7 +210,12 @@ export function profileBreakDistances(
   for (let k = 0; k < segs.length - 1; k += 1) {
     acc += segs[k];
     const half = Math.min(transition, segs[k], segs[k + 1]) / 2;
-    if (!(half > 0)) continue;
+    if (!(half > 0)) {
+      // A step with no transition: a vertex just before and just after it, so
+      // a stretch shorter than the path spacing still shows up in the line.
+      out.push(acc - STEP_VERTEX_GAP_M, acc + STEP_VERTEX_GAP_M);
+      continue;
+    }
     for (let j = 0; j <= 8; j += 1) out.push(acc - half + (j * 2 * half) / 8);
   }
   return out.filter((d) => d > 0 && d < total);
@@ -278,7 +294,12 @@ function fillGround(ground: (number | null)[]): number[] {
   return out;
 }
 
-/** Moving average of known ground values within +-window/2 metres. */
+/**
+ * Moving average of known ground values within +-window/2 metres. Each sample
+ * is weighted by the stretch of path it stands for (half the distance to each
+ * neighbour), so the extra vertices around height changes do not pull the
+ * average towards the ground there.
+ */
 function smoothGround(
   dist: number[],
   ground: (number | null)[],
@@ -288,12 +309,13 @@ function smoothGround(
   if (windowMeters <= 0) return filled.slice();
   const n = dist.length;
   const prefix = new Float64Array(n + 1);
-  const count = new Int32Array(n + 1);
+  const weight = new Float64Array(n + 1);
   for (let i = 0; i < n; i += 1) {
     const g = ground[i];
     const ok = g !== null && Number.isFinite(g);
-    prefix[i + 1] = prefix[i] + (ok ? (g as number) : 0);
-    count[i + 1] = count[i] + (ok ? 1 : 0);
+    const w = ok ? (dist[Math.min(n - 1, i + 1)] - dist[Math.max(0, i - 1)]) / 2 : 0;
+    prefix[i + 1] = prefix[i] + (ok ? (g as number) * w : 0);
+    weight[i + 1] = weight[i] + w;
   }
   const half = windowMeters / 2;
   const out: number[] = new Array(n);
@@ -302,8 +324,8 @@ function smoothGround(
   for (let i = 0; i < n; i += 1) {
     while (dist[lo] < dist[i] - half) lo += 1;
     while (hi < n && dist[hi] <= dist[i] + half) hi += 1;
-    const c = count[hi] - count[lo];
-    out[i] = c > 0 ? (prefix[hi] - prefix[lo]) / c : filled[i];
+    const w = weight[hi] - weight[lo];
+    out[i] = w > 0 ? (prefix[hi] - prefix[lo]) / w : filled[i];
   }
   return out;
 }
@@ -350,7 +372,7 @@ function makeProfile(
 /**
  * Heights along an already-densified path. `ground` holds one value per point
  * (null = unknown). Order of rules: smooth ground, add the target profile,
- * keep at least raw ground + clearance, then apply takeoff and landing ramps.
+ * keep at least raw ground + clearance (in both modes), then apply takeoff and landing ramps.
  */
 export function planHeights(
   path: LngLat[],

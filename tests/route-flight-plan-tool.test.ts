@@ -42,6 +42,8 @@ interface Stub {
   queried: [number, number][];
   updates: number;
   extraIds: string[];
+  /** Layer ids GeoEditor holds: writes to them are refused, as in the desktop host. */
+  locked: Set<string>;
 }
 
 function makeStub(loose = false): Stub {
@@ -53,7 +55,8 @@ function makeStub(loose = false): Stub {
   let demState: "loaded" | "loading" | "none" = "loaded";
   let drawnWhere: ((p: [number, number]) => boolean) | null = null;
   let coarse: ((p: [number, number]) => number) | null = null;
-  const stub = { updates: 0, extraIds: [], queried: [] } as unknown as Stub;
+  const stub = { updates: 0, extraIds: [], queried: [], locked: new Set() } as unknown as Stub;
+  const toolListeners = new Set<(t: string | null) => void>();
   const map = {
     on(ev: string, fn: (e: unknown) => void) {
       if (!handlers.has(ev)) handlers.set(ev, new Set());
@@ -105,6 +108,10 @@ function makeStub(loose = false): Stub {
   const app = {
     getMap: () => used,
     getActiveMapTool: () => tool,
+    onActiveMapToolChange: (fn: (t: string | null) => void) => {
+      toolListeners.add(fn);
+      return () => toolListeners.delete(fn);
+    },
     getLayers: () => [...layers.keys(), ...stub.extraIds],
     addGeoJsonLayer: (_name: string, data: FeatureCollection) => {
       const id = `layer-${(next += 1)}`;
@@ -113,7 +120,7 @@ function makeStub(loose = false): Stub {
     },
     updateGeoJsonLayer: (id: string, data: FeatureCollection) => {
       if (stub.extraIds.includes(id)) return true;
-      if (!layers.has(id)) return false;
+      if (!layers.has(id) || stub.locked.has(id)) return false;
       layers.set(id, data);
       stub.updates += 1;
       return true;
@@ -128,6 +135,7 @@ function makeStub(loose = false): Stub {
     handlers,
     setTool: (t: string | null) => {
       tool = t;
+      for (const fn of [...toolListeners]) fn(t);
     },
     setTerrain: (fn: typeof terrain) => {
       terrain = fn;
@@ -167,6 +175,12 @@ function setup(loose = false): Stub {
 }
 
 const plan = () => getRouteAnimationSettings().flightPlan;
+
+/** Forget the tool's ground samples, as an engine detach does, keeping the plan and its layer. */
+function clearFlightPlanMemos(s: Stub): void {
+  openRouteAnimationPanel(s.app);
+  closeRouteAnimationPanel(s.app);
+}
 const SAVED_PLAN = {
   points: [
     [0, 0],
@@ -410,6 +424,50 @@ describe("flight plan click tool", () => {
     assert.equal(s.layers.size, 0);
     assert.equal(getRouteAnimationSettings().layerId, id2);
     useAppStore.getState().removeLayer(id2);
+  });
+
+  it("finds the flagged plan layer when another route is selected", () => {
+    const s = setup();
+    const flagged: FeatureCollection = {
+      type: "FeatureCollection",
+      features: [],
+      geolibreFlightPlan: true,
+    } as FeatureCollection;
+    const id = useAppStore.getState().addGeoJsonLayer("Flight plan", flagged);
+    s.extraIds.push(id, "other-route");
+    // The route was moved to another layer before the project was saved.
+    setRouteAnimationSettings({ layerId: "other-route", flightPlan: SAVED_PLAN });
+    startFlightPlan(s.app);
+    s.click(0.1, 0.1);
+    assert.equal(s.layers.size, 0, "no second plan layer");
+    assert.equal(getRouteAnimationSettings().layerId, id);
+    useAppStore.getState().removeLayer(id);
+  });
+
+  it("ignores clicks once the plan holds 500 points", () => {
+    const s = setup();
+    const points = Array.from({ length: 500 }, (_, i): [number, number] => [i * 0.001, 0]);
+    setRouteAnimationSettings({ flightPlan: { ...SAVED_PLAN, points } });
+    startFlightPlan(s.app);
+    s.click(10, 10);
+    assert.equal(plan()?.points.length, 500);
+    assert.deepEqual(plan()?.points[499], points[499]);
+  });
+
+  it("writes the plan again when GeoEditor lets go of the layer", () => {
+    const s = setup();
+    startFlightPlan(s.app);
+    s.click(0, 0);
+    s.click(0.1, 0);
+    const id = [...s.layers.keys()][0];
+    const before = zs(onlyLayer(s));
+    s.locked.add(id);
+    s.setTool("geo-editor");
+    updateFlightPlanOptions(s.app, { height: 400 });
+    assert.deepEqual(zs(onlyLayer(s)), before, "refused while the editor holds it");
+    s.locked.delete(id);
+    s.setTool(null);
+    assert.ok(Math.max(...zs(onlyLayer(s))) > Math.max(...before) + 200, "written after");
   });
 
   it("addFlightPlanPoint works without a click and does nothing when not planning", () => {
@@ -733,6 +791,47 @@ describe("heights fill in as terrain loads later", () => {
     assert.deepEqual(zs(onlyLayer(s)), before);
     // The far half stays above its coarse 700 m ground, not pulled down to the near 400 m.
     assert.ok(Math.max(...before) > 800);
+  });
+
+  it("keeps watching points the replacement terrain has not drawn yet", () => {
+    mock.timers.enable({ apis: ["setTimeout"] });
+    const s = setup();
+    longPlan(s);
+    s.setDrawnWhere(null);
+    s.fire("sourcedata", sourceLoaded);
+    mock.timers.tick(400);
+    assert.equal(s.handlers.get("sourcedata")?.size ?? 0, 0, "all points known");
+    const good = zs(onlyLayer(s));
+    // A new DEM is switched on; none of its tiles is drawn yet.
+    s.setTerrain(() => 3000);
+    s.setDrawnWhere(() => false);
+    s.fire("terrain");
+    mock.timers.tick(400);
+    assert.deepEqual(zs(onlyLayer(s)), good, "the old heights stand in meanwhile");
+    assert.equal(s.handlers.get("sourcedata")?.size, 1, "still waiting for the new DEM");
+    s.setDrawnWhere(null);
+    s.fire("sourcedata", sourceLoaded);
+    mock.timers.tick(400);
+    assert.ok(Math.min(...zs(onlyLayer(s))) >= 3000, "the new terrain arrived");
+  });
+
+  it("keeps saved heights where a passive refresh has no ground yet", () => {
+    mock.timers.enable({ apis: ["setTimeout"] });
+    const s = setup();
+    s.setTerrain(([lng]) => (lng < 0.1 ? 400 : 1200));
+    startFlightPlan(s.app);
+    s.click(0, 0);
+    s.click(0.2, 0);
+    const saved = zs(onlyLayer(s));
+    finishFlightPlan();
+    // As after a map swap: the samples are forgotten and the far half is not drawn.
+    clearFlightPlanMemos(s);
+    s.setTerrain(([lng]) => (lng < 0.1 ? 600 : 1200));
+    s.setDrawnWhere(([lng]) => lng < 0.1);
+    void refreshFlightPlanLayer(s.app, { select: false });
+    const after = zs(onlyLayer(s));
+    assert.equal(after[after.length - 2], saved[saved.length - 2], "the far half kept its height");
+    assert.ok(after[1] > saved[1], "the near half followed the new ground");
   });
 
   it("never replaces a good height with a null sample", () => {
