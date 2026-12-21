@@ -1739,14 +1739,28 @@ output.
 ## Boot bundle budget
 
 `npm run build` fails when the JS the app entry imports statically (what
-`index.html` modulepreloads before the shell mounts) grows past either budget
-in `apps/geolibre-desktop/boot-budget.json`, or when it contains Cesium. The
-check is `bootBundleBudgetPlugin` in `apps/geolibre-desktop/vite-chunking.ts`.
+`index.html` modulepreloads before the shell mounts) grows past either boot
+budget in `apps/geolibre-desktop/boot-budget.json`, or when it contains Cesium.
+It also fails when the first view grows past its budget. The first view is the
+boot set plus `App`'s static import graph: `main.tsx` imports `App`
+dynamically, so it is not modulepreloaded, but nothing renders until it has
+loaded. The check is `bootBundleBudgetPlugin` in
+`apps/geolibre-desktop/vite-chunking.ts`. The first view does not count CSS or
+the Clerk or Auth0 gate chunk, which `main.tsx` also loads before the first
+render when a deployment configures one.
 
-| Budget      | Limit                     | Measured when set |
-| ----------- | ------------------------- | ----------------- |
-| `rawBytes`  | 3 MiB, minified           | ~2.2 MB           |
-| `gzipBytes` | 900 KiB, gzip level 9     | ~680 kB           |
+| Budget                | Limit                     | Measured when set |
+| --------------------- | ------------------------- | ----------------- |
+| `rawBytes`            | 3 MiB, minified           | ~2.2 MB           |
+| `gzipBytes`           | 900 KiB, gzip level 9     | ~680 kB           |
+| `firstView.rawBytes`  | 12 MiB, minified          | ~11.9 MiB         |
+| `firstView.gzipBytes` | 3.75 MiB, gzip level 9    | ~3.67 MiB         |
+
+The first-view budgets are the measured size rounded up to the next quarter
+MiB, so they act as a tight ratchet: about 1% raw and 2% gzip headroom on the
+report's figures when set. The Tauri, embed, store and no-CDN builds measured
+the same or smaller. When a change makes the first view smaller, lower them in
+the same PR.
 
 Gzip is the closer proxy for what a browser downloads; raw is what it parses.
 Most regressions trip both, because they come from a chunk-grouping change
@@ -1758,10 +1772,10 @@ PR.
 
 `npm run bundle:report` (after a build) writes `bundle-report/bundle-report.md`
 and `.json`: every JS/WASM asset in `dist/assets` with raw and gzip sizes, the
-boot set read from the built `index.html` against both budgets, and the size of
-each top-level `dist` entry. CI's build job uploads it as the `bundle-report`
-artifact and appends the Markdown to the job summary, so two runs can be
-compared without rebuilding.
+boot set read from the built `index.html` and the first view against their
+budgets, and the size of each top-level `dist` entry. CI's build job uploads
+it as the `bundle-report` artifact and appends the Markdown to the job summary,
+so two runs can be compared without rebuilding.
 
 ### Workers do not share chunks with the main build
 

@@ -138,24 +138,29 @@ export const CODE_SPLITTING_GROUPS = [
   },
 ];
 
-// Upper bounds on the minified JS the app entry imports statically, i.e. what
-// index.html modulepreloads before the shell can mount, raw and gzipped (level
-// 9). Raw measured ~2.2 MB when this guard was added (MapLibre core is ~1.2 MB
-// of it); it was ~19 MB while Cesium and every MapLibre plugin sat on the boot
-// path. Gzip measured ~680 kB when its budget was added. Both live in
-// boot-budget.json, which scripts/bundle-report.mjs also reads. Raise them only
-// deliberately, after confirming the new eager code actually belongs at boot
-// (see "Boot bundle budget" in docs/maintenance.md).
+// Upper bounds on minified JS, raw and gzipped (level 9), from boot-budget.json,
+// which scripts/bundle-report.mjs also reads. `rawBytes`/`gzipBytes` cover the
+// boot set: what the app entry imports statically, i.e. what index.html
+// modulepreloads before the shell can mount. Raw measured ~2.2 MB when this
+// guard was added (MapLibre core is ~1.2 MB of it); it was ~19 MB while Cesium
+// and every MapLibre plugin sat on the boot path. Gzip measured ~680 kB when
+// its budget was added. `firstView` covers the boot set plus App's static
+// import graph: main.tsx imports App before the first render, so that is what
+// every first visit downloads. Raise them only deliberately, after confirming
+// the new eager code actually belongs at boot or in the first view (see "Boot
+// bundle budget" in docs/maintenance.md).
 const BOOT_BUDGET = JSON.parse(
   readFileSync(path.resolve(__dirname, "boot-budget.json"), "utf8"),
 ) as {
   rawBytes: number;
   gzipBytes: number;
+  firstView: { rawBytes: number; gzipBytes: number };
 };
 
 /**
  * Fails the build when the app entry's static import graph exceeds the raw or
- * gzip budget in boot-budget.json or includes Cesium. Chunk-grouping
+ * gzip boot budget in boot-budget.json or includes Cesium, or when that graph
+ * plus App's exceeds the first-view budget. Chunk-grouping and eager-import
  * regressions are silent otherwise: the app still works, it just downloads
  * megabytes more on every launch.
  */
@@ -163,59 +168,92 @@ export function bootBundleBudgetPlugin(): Plugin {
   return {
     name: "geolibre-boot-bundle-budget",
     apply: "build",
-    generateBundle(_, bundle) {
-      // Sizes are only meaningful once selectiveJsMinifyPlugin has run.
+    // writeBundle, not generateBundle: it runs after every plugin's
+    // generateBundle, so the chunks are minified (selectiveJsMinifyPlugin) and
+    // carry Vite's __vite__mapDeps preload table, matching what
+    // scripts/bundle-report.mjs measures from disk.
+    writeBundle(_, bundle) {
+      // Debug builds skip minification, so their sizes mean nothing.
       if (process.env.TAURI_DEBUG) return;
-      const entry = Object.values(bundle).find(
-        (chunk): chunk is OutputChunk =>
-          chunk.type === "chunk" && chunk.isEntry && chunk.name === "main",
+      const chunks = Object.values(bundle).filter(
+        (chunk): chunk is OutputChunk => chunk.type === "chunk",
       );
+      const entry = chunks.find((chunk) => chunk.isEntry && chunk.name === "main");
+      const app = chunks.find((chunk) => /[\\/]src[\\/]App\.tsx$/.test(chunk.facadeModuleId ?? ""));
       // A missing entry would switch the guard off without anyone noticing,
       // which is the kind of silent regression it exists to catch.
-      if (!entry) {
+      if (!entry || !app) {
         this.error(
-          'Boot bundle budget: no entry chunk named "main" found. Update ' +
-            "bootBundleBudgetPlugin if the build input key changed.",
+          'Boot bundle budget: no entry chunk named "main" or no chunk for src/App.tsx ' +
+            "found. Update bootBundleBudgetPlugin if the build input or App's import changed.",
         );
       }
-      const seen = new Set<string>();
-      const pending = [entry.fileName];
-      let bytes = 0;
-      let gzipBytes = 0;
+      const gzipSizes = new Map<string, number>();
+      const staticGraph = (roots: string[]) => {
+        const seen = new Set<string>();
+        const pending = [...roots];
+        let bytes = 0;
+        let gzipBytes = 0;
+        while (pending.length > 0) {
+          const fileName = pending.pop()!;
+          if (seen.has(fileName)) continue;
+          seen.add(fileName);
+          const chunk = bundle[fileName];
+          if (chunk?.type !== "chunk") continue;
+          bytes += Buffer.byteLength(chunk.code);
+          if (!gzipSizes.has(fileName)) {
+            gzipSizes.set(fileName, gzipSync(chunk.code, { level: 9 }).length);
+          }
+          gzipBytes += gzipSizes.get(fileName)!;
+          pending.push(...chunk.imports);
+        }
+        return { seen, bytes, gzipBytes };
+      };
+      const boot = staticGraph([entry.fileName]);
+      const firstView = staticGraph([entry.fileName, app.fileName]);
       const offenders: string[] = [];
-      while (pending.length > 0) {
-        const fileName = pending.pop()!;
-        if (seen.has(fileName)) continue;
-        seen.add(fileName);
+      for (const fileName of boot.seen) {
         const chunk = bundle[fileName];
-        if (chunk?.type !== "chunk") continue;
-        bytes += Buffer.byteLength(chunk.code);
-        gzipBytes += gzipSync(chunk.code, { level: 9 }).length;
-        if (chunk.moduleIds.some((id) => /\/node_modules\/(?:cesium|@cesium)\//.test(id))) {
+        if (
+          chunk?.type === "chunk" &&
+          chunk.moduleIds.some((id) => /\/node_modules\/(?:cesium|@cesium)\//.test(id))
+        ) {
           offenders.push(`${fileName} contains Cesium`);
         }
-        pending.push(...chunk.imports);
       }
       const mb = (n: number) => `${(n / 1024 / 1024).toFixed(2)} MB`;
-      if (bytes > BOOT_BUDGET.rawBytes) {
-        offenders.push(`boot JS is ${mb(bytes)}, over the ${mb(BOOT_BUDGET.rawBytes)} budget`);
-      }
-      if (gzipBytes > BOOT_BUDGET.gzipBytes) {
-        offenders.push(
-          `boot JS is ${mb(gzipBytes)} gzipped, over the ${mb(BOOT_BUDGET.gzipBytes)} gzip budget`,
-        );
+      const checks = [
+        ["boot JS", boot, BOOT_BUDGET],
+        ["first-view JS", firstView, BOOT_BUDGET.firstView],
+      ] as const;
+      for (const [label, measured, budget] of checks) {
+        if (measured.bytes > budget.rawBytes) {
+          offenders.push(
+            `${label} is ${mb(measured.bytes)}, over the ${mb(budget.rawBytes)} budget`,
+          );
+        }
+        if (measured.gzipBytes > budget.gzipBytes) {
+          offenders.push(
+            `${label} is ${mb(measured.gzipBytes)} gzipped, over the ${mb(budget.gzipBytes)} gzip budget`,
+          );
+        }
       }
       if (offenders.length > 0) {
-        const largest = [...seen]
+        const largest = [...firstView.seen]
           .map((fileName) => bundle[fileName])
           .filter((chunk): chunk is OutputChunk => chunk?.type === "chunk")
           .sort((a, b) => b.code.length - a.code.length)
           .slice(0, 5)
-          .map((chunk) => `  ${chunk.fileName} (${mb(Buffer.byteLength(chunk.code))})`);
+          .map(
+            (chunk) =>
+              `  ${chunk.fileName} (${mb(Buffer.byteLength(chunk.code))})` +
+              (boot.seen.has(chunk.fileName) ? " [boot]" : ""),
+          );
         this.error(
           `Boot bundle regression: ${offenders.join("; ")}.\n` +
             `Largest statically imported chunks:\n${largest.join("\n")}\n` +
-            "See CODE_SPLITTING_GROUPS and manualChunks in vite-chunking.ts.",
+            "See CODE_SPLITTING_GROUPS and manualChunks in vite-chunking.ts, and App's " +
+            "static imports.",
         );
       }
     },
