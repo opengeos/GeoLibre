@@ -24,13 +24,14 @@ export interface FlightHeightSegment {
 export interface FlightHeightOptions {
   /**
    * "agl" heights are above ground, "msl" heights are absolute altitudes. In
-   * both modes the path is lifted to at least ground + `clearance`, so a fixed
-   * altitude below a ridge climbs over it.
+   * both modes each path point is lifted to at least ground + `clearance`, so a
+   * fixed altitude below a ridge climbs over it. Between two points the line is
+   * straight, so a narrow ridge there is not cleared.
    */
   mode: "agl" | "msl";
   /** Target height, used when there are no segments. */
   height: number;
-  /** Minimum gap kept above the raw ground, in either mode. */
+  /** Minimum gap kept above the raw ground at each path point, in either mode. */
   clearance: number;
   takeoffMeters: number;
   landingMeters: number;

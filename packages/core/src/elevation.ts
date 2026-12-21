@@ -172,7 +172,8 @@ function toLngLat(map: TerrainMapLike, point: LngLat): never {
  * MapLibre's `queryTerrainElevation` returns 0, not null, where the DEM tile has
  * not loaded yet. This tells that 0 apart from a real 0 m. Only called for a 0,
  * because any other elevation comes from loaded DEM data. Maps without the DEM
- * state method (older MapLibre, Mapbox) are taken at their word.
+ * state method (older MapLibre, Mapbox) are taken at their word; a call that
+ * throws counts as not loaded.
  */
 function demNotLoaded(map: TerrainMapLike, point: LngLat): boolean {
   const state = map.terrain?.getElevationAndDEMStateForLngLat;
@@ -184,7 +185,8 @@ function demNotLoaded(map: TerrainMapLike, point: LngLat): boolean {
     const result = state.call(map.terrain, toLngLat(map, point), tileZoom);
     return result?.demState !== "loaded";
   } catch {
-    return false;
+    // Unknown is safer than a false 0 m: the caller then reports no data.
+    return true;
   }
 }
 

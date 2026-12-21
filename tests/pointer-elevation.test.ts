@@ -99,6 +99,18 @@ describe("sampleMapTerrain with DEM state", () => {
   it("falls back to the plain value when the map has no DEM state API", () => {
     assert.deepEqual(sampleMapTerrain(terrainMap(0), [[1, 2]]), [0]);
   });
+
+  it("reports no data, not 0 m, when the DEM state call throws", () => {
+    const map = {
+      ...terrainMap(0),
+      terrain: {
+        getElevationAndDEMStateForLngLat: () => {
+          throw new Error("no wrap()");
+        },
+      },
+    };
+    assert.deepEqual(sampleMapTerrain(map, [[1, 2]]), [null]);
+  });
 });
 
 describe("sampleMapTerrain drawnOnly", () => {
