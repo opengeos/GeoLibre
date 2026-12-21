@@ -16,9 +16,9 @@ concurrency:
 
 jobs:
   changes:
-    # Decides which of the path-scoped jobs below a pull request needs. Lint and
-    # "Build and test" always run: the frontend tests read files all over the
-    # repo (backend/, python/, docs/, src-tauri/), so no path is safe to skip
+    # Decides which of the path-scoped jobs below a pull request needs. Lint,
+    # the build and the frontend tests always run: the tests read files all over
+    # the repo (backend/, python/, docs/, src-tauri/), so no path is safe to skip
     # for them. Every other job runs on a PR only when a path that feeds it
     # changed, and always on push and workflow_dispatch (this job is skipped
     # there). Each filter includes this workflow file, so a CI edit exercises
@@ -77,8 +77,9 @@ jobs:
   lint:
     # Lint and types (plus the npm audit and the CITATION.cff check) on their
     # own, so a lint-ratchet or type failure reports in a few minutes. This is
-    # also the only CI job that runs `npm run lint`: the "Build and test" job
-    # runs `npm run ci:frontend`, which leaves lint out so it is not run twice.
+    # also the only CI job that runs `npm run lint`: `npm run ci:frontend`, whose
+    # steps the build and frontend jobs below run, leaves lint out so it is not
+    # run twice.
     # The type check is `tsc -b` without the Vite build, the same command as
     # `npm run typecheck:fast`.
     name: Lint and type check
@@ -181,13 +182,13 @@ jobs:
     # finishes in <= 9 min), and ~35.9 min of that was test execution at one
     # worker; the build inside it is only ~16 s.
     #
-    # It deliberately builds its own copy instead of downloading the "Build and
-    # test" job's dist/ as an artifact. The two builds are the same (same
+    # It deliberately builds its own copy instead of downloading the dist/ of
+    # "Build and worker tests" as an artifact. The two builds are the same (same
     # VITE_GEE_OAUTH_CLIENT_ID, no Cesium/Mapbox/ArcGIS keys in either), but the
-    # Vite build is ~35 s while `needs:` would hold this job until "Build and
-    # test" had installed and built (~1.5 min) and this job still needs its own
-    # `npm ci` for Playwright and `vite preview`. As the longest job left, that
-    # wait would lengthen CI rather than shorten it.
+    # Vite build is ~35 s while `needs:` would hold this job until the other had
+    # installed and built (~1.5 min) and this job still needs its own `npm ci`
+    # for Playwright and `vite preview`. As the longest job left, that wait would
+    # lengthen CI rather than shorten it.
     name: E2E core (Playwright)
     runs-on: ubuntu-22.04
     timeout-minutes: 30
@@ -290,19 +291,19 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash scripts/test-entrypoint.sh
 
-  checks:
-    # The web half of `npm run ci` (`npm run ci:frontend`): i18n and gallery
-    # drift checks, the production build, the frontend unit tests with their
-    # coverage floors, the untested-module ratchet over that coverage run (see
-    # "Untested module ratchet" in docs/maintenance.md), and the worker type
-    # checks/tests. Lint runs in the "Lint
-    # and type check" job above, and the backend and Rust halves of the gate run
-    # in their own jobs below, so the three proceed in parallel instead of
-    # queueing behind each other here. Together the jobs run every step of
-    # `npm run ci`; keep them in step with that script in package.json.
-    name: Build and test
+  build:
+    # The first part of `npm run ci:frontend`, the web half of `npm run ci`: the
+    # i18n, gallery and plugin docs drift checks, the production build, and the
+    # worker type checks/tests. The rest of it, the frontend unit tests with
+    # their coverage floors and the untested-module ratchet, runs in the two jobs
+    # after this one. Lint runs in the "Lint and type check" job above, and the
+    # backend and Rust halves of the gate run in their own jobs below, so they
+    # all proceed in parallel instead of queueing behind each other here.
+    # Together the jobs run every step of `npm run ci`; keep them in step with
+    # that script in package.json.
+    name: Build and worker tests
     runs-on: ubuntu-22.04
-    timeout-minutes: 25
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -319,8 +320,8 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
-      - name: Run frontend CI gate (i18n/gallery checks, build, frontend + worker tests, untested modules)
-        run: npm run ci:frontend
+      - name: Run the build half of the frontend CI gate (drift checks, build, worker tests)
+        run: npm run ci:build
         env:
           VITE_GEE_OAUTH_CLIENT_ID: ${{ secrets.VITE_GEE_OAUTH_CLIENT_ID }}
 
@@ -329,7 +330,7 @@ jobs:
 
       # Per-asset raw/gzip sizes and the boot set against its budgets (see
       # "Boot bundle budget" in docs/maintenance.md). Runs whenever the build
-      # produced output, even if a later test in the gate failed. Diagnostic
+      # produced output, even if a worker test after it failed. Diagnostic
       # only: the build itself enforces the budgets, so a report-script failure
       # must not fail the job.
       - name: Bundle size report
@@ -346,6 +347,89 @@ jobs:
           name: bundle-report
           path: bundle-report/
           retention-days: 30
+
+  frontend-tests:
+    # The frontend unit tests, split over three runners because on one they take
+    # longer than any other job. Most of the time goes into starting a process
+    # per test file, so equal shares of the files take about equally long. Each
+    # shard saves its coverage for the job below, since only the whole suite can
+    # be held to the coverage floors.
+    name: Frontend tests ${{ matrix.shard }}/3
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    strategy:
+      # One shard failing should not hide failures in the other two.
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      # The one build output the tests need: the app imports @geolibre/embed
+      # through its built dist/.
+      - name: Build the embed package
+        run: npm run build -w @geolibre/embed
+
+      - name: Run frontend tests
+        run: npm run test:frontend:coverage -- --shard=${{ matrix.shard }}/3
+
+      - name: Upload coverage
+        uses: actions/upload-artifact@v7
+        with:
+          name: frontend-coverage-${{ matrix.shard }}
+          path: coverage/shards/
+          if-no-files-found: error
+          retention-days: 7
+
+  frontend-coverage:
+    # Merges the coverage of the shards above, holds the whole suite to its
+    # floors, and checks for large modules that no test loads (see "Coverage
+    # floors" and "Untested module ratchet" in docs/maintenance.md).
+    name: Frontend coverage
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    needs: frontend-tests
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Download the coverage of every shard
+        uses: actions/download-artifact@v8
+        with:
+          pattern: frontend-coverage-*
+          path: coverage/shards
+          merge-multiple: true
+
+      - name: Merge the coverage and check the floors
+        run: npm run test:frontend:coverage -- --merge
+
+      - name: Check for untested modules
+        run: npm run check:untested-modules
 
   backend:
     # The Python half of `npm run ci` (`npm run ci:backend`: the sidecar and
@@ -458,8 +542,9 @@ jobs:
             xvfb
 
       # tauri.conf.json points `frontendDist` at ../dist, which the web build
-      # produces. This job does not build the web app (the "Build and test" job
-      # does), so give the Tauri codegen an empty directory to resolve instead.
+      # produces. This job does not build the web app (the "Build and worker
+      # tests" job does), so give the Tauri codegen an empty directory to resolve
+      # instead.
       - name: Stub the web build output
         run: mkdir -p apps/geolibre-desktop/dist
 
@@ -643,7 +728,9 @@ jobs:
       - lint
       - e2e
       - containers
-      - checks
+      - build
+      - frontend-tests
+      - frontend-coverage
       - backend
       - rust
       - ios-picker-policy
