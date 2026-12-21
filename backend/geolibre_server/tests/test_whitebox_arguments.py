@@ -515,3 +515,102 @@ def test_restore_vector_outputs_to_wgs84_for_non_epsg_raster_crs(tmp_path: Path)
     assert "bbox" not in geom
     assert abs(geom["coordinates"][0] - (-81.76437563413643)) < 1e-5
     assert abs(geom["coordinates"][1] - 41.47121527736557) < 1e-5
+
+
+def test_restore_vector_outputs_to_wgs84_for_epsg_raster_and_null_crs_properties(
+    tmp_path: Path,
+) -> None:
+    """Verify EPSG projected outputs restore to WGS84 and null crs.properties does not crash."""
+    pyproj = pytest.importorskip("pyproj")
+    import json
+
+    from geolibre_server.app.whitebox import (
+        _align_geojson_to_raster_crs,
+        _restore_vector_outputs_to_wgs84,
+    )
+
+    utm17 = pyproj.CRS.from_epsg(32617)
+    fwd = pyproj.Transformer.from_crs(pyproj.CRS.from_epsg(4326), utm17, always_xy=True)
+    px, py = fwd.transform(-81.76437563413643, 41.47121527736557)
+
+    # Projected EPSG output tagged with crs is restored to WGS84.
+    tagged_out = tmp_path / "tagged.geojson"
+    tagged_out.write_text(
+        json.dumps(
+            {
+                "type": "FeatureCollection",
+                "crs": {"type": "name", "properties": {"name": "EPSG:32617"}},
+                "features": [
+                    {
+                        "type": "Feature",
+                        "geometry": {"type": "Point", "coordinates": [px, py]},
+                        "properties": {"VALUE1": 225.0},
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    tool = {"params": [{"name": "output", "kind": "vector_out"}]}
+    _restore_vector_outputs_to_wgs84(
+        {"output": str(tagged_out)}, tool, utm17, allowed_output_paths=[tagged_out]
+    )
+    restored = json.loads(tagged_out.read_text(encoding="utf-8"))
+    assert "crs" not in restored
+    coords = restored["features"][0]["geometry"]["coordinates"]
+    assert abs(coords[0] - (-81.76437563413643)) < 1e-5
+    assert abs(coords[1] - 41.47121527736557) < 1e-5
+
+    # Already-WGS84 output (no crs member) is left untouched without double-reprojection.
+    wgs_out = tmp_path / "already_wgs84.geojson"
+    wgs_out.write_text(
+        json.dumps(
+            {
+                "type": "FeatureCollection",
+                "features": [
+                    {
+                        "type": "Feature",
+                        "geometry": {
+                            "type": "Point",
+                            "coordinates": [-81.76437563413643, 41.47121527736557],
+                        },
+                        "properties": {},
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    _restore_vector_outputs_to_wgs84(
+        {"output": str(wgs_out)}, tool, utm17, allowed_output_paths=[wgs_out]
+    )
+    unchanged = json.loads(wgs_out.read_text(encoding="utf-8"))
+    u_coords = unchanged["features"][0]["geometry"]["coordinates"]
+    assert abs(u_coords[0] - (-81.76437563413643)) < 1e-6
+    assert abs(u_coords[1] - 41.47121527736557) < 1e-6
+
+    # A crs member with `"properties": null` degrades cleanly instead of raising AttributeError.
+    rasterio = pytest.importorskip("rasterio")
+    import numpy as np
+    from rasterio.transform import from_origin
+
+    dem_path = tmp_path / "dem_null_crs_props.tif"
+    with rasterio.open(
+        dem_path,
+        "w",
+        driver="GTiff",
+        height=4,
+        width=4,
+        count=1,
+        dtype="float32",
+        crs="EPSG:32617",
+        transform=from_origin(435500.0, 4591900.0, 30.0, 30.0),
+    ) as dst:
+        dst.write(np.full((1, 4, 4), 200.0, dtype="float32"))
+
+    malformed = {
+        "type": "FeatureCollection",
+        "crs": {"type": "name", "properties": None},
+        "features": [],
+    }
+    assert _align_geojson_to_raster_crs(malformed, str(dem_path)) == malformed

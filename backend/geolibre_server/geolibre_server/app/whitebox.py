@@ -820,7 +820,7 @@ def _transform_geojson_coordinates(geojson: dict[str, Any], transformer: Any) ->
 def _align_geojson_to_raster_crs(
     geojson: dict[str, Any],
     raster_path: str | None,
-    aligned_non_epsg_crs: list[Any] | None = None,
+    aligned_raster_crs: list[Any] | None = None,
 ) -> dict[str, Any]:
     """Reproject a GeoJSON layer input to match a companion raster's CRS.
 
@@ -844,9 +844,8 @@ def _align_geojson_to_raster_crs(
     crs_member = geojson.get("crs")
     has_explicit_crs = crs_member is not None
     if has_explicit_crs:
-        crs_name = (
-            crs_member.get("properties", {}).get("name") if isinstance(crs_member, dict) else None
-        )
+        props = crs_member.get("properties") if isinstance(crs_member, dict) else None
+        crs_name = props.get("name") if isinstance(props, dict) else None
         if not isinstance(crs_name, str) or not crs_name.strip():
             return geojson
         try:
@@ -872,8 +871,8 @@ def _align_geojson_to_raster_crs(
             aligned["crs"] = {"type": "name", "properties": {"name": f"EPSG:{epsg}"}}
         else:
             aligned.pop("crs", None)
-            if epsg is None and aligned_non_epsg_crs is not None and not aligned_non_epsg_crs:
-                aligned_non_epsg_crs.append(dst_crs)
+        if aligned_raster_crs is not None and not aligned_raster_crs:
+            aligned_raster_crs.append(dst_crs)
         return aligned
     except Exception:
         return geojson
@@ -913,7 +912,7 @@ def _write_layer_input(
     layer: dict[str, Any],
     temp_paths: list[Path],
     raster_crs_path: str | None = None,
-    aligned_non_epsg_crs: list[Any] | None = None,
+    aligned_raster_crs: list[Any] | None = None,
 ) -> str:
     """Write an embedded layer input to a temporary file.
 
@@ -923,8 +922,9 @@ def _write_layer_input(
         temp_paths: Collection of temporary paths to remove after execution.
         raster_crs_path: Optional companion raster path whose CRS the GeoJSON
             should be aligned to before writing.
-        aligned_non_epsg_crs: Optional collector recording a non-EPSG raster CRS
-            so vector outputs can be restored to WGS84 after the tool runs.
+        aligned_raster_crs: Optional collector recording the companion raster
+            CRS when the input was aligned so vector outputs can be restored to
+            WGS84 after the tool runs.
 
     Returns:
         Path to the materialized input file.
@@ -943,7 +943,7 @@ def _write_layer_input(
         )
     if raster_crs_path:
         geojson = _align_geojson_to_raster_crs(
-            geojson, raster_crs_path, aligned_non_epsg_crs=aligned_non_epsg_crs
+            geojson, raster_crs_path, aligned_raster_crs=aligned_raster_crs
         )
     folder = Path(tempfile.mkdtemp(prefix="geolibre-whitebox-input-"))
     temp_paths.append(folder)
@@ -1039,7 +1039,7 @@ def _prepare_arguments(
     request: WhiteboxRunRequest,
     temp_paths: list[Path],
     generated_output_paths: list[Path] | None = None,
-    aligned_non_epsg_crs: list[Any] | None = None,
+    aligned_raster_crs: list[Any] | None = None,
 ) -> tuple[dict[str, Any], str | None]:
     """Prepare a Whitebox JSON argument payload from a run request.
 
@@ -1047,8 +1047,8 @@ def _prepare_arguments(
         request: Tool run request from the frontend.
         temp_paths: Collection of temporary paths to remove after execution.
         generated_output_paths: Optional collector for generated default outputs.
-        aligned_non_epsg_crs: Optional collector recording a non-EPSG raster CRS
-            when an embedded vector input was aligned to it.
+        aligned_raster_crs: Optional collector recording the companion raster
+            CRS when an embedded vector input was aligned to it.
 
     Returns:
         A tuple containing the argument payload and an optional subprocess
@@ -1140,7 +1140,7 @@ def _prepare_arguments(
                         layer,
                         temp_paths,
                         raster_crs_path=raster_crs_path,
-                        aligned_non_epsg_crs=aligned_non_epsg_crs,
+                        aligned_raster_crs=aligned_raster_crs,
                     )
                     for index, layer in enumerate(embedded)
                 )
@@ -1150,7 +1150,7 @@ def _prepare_arguments(
                     embedded,
                     temp_paths,
                     raster_crs_path=raster_crs_path,
-                    aligned_non_epsg_crs=aligned_non_epsg_crs,
+                    aligned_raster_crs=aligned_raster_crs,
                 )
             coerced = _coerce_value(value, kind)
             if coerced is not None:
@@ -1361,20 +1361,24 @@ def _restore_vector_outputs_to_wgs84(
     working_directory: str | None = None,
     allowed_output_paths: list[Path] | None = None,
 ) -> None:
-    """Reproject non-EPSG GeoJSON vector outputs back to WGS84 after a tool run.
+    """Reproject projected GeoJSON vector outputs back to WGS84 after a tool run.
 
-    Mirrors ``wasm-client.ts``: when an embedded vector input was aligned to a
-    custom (non-EPSG) raster CRS, Whitebox has no EPSG tag to reproject its
-    GeoJSON output back to WGS84, so restore WGS84 coordinates here.
+    When an embedded vector input was aligned to a companion projected raster
+    (EPSG or custom non-EPSG), Whitebox may emit GeoJSON vector outputs in the
+    raster's projected coordinates. Restore WGS84 so map layers render in the
+    right place while avoiding double-reprojection when Whitebox already wrote
+    WGS84 coordinates.
     """
     if source_crs is None:
         return
     try:
         import pyproj
 
-        transformer = pyproj.Transformer.from_crs(
-            source_crs, pyproj.CRS.from_epsg(4326), always_xy=True
-        )
+        wgs84 = pyproj.CRS.from_epsg(4326)
+        if source_crs == wgs84:
+            return
+        source_epsg = source_crs.to_epsg(min_confidence=100)
+        default_transformer = pyproj.Transformer.from_crs(source_crs, wgs84, always_xy=True)
     except Exception:
         return
 
@@ -1406,12 +1410,27 @@ def _restore_vector_outputs_to_wgs84(
             parsed = json.loads(resolved.read_text(encoding="utf-8"))
             if not isinstance(parsed, dict) or parsed.get("type") != "FeatureCollection":
                 continue
-            # Whitebox writes raw coordinates in the non-EPSG raster CRS with no
-            # `crs` member; restore unconditionally unless an explicit CRS tag
-            # was written (projected coords near a custom origin can fall within
-            # +/-180 and +/-90, so coordinate magnitude is not a reliable guard).
-            if parsed.get("crs") is not None:
-                continue
+            out_crs_member = parsed.get("crs")
+            if out_crs_member is not None:
+                props = (
+                    out_crs_member.get("properties") if isinstance(out_crs_member, dict) else None
+                )
+                out_crs_name = props.get("name") if isinstance(props, dict) else None
+                if not isinstance(out_crs_name, str) or not out_crs_name.strip():
+                    continue
+                out_crs = pyproj.CRS.from_user_input(out_crs_name)
+                if out_crs == wgs84:
+                    continue
+                transformer = pyproj.Transformer.from_crs(out_crs, wgs84, always_xy=True)
+            else:
+                # For EPSG-tagged inputs, some Whitebox runtimes already
+                # reproject GeoJSON outputs back to WGS84; skip if coordinates
+                # are already geographic. For non-EPSG inputs, Whitebox had no
+                # EPSG tag and always writes raw projected coords (even near a
+                # custom origin inside +/-180 and +/-90), so restore unconditionally.
+                if source_epsg is not None and _looks_geographic_geojson(parsed):
+                    continue
+                transformer = default_transformer
             restored = _transform_geojson_coordinates(parsed, transformer)
             restored.pop("crs", None)
             resolved.write_text(json.dumps(restored), encoding="utf-8")
@@ -1423,14 +1442,14 @@ def _run_job(job_id: str, request: WhiteboxRunRequest) -> None:
     """Run a Whitebox job in a background thread."""
     temp_paths: list[Path] = []
     generated_output_paths: list[Path] = []
-    aligned_non_epsg_crs: list[Any] = []
+    aligned_raster_crs: list[Any] = []
     try:
         _job_update(job_id, status="running")
         args, working_directory = _prepare_arguments(
             request,
             temp_paths,
             generated_output_paths,
-            aligned_non_epsg_crs=aligned_non_epsg_crs,
+            aligned_raster_crs=aligned_raster_crs,
         )
         _raise_if_cancelled(job_id)
         session = create_runtime_session(
@@ -1454,11 +1473,11 @@ def _run_job(job_id: str, request: WhiteboxRunRequest) -> None:
             working_directory=working_directory,
             allowed_output_paths=generated_output_paths,
         )
-        if aligned_non_epsg_crs:
+        if aligned_raster_crs:
             _restore_vector_outputs_to_wgs84(
                 args,
                 request.tool,
-                aligned_non_epsg_crs[0],
+                aligned_raster_crs[0],
                 working_directory=working_directory,
                 allowed_output_paths=generated_output_paths,
             )
