@@ -26,6 +26,11 @@ export const QUICK_ANALYSIS_DEM_ENCODINGS = ["terrarium", "mapbox", "geotiff"] a
 
 export type QuickAnalysisDemEncoding = (typeof QUICK_ANALYSIS_DEM_ENCODINGS)[number];
 
+export const QUICK_ANALYSIS_VIEWSHED_OUTPUT_FORMATS = ["image", "raster"] as const;
+
+export type QuickAnalysisViewshedOutputFormat =
+  (typeof QUICK_ANALYSIS_VIEWSHED_OUTPUT_FORMATS)[number];
+
 export type QuickAnalysisDemTileSize = 256 | 512;
 
 export interface QuickAnalysisDemSettings {
@@ -59,6 +64,8 @@ export interface QuickAnalysisDemSettings {
   wmtsMaxZoom: number;
   /** Tile size in pixels for custom WMTS tiles (256 or 512). */
   wmtsTileSize: QuickAnalysisDemTileSize;
+  /** Whether Quick Analysis viewshed outputs an image overlay or a georeferenced GeoTIFF raster. */
+  viewshedOutputFormat: QuickAnalysisViewshedOutputFormat;
 }
 
 export const DEFAULT_QUICK_ANALYSIS_DEM_SETTINGS: QuickAnalysisDemSettings = {
@@ -77,6 +84,7 @@ export const DEFAULT_QUICK_ANALYSIS_DEM_SETTINGS: QuickAnalysisDemSettings = {
   wmtsEncoding: "terrarium",
   wmtsMaxZoom: 15,
   wmtsTileSize: 256,
+  viewshedOutputFormat: "image",
 };
 
 const HTTP_URL_PATTERN = /^https?:\/\//i;
@@ -92,6 +100,15 @@ function isQuickAnalysisDemMode(value: unknown): value is QuickAnalysisDemMode {
 function isQuickAnalysisDemEncoding(value: unknown): value is QuickAnalysisDemEncoding {
   return (
     typeof value === "string" && (QUICK_ANALYSIS_DEM_ENCODINGS as readonly string[]).includes(value)
+  );
+}
+
+function isQuickAnalysisViewshedOutputFormat(
+  value: unknown,
+): value is QuickAnalysisViewshedOutputFormat {
+  return (
+    typeof value === "string" &&
+    (QUICK_ANALYSIS_VIEWSHED_OUTPUT_FORMATS as readonly string[]).includes(value)
   );
 }
 
@@ -155,6 +172,9 @@ export function normalizeQuickAnalysisDemSettings(value: unknown): QuickAnalysis
       DEFAULT_QUICK_ANALYSIS_DEM_SETTINGS.wmtsMaxZoom,
     ),
     wmtsTileSize: normalizeTileSize(candidate.wmtsTileSize),
+    viewshedOutputFormat: isQuickAnalysisViewshedOutputFormat(candidate.viewshedOutputFormat)
+      ? candidate.viewshedOutputFormat
+      : DEFAULT_QUICK_ANALYSIS_DEM_SETTINGS.viewshedOutputFormat,
   };
 }
 

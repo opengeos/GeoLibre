@@ -32,6 +32,10 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
+import {
+  setQuickAnalysisViewshedOutputFormat,
+  useDesktopSettingsStore,
+} from "../../hooks/useDesktopSettings";
 import { useTouchUi } from "../../hooks/useTouchUi";
 import { ContextMenuGestureTracker, type ContextMenuRequest } from "../../lib/context-menu-gesture";
 import { triggerHaptic } from "../../lib/haptics";
@@ -288,6 +292,9 @@ export function MapContextMenu({
   const [viewshedBusy, setViewshedBusy] = useState(false);
   const viewshedCurvature = useTerrainVisibility((s) => s.curvature);
   const updateTerrainVisibility = useTerrainVisibility((s) => s.update);
+  const viewshedOutputRaster = useDesktopSettingsStore(
+    (s) => s.desktopSettings.quickAnalysisDem.viewshedOutputFormat === "raster",
+  );
   const viewshedAbortRef = useRef<AbortController | null>(null);
   useEffect(() => () => viewshedAbortRef.current?.abort(), []);
   const viewshedHere = useCallback(
@@ -643,6 +650,16 @@ export function MapContextMenu({
                 onSelect={(event) => event.preventDefault()}
               >
                 {t("quickAnalysis.viewshedCurvature")}
+              </DropdownMenuCheckboxItem>
+              <DropdownMenuCheckboxItem
+                checked={viewshedOutputRaster}
+                indicator="box"
+                onCheckedChange={(checked) =>
+                  setQuickAnalysisViewshedOutputFormat(checked === true ? "raster" : "image")
+                }
+                onSelect={(event) => event.preventDefault()}
+              >
+                {t("quickAnalysis.viewshedOutputRaster")}
               </DropdownMenuCheckboxItem>
               {lineOfSightAvailable ? (
                 <DropdownMenuItem onSelect={lineOfSightHere} className="gap-2">

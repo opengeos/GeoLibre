@@ -13,9 +13,14 @@ const { MapContextMenu } =
   await import("../apps/geolibre-desktop/src/components/layout/MapContextMenu");
 const { DEFAULT_TERRAIN_VISIBILITY, readTerrainVisibility, useTerrainVisibility } =
   await import("../apps/geolibre-desktop/src/lib/terrain-visibility-settings");
+const { setQuickAnalysisViewshedOutputFormat, useDesktopSettingsStore } =
+  await import("../apps/geolibre-desktop/src/hooks/useDesktopSettings");
 
 afterEach(() => {
-  act(() => useTerrainVisibility.getState().reset());
+  act(() => {
+    useTerrainVisibility.getState().reset();
+    setQuickAnalysisViewshedOutputFormat("image");
+  });
 });
 
 it("reads clamped settings and falls back on bad storage", () => {
@@ -73,6 +78,17 @@ it("toggles viewshed curvature from the right-click menu", async () => {
     assert.equal(readTerrainVisibility().curvature, false);
     // The menu stays open so the change shows before a radius is picked.
     assert.equal(toggle.getAttribute("aria-checked"), "false");
+
+    const rasterToggle = await within(menu).findByRole("menuitemcheckbox", {
+      name: i18n.t("quickAnalysis.viewshedOutputRaster"),
+    });
+    assert.equal(rasterToggle.getAttribute("aria-checked"), "false");
+    fireEvent.click(rasterToggle);
+    assert.equal(
+      useDesktopSettingsStore.getState().desktopSettings.quickAnalysisDem.viewshedOutputFormat,
+      "raster",
+    );
+    assert.equal(rasterToggle.getAttribute("aria-checked"), "true");
   } finally {
     view.unmount();
     canvas.remove();
@@ -114,6 +130,11 @@ it("toggles viewshed curvature from the touch long-press sheet", async () => {
     fireEvent.click(await screen.findByText(i18n.t("quickAnalysis.menu")));
     fireEvent.click(await screen.findByText(i18n.t("quickAnalysis.viewshedCurvature")));
     assert.equal(useTerrainVisibility.getState().curvature, false);
+    fireEvent.click(await screen.findByText(i18n.t("quickAnalysis.viewshedOutputRaster")));
+    assert.equal(
+      useDesktopSettingsStore.getState().desktopSettings.quickAnalysisDem.viewshedOutputFormat,
+      "raster",
+    );
   } finally {
     view.unmount();
   }

@@ -62,6 +62,7 @@ export async function addNativeRaster(
       opacity: options.state?.opacity ?? 1,
       style: { ...DEFAULT_LAYER_STYLE },
       metadata: {
+        ...(options.metadata ?? {}),
         sourceKind: RASTER_SOURCE_KIND,
         externalNativeLayer: true,
         customLayerType: "raster",
