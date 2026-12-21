@@ -3755,6 +3755,9 @@
     "viewshedCurvature": "Viewshed: Earth curvature and refraction",
     "viewshedCurvatureOn": "On. Tap to turn off.",
     "viewshedCurvatureOff": "Off. Tap to turn on.",
+    "viewshedOutputRaster": "Viewshed: Add output as georeferenced raster",
+    "viewshedOutputRasterOn": "On (GeoTIFF raster). Tap to switch to image overlay.",
+    "viewshedOutputRasterOff": "Off (image overlay). Tap to output a GeoTIFF raster.",
     "lineOfSightHere": "Line of sight from here",
     "cogoHere": "Start a COGO traverse here",
     "demError": {
@@ -4694,6 +4697,15 @@
       "title": "Terrain / Analysis",
       "description": "Choose the elevation-data source sampled by terrain-dependent Quick analysis tools (Viewshed and Line of sight).",
       "sourceLabel": "Elevation data source",
+      "viewshedOutputLabel": "Viewshed output layer",
+      "viewshedOutputFormats": {
+        "image": "Image overlay (PNG)",
+        "raster": "Georeferenced raster (GeoTIFF)"
+      },
+      "viewshedOutputHints": {
+        "image": "Adds a translucent PNG overlay saved inline with the project.",
+        "raster": "Adds a single-band georeferenced GeoTIFF (1 = visible, 0 = hidden) ready for downstream Raster and Whitebox analysis or export. Works with both the default elevation tiles and custom DEM sources."
+      },
       "modes": {
         "terrain3d": "Reuse configured 3D terrain source",
         "default": "Default global elevation dataset (AWS Terrarium)",

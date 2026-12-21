@@ -54,6 +54,7 @@ import {
   DEFAULT_QUICK_ANALYSIS_DEM_SETTINGS,
   normalizeQuickAnalysisDemSettings,
   type QuickAnalysisDemSettings,
+  type QuickAnalysisViewshedOutputFormat,
 } from "../lib/quick-analysis-dem-settings";
 
 export {
@@ -902,6 +903,20 @@ export function setTouchUiMode(mode: TouchUiMode): void {
   setDesktopSettings({
     ...desktopSettings,
     layout: { ...desktopSettings.layout, touchUiMode: mode },
+  });
+}
+
+/** Update only `quickAnalysisDem.viewshedOutputFormat` without overwriting other desktop settings. */
+export function setQuickAnalysisViewshedOutputFormat(
+  format: QuickAnalysisViewshedOutputFormat,
+): void {
+  const { desktopSettings, setDesktopSettings } = useDesktopSettingsStore.getState();
+  setDesktopSettings({
+    ...desktopSettings,
+    quickAnalysisDem: {
+      ...desktopSettings.quickAnalysisDem,
+      viewshedOutputFormat: format,
+    },
   });
 }
 

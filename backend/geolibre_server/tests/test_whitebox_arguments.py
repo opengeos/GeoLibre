@@ -239,3 +239,68 @@ def test_is_batch_directory_input_requires_batch_wording() -> None:
     output_param = _lidar_input_param("output")
     output_param["kind"] = "lidar_out"
     assert not _is_batch_directory_input(output_param)
+
+
+def test_prepare_arguments_reprojects_wgs84_layer_input_to_projected_raster_crs(
+    tmp_path: Path,
+) -> None:
+    """Verify WGS84 GeoJSON layer inputs align to a projected raster's CRS (#4235)."""
+    rasterio = pytest.importorskip("rasterio")
+    pytest.importorskip("pyproj")
+    import json
+
+    import numpy as np
+    from rasterio.transform import from_origin
+
+    dem_path = tmp_path / "dem_utm17n.tif"
+    with rasterio.open(
+        dem_path,
+        "w",
+        driver="GTiff",
+        height=10,
+        width=10,
+        count=1,
+        dtype="float32",
+        crs="EPSG:32617",
+        transform=from_origin(435500.0, 4591900.0, 30.0, 30.0),
+    ) as dst:
+        dst.write(np.full((1, 10, 10), 220.0, dtype="float32"))
+
+    stations_wgs84 = {
+        "type": "FeatureCollection",
+        "features": [
+            {
+                "type": "Feature",
+                "geometry": {
+                    "type": "Point",
+                    "coordinates": [-81.76437563413643, 41.47121527736557, 5.0],
+                },
+                "properties": {"id": 1},
+            }
+        ],
+    }
+    request = WhiteboxRunRequest(
+        tool_id="viewshed",
+        parameters={"input": str(dem_path)},
+        tool={
+            "id": "viewshed",
+            "params": [
+                {"name": "input", "kind": "raster_in"},
+                {"name": "stations", "kind": "vector_in"},
+                {"name": "output", "kind": "raster_out"},
+            ],
+        },
+        layer_inputs={
+            "stations": {"name": "points.geojson", "kind": "vector_in", "geojson": stations_wgs84}
+        },
+    )
+
+    temp_paths: list[Path] = []
+    args, _ = _prepare_arguments(request, temp_paths)
+
+    staged = json.loads(Path(args["stations"]).read_text(encoding="utf-8"))
+    assert staged["crs"]["properties"]["name"] == "EPSG:32617"
+    coords = staged["features"][0]["geometry"]["coordinates"]
+    assert abs(coords[0] - 436174.6) < 2.0
+    assert abs(coords[1] - 4591350.5) < 2.0
+    assert coords[2] == 5.0

@@ -198,7 +198,11 @@ export function formatViewshedResolutionMeters(
  * @returns Terrain provenance for a viewshed, or null for another layer kind.
  */
 export function viewshedTerrainMetadata(layer: GeoLibreLayer): ViewshedTerrainMetadata | null {
-  if (layer.metadata.sourceKind !== "viewshed") return null;
+  const hasViewshedRecord =
+    typeof layer.metadata.viewshed === "object" &&
+    layer.metadata.viewshed !== null &&
+    !Array.isArray(layer.metadata.viewshed);
+  if (layer.metadata.sourceKind !== "viewshed" && !hasViewshedRecord) return null;
   const viewshed = asRecord(layer.metadata.viewshed);
   const source = asRecord(viewshed.elevationSource);
   const identifier = source.identifier;

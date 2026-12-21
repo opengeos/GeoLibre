@@ -611,13 +611,176 @@ def _batch_working_directory(value: Any, param: dict[str, Any]) -> str | None:
     return str(path.resolve())
 
 
-def _write_layer_input(param_name: str, layer: dict[str, Any], temp_paths: list[Path]) -> str:
+def _looks_geographic_geojson(geojson: dict[str, Any]) -> bool:
+    """Return True when a GeoJSON has finite coordinates all inside WGS84 bounds."""
+    has_coord = False
+
+    def _walk_coords(coords: Any) -> bool:
+        nonlocal has_coord
+        if not isinstance(coords, (list, tuple)):
+            return True
+        if (
+            len(coords) >= 2
+            and isinstance(coords[0], (int, float))
+            and isinstance(coords[1], (int, float))
+        ):
+            x, y = float(coords[0]), float(coords[1])
+            if x == x and y == y and abs(x) != float("inf") and abs(y) != float("inf"):
+                has_coord = True
+                return abs(x) <= 180.0 and abs(y) <= 90.0
+            return True
+        return all(_walk_coords(item) for item in coords)
+
+    def _walk_geometry(geom: Any) -> bool:
+        if not isinstance(geom, dict):
+            return True
+        if geom.get("type") == "GeometryCollection":
+            return all(_walk_geometry(m) for m in (geom.get("geometries") or []))
+        return _walk_coords(geom.get("coordinates"))
+
+    features = geojson.get("features")
+    if isinstance(features, list):
+        for feature in features:
+            if isinstance(feature, dict) and not _walk_geometry(feature.get("geometry")):
+                return False
+    return has_coord
+
+
+def _align_geojson_to_raster_crs(
+    geojson: dict[str, Any], raster_path: str | None
+) -> dict[str, Any]:
+    """Reproject a GeoJSON layer input to match a companion raster's CRS.
+
+    Map layers in GeoLibre are WGS84 GeoJSON (RFC 7946), while loaded DEMs and
+    rasters retain their native CRS (e.g. UTM). Whitebox evaluates vector
+    coordinates directly in the raster's coordinate space, so unaligned WGS84
+    points miss a projected raster (GeoLibre#4235). Degrades cleanly to the
+    original GeoJSON when optional ``rasterio``/``pyproj`` packages are absent
+    or the CRS cannot be resolved.
+    """
+    if not raster_path:
+        return geojson
+    try:
+        import copy
+        import math
+
+        import pyproj
+        import rasterio
+    except ImportError:
+        return geojson
+
+    try:
+        with rasterio.open(raster_path) as src:
+            raster_crs = src.crs
+    except Exception:
+        return geojson
+    if raster_crs is None:
+        return geojson
+
+    crs_member = geojson.get("crs")
+    has_explicit_crs = crs_member is not None
+    if has_explicit_crs:
+        crs_name = (
+            crs_member.get("properties", {}).get("name") if isinstance(crs_member, dict) else None
+        )
+        if not isinstance(crs_name, str) or not crs_name.strip():
+            return geojson
+        try:
+            src_crs = pyproj.CRS.from_user_input(crs_name)
+        except Exception:
+            return geojson
+    else:
+        if not _looks_geographic_geojson(geojson):
+            return geojson
+        src_crs = pyproj.CRS.from_epsg(4326)
+
+    try:
+        dst_crs = pyproj.CRS.from_user_input(raster_crs)
+        if src_crs == dst_crs:
+            return geojson
+        transformer = pyproj.Transformer.from_crs(src_crs, dst_crs, always_xy=True)
+    except Exception:
+        return geojson
+
+    def _transform_coords(coords: Any) -> Any:
+        if not isinstance(coords, list):
+            return coords
+        if (
+            len(coords) >= 2
+            and isinstance(coords[0], (int, float))
+            and isinstance(coords[1], (int, float))
+        ):
+            nx, ny = transformer.transform(coords[0], coords[1])
+            if not (math.isfinite(nx) and math.isfinite(ny)):
+                raise ValueError("Non-finite transformed coordinate")
+            return [nx, ny, *coords[2:]]
+        return [_transform_coords(item) for item in coords]
+
+    def _transform_geom(geom: Any) -> None:
+        if not isinstance(geom, dict):
+            return
+        if geom.get("type") == "GeometryCollection":
+            for member in geom.get("geometries") or []:
+                _transform_geom(member)
+            return
+        if "coordinates" in geom:
+            geom["coordinates"] = _transform_coords(geom["coordinates"])
+
+    try:
+        aligned = copy.deepcopy(geojson)
+        aligned.pop("bbox", None)
+        for feature in aligned.get("features") or []:
+            if isinstance(feature, dict):
+                feature.pop("bbox", None)
+                _transform_geom(feature.get("geometry"))
+        epsg = dst_crs.to_epsg()
+        if epsg is not None and epsg != 4326:
+            aligned["crs"] = {"type": "name", "properties": {"name": f"EPSG:{epsg}"}}
+        else:
+            aligned.pop("crs", None)
+        return aligned
+    except Exception:
+        return geojson
+
+
+def _first_raster_input_path(
+    request: WhiteboxRunRequest, specs: dict[str, dict[str, Any]]
+) -> str | None:
+    """Return the first existing raster_in filesystem path on a run request."""
+    for name, spec in specs.items():
+        if str(spec.get("kind") or "") != "raster_in":
+            continue
+        raw = request.parameters.get(name)
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        for member in _split_multi_paths(raw):
+            if not member:
+                continue
+            candidate = Path(member).expanduser()
+            try:
+                if not is_within_roots(candidate):
+                    continue
+                if candidate.is_file():
+                    return str(candidate)
+            except (OSError, ValueError):
+                continue
+    return None
+
+
+def _write_layer_input(
+    param_name: str,
+    layer: dict[str, Any],
+    temp_paths: list[Path],
+    raster_crs_path: str | None = None,
+) -> str:
     """Write an embedded layer input to a temporary file.
 
     Args:
         param_name: Parameter name that receives the temporary file path.
         layer: Layer payload from the frontend.
         temp_paths: Collection of temporary paths to remove after execution.
+        raster_crs_path: Optional companion raster path whose CRS the GeoJSON
+            should be aligned to before writing.
 
     Returns:
         Path to the materialized input file.
@@ -634,6 +797,8 @@ def _write_layer_input(param_name: str, layer: dict[str, Any], temp_paths: list[
         raise ValueError(
             f"Layer input for {param_name} exceeds the {MAX_LAYER_FEATURES}-feature limit"
         )
+    if raster_crs_path:
+        geojson = _align_geojson_to_raster_crs(geojson, raster_crs_path)
     folder = Path(tempfile.mkdtemp(prefix="geolibre-whitebox-input-"))
     temp_paths.append(folder)
     path = folder / f"{_safe_output_stem('input', param_name)}.geojson"
@@ -747,6 +912,7 @@ def _prepare_arguments(
     args: dict[str, Any] = {}
     working_directory: str | None = None
     absolute_paths: list[str] = []
+    raster_crs_path = _first_raster_input_path(request, specs) if request.layer_inputs else None
     # Preserve parameter order, then append embedded-only inputs. Browser and
     # in-memory layers intentionally have no matching filesystem parameter.
     names = dict.fromkeys((*request.parameters, *request.layer_inputs))
@@ -760,11 +926,15 @@ def _prepare_arguments(
             embedded = request.layer_inputs[name]
             if isinstance(embedded, list):
                 value = ",".join(
-                    _write_layer_input(f"{name}_{index + 1}", layer, temp_paths)
+                    _write_layer_input(
+                        f"{name}_{index + 1}", layer, temp_paths, raster_crs_path=raster_crs_path
+                    )
                     for index, layer in enumerate(embedded)
                 )
             else:
-                value = _write_layer_input(name, embedded, temp_paths)
+                value = _write_layer_input(
+                    name, embedded, temp_paths, raster_crs_path=raster_crs_path
+                )
         else:
             for str_val in _iter_string_values(value):
                 members = (
