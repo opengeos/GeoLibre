@@ -278,11 +278,12 @@ describe("Zarr Layer Library restore (#4242)", () => {
     } as unknown as GeoLibreAppAPI;
 
     teardownZarrControl(fakeApp);
-    __setComponentsModuleLoaderForTests((): Promise<ComponentsModules> =>
-      Promise.resolve([
-        { ZarrLayerControl: StubZarrControl } as unknown as NonNullable<ComponentsModules[0]>,
-        null,
-      ]),
+    __setComponentsModuleLoaderForTests(
+      (): Promise<ComponentsModules> =>
+        Promise.resolve([
+          { ZarrLayerControl: StubZarrControl } as unknown as NonNullable<ComponentsModules[0]>,
+          null,
+        ]),
     );
     try {
       await restoreLibraryLayer(planned.layer, fakeApp);

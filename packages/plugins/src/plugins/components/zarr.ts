@@ -1932,12 +1932,14 @@ export async function restoreZarrLayers(app: GeoLibreAppAPI): Promise<void> {
     .layers.filter(
       (layer) => isRestorableZarrLayer(layer) && !live?.has(layer.id) && !queued.has(layer.id),
     )
-    .map((layer): PendingZarrRestore => ({
-      placeholderId: layer.id,
-      layer,
-      url: String(layer.source.url).trim(),
-      generation: useAppStore.getState().projectGeneration,
-    }));
+    .map(
+      (layer): PendingZarrRestore => ({
+        placeholderId: layer.id,
+        layer,
+        url: String(layer.source.url).trim(),
+        generation: useAppStore.getState().projectGeneration,
+      }),
+    );
   for (const entry of restores) pendingZarrRestores.add(entry);
   await Promise.all(
     restores.map((entry) =>
