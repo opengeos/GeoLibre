@@ -13,30 +13,48 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."
 const script = path.join(repoRoot, "scripts", "bundle-report.mjs");
 
 interface Report {
-  budget: { rawBytes: number; gzipBytes: number };
+  budget: {
+    rawBytes: number;
+    gzipBytes: number;
+    firstView: { rawBytes: number; gzipBytes: number };
+  };
   boot: {
     js: { raw: number; gzip: number; files: Array<{ file: string; raw: number }> };
     css: { raw: number; files: Array<{ file: string }> };
   };
+  firstView: { js: { raw: number; files: Array<{ file: string }> } };
   totals: { js: { raw: number }; wasm: { raw: number } };
-  assets: Array<{ file: string; kind: string; raw: number; gzip: number; boot: boolean }>;
+  assets: Array<{
+    file: string;
+    kind: string;
+    raw: number;
+    gzip: number;
+    boot: boolean;
+    firstView: boolean;
+  }>;
 }
 
 // The fake build's assets/. index.html names only main-a (entry) and vendor-b
 // (modulepreload); dep-f is reached only through main-a's static import, and
-// lazy-c only through a dynamic one, so it stays out of the boot set.
+// lazy-c only through a dynamic one, so it stays out of the boot set. App-h is
+// imported dynamically too, but it and its static imports (dep-f, shared with
+// boot, and ui-i) make up the first view.
 const FILES: Record<string, string | Buffer> = {
   "main-a.js":
     // Vite's preload table comes first, ahead of the imports, in a real entry.
     'const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/lazy-c.js"])))=>i.map(i=>d[i]);\n' +
     'import{f as d}from"./dep-f.js";import"./vendor-b.js";' +
-    'const l=()=>import("./lazy-c.js");\n' +
+    'const l=()=>import("./lazy-c.js");const app=()=>import("./App-h.js");\n' +
     // Import-shaped text after the import prelude is not an import.
     'const s=\'import "./lazy-c.js"\';/* import "./lazy-c.js" */\n' +
     "export const a = 1;\n".repeat(50),
   "vendor-b.js": "export const b = 2;\n".repeat(20),
   "dep-f.js": "export const f = 4;\n".repeat(30),
   "lazy-c.js": "export const c = 3;\n".repeat(200),
+  "App-h.js":
+    'import{f}from"./dep-f.js";import"./ui-i.js";const l=()=>import("./lazy-c.js");\n' +
+    "export const h = 6;\n".repeat(60),
+  "ui-i.js": "export const i = 7;\n".repeat(25),
   "engine-d.wasm": Buffer.alloc(4096, 7),
   "nested/worker-g.js": "export const g = 5;\n".repeat(40),
   "main-e.css": "body{color:red}\n",
@@ -94,17 +112,41 @@ describe("bundle-report.mjs", () => {
     });
   }
 
+  it("adds App's static imports to the boot set for the first view", () => {
+    const { report, markdown } = runReport("/");
+    assert.deepEqual(
+      report.firstView.js.files.map((f) => f.file),
+      [
+        "assets/main-a.js",
+        "assets/vendor-b.js",
+        "assets/dep-f.js",
+        "assets/App-h.js",
+        "assets/ui-i.js",
+      ],
+    );
+    assert.equal(
+      report.firstView.js.raw,
+      ["main-a.js", "vendor-b.js", "dep-f.js", "App-h.js", "ui-i.js"]
+        .map(size)
+        .reduce((a, b) => a + b),
+    );
+    assert.ok(report.budget.firstView.rawBytes > 0 && report.budget.firstView.gzipBytes > 0);
+    assert.match(markdown, /### First view/);
+  });
+
   it("lists every JS and WASM asset with raw and gzip sizes, nested ones included", () => {
     const { report, markdown } = runReport("/");
     assert.deepEqual(
-      report.assets.map((a) => [a.file, a.kind, a.boot]),
+      report.assets.map((a) => [a.file, a.kind, a.boot, a.firstView]),
       [
-        ["assets/engine-d.wasm", "wasm", false],
-        ["assets/lazy-c.js", "js", false],
-        ["assets/main-a.js", "js", true],
-        ["assets/nested/worker-g.js", "js", false],
-        ["assets/dep-f.js", "js", true],
-        ["assets/vendor-b.js", "js", true],
+        ["assets/engine-d.wasm", "wasm", false, false],
+        ["assets/lazy-c.js", "js", false, false],
+        ["assets/App-h.js", "js", false, true],
+        ["assets/main-a.js", "js", true, true],
+        ["assets/nested/worker-g.js", "js", false, false],
+        ["assets/dep-f.js", "js", true, true],
+        ["assets/ui-i.js", "js", false, true],
+        ["assets/vendor-b.js", "js", true, true],
       ],
     );
     for (const asset of report.assets) {
@@ -113,7 +155,15 @@ describe("bundle-report.mjs", () => {
     assert.equal(report.totals.wasm.raw, 4096);
     assert.equal(
       report.totals.js.raw,
-      ["main-a.js", "vendor-b.js", "dep-f.js", "lazy-c.js", "nested/worker-g.js"]
+      [
+        "main-a.js",
+        "vendor-b.js",
+        "dep-f.js",
+        "lazy-c.js",
+        "App-h.js",
+        "ui-i.js",
+        "nested/worker-g.js",
+      ]
         .map(size)
         .reduce((a, b) => a + b),
     );

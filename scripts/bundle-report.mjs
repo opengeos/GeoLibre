@@ -3,8 +3,10 @@
 //
 // Lists every JS and WASM file under dist/assets with its raw and gzip size,
 // totals the boot set (what index.html loads and modulepreloads before the
-// shell can mount), and writes the result as Markdown and JSON so CI can attach
-// it to a run and a reviewer can diff two builds.
+// shell can mount) and the first view (the boot set plus App's static imports,
+// which main.tsx loads before the first render), and writes the result as
+// Markdown and JSON so CI can attach it to a run and a reviewer can diff two
+// builds.
 //
 // The boot set is read from the built index.html rather than recomputed from
 // the module graph, so it is exactly what a browser fetches. The build itself
@@ -126,9 +128,22 @@ function bootSet(dist) {
   // Vite modulepreloads the entry's whole static graph, but only while
   // build.modulePreload is on; follow the static imports too so the boot set
   // stays complete without it (the same graph bootBundleBudgetPlugin walks).
-  // This is a text scan of minified output, so a change in Rolldown's chunk
-  // shape could make it miss imports; the modulepreload list stays the primary
-  // source, and the build's own budget check uses the real module graph.
+  // The modulepreload list stays the primary source, and the build's own budget
+  // check uses the real module graph.
+  return { js: withStaticImports(dist, js), css };
+}
+
+/**
+ * Add every chunk the listed chunks import statically, recursively.
+ *
+ * This is a text scan of minified output, so a change in Rolldown's chunk
+ * shape could make it miss imports.
+ *
+ * @param {string} dist - Build output directory.
+ * @param {string[]} js - Chunk paths relative to dist; extended in place.
+ * @returns {string[]} The same array.
+ */
+function withStaticImports(dist, js) {
   for (let i = 0; i < js.length; i += 1) {
     const code = readFileSync(path.join(dist, js[i]), "utf8");
     for (const specifier of staticImports(code)) {
@@ -136,7 +151,26 @@ function bootSet(dist) {
       if (!js.includes(file) && existsSync(path.join(dist, file))) js.push(file);
     }
   }
-  return { js, css };
+  return js;
+}
+
+/**
+ * The JS the first view loads: the boot set plus App's chunk and its static
+ * imports. main.tsx imports App dynamically, so Vite does not modulepreload it,
+ * but nothing renders until it has loaded.
+ *
+ * @param {string} dist - Build output directory.
+ * @param {string[]} bootJs - The boot set's JS files.
+ * @returns {string[]} Paths relative to dist.
+ */
+function firstViewSet(dist, bootJs) {
+  // Rolldown names a dynamic-import chunk after its module, so App.tsx builds to
+  // assets/App-<hash>.js.
+  const app = readdirSync(path.join(dist, "assets")).filter((f) => /^App-[\w-]+\.js$/.test(f));
+  if (app.length !== 1) {
+    throw new Error(`Expected one assets/App-<hash>.js in ${dist}, found ${app.length}.`);
+  }
+  return withStaticImports(dist, [...bootJs, `assets/${app[0]}`]);
 }
 
 /**
@@ -225,12 +259,17 @@ function buildReport(dist) {
     .sort((a, b) => b.raw - a.raw || a.file.localeCompare(b.file));
 
   const boot = bootSet(dist);
+  const firstView = firstViewSet(dist, boot.js);
   const byFile = new Map(assets.map((a) => [a.file, a]));
-  const bootJs = boot.js.map(
-    (file) => byFile.get(file) ?? { file, ...measure(path.join(dist, file)) },
-  );
+  const measured = (files) =>
+    files.map((file) => byFile.get(file) ?? { file, ...measure(path.join(dist, file)) });
+  const bootJs = measured(boot.js);
+  const firstViewJs = measured(firstView);
   const bootCss = boot.css.map((file) => ({ file, ...measure(path.join(dist, file)) }));
-  for (const asset of assets) asset.boot = boot.js.includes(asset.file);
+  for (const asset of assets) {
+    asset.boot = boot.js.includes(asset.file);
+    asset.firstView = firstView.includes(asset.file);
+  }
 
   const topLevel = readdirSync(dist, { withFileTypes: true })
     .map((entry) => {
@@ -250,6 +289,12 @@ function buildReport(dist) {
       js: { ...sum(bootJs), files: bootJs.map(({ file, raw, gzip }) => ({ file, raw, gzip })) },
       css: { ...sum(bootCss), files: bootCss },
     },
+    firstView: {
+      js: {
+        ...sum(firstViewJs),
+        files: firstViewJs.map(({ file, raw, gzip }) => ({ file, raw, gzip })),
+      },
+    },
     totals: {
       dist: topLevel.reduce((t, e) => t + e.bytes, 0),
       js: sum(assets.filter((a) => a.kind === "js")),
@@ -268,8 +313,11 @@ function buildReport(dist) {
  * @returns {string} Markdown.
  */
 function toMarkdown(report, top) {
-  const { boot, budget, totals } = report;
+  const { boot, budget, firstView, totals } = report;
   const pct = (value, limit) => `${((value / limit) * 100).toFixed(0)}%`;
+  const budgetCell = (js, limit) =>
+    `${human(limit.rawBytes)} (${pct(js.raw, limit.rawBytes)}) / ` +
+    `${human(limit.gzipBytes)} (${pct(js.gzip, limit.gzipBytes)})`;
   const lines = [
     "## Bundle report",
     "",
@@ -284,8 +332,7 @@ function toMarkdown(report, top) {
     "| | Files | Raw | Gzip | Budget (raw / gzip) |",
     "| --- | ---: | ---: | ---: | --- |",
     `| JS | ${boot.js.files.length} | ${human(boot.js.raw)} | ${human(boot.js.gzip)} | ` +
-      `${human(budget.rawBytes)} (${pct(boot.js.raw, budget.rawBytes)}) / ` +
-      `${human(budget.gzipBytes)} (${pct(boot.js.gzip, budget.gzipBytes)}) |`,
+      `${budgetCell(boot.js, budget)} |`,
     `| CSS | ${boot.css.files.length} | ${human(boot.css.raw)} | ${human(boot.css.gzip)} | |`,
     "",
     "<details><summary>Boot JS files</summary>",
@@ -298,14 +345,25 @@ function toMarkdown(report, top) {
     "",
     "</details>",
     "",
+    "### First view",
+    "",
+    "The boot set plus App's static imports: the JS loaded before the first render.",
+    "",
+    "| | Files | Raw | Gzip | Budget (raw / gzip) |",
+    "| --- | ---: | ---: | ---: | --- |",
+    `| JS | ${firstView.js.files.length} | ${human(firstView.js.raw)} | ` +
+      `${human(firstView.js.gzip)} | ${budgetCell(firstView.js, budget.firstView)} |`,
+    "",
     `### Largest JS/WASM assets (${Math.min(top, report.assets.length)} of ${report.assets.length})`,
     "",
-    "| File | Raw | Gzip | Boot |",
-    "| --- | ---: | ---: | :---: |",
+    "| File | Raw | Gzip | Boot | First view |",
+    "| --- | ---: | ---: | :---: | :---: |",
     ...report.assets
       .slice(0, top)
       .map(
-        (a) => `| \`${a.file}\` | ${human(a.raw)} | ${human(a.gzip)} | ${a.boot ? "yes" : ""} |`,
+        (a) =>
+          `| \`${a.file}\` | ${human(a.raw)} | ${human(a.gzip)} | ${a.boot ? "yes" : ""} | ` +
+          `${a.firstView ? "yes" : ""} |`,
       ),
     "",
     "### Build output by top-level entry",
@@ -325,6 +383,8 @@ writeFileSync(path.join(options.out, "bundle-report.json"), `${JSON.stringify(re
 writeFileSync(path.join(options.out, "bundle-report.md"), toMarkdown(report, options.top));
 console.log(
   `Boot JS: ${human(report.boot.js.raw)} raw, ${human(report.boot.js.gzip)} gzip ` +
-    `(${report.boot.js.files.length} files). Assets: ${report.assets.length} JS/WASM files. ` +
+    `(${report.boot.js.files.length} files). First-view JS: ${human(report.firstView.js.raw)} ` +
+    `raw, ${human(report.firstView.js.gzip)} gzip (${report.firstView.js.files.length} files). ` +
+    `Assets: ${report.assets.length} JS/WASM files. ` +
     `Report written to ${path.relative(ROOT, options.out) || "."}/bundle-report.{md,json}.`,
 );

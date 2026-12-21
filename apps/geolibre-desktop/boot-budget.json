@@ -1,4 +1,8 @@
 {
   "rawBytes": 3145728,
-  "gzipBytes": 921600
+  "gzipBytes": 921600,
+  "firstView": {
+    "rawBytes": 12582912,
+    "gzipBytes": 3932160
+  }
 }
