@@ -5507,6 +5507,7 @@
       "clientOnlyHint": "This tool runs in your browser and adds the result to the map.",
       "useAddedLayer": "Use a layer on the map",
       "useAddedLayerPlaceholder": "Choose a layer…",
+      "useAddedLayerFor": "Use a layer on the map for {{label}}",
       "loadingLayer": "Loading layer…",
       "layerLoadError": "Could not load the selected layer.",
       "runningInBrowser": "Running \"{{tool}}\" in your browser…",
