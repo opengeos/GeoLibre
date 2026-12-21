@@ -200,6 +200,16 @@ together.
   `tests/upstream-contracts.test.ts` reads the default offset out of the
   published bundle and fails if it moves; still play a story on a non-MapLibre
   renderer if the pin's anchor changed.
+- **Terrain DEM state** (`sampleMapTerrain` in `packages/core/src/elevation.ts`)
+  reads the internal `map.terrain` object's `getElevationAndDEMStateForLngLat`
+  (to tell an unloaded DEM tile's 0 from a real 0 m) and
+  `getDrawnElevationForLngLat` (the Route Animation flight plan samples only
+  terrain that is drawn). Both are new in 6.22 and return heights with the
+  exaggeration applied. Without them the sampler falls back silently: a loading
+  tile reads 0 m again and flight plans take MapLibre's coarse parent-tile
+  heights. `tests/upstream-contracts.test.ts` checks that the bundle still
+  defines both methods; after a bump also check the signatures in
+  `maplibre-gl.d.ts` and plan a flight over terrain.
 - **Map CRS** (`packages/map/src/map-crs.ts`, issue #1128) uses
   `addProjection`, `importScriptInWorkers` and the workers'
   `setProjectionHandler`, all `@experimental` upstream, so a minor release may

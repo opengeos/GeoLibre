@@ -134,31 +134,106 @@ export async function fetchElevations(points: LngLat[], fetchImpl?: FetchLike): 
   return data.elevation;
 }
 
+/** Where the DEM data under a location stands (MapLibre 6.22 `Terrain`). */
+export type DemState = "loaded" | "loading" | "none";
+
 /** The slice of the MapLibre map the terrain sampler needs (stubbed in tests). */
 export interface TerrainMapLike {
   getTerrain?: () => { exaggeration?: number } | null | undefined;
   queryTerrainElevation?: (lngLat: LngLat) => number | null;
+  /** Used with `terrain` to tell an unloaded DEM from a real 0 m. */
+  getZoom?: () => number;
+  getCenter?: () => unknown;
+  /** MapLibre's internal terrain object; the DEM methods below exist from 6.22. */
+  terrain?: {
+    getElevationAndDEMStateForLngLat?: (
+      lngLat: never,
+      tileZoom: number,
+    ) => { elevation: number; demState: DemState };
+    getDrawnElevationForLngLat?: (lngLat: never, ownDemOnly?: boolean) => number | undefined;
+  } | null;
+}
+
+/**
+ * MapLibre's `getElevationAndDEMStateForLngLat` and `getDrawnElevationForLngLat`
+ * need a real LngLat (they call wrap()); build one from the class of the map's
+ * own centre. Test stubs get a plain object.
+ */
+function toLngLat(map: TerrainMapLike, point: LngLat): never {
+  const ctor = (map.getCenter?.() as { constructor?: unknown } | undefined)?.constructor;
+  return (
+    typeof ctor === "function" && ctor !== Object
+      ? new (ctor as new (lng: number, lat: number) => unknown)(point[0], point[1])
+      : { lng: point[0], lat: point[1] }
+  ) as never;
+}
+
+/**
+ * MapLibre's `queryTerrainElevation` returns 0, not null, where the DEM tile has
+ * not loaded yet. This tells that 0 apart from a real 0 m. Only called for a 0,
+ * because any other elevation comes from loaded DEM data. Maps without the DEM
+ * state method (older MapLibre, Mapbox) are taken at their word; a call that
+ * throws counts as not loaded.
+ */
+function demNotLoaded(map: TerrainMapLike, point: LngLat): boolean {
+  const state = map.terrain?.getElevationAndDEMStateForLngLat;
+  if (typeof state !== "function") return false;
+  try {
+    const zoom = map.getZoom?.();
+    const tileZoom =
+      typeof zoom === "number" && Number.isFinite(zoom) ? Math.max(0, Math.floor(zoom)) : 0;
+    const result = state.call(map.terrain, toLngLat(map, point), tileZoom);
+    return result?.demState !== "loaded";
+  } catch {
+    // Unknown is safer than a false 0 m: the caller then reports no data.
+    return true;
+  }
+}
+
+/** Options of {@link sampleMapTerrain}. */
+export interface SampleMapTerrainOptions {
+  /**
+   * Count a point only where a tile that is drawn right now has its own DEM
+   * data. Everything else is null: points off screen, under a parent tile that
+   * stands in for one still loading, or with no tile. The result is the terrain
+   * as drawn, so it is safe to build on; MapLibre's default answer for such
+   * points comes from a coarse ancestor tile and can be hundreds of metres off.
+   * Maps without the drawn-elevation method fall back to the normal answer.
+   */
+  drawnOnly?: boolean;
 }
 
 /**
  * Sample elevations from the map's enabled 3D terrain, in true meters
  * (MapLibre's `queryTerrainElevation` bakes the exaggeration in, so it is
- * divided back out). Returns null when terrain is not enabled.
+ * divided back out). Returns null when terrain is not enabled. A point whose DEM
+ * tile has not loaded yet is null (MapLibre reports 0 there).
  */
 export function sampleMapTerrain(
   map: TerrainMapLike | null | undefined,
   points: LngLat[],
+  options: SampleMapTerrainOptions = {},
 ): (number | null)[] | null {
   if (!map?.getTerrain || !map.queryTerrainElevation) return null;
   const terrain = map.getTerrain();
   if (!terrain) return null;
   const exaggeration =
     typeof terrain.exaggeration === "number" && terrain.exaggeration > 0 ? terrain.exaggeration : 1;
+  const drawn = options.drawnOnly ? map.terrain?.getDrawnElevationForLngLat : undefined;
   return points.map((point) => {
+    if (typeof drawn === "function") {
+      let value: number | undefined;
+      try {
+        value = drawn.call(map.terrain, toLngLat(map, point), true);
+      } catch {
+        value = undefined;
+      }
+      return typeof value === "number" && Number.isFinite(value) ? value / exaggeration : null;
+    }
     const elevation = map.queryTerrainElevation!(point);
-    return typeof elevation === "number" && Number.isFinite(elevation)
-      ? elevation / exaggeration
-      : null;
+    if (typeof elevation !== "number" || !Number.isFinite(elevation)) return null;
+    if (elevation === 0 && demNotLoaded(map, point)) return null;
+    return elevation / exaggeration;
   });
 }
 

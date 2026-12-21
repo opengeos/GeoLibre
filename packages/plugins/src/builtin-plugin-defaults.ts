@@ -43,6 +43,7 @@ export const DEFAULT_ROUTE_ANIMATION_SETTINGS: RouteAnimationSettings = {
   modelScale: 1,
   modelBank: true,
   modelHeadingOffset: 0,
+  flightPlan: null,
 };
 
 export const DEFAULT_FLIGHT_SIMULATOR_SETTINGS: FlightSimulatorSettings = {

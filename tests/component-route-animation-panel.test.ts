@@ -1,17 +1,23 @@
-import { act, fireEvent, render, screen, useAppStore, waitFor } from "./helpers/dom";
+import { act, cleanup, fireEvent, i18n, render, screen, useAppStore, waitFor } from "./helpers/dom";
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import { createElement } from "react";
 import { DEFAULT_LAYER_STYLE, type GeoLibreLayer } from "@geolibre/core";
 import type { GeoLibreAppAPI } from "@geolibre/plugins";
+import type { FeatureCollection } from "geojson";
+import type { FlightPlan } from "../packages/plugins/src/plugins/route-flight-plan-feature";
 
 // Loaded after the harness so the panel's CSS imports and Vite globals resolve.
 const { RouteAnimationPanel } =
   await import("../apps/geolibre-desktop/src/components/panels/RouteAnimationPanel");
 const routeAnimation = await import("@geolibre/plugins/maplibre-route-animation");
+const flightTool = await import("@geolibre/plugins/route-flight-plan-tool");
 
 // No map: the panel and its settings work, the marker engine just stays detached.
-const noMapApp = { getMap: () => null, getMapboxMap: () => null } as unknown as GeoLibreAppAPI;
+const noMapApp = {
+  getMap: () => null,
+  getMapboxMap: () => null,
+} as unknown as GeoLibreAppAPI;
 
 afterEach(() => {
   routeAnimation.closeRouteAnimationPanel();
@@ -46,7 +52,10 @@ const trail = layer("trail", "Ridge trail", {
     [-83.3, 35.7],
   ],
 });
-const peaks = layer("peaks", "Peaks", { type: "Point", coordinates: [-83.5, 35.5] });
+const peaks = layer("peaks", "Peaks", {
+  type: "Point",
+  coordinates: [-83.5, 35.5],
+});
 
 function renderPanel() {
   return render(createElement(RouteAnimationPanel, { mapControllerRef: { current: null } }));
@@ -195,7 +204,9 @@ describe("RouteAnimationPanel", () => {
     it("stores a valid link and flags one with another scheme without storing it", () => {
       openWithModel();
       fireEvent.click(chip("Custom"));
-      fireEvent.change(urlField()!, { target: { value: "https://example.com/plane.glb" } });
+      fireEvent.change(urlField()!, {
+        target: { value: "https://example.com/plane.glb" },
+      });
       fireEvent.blur(urlField()!);
       assert.equal(
         routeAnimation.getRouteAnimationSnapshot().modelUrl,
@@ -203,13 +214,17 @@ describe("RouteAnimationPanel", () => {
       );
       assert.equal(screen.queryByRole("alert"), null);
 
-      fireEvent.change(urlField()!, { target: { value: "javascript:alert(1)" } });
+      fireEvent.change(urlField()!, {
+        target: { value: "javascript:alert(1)" },
+      });
       fireEvent.blur(urlField()!);
       assert.equal(routeAnimation.getRouteAnimationSnapshot().modelUrl, "");
       assert.ok(screen.getByRole("alert"));
       assert.equal(urlField()!.getAttribute("aria-invalid"), "true");
 
-      fireEvent.change(urlField()!, { target: { value: "https://example.com/b.glb" } });
+      fireEvent.change(urlField()!, {
+        target: { value: "https://example.com/b.glb" },
+      });
       assert.equal(screen.queryByRole("alert"), null);
     });
 
@@ -267,7 +282,9 @@ describe("RouteAnimationPanel", () => {
       fireEvent.click(chip("Custom"));
       const { seen, stop } = watchModelUrl();
       try {
-        fireEvent.paste(urlField()!, { clipboardData: { getData: () => LINK } });
+        fireEvent.paste(urlField()!, {
+          clipboardData: { getData: () => LINK },
+        });
         fireEvent.change(urlField()!, { target: { value: LINK } });
         assert.deepEqual(seen, [LINK]);
       } finally {
@@ -376,6 +393,550 @@ describe("RouteAnimationPanel", () => {
         assert.deepEqual(seen, [], "subsequent keystroke is not treated as paste");
       } finally {
         stop();
+      }
+    });
+  });
+
+  describe("flight plan", () => {
+    /** A fake MapLibre map and host, enough for the real flight-plan tool to run on. */
+    function makeFlightStub() {
+      const handlers = new Map<string, Set<(e: unknown) => void>>();
+      const layers = new Map<string, FeatureCollection>();
+      let next = 0;
+      let tool: string | null = null;
+      let terrainOn = false;
+      const toolListeners = new Set<(t: string | null) => void>();
+      const map = {
+        on: (ev: string, fn: (e: unknown) => void) => {
+          if (!handlers.has(ev)) handlers.set(ev, new Set());
+          handlers.get(ev)!.add(fn);
+        },
+        off: (ev: string, fn: (e: unknown) => void) => handlers.get(ev)?.delete(fn),
+        getCanvas: () => ({ style: {} }),
+        isStyleLoaded: () => false,
+        getSource: () => undefined,
+        hasImage: () => true,
+        addImage: () => undefined,
+        removeImage: () => undefined,
+        updateImage: () => undefined,
+        getLayer: () => undefined,
+        triggerRepaint: () => undefined,
+        getTerrain: () => (terrainOn ? { exaggeration: 1, source: "dem" } : null),
+        queryTerrainElevation: () => (terrainOn ? 300 : null),
+      };
+      const fire = (ev: string) => {
+        for (const fn of [...(handlers.get(ev) ?? [])]) fn({});
+      };
+      const app = {
+        getMap: () => map,
+        getMapboxMap: () => null,
+        getActiveMapTool: () => tool,
+        onActiveMapToolChange: (cb: (t: string | null) => void) => {
+          toolListeners.add(cb);
+          return () => toolListeners.delete(cb);
+        },
+        getLayers: () => [...layers.keys()],
+        addGeoJsonLayer: (_n: string, data: FeatureCollection) => {
+          const id = `plan-${(next += 1)}`;
+          layers.set(id, data);
+          return id;
+        },
+        updateGeoJsonLayer: (id: string, data: FeatureCollection) => {
+          if (!layers.has(id)) return false;
+          layers.set(id, data);
+          return true;
+        },
+        removeLayer: (id: string) => layers.delete(id),
+      } as unknown as GeoLibreAppAPI;
+      return {
+        app,
+        map,
+        layers,
+        toolListeners,
+        setTerrainOn: (on: boolean) => {
+          terrainOn = on;
+          fire("terrain");
+        },
+        setTool: (next: string | null) => {
+          tool = next;
+          for (const cb of [...toolListeners]) cb(next);
+        },
+        click: (lng: number, lat: number) => {
+          for (const fn of handlers.get("click") ?? []) fn({ lngLat: { lng, lat } });
+        },
+      };
+    }
+
+    let stub: ReturnType<typeof makeFlightStub>;
+    const plan = () => routeAnimation.getRouteAnimationSnapshot().flightPlan;
+    const speed = () => routeAnimation.getRouteAnimationSnapshot().speedMps;
+    const btn = (name: string | RegExp) =>
+      screen.getByRole("button", { name }) as HTMLButtonElement;
+    const field = (name: string) => screen.getByLabelText(name) as HTMLInputElement;
+    const commit = (name: string, value: string) => {
+      fireEvent.change(field(name), { target: { value } });
+      fireEvent.blur(field(name));
+    };
+    const settle = () =>
+      act(async () => {
+        await new Promise((r) => setTimeout(r, 0));
+      });
+
+    const PLAN = {
+      points: [
+        [0, 0],
+        [0, 0.1],
+        [0, 0.2],
+      ] as [number, number][],
+      mode: "agl" as const,
+      height: 150,
+      takeoffMeters: 500,
+      landingMeters: 500,
+      segments: [] as { lengthMeters: number; height: number }[],
+      transitionMeters: 200,
+    };
+
+    function openPanel(flightPlan: FlightPlan | null = null) {
+      stub = makeFlightStub();
+      routeAnimation.setRouteAnimationSettings({ flightPlan });
+      act(() => routeAnimation.openRouteAnimationPanel(stub.app));
+      return renderPanel();
+    }
+
+    afterEach(() => {
+      flightTool.finishFlightPlan();
+      routeAnimation.setRouteAnimationSettings({
+        flightPlan: null,
+        speedMps: 60,
+        markerStyle: "arrow",
+        aircraft: "drone",
+      });
+    });
+
+    it("starts planning from Plan flight and finishes on the next click", () => {
+      openPanel();
+      assert.equal(flightTool.isFlightPlanning(), false);
+      fireEvent.click(btn("Plan flight"));
+      assert.equal(flightTool.isFlightPlanning(), true);
+      assert.equal(btn("Plan flight").getAttribute("aria-pressed"), "true");
+      assert.ok(screen.getByText("Click the map to add A, B and stops."));
+      fireEvent.click(btn("Plan flight"));
+      assert.equal(flightTool.isFlightPlanning(), false);
+    });
+
+    it("says A is set and asks for B while the plan has one point", () => {
+      openPanel();
+      fireEvent.click(btn("Plan flight"));
+      act(() => stub.click(10, 10));
+      assert.equal(plan()?.points.length, 1);
+      assert.ok(screen.getByText("A set. Click B."));
+      act(() => stub.click(10, 11));
+      assert.equal(screen.queryByText("A set. Click B."), null);
+    });
+
+    it("shows the point count and total length of an existing plan", () => {
+      openPanel(PLAN);
+      assert.ok(screen.getByText("3 points, 22.2 km"));
+    });
+
+    it("hides the plan box until there is a point", () => {
+      openPanel();
+      assert.equal(screen.queryByLabelText("Height"), null);
+      assert.equal(screen.queryByRole("button", { name: "Clear" }), null);
+    });
+
+    it("lifts negative heights to 0 when switching back to above ground", () => {
+      openPanel({
+        ...PLAN,
+        mode: "msl",
+        height: -100,
+        segments: [{ lengthMeters: 1000, height: -200 }],
+      });
+      fireEvent.change(screen.getByLabelText("Height measured from"), {
+        target: { value: "agl" },
+      });
+      assert.equal(plan()?.mode, "agl");
+      assert.equal(plan()?.height, 0);
+      assert.equal(plan()?.segments[0].height, 0);
+    });
+
+    it("changes the height reference, height and take-off distance", async () => {
+      openPanel(PLAN);
+      fireEvent.change(screen.getByLabelText("Height measured from"), {
+        target: { value: "msl" },
+      });
+      assert.equal(plan()?.mode, "msl");
+      fireEvent.keyDown(screen.getByRole("slider", { name: "Height" }), {
+        key: "ArrowRight",
+      });
+      assert.equal(plan()?.height, 160);
+      commit("Take-off distance (m)", "800");
+      assert.equal(plan()?.takeoffMeters, 800);
+      commit("Landing distance (m)", "300");
+      assert.equal(plan()?.landingMeters, 300);
+      await settle();
+    });
+
+    it("applies the Height slider once on release, not on every drag tick (R1)", async () => {
+      openPanel(PLAN);
+      const thumb = screen.getByRole("slider", { name: "Height" });
+      const root = thumb.closest(".touch-none") as HTMLElement;
+      root.getBoundingClientRect = () =>
+        ({ left: 0, right: 300, width: 300, top: 0, bottom: 10, height: 10 }) as DOMRect;
+      for (const el of [root, thumb]) {
+        el.setPointerCapture = () => undefined;
+        el.releasePointerCapture = () => undefined;
+        el.hasPointerCapture = () => true;
+      }
+      // The heights the stored plan goes through, one entry per change.
+      const heights: (number | undefined)[] = [];
+      const unsubscribe = routeAnimation.subscribeRouteAnimation(() => {
+        if (heights.at(-1) !== plan()?.height) heights.push(plan()?.height);
+      });
+      const before = plan()?.height;
+      try {
+        fireEvent.pointerDown(root, { clientX: 30, pointerId: 1, button: 0 });
+        fireEvent.pointerMove(root, { clientX: 90, pointerId: 1 });
+        fireEvent.pointerMove(root, { clientX: 150, pointerId: 1 });
+        fireEvent.pointerMove(root, { clientX: 210, pointerId: 1 });
+        assert.deepEqual(heights, [], "no plan update while dragging");
+        assert.equal(plan()?.height, before);
+        assert.equal(thumb.getAttribute("aria-valuenow"), "2100", "the thumb follows the drag");
+        fireEvent.pointerUp(root, { clientX: 210, pointerId: 1 });
+        assert.equal(plan()?.height, 2100);
+        assert.deepEqual(heights, [2100], "one update on release");
+      } finally {
+        unsubscribe();
+      }
+      await settle();
+    });
+
+    it("shows the stretch coverage only once the plan has a path (m1)", async () => {
+      const stretches = [{ lengthMeters: 1500, height: 300 }];
+      openPanel({ ...PLAN, segments: stretches });
+      assert.ok(screen.getByText(/Stretches cover 1.5 of 22.2 km/));
+      cleanup();
+      openPanel({ ...PLAN, points: [[0, 0]], segments: stretches });
+      assert.equal(screen.queryByText(/Stretches cover/), null);
+      await settle();
+    });
+
+    it("forgets the bound app when the panel closes (m2)", () => {
+      openPanel(PLAN);
+      assert.ok(routeAnimation.getRouteAnimationApp());
+      act(() => routeAnimation.closeRouteAnimationPanel());
+      assert.equal(routeAnimation.getRouteAnimationApp(), null);
+    });
+
+    it("adds, edits and removes height stretches", async () => {
+      openPanel(PLAN);
+      fireEvent.click(btn("Add stretch"));
+      assert.deepEqual(plan()?.segments, [{ lengthMeters: 1000, height: 150 }]);
+      commit("Stretch 1 length (km)", "1.5");
+      commit("Stretch 1 height (m)", "300");
+      assert.deepEqual(plan()?.segments, [{ lengthMeters: 1500, height: 300 }]);
+      fireEvent.click(btn("Add stretch"));
+      commit("Stretch 2 length (km)", "0.5");
+      commit("Stretch 2 height (m)", "100");
+      assert.deepEqual(plan()?.segments, [
+        { lengthMeters: 1500, height: 300 },
+        { lengthMeters: 500, height: 100 },
+      ]);
+      assert.ok(
+        screen.getByText("Stretches cover 2 of 22.2 km. After that the last height holds."),
+      );
+      commit("Transition distance (m)", "400");
+      assert.equal(plan()?.transitionMeters, 400);
+      fireEvent.click(btn("Remove stretch 1"));
+      assert.deepEqual(plan()?.segments, [{ lengthMeters: 500, height: 100 }]);
+      await settle();
+    });
+
+    it("ignores a zero or empty stretch length", async () => {
+      openPanel({ ...PLAN, segments: [{ lengthMeters: 1000, height: 200 }] });
+      commit("Stretch 1 length (km)", "0");
+      assert.deepEqual(plan()?.segments, [{ lengthMeters: 1000, height: 200 }]);
+      assert.equal(field("Stretch 1 length (km)").value, "1");
+      await settle();
+    });
+
+    it("clears the plan", async () => {
+      openPanel(PLAN);
+      await settle();
+      assert.equal(stub.layers.size, 1);
+      fireEvent.click(btn("Clear"));
+      assert.equal(plan(), null);
+      assert.equal(stub.layers.size, 0);
+      assert.equal(screen.queryByRole("button", { name: "Clear" }), null);
+    });
+
+    it("undoes the last point", async () => {
+      openPanel(PLAN);
+      fireEvent.click(btn("Undo last point"));
+      assert.equal(plan()?.points.length, 2);
+      await settle();
+    });
+
+    it("shows the no-terrain notice only while the tool reports it", async () => {
+      openPanel(PLAN);
+      await settle();
+      // The fake map has no terrain, so building the layer reports the ground missing.
+      assert.equal(flightTool.getFlightPlanGroundMissing(), true);
+      assert.ok(screen.getByText("No terrain: heights are measured from sea level."));
+    });
+
+    it("hides the no-terrain notice when terrain is turned on, and shows it again when off", async () => {
+      openPanel(PLAN);
+      await settle();
+      const notice = "No terrain: heights are measured from sea level.";
+      assert.ok(screen.getByText(notice));
+      act(() => stub.setTerrainOn(true));
+      assert.equal(screen.queryByText(notice), null);
+      act(() => stub.setTerrainOn(false));
+      assert.ok(screen.getByText(notice));
+    });
+
+    it("builds the layer once when it opens with a saved plan", async () => {
+      openPanel(PLAN);
+      await settle();
+      assert.equal(stub.layers.size, 1);
+    });
+
+    it("stops collecting clicks when the panel unmounts", () => {
+      const view = openPanel();
+      fireEvent.click(btn("Plan flight"));
+      assert.equal(flightTool.isFlightPlanning(), true);
+      view.unmount();
+      assert.equal(flightTool.isFlightPlanning(), false);
+    });
+
+    it("sets the default speed for an aircraft until the speed is changed by hand", () => {
+      openPanel();
+      fireEvent.change(screen.getByRole("combobox", { name: "Marker" }), {
+        target: { value: "model" },
+      });
+      fireEvent.click(btn("Plane"));
+      assert.equal(speed(), 70);
+      fireEvent.click(btn("Helicopter"));
+      assert.equal(speed(), 40, "the default it applied itself is not a manual change");
+      fireEvent.click(btn("Custom"));
+      assert.equal(speed(), 40, "Custom leaves the speed alone");
+      fireEvent.keyDown(screen.getByRole("slider", { name: "Speed" }), {
+        key: "ArrowRight",
+      });
+      assert.equal(speed(), 41);
+      fireEvent.click(btn("Plane"));
+      assert.equal(speed(), 41, "a manual speed is kept");
+    });
+
+    it("does not take over the route choice or reset progress when it opens (I1)", async () => {
+      openPanel(PLAN);
+      await settle();
+      assert.equal(stub.layers.size, 1);
+      cleanup();
+      act(() => useAppStore.setState({ layers: [trail] }));
+      routeAnimation.setRouteAnimationSettings({ layerId: "trail", progress: 0.4 });
+      renderPanel();
+      await settle();
+      assert.equal(routeAnimation.getRouteAnimationSnapshot().layerId, "trail");
+      assert.equal(routeAnimation.getRouteAnimationSnapshot().progress, 0.4);
+      act(() => useAppStore.setState({ layers: [] }));
+    });
+
+    it("keeps the panel's max-height in step with its position (I3)", () => {
+      openPanel();
+      const card = screen.getByRole("dialog");
+      assert.equal(card.style.maxHeight, "calc(100% - 24px)");
+      const header = card.firstElementChild as HTMLElement;
+      card.parentElement!.getBoundingClientRect = () => ({ width: 1200, height: 900 }) as DOMRect;
+      card.getBoundingClientRect = () => ({ height: 100 }) as DOMRect;
+      header.setPointerCapture = () => undefined;
+      header.releasePointerCapture = () => undefined;
+      fireEvent.pointerDown(header, { clientX: 100, clientY: 20, pointerId: 1 });
+      fireEvent.pointerMove(header, { clientX: 100, clientY: 320, pointerId: 1 });
+      fireEvent.pointerUp(header, { pointerId: 1 });
+      assert.equal(card.style.top, "312px");
+      assert.equal(card.style.maxHeight, "calc(100% - 324px)");
+    });
+
+    it("hints that clicks are ignored while another map tool is active (I4)", () => {
+      openPanel();
+      fireEvent.click(btn("Plan flight"));
+      const hint = "Turn off Identify or editing to add points";
+      assert.equal(screen.queryByText(hint), null);
+      act(() => stub.setTool("identify"));
+      assert.ok(screen.getByText(hint));
+      act(() => stub.setTool(null));
+      assert.equal(screen.queryByText(hint), null);
+      act(() => stub.setTool("identify"));
+      fireEvent.click(btn("Plan flight"));
+      assert.equal(screen.queryByText(hint), null, "no hint once planning stops");
+      assert.equal(stub.toolListeners.size, 0, "the subscription is dropped");
+    });
+
+    it("shows the hint at once when a tool is already active (I4)", () => {
+      openPanel();
+      act(() => stub.setTool("selection"));
+      fireEvent.click(btn("Plan flight"));
+      assert.ok(screen.getByText("Turn off Identify or editing to add points"));
+    });
+
+    it("disables the Height slider while stretches set the height (m2)", async () => {
+      openPanel(PLAN);
+      const slider = () => screen.getByRole("slider", { name: "Height" });
+      assert.equal(slider().getAttribute("data-disabled"), null);
+      assert.equal(screen.queryByText("Stretches set the height"), null);
+      fireEvent.click(btn("Add stretch"));
+      assert.notEqual(slider().getAttribute("data-disabled"), null);
+      assert.ok(screen.getByText("Stretches set the height"));
+      fireEvent.click(btn("Remove stretch 1"));
+      assert.equal(slider().getAttribute("data-disabled"), null);
+      await settle();
+    });
+
+    it("formats kilometres for the active language (m4)", async () => {
+      openPanel({ ...PLAN, segments: [{ lengthMeters: 1500, height: 300 }] });
+      assert.ok(screen.getByText("3 points, 22.2 km"));
+      await act(() => i18n.changeLanguage("de"));
+      try {
+        assert.ok(screen.getByText(/, 22,2 km$/));
+        assert.ok(screen.getByText(/1,5 of 22,2 km/));
+      } finally {
+        await act(() => i18n.changeLanguage("en"));
+      }
+      await settle();
+    });
+
+    it("applies the drone speed when the marker becomes the 3D aircraft, unless set by hand (m5)", () => {
+      openPanel();
+      assert.equal(speed(), 60);
+      fireEvent.change(screen.getByRole("combobox", { name: "Marker" }), {
+        target: { value: "model" },
+      });
+      assert.equal(speed(), 10);
+      fireEvent.change(screen.getByRole("combobox", { name: "Marker" }), {
+        target: { value: "arrow" },
+      });
+      fireEvent.keyDown(screen.getByRole("slider", { name: "Speed" }), { key: "ArrowRight" });
+      assert.equal(speed(), 11);
+      fireEvent.change(screen.getByRole("combobox", { name: "Marker" }), {
+        target: { value: "model" },
+      });
+      assert.equal(speed(), 11, "a speed set by hand is kept");
+    });
+
+    it("keeps a speed that came from a saved project", () => {
+      routeAnimation.setRouteAnimationSettings({ speedMps: 25 });
+      openPanel();
+      fireEvent.change(screen.getByRole("combobox", { name: "Marker" }), {
+        target: { value: "model" },
+      });
+      fireEvent.click(btn("Plane"));
+      assert.equal(speed(), 25);
+    });
+  });
+  describe("route data changes", () => {
+    // V2: the flight plan layer is rebuilt in place once the terrain loads. The
+    // panel used to resolve a layer's route only on selection or layer-set
+    // changes, so the aircraft kept flying at the old Z.
+    it("moves the aircraft to the new Z when the selected layer's geojson is updated", async () => {
+      // Deck layer props are untyped here, as in the engine's own wiring tests.
+      /* eslint-disable @typescript-eslint/no-explicit-any */
+      const built: { type: string; props: Record<string, any> }[] = [];
+      const make = (type: string) =>
+        class {
+          readonly id: string;
+          readonly props: Record<string, any>;
+          constructor(props: Record<string, any>) {
+            this.id = props.id;
+            this.props = props;
+            built.push({ type, props });
+          }
+        };
+      /* eslint-enable @typescript-eslint/no-explicit-any */
+      const deck = {
+        layers: { PathLayer: make("PathLayer"), IconLayer: make("IconLayer") },
+        meshLayers: {
+          SimpleMeshLayer: make("SimpleMeshLayer"),
+          ScenegraphLayer: make("ScenegraphLayer"),
+        },
+      };
+      const map = {
+        on: () => undefined,
+        off: () => undefined,
+        isStyleLoaded: () => false,
+        getSource: () => undefined,
+        getLayer: () => undefined,
+        hasImage: () => false,
+        removeSource: () => undefined,
+        removeLayer: () => undefined,
+        removeImage: () => undefined,
+        setLayoutProperty: () => undefined,
+        getZoom: () => 20,
+        getBearing: () => 0,
+        jumpTo: () => undefined,
+        getTerrain: () => null,
+      };
+      const app = {
+        getMap: () => map,
+        getMapboxMap: () => null,
+        getDeckGL: async () => deck,
+      } as unknown as GeoLibreAppAPI;
+      const withZ = (z: number): FeatureCollection => ({
+        type: "FeatureCollection",
+        features: [
+          {
+            type: "Feature",
+            properties: {},
+            geometry: {
+              type: "LineString",
+              coordinates: [
+                [0, 0, z],
+                [0.01, 0, z],
+                [0.02, 0, z],
+              ],
+            },
+          },
+        ],
+      });
+      const zLayer = {
+        ...layer("zline", "Z line", { type: "Point", coordinates: [0, 0] }),
+        style: { ...DEFAULT_LAYER_STYLE, elevation3dEnabled: true },
+        geojson: withZ(150),
+      } as unknown as GeoLibreLayer;
+      const warn = console.warn;
+      console.warn = () => undefined;
+      try {
+        act(() => useAppStore.setState({ layers: [zLayer] }));
+        act(() => routeAnimation.openRouteAnimationPanel(app));
+        renderPanel();
+        await waitFor(() => assert.equal(layerSelect().options.length, 2));
+        fireEvent.change(layerSelect(), { target: { value: "zline" } });
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 0));
+        });
+        const modelZ = () =>
+          built.filter((b) => b.type === "SimpleMeshLayer").at(-1)?.props.data[0].position[2];
+        act(() =>
+          routeAnimation.setRouteAnimationSettings({
+            markerStyle: "model",
+            aircraft: "plane",
+            progress: 0.5,
+          }),
+        );
+        await waitFor(() => assert.ok(modelZ() >= 150 && modelZ() < 200, `z ${modelZ()}`));
+
+        act(() => {
+          useAppStore.getState().updateLayer("zline", { geojson: withZ(3277) });
+        });
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 0));
+        });
+        act(() => routeAnimation.setRouteAnimationSettings({ progress: 0.55 }));
+        await waitFor(() => assert.ok(modelZ() >= 3277, `z ${modelZ()} after the update`));
+        assert.equal(routeAnimation.getRouteAnimationSnapshot().progress, 0.55);
+      } finally {
+        console.warn = warn;
       }
     });
   });

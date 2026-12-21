@@ -118,6 +118,18 @@ function assertDropZoneContract(pkg: string, classes: readonly string[], workspa
 describe("maplibre-gl", () => {
   const section = "`maplibre-gl`";
 
+  it("still defines the terrain DEM methods the elevation sampler reads", () => {
+    // Internal Terrain methods, so a text check on the published bundle.
+    const text = readPublishedText("maplibre-gl", { dir: "dist" });
+    for (const name of ["getElevationAndDEMStateForLngLat", "getDrawnElevationForLngLat"]) {
+      assert.match(
+        text,
+        new RegExp(`\\b${name}\\([^)]*\\)\\{`),
+        contractMessage("maplibre-gl", section, `Terrain no longer defines ${name}`),
+      );
+    }
+  });
+
   it("still offsets the default Marker pin by DEFAULT_MARKER_OFFSET_Y", () => {
     // Text check: the offset is assigned inside the Marker constructor, which
     // needs a DOM to run, and is not exposed on the instance's public API.

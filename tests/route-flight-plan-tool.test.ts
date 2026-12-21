@@ -1,0 +1,941 @@
+import assert from "node:assert/strict";
+import { afterEach, describe, it, mock } from "node:test";
+import { createEmptyProject, parseProject, serializeProject, useAppStore } from "@geolibre/core";
+import type { FeatureCollection } from "geojson";
+import {
+  DEFAULT_ROUTE_ANIMATION_SETTINGS,
+  getRouteAnimationSettings,
+  openRouteAnimationPanel,
+  closeRouteAnimationPanel,
+  restoreRouteAnimation,
+  setRouteAnimationSettings,
+} from "../packages/plugins/src/plugins/maplibre-route-animation";
+import {
+  addFlightPlanPoint,
+  clearFlightPlan,
+  resumeFlightPlan,
+  finishFlightPlan,
+  getFlightPlanGroundMissing,
+  isFlightPlanning,
+  refreshFlightPlanLayer,
+  removeLastFlightPlanPoint,
+  startFlightPlan,
+  subscribeFlightPlanTool,
+  updateFlightPlanOptions,
+} from "../packages/plugins/src/plugins/route-flight-plan-tool";
+import type { GeoLibreAppAPI } from "../packages/plugins/src/types";
+
+interface Stub {
+  app: GeoLibreAppAPI;
+  click: (lng: number, lat: number) => void;
+  layers: Map<string, FeatureCollection>;
+  handlers: Map<string, Set<(e: unknown) => void>>;
+  setTool: (t: string | null) => void;
+  setTerrain: (fn: ((p: [number, number]) => number | null) | null) => void;
+  /** MapLibre reports 0 and a not-loaded state until the DEM tile arrives. */
+  setDemState: (state: "loaded" | "loading" | "none") => void;
+  /** Which points have a drawn tile with its own DEM (default: all while loaded). */
+  setDrawnWhere: (fn: ((p: [number, number]) => boolean) | null) => void;
+  /** What MapLibre answers from a parent tile for points that are not drawn. */
+  setCoarse: (fn: ((p: [number, number]) => number) | null) => void;
+  fire: (event: string, payload?: unknown) => void;
+  queried: [number, number][];
+  updates: number;
+  extraIds: string[];
+  /** Layer ids GeoEditor holds: writes to them are refused, as in the desktop host. */
+  locked: Set<string>;
+  /** Report a GeoEditor session on a layer ending. */
+  endSession: (layerId: string) => void;
+}
+
+function makeStub(loose = false): Stub {
+  const layers = new Map<string, FeatureCollection>();
+  const handlers = new Map<string, Set<(e: unknown) => void>>();
+  let tool: string | null = null;
+  let terrain: ((p: [number, number]) => number | null) | null = null;
+  let next = 0;
+  let demState: "loaded" | "loading" | "none" = "loaded";
+  let drawnWhere: ((p: [number, number]) => boolean) | null = null;
+  let coarse: ((p: [number, number]) => number) | null = null;
+  const stub = { updates: 0, extraIds: [], queried: [], locked: new Set() } as unknown as Stub;
+  const toolListeners = new Set<(t: string | null) => void>();
+  const sessionListeners = new Set<(c: { layerId: string; state: string }) => void>();
+  const map = {
+    on(ev: string, fn: (e: unknown) => void) {
+      if (!handlers.has(ev)) handlers.set(ev, new Set());
+      handlers.get(ev)!.add(fn);
+    },
+    off(ev: string, fn: (e: unknown) => void) {
+      handlers.get(ev)?.delete(fn);
+    },
+    getCanvas: () => ({ style: {} }),
+    isStyleLoaded: () => false,
+    getSource: () => undefined,
+    getLayer: () => undefined,
+    getTerrain: () => (terrain ? { exaggeration: 1, source: "dem" } : null),
+    queryTerrainElevation: (p: { lng: number; lat: number } | [number, number]) => {
+      if (!terrain) return null;
+      const point: [number, number] = Array.isArray(p) ? p : [p.lng, p.lat];
+      stub.queried.push(point);
+      const drawn = demState === "loaded" && (!drawnWhere || drawnWhere(point));
+      if (drawn) return terrain(point);
+      return coarse ? coarse(point) : 0;
+    },
+    getZoom: () => 12,
+    terrain: {
+      getElevationAndDEMStateForLngLat: (ll: { lng: number; lat: number }) => ({
+        elevation: 0,
+        demState: drawnWhere && !drawnWhere([ll.lng, ll.lat]) ? "loading" : demState,
+      }),
+      getDrawnElevationForLngLat: (ll: { lng: number; lat: number }) => {
+        const point: [number, number] = [ll.lng, ll.lat];
+        if (!terrain || demState !== "loaded" || (drawnWhere && !drawnWhere(point))) {
+          return undefined;
+        }
+        return terrain(point);
+      },
+    },
+  };
+  // The marker engine touches many map methods; a loose map answers all of them
+  // with a no-op so a test can open the panel (and later detach the engine).
+  const used = loose
+    ? new Proxy(map, {
+        get: (target, key) =>
+          key in target
+            ? (target as Record<string | symbol, unknown>)[key]
+            : typeof key === "string" && /^(then|toJSON)$/.test(key)
+              ? undefined
+              : () => undefined,
+      })
+    : map;
+  const app = {
+    getMap: () => used,
+    getActiveMapTool: () => tool,
+    onEditSessionChange: (fn: (c: { layerId: string; state: string }) => void) => {
+      sessionListeners.add(fn);
+      return () => sessionListeners.delete(fn);
+    },
+    onActiveMapToolChange: (fn: (t: string | null) => void) => {
+      toolListeners.add(fn);
+      return () => toolListeners.delete(fn);
+    },
+    getLayers: () => [...layers.keys(), ...stub.extraIds],
+    addGeoJsonLayer: (_name: string, data: FeatureCollection) => {
+      const id = `layer-${(next += 1)}`;
+      layers.set(id, data);
+      return id;
+    },
+    updateGeoJsonLayer: (id: string, data: FeatureCollection) => {
+      if (stub.extraIds.includes(id)) return true;
+      if (!layers.has(id) || stub.locked.has(id)) return false;
+      layers.set(id, data);
+      stub.updates += 1;
+      return true;
+    },
+    removeLayer: (id: string) => {
+      layers.delete(id);
+    },
+  } as unknown as GeoLibreAppAPI;
+  Object.assign(stub, {
+    app,
+    layers,
+    handlers,
+    setTool: (t: string | null) => {
+      tool = t;
+      for (const fn of [...toolListeners]) fn(t);
+    },
+    setTerrain: (fn: typeof terrain) => {
+      terrain = fn;
+    },
+    setDemState: (state: typeof demState) => {
+      demState = state;
+    },
+    setDrawnWhere: (fn: typeof drawnWhere) => {
+      drawnWhere = fn;
+    },
+    setCoarse: (fn: typeof coarse) => {
+      coarse = fn;
+    },
+    endSession: (layerId: string) => {
+      for (const fn of [...sessionListeners]) fn({ layerId, state: "ended" });
+    },
+    fire: (event: string, payload?: unknown) => {
+      for (const fn of [...(handlers.get(event) ?? [])]) fn(payload);
+    },
+    click: (lng: number, lat: number) => {
+      for (const fn of handlers.get("click") ?? []) fn({ lngLat: { lng, lat } });
+    },
+  });
+  return stub;
+}
+
+const mapLess = { getMap: () => null } as unknown as GeoLibreAppAPI;
+let current: Stub | null = null;
+
+afterEach(() => {
+  if (current) clearFlightPlan(current.app);
+  current = null;
+  restoreRouteAnimation(mapLess, undefined);
+  setRouteAnimationSettings({ ...DEFAULT_ROUTE_ANIMATION_SETTINGS });
+});
+
+function setup(loose = false): Stub {
+  current = makeStub(loose);
+  return current;
+}
+
+const plan = () => getRouteAnimationSettings().flightPlan;
+
+/** Forget the tool's ground samples, as an engine detach does, keeping the plan and its layer. */
+function clearFlightPlanMemos(s: Stub): void {
+  openRouteAnimationPanel(s.app);
+  closeRouteAnimationPanel(s.app);
+}
+const SAVED_PLAN = {
+  points: [
+    [0, 0],
+    [0.1, 0],
+  ] as [number, number][],
+  mode: "agl" as const,
+  height: 150,
+  takeoffMeters: 500,
+  landingMeters: 500,
+  segments: [],
+  transitionMeters: 200,
+};
+const onlyLayer = (s: Stub): FeatureCollection => [...s.layers.values()][0];
+const zs = (fc: FeatureCollection): number[] =>
+  (fc.features[0].geometry as { coordinates: number[][] }).coordinates.map((c) => c[2]);
+
+describe("flight plan click tool", () => {
+  it("collects clicks while planning", () => {
+    const s = setup();
+    assert.equal(startFlightPlan(s.app), true);
+    assert.equal(isFlightPlanning(), true);
+    s.click(0, 0);
+    s.click(0.1, 0);
+    s.click(0.1, 0.1);
+    assert.deepEqual(plan()?.points, [
+      [0, 0],
+      [0.1, 0],
+      [0.1, 0.1],
+    ]);
+  });
+
+  it("ignores clicks when not planning, after finish and while another tool is active", () => {
+    const s = setup();
+    startFlightPlan(s.app);
+    finishFlightPlan();
+    s.click(1, 1);
+    assert.equal(plan(), null);
+    assert.equal(s.handlers.get("click")?.size ?? 0, 0);
+    startFlightPlan(s.app);
+    s.setTool("identify");
+    s.click(1, 1);
+    assert.equal(plan(), null);
+    s.setTool(null);
+    s.click(2, 2);
+    assert.equal(plan()?.points.length, 1);
+  });
+
+  it("removes the last point", () => {
+    const s = setup();
+    startFlightPlan(s.app);
+    s.click(0, 0);
+    s.click(0.1, 0);
+    s.click(0.2, 0);
+    removeLastFlightPlanPoint(s.app);
+    assert.equal(plan()?.points.length, 2);
+    removeLastFlightPlanPoint(s.app);
+    removeLastFlightPlanPoint(s.app);
+    assert.equal(plan(), null);
+  });
+
+  it("makes a Flight plan layer with Z and selects it once there are two points", () => {
+    const s = setup();
+    startFlightPlan(s.app);
+    s.click(0, 0);
+    assert.equal(s.layers.size, 0);
+    assert.equal(getRouteAnimationSettings().layerId, null);
+    s.click(0.1, 0);
+    assert.equal(s.layers.size, 1);
+    const [id] = [...s.layers.keys()];
+    assert.equal(getRouteAnimationSettings().layerId, id);
+    const fc = onlyLayer(s);
+    assert.equal(fc.features[0].geometry.type, "LineString");
+    const z = zs(fc);
+    assert.ok(z.length > 10);
+    assert.ok(z.every(Number.isFinite));
+    assert.ok(Math.max(...z) > 100);
+    s.click(0.1, 0.1);
+    assert.equal(s.layers.size, 1);
+    assert.equal(getRouteAnimationSettings().layerId, id);
+  });
+
+  it("clears to null and removes the layer and route selection", () => {
+    const s = setup();
+    startFlightPlan(s.app);
+    s.click(0, 0);
+    s.click(0.1, 0);
+    clearFlightPlan(s.app);
+    assert.equal(plan(), null);
+    assert.equal(s.layers.size, 0);
+    assert.equal(getRouteAnimationSettings().layerId, null);
+    assert.equal(isFlightPlanning(), false);
+  });
+
+  it("removes the empty layer when points drop below two and makes a fresh one on re-adding (m7)", () => {
+    const s = setup();
+    startFlightPlan(s.app);
+    s.click(0, 0);
+    s.click(0.1, 0);
+    const [first] = [...s.layers.keys()];
+    removeLastFlightPlanPoint(s.app);
+    assert.equal(s.layers.size, 0);
+    assert.equal(getRouteAnimationSettings().layerId, null);
+    s.click(0.1, 0);
+    assert.equal(s.layers.size, 1);
+    const [second] = [...s.layers.keys()];
+    assert.notEqual(second, first);
+    assert.equal(getRouteAnimationSettings().layerId, second);
+    assert.equal(onlyLayer(s).features.length, 1);
+  });
+
+  it("rebuilds the Z values when options change", () => {
+    const s = setup();
+    startFlightPlan(s.app);
+    s.click(0, 0);
+    s.click(0.1, 0);
+    const before = Math.max(...zs(onlyLayer(s)));
+    updateFlightPlanOptions(s.app, { height: 600 });
+    assert.equal(plan()?.height, 600);
+    const after = Math.max(...zs(onlyLayer(s)));
+    assert.ok(after > before + 400, `${before} -> ${after}`);
+    updateFlightPlanOptions(s.app, {
+      segments: [{ lengthMeters: 3000, height: 100 }],
+      mode: "msl",
+    });
+    assert.equal(plan()?.mode, "msl");
+    assert.deepEqual(plan()?.segments, [{ lengthMeters: 3000, height: 100 }]);
+  });
+
+  it("does not reset route progress when options change", () => {
+    const s = setup();
+    startFlightPlan(s.app);
+    s.click(0, 0);
+    s.click(0.1, 0);
+    setRouteAnimationSettings({ progress: 0.5 });
+    updateFlightPlanOptions(s.app, { height: 200 });
+    assert.equal(getRouteAnimationSettings().progress, 0.5);
+  });
+
+  it("samples MapLibre terrain: 500 m ground lifts Z, no terrain sets groundMissing", () => {
+    const s = setup();
+    startFlightPlan(s.app);
+    s.click(0, 0);
+    s.click(0.1, 0);
+    assert.equal(getFlightPlanGroundMissing(), true);
+    const flat = zs(onlyLayer(s));
+    s.setTerrain(() => 500);
+    void refreshFlightPlanLayer(s.app);
+    assert.equal(getFlightPlanGroundMissing(), false);
+    const lifted = zs(onlyLayer(s));
+    assert.equal(lifted[0], 500);
+    assert.ok(lifted[Math.floor(lifted.length / 2)] > flat[Math.floor(flat.length / 2)] + 400);
+    s.setTerrain(() => null);
+    void refreshFlightPlanLayer(s.app);
+    assert.equal(getFlightPlanGroundMissing(), true);
+  });
+
+  it("restores a saved plan from project state with null for old projects", () => {
+    restoreRouteAnimation(mapLess, { layerId: "x", speedMps: 30 });
+    assert.equal(plan(), null);
+    restoreRouteAnimation(mapLess, {
+      flightPlan: { points: [[0, 0], [1, 1], "junk"], height: 99999 },
+    });
+    assert.equal(plan()?.points.length, 2);
+    assert.equal(plan()?.height, 20000);
+  });
+
+  it("deselects the route when the plan drops below two points", () => {
+    const s = setup();
+    startFlightPlan(s.app);
+    s.click(0, 0);
+    s.click(0.1, 0);
+    assert.notEqual(getRouteAnimationSettings().layerId, null);
+    removeLastFlightPlanPoint(s.app);
+    assert.equal(getRouteAnimationSettings().layerId, null);
+  });
+
+  it("ignores a double click within 1 m of the previous point", () => {
+    const s = setup();
+    startFlightPlan(s.app);
+    s.click(0, 0);
+    s.click(0.0000001, 0);
+    assert.equal(plan()?.points.length, 1);
+    s.click(0.001, 0);
+    assert.equal(plan()?.points.length, 2);
+  });
+
+  it("leaves a user layer named Flight plan alone", () => {
+    const s = setup();
+    const userData: FeatureCollection = {
+      type: "FeatureCollection",
+      features: [],
+    };
+    const userId = useAppStore.getState().addGeoJsonLayer("Flight plan", userData);
+    s.extraIds.push(userId);
+    setRouteAnimationSettings({ layerId: userId });
+    startFlightPlan(s.app);
+    s.click(0, 0);
+    s.click(0.1, 0);
+    assert.equal(s.layers.size, 1);
+    assert.notEqual(getRouteAnimationSettings().layerId, userId);
+    const stored = useAppStore.getState().layers.find((l) => l.id === userId);
+    assert.deepEqual(stored?.geojson, userData);
+    useAppStore.getState().removeLayer(userId);
+  });
+
+  it("adopts a flagged saved layer instead of making a second one", () => {
+    const s = setup();
+    const flagged: FeatureCollection = {
+      type: "FeatureCollection",
+      features: [],
+      geolibreFlightPlan: true,
+    } as FeatureCollection;
+    const id = useAppStore.getState().addGeoJsonLayer("Flight plan", flagged);
+    s.extraIds.push(id);
+    // As after a project load: the plan and its layer are saved, the user adds a point.
+    setRouteAnimationSettings({ layerId: id, flightPlan: SAVED_PLAN });
+    startFlightPlan(s.app);
+    s.click(0.1, 0.1);
+    assert.equal(s.layers.size, 0);
+    assert.equal(getRouteAnimationSettings().layerId, id);
+    useAppStore.getState().removeLayer(id);
+  });
+
+  it("still adopts the layer after a project save and load", () => {
+    const s = setup();
+    startFlightPlan(s.app);
+    s.click(0, 0);
+    s.click(0.1, 0);
+    const built = onlyLayer(s);
+    clearFlightPlan(s.app);
+    const id = useAppStore.getState().addGeoJsonLayer("Flight plan", built);
+    const layer = useAppStore.getState().layers.find((l) => l.id === id)!;
+    const reloaded = parseProject(serializeProject({ ...createEmptyProject(), layers: [layer] }))
+      .layers[0];
+    useAppStore.getState().removeLayer(id);
+    const id2 = useAppStore.getState().addGeoJsonLayer("Flight plan", reloaded.geojson!);
+    s.extraIds.push(id2);
+    setRouteAnimationSettings({ layerId: id2, flightPlan: SAVED_PLAN });
+    startFlightPlan(s.app);
+    s.click(0.1, 0.1);
+    assert.equal(s.layers.size, 0);
+    assert.equal(getRouteAnimationSettings().layerId, id2);
+    useAppStore.getState().removeLayer(id2);
+  });
+
+  it("finds the flagged plan layer when another route is selected", () => {
+    const s = setup();
+    const flagged: FeatureCollection = {
+      type: "FeatureCollection",
+      features: [],
+      geolibreFlightPlan: true,
+    } as FeatureCollection;
+    const id = useAppStore.getState().addGeoJsonLayer("Flight plan", flagged);
+    s.extraIds.push(id, "other-route");
+    // The route was moved to another layer before the project was saved.
+    setRouteAnimationSettings({ layerId: "other-route", flightPlan: SAVED_PLAN });
+    startFlightPlan(s.app);
+    s.click(0.1, 0.1);
+    assert.equal(s.layers.size, 0, "no second plan layer");
+    assert.equal(getRouteAnimationSettings().layerId, id);
+    useAppStore.getState().removeLayer(id);
+  });
+
+  it("ignores clicks once the plan holds 500 points", () => {
+    const s = setup();
+    const points = Array.from({ length: 500 }, (_, i): [number, number] => [i * 0.001, 0]);
+    setRouteAnimationSettings({ flightPlan: { ...SAVED_PLAN, points } });
+    startFlightPlan(s.app);
+    s.click(10, 10);
+    assert.equal(plan()?.points.length, 500);
+    assert.deepEqual(plan()?.points[499], points[499]);
+  });
+
+  it("writes the plan again when GeoEditor lets go of the layer", async () => {
+    const s = setup();
+    startFlightPlan(s.app);
+    s.click(0, 0);
+    s.click(0.1, 0);
+    const id = [...s.layers.keys()][0];
+    const before = zs(onlyLayer(s));
+    s.locked.add(id);
+    s.setTool("geo-editor");
+    updateFlightPlanOptions(s.app, { height: 400 });
+    assert.deepEqual(zs(onlyLayer(s)), before, "refused while the editor holds it");
+    s.locked.delete(id);
+    s.setTool(null);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.ok(Math.max(...zs(onlyLayer(s))) > Math.max(...before) + 200, "written after");
+  });
+
+  it("writes the plan again when the edit session ends while GeoEditor stays active", async () => {
+    const s = setup();
+    startFlightPlan(s.app);
+    s.click(0, 0);
+    s.click(0.1, 0);
+    const id = [...s.layers.keys()][0];
+    const before = zs(onlyLayer(s));
+    s.locked.add(id);
+    updateFlightPlanOptions(s.app, { height: 400 });
+    assert.deepEqual(zs(onlyLayer(s)), before, "refused while the session is open");
+    s.locked.delete(id);
+    s.endSession(id);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.ok(Math.max(...zs(onlyLayer(s))) > Math.max(...before) + 200, "written after");
+  });
+
+  it("addFlightPlanPoint works without a click and does nothing when not planning", () => {
+    const s = setup();
+    addFlightPlanPoint(s.app, [5, 5]);
+    assert.equal(plan(), null);
+    startFlightPlan(s.app);
+    addFlightPlanPoint(s.app, [5, 5]);
+    assert.equal(plan()?.points.length, 1);
+  });
+});
+
+describe("antimeridian sampling (C1)", () => {
+  it("hands the ground sampler wrapped longitudes and draws the line continuously", () => {
+    const s = setup();
+    s.setTerrain(() => 100);
+    startFlightPlan(s.app);
+    s.click(179, 0);
+    s.click(-179, 0);
+    assert.ok(s.queried.length > 10);
+    for (const [lng] of s.queried) assert.ok(lng >= -180 && lng <= 180, `lng ${lng}`);
+    const coords = (onlyLayer(s).features[0].geometry as { coordinates: number[][] }).coordinates;
+    for (let i = 1; i < coords.length; i += 1) {
+      assert.ok(Math.abs(coords[i][0] - coords[i - 1][0]) <= 180);
+    }
+    assert.deepEqual(plan()?.points, [
+      [179, 0],
+      [-179, 0],
+    ]);
+  });
+});
+
+describe("clicks on another world copy", () => {
+  it("stores the point wrapped into -180..180", () => {
+    const s = setup();
+    startFlightPlan(s.app);
+    s.click(181.5, -17);
+    s.click(-178.5 - 360 * 2, -17.5);
+    assert.deepEqual(plan()?.points, [
+      [-178.5, -17],
+      [-178.5, -17.5],
+    ]);
+  });
+});
+
+describe("passive refresh (I1)", () => {
+  it("keeps a user's route and its progress when the panel resumes an existing plan", () => {
+    const s = setup();
+    startFlightPlan(s.app);
+    s.click(0, 0);
+    s.click(0.1, 0);
+    finishFlightPlan();
+    const userId = useAppStore.getState().addGeoJsonLayer("My route", {
+      type: "FeatureCollection",
+      features: [],
+    });
+    s.extraIds.push(userId);
+    setRouteAnimationSettings({ layerId: userId, progress: 0.4 });
+    const updates = s.updates;
+    resumeFlightPlan(s.app);
+    assert.equal(getRouteAnimationSettings().layerId, userId);
+    assert.equal(getRouteAnimationSettings().progress, 0.4);
+    assert.equal(s.updates, updates, "an existing layer is not rebuilt on mount");
+    void refreshFlightPlanLayer(s.app, { select: false });
+    assert.equal(getRouteAnimationSettings().layerId, userId);
+    assert.equal(getRouteAnimationSettings().progress, 0.4);
+    useAppStore.getState().removeLayer(userId);
+  });
+
+  it("builds a missing layer on resume without selecting it", () => {
+    const s = setup();
+    startFlightPlan(s.app);
+    s.click(0, 0);
+    s.click(0.1, 0);
+    finishFlightPlan();
+    const [id] = [...s.layers.keys()];
+    s.layers.delete(id);
+    setRouteAnimationSettings({ layerId: null, progress: 0.3 });
+    resumeFlightPlan(s.app);
+    assert.equal(s.layers.size, 1);
+    assert.equal(getRouteAnimationSettings().layerId, null);
+    assert.equal(getRouteAnimationSettings().progress, 0.3);
+  });
+
+  it("still selects the plan layer for edits made in the tool", () => {
+    const s = setup();
+    startFlightPlan(s.app);
+    s.click(0, 0);
+    s.click(0.1, 0);
+    setRouteAnimationSettings({ layerId: null, progress: 0.4 });
+    updateFlightPlanOptions(s.app, { height: 200 });
+    assert.equal(getRouteAnimationSettings().layerId, [...s.layers.keys()][0]);
+  });
+});
+
+describe("terrain loading (I2)", () => {
+  const sourceLoaded = { sourceId: "dem", isSourceLoaded: true };
+
+  afterEach(() => {
+    mock.timers.reset();
+  });
+
+  it("does not turn an unloaded DEM into sea-level heights", () => {
+    const s = setup();
+    s.setTerrain(() => 500);
+    startFlightPlan(s.app);
+    s.click(0, 0);
+    s.click(0.1, 0);
+    const good = zs(onlyLayer(s));
+    assert.equal(good[0], 500);
+    s.setDemState("loading");
+    const updates = s.updates;
+    void refreshFlightPlanLayer(s.app, { select: false });
+    assert.equal(s.updates, updates, "the layer keeps its previous Z");
+    assert.deepEqual(zs(onlyLayer(s)), good);
+    assert.equal(getFlightPlanGroundMissing(), false);
+  });
+
+  it("keeps the layer while part of the path is off screen or not drawn (passive refresh)", () => {
+    const s = setup();
+    s.setTerrain(() => 500);
+    startFlightPlan(s.app);
+    s.click(0, 0);
+    s.click(0.2, 0);
+    const good = zs(onlyLayer(s));
+    s.setTerrain(([lng]) => (lng < 0.1 ? 900 : 1500));
+    s.setDrawnWhere(([lng]) => lng < 0.1);
+    const updates = s.updates;
+    void refreshFlightPlanLayer(s.app, { select: false });
+    assert.equal(s.updates, updates, "half the path is not drawn: keep the previous Z");
+    assert.deepEqual(zs(onlyLayer(s)), good);
+    void refreshFlightPlanLayer(s.app, { select: true });
+    assert.equal(s.updates, updates + 1, "an edit still builds from what is known");
+    s.setDrawnWhere(null);
+    s.setTerrain(([lng]) => (lng < 0.1 ? 900 : 2000));
+    void refreshFlightPlanLayer(s.app, { select: false });
+    assert.equal(s.updates, updates + 2, "the whole path is drawn: the new ground is used");
+    assert.ok(Math.max(...zs(onlyLayer(s))) > 2100, "the far half follows the new ground");
+  });
+
+  it("re-samples once, after a debounce, when the terrain source finishes loading", () => {
+    mock.timers.enable({ apis: ["setTimeout"] });
+    const s = setup();
+    s.setTerrain(() => 0);
+    s.setDemState("loading");
+    startFlightPlan(s.app);
+    s.click(0, 0);
+    s.click(0.1, 0);
+    const before = Math.max(...zs(onlyLayer(s)));
+    s.setTerrain(() => 800);
+    s.setDemState("loaded");
+    const updates = s.updates;
+    s.fire("sourcedata", { sourceId: "other", isSourceLoaded: true });
+    s.fire("sourcedata", { sourceId: "dem", isSourceLoaded: false });
+    mock.timers.tick(1000);
+    assert.equal(s.updates, updates, "other sources and partial loads are ignored");
+    s.fire("sourcedata", sourceLoaded);
+    s.fire("sourcedata", sourceLoaded);
+    s.fire("terrain");
+    mock.timers.tick(299);
+    assert.equal(s.updates, updates, "still waiting");
+    mock.timers.tick(2);
+    assert.equal(s.updates, updates + 1, "one write for the burst");
+    const after = zs(onlyLayer(s));
+    assert.equal(after[0], 800);
+    assert.ok(Math.max(...after) > before + 600);
+  });
+
+  it("does not write the store when no Z moved by more than a metre", () => {
+    mock.timers.enable({ apis: ["setTimeout"] });
+    const s = setup();
+    s.setTerrain(() => 500);
+    startFlightPlan(s.app);
+    s.click(0, 0);
+    s.click(0.1, 0);
+    const updates = s.updates;
+    s.setTerrain(() => 500.4);
+    s.fire("terrain");
+    mock.timers.tick(400);
+    assert.equal(s.updates, updates);
+    s.setTerrain(() => 503);
+    s.fire("terrain");
+    mock.timers.tick(400);
+    assert.equal(s.updates, updates + 1);
+  });
+
+  it("does not select the route when it re-samples", () => {
+    mock.timers.enable({ apis: ["setTimeout"] });
+    const s = setup();
+    s.setTerrain(() => 500);
+    startFlightPlan(s.app);
+    s.click(0, 0);
+    s.click(0.1, 0);
+    setRouteAnimationSettings({ layerId: null, progress: 0.6 });
+    s.setTerrain(() => 900);
+    s.fire("terrain");
+    mock.timers.tick(400);
+    assert.equal(getRouteAnimationSettings().layerId, null);
+    assert.equal(getRouteAnimationSettings().progress, 0.6);
+  });
+
+  it("removes the terrain listeners on clear", () => {
+    mock.timers.enable({ apis: ["setTimeout"] });
+    const s = setup();
+    startFlightPlan(s.app);
+    s.click(0, 0);
+    s.click(0.1, 0);
+    assert.equal(s.handlers.get("terrain")?.size, 1);
+    assert.equal(s.handlers.get("sourcedata")?.size, 1);
+    clearFlightPlan(s.app);
+    assert.equal(s.handlers.get("terrain")?.size ?? 0, 0);
+    assert.equal(s.handlers.get("sourcedata")?.size ?? 0, 0);
+  });
+
+  it("removes the terrain listeners when the engine detaches, and a pending refresh is dropped", () => {
+    mock.timers.enable({ apis: ["setTimeout"] });
+    const s = setup(true);
+    openRouteAnimationPanel(s.app);
+    startFlightPlan(s.app);
+    s.click(0, 0);
+    s.click(0.1, 0);
+    s.setTerrain(() => 900);
+    s.fire("terrain");
+    const updates = s.updates;
+    closeRouteAnimationPanel(s.app);
+    assert.equal(s.handlers.get("terrain")?.size ?? 0, 0);
+    assert.equal(s.handlers.get("sourcedata")?.size ?? 0, 0);
+    mock.timers.tick(1000);
+    assert.equal(s.updates, updates);
+  });
+
+  it("keeps a single set of listeners however many edits are made", () => {
+    const s = setup();
+    startFlightPlan(s.app);
+    s.click(0, 0);
+    s.click(0.1, 0);
+    s.click(0.1, 0.1);
+    updateFlightPlanOptions(s.app, { height: 250 });
+    assert.equal(s.handlers.get("terrain")?.size, 1);
+    assert.equal(s.handlers.get("sourcedata")?.size, 1);
+  });
+});
+
+describe("heights fill in as terrain loads later", () => {
+  const sourceLoaded = { sourceId: "dem", isSourceLoaded: true };
+
+  afterEach(() => {
+    mock.timers.reset();
+  });
+
+  /** A plan whose far half is off screen when it is built. */
+  function longPlan(s: Stub): number[] {
+    s.setTerrain(([lng]) => (lng < 0.1 ? 400 : 1200));
+    s.setDrawnWhere(([lng]) => lng < 0.1);
+    startFlightPlan(s.app);
+    s.click(0, 0);
+    s.click(0.2, 0);
+    return zs(onlyLayer(s));
+  }
+
+  it("fills the unresolved points on a later DEM event without an edit", () => {
+    mock.timers.enable({ apis: ["setTimeout"] });
+    const s = setup();
+    const before = longPlan(s);
+    assert.ok(Math.max(...before) < 1000, "the far half had no ground yet");
+    s.setDrawnWhere(null);
+    const updates = s.updates;
+    s.fire("sourcedata", sourceLoaded);
+    mock.timers.tick(400);
+    assert.equal(s.updates, updates + 1, "one write");
+    assert.ok(Math.max(...zs(onlyLayer(s))) > 1300, "the far half now follows the DEM");
+  });
+
+  it("re-samples only the points that had no ground", () => {
+    mock.timers.enable({ apis: ["setTimeout"] });
+    const s = setup();
+    longPlan(s);
+    // The near part is drawn now; the far end stays unresolved.
+    s.setDrawnWhere(([lng]) => lng < 0.15);
+    s.setTerrain(([lng]) => (lng < 0.1 ? 400 : 1200));
+    s.fire("sourcedata", sourceLoaded);
+    mock.timers.tick(400);
+    assert.equal(s.handlers.get("sourcedata")?.size, 1, "still waiting for the far end");
+    const mid = zs(onlyLayer(s));
+    // The near ground now reads differently, but a sampled point is not asked again.
+    s.setTerrain(([lng]) => (lng < 0.1 ? 9000 : 3000));
+    s.setDrawnWhere(([lng]) => lng < 0.15);
+    s.fire("sourcedata", sourceLoaded);
+    mock.timers.tick(400);
+    const after = zs(onlyLayer(s));
+    assert.equal(after[0], mid[0], "the near point kept its height");
+    s.setDrawnWhere(null);
+    s.setTerrain(([lng]) => (lng < 0.1 ? 9000 : 3000));
+    s.fire("sourcedata", sourceLoaded);
+    mock.timers.tick(400);
+    const last = zs(onlyLayer(s));
+    assert.equal(last[0], mid[0], "still not re-sampled");
+    assert.ok(last[last.length - 1] >= 2999, "the far end took the new ground");
+  });
+
+  it("keeps a good height when a full re-sample finds nothing for that point", () => {
+    mock.timers.enable({ apis: ["setTimeout"] });
+    const s = setup();
+    longPlan(s);
+    const good = zs(onlyLayer(s));
+    s.setDrawnWhere(() => false);
+    s.fire("terrain");
+    mock.timers.tick(400);
+    assert.equal(zs(onlyLayer(s))[0], good[0]);
+  });
+
+  it("does not change heights when a passive event resolves nothing (coarse fallback kept)", () => {
+    mock.timers.enable({ apis: ["setTimeout"] });
+    const s = setup();
+    s.setCoarse(() => 700);
+    const before = longPlan(s);
+    const updates = s.updates;
+    s.fire("sourcedata", sourceLoaded);
+    mock.timers.tick(400);
+    assert.equal(s.updates, updates, "no write");
+    assert.deepEqual(zs(onlyLayer(s)), before);
+    // The far half stays above its coarse 700 m ground, not pulled down to the near 400 m.
+    assert.ok(Math.max(...before) > 800);
+  });
+
+  it("keeps watching points the replacement terrain has not drawn yet", () => {
+    mock.timers.enable({ apis: ["setTimeout"] });
+    const s = setup();
+    longPlan(s);
+    s.setDrawnWhere(null);
+    s.fire("sourcedata", sourceLoaded);
+    mock.timers.tick(400);
+    assert.equal(s.handlers.get("sourcedata")?.size ?? 0, 0, "all points known");
+    const good = zs(onlyLayer(s));
+    // A new DEM is switched on; none of its tiles is drawn yet.
+    s.setTerrain(() => 3000);
+    s.setDrawnWhere(() => false);
+    s.fire("terrain");
+    mock.timers.tick(400);
+    assert.deepEqual(zs(onlyLayer(s)), good, "the old heights stand in meanwhile");
+    assert.equal(s.handlers.get("sourcedata")?.size, 1, "still waiting for the new DEM");
+    s.setDrawnWhere(null);
+    s.fire("sourcedata", sourceLoaded);
+    mock.timers.tick(400);
+    assert.ok(Math.min(...zs(onlyLayer(s))) >= 3000, "the new terrain arrived");
+  });
+
+  it("keeps saved heights where a passive refresh has no ground yet", () => {
+    mock.timers.enable({ apis: ["setTimeout"] });
+    const s = setup();
+    s.setTerrain(([lng]) => (lng < 0.1 ? 400 : 1200));
+    startFlightPlan(s.app);
+    s.click(0, 0);
+    s.click(0.2, 0);
+    const saved = zs(onlyLayer(s));
+    finishFlightPlan();
+    // As after a map swap: the samples are forgotten and the far half is not drawn.
+    clearFlightPlanMemos(s);
+    s.setTerrain(([lng]) => (lng < 0.1 ? 600 : 1200));
+    s.setDrawnWhere(([lng]) => lng < 0.1);
+    void refreshFlightPlanLayer(s.app, { select: false });
+    const after = zs(onlyLayer(s));
+    assert.equal(after[after.length - 2], saved[saved.length - 2], "the far half kept its height");
+    assert.ok(after[1] > saved[1], "the near half followed the new ground");
+  });
+
+  it("never replaces a good height with a null sample", () => {
+    mock.timers.enable({ apis: ["setTimeout"] });
+    const s = setup();
+    longPlan(s);
+    const good = zs(onlyLayer(s));
+    s.setDrawnWhere(() => false);
+    const updates = s.updates;
+    s.fire("sourcedata", sourceLoaded);
+    mock.timers.tick(400);
+    assert.equal(s.updates, updates, "nothing new, nothing written");
+    assert.deepEqual(zs(onlyLayer(s)), good);
+  });
+
+  it("stops watching the DEM once all points are known, and a terrain event then writes nothing", () => {
+    mock.timers.enable({ apis: ["setTimeout"] });
+    const s = setup();
+    longPlan(s);
+    assert.equal(s.handlers.get("sourcedata")?.size, 1);
+    s.setDrawnWhere(null);
+    s.fire("sourcedata", sourceLoaded);
+    mock.timers.tick(400);
+    assert.equal(s.handlers.get("sourcedata")?.size ?? 0, 0, "nothing left unresolved");
+    assert.equal(s.handlers.get("terrain")?.size, 1, "terrain switches are still followed");
+    const updates = s.updates;
+    s.fire("terrain");
+    mock.timers.tick(400);
+    assert.equal(s.updates, updates);
+  });
+
+  it("makes the no-terrain notice follow the terrain switch", () => {
+    mock.timers.enable({ apis: ["setTimeout"] });
+    const s = setup();
+    startFlightPlan(s.app);
+    s.click(0, 0);
+    s.click(0.1, 0);
+    assert.equal(getFlightPlanGroundMissing(), true);
+    let notified = 0;
+    const off = subscribeFlightPlanTool(() => (notified += 1));
+    s.setTerrain(() => 300);
+    s.fire("terrain");
+    assert.equal(getFlightPlanGroundMissing(), false, "updates before the debounce");
+    s.setTerrain(null);
+    s.fire("terrain");
+    assert.equal(getFlightPlanGroundMissing(), true);
+    assert.ok(notified >= 2);
+    off();
+  });
+
+  it("re-arms the watcher after the engine is swapped", () => {
+    mock.timers.enable({ apis: ["setTimeout"] });
+    const s = setup(true);
+    const terrainListeners = () => s.handlers.get("terrain")?.size ?? 0;
+    openRouteAnimationPanel(s.app);
+    const engineOnly = terrainListeners();
+    startFlightPlan(s.app);
+    s.click(0, 0);
+    s.click(0.1, 0);
+    assert.equal(terrainListeners(), engineOnly + 1);
+    // Swap: the engine detaches, then a new one attaches to the same plan.
+    closeRouteAnimationPanel(s.app);
+    assert.equal(terrainListeners(), 0);
+    openRouteAnimationPanel(s.app);
+    assert.equal(terrainListeners(), engineOnly + 1, "watching again");
+    s.setTerrain(() => 700);
+    s.fire("terrain");
+    mock.timers.tick(400);
+    assert.ok(zs(onlyLayer(s))[0] >= 700, "heights follow the terrain again");
+  });
+
+  it("does not re-arm when no plan exists", () => {
+    const s = setup(true);
+    openRouteAnimationPanel(s.app);
+    const engineOnly = s.handlers.get("terrain")?.size ?? 0;
+    closeRouteAnimationPanel(s.app);
+    openRouteAnimationPanel(s.app);
+    assert.equal(s.handlers.get("terrain")?.size ?? 0, engineOnly);
+  });
+});
