@@ -47,8 +47,8 @@ kepler.gl, and Google Earth, see the [Comparison](comparison.md).
 - Multi-map grid that splits the workspace into synchronized views, so you can compare basemaps, layers, time steps, or rendering engines side by side; the primary map and every secondary pane can independently use MapLibre, Mapbox, Cesium, or ArcGIS (see [Rendering engines](#rendering-engines-and-3d-globe) below)
     - Each split-view pane can override layer opacity and fill and stroke colors, lock or unlock layer sync, and mirror the primary map's layers, and a renderer-neutral **Overview map** (View → Overview map) mirrors the main map's layers or shows a chosen subset
 - Timelapse mode that animates annual cloudless basemaps — EOX Sentinel-2 and NASA GIBS providers (Landsat/WELD and MODIS land cover) — with a provider picker and legend
-    - The Sun simulation can check a selected location against the terrain and report whether the Sun is visible, blocked by a ridge (with the local horizon angle and the blocking crest), or below the horizon
 - Weather menu with live cloud and precipitation radar overlays (RainViewer), a Clouds overlay in the Controls menu, and a Google Earth-style sun position simulation that lights the scene for a given date and time
+    - The Sun simulation can check a selected location against the terrain and report whether the Sun is visible, blocked by a ridge (with the local horizon angle and the blocking crest), or below the horizon
 - Wikipedia knowledge cards: click a place on the map to pull up its Wikipedia summary and info card
 
 ## Rendering engines and 3D globe
@@ -265,7 +265,7 @@ kepler.gl, and Google Earth, see the [Comparison](comparison.md).
 - Real-time multi-user collaboration (MVP; see [Collaboration](collaboration.md)) so several people can edit the same project together
     - Follow a presenter's camera, fading cursor trails for each peer, and a dismissible summary of what a peer changed in layers, the basemap, or the view
     - Per-participant permissions and an in-app chat panel
-    - Concurrent edits to the same feature, including offline and edit-versus-delete conflicts, are detected rather than silently overwritten: both versions are kept with their authors and you choose which one wins
+    - With op-level sync, concurrent edits to the same feature, including offline and edit-versus-delete conflicts, are detected rather than silently overwritten: both versions are kept with their authors and you choose which one wins (sessions on the snapshot fallback keep last-write-wins)
     - An on-canvas session-status badge and roster — a live dot, a connected-participant count, and an expandable client list — while a session is active
     - Portable snapshots: shared layers embed their features rather than pointing at a local file or control-managed data the guest cannot read, the host seeds the first snapshot instead of waiting to make an edit, guests arrive at the host's viewport, and the session Copy button yields a joinable URL. Plugin activation and settings stay participant-local, so a peer's snapshot cannot deactivate your controls
     - Op-level sync over a shared Yjs document: edits travel one by one, both relays persist the authoritative document, each participant has their own undo history, a signed-in server API account joins as itself, and older relays fall back to snapshots

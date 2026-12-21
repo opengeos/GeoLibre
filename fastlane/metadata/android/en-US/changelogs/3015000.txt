@@ -1,7 +1,7 @@
 GeoLibre v3.15.0:
 - Plan a flight and fly a 3D drone, plane or helicopter along the route
 - Offline data packages: take project layers offline for an area
-- Collaboration detects conflicting edits to the same feature
+- Op-level collaboration detects conflicting edits to a feature
 - Fuzzy search, map-area search filter, and Plus Codes
 - Configurable DEM for viewshed; Sun terrain obstruction
 - Split-view styling and an overview map
