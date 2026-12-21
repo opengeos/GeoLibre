@@ -70,6 +70,8 @@ export const FLIGHT_PLAN_MAX_PATH_POINTS = 5000;
 export const FLIGHT_PLAN_MIN_POINT_GAP_M = 1;
 /** Most waypoints a plan keeps; the tool ignores clicks past it. */
 export const FLIGHT_PLAN_MAX_POINTS = 500;
+/** Shortest height stretch a plan keeps; shorter ones are lengthened to this. */
+export const FLIGHT_PLAN_MIN_SEGMENT_M = 0.1;
 /** Most height stretches a plan keeps; the panel stops offering more. */
 export const FLIGHT_PLAN_MAX_SEGMENTS = 100;
 /** Longest take-off, landing, transition or stretch length a plan keeps. */
@@ -128,7 +130,8 @@ export function normalizeFlightPlan(value: unknown): FlightPlan | null {
       const seg = s as Record<string, unknown>;
       if (!finite(seg.lengthMeters) || seg.lengthMeters <= 0 || !finite(seg.height)) continue;
       segments.push({
-        lengthMeters: Math.min(seg.lengthMeters, MAX_DISTANCE_M),
+        // At least 0.1 m, so a vertex lands inside even a stretch with no transition.
+        lengthMeters: clamp(seg.lengthMeters, FLIGHT_PLAN_MIN_SEGMENT_M, MAX_DISTANCE_M),
         height: height(seg.height, FLIGHT_PLAN_DEFAULT_HEIGHT_M),
       });
     }

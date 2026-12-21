@@ -290,6 +290,11 @@ export async function refreshFlightPlanLayer(
   // A newer call, or a project opened while a sample was pending, wins.
   const stale = (): boolean =>
     mine !== generation || !flightPlansEqual(getRouteAnimationSettings().flightPlan, plan);
+  // A newer call owns the pending selection and clears it itself; a plan
+  // replaced under this call (another project) must not inherit it.
+  const dropStale = (): void => {
+    if (mine === generation) pendingSelect = false;
+  };
   // The terrain as drawn is the only ground a passive refresh trusts: elsewhere
   // MapLibre answers from a coarse parent tile. An edit also falls back to that
   // answer for the points that are not drawn, so a plan never starts blank.
@@ -302,7 +307,7 @@ export async function refreshFlightPlanLayer(
     const drawn = Array.isArray(drawnRaw) ? drawnRaw : await drawnRaw;
     const looseRaw = getStyleMap(app) ? sampleGround(app, path, false) : drawn;
     const loose = Array.isArray(looseRaw) ? looseRaw : await looseRaw;
-    if (stale()) return;
+    if (stale()) return dropStale();
     groundMemo = drawn;
     coarseMemo = drawn.map((g, i) => (g === null ? (loose[i] ?? null) : null));
     ground = drawn.map((g, i) => g ?? loose[i] ?? null);
@@ -317,7 +322,7 @@ export async function refreshFlightPlanLayer(
       true,
     );
     const fresh = Array.isArray(freshRaw) ? freshRaw : await freshRaw;
-    if (stale()) return;
+    if (stale()) return dropStale();
     const prev = memo && terrainOn ? memo : null;
     // After a terrain change every point starts unresolved, so the ones the new
     // terrain has not drawn yet stay watched. Their old samples only stand in

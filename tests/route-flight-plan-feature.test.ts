@@ -419,3 +419,19 @@ describe("antimeridian (C1)", () => {
     for (const [lng] of flightPlanPath(p)) assert.ok(lng >= -180 && lng <= 180, `lng ${lng}`);
   });
 });
+
+describe("minimum stretch length", () => {
+  it("lengthens a stretch shorter than 0.1 m to 0.1 m", () => {
+    const p = normalizeFlightPlan({
+      points: [[0, 0]],
+      segments: [
+        { lengthMeters: 0.04, height: 100 },
+        { lengthMeters: 0.1, height: 200 },
+      ],
+    });
+    assert.deepEqual(
+      p?.segments.map((s) => s.lengthMeters),
+      [0.1, 0.1],
+    );
+  });
+});

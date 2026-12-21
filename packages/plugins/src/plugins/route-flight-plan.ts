@@ -24,9 +24,11 @@ export interface FlightHeightSegment {
 export interface FlightHeightOptions {
   /**
    * "agl" heights are above ground, "msl" heights are absolute altitudes. In
-   * both modes each path point is lifted to at least ground + `clearance`, so a
-   * fixed altitude below a ridge climbs over it. Between two points the line is
-   * straight, so a narrow ridge there is not cleared.
+   * both modes each path point outside the take-off and landing ramps is lifted
+   * to at least ground + `clearance`, so a fixed altitude below a ridge climbs
+   * over it. The ramps ease from the ground, and between two points the line is
+   * straight, so a narrow ridge there is not cleared. Where a ground sample is
+   * missing the nearest known one stands in.
    */
   mode: "agl" | "msl";
   /** Target height, used when there are no segments. */
