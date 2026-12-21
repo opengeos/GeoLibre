@@ -12,8 +12,8 @@ authors:
   - given-names: Daniel
     family-names: Hofbauer
     affiliation: "Independent Researcher, Vienna, Austria"
-version: 3.14.0
-date-released: 2026-12-14
+version: 3.15.0
+date-released: 2026-12-21
 doi: "10.5281/zenodo.20785400"
 repository-code: "https://github.com/opengeos/GeoLibre"
 url: "https://geolibre.app"
