@@ -83,6 +83,13 @@ describe("Whitebox raster + vector CRS alignment (#4235)", () => {
     assert.ok(crs);
     assert.equal(crs.epsg, 32617);
 
+    // Pooled Buffer subarray with non-zero byteOffset must also read the right TIFF header.
+    const padded = Buffer.alloc(demBytes.length + 64);
+    padded.set(demBytes, 32);
+    const subview = padded.subarray(32, 32 + demBytes.length);
+    const subCrs = await readRasterCrsFromTiffBytes(subview, "viewshed");
+    assert.equal(subCrs?.epsg, 32617);
+
     const aligned = (await alignVectorInputToRasterCrs(
       CLEVELAND_POINT_WGS84,
       crs,

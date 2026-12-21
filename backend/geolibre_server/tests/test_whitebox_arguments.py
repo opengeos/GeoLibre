@@ -469,14 +469,16 @@ def test_restore_vector_outputs_to_wgs84_for_non_epsg_raster_crs(tmp_path: Path)
 
     from geolibre_server.app.whitebox import _restore_vector_outputs_to_wgs84
 
-    # Custom Albers projection with no EPSG code.
+    # Custom Albers projection centered near the point with zero false origin
+    # so projected coordinates lie within +/-180 and +/-90 metres of (0, 0).
     custom_crs = pyproj.CRS.from_proj4(
-        "+proj=aea +lat_1=38 +lat_2=44 +lat_0=41 +lon_0=-82 "
-        "+x_0=500000 +y_0=500000 +datum=WGS84 +units=m +no_defs"
+        "+proj=aea +lat_1=38 +lat_2=44 +lat_0=41.471215 +lon_0=-81.764376 "
+        "+x_0=0 +y_0=0 +datum=WGS84 +units=m +no_defs"
     )
-    assert custom_crs.to_epsg() is None
+    assert custom_crs.to_epsg(min_confidence=100) is None
     fwd = pyproj.Transformer.from_crs(pyproj.CRS.from_epsg(4326), custom_crs, always_xy=True)
     px, py = fwd.transform(-81.76437563413643, 41.47121527736557)
+    assert abs(px) < 180 and abs(py) < 90
 
     out_path = tmp_path / "extracted.geojson"
     out_path.write_text(

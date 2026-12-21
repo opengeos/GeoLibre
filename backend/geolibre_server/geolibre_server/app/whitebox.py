@@ -867,7 +867,7 @@ def _align_geojson_to_raster_crs(
 
     try:
         aligned = _transform_geojson_coordinates(geojson, transformer)
-        epsg = dst_crs.to_epsg()
+        epsg = dst_crs.to_epsg(min_confidence=100)
         if epsg is not None and epsg != 4326:
             aligned["crs"] = {"type": "name", "properties": {"name": f"EPSG:{epsg}"}}
         else:
@@ -1406,7 +1406,11 @@ def _restore_vector_outputs_to_wgs84(
             parsed = json.loads(resolved.read_text(encoding="utf-8"))
             if not isinstance(parsed, dict) or parsed.get("type") != "FeatureCollection":
                 continue
-            if _looks_geographic_geojson(parsed):
+            # Whitebox writes raw coordinates in the non-EPSG raster CRS with no
+            # `crs` member; restore unconditionally unless an explicit CRS tag
+            # was written (projected coords near a custom origin can fall within
+            # +/-180 and +/-90, so coordinate magnitude is not a reliable guard).
+            if parsed.get("crs") is not None:
                 continue
             restored = _transform_geojson_coordinates(parsed, transformer)
             restored.pop("crs", None)

@@ -780,12 +780,15 @@ export async function readRasterCrsFromTiffBytes(
 ): Promise<RasterCrsInfo | null> {
   try {
     const { fromArrayBuffer } = await import("geotiff");
+    // Avoid copying when the view covers the whole ArrayBuffer; fall back to
+    // `new Uint8Array(bytes).buffer` (not `bytes.slice().buffer`, which returns
+    // a pooled view on Node Buffers) so subarrays stay bounded to the TIFF.
     const buffer =
       bytes.byteOffset === 0 &&
       bytes.byteLength === bytes.buffer.byteLength &&
       bytes.buffer instanceof ArrayBuffer
         ? bytes.buffer
-        : (bytes.slice().buffer as ArrayBuffer);
+        : new Uint8Array(bytes).buffer;
     const tiff = await fromArrayBuffer(buffer);
     const image = await tiff.getImage();
     const geoKeys = (image.getGeoKeys() as Record<string, unknown>) ?? {};
@@ -1202,12 +1205,25 @@ export async function runWhiteboxToolWasm(request: RunWhiteboxToolRequest): Prom
     pendingVectorGeojsons.length > 0 && firstRasterBytes
       ? await readRasterCrsFromTiffBytes(firstRasterBytes, request.tool_id)
       : null;
+  let alignedToNonEpsgRaster = false;
+  const skippedRasterCrsResolution =
+    pendingVectorGeojsons.some((entry) => !entry.isBufferInput) &&
+    firstRasterBytes !== null &&
+    targetRasterCrs === null;
 
   for (const entry of pendingVectorGeojsons) {
     const staged =
       !entry.isBufferInput && targetRasterCrs
         ? await alignVectorInputToRasterCrs(entry.geojson, targetRasterCrs)
         : entry.geojson;
+    if (
+      staged !== entry.geojson &&
+      targetRasterCrs !== null &&
+      targetRasterCrs.epsg === null &&
+      targetRasterCrs.definition !== "EPSG:4326"
+    ) {
+      alignedToNonEpsgRaster = true;
+    }
     input[entry.file] = encoder.encode(JSON.stringify(staged));
   }
 
@@ -1220,12 +1236,18 @@ export async function runWhiteboxToolWasm(request: RunWhiteboxToolRequest): Prom
     input,
   });
   if (exitCode !== 0) {
+    const messages = skippedRasterCrsResolution
+      ? [
+          ...stdout,
+          "Note: could not resolve the input raster CRS in the browser, so vector inputs were not reprojected to match it.",
+        ]
+      : stdout;
     return job(
       request.tool_id,
       "failed",
-      stdout,
+      messages,
       {},
-      stdout.join("\n") || `Tool exited with code ${exitCode}`,
+      messages.join("\n") || `Tool exited with code ${exitCode}`,
     );
   }
 
@@ -1264,14 +1286,15 @@ export async function runWhiteboxToolWasm(request: RunWhiteboxToolRequest): Prom
     try {
       const parsed: unknown = JSON.parse(new TextDecoder().decode(bytes));
       if (isFeatureCollection(parsed)) {
-        // When a vector input was aligned to a custom (non-EPSG) raster CRS,
+        // When an input vector was aligned to a custom (non-EPSG) raster CRS,
         // geolibre-wasm has no EPSG tag to reproject the GeoJSON output back to
-        // WGS84; restore WGS84 here so the map layer lands in the right place.
+        // WGS84, so restore WGS84 whenever the output carries no explicit CRS
+        // (regardless of coordinate magnitude, since projections centered near
+        // the data can produce values inside ±180/±90).
         if (
+          alignedToNonEpsgRaster &&
           targetRasterCrs &&
-          targetRasterCrs.epsg === null &&
-          targetRasterCrs.definition !== "EPSG:4326" &&
-          !looksGeographicFeatureCollection(parsed)
+          (parsed as { crs?: unknown }).crs == null
         ) {
           try {
             const toWgs84 = await crsTransform(targetRasterCrs.definition, "EPSG:4326");

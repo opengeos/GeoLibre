@@ -325,7 +325,10 @@ export async function runViewshed(options: RunViewshedOptions): Promise<Viewshed
     } else {
       return null;
     }
-    if (options.signal?.aborted) return null;
+    if (options.signal?.aborted) {
+      useAppStore.getState().removeLayer(layerId);
+      return null;
+    }
     attachViewshedMetadataToRasterLayer(layerId, metadata);
     return {
       layerId,
