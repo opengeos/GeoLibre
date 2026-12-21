@@ -44,6 +44,7 @@ import {
   isRasterLayerDeferred,
   markRasterLayersDeferred,
   markRasterLayersRestorePending,
+  rememberInitialRasterMetadata,
   rememberLocalRasterPath,
   rememberControlRasterRenderState,
   rendersNativeMapLibreLayer,
@@ -532,6 +533,12 @@ export async function addRasterToMap(
      */
     id?: string;
     /**
+     * Extra non-control metadata merged onto the store layer when it is first
+     * created (e.g. viewshed provenance and processing-output flags), so the
+     * initial store snapshot already carries it atomically.
+     */
+    metadata?: Record<string, unknown>;
+    /**
      * Checked before the raster is added to the map and the store, and again
      * once its header has loaded. An add aborted before that point adds
      * nothing; one aborted while the header loads has already listed the
@@ -576,6 +583,7 @@ export async function addRasterToMap(
   // The project this raster joins; a failure below cleans up only while it is
   // still open.
   const loadCount = useAppStore.getState().projectLoadCount;
+  if (options.metadata) rememberInitialRasterMetadata(rasterId, options.metadata);
   let id: string;
   try {
     id = await addRasterSource(control, readable, { ...options, id: rasterId });
@@ -596,6 +604,8 @@ export async function addRasterToMap(
     throw typeof source === "string"
       ? await explainS3ReadError(source, error, app.translate)
       : error;
+  } finally {
+    if (options.metadata) rememberInitialRasterMetadata(rasterId, undefined);
   }
   // Cancelled while the header loaded. The raster is already in the control
   // (and, through the rasteradd sync, the store), so an add that rejects must

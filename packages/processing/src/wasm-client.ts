@@ -753,6 +753,7 @@ function transformFeatureCollectionCoordinates(
 
   const transformGeometry = (geometry: FeatureCollection["features"][number]["geometry"]): void => {
     if (!geometry) return;
+    delete (geometry as { bbox?: unknown }).bbox;
     if (geometry.type === "GeometryCollection") {
       for (const member of geometry.geometries) transformGeometry(member);
       return;
@@ -779,10 +780,12 @@ export async function readRasterCrsFromTiffBytes(
 ): Promise<RasterCrsInfo | null> {
   try {
     const { fromArrayBuffer } = await import("geotiff");
-    const buffer = bytes.buffer.slice(
-      bytes.byteOffset,
-      bytes.byteOffset + bytes.byteLength,
-    ) as ArrayBuffer;
+    const buffer =
+      bytes.byteOffset === 0 &&
+      bytes.byteLength === bytes.buffer.byteLength &&
+      bytes.buffer instanceof ArrayBuffer
+        ? bytes.buffer
+        : (bytes.slice().buffer as ArrayBuffer);
     const tiff = await fromArrayBuffer(buffer);
     const image = await tiff.getImage();
     const geoKeys = (image.getGeoKeys() as Record<string, unknown>) ?? {};
@@ -1071,8 +1074,9 @@ export async function runWhiteboxToolWasm(request: RunWhiteboxToolRequest): Prom
       // Cartesian. Run them in Web Mercator; the EPSG tag makes the GeoJSON
       // writer return WGS84.
       const files = layerInputs.map((item, index) => {
-        const isBufferInput = name === "input" && geographicBufferInput !== null;
-        const geojson = isBufferInput ? geographicBufferInput! : item.geojson;
+        const bufferGeojson = name === "input" ? geographicBufferInput : null;
+        const isBufferInput = Boolean(bufferGeojson);
+        const geojson = bufferGeojson ?? item.geojson;
         const extension = item.geojson
           ? "geojson"
           : (item.name.match(/\.([A-Za-z0-9]+)$/)?.[1]?.toLowerCase() ?? "dat");

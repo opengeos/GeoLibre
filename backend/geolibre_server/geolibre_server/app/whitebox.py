@@ -646,8 +646,181 @@ def _looks_geographic_geojson(geojson: dict[str, Any]) -> bool:
     return has_coord
 
 
+def _read_geotiff_epsg(path: str) -> int | None:
+    """Read a standard EPSG code from a GeoTIFF's GeoKeyDirectoryTag without rasterio.
+
+    The standard desktop sidecar installs ``pyproj`` (via the ``mssql`` extra)
+    without ``rasterio``. Reading tag 34735 directly with stdlib ``struct``
+    supports both classic TIFF (42) and BigTIFF (43) in little- or big-endian
+    byte order so projected-DEM alignment works in the default desktop runtime.
+    """
+    import struct
+
+    try:
+        with open(path, "rb") as fh:
+            header = fh.read(16)
+            if len(header) < 8:
+                return None
+            if header[:2] == b"II":
+                endian = "<"
+            elif header[:2] == b"MM":
+                endian = ">"
+            else:
+                return None
+            magic = struct.unpack(f"{endian}H", header[2:4])[0]
+            if magic == 42:
+                ifd_offset = struct.unpack(f"{endian}I", header[4:8])[0]
+                is_bigtiff = False
+            elif magic == 43 and len(header) >= 16:
+                offset_size, zero = struct.unpack(f"{endian}HH", header[4:8])
+                if offset_size != 8 or zero != 0:
+                    return None
+                ifd_offset = struct.unpack(f"{endian}Q", header[8:16])[0]
+                is_bigtiff = True
+            else:
+                return None
+
+            fh.seek(ifd_offset)
+            if is_bigtiff:
+                count_bytes = fh.read(8)
+                if len(count_bytes) < 8:
+                    return None
+                num_entries = struct.unpack(f"{endian}Q", count_bytes)[0]
+                entry_size = 20
+            else:
+                count_bytes = fh.read(2)
+                if len(count_bytes) < 2:
+                    return None
+                num_entries = struct.unpack(f"{endian}H", count_bytes)[0]
+                entry_size = 12
+
+            if num_entries > 4096:
+                return None
+            entries = fh.read(num_entries * entry_size)
+            if len(entries) < num_entries * entry_size:
+                return None
+
+            geokeys_shorts: tuple[int, ...] | None = None
+            for idx in range(num_entries):
+                entry = entries[idx * entry_size : (idx + 1) * entry_size]
+                if is_bigtiff:
+                    tag, field_type, count = struct.unpack(f"{endian}HHQ", entry[:12])
+                    val_bytes = entry[12:20]
+                    inline_max = 4
+                else:
+                    tag, field_type, count = struct.unpack(f"{endian}HHI", entry[:8])
+                    val_bytes = entry[8:12]
+                    inline_max = 2
+                if tag != 34735 or field_type != 3 or count < 4 or count > 4096:
+                    continue
+                if count <= inline_max:
+                    raw = val_bytes[: count * 2]
+                else:
+                    val_offset = struct.unpack(f"{endian}{'Q' if is_bigtiff else 'I'}", val_bytes)[
+                        0
+                    ]
+                    fh.seek(val_offset)
+                    raw = fh.read(count * 2)
+                if len(raw) == count * 2:
+                    geokeys_shorts = struct.unpack(f"{endian}{count}H", raw)
+                break
+    except (OSError, struct.error, ValueError):
+        return None
+
+    if not geokeys_shorts or len(geokeys_shorts) < 4:
+        return None
+    num_keys = geokeys_shorts[3]
+    keys: dict[int, int] = {}
+    for k in range(num_keys):
+        base = 4 + k * 4
+        if base + 4 > len(geokeys_shorts):
+            break
+        key_id, location, _count, value = geokeys_shorts[base : base + 4]
+        if location == 0:
+            keys[key_id] = value
+
+    model = keys.get(1024)  # GTModelTypeGeoKey
+    proj_epsg = keys.get(3072)  # ProjectedCSTypeGeoKey
+    geog_epsg = keys.get(2048)  # GeographicTypeGeoKey
+    if model == 1 or (model != 2 and proj_epsg is not None):
+        code = proj_epsg
+    elif model == 3:
+        code = None
+    else:
+        code = geog_epsg
+    if isinstance(code, int) and 1 <= code < 32767:
+        return code
+    return None
+
+
+def _read_raster_crs(raster_path: str) -> Any:
+    """Resolve a raster's CRS as a ``pyproj.CRS``, using rasterio when available."""
+    try:
+        import pyproj
+    except ImportError:
+        return None
+
+    try:
+        import rasterio
+
+        with rasterio.open(raster_path) as src:
+            if src.crs is not None:
+                return pyproj.CRS.from_user_input(src.crs)
+    except Exception:
+        pass
+
+    epsg = _read_geotiff_epsg(raster_path)
+    if epsg is None:
+        return None
+    try:
+        return pyproj.CRS.from_epsg(epsg)
+    except Exception:
+        return None
+
+
+def _transform_geojson_coordinates(geojson: dict[str, Any], transformer: Any) -> dict[str, Any]:
+    """Deep-copy a GeoJSON dict, transform all coordinates, and strip stale bboxes."""
+    import copy
+    import math
+
+    def _transform_coords(coords: Any) -> Any:
+        if not isinstance(coords, list):
+            return coords
+        if (
+            len(coords) >= 2
+            and isinstance(coords[0], (int, float))
+            and isinstance(coords[1], (int, float))
+        ):
+            nx, ny = transformer.transform(coords[0], coords[1])
+            if not (math.isfinite(nx) and math.isfinite(ny)):
+                raise ValueError("Non-finite transformed coordinate")
+            return [nx, ny, *coords[2:]]
+        return [_transform_coords(item) for item in coords]
+
+    def _transform_geom(geom: Any) -> None:
+        if not isinstance(geom, dict):
+            return
+        geom.pop("bbox", None)
+        if geom.get("type") == "GeometryCollection":
+            for member in geom.get("geometries") or []:
+                _transform_geom(member)
+            return
+        if "coordinates" in geom:
+            geom["coordinates"] = _transform_coords(geom["coordinates"])
+
+    transformed = copy.deepcopy(geojson)
+    transformed.pop("bbox", None)
+    for feature in transformed.get("features") or []:
+        if isinstance(feature, dict):
+            feature.pop("bbox", None)
+            _transform_geom(feature.get("geometry"))
+    return transformed
+
+
 def _align_geojson_to_raster_crs(
-    geojson: dict[str, Any], raster_path: str | None
+    geojson: dict[str, Any],
+    raster_path: str | None,
+    aligned_non_epsg_crs: list[Any] | None = None,
 ) -> dict[str, Any]:
     """Reproject a GeoJSON layer input to match a companion raster's CRS.
 
@@ -655,26 +828,17 @@ def _align_geojson_to_raster_crs(
     rasters retain their native CRS (e.g. UTM). Whitebox evaluates vector
     coordinates directly in the raster's coordinate space, so unaligned WGS84
     points miss a projected raster (GeoLibre#4235). Degrades cleanly to the
-    original GeoJSON when optional ``rasterio``/``pyproj`` packages are absent
-    or the CRS cannot be resolved.
+    original GeoJSON when ``pyproj`` is absent or the CRS cannot be resolved.
     """
     if not raster_path:
         return geojson
     try:
-        import copy
-        import math
-
         import pyproj
-        import rasterio
     except ImportError:
         return geojson
 
-    try:
-        with rasterio.open(raster_path) as src:
-            raster_crs = src.crs
-    except Exception:
-        return geojson
-    if raster_crs is None:
+    dst_crs = _read_raster_crs(raster_path)
+    if dst_crs is None:
         return geojson
 
     crs_member = geojson.get("crs")
@@ -695,58 +859,33 @@ def _align_geojson_to_raster_crs(
         src_crs = pyproj.CRS.from_epsg(4326)
 
     try:
-        dst_crs = pyproj.CRS.from_user_input(raster_crs)
         if src_crs == dst_crs:
             return geojson
         transformer = pyproj.Transformer.from_crs(src_crs, dst_crs, always_xy=True)
     except Exception:
         return geojson
 
-    def _transform_coords(coords: Any) -> Any:
-        if not isinstance(coords, list):
-            return coords
-        if (
-            len(coords) >= 2
-            and isinstance(coords[0], (int, float))
-            and isinstance(coords[1], (int, float))
-        ):
-            nx, ny = transformer.transform(coords[0], coords[1])
-            if not (math.isfinite(nx) and math.isfinite(ny)):
-                raise ValueError("Non-finite transformed coordinate")
-            return [nx, ny, *coords[2:]]
-        return [_transform_coords(item) for item in coords]
-
-    def _transform_geom(geom: Any) -> None:
-        if not isinstance(geom, dict):
-            return
-        if geom.get("type") == "GeometryCollection":
-            for member in geom.get("geometries") or []:
-                _transform_geom(member)
-            return
-        if "coordinates" in geom:
-            geom["coordinates"] = _transform_coords(geom["coordinates"])
-
     try:
-        aligned = copy.deepcopy(geojson)
-        aligned.pop("bbox", None)
-        for feature in aligned.get("features") or []:
-            if isinstance(feature, dict):
-                feature.pop("bbox", None)
-                _transform_geom(feature.get("geometry"))
+        aligned = _transform_geojson_coordinates(geojson, transformer)
         epsg = dst_crs.to_epsg()
         if epsg is not None and epsg != 4326:
             aligned["crs"] = {"type": "name", "properties": {"name": f"EPSG:{epsg}"}}
         else:
             aligned.pop("crs", None)
+            if epsg is None and aligned_non_epsg_crs is not None and not aligned_non_epsg_crs:
+                aligned_non_epsg_crs.append(dst_crs)
         return aligned
     except Exception:
         return geojson
 
 
 def _first_raster_input_path(
-    request: WhiteboxRunRequest, specs: dict[str, dict[str, Any]]
+    request: WhiteboxRunRequest,
+    specs: dict[str, dict[str, Any]],
+    working_directory: str | None = None,
 ) -> str | None:
-    """Return the first existing raster_in filesystem path on a run request."""
+    """Return the first existing confined raster_in path on a run request."""
+    base = Path(working_directory) if working_directory else None
     for name, spec in specs.items():
         if str(spec.get("kind") or "") != "raster_in":
             continue
@@ -757,6 +896,8 @@ def _first_raster_input_path(
             if not member:
                 continue
             candidate = Path(member).expanduser()
+            if not candidate.is_absolute() and base is not None:
+                candidate = base / candidate
             try:
                 if not is_within_roots(candidate):
                     continue
@@ -772,6 +913,7 @@ def _write_layer_input(
     layer: dict[str, Any],
     temp_paths: list[Path],
     raster_crs_path: str | None = None,
+    aligned_non_epsg_crs: list[Any] | None = None,
 ) -> str:
     """Write an embedded layer input to a temporary file.
 
@@ -781,6 +923,8 @@ def _write_layer_input(
         temp_paths: Collection of temporary paths to remove after execution.
         raster_crs_path: Optional companion raster path whose CRS the GeoJSON
             should be aligned to before writing.
+        aligned_non_epsg_crs: Optional collector recording a non-EPSG raster CRS
+            so vector outputs can be restored to WGS84 after the tool runs.
 
     Returns:
         Path to the materialized input file.
@@ -798,7 +942,9 @@ def _write_layer_input(
             f"Layer input for {param_name} exceeds the {MAX_LAYER_FEATURES}-feature limit"
         )
     if raster_crs_path:
-        geojson = _align_geojson_to_raster_crs(geojson, raster_crs_path)
+        geojson = _align_geojson_to_raster_crs(
+            geojson, raster_crs_path, aligned_non_epsg_crs=aligned_non_epsg_crs
+        )
     folder = Path(tempfile.mkdtemp(prefix="geolibre-whitebox-input-"))
     temp_paths.append(folder)
     path = folder / f"{_safe_output_stem('input', param_name)}.geojson"
@@ -893,12 +1039,16 @@ def _prepare_arguments(
     request: WhiteboxRunRequest,
     temp_paths: list[Path],
     generated_output_paths: list[Path] | None = None,
+    aligned_non_epsg_crs: list[Any] | None = None,
 ) -> tuple[dict[str, Any], str | None]:
     """Prepare a Whitebox JSON argument payload from a run request.
 
     Args:
         request: Tool run request from the frontend.
         temp_paths: Collection of temporary paths to remove after execution.
+        generated_output_paths: Optional collector for generated default outputs.
+        aligned_non_epsg_crs: Optional collector recording a non-EPSG raster CRS
+            when an embedded vector input was aligned to it.
 
     Returns:
         A tuple containing the argument payload and an optional subprocess
@@ -912,7 +1062,7 @@ def _prepare_arguments(
     args: dict[str, Any] = {}
     working_directory: str | None = None
     absolute_paths: list[str] = []
-    raster_crs_path = _first_raster_input_path(request, specs) if request.layer_inputs else None
+    pending_layer_inputs: list[tuple[str, str]] = []
     # Preserve parameter order, then append embedded-only inputs. Browser and
     # in-memory layers intentionally have no matching filesystem parameter.
     names = dict.fromkeys((*request.parameters, *request.layer_inputs))
@@ -921,31 +1071,21 @@ def _prepare_arguments(
         spec = specs.get(str(name), {})
         kind = str(spec.get("kind") or "")
         if name in request.layer_inputs:
-            # Embedded layers are materialized to a server-owned temp file, so
-            # the caller never controls this path.
-            embedded = request.layer_inputs[name]
-            if isinstance(embedded, list):
-                value = ",".join(
-                    _write_layer_input(
-                        f"{name}_{index + 1}", layer, temp_paths, raster_crs_path=raster_crs_path
-                    )
-                    for index, layer in enumerate(embedded)
-                )
-            else:
-                value = _write_layer_input(
-                    name, embedded, temp_paths, raster_crs_path=raster_crs_path
-                )
-        else:
-            for str_val in _iter_string_values(value):
-                members = (
-                    _split_multi_paths(str_val) if ("," in str_val or ";" in str_val) else [str_val]
-                )
-                for path_value in members:
-                    if not _looks_like_fs_path(path_value):
-                        continue
-                    _ensure_within_roots(path_value)
-                    if Path(path_value).expanduser().is_absolute():
-                        absolute_paths.append(path_value)
+            # Defer materializing embedded layers until after working_directory
+            # is determined so relative companion raster paths resolve against
+            # the exact working directory Whitebox will use.
+            pending_layer_inputs.append((name, kind))
+            continue
+        for str_val in _iter_string_values(value):
+            members = (
+                _split_multi_paths(str_val) if ("," in str_val or ";" in str_val) else [str_val]
+            )
+            for path_value in members:
+                if not _looks_like_fs_path(path_value):
+                    continue
+                _ensure_within_roots(path_value)
+                if Path(path_value).expanduser().is_absolute():
+                    absolute_paths.append(path_value)
         batch_directory = _batch_working_directory(value, spec)
         if batch_directory:
             _ensure_within_roots(batch_directory)
@@ -986,6 +1126,35 @@ def _prepare_arguments(
                 for member in _split_multi_paths(str_val):
                     if member and not Path(member).is_absolute():
                         _ensure_within_roots(str(base / member))
+
+    if pending_layer_inputs:
+        raster_crs_path = _first_raster_input_path(
+            request, specs, working_directory=working_directory
+        )
+        for name, kind in pending_layer_inputs:
+            embedded = request.layer_inputs[name]
+            if isinstance(embedded, list):
+                value = ",".join(
+                    _write_layer_input(
+                        f"{name}_{index + 1}",
+                        layer,
+                        temp_paths,
+                        raster_crs_path=raster_crs_path,
+                        aligned_non_epsg_crs=aligned_non_epsg_crs,
+                    )
+                    for index, layer in enumerate(embedded)
+                )
+            else:
+                value = _write_layer_input(
+                    name,
+                    embedded,
+                    temp_paths,
+                    raster_crs_path=raster_crs_path,
+                    aligned_non_epsg_crs=aligned_non_epsg_crs,
+                )
+            coerced = _coerce_value(value, kind)
+            if coerced is not None:
+                args[name] = coerced
     return args, working_directory
 
 
@@ -1185,13 +1354,80 @@ def _raise_if_cancelled(job_id: str) -> None:
         raise _JobCancelled
 
 
+def _restore_vector_outputs_to_wgs84(
+    args: dict[str, Any],
+    tool: dict[str, Any] | None,
+    source_crs: Any,
+    working_directory: str | None = None,
+    allowed_output_paths: list[Path] | None = None,
+) -> None:
+    """Reproject non-EPSG GeoJSON vector outputs back to WGS84 after a tool run.
+
+    Mirrors ``wasm-client.ts``: when an embedded vector input was aligned to a
+    custom (non-EPSG) raster CRS, Whitebox has no EPSG tag to reproject its
+    GeoJSON output back to WGS84, so restore WGS84 coordinates here.
+    """
+    if source_crs is None:
+        return
+    try:
+        import pyproj
+
+        transformer = pyproj.Transformer.from_crs(
+            source_crs, pyproj.CRS.from_epsg(4326), always_xy=True
+        )
+    except Exception:
+        return
+
+    allowed_temps: set[Path] = set()
+    for temp in allowed_output_paths or ():
+        try:
+            allowed_temps.add(temp.resolve())
+        except (OSError, RuntimeError, ValueError):
+            continue
+
+    for param in (tool or {}).get("params", []):
+        if not isinstance(param, dict) or str(param.get("kind") or "") != "vector_out":
+            continue
+        value = args.get(str(param.get("name") or ""))
+        if not isinstance(value, str) or not value.strip():
+            continue
+        resolved_str = _resolve_output_value(value, working_directory)
+        if not isinstance(resolved_str, str) or not resolved_str.lower().endswith(".geojson"):
+            continue
+        try:
+            resolved = Path(resolved_str).resolve()
+        except (OSError, RuntimeError, ValueError):
+            continue
+        if resolved not in allowed_temps and not is_within_roots(resolved):
+            continue
+        if not resolved.is_file():
+            continue
+        try:
+            parsed = json.loads(resolved.read_text(encoding="utf-8"))
+            if not isinstance(parsed, dict) or parsed.get("type") != "FeatureCollection":
+                continue
+            if _looks_geographic_geojson(parsed):
+                continue
+            restored = _transform_geojson_coordinates(parsed, transformer)
+            restored.pop("crs", None)
+            resolved.write_text(json.dumps(restored), encoding="utf-8")
+        except Exception:
+            continue
+
+
 def _run_job(job_id: str, request: WhiteboxRunRequest) -> None:
     """Run a Whitebox job in a background thread."""
     temp_paths: list[Path] = []
     generated_output_paths: list[Path] = []
+    aligned_non_epsg_crs: list[Any] = []
     try:
         _job_update(job_id, status="running")
-        args, working_directory = _prepare_arguments(request, temp_paths, generated_output_paths)
+        args, working_directory = _prepare_arguments(
+            request,
+            temp_paths,
+            generated_output_paths,
+            aligned_non_epsg_crs=aligned_non_epsg_crs,
+        )
         _raise_if_cancelled(job_id)
         session = create_runtime_session(
             include_pro=request.include_pro,
@@ -1214,6 +1450,14 @@ def _run_job(job_id: str, request: WhiteboxRunRequest) -> None:
             working_directory=working_directory,
             allowed_output_paths=generated_output_paths,
         )
+        if aligned_non_epsg_crs:
+            _restore_vector_outputs_to_wgs84(
+                args,
+                request.tool,
+                aligned_non_epsg_crs[0],
+                working_directory=working_directory,
+                allowed_output_paths=generated_output_paths,
+            )
         _raise_if_cancelled(job_id)
         _job_update(
             job_id,

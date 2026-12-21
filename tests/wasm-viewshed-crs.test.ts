@@ -93,6 +93,37 @@ describe("Whitebox raster + vector CRS alignment (#4235)", () => {
     assert.ok(Math.abs(point.coordinates[0] - 436174.6) < 2, `got x=${point.coordinates[0]}`);
     assert.ok(Math.abs(point.coordinates[1] - 4591350.5) < 2, `got y=${point.coordinates[1]}`);
     assert.equal(point.coordinates[2], 12.5, "preserves Z coordinate");
+
+    // Stale bboxes are stripped at collection, feature, geometry, and member levels.
+    const withBboxes: FeatureCollection = {
+      type: "FeatureCollection",
+      bbox: [-82, 41, -81, 42],
+      features: [
+        {
+          type: "Feature",
+          bbox: [-82, 41, -81, 42],
+          geometry: {
+            type: "GeometryCollection",
+            bbox: [-82, 41, -81, 42],
+            geometries: [
+              {
+                type: "Point",
+                bbox: [-81.8, 41.4, -81.7, 41.5],
+                coordinates: [-81.76437563413643, 41.47121527736557],
+              },
+            ],
+          },
+          properties: {},
+        },
+      ],
+    };
+    const alignedBbox = await alignVectorInputToRasterCrs(withBboxes, crs);
+    assert.equal("bbox" in alignedBbox, false);
+    assert.equal("bbox" in alignedBbox.features[0], false);
+    const gc = alignedBbox.features[0].geometry;
+    assert.equal(gc.type, "GeometryCollection");
+    assert.equal("bbox" in gc, false);
+    assert.equal("bbox" in gc.geometries[0], false);
   });
 
   it("does not double-project GeoJSON that already matches the raster CRS or is already projected", async () => {

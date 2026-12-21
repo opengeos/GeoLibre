@@ -50,6 +50,7 @@ export interface ViewshedRasterAddOptions {
   name: string;
   signal?: AbortSignal;
   zoomTo: boolean;
+  metadata: ReturnType<typeof viewshedLayerMetadata>;
   state: {
     mode: "single";
     bands: number[];
@@ -179,13 +180,20 @@ function viewshedRasterFileName(layerName: string): string {
 
 /**
  * Merge viewshed provenance and processing-output metadata onto a newly added
- * raster layer without overwriting its `sourceKind` (`maplibre-gl-raster`) or
- * recording an extra undo step.
+ * raster layer when the loader did not already attach it on creation.
  */
 function attachViewshedMetadataToRasterLayer(
   layerId: string,
   metadata: ReturnType<typeof viewshedLayerMetadata>,
 ): void {
+  const existing = useAppStore.getState().layers.find((entry) => entry.id === layerId);
+  if (
+    !existing ||
+    (existing.metadata.viewshed !== undefined &&
+      existing.metadata[PROCESSING_OUTPUT_METADATA_KEY] === true)
+  ) {
+    return;
+  }
   withoutHistory(() => {
     useAppStore.setState((state) => {
       const index = state.layers.findIndex((entry) => entry.id === layerId);
@@ -292,6 +300,7 @@ export async function runViewshed(options: RunViewshedOptions): Promise<Viewshed
       name: options.layerName,
       signal: options.signal,
       zoomTo: shouldZoomToNewLayers(),
+      metadata,
       // Mask hidden cells (0) in the renderer so the map shows the same clean
       // green visibility wash as the image overlay, while the GeoTIFF itself
       // retains 0/1 values (and NaN outside DEM coverage) for downstream tools.

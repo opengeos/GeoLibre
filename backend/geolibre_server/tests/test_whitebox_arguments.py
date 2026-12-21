@@ -304,3 +304,212 @@ def test_prepare_arguments_reprojects_wgs84_layer_input_to_projected_raster_crs(
     assert abs(coords[0] - 436174.6) < 2.0
     assert abs(coords[1] - 4591350.5) < 2.0
     assert coords[2] == 5.0
+
+
+def test_prepare_arguments_reprojects_without_rasterio_installed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify GeoTIFF GeoKey parsing + pyproj align WGS84 inputs when rasterio is absent."""
+    rasterio = pytest.importorskip("rasterio")
+    pytest.importorskip("pyproj")
+    import json
+    import sys
+
+    import numpy as np
+    from rasterio.transform import from_origin
+
+    dem_path = tmp_path / "dem_utm17n_norasterio.tif"
+    with rasterio.open(
+        dem_path,
+        "w",
+        driver="GTiff",
+        height=10,
+        width=10,
+        count=1,
+        dtype="float32",
+        crs="EPSG:32617",
+        transform=from_origin(435500.0, 4591900.0, 30.0, 30.0),
+    ) as dst:
+        dst.write(np.full((1, 10, 10), 220.0, dtype="float32"))
+
+    # Simulate the standard desktop sidecar (pyproj installed, rasterio absent).
+    monkeypatch.setitem(sys.modules, "rasterio", None)
+    stations_wgs84 = {
+        "type": "FeatureCollection",
+        "features": [
+            {
+                "type": "Feature",
+                "geometry": {
+                    "type": "Point",
+                    "bbox": [-81.8, 41.4, -81.7, 41.5],
+                    "coordinates": [-81.76437563413643, 41.47121527736557],
+                },
+                "properties": {"id": 1},
+            }
+        ],
+    }
+    request = WhiteboxRunRequest(
+        tool_id="viewshed",
+        parameters={"input": str(dem_path)},
+        tool={
+            "id": "viewshed",
+            "params": [
+                {"name": "input", "kind": "raster_in"},
+                {"name": "stations", "kind": "vector_in"},
+                {"name": "output", "kind": "raster_out"},
+            ],
+        },
+        layer_inputs={
+            "stations": {"name": "points.geojson", "kind": "vector_in", "geojson": stations_wgs84}
+        },
+    )
+
+    temp_paths: list[Path] = []
+    args, _ = _prepare_arguments(request, temp_paths)
+
+    staged = json.loads(Path(args["stations"]).read_text(encoding="utf-8"))
+    assert staged["crs"]["properties"]["name"] == "EPSG:32617"
+    assert "bbox" not in staged["features"][0]["geometry"]
+    coords = staged["features"][0]["geometry"]["coordinates"]
+    assert abs(coords[0] - 436174.6) < 2.0
+    assert abs(coords[1] - 4591350.5) < 2.0
+
+
+def test_prepare_arguments_resolves_relative_raster_against_pinned_workdir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify relative raster_in paths resolve against the sandbox-pinned cwd, not process cwd."""
+    rasterio = pytest.importorskip("rasterio")
+    pytest.importorskip("pyproj")
+    import json
+
+    import numpy as np
+    from rasterio.transform import from_origin
+
+    root = tmp_path / "data"
+    session = root / "session"
+    session.mkdir(parents=True)
+
+    # Put a WGS84 raster in root/dem.tif and a UTM raster in session/dem.tif.
+    with rasterio.open(
+        root / "dem.tif",
+        "w",
+        driver="GTiff",
+        height=4,
+        width=4,
+        count=1,
+        dtype="float32",
+        crs="EPSG:4326",
+        transform=from_origin(-82.0, 42.0, 0.1, 0.1),
+    ) as dst:
+        dst.write(np.full((1, 4, 4), 200.0, dtype="float32"))
+    with rasterio.open(
+        session / "dem.tif",
+        "w",
+        driver="GTiff",
+        height=4,
+        width=4,
+        count=1,
+        dtype="float32",
+        crs="EPSG:32617",
+        transform=from_origin(435500.0, 4591900.0, 30.0, 30.0),
+    ) as dst:
+        dst.write(np.full((1, 4, 4), 200.0, dtype="float32"))
+
+    from geolibre_server.app import fs_sandbox
+
+    monkeypatch.setattr(fs_sandbox, "ALLOWED_ROOTS", [str(root.resolve())])
+    monkeypatch.chdir(session)
+
+    stations_wgs84 = {
+        "type": "FeatureCollection",
+        "features": [
+            {
+                "type": "Feature",
+                "geometry": {
+                    "type": "Point",
+                    "coordinates": [-81.76437563413643, 41.47121527736557],
+                },
+                "properties": {},
+            }
+        ],
+    }
+    request = WhiteboxRunRequest(
+        tool_id="viewshed",
+        parameters={"input": "dem.tif"},
+        tool={
+            "id": "viewshed",
+            "params": [
+                {"name": "input", "kind": "raster_in"},
+                {"name": "stations", "kind": "vector_in"},
+                {"name": "output", "kind": "raster_out"},
+            ],
+        },
+        layer_inputs={
+            "stations": {"name": "points.geojson", "kind": "vector_in", "geojson": stations_wgs84}
+        },
+    )
+
+    temp_paths: list[Path] = []
+    args, working_directory = _prepare_arguments(request, temp_paths)
+
+    assert working_directory == str(root.resolve())
+    staged = json.loads(Path(args["stations"]).read_text(encoding="utf-8"))
+    # Must match root/dem.tif (WGS84), NOT session/dem.tif (UTM).
+    assert "crs" not in staged
+    coords = staged["features"][0]["geometry"]["coordinates"]
+    assert abs(coords[0] - (-81.76437563413643)) < 1e-6
+    assert abs(coords[1] - 41.47121527736557) < 1e-6
+
+
+def test_restore_vector_outputs_to_wgs84_for_non_epsg_raster_crs(tmp_path: Path) -> None:
+    """Verify non-EPSG projected GeoJSON vector outputs are restored to WGS84."""
+    pyproj = pytest.importorskip("pyproj")
+    import json
+
+    from geolibre_server.app.whitebox import _restore_vector_outputs_to_wgs84
+
+    # Custom Albers projection with no EPSG code.
+    custom_crs = pyproj.CRS.from_proj4(
+        "+proj=aea +lat_1=38 +lat_2=44 +lat_0=41 +lon_0=-82 "
+        "+x_0=500000 +y_0=500000 +datum=WGS84 +units=m +no_defs"
+    )
+    assert custom_crs.to_epsg() is None
+    fwd = pyproj.Transformer.from_crs(pyproj.CRS.from_epsg(4326), custom_crs, always_xy=True)
+    px, py = fwd.transform(-81.76437563413643, 41.47121527736557)
+
+    out_path = tmp_path / "extracted.geojson"
+    out_path.write_text(
+        json.dumps(
+            {
+                "type": "FeatureCollection",
+                "features": [
+                    {
+                        "type": "Feature",
+                        "geometry": {
+                            "type": "Point",
+                            "bbox": [px, py, px, py],
+                            "coordinates": [px, py],
+                        },
+                        "properties": {"VALUE1": 225.0},
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    tool = {"params": [{"name": "output", "kind": "vector_out"}]}
+    _restore_vector_outputs_to_wgs84(
+        {"output": str(out_path)},
+        tool,
+        custom_crs,
+        allowed_output_paths=[out_path],
+    )
+
+    restored = json.loads(out_path.read_text(encoding="utf-8"))
+    assert "crs" not in restored
+    geom = restored["features"][0]["geometry"]
+    assert "bbox" not in geom
+    assert abs(geom["coordinates"][0] - (-81.76437563413643)) < 1e-5
+    assert abs(geom["coordinates"][1] - 41.47121527736557) < 1e-5

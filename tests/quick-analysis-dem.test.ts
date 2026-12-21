@@ -1113,6 +1113,7 @@ describe("Quick Analysis DEM settings normalization, validation, and resolution"
               { type: "raster" },
               {
                 metadata: {
+                  ...opts.metadata,
                   sourceKind: "maplibre-gl-raster",
                   externalNativeLayer: true,
                   rasterSource: "file",
@@ -1132,6 +1133,7 @@ describe("Quick Analysis DEM settings normalization, validation, and resolution"
       assert.equal(captured.file.type, "image/tiff");
       assert.ok(captured.options);
       assert.equal(captured.options.name, "Viewshed (500 m)");
+      assert.equal(captured.options.metadata[PROCESSING_OUTPUT_METADATA_KEY], true);
       assert.equal(captured.options.state.colormap, "greens");
       assert.equal(captured.options.state.nodata, 0);
       assert.deepEqual(captured.options.state.rescale, [[0, 1]]);
