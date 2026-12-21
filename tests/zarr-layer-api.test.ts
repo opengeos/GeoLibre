@@ -190,8 +190,8 @@ const fakeComponentsModule = {
 } as unknown as NonNullable<ComponentsModules[0]>;
 
 function installStubModule(): void {
-  __setComponentsModuleLoaderForTests((): Promise<ComponentsModules> =>
-    Promise.resolve([fakeComponentsModule, null]),
+  __setComponentsModuleLoaderForTests(
+    (): Promise<ComponentsModules> => Promise.resolve([fakeComponentsModule, null]),
   );
 }
 
@@ -387,11 +387,12 @@ describe("addZarrRasterLayer", () => {
     }
 
     teardownZarrControl(appWithMap);
-    __setComponentsModuleLoaderForTests((): Promise<ComponentsModules> =>
-      Promise.resolve([
-        { ZarrLayerControl: ReattachControlStub } as unknown as NonNullable<ComponentsModules[0]>,
-        null,
-      ]),
+    __setComponentsModuleLoaderForTests(
+      (): Promise<ComponentsModules> =>
+        Promise.resolve([
+          { ZarrLayerControl: ReattachControlStub } as unknown as NonNullable<ComponentsModules[0]>,
+          null,
+        ]),
     );
     try {
       const zarrId = await addZarrRasterLayer(appWithMap, {
