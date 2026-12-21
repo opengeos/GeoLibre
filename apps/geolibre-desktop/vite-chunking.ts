@@ -175,7 +175,7 @@ export function bootBundleBudgetPlugin(): Plugin {
         (chunk): chunk is OutputChunk => chunk.type === "chunk",
       );
       const entry = chunks.find((chunk) => chunk.isEntry && chunk.name === "main");
-      const app = chunks.find((chunk) => chunk.facadeModuleId?.endsWith("/src/App.tsx"));
+      const app = chunks.find((chunk) => /[\\/]src[\\/]App\.tsx$/.test(chunk.facadeModuleId ?? ""));
       // A missing entry would switch the guard off without anyone noticing,
       // which is the kind of silent regression it exists to catch.
       if (!entry || !app) {
