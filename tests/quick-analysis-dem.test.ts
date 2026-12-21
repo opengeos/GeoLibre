@@ -9,9 +9,18 @@
  */
 
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { afterEach, describe, it } from "node:test";
-import { DEFAULT_LAYER_STYLE, type GeoLibreLayer, type WmtsLayerConfig } from "@geolibre/core";
-import { writeArrayBuffer } from "geotiff";
+import {
+  DEFAULT_LAYER_STYLE,
+  PROCESSING_OUTPUT_METADATA_KEY,
+  useAppStore,
+  type GeoLibreLayer,
+  type WmtsLayerConfig,
+} from "@geolibre/core";
+import { fromArrayBuffer, writeArrayBuffer } from "geotiff";
+import { initCogWasm } from "../packages/processing/src/cog-convert-engine";
 import {
   registerCogDemSource,
   terrainSourceDisplayName,
@@ -57,7 +66,11 @@ import {
   type QuickAnalysisDemSettings,
   type QuickAnalysisTerrainEngine,
 } from "../apps/geolibre-desktop/src/lib/quick-analysis-dem";
-import { viewshedLayerMetadata } from "../apps/geolibre-desktop/src/lib/run-viewshed";
+import {
+  runViewshed,
+  viewshedLayerMetadata,
+  type ViewshedRasterAddOptions,
+} from "../apps/geolibre-desktop/src/lib/run-viewshed";
 import { viewshedTerrainMetadata } from "../apps/geolibre-desktop/src/components/panels/layer-panel/layer-panel-utils";
 import { lineOfSightLayerCollection } from "../apps/geolibre-desktop/src/lib/line-of-sight-layer";
 
@@ -1045,5 +1058,100 @@ describe("Quick Analysis DEM settings normalization, validation, and resolution"
         error.params?.status === 403,
     );
     assert.ok(requested.some((url) => url.startsWith("https://private-dem.example/")));
+  });
+
+  it("normalizes viewshedOutputFormat and outputs a georeferenced COG raster when enabled (#4236)", async () => {
+    assert.equal(DEFAULT_QUICK_ANALYSIS_DEM_SETTINGS.viewshedOutputFormat, "image");
+    assert.equal(
+      normalizeQuickAnalysisDemSettings({ viewshedOutputFormat: "raster" }).viewshedOutputFormat,
+      "raster",
+    );
+    assert.equal(
+      normalizeQuickAnalysisDemSettings({ viewshedOutputFormat: "bogus" }).viewshedOutputFormat,
+      "image",
+    );
+
+    await initCogWasm(
+      fs.readFileSync(path.resolve("node_modules/geolibre-wasm/geolibre_wasm_bg.wasm")),
+    );
+    const provider: TerrainElevationProvider = {
+      tileSize: 64,
+      maxZoom: 12,
+      metadata: {
+        identifier: "cog",
+        urlTemplate: "https://dem.example/site.tif",
+      },
+      fetchTile: async () => ({
+        width: 64,
+        height: 64,
+        values: new Float32Array(64 * 64).fill(150),
+      }),
+    };
+
+    const previousLayers = useAppStore.getState().layers;
+    const captured: { file: File | null; options: ViewshedRasterAddOptions | null } = {
+      file: null,
+      options: null,
+    };
+    try {
+      const outcome = await runViewshed({
+        lng: -81.76,
+        lat: 41.47,
+        radiusMeters: 500,
+        layerName: "Viewshed (500 m)",
+        terrainSource: provider,
+        outputFormat: "raster",
+        addRasterLayer: async (file, opts) => {
+          captured.file = file;
+          captured.options = opts;
+          const layerId = "viewshed-raster-test";
+          useAppStore.getState().addLayer(
+            makeLayer(
+              layerId,
+              opts.name,
+              "cog",
+              { type: "raster" },
+              {
+                metadata: {
+                  ...opts.metadata,
+                  sourceKind: "maplibre-gl-raster",
+                  externalNativeLayer: true,
+                  rasterSource: "file",
+                },
+              },
+            ),
+          );
+          return layerId;
+        },
+      });
+
+      assert.ok(outcome);
+      assert.equal(outcome.layerId, "viewshed-raster-test");
+      assert.equal(outcome.observerGroundMeters, 150);
+      assert.ok(captured.file);
+      assert.equal(captured.file.name, "viewshed-500-m.tif");
+      assert.equal(captured.file.type, "image/tiff");
+      assert.ok(captured.options);
+      assert.equal(captured.options.name, "Viewshed (500 m)");
+      assert.equal(captured.options.metadata[PROCESSING_OUTPUT_METADATA_KEY], true);
+      assert.equal(captured.options.state.colormap, "greens");
+      assert.equal(captured.options.state.nodata, 0);
+      assert.deepEqual(captured.options.state.rescale, [[0, 1]]);
+
+      const tiff = await fromArrayBuffer(await captured.file.arrayBuffer());
+      const img = await tiff.getImage();
+      assert.equal((img.getGeoKeys() as Record<string, unknown>).GeographicTypeGeoKey, 4326);
+      assert.ok(img.getWidth() > 1 && img.getHeight() > 1);
+
+      const added = useAppStore.getState().layers.find((entry) => entry.id === outcome.layerId);
+      assert.ok(added);
+      assert.equal(added.metadata.sourceKind, "maplibre-gl-raster");
+      assert.equal(added.metadata[PROCESSING_OUTPUT_METADATA_KEY], true);
+      const terrainMeta = viewshedTerrainMetadata(added);
+      assert.equal(terrainMeta?.elevationSourceIdentifier, "cog");
+      assert.equal(terrainMeta?.elevationSourceUrlTemplate, "https://dem.example/site.tif");
+    } finally {
+      useAppStore.setState({ layers: previousLayers });
+    }
   });
 });

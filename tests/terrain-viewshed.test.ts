@@ -8,7 +8,11 @@
  */
 
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { describe, it } from "node:test";
+import { fromArrayBuffer } from "geotiff";
+import { initCogWasm } from "../packages/processing/src/cog-convert-engine";
 import {
   assembleTerrainDem,
   computeViewshed,
@@ -17,6 +21,8 @@ import {
   decodeTerrariumRgba,
   metersToLatDegrees,
   tileForLngLat,
+  viewshedToCogBytes,
+  viewshedToRasterData,
   viewshedToRgba,
   zoomForRadius,
   type TerrainDem,
@@ -592,5 +598,50 @@ describe("viewshedToRgba", () => {
       agreement >= 0.95,
       `expected >= 95% cell-for-cell agreement with direct O(n^3) sightlines, got ${(agreement * 100).toFixed(2)}%`,
     );
+  });
+});
+
+describe("viewshedToRasterData and viewshedToCogBytes (#4236)", () => {
+  it("converts a viewshed result into EPSG:4326 RasterData with 1/0/NaN values", () => {
+    const dem = demOf(4, 3, (col, row) => (col === 0 && row === 0 ? Number.NaN : 100));
+    const result = computeViewshed(dem, CENTRE, 0, { curvature: false });
+    result.visible.fill(0);
+    result.visible[5] = 1;
+
+    const raster = viewshedToRasterData(result, dem);
+    assert.equal(raster.width, 4);
+    assert.equal(raster.height, 3);
+    assert.equal(raster.originX, dem.bbox[0]);
+    assert.equal(raster.originY, dem.bbox[3]);
+    assert.ok(Math.abs(raster.resX - (dem.bbox[2] - dem.bbox[0]) / 4) < 1e-12);
+    assert.ok(Math.abs(raster.resY - (dem.bbox[3] - dem.bbox[1]) / 3) < 1e-12);
+    assert.equal(raster.geoKeys.GeographicTypeGeoKey, 4326);
+    assert.ok(Number.isNaN(raster.bands[0][0]), "NoData DEM cell stays NaN");
+    assert.equal(raster.bands[0][1], 0, "hidden valid DEM cell is 0");
+    assert.equal(raster.bands[0][5], 1, "visible cell is 1");
+  });
+
+  it("encodes a georeferenced Cloud Optimized GeoTIFF readable by geotiff.js", async () => {
+    await initCogWasm(
+      fs.readFileSync(path.resolve("node_modules/geolibre-wasm/geolibre_wasm_bg.wasm")),
+    );
+    const dem = demOf(16, 12, (col, row) => (col === 0 && row === 0 ? Number.NaN : 120));
+    const result = computeViewshed(dem, CENTRE, 0, { curvature: false });
+
+    const cogBytes = await viewshedToCogBytes(result, dem);
+    assert.ok(cogBytes.length > 0);
+    const tiff = await fromArrayBuffer(new Uint8Array(cogBytes).buffer);
+    const image = await tiff.getImage();
+    assert.equal(image.getWidth(), 16);
+    assert.equal(image.getHeight(), 12);
+    assert.equal((image.getGeoKeys() as Record<string, unknown>).GeographicTypeGeoKey, 4326);
+    const bbox = image.getBoundingBox();
+    for (let i = 0; i < 4; i += 1) {
+      assert.ok(Math.abs(bbox[i] - dem.bbox[i]) < 1e-6, `bbox[${i}] mismatch`);
+    }
+    const rasters = await image.readRasters();
+    const band = rasters[0] as Float32Array;
+    assert.ok(Number.isNaN(band[0]), "NaN DEM cell is preserved as NaN in COG");
+    assert.equal(band[6 * 16 + 8], 1, "observer cell is 1");
   });
 });

@@ -561,6 +561,9 @@ export {
   lidarOutputTargetExtension,
   outputTextFormatHint,
   prepareGeographicBufferInput,
+  alignVectorInputToRasterCrs,
+  readRasterCrsFromTiffBytes,
+  type RasterCrsInfo,
   isTiff,
 } from "./wasm-client";
 export {
@@ -651,6 +654,8 @@ export {
   computeViewshedAsync,
   decodeTerrariumElevation,
   TERRARIUM_TILE_URL,
+  viewshedToCogBytes,
+  viewshedToRasterData,
   viewshedToRgba,
   MAX_VIEWSHED_RADIUS_METERS,
   MIN_VIEWSHED_RADIUS_METERS,

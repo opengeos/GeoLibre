@@ -203,6 +203,34 @@ describe("viewshed terrain metadata", () => {
     );
   });
 
+  it("reads terrain provenance from a georeferenced raster viewshed layer (#4236)", () => {
+    const metadata = {
+      sourceKind: "maplibre-gl-raster",
+      externalNativeLayer: true,
+      ...viewshedLayerMetadata({
+        lng: -122.4,
+        lat: 37.8,
+        radiusMeters: 2_000,
+        observerHeightMeters: 1.8,
+        observerGroundMeters: 42,
+        curvature: resolveCurvature({}),
+        dem: terrainDem(),
+      }),
+    };
+    const rasterLayer: GeoLibreLayer = {
+      ...makeLayer(metadata),
+      type: "cog",
+      source: { type: "raster" },
+    };
+    assert.deepEqual(viewshedTerrainMetadata(rasterLayer), {
+      elevationSourceIdentifier: "terrarium",
+      elevationSourceUrlTemplate: "https://terrain.example/{z}/{x}/{y}.png",
+      terrainZoom: 14,
+      terrainTiles: { loaded: 3, requested: 4 },
+      samplingResolutionMeters: { x: 10, y: 8 },
+    });
+  });
+
   it("returns null for layers that are not viewshed results", () => {
     assert.equal(viewshedTerrainMetadata(makeLayer({ sourceKind: "raster" })), null);
   });

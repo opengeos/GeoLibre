@@ -12,6 +12,14 @@ export interface RasterParameterFieldProps {
   readOnly?: boolean;
   inputKind?: "raster" | "vector";
   onClear?: () => void;
+  /** Layers on the map that can fill a `path` parameter instead of a file. */
+  layerOptions?: readonly { id: string; name: string }[];
+  /** Called with the id of the layer chosen from `layerOptions`. */
+  onPickLayer?: (layerId: string) => void;
+  /** True while the chosen layer is still being read. */
+  layerLoading?: boolean;
+  /** Disables the layer quick-pick (e.g. while a run is in progress). */
+  layerPickDisabled?: boolean;
 }
 
 export function RasterParameterField({
@@ -22,6 +30,10 @@ export function RasterParameterField({
   readOnly = false,
   inputKind = "raster",
   onClear,
+  layerOptions,
+  onPickLayer,
+  layerLoading = false,
+  layerPickDisabled = false,
 }: RasterParameterFieldProps): ReactElement {
   const { t } = useTranslation();
   const label = (
@@ -89,6 +101,28 @@ export function RasterParameterField({
     return (
       <div className="flex flex-col gap-1">
         {label}
+        {onPickLayer && layerOptions && layerOptions.length > 0 ? (
+          <Select
+            id={`${param.id}-layer`}
+            aria-label={t("toolbar.rasterTool.useAddedLayerFor", { label: param.label })}
+            value=""
+            disabled={layerLoading || layerPickDisabled}
+            onChange={(e) => {
+              if (e.target.value) onPickLayer(e.target.value);
+            }}
+          >
+            <option value="">
+              {layerLoading
+                ? t("toolbar.rasterTool.loadingLayer")
+                : t("toolbar.rasterTool.useAddedLayerPlaceholder")}
+            </option>
+            {layerOptions.map((layer) => (
+              <option key={layer.id} value={layer.id}>
+                {layer.name}
+              </option>
+            ))}
+          </Select>
+        ) : null}
         <div
           className={
             onClear

@@ -23,6 +23,8 @@
  */
 
 import { curvatureDrop, resolveCurvature, type CurvatureOptions } from "./earth-curvature";
+import type { RasterData } from "./raster-client";
+import { geoKeysForEpsg } from "./raster-geo";
 import {
   createTileTerrainProvider,
   decodeTerrariumElevation,
@@ -303,6 +305,61 @@ export function viewshedToRgba(
     rgba[offset + 3] = alpha;
   }
   return rgba;
+}
+
+/**
+ * Convert a viewshed result into a single-band Float32 {@link RasterData} in
+ * EPSG:4326 so it can be encoded as a georeferenced GeoTIFF/COG for downstream
+ * analysis (issue #4236).
+ *
+ * Valid DEM cells are written as `1` (visible) or `0` (not visible); cells
+ * where the source DEM carried no finite elevation are written as `NaN`
+ * (nodata).
+ */
+export function viewshedToRasterData(
+  result: ViewshedResult,
+  dem?: Pick<TerrainDem, "values">,
+): RasterData {
+  const { width, height, visible, bbox } = result;
+  const [west, south, east, north] = bbox;
+  const length = width * height;
+  const band = new Float32Array(length);
+  const demValues = dem?.values;
+  const hasMatchingDem = demValues !== undefined && demValues.length === length;
+  for (let i = 0; i < length; i += 1) {
+    if (hasMatchingDem && !Number.isFinite(demValues[i])) {
+      band[i] = Number.NaN;
+    } else {
+      band[i] = visible[i] === 1 ? 1 : 0;
+    }
+  }
+  return {
+    width,
+    height,
+    bands: [band],
+    originX: west,
+    originY: north,
+    resX: (east - west) / width,
+    resY: (north - south) / height,
+    nodata: Number.NaN,
+    geoKeys: geoKeysForEpsg(4326, true),
+    flipX: false,
+    flipY: false,
+    rotated: false,
+  };
+}
+
+/**
+ * Encode a viewshed result as a georeferenced single-band Float32 Cloud
+ * Optimized GeoTIFF (`EPSG:4326`) with `1` = visible, `0` = not visible, and
+ * `NaN` = nodata outside valid DEM coverage (issue #4236).
+ */
+export async function viewshedToCogBytes(
+  result: ViewshedResult,
+  dem?: Pick<TerrainDem, "values">,
+): Promise<Uint8Array> {
+  const { convertRasterDataToCog } = await import("./cog-convert");
+  return convertRasterDataToCog(viewshedToRasterData(result, dem), { nanNodata: true });
 }
 
 // --- Tile assembly (browser) -----------------------------------------------

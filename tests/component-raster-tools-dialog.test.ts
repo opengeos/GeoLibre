@@ -1,6 +1,7 @@
 import { act, cleanup, render, screen, fireEvent, useAppStore, i18n, waitFor } from "./helpers/dom";
 import { setSidecarFetch } from "@geolibre/processing";
 import { MAX_CLIENT_VECTOR_BYTES } from "../apps/geolibre-desktop/src/lib/client-raster-inputs";
+import { geojsonLayer } from "./helpers/layer-fixtures";
 import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
 import { createElement } from "react";
@@ -158,6 +159,101 @@ describe("Raster tools browser inputs", () => {
       useAppStore.getState().resetAppCapabilities();
     }
   });
+  it("offers only local GeoTIFF layers to the sidecar and submits their paths (#4240)", async () => {
+    Object.defineProperty(window, "__TAURI_INTERNALS__", { configurable: true, value: {} });
+    useAppStore.getState().resetAppCapabilities();
+    const requests: { input_path: string; parameters: Record<string, unknown> }[] = [];
+    setSidecarFetch(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/raster/status"))
+        return Response.json({ available: true, message: "Runtime available" });
+      if (url.endsWith("/raster/run")) {
+        requests.push(JSON.parse(String(init?.body)));
+        return Response.json({
+          id: "raster-local-job",
+          tool_id: "raster-calc",
+          status: "running",
+          messages: [],
+          outputs: {},
+          created_at: "2026-01-01",
+          updated_at: "2026-01-01",
+        });
+      }
+      return Response.json({ id: "raster-local-job", status: "running", messages: [] });
+    });
+    try {
+      const raster = (id: string, metadata: Record<string, unknown>) =>
+        geojsonLayer({
+          id,
+          name: id,
+          type: "cog",
+          source: { type: "cog", url: `https://example.com/${id}.tif` },
+          geojson: undefined,
+          metadata,
+        });
+      useAppStore.setState({
+        layers: [
+          raster("remote", {}),
+          raster("red", { localFilePath: "/data/red.tif" }),
+          raster("nir", { localFilePath: "/data/nir.TIFF" }),
+        ],
+      });
+      useAppStore.getState().setRasterToolOpen("raster-calc");
+      render(createElement(RasterToolsDialog, { mapControllerRef: { current: null } }));
+      await waitFor(() =>
+        assert.equal(
+          (
+            screen.getByRole("option", {
+              name: i18n.t("toolbar.rasterTool.engineSidecar"),
+            }) as HTMLOptionElement
+          ).selected,
+          true,
+        ),
+      );
+
+      const primary = (await screen.findByLabelText(
+        i18n.t("toolbar.rasterTool.useAddedLayer"),
+      )) as HTMLSelectElement;
+      const bPick = screen.getByLabelText(
+        i18n.t("toolbar.rasterTool.useAddedLayerFor", { label: "Raster B (optional)" }),
+      ) as HTMLSelectElement;
+      for (const select of [primary, bPick]) {
+        assert.deepEqual(
+          Array.from(select.options)
+            .slice(1)
+            .map((o) => o.value),
+          ["red", "nir"],
+        );
+      }
+      fireEvent.change(primary, { target: { value: "red" } });
+      fireEvent.change(bPick, { target: { value: "nir" } });
+      assert.equal(
+        (document.getElementById("raster-input") as HTMLInputElement).value,
+        "/data/red.tif",
+      );
+      fireEvent.change(document.getElementById("raster-output") as HTMLInputElement, {
+        target: { value: "/data/out.tif" },
+      });
+      fireEvent.change(document.getElementById("expression") as HTMLInputElement, {
+        target: { value: "A - B" },
+      });
+      await waitFor(() =>
+        assert.equal(
+          (screen.getByRole("button", { name: "Run" }) as HTMLButtonElement).disabled,
+          false,
+        ),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Run" }));
+      await waitFor(() => assert.equal(requests.length, 1));
+      assert.equal(requests[0].input_path, "/data/red.tif");
+      assert.equal(requests[0].parameters.b_path, "/data/nir.TIFF");
+    } finally {
+      cleanup();
+      setSidecarFetch(null);
+      Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
+      useAppStore.getState().resetAppCapabilities();
+    }
+  });
   it("sends the spectral index's reflectance scale and offset to the sidecar", async () => {
     Object.defineProperty(window, "__TAURI_INTERNALS__", { configurable: true, value: {} });
     useAppStore.getState().resetAppCapabilities();
@@ -268,6 +364,183 @@ describe("Raster tools browser inputs", () => {
       Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
       useAppStore.getState().resetAppCapabilities();
     }
+  });
+  it("fills Raster B from a raster layer on the map (#4237)", async () => {
+    const fetched: string[] = [];
+    mock.method(globalThis, "fetch", async (url: string) => {
+      fetched.push(String(url));
+      return new Response(new Uint8Array(8));
+    });
+    try {
+      const raster = (id: string, name: string) =>
+        geojsonLayer({
+          id,
+          name,
+          type: "cog",
+          source: { type: "cog", url: `https://example.com/${id}.tif` },
+          geojson: undefined,
+        });
+      useAppStore.setState({ layers: [raster("red", "Red band"), raster("nir", "NIR band")] });
+      useAppStore.getState().setRasterToolOpen("raster-calc");
+      render(createElement(RasterToolsDialog, { mapControllerRef: { current: null } }));
+
+      const bLabel = i18n.t("toolbar.rasterTool.useAddedLayerFor", {
+        label: "Raster B (optional)",
+      });
+      const bPick = (await screen.findByLabelText(bLabel)) as HTMLSelectElement;
+      assert.deepEqual(
+        Array.from(bPick.options)
+          .slice(1)
+          .map((o) => o.textContent),
+        ["Red band", "NIR band"],
+      );
+      fireEvent.change(bPick, { target: { value: "nir" } });
+      await waitFor(() =>
+        assert.equal((document.getElementById("b_path") as HTMLInputElement).value, "NIR band"),
+      );
+      assert.deepEqual(fetched, ["https://example.com/nir.tif"]);
+      assert.equal((document.getElementById("c_path") as HTMLInputElement).value, "");
+    } finally {
+      cleanup();
+      mock.restoreAll();
+    }
+  });
+  it("keeps the newest Raster B file when an older read finishes first", async () => {
+    const reads: ReturnType<typeof Promise.withResolvers<ArrayBuffer>>[] = [];
+    mock.method(HTMLInputElement.prototype, "click", function (this: HTMLInputElement) {
+      const pending = Promise.withResolvers<ArrayBuffer>();
+      reads.push(pending);
+      Object.defineProperty(this, "files", {
+        configurable: true,
+        value: [{ name: `b${reads.length}.tif`, arrayBuffer: () => pending.promise }],
+      });
+      this.dispatchEvent(new Event("change"));
+    });
+    try {
+      useAppStore.getState().setRasterToolOpen("raster-calc");
+      render(createElement(RasterToolsDialog, { mapControllerRef: { current: null } }));
+      await screen.findByLabelText(/Raster B/);
+      const pickB = () =>
+        fireEvent.click(screen.getAllByTitle(i18n.t("processing.filePicker.chooseFile"))[0]);
+      pickB();
+      pickB();
+      assert.equal(reads.length, 2);
+      await act(async () => reads[0].resolve(new ArrayBuffer(8)));
+      await act(async () => reads[1].resolve(new ArrayBuffer(8)));
+      assert.equal((document.getElementById("b_path") as HTMLInputElement).value, "b2.tif");
+    } finally {
+      cleanup();
+      mock.restoreAll();
+    }
+  });
+  it("drops the previous Raster B when a replacement layer fails to load", async () => {
+    mock.method(globalThis, "fetch", async (url: string) =>
+      String(url).includes("broken")
+        ? new Response("nope", { status: 500 })
+        : new Response(new Uint8Array(8)),
+    );
+    try {
+      const raster = (id: string) =>
+        geojsonLayer({
+          id,
+          name: id,
+          type: "cog",
+          source: { type: "cog", url: `https://example.com/${id}.tif` },
+          geojson: undefined,
+        });
+      useAppStore.setState({ layers: [raster("nir"), raster("broken")] });
+      useAppStore.getState().setRasterToolOpen("raster-calc");
+      render(createElement(RasterToolsDialog, { mapControllerRef: { current: null } }));
+      const bPick = await screen.findByLabelText(
+        i18n.t("toolbar.rasterTool.useAddedLayerFor", { label: "Raster B (optional)" }),
+      );
+      const bValue = () => (document.getElementById("b_path") as HTMLInputElement).value;
+      fireEvent.change(bPick, { target: { value: "nir" } });
+      await waitFor(() => assert.equal(bValue(), "nir"));
+      fireEvent.change(bPick, { target: { value: "broken" } });
+      await screen.findByText("HTTP 500");
+      assert.equal(bValue(), "");
+    } finally {
+      cleanup();
+      mock.restoreAll();
+    }
+  });
+  it("keeps Run disabled while a Raster B layer is still loading", async () => {
+    const pending = Promise.withResolvers<Response>();
+    mock.method(globalThis, "fetch", async (url: string) =>
+      String(url).includes("nir") ? pending.promise : new Response(new Uint8Array(8)),
+    );
+    try {
+      const raster = (id: string, name: string) =>
+        geojsonLayer({
+          id,
+          name,
+          type: "cog",
+          source: { type: "cog", url: `https://example.com/${id}.tif` },
+          geojson: undefined,
+        });
+      useAppStore.setState({ layers: [raster("red", "Red band"), raster("nir", "NIR band")] });
+      useAppStore.getState().setRasterToolOpen("raster-calc");
+      render(createElement(RasterToolsDialog, { mapControllerRef: { current: null } }));
+      const run = () => screen.getByRole("button", { name: "Run" }) as HTMLButtonElement;
+
+      fireEvent.change(await screen.findByLabelText(i18n.t("toolbar.rasterTool.useAddedLayer")), {
+        target: { value: "red" },
+      });
+      await waitFor(() => assert.equal(run().disabled, false));
+
+      const bLabel = i18n.t("toolbar.rasterTool.useAddedLayerFor", {
+        label: "Raster B (optional)",
+      });
+      fireEvent.change(screen.getByLabelText(bLabel), { target: { value: "nir" } });
+      await waitFor(() => assert.equal(run().disabled, true));
+
+      await act(async () => pending.resolve(new Response(new Uint8Array(8))));
+      await waitFor(() => assert.equal(run().disabled, false));
+      assert.equal((document.getElementById("b_path") as HTMLInputElement).value, "NIR band");
+    } finally {
+      cleanup();
+      mock.restoreAll();
+    }
+  });
+  it("fills a clip mask from a vector layer on the map", async () => {
+    useAppStore.setState({
+      layers: [
+        geojsonLayer({
+          id: "aoi",
+          name: "Study area",
+          geojson: {
+            type: "FeatureCollection",
+            features: [
+              {
+                type: "Feature",
+                properties: {},
+                geometry: {
+                  type: "Polygon",
+                  coordinates: [
+                    [
+                      [0, 0],
+                      [1, 0],
+                      [1, 1],
+                      [0, 0],
+                    ],
+                  ],
+                },
+              },
+            ],
+          },
+        }),
+      ],
+    });
+    useAppStore.getState().setRasterToolOpen("clip-mask");
+    render(createElement(RasterToolsDialog, { mapControllerRef: { current: null } }));
+    const pick = (await screen.findByLabelText(
+      i18n.t("toolbar.rasterTool.useAddedLayerFor", { label: "Mask layer" }),
+    )) as HTMLSelectElement;
+    fireEvent.change(pick, { target: { value: "aoi" } });
+    await waitFor(() =>
+      assert.equal((document.getElementById("mask_path") as HTMLInputElement).value, "Study area"),
+    );
   });
   it("asks for GeoJSON zones alongside a GeoTIFF raster", async () => {
     useAppStore.getState().setRasterToolOpen("zonal");

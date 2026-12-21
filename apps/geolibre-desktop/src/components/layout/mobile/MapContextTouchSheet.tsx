@@ -6,6 +6,7 @@ import {
   Earth,
   Eye,
   Globe2,
+  Layers,
   MapIcon,
   MapPin,
   Navigation2,
@@ -18,6 +19,10 @@ import {
 import { useEffect, useMemo } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
+import {
+  setQuickAnalysisViewshedOutputFormat,
+  useDesktopSettingsStore,
+} from "../../../hooks/useDesktopSettings";
 import { registerMobileBackHandler } from "../../../lib/mobile-back-stack";
 import { useTerrainVisibility } from "../../../lib/terrain-visibility-settings";
 import { QUICK_TRAVEL_CONTOURS_LABEL, type QuickBufferPreset } from "../../../lib/quick-analysis";
@@ -92,6 +97,9 @@ export function MapContextTouchSheet({
   // does); the description shows the state when the sheet reopens.
   const viewshedCurvature = useTerrainVisibility((s) => s.curvature);
   const updateTerrainVisibility = useTerrainVisibility((s) => s.update);
+  const viewshedOutputRaster = useDesktopSettingsStore(
+    (s) => s.desktopSettings.quickAnalysisDem.viewshedOutputFormat === "raster",
+  );
 
   useEffect(() => {
     if (!open) return;
@@ -239,6 +247,20 @@ export function MapContextTouchSheet({
         icon: <Globe2 className="h-4 w-4" />,
         onSelect: () => updateTerrainVisibility({ curvature: !viewshedCurvature }),
       },
+      {
+        kind: "action",
+        id: "viewshed-output-raster",
+        label: t("quickAnalysis.viewshedOutputRaster"),
+        description: t(
+          viewshedOutputRaster
+            ? "quickAnalysis.viewshedOutputRasterOn"
+            : "quickAnalysis.viewshedOutputRasterOff",
+        ),
+        active: viewshedOutputRaster,
+        icon: <Layers className="h-4 w-4" />,
+        onSelect: () =>
+          setQuickAnalysisViewshedOutputFormat(viewshedOutputRaster ? "image" : "raster"),
+      },
       ...(lineOfSightAvailable
         ? [
             {
@@ -320,6 +342,7 @@ export function MapContextTouchSheet({
     viewshedBusy,
     onViewshedHere,
     viewshedCurvature,
+    viewshedOutputRaster,
     updateTerrainVisibility,
     onLineOfSightHere,
     onOpenBufferProcessing,

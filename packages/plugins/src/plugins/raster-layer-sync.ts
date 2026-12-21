@@ -20,6 +20,11 @@ export const RASTER_SOURCE_KIND = "maplibre-gl-raster";
 // by path record it here, and it is mirrored onto the store layer as
 // `metadata.localFilePath` so it survives into the project file (issue #1463).
 const localRasterPaths = new Map<string, string>();
+// Extra GeoLibre-owned metadata (e.g. viewshed provenance and processing-output
+// flags) supplied by callers before `control.addRaster` writes the new layer
+// into the store, so the first store snapshot already carries it atomically
+// without a follow-up `withoutHistory` patch (GeoLibre#4236).
+const initialRasterMetadata = new Map<string, Record<string, unknown>>();
 
 // Store layer IDs of unauthorized local rasters intentionally deferred until
 // the user grants folder access via the desktop re-authorization prompt. Both
@@ -133,6 +138,18 @@ export function rememberLocalRasterPath(id: string, path: string | undefined): v
  */
 export function localRasterPath(id: string): string | undefined {
   return localRasterPaths.get(id);
+}
+
+/**
+ * Stage caller-supplied metadata for a raster id before `control.addRaster`
+ * inserts the layer into the store. Pass `undefined` to clear it.
+ */
+export function rememberInitialRasterMetadata(
+  id: string,
+  metadata: Record<string, unknown> | undefined,
+): void {
+  if (metadata && Object.keys(metadata).length > 0) initialRasterMetadata.set(id, metadata);
+  else initialRasterMetadata.delete(id);
 }
 
 /**
@@ -306,6 +323,8 @@ export function createRasterStoreLayer(
       : info.source.kind === "file"
         ? info.source.fileName
         : info.id);
+  const initialMetadata = initialRasterMetadata.get(info.id);
+  if (initialMetadata) initialRasterMetadata.delete(info.id);
   return {
     id: info.id,
     name: info.name,
@@ -318,6 +337,7 @@ export function createRasterStoreLayer(
     opacity: info.state.opacity,
     style: { ...DEFAULT_LAYER_STYLE },
     metadata: {
+      ...(initialMetadata ?? {}),
       customLayerType: "raster",
       // Not literally a deck.gl layer under the WASM/TiTiler engines, but the
       // flag is what makes layer-sync forward the computed beforeId to the

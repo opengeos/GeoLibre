@@ -12,12 +12,14 @@ import {
   getTerrainSourceRevision,
   QUICK_ANALYSIS_DEM_ENCODINGS,
   QUICK_ANALYSIS_DEM_MODES,
+  QUICK_ANALYSIS_VIEWSHED_OUTPUT_FORMATS,
   quickAnalysisDemLayerOptions,
   subscribeTerrainSourceRevision,
   type QuickAnalysisDemEncoding,
   type QuickAnalysisDemMode,
   type QuickAnalysisDemSettings,
   type QuickAnalysisDemTileSize,
+  type QuickAnalysisViewshedOutputFormat,
 } from "../../../lib/quick-analysis-dem-settings";
 import { useSettingsDraft } from "./SettingsDraftContext";
 
@@ -152,6 +154,30 @@ export function TerrainAnalysisSection({ mapControllerRef }: TerrainAnalysisSect
         </Select>
         <p className="text-xs text-muted-foreground">
           {t(`settings.terrainAnalysis.modeHints.${dem.mode}`)}
+        </p>
+      </div>
+
+      <div className="space-y-1.5">
+        <Label htmlFor="quick-analysis-viewshed-output">
+          {t("settings.terrainAnalysis.viewshedOutputLabel")}
+        </Label>
+        <Select
+          id="quick-analysis-viewshed-output"
+          value={dem.viewshedOutputFormat}
+          onChange={(event) =>
+            updateDem({
+              viewshedOutputFormat: event.target.value as QuickAnalysisViewshedOutputFormat,
+            })
+          }
+        >
+          {QUICK_ANALYSIS_VIEWSHED_OUTPUT_FORMATS.map((format) => (
+            <option key={format} value={format}>
+              {t(`settings.terrainAnalysis.viewshedOutputFormats.${format}`)}
+            </option>
+          ))}
+        </Select>
+        <p className="text-xs text-muted-foreground">
+          {t(`settings.terrainAnalysis.viewshedOutputHints.${dem.viewshedOutputFormat}`)}
         </p>
       </div>
 
