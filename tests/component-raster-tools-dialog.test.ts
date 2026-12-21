@@ -1,6 +1,7 @@
 import { act, cleanup, render, screen, fireEvent, useAppStore, i18n, waitFor } from "./helpers/dom";
 import { setSidecarFetch } from "@geolibre/processing";
 import { MAX_CLIENT_VECTOR_BYTES } from "../apps/geolibre-desktop/src/lib/client-raster-inputs";
+import { geojsonLayer } from "./helpers/layer-fixtures";
 import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
 import { createElement } from "react";
@@ -268,6 +269,85 @@ describe("Raster tools browser inputs", () => {
       Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
       useAppStore.getState().resetAppCapabilities();
     }
+  });
+  it("fills Raster B from a raster layer on the map (#4237)", async () => {
+    const fetched: string[] = [];
+    mock.method(globalThis, "fetch", async (url: string) => {
+      fetched.push(String(url));
+      return new Response(new Uint8Array(8));
+    });
+    try {
+      const raster = (id: string, name: string) =>
+        geojsonLayer({
+          id,
+          name,
+          type: "cog",
+          source: { type: "cog", url: `https://example.com/${id}.tif` },
+          geojson: undefined,
+        });
+      useAppStore.setState({ layers: [raster("red", "Red band"), raster("nir", "NIR band")] });
+      useAppStore.getState().setRasterToolOpen("raster-calc");
+      render(createElement(RasterToolsDialog, { mapControllerRef: { current: null } }));
+
+      const bLabel = i18n.t("toolbar.rasterTool.useAddedLayerFor", {
+        label: "Raster B (optional)",
+      });
+      const bPick = (await screen.findByLabelText(bLabel)) as HTMLSelectElement;
+      assert.deepEqual(
+        Array.from(bPick.options)
+          .slice(1)
+          .map((o) => o.textContent),
+        ["Red band", "NIR band"],
+      );
+      fireEvent.change(bPick, { target: { value: "nir" } });
+      await waitFor(() =>
+        assert.equal((document.getElementById("b_path") as HTMLInputElement).value, "NIR band"),
+      );
+      assert.deepEqual(fetched, ["https://example.com/nir.tif"]);
+      assert.equal((document.getElementById("c_path") as HTMLInputElement).value, "");
+    } finally {
+      cleanup();
+      mock.restoreAll();
+    }
+  });
+  it("fills a clip mask from a vector layer on the map", async () => {
+    useAppStore.setState({
+      layers: [
+        geojsonLayer({
+          id: "aoi",
+          name: "Study area",
+          geojson: {
+            type: "FeatureCollection",
+            features: [
+              {
+                type: "Feature",
+                properties: {},
+                geometry: {
+                  type: "Polygon",
+                  coordinates: [
+                    [
+                      [0, 0],
+                      [1, 0],
+                      [1, 1],
+                      [0, 0],
+                    ],
+                  ],
+                },
+              },
+            ],
+          },
+        }),
+      ],
+    });
+    useAppStore.getState().setRasterToolOpen("clip-mask");
+    render(createElement(RasterToolsDialog, { mapControllerRef: { current: null } }));
+    const pick = (await screen.findByLabelText(
+      i18n.t("toolbar.rasterTool.useAddedLayerFor", { label: "Mask layer" }),
+    )) as HTMLSelectElement;
+    fireEvent.change(pick, { target: { value: "aoi" } });
+    await waitFor(() =>
+      assert.equal((document.getElementById("mask_path") as HTMLInputElement).value, "Study area"),
+    );
   });
   it("asks for GeoJSON zones alongside a GeoTIFF raster", async () => {
     useAppStore.getState().setRasterToolOpen("zonal");
