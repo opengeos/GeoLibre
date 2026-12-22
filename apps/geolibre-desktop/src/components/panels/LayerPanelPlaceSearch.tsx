@@ -442,8 +442,8 @@ export function LayerPanelPlaceSearch({
       setOpen(true);
       return;
     }
-    // India Post DIGIPIN short-circuit: full ten-character codes resolve
-    // offline to the official 4 m-scale cell inside the national extent.
+    // Check `DIGIPIN:` or compact 10-character `[2-9CFJKLMPT]` codes before
+    // the generic grid parser; they resolve offline to the official cell.
     const digipin = parseDigipinCell(trimmed);
     if (digipin) {
       abortRef.current?.abort();

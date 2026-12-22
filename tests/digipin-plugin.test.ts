@@ -6,12 +6,14 @@ import {
   DIGIPIN_CHILDREN_PER_CELL,
   DIGIPIN_VIEWPORT_CELL_LIMIT,
   decodeDigipin,
+  digipinCellAtLngLat,
   digipinCellFeature,
   digipinCellSize,
   digipinGridForBounds,
   digipinNeighborCells,
   digipinParentCell,
   encodeDigipin,
+  normalizeDigipinLongitude,
   normalizeDigipinGridSettings,
 } from "../packages/plugins/src/plugins/maplibre-digipin";
 
@@ -127,6 +129,34 @@ describe("DIGIPIN grid plugin helpers", () => {
       () => digipinGridForBounds([...DIGIPIN_BOUNDS], 10, DIGIPIN_VIEWPORT_CELL_LIMIT),
       RangeError,
     );
+  });
+
+  it("draws a wrapped viewport in its visible world copy", () => {
+    const canonical = digipinGridForBounds([77, 28.5, 77.5, 29], 4);
+    const wrapped = digipinGridForBounds([437, 28.5, 437.5, 29], 4);
+    assert.deepEqual(
+      wrapped.features.map((feature) => feature.properties?.digipin),
+      canonical.features.map((feature) => feature.properties?.digipin),
+    );
+    assert.deepEqual(
+      wrapped.features.map((feature) => feature.geometry.coordinates[0]),
+      canonical.features.map((feature) =>
+        feature.geometry.coordinates[0].map(([longitude, latitude]) => [longitude + 360, latitude]),
+      ),
+    );
+
+    const split = digipinGridForBounds([90, 28.5, 430, 29], 2);
+    const splitLongitudes = split.features.flatMap((feature) =>
+      feature.geometry.coordinates[0].map(([longitude]) => longitude),
+    );
+    assert.ok(splitLongitudes.some((longitude) => longitude < 100));
+    assert.ok(splitLongitudes.some((longitude) => longitude > 420));
+  });
+
+  it("normalizes clicks from a wrapped world copy before encoding", () => {
+    assert.equal(normalizeDigipinLongitude(437.25), 77.25);
+    assert.equal(digipinCellAtLngLat(437.25, 28.75, 4), encodeDigipin(28.75, 77.25, 4));
+    assert.equal(digipinCellAtLngLat(-282.75, 28.75, 4), encodeDigipin(28.75, 77.25, 4));
   });
 
   it("finds parents, children, and edge neighbors", () => {

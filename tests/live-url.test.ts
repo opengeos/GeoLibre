@@ -145,6 +145,7 @@ test("plugin declarations cannot overwrite host launch and layout parameters", (
     "lang",
     "collab",
     "olc",
+    "digipin",
   ];
   const initial = new URLSearchParams(names.map((name) => [name, "keep"]));
   const url = address(`?${initial}`);
@@ -466,6 +467,15 @@ test("the live view replaces a compact z/lat/lon launch token", () => {
   assert.equal(olc.params().get("lat"), "40.7128");
   assert.equal(olc.params().get("lon"), "-74.006");
   assert.equal(olc.params().get("zoom"), "12");
+
+  // DIGIPIN has launch precedence initially, then yields to the synchronized live view.
+  const digipin = address("?digipin=39J49LL8T4&url=project.json");
+  setMapViewUrl({ center: [77.25, 28.75], zoom: 14, bearing: 0, pitch: 0 });
+  assert.equal(digipin.params().has("digipin"), false);
+  assert.equal(digipin.params().get("url"), "project.json");
+  assert.equal(digipin.params().get("lat"), "28.75");
+  assert.equal(digipin.params().get("lon"), "77.25");
+  assert.equal(digipin.params().get("zoom"), "14");
 });
 
 test("compact token detection ignores keyed values and other bare keys", () => {

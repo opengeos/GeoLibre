@@ -9,6 +9,7 @@ const HOST_PARAMETERS = new Set([
   "lon",
   "zoom",
   "olc",
+  "digipin",
   "crs",
   "url",
   "project",
@@ -118,8 +119,8 @@ export function setMapViewUrl(view: MapViewState): void {
   if (![lon, lat, view.zoom].every(Number.isFinite)) return;
   if (typeof window === "undefined") return;
   const rounded = (value: number, digits: number) => String(Number(value.toFixed(digits)));
-  // The live lat/lon/zoom replace compact and OLC launch tokens, so a copied or
-  // reloaded link restores the current view instead of a stale launch location.
+  // The live lat/lon/zoom replace compact, OLC and DIGIPIN launch tokens, so
+  // a copied or reloaded link restores the current view instead of a stale launch location.
   const compact = compactCoordinateKeys(new URL(window.location.href).searchParams);
   replaceUrlParameters(
     new URLSearchParams({
@@ -127,7 +128,7 @@ export function setMapViewUrl(view: MapViewState): void {
       lon: rounded(((((lon + 180) % 360) + 360) % 360) - 180, 6),
       zoom: rounded(view.zoom, 2),
     }),
-    ["lat", "lon", "zoom", "olc", ...compact],
+    ["lat", "lon", "zoom", "olc", "digipin", ...compact],
   );
 }
 

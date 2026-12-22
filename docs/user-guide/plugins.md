@@ -80,7 +80,7 @@ GeoLibre registers 73 built-in plugins.
 | **DGGRID** | Plugins → DGGS | `dggrid` | DGGRID discrete global grids over the current view; identify a cell and export the grid or selection. |
 | **DGGAL** | Plugins → DGGS | `dggal` | DGGAL discrete global grids over the current view; identify a cell and export the grid or selection. |
 | **OLC** | Plugins → DGGS | `olc` | The Open Location Code (plus code) grid over the current view; identify a cell and export the grid or selection. |
-| **DIGIPIN** | Plugins → DGGS | `digipin` | The India Post DIGIPIN grid over its official extent; identify a cell and export the grid or selection. |
+| **DIGIPIN** | Plugins → DGGS | `digipin` | The India Post DIGIPIN grid over its official extent; identify a cell and export the grid. |
 | **Geohash** | Plugins → DGGS | `geohash` | The Geohash grid over the current view; identify a cell and export the grid or selection. |
 | **Tilecode** | Plugins → DGGS | `tilecode` | The web-map tile grid (z/x/y tile codes) over the current view; identify a cell and export the grid or selection. |
 | **Basemaps** | Plugins | `basemap-control` | A basemap gallery for switching the background map, from the same catalog as the Change background dialog. |

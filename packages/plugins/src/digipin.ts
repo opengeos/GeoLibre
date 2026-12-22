@@ -10,6 +10,7 @@ export const DIGIPIN_GRID = [
 ] as const;
 
 export const DIGIPIN_ALPHABET = "23456789CFJKLMPT";
+const DIGIPIN_CODE = /^[23456789CFJKLMPT]+$/;
 export const MIN_DIGIPIN_LEVEL = 1;
 export const MAX_DIGIPIN_LEVEL = 10;
 export const DIGIPIN_CHILDREN_PER_CELL = 16;
@@ -88,7 +89,7 @@ export function encodeDigipin(latitude: number, longitude: number, level = 10): 
 /** Decode a 1–10 character DIGIPIN prefix to its exact cell bounds and center. */
 export function decodeDigipin(input: string): DigipinCell | null {
   const code = input.trim().toUpperCase();
-  if (!validLevel(code.length) || !new RegExp(`^[${DIGIPIN_ALPHABET}]+$`).test(code)) return null;
+  if (!validLevel(code.length) || !DIGIPIN_CODE.test(code)) return null;
 
   let south: number = DIGIPIN_BOUNDS[1];
   let north: number = DIGIPIN_BOUNDS[3];

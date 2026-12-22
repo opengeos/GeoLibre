@@ -83,7 +83,7 @@ export const DEFAULT_DIGIPIN_LABELS: DigipinLabels = {
   includeParent: "Include selected cell parent",
 };
 
-export function digipinCellFeature(cell: string): Feature<Polygon> {
+export function digipinCellFeature(cell: string, longitudeOffset = 0): Feature<Polygon> {
   const decoded = decodeDigipin(cell);
   if (!decoded) throw new RangeError(`Invalid DIGIPIN: ${cell}`);
   const [west, south, east, north] = decoded.bbox;
@@ -101,48 +101,73 @@ export function digipinCellFeature(cell: string): Feature<Polygon> {
       type: "Polygon",
       coordinates: [
         [
-          [west, south],
-          [east, south],
-          [east, north],
-          [west, north],
-          [west, south],
+          [west + longitudeOffset, south],
+          [east + longitudeOffset, south],
+          [east + longitudeOffset, north],
+          [west + longitudeOffset, north],
+          [west + longitudeOffset, south],
         ],
       ],
     },
   };
 }
 
-/** Fill the part of a viewport intersecting India Post's official extent. */
+/** Fill every visible world copy intersecting India Post's official extent. */
 export function digipinGridForBounds(
   bounds: [number, number, number, number],
   level: number,
   limit = DIGIPIN_VIEWPORT_CELL_LIMIT,
 ): FeatureCollection<Polygon> {
   const size = digipinCellSize(level);
-  const west = Math.max(bounds[0], DIGIPIN_BOUNDS[0]);
-  const south = Math.max(bounds[1], DIGIPIN_BOUNDS[1]);
-  const east = Math.min(bounds[2], DIGIPIN_BOUNDS[2]);
-  const north = Math.min(bounds[3], DIGIPIN_BOUNDS[3]);
-  if (west >= east || south >= north) return { type: "FeatureCollection", features: [] };
+  const [viewportWest, viewportSouth, rawViewportEast, viewportNorth] = bounds;
+  let viewportEast = rawViewportEast;
+  while (viewportEast < viewportWest) viewportEast += 360;
+  const south = Math.max(viewportSouth, DIGIPIN_BOUNDS[1]);
+  const north = Math.min(viewportNorth, DIGIPIN_BOUNDS[3]);
+  if (south >= north) return { type: "FeatureCollection", features: [] };
 
   const cellsPerAxis = 4 ** level;
-  const startColumn = Math.max(0, Math.floor((west - DIGIPIN_BOUNDS[0]) / size));
-  const endColumn = Math.min(cellsPerAxis - 1, Math.ceil((east - DIGIPIN_BOUNDS[0]) / size) - 1);
   const startRow = Math.max(0, Math.floor((south - DIGIPIN_BOUNDS[1]) / size));
   const endRow = Math.min(cellsPerAxis - 1, Math.ceil((north - DIGIPIN_BOUNDS[1]) / size) - 1);
-  const count = (endColumn - startColumn + 1) * (endRow - startRow + 1);
-  if (count > limit) throw new RangeError(`DIGIPIN cell limit exceeded: ${limit}`);
 
   const features: Feature<Polygon>[] = [];
-  for (let column = startColumn; column <= endColumn; column += 1) {
-    for (let row = startRow; row <= endRow; row += 1) {
-      const longitude = DIGIPIN_BOUNDS[0] + (column + 0.5) * size;
-      const latitude = DIGIPIN_BOUNDS[1] + (row + 0.5) * size;
-      const cell = encodeDigipin(latitude, longitude, level);
-      if (cell) features.push(digipinCellFeature(cell));
+  const firstWorldCopy = Math.ceil((viewportWest - DIGIPIN_BOUNDS[2]) / 360);
+  const lastWorldCopy = Math.floor((viewportEast - DIGIPIN_BOUNDS[0]) / 360);
+  for (let worldCopy = firstWorldCopy; worldCopy <= lastWorldCopy; worldCopy += 1) {
+    const longitudeOffset = worldCopy * 360;
+    const west = Math.max(viewportWest - longitudeOffset, DIGIPIN_BOUNDS[0]);
+    const east = Math.min(viewportEast - longitudeOffset, DIGIPIN_BOUNDS[2]);
+    if (west >= east) continue;
+    const startColumn = Math.max(0, Math.floor((west - DIGIPIN_BOUNDS[0]) / size));
+    const endColumn = Math.min(cellsPerAxis - 1, Math.ceil((east - DIGIPIN_BOUNDS[0]) / size) - 1);
+    const count = (endColumn - startColumn + 1) * (endRow - startRow + 1);
+    if (features.length + count > limit) {
+      throw new RangeError(`DIGIPIN cell limit exceeded: ${limit}`);
+    }
+    for (let column = startColumn; column <= endColumn; column += 1) {
+      for (let row = startRow; row <= endRow; row += 1) {
+        const longitude = DIGIPIN_BOUNDS[0] + (column + 0.5) * size;
+        const latitude = DIGIPIN_BOUNDS[1] + (row + 0.5) * size;
+        const cell = encodeDigipin(latitude, longitude, level);
+        if (cell) features.push(digipinCellFeature(cell, longitudeOffset));
+      }
     }
   }
   return { type: "FeatureCollection", features };
+}
+
+/** Normalize MapLibre's repeated-world longitude before using the official codec. */
+export function normalizeDigipinLongitude(longitude: number): number {
+  return ((((longitude + 180) % 360) + 360) % 360) - 180;
+}
+
+/** Encode a map click after folding repeated world copies onto the official extent. */
+export function digipinCellAtLngLat(
+  longitude: number,
+  latitude: number,
+  level: number,
+): string | null {
+  return encodeDigipin(latitude, normalizeDigipinLongitude(longitude), level);
 }
 
 export function digipinParentCell(cell: string): string | null {
@@ -193,7 +218,7 @@ const grid = createGridPlugin<DigipinGridSettings, DigipinLabels>({
   labelMinZoom: digipinLabelMinZoom,
   gridForBounds: digipinGridForBounds,
   cellFeature: digipinCellFeature,
-  cellAtLngLat: (longitude, latitude, level) => encodeDigipin(latitude, longitude, level),
+  cellAtLngLat: digipinCellAtLngLat,
   reindexCell: (cell, level) => {
     const decoded = decodeDigipin(cell);
     return decoded
