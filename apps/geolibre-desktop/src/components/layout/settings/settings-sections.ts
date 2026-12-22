@@ -41,6 +41,11 @@ export type SettingsFocusTarget =
   | "arcgisKey"
   | "accentColor";
 
+export interface OpenSettingsRequest {
+  section: SettingsSection;
+  focus?: SettingsFocusTarget;
+}
+
 /** Window event letting any panel open Settings at a given section (no prop-drilling). */
 export const OPEN_SETTINGS_EVENT = "geolibre:open-settings";
 

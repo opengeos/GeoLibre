@@ -18,7 +18,9 @@ export function setNonTiledRasterHandler(handler: typeof rasterHandler) {
   rasterHandler = handler;
 }
 
-export let overviewlessHandler: ((request: OverviewlessRasterRequest) => void) | null = null;
+export let overviewlessHandler:
+  | ((request: OverviewlessRasterRequest) => void | Promise<void>)
+  | null = null;
 
 export function setOverviewlessRasterHandler(handler: typeof overviewlessHandler) {
   overviewlessHandler = handler;

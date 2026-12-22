@@ -50,9 +50,9 @@ import {
   type ReactNode,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { PrimaryMapboxCanvas } from "./PrimaryMapboxCanvas";
-import { PrimaryArcgisCanvas } from "./PrimaryArcgisCanvas";
-import { CesiumTokenHint } from "./PrimaryCesiumCanvas";
+import { SectionErrorBoundary } from "../common/error-boundaries";
+import { CesiumTokenHint } from "./CesiumTokenHint";
+import { PrimaryArcgisCanvas, PrimaryMapboxCanvas } from "./desktopShellLazyPanels";
 import { useCesiumIonToken } from "../../hooks/useCesiumIonToken";
 import { ensureCesiumToolbarStylesLoaded } from "../../lib/lazy-plugin-styles";
 
@@ -174,19 +174,28 @@ function SecondaryMapPane({ viewId, index, cesiumToken }: SecondaryMapPaneProps)
 
   return (
     <div className="relative isolate min-h-0 min-w-0 overflow-hidden bg-background">
-      {mapboxPane ? (
-        <PrimaryMapboxCanvas viewId={viewId} />
-      ) : arcgisPane ? (
-        <PrimaryArcgisCanvas viewId={viewId} />
-      ) : is3d ? (
-        // Key on the token so changing the Cesium Ion token in Settings remounts
-        // the globe: `Cesium.Ion.defaultAccessToken` is applied once at viewer
-        // creation, so without a remount a swapped (e.g. corrected) token would
-        // never take effect on an already-mounted pane.
-        <CesiumCanvas key={cesiumToken} viewId={viewId} ionToken={cesiumToken} />
-      ) : (
-        <SecondaryMapCanvas viewId={viewId} />
-      )}
+      {/* Scoped to the pane, and reset by its renderer menu below, so an engine
+          that fails to load does not take the other panes down with it. */}
+      <SectionErrorBoundary
+        label="Map pane"
+        displayName={t("shell.section.map")}
+        fallbackClassName="h-full w-full"
+        resetKeys={[renderer]}
+      >
+        {mapboxPane ? (
+          <PrimaryMapboxCanvas viewId={viewId} />
+        ) : arcgisPane ? (
+          <PrimaryArcgisCanvas viewId={viewId} />
+        ) : is3d ? (
+          // Key on the token so changing the Cesium Ion token in Settings remounts
+          // the globe: `Cesium.Ion.defaultAccessToken` is applied once at viewer
+          // creation, so without a remount a swapped (e.g. corrected) token would
+          // never take effect on an already-mounted pane.
+          <CesiumCanvas key={cesiumToken} viewId={viewId} ionToken={cesiumToken} />
+        ) : (
+          <SecondaryMapCanvas viewId={viewId} />
+        )}
+      </SectionErrorBoundary>
       {is3d && !cesiumToken ? <CesiumTokenHint /> : null}
       <PaneLabel
         value={label}
