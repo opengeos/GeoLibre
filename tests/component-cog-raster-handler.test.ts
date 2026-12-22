@@ -258,12 +258,14 @@ describe("overview-less raster notice", () => {
     assert.equal(useNotificationStore.getState().notifications.length, 0);
   });
 
-  for (const teardown of ["unmount", "project switch"] as const) {
-    it(`shows no notice after a ${teardown} while the conversion tools load`, async () => {
+  for (const teardown of ["unmount", "project switch", "layer removal"] as const) {
+    it(`shows no notice when a ${teardown} lands while the conversion tools load`, async () => {
       const host = render(createElement(RasterHost));
       const pending = notifyOverviewless();
       if (teardown === "unmount") host.unmount();
-      else {
+      else if (teardown === "layer removal") {
+        act(() => useAppStore.setState({ layers: [] }));
+      } else {
         act(() => useAppStore.getState().loadProject({ ...createEmptyProject(), name: "Opened" }));
         // The new project reuses the layer id, so only the session tells them apart.
         addStoreLayer("naip");

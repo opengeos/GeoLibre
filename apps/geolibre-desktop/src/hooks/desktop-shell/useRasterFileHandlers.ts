@@ -106,6 +106,16 @@ export function useRasterFileHandlers(
           dismiss();
           return;
         }
+        // Before the read, so a missing converter fails without a full download.
+        const {
+          convertGeoTiffToCog,
+          exceedsBrowserCogConversionLimit,
+          geoTiffSampleCount,
+          isTiff,
+          LARGE_BROWSER_COG_CONVERSION_SAMPLES,
+          readGeoTiffInfo,
+        } = await import("@geolibre/processing");
+        controller.signal.throwIfAborted();
         // Read the source bytes in their own try so a failure to obtain them
         // reports a read/download problem rather than the misleading "could not
         // convert" message below, which assumes a conversion was attempted. For
@@ -128,14 +138,6 @@ export function useRasterFileHandlers(
           );
           return;
         }
-        const {
-          convertGeoTiffToCog,
-          exceedsBrowserCogConversionLimit,
-          geoTiffSampleCount,
-          isTiff,
-          LARGE_BROWSER_COG_CONVERSION_SAMPLES,
-          readGeoTiffInfo,
-        } = await import("@geolibre/processing");
         controller.signal.throwIfAborted();
         // A URL can answer 200 with non-GeoTIFF content (an auth/login or error
         // page), which downloads fine but is not convertible. Sniff the TIFF
@@ -313,7 +315,8 @@ export function useRasterFileHandlers(
         console.error("[GeoLibre] Failed to load the COG conversion tools", error);
         return null;
       });
-      if (disposed || session.signal.aborted) {
+      const layerGone = () => !useAppStore.getState().layers.some((l) => l.id === request.layerId);
+      if (disposed || session.signal.aborted || layerGone()) {
         session.dispose();
         return;
       }
@@ -340,7 +343,6 @@ export function useRasterFileHandlers(
       // The notice stays until dismissed, so tie it to its layer: once the
       // layer leaves the project, or another project opens (which may reuse
       // the id), its button would act on a revoked blob URL or the wrong layer.
-      const layerGone = () => !useAppStore.getState().layers.some((l) => l.id === request.layerId);
       const noticeGone = () =>
         !useNotificationStore.getState().notifications.some((n) => n.id === id);
       const unsubscribers: Array<() => void> = [];

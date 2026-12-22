@@ -784,6 +784,8 @@ export function DesktopShell({
               label="Map"
               displayName={t("shell.section.map")}
               fallbackClassName="h-full w-full"
+              // Switching renderer clears a failed engine load without Retry.
+              resetKeys={[primaryRenderer]}
             >
               {/* Color vision preview filters the map canvases in every pane. */}
               <CvdPreview>
