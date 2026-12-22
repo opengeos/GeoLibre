@@ -895,7 +895,8 @@ export class CesiumRouteAnimationEngine {
       return false;
     }
     this.cameraEase.cancel();
-    // Going through the host once stops it re-applying an older placement.
+    // The host puts its last placement back when more terrain loads. Setting a
+    // view through it ends that; the direct setView below does not.
     if (!this.inPilot) this.globe.setCameraView?.(chasePose);
     this.inPilot = true;
     const [lng, lat] = point.coord;

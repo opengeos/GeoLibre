@@ -55,8 +55,8 @@ const wrap360 = (degrees: number): number => ((degrees % 360) + 360) % 360;
 
 /**
  * The camera pose of a view. "pilot" is not a pose around the aircraft (the
- * engines place that camera themselves), so it returns the chase pose, which is
- * also what they fall back to.
+ * engines place that camera themselves), so it returns what they fall back to:
+ * the chase pose, always turning with the route.
  */
 export function routeCameraPose(view: RouteCameraView, input: RouteCameraInput): RouteCameraPose {
   const { headingDeg, followPitch, followRotate, mapBearing } = input;
@@ -64,7 +64,7 @@ export function routeCameraPose(view: RouteCameraView, input: RouteCameraInput):
   const sidePitch = Math.max(followPitch, SIDE_MIN_PITCH);
   const [pitch, bearing] = {
     chase: [followPitch, trackBearing],
-    pilot: [followPitch, trackBearing],
+    pilot: [followPitch, headingDeg],
     birdseye: [0, trackBearing],
     left: [sidePitch, headingDeg + 90],
     right: [sidePitch, headingDeg - 90],

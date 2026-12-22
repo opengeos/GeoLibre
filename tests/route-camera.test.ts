@@ -38,6 +38,8 @@ describe("routeCameraPose", () => {
     assert.deepEqual(pose("chase"), chase);
     assert.deepEqual(pose("pilot"), chase);
     assert.equal(pose("chase", { followRotate: false }).bearing, 330);
+    // Rotate to heading is not offered for pilot, so its fallback always turns.
+    assert.equal(pose("pilot", { followRotate: false }).bearing, 40);
   });
 
   it("looks straight down for birdseye", () => {
