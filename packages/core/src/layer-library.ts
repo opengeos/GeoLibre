@@ -405,13 +405,6 @@ export type LayerLibraryAddPlan =
   | { kind: "local-file"; path: string; config: LayerLibraryConfigPatch };
 
 /**
- * Plan how to re-add a library entry to the current project.
- *
- * @param entry - The library entry to add.
- * @param options - The fresh layer `id` to create it under.
- * @returns Either the layer record to add, or the local file to re-read.
- */
-/**
  * Mirror of `encodeVectorTileLayerPart` in `@geolibre/map` so a hand-authored
  * PMTiles library entry that omits `metadata.nativeLayerIds` receives the exact
  * style layer ids `ensurePMTilesExternalLayer` creates.
@@ -488,6 +481,13 @@ function completePlannedLibraryLayerFields(
   return { source, metadata, sourcePath };
 }
 
+/**
+ * Plan how to re-add a library entry to the current project.
+ *
+ * @param entry - The library entry to add.
+ * @param options - The fresh layer `id` to create it under.
+ * @returns Either the layer record to add, or the local file to re-read.
+ */
 export function planLayerLibraryAdd(
   entry: LayerLibraryEntry,
   options: { id: string },
@@ -1003,7 +1003,29 @@ export function parseLayerLibrary(json: string): LayerLibraryEntry[] {
   if (entries.length === 0) {
     throw new Error("The layer library file holds no usable entries.");
   }
-  return entries;
+  return withoutReservedLibraryIds(entries);
+}
+
+/** Id prefix reserved for the entries of a deployment's read-only Layer Library. */
+export const DEPLOYMENT_LAYER_LIBRARY_ID_PREFIX = "deployment:";
+
+/**
+ * Move user entries out of the id namespace reserved for a deployment's
+ * read-only entries. An imported bundle can carry any id, and one that matched
+ * a deployment entry would make the two impossible to tell apart by id.
+ *
+ * The rewrite is deterministic, so importing the same bundle again still
+ * updates the entries it added before.
+ *
+ * @param entries - Entries of the user's own library (My Data).
+ * @returns The entries, with `user:` put before each reserved id.
+ */
+export function withoutReservedLibraryIds(entries: LayerLibraryEntry[]): LayerLibraryEntry[] {
+  return entries.map((entry) =>
+    entry.id.startsWith(DEPLOYMENT_LAYER_LIBRARY_ID_PREFIX)
+      ? { ...entry, id: `user:${entry.id}` }
+      : entry,
+  );
 }
 
 /**

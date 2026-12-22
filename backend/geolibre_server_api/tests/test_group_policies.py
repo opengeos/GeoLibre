@@ -152,6 +152,7 @@ def test_validate_policy_accepts_complete_document_and_strips_schema():
             "version": 1,
             "plugins": {"registryUrl": "http://127.0.0.1:8080/registry.json"},
             "sharing": {"shareUrl": "off"},
+            "layerLibrary": {"url": "/layers/library.json"},
             "services": {
                 "catalog": [
                     {
@@ -165,6 +166,7 @@ def test_validate_policy_accepts_complete_document_and_strips_schema():
         }
     )
     assert extra["sharing"]["shareUrl"] == "off"
+    assert extra["layerLibrary"]["url"] == "/layers/library.json"
     assert extra["plugins"]["registryUrl"] == "http://127.0.0.1:8080/registry.json"
 
 
@@ -197,6 +199,11 @@ def test_validate_policy_accepts_complete_document_and_strips_schema():
             {"version": 1, "plugins": {"registryUrl": "https://user:pass@plugins.example/r.json"}},
             "credentials",
         ),
+        ({"version": 1, "layerLibrary": {"url": ""}}, "nonblank"),
+        ({"version": 1, "layerLibrary": {"url": "//evil.example/l.json"}}, "https://"),
+        ({"version": 1, "layerLibrary": {"url": "\\\\evil.example/l.json"}}, "https://"),
+        ({"version": 1, "layerLibrary": {"url": "http://evil.example/l.json"}}, "https://"),
+        ({"version": 1, "layerLibrary": {"url": "data:application/json,[]"}}, "https://"),
         ({"version": 1, "plugins": {"openPanel": ""}}, "nonblank"),
         ({"version": 1, "services": {"catalog": "bad"}}, "list"),
         ({"version": 1, "services": {"catalog": ["bad"]}}, "object"),

@@ -2383,6 +2383,10 @@ describe("plugin app API layer capabilities, popups, PMTiles attribution, and La
       () => api.setLayerPopup?.(id, "invalid" as unknown as null),
       /must be an object or null/i,
     );
+    assert.throws(
+      () => api.setLayerPopup?.(id, { fields: "name" } as unknown as null),
+      /fields must be an array/i,
+    );
   });
 
   it("lists deployment entries before user entries and adds layers from the library (#4242)", async () => {
@@ -2472,8 +2476,24 @@ describe("plugin app API layer capabilities, popups, PMTiles attribution, and La
         Array.isArray(addedLayer.metadata.nativeLayerIds) &&
           addedLayer.metadata.nativeLayerIds.length === 3,
       );
-      // Inserted beneath existingId (layer list order is top-to-bottom or bottom-to-top depending on store; assert adjacent).
-      assert.ok(layers.some((l) => l.id === existingId));
+      // Inserted directly beneath existingId; the store lists layers bottom to top.
+      assert.equal(
+        layers.findIndex((l) => l.id === addedId),
+        layers.findIndex((l) => l.id === existingId) - 1,
+      );
+      assert.deepEqual(tileRequestHeadersFor("https://tiles.example.org/protected-areas.pmtiles"), {
+        Authorization: "Bearer tok-1",
+      });
+
+      // Headers that have no request to go with are refused before the add.
+      const countBefore = useAppStore.getState().layers.length;
+      await assert.rejects(
+        () =>
+          api.addLayerFromLibrary?.("user-cities", { headers: { "X-Key": "k" } }) ??
+          Promise.resolve(""),
+        /needs an entry with a tile or archive URL/i,
+      );
+      assert.equal(useAppStore.getState().layers.length, countBefore);
 
       await assert.rejects(
         () => api.addLayerFromLibrary?.("no-such-entry") ?? Promise.resolve(""),

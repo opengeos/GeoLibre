@@ -7,6 +7,7 @@
 // the entries in the separate `deploymentLayerLibrary` slice.
 
 import {
+  DEPLOYMENT_LAYER_LIBRARY_ID_PREFIX,
   LAYER_LIBRARY_BUNDLE_TYPE,
   LAYER_LIBRARY_BUNDLE_VERSION,
   normalizeLayerLibraryEntries,
@@ -18,9 +19,6 @@ import {
   getDeploymentPolicyRevision,
   readDeploymentEnvValue,
 } from "./deployment-env";
-
-/** Prefix applied to every deployment Layer Library entry id. */
-export const DEPLOYMENT_LAYER_LIBRARY_ID_PREFIX = "deployment:";
 
 /** How long a bundle fetch may take before failing into the section error state. */
 export const DEPLOYMENT_LAYER_LIBRARY_TIMEOUT_MS = 15_000;
@@ -122,6 +120,7 @@ export function loadDeploymentLayerLibrary(
   activeLoadAbort?.abort();
   activeLoadAbort = null;
   const generation = ++activeLoadGeneration;
+  const urlChanged = lastLoadedUrl !== url;
   lastLoadedUrl = url;
   lastLoadedPolicyRevision = policyRevision;
 
@@ -137,7 +136,10 @@ export function loadDeploymentLayerLibrary(
   const timeoutMs = options.timeoutMs ?? DEPLOYMENT_LAYER_LIBRARY_TIMEOUT_MS;
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
-  useAppStore.getState().setDeploymentLayerLibraryStatus("loading", null);
+  // Another bundle's entries (a group policy that ended, say) must not stay
+  // addable while this one loads. A reload of the same bundle keeps its rows.
+  if (urlChanged) useAppStore.getState().setDeploymentLayerLibrary([], "loading", null);
+  else useAppStore.getState().setDeploymentLayerLibraryStatus("loading", null);
 
   const run = (async (): Promise<LayerLibraryEntry[]> => {
     try {
@@ -174,28 +176,26 @@ export function loadDeploymentLayerLibrary(
 /**
  * Resolves once the active deployment policy's Layer Library bundle has loaded
  * or failed. Starts the load on demand if a URL is configured and has not been
- * fetched for the current policy revision yet.
+ * fetched for the current policy revision yet. A load that a policy change
+ * replaces is not the end of the wait: the replacement is awaited too.
  */
 export async function waitForDeploymentLayerLibrary(): Promise<void> {
-  const url = resolveDeploymentLayerLibraryUrl();
-  const revision = getDeploymentPolicyRevision();
-  if (!url) {
-    if (lastLoadedUrl !== null) {
-      await loadDeploymentLayerLibrary({ url: null });
+  for (;;) {
+    const url = resolveDeploymentLayerLibraryUrl();
+    const revision = getDeploymentPolicyRevision();
+    if (!url) {
+      if (lastLoadedUrl !== null) void loadDeploymentLayerLibrary({ url: null });
+      return;
     }
-    return;
+    const isCurrent =
+      activeLoadPromise !== null &&
+      lastLoadedUrl === url &&
+      lastLoadedPolicyRevision === revision &&
+      useAppStore.getState().deploymentLayerLibraryStatus !== "idle";
+    const load = isCurrent ? activeLoadPromise : loadDeploymentLayerLibrary({ url });
+    await load;
+    if (load === activeLoadPromise && getDeploymentPolicyRevision() === revision) return;
   }
-  const status = useAppStore.getState().deploymentLayerLibraryStatus;
-  if (
-    activeLoadPromise &&
-    lastLoadedUrl === url &&
-    lastLoadedPolicyRevision === revision &&
-    status !== "idle"
-  ) {
-    await activeLoadPromise;
-    return;
-  }
-  await loadDeploymentLayerLibrary({ url });
 }
 
 /** Reset internal loader state between unit tests. */

@@ -1268,7 +1268,8 @@ Plugins can finish configuring any layer they add with `setLayerCapabilities` an
 
 ```typescript
 // Limit UI actions offered for a licensed layer (saved with the project).
-// Unset flags keep the source's defaults. Only boolean flags are accepted
+// Each call replaces the flags set before, so pass every flag you want to keep;
+// an unset flag goes back to the source's default. Only boolean flags are accepted
 // (never a server saved-view reference). Capabilities limit what the UI offers;
 // they are not access control.
 app.setLayerCapabilities?.(layerId, { export: false });
@@ -1292,7 +1293,7 @@ if (entry) {
 
 - `setLayerCapabilities` and `setLayerPopup` both return `false` when no layer matches `layerId`, and throw on invalid argument types.
 - `listLayerLibrary` resolves once the deployment policy's Layer Library bundle (if configured) has finished loading or failed, returning deep copies so mutating an item does not alter store state.
-- `addLayerFromLibrary` runs the same add and plugin-restore path as the Browser panel, returning the new layer's live ID. It rejects on an unknown `entryId`, invalid headers, or an entry that requires a local file unavailable in the browser build.
+- `addLayerFromLibrary` runs the same add and plugin-restore path as the Browser panel, returning the new layer's live ID. It rejects on an unknown `entryId`, invalid headers, `headers` on an entry with no tile, archive or Zarr URL to send them to, or an entry whose features live only in a local file.
 
 ### Authenticated tile requests
 

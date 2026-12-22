@@ -423,3 +423,18 @@ def test_layer_library_url_env_override():
         "layerLibrary": {"url": "/layers/library.json"},
     }
     assert any("layerLibrary.url" in line for line in logs)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "javascript:alert(1)",
+        "http://files.example.com/library.json",
+        "//files.example.com/library.json",
+        "https://user:pass@files.example.com/library.json",
+        "layers/my library.json",
+    ],
+)
+def test_layer_library_url_env_rejects_bad_values(value):
+    with pytest.raises(SystemExit, match="GEOLIBRE_LAYER_LIBRARY_URL"):
+        dp.build_policy({"GEOLIBRE_LAYER_LIBRARY_URL": value})

@@ -4,8 +4,10 @@ import {
   canSaveLayerToLibrary,
   captureLayerLibraryEntry,
   DEFAULT_LAYER_STYLE,
+  DEPLOYMENT_LAYER_LIBRARY_ID_PREFIX,
   LAYER_LIBRARY_BUNDLE_TYPE,
   LAYER_LIBRARY_BUNDLE_VERSION,
+  parseLayerLibrary,
   planLayerLibraryAdd,
   useAppStore,
   type GeoLibreLayer,
@@ -16,6 +18,8 @@ import {
   type ComponentsModules,
   ZARR_SOURCE_KIND,
 } from "../packages/plugins/src/plugins/maplibre-components.ts";
+import { zarrRequestHeaders } from "@geolibre/map/zarr-source";
+import { addLayerFromLibraryEntry } from "../apps/geolibre-desktop/src/lib/add-library-layer";
 import { teardownZarrControl } from "../packages/plugins/src/plugins/components/zarr";
 import {
   policyEnvOverlay,
@@ -24,7 +28,6 @@ import {
 import { resolveDeploymentPolicy } from "../apps/geolibre-desktop/src/lib/deployment-policy";
 import {
   __resetDeploymentLayerLibraryForTests,
-  DEPLOYMENT_LAYER_LIBRARY_ID_PREFIX,
   loadDeploymentLayerLibrary,
   parseDeploymentLayerLibraryBundle,
   waitForDeploymentLayerLibrary,
@@ -180,7 +183,111 @@ describe("deployment Layer Library policy and loader (#4242)", () => {
     assert.equal(useAppStore.getState().deploymentLayerLibraryStatus, "loaded");
     assert.equal(useAppStore.getState().deploymentLayerLibrary.length, 2);
   });
+
+  it("drops the previous policy's entries at once, and waits for the load that replaces it", async () => {
+    const realFetch = globalThis.fetch;
+    const pending = new Map<string, (response: Response) => void>();
+    globalThis.fetch = ((url: string) =>
+      new Promise<Response>((resolve) => pending.set(url, resolve))) as typeof fetch;
+    const useBundle = (name: string) =>
+      setDeploymentPolicy({
+        version: 1,
+        layerLibrary: { url: `https://example.org/layers/${name}.json` },
+      });
+    const respond = (name: string, entries: unknown[]) =>
+      pending.get(`https://example.org/layers/${name}.json`)?.(
+        new Response(JSON.stringify({ ...SAMPLE_BUNDLE, entries })),
+      );
+    try {
+      useBundle("a");
+      let settled = false;
+      const waiting = waitForDeploymentLayerLibrary().then(() => {
+        settled = true;
+      });
+      // Policy B replaces A while the caller still waits for A.
+      useBundle("b");
+      const loadB = loadDeploymentLayerLibrary();
+      respond("a", SAMPLE_BUNDLE.entries);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      assert.equal(settled, false);
+      respond("b", SAMPLE_BUNDLE.entries.slice(0, 1));
+      await Promise.all([waiting, loadB]);
+      assert.equal(useAppStore.getState().deploymentLayerLibrary.length, 1);
+
+      // A reload of the same bundle keeps the rows; another bundle clears them.
+      const reload = loadDeploymentLayerLibrary();
+      assert.equal(useAppStore.getState().deploymentLayerLibrary.length, 1);
+      respond("b", SAMPLE_BUNDLE.entries.slice(0, 1));
+      await reload;
+      useBundle("c");
+      const loadC = loadDeploymentLayerLibrary();
+      assert.deepEqual(useAppStore.getState().deploymentLayerLibrary, []);
+      respond("c", []);
+      await loadC;
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it("keeps an imported entry out of the deployment id namespace", () => {
+    const entry = { ...SAMPLE_BUNDLE.entries[0], id: "deployment:protected-areas" };
+    const imported = parseLayerLibrary(JSON.stringify({ ...SAMPLE_BUNDLE, entries: [entry] }));
+    assert.deepEqual(
+      imported.map((item) => item.id),
+      ["user:deployment:protected-areas"],
+    );
+  });
 });
+
+/** A Zarr control that records its adds and answers each with a new layer id. */
+function stubZarrControl() {
+  const addCalls: { url?: string; variable?: string }[] = [];
+  class StubZarrControl {
+    private handlers = new Map<string, Set<(e: unknown) => void>>();
+    private layers = new Map<string, unknown>();
+    on(event: string, fn: (e: unknown) => void) {
+      if (!this.handlers.has(event)) this.handlers.set(event, new Set());
+      this.handlers.get(event)!.add(fn);
+    }
+    off(event: string, fn: (e: unknown) => void) {
+      this.handlers.get(event)?.delete(fn);
+    }
+    hide() {}
+    getLayersMap() {
+      return this.layers;
+    }
+    setLayerOpacity() {}
+    setLayerVisibility() {}
+    removeLayer(id?: string) {
+      if (id) this.layers.delete(id);
+    }
+    async addLayer(url?: string, variable?: string) {
+      addCalls.push({ url, variable });
+      const id = `zarr-layer-restored-${addCalls.length}`;
+      this.layers.set(id, { id });
+      for (const fn of this.handlers.get("layeradd") ?? []) {
+        fn({
+          layerId: id,
+          url,
+          state: {
+            layers: [
+              {
+                id,
+                url: url ?? "",
+                variable: variable ?? "",
+                colormap: ["#313695", "#a50026"],
+                clim: [-2, 32],
+                opacity: 0.85,
+                selector: {},
+              },
+            ],
+          },
+        });
+      }
+    }
+  }
+  return { addCalls, StubZarrControl };
+}
 
 describe("Zarr Layer Library restore (#4242)", () => {
   it("recognizes Zarr layers as saveable/restorable and invokes restoreZarrLayers", async () => {
@@ -225,52 +332,7 @@ describe("Zarr Layer Library restore (#4242)", () => {
     if (planned.kind !== "layer") return;
     useAppStore.getState().addLayer(planned.layer);
 
-    const addCalls: { url?: string; variable?: string }[] = [];
-    class StubZarrControl {
-      private handlers = new Map<string, Set<(e: unknown) => void>>();
-      private layers = new Map<string, unknown>();
-      on(event: string, fn: (e: unknown) => void) {
-        if (!this.handlers.has(event)) this.handlers.set(event, new Set());
-        this.handlers.get(event)!.add(fn);
-      }
-      off(event: string, fn: (e: unknown) => void) {
-        this.handlers.get(event)?.delete(fn);
-      }
-      hide() {}
-      getLayersMap() {
-        return this.layers;
-      }
-      setLayerOpacity() {}
-      setLayerVisibility() {}
-      removeLayer(id?: string) {
-        if (id) this.layers.delete(id);
-      }
-      async addLayer(url?: string, variable?: string) {
-        addCalls.push({ url, variable });
-        const id = "zarr-layer-restored";
-        this.layers.set(id, { id });
-        for (const fn of this.handlers.get("layeradd") ?? []) {
-          fn({
-            layerId: id,
-            url,
-            state: {
-              layers: [
-                {
-                  id,
-                  url: url ?? "",
-                  variable: variable ?? "",
-                  colormap: ["#313695", "#a50026"],
-                  clim: [-2, 32],
-                  opacity: 0.85,
-                  selector: {},
-                },
-              ],
-            },
-          });
-        }
-      }
-    }
-
+    const { addCalls, StubZarrControl } = stubZarrControl();
     const fakeApp = {
       addMapControl: () => true,
       removeMapControl: () => {},
@@ -294,8 +356,56 @@ describe("Zarr Layer Library restore (#4242)", () => {
         },
       ]);
       // Placeholder layer was swapped for the live control layer id.
-      assert.ok(useAppStore.getState().layers.some((layer) => layer.id === "zarr-layer-restored"));
+      assert.ok(
+        useAppStore.getState().layers.some((layer) => layer.id === "zarr-layer-restored-1"),
+      );
     } finally {
+      teardownZarrControl(fakeApp);
+    }
+  });
+
+  it("gives each of two concurrent adds of one Zarr entry its own live layer id", async () => {
+    const { StubZarrControl } = stubZarrControl();
+    const fakeApp = {
+      addMapControl: () => true,
+      removeMapControl: () => {},
+      getMap: () => null,
+    } as unknown as GeoLibreAppAPI;
+    const entry = parseDeploymentLayerLibraryBundle(JSON.stringify(SAMPLE_BUNDLE))[1];
+    const placeholderIds: string[] = [];
+    const unsubscribe = useAppStore.subscribe(({ layers }) => {
+      for (const { id } of layers) if (!id.startsWith("zarr-layer")) placeholderIds.push(id);
+    });
+
+    teardownZarrControl(fakeApp);
+    __setComponentsModuleLoaderForTests(
+      (): Promise<ComponentsModules> =>
+        Promise.resolve([
+          { ZarrLayerControl: StubZarrControl } as unknown as NonNullable<ComponentsModules[0]>,
+          null,
+        ]),
+    );
+    try {
+      const headers = { Authorization: "Bearer tok" };
+      const [first, second] = await Promise.all([
+        addLayerFromLibraryEntry(entry, fakeApp, { headers }),
+        addLayerFromLibraryEntry(entry, fakeApp, { headers }),
+      ]);
+      assert.deepEqual(
+        [first.layerId, second.layerId],
+        ["zarr-layer-restored-1", "zarr-layer-restored-2"],
+      );
+      // The headers follow the live layer and leave the placeholder.
+      assert.deepEqual(zarrRequestHeaders({ id: first.layerId, source: {} }), headers);
+      assert.ok(placeholderIds.length > 0);
+      for (const id of placeholderIds) {
+        assert.equal(zarrRequestHeaders({ id, source: {} }), undefined);
+      }
+
+      const insecure = { ...entry, source: { ...entry.source, url: "http://example.org/a.zarr" } };
+      await assert.rejects(addLayerFromLibraryEntry(insecure, fakeApp, { headers }), /HTTPS/);
+    } finally {
+      unsubscribe();
       teardownZarrControl(fakeApp);
     }
   });

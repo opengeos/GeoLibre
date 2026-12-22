@@ -10,6 +10,7 @@ import {
   type GeoLibreLayer,
   type LayerLibraryEntry,
 } from "@geolibre/core";
+import { assertSecureRequestHeaders } from "@geolibre/map/kerchunk-reference-store";
 import { registerZarrHeaders } from "@geolibre/map/zarr-source";
 import type { GeoLibreAppAPI } from "@geolibre/plugins";
 import {
@@ -48,15 +49,45 @@ function registerHeadersForLibraryLayer(
     );
   }
   if (layer.type === "zarr") {
+    // The restore pass refuses these too, but only with a console warning.
+    assertSecureRequestHeaders(sourceUrl, headers);
     registerZarrHeaders(layer.id, headers);
     return () => {
       registerZarrHeaders(layer.id, undefined);
     };
   }
-  registerLayerRequestHeaders(method, layer, headers);
+  if (!registerLayerRequestHeaders(method, layer, headers)) {
+    throw new Error(`${method}: options.headers needs an entry with a tile or archive URL.`);
+  }
   return () => {
     clearLayerRequestHeaders(layer.id);
   };
+}
+
+/**
+ * Run the layer's restore pass and report the id it ends up under.
+ *
+ * A Zarr restore swaps the record in place for one with the Zarr control's own
+ * `zarr-layer-<n>` id, in a single store update. Following that update, rather
+ * than looking for a similar layer afterwards, keeps two adds of the same entry
+ * from being given each other's id.
+ */
+async function restoreAndFollowLayerId(layer: GeoLibreLayer, app: GeoLibreAppAPI): Promise<string> {
+  let liveId = layer.id;
+  const unsubscribe = useAppStore.subscribe((state, previous) => {
+    if (state.layers === previous.layers) return;
+    if (state.projectGeneration !== previous.projectGeneration) return;
+    if (state.layers.length !== previous.layers.length) return;
+    const index = previous.layers.findIndex((item) => item.id === liveId);
+    if (index < 0 || state.layers.some((item) => item.id === liveId)) return;
+    liveId = state.layers[index].id;
+  });
+  try {
+    await restoreLibraryLayer(layer, app);
+  } finally {
+    unsubscribe();
+  }
+  return liveId;
 }
 
 /**
@@ -81,13 +112,15 @@ export async function addLayerFromLibraryEntry(
   const plan = planLayerLibraryAdd(entry, { id: createLayerLibraryEntryId() });
   if (plan.kind !== "layer") {
     throw new Error(
-      `${method}: entry "${entry.id}" requires a local file that cannot be read in this environment.`,
+      `${method}: entry "${entry.id}" requires a local file; add it from the Browser panel of the desktop app.`,
     );
   }
 
   const stateBefore = useAppStore.getState();
-  const existingIdsBefore = new Set(stateBefore.layers.map((layer) => layer.id));
-  const unresolvedJoins = unresolvedLayerLibraryJoins(entry, existingIdsBefore);
+  const unresolvedJoins = unresolvedLayerLibraryJoins(
+    entry,
+    stateBefore.layers.map((layer) => layer.id),
+  );
   const cleanupHeaders = registerHeadersForLibraryLayer(method, plan.layer, headers);
 
   try {
@@ -97,23 +130,10 @@ export async function addLayerFromLibraryEntry(
     throw error;
   }
 
-  await restoreLibraryLayer(plan.layer, app);
+  const layerId = await restoreAndFollowLayerId(plan.layer, app);
+  // The restore registered the headers again under the live id, so drop the
+  // copy held for the placeholder.
+  if (layerId !== plan.layer.id) cleanupHeaders();
 
-  // A Zarr restore swaps the placeholder layer id in place for the Zarr
-  // control's live `zarr-layer-<n>` id. Report the live id when that happened.
-  const layersAfter = useAppStore.getState().layers;
-  let finalLayerId = plan.layer.id;
-  if (!layersAfter.some((layer) => layer.id === plan.layer.id)) {
-    const swapped = layersAfter.find(
-      (layer) =>
-        !existingIdsBefore.has(layer.id) &&
-        layer.type === plan.layer.type &&
-        layer.name === plan.layer.name,
-    );
-    if (swapped) {
-      finalLayerId = swapped.id;
-    }
-  }
-
-  return { layerId: finalLayerId, unresolvedJoins };
+  return { layerId, unresolvedJoins };
 }

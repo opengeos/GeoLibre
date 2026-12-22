@@ -268,6 +268,14 @@ def normalize_overpass_url(raw):
     return raw
 
 
+def normalize_layer_library_url(raw):
+    """Validate a stripped, nonblank GEOLIBRE_LAYER_LIBRARY_URL (absolute or app-relative)."""
+    try:
+        return _CORE.check_layer_library_url("GEOLIBRE_LAYER_LIBRARY_URL", raw)
+    except _CORE.PolicyValidationError as error:
+        raise SystemExit(f"ERROR: {error}") from error
+
+
 # --- New env parsers -----------------------------------------------------------
 
 
@@ -371,7 +379,7 @@ def build_policy(env: Mapping[str, str]):
     if builtin_services_hidden(get("GEOLIBRE_BUILTIN_SERVICES")):
         override("services.builtins", "GEOLIBRE_BUILTIN_SERVICES", False, "false")
     if get("GEOLIBRE_LAYER_LIBRARY_URL"):
-        layer_library_url = get("GEOLIBRE_LAYER_LIBRARY_URL")
+        layer_library_url = normalize_layer_library_url(get("GEOLIBRE_LAYER_LIBRARY_URL"))
         override(
             "layerLibrary.url",
             "GEOLIBRE_LAYER_LIBRARY_URL",

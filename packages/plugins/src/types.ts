@@ -1031,8 +1031,9 @@ export interface GeoLibreAppAPI {
    */
   setUrlRequestHeaders?: (urlPrefix: string, headers: Record<string, string> | null) => void;
   /**
-   * Set a layer's capability flags, such as `{ export: false }`. Unset flags
-   * keep the default for the layer's source. Only the boolean capability flags
+   * Set a layer's capability flags, such as `{ export: false }`. Each call
+   * replaces the flags set before, so pass every flag you want to keep; an unset
+   * flag goes back to the default for the layer's source. Only the boolean capability flags
    * are accepted (never a server saved-view reference). Capabilities limit what
    * the UI offers; they are not access control. Saved with the project. Returns
    * false when there is no layer with that id. Typed optional for
@@ -1055,8 +1056,8 @@ export interface GeoLibreAppAPI {
   /**
    * Add the Layer Library entry with this id to the map, as the Browser panel
    * does, and resolve with the new layer's id. Rejects on an unknown id, or on
-   * an entry that requires a local file in the browser build. Typed optional
-   * for forward-compatibility, so call it with optional chaining.
+   * an entry whose features live only in a local file. Typed optional for
+   * forward-compatibility, so call it with optional chaining.
    */
   addLayerFromLibrary?: (
     entryId: string,

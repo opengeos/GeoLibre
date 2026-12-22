@@ -496,6 +496,15 @@ export function createAppAPI(
       if (popup !== null && (typeof popup !== "object" || Array.isArray(popup))) {
         throw new Error("setLayerPopup: popup must be an object or null.");
       }
+      if (
+        popup?.fields !== undefined &&
+        !(
+          Array.isArray(popup.fields) &&
+          popup.fields.every((item) => typeof item?.field === "string" && item.field !== "")
+        )
+      ) {
+        throw new Error("setLayerPopup: popup.fields must be an array of objects with a field.");
+      }
       if (typeof layerId !== "string") return false;
       const state = useAppStore.getState();
       if (!state.layers.some((layer) => layer.id === layerId)) return false;

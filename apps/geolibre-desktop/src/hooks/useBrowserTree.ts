@@ -143,11 +143,11 @@ export function useBrowserTree(): BrowserTreeState {
     const visibleFavorites = favorites.filter(
       (fav) => !(fav.kind === "service" && fav.builtin && !byId.has(fav.serviceId ?? "")),
     );
-    const layerLibraryById = new Map<string, LayerLibraryEntry>();
-    for (const entry of layerLibrary) layerLibraryById.set(entry.id, entry);
-    // Deployment entries use the `deployment:` prefix and take precedence if an
-    // imported user entry somehow reused a matching id.
-    for (const entry of deploymentLayerLibrary) layerLibraryById.set(entry.id, entry);
+    // The two lists cannot share an id: `deployment:` is reserved for the
+    // deployment's entries (see `withoutReservedLibraryIds`).
+    const layerLibraryById = new Map(
+      [...layerLibrary, ...deploymentLayerLibrary].map((entry) => [entry.id, entry]),
+    );
     const entryDescription = (entry: LayerLibraryEntry): string | undefined => {
       const title = entry.descriptiveMetadata?.title?.trim();
       if (title && title !== entry.name) return title;
