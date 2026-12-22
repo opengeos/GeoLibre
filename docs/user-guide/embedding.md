@@ -228,7 +228,8 @@ layer list opens in a bottom sheet from a **Layers** tab, so the map keeps the
 full width, and **More** holds the View menu. The Controls menu is not in that
 phone layout; **More → Switch to desktop layout** brings back the sidebar and
 the menus, and **View → Touch interface → Automatic** returns to it. A wider
-iframe, or a narrow one used with a mouse, keeps the sidebar.
+iframe, or a narrow one on a desktop computer without a touch screen as its main
+input, keeps the sidebar.
 
 ### Drawing in a viewer embed
 
