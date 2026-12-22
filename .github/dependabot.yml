@@ -25,6 +25,12 @@ updates:
         update-types:
           - version-update:semver-major
           - version-update:semver-minor
+      # loaders.gl 5 needs deck.gl 10: stable deck.gl 9 depends on loaders.gl 4,
+      # and 5.x moves the 3D Tiles code to `@loaders.gl/tiles-3d`. Remove this
+      # when deck.gl 10 is stable, and migrate both together (see #4258).
+      - dependency-name: "@loaders.gl/*"
+        update-types:
+          - version-update:semver-major
     groups:
       # Security fixes land on their own, immediately actionable PRs.
       npm-security:
