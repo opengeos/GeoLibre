@@ -90,7 +90,11 @@ async function withTempDir(use) {
   }
 }
 
-/** Read raw coverage files one at a time: together they run to gigabytes. */
+/**
+ * Read raw coverage files one at a time: together they run to gigabytes. Their
+ * source maps are left out, since Node only applies those to a report when it
+ * runs with --enable-source-maps.
+ */
 function* readRawCoverage(dir) {
   for (const name of readdirSync(dir)) {
     yield* JSON.parse(readFileSync(path.join(dir, name), "utf8")).result;

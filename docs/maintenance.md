@@ -1574,8 +1574,10 @@ a component test loads through `tests/helpers/vite-hooks.ts`. Node cannot match
 up the two versions, and the lines of the one it reads later replace the other's,
 whichever tests ran them. That is how two runs over byte-identical sources once
 reported 81.82% and 76.47% of lines, with no difference in branches or functions
-(GeoLibre#1889). The script keeps one version of each file and does not depend on
-the order, so a shortfall is a real one and is not retried.
+(GeoLibre#1889). The script keeps one version of each file, the one in which the
+most functions were called, whatever order it reads them in, so a shortfall is
+not retried. Lines that only the other version ran count as missed: about 850 of
+them, or 0.1 points, when this was written.
 
 Merging is also what lets CI split the tests. Each "Frontend tests" job runs
 `npm run test:frontend:coverage -- --shard=1/3` (and so on), which saves the

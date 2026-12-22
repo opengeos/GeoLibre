@@ -59,7 +59,8 @@ export function mergeCoverage(scripts, root) {
  * called.
  *
  * The tests compile some files in two ways (see tests/helpers/vite-hooks.ts).
- * Offsets in one version mean nothing in the other, so the two cannot be merged.
+ * Offsets in one version mean nothing in the other, so the two cannot be merged,
+ * and lines that only a dropped version ran count as missed.
  *
  * @param {ScriptCoverage[]} scripts
  */

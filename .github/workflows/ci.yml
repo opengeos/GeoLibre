@@ -296,9 +296,9 @@ jobs:
     # i18n, gallery and plugin docs drift checks, the production build, and the
     # worker type checks/tests. The rest of it, the frontend unit tests with
     # their coverage floors and the untested-module ratchet, runs in the two jobs
-    # after this one. Lint runs in the "Lint and type check" job above, and the
-    # backend and Rust halves of the gate run in their own jobs below, so they
-    # all proceed in parallel instead of queueing behind each other here.
+    # below. Lint runs in the "Lint and type check" job above, and the backend
+    # and Rust halves of the gate run in their own jobs further down, so they all
+    # proceed in parallel instead of queueing behind each other here.
     # Together the jobs run every step of `npm run ci`; keep them in step with
     # that script in package.json.
     name: Build and worker tests
@@ -717,10 +717,11 @@ jobs:
   ci-passed:
     # The one check to look at (and the one the `main` ruleset requires): green
     # only when every job above passed or was skipped by `changes`. Any other
-    # result turns it red: a job (`changes` included) that failed or was
-    # cancelled, or one that never got a runner, which GitHub calls "abandoned".
-    # Add every new CI job to `needs` here, or a failure in it will not block a
-    # merge.
+    # result turns it red: a job (`changes` included) that failed, was cancelled
+    # or never got a runner. GitHub reports that last one as "abandoned", which
+    # its docs do not list, so the check below names the results that pass rather
+    # than the ones that do not. Add every new CI job to `needs` here, or a
+    # failure in it will not block a merge.
     name: CI passed
     runs-on: ubuntu-22.04
     timeout-minutes: 5
