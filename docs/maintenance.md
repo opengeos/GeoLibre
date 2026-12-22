@@ -113,7 +113,7 @@ method after a bump.
 
 ### `maplibre-gl`
 
-MapLibre is pinned to an exact version (6.22.0, style spec 27.6.0, both also
+MapLibre is pinned to an exact version (6.23.0, style spec 27.6.0, both also
 in the root `overrides`). Dependabot does not move the overrides, so a bump PR
 that leaves them behind nests a second `maplibre-gl` and fails the build with
 `... is not assignable to parameter of type 'IControl'`; move all of them
