@@ -114,6 +114,32 @@ describe("first-view feature import graph", () => {
     assert.match(handlers, /await import\(["']@geolibre\/processing["']\)/);
   });
 
+  it("keeps Print Layout behind its toolbar-opened deferred import", () => {
+    const host = read(
+      "apps/geolibre-desktop/src/components/layout/toolbar/ToolbarDialogsHost.tsx",
+    );
+    const lazyDialogs = read(
+      "apps/geolibre-desktop/src/components/layout/toolbar/LazyDialogs.tsx",
+    );
+    const implementation =
+      "apps/geolibre-desktop/src/components/layout/PrintLayoutDialog.tsx";
+
+    assert.doesNotMatch(host, /from ["']\.\.\/PrintLayoutDialog["']/);
+    assert.match(lazyDialogs, /import\(["']\.\.\/PrintLayoutDialog["']\)/);
+    assert.equal(
+      findStaticImportPath(
+        "apps/geolibre-desktop/src/components/layout/toolbar/ToolbarDialogsHost.tsx",
+        implementation,
+      ),
+      null,
+      `${implementation} is reachable through runtime imports from ToolbarDialogsHost`,
+    );
+    assert.match(
+      host,
+      /<MountWhenOpened open=\{dialogs\.printLayoutOpen\}>[\s\S]*?key=\{`print-layout-\$\{projectGeneration\}`\}[\s\S]*?<\/MountWhenOpened>/,
+    );
+  });
+
   it("keeps alternate renderer hosts out of the default shell graph", () => {
     const shell = read("apps/geolibre-desktop/src/components/layout/DesktopShell.tsx");
     const lazyPanels = read(

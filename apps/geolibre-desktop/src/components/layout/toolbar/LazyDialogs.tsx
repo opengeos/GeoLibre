@@ -4,10 +4,9 @@ import { notify } from "../../../lib/notify";
 
 // The toolbar's on-demand dialogs, split out of the app chunk. Each is fetched
 // the first time it opens (see MountWhenOpened). Dialogs that must run while
-// closed stay static imports in TopToolbar: Print Layout syncs the project's
-// print layout on mount, and Field Collection restores its session pill from a
-// device preference on mount. Settings and Processing render their own toolbar
-// button, so they load through useDeferredMenu instead.
+// closed stay static imports in TopToolbar: Field Collection restores its
+// session pill from a device preference on mount. Settings and Processing
+// render their own toolbar button, so they load through useDeferredMenu instead.
 
 /**
  * Resolves a dialog chunk to the module shape `React.lazy` expects, falling
@@ -98,6 +97,11 @@ export const NewProjectDialog = lazy(() =>
 export const PerFeatureExportDialog = lazy(() =>
   loadLazyDialog("PerFeatureExportDialog", () =>
     import("../PerFeatureExportDialog").then((m) => m.PerFeatureExportDialog),
+  ),
+);
+export const PrintLayoutDialog = lazy(() =>
+  loadLazyDialog("PrintLayoutDialog", () =>
+    import("../PrintLayoutDialog").then((m) => m.PrintLayoutDialog),
   ),
 );
 export const ProjectGalleryDialog = lazy(() =>
