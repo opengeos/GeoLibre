@@ -86,6 +86,7 @@ const REGISTERED_BRIDGE_IDS = [
   "sync-reuse-id",
   "sync-restore",
   "sync-restore-custom",
+  "sync-restore-failing",
   "sync-restore-secondary",
 ];
 
@@ -375,6 +376,41 @@ describe("layer-sync paint bridge", () => {
     syncLayer(map as never, layer);
     assert.equal(restored, 1);
     assert.ok(present.has("sync-restore-custom"));
+  });
+
+  it("re-pushes paint after a failed restore only if the layer came back", (t) => {
+    t.mock.method(console, "warn", () => {});
+    const id = "sync-restore-failing";
+    let present = true;
+    let reattach = false;
+    const { map: stub } = makeMapStub(id, "custom");
+    const map = {
+      ...stub,
+      getLayer: (layerId: string) =>
+        present && layerId === id ? { id, type: "custom" } : undefined,
+    };
+    const opacities: number[] = [];
+    setExternalNativePaintBridge(id, {
+      setOpacity: (opacity) => opacities.push(opacity),
+      restore: () => {
+        present = reattach;
+        throw new Error("boom");
+      },
+    });
+    const layer = customLayer(id, { opacity: 0.6 });
+    syncLayer(map as never, layer);
+    assert.deepEqual(opacities, [0.6]);
+
+    // Nothing came back: the setters keep their change-only contract.
+    present = false;
+    syncLayer(map as never, layer);
+    syncLayer(map as never, layer);
+    assert.deepEqual(opacities, [0.6]);
+
+    // The hook re-attached the layer before throwing: its renderer needs paint.
+    reattach = true;
+    syncLayer(map as never, layer);
+    assert.deepEqual(opacities, [0.6, 0.6]);
   });
 
   it("does not invoke bridge.restore when allowExternalBridge is false", () => {

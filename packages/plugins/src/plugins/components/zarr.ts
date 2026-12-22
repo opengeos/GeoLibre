@@ -2206,6 +2206,9 @@ function createZarrControl(ZarrLayerControlClass: ZarrLayerControlConstructor): 
   return control;
 }
 
+// The members of `@carbonplan/zarr-layer`'s `ZarrLayer` that re-attaching
+// relies on; most are private upstream. `tests/upstream-contracts.test.ts`
+// checks them against the published bundle (see docs/maintenance.md).
 interface ReattachableZarrLayer {
   id: string;
   type: "custom";

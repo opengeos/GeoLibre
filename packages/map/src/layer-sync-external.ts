@@ -450,7 +450,8 @@ function restoreExternalNativeLayer(
   if (nativeLayerIds.length === 0) return;
   const bridge = getExternalNativePaintBridge(layer.id);
   if (!bridge?.restore) return;
-  if (nativeLayerIds.every((id) => map.getLayer(id))) return;
+  const missingIds = nativeLayerIds.filter((id) => !map.getLayer(id));
+  if (missingIds.length === 0) return;
   try {
     bridge.restore(beforeId);
   } catch (error) {
@@ -458,8 +459,10 @@ function restoreExternalNativeLayer(
   }
   // A restored layer may have recreated its renderer or lost its last applied
   // opacity/visibility, so clear the cache and let applyExternalNativePaintBridge
-  // push the current store state once.
-  appliedBridgeState.delete(layer.id);
+  // push the current store state once. Check the map rather than the hook's
+  // outcome: a hook that re-attached a layer and then threw still needs the
+  // push, while one that restored nothing must not repeat it on every sync.
+  if (missingIds.some((id) => map.getLayer(id))) appliedBridgeState.delete(layer.id);
 }
 
 // Forward the panel's generic controls to a plugin-painted layer's own API. The
