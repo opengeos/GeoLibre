@@ -834,6 +834,37 @@ export function usePluginLabelSync(): void {
           includeParent: t("olcPlugin.includeParent"),
         }),
     });
+    configureBuiltInPluginModule("digipin", {
+      "labels:setDigipinLabels": ({ setDigipinLabels }) =>
+        setDigipinLabels({
+          title: t("digipinPlugin.title"),
+          getTitle: () => i18n.t("digipinPlugin.title"),
+          controlTitle: t("digipinPlugin.controlTitle"),
+          autoResolution: t("digipinPlugin.autoResolution"),
+          resolution: t("digipinPlugin.resolution"),
+          cellCount: (count) => t("digipinPlugin.cellCount", { count }),
+          tooManyCells: (limit) => t("digipinPlugin.tooManyCells", { limit }),
+          fillColor: t("digipinPlugin.fillColor"),
+          fillOpacity: t("digipinPlugin.fillOpacity"),
+          lineColor: t("digipinPlugin.lineColor"),
+          lineWidth: t("digipinPlugin.lineWidth"),
+          showLabels: t("digipinPlugin.showLabels"),
+          identifyHint: t("digipinPlugin.identifyHint"),
+          selectedCell: t("digipinPlugin.selectedCell"),
+          noSelection: t("digipinPlugin.noSelection"),
+          copyId: t("digipinPlugin.copyId"),
+          parent: t("digipinPlugin.parent"),
+          children: t("digipinPlugin.children"),
+          neighbors: t("digipinPlugin.neighbors"),
+          center: t("digipinPlugin.center"),
+          zoomToCell: t("digipinPlugin.zoomToCell"),
+          addAsLayer: t("digipinPlugin.addAsLayer"),
+          exportGeoJson: t("digipinPlugin.exportGeoJson"),
+          exportCsv: t("digipinPlugin.exportCsv"),
+          includeNeighbors: t("digipinPlugin.includeNeighbors"),
+          includeParent: t("digipinPlugin.includeParent"),
+        }),
+    });
     configureBuiltInPluginModule("geohash", {
       "labels:setGeohashLabels": ({ setGeohashLabels }) =>
         setGeohashLabels({

@@ -112,7 +112,7 @@ export interface GridPluginConfig<S extends GridSettingsBase, L extends GridLabe
   /** A cell id as a GeoJSON polygon whose properties include `idProperty`. */
   cellFeature: (cell: string) => Feature<Polygon>;
   /** The cell containing a clicked point. */
-  cellAtLngLat: (lng: number, lat: number, resolution: number) => string;
+  cellAtLngLat: (lng: number, lat: number, resolution: number) => string | null;
   /** The cell at another resolution under this cell's center (explicit resolution changes). */
   reindexCell: (cell: string, resolution: number) => string;
   /** Edge neighbors, excluding the cell itself. */

@@ -106,7 +106,7 @@ browser against an authenticated Mapbox map):
   `project()`-placed markup `annotation-marker.ts` uses for markers. Checked on
   ArcGIS and the globe, not yet in a browser against a Mapbox map.
 - **Gridlines** and the **DGGS** grids (H3, S2, A5, DGGRID, DGGAL, OLC,
-  Geohash, Tilecode), including cell labels and click identification. Mapbox
+  DIGIPIN, Geohash, Tilecode), including cell labels and click identification. Mapbox
   Standard's root style carries no symbol layer to borrow a font from, so
   labels use Mapbox's `Open Sans Regular` / `Arial Unicode MS Regular` glyphs.
 - **Time Slider** for XYZ, WMS, GeoJSON and TiTiler-served COG sources. A COG

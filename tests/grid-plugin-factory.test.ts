@@ -18,6 +18,14 @@ import {
   setGeohashGridSettings,
 } from "../packages/plugins/src/plugins/maplibre-geohash";
 import {
+  DEFAULT_DIGIPIN_GRID_SETTINGS,
+  digipinGridForBounds,
+  getDigipinGridSettings,
+  maplibreDigipinPlugin,
+  normalizeDigipinGridSettings,
+  setDigipinGridSettings,
+} from "../packages/plugins/src/plugins/maplibre-digipin";
+import {
   DEFAULT_H3_GRID_SETTINGS,
   getH3GridSettings,
   h3GridForBounds,
@@ -55,7 +63,7 @@ import type { GeoLibreAppAPI, GeoLibrePlugin } from "../packages/plugins/src/typ
 
 // Every DGGS grid plugin is a configuration of createGridPlugin. These run the
 // same scenario against each configuration so the shared skeleton (map ids,
-// viewport fill, click-to-identify, persisted state) is pinned for all six.
+// viewport fill, click-to-identify, persisted state) is pinned for every grid.
 
 type Settings = Record<string, unknown> & { resolution: number };
 
@@ -139,6 +147,20 @@ const GRIDS: GridCase[] = [
     setSettings: setOlcGridSettings,
   }),
   asCase({
+    name: "DIGIPIN",
+    plugin: maplibreDigipinPlugin,
+    id: "maplibre-digipin",
+    slug: "digipin",
+    idProperty: "digipin",
+    parentKey: "includeParent",
+    resolution: 4,
+    defaults: DEFAULT_DIGIPIN_GRID_SETTINGS,
+    gridForBounds: digipinGridForBounds,
+    normalize: normalizeDigipinGridSettings,
+    getSettings: getDigipinGridSettings,
+    setSettings: setDigipinGridSettings,
+  }),
+  asCase({
     name: "Geohash",
     plugin: maplibreGeohashPlugin,
     id: "maplibre-geohash",
@@ -168,14 +190,14 @@ const GRIDS: GridCase[] = [
   }),
 ];
 
-/** A small viewport over northern Italy, away from the poles and the antimeridian. */
+/** A small viewport over northern Italy, away from global-grid edges. */
 const BBOX: [number, number, number, number] = [10, 45, 10.5, 45.5];
 
 type Listener = (event?: unknown) => void;
 type FakeLayer = { id: string; type: string; layout?: Record<string, unknown> };
 
 /** A recording fake of the Style Spec surface the grid plugins drive. */
-function fakeMap() {
+function fakeMap(viewBounds: readonly [number, number, number, number] = BBOX) {
   const sources = new Map<string, { data?: unknown; setData: (data: unknown) => void }>();
   const layers = new Map<string, FakeLayer>();
   const listeners = new Map<string, Set<Listener>>();
@@ -205,10 +227,10 @@ function fakeMap() {
     getStyle: () => ({ layers: [...basemapLayers, ...layers.values()] }),
     getZoom: () => 9,
     getBounds: () => ({
-      getWest: () => BBOX[0],
-      getSouth: () => BBOX[1],
-      getEast: () => BBOX[2],
-      getNorth: () => BBOX[3],
+      getWest: () => viewBounds[0],
+      getSouth: () => viewBounds[1],
+      getEast: () => viewBounds[2],
+      getNorth: () => viewBounds[3],
     }),
     addSource: (id: string, spec: { data?: unknown }) => {
       const source = { ...spec, setData: (data: unknown) => void (source.data = data) };
@@ -274,7 +296,8 @@ for (const grid of GRIDS) {
     });
 
     it("fills a small bbox with unique cells at the requested resolution", () => {
-      const result = grid.gridForBounds(BBOX, grid.resolution);
+      const bbox = grid.name === "DIGIPIN" ? ([77, 28.5, 77.5, 29] as const) : BBOX;
+      const result = grid.gridForBounds([...bbox], grid.resolution);
       assert.ok(result.features.length > 0, "cells in view");
       assert.ok(result.features.length < 2_000, `${result.features.length} cells`);
       const ids = result.features.map((feature) => feature.properties?.[grid.idProperty]);
@@ -286,7 +309,8 @@ for (const grid of GRIDS) {
     });
 
     it("emits closed polygon rings", () => {
-      for (const feature of grid.gridForBounds(BBOX, grid.resolution).features) {
+      const bbox = grid.name === "DIGIPIN" ? ([77, 28.5, 77.5, 29] as const) : BBOX;
+      for (const feature of grid.gridForBounds([...bbox], grid.resolution).features) {
         assert.equal(feature.geometry.type, "Polygon");
         const ring = feature.geometry.coordinates[0];
         assert.ok(ring.length >= 4, "a ring has at least three distinct vertices");
@@ -295,7 +319,7 @@ for (const grid of GRIDS) {
     });
 
     it("draws the viewport, identifies a clicked cell and tears down", () => {
-      const map = fakeMap();
+      const map = fakeMap(grid.name === "DIGIPIN" ? [77, 28.5, 77.5, 29] : BBOX);
       const host = hostFor(map);
       const prefix = `geolibre-${grid.slug}`;
       const parentSlug = grid.parentKey === "includeParents" ? "parents" : "parent";
@@ -315,11 +339,12 @@ for (const grid of GRIDS) {
         assert.ok(features(map, `${prefix}-grid-source`).length > 0, "the viewport is filled");
 
         grid.setSettings({ includeNeighbors: true, [grid.parentKey]: true });
-        map.fire("click", { lngLat: { lng: 10.25, lat: 45.25 } });
+        const point = grid.name === "DIGIPIN" ? ([77.25, 28.75] as const) : ([10.25, 45.25] as const);
+        map.fire("click", { lngLat: { lng: point[0], lat: point[1] } });
         const [selected] = features(map, `${prefix}-selected-source`);
         assert.ok(selected, "the click selects a cell");
         const [west, south, east, north] = ringBox(selected);
-        assert.ok(west <= 10.25 && 10.25 <= east && south <= 45.25 && 45.25 <= north);
+        assert.ok(west <= point[0] && point[0] <= east && south <= point[1] && point[1] <= north);
         const neighbors = features(map, `${prefix}-neighbors-source`);
         assert.ok(neighbors.length > 0, "neighbors are drawn");
         assert.ok(neighbors.every((feature) => feature.id !== selected.id));

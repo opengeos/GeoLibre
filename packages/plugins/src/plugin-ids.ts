@@ -98,6 +98,8 @@ export const DGGAL_PLUGIN_ID = "maplibre-dggal";
 
 export const OLC_PLUGIN_ID = "maplibre-olc";
 
+export const DIGIPIN_PLUGIN_ID = "maplibre-digipin";
+
 export const GEOHASH_PLUGIN_ID = "maplibre-geohash";
 
 export const TILECODE_PLUGIN_ID = "maplibre-tilecode";

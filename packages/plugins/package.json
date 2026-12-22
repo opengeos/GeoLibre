@@ -12,6 +12,7 @@
     "./builtin-plugin-metadata": "./src/builtin-plugin-metadata.ts",
     "./builtin-plugins": "./src/builtin-plugins.ts",
     "./builtin-plugin-panels": "./src/builtin-plugin-panels.ts",
+    "./digipin": "./src/digipin.ts",
     "./weather-animation": "./src/weather-animation.ts",
     "./effects-settings": "./src/effects-settings.ts",
     "./map-mode-state": "./src/map-mode-state.ts",

@@ -60,7 +60,7 @@ describe("built-in plugin imports", () => {
         { cwd, encoding: "utf8" },
       );
       assert.equal(unloaded.status, 0, unloaded.stderr);
-      assert.equal(Number(unloaded.stdout.trim()), 72);
+      assert.equal(Number(unloaded.stdout.trim()), 73);
       // Positive control: requesting an implementation must reach the guard.
       const requested = spawnSync(
         process.execPath,

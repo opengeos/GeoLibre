@@ -178,6 +178,9 @@
   "maplibre-olc": {
     "description": "The Open Location Code (plus code) grid over the current view; identify a cell and export the grid or selection."
   },
+  "maplibre-digipin": {
+    "description": "The India Post DIGIPIN grid over its official extent; identify a cell and export the grid or selection."
+  },
   "maplibre-geohash": {
     "description": "The Geohash grid over the current view; identify a cell and export the grid or selection."
   },

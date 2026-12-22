@@ -153,7 +153,7 @@ under `packages/plugins/src/plugins/`.
 | Clouds | `gibs.earthdata.nasa.gov` | Direct |
 | Deck.gl Layer | `raw.githubusercontent.com` (deck.gl example data and models) | Direct |
 | H3 Grid | `raw.githubusercontent.com` (one icosahedron GeoJSON) | Direct |
-| DGGAL, DGGRID, A5, Geohash, OLC, S2, Tilecode, MGRS, Gridlines | None (computed locally) | n/a |
+| DGGAL, DGGRID, A5, DIGIPIN, Geohash, OLC, S2, Tilecode, MGRS, Gridlines | None (computed locally) | n/a |
 | Directions | `router.project-osrm.org` (consent first) | Direct |
 | Dynamical | `stac.dynamical.org` and the Icechunk hosts it lists | Direct |
 | Earthdata Search | `cmr.earthdata.nasa.gov`, `urs.earthdata.nasa.gov` (desktop sign-in), DAAC data hosts | Direct; web downloads via `/earthdata/download` |

@@ -193,7 +193,7 @@ override draws Esri World Imagery instead.
   controls (see [Plugin controls](#plugin-controls)): the **Web Services**
   catalogs (FEMA NFHL, NASA Earthdata, US EPA EnviroAtlas, USGS National Map),
   **Historical Imagery** (Esri Wayback), the **DGGS** grids (H3, S2, A5,
-  DGGRID, DGGAL, OLC, Geohash, Tilecode) and the **Graticule**, and the
+  DGGRID, DGGAL, OLC, DIGIPIN, Geohash, Tilecode) and the **Graticule**, and the
   imagery catalogs with footprints (STAC, OpenAerialMap, Vantor, Fields of the
   World, Satellite Embeddings, IGN LiDAR HD, GeoLens, USGS 3DEP). Footprint clicks and
   hover, selection outlines and box drawing work; a GeoLens raster that needs

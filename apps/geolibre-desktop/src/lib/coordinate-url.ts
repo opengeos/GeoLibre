@@ -1,4 +1,5 @@
 import { parseOlcCell } from "./olc-search";
+import { parseDigipinCell } from "./digipin-search";
 
 /** A geographic location supplied by a web link or Android geo URI. */
 export interface CoordinateTarget {
@@ -73,10 +74,17 @@ function restoreUrlOlcPlus(raw: string): string {
 /**
  * Accept `?lat=40.7&lon=-74&zoom=12`, the compact `?12/40.7/-74` form, and
  * Open Location Code (Plus Code) links via `?olc=849VCWC8+R9` (plus optional
- * `lat`/`lon` reference coordinates when resolving a short Plus Code).
+ * `lat`/`lon` reference coordinates when resolving a short Plus Code), and
+ * India Post DIGIPIN links via `?digipin=39J49LL8T4`.
  */
 export function coordinateTargetFromSearch(search: string): CoordinateTarget | null {
   const params = new URLSearchParams(search);
+  if (params.has("digipin")) {
+    const cell = parseDigipinCell(params.get("digipin") ?? "");
+    if (!cell) return null;
+    const zoom = resolveZoomParam(params.get("zoom"), zoomFromBbox(cell.bbox));
+    return zoom === null ? null : { center: [cell.lon, cell.lat], zoom };
+  }
   // An explicit `?olc=` parameter commits to the OLC branch (matching `lat`/`lon`
   // below) so an invalid or malformed Plus Code returns `null` instead of silently
   // falling back to coarse reference coordinates or a compact token.
