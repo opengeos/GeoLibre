@@ -18,6 +18,7 @@ import {
   type ComponentsModules,
   ZARR_SOURCE_KIND,
 } from "../packages/plugins/src/plugins/maplibre-components.ts";
+import { tileRequestHeadersFor } from "@geolibre/map/tile-request-headers";
 import { zarrRequestHeaders } from "@geolibre/map/zarr-source";
 import { addLayerFromLibraryEntry } from "../apps/geolibre-desktop/src/lib/add-library-layer";
 import { teardownZarrControl } from "../packages/plugins/src/plugins/components/zarr";
@@ -313,6 +314,23 @@ function stubZarrControl() {
   }
   return { addCalls, StubZarrControl };
 }
+
+describe("Layer Library request headers (#4242)", () => {
+  it("never sends a plugin's headers to a plain HTTP archive", async () => {
+    const app = {} as GeoLibreAppAPI;
+    const headers = { Authorization: "Bearer tok" };
+    const [entry] = parseDeploymentLayerLibraryBundle(JSON.stringify(SAMPLE_BUNDLE));
+    const at = (url: string) => ({ ...entry, source: { ...entry.source, url } });
+    const insecure = "http://tiles.example.org/a.pmtiles";
+    await assert.rejects(addLayerFromLibraryEntry(at(insecure), app, { headers }), /https:/);
+    assert.equal(tileRequestHeadersFor(insecure), undefined);
+    assert.equal(useAppStore.getState().layers.length, 0);
+
+    const loopback = "http://localhost:8080/a.pmtiles";
+    await addLayerFromLibraryEntry(at(loopback), app, { headers });
+    assert.deepEqual(tileRequestHeadersFor(loopback), headers);
+  });
+});
 
 describe("Zarr Layer Library restore (#4242)", () => {
   it("recognizes Zarr layers as saveable/restorable and invokes restoreZarrLayers", async () => {

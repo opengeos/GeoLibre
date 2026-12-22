@@ -289,7 +289,8 @@ export interface GeoLibreAddLayerFromLibraryOptions {
   beforeLayerId?: string;
   /**
    * Request headers, as for {@link GeoLibrePMTilesLayerOptions.headers}.
-   * Held in memory for the session and never saved with the project.
+   * Held in memory for the session and never saved with the project. The entry's
+   * URL must be `https://`, or for tiles and archives `http://` on a loopback host.
    */
   headers?: Record<string, string>;
 }

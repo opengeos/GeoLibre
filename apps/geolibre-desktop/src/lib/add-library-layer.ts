@@ -15,6 +15,7 @@ import { registerZarrHeaders } from "@geolibre/map/zarr-source";
 import type { GeoLibreAppAPI } from "@geolibre/plugins";
 import {
   clearLayerRequestHeaders,
+  layerTileUrlPrefixes,
   registerLayerRequestHeaders,
   validateRequestHeaders,
 } from "./plugin-tile-request-headers";
@@ -36,6 +37,16 @@ export interface AddLibraryLayerResult {
   unresolvedJoins: string[];
 }
 
+/** Whether a request to `url` stays encrypted, or on this machine. */
+function isSecureOrLoopbackUrl(url: string): boolean {
+  if (!URL.canParse(url)) return false;
+  const { protocol, hostname } = new URL(url);
+  return (
+    protocol === "https:" ||
+    (protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(hostname))
+  );
+}
+
 function registerHeadersForLibraryLayer(
   method: string,
   layer: GeoLibreLayer,
@@ -55,6 +66,11 @@ function registerHeadersForLibraryLayer(
     return () => {
       registerZarrHeaders(layer.id, undefined);
     };
+  }
+  // The library names the URL and the plugin the credentials, so an entry must
+  // not be able to have them sent in the clear.
+  if (!layerTileUrlPrefixes(layer).every(isSecureOrLoopbackUrl)) {
+    throw new Error(`${method}: options.headers needs an entry with an https:// URL.`);
   }
   if (!registerLayerRequestHeaders(method, layer, headers)) {
     throw new Error(`${method}: options.headers needs an entry with a tile or archive URL.`);
