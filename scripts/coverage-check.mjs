@@ -140,6 +140,9 @@ function measure(shard) {
 /** Have Node report on merged coverage and apply the floors. */
 function report(merged) {
   mkdirSync(path.dirname(LCOV_PATH), { recursive: true });
+  // A run that writes no report must not pass on the one from an earlier run.
+  rmSync(LCOV_PATH, { force: true });
+  const reportScript = fileURLToPath(new URL("coverage-report.mjs", import.meta.url));
   return withTempDir(async (dir) => {
     const file = path.join(dir, "merged.json");
     writeFileSync(file, JSON.stringify({ result: onePerFile(merged) }));
@@ -155,8 +158,10 @@ function report(merged) {
       `--test-coverage-functions=${FUNCTIONS}`,
       ...EXCLUDED_DIRS.map((name) => `--test-coverage-exclude=${name}/**`),
       "--test-coverage-exclude=**/*.config.*",
-      "--test-coverage-exclude=**/coverage-report.mjs",
-      fileURLToPath(new URL("coverage-report.mjs", import.meta.url)),
+      // The full path: `**` skips folders that start with a dot, and the checkout
+      // may be in one, such as a worktree under .claude/.
+      `--test-coverage-exclude=${reportScript}`,
+      reportScript,
     ];
     const status = await runNode(args, { GEOLIBRE_MERGED_COVERAGE: file });
     // With nothing to report on, Node puts coverage at 100% and the floors pass.
