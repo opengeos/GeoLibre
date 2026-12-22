@@ -51,15 +51,23 @@ describe("USGS LiDAR clipped-COPC transport", () => {
     assert.equal(globalThis.fetch, original);
   });
 
-  it("does not overwrite a newer global fetch wrapper installed later", () => {
+  it("does not overwrite a newer global fetch wrapper installed later and stops routing on restore", async () => {
     const original = globalThis.fetch;
+    const browserFetch = (async () => new Response("browser")) as typeof fetch;
     const nativeFetch = (async () => new Response("native")) as typeof fetch;
-    const newerFetch = (async () => new Response("newer")) as typeof fetch;
+    globalThis.fetch = browserFetch;
     const restore = installUsgsLidarServiceFetch(nativeFetch);
+    const routed = globalThis.fetch;
+    const newerFetch = ((input: RequestInfo | URL, init?: RequestInit) =>
+      routed(input, init)) as typeof fetch;
     try {
       globalThis.fetch = newerFetch;
       restore();
       assert.equal(globalThis.fetch, newerFetch);
+      assert.equal(
+        await (await globalThis.fetch("https://usalidar.io/api/orders")).text(),
+        "browser",
+      );
     } finally {
       globalThis.fetch = original;
     }

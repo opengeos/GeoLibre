@@ -268,7 +268,10 @@ export function createMaplibreUsgsLidarPlugin(
                   const mounted = mountMapControlInPanel(app, control, container, () =>
                     app.closeRightPanel?.(PANEL_ID),
                   );
-                  if (!mounted) return;
+                  if (!mounted) {
+                    cleanup(app);
+                    return;
+                  }
                   usgsLidarControl = control;
                   unmount = mounted;
                   // List each loaded point cloud in the Layers panel.

@@ -1,10 +1,10 @@
 /**
  * The upstream control does not expose a fetch hook. Its clipped-COPC export
- * calls USA LiDAR with the page's global fetch, which is subject to WebKit CORS
- * in the Tauri app (the rejection is the unhelpful `Load failed`). Route only
- * that service through the host's CORS-exempt desktop transport; searches,
- * COPC/EPT range reads, and every unrelated app request keep their original
- * fetch implementation.
+ * calls `usalidar.io` with the page's global fetch, which is subject to WebKit
+ * CORS in the Tauri app (the rejection is the unhelpful `Load failed`). Route
+ * HTTPS requests to `usalidar.io` (and `*.usalidar.io`) through the host's
+ * CORS-exempt desktop transport; other hosts and unrelated app requests keep
+ * their original fetch implementation.
  */
 export function createUsgsLidarServiceFetch(
   browserFetch: typeof globalThis.fetch,
@@ -31,9 +31,14 @@ export function installUsgsLidarServiceFetch(
 ): () => void {
   if (!nativeFetch) return () => {};
   const previous = globalThis.fetch;
-  const routed = createUsgsLidarServiceFetch(previous, nativeFetch);
+  let active = true;
+  const routed = createUsgsLidarServiceFetch(
+    previous,
+    (input, init) => (active ? nativeFetch : previous)(input, init),
+  );
   globalThis.fetch = routed;
   return () => {
+    active = false;
     // Do not overwrite a fetch wrapper another subsystem installed later.
     if (globalThis.fetch === routed) globalThis.fetch = previous;
   };
