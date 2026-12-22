@@ -17,6 +17,7 @@ import {
 import {
   getDeploymentPolicy,
   getDeploymentPolicyRevision,
+  getGroupDeploymentPolicy,
   readDeploymentEnvValue,
 } from "./deployment-env";
 
@@ -25,13 +26,18 @@ export const DEPLOYMENT_LAYER_LIBRARY_TIMEOUT_MS = 15_000;
 
 /**
  * Resolve the configured deployment Layer Library URL, preferring the active
- * deployment policy over the runtime/build env. Relative URLs are resolved
+ * deployment policy over the runtime/build env (which a group policy ignores). Relative URLs are resolved
  * against the page's base URI when running in a browser.
  */
 export function resolveDeploymentLayerLibraryUrl(): string | null {
+  // A group policy replaces the startup library, so one that names none offers
+  // none: the env fallback would bring back the startup library's URL, which the
+  // container also writes to the runtime config.
   const raw =
     getDeploymentPolicy()?.layerLibrary?.url ??
-    readDeploymentEnvValue("VITE_GEOLIBRE_LAYER_LIBRARY_URL");
+    (getGroupDeploymentPolicy()
+      ? undefined
+      : readDeploymentEnvValue("VITE_GEOLIBRE_LAYER_LIBRARY_URL"));
   const trimmed = typeof raw === "string" ? raw.trim() : "";
   if (!trimmed) return null;
   if (/^https?:\/\//i.test(trimmed)) return trimmed;

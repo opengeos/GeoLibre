@@ -2499,6 +2499,9 @@ describe("plugin app API layer capabilities, popups, PMTiles attribution, and La
         () => api.addLayerFromLibrary?.("no-such-entry") ?? Promise.resolve(""),
         /unknown layer library entry/i,
       );
+      const stale = api.addLayerFromLibrary?.("user-cities") ?? Promise.resolve("");
+      useAppStore.setState((state) => ({ projectGeneration: state.projectGeneration + 1 }));
+      await assert.rejects(stale, /project changed/i);
       await assert.rejects(
         () => api.addLayerFromLibrary?.("user-local-only") ?? Promise.resolve(""),
         /requires a local file/i,

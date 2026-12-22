@@ -200,6 +200,7 @@ def test_validate_policy_accepts_complete_document_and_strips_schema():
             "credentials",
         ),
         ({"version": 1, "layerLibrary": {"url": ""}}, "nonblank"),
+        ({"version": 1, "layerLibrary": {"url": "\ufeffhttps://u:p@a.example/l"}}, "whitespace"),
         ({"version": 1, "layerLibrary": {"url": "//evil.example/l.json"}}, "https://"),
         ({"version": 1, "layerLibrary": {"url": "\\\\evil.example/l.json"}}, "https://"),
         ({"version": 1, "layerLibrary": {"url": "http://evil.example/l.json"}}, "https://"),

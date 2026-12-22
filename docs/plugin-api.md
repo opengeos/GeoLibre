@@ -1293,7 +1293,7 @@ if (entry) {
 
 - `setLayerCapabilities` and `setLayerPopup` both return `false` when no layer matches `layerId`, and throw on invalid argument types.
 - `listLayerLibrary` resolves once the deployment policy's Layer Library bundle (if configured) has finished loading or failed, returning deep copies so mutating an item does not alter store state.
-- `addLayerFromLibrary` runs the same add and plugin-restore path as the Browser panel, returning the new layer's live ID. It rejects on an unknown `entryId`, invalid headers, `headers` on an entry with no tile, archive or Zarr URL to send them to, or an entry whose features live only in a local file.
+- `addLayerFromLibrary` runs the same add and plugin-restore path as the Browser panel, returning the new layer's live ID. It rejects on an unknown `entryId`, invalid headers, `headers` on an entry with no tile, archive or Zarr URL to send them to, or an entry whose features live only in a local file. As in the Browser panel, a layer whose data can't be read is still added: it stays in the Layers panel without drawing, and the console says why.
 
 ### Authenticated tile requests
 

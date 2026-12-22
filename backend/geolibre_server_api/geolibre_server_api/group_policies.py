@@ -345,7 +345,8 @@ def check_layer_library_url(
         The value unchanged.
     """
     suffix = "." if trailing_period else ""
-    if not value or re.search(r"\s", value):
+    # The client trims JavaScript whitespace, which includes U+FEFF; "\s" does not.
+    if not value or re.search(r"\s", value) or set(value) & set(JS_TRIM_WHITESPACE):
         raise error_cls(f"{name} must be nonblank and must not contain whitespace{suffix}")
     # No scheme means relative to the app, except that browsers read two leading
     # slashes (of either kind) as another host.

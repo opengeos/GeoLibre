@@ -24,12 +24,14 @@ import { teardownZarrControl } from "../packages/plugins/src/plugins/components/
 import {
   policyEnvOverlay,
   setDeploymentPolicy,
+  setGroupDeploymentPolicy,
 } from "../apps/geolibre-desktop/src/lib/deployment-env";
 import { resolveDeploymentPolicy } from "../apps/geolibre-desktop/src/lib/deployment-policy";
 import {
   __resetDeploymentLayerLibraryForTests,
   loadDeploymentLayerLibrary,
   parseDeploymentLayerLibraryBundle,
+  resolveDeploymentLayerLibraryUrl,
   waitForDeploymentLayerLibrary,
 } from "../apps/geolibre-desktop/src/lib/deployment-layer-library";
 import {
@@ -236,6 +238,29 @@ describe("deployment Layer Library policy and loader (#4242)", () => {
       imported.map((item) => item.id),
       ["user:deployment:protected-areas"],
     );
+
+    // The rewritten id must not land on one the library already has.
+    const both = [entry, { ...entry, id: "user:deployment:protected-areas" }];
+    assert.deepEqual(
+      parseLayerLibrary(JSON.stringify(both)).map((item) => item.id),
+      ["user:user:deployment:protected-areas", "user:deployment:protected-areas"],
+    );
+  });
+
+  it("offers no startup library under a group policy that names none", () => {
+    const scope = globalThis as { window?: unknown };
+    const realWindow = scope.window;
+    scope.window = {
+      __GEOLIBRE_DEPLOYMENT_ENV__: { VITE_GEOLIBRE_LAYER_LIBRARY_URL: "https://a.example/l.json" },
+    };
+    try {
+      assert.equal(resolveDeploymentLayerLibraryUrl(), "https://a.example/l.json");
+      setGroupDeploymentPolicy({ version: 1 });
+      assert.equal(resolveDeploymentLayerLibraryUrl(), null);
+    } finally {
+      setGroupDeploymentPolicy(null);
+      scope.window = realWindow;
+    }
   });
 });
 

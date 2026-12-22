@@ -1017,15 +1017,19 @@ export const DEPLOYMENT_LAYER_LIBRARY_ID_PREFIX = "deployment:";
  * The rewrite is deterministic, so importing the same bundle again still
  * updates the entries it added before.
  *
- * @param entries - Entries of the user's own library (My Data).
- * @returns The entries, with `user:` put before each reserved id.
+ * @param entries - Entries of the user's own library (My Data), ids unique.
+ * @returns The entries, with `user:` put before each reserved id (more than once
+ *   when another entry already has the result).
  */
 export function withoutReservedLibraryIds(entries: LayerLibraryEntry[]): LayerLibraryEntry[] {
-  return entries.map((entry) =>
-    entry.id.startsWith(DEPLOYMENT_LAYER_LIBRARY_ID_PREFIX)
-      ? { ...entry, id: `user:${entry.id}` }
-      : entry,
-  );
+  const taken = new Set(entries.map((entry) => entry.id));
+  return entries.map((entry) => {
+    if (!entry.id.startsWith(DEPLOYMENT_LAYER_LIBRARY_ID_PREFIX)) return entry;
+    let id = `user:${entry.id}`;
+    while (taken.has(id)) id = `user:${id}`;
+    taken.add(id);
+    return { ...entry, id };
+  });
 }
 
 /**

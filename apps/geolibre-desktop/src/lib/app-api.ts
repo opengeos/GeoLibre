@@ -532,7 +532,11 @@ export function createAppAPI(
       if (typeof entryId !== "string" || entryId.trim() === "") {
         throw new Error("addLayerFromLibrary: entryId must be a non-empty string.");
       }
+      const { projectGeneration } = useAppStore.getState();
       await waitForDeploymentLayerLibrary();
+      if (useAppStore.getState().projectGeneration !== projectGeneration) {
+        throw new Error("addLayerFromLibrary: the project changed while the library loaded.");
+      }
       const { deploymentLayerLibrary, layerLibrary } = useAppStore.getState();
       const entry =
         deploymentLayerLibrary.find((item) => item.id === entryId) ??
