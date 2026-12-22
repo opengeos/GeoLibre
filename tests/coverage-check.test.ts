@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
+  copyFileSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -171,16 +172,33 @@ describe("coverage-check --merge", () => {
       assert.match(output, /the report is empty/);
     });
 
-    // A later --merge would take the old file for the coverage of this run.
-    it("drops a shard's saved coverage when a new run of that shard fails", () => {
+    // A later --merge would take the old file for the coverage of the failed run.
+    it("drops a shard's saved coverage when a new run fails, and saves it when one passes", () => {
+      // --shard preloads these two, and Node looks for them in the project.
+      const tsx = path.join(dir, "node_modules/tsx");
+      mkdirSync(tsx, { recursive: true });
+      writeFileSync(path.join(tsx, "package.json"), '{ "main": "index.mjs" }');
+      writeFileSync(path.join(tsx, "index.mjs"), `import "${import.meta.resolve("tsx")}";\n`);
+      const helper = "helpers/skip-dependency-source-maps.mjs";
+      mkdirSync(path.join(dir, "tests/helpers"), { recursive: true });
+      copyFileSync(new URL(helper, import.meta.url), path.join(dir, "tests", helper));
+
+      const runFirstShard = (test: string) => {
+        writeFileSync(path.join(dir, "tests/only.test.ts"), test);
+        const { status, stdout, stderr } = node([script, "--shard=1/2"]);
+        const saved = readdirSync(path.join(dir, "coverage/shards"));
+        return { status, output: stdout + stderr, saved };
+      };
       check(cover("a"), cover("b"));
-      mkdirSync(path.join(dir, "tests"));
-      writeFileSync(path.join(dir, "tests/broken.test.ts"), "throw new Error();\n");
-      const { status, stderr } = node([script, "--shard=1/2"]);
-      assert.equal(status, 1);
-      assert.match(stderr, /the tests failed/);
-      const saved = readdirSync(path.join(dir, "coverage/shards"));
-      assert.deepEqual(saved, [shardFileName({ index: 2, total: 2 })]);
+
+      const failed = runFirstShard('throw new Error("broken on purpose");\n');
+      assert.equal(failed.status, 1);
+      assert.match(failed.output, /broken on purpose/);
+      assert.deepEqual(failed.saved, [shardFileName({ index: 2, total: 2 })]);
+
+      const passed = runFirstShard('import "../branches.mjs";\n');
+      assert.equal(passed.status, 0, passed.output);
+      assert.equal(passed.saved.length, 2);
     });
 
     it("says so when no shard was saved, or when --shard is given as well", () => {
