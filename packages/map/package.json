@@ -143,7 +143,7 @@
     "@cesium/engine": "^26.7.0",
     "@cesium/widgets": "^16.3.3",
     "@geolibre/core": "*",
-    "@maplibre/geojson-vt": "^7.0.1",
+    "@maplibre/geojson-vt": "^7.1.1",
     "@maplibre/vt-pbf": "^4.3.5",
     "@protomaps/basemaps": "^5.7.2",
     "@turf/bbox": "^7.5.1",
@@ -178,8 +178,8 @@
     "@types/geojson": "^7946.0.16",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
-    "tsdown": "^0.23.10",
-    "typescript": "^7.0.2"
+    "tsdown": "^0.23.11",
+    "typescript": "^7.1.2"
   },
   "peerDependencies": {
     "react": "^19.0.0",

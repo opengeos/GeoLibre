@@ -149,7 +149,7 @@
     "geotiff-geokeys-to-proj4": "^2026.12.12",
     "h3-js": "^4.5.0",
     "h5wasm": "^0.11.1",
-    "hyparquet": "^1.35.1",
+    "hyparquet": "^1.35.2",
     "hyparquet-compressors": "^1.1.5",
     "icechunk-js": "^0.7.1",
     "jspdf": "^4.2.1",
@@ -190,12 +190,12 @@
     "shpjs": "^6.2.0",
     "three": "^0.187.0",
     "webdggrid": "^2.2.1",
-    "whitebox-wasm": "^0.7.4",
+    "whitebox-wasm": "^0.8.0",
     "zarrita": "^0.7.7"
   },
   "devDependencies": {
     "@types/geojson": "^7946.0.16",
     "@types/ngeohash": "^0.6.8",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   }
 }
