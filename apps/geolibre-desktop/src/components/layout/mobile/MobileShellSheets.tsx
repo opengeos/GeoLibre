@@ -339,7 +339,7 @@ export function MobileShellSheets({
                 <ViewerLayerPanel
                   mapControllerRef={mapControllerRef}
                   mapReadyGeneration={mapReadyGeneration}
-                  className="w-full border-e-0"
+                  className="w-full border-e-0 min-h-0 flex-1 shrink"
                 />
               ) : (
                 <LayerPanel
