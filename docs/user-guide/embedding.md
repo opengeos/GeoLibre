@@ -223,6 +223,13 @@ project file. Display plugins (layer control, basemaps, time slider, legend and
 colorbar components) keep working, so the project still looks as it was saved. Use `layout=compact` for the complete authoring
 toolbar in a smaller space, or `maponly` for a pure map.
 
+On a touch phone the viewer adapts to the width of the iframe: below 768 px the
+layer list opens in a bottom sheet from a **Layers** tab, so the map keeps the
+full width, and **More** holds the View menu. The Controls menu is not in that
+phone layout; **More → Switch to desktop layout** brings back the sidebar and
+the menus, and **View → Touch interface → Automatic** returns to it. A wider
+iframe, or a narrow one used with a mouse, keeps the sidebar.
+
 ### Drawing in a viewer embed
 
 By default the geometry editor cannot run in `layout=viewer`. Add `draw` and the

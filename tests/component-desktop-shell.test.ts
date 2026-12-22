@@ -22,8 +22,17 @@ const { layoutOptionsFromLocation } =
 const DIAGNOSTICS_DESCRIPTION =
   "Recent network requests, MapLibre errors, console warnings, and runtime exceptions.";
 
+/** Resize the happy-dom window, which its `matchMedia` answers from. */
+function setViewportWidth(width: number) {
+  const { happyDOM } = window as unknown as {
+    happyDOM: { setViewport(size: { width: number; height: number }): void };
+  };
+  happyDOM.setViewport({ width, height: 800 });
+}
+
 afterEach(() => {
   useCredentialStorageStatus.setState({ error: null, revision: 0 });
+  setViewportWidth(1280);
 });
 
 /** The layout the app computes for a plain launch, with optional overrides. */
@@ -47,6 +56,16 @@ function renderShell(options: Partial<LayoutOptions> = {}) {
       onToggleThemeMode: () => {},
     }),
   );
+}
+
+/** The `layout=viewer` chrome with the touch interface on, at a given width. */
+function renderTouchViewer(width: number) {
+  const settings = useDesktopSettingsStore.getState().desktopSettings;
+  useDesktopSettingsStore.setState({
+    desktopSettings: { ...settings, layout: { ...settings.layout, touchUiMode: "touch" } },
+  });
+  setViewportWidth(width);
+  return renderShell({ viewer: true, compact: true, stylePanelVisible: false });
 }
 
 describe("DesktopShell", () => {
@@ -111,5 +130,38 @@ describe("DesktopShell", () => {
     assert.equal(screen.queryByText(DIAGNOSTICS_DESCRIPTION), null);
     fireEvent.click(screen.getByRole("button", { name: /^Diagnostics: \d+/ }));
     await waitFor(() => assert.ok(screen.getByText(DIAGNOSTICS_DESCRIPTION)));
+  });
+
+  it("gives a phone-width viewer the mobile shell with its read-only layer list", () => {
+    useAppStore.getState().addGeoJsonLayer("Stations", { type: "FeatureCollection", features: [] });
+    renderTouchViewer(390);
+    assert.equal(screen.getByTestId("desktop-shell").dataset.mobileShell, "true");
+    assert.equal(document.documentElement.dataset.touchUi, "true");
+    // Only read-only destinations: no Style, Add or Field tab.
+    assert.ok(screen.getByTestId("mobile-nav-layers"));
+    assert.ok(screen.getByTestId("mobile-nav-more"));
+    for (const tab of ["style", "add", "field"]) {
+      assert.equal(screen.queryByTestId(`mobile-nav-${tab}`) === null, true, tab);
+    }
+    // The command palette is not mounted for viewers, so nothing offers it.
+    assert.equal(screen.queryByRole("button", { name: "Search commands" }) === null, true);
+
+    fireEvent.click(screen.getByTestId("mobile-nav-layers"));
+    const sheet = screen.getByTestId("mobile-sheet-layers");
+    assert.equal(sheet.querySelectorAll("aside").length, 1);
+    assert.equal(sheet.querySelector("aside")?.textContent, "LayersStations");
+
+    fireEvent.click(screen.getByTestId("mobile-nav-more"));
+    const more = screen.getByTestId("mobile-sheet-more").textContent ?? "";
+    assert.match(more, /View/);
+    assert.doesNotMatch(more, /New project|Save|Settings|Processing|command/i);
+  });
+
+  it("keeps the sidebar and desktop toolbar for a wide touch viewer", () => {
+    renderTouchViewer(1024);
+    assert.equal(screen.getByTestId("desktop-shell").dataset.mobileShell, undefined);
+    assert.equal(screen.queryByTestId("mobile-bottom-nav") === null, true);
+    assert.ok(screen.getByRole("button", { name: "View" }));
+    assert.equal(document.querySelectorAll("aside.w-72").length, 1);
   });
 });
