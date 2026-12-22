@@ -166,24 +166,28 @@ are listed below.
 | Gallery check      | `npm run gallery:check`          | `docs/gallery.md` and the `docs/demos.md` teaser match `scripts/demo-gallery.json` (regenerate with `npm run gallery`) |
 | Plugin docs check  | `npm run plugins:docs:check`     | The built-in plugin table in `docs/user-guide/plugins.md` matches the plugin registry (regenerate with `npm run plugins:docs`) |
 | Build              | `npm run build`                  | TypeScript compile (`tsc -b`) and Vite build                                                                           |
+| Worker checks      | `npm run test:worker`            | Type checks all five workers (`viewer`, `collab`, `collab-node`, `tiles`, `ai-proxy`) and runs the `collab-node` tests |
 | Frontend tests     | `npm run test:frontend:coverage` | Unit tests under `tests/`, gated on a [coverage floor](maintenance.md#coverage-floors)                                 |
 | Untested modules   | `npm run check:untested-modules` | Source files over 500 lines that no test loads, held by a [baseline ratchet](maintenance.md#untested-module-ratchet)   |
-| Worker checks      | `npm run test:worker`            | Type checks all five workers (`viewer`, `collab`, `collab-node`, `tiles`, `ai-proxy`) and runs the `collab-node` tests |
 | Test type check    | `npm run typecheck:tests`        | `tsc` over `tests/`, gated on a [type-error ratchet](maintenance.md#test-type-check-ratchet)                           |
 | Backend tests      | `npm run test:backend:coverage`  | `pytest` for the Python sidecar, gated on a [coverage floor](maintenance.md#coverage-floors)                           |
 | Docker tests       | `npm run test:docker`            | `pytest` for the container's deployment and sidecar policy scripts under `docker/tests`                                |
 | Rust check         | `npm run check:rust`             | `cargo check` for the Tauri shell                                                                                      |
 
 The middle of the table is grouped into two scripts, which you can also run on
-their own: `npm run ci:frontend` (i18n check through worker checks; Node only)
+their own: `npm run ci:frontend` (i18n check through untested modules; Node only)
 and `npm run ci:backend` (backend and Docker tests; needs Python and the npm CLI
-to run the script, but no `npm install`). CI runs lint, `ci:frontend`,
-`ci:backend` and `check:rust` as separate, parallel jobs in
-`.github/workflows/ci.yml` rather than one after another, with
-`check:shared-deps` and `typecheck:tests` running next to lint in the "Lint and
-type check" job, so if
-you add a step to `npm run ci`, add it to one of those groups and CI picks it
-up.
+to run the script, but no `npm install`). The steps of `ci:frontend` before the
+frontend tests have a script of their own too, `npm run ci:build`.
+
+CI runs lint, `ci:build`, the frontend tests, `ci:backend` and `check:rust` as
+separate, parallel jobs in `.github/workflows/ci.yml` rather than one after
+another, with `check:shared-deps` and `typecheck:tests` running next to lint in
+the "Lint and type check" job. So if you add a step to `npm run ci`, add it to
+`ci:build` or `ci:backend` and CI picks it up. The frontend tests are split over
+three jobs, and the "Frontend coverage" job then applies the coverage floors and
+the untested modules check to their combined coverage. To run one job's share of
+the tests, use `npm run test:frontend:coverage -- --shard=1/3`.
 
 The Rust CI job additionally runs `cargo test --lib`, builds the desktop binary
 with `tauri/custom-protocol`, and checks that it stays alive at launch. After
@@ -200,9 +204,9 @@ The smoke check uses a temporary profile and stops its child on completion or
 interruption. Its debug build checks startup; release-only updater configuration
 checks still run in the guard compiled into the shipped build.
 
-On a pull request, lint and "Build and test" always run. The other jobs (E2E
-core, backend, Rust, containers, and the database and OIDC integration jobs)
-run only when the PR changes a path that feeds them; the `changes` job at the
+On a pull request, lint, the build and the frontend tests always run. The other
+jobs (E2E core, backend, Rust, containers, and the database and OIDC integration
+jobs) run only when the PR changes a path that feeds them; the `changes` job at the
 top of `ci.yml` holds those path filters. A single **CI passed** job waits for
 all of them and fails if any job failed, so it is the one check to watch, and
 the one branch protection requires. A new CI job must be added to its `needs`

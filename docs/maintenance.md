@@ -1577,16 +1577,25 @@ worse. The [untested module ratchet](#untested-module-ratchet) below
 keeps the large modules that no test loads from staying out of sight.
 
 `test:frontend:coverage` runs through `scripts/coverage-check.mjs` rather than
-calling `node --test` directly. Node still enforces all three floors; the wrapper
-only re-measures once when **line** coverage alone comes up short with every test
-passing. Line coverage is nondeterministic on CI (GeoLibre#1889: two runs over
-byte-identical sources reported 81.82% and 76.47%, 114 of 444 files differing on
-lines and _none_ on branches or functions), and it is not reproducible locally on
-either Node 22 or 26. Branch and function shortfalls, and any test failure, fail on
-the spot with no retry, so a real regression still fails fast. `classify()` is
-exported and covered by `tests/coverage-check.test.ts` — change the retry policy
-there, not by loosening a floor. If the retry starts firing regularly, fix the
-measurement instead of widening the mitigation.
+calling `node --test` directly. Node still writes the report and enforces all
+three floors, but `scripts/coverage-merge.mjs` first merges the coverage of the
+test processes (one per test file) into one result per source file. Node can
+merge it too, but its line coverage then depends on the order it reads the
+processes' results in. Some source files are compiled in two ways, such as those
+a component test loads through `tests/helpers/vite-hooks.ts`. Node cannot match
+up the two versions, and the lines of the one it reads later replace the other's,
+whichever tests ran them. That is how two runs over byte-identical sources once
+reported 81.82% and 76.47% of lines, with no difference in branches or functions
+(GeoLibre#1889). The script keeps one version of each file, the one in which the
+most functions were called, whatever order it reads them in, so a shortfall is
+not retried. Lines that only the other version ran count as missed: about 850 of
+them, or 0.1 points, when this was written.
+
+Merging is also what lets CI split the tests. Each "Frontend tests" job runs
+`npm run test:frontend:coverage -- --shard=1/3` (and so on), which saves the
+merged coverage of its share of the test files, and the "Frontend coverage" job
+runs it with `--merge` to report on all of them together. Without either flag, it
+does the whole suite in one go.
 
 The backend coverage runs (and `npm run ci`, which calls the `:coverage` variants)
 need `pytest-cov`, from the sidecar's `dev` extra and the identity server's
@@ -1605,9 +1614,9 @@ every file the suite loaded directly or transitively, and compares it with every
 source file under `apps/*/src` and `packages/*/src`. Declaration files, `index.*`
 barrels, locale catalogs, and generated files (an `AUTO-GENERATED`,
 `@generated`, or `DO NOT EDIT` header, plus the Whitebox menu catalog) do not
-count. It runs right after the coverage step in `ci:frontend`, so in CI's "Build
-and test" job and in `npm run ci`; `ci:web` skips it because it does not measure
-coverage. Run it locally after `npm run test:frontend:coverage`.
+count. It runs right after the coverage step in `ci:frontend`, so in CI's
+"Frontend coverage" job and in `npm run ci`; `ci:web` skips it because it does
+not measure coverage. Run it locally after `npm run test:frontend:coverage`.
 
 Every untested source file over 500 lines must be listed in
 `scripts/untested-modules-baseline.json` with its line count, and the check
@@ -1656,7 +1665,7 @@ TypeScript program into ESLint's process. Native compiler/configuration errors
 fail the command. Source roots deliberately exclude vendored Tauri projects;
 the MCP App is outside the existing typed-rule scope, while CI type-checks it
 with `npx tsc -p apps/geolibre-mcp-app --noEmit` in the lint job and builds it
-with `npm run build:mcp-app` in the Build and test job.
+with `npm run build:mcp-app` in the "Build and worker tests" job.
 
 A local comparison on 2026-11-24 used the original ESLint configuration and
 the new complete command sequentially on the same source snapshot (Linux,
