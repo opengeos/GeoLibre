@@ -25,7 +25,7 @@ npm run lite:build     # same, but DuckDB-WASM from jsDelivr — for hosts with 
 npm run tauri:build    # desktop installers → apps/geolibre-desktop/src-tauri/target/release/bundle/
 npm run typecheck      # alias for the full build (tsc -b && vite build) — writes to dist/, not a pure type-check
 npm run ci             # full local gate: lint + ci:frontend + typecheck:tests + ci:backend + check:rust
-npm run ci:frontend    # build + frontend + worker tests (CI runs the halves as parallel jobs)
+npm run ci:frontend    # build + worker + frontend tests (CI splits these over parallel jobs)
 npm run ci:backend     # sidecar + identity server (coverage-gated) + docker/tests (needs Python and the npm CLI, no npm install)
 ```
 
