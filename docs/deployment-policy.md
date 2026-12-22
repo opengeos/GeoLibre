@@ -372,6 +372,7 @@ A deployment can publish a curated set of preconfigured layers (PMTiles, Zarr, v
 - A vector PMTiles entry must list its layers in `source.sourceLayers`, and a Zarr entry must name its `source.variable`. GeoLibre fills in the other rendering metadata when an entry leaves it out.
 - GeoLibre fetches the bundle separately after startup so a slow or unreachable bundle never delays initial rendering. If loading or parsing fails, the Browser panel's **Shared layers** section reports the failure and logs details to the console while the rest of the app continues working.
 - Entries appear in the read-only **Shared layers** section of the Browser panel next to **My Data** (without Rename, Delete, or Export actions), are kept separate from IndexedDB persistence, and have their IDs prefixed with `deployment:` so user imports cannot overwrite them.
+- Entries cannot refer to files on the user's machine. GeoLibre removes local path fields such as `sourcePath`, ignores entries whose source is a local file, and, in the desktop app, ignores entries whose URL is relative. Embed the features or use an absolute URL instead. Bundles that users import into **My Data** themselves are not affected.
 - Each entry may include a `capabilities` object of boolean UI flags (for example `{ "export": false }`), which is copied onto layers added from the entry. Capabilities only limit what the UI offers; they are not access control.
 - Plugins can inspect and add entries through `app.listLayerLibrary?.()` and `app.addLayerFromLibrary?.(entryId, options)`.
 
