@@ -229,8 +229,7 @@ export function SettingsDialog({
     ? SECTION_GATE[initialOpenRequest.section]
     : undefined;
   const initialSectionShown =
-    initialOpenRequest != null &&
-    (!initialSectionGate || showSettingsItem(initialSectionGate));
+    initialOpenRequest != null && (!initialSectionGate || showSettingsItem(initialSectionGate));
   const [triggerOpen, setTriggerOpen] = useState(initialTriggerOpen);
   const [open, setOpen] = useState(initialOpenRequest != null);
   const [section, setSection] = useState<SettingsSection>(

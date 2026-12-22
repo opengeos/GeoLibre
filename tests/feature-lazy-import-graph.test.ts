@@ -109,9 +109,7 @@ describe("first-view feature import graph", () => {
   });
 
   it("loads raster conversion only from a raster conversion callback", () => {
-    const handlers = read(
-      "apps/geolibre-desktop/src/hooks/desktop-shell/useRasterFileHandlers.ts",
-    );
+    const handlers = read("apps/geolibre-desktop/src/hooks/desktop-shell/useRasterFileHandlers.ts");
     assert.doesNotMatch(handlers, /from ["']@geolibre\/processing["']/);
     assert.match(handlers, /await import\(["']@geolibre\/processing["']\)/);
   });

@@ -3,10 +3,7 @@ import { Settings } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ComponentType } from "react";
 import { useTranslation } from "react-i18next";
 import type { SettingsDialogProps } from "./SettingsDialog";
-import {
-  OPEN_SETTINGS_EVENT,
-  type OpenSettingsRequest,
-} from "./settings/settings-sections";
+import { OPEN_SETTINGS_EVENT, type OpenSettingsRequest } from "./settings/settings-sections";
 
 type SettingsDialogComponent = ComponentType<SettingsDialogProps>;
 
