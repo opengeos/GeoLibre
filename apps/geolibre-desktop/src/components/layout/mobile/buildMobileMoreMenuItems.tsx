@@ -59,7 +59,7 @@ export interface BuildMobileMoreMenuOptions {
   canManageSettings: boolean;
   diagnosticsErrorCount: number;
   processingCommands: readonly Command[];
-  onOpenCommandPalette: () => void;
+  onOpenCommandPalette?: () => void;
   onNewProject: () => void;
   onOpenFromFile: () => void;
   onOpenFromUrl: () => void;
@@ -346,13 +346,15 @@ export function buildMobileMoreMenuItems({
       onSelect: onOpenManagePlugins,
     });
   }
-  toolsItems.push({
-    kind: "action",
-    id: "command-palette",
-    label: t("mobileShell.more.commandPalette"),
-    icon: <Search className="h-4 w-4" />,
-    onSelect: onOpenCommandPalette,
-  });
+  if (onOpenCommandPalette) {
+    toolsItems.push({
+      kind: "action",
+      id: "command-palette",
+      label: t("mobileShell.more.commandPalette"),
+      icon: <Search className="h-4 w-4" />,
+      onSelect: onOpenCommandPalette,
+    });
+  }
 
   const appItems: TouchMenuItem[] = [
     ...(canManageSettings
