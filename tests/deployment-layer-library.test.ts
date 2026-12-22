@@ -291,6 +291,7 @@ describe("deployment Layer Library policy and loader (#4242)", () => {
       const local = [
         "file:///home/user/a.pmtiles",
         "file:home/user/a.pmtiles",
+        "content://com.android.externalstorage.documents/document/primary%3Aa.pmtiles",
         " fi\nle:///home/user/a.pmtiles",
         "C:\\data\\a.pmtiles",
         "\\\\server\\share\\a.pmtiles",

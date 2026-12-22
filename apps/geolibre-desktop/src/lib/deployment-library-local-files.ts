@@ -28,10 +28,10 @@ const INLINE_DATA_KEYS: ReadonlySet<string> = new Set(["embeddedGeoJSON", "featu
 const URL_KEY = /^(?:data|tiles|urls|href|url|\w+Url)$/i;
 
 /**
- * Schemes the desktop app serves from disk, plus `file:` itself. A new protocol
- * that takes a disk path must be added here.
+ * Schemes the desktop app serves from disk, plus `file:` and Android's `content:`. A
+ * new protocol that takes a disk path must be added here.
  */
-const LOCAL_SCHEME = /^(?:file|asset|mbtiles|geolibre-(?:native-)?mbtiles|local-[a-z]+):/i;
+const LOCAL_SCHEME = /^(?:file|content|asset|mbtiles|geolibre-(?:native-)?mbtiles|local-[a-z]+):/i;
 
 /**
  * The hosts those schemes take on Windows and Android. A `{s}` placeholder could
@@ -49,8 +49,13 @@ const HAS_SCHEME = /^[a-z][a-z\d+.-]*:/i;
 
 /** Whether an HTTP URL's host, once decoded as a request would, serves local files. */
 function hasLocalSchemeHost(text: string): boolean {
-  if (!/^https?:/i.test(text) || !URL.canParse(text)) return false;
-  return LOCAL_SCHEME_HOST.test(new URL(text).hostname);
+  if (!/^https?:/i.test(text)) return false;
+  // `URL.canParse` is missing from the oldest iOS and macOS webviews supported.
+  try {
+    return LOCAL_SCHEME_HOST.test(new URL(text).hostname);
+  } catch {
+    return false;
+  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -87,8 +92,8 @@ function hasLocalReference(value: unknown, isUrl = false): boolean {
  *
  * Path fields are dropped, so an entry that also embeds its features or names a
  * remote URL still works and `normalizeLayerLibraryEntries` discards one left
- * with nothing to load. An entry whose source or metadata points at a local file
- * is refused outright.
+ * with nothing to load. An entry whose source or remaining metadata still points
+ * at a local file is refused outright.
  *
  * @param entries - The bundle's raw entries, before normalization.
  * @returns The entries that remain, without their local path fields.
