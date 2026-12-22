@@ -80,7 +80,7 @@ function harness(
       controller = new AbortController(),
       type: "json" | "string" | "arrayBuffer" = "json",
     ) {
-      const request = await consent.transformRequest(url);
+      const request = await consent.transformRequest(url, "Unknown");
       return consent.load({ ...request, type } as RequestParameters, controller);
     },
     fetches() {
@@ -249,7 +249,8 @@ describe("MCP preview network consent", () => {
   it("rejects credential-bearing URLs before any approval or fetch tool call", async () => {
     const view = harness();
     assert.throws(
-      () => view.consent.transformRequest("https://user:secret@private.example.test/style"),
+      () =>
+        view.consent.transformRequest("https://user:secret@private.example.test/style", "Style"),
       /credential-bearing/,
     );
     assert.equal(view.grants().length, 0);
