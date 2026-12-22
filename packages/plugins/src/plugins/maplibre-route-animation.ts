@@ -22,11 +22,13 @@ import {
 } from "./route-animation-geometry";
 import { LocalizedError } from "../localized-error";
 import {
+  ROUTE_CAMERA_TURN_SEC,
   ROUTE_CAMERA_VIEWS,
   ROUTE_PILOT_EYE_M,
   RouteCameraEase,
   type RouteCameraPose,
   type RouteCameraView,
+  cameraHeading,
   pilotLookAhead,
   routeCameraPose,
   shouldEaseRouteCamera,
@@ -991,7 +993,12 @@ class RouteAnimationEngine {
       pilot ??
       routeCameraPose(view, {
         coord: point.coord,
-        headingDeg: point.bearing,
+        headingDeg: cameraHeading(
+          this.coords,
+          this.cumulative,
+          distance,
+          this.settings.speedMps * ROUTE_CAMERA_TURN_SEC,
+        ),
         // Outside an ease, a flat route leaves the center to the map.
         altitudeM:
           this.elevation.active || this.cameraEase.active ? this.aircraftAltitude(point) : 0,

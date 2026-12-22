@@ -1154,6 +1154,27 @@ describe("CesiumRouteAnimationEngine camera views", () => {
     engine.destroy();
   });
 
+  it("turns the follow and pilot cameras through a bend instead of snapping at the vertex", () => {
+    const bend: LngLat[] = [
+      [0, 0],
+      [0.01, 0],
+      [0.01, 0.01],
+    ];
+    const mock = createMockGlobe(0);
+    const headings: number[] = [];
+    Object.assign(mock.camera, {
+      setView: (view: { orientation: MockHeadingPitchRoll }) =>
+        headings.push((view.orientation.heading * 180) / Math.PI),
+    });
+    const onCorner = { ...settings, progress: 0.5 };
+    const engine = new CesiumRouteAnimationEngine(mock.handle, onCorner, bend, [], FLAT);
+    headings.push(mock.cameraViews.at(-1)!.bearing);
+    engine.applySettings({ ...onCorner, cameraView: "pilot" });
+    assert.equal(headings.length, 2);
+    for (const heading of headings) assert.ok(Math.abs(heading - 45) < 0.5, `${heading}`);
+    engine.destroy();
+  });
+
   it("looks out from the aircraft in pilot view and hides it", () => {
     const mock = createMockGlobe(0);
     const views: { destination: MockCartesian3; orientation: MockHeadingPitchRoll }[] = [];

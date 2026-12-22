@@ -22,9 +22,11 @@ import {
   routeModelAttitudeForRoute,
 } from "./route-animation-model";
 import {
+  ROUTE_CAMERA_TURN_SEC,
   ROUTE_PILOT_EYE_M,
   RouteCameraEase,
   type RouteCameraPose,
+  cameraHeading,
   routeCameraPose,
   shouldEaseRouteCamera,
 } from "./route-camera";
@@ -835,12 +837,18 @@ export class CesiumRouteAnimationEngine {
       this.inPilot = false;
       return;
     }
-    const { coord, bearing } = point;
-    let mapBearing = bearing;
+    const { coord } = point;
+    const heading = cameraHeading(
+      this.coords,
+      this.cumulative,
+      distance,
+      this.settings.speedMps * ROUTE_CAMERA_TURN_SEC,
+    );
+    let mapBearing = heading;
     if (!this.settings.followRotate) {
-      const heading = this.globe.camera?.heading;
-      if (typeof heading === "number" && Number.isFinite(heading)) {
-        mapBearing = ((((heading * 180) / Math.PI) % 360) + 360) % 360;
+      const turned = this.globe.camera?.heading;
+      if (typeof turned === "number" && Number.isFinite(turned)) {
+        mapBearing = ((((turned * 180) / Math.PI) % 360) + 360) % 360;
       } else {
         mapBearing = this.globe.readView?.().bearing ?? 0;
       }
@@ -850,7 +858,7 @@ export class CesiumRouteAnimationEngine {
     // altitude is not used here.
     const pose = routeCameraPose(view, {
       coord: [coord[0], coord[1]],
-      headingDeg: bearing,
+      headingDeg: heading,
       altitudeM: 0,
       followPitch: this.settings.followPitch,
       followZoom: this.settings.followZoom,
@@ -915,7 +923,7 @@ export class CesiumRouteAnimationEngine {
     camera.setView({
       destination: Cesium.Cartesian3.fromDegrees(lng, lat, altitude + ROUTE_PILOT_EYE_M),
       orientation: {
-        heading: (point.bearing * Math.PI) / 180,
+        heading: (chasePose.bearing * Math.PI) / 180,
         pitch: (climb * Math.PI) / 180,
         roll: 0,
       },

@@ -4,7 +4,7 @@
  * imports, so it can be unit tested on its own.
  */
 
-import { type LngLat, pointAlongLine } from "./route-animation-geometry";
+import { type LngLat, bearingBetween, pointAlongLine } from "./route-animation-geometry";
 
 /** The follow camera's views, in the order the panel lists them. */
 export const ROUTE_CAMERA_VIEWS = [
@@ -25,6 +25,9 @@ export const ROUTE_CAMERA_EASE_MS = 600;
 export const ROUTE_PILOT_LOOKAHEAD_M = 300;
 /** Height of the pilot's eye above the aircraft position. */
 export const ROUTE_PILOT_EYE_M = 2;
+/** Seconds of travel before and after the aircraft that set the camera's heading. */
+export const ROUTE_CAMERA_TURN_SEC = 3;
+const TURN_SAMPLES = 16;
 const ORBIT_DEG_PER_SEC = 12;
 const SIDE_MIN_PITCH = 60;
 const ORBIT_MIN_PITCH = 55;
@@ -157,6 +160,37 @@ const canAnimate = (): boolean =>
  */
 export function shouldEaseRouteCamera(): boolean {
   return canAnimate() && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches !== true;
+}
+
+/**
+ * The heading the camera takes at a place on the route. The line itself changes
+ * direction at every vertex, which would jerk the camera, so this is the
+ * direction from the middle of the stretch behind to the middle of the stretch
+ * ahead, each `reachMeters` long: the camera turns through a bend.
+ */
+export function cameraHeading(
+  coords: LngLat[],
+  cumulative: number[],
+  distanceMeters: number,
+  reachMeters: number,
+): number {
+  const middle = (side: 1 | -1): LngLat => {
+    const sum: LngLat = [0, 0];
+    for (let i = 0.5; i < TURN_SAMPLES; i += 1) {
+      const distance = distanceMeters + (side * reachMeters * i) / TURN_SAMPLES;
+      const { coord } = pointAlongLine(coords, cumulative, distance);
+      sum[0] += coord[0];
+      sum[1] += coord[1];
+    }
+    return [sum[0] / TURN_SAMPLES, sum[1] / TURN_SAMPLES];
+  };
+  const behind = middle(-1);
+  const ahead = middle(1);
+  // Where the route turns straight back, the two stretches lie on each other.
+  if (Math.hypot(ahead[0] - behind[0], ahead[1] - behind[1]) < 1e-9) {
+    return pointAlongLine(coords, cumulative, distanceMeters).bearing;
+  }
+  return bearingBetween(behind, ahead);
 }
 
 /**

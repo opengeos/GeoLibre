@@ -5,6 +5,7 @@ import {
   ROUTE_CAMERA_VIEWS,
   RouteCameraEase,
   blendCameraPose,
+  cameraHeading,
   pilotLookAhead,
   routeCameraPose,
   type RouteCameraInput,
@@ -121,6 +122,50 @@ describe("RouteCameraEase", () => {
     ease.start(from, 0);
     ease.cancel();
     assert.equal(ease.apply(to, 1), to);
+  });
+});
+
+describe("cameraHeading", () => {
+  // East for a kilometer, then north for another.
+  const bend: LngLat[] = [
+    [0, 0],
+    [0.009, 0],
+    [0.009, 0.009],
+  ];
+  const { cumulative, totalMeters } = measureLine(bend);
+  const corner = cumulative[1];
+  const at = (distance: number) => cameraHeading(bend, cumulative, distance, 200);
+  const turn = (a: number, b: number) => Math.abs(((b - a + 540) % 360) - 180);
+
+  it("is the line's direction where the line is straight, also at its ends", () => {
+    for (const distance of [0, 500, corner - 200]) assert.ok(turn(at(distance), 90) < 0.01);
+    for (const distance of [corner + 200, totalMeters]) assert.ok(turn(at(distance), 0) < 0.01);
+  });
+
+  it("turns through a bend instead of snapping at the vertex", () => {
+    assert.ok(turn(at(corner), 45) < 0.1, `${at(corner)} at the corner`);
+    for (let d = corner - 210; d < corner + 210; d += 1) {
+      assert.ok(turn(at(d), at(d + 1)) < 1, `${turn(at(d), at(d + 1))} at ${d - corner} m`);
+    }
+  });
+
+  it("holds steady on a line with small wobbles", () => {
+    const wobbly = Array.from({ length: 200 }, (_, i): LngLat => [i * 1e-4, i % 2 ? 1e-6 : 0]);
+    const line = measureLine(wobbly);
+    for (let d = 500; d < 700; d += 5) {
+      assert.ok(turn(cameraHeading(wobbly, line.cumulative, d, 200), 90) < 0.05);
+    }
+  });
+
+  it("falls back to the line where the route turns straight back", () => {
+    const back: LngLat[] = [
+      [0, 0],
+      [0.01, 0],
+      [0, 0],
+    ];
+    const line = measureLine(back);
+    const heading = cameraHeading(back, line.cumulative, line.cumulative[1], 200);
+    assert.ok(turn(heading, 90) < 0.01 || turn(heading, 270) < 0.01, `${heading}`);
   });
 });
 

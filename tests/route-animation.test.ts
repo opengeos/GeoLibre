@@ -769,6 +769,20 @@ describe("camera views", () => {
     }
   }
 
+  it("turns the camera through a bend instead of snapping at the vertex", () => {
+    const { jumps } = start();
+    const bend: LngLat[] = [
+      [0, 0],
+      [0.01, 0],
+      [0.01, 0.01],
+    ];
+    setRouteAnimationRoute(bend, [3000, 3000, 3000]);
+    setRouteAnimationSettings({ progress: 0.5 });
+    const bearing = jumps.at(-1)?.bearing as number;
+    assert.ok(Math.abs(bearing - 45) < 0.5, `bearing ${bearing} on the corner`);
+    resetStore();
+  });
+
   it("loads settings saved before camera views, and junk, as chase", () => {
     assert.equal(normalizeRouteAnimationSettings({ followCamera: true }).cameraView, "chase");
     assert.equal(normalizeRouteAnimationSettings({ cameraView: "drone" }).cameraView, "chase");
