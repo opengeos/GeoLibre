@@ -48,7 +48,11 @@ export interface TouchUiState {
  * preference, pointer coarseness, mobile OS detection, viewport width, and
  * embed layout flags.
  */
-export function useTouchUi(options?: { compact?: boolean; panelsHidden?: boolean }): TouchUiState {
+export function useTouchUi(options?: {
+  compact?: boolean;
+  panelsHidden?: boolean;
+  viewer?: boolean;
+}): TouchUiState {
   const touchUiMode = useDesktopSettingsStore((s) => s.desktopSettings.layout.touchUiMode);
   const coarsePointer = useIsCoarsePointer();
   const mobileViewport = useIsMobileViewport();
@@ -65,6 +69,7 @@ export function useTouchUi(options?: { compact?: boolean; panelsHidden?: boolean
     mobileViewport,
     compact: options?.compact ?? false,
     panelsHidden: options?.panelsHidden ?? false,
+    viewer: options?.viewer ?? false,
   });
 
   return { touchUi, mobileShell, mobileViewport, touchUiMode };

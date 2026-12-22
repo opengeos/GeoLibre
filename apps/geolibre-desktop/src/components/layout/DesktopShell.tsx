@@ -358,8 +358,11 @@ export function DesktopShell({
   const { touchUi, mobileShell } = useTouchUi({
     compact: layoutOptions.compact,
     panelsHidden: layoutOptions.panelsHidden,
+    viewer: layoutOptions.viewer,
   });
-  useApplyTouchUiAttribute(touchUi && !layoutOptions.compact && !layoutOptions.panelsHidden);
+  useApplyTouchUiAttribute(
+    (touchUi && !layoutOptions.compact && !layoutOptions.panelsHidden) || mobileShell,
+  );
   const mobile = useMobileShellState(mobileShell);
   const { openMobileTab } = mobile;
   const uiProfile = useDesktopSettingsStore((s) => s.desktopSettings.uiProfile);
