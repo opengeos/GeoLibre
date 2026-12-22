@@ -290,13 +290,14 @@ export async function refreshFlightPlanLayer(
     setMissing(false);
     return;
   }
-  // A newer call, or a project opened while a sample was pending, wins.
+  const samePlan = (): boolean => flightPlansEqual(getRouteAnimationSettings().flightPlan, plan);
+  // A newer call, or a project or body changed while a sample was pending, wins.
   const stale = (): boolean =>
-    mine !== generation || !flightPlansEqual(getRouteAnimationSettings().flightPlan, plan);
+    mine !== generation || !samePlan() || getActiveMeanRadiusMeters() !== radiusM;
   // A newer call owns the pending selection and clears it itself; a plan
   // replaced under this call (another project) must not inherit it.
   const dropStale = (): void => {
-    if (mine === generation) pendingSelect = false;
+    if (mine === generation && !samePlan()) pendingSelect = false;
   };
   // The terrain as drawn is the only ground a passive refresh trusts: elsewhere
   // MapLibre answers from a coarse parent tile. An edit also falls back to that
@@ -466,6 +467,7 @@ function setMissing(value: boolean): void {
 
 function savePlan(app: GeoLibreAppAPI, plan: FlightPlan | null): void {
   setRouteAnimationSettings({ flightPlan: plan });
+  watchBody(app);
   if (plan) watchTerrain(app);
   else stopWatchingTerrain();
   refreshQuietly(app, { select: true });
@@ -487,6 +489,7 @@ function refreshQuietly(app: GeoLibreAppAPI, options: FlightPlanRefreshOptions):
 export function resumeFlightPlan(app: GeoLibreAppAPI): void {
   const plan = getRouteAnimationSettings().flightPlan;
   if (!plan) return;
+  watchBody(app);
   watchTerrain(app);
   if (!findPlanLayer(app)) refreshQuietly(app, { select: false });
 }
@@ -497,6 +500,30 @@ export function resumeFlightPlan(app: GeoLibreAppAPI): void {
 
 /** Wait this long after the last terrain or DEM event before re-sampling. */
 const TERRAIN_REFRESH_DEBOUNCE_MS = 300;
+
+let bodyWatchApp: GeoLibreAppAPI | null = null;
+
+/**
+ * Build the plan again when the project moves to another body, whose radius
+ * changes every distance along the line. Lasts for the session and does nothing
+ * without a plan. Idempotent.
+ */
+function watchBody(app: GeoLibreAppAPI): void {
+  const watching = bodyWatchApp !== null;
+  bodyWatchApp = app;
+  if (watching) return;
+  let radiusM = getActiveMeanRadiusMeters();
+  useAppStore.subscribe(() => {
+    const next = getActiveMeanRadiusMeters();
+    if (next === radiusM) return;
+    radiusM = next;
+    // Later, so that a project opened on another body has replaced the plan by then.
+    setTimeout(() => {
+      if (!bodyWatchApp || !getRouteAnimationSettings().flightPlan) return;
+      refreshQuietly(bodyWatchApp, { select: false, resampleAll: true });
+    }, TERRAIN_REFRESH_DEBOUNCE_MS);
+  });
+}
 
 let stopWatch: (() => void) | null = null;
 /** Attaches or drops the DEM listener to match whether any point is still unresolved. */

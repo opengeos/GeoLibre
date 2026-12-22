@@ -22,6 +22,8 @@ import {
 import { LocalizedError } from "../localized-error";
 import { CesiumRouteAnimationEngine } from "./cesium-route-animation";
 import { buildRouteModelDeckLayer } from "./route-animation-deck-model";
+import type { AircraftKind } from "./route-aircraft-meshes";
+import { AIRCRAFT_DEFAULT_SPEED_MPS } from "./route-flight-plan";
 import {
   flightPlansEqual,
   normalizeFlightPlan,
@@ -231,12 +233,13 @@ export function normalizeRouteAnimationSettings(
     layerId: typeof c.layerId === "string" && c.layerId.length > 0 ? c.layerId : base.layerId,
     playing: typeof c.playing === "boolean" ? c.playing : base.playing,
     speedMps,
-    // Saved projects from before this setting infer it: a speed that is not the
-    // app default was chosen by the user.
+    // Saved projects from before this setting infer it: a speed that is neither the
+    // app default nor that of the saved aircraft was chosen by the user.
     speedManual:
       typeof c.speedManual === "boolean"
         ? c.speedManual
-        : speedMps !== DEFAULT_ROUTE_ANIMATION_SETTINGS.speedMps,
+        : speedMps !== DEFAULT_ROUTE_ANIMATION_SETTINGS.speedMps &&
+          speedMps !== AIRCRAFT_DEFAULT_SPEED_MPS[c.aircraft as AircraftKind],
     loop: typeof c.loop === "boolean" ? c.loop : base.loop,
     progress: clampNumber(c.progress, 0, 1, base.progress),
     followCamera: typeof c.followCamera === "boolean" ? c.followCamera : base.followCamera,

@@ -514,7 +514,60 @@ describe("flight plan click tool", () => {
 });
 
 describe("body radius", () => {
-  afterEach(() => setActiveEllipsoidId("earth"));
+  const setBody = (ellipsoidId: string) => {
+    const { preferences, setPreferences } = useAppStore.getState();
+    setPreferences({ ...preferences, map: { ...preferences.map, ellipsoidId } });
+  };
+  /** Longitude where the landing ramp starts, 500 m before the end of a 0.1 degree line. */
+  const rampStart = (radiusM: number) => 0.1 * (1 - 500 / ((0.1 * Math.PI * radiusM) / 180));
+  const hasVertexAt = (s: Stub, lng: number) =>
+    (onlyLayer(s).features[0].geometry as { coordinates: number[][] }).coordinates.some(
+      (c) => Math.abs(c[0] - lng) < 1e-5,
+    );
+  const MOON_M = 1737400;
+  const EARTH_M = 6371008.8;
+
+  afterEach(() => {
+    mock.timers.reset();
+    setBody("earth");
+    setActiveEllipsoidId("earth");
+  });
+
+  it("rebuilds a finished plan when the project moves to another body", async () => {
+    const s = setup();
+    startFlightPlan(s.app);
+    s.click(0, 0);
+    s.click(0.1, 0);
+    finishFlightPlan();
+    assert.ok(hasVertexAt(s, rampStart(EARTH_M)));
+    mock.timers.enable({ apis: ["setTimeout"] });
+    setBody("moon");
+    mock.timers.tick(1000);
+    await Promise.resolve();
+    assert.ok(hasVertexAt(s, rampStart(MOON_M)), "the ramp is 500 m long on the Moon");
+  });
+
+  it("does not write a line measured on the old body after a late ground sample", async () => {
+    const s = setup();
+    let answer: (heights: { height: number }[]) => void = () => {};
+    const app = {
+      ...s.app,
+      getMap: () => null,
+      getCesiumScene: () => ({
+        Cesium: {
+          Cartographic: { fromDegrees: () => ({}) },
+          sampleTerrainMostDetailed: () => new Promise((resolve) => (answer = resolve)),
+        },
+        viewer: { terrainProvider: {} },
+      }),
+    } as unknown as GeoLibreAppAPI;
+    setRouteAnimationSettings({ flightPlan: SAVED_PLAN });
+    const pending = refreshFlightPlanLayer(app);
+    setBody("moon");
+    answer([]);
+    await pending;
+    assert.equal(s.layers.size, 0);
+  });
 
   it("builds the line on the active body's surface", () => {
     setActiveEllipsoidId("moon");

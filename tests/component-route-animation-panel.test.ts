@@ -833,7 +833,7 @@ describe("RouteAnimationPanel", () => {
       });
       fireEvent.keyDown(screen.getByRole("slider", { name: "Speed" }), { key: "ArrowLeft" });
       assert.equal(speed(), 9);
-      routeAnimation.setRouteAnimationSettings({ speedMps: 40 });
+      routeAnimation.setRouteAnimationSettings({ speedMps: 40, speedManual: true });
       cleanup();
       renderPanel();
       fireEvent.change(screen.getByRole("combobox", { name: "Marker" }), {
@@ -868,6 +868,20 @@ describe("RouteAnimationPanel", () => {
       });
       fireEvent.click(btn("Plane"));
       assert.equal(speed(), 40);
+    });
+
+    it("still replaces the helicopter's own speed in a project without the speedManual key", () => {
+      openPanel();
+      act(() => {
+        routeAnimation.restoreRouteAnimation(stub.app, {
+          speedMps: 40,
+          aircraft: "helicopter",
+          markerStyle: "model",
+          open: true,
+        });
+      });
+      fireEvent.click(btn("Plane"));
+      assert.equal(speed(), 70);
     });
 
     it("keeps a speed that came from a saved project", () => {
