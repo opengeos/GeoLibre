@@ -88,7 +88,7 @@
     "linkedom": "^0.18.15",
     "oxlint": "1.98.0",
     "oxlint-tsgolint": "7.1.2000",
-    "terrio-crs": "0.4.0",
+    "terrio-crs": "0.5.0",
     "tsx": "^4.23.16",
     "typescript-eslint": "^8.76.0"
   },
