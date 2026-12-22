@@ -716,9 +716,11 @@ jobs:
 
   ci-passed:
     # The one check to look at (and the one the `main` ruleset requires): green
-    # only when every job above passed or was skipped by `changes`. A failed or
-    # cancelled job, including `changes` itself, turns it red. Add every new CI
-    # job to `needs` here, or a failure in it will not block a merge.
+    # only when every job above passed or was skipped by `changes`. Any other
+    # result turns it red: a job (`changes` included) that failed or was
+    # cancelled, or one that never got a runner, which GitHub calls "abandoned".
+    # Add every new CI job to `needs` here, or a failure in it will not block a
+    # merge.
     name: CI passed
     runs-on: ubuntu-22.04
     timeout-minutes: 5
@@ -742,8 +744,8 @@ jobs:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
-          failed="$(echo "$RESULTS" | jq -r '[to_entries[] | select(.value.result == "failure" or .value.result == "cancelled") | .key] | join(", ")')"
+          failed="$(echo "$RESULTS" | jq -r '[to_entries[] | select(.value.result != "success" and .value.result != "skipped") | .key] | join(", ")')"
           if [ -n "$failed" ]; then
-            echo "::error::Failed or cancelled: $failed"
+            echo "::error::Failed, cancelled or never ran: $failed"
             exit 1
           fi
