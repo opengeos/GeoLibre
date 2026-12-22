@@ -700,7 +700,7 @@ describe("camera views", () => {
   function fakeMap(extra: Record<string, unknown> = {}) {
     const jumps: Call[] = [];
     const lookups: unknown[][] = [];
-    const state = { clamped: true };
+    const state = { clamped: true, terrainQueries: 0 };
     const map = {
       on: () => {},
       off: () => {},
@@ -714,7 +714,10 @@ describe("camera views", () => {
       getBearing: () => 0,
       getMaxPitch: () => 85,
       getCenterElevation: () => 0,
-      queryTerrainElevation: () => 100,
+      queryTerrainElevation: () => {
+        state.terrainQueries += 1;
+        return 100;
+      },
       getCenterClampedToGround: () => state.clamped,
       setCenterClampedToGround: (value: boolean) => {
         state.clamped = value;
@@ -817,7 +820,9 @@ describe("camera views", () => {
     withClock(true, () => {
       const { jumps, state } = start();
       setRouteAnimationElevation({ active: false, verticalScale: 1, offset: 0 });
+      const asked = state.terrainQueries;
       setRouteAnimationSettings({ cameraView: "front" });
+      assert.equal(state.terrainQueries, asked, "the height is not used, so it is not asked for");
       assert.equal(jumps.at(-1)!.bearing, 270);
       assert.equal(jumps.at(-1)!.elevation, undefined);
       assert.equal(state.clamped, true);

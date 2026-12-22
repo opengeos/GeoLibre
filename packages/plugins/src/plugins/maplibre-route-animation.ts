@@ -168,7 +168,8 @@ export interface RouteAnimationSettings {
   followZoom: number;
   /**
    * When true, the map rotates so the direction of travel points up-screen (a
-   * chase cam). When false the map stays north-up while following.
+   * chase cam). When false the map stays north-up while following. Only for the
+   * chase and bird's eye views; the others always turn with the route.
    */
   followRotate: boolean;
   /**
@@ -991,7 +992,9 @@ class RouteAnimationEngine {
       routeCameraPose(view, {
         coord: point.coord,
         headingDeg: point.bearing,
-        altitudeM: this.aircraftAltitude(point),
+        // Outside an ease, a flat route leaves the center to the map.
+        altitudeM:
+          this.elevation.active || this.cameraEase.active ? this.aircraftAltitude(point) : 0,
         followPitch: this.settings.followPitch,
         followZoom: this.settings.followZoom,
         followRotate: this.settings.followRotate,
@@ -1002,12 +1005,7 @@ class RouteAnimationEngine {
       });
     // A flat route's aircraft is on the ground, where a clamped center already is.
     const lifted = pilot !== null || this.elevation.active;
-    const shown = this.cameraEase.active
-      ? this.cameraEase.apply(
-          lifted ? pose : { ...pose, altitudeM: this.terrainElevation(pose.center) },
-          performance.now(),
-        )
-      : pose;
+    const shown = this.cameraEase.apply(pose, performance.now());
     const options = {
       center: shown.center,
       pitch: shown.pitch,
@@ -1096,12 +1094,13 @@ class RouteAnimationEngine {
     const minDrop =
       haversineMeters(point.coord, ahead.coord) *
       Math.tan(((90 - this.map.getMaxPitch()) * Math.PI) / 180);
+    const altitudeM = Math.min(aheadAltitude, eye - minDrop);
     // engine-audit-allow: maplibre-only
     const options = this.map.calculateCameraOptionsFromTo(
       point.coord as unknown as Parameters<MapLibreMap["calculateCameraOptionsFromTo"]>[0],
       eye,
       ahead.coord as unknown as Parameters<MapLibreMap["calculateCameraOptionsFromTo"]>[2],
-      Math.min(aheadAltitude, eye - minDrop),
+      altitudeM,
     );
     const center = options.center as LngLat | { lng: number; lat: number };
     return {
@@ -1109,7 +1108,7 @@ class RouteAnimationEngine {
       zoom: options.zoom as number,
       pitch: options.pitch as number,
       bearing: options.bearing as number,
-      altitudeM: options.elevation as number,
+      altitudeM,
     };
   }
 

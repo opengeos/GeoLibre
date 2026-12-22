@@ -136,6 +136,13 @@ describe("RouteAnimationPanel", () => {
     assert.equal(view()!.value, "chase");
     fireEvent.change(view()!, { target: { value: "orbit" } });
     assert.equal(routeAnimation.getRouteAnimationSnapshot().cameraView, "orbit");
+    // Only two views can keep the map from turning; the others turn with the route.
+    const rotate = () => screen.queryByRole("button", { name: "Rotate to heading" });
+    const withRotate = Array.from(view()!.options).flatMap((option) => {
+      fireEvent.change(view()!, { target: { value: option.value } });
+      return rotate() ? [option.value] : [];
+    });
+    assert.deepEqual(withRotate, ["chase", "birdseye"]);
   });
 
   describe("3D aircraft marker", () => {

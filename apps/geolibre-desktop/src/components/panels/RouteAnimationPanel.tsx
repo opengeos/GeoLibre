@@ -801,13 +801,16 @@ function RouteAnimationCard({ mapControllerRef }: RouteAnimationPanelProps) {
                 format={(v) => v.toFixed(1)}
                 onChange={(v) => setRouteAnimationSettings({ followZoom: v })}
               />
-              <ToggleChip
-                active={followRotate}
-                icon={<Compass className="h-3.5 w-3.5" />}
-                label={t("toolbar.routeAnimation.followRotate")}
-                disabled={busy}
-                onClick={() => setRouteAnimationSettings({ followRotate: !followRotate })}
-              />
+              {/* The other views always turn with the route. */}
+              {(cameraView === "chase" || cameraView === "birdseye") && (
+                <ToggleChip
+                  active={followRotate}
+                  icon={<Compass className="h-3.5 w-3.5" />}
+                  label={t("toolbar.routeAnimation.followRotate")}
+                  disabled={busy}
+                  onClick={() => setRouteAnimationSettings({ followRotate: !followRotate })}
+                />
+              )}
             </div>
           )}
 
