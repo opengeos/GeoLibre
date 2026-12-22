@@ -151,6 +151,7 @@ import {
   openSettingsSection,
   SECTION_GATE,
   SECTION_ITEMS,
+  type OpenSettingsRequest,
   type SettingsFocusTarget,
   type SettingsSection,
 } from "./settings/settings-sections";
@@ -161,7 +162,7 @@ export type { SettingsFocusTarget, SettingsSection };
 /** A plugin offered as a visibility toggle in the Interface section. */
 export type { ProfilePlugin };
 
-interface SettingsDialogProps {
+export interface SettingsDialogProps {
   buttonClassName?: string;
   buttonSize?: "default" | "sm" | "lg" | "icon" | null;
   iconClassName?: string;
@@ -176,6 +177,10 @@ interface SettingsDialogProps {
   onToggleThemeMode: () => void;
   /** Whether to render the toolbar dropdown trigger. Set false in mobile shell mode. */
   renderTrigger?: boolean;
+  /** Open the lightweight trigger menu after a deferred first interaction. */
+  initialTriggerOpen?: boolean;
+  /** Deep link captured before the deferred implementation mounted. */
+  initialOpenRequest?: OpenSettingsRequest;
 }
 
 export function SettingsDialog({
@@ -189,6 +194,8 @@ export function SettingsDialog({
   themeMode,
   onToggleThemeMode,
   renderTrigger = true,
+  initialTriggerOpen = false,
+  initialOpenRequest,
 }: SettingsDialogProps) {
   const { t } = useTranslation();
   const { language, options: languageOptions, setLanguage } = useLanguage();
@@ -218,8 +225,17 @@ export function SettingsDialog({
   // Language/Layout/Interface entries are always shown so the profile UI stays
   // reachable.
   const showSettingsItem = (id: string) => isMenuItemVisible(desktopSettings.uiProfile, id);
-  const [open, setOpen] = useState(false);
-  const [section, setSection] = useState<SettingsSection>("map");
+  const initialSectionGate = initialOpenRequest
+    ? SECTION_GATE[initialOpenRequest.section]
+    : undefined;
+  const initialSectionShown =
+    initialOpenRequest != null &&
+    (!initialSectionGate || showSettingsItem(initialSectionGate));
+  const [triggerOpen, setTriggerOpen] = useState(initialTriggerOpen);
+  const [open, setOpen] = useState(initialOpenRequest != null);
+  const [section, setSection] = useState<SettingsSection>(
+    initialSectionShown && initialOpenRequest ? initialOpenRequest.section : "map",
+  );
   const languagePack = useLanguagePack(open, language);
   // Browser and Comments are dockable right panels: the registry owns whether
   // they are on screen and `registerPersistedRightPanel` mirrors that into
@@ -234,7 +250,9 @@ export function SettingsDialog({
   const toggleCommentsPanel = (show: boolean) => applyRightPanelVisibility(COMMENTS_PANEL_ID, show);
   // A field a deep-link asked us to focus once its section renders; cleared
   // after the focus lands so a later open without a focus request stays put.
-  const [pendingFocus, setPendingFocus] = useState<SettingsFocusTarget | null>(null);
+  const [pendingFocus, setPendingFocus] = useState<SettingsFocusTarget | null>(
+    initialSectionShown ? (initialOpenRequest?.focus ?? null) : null,
+  );
   const shareTokenInputRef = useRef<HTMLInputElement>(null);
   const cesiumTokenInputRef = useRef<HTMLInputElement>(null);
   const mapboxTokenInputRef = useRef<HTMLInputElement>(null);
@@ -934,7 +952,7 @@ export function SettingsDialog({
   return (
     <>
       {renderTrigger ? (
-        <DropdownMenu>
+        <DropdownMenu open={triggerOpen} onOpenChange={setTriggerOpen}>
           <DropdownMenuTrigger asChild>
             <Button
               className={buttonClassName}

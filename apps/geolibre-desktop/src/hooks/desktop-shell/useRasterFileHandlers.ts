@@ -9,14 +9,6 @@ import {
   setUnrestorableRasterHandler,
   type NonTiledRasterRequest,
 } from "@geolibre/plugins/maplibre-raster";
-import {
-  convertGeoTiffToCog,
-  exceedsBrowserCogConversionLimit,
-  geoTiffSampleCount,
-  isTiff,
-  LARGE_BROWSER_COG_CONVERSION_SAMPLES,
-  readGeoTiffInfo,
-} from "@geolibre/processing";
 import type { TFunction } from "i18next";
 import { useEffect, useRef, type RefObject } from "react";
 import { dismissNotification, notify, useNotificationStore } from "../../lib/notify";
@@ -136,6 +128,14 @@ export function useRasterFileHandlers(
           );
           return;
         }
+        const {
+          convertGeoTiffToCog,
+          exceedsBrowserCogConversionLimit,
+          geoTiffSampleCount,
+          isTiff,
+          LARGE_BROWSER_COG_CONVERSION_SAMPLES,
+          readGeoTiffInfo,
+        } = await import("@geolibre/processing");
         controller.signal.throwIfAborted();
         // A URL can answer 200 with non-GeoTIFF content (an auth/login or error
         // page), which downloads fine but is not convertible. Sniff the TIFF
@@ -302,7 +302,9 @@ export function useRasterFileHandlers(
     // zoomed well in. Say why, and offer the conversion when the browser can
     // hold it; otherwise point at the desktop GDAL tools.
     const noticeCleanups = new Set<() => void>();
-    setOverviewlessRasterHandler((request) => {
+    setOverviewlessRasterHandler(async (request) => {
+      const { exceedsBrowserCogConversionLimit, geoTiffSampleCount } =
+        await import("@geolibre/processing");
       const t = translateRef.current;
       const convertible =
         !request.bytesAreRemote && !exceedsBrowserCogConversionLimit(geoTiffSampleCount(request));

@@ -3,6 +3,27 @@
 import { lazy } from "react";
 import { OgcProcessesLoadError } from "../processing/OgcProcessesLoadError";
 
+// Alternate renderer hosts stay out of the MapLibre first view. Their own
+// engine adapters already lazy-load the heaviest SDK pieces; this boundary also
+// keeps the host-specific UI and glue out until a project selects that engine.
+export const PrimaryMapboxCanvas = lazy(() =>
+  import("./PrimaryMapboxCanvas").then((module) => ({
+    default: module.PrimaryMapboxCanvas,
+  })),
+);
+
+export const PrimaryArcgisCanvas = lazy(() =>
+  import("./PrimaryArcgisCanvas").then((module) => ({
+    default: module.PrimaryArcgisCanvas,
+  })),
+);
+
+export const PrimaryCesiumCanvas = lazy(() =>
+  import("./PrimaryCesiumCanvas").then((module) => ({
+    default: module.PrimaryCesiumCanvas,
+  })),
+);
+
 export const OgcProcessesDialog = lazy(() =>
   import("../processing/OgcProcessesDialog")
     .then((module) => ({ default: module.OgcProcessesDialog }))

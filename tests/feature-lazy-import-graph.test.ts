@@ -1,0 +1,129 @@
+import assert from "node:assert/strict";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import path from "node:path";
+import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const read = (file: string) => readFileSync(path.join(root, file), "utf8");
+
+const moduleCandidates = (importer: string, specifier: string) => {
+  const base = path.resolve(path.dirname(importer), specifier);
+  return [
+    base,
+    `${base}.ts`,
+    `${base}.tsx`,
+    `${base}.js`,
+    `${base}.jsx`,
+    path.join(base, "index.ts"),
+    path.join(base, "index.tsx"),
+    path.join(base, "index.js"),
+    path.join(base, "index.jsx"),
+  ];
+};
+
+function isTypeOnlyClause(clause: string): boolean {
+  const trimmed = clause.trim();
+  if (trimmed.startsWith("type ")) return true;
+  if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return false;
+  return trimmed
+    .slice(1, -1)
+    .split(",")
+    .filter((binding) => binding.trim())
+    .every((binding) => binding.trim().startsWith("type "));
+}
+
+function staticRelativeImports(file: string): string[] {
+  const source = readFileSync(file, "utf8");
+  const specifiers: string[] = [];
+  const fromPattern = /(?:^|\n)\s*(?:import|export)\s+([^;]*?)\s+from\s+["']([^"']+)["']/g;
+  const sideEffectPattern = /^\s*import\s+["']([^"']+)["']/gm;
+
+  for (const match of source.matchAll(fromPattern)) {
+    if (!isTypeOnlyClause(match[1]) && match[2].startsWith(".")) specifiers.push(match[2]);
+  }
+  for (const match of source.matchAll(sideEffectPattern)) {
+    if (match[1].startsWith(".")) specifiers.push(match[1]);
+  }
+
+  return specifiers.flatMap((specifier) => {
+    const resolved = moduleCandidates(file, specifier).find(
+      (candidate) => existsSync(candidate) && statSync(candidate).isFile(),
+    );
+    return resolved ? [resolved] : [];
+  });
+}
+
+function findStaticImportPath(entry: string, target: string): string[] | null {
+  const absoluteEntry = path.join(root, entry);
+  const absoluteTarget = path.join(root, target);
+  const queue: string[][] = [[absoluteEntry]];
+  const visited = new Set([absoluteEntry]);
+
+  while (queue.length) {
+    const importPath = queue.shift()!;
+    const current = importPath.at(-1)!;
+    if (current === absoluteTarget) return importPath.map((file) => path.relative(root, file));
+    for (const dependency of staticRelativeImports(current)) {
+      if (!visited.has(dependency)) {
+        visited.add(dependency);
+        queue.push([...importPath, dependency]);
+      }
+    }
+  }
+  return null;
+}
+
+describe("first-view feature import graph", () => {
+  it("keeps Settings and Processing implementations behind deferred imports", () => {
+    const toolbar = read("apps/geolibre-desktop/src/components/layout/TopToolbar.tsx");
+    const deferredSettings = read(
+      "apps/geolibre-desktop/src/components/layout/DeferredSettingsDialog.tsx",
+    );
+    const deferredProcessing = read(
+      "apps/geolibre-desktop/src/components/layout/toolbar/DeferredProcessingMenu.tsx",
+    );
+
+    assert.doesNotMatch(toolbar, /from ["']\.\/SettingsDialog["']/);
+    assert.doesNotMatch(toolbar, /from ["']\.\/toolbar\/ProcessingMenu["']/);
+    assert.match(deferredSettings, /import\(["']\.\/SettingsDialog["']\)/);
+    assert.match(deferredProcessing, /import\(["']\.\/ProcessingMenu["']\)/);
+
+    const entries = [
+      "apps/geolibre-desktop/src/components/layout/TopToolbar.tsx",
+      "apps/geolibre-desktop/src/hooks/toolbar/useToolbarCommands.ts",
+    ];
+    const deferredImplementations = [
+      "apps/geolibre-desktop/src/components/layout/SettingsDialog.tsx",
+      "apps/geolibre-desktop/src/components/layout/toolbar/ProcessingMenu.tsx",
+    ];
+    for (const entry of entries) {
+      for (const implementation of deferredImplementations) {
+        assert.equal(
+          findStaticImportPath(entry, implementation),
+          null,
+          `${implementation} is reachable through runtime imports from ${entry}`,
+        );
+      }
+    }
+  });
+
+  it("loads raster conversion only from a raster conversion callback", () => {
+    const handlers = read(
+      "apps/geolibre-desktop/src/hooks/desktop-shell/useRasterFileHandlers.ts",
+    );
+    assert.doesNotMatch(handlers, /from ["']@geolibre\/processing["']/);
+    assert.match(handlers, /await import\(["']@geolibre\/processing["']\)/);
+  });
+
+  it("keeps alternate renderer hosts out of the default shell graph", () => {
+    const shell = read("apps/geolibre-desktop/src/components/layout/DesktopShell.tsx");
+    const lazyPanels = read(
+      "apps/geolibre-desktop/src/components/layout/desktopShellLazyPanels.ts",
+    );
+    for (const renderer of ["Mapbox", "Arcgis", "Cesium"]) {
+      assert.doesNotMatch(shell, new RegExp(`from ["']\\./Primary${renderer}Canvas["']`));
+      assert.match(lazyPanels, new RegExp(`import\\(["']\\./Primary${renderer}Canvas["']\\)`));
+    }
+  });
+});

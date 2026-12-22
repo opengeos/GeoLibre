@@ -8,7 +8,7 @@ import { useEffect, useMemo, type ComponentType, type ReactElement, type RefObje
 import { Trans, useTranslation } from "react-i18next";
 import { useCesiumIonToken } from "../../hooks/useCesiumIonToken";
 import { ensureCesiumToolbarStylesLoaded } from "../../lib/lazy-plugin-styles";
-import { openSettingsSection } from "./SettingsDialog";
+import { openSettingsSection } from "./settings/settings-sections";
 
 // `Trans` is typed against the catalog's key union; the cast keeps the rich
 // hint text (a button that deep-links into Settings) type-checkable here the

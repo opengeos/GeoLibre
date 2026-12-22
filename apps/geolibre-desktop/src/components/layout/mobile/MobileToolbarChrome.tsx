@@ -21,7 +21,7 @@ import {
   isPluginVisible,
 } from "../../../lib/ui-profile";
 import type { AddDataKind } from "../AddDataDialog";
-import { openSettingsSection } from "../SettingsDialog";
+import { openSettingsSection } from "../settings/settings-sections";
 import type { AddLayerHandlers, AppApi } from "../toolbar/constants";
 import { buildMobileMoreMenuItems } from "./buildMobileMoreMenuItems";
 import type { MobileNavTabId } from "./MobileBottomNav";
