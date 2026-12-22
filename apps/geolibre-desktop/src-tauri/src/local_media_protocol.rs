@@ -2782,30 +2782,44 @@ mod tests {
         // 5. Active Range reads renew the idle TTL past the initial deadline,
         //    and the background reaper deletes abandoned dirs without any further call.
         let ttl = Duration::from_millis(300);
-        let short_registry = TempExportRegistry::with_capacity_and_ttl(4, ttl);
-        let (dir_ttl, file_ttl) = make_temp_file("ttl", b"expiring-fgb");
-        let mut last_use = Instant::now();
-        let reg_ttl = short_registry
-            .register_temp_export(dir_ttl.clone(), &file_ttl, "application/flatgeobuf", true)
-            .unwrap();
         // Read three times across >300ms total elapsed time to prove active range
         // progress keeps the token alive past the initial TTL. A loaded CI runner can
-        // stall past the TTL between two reads, and the export should then expire, so
-        // a failed read is only a bug within one TTL of the last use.
-        for _ in 0..3 {
-            std::thread::sleep(Duration::from_millis(120));
-            let read_at = Instant::now();
-            match short_registry.read_range(&reg_ttl.token, Some("bytes=0-3")) {
-                Ok(_) => last_use = read_at,
-                Err(error) => assert!(
-                    last_use.elapsed() >= ttl,
-                    "range reads must keep the export alive, got {error:?}"
-                ),
+        // stall past the TTL between two calls. The export is then right to expire, so
+        // the attempt proves nothing: return `None` and start over with a new export.
+        // `last_use` is taken before a call and checked after the next one, so a stall
+        // never looks like a bug. A bug that looks like a stall costs another attempt.
+        let read_past_initial_ttl = |_| {
+            let registry = TempExportRegistry::with_capacity_and_ttl(4, ttl);
+            let (dir, file) = make_temp_file("ttl", b"expiring-fgb");
+            let mut last_use = Instant::now();
+            let export = registry
+                .register_temp_export(dir.clone(), &file, "application/flatgeobuf", true)
+                .unwrap();
+            for _ in 0..3 {
+                std::thread::sleep(Duration::from_millis(120));
+                let read_at = Instant::now();
+                match registry.read_range(&export.token, Some("bytes=0-3")) {
+                    Ok(_) => last_use = read_at,
+                    Err(TempExportError::NotFound) if last_use.elapsed() >= ttl => return None,
+                    Err(error) => panic!("range reads must keep the export alive, got {error:?}"),
+                }
             }
-        }
+            if !dir.exists() {
+                assert!(
+                    last_use.elapsed() >= ttl,
+                    "a live export must keep its temp dir"
+                );
+                return None;
+            }
+            Some((registry, dir, export.token))
+        };
+        let (short_registry, dir_ttl, token_ttl) = (0..20)
+            .find_map(read_past_initial_ttl)
+            .expect("the runner stalled past the TTL in all 20 attempts");
 
         // Now go idle and verify the background reaper itself deletes `dir_ttl`
-        // BEFORE making any further registry call.
+        // BEFORE making any further registry call. Only a broken reaper takes the
+        // whole 10s, so the deadline can leave plenty of room for a stall.
         let deadline = Instant::now() + Duration::from_secs(10);
         while dir_ttl.exists() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
@@ -2815,7 +2829,7 @@ mod tests {
             "background reaper must delete expired temporary export dir while idle"
         );
         assert_eq!(
-            short_registry.read_range(&reg_ttl.token, None),
+            short_registry.read_range(&token_ttl, None),
             Err(TempExportError::NotFound)
         );
     }
