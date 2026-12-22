@@ -9,7 +9,15 @@
 // so on) to run its part of the files and save their merged coverage. One more
 // job then passes `--merge` to report on the saved parts together.
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -62,7 +70,7 @@ export function completeShardSet(names) {
   const expected = Array.from({ length: total }, (_, i) => shardFileName({ index: i + 1, total }));
   if (total === 0 || names.length !== total || expected.some((name) => !names.includes(name))) {
     throw new Error(
-      `${SHARD_DIR} must hold one file per shard, but has: ${names.join(", ") || "none"}`,
+      `${SHARD_DIR} must hold one file per shard, saved with --shard, but has: ${names.join(", ") || "none"}`,
     );
   }
   return expected;
@@ -165,7 +173,9 @@ async function main() {
     options: { shard: { type: "string" }, merge: { type: "boolean" } },
   });
   if (values.merge) {
-    const scripts = completeShardSet(readdirSync(SHARD_DIR)).flatMap((name) =>
+    if (values.shard !== undefined) throw new Error("--merge and --shard cannot be combined");
+    const saved = existsSync(SHARD_DIR) ? readdirSync(SHARD_DIR) : [];
+    const scripts = completeShardSet(saved).flatMap((name) =>
       JSON.parse(gunzipSync(readFileSync(path.join(SHARD_DIR, name))).toString()),
     );
     return report(mergeCoverage(scripts, process.cwd()));
