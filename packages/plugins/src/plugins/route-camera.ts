@@ -108,6 +108,8 @@ export function blendCameraPose(
 /** The ease from the camera a view change started at to the new view. */
 export class RouteCameraEase {
   private from: RouteCameraPose | null = null;
+  /** The target when the ease began. */
+  private firstTarget: RouteCameraPose | null = null;
   private startedAt = 0;
   private frame: number | null = null;
 
@@ -117,6 +119,7 @@ export class RouteCameraEase {
 
   start(from: RouteCameraPose, now: number): void {
     this.from = from;
+    this.firstTarget = null;
     this.startedAt = now;
   }
 
@@ -141,13 +144,25 @@ export class RouteCameraEase {
   /** The pose to show at `now` on the way to `target`, which may be moving. */
   apply(target: RouteCameraPose, now: number): RouteCameraPose {
     if (!this.from) return target;
+    const first = (this.firstTarget ??= target);
     const t = (now - this.startedAt) / ROUTE_CAMERA_EASE_MS;
     if (t >= 1) {
       this.from = null;
       return target;
     }
+    // Take the start along with the aircraft and its turns. Left where it was,
+    // the aircraft would slip out of the middle and the turning would stop short.
+    const from = {
+      ...this.from,
+      center: [
+        this.from.center[0] + target.center[0] - first.center[0],
+        this.from.center[1] + target.center[1] - first.center[1],
+      ] as LngLat,
+      bearing: this.from.bearing + target.bearing - first.bearing,
+      altitudeM: this.from.altitudeM + target.altitudeM - first.altitudeM,
+    };
     const clamped = Math.max(0, t);
-    return blendCameraPose(this.from, target, clamped * clamped * (3 - 2 * clamped));
+    return blendCameraPose(from, target, clamped * clamped * (3 - 2 * clamped));
   }
 }
 

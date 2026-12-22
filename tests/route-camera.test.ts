@@ -9,6 +9,7 @@ import {
   pilotLookAhead,
   routeCameraPose,
   type RouteCameraInput,
+  type RouteCameraPose,
 } from "../packages/plugins/src/plugins/route-camera";
 import { measureLine, type LngLat } from "../packages/plugins/src/plugins/route-animation-geometry";
 
@@ -115,6 +116,27 @@ describe("RouteCameraEase", () => {
     assert.equal(ease.apply(to, 1000 + ROUTE_CAMERA_EASE_MS / 2).pitch, 22.5);
     assert.equal(ease.apply(to, 1000 + ROUTE_CAMERA_EASE_MS), to);
     assert.equal(ease.active, false);
+  });
+
+  it("keeps an aircraft that flies on meanwhile where it was in the view", () => {
+    const ease = new RouteCameraEase();
+    ease.start(from, 0);
+    ease.apply(to, 0);
+    const flownOn: RouteCameraPose = { ...to, center: [75.01, 34.02], altitudeM: 3300 };
+    const mid = ease.apply(flownOn, ROUTE_CAMERA_EASE_MS / 2);
+    assert.ok(Math.abs(mid.center[0] - 75.01) < 1e-9, `${mid.center}`);
+    assert.ok(Math.abs(mid.center[1] - 34.02) < 1e-9, `${mid.center}`);
+    assert.equal(mid.altitudeM, 3300);
+    assert.equal(mid.pitch, 22.5);
+  });
+
+  it("goes on turning with the route from the first moment", () => {
+    const ease = new RouteCameraEase();
+    ease.start(pose("chase", { headingDeg: 358 }), 0);
+    ease.apply(pose("left", { headingDeg: 358 }), 0);
+    // The route turned 4 degrees, and hardly any of the change of view is done.
+    const { bearing } = ease.apply(pose("left", { headingDeg: 2 }), 1);
+    assert.ok(Math.abs(bearing - 2) < 0.01, `bearing ${bearing}`);
   });
 
   it("can be cancelled", () => {
