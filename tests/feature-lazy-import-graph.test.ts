@@ -115,14 +115,9 @@ describe("first-view feature import graph", () => {
   });
 
   it("keeps Print Layout behind its toolbar-opened deferred import", () => {
-    const host = read(
-      "apps/geolibre-desktop/src/components/layout/toolbar/ToolbarDialogsHost.tsx",
-    );
-    const lazyDialogs = read(
-      "apps/geolibre-desktop/src/components/layout/toolbar/LazyDialogs.tsx",
-    );
-    const implementation =
-      "apps/geolibre-desktop/src/components/layout/PrintLayoutDialog.tsx";
+    const host = read("apps/geolibre-desktop/src/components/layout/toolbar/ToolbarDialogsHost.tsx");
+    const lazyDialogs = read("apps/geolibre-desktop/src/components/layout/toolbar/LazyDialogs.tsx");
+    const implementation = "apps/geolibre-desktop/src/components/layout/PrintLayoutDialog.tsx";
 
     assert.doesNotMatch(host, /from ["']\.\.\/PrintLayoutDialog["']/);
     assert.match(lazyDialogs, /import\(["']\.\.\/PrintLayoutDialog["']\)/);
