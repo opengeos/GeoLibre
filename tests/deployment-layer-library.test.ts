@@ -290,6 +290,7 @@ describe("deployment Layer Library policy and loader (#4242)", () => {
 
       const local = [
         "file:///home/user/a.pmtiles",
+        "file:home/user/a.pmtiles",
         " fi\nle:///home/user/a.pmtiles",
         "C:\\data\\a.pmtiles",
         "\\\\server\\share\\a.pmtiles",
@@ -298,6 +299,10 @@ describe("deployment Layer Library policy and loader (#4242)", () => {
         "geolibre-native-mbtiles://tile/{z}/{x}/{y}?path=%2Fhome%2Fuser%2Fa.mbtiles",
         "pmtiles://local-pmtiles://localhost/file?path=%2Fhome%2Fuser%2Fa.pmtiles",
         "pmtiles://http://local-pmtiles.localhost/file?path=C%3A%2Fa.pmtiles",
+        "http://local-%70mtiles.localhost/file?path=C%3A%2Fa.pmtiles",
+        "http://user@LOCAL-pmtiles.localhost:80/file?path=C%3A%2Fa.pmtiles",
+        "http:\\\\local-cog.localhost/file?path=C%3A%2Fa.tif",
+        "http://{s}.localhost/file?path=C%3A%2Fa.pmtiles",
       ];
       assert.deepEqual(idsOf(local.map((url, index) => withUrl(`local-${index}`, url))), []);
       const tiles = { ...remote, id: "tiles", source: { type: "raster", tiles: [local[5]] } };
@@ -309,9 +314,11 @@ describe("deployment Layer Library policy and loader (#4242)", () => {
           remote,
           withUrl("tiler", "https://tiles.example.org/cog?url=file:///data/a.tif"),
           withUrl("loopback", "http://localhost:8080/a.pmtiles"),
+          withUrl("dev-host", "http://tiles.localhost:8080/{z}/{x}/{y}.png"),
           withUrl("relative", "/layers/a.pmtiles"),
+          { ...remote, id: "label", metadata: { attribution: "Asset: Esri", note: "File: a.tif" } },
         ]),
-        ["protected-areas", "tiler", "loopback", "relative"],
+        ["protected-areas", "tiler", "loopback", "dev-host", "relative", "label"],
       );
       const [embedded] = parseDeploymentLayerLibraryBundle(
         JSON.stringify([

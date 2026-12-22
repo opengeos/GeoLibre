@@ -6,7 +6,10 @@
 
 import { isTauri } from "./is-tauri";
 
-/** Entry and metadata fields that only ever hold a file opened from disk. */
+/**
+ * Fields that only ever hold a file opened from disk. They sit in different
+ * places: these two on the entry itself, the rest in its `metadata`.
+ */
 const LOCAL_ENTRY_KEYS = ["sourcePath", "needsLocalFile"] as const;
 const LOCAL_METADATA_KEYS = [
   "localFilePath",
@@ -22,19 +25,33 @@ const LOCAL_METADATA_KEYS = [
 const INLINE_DATA_KEYS: ReadonlySet<string> = new Set(["embeddedGeoJSON", "features"]);
 
 /** Fields a renderer or reader fetches, such as `url`, `tileUrl`, or `tiles`. */
-const URL_KEY = /^(?:data|tiles|urls|href|url|\w+Url)$/;
+const URL_KEY = /^(?:data|tiles|urls|href|url|\w+Url)$/i;
 
-/** Schemes the desktop app serves from disk, plus `file:` itself. */
+/**
+ * Schemes the desktop app serves from disk, plus `file:` itself. A new protocol
+ * that takes a disk path must be added here.
+ */
 const LOCAL_SCHEME = /^(?:file|asset|mbtiles|geolibre-(?:native-)?mbtiles|local-[a-z]+):/i;
 
-/** The form those schemes take on Windows and Android. */
-const LOCAL_SCHEME_HOST = /^https?:\/\/(?:asset|mbtiles|local-[a-z]+)\.localhost(?=[:/?#]|$)/i;
+/**
+ * The hosts those schemes take on Windows and Android. A `{s}` placeholder could
+ * be filled in with one, so it counts too.
+ */
+const LOCAL_SCHEME_HOST = /^(?:asset|mbtiles|local-[a-z]+|.*\{.*)\.localhost\.?$/i;
 
 /** MapLibre protocol prefixes that wrap another URL. */
 const WRAPPER_SCHEME = /^(?:pmtiles|cog):\/\//i;
 
 const WINDOWS_PATH = /^(?:[a-z]:[\\/]|\\\\)/i;
+/** Tells `file:/a.tif` from a label such as "File: a.tif". */
+const SCHEME_THEN_SLASH = /^[^:]+:[\\/]/;
 const HAS_SCHEME = /^[a-z][a-z\d+.-]*:/i;
+
+/** Whether an HTTP URL's host, once decoded as a request would, serves local files. */
+function hasLocalSchemeHost(text: string): boolean {
+  if (!/^https?:/i.test(text) || !URL.canParse(text)) return false;
+  return LOCAL_SCHEME_HOST.test(new URL(text).hostname);
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -51,9 +68,8 @@ function isLocalReference(value: string, isUrl: boolean): boolean {
   // URL parsers ignore surrounding control characters and inner tabs/newlines.
   let text = value.replace(/[\t\n\r]/g, "").replace(/^[\u0000-\u0020]+/, "");
   while (WRAPPER_SCHEME.test(text)) text = text.replace(WRAPPER_SCHEME, "");
-  if (WINDOWS_PATH.test(text) || LOCAL_SCHEME.test(text) || LOCAL_SCHEME_HOST.test(text)) {
-    return true;
-  }
+  if (WINDOWS_PATH.test(text) || hasLocalSchemeHost(text)) return true;
+  if (LOCAL_SCHEME.test(text) && (isUrl || SCHEME_THEN_SLASH.test(text))) return true;
   return isUrl && text !== "" && isTauri() && !HAS_SCHEME.test(text);
 }
 
