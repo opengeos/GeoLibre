@@ -47,6 +47,8 @@ interface Stub {
   fire: (event: string, payload?: unknown) => void;
   queried: [number, number][];
   updates: number;
+  /** Zoom of the map: 12, where the DEM is detailed, unless a test changes it. */
+  zoom: number;
   extraIds: string[];
   /** Layer ids GeoEditor holds: writes to them are refused, as in the desktop host. */
   locked: Set<string>;
@@ -63,7 +65,13 @@ function makeStub(loose = false): Stub {
   let demState: "loaded" | "loading" | "none" = "loaded";
   let drawnWhere: ((p: [number, number]) => boolean) | null = null;
   let coarse: ((p: [number, number]) => number) | null = null;
-  const stub = { updates: 0, extraIds: [], queried: [], locked: new Set() } as unknown as Stub;
+  const stub = {
+    updates: 0,
+    zoom: 12,
+    extraIds: [],
+    queried: [],
+    locked: new Set(),
+  } as unknown as Stub;
   const toolListeners = new Set<(t: string | null) => void>();
   const sessionListeners = new Set<(c: { layerId: string; state: string }) => void>();
   const map = {
@@ -87,7 +95,7 @@ function makeStub(loose = false): Stub {
       if (drawn) return terrain(point);
       return coarse ? coarse(point) : 0;
     },
-    getZoom: () => 12,
+    getZoom: () => stub.zoom,
     terrain: {
       getElevationAndDEMStateForLngLat: (ll: { lng: number; lat: number }) => ({
         elevation: 0,
@@ -1017,6 +1025,381 @@ describe("body radius", () => {
     const vertex = coords.find((c) => Math.abs(c[0] - rampStart) < 1e-4);
     assert.ok(vertex, "a vertex where the landing ramp starts");
     assert.ok(vertex[2] >= 140, `ramp starts at ${vertex[2]}`);
+  });
+});
+
+describe("a plan made zoomed out", () => {
+  const REAL_M = 2200;
+  const sourceLoaded = { sourceId: "dem", isSourceLoaded: true };
+  /** Answer elevation requests with one height, or fail them; returns the requested URLs. */
+  function serveElevation(height: number | null): string[] {
+    const urls: string[] = [];
+    mock.method(globalThis, "fetch", async (url: string) => {
+      urls.push(url);
+      if (height === null) throw new Error("offline");
+      return new Response(JSON.stringify({ elevation: Array(pointsAsked(url)).fill(height) }));
+    });
+    return urls;
+  }
+  /** Let the timers of the tool run, then the promises behind them. */
+  async function settle(ms: number): Promise<void> {
+    for (let passed = 0; passed < ms; passed += 100) {
+      mock.timers.tick(Math.min(100, ms - passed));
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  }
+  function planAt(zoom: number, to = 0.1): Stub {
+    mock.timers.enable({ apis: ["setTimeout"] });
+    const s = setup(true);
+    s.zoom = zoom;
+    // A tile of a small zoom averages the ridges and valleys around.
+    s.setTerrain(() => 3400);
+    startFlightPlan(s.app);
+    s.click(0, 0);
+    s.click(to, 0);
+    return s;
+  }
+  const top = (s: Stub) => Math.round(Math.max(...zs(onlyLayer(s))));
+  const pointsAsked = (url: string) => new URL(url).searchParams.get("latitude")!.split(",").length;
+
+  afterEach(() => {
+    // Run what is still waiting: a timer left over would upset the mocked ones of the next test.
+    if (current) clearFlightPlan(current.app);
+    mock.timers.tick(5000);
+    mock.restoreAll();
+    mock.timers.reset();
+    setActiveEllipsoidId("earth");
+  });
+
+  it("takes the ground from the elevation service, once for a run of clicks", async () => {
+    const urls = serveElevation(REAL_M);
+    const s = planAt(5);
+    assert.equal(top(s), 3400 + 150, "the map's coarse ground until the answer is there");
+    s.click(0.2, 0);
+    await settle(2000);
+    assert.equal(top(s), REAL_M + 150);
+    assert.equal(zs(onlyLayer(s))[0], REAL_M);
+    assert.equal(urls.length, 1);
+    assert.ok(urls[0].startsWith("https://api.open-meteo.com/"));
+  });
+
+  it("follows the detailed terrain once the map is zoomed in, when the service does not answer", async () => {
+    serveElevation(null);
+    const s = planAt(5);
+    await settle(2000);
+    assert.equal(top(s), 3400 + 150);
+    s.zoom = 13;
+    s.setTerrain(() => REAL_M);
+    s.fire("sourcedata", sourceLoaded);
+    await settle(400);
+    assert.equal(top(s), REAL_M + 150);
+  });
+
+  it("asks when terrain is switched on after the plan was made, and follows the map meanwhile", async () => {
+    const urls = serveElevation(REAL_M);
+    mock.timers.enable({ apis: ["setTimeout"] });
+    const s = setup();
+    s.zoom = 5;
+    startFlightPlan(s.app);
+    s.click(0, 0);
+    s.click(0.1, 0);
+    await settle(2000);
+    assert.equal(top(s), 150);
+    assert.equal(urls.length, 0, "no terrain, so heights stay above sea level");
+    s.setTerrain(() => 3400);
+    s.fire("terrain");
+    await settle(400);
+    s.fire("terrain");
+    await settle(301);
+    assert.equal(top(s), 3400 + 150);
+    await settle(1000);
+    assert.equal(top(s), REAL_M + 150);
+    await settle(5000);
+    assert.equal(urls.length, 1);
+  });
+
+  it("asks nothing for a plan made zoomed in, or on another body", async () => {
+    const urls = serveElevation(REAL_M);
+    planAt(12);
+    await settle(2000);
+    clearFlightPlan(current!.app);
+    mock.timers.reset();
+    setActiveEllipsoidId("moon");
+    planAt(5);
+    await settle(2000);
+    assert.equal(urls.length, 0);
+  });
+
+  it("asks once the project moves from another body to the Earth", async () => {
+    const setBody = (ellipsoidId: string) => {
+      const { preferences, setPreferences } = useAppStore.getState();
+      setPreferences({ ...preferences, map: { ...preferences.map, ellipsoidId } });
+    };
+    const urls = serveElevation(REAL_M);
+    setBody("moon");
+    const s = planAt(5);
+    await settle(2000);
+    assert.equal(urls.length, 0);
+    setBody("earth");
+    await settle(2000);
+    assert.equal(top(s), REAL_M + 150);
+    assert.equal(urls.length, 1);
+  });
+
+  it("drops an answer for the Earth when the project has moved to another body since", async () => {
+    let answer: ((response: Response) => void) | null = null;
+    mock.method(globalThis, "fetch", () => new Promise((resolve) => (answer = resolve)));
+    // Short enough to have the same number of vertices on both bodies.
+    const s = planAt(5, 0.008);
+    await settle(2000);
+    const count = zs(onlyLayer(s)).length;
+    setActiveEllipsoidId("moon");
+    answer!(new Response(JSON.stringify({ elevation: Array(count).fill(REAL_M) })));
+    await settle(1);
+    assert.equal(top(s), 3400 + 150);
+  });
+
+  it("drops an answer for a plan that has changed since", async () => {
+    const answers: ((response: Response) => void)[] = [];
+    mock.method(globalThis, "fetch", () => new Promise((resolve) => answers.push(resolve)));
+    const s = planAt(5);
+    await settle(2000);
+    assert.equal(answers.length, 1);
+    const points = (onlyLayer(s).features[0].geometry as { coordinates: number[][] }).coordinates;
+    updateFlightPlanOptions(s.app, { height: 300 });
+    answers[0](new Response(JSON.stringify({ elevation: points.map(() => REAL_M) })));
+    await settle(1);
+    assert.equal(top(s), 3400 + 300);
+  });
+
+  it("keeps the ground it has when only the height is edited", async () => {
+    const urls = serveElevation(REAL_M);
+    const s = planAt(5);
+    await settle(2000);
+    updateFlightPlanOptions(s.app, { height: 300 });
+    assert.equal(top(s), REAL_M + 300);
+    await settle(2000);
+    assert.equal(top(s), REAL_M + 300);
+    assert.equal(urls.length, 1);
+  });
+
+  it("asks only for the new ground when a point is added", async () => {
+    const urls = serveElevation(REAL_M);
+    const s = planAt(5);
+    await settle(2000);
+    s.click(0.12, 0);
+    await settle(2000);
+    assert.equal(top(s), REAL_M + 150);
+    assert.equal(urls.length, 2);
+    assert.ok(pointsAsked(urls[1]) < pointsAsked(urls[0]), `${urls.map(pointsAsked)}`);
+  });
+
+  it("keeps the ground it has off screen when the plan is edited zoomed in", async () => {
+    serveElevation(REAL_M);
+    const s = planAt(5);
+    await settle(2000);
+    s.zoom = 13;
+    s.setTerrain(() => REAL_M);
+    s.setDrawnWhere(([lng]) => lng < 0.05);
+    s.setCoarse(() => 3400);
+    updateFlightPlanOptions(s.app, { height: 200 });
+    updateFlightPlanOptions(s.app, { height: 300 });
+    assert.equal(top(s), REAL_M + 300);
+    s.zoom = 5;
+    s.setTerrain(() => 3400);
+    s.setDrawnWhere(null);
+    s.fire("sourcedata", sourceLoaded);
+    await settle(400);
+    assert.equal(top(s), REAL_M + 300, "and does not trade it for coarse ground on zooming out");
+  });
+
+  it("asks once for the ground that was off screen in a plan made zoomed in", async () => {
+    const urls = serveElevation(REAL_M);
+    mock.timers.enable({ apis: ["setTimeout"] });
+    const s = setup(true);
+    s.setTerrain(() => REAL_M);
+    s.setDrawnWhere(([lng]) => lng < 0.05);
+    s.setCoarse(() => 3400);
+    startFlightPlan(s.app);
+    s.click(0, 0);
+    s.click(0.1, 0);
+    await settle(2000);
+    assert.equal(top(s), 3400 + 150);
+    assert.equal(urls.length, 0);
+    s.zoom = 5;
+    s.setTerrain(() => 3400);
+    s.setDrawnWhere(null);
+    for (let i = 0; i < 3; i += 1) {
+      s.fire("sourcedata", sourceLoaded);
+      await settle(400);
+    }
+    await settle(1000);
+    assert.equal(top(s), REAL_M + 150);
+    assert.equal(urls.length, 1);
+  });
+
+  it("asks nothing once the plan is cleared", async () => {
+    const urls = serveElevation(REAL_M);
+    const s = planAt(5);
+    clearFlightPlan(s.app);
+    await settle(2000);
+    assert.equal(urls.length, 0);
+  });
+
+  it("asks nothing for a path of more than 1000 points", async () => {
+    const urls = serveElevation(REAL_M);
+    const s = planAt(5, 12);
+    await settle(2000);
+    assert.equal(top(s), 3400 + 150);
+    assert.equal(urls.length, 0);
+  });
+
+  it("still takes the answer when the panel closes while it waits", async () => {
+    serveElevation(REAL_M);
+    const s = planAt(5);
+    clearFlightPlanMemos(s);
+    await settle(2000);
+    assert.equal(top(s), REAL_M + 150);
+  });
+
+  it("keeps the ground of the whole plan when the panel closes after a point was added", async () => {
+    serveElevation(REAL_M);
+    const s = planAt(5);
+    await settle(2000);
+    s.click(0.2, 0);
+    clearFlightPlanMemos(s);
+    await settle(2000);
+    assert.equal(top(s), REAL_M + 150);
+  });
+
+  it("keeps the saved heights when the project is opened again zoomed out", async () => {
+    const urls = serveElevation(REAL_M);
+    const s = planAt(5);
+    await settle(2000);
+    clearFlightPlanMemos(s);
+    resumeFlightPlan(s.app);
+    s.fire("sourcedata", sourceLoaded);
+    await settle(2000);
+    assert.equal(top(s), REAL_M + 150);
+    s.fire("terrain");
+    await settle(2000);
+    assert.equal(top(s), REAL_M + 150);
+    assert.equal(urls.length, 1);
+    s.zoom = 13;
+    s.setTerrain(() => 2300);
+    s.fire("sourcedata", sourceLoaded);
+    await settle(400);
+    assert.equal(top(s), 2300 + 150);
+  });
+
+  /** Open a project with the same plan 1 degree further east, `lower` m lower than the open one. */
+  function openOtherProject(s: Stub, lower: number): { id: string; geojson: FeatureCollection } {
+    const [feature] = onlyLayer(s).features;
+    const { coordinates } = feature.geometry as { coordinates: number[][] };
+    const moved = coordinates.map(([lng, lat, z]) => [lng + 1, lat, z - lower]);
+    const geojson = {
+      ...onlyLayer(s),
+      features: [{ ...feature, geometry: { type: "LineString", coordinates: moved } }],
+    } as FeatureCollection;
+    s.layers.clear();
+    const id = useAppStore.getState().addGeoJsonLayer("Flight plan", geojson);
+    s.layers.set(id, geojson);
+    const points = plan()!.points.map(([lng, lat]) => [lng + 1, lat]);
+    restoreRouteAnimation(s.app, { open: true, layerId: id, flightPlan: { ...plan(), points } });
+    resumeFlightPlan(s.app);
+    return { id, geojson };
+  }
+
+  it("keeps the saved heights of another project opened zoomed out", async () => {
+    const urls = serveElevation(null);
+    const s = planAt(5);
+    await settle(2000);
+    const { id, geojson } = openOtherProject(s, 700);
+    s.fire("sourcedata", sourceLoaded);
+    await settle(2000);
+    useAppStore.getState().removeLayer(id);
+    assert.equal(s.layers.get(id), geojson, "not written");
+    assert.equal(urls.length, 1);
+  });
+
+  it("asks for a plan without ground in another project opened zoomed out", async () => {
+    const urls = serveElevation(null);
+    const s = planAt(5);
+    await settle(2000);
+    const { id } = openOtherProject(s, 3400);
+    s.fire("sourcedata", sourceLoaded);
+    await settle(2000);
+    useAppStore.getState().removeLayer(id);
+    assert.equal(top(s), 3400 + 150);
+    assert.equal(urls.length, 2);
+  });
+
+  it("finds the ground of a saved plan that has none when terrain is switched on", async () => {
+    serveElevation(REAL_M);
+    mock.timers.enable({ apis: ["setTimeout"] });
+    const s = setup(true);
+    s.zoom = 5;
+    startFlightPlan(s.app);
+    s.click(0, 0);
+    s.click(0.1, 0);
+    clearFlightPlanMemos(s);
+    resumeFlightPlan(s.app);
+    s.setTerrain(() => 3400);
+    s.fire("terrain");
+    await settle(301);
+    assert.equal(top(s), 3400 + 150);
+    await settle(1000);
+    assert.equal(top(s), REAL_M + 150);
+  });
+
+  it("asks for a missing plan layer that is built again on opening the panel", async () => {
+    serveElevation(REAL_M);
+    const s = planAt(5);
+    await settle(2000);
+    s.layers.clear();
+    clearFlightPlanMemos(s);
+    resumeFlightPlan(s.app);
+    await settle(2000);
+    assert.equal(top(s), REAL_M + 150);
+  });
+
+  it("does not trade the ground of a closer zoom for a coarser one without the service", async () => {
+    serveElevation(null);
+    const s = planAt(9);
+    await settle(2000);
+    s.zoom = 4;
+    s.setTerrain(() => 1000);
+    s.fire("sourcedata", sourceLoaded);
+    await settle(400);
+    assert.equal(top(s), 3400 + 150);
+    s.zoom = 10;
+    s.setTerrain(() => 2500);
+    s.fire("sourcedata", sourceLoaded);
+    await settle(400);
+    assert.equal(top(s), 2500 + 150);
+  });
+
+  it("keeps the heights when terrain goes off before the answer, with the panel closed", async () => {
+    let answer: ((response: Response) => void) | null = null;
+    mock.method(globalThis, "fetch", () => new Promise((resolve) => (answer = resolve)));
+    const s = planAt(5);
+    await settle(1000);
+    clearFlightPlanMemos(s);
+    s.setTerrain(null);
+    const count = zs(onlyLayer(s)).length;
+    answer!(new Response(JSON.stringify({ elevation: Array(count).fill(REAL_M) })));
+    await settle(400);
+    assert.equal(top(s), 3400 + 150);
+  });
+
+  it("asks nothing when terrain is switched off before the request", async () => {
+    const urls = serveElevation(REAL_M);
+    const s = planAt(5);
+    s.setTerrain(null);
+    s.fire("terrain");
+    await settle(2000);
+    assert.equal(top(s), 150);
+    assert.equal(urls.length, 0);
   });
 });
 
