@@ -1,0 +1,183 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { afterEach, describe, it } from "node:test";
+import type { AircraftKind } from "../packages/plugins/src/plugins/route-aircraft-meshes";
+import {
+  aircraftModelShape,
+  aircraftModelUrl,
+  forgetAircraftModels,
+  registerAircraftModel,
+  paintAircraftModel,
+} from "../packages/plugins/src/plugins/route-aircraft-models";
+import {
+  aircraftGroundLiftMeters,
+  aircraftHalfHeightMeters,
+} from "../packages/plugins/src/plugins/route-animation-model";
+
+const KINDS: AircraftKind[] = ["drone", "plane", "helicopter"];
+const file = (kind: AircraftKind) =>
+  new Uint8Array(
+    readFileSync(
+      new URL(`../packages/plugins/src/plugins/aircraft-models/${kind}.glb`, import.meta.url),
+    ),
+  );
+
+interface Gltf {
+  nodes: { name: string; mesh: number; translation?: number[] }[];
+  materials: {
+    name: string;
+    alphaMode?: string;
+    emissiveFactor?: number[];
+    pbrMetallicRoughness: Record<string, number[]>;
+  }[];
+  meshes: { primitives: { material: number }[] }[];
+  animations: { channels: { target: { node: number; path: string } }[] }[];
+  buffers: { byteLength: number }[];
+}
+
+/** Read a GLB back, checking the container's lengths and alignment on the way. */
+function readGlb(bytes: Uint8Array): { doc: Gltf; bin: Uint8Array } {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  assert.equal(view.getUint32(0, true), 0x46546c67, "glTF magic");
+  assert.equal(view.getUint32(8, true), bytes.byteLength, "declared length");
+  const jsonLength = view.getUint32(12, true);
+  assert.equal(jsonLength % 4, 0, "JSON chunk is padded");
+  const doc = JSON.parse(new TextDecoder().decode(bytes.subarray(20, 20 + jsonLength))) as Gltf;
+  const binLength = view.getUint32(20 + jsonLength, true);
+  const bin = bytes.subarray(28 + jsonLength, 28 + jsonLength + binLength);
+  assert.equal(bin.byteLength, binLength);
+  assert.ok(doc.buffers[0].byteLength <= binLength);
+  return { doc, bin };
+}
+
+describe("built-in aircraft model files", () => {
+  for (const kind of KINDS) {
+    it(`${kind}: a paintable body, see-through parts last, and every rotor turning`, () => {
+      const bytes = file(kind);
+      assert.ok(bytes.byteLength < 150_000, `${bytes.byteLength} bytes`);
+      const { doc } = readGlb(bytes);
+      assert.equal(doc.materials.filter((m) => m.name === "Body").length, 1);
+      const rotors = doc.nodes.flatMap((n, i) => (n.name.startsWith("Rotor") ? [i] : []));
+      assert.equal(rotors.length, { drone: 4, plane: 1, helicopter: 2 }[kind]);
+      const channels = doc.animations[0].channels;
+      assert.deepEqual(channels.map((c) => c.target.node).sort(), rotors);
+      assert.ok(channels.every((c) => c.target.path === "rotation"));
+      for (const mesh of doc.meshes) {
+        const blended = mesh.primitives.map((p) => Boolean(doc.materials[p.material].alphaMode));
+        assert.deepEqual(
+          blended,
+          [...blended].sort((a, b) => Number(a) - Number(b)),
+        );
+      }
+    });
+
+    it(`${kind}: centred, with its longest side one unit`, () => {
+      registerAircraftModel(kind, file(kind));
+      const { positions, height } = aircraftModelShape(kind)!;
+      const [x, y, z] = [0, 1, 2].map((axis) => {
+        const values = positions.filter((_, i) => i % 3 === axis);
+        const [min, max] = [Math.min(...values), Math.max(...values)];
+        assert.ok(Math.abs(min + max) < 1e-3, `axis ${axis} runs from ${min} to ${max}`);
+        return max - min;
+      });
+      assert.ok(Math.abs(Math.max(x, y, z) - 1) < 1e-3, `${[x, y, z]}`);
+      assert.ok(Math.abs(y - height) < 1e-6);
+      assert.ok(height < 0.4, "lies flat: Y is up");
+      forgetAircraftModels();
+    });
+  }
+});
+
+describe("paintAircraftModel", () => {
+  it("gives the body the marker colour and lifts every part that has no glow of its own", () => {
+    const source = file("drone");
+    const before = readGlb(source);
+    const after = readGlb(paintAircraftModel(source, "#ff8000"));
+    const close = (actual: number[], expected: number[]) =>
+      expected.forEach((v, i) => assert.ok(Math.abs(actual[i] - v) < 1e-3, `${actual}`));
+    after.doc.materials.forEach((material, i) => {
+      const was = before.doc.materials[i];
+      const base = material.pbrMetallicRoughness.baseColorFactor;
+      // glTF colours are linear: 0x80 in sRGB is about 0.216.
+      if (material.name === "Body") close(base, [1, 0.2159, 0, 1]);
+      else assert.deepEqual(material.pbrMetallicRoughness, was.pbrMetallicRoughness);
+      if (was.emissiveFactor) assert.deepEqual(material.emissiveFactor, was.emissiveFactor);
+      else
+        close(
+          material.emissiveFactor!,
+          base.slice(0, 3).map((v) => v * 0.4),
+        );
+    });
+    assert.ok(
+      before.doc.materials.some((m) => m.emissiveFactor),
+      "the lights glow already",
+    );
+    assert.deepEqual(after.bin, before.bin);
+  });
+
+  it("does not change the bytes it was given", () => {
+    const source = file("plane");
+    const copy = source.slice();
+    paintAircraftModel(source, "#123456");
+    assert.deepEqual(source, copy);
+  });
+});
+
+describe("aircraftModelUrl", () => {
+  afterEach(() => forgetAircraftModels());
+
+  it("is null until the model is there, then calls back once", async () => {
+    let calls = 0;
+    const ready = () => (calls += 1);
+    assert.equal(aircraftModelUrl("drone", "#ffffff", ready), null);
+    assert.equal(aircraftModelUrl("drone", "#ffffff", ready), null);
+    registerAircraftModel("drone", file("drone"));
+    assert.equal(calls, 1);
+    assert.match(aircraftModelUrl("drone", "#ffffff", ready)!, /^blob:/);
+    assert.equal(aircraftModelUrl("plane", "#ffffff", ready), null);
+  });
+
+  it("gives the file as it is for no colour", async () => {
+    registerAircraftModel("plane", file("plane"));
+    const response = await fetch(aircraftModelUrl("plane", null, () => {})!);
+    assert.deepEqual(new Uint8Array(await response.arrayBuffer()), file("plane"));
+  });
+
+  it("keeps one URL per colour, and frees the oldest ones", async () => {
+    registerAircraftModel("drone", file("drone"));
+    const none = () => {};
+    const first = aircraftModelUrl("drone", "#ff0000", none)!;
+    assert.equal(aircraftModelUrl("drone", "#FF0000", none), first);
+    assert.notEqual(aircraftModelUrl("drone", "#00ff00", none), first);
+    for (let i = 0; i < 12; i += 1) aircraftModelUrl("drone", `#0000${10 + i}`, none);
+    await assert.rejects(fetch(first), "the oldest URL was revoked");
+    const last = aircraftModelUrl("drone", "#000021", none)!;
+    assert.equal((await fetch(last)).status, 200);
+  });
+});
+
+describe("resting a detailed model on the ground", () => {
+  afterEach(() => forgetAircraftModels());
+
+  it("lifts by the model's own height once it is loaded", () => {
+    registerAircraftModel("helicopter", file("helicopter"));
+    const { height } = aircraftModelShape("helicopter")!;
+    assert.ok(Math.abs(aircraftHalfHeightMeters("helicopter", 10) - height * 5) < 1e-9);
+    const level = { heading: 0, pitch: 0, roll: 0 };
+    assert.ok(Math.abs(aircraftGroundLiftMeters("helicopter", 10, level) - height * 5) < 1e-9);
+  });
+
+  it("puts the lowest point of a banked plane on the ground, not the corner of its box", () => {
+    registerAircraftModel("plane", file("plane"));
+    const roll = 30;
+    const lift = aircraftGroundLiftMeters("plane", 35, { heading: 0, pitch: 0, roll });
+    const { positions } = aircraftModelShape("plane")!;
+    const [sin, cos] = [Math.sin((roll * Math.PI) / 180), Math.cos((roll * Math.PI) / 180)];
+    let lowest = Infinity;
+    // +X is the left wing, which rises in a right bank.
+    for (let i = 0; i < positions.length; i += 3) {
+      lowest = Math.min(lowest, positions[i] * sin + positions[i + 1] * cos);
+    }
+    assert.ok(Math.abs(lift + lowest * 35) < 1e-6, `${lift} against ${-lowest * 35}`);
+  });
+});

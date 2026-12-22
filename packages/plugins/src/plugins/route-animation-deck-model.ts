@@ -1,10 +1,12 @@
 /**
  * The deck.gl layer for the Route Animation model marker (opengeos/GeoLibre#4225).
  *
- * A built-in aircraft is a SimpleMeshLayer over a cached unit mesh, coloured
- * with the marker colour and drawn at its real size. A custom glTF link is a
- * ScenegraphLayer. Both take the same attitude matrix. Kept apart from the
- * engine so the layer choice can be tested with a stand-in deck.gl bundle.
+ * A built-in aircraft is a ScenegraphLayer over its glTF file (see
+ * route-aircraft-models.ts), or a SimpleMeshLayer over a generated unit mesh
+ * until that file has loaded; both are drawn at the aircraft's real size. A
+ * custom glTF link is a ScenegraphLayer too. All take the same attitude matrix.
+ * Kept apart from the engine so the layer choice can be tested with a stand-in
+ * deck.gl bundle.
  */
 
 import type { Layer } from "@deck.gl/core";
@@ -22,6 +24,9 @@ import {
 /** The mesh object form SimpleMeshLayer takes (its `mesh` prop without a URL or a promise). */
 type DeckMesh = Exclude<NonNullable<SimpleMeshLayerProps["mesh"]>, string | Promise<unknown>>;
 
+/** Every animation of a model, at its own speed. One object, so deck.gl sees no change. */
+const PLAY_ALL = { "*": { speed: 1 } };
+
 /** What {@link buildRouteModelDeckLayer} needs to draw the marker once. */
 export interface RouteModelDeckOptions {
   /** Layer id. */
@@ -33,6 +38,10 @@ export interface RouteModelDeckOptions {
   headingOffset: number;
   /** What to draw (see `resolveAircraftModel`). */
   model: ResolvedAircraftModel;
+  /** URL of the built-in aircraft's own glTF, already in the marker colour, once loaded. */
+  modelUrl?: string | null;
+  /** Whether the marker is moving: the model's animations (its rotors) only play then. */
+  flying?: boolean;
   /** Marker colour, used by the built-in meshes. */
   color: string;
   /** The user's size multiplier. */
@@ -74,20 +83,35 @@ export function buildRouteModelDeckLayer(
     // fallback drone when a custom link is empty or fails) always face +Z.
     getTransformMatrix: routeModelTransformMatrix(attitude, isCustom ? headingOffset : 0),
   };
+  // Animations redraw the map continuously, so they stop with the marker.
+  const _animations = options.flying ? PLAY_ALL : undefined;
   if (isCustom && model.url) {
     return new deck.meshLayers.ScenegraphLayer<{ position: [number, number, number] }>({
       ...common,
       scenegraph: model.url,
       sizeScale: modelScale,
       _lighting: "pbr",
+      _animations,
       onError,
     });
   }
   const kind = model.kind === "custom" ? "drone" : model.kind;
+  const sizeScale = aircraftDrawScale(kind, modelScale, options.zoom, options.latitude);
+  if (options.modelUrl) {
+    return new deck.meshLayers.ScenegraphLayer<{ position: [number, number, number] }>({
+      ...common,
+      // deck.gl matches layers by id, and this one is of another class than the mesh.
+      id: `${id}-gltf`,
+      scenegraph: options.modelUrl,
+      sizeScale,
+      _lighting: "pbr",
+      _animations,
+    });
+  }
   return new deck.meshLayers.SimpleMeshLayer<{ position: [number, number, number] }>({
     ...common,
     mesh: getAircraftDeckMesh(kind) satisfies DeckMesh,
     getColor: colorToRgba(color, 1),
-    sizeScale: aircraftDrawScale(kind, modelScale, options.zoom, options.latitude),
+    sizeScale,
   });
 }

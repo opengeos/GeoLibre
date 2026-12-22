@@ -23,6 +23,7 @@ import { LocalizedError } from "../localized-error";
 import { CesiumRouteAnimationEngine } from "./cesium-route-animation";
 import { buildRouteModelDeckLayer } from "./route-animation-deck-model";
 import type { AircraftKind } from "./route-aircraft-meshes";
+import { aircraftModelUrl } from "./route-aircraft-models";
 import { AIRCRAFT_DEFAULT_SPEED_MPS } from "./route-flight-plan";
 import {
   flightPlansEqual,
@@ -425,6 +426,7 @@ class RouteAnimationEngine {
     this.getDeck = getDeck;
     this.handleStyleData = this.handleStyleData.bind(this);
     this.handleZoom = this.handleZoom.bind(this);
+    this.handleModelReady = this.handleModelReady.bind(this);
     this.handleTerrain = this.handleTerrain.bind(this);
     this.handleTerrainSource = this.handleTerrainSource.bind(this);
     this.tick = this.tick.bind(this);
@@ -523,6 +525,11 @@ class RouteAnimationEngine {
       // Already torn down with the map.
     }
     this.clearDeck();
+  }
+
+  // The aircraft's own model has loaded: it takes over from the generated mesh.
+  private handleModelReady(): void {
+    this.draw();
   }
 
   // Redraw the model marker at the new zoom (its minimum pixel size changed)
@@ -915,6 +922,15 @@ class RouteAnimationEngine {
       id: layerId,
       position: [point.coord[0], point.coord[1], height],
       attitude,
+      modelUrl:
+        model.kind === "custom" && model.url
+          ? null
+          : aircraftModelUrl(
+              model.kind === "custom" ? "drone" : model.kind,
+              this.settings.color,
+              this.handleModelReady,
+            ),
+      flying: this.settings.playing,
       headingOffset: this.settings.modelHeadingOffset,
       model,
       color: this.settings.color,
