@@ -6,12 +6,19 @@ import {
   type MapProjection,
   useAppStore,
 } from "@geolibre/core";
-import type { UsgsLidarControl, UsgsLidarControlOptions } from "maplibre-gl-usgs-lidar";
+import type {
+  UsgsLidarControl,
+  UsgsLidarControlOptions,
+} from "maplibre-gl-usgs-lidar";
 import { pluginDisplayTitle } from "../plugin-i18n";
 import type { GeoLibreAppAPI, GeoLibrePlugin } from "../types";
-import { mountMapControlInPanel, unmountMapControlFromPanel } from "./dockable-map-control";
+import {
+  mountMapControlInPanel,
+  unmountMapControlFromPanel,
+} from "./dockable-map-control";
 import { getControlMap } from "./style-map";
 import { bindUsgsLidarLayerSync } from "./usgs-lidar-layer-sync";
+import { installUsgsLidarServiceFetch } from "./usgs-lidar-fetch";
 
 const PANEL_ID = "usgs-lidar-panel";
 
@@ -20,23 +27,21 @@ const PANEL_ID = "usgs-lidar-panel";
 // default Globe projection, so the cloud is invisible at the dataset extent and
 // only appears once zoomed in close. Force Mercator while the plugin is active
 // and restore the user's previous projection on deactivate.
-let projectionToRestore: MapProjection | null = null;
-
-function forceMercatorProjection(): void {
+function forceMercatorProjection(): MapProjection | null {
   const store = useAppStore.getState();
   const { map } = store.preferences;
-  if (map.projection === "mercator") return;
-  projectionToRestore = map.projection;
+  if (map.projection === "mercator") return null;
+  const projectionToRestore = map.projection;
   store.setPreferences({
     ...store.preferences,
     map: { ...map, projection: "mercator" },
   });
+  return projectionToRestore;
 }
 
-function restoreProjection(): void {
+function restoreProjection(projectionToRestore: MapProjection | null): void {
   if (projectionToRestore === null) return;
   const previous = projectionToRestore;
-  projectionToRestore = null;
   const store = useAppStore.getState();
   const { map } = store.preferences;
   // Only restore if we are still in the Mercator projection we forced; if the
@@ -148,111 +153,197 @@ export async function loadDrawsRow(
   app: GeoLibreAppAPI,
   importMap: () => Promise<{
     isCesiumSupportedLayerType: (layer: GeoLibreLayer) => boolean;
-  }> = () => import("@geolibre/map"),
+  }> = () => import("@geolibre/map")
 ): Promise<((layer: GeoLibreLayer) => boolean) | undefined> {
   if (!onGlobe(app)) return undefined;
   return (await importMap()).isCesiumSupportedLayerType;
 }
 
-let usgsLidarControl: UsgsLidarControl | null = null;
-let stopLayerSync: (() => void) | null = null;
-let unregisterPanel: (() => void) | null = null;
-let pluginActive = false;
+type UsgsLidarModule = Pick<
+  typeof import("maplibre-gl-usgs-lidar"),
+  "UsgsLidarControl" | "UsgsLidarLayerAdapter"
+>;
 
 /**
  * Standalone USGS 3DEP LiDAR plugin. Wraps the same `UsgsLidarControl` that the
  * Components plugin surfaces via its `usgsLidar` default control, hosting its
  * panel in GeoLibre's dockable side panel (listed under Plugins > Web Services).
  */
-export const maplibreUsgsLidarPlugin: GeoLibrePlugin = {
-  ...builtInPluginProperties("maplibre-gl-usgs-lidar"),
+export function createMaplibreUsgsLidarPlugin(
+  loadControl: () => Promise<UsgsLidarModule> = () =>
+    import("maplibre-gl-usgs-lidar")
+): GeoLibrePlugin {
+  let projectionToRestore: MapProjection | null = null;
+  let usgsLidarControl: UsgsLidarControl | null = null;
+  let stopLayerSync: (() => void) | null = null;
+  let unregisterPanel: (() => void) | null = null;
+  let restoreServiceFetch: (() => void) | null = null;
+  let pluginActive = false;
+  let cleanupInProgress = false;
+  let activationGeneration = 0;
 
-  // The point clouds stream through a deck.gl overlay (`lidar-url` layers are
-  // plugin-owned on Mapbox) and the 3DEP coverage index is a raster tile
-  // layer the engine adopts under its native ids. On the Cesium globe the
-  // control runs on the host's facade map: its search footprints become
-  // ground-clamped entities, and each loaded cloud's store row (a COPC or EPT
-  // URL) is decoded and drawn by the globe's own point-cloud renderer.
-
-  activate: (app: GeoLibreAppAPI) => {
-    if (!getControlMap(app) || !app.registerRightPanel || !app.openRightPanel) return false;
-    pluginActive = true;
-
-    // Apply the side effects up front: the plugin manager marks the plugin
-    // active as soon as activate returns, so deactivate is always reachable to
-    // undo them, and the control below loads asynchronously.
-    // The globe draws the clouds itself (see bindUsgsLidarLayerSync), and
-    // Mercator there would morph it into its 2D scene mode.
-    if (!onGlobe(app)) forceMercatorProjection();
-    addDepIndexLayer();
-
-    unregisterPanel = app.registerRightPanel({
-      id: PANEL_ID,
-      title: pluginDisplayTitle(app, "maplibre-gl-usgs-lidar", "USGS LiDAR"),
-      dock: "replace-style",
-      defaultWidth: 380,
-      deactivatePluginOnClose: true,
-      render: (container) => {
-        let unmount: (() => void) | null = null;
-        let disposed = false;
-        // Defer the heavy deck.gl/loaders.gl dependency tree until the user
-        // first enables the viewer, so it stays out of the startup bundle.
-        // On the globe, also load the check for which rows it draws itself.
-        void Promise.all([import("maplibre-gl-usgs-lidar"), loadDrawsRow(app)])
-          .then(
-            ([{ UsgsLidarControl: UsgsLidarControlClass, UsgsLidarLayerAdapter }, drawsRow]) => {
-              if (disposed || !pluginActive) return;
-              const control = new UsgsLidarControlClass(USGS_LIDAR_OPTIONS);
-              const mounted = mountMapControlInPanel(app, control, container, () =>
-                app.closeRightPanel?.(PANEL_ID),
-              );
-              if (!mounted) return;
-              usgsLidarControl = control;
-              unmount = mounted;
-              // List each loaded point cloud in the Layers panel.
-              // On the globe the rows are what draws: it decodes each row's
-              // COPC/EPT URL as a point cloud of its own.
-              stopLayerSync = bindUsgsLidarLayerSync(control, new UsgsLidarLayerAdapter(control), {
-                drawsRow,
-              });
-              control.expand();
-            },
-          )
-          .catch((error: unknown) => {
-            console.error("[maplibre-usgs-lidar] failed to load control:", error);
-            // Closing the panel deactivates the plugin, which restores the
-            // projection and removes the coverage layer applied above.
-            app.closeRightPanel?.(PANEL_ID);
-          });
-        return () => {
-          disposed = true;
-          stopLayerSync?.();
-          stopLayerSync = null;
-          unmount?.();
-          unmount = null;
-          usgsLidarControl = null;
-        };
-      },
-    });
-    if (!app.openRightPanel(PANEL_ID)) {
-      unregisterPanel();
-      unregisterPanel = null;
+  /**
+   * Tear down every side effect, even when one host callback fails. References
+   * are cleared before callbacks so a panel-close-triggered deactivate is safe.
+   */
+  const cleanup = (app: GeoLibreAppAPI, closePanel = true): void => {
+    if (cleanupInProgress) return;
+    cleanupInProgress = true;
+    let firstError: unknown;
+    try {
       pluginActive = false;
-      restoreProjection();
-      removeDepIndexLayer();
-      return false;
+      activationGeneration += 1;
+      const restoreFetch = restoreServiceFetch;
+      restoreServiceFetch = null;
+      const previousProjection = projectionToRestore;
+      projectionToRestore = null;
+      const stopSync = stopLayerSync;
+      stopLayerSync = null;
+      const control = usgsLidarControl;
+      usgsLidarControl = null;
+      const unregister = unregisterPanel;
+      unregisterPanel = null;
+
+      const attempt = (operation: () => void): void => {
+        try {
+          operation();
+        } catch (error) {
+          firstError ??= error;
+        }
+      };
+      attempt(() => restoreFetch?.());
+      attempt(() => restoreProjection(previousProjection));
+      attempt(removeDepIndexLayer);
+      attempt(() => stopSync?.());
+      attempt(() => {
+        if (control) unmountMapControlFromPanel(control);
+      });
+      if (closePanel) attempt(() => app.closeRightPanel?.(PANEL_ID));
+      attempt(() => unregister?.());
+    } finally {
+      cleanupInProgress = false;
     }
-  },
-  deactivate: (app: GeoLibreAppAPI) => {
-    pluginActive = false;
-    restoreProjection();
-    removeDepIndexLayer();
-    stopLayerSync?.();
-    stopLayerSync = null;
-    if (usgsLidarControl) unmountMapControlFromPanel(usgsLidarControl);
-    app.closeRightPanel?.(PANEL_ID);
-    unregisterPanel?.();
-    unregisterPanel = null;
-    usgsLidarControl = null;
-  },
-};
+    if (firstError !== undefined) throw firstError;
+  };
+
+  return {
+    ...builtInPluginProperties("maplibre-gl-usgs-lidar"),
+
+    // The point clouds stream through a deck.gl overlay (`lidar-url` layers are
+    // plugin-owned on Mapbox) and the 3DEP coverage index is a raster tile
+    // layer the engine adopts under its native ids. On the Cesium globe the
+    // control runs on the host's facade map: its search footprints become
+    // ground-clamped entities, and each loaded cloud's store row (a COPC or EPT
+    // URL) is decoded and drawn by the globe's own point-cloud renderer.
+
+    activate: (app: GeoLibreAppAPI) => {
+      if (!getControlMap(app) || !app.registerRightPanel || !app.openRightPanel)
+        return false;
+      try {
+        pluginActive = true;
+        const generation = ++activationGeneration;
+        restoreServiceFetch?.();
+        restoreServiceFetch = installUsgsLidarServiceFetch(app.nativeFetch);
+
+        // Apply the side effects up front: the plugin manager marks the plugin
+        // active as soon as activate returns, so deactivate is always reachable to
+        // undo them, and the control below loads asynchronously.
+        // The globe draws the clouds itself (see bindUsgsLidarLayerSync), and
+        // Mercator there would morph it into its 2D scene mode.
+        if (!onGlobe(app)) projectionToRestore = forceMercatorProjection();
+        addDepIndexLayer();
+
+        unregisterPanel = app.registerRightPanel({
+          id: PANEL_ID,
+          title: pluginDisplayTitle(
+            app,
+            "maplibre-gl-usgs-lidar",
+            "USGS LiDAR"
+          ),
+          dock: "replace-style",
+          defaultWidth: 380,
+          deactivatePluginOnClose: true,
+          render: (container) => {
+            let unmount: (() => void) | null = null;
+            let disposed = false;
+            // Defer the heavy deck.gl/loaders.gl dependency tree until the user
+            // first enables the viewer, so it stays out of the startup bundle.
+            // On the globe, also load the check for which rows it draws itself.
+            void Promise.all([loadControl(), loadDrawsRow(app)])
+              .then(
+                ([
+                  {
+                    UsgsLidarControl: UsgsLidarControlClass,
+                    UsgsLidarLayerAdapter,
+                  },
+                  drawsRow,
+                ]) => {
+                  if (disposed || !pluginActive || generation !== activationGeneration) return;
+                  const control = new UsgsLidarControlClass(USGS_LIDAR_OPTIONS);
+                  const mounted = mountMapControlInPanel(
+                    app,
+                    control,
+                    container,
+                    () => app.closeRightPanel?.(PANEL_ID)
+                  );
+                  if (!mounted) return;
+                  usgsLidarControl = control;
+                  unmount = mounted;
+                  // List each loaded point cloud in the Layers panel.
+                  // On the globe the rows are what draws: it decodes each row's
+                  // COPC/EPT URL as a point cloud of its own.
+                  stopLayerSync = bindUsgsLidarLayerSync(
+                    control,
+                    new UsgsLidarLayerAdapter(control),
+                    {
+                      drawsRow,
+                    }
+                  );
+                  control.expand();
+                }
+              )
+              .catch((error: unknown) => {
+                if (disposed || !pluginActive || generation !== activationGeneration) return;
+                console.error(
+                  "[maplibre-usgs-lidar] failed to load control:",
+                  error
+                );
+                // Clean up directly: closeRightPanel is optional and may throw, so
+                // it cannot be the sole route to lifecycle teardown.
+                try {
+                  cleanup(app);
+                } catch (cleanupError) {
+                  console.error(
+                    "[maplibre-usgs-lidar] failed to clean up control:",
+                    cleanupError
+                  );
+                }
+              });
+            return () => {
+              disposed = true;
+              stopLayerSync?.();
+              stopLayerSync = null;
+              unmount?.();
+              unmount = null;
+              usgsLidarControl = null;
+            };
+          },
+        });
+        if (!app.openRightPanel(PANEL_ID)) {
+          cleanup(app, false);
+          return false;
+        }
+      } catch (error) {
+        try {
+          cleanup(app);
+        } catch {
+          // Preserve the activation error after attempting every rollback.
+        }
+        throw error;
+      }
+    },
+    deactivate: (app: GeoLibreAppAPI) => cleanup(app),
+  };
+}
+
+export const maplibreUsgsLidarPlugin = createMaplibreUsgsLidarPlugin();
