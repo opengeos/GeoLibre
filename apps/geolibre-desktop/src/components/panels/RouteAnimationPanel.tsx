@@ -681,7 +681,6 @@ function RouteAnimationCard({ mapControllerRef }: RouteAnimationPanelProps) {
                   // user has set one); the other markers keep the speed.
                   if (next === "model" && aircraft !== "custom" && !speedManual) {
                     patch.speedMps = AIRCRAFT_DEFAULT_SPEED_MPS[aircraft];
-                    patch.speedManual = false;
                   }
                   setRouteAnimationSettings(patch);
                 }}
@@ -1397,7 +1396,6 @@ function AircraftOptions({
               // A built-in aircraft brings its usual speed, unless the user chose one.
               if (value !== "custom" && !speedManual) {
                 patch.speedMps = AIRCRAFT_DEFAULT_SPEED_MPS[value];
-                patch.speedManual = false;
               }
               setRouteAnimationSettings(patch);
             }}

@@ -547,16 +547,42 @@ describe("body radius", () => {
     assert.ok(hasVertexAt(s, rampStart(MOON_M)), "the ramp is 500 m long on the Moon");
   });
 
+  it("rebuilds on reopening the panel a plan whose body changed while it was closed", async () => {
+    const s = setup();
+    setRouteAnimationSettings({ flightPlan: SAVED_PLAN });
+    await refreshFlightPlanLayer(s.app);
+    assert.ok(hasVertexAt(s, rampStart(EARTH_M)));
+    // Straight to the singleton: nothing in the store tells the tool about it.
+    setActiveEllipsoidId("moon");
+    resumeFlightPlan(s.app);
+    await Promise.resolve();
+    assert.ok(hasVertexAt(s, rampStart(MOON_M)));
+  });
+
+  it("leaves a plan line the user reshaped as it is on reopening the panel", async () => {
+    const s = setup();
+    setRouteAnimationSettings({ flightPlan: SAVED_PLAN });
+    await refreshFlightPlanLayer(s.app);
+    const line = onlyLayer(s).features[0].geometry as { coordinates: number[][] };
+    line.coordinates[1][1] = 0.02;
+    const before = structuredClone(line.coordinates);
+    setActiveEllipsoidId("moon");
+    resumeFlightPlan(s.app);
+    await Promise.resolve();
+    assert.deepEqual((onlyLayer(s).features[0].geometry as typeof line).coordinates, before);
+  });
+
   it("does not write a line measured on the old body after a late ground sample", async () => {
     const s = setup();
-    let answer: (heights: { height: number }[]) => void = () => {};
+    let answer: ((heights: { height: number }[]) => void) | null = null;
     const app = {
       ...s.app,
       getMap: () => null,
       getCesiumScene: () => ({
         Cesium: {
           Cartographic: { fromDegrees: () => ({}) },
-          sampleTerrainMostDetailed: () => new Promise((resolve) => (answer = resolve)),
+          sampleTerrainMostDetailed: () =>
+            new Promise<{ height: number }[]>((resolve) => (answer = resolve)),
         },
         viewer: { terrainProvider: {} },
       }),
@@ -564,7 +590,8 @@ describe("body radius", () => {
     setRouteAnimationSettings({ flightPlan: SAVED_PLAN });
     const pending = refreshFlightPlanLayer(app);
     setBody("moon");
-    answer([]);
+    assert.ok(answer, "the ground was asked for before the body changed");
+    (answer as (heights: { height: number }[]) => void)([]);
     await pending;
     assert.equal(s.layers.size, 0);
   });

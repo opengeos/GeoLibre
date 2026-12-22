@@ -11,7 +11,9 @@
  * throw the plan away.
  */
 import {
+  ELLIPSOIDS,
   getActiveMeanRadiusMeters,
+  meanRadiusMeters,
   normalizeLongitude,
   sampleMapTerrain,
   useAppStore,
@@ -482,16 +484,37 @@ function refreshQuietly(app: GeoLibreAppAPI, options: FlightPlanRefreshOptions):
 /**
  * The panel opened with a plan in the project: keep the plan fresh without
  * touching the user's route choice. A layer that already exists is left alone
- * (its saved heights are right); a missing one is built, not selected. Either
- * way the tool starts following the terrain so heights catch up once the DEM
- * loads.
+ * (its saved heights are right) unless it was measured on another body; a
+ * missing one is built, not selected. Either way the tool starts following the
+ * terrain so heights catch up once the DEM loads.
  */
 export function resumeFlightPlan(app: GeoLibreAppAPI): void {
   const plan = getRouteAnimationSettings().flightPlan;
   if (!plan) return;
   watchBody(app);
   watchTerrain(app);
-  if (!findPlanLayer(app)) refreshQuietly(app, { select: false });
+  const existing = findPlanLayer(app);
+  if (!existing || measuredOnAnotherBody(existing, plan)) refreshQuietly(app, { select: false });
+}
+
+/**
+ * True when the layer holds the plan's line exactly as another body's radius
+ * gives it: the body changed while nothing was watching. A line the user
+ * reshaped matches no body and stays theirs.
+ */
+function measuredOnAnotherBody(id: string, plan: FlightPlan): boolean {
+  const line = currentCoordinates(id);
+  if (!line) return false;
+  const fits = (radiusM: number): boolean => {
+    const path = flightPlanPath(plan, radiusM);
+    return (
+      path.length === line.length &&
+      path.every(([lng, lat], i) => Math.hypot(lng - line[i][0], lat - line[i][1]) < 1e-6)
+    );
+  };
+  return (
+    !fits(getActiveMeanRadiusMeters()) && ELLIPSOIDS.some((body) => fits(meanRadiusMeters(body)))
+  );
 }
 
 // ---------------------------------------------------------------------------
