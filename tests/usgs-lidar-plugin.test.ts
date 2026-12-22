@@ -6,10 +6,7 @@ import {
   loadDrawsRow,
   maplibreUsgsLidarPlugin,
 } from "../packages/plugins/src/plugins/maplibre-usgs-lidar";
-import type {
-  GeoLibreAppAPI,
-  GeoLibreRightPanelRegistration,
-} from "../packages/plugins/src/types";
+import type { GeoLibreAppAPI, GeoLibreRightPanelRegistration } from "../packages/plugins/src/types";
 
 // The plugin forces Mercator for its deck.gl overlay on the 2D engines, and on
 // the Cesium globe leaves the projection alone (Mercator would morph the scene
@@ -38,15 +35,13 @@ function setProjection(projection: "globe" | "mercator"): void {
 
 const projection = () => useAppStore.getState().preferences.map.projection;
 const hasCoverageLayer = () =>
-  useAppStore
-    .getState()
-    .layers.some((layer) => layer.id === "usgs-lidar-3dep-index");
+  useAppStore.getState().layers.some((layer) => layer.id === "usgs-lidar-3dep-index");
 
 function lifecycleApp(
   options: {
     open?: () => boolean;
     close?: () => void;
-  } = {}
+  } = {},
 ) {
   let panel: GeoLibreRightPanelRegistration | undefined;
   let unregisters = 0;
@@ -98,11 +93,7 @@ describe("USGS LiDAR plugin renderer paths", () => {
   it("leaves the projection alone on the Cesium globe", () => {
     setProjection("globe");
     const app = fakeApp("cesium");
-    assert.notEqual(
-      maplibreUsgsLidarPlugin.activate(app),
-      false,
-      "activates on the globe"
-    );
+    assert.notEqual(maplibreUsgsLidarPlugin.activate(app), false, "activates on the globe");
     assert.equal(projection(), "globe");
     maplibreUsgsLidarPlugin.deactivate?.(app);
     assert.equal(projection(), "globe");
@@ -192,11 +183,7 @@ describe("USGS LiDAR plugin renderer paths", () => {
     assert.equal(hasCoverageLayer(), false);
     assert.equal(host.closes(), 1);
     assert.equal(host.unregisters(), 1);
-    assert.equal(
-      logged.length,
-      2,
-      "load and cleanup failures are both reported"
-    );
+    assert.equal(logged.length, 2, "load and cleanup failures are both reported");
   });
 
   it("ignores a stale load rejection after deactivate and reactivate", async () => {

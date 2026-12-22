@@ -29,13 +29,10 @@ describe("USGS LiDAR clipped-COPC transport", () => {
       await (await routed("https://planetarycomputer.microsoft.com/api")).text(),
       "browser",
     );
-    assert.deepEqual(calls.map((call) => call.split(":", 1)[0]), [
-      "native",
-      "native",
-      "browser",
-      "browser",
-      "browser",
-    ]);
+    assert.deepEqual(
+      calls.map((call) => call.split(":", 1)[0]),
+      ["native", "native", "browser", "browser", "browser"],
+    );
   });
 
   it("restores the global fetch after the control is unmounted", async () => {
@@ -44,7 +41,10 @@ describe("USGS LiDAR clipped-COPC transport", () => {
     const restore = installUsgsLidarServiceFetch(nativeFetch);
     try {
       assert.notEqual(globalThis.fetch, original);
-      assert.equal(await (await globalThis.fetch("https://usalidar.io/api/orders")).text(), "native");
+      assert.equal(
+        await (await globalThis.fetch("https://usalidar.io/api/orders")).text(),
+        "native",
+      );
     } finally {
       restore();
     }

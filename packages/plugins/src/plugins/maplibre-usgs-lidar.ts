@@ -6,16 +6,10 @@ import {
   type MapProjection,
   useAppStore,
 } from "@geolibre/core";
-import type {
-  UsgsLidarControl,
-  UsgsLidarControlOptions,
-} from "maplibre-gl-usgs-lidar";
+import type { UsgsLidarControl, UsgsLidarControlOptions } from "maplibre-gl-usgs-lidar";
 import { pluginDisplayTitle } from "../plugin-i18n";
 import type { GeoLibreAppAPI, GeoLibrePlugin } from "../types";
-import {
-  mountMapControlInPanel,
-  unmountMapControlFromPanel,
-} from "./dockable-map-control";
+import { mountMapControlInPanel, unmountMapControlFromPanel } from "./dockable-map-control";
 import { getControlMap } from "./style-map";
 import { bindUsgsLidarLayerSync } from "./usgs-lidar-layer-sync";
 import { installUsgsLidarServiceFetch } from "./usgs-lidar-fetch";
@@ -153,7 +147,7 @@ export async function loadDrawsRow(
   app: GeoLibreAppAPI,
   importMap: () => Promise<{
     isCesiumSupportedLayerType: (layer: GeoLibreLayer) => boolean;
-  }> = () => import("@geolibre/map")
+  }> = () => import("@geolibre/map"),
 ): Promise<((layer: GeoLibreLayer) => boolean) | undefined> {
   if (!onGlobe(app)) return undefined;
   return (await importMap()).isCesiumSupportedLayerType;
@@ -170,8 +164,7 @@ type UsgsLidarModule = Pick<
  * panel in GeoLibre's dockable side panel (listed under Plugins > Web Services).
  */
 export function createMaplibreUsgsLidarPlugin(
-  loadControl: () => Promise<UsgsLidarModule> = () =>
-    import("maplibre-gl-usgs-lidar")
+  loadControl: () => Promise<UsgsLidarModule> = () => import("maplibre-gl-usgs-lidar"),
 ): GeoLibrePlugin {
   let projectionToRestore: MapProjection | null = null;
   let usgsLidarControl: UsgsLidarControl | null = null;
@@ -237,8 +230,7 @@ export function createMaplibreUsgsLidarPlugin(
     // URL) is decoded and drawn by the globe's own point-cloud renderer.
 
     activate: (app: GeoLibreAppAPI) => {
-      if (!getControlMap(app) || !app.registerRightPanel || !app.openRightPanel)
-        return false;
+      if (!getControlMap(app) || !app.registerRightPanel || !app.openRightPanel) return false;
       try {
         pluginActive = true;
         const generation = ++activationGeneration;
@@ -255,11 +247,7 @@ export function createMaplibreUsgsLidarPlugin(
 
         unregisterPanel = app.registerRightPanel({
           id: PANEL_ID,
-          title: pluginDisplayTitle(
-            app,
-            "maplibre-gl-usgs-lidar",
-            "USGS LiDAR"
-          ),
+          title: pluginDisplayTitle(app, "maplibre-gl-usgs-lidar", "USGS LiDAR"),
           dock: "replace-style",
           defaultWidth: 380,
           deactivatePluginOnClose: true,
@@ -272,19 +260,13 @@ export function createMaplibreUsgsLidarPlugin(
             void Promise.all([loadControl(), loadDrawsRow(app)])
               .then(
                 ([
-                  {
-                    UsgsLidarControl: UsgsLidarControlClass,
-                    UsgsLidarLayerAdapter,
-                  },
+                  { UsgsLidarControl: UsgsLidarControlClass, UsgsLidarLayerAdapter },
                   drawsRow,
                 ]) => {
                   if (disposed || !pluginActive || generation !== activationGeneration) return;
                   const control = new UsgsLidarControlClass(USGS_LIDAR_OPTIONS);
-                  const mounted = mountMapControlInPanel(
-                    app,
-                    control,
-                    container,
-                    () => app.closeRightPanel?.(PANEL_ID)
+                  const mounted = mountMapControlInPanel(app, control, container, () =>
+                    app.closeRightPanel?.(PANEL_ID),
                   );
                   if (!mounted) return;
                   usgsLidarControl = control;
@@ -297,26 +279,20 @@ export function createMaplibreUsgsLidarPlugin(
                     new UsgsLidarLayerAdapter(control),
                     {
                       drawsRow,
-                    }
+                    },
                   );
                   control.expand();
-                }
+                },
               )
               .catch((error: unknown) => {
                 if (disposed || !pluginActive || generation !== activationGeneration) return;
-                console.error(
-                  "[maplibre-usgs-lidar] failed to load control:",
-                  error
-                );
+                console.error("[maplibre-usgs-lidar] failed to load control:", error);
                 // Clean up directly: closeRightPanel is optional and may throw, so
                 // it cannot be the sole route to lifecycle teardown.
                 try {
                   cleanup(app);
                 } catch (cleanupError) {
-                  console.error(
-                    "[maplibre-usgs-lidar] failed to clean up control:",
-                    cleanupError
-                  );
+                  console.error("[maplibre-usgs-lidar] failed to clean up control:", cleanupError);
                 }
               });
             return () => {
