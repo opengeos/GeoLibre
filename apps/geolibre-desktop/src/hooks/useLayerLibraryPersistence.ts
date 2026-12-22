@@ -1,4 +1,8 @@
-import { normalizeLayerLibraryEntries, useAppStore } from "@geolibre/core";
+import {
+  normalizeLayerLibraryEntries,
+  useAppStore,
+  withoutReservedLibraryIds,
+} from "@geolibre/core";
 import { useEffect } from "react";
 import {
   loadLayerLibraryEntries,
@@ -31,8 +35,8 @@ export function useLayerLibraryPersistence() {
           // Restore the persisted display order first (getAll returns key
           // order), then normalize so a hand-edited or older-version record can
           // never crash the panel; the next write persists the clean form.
-          const stored = normalizeLayerLibraryEntries(
-            sortLayerLibraryEntriesByStoredOrder(entries),
+          const stored = withoutReservedLibraryIds(
+            normalizeLayerLibraryEntries(sortLayerLibraryEntriesByStoredOrder(entries)),
           );
           // Merge under any entry saved before this load resolved (in-memory
           // wins by id), so a fast first save is never wiped by the load.

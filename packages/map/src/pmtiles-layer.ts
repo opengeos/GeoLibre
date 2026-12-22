@@ -181,6 +181,8 @@ export interface PMTilesStoreLayerOptions {
   opacity?: number;
   /** Merged over the defaults, for callers that paint their PMTiles layers their own way. */
   style?: Partial<LayerStyle>;
+  /** Attribution string shown in the map's attribution control. */
+  attribution?: string;
   pickable?: boolean;
   sourceLayerColors?: Record<string, string>;
   /** The MapLibre ids a control created itself; derived from the naming scheme otherwise. */
@@ -203,6 +205,9 @@ export function createPMTilesStoreLayer(options: PMTilesStoreLayerOptions): GeoL
     (sourceLayers[0] ? options.sourceLayerColors?.[sourceLayers[0]] : undefined) ??
     DEFAULT_LAYER_STYLE.fillColor;
 
+  const attribution =
+    typeof options.attribution === "string" ? options.attribution.trim() : undefined;
+
   return {
     id,
     name,
@@ -213,6 +218,7 @@ export function createPMTilesStoreLayer(options: PMTilesStoreLayerOptions): GeoL
       tileType,
       type: tileType === "raster" ? "raster" : "vector",
       ...(options.encoding ? { encoding: options.encoding } : {}),
+      ...(attribution ? { attribution } : {}),
       url,
     },
     sourcePath: url,

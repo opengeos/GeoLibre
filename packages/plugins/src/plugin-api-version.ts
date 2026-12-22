@@ -7,7 +7,7 @@ import { LocalizedError, localizedMessage } from "./localized-error";
  * plugins can declare compatibility with the plugin API contract separately
  * from `minGeoLibreVersion`.
  */
-export const PLUGIN_API_VERSION = "1.0.0";
+export const PLUGIN_API_VERSION = "1.1.0";
 
 /**
  * Resolve the host's plugin API version from a {@link GeoLibreAppAPI}-like

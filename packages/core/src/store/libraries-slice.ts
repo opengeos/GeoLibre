@@ -7,6 +7,8 @@ import { MAX_LAYER_LIBRARY_ENTRIES } from "../layer-library";
 import type { LayerLibraryEntry, ProjectTemplateEntry, StyleLibraryEntry } from "../types";
 import type { SliceCreator } from "./types";
 
+export type DeploymentLayerLibraryStatus = "idle" | "loading" | "loaded" | "error";
+
 export interface LibrariesSlice {
   /**
    * App-level Style Manager library (issue #1294). Lives outside the project
@@ -21,6 +23,16 @@ export interface LibrariesSlice {
    * and persisted by the desktop app (IndexedDB). Most recently saved first.
    */
   layerLibrary: LayerLibraryEntry[];
+  /**
+   * Read-only deployment Layer Library (issue #4242) loaded from the
+   * deployment policy's `layerLibrary.url` bundle. Kept separate from
+   * {@link layerLibrary} so IndexedDB persistence and Export never touch it.
+   */
+  deploymentLayerLibrary: LayerLibraryEntry[];
+  /** Load state of the deployment Layer Library bundle. */
+  deploymentLayerLibraryStatus: DeploymentLayerLibraryStatus;
+  /** Error message when loading the deployment Layer Library failed, or null. */
+  deploymentLayerLibraryError: string | null;
   /**
    * App-level Template Library. Persisted by the desktop app (IndexedDB).
    */
@@ -67,6 +79,20 @@ export interface LibrariesSlice {
   renameLayerLibraryEntry: (id: string, name: string) => void;
   /** Remove a Layer Library entry by id. */
   deleteLayerLibraryEntry: (id: string) => void;
+  /**
+   * Replace the read-only deployment Layer Library entries and status.
+   * Never persisted to IndexedDB or exported with My Data.
+   */
+  setDeploymentLayerLibrary: (
+    entries: LayerLibraryEntry[],
+    status?: DeploymentLayerLibraryStatus,
+    error?: string | null,
+  ) => void;
+  /** Update the load state of the deployment Layer Library. */
+  setDeploymentLayerLibraryStatus: (
+    status: DeploymentLayerLibraryStatus,
+    error?: string | null,
+  ) => void;
 
   /** Replace the app-level template library wholesale. */
   setTemplateLibrary: (templates: ProjectTemplateEntry[]) => void;
@@ -79,6 +105,9 @@ export interface LibrariesSlice {
 export const createLibrariesSlice: SliceCreator<LibrariesSlice> = (set) => ({
   styleLibrary: [],
   layerLibrary: [],
+  deploymentLayerLibrary: [],
+  deploymentLayerLibraryStatus: "idle",
+  deploymentLayerLibraryError: null,
   templateLibrary: [],
   projectStyleLibrary: [],
 
@@ -146,6 +175,17 @@ export const createLibrariesSlice: SliceCreator<LibrariesSlice> = (set) => ({
         ? { layerLibrary: s.layerLibrary.filter((e) => e.id !== id) }
         : {},
     ),
+  setDeploymentLayerLibrary: (entries, status = "loaded", error = null) =>
+    set({
+      deploymentLayerLibrary: entries.slice(0, MAX_LAYER_LIBRARY_ENTRIES),
+      deploymentLayerLibraryStatus: status,
+      deploymentLayerLibraryError: error,
+    }),
+  setDeploymentLayerLibraryStatus: (status, error = null) =>
+    set({
+      deploymentLayerLibraryStatus: status,
+      deploymentLayerLibraryError: error,
+    }),
 
   setTemplateLibrary: (templates) => set({ templateLibrary: templates }),
   saveTemplateEntry: (entry) =>

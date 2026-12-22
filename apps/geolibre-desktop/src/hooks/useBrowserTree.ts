@@ -61,6 +61,8 @@ export function useBrowserTree(): BrowserTreeState {
   // services/folders/favorites below), so My Data refreshes the moment a layer
   // is saved, renamed, or deleted.
   const layerLibrary = useAppStore((s) => s.layerLibrary);
+  const deploymentLayerLibrary = useAppStore((s) => s.deploymentLayerLibrary);
+  const deploymentLayerLibraryStatus = useAppStore((s) => s.deploymentLayerLibraryStatus);
   const servicesLabel = t("browser.services");
   const recentLabel = t("browser.recent");
   const databasesLabel = t("browser.databases");
@@ -68,6 +70,9 @@ export function useBrowserTree(): BrowserTreeState {
   const filesLabel = t("browser.files");
   const favoritesLabel = t("browser.favorites");
   const myDataLabel = t("browser.myData");
+  const sharedLayersLabel = t("browser.sharedLayers");
+  const loadingSharedLayersLabel = t("browser.loadingSharedLayers");
+  const sharedLayersLoadFailedLabel = t("browser.sharedLayersLoadFailed");
   const sqlServerLabel = t("browser.sqlServer");
 
   // Saved connections are not a reactive store (localStorage on the web, an
@@ -138,7 +143,17 @@ export function useBrowserTree(): BrowserTreeState {
     const visibleFavorites = favorites.filter(
       (fav) => !(fav.kind === "service" && fav.builtin && !byId.has(fav.serviceId ?? "")),
     );
-    const layerLibraryById = new Map(layerLibrary.map((entry) => [entry.id, entry]));
+    // The two lists cannot share an id: `deployment:` is reserved for the
+    // deployment's entries (see `withoutReservedLibraryIds`).
+    const layerLibraryById = new Map(
+      [...layerLibrary, ...deploymentLayerLibrary].map((entry) => [entry.id, entry]),
+    );
+    const entryDescription = (entry: LayerLibraryEntry): string | undefined => {
+      const title = entry.descriptiveMetadata?.title?.trim();
+      if (title && title !== entry.name) return title;
+      const abstract = entry.descriptiveMetadata?.abstract?.trim();
+      return abstract || undefined;
+    };
     return {
       tree: buildBrowserTree({
         services,
@@ -147,9 +162,17 @@ export function useBrowserTree(): BrowserTreeState {
         mssqlConnections,
         files,
         favorites: visibleFavorites,
+        deploymentLibraryLayers: deploymentLayerLibrary.map((entry) => ({
+          id: entry.id,
+          name: entry.name,
+          description: entryDescription(entry),
+          needsLocalFile: layerLibraryEntryNeedsLocalFile(entry),
+        })),
+        deploymentLibraryStatus: deploymentLayerLibraryStatus,
         libraryLayers: layerLibrary.map((entry) => ({
           id: entry.id,
           name: entry.name,
+          description: entryDescription(entry),
           needsLocalFile: layerLibraryEntryNeedsLocalFile(entry),
         })),
         sectionLabels: {
@@ -161,6 +184,9 @@ export function useBrowserTree(): BrowserTreeState {
           files: filesLabel,
           favorites: favoritesLabel,
           myData: myDataLabel,
+          sharedLayers: sharedLayersLabel,
+          loadingSharedLayers: loadingSharedLayersLabel,
+          sharedLayersLoadFailed: sharedLayersLoadFailedLabel,
         },
       }),
       serviceById: (id: string) => byId.get(id),
@@ -171,6 +197,8 @@ export function useBrowserTree(): BrowserTreeState {
   }, [
     recentProjects,
     layerLibrary,
+    deploymentLayerLibrary,
+    deploymentLayerLibraryStatus,
     servicesLabel,
     recentLabel,
     databasesLabel,
@@ -178,6 +206,9 @@ export function useBrowserTree(): BrowserTreeState {
     filesLabel,
     favoritesLabel,
     myDataLabel,
+    sharedLayersLabel,
+    loadingSharedLayersLabel,
+    sharedLayersLoadFailedLabel,
     sqlServerLabel,
     connectionsRevision,
     mssqlRevision,

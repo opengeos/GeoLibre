@@ -55,6 +55,9 @@
       }
     ]
   },
+  "layerLibrary": {
+    "url": "https://layers.example.com/library.json"
+  },
   "basemaps": {
     "regional": true
   },

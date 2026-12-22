@@ -80,6 +80,7 @@ export async function addPluginPMTilesLayer(
     metadata: requestedMetadata,
     headers: requestedHeaders,
     style,
+    attribution,
   } = options ?? {};
   const requested =
     requestedSourceLayers === undefined
@@ -91,6 +92,9 @@ export async function addPluginPMTilesLayer(
   }
   if (beforeLayerId !== undefined && typeof beforeLayerId !== "string") {
     throw new Error(`${METHOD}: options.beforeLayerId must be a string.`);
+  }
+  if (attribution !== undefined && typeof attribution !== "string") {
+    throw new Error(`${METHOD}: options.attribution must be a string.`);
   }
   if (
     style !== undefined &&
@@ -174,6 +178,7 @@ export async function addPluginPMTilesLayer(
       visible,
       opacity,
       style: stylePatch,
+      attribution,
     }),
     info,
   );
