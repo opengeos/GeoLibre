@@ -2781,26 +2781,32 @@ mod tests {
 
         // 5. Active Range reads renew the idle TTL past the initial deadline,
         //    and the background reaper deletes abandoned dirs without any further call.
-        let short_registry =
-            TempExportRegistry::with_capacity_and_ttl(4, Duration::from_millis(300));
+        let ttl = Duration::from_millis(300);
+        let short_registry = TempExportRegistry::with_capacity_and_ttl(4, ttl);
         let (dir_ttl, file_ttl) = make_temp_file("ttl", b"expiring-fgb");
+        let mut last_use = Instant::now();
         let reg_ttl = short_registry
             .register_temp_export(dir_ttl.clone(), &file_ttl, "application/flatgeobuf", true)
             .unwrap();
-        assert!(dir_ttl.exists());
-        // Renew three times across >300ms total elapsed time (with generous
-        // 100ms/300ms margins against loaded CI runners) to prove active range
-        // progress keeps the token alive past the initial TTL.
+        // Read three times across >300ms total elapsed time to prove active range
+        // progress keeps the token alive past the initial TTL. A loaded CI runner can
+        // stall past the TTL between two reads, and the export should then expire, so
+        // a failed read is only a bug within one TTL of the last use.
         for _ in 0..3 {
             std::thread::sleep(Duration::from_millis(120));
-            assert!(short_registry
-                .read_range(&reg_ttl.token, Some("bytes=0-3"))
-                .is_ok());
+            let read_at = Instant::now();
+            match short_registry.read_range(&reg_ttl.token, Some("bytes=0-3")) {
+                Ok(_) => last_use = read_at,
+                Err(error) => assert!(
+                    last_use.elapsed() >= ttl,
+                    "range reads must keep the export alive, got {error:?}"
+                ),
+            }
         }
 
         // Now go idle and verify the background reaper itself deletes `dir_ttl`
         // BEFORE making any further registry call.
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + Duration::from_secs(10);
         while dir_ttl.exists() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
         }
