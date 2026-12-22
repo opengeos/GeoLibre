@@ -8,10 +8,10 @@
     "deploy:dry-run": "wrangler deploy --dry-run"
   },
   "dependencies": {
-    "@cfworker/json-schema": "^4.1.8",
-    "@modelcontextprotocol/sdk": "^1.32.2"
+    "@cfworker/json-schema": "^4.1.9",
+    "@modelcontextprotocol/sdk": "^1.32.3"
   },
   "devDependencies": {
-    "wrangler": "^4.173.1"
+    "wrangler": "^4.176.0"
   }
 }

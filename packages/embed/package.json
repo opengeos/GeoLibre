@@ -42,6 +42,6 @@
     "prepack": "npm run build"
   },
   "devDependencies": {
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   }
 }
