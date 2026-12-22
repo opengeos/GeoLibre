@@ -1,6 +1,7 @@
 import {
   geojsonHasZCoordinates,
-  getActiveMeanRadiusMeters,
+  getEllipsoid,
+  meanRadiusMeters,
   styleValue,
   useAppStore,
 } from "@geolibre/core";
@@ -927,11 +928,11 @@ function SliderRow({
 /** Largest height the sliders offer, by reference. Typed values may go further (the plan clamps them). */
 const PLAN_HEIGHT_SLIDER_MAX = { agl: 3000, msl: 9000 } as const;
 
-/** Length of a plan along its points, in metres. */
-function planLengthMeters(plan: FlightPlan): number {
+/** Length of a plan along its points on a body of this radius, in metres. */
+function planLengthMeters(plan: FlightPlan, radiusM: number): number {
   let total = 0;
   for (let i = 1; i < plan.points.length; i += 1) {
-    total += haversineMeters(plan.points[i - 1]!, plan.points[i]!, getActiveMeanRadiusMeters());
+    total += haversineMeters(plan.points[i - 1]!, plan.points[i]!, radiusM);
   }
   return total;
 }
@@ -972,6 +973,7 @@ function FlightPlanSection({ plan, planning, groundMissing, disabled }: FlightPl
   const modeId = useId();
   const app = getRouteAnimationApp();
   const otherTool = useOtherMapTool(app, planning);
+  const radiusM = useAppStore((s) => meanRadiusMeters(getEllipsoid(s.preferences.map.ellipsoidId)));
 
   const update = (options: FlightPlanOptions) => {
     if (app) updateFlightPlanOptions(app, options);
@@ -1021,7 +1023,7 @@ function FlightPlanSection({ plan, planning, groundMissing, disabled }: FlightPl
               ? t("toolbar.routeAnimation.flightPlan.draftHint")
               : t("toolbar.routeAnimation.flightPlan.summary", {
                   count: plan.points.length,
-                  km: planLengthMeters(plan) / 1000,
+                  km: planLengthMeters(plan, radiusM) / 1000,
                 })}
           </p>
           <div className="flex flex-wrap items-center gap-1.5">
@@ -1215,9 +1217,9 @@ function FlightPlanSection({ plan, planning, groundMissing, disabled }: FlightPl
                   covered:
                     Math.min(
                       plan.segments.reduce((sum, s) => sum + s.lengthMeters, 0),
-                      planLengthMeters(plan),
+                      planLengthMeters(plan, radiusM),
                     ) / 1000,
-                  totalKm: planLengthMeters(plan) / 1000,
+                  totalKm: planLengthMeters(plan, radiusM) / 1000,
                 })}
               </p>
             )}

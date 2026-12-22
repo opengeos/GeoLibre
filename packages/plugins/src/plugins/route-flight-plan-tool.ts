@@ -73,8 +73,6 @@ let pendingSelect = false;
 let stopRetryWatch: (() => void) | null = null;
 /** True from a write refused by an editor lock until a write succeeds. */
 let writePending = false;
-/** The {@link FlightPlanRefreshOptions.bodyChanged} for the retry of the refused write. */
-let retryBodyChanged = false;
 const listeners = new Set<() => void>();
 
 function notify(): void {
@@ -212,12 +210,6 @@ export interface FlightPlanRefreshOptions {
    * that had no ground sample yet. Set when the terrain itself changed.
    */
   resampleAll?: boolean;
-  /**
-   * Passive refreshes only: the project moved to another body. The layer is
-   * rebuilt only while it is as the tool left it, so what the user changed in it
-   * stays, and nothing of the old body's ground is reused.
-   */
-  bodyChanged?: boolean;
 }
 
 /**
@@ -233,6 +225,9 @@ let groundMemo: (number | null)[] | null = null;
  * builds the same heights instead of filling those points from their neighbours.
  */
 let coarseMemo: (number | null)[] | null = null;
+
+/** Radius of the body the samples above were taken on. */
+let sampledOnM: number | null = null;
 
 /** Z values closer than this to the layer's current ones are not written again. */
 const Z_CHANGE_TOLERANCE_M = 1;
@@ -281,17 +276,10 @@ export async function refreshFlightPlanLayer(
   app: GeoLibreAppAPI,
   options: FlightPlanRefreshOptions = { select: true },
 ): Promise<void> {
-  const plan = getRouteAnimationSettings().flightPlan;
-  if (plan && options.bodyChanged) {
-    const drawn = findPlanLayer(app);
-    // While an edit still waits for its ground, the line on the map is the one before it.
-    if (drawn && !pendingSelect && !isUntouched(drawn, plan)) return;
-    groundMemo = null;
-    coarseMemo = null;
-  }
   generation += 1;
   const mine = generation;
   if (options.select) pendingSelect = true;
+  const plan = getRouteAnimationSettings().flightPlan;
   const radiusM = getActiveMeanRadiusMeters();
   const path = plan ? flightPlanPath(plan, radiusM) : [];
   if (!plan || path.length < 2) {
@@ -321,6 +309,13 @@ export async function refreshFlightPlanLayer(
   // MapLibre answers from a coarse parent tile. An edit also falls back to that
   // answer for the points that are not drawn, so a plan never starts blank.
   const terrainOn = terrainEnabled(app);
+  // Nothing sampled on another body says anything about this one.
+  const movedBody = sampledOnM !== null && sampledOnM !== radiusM;
+  if (movedBody) {
+    groundMemo = null;
+    coarseMemo = null;
+  }
+  sampledOnM = radiusM;
   const memo = groundMemo && groundMemo.length === path.length ? groundMemo : null;
   let ground: (number | null)[];
   if (options.select) {
@@ -365,6 +360,11 @@ export async function refreshFlightPlanLayer(
   const select = options.select || pendingSelect;
   syncDemWatch?.();
   const existing = findPlanLayer(app);
+  // Only an edit of the plan replaces a layer the user has changed since.
+  if (existing && !select && !isUntouched(existing, plan)) {
+    if (writePending) stopRetryWatching();
+    return;
+  }
   // Terrain is on but nothing is drawn under the path yet (the DEM is still
   // loading): heights built now would count from sea level and overwrite good
   // ones. Keep the layer as it is; the next DEM event tries again.
@@ -382,7 +382,7 @@ export async function refreshFlightPlanLayer(
 
   let id = existing;
   if (id) {
-    if (!options.select && terrainOn && !options.bodyChanged) {
+    if (!options.select && terrainOn && !movedBody) {
       keepSavedHeights(currentCoordinates(id), built.feature.geometry.coordinates, ground);
     }
     if (!options.select && sameLine(currentCoordinates(id), built.feature.geometry.coordinates)) {
@@ -391,7 +391,7 @@ export async function refreshFlightPlanLayer(
     }
     if (app.updateGeoJsonLayer?.(id, planCollection(fc.features)) === false) {
       // GeoEditor holds the layer: write again once its session ends.
-      retryWhenUnlocked(app, options);
+      retryWhenUnlocked(app);
       return;
     }
   } else {
@@ -443,16 +443,14 @@ function keepSavedHeights(
  * passive refresh that does not write (terrain still loading) leaves the retry
  * armed. The retry runs after the event, once the host has released the lock.
  */
-function retryWhenUnlocked(app: GeoLibreAppAPI, options: FlightPlanRefreshOptions): void {
-  // An edit of the plan is written whatever the layer looks like by then. Another
-  // passive refresh does not change what the waiting one checks.
-  if (options.select) retryBodyChanged = false;
-  else if (!writePending) retryBodyChanged = options.bodyChanged === true;
+function retryWhenUnlocked(app: GeoLibreAppAPI): void {
   writePending = true;
   if (stopRetryWatch) return;
   const retry = (): void => {
     setTimeout(() => {
-      if (writePending) refreshQuietly(app, { select: false, bodyChanged: retryBodyChanged });
+      // Without a plan, another project is open: its layers are not ours to refresh.
+      if (!writePending || !getRouteAnimationSettings().flightPlan) return;
+      refreshQuietly(app, { select: false });
     }, 0);
   };
   const unsubscribes = [
@@ -515,7 +513,7 @@ export function resumeFlightPlan(app: GeoLibreAppAPI): void {
   watchTerrain(app);
   const existing = findPlanLayer(app);
   if (!existing || !isPlanLine(existing, plan, getActiveMeanRadiusMeters())) {
-    refreshQuietly(app, { select: false, bodyChanged: true });
+    refreshQuietly(app, { select: false });
   }
 }
 
@@ -526,7 +524,10 @@ export function resumeFlightPlan(app: GeoLibreAppAPI): void {
 function isUntouched(id: string, plan: FlightPlan): boolean {
   const stored = useAppStore.getState().layers.find((l) => l.id === id);
   if (stored?.type === "geojson" && (stored.geojson?.features?.length ?? 0) > 1) return false;
-  return ELLIPSOIDS.some((body) => isPlanLine(id, plan, meanRadiusMeters(body)));
+  return (
+    isPlanLine(id, plan, getActiveMeanRadiusMeters()) ||
+    ELLIPSOIDS.some((body) => isPlanLine(id, plan, meanRadiusMeters(body)))
+  );
 }
 
 /** True when the layer holds the plan's line exactly as a body of this radius gives it. */
@@ -569,7 +570,7 @@ function watchBody(app: GeoLibreAppAPI): void {
     setTimeout(() => {
       if (!bodyWatchApp || !flightPlan) return;
       if (!flightPlansEqual(getRouteAnimationSettings().flightPlan, flightPlan)) return;
-      refreshQuietly(bodyWatchApp, { select: false, bodyChanged: true });
+      refreshQuietly(bodyWatchApp, { select: false });
     }, TERRAIN_REFRESH_DEBOUNCE_MS);
   });
 }

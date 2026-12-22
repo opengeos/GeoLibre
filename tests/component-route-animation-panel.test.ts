@@ -540,6 +540,20 @@ describe("RouteAnimationPanel", () => {
       assert.ok(screen.getByText("3 points, 22.2 km"));
     });
 
+    it("measures the plan again when the project moves to another body", () => {
+      openPanel(PLAN);
+      const setBody = (ellipsoidId: string) =>
+        act(() => {
+          const { preferences, setPreferences } = useAppStore.getState();
+          setPreferences({ ...preferences, map: { ...preferences.map, ellipsoidId } });
+        });
+      setBody("moon");
+      const onMoon = screen.queryByText("3 points, 6.1 km");
+      setBody("earth");
+      assert.ok(onMoon);
+      assert.ok(screen.getByText("3 points, 22.2 km"));
+    });
+
     it("hides the plan box until there is a point", () => {
       openPanel();
       assert.equal(screen.queryByLabelText("Height"), null);

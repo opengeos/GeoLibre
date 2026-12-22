@@ -513,6 +513,25 @@ describe("flight plan click tool", () => {
   });
 });
 
+describe("a plan line the user reshaped", () => {
+  it("stays when the terrain changes, until the plan is edited", async () => {
+    const s = setup();
+    s.setTerrain(() => 100);
+    startFlightPlan(s.app);
+    s.click(0, 0);
+    s.click(0.1, 0);
+    finishFlightPlan();
+    const line = onlyLayer(s).features[0].geometry as { coordinates: number[][] };
+    line.coordinates[1][1] = 0.02;
+    const before = structuredClone(line.coordinates);
+    s.setTerrain(() => 300);
+    await refreshFlightPlanLayer(s.app, { select: false, resampleAll: true });
+    assert.deepEqual((onlyLayer(s).features[0].geometry as typeof line).coordinates, before);
+    updateFlightPlanOptions(s.app, { height: 200 });
+    assert.equal(Math.round(Math.max(...zs(onlyLayer(s)))), 500);
+  });
+});
+
 describe("body radius", () => {
   const setBody = (ellipsoidId: string) => {
     const { preferences, setPreferences } = useAppStore.getState();
@@ -687,6 +706,78 @@ describe("body radius", () => {
     mock.timers.tick(300);
     for (let i = 0; i < 20; i += 1) await Promise.resolve();
     assert.ok(hasVertexAt(s, rampStart(3389508)), "the ramp is 500 m long on Mars");
+  });
+
+  it("leaves a line reshaped while the ground of the new body was asked for", async () => {
+    const s = setup();
+    setRouteAnimationSettings({ flightPlan: SAVED_PLAN });
+    await refreshFlightPlanLayer(s.app);
+    let answer: ((heights: { height: number }[]) => void) | null = null;
+    const app = {
+      ...s.app,
+      getMap: () => null,
+      getCesiumScene: () => ({
+        Cesium: {
+          Cartographic: { fromDegrees: () => ({}) },
+          sampleTerrainMostDetailed: () =>
+            new Promise<{ height: number }[]>((resolve) => (answer = resolve)),
+        },
+        viewer: { terrainProvider: {} },
+      }),
+    } as unknown as GeoLibreAppAPI;
+    setActiveEllipsoidId("moon");
+    resumeFlightPlan(app);
+    const line = onlyLayer(s).features[0].geometry as { coordinates: number[][] };
+    line.coordinates[1][1] = 0.02;
+    const before = structuredClone(line.coordinates);
+    assert.ok(answer, "the ground was asked for before the line was reshaped");
+    (answer as (heights: { height: number }[]) => void)([]);
+    for (let i = 0; i < 20; i += 1) await Promise.resolve();
+    assert.deepEqual((onlyLayer(s).features[0].geometry as typeof line).coordinates, before);
+  });
+
+  it("leaves a reshaped line when the body changed while another write waited for the editor", async () => {
+    const s = setup();
+    s.setTerrain(() => 100);
+    setRouteAnimationSettings({ flightPlan: SAVED_PLAN });
+    resumeFlightPlan(s.app);
+    await Promise.resolve();
+    const id = [...s.layers.keys()][0];
+    s.locked.add(id);
+    s.setTerrain(() => 300);
+    await refreshFlightPlanLayer(s.app, { select: false, resampleAll: true });
+    mock.timers.enable({ apis: ["setTimeout"] });
+    setBody("moon");
+    mock.timers.tick(1000);
+    await Promise.resolve();
+    const line = onlyLayer(s).features[0].geometry as { coordinates: number[][] };
+    line.coordinates[1][1] = 0.02;
+    const before = structuredClone(line.coordinates);
+    s.locked.delete(id);
+    s.endSession(id);
+    mock.timers.tick(1000);
+    await Promise.resolve();
+    assert.deepEqual((onlyLayer(s).features[0].geometry as typeof line).coordinates, before);
+  });
+
+  it("does not remove a layer of the project opened while a write waited for the editor", async () => {
+    const s = setup();
+    setRouteAnimationSettings({ flightPlan: SAVED_PLAN });
+    resumeFlightPlan(s.app);
+    await Promise.resolve();
+    const id = [...s.layers.keys()][0];
+    s.locked.add(id);
+    mock.timers.enable({ apis: ["setTimeout"] });
+    setBody("moon");
+    mock.timers.tick(1000);
+    await Promise.resolve();
+    // A copy of the project has a layer of the same id, and no plan.
+    setRouteAnimationSettings({ flightPlan: null });
+    s.locked.delete(id);
+    s.endSession(id);
+    mock.timers.tick(1000);
+    await Promise.resolve();
+    assert.ok(s.layers.has(id));
   });
 
   it("does not carry ground samples of one body over to another", async () => {
