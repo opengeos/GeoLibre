@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { createElement } from "react";
 import type { FeatureCollection } from "geojson";
-import { STROKE_DASH_PRESETS } from "@geolibre/core";
+import { STROKE_DASH_PRESETS, type PopupFieldConfig } from "@geolibre/core";
 import { geojsonLayer } from "./helpers/layer-fixtures";
 
 // Loaded after the harness so its CSS imports and Vite globals are handled.
@@ -68,6 +68,15 @@ function style(id: string) {
 
 function input(label: string): HTMLInputElement {
   return screen.getByLabelText(label) as HTMLInputElement;
+}
+
+/** Select the polygon layer with a designed popup, and return a reader of its saved fields. */
+function selectLayerWithPopupFields(fields: PopupFieldConfig[]) {
+  useAppStore.setState({
+    layers: [geojsonLayer({ id: "blocks", name: "Blocks", geojson: polygons, popup: { fields } })],
+    selectedLayerId: "blocks",
+  });
+  return () => useAppStore.getState().layers[0]?.popup?.fields;
 }
 
 describe("StylePanel", () => {
@@ -213,6 +222,116 @@ describe("StylePanel", () => {
       [...titleField.options].map((option) => option.value),
       ["", "area", "name"],
     );
+  });
+
+  it("offers a rank on a number popup field and saves the order chosen", () => {
+    const savedFields = selectLayerWithPopupFields([
+      { field: "name" },
+      { field: "area", kind: "number" },
+    ]);
+    renderStylePanel();
+
+    // One control, though the popup has two fields: only a number ranks.
+    const rank = screen.getByLabelText("Rank in layer") as HTMLSelectElement;
+    assert.deepEqual(
+      [...rank.options].map((option) => [option.value, option.textContent]),
+      [
+        ["", "No rank"],
+        ["highest", "Highest is 1st"],
+        ["lowest", "Lowest is 1st"],
+      ],
+    );
+    assert.equal(rank.value, "");
+    assert.equal(screen.queryByText(/12th highest of 67/), null);
+
+    fireEvent.change(rank, { target: { value: "lowest" } });
+    assert.deepEqual(savedFields(), [
+      { field: "name" },
+      { field: "area", kind: "number", rank: "lowest" },
+    ]);
+    assert.equal((screen.getByLabelText("Rank in layer") as HTMLSelectElement).value, "lowest");
+    // Choosing an order explains what the popup will now show.
+    assert.ok(screen.getByText(/12th highest of 67/));
+
+    fireEvent.change(screen.getByLabelText("Rank in layer"), { target: { value: "" } });
+    // "No rank" removes the setting rather than saving an empty one.
+    assert.deepEqual(savedFields(), [{ field: "name" }, { field: "area", kind: "number" }]);
+  });
+
+  it("drops a popup field's rank once the field is no longer a number", () => {
+    const savedFields = selectLayerWithPopupFields([
+      { field: "area", kind: "number", format: { thousands: true }, rank: "highest" },
+    ]);
+    renderStylePanel();
+    assert.equal((screen.getByLabelText("Rank in layer") as HTMLSelectElement).value, "highest");
+
+    // A change to the field that leaves it a number keeps the rank.
+    fireEvent.change(screen.getByLabelText("Label"), { target: { value: "Area" } });
+    assert.deepEqual(savedFields(), [
+      {
+        field: "area",
+        label: "Area",
+        kind: "number",
+        format: { thousands: true },
+        rank: "highest",
+      },
+    ]);
+
+    fireEvent.change(screen.getByLabelText("Value type"), { target: { value: "text" } });
+    assert.deepEqual(savedFields(), [{ field: "area", label: "Area", kind: "text" }]);
+    assert.equal(screen.queryByLabelText("Rank in layer"), null);
+  });
+
+  it("clears a rank order it does not know on the field's next edit", () => {
+    // A hand-edited project. The control can only show the order as "No
+    // rank", so the saved field says the same once it is touched.
+    const savedFields = selectLayerWithPopupFields([
+      { field: "area", kind: "number", rank: "top" as PopupFieldConfig["rank"] },
+    ]);
+    renderStylePanel();
+    assert.equal((screen.getByLabelText("Rank in layer") as HTMLSelectElement).value, "");
+
+    fireEvent.change(screen.getByLabelText("Label"), { target: { value: "Area" } });
+    assert.deepEqual(savedFields(), [{ field: "area", label: "Area", kind: "number" }]);
+  });
+
+  it("ties the rank control to the hint that explains a chosen order", () => {
+    selectLayerWithPopupFields([{ field: "area", kind: "number", rank: "highest" }]);
+    renderStylePanel();
+
+    const hintId = screen.getByLabelText("Rank in layer").getAttribute("aria-describedby");
+    assert.ok(hintId, "the rank control names no hint");
+    assert.match(document.getElementById(hintId)?.textContent ?? "", /where the value stands/);
+
+    fireEvent.change(screen.getByLabelText("Rank in layer"), { target: { value: "" } });
+    assert.equal(screen.getByLabelText("Rank in layer").getAttribute("aria-describedby"), null);
+    assert.equal(document.getElementById(hintId), null);
+  });
+
+  it("offers no rank on a layer that holds only the features in view", () => {
+    // An ArcGIS feature layer on the MapLibre map swaps its features on every
+    // pan, so there is no whole to rank against. An order set elsewhere (the
+    // Python package, a project file) is left as it is.
+    useAppStore.setState({
+      layers: [
+        geojsonLayer({
+          id: "blocks",
+          name: "Blocks",
+          geojson: polygons,
+          popup: { fields: [{ field: "area", kind: "number", rank: "highest" }] },
+          metadata: { viewportLoading: true },
+        }),
+      ],
+      selectedLayerId: "blocks",
+    });
+    renderStylePanel();
+    assert.equal((screen.getByLabelText("Value type") as HTMLSelectElement).value, "number");
+    assert.equal(screen.queryByLabelText("Rank in layer"), null);
+
+    fireEvent.change(screen.getByLabelText("Label"), { target: { value: "Area" } });
+    assert.deepEqual(useAppStore.getState().layers[0]?.popup?.fields, [
+      { field: "area", label: "Area", kind: "number", rank: "highest" },
+    ]);
   });
 
   it("opens the Expression Builder from a 3D tileset's symbology and applies to its draft", () => {

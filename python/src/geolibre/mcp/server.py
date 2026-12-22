@@ -1617,7 +1617,14 @@ def build_server(workspace: Workspace) -> MCPServer:
         `link`, or `image` — `link` renders an http(s) URL as an anchor and
         `image` renders one as a thumbnail), `hover`, `decimals`, `thousands`,
         `date_format` (`date`, `datetime`, `time`, `iso`, `year`), `prefix`,
-        `suffix`, and `link_label`.
+        `suffix`, `link_label`, and `rank`.
+
+        `rank` (`highest` or `lowest`) goes on a `number` field. The click
+        popup then says where the feature's value stands among the layer's
+        features, such as "12th highest of 67", with `highest` making the
+        largest value 1st. It shows on a layer that holds its features, such
+        as GeoJSON, not on a tile layer or one that loads only the features in
+        view.
 
         Args:
             path: Path to the `.geolibre.json` file.

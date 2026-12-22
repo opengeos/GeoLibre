@@ -11,7 +11,12 @@ import {
 import type { Cartesian2 } from "@cesium/core";
 import type { CesiumWidget } from "@cesium/engine";
 import type { CesiumEngine } from "./cesium-engine";
-import { createHoverTooltipElement, createIdentifyPopupElement } from "./feature-popup";
+import {
+  createHoverTooltipElement,
+  createIdentifyPopupElement,
+  DEFAULT_POPUP_RANK_LABELS,
+  type PopupRankLabels,
+} from "./feature-popup";
 import {
   isPixelIdentifyLayer,
   pixelIdentifyProperties,
@@ -24,6 +29,7 @@ export function installCesiumInteractions(
   viewer: CesiumWidget,
   engine: CesiumEngine,
   closeLabel: () => string = () => "Close",
+  rankLabels: () => PopupRankLabels = () => DEFAULT_POPUP_RANK_LABELS,
 ): () => void {
   const handler = new C.ScreenSpaceEventHandler(viewer.canvas);
   const host = viewer.canvas.parentElement!;
@@ -224,6 +230,7 @@ export function installCesiumInteractions(
             ? { type: "Feature", properties: hit.properties, geometry: hit.geometry }
             : null,
           zoom: engine.readView().zoom,
+          rank: { layer, labels: rankLabels() },
         }),
       );
       if (!selected) {

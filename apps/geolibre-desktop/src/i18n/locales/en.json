@@ -3379,6 +3379,20 @@
       "sameFields_one": "{{count}} field the same",
       "sameFields_other": "{{count}} fields the same"
     },
+    "rank": {
+      "firstHighest": "Highest of {{total}}",
+      "firstLowest": "Lowest of {{total}}",
+      "highest_ordinal_one": "{{count}}st highest of {{total}}",
+      "highest_ordinal_two": "{{count}}nd highest of {{total}}",
+      "highest_ordinal_few": "{{count}}rd highest of {{total}}",
+      "highest_ordinal_other": "{{count}}th highest of {{total}}",
+      "lowest_ordinal_one": "{{count}}st lowest of {{total}}",
+      "lowest_ordinal_two": "{{count}}nd lowest of {{total}}",
+      "lowest_ordinal_few": "{{count}}rd lowest of {{total}}",
+      "lowest_ordinal_other": "{{count}}th lowest of {{total}}",
+      "tied_one": "{{position}}, tied with {{count}} other",
+      "tied_other": "{{position}}, tied with {{count}} others"
+    },
     "identifyAll": {
       "title": "Identified results ({{count}})",
       "resultCount_one": "{{count}} result",
@@ -12226,6 +12240,13 @@
       },
       "decimals": "Decimals",
       "thousands": "Group thousands",
+      "rank": "Rank in layer",
+      "rankOrders": {
+        "off": "No rank",
+        "highest": "Highest is 1st",
+        "lowest": "Lowest is 1st"
+      },
+      "rankHint": "The click popup shows where the value stands among the layer's features, such as “12th highest of 67”.",
       "dateFormat": "Date format",
       "dateFormats": {
         "date": "Date",

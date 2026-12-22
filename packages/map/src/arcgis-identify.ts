@@ -409,6 +409,7 @@ export function createArcgisIdentify(host: ArcgisIdentifyHost): {
             fieldVisibility: target.fieldVisibility,
             feature,
             zoom: host.zoom(),
+            rank: { layer: target, labels: host.labels().rank },
           }),
           identifyPopupShellMaxWidth(target.popup),
           state.onClose,

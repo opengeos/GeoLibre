@@ -9,13 +9,57 @@ import {
   resolvePopupImageHeight,
   resolvePopupMaxWidth,
   resolveConfiguredPopupTitle,
+  rankPopupRows,
   type FieldVisibility,
   type LayerPopupConfig,
+  type PopupRank,
+  type PopupRankLayerLike,
+  type PopupRankOrder,
   type PopupRow,
   documentLocale,
 } from "@geolibre/core";
 import type { Feature } from "geojson";
 import { createCompareTooltipElement, type HoverCompareOptions } from "./compare-tooltip";
+
+/** Text of a ranked field's standing in the click popup; the app passes translated labels. */
+export interface PopupRankLabels {
+  /**
+   * A value's place among the layer's features: "12th highest of 67", and
+   * "Highest of 67" for the first.
+   */
+  position: (rank: number, total: number, order: PopupRankOrder) => string;
+  /** The place, with how many other features share the value. */
+  tied: (position: string, others: number) => string;
+}
+
+const ENGLISH_ORDINAL_SUFFIX: Record<string, string> = { one: "st", two: "nd", few: "rd" };
+
+/** English fallbacks; the app passes translated labels. */
+export const DEFAULT_POPUP_RANK_LABELS: PopupRankLabels = {
+  position: (rank, total, order) => {
+    const count = total.toLocaleString("en");
+    if (rank === 1) return `${order === "highest" ? "Highest" : "Lowest"} of ${count}`;
+    const category = new Intl.PluralRules("en", { type: "ordinal" }).select(rank);
+    const suffix = ENGLISH_ORDINAL_SUFFIX[category] ?? "th";
+    return `${rank.toLocaleString("en")}${suffix} ${order} of ${count}`;
+  },
+  tied: (position, others) =>
+    `${position}, tied with ${others.toLocaleString("en")} ${others === 1 ? "other" : "others"}`,
+};
+
+/** What a click popup needs to say where a ranked field's value stands. */
+export interface PopupRankOptions {
+  /** The layer the feature belongs to: its features are what a value is ranked among. */
+  layer: PopupRankLayerLike;
+  /** Defaults to {@link DEFAULT_POPUP_RANK_LABELS}. */
+  labels?: PopupRankLabels;
+  /**
+   * The feature's standings, when the caller has already counted them: the
+   * grouped Identify popup ranks every result of a layer in one pass over it
+   * (`rankPopupRowSets`). Counted here from {@link layer} when omitted.
+   */
+  standings?: ReadonlyMap<string, PopupRank>;
+}
 
 /**
  * The author's popup design for a layer, plus what the renderer needs to apply
@@ -29,6 +73,11 @@ export interface IdentifyPopupOptions {
   feature?: Feature | null;
   /** Map zoom for `["zoom"]` in the title/body expressions. */
   zoom?: number;
+  /**
+   * Where the fields the author ranks stand among the layer's features.
+   * Omitted, no field shows a rank.
+   */
+  rank?: PopupRankOptions | null;
 }
 
 /**
@@ -307,6 +356,38 @@ export function createIdentifyPopupElement(
   return root;
 }
 
+/**
+ * A ranked field's standing, drawn under its value: the place in words, then
+ * a bar filled to how large the value is among the layer's.
+ *
+ * The bar only repeats the words for the eye, so a popup with several ranked
+ * fields can be read at a glance; it is hidden from assistive technology,
+ * which reads the words.
+ */
+function createPopupRankElement(standing: PopupRank, labels: PopupRankLabels): HTMLElement {
+  const element = document.createElement("div");
+  element.className = "geolibre-popup-rank mt-0.5 text-muted-foreground";
+
+  const position = labels.position(standing.rank, standing.total, standing.order);
+  const text = document.createElement("div");
+  text.textContent = standing.tied > 0 ? labels.tied(position, standing.tied) : position;
+
+  const bar = document.createElement("div");
+  // Capped, so a wide popup does not stretch a hairline across its whole width.
+  bar.className =
+    "geolibre-popup-rank-bar mt-1 h-1 max-w-[12rem] overflow-hidden rounded-full bg-muted";
+  bar.setAttribute("aria-hidden", "true");
+  const fill = document.createElement("div");
+  // The smallest value of a large layer would round to nothing; the minimum
+  // width keeps a tick there, so an empty track never reads as "no data".
+  fill.className = "h-full min-w-0.5 rounded-full bg-primary";
+  fill.style.width = `${(standing.share * 100).toFixed(1)}%`;
+  bar.appendChild(fill);
+
+  element.append(text, bar);
+  return element;
+}
+
 /** Build the attribute rows shared by per-layer and all-layer Identify popups. */
 export function createIdentifyPopupRows(
   properties: Record<string, unknown>,
@@ -314,7 +395,7 @@ export function createIdentifyPopupRows(
   options: IdentifyPopupOptions = {},
   scrollable = true,
 ): HTMLElement {
-  const { popup, fieldVisibility, feature, zoom } = options;
+  const { popup, fieldVisibility, feature, zoom, rank } = options;
   const locale = documentLocale();
 
   const rows = document.createElement("div");
@@ -336,7 +417,7 @@ export function createIdentifyPopupRows(
     return rows;
   }
 
-  const appendRow = (row: PopupRow) => {
+  const appendRow = (row: PopupRow, standing?: PopupRank) => {
     const rowElement = document.createElement("div");
     rowElement.className = "grid grid-cols-[minmax(5rem,0.45fr)_1fr] gap-2 border-t py-1";
     if (row.kind === "image") rowElement.classList.add("geolibre-identify-popup-image-row");
@@ -349,6 +430,11 @@ export function createIdentifyPopupRows(
     valueCell.className = "break-words text-foreground";
     if (row.kind === "image") valueCell.classList.add("geolibre-popup-image-cell");
     renderPopupValue(valueCell, row);
+    if (standing) {
+      valueCell.appendChild(
+        createPopupRankElement(standing, rank?.labels ?? DEFAULT_POPUP_RANK_LABELS),
+      );
+    }
 
     rowElement.append(keyCell, valueCell);
     rows.appendChild(rowElement);
@@ -380,7 +466,10 @@ export function createIdentifyPopupRows(
     empty.textContent = "No attributes";
     rows.appendChild(empty);
   } else {
-    for (const row of resolved) appendRow(row);
+    // Every ranked field of the feature is counted in the same pass over the
+    // layer's features.
+    const standings = rank ? (rank.standings ?? rankPopupRows(resolved, rank.layer)) : null;
+    for (const row of resolved) appendRow(row, standings?.get(row.field));
   }
 
   return rows;

@@ -1,6 +1,38 @@
-import type { MapCanvasIdentifyAllLabels } from "@geolibre/map";
+import type { MapCanvasIdentifyAllLabels, PopupRankLabels } from "@geolibre/map";
 import { useMemo } from "react";
 import type { TFunction } from "i18next";
+
+/**
+ * Build the translated text of a ranked popup field's standing.
+ *
+ * The place is an ordinal ("2nd", "3rd"), so the catalog carries the
+ * language's ordinal forms of each string and i18next picks one from the rank.
+ * The first place has strings of its own: "Highest of 67" reads better than
+ * "1st highest of 67".
+ *
+ * Args:
+ *   t: The active translation function.
+ *
+ * Returns:
+ *   The labels the map's click popup prints under a ranked field.
+ */
+export function popupRankLabels(t: TFunction): PopupRankLabels {
+  return {
+    position: (rank, total, order) => {
+      if (rank === 1) {
+        return t(order === "highest" ? "map.rank.firstHighest" : "map.rank.firstLowest", {
+          total,
+        });
+      }
+      return t(order === "highest" ? "map.rank.highest" : "map.rank.lowest", {
+        count: rank,
+        total,
+        ordinal: true,
+      });
+    },
+    tied: (position, others) => t("map.rank.tied", { position, count: others }),
+  };
+}
 
 /**
  * Build the translated strings the map's "identify all" popup renders.
@@ -47,6 +79,7 @@ export function identifyAllLabels(t: TFunction): MapCanvasIdentifyAllLabels {
       moreDifferences: (count: number) => t("map.compare.moreDifferences", { count }),
       sameFields: (count: number) => t("map.compare.sameFields", { count }),
     },
+    rank: popupRankLabels(t),
   };
 }
 

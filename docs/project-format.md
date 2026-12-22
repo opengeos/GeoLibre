@@ -731,7 +731,8 @@ popup, and whether a hover tooltip follows the pointer:
         "label": "Population",
         "kind": "number",
         "format": { "thousands": true, "suffix": " people" },
-        "hover": true
+        "hover": true,
+        "rank": "highest"
       },
       { "field": "region", "label": "Region" },
       { "field": "homepage", "kind": "link", "format": { "linkLabel": "City website" } }
@@ -753,6 +754,19 @@ inline `data:image/*;base64` values as thumbnails), `text`, `number`, `date`,
 `linkLabel`. `hover: true` on a field puts it in the tooltip's short subset; a
 tooltip with no flagged field shows the title alone, or nothing when the title
 is just the layer name.
+
+`rank` on a `number` field adds where the feature's value stands among the
+layer's features under the value in the click popup, such as "12th highest of
+67": `"highest"` makes the largest value 1st and `"lowest"` the smallest.
+Features that share a value share a place, and a feature with no number in the
+field is left out of the ranking and its count. The rank is worked out from the
+layer's own features when the popup opens, so it reads a layer whose features
+GeoLibre holds. It is ignored on a layer drawn from tiles or a database query,
+on one that loads only the features in view (`metadata.viewportLoading`, an
+ArcGIS feature layer on the MapLibre map), on a field of any other `kind`, and
+in the hover tooltip. It counts every feature the layer holds, including ones a
+filter currently hides; for a layer whose download stopped at its feature
+limit, those are the features that loaded.
 
 `maxWidth` (288-1200) is how wide the click popup may draw and `imageHeight`
 (40-1200) how tall an `image` field's thumbnail may draw inside it, both in CSS
