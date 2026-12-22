@@ -631,6 +631,7 @@ describe("CesiumRouteAnimationEngine", () => {
       warnings.push(args);
     });
     try {
+      // Close enough for the drone's real size to win over its minimum on screen.
       const globe = createMockGlobe(0, { zoom: 24 });
       const url = "https://example.com/broken.glb";
       const probed: string[] = [];

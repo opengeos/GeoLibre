@@ -360,6 +360,14 @@ export function resolveAircraftModel(
   return { kind: "custom", url };
 }
 
+/** The size setting of a built-in aircraft, held to the range its slider has. */
+function clampBuiltinScale(modelScale: number): number {
+  return Math.max(
+    ROUTE_BUILTIN_MODEL_SCALE_MIN,
+    Math.min(ROUTE_BUILTIN_MODEL_SCALE_MAX, modelScale),
+  );
+}
+
 /**
  * Meters per model unit to draw the model at. A built-in unit mesh is drawn at
  * its real length times `modelScale`, clamped to 0.25..4 so a size left over
@@ -372,11 +380,7 @@ export function resolveAircraftModel(
  */
 export function aircraftModelScale(kind: RouteAircraftChoice, modelScale: number): number {
   if (kind === "custom") return modelScale;
-  const clamped = Math.max(
-    ROUTE_BUILTIN_MODEL_SCALE_MIN,
-    Math.min(ROUTE_BUILTIN_MODEL_SCALE_MAX, modelScale),
-  );
-  return AIRCRAFT_BASE_LENGTH_M[kind] * clamped;
+  return AIRCRAFT_BASE_LENGTH_M[kind] * clampBuiltinScale(modelScale);
 }
 
 /**
@@ -448,10 +452,7 @@ export function aircraftDrawScale(
 ): number {
   const real = aircraftModelScale(kind, modelScale);
   if (!Number.isFinite(zoom)) return real;
-  const sizeFactor = Math.max(
-    ROUTE_BUILTIN_MODEL_SCALE_MIN,
-    Math.min(ROUTE_BUILTIN_MODEL_SCALE_MAX, modelScale),
-  );
+  const sizeFactor = clampBuiltinScale(modelScale);
   return Math.max(real, ROUTE_MODEL_MIN_PIXELS * sizeFactor * metersPerPixel(zoom, latitude));
 }
 
