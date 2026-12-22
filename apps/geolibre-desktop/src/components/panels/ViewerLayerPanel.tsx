@@ -6,7 +6,7 @@ import {
 } from "@geolibre/core";
 import type { GeoLibreLayer, LayerGroup, LayerQuickFilter } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
-import { Button, Input } from "@geolibre/ui";
+import { Button, Input, cn } from "@geolibre/ui";
 import { Eye, EyeOff, Filter, Folder, Layers, Search, X } from "lucide-react";
 import { Fragment, useMemo, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
@@ -24,6 +24,7 @@ interface ViewerLayerPanelProps {
   mapControllerRef: RefObject<MapEngine | null>;
   /** Bumped when the map (re)initializes; see {@link useQuickFilterProfiles}. */
   mapReadyGeneration?: number;
+  className?: string;
 }
 
 interface ViewerQuickFiltersProps {
@@ -100,7 +101,11 @@ function ViewerQuickFilters({
  * toggle and whatever quick filters the project's author configured (see
  * {@link ViewerQuickFilters}).
  */
-export function ViewerLayerPanel({ mapControllerRef, mapReadyGeneration }: ViewerLayerPanelProps) {
+export function ViewerLayerPanel({
+  mapControllerRef,
+  mapReadyGeneration,
+  className,
+}: ViewerLayerPanelProps) {
   const { t } = useTranslation();
   const layers = useAppStore((state) => state.layers);
   const layerGroups = useAppStore((state) => state.layerGroups);
@@ -149,7 +154,7 @@ export function ViewerLayerPanel({ mapControllerRef, mapReadyGeneration }: Viewe
   }, [filteredLayerIds, groupById, layers]);
 
   return (
-    <aside className="w-72 shrink-0 overflow-y-auto border-e bg-card p-3">
+    <aside className={cn("w-72 shrink-0 overflow-y-auto border-e bg-card p-3", className)}>
       <AppControlsPanel
         mapControllerRef={mapControllerRef}
         editable={false}

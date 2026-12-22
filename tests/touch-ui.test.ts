@@ -96,7 +96,7 @@ describe("touch UI mode resolution", () => {
       }),
       false,
     );
-    // Compact / viewer / map-only embeds keep their dedicated embed chrome.
+    // Generic compact / map-only embeds keep their dedicated embed chrome.
     assert.equal(
       resolveMobileShell({
         mode: "touch",
