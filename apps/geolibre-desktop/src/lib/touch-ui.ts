@@ -43,9 +43,9 @@ export function resolveTouchUi(options: {
  * draggable BottomSheet host, floating status pill) should replace the desktop
  * menubar + side rails + status bar.
  *
- * Compact embeds (`?maponly`, `?layout=viewer`, `?layout=compact`) and
- * panel-hidden embeds (`?panels=hidden`) always stay on their dedicated embed
- * chrome so iframe/Jupyter layouts are never altered.
+ * Map-only / compact embeds and panel-hidden embeds keep their dedicated embed
+ * chrome. The viewer preset is responsive: on a touch phone it uses the mobile
+ * shell, while wider viewer iframes retain the desktop viewer sidebar.
  */
 export function resolveMobileShell(options: {
   mode: TouchUiMode;
@@ -53,8 +53,9 @@ export function resolveMobileShell(options: {
   mobileViewport: boolean;
   compact: boolean;
   panelsHidden: boolean;
+  viewer?: boolean;
 }): boolean {
   if (options.mode === "desktop") return false;
-  if (options.compact || options.panelsHidden) return false;
+  if ((options.compact && !options.viewer) || options.panelsHidden) return false;
   return options.touchUi && options.mobileViewport;
 }

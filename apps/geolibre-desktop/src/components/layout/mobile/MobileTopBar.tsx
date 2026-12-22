@@ -17,7 +17,7 @@ export interface MobileTopBarProps {
   /** Open or toggle the mobile More menu sheet. */
   onToggleMenu: () => void;
   /** Open the searchable command palette. */
-  onOpenSearch: () => void;
+  onOpenSearch?: () => void;
   /** Open the mobile Add Data quick sheet. */
   onOpenAdd: () => void;
   /** Toggle between light and dark theme modes. */
@@ -66,16 +66,18 @@ export function MobileTopBar({
         <span className="truncate text-sm font-semibold text-foreground">{title}</span>
       </div>
       <div className="ms-auto flex shrink-0 items-center gap-0.5">
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          className="h-11 w-11 shrink-0"
-          aria-label={t("mobileShell.searchCommands")}
-          onClick={onOpenSearch}
-        >
-          <Search className="h-5 w-5" />
-        </Button>
+        {onOpenSearch ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="h-11 w-11 shrink-0"
+            aria-label={t("mobileShell.searchCommands")}
+            onClick={onOpenSearch}
+          >
+            <Search className="h-5 w-5" />
+          </Button>
+        ) : null}
         {canAddData ? (
           <Button
             type="button"

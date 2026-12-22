@@ -196,7 +196,7 @@ export function MobileToolbarChrome({
       canManagePlugins,
       canManageSettings,
       processingCommands,
-      onOpenCommandPalette: () => dialogs.setCommandPaletteOpen(true),
+      onOpenCommandPalette: viewer ? undefined : () => dialogs.setCommandPaletteOpen(true),
       onNewProject: () => dialogs.setNewProjectDialogOpen(true),
       onOpenFromFile: () => void projectFiles.handleOpenFromFile(),
       onOpenFromUrl: () => projectFiles.setProjectUrlDialogOpen(true),
@@ -333,7 +333,9 @@ export function MobileToolbarChrome({
         themeMode={themeMode}
         menuOpen={activeMobileTab === "more"}
         onToggleMenu={() => onSelectMobileTab?.(activeMobileTab === "more" ? null : "more")}
-        onOpenSearch={() => runMobileAction(() => dialogs.setCommandPaletteOpen(true))}
+        onOpenSearch={
+          viewer ? undefined : () => runMobileAction(() => dialogs.setCommandPaletteOpen(true))
+        }
         onOpenAdd={() => onSelectMobileTab?.(activeMobileTab === "add" ? null : "add")}
         onToggleThemeMode={onToggleThemeMode}
       />
