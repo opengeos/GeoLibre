@@ -164,12 +164,12 @@ describe("COG convert-and-load lifecycle", () => {
 });
 
 describe("overview-less raster notice", () => {
-  function notifyOverviewless(overrides: { bytesAreRemote?: boolean; width?: number } = {}) {
+  async function notifyOverviewless(overrides: { bytesAreRemote?: boolean; width?: number } = {}) {
     assert.ok(overviewlessHandler);
     // The notice follows its layer, so the layer has to be in the project.
     addStoreLayer("naip");
     const dismiss = mock.fn();
-    overviewlessHandler({
+    await overviewlessHandler({
       layerId: "naip",
       name: "naip.tif",
       bytesAreRemote: overrides.bytesAreRemote ?? false,
@@ -187,7 +187,7 @@ describe("overview-less raster notice", () => {
       throw new Error("the notice's button is the consent; no confirm expected");
     };
     render(createElement(RasterHost));
-    const { dismiss } = notifyOverviewless();
+    const { dismiss } = await notifyOverviewless();
     const [notice] = useNotificationStore.getState().notifications;
     assert.equal(notice.kind, "warning");
     assert.match(notice.message, /naip\.tif.*no overviews/);
@@ -200,23 +200,23 @@ describe("overview-less raster notice", () => {
     assert.equal(addedRasters, 1);
   });
 
-  it("points at GDAL instead when the browser cannot convert it", () => {
+  it("points at GDAL instead when the browser cannot convert it", async () => {
     render(createElement(RasterHost));
     // 40000 x 3000 x 3 bands = 360M samples, past the in-browser cap.
-    notifyOverviewless({ width: 40000 });
+    await notifyOverviewless({ width: 40000 });
     const [tooLarge] = useNotificationStore.getState().notifications;
     assert.equal(tooLarge.action, undefined);
     assert.match(tooLarge.description ?? "", /gdaladdo/);
 
     clearNotifications();
-    notifyOverviewless({ bytesAreRemote: true });
+    await notifyOverviewless({ bytesAreRemote: true });
     const [remote] = useNotificationStore.getState().notifications;
     assert.equal(remote.action, undefined);
   });
 
-  it("withdraws the notice when its layer leaves the project", () => {
+  it("withdraws the notice when its layer leaves the project", async () => {
     render(createElement(RasterHost));
-    notifyOverviewless();
+    await notifyOverviewless();
     assert.equal(useNotificationStore.getState().notifications.length, 1);
     act(() =>
       useAppStore.setState((state) => ({
@@ -226,9 +226,9 @@ describe("overview-less raster notice", () => {
     assert.equal(useNotificationStore.getState().notifications.length, 0);
   });
 
-  it("withdraws the notice when another project opens", () => {
+  it("withdraws the notice when another project opens", async () => {
     render(createElement(RasterHost));
-    notifyOverviewless();
+    await notifyOverviewless();
     act(() => useAppStore.getState().loadProject({ ...createEmptyProject(), name: "Opened" }));
     assert.equal(useNotificationStore.getState().notifications.length, 0);
   });
@@ -242,7 +242,7 @@ describe("overview-less raster notice", () => {
     harnessInfo.width = 8000;
     harnessInfo.height = 8000;
     render(createElement(RasterHost));
-    const { dismiss } = notifyOverviewless();
+    const { dismiss } = await notifyOverviewless();
     useNotificationStore.getState().notifications[0].action?.onClick();
     await waitFor(() => assert.equal(prompts.length, 1));
     assert.match(prompts[0], /8000×8000/);
@@ -250,11 +250,26 @@ describe("overview-less raster notice", () => {
     assert.equal(dismiss.mock.callCount(), 0);
   });
 
-  it("unregisters on unmount and withdraws its notice", () => {
+  it("unregisters on unmount and withdraws its notice", async () => {
     const host = render(createElement(RasterHost));
-    notifyOverviewless();
+    await notifyOverviewless();
     host.unmount();
     assert.equal(overviewlessHandler, null);
     assert.equal(useNotificationStore.getState().notifications.length, 0);
   });
+
+  for (const teardown of ["unmount", "project switch"] as const) {
+    it(`shows no notice after a ${teardown} while the conversion tools load`, async () => {
+      const host = render(createElement(RasterHost));
+      const pending = notifyOverviewless();
+      if (teardown === "unmount") host.unmount();
+      else {
+        act(() => useAppStore.getState().loadProject({ ...createEmptyProject(), name: "Opened" }));
+        // The new project reuses the layer id, so only the session tells them apart.
+        addStoreLayer("naip");
+      }
+      await pending;
+      assert.equal(useNotificationStore.getState().notifications.length, 0);
+    });
+  }
 });

@@ -307,18 +307,21 @@ export function useRasterFileHandlers(
       // Started before the import, so a project opened while it loads counts as
       // a replacement and drops the notice.
       const session = startProjectImportSession();
-      const { exceedsBrowserCogConversionLimit, geoTiffSampleCount } =
-        await import("@geolibre/processing").catch((error: unknown) => {
-          session.dispose();
-          throw error;
-        });
+      // The warning matters more than the conversion offer: without the
+      // library it still shows, pointing at the GDAL tools.
+      const processing = await import("@geolibre/processing").catch((error: unknown) => {
+        console.error("[GeoLibre] Failed to load the COG conversion tools", error);
+        return null;
+      });
       if (disposed || session.signal.aborted) {
         session.dispose();
         return;
       }
       const t = translateRef.current;
       const convertible =
-        !request.bytesAreRemote && !exceedsBrowserCogConversionLimit(geoTiffSampleCount(request));
+        processing != null &&
+        !request.bytesAreRemote &&
+        !processing.exceedsBrowserCogConversionLimit(processing.geoTiffSampleCount(request));
       const id = notify.warning(t("raster.overviewlessNotice", { name: request.name }), {
         description: t(
           convertible ? "raster.overviewlessConvertHint" : "raster.overviewlessGdalHint",
