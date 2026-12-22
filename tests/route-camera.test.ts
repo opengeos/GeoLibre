@@ -130,20 +130,24 @@ describe("pilotLookAhead", () => {
   const { cumulative, totalMeters } = measureLine(coords);
 
   it("looks 300 m further along the route", () => {
-    const ahead = pilotLookAhead(coords, cumulative, 100, 90);
+    const ahead = pilotLookAhead(coords, cumulative, 100);
     assert.equal(ahead.distance, 400);
     assert.ok(Math.abs(ahead.coord[0] - (400 / totalMeters) * 0.01) < 1e-9);
   });
 
-  it("looks at the end when less than 300 m remains", () => {
-    const ahead = pilotLookAhead(coords, cumulative, totalMeters - 100, 90);
-    assert.equal(ahead.distance, totalMeters);
-    assert.deepEqual(ahead.coord, [0.01, 0]);
+  it("looks past the end when less than 300 m remains, without a jump", () => {
+    const from = (remaining: number) =>
+      pilotLookAhead(coords, cumulative, totalMeters - remaining).coord[0];
+    assert.ok(Math.abs(from(300) - 0.01) < 1e-9);
+    for (let remaining = 299; remaining >= 0; remaining -= 1) {
+      const step = from(remaining) - from(remaining + 1);
+      assert.ok(step > 0.000008 && step < 0.00001, `${step} at ${remaining} m`);
+    }
   });
 
-  it("looks level along the heading at the end of the route", () => {
-    const ahead = pilotLookAhead(coords, cumulative, totalMeters, 90);
-    assert.equal(ahead.distance, null);
+  it("looks along the last heading, at the height of the end, when the route is over", () => {
+    const ahead = pilotLookAhead(coords, cumulative, totalMeters);
+    assert.equal(ahead.distance, totalMeters);
     assert.ok(ahead.coord[0] > 0.0126 && ahead.coord[0] < 0.0128, `${ahead.coord[0]}`);
     assert.ok(Math.abs(ahead.coord[1]) < 1e-9);
   });

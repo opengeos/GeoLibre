@@ -26,6 +26,8 @@ afterEach(() => {
     playing: false,
     progress: 0,
     loop: false,
+    followCamera: false,
+    cameraView: "chase",
   });
 });
 
@@ -134,7 +136,6 @@ describe("RouteAnimationPanel", () => {
     assert.equal(view()!.value, "chase");
     fireEvent.change(view()!, { target: { value: "orbit" } });
     assert.equal(routeAnimation.getRouteAnimationSnapshot().cameraView, "orbit");
-    routeAnimation.setRouteAnimationSettings({ followCamera: false, cameraView: "chase" });
   });
 
   describe("3D aircraft marker", () => {

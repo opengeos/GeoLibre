@@ -740,7 +740,7 @@ describe("camera views", () => {
   }
 
   /** Run `body` with a controllable clock and animation frames. */
-  function withClock(reducedMotion: boolean, body: (advance: (ms: number) => void) => void) {
+  function withClock(reducedMotion: boolean, body: (advance: (ms: number) => number) => void) {
     const frames: FrameRequestCallback[] = [];
     let now = 1000;
     const realNow = performance.now.bind(performance);
@@ -755,7 +755,9 @@ describe("camera views", () => {
     try {
       body((ms) => {
         now += ms;
-        for (const frame of frames.splice(0)) frame(now);
+        const due = frames.splice(0);
+        for (const frame of due) frame(now);
+        return due.length;
       });
     } finally {
       resetStore();
@@ -843,6 +845,19 @@ describe("camera views", () => {
       // Only the clamp restore may touch the camera, never a view pose.
       assert.equal(jumps.length, stopped);
       assert.equal(state.clamped, true);
+    });
+  });
+
+  it("moves the camera once per frame while easing during playback", () => {
+    withClock(false, (advance) => {
+      const { jumps } = start();
+      setRouteAnimationSettings({ playing: true });
+      advance(20);
+      setRouteAnimationSettings({ cameraView: "birdseye" });
+      advance(20);
+      const before = jumps.length;
+      assert.equal(advance(20), 1, "only the playback asks for a frame");
+      assert.equal(jumps.length, before + 1);
     });
   });
 

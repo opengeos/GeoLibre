@@ -867,7 +867,8 @@ export class CesiumRouteAnimationEngine {
       pitch: shown.pitch,
       bearing: shown.bearing,
     });
-    this.cameraEase.schedule(() => this.render());
+    // Playback already renders every frame.
+    if (!this.settings.playing) this.cameraEase.schedule(() => this.render());
   }
 
   /**

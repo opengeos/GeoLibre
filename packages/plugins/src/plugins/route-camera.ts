@@ -25,8 +25,6 @@ export const ROUTE_CAMERA_EASE_MS = 600;
 export const ROUTE_PILOT_LOOKAHEAD_M = 300;
 /** Height of the pilot's eye above the aircraft position. */
 export const ROUTE_PILOT_EYE_M = 2;
-// Closer to the end than this, the last point gives no usable look direction.
-const PILOT_MIN_LOOKAHEAD_M = 30;
 const ORBIT_DEG_PER_SEC = 12;
 const SIDE_MIN_PITCH = 60;
 const ORBIT_MIN_PITCH = 55;
@@ -162,29 +160,28 @@ export function shouldEaseRouteCamera(): boolean {
 }
 
 /**
- * The point the pilot looks at: 300 m further along the route, or the end when
- * less remains. At the very end the point is straight ahead on the heading and
- * `distance` is null, for a level look.
+ * The point the pilot looks at: 300 m further along the route. Where less
+ * remains, the rest runs past the end on the last heading, so the look moves on
+ * smoothly to the finish. `distance` is the place on the route whose height the
+ * point has.
  */
 export function pilotLookAhead(
   coords: LngLat[],
   cumulative: number[],
   distanceMeters: number,
-  headingDeg: number,
-): { coord: LngLat; distance: number | null } {
-  const total = cumulative[cumulative.length - 1] ?? 0;
-  if (total - distanceMeters >= PILOT_MIN_LOOKAHEAD_M) {
-    const distance = Math.min(total, distanceMeters + ROUTE_PILOT_LOOKAHEAD_M);
-    return { coord: pointAlongLine(coords, cumulative, distance).coord, distance };
-  }
-  const [lng, lat] = pointAlongLine(coords, cumulative, distanceMeters).coord;
-  const heading = (headingDeg * Math.PI) / 180;
-  const step = ROUTE_PILOT_LOOKAHEAD_M / METERS_PER_DEGREE;
+): { coord: LngLat; distance: number } {
+  const reach = distanceMeters + ROUTE_PILOT_LOOKAHEAD_M;
+  const distance = Math.min(reach, cumulative[cumulative.length - 1] ?? 0);
+  const { coord, bearing } = pointAlongLine(coords, cumulative, distance);
+  if (reach <= distance) return { coord, distance };
+  const [lng, lat] = coord;
+  const heading = (bearing * Math.PI) / 180;
+  const past = (reach - distance) / METERS_PER_DEGREE;
   return {
     coord: [
-      lng + (step * Math.sin(heading)) / Math.cos((lat * Math.PI) / 180),
-      lat + step * Math.cos(heading),
+      lng + (past * Math.sin(heading)) / Math.cos((lat * Math.PI) / 180),
+      lat + past * Math.cos(heading),
     ],
-    distance: null,
+    distance,
   };
 }

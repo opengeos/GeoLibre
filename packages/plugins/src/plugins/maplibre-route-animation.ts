@@ -1024,7 +1024,8 @@ class RouteAnimationEngine {
       this.restoreCenterClamp();
       this.map.jumpTo(options);
     }
-    this.cameraEase.schedule(() => this.render());
+    // Playback already renders every frame.
+    if (!this.settings.playing) this.cameraEase.schedule(() => this.render());
   }
 
   // mapbox-gl has no center clamp (and no `elevation` camera option).
@@ -1082,41 +1083,34 @@ class RouteAnimationEngine {
   /** The camera looking from the aircraft along the route, or null when the map cannot. */
   private pilotPose(
     distance: number,
-    point: { coord: LngLat; bearing: number; elevation: number },
+    point: { coord: LngLat; elevation: number },
   ): RouteCameraPose | null {
     if (!this.canPilot()) return null;
-    const ahead = pilotLookAhead(this.coords, this.cumulative, distance, point.bearing);
+    const ahead = pilotLookAhead(this.coords, this.cumulative, distance);
     const eye = this.aircraftAltitude(point) + ROUTE_PILOT_EYE_M;
-    const aheadAltitude =
-      ahead.distance === null
-        ? eye
-        : this.aircraftAltitude(
-            pointAlongLine(this.coords, this.cumulative, ahead.distance, this.elevations),
-          );
+    const aheadAltitude = this.aircraftAltitude(
+      pointAlongLine(this.coords, this.cumulative, ahead.distance, this.elevations),
+    );
     // A target too close to level would need more pitch than the map allows,
     // and the clamped camera would leave the aircraft. Lower the target instead.
     const minDrop =
       haversineMeters(point.coord, ahead.coord) *
       Math.tan(((90 - this.map.getMaxPitch()) * Math.PI) / 180);
-    try {
-      // engine-audit-allow: maplibre-only
-      const options = this.map.calculateCameraOptionsFromTo(
-        point.coord as unknown as Parameters<MapLibreMap["calculateCameraOptionsFromTo"]>[0],
-        eye,
-        ahead.coord as unknown as Parameters<MapLibreMap["calculateCameraOptionsFromTo"]>[2],
-        Math.min(aheadAltitude, eye - minDrop),
-      );
-      const center = options.center as LngLat | { lng: number; lat: number };
-      return {
-        center: Array.isArray(center) ? center : [center.lng, center.lat],
-        zoom: options.zoom as number,
-        pitch: options.pitch as number,
-        bearing: options.bearing as number,
-        altitudeM: options.elevation as number,
-      };
-    } catch {
-      return null;
-    }
+    // engine-audit-allow: maplibre-only
+    const options = this.map.calculateCameraOptionsFromTo(
+      point.coord as unknown as Parameters<MapLibreMap["calculateCameraOptionsFromTo"]>[0],
+      eye,
+      ahead.coord as unknown as Parameters<MapLibreMap["calculateCameraOptionsFromTo"]>[2],
+      Math.min(aheadAltitude, eye - minDrop),
+    );
+    const center = options.center as LngLat | { lng: number; lat: number };
+    return {
+      center: Array.isArray(center) ? center : [center.lng, center.lat],
+      zoom: options.zoom as number,
+      pitch: options.pitch as number,
+      bearing: options.bearing as number,
+      altitudeM: options.elevation as number,
+    };
   }
 
   play(): void {
