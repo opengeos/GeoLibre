@@ -170,6 +170,7 @@ function controlSelector(selector: ZarrLayerSelector): Record<string, number | s
 }
 
 let zarrControl: ZarrLayerControl | null = null;
+let zarrControlApp: GeoLibreAppAPI | null = null;
 let zarrControlMounted = false;
 let zarrStoreUnsubscribe: (() => void) | null = null;
 const arcgisZarrTemporalUnsubscribes = new Map<string, () => void>();
@@ -339,10 +340,12 @@ export async function addCloudNetcdfLayer(
   const { ZarrLayerControl: ZarrLayerControlClass } = await getComponentsConstructors();
 
   zarrControl ??= createZarrControl(ZarrLayerControlClass);
+  zarrControlApp = app;
   if (!zarrControlMounted) {
     const added = app.addMapControl(zarrControl, zarrControlPosition);
     if (!added) {
       zarrControl = null;
+      zarrControlApp = null;
       throw new Error("Could not add the Zarr control to the map.");
     }
     zarrControlMounted = true;
@@ -809,10 +812,12 @@ async function addZarrLayerExclusively(
   const { ZarrLayerControl: ZarrLayerControlClass } = await getComponentsConstructors();
 
   zarrControl ??= createZarrControl(ZarrLayerControlClass);
+  zarrControlApp = app;
   if (!zarrControlMounted) {
     const added = app.addMapControl(zarrControl, zarrControlPosition);
     if (!added) {
       zarrControl = null;
+      zarrControlApp = null;
       throw new Error("Could not add the Zarr control to the map.");
     }
     zarrControlMounted = true;
@@ -1962,10 +1967,12 @@ async function restoreZarrLayerExclusively(
 
   const { ZarrLayerControl: ZarrLayerControlClass } = await getComponentsConstructors();
   zarrControl ??= createZarrControl(ZarrLayerControlClass);
+  zarrControlApp = app;
   if (!zarrControlMounted) {
     const added = app.addMapControl(zarrControl, zarrControlPosition);
     if (!added) {
       zarrControl = null;
+      zarrControlApp = null;
       throw new Error("Could not add the Zarr control to the map.");
     }
     zarrControlMounted = true;
@@ -2135,11 +2142,13 @@ async function openStandaloneZarrControl(app: GeoLibreAppAPI): Promise<boolean> 
   const { ZarrLayerControl: ZarrLayerControlClass } = await getComponentsConstructors();
 
   zarrControl ??= createZarrControl(ZarrLayerControlClass);
+  zarrControlApp = app;
 
   if (!zarrControlMounted) {
     const added = app.addMapControl(zarrControl, zarrControlPosition);
     if (!added) {
       zarrControl = null;
+      zarrControlApp = null;
       return false;
     }
     zarrControlMounted = true;
@@ -2200,10 +2209,66 @@ function createZarrControl(ZarrLayerControlClass: ZarrLayerControlConstructor): 
   return control;
 }
 
-// Route the panels' opacity/visibility to the Zarr control's setters. The
-// control expresses "hidden" as opacity 0 (a custom layer has no paint), so a
-// hidden layer's stored opacity has to travel with the visibility call or
-// re-showing it would restore full opacity instead of the user's value.
+// The members of `@carbonplan/zarr-layer`'s `ZarrLayer` that re-attaching
+// relies on; most are private upstream. `tests/upstream-contracts.test.ts`
+// checks them against the published bundle (see docs/maintenance.md).
+interface ReattachableZarrLayer {
+  id: string;
+  type: "custom";
+  map?: unknown;
+  initPromise?: unknown;
+  isRemoved?: boolean;
+  onAdd?: (map: unknown, gl: unknown) => void;
+  invalidate?: () => void;
+}
+
+/**
+ * Re-attach a live `ZarrLayer` custom layer to the map after a full style swap
+ * (`map.setStyle(..., { diff: false })`) dropped it from MapLibre's style.
+ *
+ * MapLibre's `Style._remove` discards custom layers without invoking `onRemove`,
+ * so the `ZarrLayer`'s WebGL renderer, store, cached chunks, and map listeners
+ * remain intact on the same map instance. Temporarily suppressing `onAdd` while
+ * calling `map.addLayer` re-registers the custom layer at `beforeId` without
+ * re-fetching metadata, leaking WebGL resources, or duplicating map listeners.
+ */
+function reattachZarrLayer(layerId: string, beforeId?: string): void {
+  const map = zarrControlApp?.getMap?.();
+  if (!map || map.getLayer(layerId)) return;
+  const instance = zarrControl?.getLayersMap().get(layerId) as ReattachableZarrLayer | undefined;
+  if (!instance || instance.type !== "custom" || typeof instance.id !== "string") return;
+  if (instance.isRemoved) return;
+
+  const targetBeforeId = beforeId && map.getLayer(beforeId) ? beforeId : undefined;
+  const alreadyInitializedOnSameMap = instance.map === map && Boolean(instance.initPromise);
+  const hadOwnOnAdd = Object.prototype.hasOwnProperty.call(instance, "onAdd");
+  const savedOnAdd = instance.onAdd;
+  if (alreadyInitializedOnSameMap) {
+    instance.onAdd = () => {};
+  }
+  try {
+    map.addLayer(instance as never, targetBeforeId);
+  } finally {
+    if (alreadyInitializedOnSameMap) {
+      if (hadOwnOnAdd) {
+        instance.onAdd = savedOnAdd;
+      } else {
+        delete instance.onAdd;
+      }
+    }
+  }
+  if (typeof instance.invalidate === "function") {
+    instance.invalidate();
+  } else {
+    map.triggerRepaint?.();
+  }
+}
+
+// Route the panels' opacity/visibility to the Zarr control's setters, and
+// re-attach the custom layer after full basemap style swaps. The control
+// expresses "hidden" as opacity 0 (a custom layer has no paint), so a hidden
+// layer's stored opacity has to travel with the visibility call or re-showing
+// it would restore full opacity instead of the user's value.
 function registerZarrPaintBridge(layerId: string): void {
   setExternalNativePaintBridge(layerId, {
     setOpacity: (opacity) => {
@@ -2219,6 +2284,9 @@ function registerZarrPaintBridge(layerId: string): void {
         useAppStore.getState().layers.find((item) => item.id === layerId)?.opacity ?? 1;
       zarrControl?.setLayerVisibility(layerId, visible, opacity);
     },
+    restore: (beforeId) => {
+      reattachZarrLayer(layerId, beforeId);
+    },
   });
 }
 
@@ -2229,6 +2297,7 @@ export function teardownZarrControl(app: GeoLibreAppAPI): void {
     app.removeMapControl(zarrControl);
   }
   zarrControl = null;
+  zarrControlApp = null;
   zarrControlMounted = false;
   zarrLayerDimensions.clear();
   selectorSequence.clear();

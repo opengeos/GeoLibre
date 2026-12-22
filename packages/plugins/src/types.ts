@@ -146,7 +146,11 @@ export interface GeoLibreExternalNativeLayerRegistration {
    * Setters that forward GeoLibre's generic controls to a `paintMode: "plugin"`
    * layer's own API (e.g. `zarrLayer.setOpacity`). Supplying `setOpacity` keeps
    * the Style and Layers panel Opacity sliders live for the layer; without it
-   * they are hidden. Implies `paintMode: "plugin"`.
+   * they are hidden. Implies `paintMode: "plugin"`, even for a bridge that
+   * supplies only `restore`.
+   *
+   * `restore(beforeId)` is called during layer sync when a full style swap (a
+   * basemap change) has dropped a registered native layer from the map.
    *
    * The setters are called on change only, not on every layer sync. They are
    * held outside the layer record (functions cannot be serialized into a
