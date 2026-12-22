@@ -20,6 +20,7 @@ import {
   getGroupDeploymentPolicy,
   readDeploymentEnvValue,
 } from "./deployment-env";
+import { withoutLocalFileAccess } from "./deployment-library-local-files";
 
 /** How long a bundle fetch may take before failing into the section error state. */
 export const DEPLOYMENT_LAYER_LIBRARY_TIMEOUT_MS = 15_000;
@@ -56,7 +57,8 @@ export function resolveDeploymentLayerLibraryUrl(): string | null {
  * v1 envelope or a bare entries array), normalize its entries, and prefix every
  * id with {@link DEPLOYMENT_LAYER_LIBRARY_ID_PREFIX}.
  *
- * Unlike manual file import, an empty `entries: []` array is accepted cleanly.
+ * Unlike manual file import, an empty `entries: []` array is accepted cleanly,
+ * and entries cannot refer to files on the user's machine.
  */
 export function parseDeploymentLayerLibraryBundle(json: string): LayerLibraryEntry[] {
   let parsed: unknown;
@@ -65,7 +67,7 @@ export function parseDeploymentLayerLibraryBundle(json: string): LayerLibraryEnt
   } catch {
     throw new Error("Deployment layer library is not valid JSON.");
   }
-  let rawEntries: unknown = null;
+  let rawEntries: unknown[] | null = null;
   if (Array.isArray(parsed)) {
     rawEntries = parsed;
   } else if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
@@ -83,7 +85,7 @@ export function parseDeploymentLayerLibraryBundle(json: string): LayerLibraryEnt
   if (rawEntries === null) {
     throw new Error("Not a valid deployment layer library bundle.");
   }
-  const normalized = normalizeLayerLibraryEntries(rawEntries);
+  const normalized = normalizeLayerLibraryEntries(withoutLocalFileAccess(rawEntries));
   const prefixed: LayerLibraryEntry[] = [];
   const seen = new Set<string>();
   for (const entry of normalized) {

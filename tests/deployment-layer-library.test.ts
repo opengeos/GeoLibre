@@ -248,6 +248,120 @@ describe("deployment Layer Library policy and loader (#4242)", () => {
     );
   });
 
+  it("refuses entries that refer to local files", () => {
+    const [remote] = SAMPLE_BUNDLE.entries;
+    const geojson = {
+      type: "FeatureCollection",
+      features: [{ type: "Feature", geometry: null, properties: { source: "file:///data/a.shp" } }],
+    };
+    const path = "/home/user/private.geojson";
+    const pathOnly = { name: "x", layerType: "geojson", source: { type: "geojson" } };
+    const withUrl = (id: string, url: string) => ({
+      ...remote,
+      id,
+      source: { ...remote.source, url },
+    });
+    const idsOf = (entries: unknown[]) =>
+      parseDeploymentLayerLibraryBundle(JSON.stringify(entries)).map((entry) =>
+        entry.id.slice(DEPLOYMENT_LAYER_LIBRARY_ID_PREFIX.length),
+      );
+    const realWarn = console.warn;
+    console.warn = () => {};
+    try {
+      // Nothing but a path to load from, in each form the restore passes read.
+      assert.deepEqual(
+        idsOf([
+          { ...pathOnly, id: "needs-file", sourcePath: path, needsLocalFile: true },
+          {
+            ...pathOnly,
+            id: "reloadable",
+            sourcePath: path,
+            metadata: { localFileReloadable: true },
+          },
+          {
+            ...pathOnly,
+            id: "raster",
+            layerType: "raster",
+            metadata: { localFilePath: "/home/user/private.tif" },
+          },
+        ]),
+        [],
+      );
+
+      const local = [
+        "file:///home/user/a.pmtiles",
+        "file:home/user/a.pmtiles",
+        "content://com.android.externalstorage.documents/document/primary%3Aa.pmtiles",
+        " fi\nle:///home/user/a.pmtiles",
+        "C:\\data\\a.pmtiles",
+        "\\\\server\\share\\a.pmtiles",
+        "asset://localhost/%2Fhome%2Fuser%2Fa.pmtiles",
+        "mbtiles://localhost/tile/{z}/{x}/{y}?path=%2Fhome%2Fuser%2Fa.mbtiles",
+        "geolibre-native-mbtiles://tile/{z}/{x}/{y}?path=%2Fhome%2Fuser%2Fa.mbtiles",
+        "pmtiles://local-pmtiles://localhost/file?path=%2Fhome%2Fuser%2Fa.pmtiles",
+        "pmtiles://http://local-pmtiles.localhost/file?path=C%3A%2Fa.pmtiles",
+        "http://local-%70mtiles.localhost/file?path=C%3A%2Fa.pmtiles",
+        "http://user@LOCAL-pmtiles.localhost:80/file?path=C%3A%2Fa.pmtiles",
+        "http:\\\\local-cog.localhost/file?path=C%3A%2Fa.tif",
+        "http://{s}.localhost/file?path=C%3A%2Fa.pmtiles",
+      ];
+      assert.deepEqual(idsOf(local.map((url, index) => withUrl(`local-${index}`, url))), []);
+      const tiles = { ...remote, id: "tiles", source: { type: "raster", tiles: [local[5]] } };
+      assert.deepEqual(idsOf([tiles]), []);
+
+      // Remote entries stay, and so does one that embeds what the path held.
+      assert.deepEqual(
+        idsOf([
+          remote,
+          withUrl("tiler", "https://tiles.example.org/cog?url=file:///data/a.tif"),
+          withUrl("loopback", "http://localhost:8080/a.pmtiles"),
+          withUrl("dev-host", "http://tiles.localhost:8080/{z}/{x}/{y}.png"),
+          withUrl("relative", "/layers/a.pmtiles"),
+          { ...remote, id: "label", metadata: { attribution: "Asset: Esri", note: "File: a.tif" } },
+        ]),
+        ["protected-areas", "tiler", "loopback", "dev-host", "relative", "label"],
+      );
+      const [embedded] = parseDeploymentLayerLibraryBundle(
+        JSON.stringify([
+          {
+            ...pathOnly,
+            id: "embedded",
+            geojson,
+            sourcePath: path,
+            metadata: { localFileReloadable: true },
+          },
+        ]),
+      );
+      assert.equal(embedded.geojson?.features.length, 1);
+      assert.equal(embedded.sourcePath, undefined);
+      assert.equal(embedded.metadata.localFileReloadable, undefined);
+
+      // The desktop app reads a URL without a scheme from disk.
+      const scope = globalThis as { window?: unknown };
+      const realWindow = scope.window;
+      scope.window = { __TAURI_INTERNALS__: {} };
+      try {
+        assert.deepEqual(
+          idsOf([
+            remote,
+            withUrl("absolute", "/home/user/a.pmtiles"),
+            withUrl("wrapped", "pmtiles:///home/user/a.pmtiles"),
+            withUrl("relative", "data/a.pmtiles"),
+          ]),
+          ["protected-areas"],
+        );
+      } finally {
+        scope.window = realWindow;
+      }
+    } finally {
+      console.warn = realWarn;
+    }
+
+    // The user's own imported bundle keeps its local entry.
+    const own = [{ ...pathOnly, id: "own", sourcePath: path, needsLocalFile: true }];
+    assert.equal(parseLayerLibrary(JSON.stringify(own))[0].needsLocalFile, true);
+  });
+
   it("offers no startup library under a group policy that names none", () => {
     const scope = globalThis as { window?: unknown };
     const realWindow = scope.window;
