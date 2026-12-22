@@ -572,8 +572,96 @@ describe("body radius", () => {
     assert.deepEqual((onlyLayer(s).features[0].geometry as typeof line).coordinates, before);
   });
 
+  it("rebuilds on reopening the panel a plan across the antimeridian", async () => {
+    const s = setup();
+    const points: [number, number][] = [
+      [179.95, 0],
+      [-179.95, 0],
+    ];
+    setRouteAnimationSettings({ flightPlan: { ...SAVED_PLAN, points } });
+    await refreshFlightPlanLayer(s.app);
+    setActiveEllipsoidId("moon");
+    resumeFlightPlan(s.app);
+    await Promise.resolve();
+    assert.ok(hasVertexAt(s, 179.95 + rampStart(MOON_M)));
+  });
+
+  it("leaves a plan line the user reshaped as it is when the body changes", async () => {
+    const s = setup();
+    setRouteAnimationSettings({ flightPlan: SAVED_PLAN });
+    resumeFlightPlan(s.app);
+    await Promise.resolve();
+    const line = onlyLayer(s).features[0].geometry as { coordinates: number[][] };
+    line.coordinates[1][1] = 0.02;
+    const before = structuredClone(line.coordinates);
+    mock.timers.enable({ apis: ["setTimeout"] });
+    setBody("moon");
+    mock.timers.tick(1000);
+    await Promise.resolve();
+    assert.deepEqual((onlyLayer(s).features[0].geometry as typeof line).coordinates, before);
+  });
+
+  it("leaves a line reshaped in the edit session that held the layer when the body changed", async () => {
+    const s = setup();
+    setRouteAnimationSettings({ flightPlan: SAVED_PLAN });
+    resumeFlightPlan(s.app);
+    await Promise.resolve();
+    const id = [...s.layers.keys()][0];
+    s.locked.add(id);
+    mock.timers.enable({ apis: ["setTimeout"] });
+    setBody("moon");
+    mock.timers.tick(1000);
+    await Promise.resolve();
+    const line = onlyLayer(s).features[0].geometry as { coordinates: number[][] };
+    line.coordinates[1][1] = 0.02;
+    const before = structuredClone(line.coordinates);
+    s.locked.delete(id);
+    s.endSession(id);
+    mock.timers.tick(1000);
+    await Promise.resolve();
+    assert.deepEqual((onlyLayer(s).features[0].geometry as typeof line).coordinates, before);
+  });
+
+  it("does not carry ground samples of one body over to another", async () => {
+    const s = setup();
+    s.setTerrain(() => 5000);
+    // Short enough to have the same number of vertices on both bodies.
+    const points: [number, number][] = [
+      [0, 0],
+      [0.008, 0],
+    ];
+    setRouteAnimationSettings({
+      flightPlan: { ...SAVED_PLAN, points, takeoffMeters: 100, landingMeters: 100 },
+    });
+    resumeFlightPlan(s.app);
+    await Promise.resolve();
+    assert.ok(Math.max(...zs(onlyLayer(s))) > 5000);
+    mock.timers.enable({ apis: ["setTimeout"] });
+    s.setTerrain(() => 200);
+    s.setDrawnWhere(([lng]) => lng < 0.004);
+    setBody("moon");
+    mock.timers.tick(1000);
+    await Promise.resolve();
+    assert.equal(Math.max(...zs(onlyLayer(s))), 350);
+  });
+
+  it("leaves the plan of a project opened on another body alone", async () => {
+    const s = setup();
+    setRouteAnimationSettings({ flightPlan: SAVED_PLAN });
+    resumeFlightPlan(s.app);
+    await Promise.resolve();
+    mock.timers.enable({ apis: ["setTimeout"] });
+    setBody("moon");
+    setRouteAnimationSettings({ flightPlan: { ...SAVED_PLAN, height: 900 } });
+    const updates = s.updates;
+    mock.timers.tick(1000);
+    await Promise.resolve();
+    assert.equal(s.updates, updates);
+  });
+
   it("does not write a line measured on the old body after a late ground sample", async () => {
     const s = setup();
+    mock.timers.enable({ apis: ["setTimeout"] });
     let answer: ((heights: { height: number }[]) => void) | null = null;
     const app = {
       ...s.app,

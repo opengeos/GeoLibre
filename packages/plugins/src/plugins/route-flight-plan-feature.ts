@@ -203,7 +203,7 @@ export function flightPlanPath(plan: FlightPlan, radiusM = EARTH_RADIUS_M): LngL
  * jumping to -179.9, so MapLibre draws it the short way and the aircraft's
  * linear interpolation stays on the seam. The plan's own points stay in -180..180.
  */
-function unwrapLongitudes(path: LngLat[]): LngLat[] {
+export function unwrapLongitudes(path: LngLat[]): LngLat[] {
   const out: LngLat[] = [];
   for (let i = 0; i < path.length; i += 1) {
     let lng = path[i][0];
