@@ -11,7 +11,7 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { RemoteSignInPrompt } from "../../../hooks/useProjectFileActions";
 import { ShareOAuthError, shareOAuthErrorKey, signInToShare } from "../../../lib/share-oauth";
-import { openSettingsSection } from "../SettingsDialog";
+import { openSettingsSection } from "../settings/settings-sections";
 
 interface RemoteSignInDialogProps {
   prompt: RemoteSignInPrompt | null;

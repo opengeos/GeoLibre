@@ -4,9 +4,10 @@ import { notify } from "../../../lib/notify";
 
 // The toolbar's on-demand dialogs, split out of the app chunk. Each is fetched
 // the first time it opens (see MountWhenOpened). Dialogs that must run while
-// closed stay static imports in TopToolbar: Settings renders its own toolbar
-// button, Print Layout syncs the project's print layout on mount, and Field
-// Collection restores its session pill from a device preference on mount.
+// closed stay static imports in TopToolbar: Print Layout syncs the project's
+// print layout on mount, and Field Collection restores its session pill from a
+// device preference on mount. Settings and Processing render their own toolbar
+// button, so they load through useDeferredMenu instead.
 
 /**
  * Resolves a dialog chunk to the module shape `React.lazy` expects, falling

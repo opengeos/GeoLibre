@@ -46,7 +46,7 @@ import {
   OPEN_PROJECT_GALLERY_EVENT,
   TOGGLE_MEASURE_EVENT,
 } from "./add-data/open-add-data";
-import { SettingsDialog } from "./SettingsDialog";
+import { DeferredSettingsDialog } from "./DeferredSettingsDialog";
 import type { MobileNavTabId } from "./mobile/MobileBottomNav";
 import { MobileToolbarChrome } from "./mobile/MobileToolbarChrome";
 import { AddDataMenu } from "./toolbar/AddDataMenu";
@@ -58,7 +58,7 @@ import { ImageControlDialog } from "./toolbar/ImageControlDialog";
 import { PluginsMenu } from "./toolbar/PluginsMenu";
 import { PluginToolbarMenus } from "./toolbar/PluginToolbarMenus";
 import { WorkspaceModeSwitcher } from "./toolbar/WorkspaceModeSwitcher";
-import { ProcessingMenu } from "./toolbar/ProcessingMenu";
+import { DeferredProcessingMenu } from "./toolbar/DeferredProcessingMenu";
 import {
   canOpenLocalProjectInNewWindow,
   canOpenNewProjectWindow,
@@ -403,7 +403,7 @@ export function TopToolbar({
           onResetPitchBearing={() => mapControllerRef.current?.resetNorthPitch()}
         />
         {!viewer && deploymentCapabilities.has("settings:manage") ? (
-          <SettingsDialog
+          <DeferredSettingsDialog
             renderTrigger={false}
             mapControllerRef={mapControllerRef}
             onOpenManagePlugins={() => dialogs.setManagePluginsOpen(true)}
@@ -566,7 +566,7 @@ export function TopToolbar({
         {!viewer &&
           isMenuVisible(uiProfile, "processing") &&
           deploymentCapabilities.has("processing:run") && (
-            <ProcessingMenu
+            <DeferredProcessingMenu
               chrome={chrome}
               commands={paletteCommands.processingCommands}
               earthEnginePanel={panels.earthEngine}
@@ -634,7 +634,7 @@ export function TopToolbar({
           <PluginToolbarMenus chrome={chrome} placement="builtin" />
         ) : null}
         {!viewer && deploymentCapabilities.has("settings:manage") ? (
-          <SettingsDialog
+          <DeferredSettingsDialog
             buttonClassName={toolbarButtonClass}
             buttonSize={toolbarButtonSize}
             iconClassName={toolbarIconClassName}

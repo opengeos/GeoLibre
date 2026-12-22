@@ -51,7 +51,7 @@ import {
   maxScrollTop,
 } from "../../lib/assistant/transcript-follow";
 import { openExternalLink } from "../../lib/open-external";
-import { openSettingsSection } from "../layout/SettingsDialog";
+import { openSettingsSection } from "../layout/settings/settings-sections";
 import { bedrockAuthFromConfig, hasModelPicker } from "../../lib/assistant/model-discovery";
 import { ProviderModelPicker } from "../ProviderModelPicker";
 import { useChatGptStatus } from "../../hooks/useChatGptStatus";

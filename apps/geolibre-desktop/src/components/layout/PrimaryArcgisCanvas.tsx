@@ -9,7 +9,7 @@ import {
 import { useMemo, type ComponentType, type ReactElement, type RefObject } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import { useArcgisApiKey } from "../../hooks/useArcgisApiKey";
-import { openSettingsSection } from "./SettingsDialog";
+import { openSettingsSection } from "./settings/settings-sections";
 
 // `Trans` is typed against the catalog's key union; the cast keeps the rich
 // hint text (a button that deep-links into Settings) type-checkable here the

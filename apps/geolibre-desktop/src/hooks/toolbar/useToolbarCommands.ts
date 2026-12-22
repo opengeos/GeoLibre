@@ -10,14 +10,14 @@ import {
 } from "@geolibre/plugins/plugin-ids";
 import { isPluginEngineSupported, openRightPanel } from "@geolibre/plugins/runtime";
 import { useLayoutEffect, useMemo, useRef } from "react";
-import { openSettingsSection } from "../../components/layout/SettingsDialog";
-import { EARTH_ENGINE_AVAILABLE } from "../../components/layout/toolbar/ProcessingMenu";
+import { openSettingsSection } from "../../components/layout/settings/settings-sections";
 import {
   buildToolbarCommands,
   type ToolbarCommandContext,
 } from "../../components/layout/toolbar/toolbar-commands";
 import { supportsAddDataRenderer } from "../../lib/add-data-renderer";
 import type { Command } from "../../lib/commands";
+import { EARTH_ENGINE_AVAILABLE } from "../../lib/earth-engine-availability";
 import { createLatestProxy } from "../../lib/latest-proxy";
 import {
   filterCommandsByCapabilities,

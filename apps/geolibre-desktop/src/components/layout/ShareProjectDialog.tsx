@@ -59,7 +59,7 @@ import {
   type ShareReadinessItem,
   type ShareReadinessReport,
 } from "../../lib/share-readiness";
-import { openSettingsSection } from "./SettingsDialog";
+import { openSettingsSection } from "./settings/settings-sections";
 import { PublishAppTab } from "./PublishAppTab";
 import {
   fetchMyOrganizations,

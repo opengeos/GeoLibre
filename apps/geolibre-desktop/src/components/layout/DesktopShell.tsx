@@ -90,9 +90,6 @@ import { KnowledgeCardPanel } from "./KnowledgeCardPanel";
 import { KnowledgeCardConsentDialog } from "./KnowledgeCardConsentDialog";
 import { CvdPreview } from "./CvdPreview";
 import { MapGrid } from "./MapGrid";
-import { PrimaryMapboxCanvas } from "./PrimaryMapboxCanvas";
-import { PrimaryArcgisCanvas } from "./PrimaryArcgisCanvas";
-import { PrimaryCesiumCanvas } from "./PrimaryCesiumCanvas";
 import { RemoteCursorsOverlay } from "./RemoteCursorsOverlay";
 import { useCommandBridge } from "../../hooks/useCommandBridge";
 import { useEmbedApi } from "../../hooks/useEmbedApi";
@@ -131,6 +128,9 @@ import {
   ModelBuilderPanel,
   NotebookPanel,
   ObjectDetectionDialog,
+  PrimaryArcgisCanvas,
+  PrimaryCesiumCanvas,
+  PrimaryMapboxCanvas,
   SegmentEverythingPanel,
   SelectByExpressionDialog,
   SelectByLocationDialog,
@@ -784,6 +784,8 @@ export function DesktopShell({
               label="Map"
               displayName={t("shell.section.map")}
               fallbackClassName="h-full w-full"
+              // Switching renderer clears a failed engine load without Retry.
+              resetKeys={[primaryRenderer]}
             >
               {/* Color vision preview filters the map canvases in every pane. */}
               <CvdPreview>
