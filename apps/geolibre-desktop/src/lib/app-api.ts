@@ -19,6 +19,9 @@ import {
   rebaseImportedDocumentLayer,
   useAppStore,
   type AppState,
+  type LayerCapabilities,
+  type LayerCapabilityFlags,
+  type LayerPopupConfig,
   explainS3ReadError,
   isCredentialedS3Url,
   resolveReadableUrl,
@@ -28,9 +31,11 @@ import type { CesiumEngine, getPrimaryCesiumControlHost, MapEngine } from "@geol
 import type * as GeoLibrePlugins from "@geolibre/plugins";
 import type {
   GeoLibreActiveMapTool,
+  GeoLibreAddLayerFromLibraryOptions,
   GeoLibreCogLayerOptions,
   GeoLibreCogRenderEngine,
   GeoLibreControlPanelId,
+  GeoLibreLayerLibraryItem,
   GeoLibreMeasureOptions,
   GeoLibreMinimapOptions,
   GeoLibrePMTilesLayerOptions,
@@ -69,6 +74,8 @@ import type { buildProjectEgressSnapshot } from "./build-project-snapshot";
 import { abortReason, untilAborted } from "./abortable";
 import { cogEngineDefaults } from "./cog-render-engine";
 import { appendDiagnostic } from "./diagnostics";
+import { addLayerFromLibraryEntry } from "./add-library-layer";
+import { waitForDeploymentLayerLibrary } from "./deployment-layer-library";
 import { createExternalNativeStoreLayer } from "./external-native-layer";
 import {
   readPluginAssetForLoadedPlugin,
@@ -234,6 +241,31 @@ export interface AppApiHost extends Pick<
   ) => ReturnType<CesiumEngine["getCesiumScene"]>;
   /** The control host of a Cesium-primary map, used when no 2D engine is mounted. */
   getPrimaryCesiumControlHost: typeof getPrimaryCesiumControlHost;
+}
+
+const LAYER_CAPABILITY_FLAG_KEYS = [
+  "query",
+  "create",
+  "update",
+  "delete",
+  "export",
+] as const satisfies readonly (keyof LayerCapabilityFlags)[];
+
+function validateLayerCapabilityFlags(capabilities: unknown): Partial<LayerCapabilityFlags> {
+  if (typeof capabilities !== "object" || capabilities === null || Array.isArray(capabilities)) {
+    throw new Error("setLayerCapabilities: capabilities must be an object.");
+  }
+  const record = capabilities as Record<string, unknown>;
+  const flags: Partial<LayerCapabilityFlags> = {};
+  for (const key of LAYER_CAPABILITY_FLAG_KEYS) {
+    const value = record[key];
+    if (value === undefined) continue;
+    if (typeof value !== "boolean") {
+      throw new Error(`setLayerCapabilities: capabilities.${key} must be a boolean.`);
+    }
+    flags[key] = value;
+  }
+  return flags;
 }
 
 const RASTER_PROXY_PATH = "/__geolibre_raster_proxy";
@@ -443,6 +475,82 @@ export function createAppAPI(
       setPluginLayerRequestHeaders(layerId, headers),
     setUrlRequestHeaders: (urlPrefix: string, headers: Record<string, string> | null) =>
       setPluginUrlRequestHeaders(urlPrefix, headers),
+    setLayerCapabilities: (layerId: string, capabilities: Partial<LayerCapabilityFlags>) => {
+      const flags = validateLayerCapabilityFlags(capabilities);
+      if (typeof layerId !== "string") return false;
+      const state = useAppStore.getState();
+      const existing = state.layers.find((layer) => layer.id === layerId);
+      if (!existing) return false;
+      const preservedView =
+        typeof existing.capabilities?.view === "string" ? existing.capabilities.view : undefined;
+      const next: LayerCapabilities = {
+        ...flags,
+        ...(preservedView !== undefined ? { view: preservedView } : {}),
+      };
+      state.updateLayer(layerId, {
+        capabilities: Object.keys(next).length > 0 ? next : undefined,
+      });
+      return true;
+    },
+    setLayerPopup: (layerId: string, popup: LayerPopupConfig | null) => {
+      if (popup !== null && (typeof popup !== "object" || Array.isArray(popup))) {
+        throw new Error("setLayerPopup: popup must be an object or null.");
+      }
+      if (
+        popup?.fields !== undefined &&
+        !(
+          Array.isArray(popup.fields) &&
+          popup.fields.every((item) => typeof item?.field === "string" && item.field !== "")
+        )
+      ) {
+        throw new Error("setLayerPopup: popup.fields must be an array of objects with a field.");
+      }
+      if (typeof layerId !== "string") return false;
+      const state = useAppStore.getState();
+      if (!state.layers.some((layer) => layer.id === layerId)) return false;
+      state.setLayerPopup(layerId, popup === null ? undefined : structuredClone(popup));
+      return true;
+    },
+    listLayerLibrary: async (): Promise<GeoLibreLayerLibraryItem[]> => {
+      await waitForDeploymentLayerLibrary();
+      const { deploymentLayerLibrary, layerLibrary } = useAppStore.getState();
+      return [
+        ...deploymentLayerLibrary.map((entry) => ({
+          ...structuredClone(entry),
+          origin: "deployment" as const,
+        })),
+        ...layerLibrary.map((entry) => ({
+          ...structuredClone(entry),
+          origin: "user" as const,
+        })),
+      ];
+    },
+    addLayerFromLibrary: async (
+      entryId: string,
+      options?: GeoLibreAddLayerFromLibraryOptions,
+    ): Promise<string> => {
+      if (typeof entryId !== "string" || entryId.trim() === "") {
+        throw new Error("addLayerFromLibrary: entryId must be a non-empty string.");
+      }
+      const { projectGeneration } = useAppStore.getState();
+      await waitForDeploymentLayerLibrary();
+      if (useAppStore.getState().projectGeneration !== projectGeneration) {
+        throw new Error("addLayerFromLibrary: the project changed while the library loaded.");
+      }
+      const { deploymentLayerLibrary, layerLibrary } = useAppStore.getState();
+      const entry =
+        deploymentLayerLibrary.find((item) => item.id === entryId) ??
+        layerLibrary.find((item) => item.id === entryId);
+      if (!entry) {
+        throw new Error(`addLayerFromLibrary: unknown layer library entry "${entryId}".`);
+      }
+      const { layerId } = await addLayerFromLibraryEntry(entry, api, {
+        beforeLayerId: options?.beforeLayerId,
+        headers: options?.headers,
+        method: "addLayerFromLibrary",
+      });
+      return layerId;
+    },
     addWmsLayer: (name: string, options: GeoLibreWmsLayerOptions) => {
       const {
         beforeLayerId,

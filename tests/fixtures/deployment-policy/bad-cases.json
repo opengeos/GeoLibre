@@ -568,5 +568,34 @@
     "parser": {
       "dropped": ["branding"]
     }
+  },
+  "layer-library-url-blank": {
+    "input": {
+      "version": 1,
+      "capabilities": ["data:add"],
+      "layerLibrary": {
+        "url": "   "
+      }
+    },
+    "container": "layerLibrary.url must be a nonblank string",
+    "schema": "reject",
+    "parser": {
+      "dropped": ["layerLibrary"]
+    }
+  },
+  "layer-library-unknown-key": {
+    "input": {
+      "version": 1,
+      "capabilities": ["data:add"],
+      "layerLibrary": {
+        "url": "/layers/library.json",
+        "extra": true
+      }
+    },
+    "container": "layerLibrary.extra is not a known key",
+    "schema": "reject",
+    "parser": {
+      "dropped": ["layerLibrary"]
+    }
   }
 }

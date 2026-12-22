@@ -172,6 +172,7 @@ export {
   queryZarrLayer,
   setZarrLayerSelector,
   setZarrLocalStoreProvider,
+  ZARR_SOURCE_KIND,
   type ZarrRasterLayerOptions,
   type ZarrReadableStore,
   type ZarrTimeAttributesReader,

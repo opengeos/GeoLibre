@@ -60,6 +60,11 @@ export interface ServicesPolicy {
   catalog?: DeploymentServiceEntry[];
 }
 
+/** Read-only deployment Layer Library policy. */
+export interface LayerLibraryPolicy {
+  url?: string;
+}
+
 /** Basemap availability. */
 export interface BasemapsPolicy {
   /**
@@ -105,6 +110,7 @@ export interface DeploymentPolicy {
   interface?: InterfacePolicy;
   plugins?: PluginsPolicy;
   services?: ServicesPolicy;
+  layerLibrary?: LayerLibraryPolicy;
   basemaps?: BasemapsPolicy;
   sharing?: SharingPolicy;
   geolens?: GeoLensPolicy;
@@ -142,6 +148,7 @@ const TOP_LEVEL_KEYS = new Set([
   "interface",
   "plugins",
   "services",
+  "layerLibrary",
   "basemaps",
   "sharing",
   "geolens",
@@ -369,6 +376,13 @@ function readServices(v: unknown): Result<ServicesPolicy> {
   return { value: out };
 }
 
+function readLayerLibrary(v: unknown): Result<LayerLibraryPolicy> {
+  const obj = readObject(v, ["url"]);
+  if ("error" in obj) return obj;
+  const r = readFields(obj.value, { url: (x) => readNonBlank(x, "url") });
+  return "error" in r ? r : { value: r.value as LayerLibraryPolicy };
+}
+
 function readBasemaps(v: unknown): Result<BasemapsPolicy> {
   const obj = readObject(v, ["regional"]);
   if ("error" in obj) return obj;
@@ -434,6 +448,7 @@ const SECTION_READERS: Record<string, (v: unknown) => Result<unknown>> = {
   interface: readInterface,
   plugins: readPlugins,
   services: readServices,
+  layerLibrary: readLayerLibrary,
   basemaps: readBasemaps,
   sharing: readSharing,
   geolens: readGeoLens,

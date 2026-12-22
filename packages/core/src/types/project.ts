@@ -5,6 +5,7 @@ import type { LayerType } from "./constants";
 import type {
   AttributeFormConfig,
   GeoLibreLayer,
+  LayerCapabilities,
   LayerDescriptiveMetadata,
   LayerGroup,
   LayerJoin,
@@ -217,6 +218,8 @@ export interface LayerLibraryEntry {
   attributeForm?: AttributeFormConfig;
   /** Popup/tooltip design to reapply. */
   popup?: LayerPopupConfig;
+  /** Explicit UI capability flags (such as `{ export: false }`) to reapply. */
+  capabilities?: LayerCapabilities;
   /** User-authored catalog metadata to reapply. */
   descriptiveMetadata?: LayerDescriptiveMetadata;
   /**

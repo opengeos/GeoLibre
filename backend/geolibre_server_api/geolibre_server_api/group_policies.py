@@ -133,6 +133,7 @@ CONTAINER_FIELD_KINDS: dict[str, dict[str, str]] = {
         "fileAccess": "file_access",
     },
     "services": {"builtins": "bool", "catalog": "catalog"},
+    "layerLibrary": {"url": "nonblank"},
     "basemaps": {"regional": "bool"},
     "sharing": {"shareUrl": "share", "collabUrl": "collab", "embedOrigins": "origins"},
     "geolens": {"url": "geolens"},
@@ -153,6 +154,7 @@ FIELD_KINDS: dict[str, dict[str, str]] = {
         "defaultActive": "ids",
         "openPanel": "trimmed_nonblank",
     },
+    "layerLibrary": {"url": "layer_library"},
 }
 
 SECTION_KEYS = {
@@ -321,6 +323,45 @@ def validate_service_url(
             f"(or {loopback_schemes[0]}:// on {allowed_hosts}){bad_suffix}{suffix}"
         )
     return value
+
+
+def check_layer_library_url(
+    name: str,
+    value: str,
+    *,
+    error_cls: type[PolicyValidationError] = PolicyValidationError,
+    trailing_period: bool = True,
+) -> str:
+    """Validate a Layer Library bundle URL shared by the env var and group policies.
+
+    Args:
+        name: Field or variable name used in error messages.
+        value: An absolute URL, or one relative to the app such as
+            ``/layers/library.json``.
+        error_cls: Exception subclass to raise on validation failures.
+        trailing_period: Whether error messages end with a period.
+
+    Returns:
+        The value unchanged.
+    """
+    suffix = "." if trailing_period else ""
+    # The client trims JavaScript whitespace, which includes U+FEFF; "\s" does not.
+    if not value or re.search(r"\s", value) or set(value) & set(JS_TRIM_WHITESPACE):
+        raise error_cls(f"{name} must be nonblank and must not contain whitespace{suffix}")
+    # No scheme means relative to the app, except that browsers read two leading
+    # slashes (of either kind) as another host.
+    if not re.match(r"[A-Za-z][A-Za-z0-9+.\-]*:|[/\\]{2}", value):
+        return value
+    return validate_service_url(
+        name,
+        value,
+        ("https",),
+        ("http",),
+        LOOPBACK,
+        validate_port=True,
+        error_cls=error_cls,
+        trailing_period=trailing_period,
+    )
 
 
 def check_overpass_url(
@@ -525,6 +566,13 @@ def validate_deployment_policy(
         if not isinstance(value, str):
             fail(path, "must be a string")
         qname = qualified_name(path)
+        if kind == "layer_library":
+            return check_layer_library_url(
+                qname,
+                value,
+                error_cls=err_type,
+                trailing_period=trailing_period,
+            )
         if kind == "registry":
             return validate_service_url(
                 qname,

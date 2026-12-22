@@ -168,6 +168,17 @@
         }
       }
     },
+    "layerLibrary": {
+      "type": "object",
+      "description": "Read-only Layer Library bundle offered in the Browser panel and plugin API.",
+      "additionalProperties": false,
+      "properties": {
+        "url": {
+          "$ref": "#/$defs/nonBlank",
+          "description": "Layer Library JSON bundle URL (absolute or relative to the app)."
+        }
+      }
+    },
     "basemaps": {
       "type": "object",
       "description": "Basemap availability.",
