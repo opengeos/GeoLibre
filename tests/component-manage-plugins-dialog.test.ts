@@ -10,6 +10,7 @@ import {
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { createElement } from "react";
+import { PLUGIN_API_VERSION } from "../packages/plugins/src/plugin-api-version";
 
 // Loaded after the harness so the dialog's CSS imports and Vite globals resolve.
 const { ManagePluginsDialog } =
@@ -176,7 +177,7 @@ describe("ManagePluginsDialog", () => {
     assert.equal(futureApiInstall.hasAttribute("disabled"), true);
     assert.ok(
       text().includes(
-        'Plugin "Future API Plugin" requires plugin API ^2.0.0, but this GeoLibre host provides plugin API 1.0.0.',
+        `Plugin "Future API Plugin" requires plugin API ^2.0.0, but this GeoLibre host provides plugin API ${PLUGIN_API_VERSION}.`,
       ),
     );
 

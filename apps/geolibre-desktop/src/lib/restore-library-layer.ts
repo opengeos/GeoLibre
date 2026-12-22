@@ -22,7 +22,12 @@ import {
   ADOPTED_VECTOR_SOURCE_KIND,
   VECTOR_SOURCE_KIND,
 } from "@geolibre/plugins/vector-layer-sync";
-import { LIDAR_SOURCE_KIND, restoreLidarLayers } from "@geolibre/plugins/component-helpers";
+import {
+  LIDAR_SOURCE_KIND,
+  restoreLidarLayers,
+  restoreZarrLayers,
+  ZARR_SOURCE_KIND,
+} from "@geolibre/plugins/component-helpers";
 import {
   PLANETARY_COMPUTER_SOURCE_KIND,
   restorePlanetaryComputerLayers,
@@ -57,6 +62,7 @@ const RESTORE_BY_SOURCE_KIND: Record<string, (app: GeoLibreAppAPI) => void | Pro
   [PLANETARY_COMPUTER_SOURCE_KIND]: restorePlanetaryComputerLayers,
   [THREE_D_TILES_SOURCE_KIND]: restoreThreeDTilesLayers,
   [LIDAR_SOURCE_KIND]: restoreLidarLayers,
+  [ZARR_SOURCE_KIND]: restoreZarrLayers,
 };
 
 /**
@@ -74,6 +80,7 @@ const RESTORE_BY_SOURCE_KIND: Record<string, (app: GeoLibreAppAPI) => void | Pro
  */
 const CONTROL_CREATED_WITHOUT_CUSTOM_LAYER_TYPE: ReadonlySet<string> = new Set([
   PLANETARY_COMPUTER_SOURCE_KIND,
+  ZARR_SOURCE_KIND,
 ]);
 
 /** The restore pass that renders `layer`, or undefined when it needs none. */

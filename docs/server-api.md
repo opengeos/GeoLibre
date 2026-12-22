@@ -1742,6 +1742,8 @@ Policies are validated strictly against `schema/deployment.schema.json` (version
   or fragment strings are rejected with `422` (for example,
   `geolens.url: "http://geolens.internal"` and
   `plugins.registryUrl: "http://plugins.internal/registry.json"` are rejected).
+- `layerLibrary.url` follows the same rules, and also accepts a URL relative to
+  the app such as `/layers/library.json`.
 - Catalog numeric field values must be finite and, when integral, within the
   JavaScript safe-integer range (`±(2^53 - 1)`).
 

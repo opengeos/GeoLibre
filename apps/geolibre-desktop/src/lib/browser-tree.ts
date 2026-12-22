@@ -75,6 +75,8 @@ export interface BrowserNode {
   removable?: boolean;
   /** The Layer Library entry this node re-adds (kind `library-layer`). */
   libraryLayerId?: string;
+  /** Optional short subtitle shown under the row label (kind `library-layer`). */
+  description?: string;
   /** True when the node can be renamed in place (kind `library-layer`). */
   renamable?: boolean;
   /** True when the node can be deleted from its library (kind `library-layer`). */
@@ -156,6 +158,15 @@ export interface BrowserTreeInput {
    */
   libraryLayers?: readonly LibraryLayerNodeInput[];
   /**
+   * Read-only deployment Layer Library entries (issue #4242) loaded from the
+   * policy's `layerLibrary.url` bundle. Rendered in its own read-only section
+   * next to My Data whenever entries are present or `deploymentLibraryStatus`
+   * is `"loading"`, `"loaded"`, or `"error"`.
+   */
+  deploymentLibraryLayers?: readonly LibraryLayerNodeInput[];
+  /** Load state of the deployment Layer Library bundle. */
+  deploymentLibraryStatus?: "idle" | "loading" | "loaded" | "error";
+  /**
    * Translated labels for the top-level sections. Optional so the pure module
    * (and its tests) default to English; the app passes `t()` values.
    */
@@ -167,6 +178,9 @@ export interface BrowserTreeInput {
     files?: string;
     favorites?: string;
     myData?: string;
+    sharedLayers?: string;
+    loadingSharedLayers?: string;
+    sharedLayersLoadFailed?: string;
     sqlServer?: string;
   };
 }
@@ -175,6 +189,8 @@ export interface BrowserTreeInput {
 export interface LibraryLayerNodeInput {
   id: string;
   name: string;
+  /** Optional short description shown under the label or as a tooltip. */
+  description?: string;
   /** True when only a filesystem-capable host can re-add it. */
   needsLocalFile?: boolean;
 }
@@ -302,6 +318,59 @@ export function buildBrowserTree(input: BrowserTreeInput): BrowserNode[] {
     });
   }
 
+  // Read-only deployment Layer Library (issue #4242) sits next to My Data when
+  // the deployment policy configures a bundle URL (or entries are loaded).
+  const deploymentLayers = input.deploymentLibraryLayers ?? [];
+  const deploymentStatus = input.deploymentLibraryStatus;
+  if (
+    deploymentLayers.length > 0 ||
+    deploymentStatus === "loading" ||
+    deploymentStatus === "loaded" ||
+    deploymentStatus === "error"
+  ) {
+    let children: BrowserNode[];
+    if (deploymentStatus === "loading" && deploymentLayers.length === 0) {
+      children = [
+        {
+          id: "info:shared-layers-loading",
+          kind: "info",
+          label: labels.loadingSharedLayers ?? "Loading layers…",
+          addable: false,
+        },
+      ];
+    } else if (deploymentStatus === "error") {
+      children = [
+        {
+          id: "info:shared-layers-error",
+          kind: "info",
+          label: labels.sharedLayersLoadFailed ?? "Could not load the deployment layer library.",
+          addable: false,
+        },
+      ];
+    } else {
+      children = deploymentLayers.map(
+        (entry): BrowserNode => ({
+          id: `library-layer:${entry.id}`,
+          kind: "library-layer",
+          label: entry.name,
+          ...(entry.description ? { description: entry.description } : {}),
+          addable: true,
+          libraryLayerId: entry.id,
+          deployment: true,
+          ...(entry.needsLocalFile ? { needsLocalFile: true } : {}),
+        }),
+      );
+    }
+    sections.push({
+      id: "section:shared-layers",
+      kind: "section",
+      label: labels.sharedLayers ?? "Shared layers",
+      addable: false,
+      count: deploymentLayers.length,
+      children,
+    });
+  }
+
   // My Data (the Layer Library) sits directly under Favorites: it is the user's
   // own saved content, so it reads before the app's service catalog. Rendered
   // whenever the input is provided, even when empty, so the Import action is
@@ -319,6 +388,7 @@ export function buildBrowserTree(input: BrowserTreeInput): BrowserNode[] {
           id: `library-layer:${entry.id}`,
           kind: "library-layer",
           label: entry.name,
+          ...(entry.description ? { description: entry.description } : {}),
           addable: true,
           libraryLayerId: entry.id,
           renamable: true,

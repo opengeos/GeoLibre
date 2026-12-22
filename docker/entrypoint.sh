@@ -475,10 +475,15 @@ if geolens_url:
 # also rides in this synchronous config and survives a blocked or late
 # deployment.json fetch instead of falling back to the public relay.
 with open("/usr/share/nginx/html/deployment.json", encoding="utf-8") as policy_file:
-    overpass_url = json.load(policy_file).get("osm", {}).get("overpassUrl")
+    policy_doc = json.load(policy_file)
+overpass_url = policy_doc.get("osm", {}).get("overpassUrl")
 if overpass_url:
     deployment["VITE_GEOLIBRE_OVERPASS_URL"] = overpass_url
     print("Overpass API endpoint: " + overpass_url)
+
+layer_library_url = policy_doc.get("layerLibrary", {}).get("url")
+if layer_library_url:
+    deployment["VITE_GEOLIBRE_LAYER_LIBRARY_URL"] = layer_library_url
 
 # Capabilities also ride in the runtime config, which loads synchronously, so an
 # env-set grant survives a blocked or late deployment.json. "none" grants nothing.
