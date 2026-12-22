@@ -115,18 +115,25 @@ describe("first-view feature import graph", () => {
   });
 
   it("keeps alternate renderer hosts out of the default shell graph", () => {
+    const shell = read("apps/geolibre-desktop/src/components/layout/DesktopShell.tsx");
     const lazyPanels = read(
       "apps/geolibre-desktop/src/components/layout/desktopShellLazyPanels.ts",
     );
+    const entries = [
+      "apps/geolibre-desktop/src/components/layout/DesktopShell.tsx",
+      "apps/geolibre-desktop/src/components/layout/MapGrid.tsx",
+    ];
     for (const renderer of ["Mapbox", "Arcgis", "Cesium"]) {
-      assert.equal(
-        findStaticImportPath(
-          "apps/geolibre-desktop/src/components/layout/DesktopShell.tsx",
-          `apps/geolibre-desktop/src/components/layout/Primary${renderer}Canvas.tsx`,
-        ),
-        null,
-      );
+      assert.doesNotMatch(shell, new RegExp(`from ["']\\./Primary${renderer}Canvas["']`));
       assert.match(lazyPanels, new RegExp(`import\\(["']\\./Primary${renderer}Canvas["']\\)`));
+      const implementation = `apps/geolibre-desktop/src/components/layout/Primary${renderer}Canvas.tsx`;
+      for (const entry of entries) {
+        assert.equal(
+          findStaticImportPath(entry, implementation),
+          null,
+          `${implementation} is reachable through runtime imports from ${entry}`,
+        );
+      }
     }
   });
 });

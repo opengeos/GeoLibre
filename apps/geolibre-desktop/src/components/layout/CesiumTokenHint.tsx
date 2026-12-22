@@ -1,4 +1,4 @@
-import type { ComponentType, ReactElement } from "react";
+import { type ComponentType, type ReactElement } from "react";
 import { Trans } from "react-i18next";
 import { openSettingsSection } from "./settings/settings-sections";
 
