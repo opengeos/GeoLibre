@@ -1,0 +1,150 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  ROUTE_CAMERA_EASE_MS,
+  ROUTE_CAMERA_VIEWS,
+  RouteCameraEase,
+  blendCameraPose,
+  pilotLookAhead,
+  routeCameraPose,
+  type RouteCameraInput,
+} from "../packages/plugins/src/plugins/route-camera";
+import { measureLine, type LngLat } from "../packages/plugins/src/plugins/route-animation-geometry";
+
+const input: RouteCameraInput = {
+  coord: [75, 34],
+  headingDeg: 40,
+  altitudeM: 3200,
+  followPitch: 45,
+  followZoom: 14,
+  followRotate: true,
+  mapBearing: -30,
+  elapsedSec: 0,
+};
+
+const pose = (view: (typeof ROUTE_CAMERA_VIEWS)[number], patch: Partial<RouteCameraInput> = {}) =>
+  routeCameraPose(view, { ...input, ...patch });
+
+describe("routeCameraPose", () => {
+  it("lists the seven views", () => {
+    assert.deepEqual(
+      [...ROUTE_CAMERA_VIEWS],
+      ["chase", "birdseye", "left", "right", "front", "orbit", "pilot"],
+    );
+  });
+
+  it("keeps the follow settings for chase, and for pilot as its fallback", () => {
+    const chase = { center: [75, 34], zoom: 14, pitch: 45, bearing: 40, altitudeM: 3200 };
+    assert.deepEqual(pose("chase"), chase);
+    assert.deepEqual(pose("pilot"), chase);
+    assert.equal(pose("chase", { followRotate: false }).bearing, 330);
+  });
+
+  it("looks straight down for birdseye", () => {
+    assert.deepEqual(pose("birdseye"), {
+      center: [75, 34],
+      zoom: 14,
+      pitch: 0,
+      bearing: 40,
+      altitudeM: 3200,
+    });
+    assert.equal(pose("birdseye", { followRotate: false }).bearing, 330);
+  });
+
+  it("looks across the track from each side and back from the front", () => {
+    assert.equal(pose("left").bearing, 130);
+    assert.equal(pose("right").bearing, 310);
+    assert.equal(pose("front").bearing, 220);
+    for (const view of ["left", "right", "front"] as const) {
+      assert.equal(pose(view).pitch, 60);
+      assert.equal(pose(view, { followPitch: 75 }).pitch, 75);
+    }
+  });
+
+  it("orbits 12 degrees a second", () => {
+    assert.equal(pose("orbit").bearing, 40);
+    assert.equal(pose("orbit", { elapsedSec: 10 }).bearing, 160);
+    assert.equal(pose("orbit", { elapsedSec: 30 }).bearing, 40);
+    assert.equal(pose("orbit").pitch, 55);
+  });
+
+  it("normalizes every bearing to [0, 360)", () => {
+    assert.equal(pose("left", { headingDeg: 359 }).bearing, 89);
+    assert.equal(pose("right", { headingDeg: 1 }).bearing, 271);
+    assert.equal(pose("front", { headingDeg: 180 }).bearing, 0);
+    assert.equal(pose("chase", { headingDeg: -1 }).bearing, 359);
+  });
+});
+
+describe("blendCameraPose", () => {
+  const from = pose("chase", { headingDeg: 359 });
+  const to = { ...pose("chase", { headingDeg: 1 }), zoom: 16, pitch: 85, altitudeM: 3300 };
+
+  it("starts and ends on the two poses", () => {
+    assert.deepEqual(blendCameraPose(from, to, 0), from);
+    assert.deepEqual(blendCameraPose(from, to, 1), to);
+  });
+
+  it("turns the short way across north and across the antimeridian", () => {
+    const mid = blendCameraPose(from, to, 0.5);
+    assert.ok(Math.abs(mid.bearing) < 1e-9, `bearing ${mid.bearing}`);
+    assert.equal(mid.zoom, 15);
+    assert.equal(mid.pitch, 65);
+    assert.equal(mid.altitudeM, 3250);
+    const wrapped = blendCameraPose(
+      { ...from, center: [179, 0] },
+      { ...to, center: [-179, 0] },
+      0.5,
+    );
+    assert.equal(Math.abs(wrapped.center[0]), 180);
+  });
+});
+
+describe("RouteCameraEase", () => {
+  const from = pose("chase");
+  const to = pose("birdseye");
+
+  it("eases over its duration, then returns the target", () => {
+    const ease = new RouteCameraEase();
+    assert.equal(ease.apply(to, 0), to);
+    ease.start(from, 1000);
+    assert.equal(ease.active, true);
+    assert.equal(ease.apply(to, 1000 + ROUTE_CAMERA_EASE_MS / 2).pitch, 22.5);
+    assert.equal(ease.apply(to, 1000 + ROUTE_CAMERA_EASE_MS), to);
+    assert.equal(ease.active, false);
+  });
+
+  it("can be cancelled", () => {
+    const ease = new RouteCameraEase();
+    ease.start(from, 0);
+    ease.cancel();
+    assert.equal(ease.apply(to, 1), to);
+  });
+});
+
+describe("pilotLookAhead", () => {
+  const coords: LngLat[] = [
+    [0, 0],
+    [0.01, 0],
+  ];
+  const { cumulative, totalMeters } = measureLine(coords);
+
+  it("looks 300 m further along the route", () => {
+    const ahead = pilotLookAhead(coords, cumulative, 100, 90);
+    assert.equal(ahead.distance, 400);
+    assert.ok(Math.abs(ahead.coord[0] - (400 / totalMeters) * 0.01) < 1e-9);
+  });
+
+  it("looks at the end when less than 300 m remains", () => {
+    const ahead = pilotLookAhead(coords, cumulative, totalMeters - 100, 90);
+    assert.equal(ahead.distance, totalMeters);
+    assert.deepEqual(ahead.coord, [0.01, 0]);
+  });
+
+  it("looks level along the heading at the end of the route", () => {
+    const ahead = pilotLookAhead(coords, cumulative, totalMeters, 90);
+    assert.equal(ahead.distance, null);
+    assert.ok(ahead.coord[0] > 0.0126 && ahead.coord[0] < 0.0128, `${ahead.coord[0]}`);
+    assert.ok(Math.abs(ahead.coord[1]) < 1e-9);
+  });
+});

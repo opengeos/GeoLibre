@@ -14,12 +14,24 @@ import { colorToRgba } from "./deck-style-utils";
 import { ensureSharedDeckOverlay, setSharedDeckLayers } from "./shared-deck-overlay";
 import {
   type LngLat,
+  haversineMeters,
   measureLine,
   pointAlongLine,
   sliceLineAtDistance,
   sliceRouteAtDistance,
 } from "./route-animation-geometry";
 import { LocalizedError } from "../localized-error";
+import {
+  ROUTE_CAMERA_VIEWS,
+  ROUTE_PILOT_EYE_M,
+  RouteCameraEase,
+  type RouteCameraPose,
+  type RouteCameraView,
+  pilotLookAhead,
+  routeCameraPose,
+  shouldEaseRouteCamera,
+} from "./route-camera";
+export { ROUTE_CAMERA_VIEWS, type RouteCameraView } from "./route-camera";
 import { CesiumRouteAnimationEngine } from "./cesium-route-animation";
 import { buildRouteModelDeckLayer } from "./route-animation-deck-model";
 import {
@@ -159,6 +171,11 @@ export interface RouteAnimationSettings {
    * chase cam). When false the map stays north-up while following.
    */
   followRotate: boolean;
+  /**
+   * The view of the follow camera (see route-camera.ts). Only applies while
+   * `followCamera` is on; "chase" uses the pitch, zoom and rotate above.
+   */
+  cameraView: RouteCameraView;
   /** Which marker to draw at the moving position. */
   markerStyle: RouteMarkerStyle;
   /** When true, a line is drawn over the portion of the route already traveled. */
@@ -235,6 +252,9 @@ export function normalizeRouteAnimationSettings(
       base.followZoom,
     ),
     followRotate: typeof c.followRotate === "boolean" ? c.followRotate : base.followRotate,
+    cameraView: (ROUTE_CAMERA_VIEWS as readonly string[]).includes(c.cameraView as string)
+      ? (c.cameraView as RouteCameraView)
+      : base.cameraView,
     markerStyle: (ROUTE_MARKER_STYLES as readonly string[]).includes(c.markerStyle as string)
       ? (c.markerStyle as RouteMarkerStyle)
       : base.markerStyle,
@@ -280,6 +300,7 @@ function settingsEqual(a: RouteAnimationSettings, b: RouteAnimationSettings): bo
     a.followPitch === b.followPitch &&
     a.followZoom === b.followZoom &&
     a.followRotate === b.followRotate &&
+    a.cameraView === b.cameraView &&
     a.markerStyle === b.markerStyle &&
     a.showTrail === b.showTrail &&
     a.color === b.color &&
@@ -385,6 +406,12 @@ class RouteAnimationEngine {
   // Cache the custom-model deck.gl layer id so large data: URIs are not rehashed every frame.
   private lastCustomLayerUrl = "";
   private lastCustomLayerId = "";
+  // Follow-camera view state: the ease after a view change, the playback time
+  // spent in the view (for the orbit), and the map's center clamp as it was
+  // before a view lifted the center off the ground (null while untouched).
+  private readonly cameraEase = new RouteCameraEase();
+  private viewSeconds = 0;
+  private savedCenterClamp: boolean | null = null;
 
   constructor(
     map: MapLibreMap,
@@ -464,7 +491,16 @@ class RouteAnimationEngine {
     if (settings.modelUrl !== this.settings.modelUrl) {
       this.modelFallback.forget(this.settings.modelUrl.trim());
     }
+    const viewChanged =
+      this.settings.followCamera &&
+      settings.followCamera &&
+      settings.cameraView !== this.settings.cameraView;
     this.settings = settings;
+    if (viewChanged) {
+      this.viewSeconds = 0;
+      if (shouldEaseRouteCamera()) this.cameraEase.start(this.readCamera(), performance.now());
+      else this.cameraEase.cancel();
+    }
     this.updateLayerProps();
     this.render();
     if (settings.playing && !wasPlaying && this.totalMeters > 0) this.play();
@@ -498,6 +534,11 @@ class RouteAnimationEngine {
       // Already torn down with the map.
     }
     this.clearDeck();
+    try {
+      this.releaseCamera();
+    } catch {
+      // Already torn down with the map.
+    }
   }
 
   // Redraw the model marker at the new zoom (its minimum pixel size changed)
@@ -676,16 +717,15 @@ class RouteAnimationEngine {
 
   /** Draw the marker (and trail) at the current progress; optionally follow. */
   render(): void {
-    const drawn = this.draw();
-    if (drawn) this.applyFollowCamera(drawn.coord, drawn.bearing);
+    if (this.destroyed) return;
+    // The camera moves first: the drawn marker depends on its zoom and bearing.
+    this.applyFollowCamera();
+    this.draw();
   }
 
-  /**
-   * Draw the marker and trail at the current progress, without moving the
-   * camera. Returns the marker position, or null when nothing was drawn.
-   */
-  private draw(): { coord: LngLat; bearing: number } | null {
-    if (this.destroyed) return null;
+  /** Draw the marker and trail at the current progress, without moving the camera. */
+  private draw(): void {
+    if (this.destroyed) return;
     const markerSource = this.map.getSource(MARKER_SOURCE_ID) as GeoJSONSource | undefined;
     const trailSource = this.map.getSource(TRAIL_SOURCE_ID) as GeoJSONSource | undefined;
 
@@ -699,7 +739,7 @@ class RouteAnimationEngine {
       });
       updateGeoJsonSourceData(trailSource, emptyLine());
       this.clearDeck();
-      return null;
+      return;
     }
 
     const distance = this.settings.progress * this.totalMeters;
@@ -720,7 +760,8 @@ class RouteAnimationEngine {
       // A model marker on a flat route still draws through deck.gl, at ground
       // level, while the trail stays a MapLibre line.
       // Only a model marker needs deck.gl here; skip it for every other style.
-      const deck = this.settings.markerStyle === "model" ? this.getDeck() : null;
+      const hidden = this.pilotActive();
+      const deck = this.settings.markerStyle === "model" && !hidden ? this.getDeck() : null;
       const model = deck ? this.deckModelLayer(deck, distance, point, () => 0, true) : null;
       if (model) {
         setSharedDeckLayers(ROUTE_ANIM_DECK_SOURCE, [model]);
@@ -731,7 +772,11 @@ class RouteAnimationEngine {
         });
       } else {
         this.clearDeck();
-        if (markerSource) updateGeoJsonSourceData(markerSource, markerFeature(coord, bearing));
+        if (hidden) {
+          updateGeoJsonSourceData(markerSource, { type: "FeatureCollection", features: [] });
+        } else if (markerSource) {
+          updateGeoJsonSourceData(markerSource, markerFeature(coord, bearing));
+        }
       }
       if (this.settings.showTrail) {
         updateGeoJsonSourceData(
@@ -742,8 +787,6 @@ class RouteAnimationEngine {
         updateGeoJsonSourceData(trailSource, emptyLine());
       }
     }
-
-    return { coord, bearing };
   }
 
   /**
@@ -787,7 +830,9 @@ class RouteAnimationEngine {
       }
     }
 
-    const markerLayer = this.deckMarkerLayer(deck, distance, point, lift, color);
+    const markerLayer = this.pilotActive()
+      ? null
+      : this.deckMarkerLayer(deck, distance, point, lift, color);
     if (markerLayer) layers.push(markerLayer);
 
     setSharedDeckLayers(ROUTE_ANIM_DECK_SOURCE, layers);
@@ -926,17 +971,152 @@ class RouteAnimationEngine {
     this.deckActive = false;
   }
 
-  /** Chase the marker with the configured pitch / zoom / heading, if following. */
-  private applyFollowCamera(coord: LngLat, bearing: number): void {
-    if (!this.settings.followCamera) return;
-    this.map.jumpTo({
-      center: coord,
-      pitch: this.settings.followPitch,
-      zoom: this.settings.followZoom,
-      // Rotate the map so travel points up-screen (a chase cam); otherwise keep
-      // the current bearing (north-up unless the user rotated the map).
-      bearing: this.settings.followRotate ? bearing : this.map.getBearing(),
-    });
+  /**
+   * Move the camera to the selected view of the marker, if following. An
+   * elevated aircraft is aimed at where it is drawn, and "pilot" looks from it,
+   * which both lift the map center off the ground while following. Centered on
+   * the ground below, an aircraft flying high would be out of the picture.
+   */
+  private applyFollowCamera(): void {
+    if (!this.settings.followCamera || this.totalMeters <= 0) {
+      this.releaseCamera();
+      return;
+    }
+    const distance = this.settings.progress * this.totalMeters;
+    const point = pointAlongLine(this.coords, this.cumulative, distance, this.elevations);
+    const view = this.settings.cameraView;
+    const pilot = view === "pilot" ? this.pilotPose(distance, point) : null;
+    const pose =
+      pilot ??
+      routeCameraPose(view, {
+        coord: point.coord,
+        headingDeg: point.bearing,
+        altitudeM: this.aircraftAltitude(point),
+        followPitch: this.settings.followPitch,
+        followZoom: this.settings.followZoom,
+        followRotate: this.settings.followRotate,
+        // Without rotate, keep the current bearing (north-up unless the user
+        // rotated the map).
+        mapBearing: this.map.getBearing(),
+        elapsedSec: this.viewSeconds,
+      });
+    // A flat route's aircraft is on the ground, where a clamped center already is.
+    const lifted = pilot !== null || this.elevation.active;
+    const shown = this.cameraEase.active
+      ? this.cameraEase.apply(
+          lifted ? pose : { ...pose, altitudeM: this.terrainElevation(pose.center) },
+          performance.now(),
+        )
+      : pose;
+    const options = {
+      center: shown.center,
+      pitch: shown.pitch,
+      zoom: shown.zoom,
+      bearing: shown.bearing,
+    };
+    if ((lifted || this.cameraEase.active) && this.canLiftCenter()) {
+      // engine-audit-allow: maplibre-only
+      this.savedCenterClamp ??= this.map.getCenterClampedToGround();
+      // engine-audit-allow: maplibre-only
+      this.map.setCenterClampedToGround(false);
+      this.map.jumpTo({ ...options, elevation: shown.altitudeM });
+    } else {
+      this.restoreCenterClamp();
+      this.map.jumpTo(options);
+    }
+    this.cameraEase.schedule(() => this.render());
+  }
+
+  // mapbox-gl has no center clamp (and no `elevation` camera option).
+  private canLiftCenter(): boolean {
+    // engine-audit-allow: maplibre-only
+    return typeof this.map.setCenterClampedToGround === "function";
+  }
+
+  private restoreCenterClamp(): boolean {
+    if (this.savedCenterClamp === null) return false;
+    // engine-audit-allow: maplibre-only
+    this.map.setCenterClampedToGround(this.savedCenterClamp);
+    this.savedCenterClamp = null;
+    return true;
+  }
+
+  /** Stop any ease and hand the map center back to the ground. */
+  private releaseCamera(): void {
+    this.cameraEase.cancel();
+    // An empty jump makes the map put the center back on the ground now.
+    if (this.restoreCenterClamp()) this.map.jumpTo({});
+  }
+
+  /** The camera as it is, where an ease to another view starts. */
+  private readCamera(): RouteCameraPose {
+    const center = this.map.getCenter();
+    return {
+      center: [center.lng, center.lat],
+      zoom: this.map.getZoom(),
+      pitch: this.map.getPitch(),
+      bearing: this.map.getBearing(),
+      altitudeM: this.map.getCenterElevation?.() ?? 0,
+    };
+  }
+
+  /** Height of the aircraft as drawn, in meters above sea level. */
+  private aircraftAltitude(point: { coord: LngLat; elevation: number }): number {
+    const { active, verticalScale, offset } = this.elevation;
+    return active ? point.elevation * verticalScale + offset : this.terrainElevation(point.coord);
+  }
+
+  private canPilot(): boolean {
+    return (
+      this.canLiftCenter() &&
+      // engine-audit-allow: maplibre-only
+      typeof this.map.calculateCameraOptionsFromTo === "function"
+    );
+  }
+
+  /** Whether the camera sits in the aircraft, so the aircraft is not drawn. */
+  private pilotActive(): boolean {
+    return this.settings.followCamera && this.settings.cameraView === "pilot" && this.canPilot();
+  }
+
+  /** The camera looking from the aircraft along the route, or null when the map cannot. */
+  private pilotPose(
+    distance: number,
+    point: { coord: LngLat; bearing: number; elevation: number },
+  ): RouteCameraPose | null {
+    if (!this.canPilot()) return null;
+    const ahead = pilotLookAhead(this.coords, this.cumulative, distance, point.bearing);
+    const eye = this.aircraftAltitude(point) + ROUTE_PILOT_EYE_M;
+    const aheadAltitude =
+      ahead.distance === null
+        ? eye
+        : this.aircraftAltitude(
+            pointAlongLine(this.coords, this.cumulative, ahead.distance, this.elevations),
+          );
+    // A target too close to level would need more pitch than the map allows,
+    // and the clamped camera would leave the aircraft. Lower the target instead.
+    const minDrop =
+      haversineMeters(point.coord, ahead.coord) *
+      Math.tan(((90 - this.map.getMaxPitch()) * Math.PI) / 180);
+    try {
+      // engine-audit-allow: maplibre-only
+      const options = this.map.calculateCameraOptionsFromTo(
+        point.coord as unknown as Parameters<MapLibreMap["calculateCameraOptionsFromTo"]>[0],
+        eye,
+        ahead.coord as unknown as Parameters<MapLibreMap["calculateCameraOptionsFromTo"]>[2],
+        Math.min(aheadAltitude, eye - minDrop),
+      );
+      const center = options.center as LngLat | { lng: number; lat: number };
+      return {
+        center: Array.isArray(center) ? center : [center.lng, center.lat],
+        zoom: options.zoom as number,
+        pitch: options.pitch as number,
+        bearing: options.bearing as number,
+        altitudeM: options.elevation as number,
+      };
+    } catch {
+      return null;
+    }
   }
 
   play(): void {
@@ -961,6 +1141,7 @@ class RouteAnimationEngine {
       // resumes smoothly instead of making the marker jump far ahead.
       const elapsedSec = Math.min(0.25, (now - this.lastFrame) / 1000);
       const advanced = (elapsedSec * this.settings.speedMps) / this.totalMeters;
+      this.viewSeconds += elapsedSec;
       advanceRouteProgress(advanced);
     }
     this.lastFrame = now;

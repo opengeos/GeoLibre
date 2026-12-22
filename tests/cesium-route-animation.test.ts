@@ -25,6 +25,7 @@ import {
   getAircraftGltfUri,
   getAircraftHeightUnits,
 } from "../packages/plugins/src/plugins/route-aircraft-meshes";
+import { ROUTE_CAMERA_VIEWS } from "../packages/plugins/src/plugins/route-camera";
 import {
   aircraftDrawScale,
   aircraftGroundLiftMeters,
@@ -1107,5 +1108,72 @@ describe("CesiumRouteAnimationEngine", () => {
     );
 
     restoreRouteAnimation(cesiumApp, undefined);
+  });
+});
+
+describe("CesiumRouteAnimationEngine camera views", () => {
+  const settings: RouteAnimationSettings = {
+    ...DEFAULT_ROUTE_ANIMATION_SETTINGS,
+    progress: 0.25,
+    followCamera: true,
+    markerStyle: "model",
+  };
+
+  it("draws every view without throwing, with or without a free camera", () => {
+    for (const cameraView of ROUTE_CAMERA_VIEWS) {
+      const mock = createMockGlobe(0);
+      const engine = new CesiumRouteAnimationEngine(
+        mock.handle,
+        { ...settings, cameraView },
+        ROUTE,
+        ELEVATIONS,
+        ELEVATED,
+      );
+      engine.setRoute(ROUTE, ELEVATIONS);
+      engine.applyProgress(1);
+      // The mock camera has no setView, so pilot falls back to the chase pose.
+      const last = mock.cameraViews.at(-1)!;
+      if (cameraView === "pilot") assert.equal(last.pitch, 60);
+      assert.equal(mock.addedDataSources[0].entityList.at(-1)!.show, true);
+      engine.destroy();
+    }
+  });
+
+  it("uses the view's pose", () => {
+    const mock = createMockGlobe(0);
+    const engine = new CesiumRouteAnimationEngine(
+      mock.handle,
+      { ...settings, cameraView: "right" },
+      ROUTE,
+      [],
+      FLAT,
+    );
+    assert.ok(Math.abs(mock.cameraViews.at(-1)!.bearing - 0) < 0.1);
+    engine.applySettings({ ...settings, cameraView: "birdseye" });
+    assert.equal(mock.cameraViews.at(-1)!.pitch, 0);
+    engine.destroy();
+  });
+
+  it("looks out from the aircraft in pilot view and hides it", () => {
+    const mock = createMockGlobe(0);
+    const views: { destination: MockCartesian3; orientation: MockHeadingPitchRoll }[] = [];
+    Object.assign(mock.camera, { setView: (view: (typeof views)[number]) => views.push(view) });
+    const engine = new CesiumRouteAnimationEngine(
+      mock.handle,
+      { ...settings, cameraView: "pilot" },
+      ROUTE,
+      ELEVATIONS,
+      ELEVATED,
+    );
+    const { destination, orientation } = views.at(-1)!;
+    // Half way up the first leg: z 50, exaggerated by 2, offset 50, eye 2 m higher.
+    assert.ok(Math.abs(destination.height - 152) < 1, `${destination.height}`);
+    assert.ok(Math.abs(orientation.heading - Math.PI / 2) < 0.01);
+    assert.ok(orientation.pitch > 0, "the route climbs");
+    const model = () => mock.addedDataSources[0].entityList.at(-1)!;
+    assert.equal(model().show, false);
+    engine.applySettings({ ...settings, cameraView: "chase" });
+    assert.equal(model().show, true);
+    engine.destroy();
   });
 });

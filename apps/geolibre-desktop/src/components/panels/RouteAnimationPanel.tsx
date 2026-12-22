@@ -3,6 +3,7 @@ import type { MapEngine } from "@geolibre/map";
 import {
   DEFAULT_ROUTE_ANIMATION_SETTINGS,
   ROUTE_ANIM_SPEED_MAX,
+  ROUTE_CAMERA_VIEWS,
   ROUTE_ANIM_SPEED_MIN,
   ROUTE_FOLLOW_PITCH_MAX,
   ROUTE_FOLLOW_PITCH_MIN,
@@ -11,6 +12,7 @@ import {
   ROUTE_MARKER_STYLES,
   RouteVideoUnsupportedError,
   type RouteAnimationSettings,
+  type RouteCameraView,
   closeRouteAnimationPanel,
   getRouteAnimationApp,
   getRouteAnimationDurationSeconds,
@@ -133,6 +135,17 @@ function sizeFromSlider(position: number): number {
   const size = Number((10 ** position).toPrecision(3));
   return clamp(size, ROUTE_MODEL_SCALE_MIN, ROUTE_MODEL_SCALE_MAX);
 }
+
+/** The catalog label of each follow-camera view. */
+const CAMERA_VIEW_LABEL_KEYS = {
+  chase: "toolbar.routeAnimation.viewChase",
+  birdseye: "toolbar.routeAnimation.viewBirdseye",
+  left: "toolbar.routeAnimation.viewLeft",
+  right: "toolbar.routeAnimation.viewRight",
+  front: "toolbar.routeAnimation.viewFront",
+  orbit: "toolbar.routeAnimation.viewOrbit",
+  pilot: "toolbar.routeAnimation.viewPilot",
+} as const satisfies Record<RouteCameraView, string>;
 
 /** Nose directions a custom model can be turned to, in degrees clockwise from the route direction. */
 const NOSE_DIRECTIONS = [0, 90, 180, 270] as const;
@@ -315,6 +328,7 @@ function RouteAnimationCard({ mapControllerRef }: RouteAnimationPanelProps) {
     followPitch,
     followZoom,
     followRotate,
+    cameraView,
     markerStyle,
     showTrail,
     color,
@@ -749,6 +763,22 @@ function RouteAnimationCard({ mapControllerRef }: RouteAnimationPanelProps) {
             Only shown while Follow is on. */}
           {followCamera && (
             <div className="space-y-2 rounded-md border border-border bg-muted/30 p-2">
+              <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                {t("toolbar.routeAnimation.cameraView")}
+                <Select
+                  value={cameraView}
+                  disabled={busy}
+                  onChange={(e) =>
+                    setRouteAnimationSettings({ cameraView: e.target.value as RouteCameraView })
+                  }
+                >
+                  {ROUTE_CAMERA_VIEWS.map((view) => (
+                    <option key={view} value={view}>
+                      {t(CAMERA_VIEW_LABEL_KEYS[view])}
+                    </option>
+                  ))}
+                </Select>
+              </label>
               <SliderRow
                 label={t("toolbar.routeAnimation.followPitch")}
                 icon={<Mountain className="h-3.5 w-3.5" />}

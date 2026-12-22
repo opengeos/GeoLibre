@@ -121,6 +121,22 @@ describe("RouteAnimationPanel", () => {
     assert.equal(screen.queryAllByRole("combobox").length, 0);
   });
 
+  it("offers the camera views only while following, and writes the choice", () => {
+    act(() => routeAnimation.openRouteAnimationPanel(noMapApp));
+    renderPanel();
+    const view = () => screen.queryByRole("combobox", { name: "View" }) as HTMLSelectElement | null;
+    assert.equal(view(), null);
+    fireEvent.click(screen.getByRole("button", { name: "Follow" }));
+    assert.deepEqual(
+      Array.from(view()!.options).map((option) => option.textContent),
+      ["Chase", "Bird's eye", "Left side", "Right side", "Front", "Orbit", "Pilot"],
+    );
+    assert.equal(view()!.value, "chase");
+    fireEvent.change(view()!, { target: { value: "orbit" } });
+    assert.equal(routeAnimation.getRouteAnimationSnapshot().cameraView, "orbit");
+    routeAnimation.setRouteAnimationSettings({ followCamera: false, cameraView: "chase" });
+  });
+
   describe("3D aircraft marker", () => {
     const markerSelect = () =>
       screen.getByRole("combobox", { name: "Marker" }) as HTMLSelectElement;
