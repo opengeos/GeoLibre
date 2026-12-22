@@ -302,9 +302,20 @@ export function useRasterFileHandlers(
     // zoomed well in. Say why, and offer the conversion when the browser can
     // hold it; otherwise point at the desktop GDAL tools.
     const noticeCleanups = new Set<() => void>();
+    let disposed = false;
     setOverviewlessRasterHandler(async (request) => {
+      // Started before the import, so a project opened while it loads counts as
+      // a replacement and drops the notice.
+      const session = startProjectImportSession();
       const { exceedsBrowserCogConversionLimit, geoTiffSampleCount } =
-        await import("@geolibre/processing");
+        await import("@geolibre/processing").catch((error: unknown) => {
+          session.dispose();
+          throw error;
+        });
+      if (disposed || session.signal.aborted) {
+        session.dispose();
+        return;
+      }
       const t = translateRef.current;
       const convertible =
         !request.bytesAreRemote && !exceedsBrowserCogConversionLimit(geoTiffSampleCount(request));
@@ -326,7 +337,6 @@ export function useRasterFileHandlers(
       // The notice stays until dismissed, so tie it to its layer: once the
       // layer leaves the project, or another project opens (which may reuse
       // the id), its button would act on a revoked blob URL or the wrong layer.
-      const session = startProjectImportSession();
       const layerGone = () => !useAppStore.getState().layers.some((l) => l.id === request.layerId);
       const noticeGone = () =>
         !useNotificationStore.getState().notifications.some((n) => n.id === id);
@@ -363,6 +373,7 @@ export function useRasterFileHandlers(
       prevLayerIds = nextLayerIds;
     });
     return () => {
+      disposed = true;
       unsubscribePendingCrs();
       setNonTiledRasterHandler(null);
       setOverviewlessRasterHandler(null);

@@ -1,12 +1,14 @@
 import { fireEvent, render, screen, waitFor } from "./helpers/dom";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { createElement, StrictMode, type ComponentProps } from "react";
+import { Component, createElement, StrictMode, type ComponentProps, type ReactNode } from "react";
 
 const { DeferredProcessingMenu } =
   await import("../apps/geolibre-desktop/src/components/layout/toolbar/DeferredProcessingMenu");
 const { DeferredSettingsDialog } =
   await import("../apps/geolibre-desktop/src/components/layout/DeferredSettingsDialog");
+const { deferredComponent } =
+  await import("../apps/geolibre-desktop/src/components/common/deferred-component");
 const { openSettingsSection } =
   await import("../apps/geolibre-desktop/src/components/layout/settings/settings-sections");
 
@@ -22,10 +24,8 @@ const chrome: DeferredProcessingProps["chrome"] = {
 
 function processingProps(
   loadMenu: NonNullable<DeferredProcessingProps["loadMenu"]>,
-  enabled = true,
 ): DeferredProcessingProps {
   return {
-    enabled,
     loadMenu,
     chrome,
     commands: [],
@@ -40,10 +40,8 @@ function processingProps(
 
 function settingsProps(
   loadDialog: NonNullable<DeferredSettingsProps["loadDialog"]>,
-  enabled = true,
 ): DeferredSettingsProps {
   return {
-    enabled,
     loadDialog,
     mapControllerRef: { current: null },
     onOpenManagePlugins: () => {},
@@ -53,33 +51,84 @@ function settingsProps(
   };
 }
 
-describe("policy-gated deferred feature loaders", () => {
-  it("does not load hidden Processing or Settings implementations", () => {
-    let processingLoads = 0;
-    let settingsLoads = 0;
+describe("deferred feature loaders", () => {
+  it("downloads on hover and focus without replacing the focused trigger", async () => {
+    let loads = 0;
     const loadMenu: NonNullable<DeferredProcessingProps["loadMenu"]> = async () => {
-      processingLoads += 1;
-      return () => null;
+      loads += 1;
+      return () => createElement("div", { "data-testid": "loaded-processing" });
     };
-    const loadDialog: NonNullable<DeferredSettingsProps["loadDialog"]> = async () => {
-      settingsLoads += 1;
-      return () => null;
+    render(createElement(DeferredProcessingMenu, processingProps(loadMenu)));
+
+    const trigger = screen.getByRole("button", { name: "Processing" });
+    assert.equal(loads, 0);
+    trigger.focus();
+    fireEvent.pointerEnter(trigger);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    assert.equal(loads, 1);
+    assert.equal(screen.getByRole("button", { name: "Processing" }), trigger);
+    assert.equal(document.activeElement, trigger);
+  });
+
+  it("opens on press, so replacing the trigger cannot swallow the click", async () => {
+    let requestedOpen = false;
+    const props = processingProps(async () => () => {
+      return createElement("div", { "data-testid": "loaded-processing" });
+    });
+    props.onOpenChange = (open) => {
+      requestedOpen = open;
     };
+    render(createElement(DeferredProcessingMenu, props));
 
-    render(
-      createElement(
-        "div",
-        null,
-        createElement(DeferredProcessingMenu, processingProps(loadMenu, false)),
-        createElement(DeferredSettingsDialog, settingsProps(loadDialog, false)),
-      ),
-    );
-    openSettingsSection("layout");
+    const trigger = screen.getByRole("button", { name: "Processing" });
+    fireEvent.pointerDown(trigger, { button: 2 });
+    assert.equal(requestedOpen, false, "a secondary press opens nothing");
+    fireEvent.pointerDown(trigger, { button: 0 });
+    assert.equal(requestedOpen, true);
+    await waitFor(() => assert.ok(screen.getByTestId("loaded-processing")));
+  });
 
-    assert.equal(screen.queryByRole("button", { name: "Processing" }), null);
-    assert.equal(screen.queryByRole("button", { name: "Settings" }), null);
-    assert.equal(processingLoads, 0);
-    assert.equal(settingsLoads, 0);
+  it("opens from the keys a dropdown trigger answers to", async () => {
+    for (const key of ["Enter", " ", "ArrowDown"]) {
+      const view = render(
+        createElement(
+          DeferredProcessingMenu,
+          processingProps(async () => () => {
+            return createElement("div", { "data-testid": "loaded-processing" });
+          }),
+        ),
+      );
+      fireEvent.keyDown(screen.getByRole("button", { name: "Processing" }), { key });
+      await waitFor(() => assert.ok(screen.getByTestId("loaded-processing")));
+      view.unmount();
+    }
+  });
+
+  it("closes the menu again when its chunk fails, and loads on the next press", async () => {
+    let loads = 0;
+    const opens: boolean[] = [];
+    const props = processingProps(async () => {
+      loads += 1;
+      if (loads === 1) throw new Error("chunk unavailable");
+      return () => createElement("div", { "data-testid": "loaded-processing" });
+    });
+    props.onOpenChange = (open) => {
+      opens.push(open);
+    };
+    const originalError = console.error;
+    console.error = () => {};
+    try {
+      render(createElement(DeferredProcessingMenu, props));
+      fireEvent.click(screen.getByRole("button", { name: "Processing" }));
+      await waitFor(() => assert.deepEqual(opens, [true, false]));
+    } finally {
+      console.error = originalError;
+    }
+
+    fireEvent.click(screen.getByRole("button", { name: "Processing" }));
+    await waitFor(() => assert.ok(screen.getByTestId("loaded-processing")));
+    assert.deepEqual(opens, [true, false, true]);
   });
 
   it("loads and opens Processing on its first activation under StrictMode", async () => {
@@ -143,5 +192,35 @@ describe("policy-gated deferred feature loaders", () => {
     openSettingsSection("environment", { focus: "shareToken" });
     await waitFor(() => assert.ok(screen.getByTestId("deep-linked-settings")));
     assert.deepEqual(request, { section: "environment", focus: "shareToken" });
+  });
+
+  it("imports a deferred renderer again when its error boundary retries", async () => {
+    let loads = 0;
+    const Deferred = deferredComponent(async () => {
+      loads += 1;
+      if (loads === 1) throw new Error("chunk unavailable");
+      return () => createElement("div", { "data-testid": "loaded-renderer" });
+    });
+    class Boundary extends Component<{ children?: ReactNode }, { failed: boolean }> {
+      override state = { failed: false };
+      static getDerivedStateFromError() {
+        return { failed: true };
+      }
+      override render() {
+        return this.state.failed
+          ? createElement("button", { onClick: () => this.setState({ failed: false }) }, "Retry")
+          : this.props.children;
+      }
+    }
+    const originalError = console.error;
+    console.error = () => {};
+    try {
+      render(createElement(Boundary, null, createElement(Deferred)));
+      fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+      await waitFor(() => assert.ok(screen.getByTestId("loaded-renderer")));
+    } finally {
+      console.error = originalError;
+    }
+    assert.equal(loads, 2);
   });
 });

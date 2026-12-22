@@ -1,27 +1,24 @@
 // Code-split panels and dialogs mounted by DesktopShell. Each is loaded on
 // first render, with fallbacks that keep the shell usable if a chunk fails to load.
 import { lazy } from "react";
+import { deferredComponent } from "../common/deferred-component";
 import { OgcProcessesLoadError } from "../processing/OgcProcessesLoadError";
 
 // Alternate renderer hosts stay out of the MapLibre first view. Their own
 // engine adapters already lazy-load the heaviest SDK pieces; this boundary also
 // keeps the host-specific UI and glue out until a project selects that engine.
-export const PrimaryMapboxCanvas = lazy(() =>
-  import("./PrimaryMapboxCanvas").then((module) => ({
-    default: module.PrimaryMapboxCanvas,
-  })),
+// Not React.lazy: the map's error boundary offers Retry, which has to import
+// the chunk again.
+export const PrimaryMapboxCanvas = deferredComponent(() =>
+  import("./PrimaryMapboxCanvas").then((module) => module.PrimaryMapboxCanvas),
 );
 
-export const PrimaryArcgisCanvas = lazy(() =>
-  import("./PrimaryArcgisCanvas").then((module) => ({
-    default: module.PrimaryArcgisCanvas,
-  })),
+export const PrimaryArcgisCanvas = deferredComponent(() =>
+  import("./PrimaryArcgisCanvas").then((module) => module.PrimaryArcgisCanvas),
 );
 
-export const PrimaryCesiumCanvas = lazy(() =>
-  import("./PrimaryCesiumCanvas").then((module) => ({
-    default: module.PrimaryCesiumCanvas,
-  })),
+export const PrimaryCesiumCanvas = deferredComponent(() =>
+  import("./PrimaryCesiumCanvas").then((module) => module.PrimaryCesiumCanvas),
 );
 
 export const OgcProcessesDialog = lazy(() =>

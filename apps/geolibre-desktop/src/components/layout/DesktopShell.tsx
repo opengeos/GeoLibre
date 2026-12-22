@@ -795,35 +795,31 @@ export function DesktopShell({
                   where `PrimaryCesiumCanvas` explains the absence. Renderer-
                   neutral, store-driven overlays sit outside the branch and are
                   available under either engine. */}
-                  {mapboxPrimary || arcgisPrimary || cesiumPrimary ? (
-                    <Suspense fallback={null}>
-                      {mapboxPrimary ? (
-                        <PrimaryMapboxCanvas
-                          canUseRemoteElevation={hasElevationConsent}
-                          engineRef={mapControllerRef}
-                          identifyAllLabels={identifyAllLabels}
-                          identifyRasterLayerAt={identifyRasterLayerAt}
-                          identifyEditActions={identifyEditActions}
-                          onEngineReady={handleMapControllerReady}
-                          onMapDiagnosticEvent={handleMapDiagnosticEvent}
-                        />
-                      ) : arcgisPrimary ? (
-                        <PrimaryArcgisCanvas
-                          canUseRemoteElevation={hasElevationConsent}
-                          engineRef={mapControllerRef}
-                          identifyAllLabels={identifyAllLabels}
-                          identifyRasterLayerAt={identifyRasterLayerAt}
-                          onEngineReady={handleMapControllerReady}
-                          onMapDiagnosticEvent={handleMapDiagnosticEvent}
-                        />
-                      ) : (
-                        <PrimaryCesiumCanvas
-                          engineRef={mapControllerRef}
-                          onEngineReady={handleMapControllerReady}
-                          onMapDiagnosticEvent={handleMapDiagnosticEvent}
-                        />
-                      )}
-                    </Suspense>
+                  {mapboxPrimary ? (
+                    <PrimaryMapboxCanvas
+                      canUseRemoteElevation={hasElevationConsent}
+                      engineRef={mapControllerRef}
+                      identifyAllLabels={identifyAllLabels}
+                      identifyRasterLayerAt={identifyRasterLayerAt}
+                      identifyEditActions={identifyEditActions}
+                      onEngineReady={handleMapControllerReady}
+                      onMapDiagnosticEvent={handleMapDiagnosticEvent}
+                    />
+                  ) : arcgisPrimary ? (
+                    <PrimaryArcgisCanvas
+                      canUseRemoteElevation={hasElevationConsent}
+                      engineRef={mapControllerRef}
+                      identifyAllLabels={identifyAllLabels}
+                      identifyRasterLayerAt={identifyRasterLayerAt}
+                      onEngineReady={handleMapControllerReady}
+                      onMapDiagnosticEvent={handleMapDiagnosticEvent}
+                    />
+                  ) : cesiumPrimary ? (
+                    <PrimaryCesiumCanvas
+                      engineRef={mapControllerRef}
+                      onEngineReady={handleMapControllerReady}
+                      onMapDiagnosticEvent={handleMapDiagnosticEvent}
+                    />
                   ) : (
                     <>
                       <MapCanvas
