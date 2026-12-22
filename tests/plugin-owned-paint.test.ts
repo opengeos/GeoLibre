@@ -78,11 +78,16 @@ const registration = (
 const REGISTERED_BRIDGE_IDS = [
   "bridge-a",
   "bridge-b",
+  "bridge-restore",
   "bridge-empty",
   "relisted-layer",
   "sync-bridged",
   "sync-rebridged",
   "sync-reuse-id",
+  "sync-restore",
+  "sync-restore-custom",
+  "sync-restore-failing",
+  "sync-restore-secondary",
 ];
 
 afterEach(() => {
@@ -163,6 +168,12 @@ describe("external native paint bridge registry", () => {
   it("drops a bridge that supplies no setters at all", () => {
     setExternalNativePaintBridge("bridge-empty", {});
     assert.equal(getExternalNativePaintBridge("bridge-empty"), undefined);
+  });
+
+  it("keeps a bridge that supplies only a restore hook", () => {
+    setExternalNativePaintBridge("bridge-restore", { restore: () => {} });
+    assert.ok(getExternalNativePaintBridge("bridge-restore")?.restore);
+    assert.equal(supportsBridgedOpacity("bridge-restore"), false);
   });
 });
 
@@ -265,6 +276,164 @@ describe("layer-sync paint bridge", () => {
     syncLayer(map as never, layer);
 
     assert.ok(calls.some((call) => call.method === "setPaintProperty"));
+  });
+
+  it("invokes bridge.restore(beforeId) when a style swap drops the native layer", () => {
+    const calls: MapCall[] = [];
+    const present = new Map<string, { id: string; type: string }>([
+      ["above-layer", { id: "above-layer", type: "fill" }],
+    ]);
+    const map = {
+      getStyle: () => ({ layers: [...present.values()] }),
+      getLayer: (id: string) => present.get(id),
+      getSource: () => undefined,
+      setLayoutProperty: (...args: unknown[]) => calls.push({ method: "setLayoutProperty", args }),
+      setPaintProperty: (...args: unknown[]) => calls.push({ method: "setPaintProperty", args }),
+      setLayerZoomRange: (...args: unknown[]) => calls.push({ method: "setLayerZoomRange", args }),
+      moveLayer: (...args: unknown[]) => calls.push({ method: "moveLayer", args }),
+      removeLayer: (...args: unknown[]) => calls.push({ method: "removeLayer", args }),
+      addLayer: (spec: { id: string; type: string }, beforeId?: string) => {
+        present.set(spec.id, { id: spec.id, type: spec.type });
+        calls.push({ method: "addLayer", args: [spec.id, beforeId] });
+      },
+      addSource: (...args: unknown[]) => calls.push({ method: "addSource", args }),
+    };
+
+    const restoredBeforeIds: (string | undefined)[] = [];
+    const opacities: number[] = [];
+    const visibilities: boolean[] = [];
+    setExternalNativePaintBridge("sync-restore", {
+      setOpacity: (opacity) => opacities.push(opacity),
+      setVisibility: (visible) => visibilities.push(visible),
+      restore: (beforeId) => {
+        restoredBeforeIds.push(beforeId);
+        map.addLayer({ id: "sync-restore", type: "custom" }, beforeId);
+      },
+    });
+
+    const layer = customLayer("sync-restore", { opacity: 0.6, visible: false });
+    // First sync when the native layer is missing (simulates post-setStyle sync).
+    syncLayer(map as never, layer, "above-layer");
+
+    assert.deepEqual(restoredBeforeIds, ["above-layer"]);
+    assert.deepEqual(opacities, [0.6]);
+    assert.deepEqual(visibilities, [false]);
+    assert.ok(present.has("sync-restore"));
+    assert.ok(
+      calls.some(
+        (call) =>
+          call.method === "setLayoutProperty" &&
+          call.args[0] === "sync-restore" &&
+          call.args[1] === "visibility" &&
+          call.args[2] === "none",
+      ),
+    );
+
+    // Second sync while the layer is present must not call restore again.
+    syncLayer(map as never, layer, "above-layer");
+    assert.deepEqual(restoredBeforeIds, ["above-layer"]);
+    assert.deepEqual(opacities, [0.6]);
+
+    // Simulate another basemap style swap dropping the custom layer.
+    present.delete("sync-restore");
+    syncLayer(map as never, layer, "above-layer");
+    assert.deepEqual(restoredBeforeIds, ["above-layer", "above-layer"]);
+    // Opacity and visibility are pushed again after a restore in case the
+    // plugin recreated its renderer with default values.
+    assert.deepEqual(opacities, [0.6, 0.6]);
+    assert.deepEqual(visibilities, [false, false]);
+  });
+
+  it("also invokes bridge.restore for customLayerType layers", () => {
+    const present = new Map<string, { id: string; type: string }>();
+    const map = {
+      getStyle: () => ({ layers: [...present.values()] }),
+      getLayer: (id: string) => present.get(id),
+      getSource: () => undefined,
+      setLayoutProperty: () => {},
+      setPaintProperty: () => {},
+      setLayerZoomRange: () => {},
+      moveLayer: () => {},
+      removeLayer: () => {},
+      addLayer: (spec: { id: string; type: string }) => present.set(spec.id, spec),
+      addSource: () => {},
+    };
+    let restored = 0;
+    setExternalNativePaintBridge("sync-restore-custom", {
+      restore: () => {
+        restored += 1;
+        map.addLayer({ id: "sync-restore-custom", type: "custom" });
+      },
+    });
+    const layer = customLayer("sync-restore-custom", {
+      metadata: {
+        externalNativeLayer: true,
+        nativeLayerIds: ["sync-restore-custom"],
+        customLayerType: "third-party-webgl",
+        paintMode: "plugin",
+      },
+    });
+    syncLayer(map as never, layer);
+    assert.equal(restored, 1);
+    assert.ok(present.has("sync-restore-custom"));
+  });
+
+  it("re-pushes paint after a failed restore only if the layer came back", (t) => {
+    t.mock.method(console, "warn", () => {});
+    const id = "sync-restore-failing";
+    let present = true;
+    let reattach = false;
+    const { map: stub } = makeMapStub(id, "custom");
+    const map = {
+      ...stub,
+      getLayer: (layerId: string) =>
+        present && layerId === id ? { id, type: "custom" } : undefined,
+    };
+    const opacities: number[] = [];
+    setExternalNativePaintBridge(id, {
+      setOpacity: (opacity) => opacities.push(opacity),
+      restore: () => {
+        present = reattach;
+        throw new Error("boom");
+      },
+    });
+    const layer = customLayer(id, { opacity: 0.6 });
+    syncLayer(map as never, layer);
+    assert.deepEqual(opacities, [0.6]);
+
+    // Nothing came back: the setters keep their change-only contract.
+    present = false;
+    syncLayer(map as never, layer);
+    syncLayer(map as never, layer);
+    assert.deepEqual(opacities, [0.6]);
+
+    // The hook re-attached the layer before throwing: its renderer needs paint.
+    reattach = true;
+    syncLayer(map as never, layer);
+    assert.deepEqual(opacities, [0.6, 0.6]);
+  });
+
+  it("does not invoke bridge.restore when allowExternalBridge is false", () => {
+    const map = {
+      getStyle: () => ({ layers: [] }),
+      getLayer: () => undefined,
+      getSource: () => undefined,
+      setLayoutProperty: () => {},
+      setPaintProperty: () => {},
+      setLayerZoomRange: () => {},
+      moveLayer: () => {},
+      removeLayer: () => {},
+      addLayer: () => {},
+      addSource: () => {},
+    };
+    let restored = 0;
+    setExternalNativePaintBridge("sync-restore-secondary", {
+      restore: () => {
+        restored += 1;
+      },
+    });
+    syncLayer(map as never, customLayer("sync-restore-secondary"), undefined, false);
+    assert.equal(restored, 0);
   });
 });
 

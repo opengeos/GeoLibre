@@ -20,6 +20,7 @@ import {
   setZarrLayerSelector,
   type ComponentsModules,
 } from "../packages/plugins/src/plugins/maplibre-components.ts";
+import { teardownZarrControl } from "../packages/plugins/src/plugins/components/zarr";
 import type { GeoLibreAppAPI } from "../packages/plugins/src/types";
 import {
   __resetIcechunkRepositoriesForTests,
@@ -329,6 +330,106 @@ describe("addZarrRasterLayer", () => {
     });
     bridge?.setVisibility?.(false);
     assert.deepEqual(visibilityCalls.at(-1), { layerId: id, visible: false, opacity: 0.25 });
+  });
+
+  it("re-attaches a live ZarrLayer on basemap style swap without re-running onAdd", async () => {
+    let onAddCalls = 0;
+    let invalidateCalls = 0;
+    const mapLayers = new Map<string, { id: string; type: string }>([
+      ["overlay-above", { id: "overlay-above", type: "line" }],
+    ]);
+    const addedCalls: { id: string; beforeId?: string }[] = [];
+    const fakeMap = {
+      getLayer: (layerId: string) => mapLayers.get(layerId),
+      addLayer: (
+        layer: { id: string; type: string; onAdd?: (m: unknown, gl: unknown) => void },
+        beforeId?: string,
+      ) => {
+        mapLayers.set(layer.id, { id: layer.id, type: layer.type });
+        addedCalls.push({ id: layer.id, beforeId });
+        layer.onAdd?.(fakeMap, {});
+      },
+      triggerRepaint: () => {},
+    };
+    const appWithMap = {
+      ...app,
+      getMap: () => fakeMap,
+    } as unknown as GeoLibreAppAPI;
+
+    class FakeZarrCustomLayer {
+      id: string;
+      type = "custom" as const;
+      map: unknown;
+      initPromise: Promise<void>;
+      isRemoved = false;
+      constructor(layerId: string) {
+        this.id = layerId;
+        this.map = fakeMap;
+        this.initPromise = Promise.resolve();
+      }
+      onAdd() {
+        onAddCalls += 1;
+      }
+      invalidate() {
+        invalidateCalls += 1;
+      }
+    }
+
+    let createdInstance: FakeZarrCustomLayer | null = null;
+    class ReattachControlStub extends ZarrLayerControlStub {
+      override async addLayer(url?: string, variable?: string, options?: StubAddOptions) {
+        await super.addLayer(url, variable, options);
+        const layers = super.getLayersMap();
+        const lastId = [...layers.keys()].at(-1)!;
+        createdInstance = new FakeZarrCustomLayer(lastId);
+        layers.set(lastId, createdInstance as never);
+      }
+    }
+
+    teardownZarrControl(appWithMap);
+    __setComponentsModuleLoaderForTests(
+      (): Promise<ComponentsModules> =>
+        Promise.resolve([
+          { ZarrLayerControl: ReattachControlStub } as unknown as NonNullable<ComponentsModules[0]>,
+          null,
+        ]),
+    );
+    try {
+      const zarrId = await addZarrRasterLayer(appWithMap, {
+        url: "https://example.org/climate.zarr",
+        variable: "climate",
+      });
+      assert.ok(createdInstance, "expected custom layer instance to be registered");
+      const bridge = getExternalNativePaintBridge(zarrId);
+      assert.ok(bridge?.restore, "expected Zarr paint bridge to expose restore()");
+
+      // Layer is absent from fakeMap (as after setStyle({ diff: false })).
+      assert.equal(fakeMap.getLayer(zarrId), undefined);
+      bridge.restore("overlay-above");
+
+      assert.ok(fakeMap.getLayer(zarrId), "expected ZarrLayer to be re-attached to the map");
+      assert.deepEqual(addedCalls, [{ id: zarrId, beforeId: "overlay-above" }]);
+      assert.equal(onAddCalls, 0, "must not re-run onAdd on an already-initialized ZarrLayer");
+      assert.equal(invalidateCalls, 1, "expected invalidate() to mark tiles dirty after reattach");
+      assert.equal(
+        Object.prototype.hasOwnProperty.call(createdInstance, "onAdd"),
+        false,
+        "must not leave an own no-op onAdd shadowing the prototype",
+      );
+
+      // Calling restore when already present is a no-op.
+      bridge.restore("overlay-above");
+      assert.equal(addedCalls.length, 1);
+
+      // Second style swap with a missing beforeId falls back to appending on top.
+      mapLayers.delete(zarrId);
+      bridge.restore("missing-before-id");
+      assert.equal(onAddCalls, 0);
+      assert.deepEqual(addedCalls.at(-1), { id: zarrId, beforeId: undefined });
+    } finally {
+      teardownZarrControl(appWithMap);
+      installStubModule();
+    }
   });
 
   it("rejects with an actionable message when the variable is missing", async () => {

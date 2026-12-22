@@ -303,6 +303,22 @@ describe("@carbonplan/zarr-layer", () => {
       );
     }
   });
+
+  it("keeps the private lifecycle fields a basemap swap re-attaches it through", () => {
+    const section = "`@carbonplan/zarr-layer`: private lifecycle fields";
+    const text = readPublishedText("@carbonplan/zarr-layer", { workspace: "packages/plugins" });
+    for (const [token, what] of [
+      ["this.initPromise = this.trackInit(this._onAddAsync(", "onAdd no longer sets `initPromise`"],
+      ["this.map = map;", "onAdd no longer stores the map on `this.map`"],
+      ["this.isRemoved = true", "disposal no longer sets `isRemoved`"],
+      ["this.invalidate = () =>", "onAdd no longer installs `invalidate`"],
+    ]) {
+      assert.ok(
+        text.includes(token),
+        contractMessage("@carbonplan/zarr-layer", section, what, "packages/plugins"),
+      );
+    }
+  });
 });
 
 describe("Web Services control packages", () => {

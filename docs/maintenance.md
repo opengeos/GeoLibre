@@ -829,6 +829,18 @@ also jumps the map to the minimum zoom before adding, which covers the common
 case). `tests/upstream-contracts.test.ts` checks the field and its use; on a
 bump, check whether the Zarr control now forwards `minzoom` so the write can go.
 
+### `@carbonplan/zarr-layer`: private lifecycle fields
+
+A basemap change drops the Zarr custom layer from MapLibre's style without
+calling its `onRemove`, so `reattachZarrLayer` in
+`packages/plugins/src/plugins/components/zarr.ts` adds the live `ZarrLayer` back
+and suppresses `onAdd` for that one call. It reads the layer's private `map`,
+`initPromise` and `isRemoved` fields and calls its private `invalidate()`. If
+upstream renames `map` or `initPromise`, `onAdd` runs a second time and leaks
+WebGL resources and map listeners. `tests/upstream-contracts.test.ts` checks the
+fields; on a bump, also change the basemap with a Zarr layer on the map and
+check that it stays drawn.
+
 ### `@carbonplan/zarr-layer`: private coordinate cache and 0.13 selector semantics
 
 The Zarr Time Slider binding and bare-number selector resolution need the

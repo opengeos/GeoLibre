@@ -1635,6 +1635,7 @@ export interface GeoLibreExternalNativeLayerRegistration {
     // see below
     setOpacity?: (opacity: number) => void;
     setVisibility?: (visible: boolean) => void;
+    restore?: (beforeId?: string) => void;
   };
 }
 ```
@@ -1653,16 +1654,21 @@ app.registerExternalNativeLayer?.({
   // The layer has no MapLibre paint properties, so GeoLibre must not offer
   // paint editors that cannot reach it.
   paintMode: "plugin",
-  // Optional: keep the Opacity sliders live by forwarding them to the layer.
+  // Optional: keep the Opacity sliders live and survive basemap style swaps.
   paintBridge: {
     setOpacity: (opacity) => layer.setOpacity(opacity),
     setVisibility: (visible) => layer.setActive(visible),
+    restore: (beforeId) => {
+      const map = app.getMap?.();
+      if (map && !map.getLayer(layer.id)) map.addLayer(layer, beforeId);
+    },
   },
 });
 ```
 
 - `paintMode: "plugin"` tells the Style panel that the plugin paints the layer. It then shows only the controls that actually apply — insert-below, zoom range, and (with a bridge) opacity — instead of raster brightness/saturation/contrast/hue sliders that silently do nothing. Visibility, reordering, and removal keep working from the Layers panel; MapLibre honors `visibility` and the zoom range on a custom layer.
-- `paintBridge` supplies the setters GeoLibre calls when the user changes opacity or visibility. Supplying `setOpacity` keeps the Opacity slider in both the Layers and Style panels; omitting it hides the slider rather than leaving an inert one. Supplying a bridge implies `paintMode: "plugin"`.
+- `paintBridge` supplies the setters GeoLibre calls when the user changes opacity or visibility, plus an optional `restore(beforeId)` hook called during layer sync when a full style swap (such as a basemap change) has removed a registered native layer from the map. Supplying `setOpacity` keeps the Opacity slider in both the Layers and Style panels; omitting it hides the slider rather than leaving an inert one. Supplying a bridge implies `paintMode: "plugin"`.
+- A style swap drops a custom layer without calling its `onRemove`, and `map.addLayer` calls its `onAdd` again. Make `onAdd` safe to run twice (release or reuse the earlier GL resources and map listeners), or build a fresh layer with the same id in `restore`. GeoLibre calls `restore` on each layer sync while a registered layer is missing, and pushes the current opacity and visibility once the layer is back.
 - The setters are called only when the value changes, not on every layer sync, and they are held outside the layer record (functions cannot be serialized into a project file). Re-register the layer after a project reload to restore the bridge, and call `unregisterExternalNativeLayer(id)` from `deactivate`.
 
 For Zarr specifically, prefer `addZarrLayer` above: the host's renderer already integrates with the panels, so no custom layer or bridge is needed.
