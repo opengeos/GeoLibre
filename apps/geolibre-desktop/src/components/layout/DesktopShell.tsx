@@ -816,13 +816,13 @@ export function DesktopShell({
                           onEngineReady={handleMapControllerReady}
                           onMapDiagnosticEvent={handleMapDiagnosticEvent}
                         />
-                      ) : (
+                      ) : cesiumPrimary ? (
                         <PrimaryCesiumCanvas
                           engineRef={mapControllerRef}
                           onEngineReady={handleMapControllerReady}
                           onMapDiagnosticEvent={handleMapDiagnosticEvent}
                         />
-                      )}
+                      ) : null}
                     </Suspense>
                   ) : (
                     <>
