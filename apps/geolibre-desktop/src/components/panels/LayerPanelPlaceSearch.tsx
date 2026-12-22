@@ -814,11 +814,11 @@ export function LayerPanelPlaceSearch({
                 ? t("layers.searchPlacesGoToDigipinCell", {
                     code: row.cell.code,
                   })
-              : row.kind === "coordinate"
-                ? t("layers.searchPlacesGoToCoordinate", {
-                    coordinate: row.match.displayName,
-                  })
-                : row.match.displayName}
+                : row.kind === "coordinate"
+                  ? t("layers.searchPlacesGoToCoordinate", {
+                      coordinate: row.match.displayName,
+                    })
+                  : row.match.displayName}
         </span>
       )}
     </button>

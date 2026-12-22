@@ -170,8 +170,7 @@ const pluginLoaders = {
   "maplibre-dggrid": async () => (await modules.loadModule("dggrid")).maplibreDggridPlugin,
   "maplibre-dggal": async () => (await modules.loadModule("dggal")).maplibreDggalPlugin,
   "maplibre-olc": async () => (await modules.loadModule("olc")).maplibreOlcPlugin,
-  "maplibre-digipin": async () =>
-    (await modules.loadModule("digipin")).maplibreDigipinPlugin,
+  "maplibre-digipin": async () => (await modules.loadModule("digipin")).maplibreDigipinPlugin,
   "maplibre-geohash": async () => (await modules.loadModule("geohash")).maplibreGeohashPlugin,
   "maplibre-tilecode": async () => (await modules.loadModule("tilecode")).maplibreTilecodePlugin,
   "maplibre-gl-basemap-control": async () =>

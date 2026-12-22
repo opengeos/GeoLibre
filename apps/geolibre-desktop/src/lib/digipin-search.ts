@@ -11,7 +11,8 @@ export interface DigipinCellMatch {
 }
 
 const DIGIPIN_CODE = /^[2-9CFJKLMPT]{10}$/i;
-const DIGIPIN_GROUPED = /^(?:[2-9CFJKLMPT]{3}[- ]?[2-9CFJKLMPT]{3}[- ]?[2-9CFJKLMPT]{4}|[2-9CFJKLMPT]{3} [2-9CFJKLMPT]{4} [2-9CFJKLMPT]{3})$/i;
+const DIGIPIN_GROUPED =
+  /^(?:[2-9CFJKLMPT]{3}[- ]?[2-9CFJKLMPT]{3}[- ]?[2-9CFJKLMPT]{4}|[2-9CFJKLMPT]{3} [2-9CFJKLMPT]{4} [2-9CFJKLMPT]{3})$/i;
 
 /** Resolve standalone full DIGIPIN text locally, without a geocoder request. */
 export function parseDigipinCell(input: string): DigipinCellMatch | null {

@@ -24,7 +24,10 @@ describe("DIGIPIN codec", () => {
     assert.ok(dakBhawan);
     assert.ok(dakBhawan.bbox[0] <= 77.213033 && 77.213033 <= dakBhawan.bbox[2]);
     assert.ok(dakBhawan.bbox[1] <= 28.622788 && 28.622788 <= dakBhawan.bbox[3]);
-    assert.equal(encodeDigipin(dakBhawan.latitudeCenter, dakBhawan.longitudeCenter), dakBhawan.code);
+    assert.equal(
+      encodeDigipin(dakBhawan.latitudeCenter, dakBhawan.longitudeCenter),
+      dakBhawan.code,
+    );
   });
 
   it("round-trips cell centers at every level", () => {

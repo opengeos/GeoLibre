@@ -339,7 +339,8 @@ for (const grid of GRIDS) {
         assert.ok(features(map, `${prefix}-grid-source`).length > 0, "the viewport is filled");
 
         grid.setSettings({ includeNeighbors: true, [grid.parentKey]: true });
-        const point = grid.name === "DIGIPIN" ? ([77.25, 28.75] as const) : ([10.25, 45.25] as const);
+        const point =
+          grid.name === "DIGIPIN" ? ([77.25, 28.75] as const) : ([10.25, 45.25] as const);
         map.fire("click", { lngLat: { lng: point[0], lat: point[1] } });
         const [selected] = features(map, `${prefix}-selected-source`);
         assert.ok(selected, "the click selects a cell");
