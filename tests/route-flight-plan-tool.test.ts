@@ -622,6 +622,73 @@ describe("body radius", () => {
     assert.deepEqual((onlyLayer(s).features[0].geometry as typeof line).coordinates, before);
   });
 
+  it("keeps the reshaped line too when the panel reopened during the edit session", async () => {
+    const s = setup();
+    setRouteAnimationSettings({ flightPlan: SAVED_PLAN });
+    await refreshFlightPlanLayer(s.app);
+    const id = [...s.layers.keys()][0];
+    s.locked.add(id);
+    setActiveEllipsoidId("moon");
+    mock.timers.enable({ apis: ["setTimeout"] });
+    resumeFlightPlan(s.app);
+    await Promise.resolve();
+    // More terrain arrives while the editor still holds the layer.
+    await refreshFlightPlanLayer(s.app, { select: false });
+    const line = onlyLayer(s).features[0].geometry as { coordinates: number[][] };
+    line.coordinates[1][1] = 0.02;
+    const before = structuredClone(line.coordinates);
+    s.locked.delete(id);
+    s.endSession(id);
+    mock.timers.tick(1000);
+    await Promise.resolve();
+    assert.deepEqual((onlyLayer(s).features[0].geometry as typeof line).coordinates, before);
+  });
+
+  it("leaves a plan layer with other features drawn in it as it is", async () => {
+    const s = setup();
+    setRouteAnimationSettings({ flightPlan: SAVED_PLAN });
+    resumeFlightPlan(s.app);
+    await Promise.resolve();
+    const [[own, built]] = [...s.layers];
+    const drawn = { ...built.features[0], properties: { name: "Landing site" } };
+    const edited = { ...built, features: [built.features[0], drawn] };
+    const id = useAppStore.getState().addGeoJsonLayer("Flight plan", edited);
+    s.layers.delete(own);
+    s.layers.set(id, edited);
+    mock.timers.enable({ apis: ["setTimeout"] });
+    const updates = s.updates;
+    setBody("moon");
+    mock.timers.tick(1000);
+    await Promise.resolve();
+    assert.equal(s.updates, updates);
+    useAppStore.getState().removeLayer(id);
+  });
+
+  it("ends on the last body when it changes again before the ground arrives", async () => {
+    const s = setup();
+    setRouteAnimationSettings({ flightPlan: SAVED_PLAN });
+    await refreshFlightPlanLayer(s.app);
+    const app = {
+      ...s.app,
+      getMap: () => null,
+      getCesiumScene: () => ({
+        Cesium: {
+          Cartographic: { fromDegrees: () => ({}) },
+          sampleTerrainMostDetailed: async () => [],
+        },
+        viewer: { terrainProvider: {} },
+      }),
+    } as unknown as GeoLibreAppAPI;
+    resumeFlightPlan(app);
+    mock.timers.enable({ apis: ["setTimeout"] });
+    setBody("moon");
+    mock.timers.tick(300);
+    setBody("mars");
+    mock.timers.tick(300);
+    for (let i = 0; i < 20; i += 1) await Promise.resolve();
+    assert.ok(hasVertexAt(s, rampStart(3389508)), "the ramp is 500 m long on Mars");
+  });
+
   it("does not carry ground samples of one body over to another", async () => {
     const s = setup();
     s.setTerrain(() => 5000);

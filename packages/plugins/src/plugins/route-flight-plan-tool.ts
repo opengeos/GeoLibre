@@ -73,8 +73,8 @@ let pendingSelect = false;
 let stopRetryWatch: (() => void) | null = null;
 /** True from a write refused by an editor lock until a write succeeds. */
 let writePending = false;
-/** The {@link FlightPlanRefreshOptions.measuredOnM} of the refused write, undefined for an edit. */
-let retryMeasuredOnM: number | undefined;
+/** The {@link FlightPlanRefreshOptions.bodyChanged} for the retry of the refused write. */
+let retryBodyChanged = false;
 const listeners = new Set<() => void>();
 
 function notify(): void {
@@ -213,12 +213,11 @@ export interface FlightPlanRefreshOptions {
    */
   resampleAll?: boolean;
   /**
-   * Passive refreshes only: the radius of the body the project was on before it
-   * moved to another one. The line is rebuilt only while it is still the plan as
-   * measured there, so one the user reshaped stays, and nothing of the old
-   * body's ground is reused.
+   * Passive refreshes only: the project moved to another body. The layer is
+   * rebuilt only while it is as the tool left it, so what the user changed in it
+   * stays, and nothing of the old body's ground is reused.
    */
-  measuredOnM?: number;
+  bodyChanged?: boolean;
 }
 
 /**
@@ -283,10 +282,10 @@ export async function refreshFlightPlanLayer(
   options: FlightPlanRefreshOptions = { select: true },
 ): Promise<void> {
   const plan = getRouteAnimationSettings().flightPlan;
-  if (plan && options.measuredOnM !== undefined) {
+  if (plan && options.bodyChanged) {
     const drawn = findPlanLayer(app);
     // While an edit still waits for its ground, the line on the map is the one before it.
-    if (drawn && !pendingSelect && !isPlanLine(drawn, plan, options.measuredOnM)) return;
+    if (drawn && !pendingSelect && !isUntouched(drawn, plan)) return;
     groundMemo = null;
     coarseMemo = null;
   }
@@ -383,7 +382,7 @@ export async function refreshFlightPlanLayer(
 
   let id = existing;
   if (id) {
-    if (!options.select && terrainOn && options.measuredOnM === undefined) {
+    if (!options.select && terrainOn && !options.bodyChanged) {
       keepSavedHeights(currentCoordinates(id), built.feature.geometry.coordinates, ground);
     }
     if (!options.select && sameLine(currentCoordinates(id), built.feature.geometry.coordinates)) {
@@ -392,7 +391,7 @@ export async function refreshFlightPlanLayer(
     }
     if (app.updateGeoJsonLayer?.(id, planCollection(fc.features)) === false) {
       // GeoEditor holds the layer: write again once its session ends.
-      retryWhenUnlocked(app, options.measuredOnM);
+      retryWhenUnlocked(app, options);
       return;
     }
   } else {
@@ -444,15 +443,16 @@ function keepSavedHeights(
  * passive refresh that does not write (terrain still loading) leaves the retry
  * armed. The retry runs after the event, once the host has released the lock.
  */
-function retryWhenUnlocked(app: GeoLibreAppAPI, measuredOnM?: number): void {
-  // An edit of the plan that waits here is written whatever the line looks like by then.
-  const editWaits = writePending && retryMeasuredOnM === undefined;
-  retryMeasuredOnM = editWaits ? undefined : measuredOnM;
+function retryWhenUnlocked(app: GeoLibreAppAPI, options: FlightPlanRefreshOptions): void {
+  // An edit of the plan is written whatever the layer looks like by then. Another
+  // passive refresh does not change what the waiting one checks.
+  if (options.select) retryBodyChanged = false;
+  else if (!writePending) retryBodyChanged = options.bodyChanged === true;
   writePending = true;
   if (stopRetryWatch) return;
   const retry = (): void => {
     setTimeout(() => {
-      if (writePending) refreshQuietly(app, { select: false, measuredOnM: retryMeasuredOnM });
+      if (writePending) refreshQuietly(app, { select: false, bodyChanged: retryBodyChanged });
     }, 0);
   };
   const unsubscribes = [
@@ -514,19 +514,19 @@ export function resumeFlightPlan(app: GeoLibreAppAPI): void {
   watchBody(app);
   watchTerrain(app);
   const existing = findPlanLayer(app);
-  if (!existing || measuredOnAnotherBody(existing, plan)) refreshQuietly(app, { select: false });
+  if (!existing || !isPlanLine(existing, plan, getActiveMeanRadiusMeters())) {
+    refreshQuietly(app, { select: false, bodyChanged: true });
+  }
 }
 
 /**
- * True when the layer holds the plan's line exactly as another body's radius
- * gives it: the body changed while nothing was watching. A line the user
- * reshaped matches no body and stays theirs.
+ * True when the layer still holds nothing but the plan's line, as measured on
+ * any body: the user neither reshaped it nor drew in the layer.
  */
-function measuredOnAnotherBody(id: string, plan: FlightPlan): boolean {
-  return (
-    !isPlanLine(id, plan, getActiveMeanRadiusMeters()) &&
-    ELLIPSOIDS.some((body) => isPlanLine(id, plan, meanRadiusMeters(body)))
-  );
+function isUntouched(id: string, plan: FlightPlan): boolean {
+  const stored = useAppStore.getState().layers.find((l) => l.id === id);
+  if (stored?.type === "geojson" && (stored.geojson?.features?.length ?? 0) > 1) return false;
+  return ELLIPSOIDS.some((body) => isPlanLine(id, plan, meanRadiusMeters(body)));
 }
 
 /** True when the layer holds the plan's line exactly as a body of this radius gives it. */
@@ -562,7 +562,6 @@ function watchBody(app: GeoLibreAppAPI): void {
   useAppStore.subscribe(() => {
     const next = getActiveMeanRadiusMeters();
     if (next === radiusM) return;
-    const measuredOnM = radiusM;
     radiusM = next;
     const { flightPlan } = getRouteAnimationSettings();
     // Later, so that a project opened on another body has replaced the plan by
@@ -570,7 +569,7 @@ function watchBody(app: GeoLibreAppAPI): void {
     setTimeout(() => {
       if (!bodyWatchApp || !flightPlan) return;
       if (!flightPlansEqual(getRouteAnimationSettings().flightPlan, flightPlan)) return;
-      refreshQuietly(bodyWatchApp, { select: false, measuredOnM });
+      refreshQuietly(bodyWatchApp, { select: false, bodyChanged: true });
     }, TERRAIN_REFRESH_DEBOUNCE_MS);
   });
 }
