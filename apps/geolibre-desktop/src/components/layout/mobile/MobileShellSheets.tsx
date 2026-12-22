@@ -26,6 +26,7 @@ import { registerMobileBackHandler } from "../../../lib/mobile-back-stack";
 import { SectionErrorBoundary } from "../../common/error-boundaries";
 import { LayerPanel } from "../../panels/LayerPanel";
 import { StylePanel } from "../../panels/StylePanel";
+import { ViewerLayerPanel } from "../../panels/ViewerLayerPanel";
 import type { MobileNavTabId } from "./MobileBottomNav";
 import { MobilePluginSheet } from "./MobilePluginSheet";
 
@@ -334,26 +335,36 @@ export function MobileShellSheets({
         >
           <MobilePanelHost active={activeMobileTab === "layers"}>
             <SectionErrorBoundary label="Layer panel" displayName={t("shell.section.layerPanel")}>
-              <LayerPanel
-                refresh={layerRefresh}
-                themeMode={themeMode}
-                mapControllerRef={mapControllerRef}
-                collaborationApi={collaboration}
-                onResizeStart={startLayerPanelResize}
-                geometryEditLayerId={geometryEditLayerId}
-                onToggleGeometryEdit={onToggleGeometryEdit}
-                onCancelGeometryEdit={onCancelGeometryEdit}
-                onMaterializeDuckDBLayer={onMaterializeDuckDBLayer}
-                onOpenRasterStylePanel={() => openRasterLayerPanel(createAppAPI(mapControllerRef))}
-                onOpenStylePanel={layoutOptions.stylePanelVisible ? onOpenStylePanel : undefined}
-                onOpenRasterSubset={onOpenRasterSubset}
-                collapsed={activeMobileTab !== "layers"}
-                onCollapsedChange={(collapsed) => {
-                  if (collapsed) onCloseMobileTab();
-                  else onOpenMobileTab("layers");
-                }}
-                hideOwnRail
-              />
+              {layoutOptions.viewer ? (
+                <ViewerLayerPanel
+                  mapControllerRef={mapControllerRef}
+                  mapReadyGeneration={mapReadyGeneration}
+                  className="w-full border-e-0"
+                />
+              ) : (
+                <LayerPanel
+                  refresh={layerRefresh}
+                  themeMode={themeMode}
+                  mapControllerRef={mapControllerRef}
+                  collaborationApi={collaboration}
+                  onResizeStart={startLayerPanelResize}
+                  geometryEditLayerId={geometryEditLayerId}
+                  onToggleGeometryEdit={onToggleGeometryEdit}
+                  onCancelGeometryEdit={onCancelGeometryEdit}
+                  onMaterializeDuckDBLayer={onMaterializeDuckDBLayer}
+                  onOpenRasterStylePanel={() =>
+                    openRasterLayerPanel(createAppAPI(mapControllerRef))
+                  }
+                  onOpenStylePanel={layoutOptions.stylePanelVisible ? onOpenStylePanel : undefined}
+                  onOpenRasterSubset={onOpenRasterSubset}
+                  collapsed={activeMobileTab !== "layers"}
+                  onCollapsedChange={(collapsed) => {
+                    if (collapsed) onCloseMobileTab();
+                    else onOpenMobileTab("layers");
+                  }}
+                  hideOwnRail
+                />
+              )}
             </SectionErrorBoundary>
           </MobilePanelHost>
         </BottomSheet>
