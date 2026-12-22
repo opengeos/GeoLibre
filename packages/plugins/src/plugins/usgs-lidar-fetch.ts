@@ -32,9 +32,8 @@ export function installUsgsLidarServiceFetch(
   if (!nativeFetch) return () => {};
   const previous = globalThis.fetch;
   let active = true;
-  const routed = createUsgsLidarServiceFetch(
-    previous,
-    (input, init) => (active ? nativeFetch : previous)(input, init),
+  const routed = createUsgsLidarServiceFetch(previous, (input, init) =>
+    (active ? nativeFetch : previous)(input, init),
   );
   globalThis.fetch = routed;
   return () => {
