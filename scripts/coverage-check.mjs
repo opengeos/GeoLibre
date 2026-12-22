@@ -172,15 +172,18 @@ async function main() {
   }
 
   const shard = values.shard === undefined ? null : parseShard(values.shard);
+  const file = shard && path.join(SHARD_DIR, shardFileName(shard));
+  // If this run fails, --merge must not find the coverage of an earlier one.
+  if (file) rmSync(file, { force: true });
+
   const merged = await measure(shard);
   if (!merged) {
     console.error("\ncoverage-check: the tests failed, so there is no coverage report.");
     return 1;
   }
-  if (!shard) return report(merged);
+  if (!file) return report(merged);
 
   mkdirSync(SHARD_DIR, { recursive: true });
-  const file = path.join(SHARD_DIR, shardFileName(shard));
   writeFileSync(file, gzipSync(JSON.stringify(merged)));
   console.log(`\ncoverage-check: saved the coverage of shard ${values.shard} to ${file}.`);
   return 0;

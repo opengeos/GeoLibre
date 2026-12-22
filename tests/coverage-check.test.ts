@@ -63,6 +63,7 @@ describe("coverage-check --merge", () => {
     const SOURCE = ["const log = (i) => console.log(i);", ...branch("a"), ...branch("b"), ""].join(
       "\n",
     );
+    const script = fileURLToPath(new URL("../scripts/coverage-check.mjs", import.meta.url));
     let dir = "";
 
     /** Run Node in the project, without this test's own runner and coverage settings. */
@@ -94,7 +95,6 @@ describe("coverage-check --merge", () => {
         const file = shardFileName({ index: i + 1, total: shards.length });
         writeFileSync(path.join(shardDir, file), gzipSync(JSON.stringify(scripts)));
       });
-      const script = fileURLToPath(new URL("../scripts/coverage-check.mjs", import.meta.url));
       const { status, stdout, stderr } = node([script, "--merge"]);
       return { status, output: stdout + stderr };
     };
@@ -131,6 +131,18 @@ describe("coverage-check --merge", () => {
       const { status, output } = check([]);
       assert.equal(status, 1);
       assert.match(output, /the report is empty/);
+    });
+
+    // A later --merge would take the old file for the coverage of this run.
+    it("drops a shard's saved coverage when a new run of that shard fails", () => {
+      check(cover("a"), cover("b"));
+      mkdirSync(path.join(dir, "tests"));
+      writeFileSync(path.join(dir, "tests/broken.test.ts"), "throw new Error();\n");
+      const { status, stderr } = node([script, "--shard=1/2"]);
+      assert.equal(status, 1);
+      assert.match(stderr, /the tests failed/);
+      const saved = readdirSync(path.join(dir, "coverage/shards"));
+      assert.deepEqual(saved, [shardFileName({ index: 2, total: 2 })]);
     });
   });
 });
