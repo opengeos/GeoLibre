@@ -126,7 +126,8 @@ export function ToolbarDialogsHost({
       )}
       {/* Remount on every project load so the composer starts from the opened
           project's saved layout instead of keeping the previous project's
-          settings and captured map (GeoLibre discussion #1992). */}
+          settings and captured map (GeoLibre discussion #1992). It mounts on
+          first open, then stays mounted so a closed composer keeps its state. */}
       <MountWhenOpened open={dialogs.printLayoutOpen}>
         <PrintLayoutDialog
           key={`print-layout-${projectGeneration}`}

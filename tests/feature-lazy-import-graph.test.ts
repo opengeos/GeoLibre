@@ -121,14 +121,18 @@ describe("first-view feature import graph", () => {
 
     assert.doesNotMatch(host, /from ["']\.\.\/PrintLayoutDialog["']/);
     assert.match(lazyDialogs, /import\(["']\.\.\/PrintLayoutDialog["']\)/);
-    assert.equal(
-      findStaticImportPath(
-        "apps/geolibre-desktop/src/components/layout/toolbar/ToolbarDialogsHost.tsx",
-        implementation,
-      ),
-      null,
-      `${implementation} is reachable through runtime imports from ToolbarDialogsHost`,
-    );
+    // App is the root of the first-view graph the boot budget measures, so a
+    // static path from anywhere in the shell would fail here too.
+    for (const entry of [
+      "apps/geolibre-desktop/src/App.tsx",
+      "apps/geolibre-desktop/src/components/layout/toolbar/ToolbarDialogsHost.tsx",
+    ]) {
+      assert.equal(
+        findStaticImportPath(entry, implementation),
+        null,
+        `${implementation} is reachable through runtime imports from ${entry}`,
+      );
+    }
     assert.match(
       host,
       /<MountWhenOpened open=\{dialogs\.printLayoutOpen\}>[\s\S]*?key=\{`print-layout-\$\{projectGeneration\}`\}[\s\S]*?<\/MountWhenOpened>/,
