@@ -329,6 +329,11 @@ describe("route animation deck model wiring", () => {
       props.onFirstDraw();
       frames.shift()!();
       assert.deepEqual(types(), ["SimpleMeshLayer", "ScenegraphLayer"], "the shaders are linking");
+      layer.models[0].pipeline.linkStatus = "error";
+      frames.shift()!();
+      assert.deepEqual(types(), ["SimpleMeshLayer", "ScenegraphLayer"], "the shaders failed");
+      layer.models[0].pipeline.linkStatus = "pending";
+      props.onFirstDraw();
       layer.models[0].pipeline.linkStatus = "success";
       frames.shift()!();
       assert.deepEqual(types(), ["ScenegraphLayer"]);

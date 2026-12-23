@@ -1026,9 +1026,12 @@ class RouteAnimationEngine {
       onFirstDraw: () => this.handleModelDrawn(layer),
     };
     // deck.gl takes a few frames to load the detailed model and link its shaders
-    // and draws nothing until then, so the generated mesh stays that long.
+    // and draws nothing until then, so the generated mesh stays that long, or for
+    // good where the shaders fail to link. Built-in aircraft share one layer id,
+    // so after a change of colour or kind deck.gl keeps drawing the old models
+    // until the new file has loaded.
     const status = shaderStatus(this.drawnModelLayer);
-    const drawable = status.length > 0 && !status.includes("pending");
+    const drawable = status.length > 0 && status.every((link) => link === "success");
     const layers =
       options.modelUrl && !drawable
         ? [buildRouteModelDeckLayer(deck, { ...options, modelUrl: null })]
