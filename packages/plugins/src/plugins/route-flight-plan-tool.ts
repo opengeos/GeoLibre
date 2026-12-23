@@ -284,6 +284,9 @@ export async function refreshFlightPlanLayer(
   const mine = generation;
   const plan = getRouteAnimationSettings().flightPlan;
   if (options.select) pendingSelect = plan;
+  // A selection left by a refresh of another plan (superseded by another
+  // project) must not select this plan's layer later.
+  else if (!flightPlansEqual(pendingSelect, plan)) pendingSelect = null;
   const radiusM = getActiveMeanRadiusMeters();
   const path = plan ? flightPlanPath(plan, radiusM) : [];
   if (!plan || path.length < 2) {
@@ -307,6 +310,11 @@ export async function refreshFlightPlanLayer(
   // A newer call, or a project or body changed while a sample was pending, wins.
   const stale = (): boolean =>
     mine !== generation || !samePlan() || getActiveMeanRadiusMeters() !== radiusM;
+  // A newer call owns the pending selection; a plan replaced under this call
+  // (another project) drops it. A body change keeps it for the rebuild.
+  const dropStale = (): void => {
+    if (mine === generation && !samePlan()) pendingSelect = null;
+  };
   // A passive refresh of a line the user has changed ends before sampling the
   // ground it would throw away. The same check runs again after the samples.
   if (!options.select && !flightPlansEqual(pendingSelect, plan)) {
@@ -335,7 +343,7 @@ export async function refreshFlightPlanLayer(
     const drawn = Array.isArray(drawnRaw) ? drawnRaw : await drawnRaw;
     const looseRaw = getStyleMap(app) ? sampleGround(app, path, false) : drawn;
     const loose = Array.isArray(looseRaw) ? looseRaw : await looseRaw;
-    if (stale()) return;
+    if (stale()) return dropStale();
     groundMemo = drawn;
     coarseMemo = drawn.map((g, i) => (g === null ? (loose[i] ?? null) : null));
     ground = drawn.map((g, i) => g ?? loose[i] ?? null);
@@ -350,7 +358,7 @@ export async function refreshFlightPlanLayer(
       true,
     );
     const fresh = Array.isArray(freshRaw) ? freshRaw : await freshRaw;
-    if (stale()) return;
+    if (stale()) return dropStale();
     const prev = memo && terrainOn ? memo : null;
     // After a terrain change every point starts unresolved, so the ones the new
     // terrain has not drawn yet stay watched. Their old samples only stand in
@@ -400,7 +408,8 @@ export async function refreshFlightPlanLayer(
       ...stored?.geojson?.features?.[0]?.properties,
       ...built.feature.properties,
     };
-    if (!options.select && terrainOn && !flightPlansEqual(oldBodyPlan, plan)) {
+    const bodyChanged = flightPlansEqual(oldBodyPlan, plan);
+    if (!options.select && terrainOn && !bodyChanged) {
       keepSavedHeights(currentCoordinates(id), built.feature.geometry.coordinates, ground);
     }
     if (!options.select && sameLine(currentCoordinates(id), built.feature.geometry.coordinates)) {

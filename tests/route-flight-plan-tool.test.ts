@@ -975,6 +975,35 @@ describe("body radius", () => {
     assert.equal(s.layers.size, 0);
   });
 
+  it("does not select a plan reopened after its edit was superseded by another project", async () => {
+    const s = setup();
+    let answer: ((heights: { height: number }[]) => void) | null = null;
+    const app = {
+      ...s.app,
+      getMap: () => null,
+      getCesiumScene: () => ({
+        Cesium: {
+          Cartographic: { fromDegrees: () => ({}) },
+          sampleTerrainMostDetailed: () =>
+            new Promise<{ height: number }[]>((resolve) => (answer = resolve)),
+        },
+        viewer: { terrainProvider: {} },
+      }),
+    } as unknown as GeoLibreAppAPI;
+    setRouteAnimationSettings({ flightPlan: SAVED_PLAN, layerId: null });
+    const pending = refreshFlightPlanLayer(app);
+    // Another project opens while the edit's ground sample is pending.
+    setRouteAnimationSettings({ flightPlan: { ...SAVED_PLAN, height: 900 } });
+    assert.ok(answer, "the ground was asked for before the project changed");
+    (answer as (heights: { height: number }[]) => void)([]);
+    await pending;
+    // The first project opens again: its line is built, not chosen as the route.
+    setRouteAnimationSettings({ flightPlan: SAVED_PLAN, layerId: null });
+    await refreshFlightPlanLayer(s.app, { select: false });
+    assert.equal(s.layers.size, 1);
+    assert.equal(getRouteAnimationSettings().layerId, null);
+  });
+
   it("builds the line on the active body's surface", () => {
     setActiveEllipsoidId("moon");
     const s = setup();
