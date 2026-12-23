@@ -308,6 +308,17 @@ describe("StylePanel", () => {
     assert.equal(document.getElementById(hintId), null);
   });
 
+  it("names the rank hint with a single id when the field name has a space", () => {
+    // aria-describedby is a space-separated list of ids, so a raw "Total
+    // Population" would name two ids and the hint would never be announced.
+    selectLayerWithPopupFields([{ field: "Total Population", kind: "number", rank: "highest" }]);
+    renderStylePanel();
+
+    const hintId = screen.getByLabelText("Rank in layer").getAttribute("aria-describedby");
+    assert.ok(hintId && !/\s/.test(hintId), `expected one id, got ${hintId}`);
+    assert.match(document.getElementById(hintId)?.textContent ?? "", /where the value stands/);
+  });
+
   it("offers no rank on a layer that holds only the features in view", () => {
     // An ArcGIS feature layer on the MapLibre map swaps its features on every
     // pan, so there is no whole to rank against. An order set elsewhere (the
