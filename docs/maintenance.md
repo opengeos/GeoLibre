@@ -673,8 +673,8 @@ maplibre-gl-lidar's `nodeRanges` index points within a node.
 The `?data=` LiDAR deep link leans on two more things the compiler cannot see.
 `isStreamedLidarUrl` (`apps/geolibre-desktop/src/lib/data-url.ts`) copies the
 package's exported `isStreamedPointCloudUrl` (0.22.0 and later), which
-`LidarControl.loadPointCloud` routes through (an `/ept.json` suffix or a
-`.copc.` in an http(s) URL streams; anything else downloads whole), so that only
+`LidarControl.loadPointCloud` routes through (an `/ept.json` suffix, a
+`.vpc` file or a `.copc.` in an http(s) URL streams; anything else downloads whole), so that only
 whole downloads get the size check. It stays a copy to keep the lidar chunk off
 the startup path. If upstream changes that routing, update the copy, or a
 streamed file gets a needless size check and a downloaded one skips it. Note

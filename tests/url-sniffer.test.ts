@@ -350,6 +350,7 @@ describe("url-sniffer", () => {
       ["https://data.example.com/autzen.copc.laz", "lidar", "pointCloud"],
       ["https://data.example.com/points.las", "lidar", "pointCloud"],
       ["https://data.example.com/ept/ept.json", "lidar", "pointCloud"],
+      ["https://data.example.com/lidar/tiles.vpc", "lidar", "pointCloud"],
       ["https://data.example.com/city/tileset.json", "3d-tiles", "threeDTiles"],
       [
         "https://tile.googleapis.com/v1/3dtiles/root.json?key=abc",

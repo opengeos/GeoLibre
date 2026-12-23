@@ -12,13 +12,14 @@ export interface DroppedPointCloud {
 
 /**
  * Whether a dropped file is a point cloud for the LiDAR control rather than
- * the vector/raster import pipeline: LAS, LAZ, or COPC (`.copc.laz`).
+ * the vector/raster import pipeline: LAS, LAZ, COPC (`.copc.laz`), or a virtual
+ * point cloud (`.vpc`).
  *
  * @param name - The file name or path.
- * @returns True for `.las`/`.laz` files.
+ * @returns True for `.las`, `.laz` and `.vpc` files.
  */
 export function isPointCloudFileName(name: string): boolean {
-  return /\.la[sz]$/i.test(name.trim());
+  return /\.(?:la[sz]|vpc)$/i.test(name.trim());
 }
 
 /**

@@ -196,7 +196,7 @@ export function remoteName(url: string): string {
     name
       .replace(/\.copc\.laz$/i, "")
       .replace(
-        /\.(?:geojson|json|tiff?|cog|zip|pmtiles|geoparquet|parquet|fgb|flatgeobuf|gpx|las|laz|kml|kmz)$/i,
+        /\.(?:geojson|json|tiff?|cog|zip|pmtiles|geoparquet|parquet|fgb|flatgeobuf|gpx|las|laz|vpc|kml|kmz)$/i,
         "",
       ) || "data"
   );
@@ -426,11 +426,12 @@ function threeDTilesName(url: string): string {
 
 /**
  * Whether a URL names a point cloud the LiDAR control streams itself: a LAS/LAZ
- * (including COPC) file, or an Entwine Point Tile dataset's `ept.json`.
+ * (including COPC) file, an Entwine Point Tile dataset's `ept.json`, or a
+ * virtual point cloud (`.vpc`) that lists many COPC or EPT tiles.
  */
 function isLidarUrl(url: string): boolean {
   const pathname = new URL(url).pathname.toLowerCase();
-  return /\.(?:las|laz)$/.test(pathname) || pathname.endsWith("/ept.json");
+  return /\.(?:las|laz|vpc)$/.test(pathname) || pathname.endsWith("/ept.json");
 }
 
 /**
@@ -439,7 +440,12 @@ function isLidarUrl(url: string): boolean {
  * `loadPointCloud`, string tests included; see docs/maintenance.md.
  */
 export function isStreamedLidarUrl(url: string): boolean {
-  return url.endsWith("/ept.json") || url.includes("/ept.json?") || /\.copc\./i.test(url);
+  return (
+    url.endsWith("/ept.json") ||
+    url.includes("/ept.json?") ||
+    /\.copc\./i.test(url) ||
+    /\.vpc(?:$|[?#])/i.test(url)
+  );
 }
 
 /**

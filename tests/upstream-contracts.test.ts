@@ -570,6 +570,10 @@ describe("maplibre-gl-lidar", () => {
       "https://example.com/a.laz",
       "https://example.com/a.las",
       "https://example.com/ept.json.bak",
+      "https://example.com/tiles.vpc",
+      "https://example.com/TILES.VPC?sig=x",
+      "https://example.com/tiles.vpc#top",
+      "https://example.com/tiles.vpc.json",
     ]) {
       assert.equal(
         isStreamedLidarUrl(url),
