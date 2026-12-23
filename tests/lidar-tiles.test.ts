@@ -83,6 +83,6 @@ describe("onLidarTileFailure", () => {
     const stop = onLidarTileFailure((failure) => (seen = failure));
     reportLidarTileFailure({ layerId: "a", layerName: "A", failed: 1 });
     stop();
-    assert.equal(seen?.total, undefined);
+    assert.deepEqual(seen, { layerId: "a", layerName: "A", failed: 1 });
   });
 });

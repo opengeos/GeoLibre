@@ -495,8 +495,8 @@ let labels: StacLabels = {
     `Saved a virtual point cloud of ${count} ${count === 1 ? "tile" : "tiles"}.`,
   pointCloudsVpcLeftOut: (count) =>
     count === 1
-      ? "1 result could not be listed: it is not a COPC or EPT file, or has no footprint or web address."
-      : `${count} results could not be listed: they are not COPC or EPT files, or have no footprint or web address.`,
+      ? "1 result could not be listed: it is not a COPC or EPT file, or has no footprint or shareable web address."
+      : `${count} results could not be listed: they are not COPC or EPT files, or have no footprint or shareable web address.`,
   selectAll: "Select all",
   selectResult: (title) => `Select ${title}`,
   selectedCount: (count) => `${count} selected`,
@@ -1495,6 +1495,8 @@ export interface StacPointCloudSetResult {
   skipped: number;
   /** Clouds drawn together in one tile set layer. */
   tiles: number;
+  /** Why the tile set could not be loaded, when it failed. */
+  tileSetError?: string;
 }
 
 /**
@@ -1521,6 +1523,7 @@ async function addPointCloudSet(
   const failed: string[] = [];
   const loaded: StacItem[] = [];
   let tileCount = 0;
+  let tileSetError: string | undefined;
   if (tiles.length) {
     signal?.throwIfAborted();
     try {
@@ -1545,6 +1548,8 @@ async function addPointCloudSet(
     } catch (error) {
       if (signal?.aborted) throw error;
       failed.push(...tiles.map((tile) => itemTitle(tile.item)));
+      // One unreadable tile fails the whole set, so say why (a non-web address, for example).
+      if (error instanceof Error && error.message) tileSetError = error.message;
     }
   }
   for (const cloud of singles) {
@@ -1578,7 +1583,30 @@ async function addPointCloudSet(
   if (boxes.length) {
     app.fitBounds?.(mosaicFitBounds(boxes));
   }
-  return { layerIds, ...(groupId ? { groupId } : {}), failed, skipped, tiles: tileCount };
+  return {
+    layerIds,
+    ...(groupId ? { groupId } : {}),
+    failed,
+    skipped,
+    tiles: tileCount,
+    ...(tileSetError ? { tileSetError } : {}),
+  };
+}
+
+/** A query parameter that carries a credential, which a saved file must not keep. */
+const CREDENTIAL_PARAMETER =
+  /[?&](?:sig|signature|x-amz-signature|x-amz-credential|x-goog-signature|token|access_token)=/i;
+
+/**
+ * The tiles of the results that a saved virtual point cloud can list: COPC or EPT files with a
+ * footprint at a plain web address. A tile at `s3://` is left out, since the viewer reads web
+ * addresses only, and so is one whose address carries a credential, which would be shared with
+ * the file. Nothing is opened, so the limit on a loaded set does not apply.
+ */
+function vpcTilesOf(items: readonly StacItem[]) {
+  return planPointClouds(items, itemBbox, Number.POSITIVE_INFINITY).tiles.filter(
+    (tile) => /^https?:\/\//i.test(tile.asset.href) && !CREDENTIAL_PARAMETER.test(tile.asset.href),
+  );
 }
 
 /** Whether a tile can be listed in a saved mosaic: a signed address would expire. */
@@ -2494,7 +2522,7 @@ function buildPanel(container: HTMLElement): () => void {
   const updateMosaicMenu = (): void => {
     const items = checkedItems();
     pointCloudButton.hidden = pointCloudsOf(items).clouds.length < 2;
-    vpcButton.hidden = planPointClouds(items, itemBbox).tiles.length < 2;
+    vpcButton.hidden = vpcTilesOf(items).length < 2;
     mosaicSelect.innerHTML = "";
     // A choice is offered when two ticked results can really be combined with it: the bands, a
     // footprint and files the renderer can read.
@@ -3010,6 +3038,7 @@ function buildPanel(container: HTMLElement): () => void {
       const made = await addPointCloudSet(connection, checkedItems(), controller.signal);
       const notes = [
         made.failed.length ? labels.pointCloudsFailed(made.failed.join(", ")) : "",
+        made.tileSetError ?? "",
         made.skipped ? labels.pointCloudsSkipped(made.skipped) : "",
       ].filter(Boolean);
       if (!made.layerIds.length) throw new Error(notes.join(" ") || labels.addFailed);
@@ -3030,12 +3059,9 @@ function buildPanel(container: HTMLElement): () => void {
     if (vpcButton.disabled) return;
     setDisabled(vpcButton, true);
     try {
-      // The unsigned address is what the file keeps; a signature would expire. The viewer reads
-      // web addresses only, so a tile at `s3://` is left out. Nothing is opened, so the limit on a
-      // loaded set does not apply.
+      // The unsigned address is what the file keeps; a signature would expire.
       const items = checkedItems();
-      const { tiles } = planPointClouds(items, itemBbox, Number.POSITIVE_INFINITY);
-      const listed = tiles.filter((tile) => /^https?:\/\//i.test(tile.asset.href));
+      const listed = vpcTilesOf(items);
       if (!listed.length) throw new Error(labels.pointCloudsNone);
       const text = buildVpc(
         listed.map((tile) => ({

@@ -596,6 +596,8 @@ export async function restoreLidarLayers(
         else readableUrl = await resolveReadableUrl(url);
       } catch (error) {
         console.warn("[lidar] could not sign point cloud URL", url, error);
+        // A tile set handed its unsigned list would fail every tile, so it is skipped instead.
+        if (tiles) continue;
       }
       // Signing awaited: the control may have been torn down or replaced (a
       // renderer swap), and the layer removed, in the meantime.
