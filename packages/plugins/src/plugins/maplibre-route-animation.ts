@@ -12,7 +12,11 @@ import { sampleMapTerrainPoint, type TerrainMapLike, useAppStore } from "@geolib
 import type { GeoLibreAppAPI, GeoLibreDeckGL, GeoLibrePlugin } from "../types";
 import { getStyleMap } from "./style-map";
 import { colorToRgba } from "./deck-style-utils";
-import { ensureSharedDeckOverlay, setSharedDeckLayers } from "./shared-deck-overlay";
+import {
+  ensureSharedDeckOverlay,
+  setSharedDeckLayers,
+  syncSharedDeckDrawingBuffer,
+} from "./shared-deck-overlay";
 import {
   type LngLat,
   measureLine,
@@ -34,6 +38,12 @@ import {
   routeCameraPose,
   shouldEaseRouteCamera,
 } from "./route-camera";
+import {
+  type VideoSize,
+  canvasMaxTextureSize,
+  captureRenderScale,
+  coverCropRect,
+} from "./canvas-video";
 import { CesiumRouteAnimationEngine } from "./cesium-route-animation";
 import { buildRouteModelDeckLayer } from "./route-animation-deck-model";
 import type { AircraftKind } from "./route-aircraft-meshes";
@@ -151,6 +161,23 @@ export const ROUTE_MARKER_STYLES = [
   "model",
 ] as const satisfies readonly RouteMarkerStyle[];
 
+/** Video export sizes; `screen` records the map canvas at its own size. */
+export const ROUTE_VIDEO_PRESETS = {
+  screen: { bitsPerSecond: 12_000_000 },
+  "1080p": { size: { width: 1920, height: 1080 }, bitsPerSecond: 12_000_000 },
+  "720p": { size: { width: 1280, height: 720 }, bitsPerSecond: 8_000_000 },
+  "480p": { size: { width: 854, height: 480 }, bitsPerSecond: 4_000_000 },
+  "360p": { size: { width: 640, height: 360 }, bitsPerSecond: 2_000_000 },
+  "180p": { size: { width: 320, height: 180 }, bitsPerSecond: 1_000_000 },
+} as const satisfies Record<string, { size?: VideoSize; bitsPerSecond: number }>;
+
+export type RouteVideoPreset = keyof typeof ROUTE_VIDEO_PRESETS;
+
+/** Frame rates offered for video export. */
+export const ROUTE_VIDEO_FRAME_RATES = [24, 30, 60] as const;
+
+export type RouteVideoFrameRate = (typeof ROUTE_VIDEO_FRAME_RATES)[number];
+
 /** Persisted, user-tunable state of the route animation. */
 export interface RouteAnimationSettings {
   /** Id of the store line layer the marker follows, or null when unset. */
@@ -221,6 +248,10 @@ export interface RouteAnimationSettings {
    * the project. Null when no flight is planned. See route-flight-plan-tool.ts.
    */
   flightPlan: FlightPlan | null;
+  /** Size of the exported video. */
+  videoPreset: RouteVideoPreset;
+  /** Frame rate of the exported video. */
+  videoFps: RouteVideoFrameRate;
 }
 
 const HEX_COLOR = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
@@ -316,6 +347,12 @@ export function normalizeRouteAnimationSettings(
     ),
     // Saved projects from before flight plans have no value: they load as null.
     flightPlan: c.flightPlan === undefined ? base.flightPlan : normalizeFlightPlan(c.flightPlan),
+    videoPreset: Object.keys(ROUTE_VIDEO_PRESETS).includes(c.videoPreset as string)
+      ? (c.videoPreset as RouteVideoPreset)
+      : base.videoPreset,
+    videoFps: ROUTE_VIDEO_FRAME_RATES.includes(c.videoFps as RouteVideoFrameRate)
+      ? (c.videoFps as RouteVideoFrameRate)
+      : base.videoFps,
   };
 }
 
@@ -340,7 +377,9 @@ function settingsEqual(a: RouteAnimationSettings, b: RouteAnimationSettings): bo
     a.modelScale === b.modelScale &&
     a.modelBank === b.modelBank &&
     a.modelHeadingOffset === b.modelHeadingOffset &&
-    flightPlansEqual(a.flightPlan, b.flightPlan)
+    flightPlansEqual(a.flightPlan, b.flightPlan) &&
+    a.videoPreset === b.videoPreset &&
+    a.videoFps === b.videoFps
   );
 }
 
@@ -498,6 +537,60 @@ class RouteAnimationEngine {
 
   triggerRepaint(): void {
     this.map.triggerRepaint();
+  }
+
+  /** Whether every tile in view has loaded (or failed to). */
+  tilesLoaded(): boolean {
+    return this.map.areTilesLoaded();
+  }
+
+  /**
+   * Raise the drawing buffer to cover a video of `size`, and call `onFrame`
+   * right after each frame is drawn (one is drawn at once). Returns a function
+   * that stops the calls and restores the previous pixel ratio.
+   */
+  captureFrames(size: VideoSize, onFrame: () => void): () => void {
+    const map = this.map;
+    const canvas = map.getCanvas();
+    // mapbox-gl has no pixel ratio setter: its frames are scaled to the size.
+    const current = typeof map.setPixelRatio === "function" ? map.getPixelRatio() : null;
+    const next =
+      current === null
+        ? null
+        : captureRenderScale(
+            canvas.clientWidth,
+            canvas.clientHeight,
+            size,
+            current,
+            canvasMaxTextureSize(canvas),
+          );
+    const raised = current !== null && next !== null && next > current;
+    // A map that follows the display gets no override back, so it keeps
+    // following the display afterwards.
+    const followedDisplay = raised && current === window.devicePixelRatio;
+    const stop = () => {
+      map.off("render", onFrame);
+      if (!raised) return;
+      try {
+        map.setPixelRatio(followedDisplay ? (null as unknown as number) : current);
+        syncSharedDeckDrawingBuffer();
+      } catch {
+        // The map was removed mid-recording.
+      }
+    };
+    try {
+      if (raised) {
+        map.setPixelRatio(next);
+        syncSharedDeckDrawingBuffer();
+      }
+      map.on("render", onFrame);
+      // Resizing blanks the canvas until the next frame, so draw one now.
+      map.redraw?.();
+    } catch (error) {
+      stop();
+      throw error;
+    }
+    return stop;
   }
 
   /** Replace the route the marker follows and re-render at the current progress. */
@@ -1302,6 +1395,8 @@ interface RouteAnimationEngineLike {
   getHost(): unknown;
   getCanvas(): HTMLCanvasElement;
   triggerRepaint(): void;
+  tilesLoaded(): boolean;
+  captureFrames(size: VideoSize, onFrame: () => void): () => void;
   setRoute(coords: LngLat[], elevations?: number[]): void;
   applyElevation(elevation: RouteElevationConfig): void;
   applySettings(settings: RouteAnimationSettings): void;
@@ -1669,7 +1764,7 @@ export function reattachRouteAnimation(app: GeoLibreAppAPI): void {
 // capturing the live MapLibre canvas while a single, non-looping pass plays.
 //
 // The map canvas is created with `preserveDrawingBuffer: true` (see
-// `packages/map/src/map-controller.ts`), so `canvas.captureStream()` works
+// `packages/map/src/map-controller.ts`), so its frames can be copied and captured
 // without any constructor change — the same approach the Record Map Tour
 // feature uses. MP4/H.264 is preferred so the export honors the "save as MP4"
 // intent, with WebM as a fallback for browsers (notably Firefox) whose
@@ -1679,17 +1774,11 @@ export function reattachRouteAnimation(app: GeoLibreAppAPI): void {
 /** Default frames per second sampled from the canvas while recording. */
 export const ROUTE_VIDEO_FPS = 30;
 
-/**
- * Target video bitrate (bits per second). MediaRecorder's implicit default is
- * conservative (~2.5 Mbps), which visibly blurs detailed map imagery and text;
- * ~12 Mbps keeps the export crisp at typical canvas sizes while staying a
- * reasonable file size. Browsers clamp this to their supported range, so an
- * over-ambitious value is capped rather than rejected.
- */
-const ROUTE_VIDEO_BITS_PER_SECOND = 12_000_000;
-
 /** How long to wait for the encoder's final `onstop` before giving up (ms). */
 const ROUTE_VIDEO_STOP_TIMEOUT_MS = 10_000;
+
+/** How long to wait for the tiles at the start of the route before recording anyway (ms). */
+const ROUTE_VIDEO_TILE_TIMEOUT_MS = 10_000;
 
 /**
  * Recording container/codecs tried in order; the first the browser's
@@ -1781,6 +1870,11 @@ export interface RouteAnimationRecording {
 
 /** Options for {@link recordRouteAnimation}. */
 export interface RecordRouteAnimationOptions {
+  /**
+   * Size of the video, filled by the centre of the map (defaults to the size of
+   * the map canvas). The bitrate follows the matching preset.
+   */
+  size?: VideoSize;
   /** Frames per second sampled from the canvas (defaults to {@link ROUTE_VIDEO_FPS}). */
   fps?: number;
   /** Aborts the recording early; the partial video up to that point is kept. */
@@ -1794,7 +1888,7 @@ export interface RecordRouteAnimationOptions {
  * file and resolve with the encoded blob.
  *
  * Plays the marker from the start of the route to the end at the current speed
- * while capturing the live MapLibre canvas with a `MediaRecorder`. The user's
+ * while capturing copies of the live map canvas with a `MediaRecorder`. The user's
  * current progress, playback, and loop settings are saved and restored
  * afterward, so recording never disturbs the on-screen animation state.
  *
@@ -1805,6 +1899,7 @@ export interface RecordRouteAnimationOptions {
  */
 export async function recordRouteAnimation({
   fps = ROUTE_VIDEO_FPS,
+  size,
   signal,
   onProgress,
 }: RecordRouteAnimationOptions = {}): Promise<RouteAnimationRecording> {
@@ -1823,17 +1918,41 @@ export async function recordRouteAnimation({
   const mimeType = pickRouteVideoMimeType();
   if (!mimeType) throw new RouteVideoUnsupportedError();
 
-  const canvas = engine.getCanvas();
-  if (typeof canvas.captureStream !== "function") {
+  const mapCanvas = engine.getCanvas();
+  if (typeof mapCanvas.captureStream !== "function") {
     throw new RouteVideoUnsupportedError();
   }
+
+  // Each map frame is copied into an offscreen canvas that keeps its size: an
+  // encoder cannot change its frame size, so recording the map canvas itself
+  // breaks the file when the window is resized. H.264 needs even dimensions.
+  const output = size ?? {
+    width: mapCanvas.width - (mapCanvas.width % 2),
+    height: mapCanvas.height - (mapCanvas.height % 2),
+  };
+  const canvas = document.createElement("canvas");
+  canvas.width = output.width;
+  canvas.height = output.height;
+  const context = canvas.getContext("2d");
+  if (!context) throw new RouteVideoUnsupportedError();
+  // The default smoothing drops thin lines when a frame is scaled down a lot.
+  context.imageSmoothingQuality = "high";
+  const copyFrame = () => {
+    const { width, height } = output;
+    const crop = coverCropRect(mapCanvas.width, mapCanvas.height, width, height);
+    if (crop.width <= 0 || crop.height <= 0) return;
+    context.drawImage(mapCanvas, crop.x, crop.y, crop.width, crop.height, 0, 0, width, height);
+  };
+  const preset = Object.values(ROUTE_VIDEO_PRESETS).find(
+    (p) => "size" in p && p.size.width === size?.width && p.size.height === size.height,
+  );
 
   const stream = canvas.captureStream(fps);
   let recorder: MediaRecorder;
   try {
     recorder = new MediaRecorder(stream, {
       mimeType,
-      videoBitsPerSecond: ROUTE_VIDEO_BITS_PER_SECOND,
+      videoBitsPerSecond: (preset ?? ROUTE_VIDEO_PRESETS.screen).bitsPerSecond,
     });
   } catch {
     // The constructor can still reject a codec that isTypeSupported accepted;
@@ -1892,14 +2011,15 @@ export async function recordRouteAnimation({
   // at progress < 1), which would otherwise hang the recording forever.
   let started = false;
   // Resolve when the pass reaches the end, the route stops being animatable, the
-  // recording is aborted, or the encoder errors. Subscribed before playback
-  // starts so no completion is missed.
+  // recording is aborted, the map is replaced, or the encoder errors. Subscribed
+  // before playback starts so no completion is missed.
+  let settled = false;
   const played = new Promise<void>((resolve) => {
-    let settled = false;
     const finish = () => {
       if (settled) return;
       settled = true;
       unsubscribe();
+      unsubscribeDetach();
       signal?.removeEventListener("abort", finish);
       resolve();
     };
@@ -1910,6 +2030,7 @@ export async function recordRouteAnimation({
         finish();
       }
     });
+    const unsubscribeDetach = subscribeRouteAnimationEngineDetach(finish);
     if (signal?.aborted) {
       finish();
     } else {
@@ -1921,6 +2042,7 @@ export async function recordRouteAnimation({
   // the marker barely moves between the engine's own per-frame renders.
   const activeEngine = engine;
   let rafId = 0;
+  let stopFrames = () => {};
   const pump = () => {
     activeEngine.triggerRepaint();
     rafId = window.requestAnimationFrame(pump);
@@ -1931,8 +2053,15 @@ export async function recordRouteAnimation({
     // opening frame. Then start capturing and begin the pass.
     setRouteAnimationSettings({ progress: 0, loop: false, playing: false });
     onProgress?.(0);
-    recorder.start(1000);
+    stopFrames = activeEngine.captureFrames(output, copyFrame);
     rafId = window.requestAnimationFrame(pump);
+    // The camera may just have jumped to the start of the route. Its tiles are
+    // requested on the next frame, so look after that one.
+    const deadline = Date.now() + ROUTE_VIDEO_TILE_TIMEOUT_MS;
+    do {
+      await new Promise((resolve) => window.requestAnimationFrame(resolve));
+    } while (!settled && !activeEngine.tilesLoaded() && Date.now() < deadline);
+    recorder.start(1000);
     started = true;
     setRouteAnimationSettings({ playing: true });
     // `finished` only settles on stop (below) or a recorder error; racing it
@@ -1940,6 +2069,7 @@ export async function recordRouteAnimation({
     await Promise.race([played, finished]);
   } finally {
     window.cancelAnimationFrame(rafId);
+    stopFrames();
     // A recorder error rejects `finished` without resolving `played`, so its
     // listeners are still attached here — release them on every exit path.
     cleanUpPlayed();

@@ -7,6 +7,7 @@ import {
 } from "@geolibre/map/geoarrow-deck-layer";
 import type { Layer } from "@deck.gl/core";
 import type { MapboxOverlay } from "@deck.gl/mapbox";
+import type { Device } from "@luma.gl/core";
 import type { GeoLibreAppAPI, GeoLibreDeckGL } from "../types";
 import { setPluginDeckLayerReleaser } from "../plugin-deck-layer-release";
 import { isCustomMapLibreProjection } from "./map-projection-utils";
@@ -441,6 +442,17 @@ export function onSharedDeckDevice(listener: DeviceListener): () => void {
   return () => {
     deviceListeners.delete(listener);
   };
+}
+
+/**
+ * Tell the shared Deck that the drawing buffer of the map canvas changed size.
+ * deck.gl follows the canvas through a ResizeObserver, which stays silent when
+ * only the map's pixel ratio changes: deck layers would then keep drawing into
+ * the old part of the canvas, away from where the map puts them.
+ */
+export function syncSharedDeckDrawingBuffer(): void {
+  const context = (device as Partial<Device> | null)?.getDefaultCanvasContext?.();
+  context?.setDrawingBufferSize(context.canvas.width, context.canvas.height);
 }
 
 function aggregatedLayers(): Layer[] {

@@ -438,6 +438,61 @@ describe("CesiumRouteAnimationEngine", () => {
     engine.destroy();
   });
 
+  it("raises the resolution scale while frames are captured and restores it", () => {
+    const mock = createMockGlobe(0);
+    const listeners = new Set<() => void>();
+    Object.assign(mock.canvas, {
+      clientWidth: 800,
+      clientHeight: 600,
+      getContext: () => null,
+    });
+    Object.assign(mock.handle.viewer, {
+      resolutionScale: 1,
+      resize: () => undefined,
+      render: () => listeners.forEach((listener) => listener()),
+      scene: {
+        postRender: {
+          addEventListener: (listener: () => void) => {
+            listeners.add(listener);
+            return () => listeners.delete(listener);
+          },
+        },
+      },
+    });
+    const engine = new CesiumRouteAnimationEngine(
+      mock.handle,
+      { ...DEFAULT_ROUTE_ANIMATION_SETTINGS },
+      ROUTE,
+      [],
+      FLAT,
+    );
+    let frames = 0;
+    const stop = engine.captureFrames({ width: 1920, height: 1080 }, () => frames++);
+    assert.equal(mock.handle.viewer.resolutionScale, 2.4);
+    assert.equal(frames, 1);
+    stop();
+    assert.equal(mock.handle.viewer.resolutionScale, 1);
+    assert.equal(listeners.size, 0);
+    engine.destroy();
+  });
+
+  it("reports whether the globe's tiles are loaded", () => {
+    const mock = createMockGlobe(0);
+    const globe = { tilesLoaded: false };
+    Object.assign(mock.handle.viewer, { scene: { globe } });
+    const engine = new CesiumRouteAnimationEngine(
+      mock.handle,
+      { ...DEFAULT_ROUTE_ANIMATION_SETTINGS },
+      ROUTE,
+      [],
+      FLAT,
+    );
+    assert.equal(engine.tilesLoaded(), false);
+    globe.tilesLoaded = true;
+    assert.equal(engine.tilesLoaded(), true);
+    engine.destroy();
+  });
+
   it("exposes canvas and triggerRepaint for video export and cleans up cleanly on destroy", () => {
     const mock = createMockGlobe(0);
     const engine = new CesiumRouteAnimationEngine(
