@@ -991,12 +991,12 @@ export class CesiumRouteAnimationEngine {
 
   /**
    * Where the camera is and looks, without its height: Cesium itself lifts a
-   * camera that loading terrain has buried. Rounded, because that recomputes the
-   * position.
+   * camera that loading terrain has buried. That changes the other numbers a
+   * little too, so they are rounded.
    */
   private cameraKey(): string {
-    const { positionCartographic: at, heading, pitch } = this.globe.camera;
-    return [at?.longitude, at?.latitude, heading, pitch].map((v) => v?.toFixed(8)).join();
+    const { positionCartographic: at, heading, pitch, roll } = this.globe.camera;
+    return [at?.longitude, at?.latitude, heading, pitch, roll].map((v) => v?.toFixed(8)).join();
   }
 
   /** Height of the loaded terrain under the marker as drawn, 0 without a drawn globe, or undefined. */
@@ -1006,8 +1006,11 @@ export class CesiumRouteAnimationEngine {
     if (!scene.globe || scene.globe.show === false) return 0;
     // This is the drawn height, which has the terrain exaggeration in it.
     const height = scene.globe.getHeight(Cesium.Cartographic.fromDegrees(lng, lat));
-    // No land is below -500 m. From a coarse tile Cesium returns the depth of the
-    // skirt below its edge, and a camera put there would never see the terrain load.
+    // The flat triangles of a coarse tile lie far below the globe, and a camera put
+    // there would never see the terrain load. No land is below -500 m, so a greater
+    // depth is left out. That includes a deep seabed, where Pilot keeps its last
+    // height or the chase view: `tilesLoaded` can't tell the two apart, as it is also
+    // true for the coarse tiles of a view of the whole globe.
     const lowest = -500 * Math.max(scene.verticalExaggeration ?? 1, 1);
     return height !== undefined && height < lowest ? undefined : height;
   }

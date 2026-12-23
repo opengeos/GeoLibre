@@ -620,6 +620,8 @@ class CesiumFlightAdapter implements FlightCameraAdapter {
   takeOver(): void {
     if (!this.live()) return;
     const { Cesium, scene, camera } = this.globe;
+    // The flight moves the camera directly, which the globe doesn't see.
+    this.globe.releaseCameraView?.();
     this.savedPitch = Cesium.Math.toDegrees(camera.pitch);
     this.savedTerrainEnabled = this.isTerrainEnabled?.() ?? false;
     if (!this.savedTerrainEnabled) this.setTerrainEnabled?.(true);

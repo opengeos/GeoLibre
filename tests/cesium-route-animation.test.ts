@@ -1590,10 +1590,10 @@ describe("CesiumRouteAnimationEngine camera views", () => {
     );
     assert.equal(mock.cameraViews.at(-1)!.pitch, pilot.followPitch);
     assert.equal(marker().show, true, "the aircraft is drawn meanwhile");
-    // A coarse tile returns the depth of the skirt below its edge here.
-    ground = -130464;
+    // The flat triangles of a coarse tile lie far below the globe.
+    ground = -52112;
     frameDrawn();
-    assert.equal(eyes.length, 0, "a tile's skirt is not the ground");
+    assert.equal(eyes.length, 0, "a coarse tile's depth is not the ground");
     ground = 3500;
     frameDrawn();
     assert.equal(marker().show, false);
@@ -1609,10 +1609,14 @@ describe("CesiumRouteAnimationEngine camera views", () => {
     frameDrawn();
     assert.equal(eyes.at(-1), 3552, "Cesium lifting the camera is not the user moving it");
     placed = eyes.length;
-    mock.camera.heading += 1;
+    Object.assign(mock.camera, { roll: 0.2 });
     ground = 3600;
     frameDrawn();
-    assert.equal(eyes.length, placed, "a camera the user has turned stays where it is");
+    assert.equal(eyes.length, placed, "a camera that something else has rolled stays as it is");
+    Object.assign(mock.camera, { roll: undefined });
+    mock.camera.heading += 1;
+    frameDrawn();
+    assert.equal(eyes.length, placed, "and so does one the user has turned");
     // The tile under the next place is not there yet: keep the last height.
     ground = undefined;
     engine.applyProgress(0.3);
