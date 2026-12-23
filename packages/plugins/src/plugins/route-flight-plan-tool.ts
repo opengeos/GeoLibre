@@ -457,8 +457,7 @@ export async function refreshFlightPlanLayer(
   }
   sampledOnM = radiusM;
   // The memo pairs heights with points by index, so it needs the same points in the same order.
-  const memo =
-    sampled && groundMemo?.length === path.length && sameOrder(path) ? groundMemo : null;
+  const memo = sampled && groundMemo?.length === path.length && sameOrder(path) ? groundMemo : null;
   // Ground of the terrain before a change says nothing about the new one.
   const known = path.map((p) =>
     terrainOn && groundMemo && !options.resampleAll ? (knownGround.get(p.join()) ?? null) : null,
