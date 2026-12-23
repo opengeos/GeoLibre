@@ -128,6 +128,22 @@ describe("USGS LiDAR plugin renderer paths", () => {
     assert.equal(host.unregisters(), 1);
   });
 
+  it("keeps the saved projection and one registration across a repeated activate", () => {
+    const host = lifecycleApp();
+    const plugin = createMaplibreUsgsLidarPlugin();
+
+    plugin.activate(host.app);
+    plugin.activate(host.app);
+    assert.equal(projection(), "mercator");
+    assert.equal(host.unregisters(), 1, "the first panel registration is released");
+
+    plugin.deactivate?.(host.app);
+    assert.equal(globalThis.fetch, browserFetch);
+    assert.equal(projection(), "globe");
+    assert.equal(hasCoverageLayer(), false);
+    assert.equal(host.unregisters(), 2);
+  });
+
   it("rolls back activation when the right panel refuses to open", () => {
     const host = lifecycleApp({ open: () => false });
     const plugin = createMaplibreUsgsLidarPlugin();

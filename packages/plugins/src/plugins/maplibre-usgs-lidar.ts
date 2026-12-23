@@ -232,9 +232,11 @@ export function createMaplibreUsgsLidarPlugin(
     activate: (app: GeoLibreAppAPI) => {
       if (!getControlMap(app) || !app.registerRightPanel || !app.openRightPanel) return false;
       try {
+        // A repeated activate must not drop the saved projection or leak the
+        // previous panel registration and fetch route: undo it first.
+        if (pluginActive) cleanup(app, false);
         pluginActive = true;
         const generation = ++activationGeneration;
-        restoreServiceFetch?.();
         restoreServiceFetch = installUsgsLidarServiceFetch(app.nativeFetch);
 
         // Apply the side effects up front: the plugin manager marks the plugin
