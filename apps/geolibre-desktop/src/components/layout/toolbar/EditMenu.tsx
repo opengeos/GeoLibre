@@ -1,6 +1,7 @@
 import {
   canRedoProjectRestore,
   canUndoProjectRestore,
+  hasLayerVectorData,
   redo,
   subscribeProjectRestoreHistory,
   undo,
@@ -26,6 +27,7 @@ import {
   PinOff,
   Redo2,
   Ruler,
+  ScanSearch,
   Shuffle,
   SquareDashed,
   SquareFunction,
@@ -40,6 +42,7 @@ import { useMapCapabilities } from "../../../hooks/useMapCapabilities";
 import {
   clearFeatureSelection,
   exportSelectionAsLayer,
+  findSimilarToSelection,
   invertLayerSelection,
   pinSelectedFeature,
   zoomToSelection,
@@ -102,6 +105,9 @@ export function EditMenu({ chrome, mapControllerRef }: EditMenuProps) {
   const setComparePin = useAppStore((s) => s.setComparePin);
   // A comparison is with one feature, so pinning needs exactly one selected.
   const canPin = activeLayerSelectable && selectionCount === 1;
+  // Find similar features opens without a feature too, and asks for one, so
+  // it only needs a layer whose features GeoLibre holds.
+  const hasLayerWithFeatures = useAppStore((s) => s.layers.some(hasLayerVectorData));
   const uiProfile = useDesktopSettingsStore((s) => s.desktopSettings.uiProfile);
   const deploymentCapabilities = useAppStore((s) => s.deploymentCapabilities);
   // Same dual gate as ProjectMenu: the deployment's capability first (not on
@@ -227,6 +233,12 @@ export function EditMenu({ chrome, mapControllerRef }: EditMenuProps) {
               <span className="whitespace-nowrap">{t("toolbar.item.pinToCompare")}</span>
             </DropdownMenuItem>
           ))}
+        {show("edit.findSimilar") && (
+          <DropdownMenuItem disabled={!hasLayerWithFeatures} onSelect={findSimilarToSelection}>
+            <ScanSearch className={iconClass} />
+            <span className="whitespace-nowrap">{t("toolbar.item.findSimilarEllipsis")}</span>
+          </DropdownMenuItem>
+        )}
         {show("edit.exportSelection") && (
           <DropdownMenuItem disabled={!hasSelection} onSelect={handleExportSelection}>
             <FilePlus2 className={iconClass} />

@@ -1,11 +1,11 @@
 import type { ArcgisDeckOverlay } from "./arcgis-deck/overlay";
-import { getActiveMapCrsInfo, MAP_CRS_CHANGE_EVENT } from "@geolibre/core";
+import { getActiveMapCrsInfo, MAP_CRS_CHANGE_EVENT, MAP_DISPLAY_CRS_EVENT } from "@geolibre/core";
 import {
   setGeoArrowDeckOverlayHost,
   type GeoArrowDeckLayerDescriptor,
   type GeoArrowDeckOverlayHost,
 } from "@geolibre/map/geoarrow-deck-layer";
-import type { Layer, LayerExtension } from "@deck.gl/core";
+import type { Layer, LayerContext, LayerExtension } from "@deck.gl/core";
 import type { MapboxOverlay } from "@deck.gl/mapbox";
 import type { Device } from "@luma.gl/core";
 import type { GeoLibreAppAPI, GeoLibreDeckGL } from "../types";
@@ -363,9 +363,28 @@ function detachOverlayForCustomProjection(): void {
   }
 }
 
+/**
+ * Has deck.gl draw for the projection the map is in now. Once on the map, an
+ * interleaved `MapboxOverlay` picks its globe or its flat view only in
+ * `setProps` and on `styledata`, and MapLibre's `setProjection` fires no
+ * `styledata`, so after a switch the layers would stay where the old projection
+ * puts them. Empty props pick the view again without touching the layers. Not
+ * needed once deck.gl follows `projectiontransition` itself
+ * (visgl/deck.gl#11549).
+ */
+function followMapProjection(): void {
+  if (!overlay || !overlayMounted || "mount" in overlay) return;
+  // deck.gl throws on any other projection. The app takes the overlay off the
+  // map before it enters a custom CRS, but a script can set one directly.
+  // engine-audit-allow: getMap-mapbox (only MapLibre maps have custom CRSs)
+  if (isCustomMapLibreProjection(appRef?.getMap?.())) return;
+  overlay.setProps({});
+}
+
 if (typeof window !== "undefined" && !customCrsDetachListenerAttached) {
   customCrsDetachListenerAttached = true;
   window.addEventListener(MAP_CRS_CHANGE_EVENT, detachOverlayForCustomProjection);
+  window.addEventListener(MAP_DISPLAY_CRS_EVENT, followMapProjection);
 }
 
 /**
@@ -596,11 +615,10 @@ type GeoArrowDeckCore = Pick<GeoLibreDeckGL["core"], "LayerExtension">;
  * ground ties with it, so rounding decides which features are drawn. Between
  * zoom 11 and 12 MapLibre flattens the globe while deck.gl keeps a sphere, and
  * the whole layer can end up below the surface. So the layer takes the front
- * half of the depth range, which keeps its own features in order, and the far
- * side is worked out here instead. That is done per pixel because a long line or
- * a wide polygon can be in view while its vertices are past the horizon. It also
- * keeps clicks off the far side: deck.gl picks with the same shader, but without
- * the globe's surface.
+ * half of the depth range, and the far side is worked out here instead. That is
+ * done per pixel because a long line or a wide polygon can be in view while its
+ * vertices are past the horizon. It also keeps clicks off the far side: deck.gl
+ * picks with the same shader, but without the globe's surface.
  */
 const GLOBE_SURFACE_SHADERS = {
   "vs:#decl": `
@@ -647,6 +665,22 @@ function getGlobeSurfaceExtension(core: GeoArrowDeckCore): LayerExtension {
       static override extensionName = "GlobeSurfaceExtension";
       override getShaders() {
         return { inject: GLOBE_SURFACE_SHADERS };
+      }
+      /**
+       * Keeps the layer's depth on the globe out of the depth buffer, also when
+       * its features have heights. It is not the true depth, so it would hide the
+       * 3D blocks and deck.gl layers drawn above this layer. deck.gl sets the
+       * parameters of the models right before it calls this. Of its map views,
+       * only the globe has a `resolution`.
+       */
+      override draw(
+        this: Layer,
+        { context, parameters }: { context: LayerContext; parameters: object },
+      ) {
+        if (context.viewport.resolution === undefined) return;
+        for (const model of this.getModels()) {
+          model.setParameters({ ...parameters, depthWriteEnabled: false });
+        }
       }
     }
     globeSurfaceExtension = new GlobeSurfaceExtension();
