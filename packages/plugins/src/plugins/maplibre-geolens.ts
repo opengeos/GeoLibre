@@ -428,7 +428,7 @@ export const DEFAULT_GEOLENS_LABELS: GeoLensLabels = {
   publishListChanged:
     "The layers or settings changed, so nothing was sent. Check them, then try again.",
   publishBasemap: (detail) => `Basemap: ${detail}`,
-  publishDryRun: "Dry run",
+  publishDryRun: "Analyze",
   publishDryRunTitle: "Ask the server what publishing would do, without changing anything",
   publishRun: "Publish",
   publishRunTitle: "Upload the publishable layers and save the map on the GeoLens server",
@@ -437,7 +437,7 @@ export const DEFAULT_GEOLENS_LABELS: GeoLensLabels = {
   publishApplying: "Sending the map to GeoLens…",
   publishProcessing: (done, total) => `GeoLens is processing datasets (${done} of ${total} done)…`,
   publishSavingMap: "Saving the map…",
-  publishDryRunDone: "Dry run complete. Nothing was published or changed.",
+  publishDryRunDone: "Analysis complete. Nothing was published or changed.",
   publishDone: "Published.",
   publishDonePartly: "The map was saved, but not everything was published; see below.",
   publishMapFailed: "The datasets were published, but the map wasn't saved.",

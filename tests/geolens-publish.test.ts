@@ -689,6 +689,14 @@ it("says that GeoLens administrators may see a private item", async (t) => {
   assert.doesNotMatch(option.textContent!, /only you/i);
 });
 
+it("calls the check without changes Analyze, as GeoLens does", async (t) => {
+  const panel = await publishPanel(t, () => ({}));
+  panel.click("Analyze");
+  await t.waitFor(() => assert.equal(panel.name.disabled, false));
+  assert.match(document.body.textContent!, /Analysis complete\. Nothing was published/);
+  assert.doesNotMatch(document.body.innerHTML, /dry.run/i);
+});
+
 it("clears the earlier outcome when a publish is refused for a blank name", async (t) => {
   const panel = await publishPanel(t, (body) => ({
     accepted: true,
