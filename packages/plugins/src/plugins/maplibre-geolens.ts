@@ -86,12 +86,14 @@ import {
   planGeoLensPublish,
   publicationIntent,
   publishedEntries,
+  publishWarningId,
   GeoLensPublishUnknownOutcomeError,
   runGeoLensPublish,
   type GeoLensPublishPlan,
   type GeoLensPublishResult,
   type GeoLensPublishStatus,
   type GeoLensPublishVisibility,
+  type GeoLensPublishWarning,
 } from "./geolens-publish";
 
 /**
@@ -244,6 +246,18 @@ export interface GeoLensLabels {
   publishError: (message: string) => string;
   publishDatasetAction: (name: string, action: string, dryRun: boolean) => string;
   publishMapAction: (action: string, dryRun: boolean) => string;
+  publishMessage: (
+    code: string,
+    name: string | null,
+    message: string,
+    fix: string | null,
+  ) => string;
+  publishWarningsHeading: (count: number) => string;
+  publishWarningsStopped: string;
+  publishWarningsBeforeMap: string;
+  publishLateWarnings: (count: number) => string;
+  publishAcceptWarnings: string;
+  publishAcceptWarningsTitle: string;
   publishLayerFailed: (name: string, reason: string) => string;
   publishLayerPending: (name: string) => string;
   publishNothing: string;
@@ -427,6 +441,18 @@ export const DEFAULT_GEOLENS_LABELS: GeoLensLabels = {
         action
       ] ?? action
     }`,
+  publishMessage: (code, name, message, fix) =>
+    `${code}: ${name ? `${name}: ` : ""}${message}${fix ? ` ${fix}` : ""}`,
+  publishWarningsHeading: (count) =>
+    `${count} warning${count === 1 ? "" : "s"} from GeoLens to review`,
+  publishWarningsStopped: "Nothing was published yet. Review the warnings below.",
+  publishWarningsBeforeMap:
+    "The datasets were published, but the map wasn't saved yet. Review the warnings below.",
+  publishLateWarnings: (count) =>
+    `GeoLens sent ${count} warning${count === 1 ? "" : "s"} about the published layers; see below.`,
+  publishAcceptWarnings: "Accept warnings and publish",
+  publishAcceptWarningsTitle:
+    "Publish with the warnings listed here. Any other warning stops the publish again.",
   publishLayerFailed: (name, reason) => `${name}: not published (${reason})`,
   publishLayerPending: (name) =>
     `${name}: GeoLens is still processing it; publish again later to add it to the map`,
@@ -1868,7 +1894,9 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
 
   const status = el("div", CSS.status, "");
   status.setAttribute("role", "status");
+  status.tabIndex = -1;
   const errorLine = el("div", CSS.error, "");
+  errorLine.setAttribute("role", "alert");
   const results = el("div", "display:flex;flex-direction:column;gap:3px;");
 
   body.append(
@@ -1953,6 +1981,8 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
       }),
     ) ?? "";
   let drawn = "";
+  /** The list as it was for the run whose warnings are shown, or as the user changed it since. */
+  let warnedList = "";
 
   const renderPlan = (): void => {
     const plan = currentPlan();
@@ -1990,7 +2020,10 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
         checkbox.disabled = busy !== null;
         checkbox.addEventListener("change", () => {
           choices.set(entry.layerId, checkbox.checked);
+          // A layer added since the warnings still has to be pointed out.
+          const same = warnedList === drawn;
           renderPlan();
+          if (same) warnedList = drawn;
         });
         titleRow.append(checkbox);
       }
@@ -2035,21 +2068,69 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
     publishButton.disabled = !idle || !!reason || published === 0;
   };
 
+  // Enter held down would press the button again as soon as the run ends.
+  actions.addEventListener("keydown", (event) => {
+    if (event.repeat && event.key === "Enter") event.preventDefault();
+  });
+  let started = publishButton;
   const setBusy = (controller: AbortController | null): void => {
+    // The button in use is about to be disabled or hidden, which would drop
+    // the keyboard focus to the page.
+    const active = document.activeElement;
+    const pressed = [dryRunButton, publishButton].find((b) => b === active);
+    if (controller) started = pressed ?? publishButton;
+    const leaving = !controller && (active === status || active === cancelButton);
     busy = controller;
     cancelButton.style.display = controller ? "" : "none";
+    // Not Cancel: a second Enter would stop the run.
+    if (controller && pressed) status.focus();
     nameInput.disabled = !!controller;
     visibilitySelect.disabled = !!controller;
     renderPlan();
+    if (leaving) (started.disabled ? toggle : started).focus();
   };
 
-  const showResult = (plan: GeoLensPublishPlan, result: GeoLensPublishResult): void => {
+  /** List the warnings to accept, with the button that publishes with them. */
+  const warningsToAccept = (warnings: readonly GeoLensPublishWarning[]): HTMLElement => {
+    const heading = labels.publishWarningsHeading(warnings.length);
+    const box = el("div", CSS.card);
+    box.setAttribute("role", "group");
+    box.setAttribute("aria-label", heading);
+    box.tabIndex = -1;
+    const list = el("ul", "margin:0;padding-inline-start:16px;");
+    for (const { code, name, message, fix } of warnings) {
+      list.append(el("li", CSS.hint, labels.publishMessage(code, name, message, fix)));
+    }
+    const accept = button(
+      labels.publishAcceptWarnings,
+      CSS.primaryButton,
+      labels.publishAcceptWarningsTitle,
+    );
+    accept.style.alignSelf = "flex-start";
+    accept.addEventListener("click", () => {
+      // This button goes away when the run starts, so keep the focus nearby.
+      status.focus();
+      void run(false, new Set(warnings.map(publishWarningId)));
+    });
+    box.append(el("div", CSS.editsHeading, heading), list, accept);
+    return box;
+  };
+
+  const showResult = (
+    plan: GeoLensPublishPlan,
+    result: GeoLensPublishResult,
+    toAccept: readonly GeoLensPublishWarning[] = [],
+  ): void => {
     results.replaceChildren();
+    if (toAccept.length) results.append(warningsToAccept(toAccept));
+    // A publish that stopped first only has the answers of its check.
+    const planned = result.dryRun || result.stopped === "before-publish";
+    const listedIds = new Set(toAccept.map(publishWarningId));
     const nameByDatasetKey = new Map(
       plan.entries.filter((e) => e.datasetKey).map((e) => [e.datasetKey!, e.name]),
     );
-    const nameByLayerKey = new Map(
-      plan.entries.filter((e) => e.mapLayer).map((e) => [e.mapLayer!.key, e.name]),
+    const entryByLayerKey = new Map(
+      plan.entries.filter((e) => e.mapLayer).map((e) => [e.mapLayer!.key, e]),
     );
     const line = (text: string, error = false) =>
       results.append(el("div", error ? CSS.error : CSS.hint, text));
@@ -2061,22 +2142,32 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
     );
     const failedIds = new Set(result.failed.map((f) => f.layerId));
     const pendingIds = new Set(result.pending.map((p) => p.layerId));
+    let late = 0;
     for (const dataset of result.datasets) {
       const name = nameByDatasetKey.get(dataset.datasetKey) ?? dataset.datasetKey;
       const layerId = layerByDatasetKey.get(dataset.datasetKey);
-      if (!result.dryRun && layerId && failedIds.has(layerId)) continue; // listed below with its reason
-      if (!result.dryRun && layerId && pendingIds.has(layerId)) {
-        line(labels.publishDatasetPending(name));
-        continue;
+      // A failed layer is listed below with its reason, so only its warnings go here.
+      const failed = !planned && !!layerId && failedIds.has(layerId);
+      const waiting = !planned && !!layerId && pendingIds.has(layerId);
+      if (waiting) line(labels.publishDatasetPending(name));
+      else if (!failed) {
+        line(
+          labels.publishDatasetAction(name, dataset.action, planned),
+          dataset.action === "error",
+        );
       }
-      line(
-        labels.publishDatasetAction(name, dataset.action, result.dryRun),
-        dataset.action === "error",
-      );
-      for (const message of dataset.messages.filter((m) => m.severity !== "info")) {
-        line(`${name}: ${message.message}`, message.severity === "error");
+      for (const message of dataset.messages) {
+        const { code, severity, message: text, fix = null } = message;
+        if (severity === "info" || (severity === "error" && (failed || waiting))) continue;
+        if (
+          planned &&
+          listedIds.has(publishWarningId({ code, layerId: layerId ?? null, message: text }))
+        )
+          continue;
+        if (!planned && severity === "warning") late++;
+        line(labels.publishMessage(code, name, text, fix), severity === "error");
       }
-      if (result.dryRun) for (const error of dataset.errors) line(`${name}: ${error}`, true);
+      if (planned) for (const error of dataset.errors) line(`${name}: ${error}`, true);
     }
     for (const failure of result.failed) {
       line(labels.publishLayerFailed(failure.name, failure.reason), true);
@@ -2087,21 +2178,24 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
       }
     }
     if (result.map) {
-      line(
-        labels.publishMapAction(result.map.action, result.dryRun),
-        result.map.action === "error",
-      );
+      line(labels.publishMapAction(result.map.action, planned), result.map.action === "error");
       for (const message of result.map.messages) {
         // A052 only means "wait for the job", which the run already did.
-        if (!result.dryRun && message.code === "A052" && result.map.action !== "error") continue;
-        const layerName = message.layer ? nameByLayerKey.get(message.layer) : undefined;
+        if (!planned && message.code === "A052" && result.map.action !== "error") continue;
+        const entry = message.layer ? entryByLayerKey.get(message.layer) : undefined;
+        const { code, message: text, fix = null } = message;
+        if (
+          listedIds.has(publishWarningId({ code, layerId: entry?.layerId ?? null, message: text }))
+        ) {
+          continue;
+        }
         line(
-          `${layerName ? `${layerName}: ` : ""}${message.message}${message.fix ? ` ${message.fix}` : ""}`,
+          labels.publishMessage(code, entry?.name ?? null, text, fix),
           message.severity === "error",
         );
       }
       const viewer = result.map.viewerUrl;
-      if (!result.dryRun && viewer && result.map.action !== "error") {
+      if (!planned && viewer && result.map.action !== "error") {
         const link = button(labels.publishOpenMap, CSS.action);
         link.style.alignSelf = "flex-start";
         link.addEventListener("click", () => {
@@ -2111,15 +2205,20 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
         results.append(link);
       }
     }
+    // The status line is what a screen reader announces.
+    if (late)
+      status.textContent = `${status.textContent} ${labels.publishLateWarnings(late)}`.trim();
   };
 
-  const run = async (dryRun: boolean): Promise<void> => {
+  const run = async (dryRun: boolean, acceptedWarnings?: ReadonlySet<string>): Promise<void> => {
     if (!client || busy || blockedReason()) return;
     const plan = currentPlan();
     // The list redraws a moment after a change, and later while changes keep
     // coming. A layer added, shown or renamed since must be seen before it is sent.
-    if (listed(plan) !== drawn) {
+    // Warnings are accepted for the layers they were given for.
+    if (listed(plan) !== drawn || (acceptedWarnings && drawn !== warnedList)) {
       renderPlan();
+      warnedList = drawn;
       errorLine.textContent = "";
       status.textContent = labels.publishListChanged;
       return;
@@ -2135,6 +2234,8 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
       nameInput.reportValidity();
       return;
     }
+    warnedList = drawn;
+    let review: HTMLElement | null = null;
     const controller = new AbortController();
     setBusy(controller);
     errorLine.textContent = "";
@@ -2187,6 +2288,7 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
           capabilities?.requireMetadataForPublish ?? false,
         ),
         dryRun,
+        acceptedWarnings,
         clientVersion: clientVersion(),
         maxFileSizeBytes: capabilities?.maxFileSizeBytes,
         fetchImpl,
@@ -2238,6 +2340,15 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
         showResult(plan, result);
         return;
       }
+      if (result.stopped) {
+        status.textContent =
+          result.stopped === "before-map"
+            ? labels.publishWarningsBeforeMap
+            : labels.publishWarningsStopped;
+        showResult(plan, result, result.warnings);
+        review = results.firstElementChild as HTMLElement;
+        return;
+      }
       // A dataset counts as published once confirmed: not failed, not pending.
       const unsettled = new Set([
         ...result.failed.map((f) => f.layerId),
@@ -2254,7 +2365,7 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
       const mapSaved = result.map !== null && result.map.action !== "error";
       status.textContent = dryRun
         ? labels.publishDryRunDone
-        : mapSaved && (result.error !== null || result.pending.length > 0)
+        : mapSaved && (result.error !== null || unsettled.size > 0)
           ? labels.publishDonePartly
           : mapSaved
             ? labels.publishDone
@@ -2264,9 +2375,12 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
       if (result.error) {
         errorLine.textContent = result.cancelled
           ? labels.publishCancelled
-          : labels.publishPartial(result.error);
+          : mapSaved || anyDataset
+            ? labels.publishPartial(result.error)
+            : labels.publishError(result.error);
       }
-      showResult(plan, result);
+      // Warnings about a project that was closed meanwhile can't be accepted here.
+      showResult(plan, result, projectChanged ? [] : result.warnings);
     } catch (error) {
       status.textContent = "";
       if (error instanceof GeoLensPublishUnknownOutcomeError && !targetChanged()) {
@@ -2284,6 +2398,10 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
         : labels.publishError(messageOf(error));
     } finally {
       setBusy(null);
+      // Bring keyboard and screen reader users to the question, unless they
+      // have moved on to another part of the app.
+      const active = document.activeElement;
+      if (!active || active === document.body || section.contains(active)) review?.focus();
     }
   };
 

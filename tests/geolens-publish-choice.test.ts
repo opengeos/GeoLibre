@@ -74,7 +74,12 @@ interface Manifest {
 async function openPanel(
   t: TestContext,
   layers: GeoLibreLayer[],
-  options: { saved?: GeoLensProjectState; hiddenGroup?: string; loseReply?: "first" | "map" } = {},
+  options: {
+    saved?: GeoLensProjectState;
+    hiddenGroup?: string;
+    loseReply?: "first" | "map";
+    mapMessages?: unknown[];
+  } = {},
 ) {
   const previousStore = useAppStore.getState();
   const previousState = getGeoLensProjectState();
@@ -98,6 +103,10 @@ async function openPanel(
       let results: unknown[] = [];
       if (path.endsWith("/apply")) {
         const manifest = JSON.parse(text) as Manifest;
+        if (options.mapMessages) {
+          const [{ key }] = manifest.maps;
+          maps = [{ map_key: key, action: "update", map_id: "m", messages: options.mapMessages }];
+        }
         manifests.push(manifest);
         const lost = manifest.datasets.length ? "first" : "map";
         if (options.loseReply === lost && !manifest.dry_run) throw new TypeError("Failed to fetch");
@@ -180,7 +189,7 @@ async function openPanel(
       select.value = level;
       select.dispatchEvent(new win.Event("change") as never);
     },
-    run: async (action: "publishDryRun" | "publishRun") => {
+    run: async (action: "publishDryRun" | "publishRun" | "publishAcceptWarnings") => {
       nameMap();
       const start = requests.length;
       button(labels[action]).click();
@@ -307,7 +316,7 @@ const lateChanges: Record<string, { layers: GeoLibreLayer[]; layerGroups?: never
   },
 };
 
-for (const action of ["publishDryRun", "publishRun"] as const) {
+for (const action of ["publishDryRun", "publishRun", "publishAcceptWarnings"] as const) {
   describe(`a list that is out of date: ${action}`, () => {
     for (const [change, after] of Object.entries(lateChanges)) {
       it(`sends nothing when ${change} after it was drawn`, async (t) => {
@@ -321,9 +330,11 @@ for (const action of ["publishDryRun", "publishRun"] as const) {
         const layerKeys = { other: "geolibre-aaa" };
         const panel = await openPanel(t, before, {
           saved: { serverUrl: SERVER, mapKey: MAP_KEY, layerKeys },
+          mapMessages: [{ code: "A057", severity: "warning", message: "More people." }],
         });
         panel.share("public");
         panel.nameMap();
+        if (action === "publishAcceptWarnings") await panel.run("publishRun");
         const sent = panel.requests.length;
         useAppStore.setState(after);
         panel.click(labels[action]);
@@ -342,6 +353,7 @@ for (const action of ["publishDryRun", "publishRun"] as const) {
       });
     }
 
+    if (action === "publishAcceptWarnings") return;
     it("goes ahead when only the data or the style changed", async (t) => {
       const panel = await openPanel(t, [drawing("shown")]);
       const style = { ...DEFAULT_LAYER_STYLE, strokeWidth: 7 };
@@ -350,6 +362,60 @@ for (const action of ["publishDryRun", "publishRun"] as const) {
     });
   });
 }
+
+describe("accepting warnings for the layers they were given for", () => {
+  const mapMessages = [{ code: "A057", severity: "warning", message: "More people." }];
+  const acceptButton = () =>
+    [...document.querySelectorAll("button")].find(
+      (button) => button.textContent === labels.publishAcceptWarnings,
+    );
+
+  it("asks to check the list when a layer was added during the run", async (t) => {
+    const panel = await openPanel(t, [drawing("shown")], { mapMessages });
+    panel.nameMap();
+    panel.click(labels.publishRun);
+    useAppStore.setState({ layers: [drawing("shown"), drawing("late")] });
+    await t.waitFor(() => assert.ok(acceptButton()));
+    assert.equal(panel.checkbox("late").checked, true);
+    const before = panel.requests.length;
+    panel.click(labels.publishAcceptWarnings);
+    // A run that went ahead hashes the layers before its first request.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(panel.requests.length, before);
+    assert.ok(document.body.textContent!.includes(labels.publishListChanged));
+    const sent = await panel.run("publishAcceptWarnings");
+    assert.ok(sent.includes("late-data"), "the list was shown, so the next press goes ahead");
+  });
+
+  it("still asks when the user unchecked another layer after one was added", async (t) => {
+    const layers = [drawing("shown"), drawing("other")];
+    const panel = await openPanel(t, layers, { mapMessages });
+    panel.nameMap();
+    panel.click(labels.publishRun);
+    useAppStore.setState({ layers: [...layers, drawing("late")] });
+    await t.waitFor(() => assert.ok(acceptButton()));
+    panel.toggle("other");
+    const before = panel.requests.length;
+    panel.click(labels.publishAcceptWarnings);
+    // A run that went ahead hashes the layers before its first request.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(panel.requests.length, before);
+    assert.ok(document.body.textContent!.includes(labels.publishListChanged));
+    const sent = await panel.run("publishAcceptWarnings");
+    assert.ok(sent.includes("late-data"));
+    assert.deepEqual(traces(sent, "other"), []);
+  });
+
+  it("goes ahead when the user unchecked a layer because of a warning", async (t) => {
+    const layers = [drawing("shown"), drawing("other")];
+    const panel = await openPanel(t, layers, { mapMessages });
+    await panel.run("publishRun");
+    panel.toggle("other");
+    const sent = await panel.run("publishAcceptWarnings");
+    assert.ok(sent.includes("shown-data"));
+    assert.deepEqual(traces(sent, "other"), []);
+  });
+});
 
 describe("choosing layers in the panel", () => {
   it("forgets that a hidden layer was checked when the server changes", async (t) => {
