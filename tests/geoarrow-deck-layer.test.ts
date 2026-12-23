@@ -10,7 +10,9 @@ import {
   type GeoArrowBatch,
   type GeoLibreLayer,
 } from "@geolibre/core";
+import { LayerExtension, type Layer } from "@deck.gl/core";
 import { GeoJsonLayer, PathLayer, ScatterplotLayer } from "@deck.gl/layers";
+import type { Geometry } from "geojson";
 import {
   buildGeoArrowBinaryData,
   buildGeoArrowDeckLayerDescriptor,
@@ -28,6 +30,38 @@ import { MapController } from "../packages/map/src/map-controller";
 import { instantiateGeoArrowDeckLayer } from "../packages/plugins/src/plugins/shared-deck-overlay";
 
 const deckLayers = { GeoJsonLayer, PathLayer, ScatterplotLayer };
+const deck = { core: { LayerExtension }, layers: deckLayers };
+
+interface RenderedSublayer {
+  readonly id: string;
+  readonly props: {
+    readonly data?: { startIndices?: Uint32Array; attributes?: { indices?: Uint32Array } };
+    readonly extensions: readonly LayerExtension[];
+    readonly parameters: Record<string, unknown>;
+  };
+}
+
+/** The layers a `GeoJsonLayer` draws with, without a GPU to initialize it on. */
+function renderGeoJsonSublayers(layer: Layer): RenderedSublayer[] {
+  const live = layer as unknown as {
+    props: Record<string, unknown>;
+    state: Record<string, unknown>;
+    updateState(params: Record<string, unknown>): void;
+    renderLayers(): unknown[];
+  };
+  live.state = { layerProps: {}, features: {} };
+  live.updateState({
+    props: live.props,
+    oldProps: {},
+    changeFlags: {
+      dataChanged: true,
+      propsChanged: true,
+      updateTriggersChanged: false,
+      somethingChanged: true,
+    },
+  });
+  return live.renderLayers().flat().filter(Boolean) as RenderedSublayer[];
+}
 
 function rgbHex(r: number, g: number, b: number): string {
   return `#${[r, g, b].map((v) => Math.round(v).toString(16).padStart(2, "0")).join("")}`;
@@ -250,7 +284,7 @@ describe("geoarrow-deck-layer", () => {
     assert.equal(descriptor.data.attributes.getFillColor.value[10], 0);
     assert.deepEqual([...descriptor.data.attributes.getFilterValue!.value], [0, 1, 1]);
 
-    const liveLayer = instantiateGeoArrowDeckLayer({ layers: deckLayers }, descriptor);
+    const liveLayer = instantiateGeoArrowDeckLayer(deck, descriptor);
     assert.equal(liveLayer.id, "quakes-gpu");
     assert.equal(liveLayer instanceof deckLayers.ScatterplotLayer, true);
   });
@@ -532,7 +566,7 @@ describe("geoarrow-deck-layer", () => {
     assert.equal(descriptor.data.attributes.getColor.value[0], 255);
     assert.equal(descriptor.data.attributes.getColor.value[3], 128);
 
-    const liveLayer = instantiateGeoArrowDeckLayer({ layers: deckLayers }, descriptor);
+    const liveLayer = instantiateGeoArrowDeckLayer(deck, descriptor);
     assert.equal(liveLayer instanceof deckLayers.PathLayer, true);
   });
 
@@ -630,40 +664,10 @@ describe("geoarrow-deck-layer", () => {
 
     // Real @deck.gl/layers GeoJsonLayer binary update produces SolidPolygonLayer (with triangles)
     // and PathLayer (with ring startIndices) sublayers!
-    const liveLayer = instantiateGeoArrowDeckLayer(
-      { layers: deckLayers },
-      descriptor,
-    ) as unknown as {
-      id: string;
-      props: Record<string, unknown>;
-      state: Record<string, unknown>;
-      updateState(params: Record<string, unknown>): void;
-      renderLayers(): unknown[];
-    };
+    const liveLayer = instantiateGeoArrowDeckLayer(deck, descriptor);
     assert.equal(liveLayer.id, "polys");
     assert.equal(liveLayer instanceof deckLayers.GeoJsonLayer, true);
-    liveLayer.state = { layerProps: {}, features: {} };
-    liveLayer.updateState({
-      props: liveLayer.props,
-      oldProps: {},
-      changeFlags: {
-        dataChanged: true,
-        propsChanged: true,
-        updateTriggersChanged: false,
-        somethingChanged: true,
-      },
-    });
-    const sublayers = liveLayer
-      .renderLayers()
-      .flat()
-      .filter(
-        (
-          s,
-        ): s is {
-          id: string;
-          props: { data?: { startIndices?: Uint32Array; attributes?: { indices?: Uint32Array } } };
-        } => Boolean(s),
-      );
+    const sublayers = renderGeoJsonSublayers(liveLayer);
     const fillSub = sublayers.find((s) => s.id.endsWith("-polygons-fill"));
     const strokeSub = sublayers.find((s) => s.id.endsWith("-polygons-stroke"));
     assert.ok(fillSub, "expected SolidPolygonLayer fill sublayer");
@@ -745,7 +749,7 @@ describe("geoarrow-deck-layer", () => {
       `Expected area ${expectedArea}, got ${totalArea}`,
     );
 
-    const liveLayer = instantiateGeoArrowDeckLayer({ layers: deckLayers }, descriptor);
+    const liveLayer = instantiateGeoArrowDeckLayer(deck, descriptor);
     assert.equal(liveLayer instanceof deckLayers.GeoJsonLayer, true);
   });
 
@@ -1350,5 +1354,96 @@ describe("geoarrow-deck-layer", () => {
     cThrow.destroy();
     assert.equal(mapRemoved, true);
     clearVectorDatasets();
+  });
+});
+
+describe("GeoArrow deck layers on the globe", () => {
+  const SHAPES = {
+    points: { type: "Point", coordinates: [10, 20] },
+    lines: {
+      type: "LineString",
+      coordinates: [
+        [0, 0],
+        [10, 20],
+      ],
+    },
+    polygons: {
+      type: "Polygon",
+      coordinates: [
+        [
+          [0, 0],
+          [4, 0],
+          [4, 4],
+          [0, 0],
+        ],
+      ],
+    },
+  } satisfies Record<string, Geometry>;
+
+  function layerFor(geometry: Geometry, fillColor = "#2563eb"): Layer {
+    const batch = featureCollectionToGeoArrow(
+      {
+        type: "FeatureCollection",
+        features: [{ type: "Feature", geometry, properties: {} }],
+      },
+      { columnar: true },
+    );
+    assert.ok(batch);
+    return instantiateGeoArrowDeckLayer(
+      deck,
+      buildGeoArrowDeckLayerDescriptor("large", batch, { style: { fillColor } }),
+    );
+  }
+
+  /** What reaches the GPU: a `GeoJsonLayer` only hands its props on. */
+  function drawnLayers(layer: Layer): RenderedSublayer[] {
+    return layer instanceof GeoJsonLayer
+      ? renderGeoJsonSublayers(layer)
+      : [layer as unknown as RenderedSublayer];
+  }
+
+  for (const [kind, geometry] of Object.entries(SHAPES)) {
+    it(`draws ${kind} in front of the globe's surface, without the far side`, () => {
+      const drawn = drawnLayers(layerFor(geometry));
+      // A polygon's fill and outline are two layers, and both need it.
+      assert.equal(drawn.length, kind === "polygons" ? 2 : 1);
+      for (const { id, props } of drawn) {
+        assert.equal(props.extensions.length, 1, id);
+        const { inject } = props.extensions[0].getShaders.call(
+          null as never,
+          props.extensions[0],
+        ) as { inject: Record<string, string> };
+        const vertex = inject["vs:DECKGL_FILTER_GL_POSITION"];
+        assert.match(vertex, /if \(project\.projectionMode == PROJECTION_MODE_GLOBE\)/, id);
+        assert.match(vertex, /position\.z =/, id);
+        assert.match(inject["fs:#main-start"], /discard/, id);
+      }
+    });
+  }
+
+  it("leaves the depth buffer alone unless the features have real heights", () => {
+    // A layer on the ground that wrote depth would show through the deck.gl
+    // layers above it. One with heights needs it to keep its features in order.
+    const withHeight = (z: number): Geometry => ({
+      type: "LineString",
+      coordinates: [
+        [0, 0, 0],
+        [10, 20, z],
+      ],
+    });
+    for (const geometry of [...Object.values(SHAPES), withHeight(0)]) {
+      for (const { id, props } of drawnLayers(layerFor(geometry))) {
+        assert.equal(props.parameters.depthWriteEnabled, false, `${geometry.type} ${id}`);
+      }
+    }
+    const [raised] = drawnLayers(layerFor(withHeight(120)));
+    assert.equal(raised.props.parameters.depthWriteEnabled, undefined);
+  });
+
+  it("keeps the same shaders when a layer is restyled", () => {
+    // deck.gl rebuilds a layer whose extensions are not equal to the last ones.
+    const [before] = drawnLayers(layerFor(SHAPES.points, "#2563eb"));
+    const [after] = drawnLayers(layerFor(SHAPES.points, "#ef4444"));
+    assert.ok(after.props.extensions[0].equals(before.props.extensions[0]));
   });
 });
