@@ -1,5 +1,6 @@
 import {
   canRankLayerFeatures,
+  getLayerFeatureCount,
   POPUP_IMAGE_HEIGHT_RANGE,
   POPUP_MAX_WIDTH_RANGE,
   popupFieldLabel,
@@ -15,11 +16,13 @@ import {
   type PopupRankOrder,
 } from "@geolibre/core";
 import { Button, Input, Label, Select } from "@geolibre/ui";
+import type { Feature } from "geojson";
 import { ChevronDown, ChevronUp, GripVertical, Plus, SquareFunction, Trash2 } from "lucide-react";
 import { useMemo, useState, type DragEvent as ReactDragEvent } from "react";
 import { useTranslation } from "react-i18next";
 import {
   getAttributePropertyNames,
+  getExpressionPreviewFeatures,
   standardExpressionVariables,
 } from "../../lib/expression-inputs";
 import { ExpressionBuilderDialog } from "../expressions/ExpressionBuilderDialog";
@@ -66,6 +69,9 @@ function formatForKind(
 
 /** Which expression slot the modal builder is editing, if any. */
 type BuilderTarget = "title" | "body";
+
+/** The builder's preview features while it is closed. */
+const NO_FEATURES: Feature[] = [];
 
 /**
  * Coerce the decimals input to what the formatter will actually honor: a whole
@@ -166,8 +172,31 @@ export function PopupSection({ layer }: PopupSectionProps) {
   const [builderTarget, setBuilderTarget] = useState<BuilderTarget | null>(null);
   const [draggedField, setDraggedField] = useState<string | null>(null);
 
-  const { metadata: layerMetadata, geojson: layerGeojson } = layer;
-  const features = useMemo(() => layerGeojson?.features ?? [], [layerGeojson]);
+  // The layer's features are in the store (`geojson`) or, for a large import,
+  // held out of it as a GeoArrow batch (`datasetId` / `geoarrow`). Everything
+  // below reads them through whichever of the three the layer carries.
+  const {
+    metadata: layerMetadata,
+    geojson: layerGeojson,
+    datasetId: layerDatasetId,
+    geoarrow: layerGeoarrow,
+  } = layer;
+
+  // The builder's preview features, read only while it is open: for a layer
+  // held out of the store they are copied out of its batch, and the section is
+  // on screen far more often than the builder is.
+  const builderOpen = builderTarget !== null;
+  const features = useMemo(
+    () =>
+      builderOpen
+        ? getExpressionPreviewFeatures({
+            geojson: layerGeojson,
+            datasetId: layerDatasetId,
+            geoarrow: layerGeoarrow,
+          })
+        : NO_FEATURES,
+    [builderOpen, layerGeojson, layerDatasetId, layerGeoarrow],
+  );
 
   // The fields an author may put in a popup: the layer's own attribute columns
   // minus anything fieldVisibility hides or excludes. Sampling the first
@@ -177,27 +206,38 @@ export function PopupSection({ layer }: PopupSectionProps) {
     const names = getAttributePropertyNames({
       metadata: layerMetadata,
       geojson: layerGeojson,
+      datasetId: layerDatasetId,
+      geoarrow: layerGeoarrow,
     });
     const asProperties = Object.fromEntries(names.map((name) => [name, null]));
     return visiblePopupFields(asProperties, layer.fieldVisibility);
-  }, [layerMetadata, layerGeojson, layer.fieldVisibility]);
+  }, [layerMetadata, layerGeojson, layerDatasetId, layerGeoarrow, layer.fieldVisibility]);
 
   // Camera snapshot for the modal Expression Builder, taken per render of the
   // (rarely-open) section rather than via a mapView subscription — see the
   // equivalent comment in SelectByExpressionDialog.
-  const { zoom, variables } = useMemo(() => {
+  const { zoom, variables, featureCount } = useMemo(() => {
     const { zoom: mapZoom, center } = useAppStore.getState().mapView;
+    // The layer's own count, not the preview's: applying an expression writes
+    // this number in place of `@feature_count`, and the builder notes when its
+    // preview holds fewer features than this.
+    const count = getLayerFeatureCount({
+      geojson: layerGeojson,
+      datasetId: layerDatasetId,
+      geoarrow: layerGeoarrow,
+    });
     return {
       zoom: mapZoom,
+      featureCount: count,
       variables: standardExpressionVariables({
         projectName,
         layerName: layer.name,
-        featureCount: features.length,
+        featureCount: count,
         zoom: mapZoom,
         centerLat: center[1],
       }),
     };
-  }, [projectName, layer.name, features]);
+  }, [projectName, layer.name, layerGeojson, layerDatasetId, layerGeoarrow]);
 
   // Validated WITHOUT the `@` variable set, for the same reason as the
   // Attribute Form designer: the popup evaluates these at render time with no
@@ -606,10 +646,10 @@ export function PopupSection({ layer }: PopupSectionProps) {
               )}
 
               {/* A value is ranked among the layer's own features. This
-                  section is only drawn for a layer whose features are in the
-                  store, and a layer that loads by viewport holds only the
-                  ones in view, so the control never sits on a layer it cannot
-                  rank. */}
+                  section is only drawn for a layer that holds them, in the
+                  store or out of it, and a layer that loads by viewport
+                  holds only the ones in view, so the control never sits on a
+                  layer it cannot rank. */}
               {config.kind === "number" && canRankLayerFeatures(layer) && (
                 <div className="space-y-1">
                   <Label htmlFor={`popup-rank-${layer.id}-${config.field}`}>
@@ -814,6 +854,7 @@ export function PopupSection({ layer }: PopupSectionProps) {
             builderTarget === "title" ? titleSource : (popup?.bodyExpression ?? "")
           }
           features={features}
+          featureTotal={featureCount}
           fieldNames={fieldNames}
           zoom={zoom}
           variables={variables}
