@@ -22,7 +22,9 @@ import {
   openRouteAnimationPanel,
   pickVideoMimeType,
   reattachRouteAnimation,
+  RouteVideoUnsupportedError,
   recordRouteAnimation,
+  subscribeRouteAnimation,
   restoreRouteAnimation,
   setRouteAnimationElevation,
   setRouteAnimationProgress,
@@ -1255,11 +1257,22 @@ describe("recording the route animation", () => {
     });
   });
 
+  it("says so when the browser cannot capture a canvas", async () => {
+    await withRecorder(async ({ offscreen }) => {
+      Object.assign(offscreen.canvas, { captureStream: undefined });
+      await assert.rejects(recordRouteAnimation({ size: hd }), RouteVideoUnsupportedError);
+    });
+  });
+
   it("can be stopped while it waits for tiles", async () => {
     await withRecorder(async ({ map }) => {
       map.tiles.loaded = false;
       const controller = new AbortController();
       setTimeout(() => controller.abort(), 5);
+      let played = false;
+      const unsubscribe = subscribeRouteAnimation(() => {
+        played ||= getRouteAnimationSettings().playing;
+      });
       const recording = recordRouteAnimation({ size: hd, signal: controller.signal });
       const ended = await Promise.race([
         recording.then(() => true),
@@ -1267,7 +1280,9 @@ describe("recording the route animation", () => {
       ]);
       map.tiles.loaded = true;
       await recording;
+      unsubscribe();
       assert.equal(ended, true);
+      assert.equal(played, false, "the animation never starts");
       assert.equal(map.map.getPixelRatio(), 1);
       assert.equal(getRouteAnimationSettings().playing, false);
     });

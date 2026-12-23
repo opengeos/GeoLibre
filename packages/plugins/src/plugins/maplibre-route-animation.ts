@@ -1872,9 +1872,11 @@ export interface RouteAnimationRecording {
 export interface RecordRouteAnimationOptions {
   /**
    * Size of the video, filled by the centre of the map (defaults to the size of
-   * the map canvas). The bitrate follows the matching preset.
+   * the map canvas).
    */
   size?: VideoSize;
+  /** Target bitrate of the video (defaults to that of the `screen` preset). */
+  bitsPerSecond?: number;
   /** Frames per second sampled from the canvas (defaults to {@link ROUTE_VIDEO_FPS}). */
   fps?: number;
   /** Aborts the recording early; the partial video up to that point is kept. */
@@ -1900,6 +1902,7 @@ export interface RecordRouteAnimationOptions {
 export async function recordRouteAnimation({
   fps = ROUTE_VIDEO_FPS,
   size,
+  bitsPerSecond = ROUTE_VIDEO_PRESETS.screen.bitsPerSecond,
   signal,
   onProgress,
 }: RecordRouteAnimationOptions = {}): Promise<RouteAnimationRecording> {
@@ -1919,9 +1922,6 @@ export async function recordRouteAnimation({
   if (!mimeType) throw new RouteVideoUnsupportedError();
 
   const mapCanvas = engine.getCanvas();
-  if (typeof mapCanvas.captureStream !== "function") {
-    throw new RouteVideoUnsupportedError();
-  }
 
   // Each map frame is copied into an offscreen canvas that keeps its size: an
   // encoder cannot change its frame size, so recording the map canvas itself
@@ -1934,7 +1934,9 @@ export async function recordRouteAnimation({
   canvas.width = output.width;
   canvas.height = output.height;
   const context = canvas.getContext("2d");
-  if (!context) throw new RouteVideoUnsupportedError();
+  if (!context || typeof canvas.captureStream !== "function") {
+    throw new RouteVideoUnsupportedError();
+  }
   // The default smoothing drops thin lines when a frame is scaled down a lot.
   context.imageSmoothingQuality = "high";
   const copyFrame = () => {
@@ -1943,16 +1945,12 @@ export async function recordRouteAnimation({
     if (crop.width <= 0 || crop.height <= 0) return;
     context.drawImage(mapCanvas, crop.x, crop.y, crop.width, crop.height, 0, 0, width, height);
   };
-  const preset = Object.values(ROUTE_VIDEO_PRESETS).find(
-    (p) => "size" in p && p.size.width === size?.width && p.size.height === size.height,
-  );
-
   const stream = canvas.captureStream(fps);
   let recorder: MediaRecorder;
   try {
     recorder = new MediaRecorder(stream, {
       mimeType,
-      videoBitsPerSecond: (preset ?? ROUTE_VIDEO_PRESETS.screen).bitsPerSecond,
+      videoBitsPerSecond: bitsPerSecond,
     });
   } catch {
     // The constructor can still reject a codec that isTypeSupported accepted;
@@ -2063,7 +2061,7 @@ export async function recordRouteAnimation({
     } while (!settled && !activeEngine.tilesLoaded() && Date.now() < deadline);
     recorder.start(1000);
     started = true;
-    setRouteAnimationSettings({ playing: true });
+    if (!settled) setRouteAnimationSettings({ playing: true });
     // `finished` only settles on stop (below) or a recorder error; racing it
     // here means an encoder failure breaks out promptly instead of hanging.
     await Promise.race([played, finished]);

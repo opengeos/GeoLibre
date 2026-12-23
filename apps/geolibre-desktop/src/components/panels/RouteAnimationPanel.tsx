@@ -487,6 +487,7 @@ function RouteAnimationCard({ mapControllerRef }: RouteAnimationPanelProps) {
       const preset = ROUTE_VIDEO_PRESETS[videoPreset];
       const { blob, extension } = await recordRouteAnimation({
         size: "size" in preset ? preset.size : undefined,
+        bitsPerSecond: preset.bitsPerSecond,
         fps: videoFps,
         signal: controller.signal,
         onProgress: (fraction) => setRecordPercent(Math.round(fraction * 100)),
