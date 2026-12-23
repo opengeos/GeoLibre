@@ -1517,7 +1517,7 @@ async function addPointCloudSet(
 ): Promise<StacPointCloudSetResult> {
   const app = appRef;
   if (!app) throw new Error(labels.addFailed);
-  const { tiles, singles, skipped } = planPointClouds(items, itemBbox);
+  const { tiles, singles, skipped } = planPointClouds(items, tileBbox);
   if (!tiles.length && !singles.length) throw new Error(labels.pointCloudsNone);
   const layerIds: string[] = [];
   const failed: string[] = [];
@@ -1547,7 +1547,8 @@ async function addPointCloudSet(
       tileCount = tiles.length;
     } catch (error) {
       if (signal?.aborted) throw error;
-      failed.push(...tiles.map((tile) => itemTitle(tile.item)));
+      // A set can hold hundreds of tiles, so it is named as one rather than tile by tile.
+      failed.push(labels.pointCloudsGroup(tiles.length));
       // One unreadable tile fails the whole set, so say why (a non-web address, for example).
       if (error instanceof Error && error.message) tileSetError = error.message;
     }
@@ -1600,9 +1601,18 @@ async function addPointCloudSet(
  * the file. Nothing is opened, so the limit on a loaded set does not apply.
  */
 function vpcTilesOf(items: readonly StacItem[]) {
-  return planPointClouds(items, itemBbox, Number.POSITIVE_INFINITY).tiles.filter(
+  return planPointClouds(items, tileBbox, Number.POSITIVE_INFINITY).tiles.filter(
     (tile) => /^https?:\/\//i.test(tile.asset.href) && !hasCredential(tile.asset.href),
   );
+}
+
+/**
+ * A point cloud tile's footprint in RFC 7946 form: a box derived from a geometry that crosses the
+ * antimeridian comes unwrapped (east above 180), which the LiDAR control rejects.
+ */
+function tileBbox(item: StacItem): [number, number, number, number] | null {
+  const box = itemBbox(item);
+  return box ? normalizeBbox(box) : null;
 }
 
 /** Whether a tile can be listed in a saved mosaic: a signed address would expire. */
