@@ -285,6 +285,14 @@ The cast hides upstream changes from TypeScript. After either deck.gl package is
 bumped, run `tests/arcgis-control-adapters.test.ts` and confirm the overlay still
 exposes `_props` with the initial `DeckProps` object.
 
+`followMapProjection` (`packages/plugins/src/plugins/shared-deck-overlay.ts`)
+calls `MapboxOverlay.setProps({})` when the map switches between the globe and
+the flat map, so that deck.gl picks its view again: MapLibre's `setProjection`
+fires no `styledata`, the only map event on which an interleaved overlay looks up
+the projection. `tests/shared-deck-overlay-projection.test.ts` runs the real
+overlay and fails if empty props stop doing that. Once a deck.gl release follows
+`projectiontransition` itself (visgl/deck.gl#11549), the helper can go.
+
 ### `@deck.gl/core` and `@deck.gl/layers` — small city models drawn in meters
 
 `packages/plugins/src/plugins/deckgl-viz/local-frame.ts` inverts how deck.gl
