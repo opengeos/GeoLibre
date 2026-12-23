@@ -983,9 +983,8 @@ export class CesiumRouteAnimationEngine {
     if (!scene.globe || scene.globe.show === false) return 0;
     const height = scene.globe.getHeight(Cesium.Cartographic.fromDegrees(lng, lat));
     // No land is this low: a coarse tile answers with the skirt below its edge.
-    if (height === undefined || height < LOWEST_GROUND_M) return undefined;
-    // `getHeight` leaves out the exaggeration the globe is drawn with.
-    return height * (scene.verticalExaggeration ?? 1);
+    // Otherwise it is the drawn height, which has the terrain exaggeration in it.
+    return height === undefined || height < LOWEST_GROUND_M ? undefined : height;
   }
 
   /** Stop any ease and move the camera out of the aircraft, back to a chase view of its place. */

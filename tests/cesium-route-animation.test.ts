@@ -1530,11 +1530,6 @@ describe("CesiumRouteAnimationEngine camera views", () => {
     const placed = eyes.length;
     frameDrawn();
     assert.equal(eyes.length, placed, "nothing moves while the height stays the same");
-    mock.handle.scene.verticalExaggeration = 2;
-    frameDrawn();
-    assert.equal(eyes.at(-1), 7002, "the terrain is drawn twice as high");
-    mock.handle.scene.verticalExaggeration = 1;
-    frameDrawn();
     // The tile under the next place is not there yet, or is a coarse one that
     // answers with its skirt: keep the last height.
     for (const missing of [undefined, -9000]) {
