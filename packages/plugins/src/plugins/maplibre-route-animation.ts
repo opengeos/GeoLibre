@@ -1257,6 +1257,7 @@ class RouteAnimationEngine {
     );
   }
 
+  /** Where the camera is and looks. MapLibre changes none of it when terrain loads. */
   private cameraKey(): string {
     const { lng, lat } = this.map.getCenter();
     return [lng, lat, this.map.getZoom(), this.map.getPitch(), this.map.getBearing()].join();
