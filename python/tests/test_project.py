@@ -988,6 +988,62 @@ def test_popup_field_rejects_an_unknown_date_format():
         project.popup_field("when", kind="date", date_format="rfc2822")
 
 
+def test_popup_field_ranks_a_number_field():
+    config = project.popup_field("pop", kind="number", thousands=True, rank="highest")
+    assert config == {
+        "field": "pop",
+        "kind": "number",
+        "rank": "highest",
+        "format": {"thousands": True},
+    }
+    assert project.popup_field("pop", kind="number", rank="lowest")["rank"] == "lowest"
+
+
+def test_popup_rank_orders_match_the_app():
+    # Mirrors `PopupRankOrder` in packages/core/src/types/layer.ts.
+    assert project.POPUP_RANK_ORDERS == {"highest", "lowest"}
+
+
+def test_popup_field_rejects_an_unknown_rank_order():
+    with pytest.raises(ValueError, match="rank must be one of"):
+        project.popup_field("pop", kind="number", rank="top")
+
+
+@pytest.mark.parametrize("rank", [{}, [], 1])
+def test_popup_rank_that_is_not_text_raises_value_error(rank):
+    # An unhashable or non-text order from JSON must surface as the documented
+    # ValueError, which the MCP adapter reports, not as a TypeError.
+    with pytest.raises(ValueError, match="rank must be one of"):
+        project.normalize_popup([{"field": "pop", "kind": "number", "rank": rank}])
+
+
+@pytest.mark.parametrize("kind", ["auto", "text", "date", "link", "image"])
+def test_popup_field_rejects_a_rank_on_a_field_that_is_not_a_number(kind):
+    # The app ranks number fields only, so the setting would be saved and then
+    # show nothing.
+    with pytest.raises(ValueError, match='rank needs kind="number"'):
+        project.popup_field("pop", kind=kind, rank="highest")
+
+
+def test_normalize_popup_accepts_a_rank_in_a_field_mapping():
+    config = project.normalize_popup(["name", {"field": "pop", "kind": "number", "rank": "lowest"}])
+    assert config["fields"] == [
+        {"field": "name"},
+        {"field": "pop", "kind": "number", "rank": "lowest"},
+    ]
+
+
+def test_normalize_popup_rejects_a_rank_on_a_field_with_no_kind():
+    with pytest.raises(ValueError, match='rank needs kind="number"'):
+        project.normalize_popup([{"field": "pop", "rank": "highest"}])
+
+
+def test_popup_field_format_block_rejects_a_rank():
+    # Like `hover`, the rank is a setting of the field, not of its format.
+    with pytest.raises(ValueError, match="unknown popup field format key 'rank'"):
+        project.normalize_popup([{"field": "pop", "kind": "number", "format": {"rank": "highest"}}])
+
+
 def test_popup_field_rejects_decimals_out_of_intl_range():
     # Intl.NumberFormat throws past 20, taking the whole popup render with it.
     with pytest.raises(ValueError, match="decimals must be between 0 and 20"):

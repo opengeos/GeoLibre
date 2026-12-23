@@ -52,6 +52,7 @@ export {
   type MapCanvasRasterIdentifyResult,
 } from "./MapCanvas";
 export type { MapDiagnosticEvent } from "./map-diagnostic";
+export type { PopupRankLabels } from "./feature-popup";
 export {
   FEATURE_SELECTION_EVENT,
   featuresIntersectingPolygon,

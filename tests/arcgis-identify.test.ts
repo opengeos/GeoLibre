@@ -3,7 +3,10 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { parseHTML } from "linkedom";
 import { IDENTIFY_ALL_LAYERS_ID, useAppStore } from "@geolibre/core";
 import { createArcgisIdentify } from "../packages/map/src/arcgis-identify";
-import { DEFAULT_IDENTIFY_ALL_LABELS } from "../packages/map/src/identify-all-popup";
+import {
+  DEFAULT_IDENTIFY_ALL_LABELS,
+  type MapCanvasIdentifyAllLabels,
+} from "../packages/map/src/identify-all-popup";
 import type { IdentifiedFeature } from "../packages/map/src/map-engine";
 import { geojsonLayer } from "./helpers/layer-fixtures";
 
@@ -14,7 +17,7 @@ import { geojsonLayer } from "./helpers/layer-fixtures";
 const parks = geojsonLayer({ id: "parks", name: "Parks" });
 const roads = geojsonLayer({ id: "roads", name: "Roads" });
 
-function makeHost(hits: IdentifiedFeature[]) {
+function makeHost(hits: IdentifiedFeature[], labels: Partial<MapCanvasIdentifyAllLabels> = {}) {
   const shown: { content: HTMLElement; onClose?: () => void }[] = [];
   let removed = 0;
   const host = {
@@ -28,7 +31,7 @@ function makeHost(hits: IdentifiedFeature[]) {
     removePopup: () => {
       removed++;
     },
-    labels: () => DEFAULT_IDENTIFY_ALL_LABELS,
+    labels: () => ({ ...DEFAULT_IDENTIFY_ALL_LABELS, ...labels }),
     identifyRaster: () => undefined,
   };
   return { identify: createArcgisIdentify(host), shown, removed: () => removed };
@@ -76,6 +79,37 @@ describe("createArcgisIdentify", () => {
     await settle();
     assert.equal(shown.length, 0);
     assert.equal(useAppStore.getState().selectedFeatureId, null);
+  });
+
+  it("ranks a hit among its layer's features, in the app's wording", async () => {
+    const towns = geojsonLayer({
+      id: "towns",
+      name: "Towns",
+      geojson: {
+        type: "FeatureCollection",
+        features: [15, 40, 90].map((visits) => ({
+          type: "Feature",
+          properties: { visits },
+          geometry: { type: "Point", coordinates: [0, 0] },
+        })),
+      },
+      popup: { fields: [{ field: "visits", kind: "number", rank: "highest" }] },
+    });
+    useAppStore.setState({ layers: [towns], identifyLayerId: "towns" });
+    const { identify, shown } = makeHost(
+      [{ layerId: "towns", featureId: "t2", properties: { visits: 40 }, geometry: null }],
+      {
+        rank: {
+          position: (rank, total) => `${rank}e sur ${total}`,
+          tied: (position) => position,
+        },
+      },
+    );
+    identify.click({ x: 1, y: 2 });
+    await settle();
+    assert.equal(shown.length, 1);
+    const standing = shown[0].content.querySelector(".geolibre-popup-rank");
+    assert.equal(standing?.firstChild?.textContent, "2e sur 3");
   });
 
   it("groups every visible layer's hits for Identify visible layers", async () => {

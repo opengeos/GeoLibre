@@ -166,10 +166,17 @@ m.set_popup(layer, ["name"], title="name", body_expression='["get", "blurb"]')
 m.set_popup(layer, click=False)                        # no popup on click
 ```
 
-A field `kind` is `auto`, `text`, `number`, `date`, `link`, or `image`. Raw HTML
-in a property is **not** rendered as markup, and neither is Markdown (an
-untrusted GeoJSON must not be able to inject it); use `kind="image"`/`"link"`
-for pictures and links, or `body_expression` for composed text.
+A field `kind` is `auto`, `text`, `number`, `date`, `link`, or `image`. On a
+`number` field, `"rank": "highest"` (or `"lowest"`) makes the click popup say
+where the feature stands among the layer's features, such as "12th highest of
+67"; it needs a layer that holds its features (`add_geojson`, `add_markers`),
+not a tile layer or one that loads only the features in view
+(`add_arcgis_layer`).
+
+Raw HTML in a property is **not** rendered as markup, and neither is Markdown
+(an untrusted GeoJSON must not be able to inject it); use
+`kind="image"`/`"link"` for pictures and links, or `body_expression` for
+composed text.
 
 `popup_max_width=` (288-1200) and `popup_image_height=` (40-1200), both in CSS
 pixels, size the click popup and the pictures inside it. They work as top-level
