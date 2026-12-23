@@ -19,6 +19,7 @@ import {
   sampleMapTerrain,
   sampleRemoteElevations,
   useAppStore,
+  type FetchLike,
   type TerrainMapLike,
 } from "@geolibre/core";
 import type { FeatureCollection } from "geojson";
@@ -240,6 +241,13 @@ let groundMemo: (number | null)[] | null = null;
  */
 let knownGround = new Map<string, number | null>();
 
+/** True when {@link knownGround} was built from this path, in this order. */
+function sameOrder(path: LngLat[]): boolean {
+  const keys = [...new Set(path.map((p) => p.join()))];
+  const known = [...knownGround.keys()];
+  return keys.length === known.length && keys.every((k, i) => k === known[i]);
+}
+
 /**
  * The coarse parent-tile height an edit used for points that were not drawn.
  * Kept beside {@link groundMemo} so a passive refresh that resolves nothing
@@ -279,6 +287,18 @@ function cancelRemoteGround(): void {
   remoteAbort = undefined;
 }
 
+/** A fetch aborted by either its own signal (the request timeout) or `cancel`. */
+function fetchUntil(cancel: AbortSignal): FetchLike {
+  return (url, init) => {
+    const both = new AbortController();
+    const stop = (): void => both.abort();
+    init?.signal?.addEventListener("abort", stop, { once: true });
+    cancel.addEventListener("abort", stop, { once: true });
+    if (init?.signal?.aborted || cancel.aborted) stop();
+    return fetch(url, { ...init, signal: both.signal });
+  };
+}
+
 /**
  * Take the ground still missing under a plan from the public elevation service
  * the Measure tool uses too (Earth only). When it does not answer, the heights
@@ -300,14 +320,20 @@ function requestRemoteGround(
   remoteTimer = setTimeout(async () => {
     remoteTimer = undefined;
     if (!wanted()) return;
+    // Zoomed in meanwhile: the map's ground is detailed, and a later zoomed-out refresh asks again.
+    if (mapZoom(app) >= DETAILED_DEM_MIN_ZOOM) {
+      remoteAsked = null;
+      return;
+    }
     const abort = new AbortController();
     remoteAbort = abort;
     const remote = await sampleRemoteElevations(
       missing.map((i) => path[i]),
-      (url, init) => fetch(url, { ...init, signal: abort.signal }),
+      fetchUntil(abort.signal),
     );
     if (remoteAbort === abort) remoteAbort = undefined;
-    if (abort.signal.aborted || !wanted()) return;
+    // Nothing answered (the service failed): keep the state as it is.
+    if (abort.signal.aborted || !wanted() || remote.every((g) => g === null)) return;
     // The samples are gone when the panel closed meanwhile: go on from those of the request.
     const merged = (groundMemo?.length === path.length ? groundMemo : ground).slice();
     missing.forEach((i, k) => {
@@ -376,6 +402,7 @@ export async function refreshFlightPlanLayer(
   const radiusM = getActiveMeanRadiusMeters();
   const path = plan ? flightPlanPath(plan, radiusM) : [];
   if (!plan || path.length < 2) {
+    cancelRemoteGround();
     // Only an edit removes the layer: a passive refresh may run after another
     // project has opened, on a layer that is not ours.
     const existing = options.select ? findPlanLayer(app) : null;
@@ -426,11 +453,15 @@ export async function refreshFlightPlanLayer(
   if (movedBody) {
     groundMemo = null;
     coarseMemo = null;
+    knownGround = new Map();
   }
   sampledOnM = radiusM;
-  const memo = sampled && groundMemo?.length === path.length ? groundMemo : null;
+  // The memo pairs heights with points by index, so it needs the same points in the same order.
+  const memo =
+    sampled && groundMemo?.length === path.length && sameOrder(path) ? groundMemo : null;
+  // Ground of the terrain before a change says nothing about the new one.
   const known = path.map((p) =>
-    terrainOn && groundMemo ? (knownGround.get(p.join()) ?? null) : null,
+    terrainOn && groundMemo && !options.resampleAll ? (knownGround.get(p.join()) ?? null) : null,
   );
   let ground: (number | null)[];
   if (options.select) {

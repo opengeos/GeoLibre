@@ -1194,6 +1194,58 @@ describe("a plan made zoomed out", () => {
     assert.equal(signals[1].aborted, true);
   });
 
+  it("keeps the timeout of each request when it can cancel them", async () => {
+    const signals: AbortSignal[] = [];
+    mock.method(globalThis, "fetch", (_url: string, init?: RequestInit) => {
+      const signal = init!.signal!;
+      signals.push(signal);
+      return new Promise((_resolve, reject) =>
+        signal.addEventListener("abort", () => reject(signal.reason)),
+      );
+    });
+    const s = planAt(5);
+    await settle(2000);
+    assert.equal(signals.length, 1);
+    await settle(16000);
+    assert.equal(signals[0].aborted, true, "timed out");
+    assert.equal(top(s), 3400 + 150);
+  });
+
+  it("asks nothing when the map is zoomed in before the request goes out", async () => {
+    const urls = serveElevation(REAL_M);
+    const s = planAt(5);
+    s.zoom = 12;
+    await settle(2000);
+    assert.equal(urls.length, 0);
+  });
+
+  it("cancels the ask when undo leaves a single point", async () => {
+    const signals: AbortSignal[] = [];
+    mock.method(globalThis, "fetch", (_url: string, init?: RequestInit) => {
+      signals.push(init!.signal!);
+      return new Promise(() => {});
+    });
+    const s = planAt(5);
+    await settle(2000);
+    assert.equal(signals.length, 1);
+    removeLastFlightPlanPoint(s.app);
+    assert.equal(signals[0].aborted, true);
+  });
+
+  it("does not bring back the ground of the terrain before a change", async () => {
+    const urls = serveElevation(REAL_M);
+    const s = planAt(12);
+    await settle(2000);
+    assert.equal(top(s), 3400 + 150);
+    s.zoom = 5;
+    s.setTerrain(() => 1000);
+    await refreshFlightPlanLayer(s.app, { select: false, resampleAll: true });
+    s.fire("sourcedata", sourceLoaded);
+    await settle(2000);
+    assert.equal(urls.length, 1);
+    assert.equal(top(s), REAL_M + 150);
+  });
+
   it("keeps the ground it has when only the height is edited", async () => {
     const urls = serveElevation(REAL_M);
     const s = planAt(5);
