@@ -1,9 +1,18 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { DEFAULT_LAYER_STYLE, type GeoLibreLayer, useAppStore } from "@geolibre/core";
+import {
+  DEFAULT_LAYER_STYLE,
+  parseProject,
+  projectFromStore,
+  serializeProject,
+  type GeoLibreLayer,
+  useAppStore,
+} from "@geolibre/core";
 import type { RasterLayerInfo, RasterLayerState } from "maplibre-gl-raster";
 import {
+  collectProjectRasters,
   createRasterStoreLayer,
+  EMBEDDED_RASTER_KEY,
   isRasterControlStoreLayer,
   isUnsavableLocalRaster,
   localRasterPath,
@@ -20,6 +29,7 @@ import {
   wireRasterStoreSync,
   type RasterSyncableControl,
 } from "../packages/plugins/src/plugins/raster-layer-sync";
+import { embeddedRasterFile } from "../packages/plugins/src/plugins/raster-project-data";
 import { STAC_ASSET_ACCESS_METADATA_KEY } from "../packages/plugins/src/plugins/stac-signing";
 
 function rasterState(patch: Partial<RasterLayerState> = {}): RasterLayerState {
@@ -336,6 +346,51 @@ describe("isUnsavableLocalRaster", () => {
   it("never flags a remote raster or a non-raster layer", () => {
     assert.equal(isUnsavableLocalRaster(createRasterStoreLayer(rasterInfo()), false), false);
     assert.equal(isUnsavableLocalRaster(otherStoreLayer(), false), false);
+  });
+});
+
+describe("embedded project rasters", () => {
+  it("round-trips local TIFF bytes and raster state without saving the session URL", async () => {
+    // Cross a base64 chunk boundary and exercise padding in the final chunk.
+    const bytes = new Uint8Array(24 * 1024 + 5);
+    bytes.set([0x49, 0x49, 42, 0]);
+    bytes.set([1, 2, 3, 4], bytes.length - 4);
+    const bytesUrl = URL.createObjectURL(new Blob([bytes]));
+    try {
+      const live = createRasterStoreLayer(
+        rasterInfo({
+          source: { kind: "file", fileName: "local.tif", objectUrl: bytesUrl },
+          state: rasterState({ opacity: 0.4 }),
+        }),
+      );
+      const rasters = await collectProjectRasters([live, createRasterStoreLayer(rasterInfo())]);
+      assert.equal(rasters.size, 1);
+      const entry = rasters.get(live.id);
+      assert.ok(entry);
+      assert.equal(entry.bytesUrl, bytesUrl);
+      const project = projectFromStore({
+        ...useAppStore.getState(),
+        layers: [{ ...live, metadata: { ...live.metadata, [EMBEDDED_RASTER_KEY]: entry.encoded } }],
+      });
+      const [saved] = parseProject(serializeProject(project)).layers;
+      assert.equal(saved.metadata.localBytesUrl, undefined);
+      assert.equal(saved.opacity, 0.4);
+      const file = embeddedRasterFile(saved, bytes.length);
+      assert.ok(file);
+      assert.equal(file.name, "local.tif");
+      assert.deepEqual(new Uint8Array(await file.arrayBuffer()), bytes);
+      assert.equal(embeddedRasterFile(saved, bytes.length - 1), null);
+    } finally {
+      URL.revokeObjectURL(bytesUrl);
+    }
+  });
+
+  it("rejects malformed or non-TIFF embedded data", () => {
+    const layer = createRasterStoreLayer(rasterInfo());
+    for (const encoded of ["%%%%", btoa("not a TIFF")]) {
+      const saved = { ...layer, metadata: { ...layer.metadata, [EMBEDDED_RASTER_KEY]: encoded } };
+      assert.equal(embeddedRasterFile(saved, 100), null);
+    }
   });
 });
 

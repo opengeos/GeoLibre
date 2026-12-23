@@ -16,6 +16,7 @@ import {
 } from "@geolibre/core";
 import { getGeometryEditTargetLayerId } from "@geolibre/plugins/geo-editor-state";
 import { materializeEmbeddableVectorLayers } from "@geolibre/plugins/maplibre-vector";
+import { collectProjectRasters, EMBEDDED_RASTER_KEY } from "@geolibre/plugins/raster-layer-sync";
 import type { FeatureCollection } from "geojson";
 import { type FormEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -1872,14 +1873,34 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
     ) {
       return false;
     }
+    const layersBeforeRasterRead = useAppStore.getState().layers;
+    const rasters = isTauri() ? null : await collectProjectRasters(layersBeforeRasterRead);
+    if (useAppStore.getState().projectGeneration !== saveProjectGeneration) return false;
     const windowLabelPromise = isTauri() ? getCurrentWindowLabel() : Promise.resolve(null);
     // Capture when this saved revision was read from the store so concurrent
     // edits made during a slow disk write remain newer than the saved cutoff.
     const saveCapturedAt = new Date().toISOString();
-    const { project, defaultProjectName, projectPath } = buildCurrentProject(
-      undefined,
-      layersForSave.layers,
-    );
+    const {
+      project: snapshot,
+      defaultProjectName,
+      projectPath,
+    } = buildCurrentProject(undefined, layersForSave.layers);
+    const liveLayers = new Map(useAppStore.getState().layers.map((layer) => [layer.id, layer]));
+    const project = rasters?.size
+      ? {
+          ...snapshot,
+          layers: snapshot.layers.map((layer) => {
+            const raster = rasters.get(layer.id);
+            if (!raster || liveLayers.get(layer.id)?.metadata.localBytesUrl !== raster.bytesUrl) {
+              return layer;
+            }
+            return {
+              ...layer,
+              metadata: { ...layer.metadata, [EMBEDDED_RASTER_KEY]: raster.encoded },
+            };
+          }),
+        }
+      : snapshot;
     // Move geocoding keys and uniquely named secret environment variables to
     // local credential storage (OS keychain on Tauri, localStorage on the web).
     // Ambiguous rows and failed writes fall through to the keep/strip prompt
@@ -1946,7 +1967,8 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
 
     // Track whether any project-mutating edit lands while prompts or disk writes
     // are in flight, so we never clear `isDirty` over unsaved concurrent edits.
-    let mutatedDuringWrite = false;
+    let mutatedDuringWrite =
+      rasters !== null && useAppStore.getState().layers !== layersBeforeRasterRead;
     const unsubscribeWriteWatch = useAppStore.subscribe((next, prev) => {
       if (
         next.layers !== prev.layers ||
@@ -2052,8 +2074,7 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
     clearPersistedProcessingOutputFlags({
       expectedDataByLayerId: snapshotPersistedProcessingOutputs(projectToEgress.layers),
     });
-    // A local raster's data cannot go in the file, so it would vanish on reopen.
-    notifyUnsavedLocalRasters(project.layers);
+    notifyUnsavedLocalRasters(project.layers, !isTauri());
     return true;
   };
 

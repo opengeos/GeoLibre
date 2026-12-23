@@ -1,5 +1,10 @@
 import { rasterMosaicOf } from "./raster-mosaic-manifest";
 import {
+  EMBEDDED_RASTER_KEY,
+  encodeProjectRaster,
+  MAX_EMBEDDED_RASTER_BYTES,
+} from "./raster-project-data";
+import {
   applyGroupEffects,
   DEFAULT_LAYER_STYLE,
   type GeoLibreLayer,
@@ -10,6 +15,7 @@ import {
 } from "@geolibre/core";
 import type { RasterLayerInfo, RasterLayerState, RenderEngine } from "maplibre-gl-raster";
 import { stacAssetAccessFromLayer, STAC_ASSET_ACCESS_METADATA_KEY } from "./stac-signing";
+export { EMBEDDED_RASTER_KEY } from "./raster-project-data";
 
 export const RASTER_SOURCE_KIND = "maplibre-gl-raster";
 
@@ -252,14 +258,12 @@ export function isRasterControlStoreLayer(layer: GeoLibreLayer): boolean {
 /**
  * Detects a raster read from a local file that a saved project cannot reload:
  * its bytes live only behind a session blob URL (stripped on save) and it has
- * no remote URL, nor a recorded file path the host can reopen. The browser
- * build can never reopen a path, so every local raster qualifies there; on
- * desktop only one added without a path (a tool output, a conversion) does.
- * Such a layer is dropped when the project is reopened (GeoLibre#3120).
+ * no remote URL, nor a recorded file path the host can reopen. An explicit
+ * browser file save can embed the bytes of these layers.
  *
  * @param layer - A store layer.
  * @param canReloadPaths - Whether the host can reopen a recorded local path.
- * @returns True when the layer's data will not survive a save and reopen.
+ * @returns True when the layer needs its bytes embedded to survive a reopen.
  */
 export function isUnsavableLocalRaster(layer: GeoLibreLayer, canReloadPaths: boolean): boolean {
   if (!isRasterControlStoreLayer(layer) || layer.metadata.rasterSource !== "file") return false;
@@ -268,6 +272,40 @@ export function isUnsavableLocalRaster(layer: GeoLibreLayer, canReloadPaths: boo
   if (rasterMosaicOf(layer.metadata)) return false;
   const path = layer.metadata.localFilePath;
   return !(canReloadPaths && typeof path === "string" && path.length > 0);
+}
+
+export async function collectProjectRasters(
+  layers: readonly GeoLibreLayer[],
+): Promise<Map<string, { bytesUrl: string; encoded: string }>> {
+  const rasters = new Map<string, { bytesUrl: string; encoded: string }>();
+  let remainingBytes = MAX_EMBEDDED_RASTER_BYTES;
+  for (const layer of layers) {
+    const bytesUrl = layer.metadata.localBytesUrl;
+    if (
+      !isUnsavableLocalRaster(layer, false) ||
+      typeof bytesUrl !== "string" ||
+      !bytesUrl.startsWith("blob:")
+    ) {
+      continue;
+    }
+    try {
+      const response = await fetch(bytesUrl);
+      if (!response.ok) continue;
+      if (Number(response.headers.get("content-length")) > remainingBytes) {
+        await response.body?.cancel();
+        continue;
+      }
+      const blob = await response.blob();
+      if (blob.size > remainingBytes) continue;
+      const encoded = await encodeProjectRaster(blob);
+      if (encoded === null) continue;
+      rasters.set(layer.id, { bytesUrl, encoded });
+      remainingBytes -= blob.size;
+    } catch (error) {
+      console.warn(`[GeoLibre] Could not embed raster layer "${layer.name}".`, error);
+    }
+  }
+  return rasters;
 }
 
 /**
@@ -436,6 +474,7 @@ const CONTROL_METADATA_KEYS: ReadonlySet<string> = new Set([
   "bandNames",
   "sourceIds",
   "sourceKind",
+  EMBEDDED_RASTER_KEY,
   "localBytesUrl",
   "localFilePath",
   "bounds",

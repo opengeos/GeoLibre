@@ -39,6 +39,8 @@ The collapsible **Examples** section lists a few curated starter projects from t
 
 Both capture the current map view, basemap, layers, styles, preferences, and plugin state at the moment you save. Projects that were opened from a URL have no writable local path, so both Save and Save As fall back to the save dialog. In the browser build, saving uses the browser's save dialog where it has one (Chromium-based browsers); elsewhere it asks for a file name and downloads the project to your downloads folder.
 
+When you save a project to a file in the browser, GeoLibre embeds up to 64 MiB of local GeoTIFFs in total. Open that project file to restore the rasters and their styles without picking the TIFFs again. GeoLibre warns if a raster could not be included. Remote COGs continue to load from their URLs.
+
 **Project → Duplicate project** copies the open project into a new, unsaved one, so you can branch off an experiment without touching the original file.
 
 ## Project history and crash recovery

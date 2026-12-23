@@ -59,6 +59,7 @@ import {
 } from "./raster-layer-sync";
 export { clearAllDeferredRasterLayerIds } from "./raster-layer-sync";
 import { rasterMosaicFile, rasterMosaicOf } from "./raster-mosaic-manifest";
+import { embeddedRasterFile, MAX_EMBEDDED_RASTER_BYTES } from "./raster-project-data";
 import {
   activateRasterClassification,
   disposeAllRasterClassification,
@@ -1288,6 +1289,7 @@ async function readLocalRasterFiles(
 ): Promise<Map<string, File | string>> {
   const files = new Map<string, File | string>();
   const reader = localRasterFileReader;
+  let remainingEmbeddedBytes = MAX_EMBEDDED_RASTER_BYTES;
 
   for (const layer of useAppStore.getState().layers) {
     if (!isRasterControlStoreLayer(layer)) continue;
@@ -1309,6 +1311,12 @@ async function readLocalRasterFiles(
     const bytesUrl = layer.metadata.localBytesUrl;
     if (typeof bytesUrl === "string" && bytesUrl.startsWith("blob:")) {
       files.set(layer.id, bytesUrl);
+      continue;
+    }
+    const embedded = embeddedRasterFile(layer, remainingEmbeddedBytes);
+    if (embedded) {
+      files.set(layer.id, embedded);
+      remainingEmbeddedBytes -= embedded.size;
       continue;
     }
     const path = layer.metadata.localFilePath;
