@@ -276,13 +276,15 @@ export const ROUTE_AIRCRAFT_CHOICES: readonly RouteAircraftChoice[] = [
 ];
 
 /**
- * Real-world length in meters of each built-in aircraft. The built-in meshes
- * are unit-sized, so they are drawn at this length times the model scale.
+ * Real-world length in meters of each built-in aircraft from front to back,
+ * rotors included. The models are one unit long, so they are drawn at this
+ * length times the model scale. Sized after the DJI Matrice 350, the Bell 206
+ * and the Cessna 172.
  */
 export const AIRCRAFT_BASE_LENGTH_M: Record<AircraftKind, number> = {
-  drone: 1.5,
+  drone: 1,
   helicopter: 12,
-  plane: 35,
+  plane: 8.3,
 };
 
 /** Size multiplier range of a built-in aircraft, enforced when it is drawn. */
@@ -373,7 +375,7 @@ function clampBuiltinScale(modelScale: number): number {
 /**
  * Meters per model unit to draw the model at. A built-in unit mesh is drawn at
  * its real length times `modelScale`, clamped to 0.25..4 so a size left over
- * from a custom model cannot draw a 7 km plane. A custom glTF multiplies its
+ * from a custom model cannot draw a 1.7 km plane. A custom glTF multiplies its
  * own units by `modelScale` (glTF models are usually authored in meters).
  *
  * @param kind - The resolved aircraft kind

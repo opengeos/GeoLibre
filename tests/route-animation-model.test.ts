@@ -270,19 +270,19 @@ describe("resolveAircraftModel", () => {
 
 describe("aircraft sizes", () => {
   it("uses real-world base lengths", () => {
-    assert.deepEqual(AIRCRAFT_BASE_LENGTH_M, { drone: 1.5, helicopter: 12, plane: 35 });
+    assert.deepEqual(AIRCRAFT_BASE_LENGTH_M, { drone: 1, helicopter: 12, plane: 8.3 });
   });
 
   it("multiplies the built-in base length by the scale, and keeps custom as metres", () => {
-    assert.equal(aircraftModelScale("plane", 2), 70);
-    assert.equal(aircraftModelScale("drone", 1), 1.5);
+    assert.equal(aircraftModelScale("plane", 2), 16.6);
+    assert.equal(aircraftModelScale("drone", 1), 1);
     assert.equal(aircraftModelScale("custom", 7), 7);
   });
 
   it("clamps a built-in to 0.25..4 at draw time, and leaves custom alone (I4)", () => {
-    // A leftover custom value of 200 must not draw a 7 km plane.
-    assert.equal(aircraftModelScale("plane", 200), 35 * 4);
-    assert.equal(aircraftModelScale("drone", 0.01), 1.5 * 0.25);
+    // A leftover custom value of 200 must not draw a 1.7 km plane.
+    assert.equal(aircraftModelScale("plane", 200), 8.3 * 4);
+    assert.equal(aircraftModelScale("drone", 0.01), 0.25);
     assert.equal(aircraftModelScale("helicopter", 4), 48);
     assert.equal(aircraftModelScale("custom", 200), 200);
     assert.equal(aircraftModelScale("custom", 0.01), 0.01);
@@ -303,10 +303,10 @@ describe("aircraft sizes", () => {
     const metersPerPixel = (zoom: number, lat: number) =>
       (78271.51696 * Math.cos((lat * Math.PI) / 180)) / 2 ** zoom;
     const close = aircraftDrawScale("drone", 1, 24, 0);
-    assert.equal(close, 1.5, "close up it is the real size");
+    assert.equal(close, 1, "close up it is the real size");
     const far = aircraftDrawScale("plane", 1, 5, 40);
     near(far / metersPerPixel(5, 40), ROUTE_MODEL_MIN_PIXELS, 1e-6, "far pixel length");
-    assert.ok(far > 35);
+    assert.ok(far > AIRCRAFT_BASE_LENGTH_M.plane);
     assert.ok(Number.isFinite(aircraftDrawScale("plane", 1, 5, 90)), "pole stays finite");
   });
 

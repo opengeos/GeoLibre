@@ -1260,6 +1260,35 @@ describe("@deck.gl/core and @deck.gl/layers", () => {
   });
 });
 
+describe("@deck.gl/mesh-layers and @luma.gl/webgl", () => {
+  it("still tell the route animation when a detailed aircraft can be drawn", () => {
+    const section = "`@deck.gl/mesh-layers` and `@luma.gl/webgl` — aircraft model hand-over";
+    const scenegraph = readPublishedText("@deck.gl/mesh-layers", { dir: "dist/scenegraph-layer" });
+    assert.match(
+      scenegraph,
+      /firstDrawSignaled = true;\s*this\.props\.onFirstDraw\?\.\(\)/,
+      contractMessage("@deck.gl/mesh-layers", section, "ScenegraphLayer has no onFirstDraw call"),
+    );
+    assert.match(
+      scenegraph,
+      /_destroyScenegraphAssets\(\) \{[^}]*this\.state\.models = \[\]/,
+      contractMessage("@deck.gl/mesh-layers", section, "a dropped layer keeps its models"),
+    );
+    // A layer that deck.gl has not taken into use has no state, and must not throw.
+    const layer = new ScatterplotLayer({ id: "unused", data: [] });
+    assert.deepEqual(
+      layer.getModels(),
+      [],
+      contractMessage("@deck.gl/core", section, "getModels() of an unused layer is not empty"),
+    );
+    assert.match(
+      readPublishedText("@luma.gl/webgl", { dir: "dist/adapter/resources" }),
+      /this\.linkStatus = ["']success["']/,
+      contractMessage("@luma.gl/webgl", section, 'pipelines no longer reach linkStatus "success"'),
+    );
+  });
+});
+
 describe("maplibre-gl-splat and maplibre-three-plugin", () => {
   const splatSection = "`maplibre-gl-splat` (`packages/plugins/package.json`)";
   const maplibreSection = "`maplibre-gl`";

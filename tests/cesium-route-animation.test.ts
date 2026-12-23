@@ -725,7 +725,7 @@ describe("CesiumRouteAnimationEngine", () => {
     const engine = new CesiumRouteAnimationEngine(mock.handle, settings, ROUTE, [], FLAT);
     const model = mock.addedDataSources[0].entityList[2];
     assert.equal(unwrap(model.model?.uri), getAircraftGltfUri("plane"));
-    assert.equal(unwrap(model.model?.scale), 70);
+    assert.equal(unwrap(model.model?.scale), 16.6);
     // Built-ins apply the 48 px floor directly through scale so geometry and ground lift match.
     assert.equal(unwrap(model.model?.minimumPixelSize), 0);
 
@@ -760,7 +760,7 @@ describe("CesiumRouteAnimationEngine", () => {
       warnings.push(args);
     });
     try {
-      // At zoom 24 the 4x size floor is under 1 m, so the drone keeps its real 6 m size
+      // At zoom 24 the pixel floor is under 1 m, so the 1 m drone is drawn at the 4x limit
       // (at zoom 20 the floor is about 14 m and would win).
       const globe = createMockGlobe(0, { zoom: 24 });
       const url = "https://example.com/broken.glb";
@@ -792,7 +792,7 @@ describe("CesiumRouteAnimationEngine", () => {
       await Promise.resolve();
       await Promise.resolve();
       assert.equal(unwrap(model.model?.uri), getAircraftGltfUri("drone"));
-      assert.equal(unwrap(model.model?.scale), 6, "drone size, clamped to 4x");
+      assert.equal(unwrap(model.model?.scale), 4, "drone size, clamped to 4x");
       for (let i = 0; i < 5; i++) engine.applyProgress(0.25 + i * 0.05);
       assert.deepEqual(probed, [url], "probed once");
       assert.equal(warnings.length, 1, "one warning, not one per frame");
@@ -830,7 +830,7 @@ describe("CesiumRouteAnimationEngine", () => {
   });
 
   it("rests a built-in on a flat route using pixel-floored and banked clearance, and a custom model on the ground (M8)", () => {
-    const mock = createMockGlobe(0, { zoom: 18 });
+    const mock = createMockGlobe(0, { zoom: 20 });
     const settings: RouteAnimationSettings = {
       ...DEFAULT_ROUTE_ANIMATION_SETTINGS,
       progress: 0.25,
@@ -841,8 +841,8 @@ describe("CesiumRouteAnimationEngine", () => {
     const engine = new CesiumRouteAnimationEngine(mock.handle, settings, ROUTE, [], FLAT);
     const model = mock.addedDataSources[0].entityList[2];
     assert.equal(unwrap(model.model?.heightReference), 2 /* RELATIVE_TO_GROUND */);
-    // Zoomed in closely (48 px < 35 m): uses physical half-height.
-    const half = (getAircraftHeightUnits("plane") * 35) / 2;
+    // Zoomed in closely (48 px < 8.3 m): uses physical half-height.
+    const half = (getAircraftHeightUnits("plane") * 8.3) / 2;
     const closeLift = unwrap<MockCartesian3>(model.position).height;
     assert.ok(Math.abs(closeLift - half) < 1e-9, `closeLift ${closeLift} expected ${half}`);
 
