@@ -9,6 +9,7 @@
  */
 
 import {
+  geoArrowHasZCoordinates,
   getGeoArrowColumnValue,
   getGeoArrowFeature,
   graduatedStops,
@@ -218,6 +219,8 @@ export interface GeoArrowDeckLayerDescriptor {
   readonly extruded: boolean;
   readonly opacity: number;
   readonly positionFormat: "XY" | "XYZ";
+  /** Whether any coordinate has a non-zero height. Without one the layer lies on the ground. */
+  readonly hasHeights: boolean;
   readonly beforeId?: string;
   readonly radiusUnits?: "pixels";
   readonly getLineWidth?: number;
@@ -1479,6 +1482,7 @@ export function buildGeoArrowDeckLayerDescriptor(
     extruded: false,
     opacity,
     positionFormat,
+    hasHeights: geoArrowHasZCoordinates(batch),
     ...(options.beforeId ? { beforeId: options.beforeId } : {}),
     ...(data.kind === "points"
       ? {

@@ -2,9 +2,14 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
+import { LayerExtension, project } from "@deck.gl/core";
+import { GeoJsonLayer, PathLayer, ScatterplotLayer } from "@deck.gl/layers";
+import { featureCollectionToGeoArrow } from "@geolibre/core";
 import { isolateMaplibreRegistry } from "../apps/geolibre-desktop/vite-plugins/isolate-maplibre-registry";
+import { buildGeoArrowDeckLayerDescriptor } from "../packages/map/src/geoarrow-deck-layer";
 import { MAX_VECTOR_BYTES } from "../packages/plugins/src/plugins/remote-file-formats";
 import { TILER_WINDOW_SAMPLES } from "../packages/plugins/src/plugins/overviewless-raster";
+import { instantiateGeoArrowDeckLayer } from "../packages/plugins/src/plugins/shared-deck-overlay";
 import {
   geoEditorShortcutsToRestore,
   getGeoEditorOptions,
@@ -1195,6 +1200,63 @@ describe("geotiff", () => {
       contractMessage("geotiff", section, detail, "packages/processing");
     assert.ok(fields instanceof Map, message("fileDirectory.actualizedFields is no longer a Map"));
     assert.ok(fields.has(339), message("SampleFormat is no longer stored under tag 339"));
+  });
+});
+
+describe("@deck.gl/core and @deck.gl/layers", () => {
+  it("still give the globe shader the names and the position it reads", () => {
+    const section = "`@deck.gl/core` and `@deck.gl/layers` — large layers on the globe";
+    const batch = featureCollectionToGeoArrow(
+      {
+        type: "FeatureCollection",
+        features: [
+          { type: "Feature", geometry: { type: "Point", coordinates: [10, 20] }, properties: {} },
+        ],
+      },
+      { columnar: true },
+    );
+    assert.ok(batch);
+    const layer = instantiateGeoArrowDeckLayer(
+      { core: { LayerExtension }, layers: { GeoJsonLayer, PathLayer, ScatterplotLayer } },
+      buildGeoArrowDeckLayerDescriptor("large", batch),
+    );
+    const [extension] = layer.props.extensions;
+    const { inject } = extension.getShaders.call(layer, extension) as {
+      inject: Record<string, string>;
+    };
+    const hook = "DECKGL_FILTER_GL_POSITION";
+    const shader = inject[`vs:${hook}`];
+    const module = (project as unknown as { vs: string }).vs;
+    const uniforms = [...shader.matchAll(/\bproject\.(\w+)/g)].map((match) => match[1]);
+    const constants = shader.match(/\b[A-Z][A-Z_]+\b/g) ?? [];
+    assert.ok(uniforms.length > 0 && constants.length > 0, "the globe shader reads deck.gl names");
+    for (const name of uniforms) {
+      assert.match(
+        module,
+        new RegExp(`\\b${name};`),
+        contractMessage("@deck.gl/core", section, `the project module has no "${name}" uniform`),
+      );
+    }
+    for (const name of constants) {
+      assert.match(
+        module,
+        new RegExp(`\\bconst \\w+ ${name}\\b`),
+        contractMessage("@deck.gl/core", section, `the project module has no "${name}" constant`),
+      );
+    }
+    assert.ok(
+      readPublishedText("@deck.gl/core", { dir: "dist/shaderlib" }).includes(
+        `vs:${hook}(inout vec4 position, VertexGeometry geometry)`,
+      ),
+      contractMessage("@deck.gl/core", section, `${hook} no longer takes a position and geometry`),
+    );
+    for (const dir of ["scatterplot-layer", "path-layer", "solid-polygon-layer"]) {
+      const text = readPublishedText("@deck.gl/layers", { dir: `dist/${dir}` });
+      assert.ok(
+        text.includes("geometry.position") && text.includes(`${hook}(gl_Position, geometry)`),
+        contractMessage("@deck.gl/layers", section, `${dir} no longer passes its position on`),
+      );
+    }
   });
 });
 
