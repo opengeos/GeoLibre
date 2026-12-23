@@ -622,9 +622,10 @@ const GLOBE_SURFACE_SHADERS = {
     in vec3 globe_position;
   `,
   // A long line or a wide polygon is drawn straight between its corners, below
-  // the surface, so this goes by the place on the surface above it. That is on
-  // the far side if the line of sight is past its closest point to the center of
-  // the globe, and that point is inside the globe.
+  // the surface, so this goes by the place on the surface above it. A feature
+  // above the surface goes by its own place. Either is on the far side if the
+  // line of sight is past its closest point to the center of the globe, and that
+  // point is inside the globe.
   "fs:#main-start": `
     vec3 globe_place = globe_position / min(length(globe_position), 1.0);
     vec3 globe_ray = globe_place - globe_eye;

@@ -306,6 +306,11 @@ reads names from deck.gl's `project` shader module and the position each layer
 passes to `DECKGL_FILTER_GL_POSITION`. If one is renamed, the shader no longer
 compiles and these layers draw nothing.
 
+The layers take the front half of the depth range, so on the globe below zoom 12
+nothing written at its true depth can hide them. A large layer whose features
+have real heights still writes depth there, which hides 3D blocks and deck.gl
+models drawn above it where they overlap.
+
 After bumping deck.gl, run `tests/upstream-contracts.test.ts`, which looks for
 those names, and `e2e/large-layer-globe.spec.ts`, which draws such layers. CI
 runs the second one every night, and on a pull request only with the `full-e2e`
