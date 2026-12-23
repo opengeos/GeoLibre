@@ -266,6 +266,7 @@ export interface GeoLensLabels {
     fix: string | null,
   ) => string;
   publishWarningsHeading: (count: number) => string;
+  publishWarningTheMap: string;
   publishWarningsStopped: string;
   publishWarningsBeforeMap: string;
   publishLateWarnings: (count: number) => string;
@@ -479,6 +480,7 @@ export const DEFAULT_GEOLENS_LABELS: GeoLensLabels = {
     }`,
   publishMessage: (code, name, message, fix) =>
     `${code}: ${name ? `${name}: ` : ""}${message}${fix ? ` ${fix}` : ""}`,
+  publishWarningTheMap: "the map",
   publishWarningsHeading: (count) =>
     `${count} warning${count === 1 ? "" : "s"} from GeoLens to review`,
   publishWarningsStopped: "Nothing was published yet. Review the warnings below.",
@@ -2282,16 +2284,33 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
     if (leaving) (started.disabled ? toggle : started).focus();
   };
 
-  /** List the warnings to accept, with the button that publishes with them. */
-  const warningsToAccept = (warnings: readonly GeoLensPublishWarning[]): HTMLElement => {
-    const heading = labels.publishWarningsHeading(warnings.length);
+  /**
+   * List the warnings to accept, with the button that publishes with them. A
+   * warning that differs only in the item it quotes is shown once, for all of them.
+   */
+  const warningsToAccept = (
+    warnings: readonly GeoLensPublishWarning[],
+    mapName: string,
+  ): HTMLElement => {
+    const alike = new Map<string, GeoLensPublishWarning[]>();
+    for (const warning of warnings) {
+      const item = warning.name === null ? `The map '${mapName}'` : `'${warning.name}'`;
+      const id = JSON.stringify([warning.code, warning.message.replace(item, ""), warning.fix]);
+      alike.set(id, [...(alike.get(id) ?? []), warning]);
+    }
+    const heading = labels.publishWarningsHeading(alike.size);
     const box = el("div", CSS.card);
     box.setAttribute("role", "group");
     box.setAttribute("aria-label", heading);
     box.tabIndex = -1;
     const list = el("ul", "margin:0;padding-inline-start:16px;");
-    for (const { code, name, message, fix } of warnings) {
-      list.append(el("li", CSS.hint, labels.publishMessage(code, name, message, fix)));
+    for (const same of alike.values()) {
+      const [{ code, name, message, fix }] = same;
+      const names =
+        same.length > 1
+          ? same.map((warning) => warning.name ?? labels.publishWarningTheMap).join(", ")
+          : name;
+      list.append(el("li", CSS.hint, labels.publishMessage(code, names, message, fix)));
     }
     const accept = button(
       labels.publishAcceptWarnings,
@@ -2311,11 +2330,11 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
   const showResult = (
     plan: GeoLensPublishPlan,
     result: GeoLensPublishResult,
-    toAccept: readonly GeoLensPublishWarning[] = [],
-    sent: { groups?: readonly string[]; tags?: readonly string[] } = {},
+    toAccept: readonly GeoLensPublishWarning[],
+    sent: { mapName: string; groups?: readonly string[]; tags?: readonly string[] },
   ): void => {
     results.replaceChildren();
-    if (toAccept.length) results.append(warningsToAccept(toAccept));
+    if (toAccept.length) results.append(warningsToAccept(toAccept, sent.mapName));
     // A publish that stopped first only has the answers of its check.
     const planned = result.dryRun || result.stopped === "before-publish";
     const listedIds = new Set(toAccept.map(publishWarningId));
@@ -2469,6 +2488,7 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
     // The keys belong to the project and connection that started the run.
     const runClient = client;
     const projectLoad = store.projectLoadCount;
+    const sentName = mapName || store.projectName;
     const original = projectState();
     const targetChanged = (): boolean => {
       const current = projectState();
@@ -2497,16 +2517,15 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
         useAppStore.setState({ isDirty: true });
       }
     };
-    const sent = { groups, tags };
+    const sent = { mapName: sentName, groups, tags };
     const keepFirstName = (key: string | null): void => {
       if (client !== runClient || plan.previous?.mapKey || key !== plan.mapKey) return;
       nameKey = key;
-      nameInput.value = mapName || store.projectName;
+      nameInput.value = sentName;
       nameEdited = true;
     };
     try {
       const result = await runGeoLensPublish(runClient, plan, {
-        mapName: mapName || store.projectName,
         visibility: (visibilitySelect.value || undefined) as GeoLensPublishVisibility | undefined,
         ...sent,
         description,

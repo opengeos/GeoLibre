@@ -1332,6 +1332,79 @@ describe("warnings before a publish", () => {
     assert.equal(acceptButton(), undefined);
   });
 
+  for (const differs of ["item", "text", "fix"]) {
+    it(`lists a warning ${differs === "item" ? "once" : "for each item"} when the ${differs} differs`, async (t) => {
+      const fix = "Continue, or keep the current level.";
+      const mapAudience = differs === "text" ? "signed-in users" : "everyone";
+      const mapFix = differs === "fix" ? "Continue, or ask an administrator." : fix;
+      const text = (item: string, audience: string, itemFix: string) => ({
+        code: "A057",
+        severity: "warning",
+        message: `${item} will be visible to ${audience}, more people than now.`,
+        fix: itemFix,
+      });
+      const panel = await publishPanel(
+        t,
+        () => ({}),
+        undefined,
+        (body) => {
+          const { datasets, maps } = body as GeoLensManifestRequest;
+          const [{ key, title }] = datasets;
+          return {
+            accepted: true,
+            dry_run: true,
+            results: [
+              {
+                dataset_key: key,
+                action: "update",
+                messages: [text(`'${title}'`, "everyone", fix)],
+              },
+            ],
+            maps: [
+              {
+                map_key: maps![0].key,
+                action: "update",
+                messages: [text(`The map '${maps![0].name}'`, mapAudience, mapFix)],
+              },
+            ],
+          };
+        },
+      );
+      useAppStore.setState({ layers: [layer()] });
+      const { name } = layer();
+      panel.type("Cities");
+      panel.publish();
+      await t.waitFor(() => assert.ok(acceptButton()));
+      const first = `'${name}' will be visible to everyone, more people than now.`;
+      const names = `${name}, ${labels.publishWarningTheMap}`;
+      const second = `The map 'Cities' will be visible to ${mapAudience}, more people than now.`;
+      const expected =
+        differs === "item"
+          ? [labels.publishMessage("A057", names, first, fix)]
+          : [
+              labels.publishMessage("A057", name, first, fix),
+              labels.publishMessage("A057", null, second, mapFix),
+            ];
+      assert.deepEqual(listedWarnings(), expected);
+      const heading = labels.publishWarningsHeading(expected.length);
+      assert.equal(acceptButton()!.closest('[role="group"]')!.getAttribute("aria-label"), heading);
+
+      const visibility = [...document.querySelectorAll("select")].find((select) =>
+        [...select.options].some((option) => option.value === "public"),
+      )!;
+      visibility.value = "public";
+      const { Event } = document.defaultView as unknown as typeof window;
+      visibility.dispatchEvent(new Event("change"));
+      acceptButton()!.click();
+      assert.equal(panel.name.disabled, false, "asks to check the new Visibility first");
+      assert.deepEqual(listedWarnings(), expected);
+      acceptButton()!.click();
+      // The panel hashes and uploads the layer before the apply.
+      await t.waitFor(() => assert.equal(panel.maps().length, 1, "every listed item is accepted"));
+      await t.waitFor(() => assert.equal(panel.name.disabled, false));
+    });
+  }
+
   it("offers a dry run's warnings for acceptance", async (t) => {
     const answer = mapAnswer(() => [wider]);
     const panel = await publishPanel(t, answer, undefined, answer);
