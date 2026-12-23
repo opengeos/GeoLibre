@@ -21,7 +21,7 @@ export interface AircraftMesh {
 
 /** Shades multiplied into the marker colour: body, camera and canopy, and rotors, skids and motors. */
 const SHADE_BODY = 1;
-const SHADE_GLASS = 0.45;
+const SHADE_MID = 0.45;
 const SHADE_DARK = 0.25;
 
 type Vec3 = [number, number, number];
@@ -174,7 +174,7 @@ class MeshBuilder {
 function buildDrone(): MeshBuilder {
   const b = new MeshBuilder();
   b.box(0, 0, 0, 0.26, 0.09, 0.26); // body
-  b.shade(SHADE_GLASS).box(0, 0, 0.46, 0.07, 0.05, 0.24); // camera nose reaches past the rotors to mark the front
+  b.shade(SHADE_MID).box(0, 0, 0.46, 0.07, 0.05, 0.24); // camera nose reaches past the rotors to mark the front
   b.shade(SHADE_BODY);
   b.box(0, 0, 0, 0.9, 0.035, 0.05); // arm along X
   b.box(0, 0, 0, 0.05, 0.035, 0.9); // arm along Z
@@ -198,7 +198,7 @@ function buildPlane(): MeshBuilder {
   b.box(0, -0.01, 0.05, 0.9, 0.015, 0.2); // wings
   b.box(0, 0.01, -0.44, 0.34, 0.012, 0.1); // tailplane
   b.box(0, 0.09, -0.44, 0.014, 0.14, 0.12); // fin
-  b.shade(SHADE_GLASS).box(0, 0.04, 0.2, 0.045, 0.045, 0.16); // canopy, set into the fuselage
+  b.shade(SHADE_MID).box(0, 0.04, 0.2, 0.045, 0.045, 0.16); // canopy, its base set into the fuselage and its top above it
   return b;
 }
 
@@ -389,6 +389,7 @@ export function getAircraftDeckMesh(kind: AircraftKind): AircraftDeckMesh {
       attributes: {
         positions: { size: 3, value: mesh.positions },
         normals: { size: 3, value: mesh.normals },
+        // SimpleMeshLayer's vertex shader multiplies `colors` by the instance colour.
         colors: { size: 3, value: mesh.colors },
       },
       indices: { size: 1, value: mesh.indices },
