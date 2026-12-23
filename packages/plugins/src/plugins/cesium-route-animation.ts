@@ -254,6 +254,8 @@ export class CesiumRouteAnimationEngine {
   /** Last terrain height the pilot camera stood on, for places not loaded yet; null before that. */
   private pilotGroundM: number | null = null;
   private stopTerrainWatch: (() => void) | null = null;
+  /** The globe camera as the pilot view left it, to tell when something else moved it. */
+  private pilotCamera = "";
 
   private rafId: number | null = null;
   private lastFrame: number | null = null;
@@ -897,12 +899,16 @@ export class CesiumRouteAnimationEngine {
       this.leavePilot();
     }
     const shown = this.cameraEase.apply(pose, performance.now());
-    this.globe.setCameraView({
-      center: shown.center,
-      zoom: shown.zoom,
-      pitch: Math.max(shown.pitch, MIN_PITCH),
-      bearing: shown.bearing,
-    });
+    this.globe.setCameraView(
+      {
+        center: shown.center,
+        zoom: shown.zoom,
+        pitch: Math.max(shown.pitch, MIN_PITCH),
+        bearing: shown.bearing,
+      },
+      // While paused, nothing else moves the camera up when the terrain loads.
+      { keepOnTerrain: true },
+    );
     // Playback already renders every frame.
     if (!this.settings.playing) this.cameraEase.schedule(() => this.render());
   }
@@ -941,7 +947,10 @@ export class CesiumRouteAnimationEngine {
       this.stopTerrainWatch ??=
         scene.postRender?.addEventListener(() => {
           const ground = this.pilotGroundHeight();
-          if (ground !== undefined && ground !== this.pilotGroundM) this.render();
+          if (ground === undefined || ground === this.pilotGroundM) return;
+          // Never pull back a camera that the user or another tool has moved since.
+          if (this.inPilot && this.pilotCamera !== this.cameraKey()) return;
+          this.render();
         }) ?? null;
       const ground = this.pilotGroundHeight() ?? this.pilotGroundM;
       if (ground === null) {
@@ -972,7 +981,17 @@ export class CesiumRouteAnimationEngine {
         roll: 0,
       },
     });
+    this.pilotCamera = this.cameraKey();
     return true;
+  }
+
+  private cameraKey(): string {
+    const { position, heading, pitch } = this.globe.camera as {
+      position?: { x: number; y: number; z: number };
+      heading?: number;
+      pitch?: number;
+    };
+    return [position?.x, position?.y, position?.z, heading, pitch].join();
   }
 
   /** Height of the loaded terrain under the marker as drawn, 0 without a drawn globe, or undefined. */
@@ -988,12 +1007,15 @@ export class CesiumRouteAnimationEngine {
   private releaseCamera(): void {
     this.cameraEase.cancel();
     if (this.inPilot) {
-      this.globe.setCameraView?.({
-        center: this.markerCoord,
-        zoom: this.settings.followZoom,
-        pitch: this.settings.followPitch,
-        bearing: this.globe.readView?.().bearing ?? this.markerBearing,
-      });
+      this.globe.setCameraView?.(
+        {
+          center: this.markerCoord,
+          zoom: this.settings.followZoom,
+          pitch: this.settings.followPitch,
+          bearing: this.globe.readView?.().bearing ?? this.markerBearing,
+        },
+        { keepOnTerrain: true },
+      );
     }
     this.leavePilot();
   }

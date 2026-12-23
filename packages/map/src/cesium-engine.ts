@@ -215,8 +215,13 @@ export interface CesiumSceneHandle {
    * a plugin can seed from the current view without the camera maths.
    */
   readView(): MapViewState;
-  /** Apply a MapView directly to the Cesium camera without writing the store (for 60 fps follow). */
-  setCameraView?(view: MapViewState): void;
+  /**
+   * Apply a MapView directly to the Cesium camera without writing the store (for
+   * 60 fps follow). With `keepOnTerrain` the view is placed again when the
+   * terrain under it settles at another height, until anything else moves the
+   * camera. Leave it out before moving the camera yourself.
+   */
+  setCameraView?(view: MapViewState, options?: { keepOnTerrain?: boolean }): void;
   /** Assign per-layer Cesium split directions for Layer Swipe (`null` resets all to NONE). */
   setLayerSplitDirections?(sides: ReadonlyMap<string, "left" | "right" | "none"> | null): void;
   /** Transiently hide/show a store layer on the globe without mutating store visibility. */
@@ -357,6 +362,13 @@ export class CesiumEngine implements MapEngine {
    * {@link supersedePlacement}.
    */
   private placementSuperseded = false;
+  /**
+   * The view a plugin's follow camera was last placed at, which the terrain
+   * correction keeps honest like an {@link applyView} placement. Kept apart from
+   * `lastApplied`, because the store does not know about it. `null` once
+   * anything else has the camera.
+   */
+  private followedView: MapViewState | null = null;
   /**
    * Monotonic token incremented whenever a new placement, flight, user gesture,
    * external `setCameraView`, morph completion, or destroy takes ownership of
@@ -557,6 +569,7 @@ export class CesiumEngine implements MapEngine {
     this.lastApplied = view;
     // This placement is ours, so the terrain correction may adjust it.
     this.placementSuperseded = false;
+    this.followedView = null;
     this.flightPending = false;
     this.runningReset = null;
     // A native flight still running would carry on from this placement and
@@ -698,6 +711,7 @@ export class CesiumEngine implements MapEngine {
     const clampedZoom = Math.min(this.maxZoom, Math.max(this.minZoom, view.zoom));
     const target: MapViewState = { ...view, zoom: clampedZoom };
     this.placementSuperseded = false;
+    this.followedView = null;
     this.flightPending = false;
     this.runningReset = null;
     const interrupted = this.flightArrive;
@@ -1912,12 +1926,8 @@ export class CesiumEngine implements MapEngine {
       registerMovingPointLayer: (layerId, collection, descriptions) =>
         this.layerSync.registerMovingPointLayer(layerId, collection, descriptions),
       readView: () => this.readView(),
-      setCameraView: (view) => {
-        if (viewer.isDestroyed() || viewer.scene.mode === this.Cesium.SceneMode.MORPHING) return;
-        applyMapViewToCamera(this.Cesium, viewer, view);
-        this.supersedePlacement();
-        viewer.scene.requestRender();
-      },
+      setCameraView: (view, options) =>
+        this.placePluginView(viewer, view, options?.keepOnTerrain === true),
       setLayerSplitDirections: (sides) => this.layerSync.setLayerSplitDirections(sides),
       setLayerSuppressed: (layerId, suppressed) =>
         this.layerSync.setLayerSuppressed(layerId, suppressed),
@@ -1926,6 +1936,18 @@ export class CesiumEngine implements MapEngine {
   }
 
   // ------------------------------------------------------------------ internal
+
+  /** Place the camera for a plugin. See {@link CesiumSceneHandle.setCameraView}. */
+  private placePluginView(viewer: CesiumWidget, view: MapViewState, keepOnTerrain: boolean): void {
+    if (viewer.isDestroyed() || viewer.scene.mode === this.Cesium.SceneMode.MORPHING) return;
+    applyMapViewToCamera(this.Cesium, viewer, view);
+    this.supersedePlacement();
+    if (keepOnTerrain) {
+      this.followedView = view;
+      this.lastGroundHeight = groundHeightAt(this.Cesium, viewer, view.center[0], view.center[1]);
+    }
+    viewer.scene.requestRender();
+  }
 
   /**
    * Flag the camera move that follows as user-driven, so the `moveEnd` handler
@@ -1954,6 +1976,7 @@ export class CesiumEngine implements MapEngine {
    */
   private supersedePlacement(): void {
     this.placementSuperseded = true;
+    this.followedView = null;
     this.placementGen += 1;
   }
 
@@ -2122,26 +2145,29 @@ export class CesiumEngine implements MapEngine {
    * makes this a no-op without terrain (height stays 0) and stops it recursing:
    * the re-apply's own load settles at the same height.
    *
-   * It corrects an `applyView` placement only. Navigating loads finer terrain,
-   * which drains the queue at a new height mid-gesture; without the
-   * `placementSuperseded` guard that re-applied the last settled view and
-   * yanked the camera back, so a wheel zoom over terrain snapped straight back
-   * to where it started and the store never saw the move (the yank's own
-   * `moveEnd` read as the suppressed echo). An animated flight hits the same
-   * guard for the same reason (#2878). Once the user or a flight is driving,
-   * that camera is authoritative and Cesium already keeps it above terrain.
+   * It corrects an `applyView` placement or a plugin's `followedView` only.
+   * Navigating loads finer terrain, which drains the queue at a new height
+   * mid-gesture; without the `placementSuperseded` guard that re-applied the
+   * last settled view and yanked the camera back, so a wheel zoom over terrain
+   * snapped straight back to where it started and the store never saw the move
+   * (the yank's own `moveEnd` read as the suppressed echo). An animated flight
+   * hits the same guard for the same reason (#2878). Once the user or a flight
+   * is driving, that camera is authoritative and Cesium already keeps it above
+   * terrain.
    */
   private installTerrainCorrection(): void {
     const viewer = this.live();
     if (!viewer) return;
     const onTileLoad = (queued: number) => {
       const live = this.live();
-      const view = this.lastApplied;
+      const followed = this.followedView;
+      const view = followed ?? this.lastApplied;
       if (queued > 0 || !live || !view) return;
-      if (this.placementSuperseded) return;
+      if (this.placementSuperseded && !followed) return;
       const height = groundHeightAt(this.Cesium, live, view.center[0], view.center[1]);
       if (Math.abs(height - this.lastGroundHeight) < 1) return;
-      void this.applyView(view);
+      if (followed) this.placePluginView(live, followed, true);
+      else void this.applyView(view);
     };
     viewer.scene.globe.tileLoadProgressEvent.addEventListener(onTileLoad);
     this.disposers.push(() => {

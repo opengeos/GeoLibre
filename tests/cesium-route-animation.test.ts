@@ -132,6 +132,8 @@ function createMockGlobe(
   const removedDataSources: { ds: MockCustomDataSource; destroy: boolean }[] = [];
   const pendingAdds: Array<() => void> = [];
   const cameraViews: MapViewState[] = [];
+  /** Whether each of those views was to stay on the terrain as it loads. */
+  const keptOnTerrain: boolean[] = [];
   let renderCalls = 0;
   let destroyed = false;
 
@@ -249,8 +251,9 @@ function createMockGlobe(
         pitch: 0,
         bearing: (camera.heading * 180) / Math.PI,
       }),
-      setCameraView: (view: MapViewState) => {
+      setCameraView: (view: MapViewState, options?: { keepOnTerrain?: boolean }) => {
         cameraViews.push(view);
+        keptOnTerrain.push(options?.keepOnTerrain === true);
       },
     }) as unknown as CesiumSceneHandle;
 
@@ -264,6 +267,7 @@ function createMockGlobe(
     removedDataSources,
     pendingAdds,
     cameraViews,
+    keptOnTerrain,
     get renderCalls() {
       return renderCalls;
     },
@@ -1202,6 +1206,8 @@ describe("CesiumRouteAnimationEngine", () => {
         getLayer: readStyle,
         hasImage: () => false,
         getZoom: () => 10,
+        getCenter: () => ({ lng: 0, lat: 0 }),
+        getPitch: () => 0,
         getBearing: () => 0,
         getCenterClampedToGround: () => true,
         setCenterClampedToGround: () => {},
@@ -1489,6 +1495,27 @@ describe("CesiumRouteAnimationEngine camera views", () => {
     assert.equal(mock.cameraViews.at(-1)!.pitch, pilot.followPitch);
   });
 
+  it("has the globe keep the follow camera on the terrain, but not the one in the cockpit", () => {
+    const mock = createMockGlobe(0);
+    const setViews: unknown[] = [];
+    Object.assign(mock.camera, { setView: (view: unknown) => setViews.push(view) });
+    const engine = new CesiumRouteAnimationEngine(
+      mock.handle,
+      settings,
+      ROUTE,
+      ELEVATIONS,
+      ELEVATED,
+    );
+    assert.equal(mock.keptOnTerrain.at(-1), true);
+    engine.applySettings({ ...settings, cameraView: "pilot" });
+    assert.equal(setViews.length, 1);
+    // The terrain would pull the camera from the cockpit back to this view.
+    assert.equal(mock.keptOnTerrain.at(-1), false);
+    engine.applySettings({ ...settings, cameraView: "pilot", followCamera: false });
+    assert.equal(mock.keptOnTerrain.at(-1), true, "out of the aircraft it is on the terrain again");
+    engine.destroy();
+  });
+
   it("lifts the pilot camera onto the terrain when it loads while paused", () => {
     const mock = createMockGlobe(0);
     const eyes: number[] = [];
@@ -1530,6 +1557,11 @@ describe("CesiumRouteAnimationEngine camera views", () => {
     const placed = eyes.length;
     frameDrawn();
     assert.equal(eyes.length, placed, "nothing moves while the height stays the same");
+    mock.camera.heading += 1;
+    ground = 3600;
+    frameDrawn();
+    assert.equal(eyes.length, placed, "a camera the user has turned stays where it is");
+    ground = 3500;
     // The tile under the next place is not there yet: keep the last height.
     ground = undefined;
     engine.applyProgress(0.3);
