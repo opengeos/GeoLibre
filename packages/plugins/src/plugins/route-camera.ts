@@ -1,7 +1,8 @@
 /**
  * Camera views of the Route Animation follow camera: the pose of each view, the
- * ease between two views and the pilot view's look-ahead point. No DOM or map
- * imports, so it can be unit tested on its own.
+ * ease between two views and the pilot view's look-ahead point. No map imports,
+ * and the browser is only used for animation frames when there is one, so it can
+ * be unit tested on its own.
  */
 
 import { type LngLat, bearingBetween, pointAlongLine } from "./route-animation-geometry";

@@ -1197,4 +1197,60 @@ describe("CesiumRouteAnimationEngine camera views", () => {
     assert.equal(model().show, true);
     engine.destroy();
   });
+
+  it("moves the camera out of the aircraft when Follow is turned off in pilot view", () => {
+    const mock = createMockGlobe(0);
+    Object.assign(mock.camera, { setView: () => {} });
+    const pilot: RouteAnimationSettings = { ...settings, cameraView: "pilot" };
+    const engine = new CesiumRouteAnimationEngine(mock.handle, pilot, ROUTE, ELEVATIONS, ELEVATED);
+    const before = mock.cameraViews.length;
+    engine.applySettings({ ...pilot, followCamera: false });
+    assert.equal(mock.cameraViews.length, before + 1);
+    assert.equal(mock.cameraViews.at(-1)!.zoom, pilot.followZoom);
+    assert.equal(mock.cameraViews.at(-1)!.pitch, pilot.followPitch);
+    engine.applyProgress(0.5);
+    assert.equal(mock.cameraViews.length, before + 1, "the camera is the user's after that");
+    engine.destroy();
+  });
+
+  it("lifts the pilot camera onto the terrain when it loads while paused", () => {
+    const mock = createMockGlobe(0);
+    const eyes: number[] = [];
+    Object.assign(mock.camera, {
+      setView: (view: { destination: MockCartesian3 }) => eyes.push(view.destination.height),
+    });
+    let ground: number | undefined;
+    const listeners = new Set<() => void>();
+    Object.assign(mock.handle.scene, {
+      globe: {
+        getHeight: () => ground,
+        tileLoadProgressEvent: {
+          addEventListener: (fn: () => void) => {
+            listeners.add(fn);
+            return () => listeners.delete(fn);
+          },
+        },
+      },
+    });
+    Object.assign(mock.handle.Cesium, { Cartographic: { fromDegrees: () => ({}) } });
+    const tilesLoaded = () => [...listeners].forEach((fn) => fn());
+    const pilot: RouteAnimationSettings = { ...settings, cameraView: "pilot" };
+    const engine = new CesiumRouteAnimationEngine(mock.handle, pilot, ROUTE, [], FLAT);
+    ground = 3500;
+    tilesLoaded();
+    assert.equal(eyes.at(-1), 3502);
+    const placed = eyes.length;
+    tilesLoaded();
+    assert.equal(eyes.length, placed, "nothing moves while the height stays the same");
+    // The tile under the next place is not there yet: keep the last height.
+    ground = undefined;
+    engine.applyProgress(0.3);
+    assert.equal(eyes.at(-1), 3502);
+    engine.applySettings({ ...pilot, cameraView: "chase" });
+    assert.equal(listeners.size, 0);
+    engine.applySettings(pilot);
+    assert.equal(listeners.size, 1);
+    engine.destroy();
+    assert.equal(listeners.size, 0);
+  });
 });

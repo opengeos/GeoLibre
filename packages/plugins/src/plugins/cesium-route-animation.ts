@@ -246,6 +246,9 @@ export class CesiumRouteAnimationEngine {
   private readonly cameraEase = new RouteCameraEase();
   private viewSeconds = 0;
   private inPilot = false;
+  /** Last terrain height the pilot camera stood on, for places not loaded yet. */
+  private pilotGroundM = 0;
+  private stopTerrainWatch: (() => void) | null = null;
 
   private rafId: number | null = null;
   private lastFrame: number | null = null;
@@ -519,6 +522,7 @@ export class CesiumRouteAnimationEngine {
     this.destroyed = true;
     this.pause();
     this.cameraEase.cancel();
+    this.leavePilot();
     this.removeModelErrorListener?.();
     this.removeModelErrorListener = null;
     this.removePrimitiveAddedListener?.();
@@ -834,7 +838,16 @@ export class CesiumRouteAnimationEngine {
   ): void {
     if (!this.settings.followCamera || !this.globe.setCameraView) {
       this.cameraEase.cancel();
-      this.inPilot = false;
+      // Left in the aircraft, the camera would be inside the model shown again.
+      if (this.inPilot) {
+        this.globe.setCameraView?.({
+          center: this.markerCoord,
+          zoom: this.settings.followZoom,
+          pitch: this.settings.followPitch,
+          bearing: this.markerBearing,
+        });
+      }
+      this.leavePilot();
       return;
     }
     const { coord } = point;
@@ -867,7 +880,7 @@ export class CesiumRouteAnimationEngine {
       elapsedSec: this.viewSeconds,
     });
     if (view === "pilot" && this.applyPilotCamera(distance, point, pose)) return;
-    this.inPilot = false;
+    this.leavePilot();
     const shown = this.cameraEase.apply(pose, performance.now());
     this.globe.setCameraView({
       center: shown.center,
@@ -909,9 +922,17 @@ export class CesiumRouteAnimationEngine {
     this.inPilot = true;
     const [lng, lat] = point.coord;
     const { active, verticalScale, offset } = this.elevation;
-    const altitude = active
-      ? point.elevation * verticalScale + offset
-      : (scene.globe?.getHeight(Cesium.Cartographic.fromDegrees(lng, lat)) ?? 0);
+    let altitude = point.elevation * verticalScale + offset;
+    if (!active) {
+      const groundHeight = () => scene.globe?.getHeight(Cesium.Cartographic.fromDegrees(lng, lat));
+      this.pilotGroundM = altitude = groundHeight() ?? this.pilotGroundM;
+      // The terrain here may load, or sharpen, after a paused camera was placed.
+      this.stopTerrainWatch?.();
+      this.stopTerrainWatch =
+        scene.globe?.tileLoadProgressEvent?.addEventListener(() => {
+          if ((groundHeight() ?? this.pilotGroundM) !== this.pilotGroundM) this.render();
+        }) ?? null;
+    }
     const climb = routeModelAttitudeForRoute(
       this.coords,
       this.cumulative,
@@ -929,6 +950,12 @@ export class CesiumRouteAnimationEngine {
       },
     });
     return true;
+  }
+
+  private leavePilot(): void {
+    this.inPilot = false;
+    this.stopTerrainWatch?.();
+    this.stopTerrainWatch = null;
   }
 
   /** The camera as it is, where an ease to another view starts. */
