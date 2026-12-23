@@ -256,9 +256,13 @@ strings (`"#3b82f6"`).
 Without it a layer shows its name plus every visible property. Each `fields`
 entry is a property name or an object with `field` plus any of `label`, `kind`,
 `hover`, `decimals`, `thousands`, `date_format`, `prefix`, `suffix`,
-`link_label`. `kind` is `auto`, `text`, `number`, `date`, `link` (an http(s) URL
-becomes an anchor) or `image` (an http(s) URL or inline base64 raster data URL
-becomes a thumbnail). `tooltip` takes the property names to put in the hover
+`link_label`, `rank`. `kind` is `auto`, `text`, `number`, `date`, `link` (an
+http(s) URL becomes an anchor) or `image` (an http(s) URL or inline base64
+raster data URL becomes a thumbnail). `rank` (`highest` or `lowest`, on a
+`number` field only) makes the click popup say where the feature's value stands
+among the layer's features, such as "12th highest of 67"; it shows on a layer
+that holds its features (GeoJSON), not on a tile layer or one that loads only
+the features in view. `tooltip` takes the property names to put in the hover
 tip; `[]` turns the tip off. `max_width` (288–1200) is how wide the click popup
 may draw and `image_height` (40–1200) how tall an `image` field's thumbnail may
 draw inside it, both in CSS pixels; a thumbnail keeps its aspect ratio, so raise

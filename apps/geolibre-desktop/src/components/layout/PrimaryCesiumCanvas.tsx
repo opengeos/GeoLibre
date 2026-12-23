@@ -6,6 +6,7 @@ import {
 } from "@geolibre/map";
 import { useEffect, useMemo, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
+import { popupRankLabels } from "../../hooks/desktop-shell/useIdentifyAllLabels";
 import { useCesiumIonToken } from "../../hooks/useCesiumIonToken";
 import { ensureCesiumToolbarStylesLoaded } from "../../lib/lazy-plugin-styles";
 import { CesiumTokenHint } from "./CesiumTokenHint";
@@ -71,6 +72,9 @@ export function PrimaryCesiumCanvas({
     }),
     [t],
   );
+  // The globe's Identify popup is plain DOM too, so the text under a ranked
+  // field is handed in the same way. Memoized for the same reason.
+  const rankLabels = useMemo(() => popupRankLabels(t), [t]);
 
   return (
     <div className="absolute inset-0" data-testid="primary-cesium">
@@ -85,6 +89,7 @@ export function PrimaryCesiumCanvas({
         onEngineReady={onEngineReady}
         controlLabels={controlLabels}
         popupCloseLabel={t("common.close")}
+        popupRankLabels={rankLabels}
         onMapDiagnosticEvent={onMapDiagnosticEvent}
       />
       {ionToken ? null : <CesiumTokenHint />}

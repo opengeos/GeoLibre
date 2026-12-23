@@ -1109,6 +1109,29 @@ def test_set_layer_popup_writes_fields_labels_and_kinds(server, project_path):
     }
 
 
+def test_set_layer_popup_ranks_a_number_field(server, project_path):
+    call(server, "add_geojson_layer", path=project_path, name="Cities", data=json.dumps(POINT_FC))
+    result = call(
+        server,
+        "set_layer_popup",
+        path=project_path,
+        layer="Cities",
+        fields=["name", {"field": "pop", "kind": "number", "rank": "highest"}],
+    )
+    assert result["popup"]["fields"] == [
+        {"field": "name"},
+        {"field": "pop", "kind": "number", "rank": "highest"},
+    ]
+    message = call_error(
+        server,
+        "set_layer_popup",
+        path=project_path,
+        layer="Cities",
+        fields=[{"field": "name", "rank": "highest"}],
+    )
+    assert 'rank needs kind="number"' in message
+
+
 def test_set_layer_popup_records_the_popup_and_image_sizes(server, project_path):
     call(server, "add_geojson_layer", path=project_path, name="Cities", data=json.dumps(POINT_FC))
     result = call(

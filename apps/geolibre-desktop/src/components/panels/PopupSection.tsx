@@ -1,7 +1,9 @@
 import {
+  canRankLayerFeatures,
   POPUP_IMAGE_HEIGHT_RANGE,
   POPUP_MAX_WIDTH_RANGE,
   popupFieldLabel,
+  popupRankOrder,
   useAppStore,
   validateMapExpression,
   visiblePopupFields,
@@ -10,6 +12,7 @@ import {
   type PopupDateFormat,
   type PopupFieldConfig,
   type PopupFieldKind,
+  type PopupRankOrder,
 } from "@geolibre/core";
 import { Button, Input, Label, Select } from "@geolibre/ui";
 import { ChevronDown, ChevronUp, GripVertical, Plus, SquareFunction, Trash2 } from "lucide-react";
@@ -27,6 +30,7 @@ interface PopupSectionProps {
 
 const KINDS: PopupFieldKind[] = ["auto", "text", "number", "date", "link", "image"];
 const DATE_FORMATS: PopupDateFormat[] = ["date", "datetime", "time", "iso", "year"];
+const RANK_ORDERS: PopupRankOrder[] = ["highest", "lowest"];
 
 /** The kinds whose rendered value `formatPopupValue` wraps in prefix/suffix. */
 const AFFIX_KINDS = new Set<PopupFieldKind>(["text", "number", "date"]);
@@ -248,6 +252,12 @@ export function PopupSection({ layer }: PopupSectionProps) {
         } else {
           delete merged.format;
         }
+        // Only a number field ranks, so a kind change away from it drops the
+        // rank the way it drops the number format. So does an order this
+        // version does not know (a hand-edited project): the control shows it
+        // as "No rank", and saving anything else would keep a key that reads
+        // as set and does nothing.
+        if (!popupRankOrder(merged)) delete merged.rank;
         return merged;
       }),
     });
@@ -592,6 +602,46 @@ export function PopupSection({ layer }: PopupSectionProps) {
                     />
                     <span>{t("style.popup.thousands")}</span>
                   </label>
+                </div>
+              )}
+
+              {/* A value is ranked among the layer's own features. This
+                  section is only drawn for a layer whose features are in the
+                  store, and a layer that loads by viewport holds only the
+                  ones in view, so the control never sits on a layer it cannot
+                  rank. */}
+              {config.kind === "number" && canRankLayerFeatures(layer) && (
+                <div className="space-y-1">
+                  <Label htmlFor={`popup-rank-${layer.id}-${config.field}`}>
+                    {t("style.popup.rank")}
+                  </Label>
+                  <Select
+                    id={`popup-rank-${layer.id}-${config.field}`}
+                    value={popupRankOrder(config) ?? ""}
+                    aria-describedby={
+                      popupRankOrder(config) ? `popup-rank-hint-${layer.id}-${index}` : undefined
+                    }
+                    onChange={(event) =>
+                      patchField(config.field, {
+                        rank: (event.target.value || undefined) as PopupRankOrder | undefined,
+                      })
+                    }
+                  >
+                    <option value="">{t("style.popup.rankOrders.off")}</option>
+                    {RANK_ORDERS.map((order) => (
+                      <option key={order} value={order}>
+                        {t(`style.popup.rankOrders.${order}`)}
+                      </option>
+                    ))}
+                  </Select>
+                  {popupRankOrder(config) ? (
+                    <p
+                      id={`popup-rank-hint-${layer.id}-${index}`}
+                      className="text-xs text-muted-foreground"
+                    >
+                      {t("style.popup.rankHint")}
+                    </p>
+                  ) : null}
                 </div>
               )}
 

@@ -50,6 +50,7 @@ export * from "./layer-descriptive-metadata";
 export * from "./layer-connection";
 export * from "./map-click-claims";
 export * from "./popup";
+export * from "./popup-rank";
 export * from "./compare";
 export * from "./joins";
 export * from "./virtual-fields";

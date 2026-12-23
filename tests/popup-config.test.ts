@@ -616,6 +616,7 @@ describe("project round trip", () => {
           kind: "number",
           format: { thousands: true },
           hover: true,
+          rank: "highest",
         },
         { field: "region" },
       ],

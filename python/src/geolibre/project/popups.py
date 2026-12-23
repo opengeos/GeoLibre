@@ -26,6 +26,11 @@ POPUP_FIELD_KINDS = frozenset({"auto", "text", "number", "date", "link", "image"
 POPUP_DATE_FORMATS = frozenset({"date", "datetime", "time", "iso", "year"})
 
 
+#: Which end comes first when a ``"number"`` field is ranked among its layer's
+#: features. Mirrors ``PopupRankOrder`` in ``packages/core/src/types/layer.ts``.
+POPUP_RANK_ORDERS = frozenset({"highest", "lowest"})
+
+
 #: Inclusive bounds for a popup's ``max_width``, in CSS pixels. Mirrors
 #: ``POPUP_MAX_WIDTH_RANGE`` in ``packages/core/src/popup.ts``: the floor is the
 #: popup's own minimum width, the ceiling stops a popup blanketing the map.
@@ -69,6 +74,7 @@ _POPUP_FIELD_KEYS = {
     "label": "label",
     "kind": "kind",
     "hover": "hover",
+    "rank": "rank",
     "format": "format",
     "decimals": "decimals",
     "thousands": "thousands",
@@ -245,6 +251,7 @@ def popup_field(
     prefix: str | None = None,
     suffix: str | None = None,
     link_label: str | None = None,
+    rank: str | None = None,
 ) -> dict[str, Any]:
     """Build one entry of a layer popup's field list.
 
@@ -262,14 +269,22 @@ def popup_field(
         prefix: Text placed before the formatted value.
         suffix: Text placed after the formatted value, e.g. a unit.
         link_label: Anchor text for a ``"link"`` field; defaults to the value.
+        rank: One of :data:`POPUP_RANK_ORDERS` for a ``"number"`` field. The
+            click popup then says where the feature's value stands among the
+            layer's features, such as "12th highest of 67": ``"highest"`` makes
+            the largest value 1st, ``"lowest"`` the smallest. It shows on a
+            layer that holds its features (GeoJSON and other inlined vector
+            data); a tile layer, or one that loads only the features in view,
+            has no whole to rank against.
 
     Returns:
         A ``PopupFieldConfig`` dict.
 
     Raises:
-        ValueError: If ``field`` is blank, a boolean option is ambiguous, or
-            ``kind``/``date_format``/``decimals`` is outside the range the app
-            understands.
+        ValueError: If ``field`` is blank, a boolean option is ambiguous,
+            ``kind``/``date_format``/``decimals``/``rank`` is outside the range
+            the app understands, or ``rank`` is given for a field that is not a
+            ``"number"``.
     """
     name = str(field).strip()
     if not name:
@@ -280,6 +295,13 @@ def popup_field(
         raise ValueError(
             f"date_format must be one of {sorted(POPUP_DATE_FORMATS)}, got {date_format!r}"
         )
+    if rank is not None:
+        if not isinstance(rank, str) or rank not in POPUP_RANK_ORDERS:
+            raise ValueError(f"rank must be one of {sorted(POPUP_RANK_ORDERS)}, got {rank!r}")
+        # The app ranks number fields only and reads past the key on any other
+        # kind, so accepting it here would save a setting that shows nothing.
+        if kind != "number":
+            raise ValueError(f'rank needs kind="number", got kind={kind!r}')
 
     config: dict[str, Any] = {"field": name}
     if label is not None:
@@ -289,6 +311,8 @@ def popup_field(
     parsed_hover = _popup_boolean("hover", hover)
     if parsed_hover is not None:
         config["hover"] = parsed_hover
+    if rank is not None:
+        config["rank"] = rank
 
     fmt: dict[str, Any] = {}
     if decimals is not None:
@@ -356,6 +380,7 @@ def _coerce_popup_field(entry: Any) -> dict[str, Any]:
                     "label",
                     "kind",
                     "hover",
+                    "rank",
                     "format",
                 ):
                     raise ValueError(f"unknown popup field format key {fmt_key!r}")
