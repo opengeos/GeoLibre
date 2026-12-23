@@ -75,8 +75,8 @@ export function isPartlyLoaded(layer: { metadata?: Record<string, unknown> }): b
  * Whether something hides part of a layer on the map: its filter expression,
  * a Quick Filter, a floor choice, the Time Slider's window, a filter set by
  * the page that embeds the app, rule-based symbology that draws nothing for
- * features matching no rule, or annotations switched off one by one. A search compares the hidden features too,
- * so its panel says when there are some.
+ * features matching no rule, or annotations switched off one by one. A search
+ * compares the hidden features too, so its panel says when there are some.
  *
  * @param layer - The layer being searched.
  */

@@ -4,7 +4,7 @@ import {
   getGeoArrowFeatureProperties,
   type GeoArrowPropertyColumns,
 } from "./geoarrow";
-import { isInlineImageValue, isInternalPopupField } from "./popup";
+import { isInlineImageList, isInlineImageValue, isInternalPopupField } from "./popup";
 import { canRankLayerFeatures } from "./popup-rank";
 import { featureSelectionId } from "./selection";
 import type { FieldVisibility } from "./types";
@@ -196,14 +196,22 @@ function fieldReader(table: LayerTable, field: string): (index: number) => unkno
 
 /**
  * The value a field holds for comparison, or `undefined` when it holds none:
- * a missing or blank value, a number that is not finite, a picture stored
+ * a missing or blank value, a number that is not finite, pictures stored
  * inline (megabytes of base64 that say nothing to compare), or anything that
- * is not a number, text or true/false.
+ * is not a number, text or true/false. A 64-bit integer counts as the number
+ * it is, or as text past the point where a number would lose digits, as
+ * GeoArrow columns hold it.
  */
 function comparable(value: unknown): number | string | boolean | undefined {
+  if (typeof value === "bigint") {
+    const rounded = Number(value);
+    return Number.isSafeInteger(rounded) ? rounded : value.toString();
+  }
   if (typeof value === "number") return Number.isFinite(value) ? value : undefined;
   if (typeof value === "string") {
-    return value.trim() === "" || isInlineImageValue(value) ? undefined : value;
+    return value.trim() === "" || isInlineImageValue(value) || isInlineImageList(value)
+      ? undefined
+      : value;
   }
   return typeof value === "boolean" ? value : undefined;
 }
@@ -449,8 +457,10 @@ function rankFields(table: LayerTable, facts: TableFacts, fields: readonly strin
   const unranked = fields.filter((field) => !facts.standings.has(field));
   if (unranked.length === 0) return;
   const count = table.count;
-  const number = (value: unknown): number =>
-    typeof value === "number" && Number.isFinite(value) ? value : NaN;
+  const number = (value: unknown): number => {
+    const held = comparable(value);
+    return typeof held === "number" ? held : NaN;
+  };
   const values = unranked.map(() => new Float64Array(count));
   if (table.bag) {
     for (let index = 0; index < count; index++) {

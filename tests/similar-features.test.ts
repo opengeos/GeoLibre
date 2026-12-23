@@ -161,6 +161,36 @@ describe("the fields features can be compared by", () => {
     );
   });
 
+  it("does not offer lists of pictures stored as text", () => {
+    const pictures = (fill: string) => JSON.stringify([`data:image/png;base64,${fill.repeat(64)}`]);
+    const layer = layerOf([
+      { photos: pictures("A"), tags: '["a"]' },
+      { photos: pictures("B"), tags: '["b"]' },
+    ]);
+    assert.deepEqual(
+      listSimilarityFields(layer).map((field) => field.name),
+      ["tags"],
+    );
+  });
+
+  it("compares 64-bit integers as numbers", () => {
+    const layer = layerOf([{ n: 10n }, { n: 40n }, { n: 20n }]);
+    assert.deepEqual(
+      listSimilarityFields(layer).map((field) => [field.name, field.kind]),
+      [["n", "number"]],
+    );
+    assert.deepEqual(
+      search(layer, "0", ["n"]).matches.map((match) => [match.index, match.similarity]),
+      [
+        [2, 0.5],
+        [1, 0],
+      ],
+    );
+    // Too large for a number to hold exactly, so told apart as text.
+    const large = layerOf([{ n: 9007199254740993n }, { n: 9007199254740992n }]);
+    assert.equal(listSimilarityFields(large)[0].kind, "category");
+  });
+
   it("does not offer pictures stored in the data", () => {
     const picture = (fill: string) => `data:image/png;base64,${fill.repeat(64)}`;
     const layer = layerOf([
