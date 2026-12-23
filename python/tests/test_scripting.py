@@ -615,6 +615,7 @@ def test_redact_credentials_keeps_only_the_geolens_publish_keys():
         "serverUrl": "https://demo.getgeolens.com",
         "mapKey": "geolibre-map-0b7d4e1f-6a2c-4f88-9d3e-5c1a2b8e7f90",
         "layerKeys": {"layer-1": "geolibre-7c2f1c0e-3b0a-4d6e-9a53-1f0d9d6a2b11"},
+        "uncheckedLayers": ["layer-2"],
     }
     safe = redact_credentials(
         {
