@@ -1265,7 +1265,7 @@ describe("recording the route animation", () => {
   });
 
   it("can be stopped while it waits for tiles", async () => {
-    await withRecorder(async ({ map }) => {
+    await withRecorder(async ({ map, recorders }) => {
       map.tiles.loaded = false;
       const controller = new AbortController();
       setTimeout(() => controller.abort(), 5);
@@ -1279,12 +1279,42 @@ describe("recording the route animation", () => {
         new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 200)),
       ]);
       map.tiles.loaded = true;
-      await recording;
+      const { blob } = await recording;
       unsubscribe();
       assert.equal(ended, true);
       assert.equal(played, false, "the animation never starts");
+      // Nothing was recorded, so there is no file to save.
+      assert.equal(recorders[0].started, false);
+      assert.equal(blob.size, 0);
       assert.equal(map.map.getPixelRatio(), 1);
       assert.equal(getRouteAnimationSettings().playing, false);
+    });
+  });
+
+  it("ends when the route goes away while it waits for tiles", async () => {
+    await withRecorder(async ({ map, recorders }) => {
+      map.tiles.loaded = false;
+      const controller = new AbortController();
+      const recording = recordRouteAnimation({ size: hd, signal: controller.signal });
+      setTimeout(() => setRouteAnimationRoute([]), 5);
+      const ended = await Promise.race([
+        recording.then(() => true),
+        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 200)),
+      ]);
+      controller.abort();
+      await recording;
+      assert.equal(ended, true);
+      assert.equal(recorders[0].started, false);
+      assert.equal(map.map.getPixelRatio(), 1);
+      assert.equal(getRouteAnimationSettings().playing, false);
+    });
+  });
+
+  it("replaces the previous frame where the map is transparent", async () => {
+    await withRecorder(async ({ offscreen }) => {
+      finishPass();
+      await recordRouteAnimation();
+      assert.equal(offscreen.context.globalCompositeOperation, "copy");
     });
   });
 

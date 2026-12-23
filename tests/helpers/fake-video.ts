@@ -66,6 +66,7 @@ export function createFakeOffscreenCanvas() {
   const draws: number[][] = [];
   const context = {
     imageSmoothingQuality: "low",
+    globalCompositeOperation: "source-over",
     drawImage: (_source: unknown, ...rect: number[]) => draws.push(rect),
   };
   const canvas = {

@@ -1225,6 +1225,7 @@ describe("RouteAnimationPanel video export", () => {
       await act(async () => {
         fireEvent.click(screen.getByRole("button", { name: /Save as MP4/ }));
       });
+      await waitFor(() => assert.equal(recorders[0]?.started, true));
       await act(async () => {
         fireEvent.click(screen.getByRole("button", { name: "Stop" }));
       });

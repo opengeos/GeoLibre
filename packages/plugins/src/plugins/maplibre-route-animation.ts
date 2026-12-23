@@ -1933,10 +1933,13 @@ export async function recordRouteAnimation({
   const canvas = document.createElement("canvas");
   canvas.width = output.width;
   canvas.height = output.height;
-  const context = canvas.getContext("2d");
+  const context = canvas.getContext("2d", { alpha: false });
   if (!context || typeof canvas.captureStream !== "function") {
     throw new RouteVideoUnsupportedError();
   }
+  // The map is transparent around a zoomed-out globe: replace the previous frame
+  // there instead of drawing over it.
+  context.globalCompositeOperation = "copy";
   // The default smoothing drops thin lines when a frame is scaled down a lot.
   context.imageSmoothingQuality = "high";
   const copyFrame = () => {
@@ -1945,6 +1948,7 @@ export async function recordRouteAnimation({
     if (crop.width <= 0 || crop.height <= 0) return;
     context.drawImage(mapCanvas, crop.x, crop.y, crop.width, crop.height, 0, 0, width, height);
   };
+
   const stream = canvas.captureStream(fps);
   let recorder: MediaRecorder;
   try {
@@ -2039,6 +2043,15 @@ export async function recordRouteAnimation({
   // Keep the captured stream fed with fresh frames even on slow segments where
   // the marker barely moves between the engine's own per-frame renders.
   const activeEngine = engine;
+  // Nothing plays while the tiles load, so losing the route then (its layer
+  // deleted, another project opened) does not end the pass by itself.
+  const { layerId } = settings;
+  const { projectGeneration } = useAppStore.getState();
+  const cancelledWhileWaiting = () =>
+    settled ||
+    settings.layerId !== layerId ||
+    useAppStore.getState().projectGeneration !== projectGeneration ||
+    measureLine(routeCoords).totalMeters <= 0;
   let rafId = 0;
   let stopFrames = () => {};
   const pump = () => {
@@ -2055,13 +2068,17 @@ export async function recordRouteAnimation({
     rafId = window.requestAnimationFrame(pump);
     // The camera may just have jumped to the start of the route. Its tiles are
     // requested on the next frame, so look after that one.
+    let cancelled: boolean;
     const deadline = Date.now() + ROUTE_VIDEO_TILE_TIMEOUT_MS;
     do {
       await new Promise((resolve) => window.requestAnimationFrame(resolve));
-    } while (!settled && !activeEngine.tilesLoaded() && Date.now() < deadline);
+      cancelled = cancelledWhileWaiting();
+    } while (!cancelled && !activeEngine.tilesLoaded() && Date.now() < deadline);
+    // Cancelled before the first frame: an empty video, which callers do not save.
+    if (cancelled) return { blob: new Blob([], { type: containerType }), mimeType, extension };
     recorder.start(1000);
     started = true;
-    if (!settled) setRouteAnimationSettings({ playing: true });
+    setRouteAnimationSettings({ playing: true });
     // `finished` only settles on stop (below) or a recorder error; racing it
     // here means an encoder failure breaks out promptly instead of hanging.
     await Promise.race([played, finished]);
