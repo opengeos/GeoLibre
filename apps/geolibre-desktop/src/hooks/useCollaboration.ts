@@ -49,7 +49,10 @@ import {
   participantCanEditLayer,
 } from "../lib/collab-protocol";
 import { CollabDocSync, type CrdtModule } from "../lib/collab-doc-sync";
-import { mergeInboundCollaborationProject } from "../lib/collaboration-project";
+import {
+  mergeInboundCollaborationProject,
+  preserveLocalCollaborationRasters,
+} from "../lib/collaboration-project";
 import { createViewOnlyNotice, notifyLayerLockedRejection } from "../lib/collab-local-edits";
 
 const SNAPSHOT_DEBOUNCE_MS = 250;
@@ -421,8 +424,8 @@ export function useCollaboration(
         if (peerDiff.hasChanges) setLastPeerDiff(peerDiff);
       }
       const applied = applyProjectToStore(merged);
-      applied.layers = applied.layers.map((layer) =>
-        rebaseImportedDocumentLayer(layer, state.nativeDocumentCopyRoot),
+      applied.layers = preserveLocalCollaborationRasters(applied.layers, state.layers).map(
+        (layer) => rebaseImportedDocumentLayer(layer, state.nativeDocumentCopyRoot),
       );
       const gated = gateRegionalBasemap(
         applied.basemapStyleUrl,

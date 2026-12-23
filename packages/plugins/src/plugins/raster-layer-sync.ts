@@ -4,6 +4,7 @@ import {
   embeddedRasterSize,
   encodeProjectRaster,
   MAX_EMBEDDED_RASTER_BYTES,
+  withoutEmbeddedProjectRaster,
 } from "./raster-project-data";
 import {
   applyGroupEffects,
@@ -319,6 +320,17 @@ export async function collectProjectRasters(
     }
   }
   return rasters;
+}
+
+/** Keep attachments in layer order within the same budget the restore path uses. */
+export function limitEmbeddedProjectRasters(layers: GeoLibreLayer[]): GeoLibreLayer[] {
+  let remainingBytes = MAX_EMBEDDED_RASTER_BYTES;
+  return layers.map((layer) => {
+    const bytes = embeddedRasterSize(layer);
+    if (bytes === 0 || bytes > remainingBytes) return withoutEmbeddedProjectRaster(layer);
+    remainingBytes -= bytes;
+    return layer;
+  });
 }
 
 /**

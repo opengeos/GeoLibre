@@ -20,6 +20,7 @@ import { materializeEmbeddableVectorLayers } from "@geolibre/plugins/maplibre-ve
 import {
   collectProjectRasters,
   EMBEDDED_RASTER_KEY,
+  limitEmbeddedProjectRasters,
   withoutEmbeddedProjectRaster,
 } from "@geolibre/plugins/raster-layer-sync";
 import type { FeatureCollection } from "geojson";
@@ -1893,21 +1894,23 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
       projectPath,
     } = buildCurrentProject(undefined, layersForSave.layers);
     const liveLayers = new Map(useAppStore.getState().layers.map((layer) => [layer.id, layer]));
-    const project = rasters?.size
-      ? {
-          ...snapshot,
-          layers: snapshot.layers.map((layer) => {
-            const raster = rasters.get(layer.id);
-            if (!raster || liveLayers.get(layer.id)?.metadata.localBytesUrl !== raster.bytesUrl) {
-              return layer;
-            }
-            return {
-              ...layer,
-              metadata: { ...layer.metadata, [EMBEDDED_RASTER_KEY]: raster.encoded },
-            };
-          }),
-        }
-      : snapshot;
+    const project = {
+      ...snapshot,
+      layers: limitEmbeddedProjectRasters(
+        rasters?.size
+          ? snapshot.layers.map((layer) => {
+              const raster = rasters.get(layer.id);
+              if (!raster || liveLayers.get(layer.id)?.metadata.localBytesUrl !== raster.bytesUrl) {
+                return layer;
+              }
+              return {
+                ...layer,
+                metadata: { ...layer.metadata, [EMBEDDED_RASTER_KEY]: raster.encoded },
+              };
+            })
+          : snapshot.layers,
+      ),
+    };
     // Move geocoding keys and uniquely named secret environment variables to
     // local credential storage (OS keychain on Tauri, localStorage on the web).
     // Ambiguous rows and failed writes fall through to the keep/strip prompt
