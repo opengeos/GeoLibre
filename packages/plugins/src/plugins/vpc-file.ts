@@ -25,6 +25,43 @@ const PROJECTION_EXTENSION = "https://stac-extensions.github.io/projection/v1.1.
 /** The properties PDAL's VPC lists for a tile, when the source item carries them. */
 const KEPT_PROPERTY = /^(?:pc|proj):/;
 
+/** Query parameters that carry a credential, which a saved file must not keep. */
+const CREDENTIAL_PARAMETERS = new Set([
+  "sig",
+  "signature",
+  "token",
+  "access_token",
+  "key",
+  "api_key",
+  "apikey",
+  "subscription-key",
+  "code",
+]);
+
+/**
+ * Whether an address carries a credential: a user name or password, or a query parameter that is
+ * a key, token or signature (including any `X-Amz-*` or `X-Goog-*` presign parameter). Such an
+ * address must not be written to a file that is shared.
+ *
+ * @param href - The tile's address.
+ * @returns True when the address carries a credential, or cannot be parsed.
+ */
+export function hasCredential(href: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(href);
+  } catch {
+    return true;
+  }
+  if (url.username || url.password) return true;
+  return [...url.searchParams.keys()].some((name) => {
+    const lower = name.toLowerCase();
+    return (
+      CREDENTIAL_PARAMETERS.has(lower) || lower.startsWith("x-amz-") || lower.startsWith("x-goog-")
+    );
+  });
+}
+
 /** The last part of an address, without its query, as a name for a tile. */
 function tileName(href: string): string {
   const path = href.split(/[?#]/)[0].replace(/\/+$/, "");
@@ -54,6 +91,14 @@ function tileName(href: string): string {
  */
 export function buildVpc(tiles: readonly VpcTileEntry[], writtenAt = new Date()): string {
   if (!tiles.length) throw new Error("A virtual point cloud needs at least one tile.");
+  // STAC wants ids unique within a collection; two tiles can share a file or item name.
+  const used = new Set<string>();
+  const uniqueId = (base: string): string => {
+    let id = base;
+    for (let n = 2; used.has(id); n += 1) id = `${base}-${n}`;
+    used.add(id);
+    return id;
+  };
   const features = tiles.map((tile) => {
     const [west, south, east, north] = tile.bbox;
     const kept = Object.fromEntries(
@@ -74,7 +119,7 @@ export function buildVpc(tiles: readonly VpcTileEntry[], writtenAt = new Date())
       type: "Feature",
       stac_version: "1.0.0",
       ...(extensions.length ? { stac_extensions: extensions } : {}),
-      id: tile.id ?? tileName(tile.href),
+      id: uniqueId(tile.id ?? tileName(tile.href)),
       geometry: {
         type: "Polygon",
         coordinates: [

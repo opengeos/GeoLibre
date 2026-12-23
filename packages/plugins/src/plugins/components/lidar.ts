@@ -197,11 +197,17 @@ function webTileAddress(href: string): string {
   );
 }
 
-/** The tiles with addresses the control can read: `s3://` and private buckets are signed. */
-function readableTiles(tiles: readonly LidarTile[]): Promise<LidarTile[]> {
+/**
+ * The tiles with addresses the control can read: `s3://` and private buckets are signed. A tile
+ * whose catalog already gave a read address (`readHref`) is read from that, which is still passed
+ * through the S3 signer since a catalog returns an `s3://` or private bucket address unchanged.
+ */
+function readableTiles(
+  tiles: readonly (LidarTile & { readHref?: string })[],
+): Promise<LidarTile[]> {
   return Promise.all(
-    tiles.map(async ({ href, bbox }) => ({
-      href: webTileAddress(await resolveReadableUrl(href)),
+    tiles.map(async ({ href, bbox, readHref }) => ({
+      href: webTileAddress(await resolveReadableUrl(readHref ?? href)),
       bbox,
     })),
   );
@@ -225,12 +231,7 @@ export async function addLidarTileSetLayer(
   options: { name: string; fit?: boolean; signal?: AbortSignal },
 ): Promise<string | null> {
   const { signal, name } = options;
-  const readable = await Promise.all(
-    tiles.map(async ({ href, bbox, readHref }) => ({
-      href: webTileAddress(readHref ?? (await resolveReadableUrl(href))),
-      bbox,
-    })),
-  );
+  const readable = await readableTiles(tiles);
   const load = async () => {
     const opened = await openStandaloneLidarControl(app, { reveal: false });
     signal?.throwIfAborted();

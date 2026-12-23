@@ -102,7 +102,10 @@ export function planPointClouds(
     else singles.push({ ...cloud, at });
   });
   // One tile is not a set.
-  if (tiles.length < 2) singles = [...tiles.splice(0), ...singles].sort((a, b) => a.at - b.at);
+  if (tiles.length < 2) {
+    const lone = tiles.splice(0).map(({ bbox: _bbox, ...cloud }) => cloud);
+    singles = [...lone, ...singles].sort((a, b) => a.at - b.at);
+  }
   const bare = <T extends { at: number }>({ at: _at, ...rest }: T): Omit<T, "at"> => rest;
   return {
     tiles: tiles.slice(0, tileLimit).map(bare),

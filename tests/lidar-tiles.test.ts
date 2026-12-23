@@ -61,6 +61,43 @@ describe("watchLidarTileOpens", () => {
     assert.deepEqual(seen, [["a", 1]]);
   });
 
+  it("drops a tile from the count once it opens on a later try", async () => {
+    let fail = true;
+    const control = {
+      async _openTile(_setId: string, _id: string, tile: { url: string }) {
+        if (fail) throw new Error("503");
+        return tile.url;
+      },
+    };
+    const seen: [string, number][] = [];
+    watchLidarTileOpens(control, (setId, failed) => seen.push([setId, failed]));
+    const open = control._openTile as unknown as Open;
+    await assert.rejects(open("a", "1", { url: "x" }), /503/);
+    fail = false;
+    assert.equal(await open("a", "2", { url: "x" }), "x");
+    fail = true;
+    await assert.rejects(open("a", "3", { url: "y" }), /503/);
+    assert.deepEqual(seen, [
+      ["a", 1],
+      ["a", 1],
+    ]);
+  });
+
+  it("keeps the tile's error when the listener throws", async () => {
+    const control = {
+      _openTile: async () => {
+        throw new Error("404");
+      },
+    };
+    watchLidarTileOpens(control, () => {
+      throw new Error("listener");
+    });
+    await assert.rejects(
+      (control._openTile as (...args: unknown[]) => Promise<unknown>)("a", "1", { url: "z" }),
+      /404/,
+    );
+  });
+
   it("leaves a control without the method alone", () => {
     const control = {};
     watchLidarTileOpens(control, () => assert.fail("nothing to watch"));

@@ -98,7 +98,7 @@ import {
   type StacRenderSpec,
 } from "./stac-render";
 import { planPointClouds, pointCloudOf, pointCloudsOf } from "./stac-pointclouds";
-import { buildVpc } from "./vpc-file";
+import { buildVpc, hasCredential } from "./vpc-file";
 import { RASTER_MOSAIC_METADATA_KEY, rasterMosaicFile } from "./raster-mosaic-manifest";
 import {
   virtualMosaicKeys,
@@ -1593,10 +1593,6 @@ async function addPointCloudSet(
   };
 }
 
-/** A query parameter that carries a credential, which a saved file must not keep. */
-const CREDENTIAL_PARAMETER =
-  /[?&](?:sig|signature|x-amz-signature|x-amz-credential|x-goog-signature|token|access_token)=/i;
-
 /**
  * The tiles of the results that a saved virtual point cloud can list: COPC or EPT files with a
  * footprint at a plain web address. A tile at `s3://` is left out, since the viewer reads web
@@ -1605,7 +1601,7 @@ const CREDENTIAL_PARAMETER =
  */
 function vpcTilesOf(items: readonly StacItem[]) {
   return planPointClouds(items, itemBbox, Number.POSITIVE_INFINITY).tiles.filter(
-    (tile) => /^https?:\/\//i.test(tile.asset.href) && !CREDENTIAL_PARAMETER.test(tile.asset.href),
+    (tile) => /^https?:\/\//i.test(tile.asset.href) && !hasCredential(tile.asset.href),
   );
 }
 

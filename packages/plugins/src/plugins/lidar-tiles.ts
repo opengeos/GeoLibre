@@ -77,8 +77,8 @@ type OpenTile = (setId: string, tileId: string, tile: { url: string }, ...rest: 
  * that method is left alone.
  *
  * @param control - The LiDAR control.
- * @param onFailure - Called with the set's id and how many of its tiles have failed. A tile that
- *   fails again is not counted again.
+ * @param onFailure - Called with the set's id and how many of its tiles are failing. A tile that
+ *   fails again is not counted again, and one that later opens is dropped from the count.
  */
 export function watchLidarTileOpens(
   control: object,
@@ -91,16 +91,24 @@ export function watchLidarTileOpens(
   // The library's own `_openTile` is async, so wrapping it in an async function changes nothing
   // for its caller, which only reads the promise.
   internals._openTile = async (setId, tileId, tile, ...rest) => {
+    // A tile is told apart by its address; one that is missing falls back to its id.
+    const key = (tile as { url?: string } | undefined)?.url ?? tileId;
     try {
-      return await openTile.call(control, setId, tileId, tile, ...rest);
+      const result = await openTile.call(control, setId, tileId, tile, ...rest);
+      // A tile that opens on a later try no longer counts toward the next report.
+      failedBySet.get(setId)?.delete(key);
+      return result;
     } catch (error) {
       const failed = failedBySet.get(setId) ?? new Set<string>();
       failedBySet.set(setId, failed);
-      // A tile is told apart by its address; one that is missing falls back to its id.
-      const key = (tile as { url?: string } | undefined)?.url ?? tileId;
       if (!failed.has(key)) {
         failed.add(key);
-        onFailure(setId, failed.size);
+        try {
+          onFailure(setId, failed.size);
+        } catch (listenerError) {
+          // A broken listener must not replace the tile's own error, which the control handles.
+          console.warn("[lidar] tile failure listener threw", listenerError);
+        }
       }
       // The control still handles the failure: it gives the slot to the next tile.
       throw error;
