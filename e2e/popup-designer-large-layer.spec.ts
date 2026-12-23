@@ -129,7 +129,9 @@ test("designs the popup of a layer too large to keep in the store", async ({ pag
     .getByRole("button", { name: "Collapse Layers", exact: true })
     .click();
   const dismissSummary = page.getByRole("button", { name: "Dismiss summary", exact: true });
-  if (await dismissSummary.isVisible()) await dismissSummary.click();
+  // The summary toast may not have rendered yet: wait briefly for it rather
+  // than skip it, so it cannot cover the plot later.
+  await dismissSummary.click({ timeout: 2_000 }).catch(() => {});
 
   // Once more, now that the map has its full width back.
   await showPlot(page, TARGET);

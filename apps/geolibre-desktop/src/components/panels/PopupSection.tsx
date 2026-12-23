@@ -213,9 +213,10 @@ export function PopupSection({ layer }: PopupSectionProps) {
     return visiblePopupFields(asProperties, layer.fieldVisibility);
   }, [layerMetadata, layerGeojson, layerDatasetId, layerGeoarrow, layer.fieldVisibility]);
 
-  // Camera snapshot for the modal Expression Builder, taken per render of the
-  // (rarely-open) section rather than via a mapView subscription — see the
-  // equivalent comment in SelectByExpressionDialog.
+  // Camera snapshot for the modal Expression Builder, retaken each time the
+  // builder opens rather than via a mapView subscription, so a pan or zoom
+  // between two openings is reflected in `zoom` and the `@map_*` values. See
+  // the equivalent comment in SelectByExpressionDialog.
   const { zoom, variables, featureCount } = useMemo(() => {
     const { zoom: mapZoom, center } = useAppStore.getState().mapView;
     // The layer's own count, not the preview's: applying an expression writes
@@ -237,7 +238,9 @@ export function PopupSection({ layer }: PopupSectionProps) {
         centerLat: center[1],
       }),
     };
-  }, [projectName, layer.name, layerGeojson, layerDatasetId, layerGeoarrow]);
+    // `builderOpen` is a dependency only so the snapshot is retaken on open.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [builderOpen, projectName, layer.name, layerGeojson, layerDatasetId, layerGeoarrow]);
 
   // Validated WITHOUT the `@` variable set, for the same reason as the
   // Attribute Form designer: the popup evaluates these at render time with no
