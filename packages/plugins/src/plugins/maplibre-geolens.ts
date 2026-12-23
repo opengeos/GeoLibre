@@ -207,6 +207,8 @@ export interface GeoLensLabels {
   publishHeading: string;
   publishOpen: string;
   publishOpenTitle: string;
+  publishClose: string;
+  publishCloseTitle: string;
   publishHint: string;
   publishAgainHint: string;
   publishNeedsKey: string;
@@ -379,6 +381,8 @@ export const DEFAULT_GEOLENS_LABELS: GeoLensLabels = {
   publishHeading: "Publish map",
   publishOpen: "Publish…",
   publishOpenTitle: "Publish this project's layers and map to the connected GeoLens server",
+  publishClose: "Close",
+  publishCloseTitle: "Close the publish section. Its fields keep what you entered.",
   publishHint:
     "Uploads each checked layer as a GeoLens dataset and saves a GeoLens map with the " +
     "layer order, visibility, opacity, view, folders and styling GeoLens can represent.",
@@ -2634,6 +2638,9 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
     open = !open;
     body.style.display = open ? "flex" : "none";
     toggle.setAttribute("aria-expanded", String(open));
+    // An open section has its own Publish button below.
+    toggle.textContent = open ? labels.publishClose : labels.publishOpen;
+    toggle.title = open ? labels.publishCloseTitle : labels.publishOpenTitle;
     if (open) renderPlan();
   });
   visibilitySelect.addEventListener("change", renderPlan);

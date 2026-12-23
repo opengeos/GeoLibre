@@ -697,6 +697,20 @@ it("calls the check without changes Analyze, as GeoLens does", async (t) => {
   assert.doesNotMatch(document.body.innerHTML, /dry.run/i);
 });
 
+it("offers one publish button at a time", async (t) => {
+  const panel = await publishPanel(t, () => ({}));
+  const publishButtons = () =>
+    [...document.querySelectorAll("button")]
+      .filter((button) => !button.closest("[style*='display: none']"))
+      .map((button) => button.textContent!)
+      .filter((text) => text.startsWith(labels.publishRun));
+  assert.deepEqual(publishButtons(), [labels.publishRun]);
+  panel.click(labels.publishClose);
+  assert.deepEqual(publishButtons(), [labels.publishOpen]);
+  panel.click(labels.publishOpen);
+  assert.deepEqual(publishButtons(), [labels.publishRun]);
+});
+
 it("clears the earlier outcome when a publish is refused for a blank name", async (t) => {
   const panel = await publishPanel(t, (body) => ({
     accepted: true,
