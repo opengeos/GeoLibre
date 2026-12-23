@@ -97,7 +97,9 @@ import {
   type RenderBand,
   type StacRenderSpec,
 } from "./stac-render";
-import { pointCloudsOf } from "./stac-pointclouds";
+import { planPointClouds, pointCloudOf, pointCloudsOf } from "./stac-pointclouds";
+import { buildVpc, hasCredential } from "./vpc-file";
+import { mapWithLimit, TILE_SIGNING_CONCURRENCY } from "./lidar-tiles";
 import { RASTER_MOSAIC_METADATA_KEY, rasterMosaicFile } from "./raster-mosaic-manifest";
 import {
   virtualMosaicKeys,
@@ -115,9 +117,9 @@ import {
   planDownloads,
   runDownloads,
 } from "./stac-downloads";
-import { el, setDisabled } from "../panel-dom";
+import { el, saveBinaryFileWithHost, setDisabled } from "../panel-dom";
 import { addVectorLayersFromUrl } from "./maplibre-vector";
-import { addLidarLayerFromUrl } from "./components/lidar";
+import { addLidarLayerFromUrl, addLidarTileSetLayer } from "./components/lidar";
 import { addZarrRasterLayer } from "./components/zarr";
 import {
   icechunkLayerUrl,
@@ -303,6 +305,11 @@ export interface StacLabels {
   pointCloudsFailed: (names: string) => string;
   pointCloudsSkipped: (count: number) => string;
   pointCloudsGroup: (count: number) => string;
+  pointCloudsTileSet: (count: number) => string;
+  pointCloudsVpc: string;
+  pointCloudsVpcHint: string;
+  pointCloudsVpcSaved: (count: number) => string;
+  pointCloudsVpcLeftOut: (count: number) => string;
   selectAll: string;
   selectResult: (title: string) => string;
   selectedCount: (count: number) => string;
@@ -473,13 +480,24 @@ let labels: StacLabels = {
     `${count} ${count === 1 ? "result" : "results"} without these bands, a usable file, or a footprint ${count === 1 ? "was" : "were"} left out.`,
   mosaicFiles: "Files as they are",
   pointClouds: "Load point clouds",
-  pointCloudsHint: "Stream the point clouds of the selected results as one group",
+  pointCloudsHint: "Stream the point clouds of the selected results together",
   pointCloudsNone: "None of the results has a point cloud that can be loaded.",
   pointCloudsLoaded: (count) => `Loaded ${count} point ${count === 1 ? "cloud" : "clouds"}.`,
   pointCloudsFailed: (names) => `Could not load: ${names}.`,
   pointCloudsSkipped: (count) =>
     `${count} more ${count === 1 ? "was" : "were"} left out to keep the set small.`,
   pointCloudsGroup: (count) => `STAC point clouds (${count})`,
+  pointCloudsTileSet: (count) =>
+    `Added ${count} point cloud tiles as one layer. Zoom in to see the points.`,
+  pointCloudsVpc: "Save as .vpc",
+  pointCloudsVpcHint:
+    "Save the point clouds of the selected results as a virtual point cloud (.vpc), a list of tiles that GeoLibre opens as one layer",
+  pointCloudsVpcSaved: (count) =>
+    `Saved a virtual point cloud of ${count} ${count === 1 ? "tile" : "tiles"}.`,
+  pointCloudsVpcLeftOut: (count) =>
+    count === 1
+      ? "1 result could not be listed: it is not a COPC or EPT file, or has no footprint or shareable web address."
+      : `${count} results could not be listed: they are not COPC or EPT files, or have no footprint or shareable web address.`,
   selectAll: "Select all",
   selectResult: (title) => `Select ${title}`,
   selectedCount: (count) => `${count} selected`,
@@ -1476,13 +1494,16 @@ export interface StacPointCloudSetResult {
   failed: string[];
   /** Results with a cloud that were left out by the limit. */
   skipped: number;
+  /** Clouds drawn together in one tile set layer. */
+  tiles: number;
+  /** Why the tile set could not be loaded, when it failed. */
+  tileSetError?: string;
 }
 
 /**
- * Streams the point cloud of each result into the LiDAR control, one layer per cloud, and groups
- * the layers so the set can be shown, faded or removed as one. The control draws one cloud per
- * load, so this is a set of layers and not a single merged one. A cloud that fails does not stop
- * the rest.
+ * Streams the point clouds of the results into the LiDAR control. COPC and EPT clouds load as one
+ * tile set layer; any other loads on its own, and more than one layer is grouped so the set can be
+ * shown, faded or removed as one. A cloud that fails does not stop the rest.
  *
  * @param connection - The catalog the items came from, for how their private assets are signed.
  * @param items - The results, best first.
@@ -1497,12 +1518,42 @@ async function addPointCloudSet(
 ): Promise<StacPointCloudSetResult> {
   const app = appRef;
   if (!app) throw new Error(labels.addFailed);
-  const { clouds, skipped } = pointCloudsOf(items);
-  if (!clouds.length) throw new Error(labels.pointCloudsNone);
+  const { tiles, singles, skipped } = planPointClouds(items, tileBbox);
+  if (!tiles.length && !singles.length) throw new Error(labels.pointCloudsNone);
   const layerIds: string[] = [];
   const failed: string[] = [];
   const loaded: StacItem[] = [];
-  for (const cloud of clouds) {
+  let tileCount = 0;
+  let tileSetError: string | undefined;
+  if (tiles.length) {
+    signal?.throwIfAborted();
+    try {
+      // Signed for a private container; the unsigned address is what the project keeps.
+      // A few at a time: Planetary Computer signs each address in a request of its own.
+      const list = await mapWithLimit(tiles, TILE_SIGNING_CONCURRENCY, async (tile) => ({
+        href: tile.asset.href,
+        readHref: await readableHref(connection, tile.item, tile.asset.href, signal),
+        bbox: tile.bbox,
+      }));
+      signal?.throwIfAborted();
+      const id = await addLidarTileSetLayer(app, list, {
+        name: labels.pointCloudsGroup(tiles.length),
+        fit: false,
+        signal,
+      });
+      if (!id) throw new Error(labels.addFailed);
+      layerIds.push(id);
+      loaded.push(...tiles.map((tile) => tile.item));
+      tileCount = tiles.length;
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      // A set can hold hundreds of tiles, so it is named as one rather than tile by tile.
+      failed.push(labels.pointCloudsGroup(tiles.length));
+      // One unreadable tile fails the whole set, so say why (a non-web address, for example).
+      if (error instanceof Error && error.message) tileSetError = error.message;
+    }
+  }
+  for (const cloud of singles) {
     // Closing the panel stops the set; it is not a cloud that failed to load.
     signal?.throwIfAborted();
     try {
@@ -1533,7 +1584,35 @@ async function addPointCloudSet(
   if (boxes.length) {
     app.fitBounds?.(mosaicFitBounds(boxes));
   }
-  return { layerIds, ...(groupId ? { groupId } : {}), failed, skipped };
+  return {
+    layerIds,
+    ...(groupId ? { groupId } : {}),
+    failed,
+    skipped,
+    tiles: tileCount,
+    ...(tileSetError ? { tileSetError } : {}),
+  };
+}
+
+/**
+ * The tiles of the results that a saved virtual point cloud can list: COPC or EPT files with a
+ * footprint at a plain web address. A tile at `s3://` is left out, since the viewer reads web
+ * addresses only, and so is one whose address carries a credential, which would be shared with
+ * the file. Nothing is opened, so the limit on a loaded set does not apply.
+ */
+function vpcTilesOf(items: readonly StacItem[]) {
+  return planPointClouds(items, tileBbox, Number.POSITIVE_INFINITY).tiles.filter(
+    (tile) => /^https?:\/\//i.test(tile.asset.href) && !hasCredential(tile.asset.href),
+  );
+}
+
+/**
+ * A point cloud tile's footprint in RFC 7946 form: a box derived from a geometry that crosses the
+ * antimeridian comes unwrapped (east above 180), which the LiDAR control rejects.
+ */
+function tileBbox(item: StacItem): [number, number, number, number] | null {
+  const box = itemBbox(item);
+  return box ? normalizeBbox(box) : null;
 }
 
 /** Whether a tile can be listed in a saved mosaic: a signed address would expire. */
@@ -1894,6 +1973,11 @@ function buildPanel(container: HTMLElement): () => void {
   pointCloudButton.style.cssText = style.button;
   pointCloudButton.title = labels.pointCloudsHint;
   pointCloudButton.hidden = true;
+  const vpcButton = el("button", labels.pointCloudsVpc);
+  vpcButton.type = "button";
+  vpcButton.style.cssText = style.button;
+  vpcButton.title = labels.pointCloudsVpcHint;
+  vpcButton.hidden = true;
   searchSection.append(
     catalogInfo,
     collectionSelect,
@@ -2207,7 +2291,7 @@ function buildPanel(container: HTMLElement): () => void {
   const combineRow = el("div");
   combineRow.style.cssText = `${style.row}flex-wrap:wrap;`;
   mosaicSelect.style.cssText += "flex:1 1 0;min-width:0;width:auto;";
-  combineRow.append(mosaicSelect, pointCloudButton);
+  combineRow.append(mosaicSelect, pointCloudButton, vpcButton);
   selectionBar.append(selectAllRow, addRow, combineRow, downloadRow, progressRow);
 
   /** The ticked results, in the order the list shows them. */
@@ -2444,6 +2528,7 @@ function buildPanel(container: HTMLElement): () => void {
   const updateMosaicMenu = (): void => {
     const items = checkedItems();
     pointCloudButton.hidden = pointCloudsOf(items).clouds.length < 2;
+    vpcButton.hidden = vpcTilesOf(items).length < 2;
     mosaicSelect.innerHTML = "";
     // A choice is offered when two ticked results can really be combined with it: the bands, a
     // footprint and files the renderer can read.
@@ -2473,7 +2558,8 @@ function buildPanel(container: HTMLElement): () => void {
     }
     mosaicSelect.hidden =
       items.length < 2 || (!combinations.size && !indices.size && !files.length);
-    combineRow.style.display = mosaicSelect.hidden && pointCloudButton.hidden ? "none" : "flex";
+    combineRow.style.display =
+      mosaicSelect.hidden && pointCloudButton.hidden && vpcButton.hidden ? "none" : "flex";
     if (mosaicSelect.hidden) return;
     const placeholder = el("option", labels.mosaic);
     placeholder.value = "";
@@ -2958,15 +3044,57 @@ function buildPanel(container: HTMLElement): () => void {
       const made = await addPointCloudSet(connection, checkedItems(), controller.signal);
       const notes = [
         made.failed.length ? labels.pointCloudsFailed(made.failed.join(", ")) : "",
+        made.tileSetError ?? "",
         made.skipped ? labels.pointCloudsSkipped(made.skipped) : "",
       ].filter(Boolean);
       if (!made.layerIds.length) throw new Error(notes.join(" ") || labels.addFailed);
-      setStatus([labels.pointCloudsLoaded(made.layerIds.length), ...notes].join(" "));
+      const singles = made.layerIds.length - (made.tiles ? 1 : 0);
+      const done = [
+        made.tiles ? labels.pointCloudsTileSet(made.tiles) : "",
+        singles || !made.tiles ? labels.pointCloudsLoaded(singles) : "",
+      ].filter(Boolean);
+      setStatus([...done, ...notes].join(" "));
     } catch (error) {
       if (controller.signal.aborted) return;
       setStatus(error instanceof Error ? error.message : labels.addFailed, true);
     } finally {
       setDisabled(pointCloudButton, false);
+    }
+  });
+  vpcButton.addEventListener("click", async () => {
+    if (vpcButton.disabled) return;
+    setDisabled(vpcButton, true);
+    try {
+      // The unsigned address is what the file keeps; a signature would expire.
+      const items = checkedItems();
+      const listed = vpcTilesOf(items);
+      if (!listed.length) throw new Error(labels.pointCloudsNone);
+      const text = buildVpc(
+        listed.map((tile) => ({
+          href: tile.asset.href,
+          bbox: tile.bbox,
+          id: tile.item.id,
+          properties: tile.item.properties,
+        })),
+      );
+      const saved = await saveBinaryFileWithHost(
+        appRef,
+        "stac-point-clouds.vpc",
+        new Blob([text], { type: "application/json" }),
+        { description: "Virtual point cloud", extensions: ["vpc"], mimeType: "application/json" },
+      );
+      if (!saved) return;
+      // Every ticked result that has a cloud but could not be listed, whatever the reason.
+      const left = items.filter((item) => pointCloudOf(item)).length - listed.length;
+      setStatus(
+        [labels.pointCloudsVpcSaved(listed.length), left ? labels.pointCloudsVpcLeftOut(left) : ""]
+          .filter(Boolean)
+          .join(" "),
+      );
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : labels.addFailed, true);
+    } finally {
+      setDisabled(vpcButton, false);
     }
   });
   mosaicSelect.addEventListener("change", async () => {

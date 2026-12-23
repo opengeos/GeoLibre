@@ -463,8 +463,8 @@ export function sniffDataUrl(raw: string): SniffedUrlMatch | null {
 
   // 4b. Formats that open in a panel of their own. Each panel loads a URL but
   // opens empty, so the hub copies the URL to the clipboard for pasting there.
-  // LAS and LAZ download whole; COPC (`.copc.laz`) and EPT stream.
-  if (hasExtension(pathname, [".las", ".laz"]) || pathname.endsWith("/ept.json")) {
+  // LAS and LAZ download whole; COPC (`.copc.laz`), EPT and virtual point clouds (`.vpc`) stream.
+  if (hasExtension(pathname, [".las", ".laz", ".vpc"]) || pathname.endsWith("/ept.json")) {
     return {
       kind: "lidar",
       confidence: "high",

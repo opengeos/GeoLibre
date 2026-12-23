@@ -91,7 +91,7 @@
     "maplibre-gl-fema-wms": "^0.1.2",
     "maplibre-gl-geo-editor": "^0.13.0",
     "maplibre-gl-geoagent": "^0.6.1",
-    "maplibre-gl-lidar": "^0.22.0",
+    "maplibre-gl-lidar": "^0.23.0",
     "maplibre-gl-nasa-earthdata": "^0.2.0",
     "maplibre-gl-national-map": "^0.1.1",
     "maplibre-gl-planetary-computer": "^0.5.1",
