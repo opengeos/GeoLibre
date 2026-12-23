@@ -182,6 +182,8 @@ Further down the Style panel, the **Popup** section designs what a viewer sees w
 
 Layers loaded through **Add Vector Layer** are designed here too, once the panel has handed them over to GeoLibre, which it does for every layer it loads in GeoJSON mode with up to 100,000 features (see [Adding data](adding-data.md#files)). A layer the panel keeps, such as a tiled or streamed one, has no features in GeoLibre for the designer to read, so the Popup section does not appear for it. The panel's own **Popup** checkbox opens a separate, unstyled attribute table on click; it is off by default so the two do not both answer the same click. Tick it only if you want the control's raw table back.
 
+GeoLibre can keep a layer of more than 50,000 features in columnar storage rather than as a list of features, as it does for most large files dropped on the map. Such a layer is designed here like any other, with one difference: the expression builder previews an expression on the layer's first 500 features instead of all of them, and says so under the preview. `@feature_count` and **Rank in layer** still cover the whole layer.
+
 Fields you hid or excluded from the [attribute table](attribute-table.md) stay out of the popup: the popup design selects from the visible fields and cannot re-expose a hidden one. A layer with nothing configured behaves exactly as before, and the whole design saves with the project, so it travels to the Python package and the MCP authoring tools as well.
 
 ## Raster styling

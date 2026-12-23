@@ -21,7 +21,7 @@ import {
 } from "@geolibre/ui";
 import type { Feature } from "geojson";
 import type { ParseKeys } from "i18next";
-import { ChevronLeft, ChevronRight, Eraser } from "lucide-react";
+import { ChevronLeft, ChevronRight, Eraser, Info } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -42,8 +42,17 @@ export interface ExpressionBuilderDialogProps {
    */
   context: "filter" | "color" | "value" | "number";
   initialExpression: string;
-  /** The active layer's features; drive the field list and the live preview. */
+  /**
+   * The active layer's features, or a leading sample of them (see
+   * `featureTotal`); drive the field list and the live preview.
+   */
   features: Feature[];
+  /**
+   * How many features the layer holds, from a caller that may hand over only
+   * a sample of them in `features`. The preview then says how many of the
+   * layer's features it uses. Leave out when `features` is all of them.
+   */
+  featureTotal?: number;
   /** Attribute field names offered for insertion (sorted by the caller). */
   fieldNames: string[];
   /** Current map zoom, used when the expression references ["zoom"]. */
@@ -77,6 +86,7 @@ export function ExpressionBuilderDialog({
   context,
   initialExpression,
   features,
+  featureTotal,
   fieldNames,
   zoom,
   variables,
@@ -318,6 +328,15 @@ export function ExpressionBuilderDialog({
               )}
             </div>
             {previewBody()}
+            {features.length > 0 && featureTotal !== undefined && featureTotal > features.length ? (
+              <p className="flex items-start gap-1 text-xs text-muted-foreground">
+                <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                {t("style.expressionBuilder.previewSample", {
+                  inspected: features.length,
+                  total: featureTotal,
+                })}
+              </p>
+            ) : null}
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
