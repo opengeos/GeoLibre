@@ -50,6 +50,16 @@ export interface CesiumRouteAnimationOptions {
   probeModel?: (url: string) => Promise<boolean>;
 }
 
+/** No land is below this height: the shore of the Dead Sea is at about -430 m. */
+const LOWEST_LAND_M = -500;
+/** No sea floor is below this height: the deepest trench is about 11 km deep. */
+const LOWEST_SEA_FLOOR_M = -12_000;
+/**
+ * From this zoom on (some 50 km away), the tiles that a settled view draws are
+ * at most a few hundred meters off. Further out they can be kilometers off.
+ */
+const SEA_FLOOR_MIN_ZOOM = 10;
+
 const MAX_PROBE_BYTES = 4096;
 const GLB_MIN_HEADER_BYTES = 20;
 
@@ -257,8 +267,8 @@ export class CesiumRouteAnimationEngine {
   private stopTerrainWatch: (() => void) | null = null;
   /** Whether the globe still keeps the last follow view on the terrain. */
   private following = false;
-  /** The globe camera as the pilot view left it, to tell when something else moved it. */
-  private pilotCamera = "";
+  /** Whether something else has moved the globe camera since the pilot view placed it. */
+  private pilotCameraMoved: (() => boolean) | undefined;
 
   private rafId: number | null = null;
   private lastFrame: number | null = null;
@@ -991,10 +1001,14 @@ export class CesiumRouteAnimationEngine {
       // The terrain here may load, or sharpen, after a paused camera was placed.
       this.stopTerrainWatch ??=
         scene.postRender?.addEventListener(() => {
-          const ground = this.pilotGroundHeight();
+          const settled =
+            scene.globe?.tilesLoaded === true &&
+            (this.inPilot || this.settings.followZoom >= SEA_FLOOR_MIN_ZOOM);
+          const ground = this.pilotGroundHeight(settled);
           if (ground === undefined || ground === this.pilotGroundM) return;
           // Never pull back a camera that the user or another tool has moved since.
-          if (this.inPilot && this.pilotCamera !== this.cameraKey()) return;
+          if (this.inPilot && this.pilotCameraMoved?.()) return;
+          this.pilotGroundM = ground;
           this.render();
         }) ?? null;
       const ground = this.pilotGroundHeight() ?? this.pilotGroundM;
@@ -1026,30 +1040,25 @@ export class CesiumRouteAnimationEngine {
         roll: 0,
       },
     });
-    this.pilotCamera = this.cameraKey();
+    this.pilotCameraMoved = this.globe.trackCamera?.();
     return true;
   }
 
   /**
-   * Where the camera is and looks, without its height: Cesium itself lifts a
-   * camera that loading terrain has buried. Rounded, because that recomputes the
-   * position.
+   * Height of the loaded terrain under the marker as drawn, 0 without a drawn
+   * globe, or undefined. The flat triangles of a coarse tile lie far below the
+   * globe, and a camera put there would never see the terrain load. So a height
+   * below all land only counts as the sea floor when `settled`, that is, once every
+   * tile of a view that is near enough to need fine ones has loaded.
    */
-  private cameraKey(): string {
-    const { positionCartographic: at, heading, pitch } = this.globe.camera;
-    return [at?.longitude, at?.latitude, heading, pitch].map((v) => v?.toFixed(8)).join();
-  }
-
-  /** Height of the loaded terrain under the marker as drawn, 0 without a drawn globe, or undefined. */
-  private pilotGroundHeight(): number | undefined {
+  private pilotGroundHeight(settled = false): number | undefined {
     const { Cesium, scene } = this.globe;
     const [lng, lat] = this.markerCoord;
     if (!scene.globe || scene.globe.show === false) return 0;
     // This is the drawn height, which has the terrain exaggeration in it.
     const height = scene.globe.getHeight(Cesium.Cartographic.fromDegrees(lng, lat));
-    // No land is below -500 m. From a coarse tile Cesium returns the depth of the
-    // skirt below its edge, and a camera put there would never see the terrain load.
-    const lowest = -500 * Math.max(scene.verticalExaggeration ?? 1, 1);
+    const lowest =
+      (settled ? LOWEST_SEA_FLOOR_M : LOWEST_LAND_M) * Math.max(scene.verticalExaggeration ?? 1, 1);
     return height !== undefined && height < lowest ? undefined : height;
   }
 

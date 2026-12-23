@@ -217,6 +217,8 @@ function makeViewer(groundHeight = 0) {
       get pitch() {
         return state.pitch;
       },
+      direction: { x: 0, y: 1, z: 0 },
+      up: { x: 0, y: 0, z: 1 },
       frustum: { fovy: Math.PI / 3 },
       moveEnd,
       moveStart,
@@ -748,6 +750,33 @@ describe("CesiumEngine terrain correction", () => {
     fakes.setGroundHeight(1800);
     fakes.tileLoadProgressEvent.emit(0);
     assert.equal(fakes.viewer.camera.heading, 0);
+    engine.destroy();
+  });
+
+  it("lets go of a follow camera that was moved past the engine, but not one Cesium has lifted", () => {
+    // Cesium's home button and a plugin's `camera.setView` reach the camera directly.
+    const fakes = makeViewer(0);
+    const engine = new CesiumEngine(makeCesium(), fakes.viewer);
+    engine.applyView(VIEW);
+    const scene = engine.getCesiumScene()!;
+    const at = { longitude: 0.1, latitude: 0.2, height: 1000 };
+    Object.defineProperty(fakes.viewer.camera, "positionCartographic", { get: () => at });
+    scene.setCameraView!({ center: [10, 20], zoom: 6, bearing: 90, pitch: 0 }, FOLLOW);
+    let placements = fakes.placements;
+    at.height = 4000;
+    // The lift itself tilts the local frame that heading and pitch are read in.
+    Object.defineProperty(fakes.viewer.camera, "pitch", { get: () => 1e-5 - Math.PI / 2 });
+    fakes.setGroundHeight(1200);
+    fakes.tileLoadProgressEvent.emit(0);
+    assert.equal(fakes.placements, placements + 1, "a lifted camera is still the plugin's");
+    placements = fakes.placements;
+    at.longitude = -1.4;
+    fakes.setGroundHeight(1500);
+    fakes.tileLoadProgressEvent.emit(0);
+    at.longitude = 0.1;
+    fakes.setGroundHeight(1800);
+    fakes.tileLoadProgressEvent.emit(0);
+    assert.equal(fakes.placements, placements, "a moved one is not, also after it comes back");
     engine.destroy();
   });
 

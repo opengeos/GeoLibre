@@ -29,6 +29,7 @@ import {
   normalizeBearing,
   pickGlobeHit,
   readMapViewFromCamera,
+  trackCameraPose,
   zoomToRange,
   zoomToSceneRange,
 } from "./cesium-camera";
@@ -225,6 +226,11 @@ export interface CesiumSceneHandle {
   setCameraView?(view: MapViewState, options?: { keepOnTerrain?: boolean }): void;
   /** Stop placing the last `keepOnTerrain` view again. The camera stays where it is. */
   releaseCameraView?(): void;
+  /**
+   * Remember the camera as it is now. The returned function tells whether
+   * something has moved it since; Cesium lifting it above terrain does not count.
+   */
+  trackCamera?(): () => boolean;
   /** Assign per-layer Cesium split directions for Layer Swipe (`null` resets all to NONE). */
   setLayerSplitDirections?(sides: ReadonlyMap<string, "left" | "right" | "none"> | null): void;
   /** Transiently hide/show a store layer on the globe without mutating store visibility. */
@@ -372,6 +378,8 @@ export class CesiumEngine implements MapEngine {
    * anything else has the camera.
    */
   private followedView: MapViewState | null = null;
+  /** Whether something else has moved the camera since `followedView` was placed. */
+  private followedViewLeft: () => boolean = () => false;
   /**
    * Monotonic token incremented whenever a new placement, flight, user gesture,
    * external `setCameraView`, morph completion, or destroy takes ownership of
@@ -1934,6 +1942,7 @@ export class CesiumEngine implements MapEngine {
       releaseCameraView: () => {
         this.followedView = null;
       },
+      trackCamera: () => trackCameraPose(viewer.camera),
       setLayerSplitDirections: (sides) => this.layerSync.setLayerSplitDirections(sides),
       setLayerSuppressed: (layerId, suppressed) =>
         this.layerSync.setLayerSuppressed(layerId, suppressed),
@@ -1950,6 +1959,7 @@ export class CesiumEngine implements MapEngine {
     this.supersedePlacement();
     if (keepOnTerrain) {
       this.followedView = view;
+      this.followedViewLeft = trackCameraPose(viewer.camera);
       this.lastGroundHeight = groundHeightAt(this.Cesium, viewer, view.center[0], view.center[1]);
     }
     viewer.scene.requestRender();
@@ -2166,6 +2176,9 @@ export class CesiumEngine implements MapEngine {
     if (!viewer) return;
     const onTileLoad = (queued: number) => {
       const live = this.live();
+      // Not every move goes through this engine: Cesium's home button and a
+      // plugin's own `camera.setView` do not.
+      if (live && this.followedView && this.followedViewLeft()) this.followedView = null;
       const followed = this.followedView;
       const view = followed ?? this.lastApplied;
       if (queued > 0 || !live || !view) return;
