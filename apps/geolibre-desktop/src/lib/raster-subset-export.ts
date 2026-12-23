@@ -30,6 +30,8 @@ export interface RasterSubsetRequest {
    * COG's native resolution and lets WMS/XYZ default their sizing.
    */
   resolution?: number;
+  /** 1-based bands to write, in output order (COG only). Omitted writes every band. */
+  bands?: number[];
   /** XYZ tile zoom level. Required for the `xyz` kind. */
   zoom?: number;
   /** Optional output EPSG code. Omitted keeps the box's CRS (WGS84). */
@@ -163,7 +165,7 @@ export async function extractRasterSubset(
   if (kind === "cog") {
     const cogSource = await resolveCogSource(layer, signal);
     try {
-      return await extractCogSubset(cogSource, { ...common, fetchOptions });
+      return await extractCogSubset(cogSource, { ...common, bands: request.bands, fetchOptions });
     } catch (error) {
       throw describeCogReadError(error);
     }
