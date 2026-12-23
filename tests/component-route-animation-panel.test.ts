@@ -6,6 +6,17 @@ import { DEFAULT_LAYER_STYLE, type GeoLibreLayer } from "@geolibre/core";
 import type { GeoLibreAppAPI } from "@geolibre/plugins";
 import type { FeatureCollection } from "geojson";
 import type { FlightPlan } from "../packages/plugins/src/plugins/route-flight-plan-feature";
+import {
+  createFakeMediaRecorder,
+  createFakeOffscreenCanvas,
+  createFakeVideoMap,
+  type FakeRecorder,
+} from "./helpers/fake-video";
+
+// The panel probes for video support when it loads, so the fakes go in first.
+const recorders: FakeRecorder[] = [];
+Object.assign(globalThis, { MediaRecorder: createFakeMediaRecorder(recorders) });
+Object.assign(HTMLCanvasElement.prototype, { captureStream: () => undefined });
 
 // Loaded after the harness so the panel's CSS imports and Vite globals resolve.
 const { RouteAnimationPanel } =
@@ -1154,5 +1165,80 @@ describe("RouteAnimationPanel", () => {
         console.warn = warn;
       }
     });
+  });
+});
+
+describe("RouteAnimationPanel video export", () => {
+  const resolution = () => screen.getByLabelText("Resolution") as HTMLSelectElement;
+  const frameRate = () => screen.getByLabelText("Frame rate") as HTMLSelectElement;
+
+  it("offers the presets and keeps the choice in the settings", () => {
+    act(() => routeAnimation.openRouteAnimationPanel(noMapApp));
+    renderPanel();
+    assert.deepEqual(
+      Array.from(resolution().options).map((option) => option.textContent),
+      ["Screen", "1080p", "720p", "480p", "360p", "180p"],
+    );
+    assert.deepEqual(
+      Array.from(frameRate().options).map((option) => option.textContent),
+      ["24 fps", "30 fps", "60 fps"],
+    );
+    fireEvent.change(resolution(), { target: { value: "1080p" } });
+    fireEvent.change(frameRate(), { target: { value: "24" } });
+    assert.equal(routeAnimation.getRouteAnimationSnapshot().videoPreset, "1080p");
+    assert.equal(routeAnimation.getRouteAnimationSnapshot().videoFps, 24);
+  });
+
+  it("records at the chosen size and frame rate and names the file after them", async () => {
+    const map = createFakeVideoMap();
+    const offscreen = createFakeOffscreenCanvas();
+    const suggested: string[] = [];
+    const createElementOriginal = document.createElement.bind(document);
+    document.createElement = ((tag: string, options?: ElementCreationOptions) =>
+      tag === "canvas"
+        ? offscreen.canvas
+        : createElementOriginal(tag, options)) as typeof document.createElement;
+    Object.assign(window, {
+      showSaveFilePicker: async ({ suggestedName }: { suggestedName: string }) => {
+        suggested.push(suggestedName);
+        return {
+          name: suggestedName,
+          createWritable: async () => ({ write: async () => {}, close: async () => {} }),
+        };
+      },
+    });
+    try {
+      act(() => useAppStore.setState({ layers: [trail] }));
+      act(() =>
+        routeAnimation.openRouteAnimationPanel({
+          getMap: () => map.map,
+        } as unknown as GeoLibreAppAPI),
+      );
+      renderPanel();
+      await waitFor(() => assert.equal(layerSelect().options.length, 2));
+      fireEvent.change(layerSelect(), { target: { value: "trail" } });
+      fireEvent.change(resolution(), { target: { value: "720p" } });
+      fireEvent.change(frameRate(), { target: { value: "60" } });
+      // The length estimate appears once the layer's line has been resolved.
+      await waitFor(() => assert.ok(screen.queryByText(/≈/)));
+      recorders.length = 0;
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: /Save as MP4/ }));
+      });
+      await waitFor(() => assert.equal(recorders[0]?.started, true));
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+      });
+      await waitFor(() => assert.deepEqual(suggested, ["route-720p-60fps.mp4"]));
+      assert.equal(recorders.length, 1);
+      const { stream, bitsPerSecond } = recorders[0];
+      assert.deepEqual([stream.width, stream.height, stream.fps], [1280, 720, 60]);
+      assert.equal(bitsPerSecond, 8_000_000);
+      assert.equal(map.map.getPixelRatio(), window.devicePixelRatio);
+    } finally {
+      document.createElement = createElementOriginal as typeof document.createElement;
+      delete (window as { showSaveFilePicker?: unknown }).showSaveFilePicker;
+      act(() => useAppStore.setState({ layers: [] }));
+    }
   });
 });

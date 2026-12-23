@@ -15,9 +15,13 @@ import {
   ROUTE_FOLLOW_ZOOM_MAX,
   ROUTE_FOLLOW_ZOOM_MIN,
   ROUTE_MARKER_STYLES,
+  ROUTE_VIDEO_FRAME_RATES,
+  ROUTE_VIDEO_PRESETS,
   RouteVideoUnsupportedError,
   type RouteAnimationSettings,
   type RouteCameraView,
+  type RouteVideoFrameRate,
+  type RouteVideoPreset,
   closeRouteAnimationPanel,
   getRouteAnimationApp,
   getRouteAnimationDurationSeconds,
@@ -331,6 +335,8 @@ function RouteAnimationCard({ mapControllerRef }: RouteAnimationPanelProps) {
     modelBank,
     modelHeadingOffset,
     flightPlan,
+    videoPreset,
+    videoFps,
   } = settings;
 
   // Discover which geojson layers contain line geometry. Resolution is async for
@@ -478,7 +484,11 @@ function RouteAnimationCard({ mapControllerRef }: RouteAnimationPanelProps) {
     const controller = new AbortController();
     recordAbortRef.current = controller;
     try {
+      const preset = ROUTE_VIDEO_PRESETS[videoPreset];
       const { blob, extension } = await recordRouteAnimation({
+        size: "size" in preset ? preset.size : undefined,
+        bitsPerSecond: preset.bitsPerSecond,
+        fps: videoFps,
         signal: controller.signal,
         onProgress: (fraction) => setRecordPercent(Math.round(fraction * 100)),
       });
@@ -496,7 +506,7 @@ function RouteAnimationCard({ mapControllerRef }: RouteAnimationPanelProps) {
       // `recordRouteAnimation`, so no re-typing is needed here.
       const baseMime = isMp4 ? "video/mp4" : "video/webm";
       const name = await saveBinaryFileWithFallback(blob, {
-        defaultName: `route-animation.${extension}`,
+        defaultName: `route-${videoPreset}-${videoFps}fps.${extension}`,
         filters: [{ name: fileType, extensions: [extension] }],
         browserTypes: [{ description: fileType, accept: { [baseMime]: [`.${extension}`] } }],
         mimeType: baseMime,
@@ -834,6 +844,44 @@ function RouteAnimationCard({ mapControllerRef }: RouteAnimationPanelProps) {
                   </span>
                 </div>
               ) : (
+                <div className="flex items-center gap-2">
+                  <Select
+                    aria-label={t("toolbar.routeAnimation.resolution")}
+                    title={t("toolbar.routeAnimation.resolution")}
+                    value={videoPreset}
+                    onChange={(e) =>
+                      setRouteAnimationSettings({
+                        videoPreset: e.target.value as RouteVideoPreset,
+                      })
+                    }
+                  >
+                    {Object.keys(ROUTE_VIDEO_PRESETS).map((preset) => (
+                      <option key={preset} value={preset}>
+                        {preset === "screen"
+                          ? t("toolbar.routeAnimation.resolutionScreen")
+                          : preset}
+                      </option>
+                    ))}
+                  </Select>
+                  <Select
+                    aria-label={t("toolbar.routeAnimation.frameRate")}
+                    title={t("toolbar.routeAnimation.frameRate")}
+                    value={videoFps}
+                    onChange={(e) =>
+                      setRouteAnimationSettings({
+                        videoFps: Number(e.target.value) as RouteVideoFrameRate,
+                      })
+                    }
+                  >
+                    {ROUTE_VIDEO_FRAME_RATES.map((fps) => (
+                      <option key={fps} value={fps}>
+                        {t("toolbar.routeAnimation.fpsOption", { fps })}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+              )}
+              {recordStatus === "idle" && (
                 <div className="flex items-center gap-2">
                   <Button
                     variant="outline"
