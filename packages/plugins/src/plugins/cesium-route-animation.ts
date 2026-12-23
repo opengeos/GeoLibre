@@ -223,6 +223,7 @@ export class CesiumRouteAnimationEngine {
   private lastModelMinPixelSize = -1;
   private lastModelHeightReference = -1;
   private lastModelColorKey = "";
+  private lastModelRunAnimations: boolean | null = null;
   private readonly probeModel: (url: string) => Promise<boolean>;
   private readonly hasCustomProbe: boolean;
   private readonly modelFallback = new RouteModelLoadFallback();
@@ -632,6 +633,12 @@ export class CesiumRouteAnimationEngine {
       if (tint !== this.lastModelColorKey) {
         graphics.color = this.makeConstProp(Cesium.Color.fromCssColorString(tint)) as never;
         this.lastModelColorKey = tint;
+      }
+      // Rotors turn only while the marker moves, as on the 2D map.
+      const runAnimations = this.settings.playing;
+      if (runAnimations !== this.lastModelRunAnimations) {
+        graphics.runAnimations = this.makeConstProp(runAnimations) as never;
+        this.lastModelRunAnimations = runAnimations;
       }
     }
     entity.show = true;

@@ -29,6 +29,8 @@ const BODY_MATERIAL = "Body";
 const GLOW = 0.4;
 /** Painted copies kept per kind, so dragging the colour picker does not pile them up. */
 const MAX_PAINTED = 8;
+/** How long a failed fetch waits before the next use of that aircraft tries again. */
+const RETRY_AFTER_MS = 30_000;
 const GLB_HEADER_BYTES = 12;
 const CHUNK_HEADER_BYTES = 8;
 
@@ -62,6 +64,8 @@ interface LoadedModel {
 const models = new Map<AircraftKind, LoadedModel>();
 const loading = new Set<AircraftKind>();
 const waiting = new Map<AircraftKind, Set<() => void>>();
+/** When each failed fetch gave up, so it is retried only after RETRY_AFTER_MS. */
+const failedAt = new Map<AircraftKind, number>();
 
 function readDocument(bytes: Uint8Array): { doc: GltfDocument; end: number } {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -151,8 +155,10 @@ async function load(kind: AircraftKind): Promise<void> {
     registerAircraftModel(kind, new Uint8Array(await response.arrayBuffer()));
   } catch {
     // Offline, or a host without the asset (the Node test runner cannot resolve
-    // `?url`): the generated mesh keeps standing in for it.
+    // `?url`): the generated mesh keeps standing in for it. The render loop asks
+    // every frame, so a retry waits out RETRY_AFTER_MS instead of refetching.
     waiting.delete(kind);
+    failedAt.set(kind, Date.now());
   }
 }
 
@@ -171,6 +177,11 @@ export function aircraftModelUrl(
 ): string | null {
   const model = models.get(kind);
   if (!model) {
+    const failed = failedAt.get(kind);
+    if (failed !== undefined && Date.now() - failed >= RETRY_AFTER_MS) {
+      failedAt.delete(kind);
+      loading.delete(kind);
+    }
     if (!loading.has(kind) || waiting.has(kind)) {
       const callbacks = waiting.get(kind) ?? new Set();
       waiting.set(kind, callbacks.add(ready));
@@ -180,7 +191,11 @@ export function aircraftModelUrl(
   }
   const key = color?.trim().toLowerCase() ?? "";
   let url = model.painted.get(key);
-  if (!url) {
+  if (url) {
+    // Most recently used last, so eviction never frees a URL still being drawn.
+    model.painted.delete(key);
+    model.painted.set(key, url);
+  } else {
     const bytes = key ? paintAircraftModel(model.bytes, key) : model.bytes;
     const file = new Blob([bytes as Uint8Array<ArrayBuffer>], { type: "model/gltf-binary" });
     url = URL.createObjectURL(file);
@@ -207,4 +222,5 @@ export function forgetAircraftModels(): void {
   models.clear();
   loading.clear();
   waiting.clear();
+  failedAt.clear();
 }

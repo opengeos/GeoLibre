@@ -840,7 +840,8 @@ def join(objs, name):
 
 def spin(path, rotors):
     """Give every rotor node one full turn in half a second, as a looping glTF animation."""
-    raw = open(path, "rb").read()
+    with open(path, "rb") as f:
+        raw = f.read()
     n = struct.unpack("<I", raw[12:16])[0]
     doc = json.loads(raw[20 : 20 + n])
     blob = bytearray(raw[28 + n :][: struct.unpack("<I", raw[20 + n : 24 + n])[0]])

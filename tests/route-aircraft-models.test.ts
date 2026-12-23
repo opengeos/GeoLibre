@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { afterEach, describe, it } from "node:test";
+import { afterEach, describe, it, mock } from "node:test";
 import type { AircraftKind } from "../packages/plugins/src/plugins/route-aircraft-meshes";
 import {
   aircraftModelShape,
@@ -23,14 +23,22 @@ const file = (kind: AircraftKind) =>
   );
 
 interface Gltf {
-  nodes: { name: string; mesh: number; translation?: number[] }[];
+  nodes: {
+    name: string;
+    mesh: number;
+    translation?: number[];
+    rotation?: number[];
+    scale?: number[];
+    children?: number[];
+  }[];
+  accessors: { min?: number[]; max?: number[] }[];
   materials: {
     name: string;
     alphaMode?: string;
     emissiveFactor?: number[];
     pbrMetallicRoughness: Record<string, number[]>;
   }[];
-  meshes: { primitives: { material: number }[] }[];
+  meshes: { primitives: { material: number; attributes: { POSITION: number } }[] }[];
   animations: { channels: { target: { node: number; path: string } }[] }[];
   buffers: { byteLength: number }[];
 }
@@ -83,6 +91,36 @@ describe("built-in aircraft model files", () => {
       assert.ok(Math.abs(Math.max(x, y, z) - 1) < 1e-3, `${[x, y, z]}`);
       assert.ok(Math.abs(y - height) < 1e-6);
       assert.ok(height < 0.4, "lies flat: Y is up");
+      forgetAircraftModels();
+    });
+
+    it(`${kind}: the shape reader agrees with the file's own bounds`, () => {
+      const bytes = file(kind);
+      const { doc } = readGlb(bytes);
+      // The reader only applies node translations, so the file must not need more.
+      for (const node of doc.nodes) {
+        assert.equal(node.rotation, undefined, `${node.name} is not rotated`);
+        assert.equal(node.scale, undefined, `${node.name} is not scaled`);
+        assert.equal(node.children, undefined, `${node.name} has no children`);
+      }
+      const lo = [Infinity, Infinity, Infinity];
+      const hi = [-Infinity, -Infinity, -Infinity];
+      for (const { mesh, translation = [0, 0, 0] } of doc.nodes) {
+        for (const { attributes } of doc.meshes[mesh].primitives) {
+          const { min, max } = doc.accessors[attributes.POSITION];
+          for (let axis = 0; axis < 3; axis += 1) {
+            lo[axis] = Math.min(lo[axis], min![axis] + translation[axis]);
+            hi[axis] = Math.max(hi[axis], max![axis] + translation[axis]);
+          }
+        }
+      }
+      registerAircraftModel(kind, bytes);
+      const { positions } = aircraftModelShape(kind)!;
+      for (let axis = 0; axis < 3; axis += 1) {
+        const values = positions.filter((_, i) => i % 3 === axis);
+        assert.ok(Math.abs(Math.min(...values) - lo[axis]) < 1e-5, `axis ${axis} min`);
+        assert.ok(Math.abs(Math.max(...values) - hi[axis]) < 1e-5, `axis ${axis} max`);
+      }
       forgetAircraftModels();
     });
   }
@@ -153,6 +191,43 @@ describe("aircraftModelUrl", () => {
     await assert.rejects(fetch(first), "the oldest URL was revoked");
     const last = aircraftModelUrl("drone", "#000021", none)!;
     assert.equal((await fetch(last)).status, 200);
+  });
+
+  it("frees the least recently used URL, not one still being drawn", async () => {
+    registerAircraftModel("drone", file("drone"));
+    const none = () => {};
+    const unpainted = aircraftModelUrl("drone", null, none)!;
+    for (let i = 0; i < 12; i += 1) {
+      aircraftModelUrl("drone", `#0000${10 + i}`, none);
+      assert.equal(aircraftModelUrl("drone", null, none), unpainted, "asked for every frame");
+    }
+    assert.equal((await fetch(unpainted)).status, 200);
+  });
+
+  it("retries a failed fetch only after a pause", async () => {
+    // The Node runner cannot resolve `?url`, so every fetch fails here.
+    let now = 1_000_000;
+    mock.method(Date, "now", () => now);
+    try {
+      const none = () => {};
+      assert.equal(aircraftModelUrl("plane", null, none), null);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      let calls = 0;
+      aircraftModelUrl("plane", null, () => (calls += 1));
+      now += 29_000;
+      aircraftModelUrl("plane", null, () => (calls += 1));
+      registerAircraftModel("plane", file("plane"));
+      assert.equal(calls, 0, "no new fetch was waiting before the pause ran out");
+      forgetAircraftModels();
+      assert.equal(aircraftModelUrl("plane", null, none), null);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      now += 31_000;
+      aircraftModelUrl("plane", null, () => (calls += 1));
+      registerAircraftModel("plane", file("plane"));
+      assert.equal(calls, 1, "after the pause a new fetch waits for the file");
+    } finally {
+      mock.restoreAll();
+    }
   });
 });
 

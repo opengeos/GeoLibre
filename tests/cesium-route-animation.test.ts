@@ -613,6 +613,28 @@ describe("CesiumRouteAnimationEngine", () => {
     }
   });
 
+  it("turns the model's rotors only while the route plays", () => {
+    const mock = createMockGlobe(0);
+    const settings: RouteAnimationSettings = {
+      ...DEFAULT_ROUTE_ANIMATION_SETTINGS,
+      progress: 0.25,
+      markerStyle: "model",
+      aircraft: "drone",
+      playing: false,
+    };
+    const engine = new CesiumRouteAnimationEngine(mock.handle, settings, ROUTE, [], FLAT);
+    try {
+      const model = mock.addedDataSources[0].entityList[2];
+      assert.equal(unwrap(model.model?.runAnimations), false);
+      engine.applySettings({ ...settings, playing: true });
+      assert.equal(unwrap(model.model?.runAnimations), true);
+      engine.applySettings({ ...settings, playing: false });
+      assert.equal(unwrap(model.model?.runAnimations), false);
+    } finally {
+      engine.destroy();
+    }
+  });
+
   it("draws each built-in aircraft at its real size times the scale, in the marker colour", () => {
     const mock = createMockGlobe(0, { zoom: 20 });
     const settings: RouteAnimationSettings = {
