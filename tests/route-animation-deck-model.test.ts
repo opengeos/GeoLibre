@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { afterEach, describe, it, mock } from "node:test";
 import {
   DEFAULT_ROUTE_ANIMATION_SETTINGS,
@@ -14,6 +15,10 @@ import {
   getAircraftDeckMesh,
   getAircraftHeightUnits,
 } from "../packages/plugins/src/plugins/route-aircraft-meshes";
+import {
+  forgetAircraftModels,
+  registerAircraftModel,
+} from "../packages/plugins/src/plugins/route-aircraft-models";
 import {
   AIRCRAFT_BASE_LENGTH_M,
   ROUTE_MODEL_MIN_PIXELS,
@@ -73,6 +78,29 @@ describe("buildRouteModelDeckLayer", () => {
     assert.deepEqual(p.getPosition(p.data[0]), [1, 2, 300]);
     assert.deepEqual(p.getTransformMatrix, routeModelTransformMatrix(attitude, 0));
     assert.equal(p.sizeScale, AIRCRAFT_BASE_LENGTH_M.plane);
+  });
+
+  it("draws the detailed model once it is loaded, with its rotors turning only in flight", () => {
+    const { deck, built } = createFakeDeck();
+    const options = { ...baseOptions, model: { kind: "plane" as const }, modelUrl: "blob:plane" };
+    buildRouteModelDeckLayer(deck, { ...options, flying: true });
+    buildRouteModelDeckLayer(deck, { ...options, flying: false });
+    assert.equal(built[0].type, "ScenegraphLayer");
+    const p = built[0].props;
+    assert.equal(p.scenegraph, "blob:plane");
+    assert.notEqual(p.id, baseOptions.id, "deck.gl must not match it with the mesh layer");
+    assert.equal(p.sizeScale, AIRCRAFT_BASE_LENGTH_M.plane);
+    assert.deepEqual(p.getTransformMatrix, routeModelTransformMatrix(attitude, 0));
+    assert.deepEqual(p._animations, { "*": { speed: 1 } });
+    assert.equal(built[1].props._animations, undefined);
+    assert.equal(built[1].props.id, p.id);
+  });
+
+  it("plays the animations of a custom model in flight", () => {
+    const { deck, built } = createFakeDeck();
+    const model = { kind: "custom" as const, url: "https://example.com/a.glb" };
+    buildRouteModelDeckLayer(deck, { ...baseOptions, model, flying: true });
+    assert.deepEqual(built[0].props._animations, { "*": { speed: 1 } });
   });
 
   it("scales a built-in mesh by the real size and the scale slider", () => {
@@ -247,6 +275,24 @@ describe("route animation deck model wiring", () => {
         0,
       );
     } finally {
+      warn.mock.restore();
+    }
+  });
+
+  it("redraws with the detailed model as soon as it has loaded", async () => {
+    const warn = mock.method(console, "warn", () => {});
+    try {
+      const fake = await openWithDeck(createMap(), { n: 0 });
+      setRouteAnimationSettings({ markerStyle: "model", aircraft: "plane", progress: 0.25 });
+      fake.built.length = 0;
+      const file = "../packages/plugins/src/plugins/aircraft-models/plane.glb";
+      registerAircraftModel("plane", readFileSync(new URL(file, import.meta.url)));
+      const drawn = fake.built.at(-1);
+      assert.equal(drawn?.type, "ScenegraphLayer");
+      assert.match(drawn.props.scenegraph, /^blob:/);
+      assert.equal(drawn.props._animations, undefined, "the rotors stand still while paused");
+    } finally {
+      forgetAircraftModels();
       warn.mock.restore();
     }
   });

@@ -1,5 +1,7 @@
 import type { GeoLibreLayer } from "@geolibre/core";
+import { readableStacLayerHref } from "@geolibre/plugins/stac-signing";
 
+import { isAccessDeniedStatus, RasterAccessDeniedError } from "./raster-access";
 import { saveBinaryFileWithFallback } from "./tauri-io";
 import { fetchableUrl } from "./url-utils";
 
@@ -46,7 +48,10 @@ export async function exportRasterLayer(
   if (!url) {
     throw new Error("This raster has no downloadable source file.");
   }
-  const response = await fetch(url);
+  // A protected STAC asset is stored unsigned, so it needs a fresh signature. The
+  // check in the signer leaves every other URL (local blobs included) as it is.
+  const response = await fetch(await readableStacLayerHref(layer, url));
+  if (isAccessDeniedStatus(response.status)) throw new RasterAccessDeniedError(response.status);
   if (!response.ok) {
     throw new Error("Could not read the raster's data for export.");
   }
