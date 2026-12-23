@@ -8,6 +8,7 @@ import {
   sliceLineAtDistance,
   sliceRouteAtDistance,
 } from "./route-animation-geometry";
+import { type VideoSize, canvasMaxTextureSize, captureRenderScale } from "./canvas-video";
 import { type AircraftKind, getAircraftGltfUri } from "./route-aircraft-meshes";
 import { aircraftModelUrl } from "./route-aircraft-models";
 import {
@@ -374,6 +375,46 @@ export class CesiumRouteAnimationEngine {
     if (!this.destroyed && !this.globe.viewer.isDestroyed?.()) {
       this.globe.requestRender();
     }
+  }
+
+  /** Whether every globe tile in view has loaded. */
+  tilesLoaded(): boolean {
+    return this.globe.viewer.scene.globe?.tilesLoaded ?? true;
+  }
+
+  /**
+   * Raise the drawing buffer to cover a video of `size`, and call `onFrame`
+   * right after each frame is drawn (one is drawn at once). Returns a function
+   * that stops the calls and restores the previous resolution scale.
+   */
+  captureFrames(size: VideoSize, onFrame: () => void): () => void {
+    const { viewer, canvas } = this.globe;
+    const previous = viewer.resolutionScale;
+    const current = canvas.width / canvas.clientWidth;
+    const next = captureRenderScale(
+      canvas.clientWidth,
+      canvas.clientHeight,
+      size,
+      current,
+      canvasMaxTextureSize(canvas),
+    );
+    const removeListener = viewer.scene.postRender.addEventListener(onFrame);
+    const stop = () => {
+      removeListener();
+      if (viewer.isDestroyed?.()) return;
+      viewer.resolutionScale = previous;
+      viewer.resize();
+      this.globe.requestRender();
+    };
+    try {
+      if (next > current) viewer.resolutionScale = (previous * next) / current;
+      viewer.resize();
+      viewer.render();
+    } catch (error) {
+      stop();
+      throw error;
+    }
+    return stop;
   }
 
   /** Replace the route the marker follows and re-render at the current progress. */

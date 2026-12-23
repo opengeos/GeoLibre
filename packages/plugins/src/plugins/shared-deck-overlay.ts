@@ -5,8 +5,9 @@ import {
   type GeoArrowDeckLayerDescriptor,
   type GeoArrowDeckOverlayHost,
 } from "@geolibre/map/geoarrow-deck-layer";
-import type { Layer } from "@deck.gl/core";
+import type { Layer, LayerExtension } from "@deck.gl/core";
 import type { MapboxOverlay } from "@deck.gl/mapbox";
+import type { Device } from "@luma.gl/core";
 import type { GeoLibreAppAPI, GeoLibreDeckGL } from "../types";
 import { setPluginDeckLayerReleaser } from "../plugin-deck-layer-release";
 import { isCustomMapLibreProjection } from "./map-projection-utils";
@@ -443,6 +444,17 @@ export function onSharedDeckDevice(listener: DeviceListener): () => void {
   };
 }
 
+/**
+ * Tell the shared Deck that the drawing buffer of the map canvas changed size.
+ * deck.gl follows the canvas through a ResizeObserver, which stays silent when
+ * only the map's pixel ratio changes: deck layers would then keep drawing into
+ * the old part of the canvas, away from where the map puts them.
+ */
+export function syncSharedDeckDrawingBuffer(): void {
+  const context = (device as Partial<Device> | null)?.getDefaultCanvasContext?.();
+  context?.setDrawingBufferSize(context.canvas.width, context.canvas.height);
+}
+
 function aggregatedLayers(): Layer[] {
   const layers: Layer[] = [];
   for (const source of SOURCE_DRAW_ORDER) {
@@ -573,12 +585,81 @@ export interface GeoArrowDeckLayerConstructors {
   readonly GeoJsonLayer: GeoArrowDeckLayerCtor;
 }
 
+/** The part of `@deck.gl/core` needed to instantiate GeoArrow descriptors. */
+type GeoArrowDeckCore = Pick<GeoLibreDeckGL["core"], "LayerExtension">;
+
+/**
+ * On the globe, draws a layer in front of the globe's surface and leaves out
+ * the part of it on the far side.
+ *
+ * MapLibre writes the globe's surface into the depth buffer, and a layer on the
+ * ground ties with it, so rounding decides which features are drawn. Between
+ * zoom 11 and 12 MapLibre flattens the globe while deck.gl keeps a sphere, and
+ * the whole layer can end up below the surface. So the layer takes the front
+ * half of the depth range, which keeps its own features in order, and the far
+ * side is worked out here instead. That is done per pixel because a long line or
+ * a wide polygon can be in view while its vertices are past the horizon. It also
+ * keeps clicks off the far side: deck.gl picks with the same shader, but without
+ * the globe's surface.
+ */
+const GLOBE_SURFACE_SHADERS = {
+  "vs:#decl": `
+    out vec3 globe_eye;
+    out vec3 globe_position;
+  `,
+  "vs:DECKGL_FILTER_GL_POSITION": `
+    // On the flat map, a place right below the eye: never on the far side.
+    globe_eye = vec3(0.0, 0.0, 2.0);
+    globe_position = vec3(0.0, 0.0, 1.0);
+    if (project.projectionMode == PROJECTION_MODE_GLOBE) {
+      globe_eye = project.cameraPosition / GLOBE_RADIUS;
+      globe_position = geometry.position.xyz / GLOBE_RADIUS;
+      position.z = 0.5 * (position.z - position.w);
+    }
+  `,
+  "fs:#decl": `
+    in vec3 globe_eye;
+    in vec3 globe_position;
+  `,
+  // A long line or a wide polygon is drawn straight between its corners, below
+  // the surface, so this goes by the place on the surface above it. A feature
+  // above the surface goes by its own place. Either is on the far side if the
+  // line of sight is past its closest point to the center of the globe, and that
+  // point is inside the globe.
+  "fs:#main-start": `
+    vec3 globe_place = globe_position / min(length(globe_position), 1.0);
+    vec3 globe_ray = globe_place - globe_eye;
+    if (
+      dot(globe_place, globe_ray) > 0.0 &&
+      length(cross(globe_place, globe_ray)) < length(globe_ray)
+    ) {
+      discard;
+    }
+  `,
+};
+
+let globeSurfaceExtension: LayerExtension | null = null;
+
+/** Shared, because deck.gl rebuilds a layer when it is given an extension of another class. */
+function getGlobeSurfaceExtension(core: GeoArrowDeckCore): LayerExtension {
+  if (!globeSurfaceExtension) {
+    class GlobeSurfaceExtension extends core.LayerExtension {
+      static override extensionName = "GlobeSurfaceExtension";
+      override getShaders() {
+        return { inject: GLOBE_SURFACE_SHADERS };
+      }
+    }
+    globeSurfaceExtension = new GlobeSurfaceExtension();
+  }
+  return globeSurfaceExtension;
+}
+
 /**
  * Instantiate a live `@deck.gl/layers` layer from a zero-copy
  * {@link GeoArrowDeckLayerDescriptor}.
  */
 export function instantiateGeoArrowDeckLayer(
-  deck: { readonly layers: GeoArrowDeckLayerConstructors },
+  deck: { readonly core: GeoArrowDeckCore; readonly layers: GeoArrowDeckLayerConstructors },
   descriptor: GeoArrowDeckLayerDescriptor,
 ): Layer {
   const baseProps: Record<string, unknown> = {
@@ -588,6 +669,10 @@ export function instantiateGeoArrowDeckLayer(
     pickable: descriptor.pickable,
     opacity: descriptor.opacity,
     positionFormat: descriptor.positionFormat,
+    extensions: [getGlobeSurfaceExtension(deck.core)],
+    // A layer on the ground has nothing behind it to hide. If it wrote depth, it
+    // would show through the deck.gl layers drawn above it.
+    ...(descriptor.hasHeights ? {} : { parameters: { depthWriteEnabled: false } }),
     ...(descriptor.beforeId ? { beforeId: descriptor.beforeId } : {}),
   };
 

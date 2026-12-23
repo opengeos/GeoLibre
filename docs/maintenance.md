@@ -296,6 +296,28 @@ offsets with `addMetersToLngLat` and imports the unexported
 `@deck.gl/layers/dist/solid-polygon-layer/polygon.js`, so a moved file fails it
 at the import.
 
+### `@deck.gl/core` and `@deck.gl/layers` — large layers on the globe
+
+`getGlobeSurfaceExtension` (`packages/plugins/src/plugins/shared-deck-overlay.ts`)
+adds GLSL to the deck.gl layers that draw files of more than 50,000 features.
+MapLibre writes the globe's surface into the depth buffer, and deck.gl features
+on the ground tie with it, so many of them went missing below zoom 12. The GLSL
+reads names from deck.gl's `project` shader module and the position each layer
+passes to `DECKGL_FILTER_GL_POSITION`. If one is renamed, the shader no longer
+compiles and these layers draw nothing.
+
+The layers take the front half of the depth range, so on the globe below zoom 12
+nothing written at its true depth can hide them. A large layer whose features
+have real heights still writes depth there, which hides 3D blocks and deck.gl
+models drawn above it where they overlap.
+
+After bumping deck.gl, run `tests/upstream-contracts.test.ts`, which looks for
+those names, and `e2e/large-layer-globe.spec.ts`, which draws such layers. CI
+runs the second one every night, and on a pull request only with the `full-e2e`
+label. To see whether upstream has fixed this, drop the extension and compare
+zoom 7 to 12 on the globe on a real graphics card: the software renderer the
+browser tests use only lost features above zoom 11.
+
 ### `@loaders.gl/tiles` (via `@deck.gl/geo-layers`) — tile cache cap
 
 `applyThreeDTilesTilesetMemoryLimit` (`packages/plugins/src/plugins/arcgis-i3s-tiles.ts`)

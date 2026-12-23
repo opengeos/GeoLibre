@@ -5128,6 +5128,10 @@
         "coverage": "Stretches cover {{covered, number(maximumFractionDigits: 1)}} of {{totalKm, number(maximumFractionDigits: 1)}} km. After that the last height holds.",
         "noTerrain": "No terrain: heights are measured from sea level."
       },
+      "resolution": "Resolution",
+      "resolutionScreen": "Screen",
+      "frameRate": "Frame rate",
+      "fpsOption": "{{fps}} fps",
       "saveVideoMp4": "Save as MP4",
       "saveVideoWebm": "Save as WebM",
       "estimatedLength": "≈ {{seconds}} s",
