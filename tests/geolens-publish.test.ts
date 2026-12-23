@@ -1419,6 +1419,51 @@ describe("warnings before a publish", () => {
     assert.equal(panel.maps().length, 1);
   });
 
+  for (const moved of [false, true]) {
+    it(`${moved ? "doesn't scroll for a user who has moved elsewhere" : "scrolls the accept button into view"}`, async (t) => {
+      const answer = mapAnswer(() => [wider]);
+      const panel = await publishPanel(t, answer, undefined, answer);
+      const scrolled: (string | null)[] = [];
+      const { prototype } = (document.defaultView as unknown as typeof window).Element;
+      prototype.scrollIntoView = function (this: Element) {
+        scrolled.push(this.textContent);
+      };
+      const elsewhere = document.createElement("input");
+      document.body.append(elsewhere);
+      panel.publish();
+      if (moved) elsewhere.focus();
+      // Let the check answer.
+      await nextTurn();
+      assert.ok(acceptButton());
+      assert.deepEqual(scrolled, moved ? [] : [labels.publishAcceptWarnings]);
+    });
+  }
+
+  it("scrolls nowhere when a refused check leaves nothing to accept", async (t) => {
+    const refuse = (body: unknown) => {
+      const { maps } = body as GeoLensManifestRequest;
+      const error = { code: "A099", severity: "error", message: "Refused." };
+      return {
+        accepted: false,
+        dry_run: true,
+        maps: [{ map_key: maps![0].key, action: "error", messages: [error, wider] }],
+      };
+    };
+    const panel = await publishPanel(t, refuse, undefined, refuse);
+    let scrolled = 0;
+    const { prototype } = (document.defaultView as unknown as typeof window).Element;
+    prototype.scrollIntoView = () => void scrolled++;
+    for (const label of [labels.publishRun, labels.publishDryRun]) {
+      panel.click(label);
+      await t.waitFor(() => assert.equal(panel.name.disabled, false));
+      assert.ok(document.body.textContent!.includes("A099: Refused."));
+      assert.ok(!acceptButton(), "nothing to accept");
+      assert.equal(scrolled, 0);
+    }
+    assert.ok(document.body.textContent!.includes(labels.publishDryRunDone));
+    assert.equal(panel.maps().length, 0);
+  });
+
   it("leaves the focus alone when the user has moved elsewhere", async (t) => {
     const answer = mapAnswer(() => [wider]);
     const panel = await publishPanel(t, answer, undefined, answer);

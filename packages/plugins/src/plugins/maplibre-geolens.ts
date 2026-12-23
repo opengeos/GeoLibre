@@ -2649,7 +2649,11 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
       // Bring keyboard and screen reader users to the question, unless they
       // have moved on to another part of the app.
       const active = document.activeElement;
-      if (!active || active === document.body || section.contains(active)) review?.focus();
+      if (review && (!active || active === document.body || section.contains(active))) {
+        // The accept button ends the list, so a long list would leave it out of view.
+        review.focus({ preventScroll: true });
+        review.querySelector("button")?.scrollIntoView({ block: "nearest" });
+      }
     }
   };
 
