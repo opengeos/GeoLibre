@@ -290,8 +290,9 @@ export const ROUTE_BUILTIN_MODEL_SCALE_MAX = 4;
 
 /**
  * Smallest on-screen length, in pixels, of the model marker, so an aircraft
- * stays visible when the map is zoomed out. Cesium's `minimumPixelSize` and the
- * built-in deck.gl mesh use this length directly.
+ * stays visible when the map is zoomed out. Cesium's `minimumPixelSize` uses
+ * it directly for a custom model; a built-in mesh multiplies it by the size
+ * setting (see {@link aircraftDrawScale}).
  */
 export const ROUTE_MODEL_MIN_PIXELS = 48;
 
