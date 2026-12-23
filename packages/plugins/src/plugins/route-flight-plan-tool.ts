@@ -258,12 +258,26 @@ let oldBodyPlan: FlightPlan | null = null;
 
 /** Wait this long after the last edit before asking the elevation service. */
 const REMOTE_GROUND_DELAY_MS = 600;
-/** A longer path (about 1000 km) keeps the ground of the map, to spare the free service. */
+/**
+ * A path with more vertices keeps the ground of the map, to spare the free
+ * service. The path has about one vertex per kilometre plus the corners of the
+ * height profile, so this is about 1000 km, less for a plan with many stretches.
+ */
 const REMOTE_GROUND_MAX_POINTS = 1000;
 
 let remoteTimer: ReturnType<typeof setTimeout> | undefined;
+/** Cancels the requests of a previous ask, whose answer no longer matters. */
+let remoteAbort: AbortController | undefined;
 /** The plan the service was last asked for, so a failure is not retried on every DEM event. */
 let remoteAsked: FlightPlan | null = null;
+
+/** Drop a pending ask of the elevation service and cancel its requests in flight. */
+function cancelRemoteGround(): void {
+  clearTimeout(remoteTimer);
+  remoteTimer = undefined;
+  remoteAbort?.abort();
+  remoteAbort = undefined;
+}
 
 /**
  * Take the ground still missing under a plan from the public elevation service
@@ -276,6 +290,7 @@ function requestRemoteGround(
   path: LngLat[],
   ground: (number | null)[],
 ): void {
+  cancelRemoteGround();
   const missing = path.map((_, i) => i).filter((i) => ground[i] === null);
   if (missing.length === 0 || path.length > REMOTE_GROUND_MAX_POINTS) return;
   const wanted = (): boolean =>
@@ -285,8 +300,14 @@ function requestRemoteGround(
   remoteTimer = setTimeout(async () => {
     remoteTimer = undefined;
     if (!wanted()) return;
-    const remote = await sampleRemoteElevations(missing.map((i) => path[i]));
-    if (!wanted()) return;
+    const abort = new AbortController();
+    remoteAbort = abort;
+    const remote = await sampleRemoteElevations(
+      missing.map((i) => path[i]),
+      (url, init) => fetch(url, { ...init, signal: abort.signal }),
+    );
+    if (remoteAbort === abort) remoteAbort = undefined;
+    if (abort.signal.aborted || !wanted()) return;
     // The samples are gone when the panel closed meanwhile: go on from those of the request.
     const merged = (groundMemo?.length === path.length ? groundMemo : ground).slice();
     missing.forEach((i, k) => {
@@ -475,7 +496,7 @@ export async function refreshFlightPlanLayer(
     return;
   }
   if (options.select || options.resampleAll || !existing || flightPlansEqual(oldBodyPlan, plan)) {
-    clearTimeout(remoteTimer);
+    cancelRemoteGround();
     remoteAsked = null;
   }
   if (tooCoarse && !flightPlansEqual(remoteAsked, plan)) {
@@ -952,6 +973,7 @@ export function clearFlightPlan(app: GeoLibreAppAPI): void {
   groundMemo = null;
   coarseMemo = null;
   pendingSelect = null;
+  cancelRemoteGround();
   stopRetryWatching();
   setMissing(false);
 }

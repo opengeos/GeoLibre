@@ -1172,6 +1172,28 @@ describe("a plan made zoomed out", () => {
     assert.equal(top(s), 3400 + 300);
   });
 
+  it("cancels the requests of an ask an edit has made useless", async () => {
+    const signals: AbortSignal[] = [];
+    mock.method(globalThis, "fetch", (_url: string, init?: RequestInit) => {
+      const signal = init!.signal!;
+      signals.push(signal);
+      return new Promise((_resolve, reject) =>
+        signal.addEventListener("abort", () => reject(signal.reason)),
+      );
+    });
+    const s = planAt(5);
+    await settle(2000);
+    assert.equal(signals.length, 1);
+    s.click(0.12, 0);
+    await settle(2000);
+    assert.equal(signals.length, 2);
+    assert.equal(signals[0].aborted, true);
+    assert.equal(signals[1].aborted, false);
+    clearFlightPlan(s.app);
+    await settle(2000);
+    assert.equal(signals[1].aborted, true);
+  });
+
   it("keeps the ground it has when only the height is edited", async () => {
     const urls = serveElevation(REAL_M);
     const s = planAt(5);
