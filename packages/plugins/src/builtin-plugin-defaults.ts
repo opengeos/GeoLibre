@@ -29,6 +29,7 @@ export const DEFAULT_ROUTE_ANIMATION_SETTINGS: RouteAnimationSettings = {
   layerId: null,
   playing: false,
   speedMps: 60,
+  speedManual: false,
   loop: true,
   progress: 0,
   followCamera: false,

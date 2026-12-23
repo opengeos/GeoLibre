@@ -14,8 +14,15 @@ export type AircraftKind = "drone" | "plane" | "helicopter";
 export interface AircraftMesh {
   positions: Float32Array;
   normals: Float32Array;
+  /** Per-vertex grey shade as RGB, same length as `positions`. 1 shows the marker colour. */
+  colors: Float32Array;
   indices: Uint32Array;
 }
+
+/** Shades multiplied into the marker colour: body, camera and canopy, and rotors, skids and motors. */
+const SHADE_BODY = 1;
+const SHADE_MID = 0.45;
+const SHADE_DARK = 0.25;
 
 type Vec3 = [number, number, number];
 
@@ -23,7 +30,15 @@ type Vec3 = [number, number, number];
 class MeshBuilder {
   private readonly positions: number[] = [];
   private readonly normals: number[] = [];
+  private readonly colors: number[] = [];
   private readonly indices: number[] = [];
+  private currentShade = SHADE_BODY;
+
+  /** Sets the shade of every part added after this call. */
+  shade(value: number): this {
+    this.currentShade = value;
+    return this;
+  }
 
   /** Adds a flat-shaded quad. Corners go counter-clockwise seen from outside. */
   private quad(a: Vec3, b: Vec3, c: Vec3, d: Vec3, n: Vec3): void {
@@ -31,6 +46,7 @@ class MeshBuilder {
     for (const p of [a, b, c, d]) {
       this.positions.push(...p);
       this.normals.push(...n);
+      this.colors.push(this.currentShade, this.currentShade, this.currentShade);
     }
     this.indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
   }
@@ -40,6 +56,7 @@ class MeshBuilder {
     for (const p of [a, b, c]) {
       this.positions.push(...p);
       this.normals.push(...n);
+      this.colors.push(this.currentShade, this.currentShade, this.currentShade);
     }
     this.indices.push(base, base + 1, base + 2);
   }
@@ -148,6 +165,7 @@ class MeshBuilder {
     return {
       positions,
       normals: new Float32Array(this.normals),
+      colors: new Float32Array(this.colors),
       indices: new Uint32Array(this.indices),
     };
   }
@@ -156,9 +174,11 @@ class MeshBuilder {
 function buildDrone(): MeshBuilder {
   const b = new MeshBuilder();
   b.box(0, 0, 0, 0.26, 0.09, 0.26); // body
-  b.box(0, 0, 0.46, 0.07, 0.05, 0.24); // camera nose reaches past the rotors to mark the front
+  b.shade(SHADE_MID).box(0, 0, 0.46, 0.07, 0.05, 0.24); // camera nose reaches past the rotors to mark the front
+  b.shade(SHADE_BODY);
   b.box(0, 0, 0, 0.9, 0.035, 0.05); // arm along X
   b.box(0, 0, 0, 0.05, 0.035, 0.9); // arm along Z
+  b.shade(SHADE_DARK);
   const reach = 0.4;
   for (const [x, z] of [
     [reach, 0],
@@ -178,6 +198,7 @@ function buildPlane(): MeshBuilder {
   b.box(0, -0.01, 0.05, 0.9, 0.015, 0.2); // wings
   b.box(0, 0.01, -0.44, 0.34, 0.012, 0.1); // tailplane
   b.box(0, 0.09, -0.44, 0.014, 0.14, 0.12); // fin
+  b.shade(SHADE_MID).box(0, 0.04, 0.2, 0.045, 0.045, 0.16); // canopy, its base set into the fuselage and its top above it
   return b;
 }
 
@@ -186,8 +207,9 @@ function buildHelicopter(): MeshBuilder {
   b.box(0, 0, 0.1, 0.22, 0.22, 0.4); // cabin
   b.box(0, 0.03, -0.3, 0.06, 0.07, 0.5); // tail boom
   b.box(0, 0.06, -0.52, 0.012, 0.16, 0.08); // tail fin
-  b.box(0.03, 0.1, -0.52, 0.01, 0.18, 0.03); // tail rotor
   b.box(0, -0.01, 0.34, 0.16, 0.16, 0.14); // cabin nose, the furthest point forward
+  b.shade(SHADE_DARK);
+  b.box(0.03, 0.1, -0.52, 0.01, 0.18, 0.03); // tail rotor
   b.box(0, 0.14, 0, 0.04, 0.08, 0.04); // rotor mast
   // Main rotor: two thin crossed blades, so the cabin and boom still show from above.
   b.box(0, 0.19, 0, 0.9, 0.01, 0.05, Math.PI / 4);
@@ -234,7 +256,7 @@ const toBase64 = (bytes: Uint8Array): string => {
  * `data:application/octet-stream;base64,...` URI. No network or files needed.
  */
 export function aircraftMeshToGltf(mesh: AircraftMesh, colorHex: string): string {
-  const { positions, normals, indices } = mesh;
+  const { positions, normals, colors, indices } = mesh;
   const min = [Infinity, Infinity, Infinity];
   const max = [-Infinity, -Infinity, -Infinity];
   for (let i = 0; i < positions.length; i += 3) {
@@ -244,8 +266,9 @@ export function aircraftMeshToGltf(mesh: AircraftMesh, colorHex: string): string
     }
   }
 
-  // Buffer layout: positions, normals, indices. Every part is a multiple of 4 bytes.
-  const data = new Uint8Array(positions.byteLength + normals.byteLength + indices.byteLength);
+  // Buffer layout: positions, normals, indices, colours. Every part is a multiple of 4 bytes.
+  const colorOffset = positions.byteLength + normals.byteLength + indices.byteLength;
+  const data = new Uint8Array(colorOffset + colors.byteLength);
   data.set(new Uint8Array(positions.buffer, positions.byteOffset, positions.byteLength), 0);
   data.set(
     new Uint8Array(normals.buffer, normals.byteOffset, normals.byteLength),
@@ -255,13 +278,20 @@ export function aircraftMeshToGltf(mesh: AircraftMesh, colorHex: string): string
     new Uint8Array(indices.buffer, indices.byteOffset, indices.byteLength),
     positions.byteLength + normals.byteLength,
   );
+  data.set(new Uint8Array(colors.buffer, colors.byteOffset, colors.byteLength), colorOffset);
 
   const gltf = {
     asset: { version: "2.0", generator: "GeoLibre route aircraft" },
     scene: 0,
     scenes: [{ nodes: [0] }],
     nodes: [{ mesh: 0 }],
-    meshes: [{ primitives: [{ attributes: { POSITION: 0, NORMAL: 1 }, indices: 2, material: 0 }] }],
+    meshes: [
+      {
+        primitives: [
+          { attributes: { POSITION: 0, NORMAL: 1, COLOR_0: 3 }, indices: 2, material: 0 },
+        ],
+      },
+    ],
     materials: [
       {
         pbrMetallicRoughness: {
@@ -292,11 +322,13 @@ export function aircraftMeshToGltf(mesh: AircraftMesh, colorHex: string): string
         byteLength: indices.byteLength,
         target: 34963,
       },
+      { buffer: 0, byteOffset: colorOffset, byteLength: colors.byteLength, target: 34962 },
     ],
     accessors: [
       { bufferView: 0, componentType: 5126, count: positions.length / 3, type: "VEC3", min, max },
       { bufferView: 1, componentType: 5126, count: normals.length / 3, type: "VEC3" },
       { bufferView: 2, componentType: 5125, count: indices.length, type: "SCALAR" },
+      { bufferView: 3, componentType: 5126, count: colors.length / 3, type: "VEC3" },
     ],
   };
   return `data:model/gltf+json;base64,${btoa(JSON.stringify(gltf))}`;
@@ -319,6 +351,7 @@ export interface AircraftDeckMesh {
   attributes: {
     positions: { size: 3; value: Float32Array };
     normals: { size: 3; value: Float32Array };
+    colors: { size: 3; value: Float32Array };
   };
   indices: { size: 1; value: Uint32Array };
 }
@@ -356,6 +389,8 @@ export function getAircraftDeckMesh(kind: AircraftKind): AircraftDeckMesh {
       attributes: {
         positions: { size: 3, value: mesh.positions },
         normals: { size: 3, value: mesh.normals },
+        // SimpleMeshLayer's vertex shader multiplies `colors` by the instance colour.
+        colors: { size: 3, value: mesh.colors },
       },
       indices: { size: 1, value: mesh.indices },
     };
