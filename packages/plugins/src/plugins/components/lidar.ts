@@ -195,7 +195,12 @@ function webTileAddress(href: string): string {
   throw new LocalizedError(
     "lidarTileSet.errors.needsWebAddress",
     "A point cloud tile set can only read tiles at web (http or https) addresses, not {{address}}.",
-    { address: href.split(":")[0] + "://" },
+    // The scheme alone, or a bare path without its query, so a signature never reaches the text.
+    {
+      address: /^[a-z][a-z0-9+.-]+:/i.test(href)
+        ? `${href.slice(0, href.indexOf(":"))}://`
+        : href.split(/[?#]/)[0],
+    },
   );
 }
 
