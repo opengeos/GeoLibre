@@ -50,6 +50,16 @@ export interface CesiumRouteAnimationOptions {
   probeModel?: (url: string) => Promise<boolean>;
 }
 
+/** No land is below this height: the shore of the Dead Sea is at about -430 m. */
+const LOWEST_LAND_M = -500;
+/** No sea floor is below this height: the deepest trench is about 11 km deep. */
+const LOWEST_SEA_FLOOR_M = -12_000;
+/**
+ * From this zoom on (some 50 km away), the tiles that a settled view draws are
+ * at most a few hundred meters off. Further out they can be kilometers off.
+ */
+const SEA_FLOOR_MIN_ZOOM = 10;
+
 const MAX_PROBE_BYTES = 4096;
 const GLB_MIN_HEADER_BYTES = 20;
 
@@ -255,6 +265,10 @@ export class CesiumRouteAnimationEngine {
   /** Last terrain height the pilot camera stood on, for places not loaded yet; null before that. */
   private pilotGroundM: number | null = null;
   private stopTerrainWatch: (() => void) | null = null;
+  /** Whether the globe still keeps the last follow view on the terrain. */
+  private following = false;
+  /** Whether something else has moved the globe camera since the pilot view placed it. */
+  private pilotCameraMoved: (() => boolean) | undefined;
 
   private rafId: number | null = null;
   private lastFrame: number | null = null;
@@ -938,12 +952,18 @@ export class CesiumRouteAnimationEngine {
       this.leavePilot();
     }
     const shown = this.cameraEase.apply(pose, performance.now());
-    this.globe.setCameraView({
-      center: shown.center,
-      zoom: shown.zoom,
-      pitch: Math.max(shown.pitch, MIN_PITCH),
-      bearing: shown.bearing,
-    });
+    this.globe.setCameraView(
+      {
+        center: shown.center,
+        zoom: shown.zoom,
+        pitch: Math.max(shown.pitch, MIN_PITCH),
+        bearing: shown.bearing,
+      },
+      // Playback places the camera in every frame. While paused, nothing else
+      // moves it up when the terrain loads.
+      { keepOnTerrain: !this.settings.playing },
+    );
+    this.following = true;
     // Playback already renders every frame.
     if (!this.settings.playing) this.cameraEase.schedule(() => this.render());
   }
@@ -981,8 +1001,15 @@ export class CesiumRouteAnimationEngine {
       // The terrain here may load, or sharpen, after a paused camera was placed.
       this.stopTerrainWatch ??=
         scene.postRender?.addEventListener(() => {
-          const ground = this.pilotGroundHeight();
-          if (ground !== undefined && ground !== this.pilotGroundM) this.render();
+          const settled =
+            scene.globe?.tilesLoaded === true &&
+            (this.inPilot || this.settings.followZoom >= SEA_FLOOR_MIN_ZOOM);
+          const ground = this.pilotGroundHeight(settled);
+          if (ground === undefined || ground === this.pilotGroundM) return;
+          // Never pull back a camera that the user or another tool has moved since.
+          if (this.inPilot && this.pilotCameraMoved?.()) return;
+          this.pilotGroundM = ground;
+          this.render();
         }) ?? null;
       const ground = this.pilotGroundHeight() ?? this.pilotGroundM;
       if (ground === null) {
@@ -1013,16 +1040,26 @@ export class CesiumRouteAnimationEngine {
         roll: 0,
       },
     });
+    this.pilotCameraMoved = this.globe.trackCamera?.();
     return true;
   }
 
-  /** Height of the loaded terrain under the marker as drawn, 0 without a drawn globe, or undefined. */
-  private pilotGroundHeight(): number | undefined {
+  /**
+   * Height of the loaded terrain under the marker as drawn, 0 without a drawn
+   * globe, or undefined. The flat triangles of a coarse tile lie far below the
+   * globe, and a camera put there would never see the terrain load. So a height
+   * below all land only counts as the sea floor when `settled`, that is, once every
+   * tile of a view that is near enough to need fine ones has loaded.
+   */
+  private pilotGroundHeight(settled = false): number | undefined {
     const { Cesium, scene } = this.globe;
     const [lng, lat] = this.markerCoord;
     if (!scene.globe || scene.globe.show === false) return 0;
     // This is the drawn height, which has the terrain exaggeration in it.
-    return scene.globe.getHeight(Cesium.Cartographic.fromDegrees(lng, lat));
+    const height = scene.globe.getHeight(Cesium.Cartographic.fromDegrees(lng, lat));
+    const lowest =
+      (settled ? LOWEST_SEA_FLOOR_M : LOWEST_LAND_M) * Math.max(scene.verticalExaggeration ?? 1, 1);
+    return height !== undefined && height < lowest ? undefined : height;
   }
 
   /** Stop any ease and move the camera out of the aircraft, back to a chase view of its place. */
@@ -1035,7 +1072,11 @@ export class CesiumRouteAnimationEngine {
         pitch: this.settings.followPitch,
         bearing: this.globe.readView?.().bearing ?? this.markerBearing,
       });
+    } else if (this.following) {
+      // Another tool may move the camera from here, so the globe must not put it back.
+      this.globe.releaseCameraView?.();
     }
+    this.following = false;
     this.leavePilot();
   }
 
