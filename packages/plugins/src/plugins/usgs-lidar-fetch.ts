@@ -4,7 +4,9 @@
  * CORS in the Tauri app (the rejection is the unhelpful `Load failed`). Route
  * HTTPS requests to `usalidar.io` (and `*.usalidar.io`) through the host's
  * CORS-exempt desktop transport; other hosts and unrelated app requests keep
- * their original fetch implementation.
+ * their original fetch implementation. Routed requests use the native client's
+ * shared app-session cookie jar, not the webview's per-origin cookies, and
+ * `init.credentials` does not apply to them.
  */
 export function createUsgsLidarServiceFetch(
   browserFetch: typeof globalThis.fetch,
