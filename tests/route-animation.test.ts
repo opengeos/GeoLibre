@@ -974,12 +974,12 @@ describe("camera views", () => {
 
   it("moves the camera out of the aircraft when Follow is turned off in pilot view", () => {
     withClock(true, () => {
-      const { jumps, state } = start();
+      const { jumps, state } = start({ getBearing: () => 40 });
       setRouteAnimationSettings({ cameraView: "pilot" });
       setRouteAnimationSettings({ followCamera: false });
       assert.equal(state.clamped, true);
-      const { zoom, pitch } = jumps.at(-1)!;
-      assert.deepEqual({ zoom, pitch }, { zoom: 15, pitch: 60 });
+      const { zoom, pitch, bearing } = jumps.at(-1)!;
+      assert.deepEqual({ zoom, pitch, bearing }, { zoom: 15, pitch: 60, bearing: 40 });
       const left = jumps.length;
       setRouteAnimationSettings({ progress: 0.6 });
       assert.equal(jumps.length, left, "the camera is the user's after that");

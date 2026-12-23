@@ -1274,10 +1274,12 @@ describe("CesiumRouteAnimationEngine camera views", () => {
     const pilot: RouteAnimationSettings = { ...settings, cameraView: "pilot" };
     const engine = new CesiumRouteAnimationEngine(mock.handle, pilot, ROUTE, ELEVATIONS, ELEVATED);
     const before = mock.cameraViews.length;
+    mock.camera.heading = (40 * Math.PI) / 180;
     engine.applySettings({ ...pilot, followCamera: false });
     assert.equal(mock.cameraViews.length, before + 1);
     assert.equal(mock.cameraViews.at(-1)!.zoom, pilot.followZoom);
     assert.equal(mock.cameraViews.at(-1)!.pitch, pilot.followPitch);
+    assert.ok(Math.abs(mock.cameraViews.at(-1)!.bearing - 40) < 1e-9, "it keeps the heading");
     engine.applyProgress(0.5);
     assert.equal(mock.cameraViews.length, before + 1, "the camera is the user's after that");
     engine.destroy();

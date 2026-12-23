@@ -861,7 +861,7 @@ export class CesiumRouteAnimationEngine {
           center: this.markerCoord,
           zoom: this.settings.followZoom,
           pitch: this.settings.followPitch,
-          bearing: this.markerBearing,
+          bearing: this.globe.readView?.().bearing ?? this.markerBearing,
         });
       }
       this.leavePilot();

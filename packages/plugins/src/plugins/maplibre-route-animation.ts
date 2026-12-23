@@ -1042,7 +1042,7 @@ class RouteAnimationEngine {
           center: point.coord,
           zoom: this.settings.followZoom,
           pitch: this.settings.followPitch,
-          bearing: point.bearing,
+          bearing: this.map.getBearing(),
         });
       }
       this.inPilot = false;
