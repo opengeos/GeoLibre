@@ -309,6 +309,21 @@ describe("aircraft sizes", () => {
     assert.ok(far > 35);
     assert.ok(Number.isFinite(aircraftDrawScale("plane", 1, 5, 90)), "pole stays finite");
   });
+
+  it("scales the minimum pixel floor with the size setting", () => {
+    const metersPerPixel = (zoom: number, lat: number) =>
+      (78271.51696 * Math.cos((lat * Math.PI) / 180)) / 2 ** zoom;
+    for (const zoom of [3, 5, 8]) {
+      const full = aircraftDrawScale("plane", 1, zoom, 20);
+      near(full / metersPerPixel(zoom, 20), ROUTE_MODEL_MIN_PIXELS, 1e-6, `size 1 at zoom ${zoom}`);
+      const quarter = aircraftDrawScale("plane", 0.25, zoom, 20);
+      near(quarter / metersPerPixel(zoom, 20), ROUTE_MODEL_MIN_PIXELS * 0.25, 1e-6, "size 0.25");
+    }
+    // Close in, a 1 m class drone is no longer inflated to 48 px.
+    const drone = aircraftDrawScale("drone", 0.25, 22, 0);
+    assert.equal(drone, aircraftModelScale("drone", 0.25));
+    assert.ok(drone < ROUTE_MODEL_MIN_PIXELS * metersPerPixel(22, 0));
+  });
 });
 
 describe("RouteModelLoadFallback", () => {
