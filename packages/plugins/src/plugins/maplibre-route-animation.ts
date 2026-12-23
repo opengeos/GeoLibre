@@ -502,9 +502,11 @@ class RouteAnimationEngine {
 
   /** Replace the route the marker follows and re-render at the current progress. */
   setRoute(coords: LngLat[], elevations: number[] = []): void {
+    const { cumulative, totalMeters } = measureLine(coords);
+    // Leave the cockpit while the place of the aircraft is still known.
+    if (totalMeters <= 0) this.releaseCamera();
     this.coords = coords;
     this.elevations = elevations;
-    const { cumulative, totalMeters } = measureLine(coords);
     this.cumulative = cumulative;
     this.totalMeters = totalMeters;
     // The heights were those of the previous route.
@@ -1123,6 +1125,11 @@ class RouteAnimationEngine {
     });
   }
 
+  /** Forget the cockpit without moving the camera, which something else has placed. */
+  leavePilot(): void {
+    this.inPilot = false;
+  }
+
   /** The camera as it is, where an ease to another view starts. */
   private readCamera(): RouteCameraPose {
     const center = this.map.getCenter();
@@ -1299,6 +1306,7 @@ interface RouteAnimationEngineLike {
   applyElevation(elevation: RouteElevationConfig): void;
   applySettings(settings: RouteAnimationSettings): void;
   applyProgress(progress: number): void;
+  leavePilot(): void;
   render(): void;
   play(): void;
   pause(): void;
@@ -1620,6 +1628,8 @@ export function restoreRouteAnimation(app: GeoLibreAppAPI, state?: unknown): boo
     routeCoords = [];
     routeElevations = [];
     routeElevation = FLAT_ELEVATION;
+    // The project has just placed the camera; do not take it back to the old route.
+    engine?.leavePilot();
   }
   const shouldOpen = Boolean(
     state && typeof state === "object" && (state as { open?: unknown }).open,

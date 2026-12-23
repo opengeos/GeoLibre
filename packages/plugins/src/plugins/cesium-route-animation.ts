@@ -193,6 +193,7 @@ function cancelFrame(id: number): void {
 
 /** Cesium forgets the heading of a camera that looks exactly straight down. */
 const MIN_PITCH = 0.05;
+const LOWEST_GROUND_M = -500;
 
 /**
  * Cesium globe engine for the Route Animation plugin (issue #3748).
@@ -438,8 +439,7 @@ export class CesiumRouteAnimationEngine {
       this.trailEntity.show = false;
       this.markerEntity.show = false;
       if (this.modelEntity) this.modelEntity.show = false;
-      this.cameraEase.cancel();
-      this.leavePilot();
+      this.releaseCamera();
       this.globe.requestRender();
       return;
     }
@@ -976,12 +976,16 @@ export class CesiumRouteAnimationEngine {
     return true;
   }
 
-  /** Height of the loaded terrain under the marker, 0 without a drawn globe, or undefined. */
+  /** Height of the loaded terrain under the marker as drawn, 0 without a drawn globe, or undefined. */
   private pilotGroundHeight(): number | undefined {
     const { Cesium, scene } = this.globe;
     const [lng, lat] = this.markerCoord;
     if (!scene.globe || scene.globe.show === false) return 0;
-    return scene.globe.getHeight(Cesium.Cartographic.fromDegrees(lng, lat));
+    const height = scene.globe.getHeight(Cesium.Cartographic.fromDegrees(lng, lat));
+    // No land is this low: a coarse tile answers with the skirt below its edge.
+    if (height === undefined || height < LOWEST_GROUND_M) return undefined;
+    // `getHeight` leaves out the exaggeration the globe is drawn with.
+    return height * (scene.verticalExaggeration ?? 1);
   }
 
   /** Stop any ease and move the camera out of the aircraft, back to a chase view of its place. */
@@ -998,7 +1002,8 @@ export class CesiumRouteAnimationEngine {
     this.leavePilot();
   }
 
-  private leavePilot(): void {
+  /** Forget the cockpit without moving the camera, which something else has placed. */
+  leavePilot(): void {
     this.inPilot = false;
     this.pilotGroundM = null;
     this.stopTerrainWatch?.();

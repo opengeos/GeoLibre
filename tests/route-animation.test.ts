@@ -1024,6 +1024,31 @@ describe("camera views", () => {
     });
   });
 
+  it("moves the camera out of the aircraft when its route is removed", () => {
+    withClock(true, () => {
+      const { jumps } = start();
+      setRouteAnimationSettings({ cameraView: "pilot" });
+      const { center } = jumps.at(-2) ?? {};
+      setRouteAnimationRoute([]);
+      assert.equal(jumps.at(-1)!.zoom, 15);
+      assert.deepEqual(jumps.at(-1)!.center, center, "over the last place of the aircraft");
+    });
+  });
+
+  it("leaves the camera to a project opened in pilot view", () => {
+    for (const open of [false, true]) {
+      withClock(true, () => {
+        const { map, jumps } = start();
+        setRouteAnimationSettings({ cameraView: "pilot" });
+        const before = jumps.length;
+        const app = { getMap: () => map } as unknown as GeoLibreAppAPI;
+        restoreRouteAnimation(app, { open, layerId: "other" });
+        const moved = jumps.slice(before).filter((jump) => jump.center);
+        assert.deepEqual(moved, []);
+      });
+    }
+  });
+
   it("falls back to chase when the map cannot place a pilot camera", () => {
     withClock(true, () => {
       const { jumps } = start({ calculateCameraOptionsFromTo: undefined });

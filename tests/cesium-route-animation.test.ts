@@ -1479,9 +1479,13 @@ describe("CesiumRouteAnimationEngine camera views", () => {
     engine.applyProgress(0.5);
     assert.equal(mock.cameraViews.length, before + 1, "the camera is the user's after that");
     engine.applySettings(pilot);
-    const inside = mock.cameraViews.length;
+    let inside = mock.cameraViews.length;
+    engine.setRoute([]);
+    assert.equal(mock.cameraViews.length, inside + 1, "removing the route moves it out too");
+    engine.setRoute(ROUTE, ELEVATIONS);
+    inside = mock.cameraViews.length;
     engine.destroy();
-    assert.equal(mock.cameraViews.length, inside + 1, "removing the engine moves it out too");
+    assert.equal(mock.cameraViews.length, inside + 1, "and so does removing the engine");
     assert.equal(mock.cameraViews.at(-1)!.pitch, pilot.followPitch);
   });
 
@@ -1526,10 +1530,18 @@ describe("CesiumRouteAnimationEngine camera views", () => {
     const placed = eyes.length;
     frameDrawn();
     assert.equal(eyes.length, placed, "nothing moves while the height stays the same");
-    // The tile under the next place is not there yet: keep the last height.
-    ground = undefined;
-    engine.applyProgress(0.3);
-    assert.equal(eyes.at(-1), 3502);
+    mock.handle.scene.verticalExaggeration = 2;
+    frameDrawn();
+    assert.equal(eyes.at(-1), 7002, "the terrain is drawn twice as high");
+    mock.handle.scene.verticalExaggeration = 1;
+    frameDrawn();
+    // The tile under the next place is not there yet, or is a coarse one that
+    // answers with its skirt: keep the last height.
+    for (const missing of [undefined, -9000]) {
+      ground = missing;
+      engine.applyProgress(0.3);
+      assert.equal(eyes.at(-1), 3502);
+    }
     assert.equal(added, 1, "one listener, not a new one for every frame");
     engine.applyElevation(ELEVATED);
     assert.equal(listeners.size, 0, "a route with its own heights does not need the terrain");
