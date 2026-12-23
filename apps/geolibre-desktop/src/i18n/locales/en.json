@@ -3633,6 +3633,7 @@
     "errorOutputCrs": "Output CRS must be a positive EPSG code.",
     "errorNodata": "Nodata must be a number.",
     "errorAdditionalArgs": "Additional options must be one key=value per line.",
+    "errorAccessDenied": "The server refused access to this raster (HTTP {{status}}). It may be private, or its access may have expired.",
     "extract": "Extract & save",
     "extracting": "Extracting…",
     "success": "Subset saved."
