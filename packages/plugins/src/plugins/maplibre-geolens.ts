@@ -221,6 +221,11 @@ export interface GeoLensLabels {
   publishStatusLossy: string;
   publishStatusUnsupported: string;
   publishStatusExternal: string;
+  publishStatusUnchecked: string;
+  publishHidden: string;
+  publishHiddenPublic: (count: number) => string;
+  publishUncheckedKept: string;
+  publishListChanged: string;
   publishBasemap: (detail: string) => string;
   publishDryRun: string;
   publishDryRunTitle: string;
@@ -345,7 +350,7 @@ export const DEFAULT_GEOLENS_LABELS: GeoLensLabels = {
   publishOpen: "Publish…",
   publishOpenTitle: "Publish this project's layers and map to the connected GeoLens server",
   publishHint:
-    "Uploads each publishable layer as a GeoLens dataset and saves a GeoLens map with the " +
+    "Uploads each checked layer as a GeoLens dataset and saves a GeoLens map with the " +
     "layer order, visibility, opacity, view, folders and styling GeoLens can represent.",
   publishAgainHint:
     "This project was published to this server before; publishing again updates the same " +
@@ -366,6 +371,15 @@ export const DEFAULT_GEOLENS_LABELS: GeoLensLabels = {
   publishStatusLossy: "with losses",
   publishStatusUnsupported: "not publishable",
   publishStatusExternal: "external",
+  publishStatusUnchecked: "left out",
+  publishHidden: "hidden",
+  publishHiddenPublic: (count) =>
+    count === 1
+      ? "1 hidden layer will become public. Uncheck it to leave it out."
+      : `${count} hidden layers will become public. Uncheck them to leave them out.`,
+  publishUncheckedKept:
+    "Publishing takes this layer off the map. Its dataset and sharing in GeoLens stay as they are.",
+  publishListChanged: "The layers changed, so nothing was sent. Check the list, then try again.",
   publishBasemap: (detail) => `Basemap: ${detail}`,
   publishDryRun: "Dry run",
   publishDryRunTitle: "Ask the server what publishing would do, without changing anything",
@@ -1812,6 +1826,9 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
   visibilitySelect.value = "";
   visibilityLabel.append(visibilitySelect);
 
+  const hiddenPublic = el("div", CSS.error, "");
+  hiddenPublic.setAttribute("role", "status");
+  const choices = new Map<string, boolean>();
   const layersHeading = el("div", CSS.editsHeading, "");
   const layerList = el("div", "display:flex;flex-direction:column;gap:4px;");
   const basemapLine = el("div", CSS.hint, "");
@@ -1824,6 +1841,7 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
   actions.append(dryRunButton, publishButton, cancelButton);
 
   const status = el("div", CSS.status, "");
+  status.setAttribute("role", "status");
   const errorLine = el("div", CSS.error, "");
   const results = el("div", "display:flex;flex-direction:column;gap:3px;");
 
@@ -1836,6 +1854,7 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
     layersHeading,
     layerList,
     basemapLine,
+    hiddenPublic,
     actions,
     status,
     errorLine,
@@ -1857,6 +1876,7 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
       basemapVisible: store.basemapVisible,
       serverBasemaps: capabilities?.basemaps ?? [],
       state: getGeoLensProjectState(),
+      choices,
       hasPendingEdits: (layer) => {
         editable ??= new Map(editableLayersForServer(client!.baseUrl).map((l) => [l.id, l]));
         const entry = editable.get(layer.id);
@@ -1883,26 +1903,82 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
       external: labels.publishStatusExternal,
     })[value];
 
+  /** The layers of a plan as the user judges them, with their folders, to compare two plans. */
+  const listed = (plan: GeoLensPublishPlan | null): string =>
+    JSON.stringify(
+      plan?.entries.map((entry) => {
+        const builder = entry.mapLayer?.style_config?.builder as
+          | Record<string, unknown>
+          | undefined;
+        return [
+          entry.layerId,
+          entry.name,
+          entry.selected,
+          entry.hidden,
+          entry.losses,
+          entry.source?.kind === "url" ? entry.source.url : null,
+          builder?.folder_group_name,
+        ];
+      }),
+    ) ?? "";
+  let drawn = "";
+
   const renderPlan = (): void => {
     const plan = currentPlan();
+    drawn = listed(plan);
     const reason = blockedReason();
     blocker.textContent = reason;
     blocker.style.display = reason ? "" : "none";
     againHint.style.display = plan?.previous?.mapKey ? "" : "none";
+    // The rows are rebuilt, so a focused checkbox needs its focus back.
+    const focused = [...layerList.querySelectorAll("input")].find(
+      (input) => input === document.activeElement,
+    )?.value;
     layerList.replaceChildren();
     if (!plan) return;
     const published = publishedEntries(plan).length;
     layersHeading.textContent = plan.entries.length
       ? labels.publishLayersHeading(published, plan.entries.length)
       : labels.publishNoLayers;
+    const hiddenCount =
+      visibilitySelect.value === "public"
+        ? publishedEntries(plan).filter((entry) => entry.hidden).length
+        : 0;
+    const hiddenText = hiddenCount ? labels.publishHiddenPublic(hiddenCount) : "";
+    // Setting the same text again would have a screen reader repeat it.
+    if (hiddenPublic.textContent !== hiddenText) hiddenPublic.textContent = hiddenText;
     for (const entry of plan.entries) {
       const row = el("div", CSS.editRow);
-      const titleRow = el("div", CSS.titleRow);
+      const titleRow = el(entry.mapLayer ? "label" : "div", CSS.titleRow);
+      if (entry.mapLayer) {
+        const checkbox = el("input", "flex:0 0 auto;margin:0;") as HTMLInputElement;
+        checkbox.type = "checkbox";
+        checkbox.value = entry.layerId;
+        checkbox.checked = entry.selected;
+        checkbox.disabled = busy !== null;
+        checkbox.addEventListener("change", () => {
+          choices.set(entry.layerId, checkbox.checked);
+          renderPlan();
+        });
+        titleRow.append(checkbox);
+      }
+      titleRow.append(el("span", `${CSS.editName}flex:1 1 auto;`, entry.name));
+      if (entry.hidden) titleRow.append(el("span", CSS.badge, labels.publishHidden));
       titleRow.append(
-        el("div", `${CSS.editName}flex:1 1 auto;`, entry.name),
-        el("span", `${CSS.badge}${PUBLISH_STATUS_COLORS[entry.status]}`, statusLabel(entry.status)),
+        entry.selected || !entry.mapLayer
+          ? el(
+              "span",
+              `${CSS.badge}${PUBLISH_STATUS_COLORS[entry.status]}`,
+              statusLabel(entry.status),
+            )
+          : el("span", CSS.badge, labels.publishStatusUnchecked),
       );
       row.append(titleRow);
+      if (!entry.selected && entry.mapLayer) {
+        if (entry.publishedBefore) row.append(el("div", CSS.hint, labels.publishUncheckedKept));
+        layerList.append(row);
+        continue;
+      }
       // The GeoLens server fetches a URL source itself, so say from where.
       if (entry.source?.kind === "url") {
         let host = entry.source.url;
@@ -1915,6 +1991,9 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
       }
       for (const loss of entry.losses) row.append(el("div", CSS.hint, loss.detail));
       layerList.append(row);
+    }
+    if (focused !== undefined) {
+      [...layerList.querySelectorAll("input")].find((input) => input.value === focused)?.focus();
     }
     const basemapLoss = plan.mapLosses.find((loss) => loss.kind === "basemap");
     basemapLine.textContent = basemapLoss ? labels.publishBasemap(basemapLoss.detail) : "";
@@ -2005,6 +2084,14 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
   const run = async (dryRun: boolean): Promise<void> => {
     if (!client || busy || blockedReason()) return;
     const plan = currentPlan();
+    // The list redraws a moment after a change, and later while changes keep
+    // coming. A layer added, shown or renamed since must be seen before it is sent.
+    if (listed(plan) !== drawn) {
+      renderPlan();
+      errorLine.textContent = "";
+      status.textContent = labels.publishListChanged;
+      return;
+    }
     if (!plan || publishedEntries(plan).length === 0) return;
     const controller = new AbortController();
     setBusy(controller);
@@ -2129,6 +2216,7 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
       renderPlan();
     }
   });
+  visibilitySelect.addEventListener("change", renderPlan);
   dryRunButton.addEventListener("click", () => void run(true));
   publishButton.addEventListener("click", () => void run(false));
   cancelButton.addEventListener("click", () => busy?.abort());
@@ -2165,6 +2253,7 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
       // A newly opened project goes back to "Keep current", under its own name. During a
       // run, the run's own cleanup does this when it ends.
       lastProjectLoad = store.projectLoadCount;
+      choices.clear();
       if (busy === null) resetForProject(true);
     }
     if (
@@ -2186,6 +2275,8 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
     element: section,
     setConnection: (nextClient, nextCapabilities, nextError = null) => {
       if (nextClient?.baseUrl !== client?.baseUrl) {
+        // Checking a hidden layer was meant for the server it was checked for.
+        for (const [id, checked] of choices) if (checked) choices.delete(id);
         busy?.abort();
         results.replaceChildren();
         status.textContent = "";

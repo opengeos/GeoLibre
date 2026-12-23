@@ -109,6 +109,12 @@ export type GeoLensPublishSource =
 export interface GeoLensPublishEntry {
   layerId: string;
   name: string;
+  /** Whether the layer goes into the publish. Nothing about it is sent otherwise. */
+  selected: boolean;
+  /** The layer, or a group it is in, is turned off in the project. */
+  hidden: boolean;
+  /** An earlier publish to this server left a dataset or a map layer for it. */
+  publishedBefore: boolean;
   status: GeoLensPublishStatus;
   losses: GeoLensPublishLoss[];
   source: GeoLensPublishSource | null;
@@ -158,6 +164,18 @@ export interface GeoLensPublishInput {
    * edits would not show on the map.
    */
   hasPendingEdits?: (layer: GeoLibreLayer) => boolean;
+  /** Layers the user checked (true) or unchecked (false) since the project was opened. */
+  choices?: ReadonlyMap<string, boolean>;
+}
+
+/**
+ * Whether a layer the user made no choice about is published. A hidden layer
+ * is left out unless an earlier publish already sent it.
+ */
+export function publishesByDefault(
+  layer: Pick<GeoLensPublishEntry, "hidden" | "publishedBefore">,
+): boolean {
+  return !layer.hidden || layer.publishedBefore;
 }
 
 // Layer types that hold data GeoLens has no dataset kind for.
@@ -985,6 +1003,8 @@ export function planGeoLensPublish(input: GeoLensPublishInput): GeoLensPublishPl
   const mapKey = (sameServer && input.state.mapKey) || newKey("geolibre-map");
   const groups = new Map(input.layerGroups.map((g) => [g.id, g]));
   const takenLayerKeys = new Set<string>();
+  // A layer left out once stays out, whichever server comes next.
+  const unchecked = new Set(input.state.uncheckedLayers);
   const usedDatasetKeys = new Set<string>();
 
   const entries: GeoLensPublishEntry[] = [];
@@ -992,6 +1012,9 @@ export function planGeoLensPublish(input: GeoLensPublishInput): GeoLensPublishPl
   for (const layer of [...input.layers].reverse()) {
     const losses: GeoLensPublishLoss[] = [];
     const base = { layerId: layer.id, name: layer.name };
+    const chosen = input.choices?.get(layer.id) ?? (unchecked.has(layer.id) ? false : undefined);
+    const chain = groupChain(layer.groupId, groups);
+    const hidden = !layer.visible || chain.some((group) => !group.visible);
     const datasetKeyFor = (): string => {
       const saved = savedLayerKeys[layer.id];
       const key =
@@ -1006,9 +1029,18 @@ export function planGeoLensPublish(input: GeoLensPublishInput): GeoLensPublishPl
     ): void => {
       const mapLayer = { key: mapLayerKey(layer.id, takenLayerKeys), ...converted.mapLayer };
       losses.push(...converted.losses);
-      applyGroups(mapLayer, groupChain(layer.groupId, groups), losses);
+      applyGroups(mapLayer, chain, losses);
+      // The saved keys cover uploads only. A layer that references a dataset on
+      // this server has none, so any earlier map may already show it.
+      const publishedBefore =
+        source.kind === "dataset"
+          ? sameServer && input.state.mapKey !== null
+          : savedLayerKeys[layer.id] !== undefined;
       entries.push({
         ...base,
+        selected: chosen ?? publishesByDefault({ hidden, publishedBefore }),
+        hidden,
+        publishedBefore,
         status: losses.length ? "lossy" : "publishable",
         losses,
         source,
@@ -1019,6 +1051,9 @@ export function planGeoLensPublish(input: GeoLensPublishInput): GeoLensPublishPl
     const skip = (status: "unsupported" | "external", loss: GeoLensPublishLoss): void => {
       entries.push({
         ...base,
+        selected: chosen ?? true,
+        hidden,
+        publishedBefore: false,
         status,
         losses: [loss],
         source: null,
@@ -1187,17 +1222,44 @@ export function planGeoLensPublish(input: GeoLensPublishInput): GeoLensPublishPl
 
 /** Entries that publish a layer. */
 export function publishedEntries(plan: GeoLensPublishPlan): GeoLensPublishEntry[] {
-  return plan.entries.filter((entry) => entry.mapLayer !== null);
+  return plan.entries.filter((entry) => entry.selected && entry.mapLayer !== null);
 }
 
-/** The loss report written at the top of the map's notes. */
+/** Layers left out of the publish by choice or by default, as saved in the project. */
+function uncheckedLayers(plan: GeoLensPublishPlan): Pick<GeoLensProjectState, "uncheckedLayers"> {
+  const ids = plan.entries.filter((entry) => !entry.selected).map((entry) => entry.layerId);
+  return ids.length ? { uncheckedLayers: ids } : {};
+}
+
+const SKIPPED_REASONS: Partial<Record<GeoLensLossKind, string>> = {
+  external_layer: "drawn from tiles or a service GeoLens doesn't host",
+  unsupported_layer: "a type or an address GeoLens can't use",
+  local_raster: "a raster file on this computer",
+  no_features: "no features loaded in the project",
+};
+
+/**
+ * The loss report written at the top of the map's notes. Layers GeoLens can't
+ * hold are counted by reason, without their names. Layers the user left out
+ * aren't mentioned.
+ */
 export function lossReport(
   plan: GeoLensPublishPlan,
   extra: GeoLensLossItem[] = [],
 ): { items: GeoLensLossItem[]; summary: Record<string, number> } {
+  const skipped = new Map<GeoLensLossKind, number>();
+  for (const entry of plan.entries) {
+    if (!entry.selected || entry.mapLayer) continue;
+    for (const { kind } of entry.losses) skipped.set(kind, (skipped.get(kind) ?? 0) + 1);
+  }
   const items: GeoLensLossItem[] = [
     ...plan.mapLosses.map((loss) => ({ path: "map", kind: loss.kind, detail: loss.detail })),
-    ...plan.entries.flatMap((entry) =>
+    ...[...skipped].map(([kind, count]) => ({
+      path: "layers",
+      kind,
+      detail: `${count} not published: ${SKIPPED_REASONS[kind] ?? "not supported"}`,
+    })),
+    ...publishedEntries(plan).flatMap((entry) =>
       entry.losses.map((loss) => ({
         path: `layers/${entry.name}`,
         kind: loss.kind,
@@ -1208,6 +1270,7 @@ export function lossReport(
   ];
   const summary: Record<string, number> = {};
   for (const item of items) summary[item.kind] = (summary[item.kind] ?? 0) + 1;
+  for (const [kind, count] of skipped) summary[kind] += count - 1;
   return { items, summary };
 }
 
@@ -1685,7 +1748,7 @@ export async function runGeoLensPublish(
       }
       throw new GeoLensPublishUnknownOutcomeError(
         messageOf(error),
-        { serverUrl: plan.serverUrl, mapKey: plan.mapKey, layerKeys },
+        { serverUrl: plan.serverUrl, mapKey: plan.mapKey, layerKeys, ...uncheckedLayers(plan) },
         signal?.aborted === true,
       );
     }
@@ -1975,6 +2038,7 @@ function nextState(
     serverUrl: plan.serverUrl,
     mapKey: mapWritten || plan.previous?.mapKey === plan.mapKey ? plan.mapKey : null,
     layerKeys,
+    ...uncheckedLayers(plan),
   };
 }
 

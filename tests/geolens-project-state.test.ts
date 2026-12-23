@@ -27,6 +27,7 @@ const saved = {
   serverUrl: "https://demo.getgeolens.com",
   mapKey: MAP_KEY,
   layerKeys: { "layer-1": DATASET_KEY },
+  uncheckedLayers: ["layer-2"],
 };
 
 afterEach(() => setGeoLensProjectState(undefined));
