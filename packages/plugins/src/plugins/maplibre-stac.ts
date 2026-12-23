@@ -97,7 +97,7 @@ import {
   type RenderBand,
   type StacRenderSpec,
 } from "./stac-render";
-import { planPointClouds, pointCloudsOf } from "./stac-pointclouds";
+import { planPointClouds, pointCloudOf, pointCloudsOf } from "./stac-pointclouds";
 import { buildVpc } from "./vpc-file";
 import { RASTER_MOSAIC_METADATA_KEY, rasterMosaicFile } from "./raster-mosaic-manifest";
 import {
@@ -490,11 +490,13 @@ let labels: StacLabels = {
     `Added ${count} point cloud tiles as one layer. Zoom in to see the points.`,
   pointCloudsVpc: "Save as .vpc",
   pointCloudsVpcHint:
-    "Save the point clouds of the selected results as a virtual point cloud (.vpc) that GeoLibre, PDAL and QGIS can open",
+    "Save the point clouds of the selected results as a virtual point cloud (.vpc), a list of tiles that GeoLibre opens as one layer",
   pointCloudsVpcSaved: (count) =>
     `Saved a virtual point cloud of ${count} ${count === 1 ? "tile" : "tiles"}.`,
   pointCloudsVpcLeftOut: (count) =>
-    `${count} ${count === 1 ? "tile" : "tiles"} without a web address ${count === 1 ? "was" : "were"} left out.`,
+    count === 1
+      ? "1 result could not be listed: it is not a COPC or EPT file, or has no footprint or web address."
+      : `${count} results could not be listed: they are not COPC or EPT files, or have no footprint or web address.`,
   selectAll: "Select all",
   selectResult: (title) => `Select ${title}`,
   selectedCount: (count) => `${count} selected`,
@@ -3029,8 +3031,10 @@ function buildPanel(container: HTMLElement): () => void {
     setDisabled(vpcButton, true);
     try {
       // The unsigned address is what the file keeps; a signature would expire. The viewer reads
-      // web addresses only, so a tile at `s3://` is left out.
-      const { tiles } = planPointClouds(checkedItems(), itemBbox);
+      // web addresses only, so a tile at `s3://` is left out. Nothing is opened, so the limit on a
+      // loaded set does not apply.
+      const items = checkedItems();
+      const { tiles } = planPointClouds(items, itemBbox, Number.POSITIVE_INFINITY);
       const listed = tiles.filter((tile) => /^https?:\/\//i.test(tile.asset.href));
       if (!listed.length) throw new Error(labels.pointCloudsNone);
       const text = buildVpc(
@@ -3048,7 +3052,8 @@ function buildPanel(container: HTMLElement): () => void {
         { description: "Virtual point cloud", extensions: ["vpc"], mimeType: "application/json" },
       );
       if (!saved) return;
-      const left = tiles.length - listed.length;
+      // Every ticked result that has a cloud but could not be listed, whatever the reason.
+      const left = items.filter((item) => pointCloudOf(item)).length - listed.length;
       setStatus(
         [labels.pointCloudsVpcSaved(listed.length), left ? labels.pointCloudsVpcLeftOut(left) : ""]
           .filter(Boolean)

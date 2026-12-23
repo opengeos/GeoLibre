@@ -24,7 +24,36 @@ describe("buildVpc", () => {
     assert.equal(first.assets.data.href, A.href);
     assert.deepEqual(first.geometry.coordinates[0][0], [4.99, 50.99]);
     assert.deepEqual(first.geometry.coordinates[0][2], [5, 51]);
-    assert.equal(first.properties.datetime, null);
+  });
+
+  it("dates a tile by its item, by its start and end, or else by when the file was written", () => {
+    const now = new Date("2024-06-01T00:00:00Z");
+    const [dated, ranged, bare] = JSON.parse(
+      buildVpc(
+        [
+          { ...A, bbox: [...A.bbox], properties: { datetime: "2023-01-02T00:00:00Z" } },
+          {
+            ...A,
+            bbox: [...A.bbox],
+            id: "r",
+            properties: {
+              start_datetime: "2023-01-01T00:00:00Z",
+              end_datetime: "2023-01-09T00:00:00Z",
+            },
+          },
+          { ...B, bbox: [...B.bbox] },
+        ],
+        now,
+      ),
+    ).features.map((feature: { properties: unknown }) => feature.properties);
+    assert.deepEqual(dated, { datetime: "2023-01-02T00:00:00Z" });
+    assert.deepEqual(ranged, {
+      datetime: null,
+      start_datetime: "2023-01-01T00:00:00Z",
+      end_datetime: "2023-01-09T00:00:00Z",
+    });
+    // STAC allows a null datetime only beside a start and an end.
+    assert.deepEqual(bare, { datetime: "2024-06-01T00:00:00.000Z" });
   });
 
   it("keeps the point cloud and projection properties of the source item, and nothing else", () => {

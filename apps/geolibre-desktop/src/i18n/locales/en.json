@@ -6889,6 +6889,11 @@
     "addError": "Could not add dataset.",
     "searchError": "Search failed."
   },
+  "lidarTileSet": {
+    "errors": {
+      "needsWebAddress": "A point cloud tile set can only read tiles at web (http or https) addresses, not {{address}}."
+    }
+  },
   "stacPlugin": {
     "title": "STAC catalogs",
     "footprintLayerName": "STAC search footprints",
@@ -6967,11 +6972,11 @@
     "pointCloudsSkipped_other": "{{count}} more were left out to keep the set small.",
     "pointCloudsGroup": "STAC point clouds ({{count}})",
     "pointCloudsVpc": "Save as .vpc",
-    "pointCloudsVpcHint": "Save the point clouds of the selected results as a virtual point cloud (.vpc) that GeoLibre, PDAL and QGIS can open",
+    "pointCloudsVpcHint": "Save the point clouds of the selected results as a virtual point cloud (.vpc), a list of tiles that GeoLibre opens as one layer",
     "pointCloudsVpcSaved_one": "Saved a virtual point cloud of {{count}} tile.",
     "pointCloudsVpcSaved_other": "Saved a virtual point cloud of {{count}} tiles.",
-    "pointCloudsVpcLeftOut_one": "{{count}} tile without a web address was left out.",
-    "pointCloudsVpcLeftOut_other": "{{count}} tiles without a web address were left out.",
+    "pointCloudsVpcLeftOut_one": "{{count}} result could not be listed: it is not a COPC or EPT file, or has no footprint or web address.",
+    "pointCloudsVpcLeftOut_other": "{{count}} results could not be listed: they are not COPC or EPT files, or have no footprint or web address.",
     "mosaicTruncated_one": "Only the first scene was used.",
     "mosaicTruncated_other": "Only the first {{count}} scenes were used.",
     "selectAll": "Select all",
@@ -13151,6 +13156,8 @@
     "regionLabel": "Notifications",
     "lidarTilesFailed_one": "{{count}} of {{total}} point cloud tiles in {{name}} could not be opened.",
     "lidarTilesFailed_other": "{{count}} of {{total}} point cloud tiles in {{name}} could not be opened.",
+    "lidarTilesFailedNoTotal_one": "{{count}} point cloud tile in {{name}} could not be opened.",
+    "lidarTilesFailedNoTotal_other": "{{count}} point cloud tiles in {{name}} could not be opened.",
     "lidarTilesFailedHint": "The other tiles still draw. Check that the files exist and that you can read them. Details are in Diagnostics.",
     "dismiss": "Dismiss notification",
     "reportIssue": "Report issue",

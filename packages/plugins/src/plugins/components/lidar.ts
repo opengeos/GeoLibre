@@ -29,6 +29,7 @@ import {
   type LidarControlConstructor,
   type LidarLayerAdapterConstructor,
 } from "./constructors";
+import { LocalizedError } from "../../localized-error";
 import { refreshLidarMeasureMirror, setLidarControlReader } from "./lidar-measure-link";
 import { layerNameFromUrl, resolveDocumentTheme } from "./shared";
 
@@ -182,10 +183,27 @@ export async function addLidarLayerFromUrl(
   }
 }
 
+/**
+ * A tile address the control can read. A tile set reads web addresses only, so an address the
+ * desktop app signs natively (`geolibre-s3://`, for keyed S3 on macOS and Linux) would have every
+ * tile left out and the set fail as having none to use; say why instead.
+ */
+function webTileAddress(href: string): string {
+  if (/^https?:\/\//i.test(href)) return href;
+  throw new LocalizedError(
+    "lidarTileSet.errors.needsWebAddress",
+    "A point cloud tile set can only read tiles at web (http or https) addresses, not {{address}}.",
+    { address: href.split(":")[0] + "://" },
+  );
+}
+
 /** The tiles with addresses the control can read: `s3://` and private buckets are signed. */
 function readableTiles(tiles: readonly LidarTile[]): Promise<LidarTile[]> {
   return Promise.all(
-    tiles.map(async ({ href, bbox }) => ({ href: await resolveReadableUrl(href), bbox })),
+    tiles.map(async ({ href, bbox }) => ({
+      href: webTileAddress(await resolveReadableUrl(href)),
+      bbox,
+    })),
   );
 }
 
@@ -209,7 +227,7 @@ export async function addLidarTileSetLayer(
   const { signal, name } = options;
   const readable = await Promise.all(
     tiles.map(async ({ href, bbox, readHref }) => ({
-      href: readHref ?? (await resolveReadableUrl(href)),
+      href: webTileAddress(readHref ?? (await resolveReadableUrl(href))),
       bbox,
     })),
   );
@@ -695,7 +713,7 @@ function createLidarControl(
       layerId: setId,
       layerName: layer.name,
       failed,
-      total: total ?? failed,
+      ...(total !== undefined ? { total } : {}),
     });
   });
   lidarLayerAdapter = new LidarLayerAdapterClass(control);

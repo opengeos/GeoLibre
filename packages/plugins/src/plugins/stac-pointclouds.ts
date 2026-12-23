@@ -83,28 +83,30 @@ export interface PointCloudPlan {
  *
  * @param items - The results, best first.
  * @param bboxOf - An item's WGS84 box; a tile set needs one for every tile.
+ * @param tileLimit - Most tiles in the set; saving a file lifts it, as nothing is opened.
  * @returns What to load.
  */
 export function planPointClouds(
   items: readonly StacItem[],
   bboxOf: (item: StacItem) => [number, number, number, number] | null | undefined,
+  tileLimit = MAX_POINT_CLOUD_TILES,
 ): PointCloudPlan {
-  const tiles: PointCloudPlan["tiles"] = [];
-  let singles: ItemPointCloud[] = [];
-  for (const item of items) {
+  // `at` is the cloud's place in the results, so a lone tile goes back where it was.
+  const tiles: (PointCloudPlan["tiles"][number] & { at: number })[] = [];
+  let singles: (ItemPointCloud & { at: number })[] = [];
+  items.forEach((item, at) => {
     const cloud = pointCloudOf(item);
-    if (!cloud) continue;
+    if (!cloud) return;
     const bbox = bboxOf(item);
-    if (bbox && isTileSource(cloud.asset.href)) tiles.push({ ...cloud, bbox });
-    else singles.push(cloud);
-  }
+    if (bbox && isTileSource(cloud.asset.href)) tiles.push({ ...cloud, bbox, at });
+    else singles.push({ ...cloud, at });
+  });
   // One tile is not a set.
-  if (tiles.length < 2) singles = [...tiles.splice(0), ...singles];
+  if (tiles.length < 2) singles = [...tiles.splice(0), ...singles].sort((a, b) => a.at - b.at);
+  const bare = <T extends { at: number }>({ at: _at, ...rest }: T): Omit<T, "at"> => rest;
   return {
-    tiles: tiles.slice(0, MAX_POINT_CLOUD_TILES),
-    singles: singles.slice(0, MAX_POINT_CLOUDS),
-    skipped:
-      Math.max(0, tiles.length - MAX_POINT_CLOUD_TILES) +
-      Math.max(0, singles.length - MAX_POINT_CLOUDS),
+    tiles: tiles.slice(0, tileLimit).map(bare),
+    singles: singles.slice(0, MAX_POINT_CLOUDS).map(bare),
+    skipped: Math.max(0, tiles.length - tileLimit) + Math.max(0, singles.length - MAX_POINT_CLOUDS),
   };
 }

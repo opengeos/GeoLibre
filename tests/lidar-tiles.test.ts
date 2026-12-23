@@ -46,6 +46,21 @@ describe("watchLidarTileOpens", () => {
     ]);
   });
 
+  it("reports the original error when the tile is missing", async () => {
+    const control = {
+      _openTile: async () => {
+        throw new Error("boom");
+      },
+    };
+    const seen: [string, number][] = [];
+    watchLidarTileOpens(control, (setId, failed) => seen.push([setId, failed]));
+    await assert.rejects(
+      (control._openTile as (...args: unknown[]) => Promise<unknown>)("a", "1", undefined),
+      /boom/,
+    );
+    assert.deepEqual(seen, [["a", 1]]);
+  });
+
   it("leaves a control without the method alone", () => {
     const control = {};
     watchLidarTileOpens(control, () => assert.fail("nothing to watch"));
@@ -61,5 +76,13 @@ describe("onLidarTileFailure", () => {
     stop();
     reportLidarTileFailure({ layerId: "a", layerName: "A", failed: 2, total: 3 });
     assert.deepEqual(seen, [1]);
+  });
+
+  it("passes a failure whose total is unknown", () => {
+    let seen: { total?: number } | undefined;
+    const stop = onLidarTileFailure((failure) => (seen = failure));
+    reportLidarTileFailure({ layerId: "a", layerName: "A", failed: 1 });
+    stop();
+    assert.equal(seen?.total, undefined);
   });
 });

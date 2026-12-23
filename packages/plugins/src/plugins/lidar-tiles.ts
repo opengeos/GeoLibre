@@ -44,7 +44,8 @@ export interface LidarTileFailure {
   layerId: string;
   layerName: string;
   failed: number;
-  total: number;
+  /** How many tiles the set has; unknown when the control does not say. */
+  total?: number;
 }
 
 const failureListeners = new Set<(failure: LidarTileFailure) => void>();
@@ -87,14 +88,18 @@ export function watchLidarTileOpens(
   const openTile = internals._openTile;
   if (typeof openTile !== "function") return;
   const failedBySet = new Map<string, Set<string>>();
+  // The library's own `_openTile` is async, so wrapping it in an async function changes nothing
+  // for its caller, which only reads the promise.
   internals._openTile = async (setId, tileId, tile, ...rest) => {
     try {
       return await openTile.call(control, setId, tileId, tile, ...rest);
     } catch (error) {
       const failed = failedBySet.get(setId) ?? new Set<string>();
       failedBySet.set(setId, failed);
-      if (!failed.has(tile.url)) {
-        failed.add(tile.url);
+      // A tile is told apart by its address; one that is missing falls back to its id.
+      const key = (tile as { url?: string } | undefined)?.url ?? tileId;
+      if (!failed.has(key)) {
+        failed.add(key);
         onFailure(setId, failed.size);
       }
       // The control still handles the failure: it gives the slot to the next tile.

@@ -43,18 +43,29 @@ function tileName(href: string): string {
  * QGIS place a tile without opening it. A tile without them is still listed, and the viewer reads
  * it from its own header.
  *
+ * STAC wants a `datetime` on every feature, and allows `null` only beside a start and an end. A
+ * tile whose item has neither gets the time the file was written, which says when it was listed,
+ * not when it was flown.
+ *
  * @param tiles - The tiles, each with its footprint and the address it is read from.
+ * @param writtenAt - The time to give a tile whose item has no date.
  * @returns The file's JSON text.
  * @throws When there are no tiles.
  */
-export function buildVpc(tiles: readonly VpcTileEntry[]): string {
+export function buildVpc(tiles: readonly VpcTileEntry[], writtenAt = new Date()): string {
   if (!tiles.length) throw new Error("A virtual point cloud needs at least one tile.");
   const features = tiles.map((tile) => {
     const [west, south, east, north] = tile.bbox;
     const kept = Object.fromEntries(
       Object.entries(tile.properties ?? {}).filter(([key]) => KEPT_PROPERTY.test(key)),
     );
-    const datetime = tile.properties?.datetime;
+    const { datetime, start_datetime: start, end_datetime: end } = tile.properties ?? {};
+    const when =
+      typeof datetime === "string"
+        ? { datetime }
+        : typeof start === "string" && typeof end === "string"
+          ? { datetime: null, start_datetime: start, end_datetime: end }
+          : { datetime: writtenAt.toISOString() };
     const extensions = [
       ...(Object.keys(kept).some((key) => key.startsWith("pc:")) ? [POINTCLOUD_EXTENSION] : []),
       ...(Object.keys(kept).some((key) => key.startsWith("proj:")) ? [PROJECTION_EXTENSION] : []),
@@ -77,7 +88,7 @@ export function buildVpc(tiles: readonly VpcTileEntry[]): string {
         ],
       },
       bbox: tile.bbox,
-      properties: { datetime: typeof datetime === "string" ? datetime : null, ...kept },
+      properties: { ...when, ...kept },
       links: [],
       assets: {
         data: {

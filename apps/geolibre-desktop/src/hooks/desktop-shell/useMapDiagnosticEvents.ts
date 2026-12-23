@@ -50,14 +50,19 @@ export function useMapDiagnosticEvents(t: TFunction): (event: MapDiagnosticEvent
     () =>
       onLidarTileFailure(({ layerId, layerName, failed, total }) => {
         const translate = translateRef.current;
-        notify.warning(
-          translate("notifications.lidarTilesFailed", { name: layerName, count: failed, total }),
-          {
-            description: translate("notifications.lidarTilesFailedHint"),
-            dedupeKey: `lidar-tiles:${layerId}`,
-            durationMs: null,
-          },
-        );
+        const message =
+          total === undefined
+            ? translate("notifications.lidarTilesFailedNoTotal", { name: layerName, count: failed })
+            : translate("notifications.lidarTilesFailed", {
+                name: layerName,
+                count: failed,
+                total,
+              });
+        notify.warning(message, {
+          description: translate("notifications.lidarTilesFailedHint"),
+          dedupeKey: `lidar-tiles:${layerId}`,
+          durationMs: null,
+        });
       }),
     [],
   );

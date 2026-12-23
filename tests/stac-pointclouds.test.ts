@@ -3,6 +3,7 @@ import test from "node:test";
 import type { StacItem } from "../packages/plugins/src/plugins/stac-api";
 import { lidarTilesOf } from "../packages/plugins/src/plugins/lidar-tiles";
 import {
+  MAX_POINT_CLOUD_TILES,
   MAX_POINT_CLOUDS,
   pointCloudOf,
   planPointClouds,
@@ -79,6 +80,42 @@ test("streamable clouds with a footprint load as one tile set, the rest alone", 
   assert.equal(planPointClouds(items.slice(0, 1), box).tiles.length, 0);
   assert.equal(planPointClouds(items, () => null).tiles.length, 0);
   assert.equal(planPointClouds(items, () => null).singles.length, 3);
+});
+
+test("a lone streamable cloud keeps its place among the results", () => {
+  const box = (): [number, number, number, number] => [0, 0, 1, 1];
+  const of = (id: string, href: string) =>
+    ({ id, properties: {}, assets: { data: { href } } }) as unknown as StacItem;
+  const items = [
+    of("x", "https://x.test/x.laz"),
+    of("y", "https://x.test/y.copc.laz"),
+    of("z", "https://x.test/z.laz"),
+  ];
+  const plan = planPointClouds(items, box);
+  assert.equal(plan.tiles.length, 0);
+  assert.deepEqual(
+    plan.singles.map((cloud) => cloud.item.id),
+    ["x", "y", "z"],
+  );
+});
+
+test("the tile limit can be lifted for a plan that opens nothing", () => {
+  const box = (): [number, number, number, number] => [0, 0, 1, 1];
+  const items = Array.from(
+    { length: MAX_POINT_CLOUD_TILES + 3 },
+    (_, index) =>
+      ({
+        id: `t${index}`,
+        properties: {},
+        assets: { data: { href: `https://x.test/${index}.copc.laz` } },
+      }) as unknown as StacItem,
+  );
+  const capped = planPointClouds(items, box);
+  assert.equal(capped.tiles.length, MAX_POINT_CLOUD_TILES);
+  assert.equal(capped.skipped, 3);
+  const all = planPointClouds(items, box, Number.POSITIVE_INFINITY);
+  assert.equal(all.tiles.length, MAX_POINT_CLOUD_TILES + 3);
+  assert.equal(all.skipped, 0);
 });
 
 test("a saved tile list is rebuilt from checked fields only", () => {
