@@ -77,6 +77,12 @@ describe("normalizeRouteAnimationSettings", () => {
     assert.equal(normalizeRouteAnimationSettings({ speedMps: 40 }).speedManual, true);
     assert.equal(normalizeRouteAnimationSettings({ speedMps: 60 }).speedManual, false);
     assert.equal(normalizeRouteAnimationSettings({}).speedManual, false);
+    // No saved aircraft: the default one (the drone) and its speed apply.
+    assert.equal(normalizeRouteAnimationSettings({ speedMps: 10 }).speedManual, false);
+    assert.equal(
+      normalizeRouteAnimationSettings({ speedMps: 40, aircraft: "helicopter" }).speedManual,
+      false,
+    );
     assert.equal(
       normalizeRouteAnimationSettings({ speedManual: "yes", speedMps: 25 }).speedManual,
       true,

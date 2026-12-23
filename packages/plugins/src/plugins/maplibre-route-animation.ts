@@ -238,12 +238,13 @@ export function normalizeRouteAnimationSettings(
     playing: typeof c.playing === "boolean" ? c.playing : base.playing,
     speedMps,
     // Saved projects from before this setting infer it: a speed that is neither the
-    // app default nor that of the saved aircraft was chosen by the user.
+    // app default nor that of the aircraft the settings end up with was chosen by
+    // the user.
     speedManual:
       typeof c.speedManual === "boolean"
         ? c.speedManual
         : speedMps !== DEFAULT_ROUTE_ANIMATION_SETTINGS.speedMps &&
-          speedMps !== AIRCRAFT_DEFAULT_SPEED_MPS[aircraft as AircraftKind],
+          speedMps !== AIRCRAFT_DEFAULT_SPEED_MPS[(aircraft ?? base.aircraft) as AircraftKind],
     loop: typeof c.loop === "boolean" ? c.loop : base.loop,
     progress: clampNumber(c.progress, 0, 1, base.progress),
     followCamera: typeof c.followCamera === "boolean" ? c.followCamera : base.followCamera,

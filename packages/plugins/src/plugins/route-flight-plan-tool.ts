@@ -307,6 +307,15 @@ export async function refreshFlightPlanLayer(
   // A newer call, or a project or body changed while a sample was pending, wins.
   const stale = (): boolean =>
     mine !== generation || !samePlan() || getActiveMeanRadiusMeters() !== radiusM;
+  // A passive refresh of a line the user has changed ends before sampling the
+  // ground it would throw away. The same check runs again after the samples.
+  if (!options.select && !flightPlansEqual(pendingSelect, plan)) {
+    const changed = findPlanLayer(app);
+    if (changed && !isUntouched(changed, plan)) {
+      if (writePending) stopRetryWatching();
+      return;
+    }
+  }
   // The terrain as drawn is the only ground a passive refresh trusts: elsewhere
   // MapLibre answers from a coarse parent tile. An edit also falls back to that
   // answer for the points that are not drawn, so a plan never starts blank.
