@@ -1,11 +1,18 @@
-import { getLayerFieldNames, type ExpressionVariable, type GeoArrowBatch } from "@geolibre/core";
+import {
+  getLayerFieldNames,
+  getLayerSampleFeatures,
+  type ExpressionVariable,
+  type GeoArrowBatch,
+} from "@geolibre/core";
 import { OGC_SCALE_DENOMINATOR_AT_ZOOM_0 } from "@geolibre/map";
+import type { Feature, FeatureCollection } from "geojson";
 
 /**
  * Shared inputs for the Expression Builder's entry points (Style panel,
- * Select by Expression): the attribute field list for a layer and the
- * standard `@` variable set, extracted from StylePanel so every expression
- * dialog offers the same fields and variables.
+ * Select by Expression, the Popup designer): the attribute field list for a
+ * layer and the standard `@` variable set, extracted from StylePanel so every
+ * expression dialog offers the same fields and variables, and the features
+ * the Popup designer previews an expression on.
  */
 
 function getMetadataFieldNames(metadata: Record<string, unknown>): string[] {
@@ -66,6 +73,37 @@ export function getAttributePropertyNames(layer: {
 
   return Array.from(names).sort((a, b) =>
     a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }),
+  );
+}
+
+/**
+ * How many leading features the Expression Builder is handed from a layer that
+ * keeps its features out of the store.
+ */
+const PREVIEW_SAMPLE_SIZE = 500;
+
+/**
+ * The features an Expression Builder previews an expression against and reads
+ * the value types for its field badges from.
+ *
+ * A layer with its features in the store hands them over as they are. A layer
+ * that keeps them out of the store (a large import, held as a GeoArrow batch)
+ * has no such list, and building one would copy the whole dataset to preview
+ * one feature at a time, so the builder gets a leading sample of it instead.
+ *
+ * @param layer - The layer handles the features are read through.
+ * @returns Every feature of a layer held in the store, else a leading sample.
+ */
+export function getExpressionPreviewFeatures(layer: {
+  geojson?: FeatureCollection;
+  datasetId?: string;
+  geoarrow?: GeoArrowBatch;
+}): Feature[] {
+  return (
+    layer.geojson?.features ??
+    // A sampled feature may have no geometry. The builder evaluates such a
+    // feature like any other; only the GeoJSON types rule it out.
+    (getLayerSampleFeatures(layer, PREVIEW_SAMPLE_SIZE) as Feature[])
   );
 }
 

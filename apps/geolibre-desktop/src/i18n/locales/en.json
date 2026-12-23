@@ -12063,6 +12063,7 @@
       "preview": "Preview",
       "previewEmpty": "Enter an expression to see a live preview.",
       "previewNoFeatures": "No features to preview against.",
+      "previewSample": "The preview uses the first {{inspected, number}} of {{total}} features.",
       "sampleFeature": "Feature {{index}} of {{count}}",
       "previousFeature": "Previous feature",
       "nextFeature": "Next feature",
