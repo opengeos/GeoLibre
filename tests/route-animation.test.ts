@@ -1043,7 +1043,8 @@ describe("camera views", () => {
         const before = jumps.length;
         const app = { getMap: () => map } as unknown as GeoLibreAppAPI;
         restoreRouteAnimation(app, { open, layerId: "other" });
-        const moved = jumps.slice(before).filter((jump) => jump.center);
+        // An empty jump only puts the map center back on the ground.
+        const moved = jumps.slice(before).filter((jump) => Object.keys(jump).length > 0);
         assert.deepEqual(moved, []);
       });
     }

@@ -193,7 +193,6 @@ function cancelFrame(id: number): void {
 
 /** Cesium forgets the heading of a camera that looks exactly straight down. */
 const MIN_PITCH = 0.05;
-const LOWEST_GROUND_M = -500;
 
 /**
  * Cesium globe engine for the Route Animation plugin (issue #3748).
@@ -981,10 +980,8 @@ export class CesiumRouteAnimationEngine {
     const { Cesium, scene } = this.globe;
     const [lng, lat] = this.markerCoord;
     if (!scene.globe || scene.globe.show === false) return 0;
-    const height = scene.globe.getHeight(Cesium.Cartographic.fromDegrees(lng, lat));
-    // No land is this low: a coarse tile answers with the skirt below its edge.
-    // Otherwise it is the drawn height, which has the terrain exaggeration in it.
-    return height === undefined || height < LOWEST_GROUND_M ? undefined : height;
+    // This is the drawn height, which has the terrain exaggeration in it.
+    return scene.globe.getHeight(Cesium.Cartographic.fromDegrees(lng, lat));
   }
 
   /** Stop any ease and move the camera out of the aircraft, back to a chase view of its place. */
