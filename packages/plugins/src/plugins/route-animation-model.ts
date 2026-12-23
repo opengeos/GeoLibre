@@ -21,6 +21,7 @@ import {
   getAircraftHeightUnits,
   getAircraftMesh,
 } from "./route-aircraft-meshes";
+import { aircraftModelShape } from "./route-aircraft-models";
 import {
   bearingBetween,
   haversineMeters,
@@ -394,7 +395,10 @@ export function aircraftModelScale(kind: RouteAircraftChoice, modelScale: number
  * @returns The lift in meters
  */
 export function aircraftHalfHeightMeters(kind: AircraftKind, metersPerUnit: number): number {
-  return (getAircraftHeightUnits(kind) * metersPerUnit) / 2;
+  // The detailed model's own extents once it has loaded, the generated mesh's
+  // before: the lift changes once, when the file arrives.
+  const height = aircraftModelShape(kind)?.height ?? getAircraftHeightUnits(kind);
+  return (height * metersPerUnit) / 2;
 }
 
 /**
@@ -418,7 +422,7 @@ export function aircraftGroundLiftMeters(
     return aircraftHalfHeightMeters(kind, metersPerUnit);
   }
   const m = routeModelTransformMatrix(attitude, 0);
-  const { positions } = getAircraftMesh(kind);
+  const { positions } = aircraftModelShape(kind) ?? getAircraftMesh(kind);
   let minUp = Infinity;
   for (let i = 0; i < positions.length; i += 3) {
     const up = m[2] * positions[i] + m[6] * positions[i + 1] + m[10] * positions[i + 2];
