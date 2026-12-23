@@ -9,7 +9,9 @@ import {
   resolvePopupImageHeight,
   resolvePopupMaxWidth,
   resolveConfiguredPopupTitle,
+  popupRanksFields,
   rankPopupRows,
+  rankPopupRowSets,
   type FieldVisibility,
   type LayerPopupConfig,
   type PopupRank,
@@ -59,6 +61,50 @@ export interface PopupRankOptions {
    * (`rankPopupRowSets`). Counted here from {@link layer} when omitted.
    */
   standings?: ReadonlyMap<string, PopupRank>;
+}
+
+/** One feature of a layer to rank, as a click popup lists it. */
+export interface PopupRankHit {
+  properties: Record<string, unknown>;
+  /** The rendered feature, for `["geometry-type"]` and the like in a body expression. */
+  feature?: Feature | null;
+}
+
+/**
+ * Rank several features of one layer for their click popups, in one pass over
+ * the layer's features.
+ *
+ * A popup that lists every feature under a click (the grouped Identify popup,
+ * the globe in Identify-all mode) can hold hundreds from one layer, and
+ * letting each popup count its own standings would walk the layer once per
+ * feature. A feature whose body expression resolves shows no field rows, so it
+ * contributes no values to rank.
+ *
+ * @param hits - The layer's features, in the order their popups are drawn.
+ * @param layer - The layer they belong to, with its popup design.
+ * @param zoom - Map zoom for `["zoom"]` in the body expression.
+ * @returns Each feature's standings in `hits` order, or `null` when the
+ *   layer's popup ranks no field.
+ */
+export function rankPopupHits(
+  hits: readonly PopupRankHit[],
+  layer: PopupRankLayerLike & {
+    popup?: LayerPopupConfig;
+    fieldVisibility?: Record<string, FieldVisibility>;
+  },
+  zoom?: number,
+): Map<string, PopupRank>[] | null {
+  const { popup, fieldVisibility } = layer;
+  if (!popupRanksFields(popup)) return null;
+  return rankPopupRowSets(
+    hits.map((hit) =>
+      resolvePopupBody(hit.properties, popup, { feature: hit.feature, zoom, fieldVisibility }) !==
+      null
+        ? []
+        : resolvePopupRows(hit.properties, { popup, fieldVisibility }),
+    ),
+    layer,
+  );
 }
 
 /**

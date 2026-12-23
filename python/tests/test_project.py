@@ -1009,6 +1009,14 @@ def test_popup_field_rejects_an_unknown_rank_order():
         project.popup_field("pop", kind="number", rank="top")
 
 
+@pytest.mark.parametrize("rank", [{}, [], 1])
+def test_popup_rank_that_is_not_text_raises_value_error(rank):
+    # An unhashable or non-text order from JSON must surface as the documented
+    # ValueError, which the MCP adapter reports, not as a TypeError.
+    with pytest.raises(ValueError, match="rank must be one of"):
+        project.normalize_popup([{"field": "pop", "kind": "number", "rank": rank}])
+
+
 @pytest.mark.parametrize("kind", ["auto", "text", "date", "link", "image"])
 def test_popup_field_rejects_a_rank_on_a_field_that_is_not_a_number(kind):
     # The app ranks number fields only, so the setting would be saved and then

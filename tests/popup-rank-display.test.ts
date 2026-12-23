@@ -8,6 +8,7 @@ import {
   createIdentifyPopupElement,
   createIdentifyPopupRows,
   DEFAULT_POPUP_RANK_LABELS,
+  rankPopupHits,
   type PopupRankLabels,
 } from "../packages/map/src/feature-popup";
 import {
@@ -428,5 +429,23 @@ describe("the English rank wording", () => {
       tied(position(2, 5000, "highest"), 1500),
       "2nd highest of 5,000, tied with 1,500 others",
     );
+  });
+});
+
+describe("rankPopupHits", () => {
+  it("ranks several features of a layer, and none whose body expression resolves", () => {
+    const layer = { ...towns, popup: HIGHEST };
+    const ranked = rankPopupHits([{ properties: BIRCH }, { properties: ELM }], layer);
+    assert.equal(ranked?.[0].get("residents")?.rank, 1);
+    assert.equal(ranked?.[1].get("residents")?.rank, 5);
+
+    // A body expression replaces the field rows, so there is nothing to rank.
+    const withBody = { ...towns, popup: { ...HIGHEST, bodyExpression: '["get", "name"]' } };
+    const skipped = rankPopupHits([{ properties: BIRCH }], withBody);
+    assert.equal(skipped?.[0].size, 0);
+  });
+
+  it("returns null for a popup that ranks no field", () => {
+    assert.equal(rankPopupHits([{ properties: BIRCH }], { ...towns, popup: {} }), null);
   });
 });

@@ -296,7 +296,7 @@ def popup_field(
             f"date_format must be one of {sorted(POPUP_DATE_FORMATS)}, got {date_format!r}"
         )
     if rank is not None:
-        if rank not in POPUP_RANK_ORDERS:
+        if not isinstance(rank, str) or rank not in POPUP_RANK_ORDERS:
             raise ValueError(f"rank must be one of {sorted(POPUP_RANK_ORDERS)}, got {rank!r}")
         # The app ranks number fields only and reads past the key on any other
         # kind, so accepting it here would save a setting that shows nothing.

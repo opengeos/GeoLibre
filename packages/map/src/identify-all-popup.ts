@@ -1,15 +1,10 @@
-import {
-  popupRanksFields,
-  rankPopupRowSets,
-  resolveConfiguredPopupTitle,
-  resolvePopupRows,
-  type GeoLibreLayer,
-} from "@geolibre/core";
+import { resolveConfiguredPopupTitle, type GeoLibreLayer } from "@geolibre/core";
 import type { Feature } from "geojson";
 import {
   applyPopupWidth,
   createIdentifyPopupRows,
   DEFAULT_POPUP_RANK_LABELS,
+  rankPopupHits,
   type PopupRankLabels,
 } from "./feature-popup";
 import {
@@ -187,20 +182,8 @@ export function createGlobalIdentifyPopupElement(
 
     // Every result of the layer is ranked in one pass over its features. A
     // click on a stack of points lists them all, and a pass per result would
-    // walk a large layer once for each of them. Only a popup that ranks a
-    // field pays for it: the rows are resolved here as well as when they are
-    // drawn below.
-    const standings = popupRanksFields(layer.popup)
-      ? rankPopupRowSets(
-          groupHits.map((hit) =>
-            resolvePopupRows(hit.properties, {
-              popup: layer.popup,
-              fieldVisibility: layer.fieldVisibility,
-            }),
-          ),
-          layer,
-        )
-      : null;
+    // walk a large layer once for each of them.
+    const standings = rankPopupHits(groupHits, layer, zoom);
 
     for (const [index, hit] of groupHits.entries()) {
       const featureContainer = document.createElement("div");

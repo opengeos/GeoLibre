@@ -7,14 +7,18 @@ import {
   isPopupHoverEnabled,
   resolvePopupMaxWidth,
   useAppStore,
+  type GeoLibreLayer,
+  type PopupRank,
 } from "@geolibre/core";
 import type { Cartesian2 } from "@cesium/core";
+import type { Feature } from "geojson";
 import type { CesiumWidget } from "@cesium/engine";
 import type { CesiumEngine } from "./cesium-engine";
 import {
   createHoverTooltipElement,
   createIdentifyPopupElement,
   DEFAULT_POPUP_RANK_LABELS,
+  rankPopupHits,
   type PopupRankLabels,
 } from "./feature-popup";
 import {
@@ -22,6 +26,19 @@ import {
   pixelIdentifyProperties,
   timeSliderBridge,
 } from "./identify-sources";
+import type { IdentifiedFeature } from "./map-engine";
+
+/**
+ * A globe hit as the GeoJSON feature popup expressions read.
+ *
+ * @param hit - A feature the globe picked.
+ * @returns The feature, or `null` when the hit carries no geometry.
+ */
+function hitFeature(hit: IdentifiedFeature): Feature | null {
+  return hit.geometry
+    ? { type: "Feature", properties: hit.properties, geometry: hit.geometry }
+    : null;
+}
 
 /** Globe input uses the same popup field, expression and sanitization path as 2D. */
 export function installCesiumInteractions(
@@ -211,6 +228,8 @@ export function installCesiumInteractions(
     // Several layers can answer one click on the globe, so the box takes the
     // widest width any of them asked for.
     let widest: number | undefined;
+    const zoom = engine.readView().zoom;
+    const shown: { hit: IdentifiedFeature; layer: GeoLibreLayer }[] = [];
     for (const hit of hits) {
       const layer = state.layers.find((item) => item.id === hit.layerId);
       if (!layer || !isPopupClickEnabled(layer.popup)) continue;
@@ -219,6 +238,27 @@ export function installCesiumInteractions(
         !identifyAllIncludes(layer.id, state.identifyLayerIds)
       )
         continue;
+      shown.push({ hit, layer });
+      if (target !== IDENTIFY_ALL_LAYERS_ID) break;
+    }
+    // Identify-all can list many features of one layer: rank each layer's
+    // features in one pass over it rather than one pass per feature.
+    const standings = new Map<IdentifiedFeature, Map<string, PopupRank>>();
+    const byLayer = new Map<GeoLibreLayer, IdentifiedFeature[]>();
+    for (const { hit, layer } of shown) {
+      const group = byLayer.get(layer);
+      if (group) group.push(hit);
+      else byLayer.set(layer, [hit]);
+    }
+    for (const [layer, group] of byLayer) {
+      const ranked = rankPopupHits(
+        group.map((hit) => ({ properties: hit.properties, feature: hitFeature(hit) })),
+        layer,
+        zoom,
+      );
+      ranked?.forEach((standing, index) => standings.set(group[index], standing));
+    }
+    for (const { hit, layer } of shown) {
       const configured = resolvePopupMaxWidth(layer.popup);
       if (configured !== undefined) widest = Math.max(widest ?? configured, configured);
       popupLayerIds.push(layer.id);
@@ -226,11 +266,9 @@ export function installCesiumInteractions(
         createIdentifyPopupElement(layer.name, hit.properties, hit.featureId ?? undefined, {
           popup: layer.popup,
           fieldVisibility: layer.fieldVisibility,
-          feature: hit.geometry
-            ? { type: "Feature", properties: hit.properties, geometry: hit.geometry }
-            : null,
-          zoom: engine.readView().zoom,
-          rank: { layer, labels: rankLabels() },
+          feature: hitFeature(hit),
+          zoom,
+          rank: { layer, labels: rankLabels(), standings: standings.get(hit) },
         }),
       );
       if (!selected) {
@@ -238,7 +276,6 @@ export function installCesiumInteractions(
         state.selectLayer(layer.id);
         state.selectFeature(hit.featureId);
       }
-      if (target !== IDENTIFY_ALL_LAYERS_ID) break;
     }
     const pos = { x: event.position.x, y: event.position.y } as Cartesian2;
     if (content.childElementCount) {
