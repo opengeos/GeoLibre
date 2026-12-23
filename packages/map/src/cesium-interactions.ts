@@ -228,7 +228,6 @@ export function installCesiumInteractions(
     // Several layers can answer one click on the globe, so the box takes the
     // widest width any of them asked for.
     let widest: number | undefined;
-    const zoom = engine.readView().zoom;
     const shown: { hit: IdentifiedFeature; layer: GeoLibreLayer }[] = [];
     for (const hit of hits) {
       const layer = state.layers.find((item) => item.id === hit.layerId);
@@ -241,6 +240,8 @@ export function installCesiumInteractions(
       shown.push({ hit, layer });
       if (target !== IDENTIFY_ALL_LAYERS_ID) break;
     }
+    // Read the camera only for a click that opens a popup.
+    const zoom = shown.length > 0 ? engine.readView().zoom : 0;
     // Identify-all can list many features of one layer: rank each layer's
     // features in one pass over it rather than one pass per feature.
     const standings = new Map<IdentifiedFeature, Map<string, PopupRank>>();

@@ -24,42 +24,42 @@ file contents do not change.
 
 ## Schema
 
-| Field                  | Type           | Description                                                                                                                                                                                        |
-| ---------------------- | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `version`              | string         | Format version: the app writes `0.2.0`; older files and the Python package write `0.1.0`                                                                                                           |
-| `name`                 | string         | Project display name                                                                                                                                                                               |
-| `mapView`              | object         | `center`, `zoom`, `bearing`, `pitch`, optional `bbox`                                                                                                                                              |
-| `basemapStyleUrl`      | string         | MapLibre style JSON URL, or an empty string for a blank background                                                                                                                                 |
-| `basemapVisible`       | boolean        | Whether the Background layer is visible                                                                                                                                                            |
-| `basemapOpacity`       | number         | Background layer opacity from `0` to `1`                                                                                                                                                           |
-| `blankBackgroundColor` | string \| null | Optional custom colour for the Blank background; `null` uses the theme default                                                                                                                     |
-| `basemapLabelLanguage` | string         | Optional language of the basemap's place labels: `"style"` keeps the style's labels, or a BCP-47 tag such as `"it"`; omitted when it follows the interface language (`"auto"`)                     |
-| `layers`               | array          | Layer definitions (see below)                                                                                                                                                                      |
-| `selectedLayerId`      | string \| null | Optional layer selected in the Layers panel when the project was saved; `null` restores no active layer                                                                                            |
-| `layerGroups`          | array          | Optional Layers-panel folders (`id`, `name`, `parentId`, `collapsed`, `visible`, `opacity`); omitted when empty                                                                                    |
-| `styles`               | object         | Map of layer id → `LayerStyle`                                                                                                                                                                     |
-| `preferences`          | object         | Project map preferences, environment variables, and geocoding settings (see [Credential redaction](#credential-redaction))                                                                         |
-| `plugins`              | object         | Optional external plugin manifest URLs, active plugin IDs, plugin map-control positions, and plugin settings                                                                                       |
-| `legend`               | object         | Optional Print Layout legend customizations (title, grouping, ordering, per-item rename/hide)                                                                                                      |
-| `printLayout`          | object         | Optional Print Layout composer settings (title, page size, orientation, blocks, atlas); omitted when default                                                                                       |
-| `storymap`             | object         | Optional scroll-driven story map (chapters and presentation settings); omitted when there are no chapters                                                                                          |
-| `models`               | array          | Optional saved processing models (Model Builder pipelines)                                                                                                                                         |
-| `processingHistory`    | array          | Optional record of processing tool runs (Processing History)                                                                                                                                       |
-| `obia`                 | object         | Optional Object-Based Analysis workbench state: settings, classes, and run provenance (see [Object-Based Analysis](user-guide/obia.md#saving-and-provenance)); omitted until the workbench is used |
-| `widgets`              | array          | Optional Dashboard panel chart widgets (see below); omitted when there are none                                                                                                                    |
-| `appParameters`        | array          | Optional project-level reactive controls (`number`, `select`, `boolean`, `date-range`, `aoi`) driving derived layers in both authoring and `layout=viewer` modes; omitted when empty               |
-| `dashboardColumns`     | number         | Optional Dashboard widget-grid column count (1-6, default 2); omitted when default                                                                                                                 |
-| `mapLayout`            | object         | Optional multi-map grid (`rows`, `cols`, `syncView`, optional `syncLayers`); omitted for a single map                                                                                              |
-| `secondaryMapViews`    | array          | Optional panes past the primary one, each with its own camera, `layerVisibility`, and optional `layerStyles` (`opacity`, `fillColor`, `strokeColor`); omitted for a single map                     |
-| `primaryMapLabel`      | string         | Optional label for the primary pane of a multi-map grid                                                                                                                                            |
-| `overviewMap`          | object         | Optional on-map overview / minimap config (`visible`, `collapsed`, `position`, `width`, `height`, `zoomOffset`, `datasetMode`, `layerIds`, optional `basemapStyleUrl`); omitted when default       |
-| `bookmarks`            | array          | Optional saved map views from the Bookmarks panel (see below); omitted when there are none                                                                                                         |
-| `bookmarkGroups`       | array          | Optional folders the bookmarks are organized into; omitted when there are none                                                                                                                     |
-| `styleLibrary`         | array          | Optional project-scoped Style Manager entries (name, tags, kind, `LayerStyle` subset); omitted when empty                                                                                          |
-| `primaryRenderer`      | string         | Optional engine for the primary map area: `"maplibre"` (2D, the default), `"mapbox"` (Mapbox GL JS), `"arcgis"` (ArcGIS Maps SDK for JavaScript) or `"cesium"` (3D globe); omitted when default    |
-| `comments`             | array          | Optional review comments anchored to map points or features, with replies                                                                                                                          |
-| `interaction`          | object         | Optional startup Identify target and control visibility (see below); omitted by default                                                                                                            |
-| `metadata`             | object         | Free-form project metadata                                                                                                                                                                         |
+| Field             | Type    | Description                                                                                                  |
+| ----------------- | ------- | ------------------------------------------------------------------------------------------------------------ |
+| `version`         | string  | Format version: the app writes `0.2.0`; older files and the Python package write `0.1.0`                    |
+| `name`            | string  | Project display name                                                                                         |
+| `mapView`         | object  | `center`, `zoom`, `bearing`, `pitch`, optional `bbox`                                                        |
+| `basemapStyleUrl` | string  | MapLibre style JSON URL, or an empty string for a blank background                                           |
+| `basemapVisible`  | boolean | Whether the Background layer is visible                                                                      |
+| `basemapOpacity`  | number  | Background layer opacity from `0` to `1`                                                                     |
+| `blankBackgroundColor` | string \| null | Optional custom colour for the Blank background; `null` uses the theme default                       |
+| `basemapLabelLanguage` | string | Optional language of the basemap's place labels: `"style"` keeps the style's labels, or a BCP-47 tag such as `"it"`; omitted when it follows the interface language (`"auto"`) |
+| `layers`          | array   | Layer definitions (see below)                                                                                |
+| `selectedLayerId` | string \| null | Optional layer selected in the Layers panel when the project was saved; `null` restores no active layer    |
+| `layerGroups`     | array   | Optional Layers-panel folders (`id`, `name`, `parentId`, `collapsed`, `visible`, `opacity`); omitted when empty |
+| `styles`          | object  | Map of layer id → `LayerStyle`                                                                               |
+| `preferences`     | object  | Project map preferences, environment variables, and geocoding settings (see [Credential redaction](#credential-redaction)) |
+| `plugins`         | object  | Optional external plugin manifest URLs, active plugin IDs, plugin map-control positions, and plugin settings |
+| `legend`          | object  | Optional Print Layout legend customizations (title, grouping, ordering, per-item rename/hide)                |
+| `printLayout`     | object  | Optional Print Layout composer settings (title, page size, orientation, blocks, atlas); omitted when default  |
+| `storymap`        | object  | Optional scroll-driven story map (chapters and presentation settings); omitted when there are no chapters    |
+| `models`          | array   | Optional saved processing models (Model Builder pipelines)                                                   |
+| `processingHistory` | array | Optional record of processing tool runs (Processing History)                                                 |
+| `obia`            | object  | Optional Object-Based Analysis workbench state: settings, classes, and run provenance (see [Object-Based Analysis](user-guide/obia.md#saving-and-provenance)); omitted until the workbench is used |
+| `widgets`         | array   | Optional Dashboard panel chart widgets (see below); omitted when there are none                              |
+| `appParameters`   | array   | Optional project-level reactive controls (`number`, `select`, `boolean`, `date-range`, `aoi`) driving derived layers in both authoring and `layout=viewer` modes; omitted when empty |
+| `dashboardColumns`| number  | Optional Dashboard widget-grid column count (1-6, default 2); omitted when default                          |
+| `mapLayout`       | object  | Optional multi-map grid (`rows`, `cols`, `syncView`, optional `syncLayers`); omitted for a single map        |
+| `secondaryMapViews` | array | Optional panes past the primary one, each with its own camera, `layerVisibility`, and optional `layerStyles` (`opacity`, `fillColor`, `strokeColor`); omitted for a single map |
+| `primaryMapLabel` | string  | Optional label for the primary pane of a multi-map grid                                                      |
+| `overviewMap`     | object  | Optional on-map overview / minimap config (`visible`, `collapsed`, `position`, `width`, `height`, `zoomOffset`, `datasetMode`, `layerIds`, optional `basemapStyleUrl`); omitted when default |
+| `bookmarks`       | array   | Optional saved map views from the Bookmarks panel (see below); omitted when there are none                   |
+| `bookmarkGroups`  | array   | Optional folders the bookmarks are organized into; omitted when there are none                               |
+| `styleLibrary`    | array   | Optional project-scoped Style Manager entries (name, tags, kind, `LayerStyle` subset); omitted when empty    |
+| `primaryRenderer` | string  | Optional engine for the primary map area: `"maplibre"` (2D, the default), `"mapbox"` (Mapbox GL JS), `"arcgis"` (ArcGIS Maps SDK for JavaScript) or `"cesium"` (3D globe); omitted when default |
+| `comments`        | array   | Optional review comments anchored to map points or features, with replies                                    |
+| `interaction`     | object  | Optional startup Identify target and control visibility (see below); omitted by default                      |
+| `metadata`        | object  | Free-form project metadata                                                                                   |
 
 `basemapLabelLanguage` applies to vector basemaps drawn by MapLibre. Symbol
 layers whose label reads an OpenStreetMap name field (`name`, `name_en`,
@@ -271,15 +271,7 @@ does not change the standalone HTML export's scroll-driven playback.
 {
   "widgets": [
     { "id": "w1", "layerId": "layer-a", "type": "histogram", "field": "pop", "bins": 12 },
-    {
-      "id": "w2",
-      "layerId": "layer-a",
-      "type": "bar",
-      "category": "kind",
-      "aggregation": "sum",
-      "valueField": "pop",
-      "title": "Population by kind"
-    }
+    { "id": "w2", "layerId": "layer-a", "type": "bar", "category": "kind", "aggregation": "sum", "valueField": "pop", "title": "Population by kind" }
   ]
 }
 ```
@@ -617,7 +609,7 @@ output self-heals if the join table changed.
 
 A vector layer may carry **quick filters** (Layer properties → Quick filters):
 data-driven filter controls that narrow what the layer draws without anyone
-writing a MapLibre expression. What persists is the _control state_, never the
+writing a MapLibre expression. What persists is the *control state*, never the
 compiled output, so a saved filter can always be reopened and changed:
 
 ```json
@@ -854,21 +846,21 @@ A layer drawn by the Planetary Computer panel is a `raster` layer with no tile
 URL. Its `metadata` describes what to draw, and the panel rebuilds the layer
 from it when the project opens (MapLibre renderer only):
 
-| Key                                       | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `sourceKind`                              | `"planetary-computer-raster"`. With `externalNativeLayer: true`, marks the layer as the panel's.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `planetaryComputerLayerType`              | `"item"` for one STAC item, `"mosaic"` for many composited. (`"collection"`, written by older versions, is read as a mosaic with no search filter.)                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `stacCollectionId`                        | The STAC collection id, e.g. `sentinel-2-l2a`. Required.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `stacItemId`                              | The STAC item id. Required for an `item` layer.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `stacSearchParams`                        | Mosaic only. The STAC search selecting its items: `datetime` (RFC 3339 range), `query` (e.g. `{"eo:cloud_cover": {"lte": 10}}`), `sortby`, `filter`. The search is registered again on every open, because a registered search id expires and is never saved.                                                                                                                                                                                                                                                                                                                                                                  |
-| `presetName`                              | A render preset of the collection (`true-color`, `ndvi`, ...).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `renderParams`                            | Data API render parameters: `assets`, `expression`, `asset_as_band`, `rescale` (`"min,max"`), `colormap_name`, and so on. Parameters that select bands (`assets` or `expression` here, or a nonempty top-level `assets`) are a complete render and are used as saved: a `presetName` beside them is only a label, and its own expression or colormap is not applied. Without a band selection, the parameters are applied over the named preset's, or over the collection's default preset when none is named, so a lone `rescale` overrides just the stretch. With no parameters at all, the named or default preset is used. |
-| `assets`                                  | The asset names rendered (empty for an expression).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `bounds`                                  | `[west, south, east, north]`, used by zoom-to-layer and to bound a mosaic's tile requests.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `stacDatetime`                            | Item layers written by the app: the item's acquisition datetime. Informational.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `identifiable`                            | `true`: Identify reads the layer's pixel values through the Data API.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `tileType`                                | `"raster"`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `sourceId`, `sourceIds`, `nativeLayerIds` | The MapLibre source and layer ids the panel creates: `nativeLayerIds` is `[<layer id>]` and `sourceId` is `<layer id>-source`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Key | Meaning |
+| --- | --- |
+| `sourceKind` | `"planetary-computer-raster"`. With `externalNativeLayer: true`, marks the layer as the panel's. |
+| `planetaryComputerLayerType` | `"item"` for one STAC item, `"mosaic"` for many composited. (`"collection"`, written by older versions, is read as a mosaic with no search filter.) |
+| `stacCollectionId` | The STAC collection id, e.g. `sentinel-2-l2a`. Required. |
+| `stacItemId` | The STAC item id. Required for an `item` layer. |
+| `stacSearchParams` | Mosaic only. The STAC search selecting its items: `datetime` (RFC 3339 range), `query` (e.g. `{"eo:cloud_cover": {"lte": 10}}`), `sortby`, `filter`. The search is registered again on every open, because a registered search id expires and is never saved. |
+| `presetName` | A render preset of the collection (`true-color`, `ndvi`, ...). |
+| `renderParams` | Data API render parameters: `assets`, `expression`, `asset_as_band`, `rescale` (`"min,max"`), `colormap_name`, and so on. Parameters that select bands (`assets` or `expression` here, or a nonempty top-level `assets`) are a complete render and are used as saved: a `presetName` beside them is only a label, and its own expression or colormap is not applied. Without a band selection, the parameters are applied over the named preset's, or over the collection's default preset when none is named, so a lone `rescale` overrides just the stretch. With no parameters at all, the named or default preset is used. |
+| `assets` | The asset names rendered (empty for an expression). |
+| `bounds` | `[west, south, east, north]`, used by zoom-to-layer and to bound a mosaic's tile requests. |
+| `stacDatetime` | Item layers written by the app: the item's acquisition datetime. Informational. |
+| `identifiable` | `true`: Identify reads the layer's pixel values through the Data API. |
+| `tileType` | `"raster"`. |
+| `sourceId`, `sourceIds`, `nativeLayerIds` | The MapLibre source and layer ids the panel creates: `nativeLayerIds` is `[<layer id>]` and `sourceId` is `<layer id>-source`. |
 
 The Python API (`Map.add_planetary_computer`) and the MCP server
 (`add_planetary_computer_layer`) write this shape without contacting the
@@ -876,29 +868,29 @@ service.
 
 ## Layer types
 
-| Type             | Status                                                                                                                                                                                             |
-| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `geojson`        | Supported for imported files and GeoJSON URLs                                                                                                                                                      |
-| `xyz`            | Supported for raster tile templates                                                                                                                                                                |
-| `wms`            | Supported as tiled WMS GetMap layers                                                                                                                                                               |
-| `wmts`           | Supported for WMTS raster tile templates                                                                                                                                                           |
-| `raster`         | Supported for raster tile templates; with `source.ionAssetId` and `metadata.sourceKind: "cesium-ion"`, a Cesium Ion imagery asset the 3D globe loads with the app's Ion token (3D only)            |
-| `vector-tiles`   | Supported for MapLibre vector tile sources                                                                                                                                                         |
-| `mbtiles`        | Desktop: local MapLibre protocol over Tauri. Browser: in-memory sql.js, not restored on reopen                                                                                                     |
-| `arcgis`         | Supported for ArcGIS VectorTileServer layers (FeatureServer layers are saved as `geojson`, and MapServer/ImageServer layers as `raster`)                                                           |
-| `pmtiles`        | Supported through the Components plugin                                                                                                                                                            |
-| `cog`            | Supported for COG and GeoTIFF raster layers                                                                                                                                                        |
-| `flatgeobuf`     | Supported through the Components plugin and imported as GeoJSON when loaded as a local vector file                                                                                                 |
-| `zarr`           | Supported through the Components plugin                                                                                                                                                            |
-| `lidar`          | Supported through the Components plugin                                                                                                                                                            |
-| `gaussian-splat` | Supported through the Components plugin                                                                                                                                                            |
-| `geoparquet`     | Imported as GeoJSON via DuckDB-WASM                                                                                                                                                                |
-| `duckdb-query`   | Supported for SQL query-result layers                                                                                                                                                              |
-| `deckgl-viz`     | Supported through the Deck.gl Layer plugin                                                                                                                                                         |
-| `video`          | Supported for georeferenced video overlays                                                                                                                                                         |
-| `image`          | Supported for georeferenced image overlays (KML ground overlays, the Georeferencer, NetCDF grids)                                                                                                  |
+| Type             | Status                                                                                             |
+| ---------------- | -------------------------------------------------------------------------------------------------- |
+| `geojson`        | Supported for imported files and GeoJSON URLs                                                      |
+| `xyz`            | Supported for raster tile templates                                                                |
+| `wms`            | Supported as tiled WMS GetMap layers                                                               |
+| `wmts`           | Supported for WMTS raster tile templates                                                           |
+| `raster`         | Supported for raster tile templates; with `source.ionAssetId` and `metadata.sourceKind: "cesium-ion"`, a Cesium Ion imagery asset the 3D globe loads with the app's Ion token (3D only) |
+| `vector-tiles`   | Supported for MapLibre vector tile sources                                                         |
+| `mbtiles`        | Desktop: local MapLibre protocol over Tauri. Browser: in-memory sql.js, not restored on reopen    |
+| `arcgis`         | Supported for ArcGIS VectorTileServer layers (FeatureServer layers are saved as `geojson`, and MapServer/ImageServer layers as `raster`) |
+| `pmtiles`        | Supported through the Components plugin                                                            |
+| `cog`            | Supported for COG and GeoTIFF raster layers                                                        |
+| `flatgeobuf`     | Supported through the Components plugin and imported as GeoJSON when loaded as a local vector file |
+| `zarr`           | Supported through the Components plugin                                                            |
+| `lidar`          | Supported through the Components plugin                                                            |
+| `gaussian-splat` | Supported through the Components plugin                                                            |
+| `geoparquet`     | Imported as GeoJSON via DuckDB-WASM                                                                |
+| `duckdb-query`   | Supported for SQL query-result layers                                              |
+| `deckgl-viz`     | Supported through the Deck.gl Layer plugin                                                         |
+| `video`          | Supported for georeferenced video overlays                                                         |
+| `image`          | Supported for georeferenced image overlays (KML ground overlays, the Georeferencer, NetCDF grids)  |
 | `3d-tiles`       | Supported through the `maplibre-gl-3d-tiles` package; with `source.ionAssetId` and `metadata.sourceKind: "cesium-ion"`, a Cesium Ion tileset the 3D globe loads with the app's Ion token (3D only) |
-| `streaming`      | Live WebSocket, Server-Sent Events (SSE), MQTT, or OGC SensorThings API point and trail layers (`streaming` config block)                                                                          |
+| `streaming`      | Live WebSocket, Server-Sent Events (SSE), MQTT, or OGC SensorThings API point and trail layers (`streaming` config block) |
 
 ## API
 

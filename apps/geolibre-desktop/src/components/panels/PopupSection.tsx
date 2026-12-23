@@ -620,7 +620,7 @@ export function PopupSection({ layer }: PopupSectionProps) {
                     value={popupRankOrder(config) ?? ""}
                     aria-describedby={
                       popupRankOrder(config)
-                        ? `popup-rank-hint-${layer.id}-${encodeURIComponent(config.field)}`
+                        ? `popup-rank-hint-${layer.id}-${index}`
                         : undefined
                     }
                     onChange={(event) =>
@@ -638,7 +638,7 @@ export function PopupSection({ layer }: PopupSectionProps) {
                   </Select>
                   {popupRankOrder(config) ? (
                     <p
-                      id={`popup-rank-hint-${layer.id}-${encodeURIComponent(config.field)}`}
+                      id={`popup-rank-hint-${layer.id}-${index}`}
                       className="text-xs text-muted-foreground"
                     >
                       {t("style.popup.rankHint")}
