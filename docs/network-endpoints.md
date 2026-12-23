@@ -194,7 +194,7 @@ under `packages/plugins/src/plugins/`.
 | Tennessee, US Federal, US State, and US Local GIS | `www.arcgis.com/sharing/rest` for search, the feature service hosts it returns, and `api.us.socrata.com` plus the dataset domain for Socrata portals. About 240 portals in `us-*-gis-catalogs.ts`; their portal URLs are links only. | Direct |
 | Timelapse | `tiles.maps.eox.at`, `gibs.earthdata.nasa.gov` | Direct |
 | USGS DEM | `tnmaccess.nationalmap.gov`, `carto.nationalmap.gov`, and the download URLs it returns | Direct |
-| USGS LiDAR | `index.nationalmap.gov`, `raw.githubusercontent.com`, `planetarycomputer.microsoft.com` | Direct |
+| USGS LiDAR | `index.nationalmap.gov`, `raw.githubusercontent.com`, `planetarycomputer.microsoft.com`, `usalidar.io` (Download Clipped COPC: order, status, and download; on desktop the order and status calls use the native HTTP client) | Direct |
 | USGS NLDI | `api.water.usgs.gov` | Direct |
 | Vantor Open Data | `vantor-opendata.s3.amazonaws.com` | Direct |
 
