@@ -66,6 +66,8 @@ const loading = new Set<AircraftKind>();
 const waiting = new Map<AircraftKind, Set<() => void>>();
 /** When each failed fetch gave up, so it is retried only after RETRY_AFTER_MS. */
 const failedAt = new Map<AircraftKind, number>();
+/** Bumped by forgetAircraftModels, so a fetch still in flight from before is ignored. */
+let generation = 0;
 
 function readDocument(bytes: Uint8Array): { doc: GltfDocument; end: number } {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -155,12 +157,15 @@ export function registerAircraftModel(kind: AircraftKind, bytes: Uint8Array): vo
 async function load(kind: AircraftKind): Promise<void> {
   if (loading.has(kind)) return;
   loading.add(kind);
+  const started = generation;
   try {
     const { default: url } = await FILES[kind]();
     const response = await fetch(url);
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    registerAircraftModel(kind, new Uint8Array(await response.arrayBuffer()));
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (started === generation) registerAircraftModel(kind, bytes);
   } catch {
+    if (started !== generation) return;
     // Offline, or a host without the asset (the Node test runner cannot resolve
     // `?url`): the generated mesh keeps standing in for it. The render loop asks
     // every frame, so a retry waits out RETRY_AFTER_MS instead of refetching.
@@ -226,11 +231,12 @@ export function aircraftModelShape(kind: AircraftKind): AircraftModelShape | nul
   return models.get(kind)?.shape ?? null;
 }
 
-/** Drop every loaded model. For tests. */
+/** Drop every loaded model and forget fetches in flight. For tests. */
 export function forgetAircraftModels(): void {
   for (const model of models.values()) {
     for (const url of model.painted.values()) URL.revokeObjectURL(url);
   }
+  generation += 1;
   models.clear();
   loading.clear();
   waiting.clear();

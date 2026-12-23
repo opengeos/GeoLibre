@@ -922,6 +922,8 @@ class RouteAnimationEngine {
       id: layerId,
       position: [point.coord[0], point.coord[1], height],
       attitude,
+      // deck.gl's ScenegraphLayer cannot tint one material, so a new colour is a
+      // repainted copy of the file (cached per colour); Cesium tints instead.
       modelUrl:
         model.kind === "custom" && model.url
           ? null

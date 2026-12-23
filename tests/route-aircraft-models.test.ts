@@ -161,6 +161,17 @@ describe("paintAircraftModel", () => {
   });
 });
 
+/**
+ * Wait until a fetch of `kind` has failed. Node cannot resolve `?url`, so the
+ * module's dynamic import rejects; awaiting the same import, then one macrotask,
+ * lets the module's catch run first.
+ */
+async function settleFailedLoad(kind: AircraftKind): Promise<void> {
+  const specifier = `../packages/plugins/src/plugins/aircraft-models/${kind}.glb?url`;
+  await assert.rejects(import(specifier));
+  await new Promise((resolve) => setImmediate(resolve));
+}
+
 describe("aircraftModelUrl", () => {
   afterEach(() => forgetAircraftModels());
 
@@ -235,7 +246,7 @@ describe("aircraftModelUrl", () => {
     try {
       const none = () => {};
       assert.equal(aircraftModelUrl("plane", null, none), null);
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await settleFailedLoad("plane");
       let calls = 0;
       aircraftModelUrl("plane", null, () => (calls += 1));
       now += 29_000;
@@ -244,7 +255,7 @@ describe("aircraftModelUrl", () => {
       assert.equal(calls, 0, "no new fetch was waiting before the pause ran out");
       forgetAircraftModels();
       assert.equal(aircraftModelUrl("plane", null, none), null);
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await settleFailedLoad("plane");
       now += 31_000;
       aircraftModelUrl("plane", null, () => (calls += 1));
       registerAircraftModel("plane", file("plane"));

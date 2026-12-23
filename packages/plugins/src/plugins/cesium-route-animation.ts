@@ -634,9 +634,9 @@ export class CesiumRouteAnimationEngine {
         graphics.color = this.makeConstProp(Cesium.Color.fromCssColorString(tint)) as never;
         this.lastModelColorKey = tint;
       }
-      // Model animations (the rotors) may run only while the marker moves, as on
-      // the 2D map. They also need the globe clock to advance, which it normally
-      // does not, so this mostly keeps them still when a tool animates the clock.
+      // The rotors are not meant to turn on the globe: Cesium advances model
+      // animations with the globe clock, which normally stands still. This only
+      // keeps them still while paused when a tool does run the clock.
       const runAnimations = this.settings.playing;
       if (runAnimations !== this.lastModelRunAnimations) {
         graphics.runAnimations = this.makeConstProp(runAnimations) as never;
