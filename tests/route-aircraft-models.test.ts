@@ -98,6 +98,7 @@ describe("built-in aircraft model files", () => {
       assert.ok(Math.abs(generated - 1) < 1e-3, `generated mesh is ${generated} long`);
       assert.ok(Math.abs(z - 1) < 1e-3, `model is ${z} long`);
       assert.ok(Math.abs(y - height) < 1e-6);
+      // The plane is the tallest, at 0.41 of its length.
       assert.ok(height < 0.5, "lies flat: Y is up");
       forgetAircraftModels();
     });

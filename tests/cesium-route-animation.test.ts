@@ -687,7 +687,7 @@ describe("CesiumRouteAnimationEngine", () => {
       warnings.push(args);
     });
     try {
-      // At zoom 24 the 4x size floor is under 1 m, so the drone keeps its real 4 m size
+      // At zoom 24 the pixel floor is under 1 m, so the 1 m drone is drawn at the 4x limit
       // (at zoom 20 the floor is about 14 m and would win).
       const globe = createMockGlobe(0, { zoom: 24 });
       const url = "https://example.com/broken.glb";
