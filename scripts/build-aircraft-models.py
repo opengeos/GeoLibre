@@ -12,8 +12,8 @@ which route-aircraft-models.ts loads. Run it with Blender's Python module
 Needs Blender 4.2 or newer (`surface_render_method`, `set_sharp_from_angle`).
 
 The nose is along -Y and up is +Z here, which the glTF export turns into +Z and
-+Y. Every aircraft is centred on its bounds and one unit long on its longest
-side. The material named "Body" takes the marker colour.
++Y. Every aircraft is centred on its bounds and one unit long from front to back,
+rotors included. The material named "Body" takes the marker colour.
 """
 
 import json
@@ -909,7 +909,7 @@ def spin(path, rotors):
 
 
 def finish(kind):
-    """Centre the aircraft on its bounds, scale the longest side to 1 and export it."""
+    """Centre the aircraft on its bounds, scale its length to 1 and export it."""
     moving = {o for r in SPIN for o in r["parts"]}
     hull = join(
         [o for o in bpy.context.scene.objects if o.type == "MESH" and o not in moving], "Airframe"
@@ -924,7 +924,7 @@ def finish(kind):
     ]
     lo = Vector(min(v[i] for v in vs) for i in range(3))
     hi = Vector(max(v[i] for v in vs) for i in range(3))
-    k = 1 / max(hi - lo)
+    k = 1 / (hi - lo).y
     mid = (lo + hi) / 2
     hull.data.transform(Matrix.Scale(k, 4) @ Matrix.Translation(-mid))
     for o, _, _ in rotors:

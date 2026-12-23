@@ -52,6 +52,8 @@ export interface RouteModelDeckOptions {
   latitude: number;
   /** Called when a custom model fails to load. */
   onError?: (error: Error) => boolean | void;
+  /** Called when the built-in aircraft's own glTF has loaded, on its first draw. */
+  onFirstDraw?: () => void;
 }
 
 /**
@@ -106,6 +108,7 @@ export function buildRouteModelDeckLayer(
       sizeScale,
       _lighting: "pbr",
       _animations: animations,
+      onFirstDraw: options.onFirstDraw,
     });
   }
   return new deck.meshLayers.SimpleMeshLayer<{ position: [number, number, number] }>({
