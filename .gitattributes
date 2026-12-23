@@ -30,6 +30,7 @@
 *.woff2 binary
 *.eot  binary
 *.wasm binary
+*.glb  binary
 *.dat  binary
 *.bin  binary
 *.parquet binary
