@@ -10,7 +10,13 @@ import {
   type GeoArrowBatch,
   type GeoLibreLayer,
 } from "@geolibre/core";
-import { LayerExtension, type Layer } from "@deck.gl/core";
+import {
+  _GlobeViewport as GlobeViewport,
+  LayerExtension,
+  WebMercatorViewport,
+  type Layer,
+  type Viewport,
+} from "@deck.gl/core";
 import { GeoJsonLayer, PathLayer, ScatterplotLayer } from "@deck.gl/layers";
 import type { Geometry } from "geojson";
 import {
@@ -1421,9 +1427,36 @@ describe("GeoArrow deck layers on the globe", () => {
     });
   }
 
-  it("leaves the depth buffer alone unless the features have real heights", () => {
-    // A layer on the ground that wrote depth would show through the deck.gl
-    // layers above it. One with heights needs it to keep its features in order.
+  /** Whether deck.gl draws a sublayer with depth writes on, as they are by default. */
+  function writesDepth(sublayer: RenderedSublayer, viewport: Viewport): boolean | undefined {
+    let parameters: { depthWriteEnabled?: boolean } = {};
+    let drawnWith: typeof parameters | undefined;
+    const model = {
+      device: {},
+      setParameters(next: typeof parameters) {
+        parameters = next;
+      },
+    };
+    const live = Object.assign(sublayer as unknown as Record<string, unknown>, {
+      internalState: {},
+      context: { device: {}, viewport },
+      state: { model },
+      draw() {
+        drawnWith = parameters;
+      },
+    }) as unknown as { _drawLayer(options: object): void };
+    // A deck.gl pass puts the layer's own parameters over the default ones.
+    const merged = { depthWriteEnabled: true, ...sublayer.props.parameters };
+    live._drawLayer({ renderPass: {}, parameters: merged });
+    assert.ok(drawnWith, "deck.gl drew the layer");
+    return drawnWith.depthWriteEnabled;
+  }
+
+  it("writes depth on the flat map only, and only when the features have real heights", () => {
+    // On the globe it would hide the 3D blocks above the layer. On the flat map a
+    // layer on the ground would show through the deck.gl layers above it, and one
+    // with heights needs it to keep its features in order.
+    const camera = { width: 100, height: 100, longitude: 0, latitude: 0, zoom: 5 };
     const withHeight = (z: number): Geometry => ({
       type: "LineString",
       coordinates: [
@@ -1431,13 +1464,18 @@ describe("GeoArrow deck layers on the globe", () => {
         [10, 20, z],
       ],
     });
-    for (const geometry of [...Object.values(SHAPES), withHeight(0)]) {
-      for (const { id, props } of drawnLayers(layerFor(geometry))) {
-        assert.equal(props.parameters.depthWriteEnabled, false, `${geometry.type} ${id}`);
+    const cases: [Geometry, boolean][] = [
+      ...Object.values(SHAPES).map((shape): [Geometry, boolean] => [shape, false]),
+      [withHeight(0), false],
+      [withHeight(120), true],
+    ];
+    for (const [geometry, onFlatMap] of cases) {
+      for (const sublayer of drawnLayers(layerFor(geometry))) {
+        const what = `${geometry.type} ${sublayer.id}`;
+        assert.equal(writesDepth(sublayer, new GlobeViewport(camera)), false, what);
+        assert.equal(writesDepth(sublayer, new WebMercatorViewport(camera)), onFlatMap, what);
       }
     }
-    const [raised] = drawnLayers(layerFor(withHeight(120)));
-    assert.equal(raised.props.parameters.depthWriteEnabled, undefined);
   });
 
   it("keeps the same shaders when a layer is restyled", () => {
