@@ -315,16 +315,18 @@ passes to `DECKGL_FILTER_GL_POSITION`. If one is renamed, the shader no longer
 compiles and these layers draw nothing.
 
 The layers take the front half of the depth range, so on the globe below zoom 12
-nothing written at its true depth can hide them. A large layer whose features
-have real heights still writes depth there, which hides 3D blocks and deck.gl
-models drawn above it where they overlap.
+nothing written at its true depth can hide them. They write no depth there, or
+they would hide the 3D blocks and deck.gl models drawn above them. The extension
+turns that off in its `draw` hook, so deck.gl has to call the hook after it sets
+the parameters of a layer's models, and before it draws them.
 
 After bumping deck.gl, run `tests/upstream-contracts.test.ts`, which looks for
-those names, and `e2e/large-layer-globe.spec.ts`, which draws such layers. CI
-runs the second one every night, and on a pull request only with the `full-e2e`
-label. To see whether upstream has fixed this, drop the extension and compare
-zoom 7 to 12 on the globe on a real graphics card: the software renderer the
-browser tests use only lost features above zoom 11.
+those names, `tests/geoarrow-deck-layer.test.ts`, which has deck.gl call the
+hook, and `e2e/large-layer-globe.spec.ts`, which draws such layers. CI runs the
+last one every night, and on a pull request only with the `full-e2e` label. To
+see whether upstream has fixed this, drop the extension and compare zoom 7 to 12
+on the globe on a real graphics card: the software renderer the browser tests
+use only lost features above zoom 11.
 
 ### `@deck.gl/mesh-layers` and `@luma.gl/webgl` — aircraft model hand-over
 
