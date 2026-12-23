@@ -544,6 +544,19 @@ describe("maplibre-gl-vector", () => {
 });
 
 describe("maplibre-gl-lidar", () => {
+  it("still opens a tile set's tiles through the method watchLidarTileOpens wraps", async () => {
+    const { LidarControl } = await import("maplibre-gl-lidar");
+    assert.equal(
+      typeof (LidarControl.prototype as unknown as Record<string, unknown>)._openTile,
+      "function",
+      contractMessage(
+        "maplibre-gl-lidar",
+        "`maplibre-gl-lidar` (`packages/plugins/package.json`) — half checked by the compiler",
+        "LidarControl no longer has _openTile, so failed tiles go unreported",
+      ),
+    );
+  });
+
   it("still routes streamed clouds the way isStreamedLidarUrl copies", async () => {
     // loadPointCloud routes through the exported isStreamedPointCloudUrl
     // (0.22+); data-url.ts keeps a copy to stay off the lidar chunk.
@@ -557,6 +570,10 @@ describe("maplibre-gl-lidar", () => {
       "https://example.com/a.laz",
       "https://example.com/a.las",
       "https://example.com/ept.json.bak",
+      "https://example.com/tiles.vpc",
+      "https://example.com/TILES.VPC?sig=x",
+      "https://example.com/tiles.vpc#top",
+      "https://example.com/tiles.vpc.json",
     ]) {
       assert.equal(
         isStreamedLidarUrl(url),

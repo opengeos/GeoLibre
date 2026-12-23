@@ -1511,6 +1511,16 @@ def test_add_geojson_also_accepts_a_popup(m):
     assert _last_layer(m)["popup"] == {"fields": [{"field": "name"}]}
 
 
+def test_add_geojson_carries_a_ranked_popup_field(m):
+    m.add_geojson(
+        {"type": "FeatureCollection", "features": []},
+        popup=["name", {"field": "pop", "kind": "number", "rank": "highest"}],
+    )
+    assert _last_layer(m)["popup"] == {
+        "fields": [{"field": "name"}, {"field": "pop", "kind": "number", "rank": "highest"}]
+    }
+
+
 def test_add_markers_accepts_the_popup_size_shorthands(m):
     m.add_markers(
         [{"lng": -122.9, "lat": 47.0, "name": "Olympia", "photo": "https://x.test/a.jpg"}],

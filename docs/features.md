@@ -158,6 +158,7 @@ kepler.gl, and Google Earth, see the [Comparison](comparison.md).
     - Number formatting for a numeric label field: thousands and decimal separators with a fixed number of decimal places, either following the app language or pinned to a separator style, so populations read as 1,234,567 rather than 1234567
 - Popup and tooltip designer that decides what a viewer sees on click and hover, per layer, instead of dumping every property into the Identify popup
     - Pick which fields appear and in what order, relabel them, and format each value as text, a number with decimals and thousands separators, a date, a link, or an image, with an optional prefix and suffix
+    - Rank a number field among the layer's features, so the popup says where the clicked feature stands ("12th highest of 67") beside its value
     - Title the popup from a field or an expression, or replace the rows entirely with an expression-built sentence, and show or hide the feature id
     - Independent click and hover switches, so a layer can carry a full popup, a light tooltip that follows the pointer, both, or neither
     - A configurable popup width and image height, so a wide table or a photo field is not squeezed into the default card

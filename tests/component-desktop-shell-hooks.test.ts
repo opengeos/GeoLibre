@@ -10,6 +10,7 @@ import {
 } from "../apps/geolibre-desktop/src/lib/diagnostics";
 import { clearNotifications, useNotificationStore } from "../apps/geolibre-desktop/src/lib/notify";
 import { useLineOfSightTool } from "../apps/geolibre-desktop/src/lib/line-of-sight-store";
+import { DEFAULT_POPUP_RANK_LABELS } from "../packages/map/src/feature-popup";
 
 const { identifyAllLabels, useIdentifyAllLabels } =
   await import("../apps/geolibre-desktop/src/hooks/desktop-shell/useIdentifyAllLabels");
@@ -41,6 +42,42 @@ describe("identify-all labels", () => {
     assert.equal(labels.pixelBand(2), t("map.identifyAll.pixelBand", { index: 2 }));
     assert.equal(labels.featureFallback(7), t("map.identifyAll.featureFallback", { index: 7 }));
     assert.equal(labels.resultCount(1), t("map.identifyAll.resultCount", { count: 1 }));
+  });
+
+  it("words a ranked popup field's place", () => {
+    const { rank } = identifyAllLabels(t);
+    assert.equal(rank.position(12, 67, "highest"), "12th highest of 67");
+    assert.equal(rank.position(3, 67, "lowest"), "3rd lowest of 67");
+    assert.equal(rank.position(1, 67, "highest"), "Highest of 67");
+    assert.equal(rank.position(1, 67, "lowest"), "Lowest of 67");
+    assert.equal(rank.position(1234, 5000, "highest"), "1,234th highest of 5,000");
+    assert.equal(
+      rank.tied(rank.position(2, 67, "highest"), 1),
+      "2nd highest of 67, tied with 1 other",
+    );
+    assert.equal(
+      rank.tied(rank.position(2, 5000, "lowest"), 1500),
+      "2nd lowest of 5,000, tied with 1,500 others",
+    );
+  });
+
+  it("matches the English wording the map falls back to without a translator", () => {
+    // The map package cannot import the catalog, so it carries its own English
+    // for the popup. The two must not drift apart.
+    const { rank } = identifyAllLabels(t);
+    const places = [1, 2, 3, 4, 11, 12, 13, 21, 22, 23, 101, 111, 112, 1234];
+    for (const order of ["highest", "lowest"] as const) {
+      for (const place of places) {
+        const expected = DEFAULT_POPUP_RANK_LABELS.position(place, 5000, order);
+        assert.equal(rank.position(place, 5000, order), expected);
+        for (const others of [1, 2, 1500]) {
+          assert.equal(
+            rank.tied(expected, others),
+            DEFAULT_POPUP_RANK_LABELS.tied(expected, others),
+          );
+        }
+      }
+    }
   });
 
   it("keeps the same object across renders until the translator changes", () => {

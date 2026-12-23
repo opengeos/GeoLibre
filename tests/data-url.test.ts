@@ -491,6 +491,9 @@ describe("data URL deep links", () => {
       ["https://s3.amazonaws.com/hobu-lidar/autzen-classified.copc.laz", "autzen-classified"],
       ["https://example.com/tile.copc.laz?token=abc", "tile"],
       ["https://example.com/autzen/ept.json", "autzen"],
+      // A virtual point cloud lists tiles and streams them, so it is never downloaded whole.
+      ["https://example.com/lidar/county.vpc", "county"],
+      ["https://example.com/lidar/county.vpc?token=abc", "county"],
     ];
     for (const [url, name] of cases) {
       assert.deepEqual(await fetchRemoteData(url, { fetchImpl }), { kind: "lidar", name, url });
@@ -606,6 +609,9 @@ describe("data URL deep links", () => {
     assert.equal(isStreamedLidarUrl("https://example.com/a.COPC.LAZ?token=x"), true);
     assert.equal(isStreamedLidarUrl("https://example.com/autzen/ept.json"), true);
     assert.equal(isStreamedLidarUrl("https://example.com/autzen/ept.json?token=x"), true);
+    assert.equal(isStreamedLidarUrl("https://example.com/tiles.vpc"), true);
+    assert.equal(isStreamedLidarUrl("https://example.com/tiles.VPC?token=x"), true);
+    assert.equal(isStreamedLidarUrl("https://example.com/tiles.vpc.json"), false);
     assert.equal(isStreamedLidarUrl("https://example.com/a.laz"), false);
     assert.equal(isStreamedLidarUrl("https://api.example.com/download/42"), false);
   });

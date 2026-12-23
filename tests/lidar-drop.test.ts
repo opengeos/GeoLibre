@@ -10,13 +10,28 @@ import {
 
 describe("isPointCloudFileName", () => {
   it("claims LAS, LAZ and COPC files, by name or desktop path", () => {
-    for (const name of ["a.las", "B.LAZ", "autzen.copc.laz", "/data/tiles/x.laz", "C:\\d\\y.las"]) {
+    for (const name of [
+      "a.las",
+      "B.LAZ",
+      "autzen.copc.laz",
+      "/data/tiles/x.laz",
+      "C:\\d\\y.las",
+      "tiles.vpc",
+      "C:\\d\\Tiles.VPC",
+    ]) {
       assert.equal(isPointCloudFileName(name), true, name);
     }
   });
 
   it("leaves every other dropped file to the vector/raster pipeline", () => {
-    for (const name of ["a.geojson", "dem.tif", "tiles.pmtiles", "las.zip", "notes.lasx"]) {
+    for (const name of [
+      "a.geojson",
+      "dem.tif",
+      "tiles.pmtiles",
+      "las.zip",
+      "notes.lasx",
+      "tiles.vpc.json",
+    ]) {
       assert.equal(isPointCloudFileName(name), false, name);
     }
   });
