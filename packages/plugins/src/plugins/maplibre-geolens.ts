@@ -1760,8 +1760,10 @@ function clientVersion(): string {
 }
 
 const projectRestoreListeners = new Set<() => void>();
-// A null plugin snapshot asks the host to choose default activations. Keep the
-// published keys live for this project without inventing an activation list.
+// The `projectLoadCount` of a project that was published while it had no plugin
+// settings, else null. Its keys can't be written to the store (a null plugin
+// snapshot asks the host to choose default activations), so when a style reload
+// restores that project with nothing stored, `applyProjectState` keeps them.
 let publishedWithoutSettings: number | null = null;
 
 interface PublishSection {

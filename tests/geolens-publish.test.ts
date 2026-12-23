@@ -1459,6 +1459,48 @@ describe("review fixes", () => {
     assert.equal(second.datasets[0].action, "skip");
   });
 
+  for (const reply of ["lost", "504"]) {
+    it(`sends a dataset again as private after a public publish ended unknown (${reply})`, async () => {
+      const state: GeoLensProjectState = {
+        serverUrl: SERVER,
+        mapKey: "geolibre-map-x",
+        layerKeys: { "layer-1": "geolibre-x" },
+      };
+      const plan = planGeoLensPublish(input({ state }));
+      // What the server holds: it commits the public publish, then its reply fails.
+      let visibility: string | undefined;
+      let applies = 0;
+      const { fetchImpl } = fakeServer({
+        "POST /api/ingest/upload": () => ({ job_id: "job-1" }),
+        "POST /api/ingest/manifest/apply": (body) => {
+          const { datasets } = body as GeoLensManifestRequest;
+          if (datasets.length) visibility = datasets[0].visibility;
+          if (++applies === 2) {
+            if (reply === "lost") throw new TypeError("Failed to fetch");
+            return new Response("Gateway Timeout", { status: 504 });
+          }
+          return {
+            accepted: true,
+            results: datasets.map(({ key }) => ({ dataset_key: key, action: "skip" })),
+            maps: [{ map_key: "geolibre-map-x", action: "update", map_id: "m", messages: [] }],
+          };
+        },
+        "POST /api/jobs/job-1/cancel": () => ({}),
+      });
+      const publish = (chosen: "private" | "public") =>
+        runGeoLensPublish(
+          { baseUrl: SERVER, apiKey: "k" },
+          plan,
+          runOptions(fetchImpl, [layer()], { visibility: chosen }),
+        );
+      await publish("private");
+      await assert.rejects(publish("public"), GeoLensPublishUnknownOutcomeError);
+      assert.equal(visibility, "public");
+      await publish("private");
+      assert.equal(visibility, "private");
+    });
+  }
+
   it("dry-runs an unchanged layer by reference without uploading it again", async () => {
     const state: GeoLensProjectState = {
       serverUrl: SERVER,

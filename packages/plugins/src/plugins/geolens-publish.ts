@@ -1749,6 +1749,9 @@ export async function runGeoLensPublish(
           layerKeys[entry.layerId] = entry.datasetKey;
         }
       }
+      // The server's copy may now hold this data and visibility, so it no
+      // longer matches what an earlier publish cached: send it again next time.
+      for (const key of sent) publishedFingerprints.delete(cacheKey(key));
       const mapKey = manifest.maps?.[0]?.key ?? plan.previous?.mapKey ?? null;
       throw new GeoLensPublishUnknownOutcomeError(
         messageOf(error),
