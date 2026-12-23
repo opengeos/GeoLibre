@@ -639,7 +639,7 @@ export class CesiumRouteAnimationEngine {
   /**
    * Compute the rendered scale in meters per model unit. Built-in aircraft use
    * the same pixel-floored draw scale for both geometry and ground clearance so
-   * the 48 px floor never floats above or clips below flat terrain.
+   * the size-scaled pixel floor never floats above or clips below flat terrain.
    */
   private computeModelScale(): number {
     if (this.modelResolvedKind === "custom") {
