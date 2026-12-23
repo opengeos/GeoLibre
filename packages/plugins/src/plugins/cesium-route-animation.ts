@@ -432,6 +432,7 @@ export class CesiumRouteAnimationEngine {
       this.markerEntity.show = false;
       if (this.modelEntity) this.modelEntity.show = false;
       this.cameraEase.cancel();
+      this.leavePilot();
       this.globe.requestRender();
       return;
     }

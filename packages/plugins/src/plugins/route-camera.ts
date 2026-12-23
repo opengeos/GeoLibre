@@ -180,9 +180,13 @@ export function shouldEaseRouteCamera(): boolean {
 
 /**
  * The heading the camera takes at a place on the route. The line itself changes
- * direction at every vertex, which would jerk the camera, so this is the
- * direction from the middle of the stretch behind to the middle of the stretch
- * ahead, each `reachMeters` long: the camera turns through a bend.
+ * direction at every vertex, which would jerk the camera, so this is the mean
+ * direction of the line over `reachMeters` behind and ahead, with the nearest
+ * parts counting most: the camera turns through a bend.
+ *
+ * The turns are added up rather than the directions averaged as vectors, which
+ * cancel out where the route goes back the way it came and would flip there.
+ * The pieces start at fixed places on the route, so each frame sees the same turns.
  */
 export function cameraHeading(
   coords: LngLat[],
@@ -190,23 +194,27 @@ export function cameraHeading(
   distanceMeters: number,
   reachMeters: number,
 ): number {
-  const middle = (side: 1 | -1): LngLat => {
-    const sum: LngLat = [0, 0];
-    for (let i = 0.5; i < TURN_SAMPLES; i += 1) {
-      const distance = distanceMeters + (side * reachMeters * i) / TURN_SAMPLES;
-      const { coord } = pointAlongLine(coords, cumulative, distance);
-      sum[0] += coord[0];
-      sum[1] += coord[1];
+  const step = reachMeters / TURN_SAMPLES;
+  const place = (index: number): LngLat => pointAlongLine(coords, cumulative, index * step).coord;
+  const first = Math.floor((distanceMeters - reachMeters) / step);
+  let start = place(first);
+  let heading: number | null = null;
+  let sum = 0;
+  let weights = 0;
+  for (let i = first; i <= first + 2 * TURN_SAMPLES; i += 1) {
+    const end = place(i + 1);
+    const weight = reachMeters - Math.abs((i + 0.5) * step - distanceMeters);
+    // Past the ends of the route there is no direction.
+    if (weight > 0 && (start[0] !== end[0] || start[1] !== end[1])) {
+      const bearing = bearingBetween(start, end);
+      heading = heading === null ? bearing : heading + wrap360(bearing - heading + 180) - 180;
+      sum += heading * weight;
+      weights += weight;
     }
-    return [sum[0] / TURN_SAMPLES, sum[1] / TURN_SAMPLES];
-  };
-  const behind = middle(-1);
-  const ahead = middle(1);
-  // Where the route turns straight back, the two stretches lie on each other.
-  if (Math.hypot(ahead[0] - behind[0], ahead[1] - behind[1]) < 1e-9) {
-    return pointAlongLine(coords, cumulative, distanceMeters).bearing;
+    start = end;
   }
-  return bearingBetween(behind, ahead);
+  if (weights === 0) return pointAlongLine(coords, cumulative, distanceMeters).bearing;
+  return wrap360(sum / weights);
 }
 
 /**

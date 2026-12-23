@@ -165,7 +165,7 @@ describe("cameraHeading", () => {
   });
 
   it("turns through a bend instead of snapping at the vertex", () => {
-    assert.ok(turn(at(corner), 45) < 0.1, `${at(corner)} at the corner`);
+    assert.ok(turn(at(corner), 45) < 0.5, `${at(corner)} at the corner`);
     for (let d = corner - 210; d < corner + 210; d += 1) {
       assert.ok(turn(at(d), at(d + 1)) < 1, `${turn(at(d), at(d + 1))} at ${d - corner} m`);
     }
@@ -179,15 +179,29 @@ describe("cameraHeading", () => {
     }
   });
 
-  it("falls back to the line where the route turns straight back", () => {
+  it("turns round smoothly where the route goes back the way it came", () => {
     const back: LngLat[] = [
       [0, 0],
       [0.01, 0],
       [0, 0],
     ];
-    const line = measureLine(back);
-    const heading = cameraHeading(back, line.cumulative, line.cumulative[1], 200);
-    assert.ok(turn(heading, 90) < 0.01 || turn(heading, 270) < 0.01, `${heading}`);
+    // The same on a recorded track: a point every 10 m, up to 3 m off the road.
+    const metre = 0.01 / 1113.2;
+    const track = Array.from({ length: 200 }, (_, i): LngLat => {
+      const along = i < 100 ? i : 199 - i;
+      return [along * 10 * metre, 3 * metre * Math.sin(i * i)];
+    });
+    for (const route of [back, track]) {
+      const line = measureLine(route);
+      const heading = (d: number) => cameraHeading(route, line.cumulative, d, 180);
+      assert.ok(turn(heading(200), 90) < 10);
+      assert.ok(turn(heading(line.totalMeters - 200), 270) < 10);
+      // One meter is a frame at 60 m/s.
+      for (let d = 200; d < line.totalMeters - 200; d += 1) {
+        const step = turn(heading(d), heading(d + 1));
+        assert.ok(step < 2, `${step} degrees at ${d} m`);
+      }
+    }
   });
 });
 

@@ -33,7 +33,6 @@ import {
   routeCameraPose,
   shouldEaseRouteCamera,
 } from "./route-camera";
-export { ROUTE_CAMERA_VIEWS, type RouteCameraView } from "./route-camera";
 import { CesiumRouteAnimationEngine } from "./cesium-route-animation";
 import { buildRouteModelDeckLayer } from "./route-animation-deck-model";
 import type { AircraftKind } from "./route-aircraft-meshes";
@@ -57,6 +56,8 @@ import {
   resolveAircraftModel,
   routeModelAttitudeForRoute,
 } from "./route-animation-model";
+
+export { ROUTE_CAMERA_VIEWS, type RouteCameraView } from "./route-camera";
 
 /**
  * How the selected route layer is being drawn, so the animated marker/trail can
@@ -440,6 +441,8 @@ class RouteAnimationEngine {
   private readonly cameraEase = new RouteCameraEase();
   private viewSeconds = 0;
   private savedCenterClamp: boolean | null = null;
+  /** Whether the last render put the camera in the aircraft. */
+  private inPilot = false;
 
   constructor(
     map: MapLibreMap,
@@ -1006,14 +1009,25 @@ class RouteAnimationEngine {
    * the ground below, an aircraft flying high would be out of the picture.
    */
   private applyFollowCamera(): void {
-    if (!this.settings.followCamera || this.totalMeters <= 0) {
-      this.releaseCamera();
-      return;
-    }
     const distance = this.settings.progress * this.totalMeters;
     const point = pointAlongLine(this.coords, this.cumulative, distance, this.elevations);
+    if (!this.settings.followCamera || this.totalMeters <= 0) {
+      this.releaseCamera();
+      // Left in the aircraft, the camera would be inside the model shown again.
+      if (this.inPilot && this.totalMeters > 0) {
+        this.map.jumpTo({
+          center: point.coord,
+          zoom: this.settings.followZoom,
+          pitch: this.settings.followPitch,
+          bearing: point.bearing,
+        });
+      }
+      this.inPilot = false;
+      return;
+    }
     const view = this.settings.cameraView;
     const pilot = view === "pilot" ? this.pilotPose(distance, point) : null;
+    this.inPilot = pilot !== null;
     const pose =
       pilot ??
       routeCameraPose(view, {

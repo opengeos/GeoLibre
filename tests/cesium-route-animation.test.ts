@@ -1267,6 +1267,10 @@ describe("CesiumRouteAnimationEngine camera views", () => {
     assert.equal(listeners.size, 0);
     engine.applySettings(pilot);
     assert.equal(listeners.size, 1);
+    engine.setRoute([], []);
+    assert.equal(listeners.size, 0, "nothing to watch without a route");
+    engine.setRoute(ROUTE, []);
+    assert.equal(listeners.size, 1);
     engine.destroy();
     assert.equal(listeners.size, 0);
   });
