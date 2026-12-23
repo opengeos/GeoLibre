@@ -229,6 +229,10 @@ export function normalizeRouteAnimationSettings(
     ROUTE_ANIM_SPEED_MAX,
     base.speedMps,
   );
+  // Checked first: a saved project can hold anything, also a value that is no key.
+  const aircraft = ROUTE_AIRCRAFT_CHOICES.includes(c.aircraft as RouteAircraftChoice)
+    ? (c.aircraft as RouteAircraftChoice)
+    : null;
   return {
     layerId: typeof c.layerId === "string" && c.layerId.length > 0 ? c.layerId : base.layerId,
     playing: typeof c.playing === "boolean" ? c.playing : base.playing,
@@ -239,7 +243,7 @@ export function normalizeRouteAnimationSettings(
       typeof c.speedManual === "boolean"
         ? c.speedManual
         : speedMps !== DEFAULT_ROUTE_ANIMATION_SETTINGS.speedMps &&
-          speedMps !== AIRCRAFT_DEFAULT_SPEED_MPS[c.aircraft as AircraftKind],
+          speedMps !== AIRCRAFT_DEFAULT_SPEED_MPS[aircraft as AircraftKind],
     loop: typeof c.loop === "boolean" ? c.loop : base.loop,
     progress: clampNumber(c.progress, 0, 1, base.progress),
     followCamera: typeof c.followCamera === "boolean" ? c.followCamera : base.followCamera,
@@ -261,9 +265,7 @@ export function normalizeRouteAnimationSettings(
       : base.markerStyle,
     showTrail: typeof c.showTrail === "boolean" ? c.showTrail : base.showTrail,
     color: typeof c.color === "string" && HEX_COLOR.test(c.color) ? c.color : base.color,
-    aircraft: ROUTE_AIRCRAFT_CHOICES.includes(c.aircraft as RouteAircraftChoice)
-      ? (c.aircraft as RouteAircraftChoice)
-      : base.aircraft,
+    aircraft: aircraft ?? base.aircraft,
     // A link with a scheme other than http, https, data or blob (a saved project
     // can hold anything) is cleared, so the drone is drawn instead.
     modelUrl:

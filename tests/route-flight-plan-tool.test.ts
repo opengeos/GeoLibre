@@ -503,6 +503,92 @@ describe("flight plan click tool", () => {
     assert.ok(Math.max(...zs(onlyLayer(s))) > Math.max(...before) + 200, "written after");
   });
 
+  it("still writes a refused edit after a refresh that found no ground", async () => {
+    const s = setup();
+    s.setTerrain(() => 100);
+    startFlightPlan(s.app);
+    s.click(0, 0);
+    s.click(0.1, 0);
+    finishFlightPlan();
+    const id = [...s.layers.keys()][0];
+    s.locked.add(id);
+    // Moves the start of the ramp, so the layer no longer holds the plan's line.
+    updateFlightPlanOptions(s.app, { landingMeters: 2000 });
+    clearFlightPlanMemos(s);
+    s.setDemState("loading");
+    await refreshFlightPlanLayer(s.app, { select: false });
+    s.setDemState("loaded");
+    s.locked.delete(id);
+    s.endSession(id);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const lngs = (onlyLayer(s).features[0].geometry as { coordinates: number[][] }).coordinates.map(
+      (c) => c[0],
+    );
+    const rampStart = 0.1 * (1 - 2000 / ((0.1 * Math.PI * 6371008.8) / 180));
+    assert.ok(
+      lngs.some((lng) => Math.abs(lng - rampStart) < 1e-5),
+      "the longer landing was written",
+    );
+  });
+
+  it("does not select the route of another project for an edit refused in this one", async () => {
+    const s = setup();
+    startFlightPlan(s.app);
+    s.click(0, 0);
+    s.click(0.1, 0);
+    finishFlightPlan();
+    const id = [...s.layers.keys()][0];
+    s.locked.add(id);
+    updateFlightPlanOptions(s.app, { height: 400 });
+    s.locked.delete(id);
+    // Another project opens, with its own plan and no route chosen.
+    setRouteAnimationSettings({ flightPlan: { ...SAVED_PLAN, height: 900 }, layerId: null });
+    await refreshFlightPlanLayer(s.app, { select: false });
+    assert.equal(getRouteAnimationSettings().layerId, null);
+  });
+
+  it("stops waiting for the editor once no plan is left", async () => {
+    const s = setup();
+    startFlightPlan(s.app);
+    s.click(0, 0);
+    s.click(0.1, 0);
+    finishFlightPlan();
+    const id = [...s.layers.keys()][0];
+    s.locked.add(id);
+    updateFlightPlanOptions(s.app, { height: 400 });
+    s.locked.delete(id);
+    setRouteAnimationSettings({ flightPlan: null });
+    s.endSession(id);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    setRouteAnimationSettings({ flightPlan: { ...SAVED_PLAN, height: 900 } });
+    const updates = s.updates;
+    s.endSession(id);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(s.updates, updates, "a later edit session does not write the plan");
+  });
+
+  it("keeps attributes the user added to the plan line", async () => {
+    const s = setup();
+    startFlightPlan(s.app);
+    s.click(0, 0);
+    s.click(0.1, 0);
+    finishFlightPlan();
+    const data = onlyLayer(s);
+    const id = useAppStore.getState().addGeoJsonLayer("Flight plan", {
+      ...data,
+      features: [
+        { ...data.features[0], properties: { ...data.features[0].properties, pilot: "A" } },
+      ],
+    });
+    s.layers.clear();
+    s.layers.set(id, data);
+    s.setTerrain(() => 300);
+    await refreshFlightPlanLayer(s.app, { select: false, resampleAll: true });
+    useAppStore.getState().removeLayer(id);
+    assert.ok(Math.max(...zs(onlyLayer(s))) > 400, "the heights follow the terrain");
+    assert.equal(onlyLayer(s).features[0].properties?.pilot, "A");
+  });
+
   it("addFlightPlanPoint works without a click and does nothing when not planning", () => {
     const s = setup();
     addFlightPlanPoint(s.app, [5, 5]);
@@ -760,6 +846,25 @@ describe("body radius", () => {
     assert.deepEqual((onlyLayer(s).features[0].geometry as typeof line).coordinates, before);
   });
 
+  it("does not remove a layer of a project opened with a one-point plan either", async () => {
+    const s = setup();
+    setRouteAnimationSettings({ flightPlan: SAVED_PLAN });
+    resumeFlightPlan(s.app);
+    await Promise.resolve();
+    const id = [...s.layers.keys()][0];
+    s.locked.add(id);
+    mock.timers.enable({ apis: ["setTimeout"] });
+    setBody("moon");
+    mock.timers.tick(1000);
+    await Promise.resolve();
+    setRouteAnimationSettings({ flightPlan: { ...SAVED_PLAN, points: [[5, 5]] } });
+    s.locked.delete(id);
+    s.endSession(id);
+    mock.timers.tick(1000);
+    await Promise.resolve();
+    assert.ok(s.layers.has(id));
+  });
+
   it("does not remove a layer of the project opened while a write waited for the editor", async () => {
     const s = setup();
     setRouteAnimationSettings({ flightPlan: SAVED_PLAN });
@@ -800,6 +905,34 @@ describe("body radius", () => {
     setBody("moon");
     mock.timers.tick(1000);
     await Promise.resolve();
+    assert.equal(Math.max(...zs(onlyLayer(s))), 350);
+  });
+
+  it("does not bring back heights of the old body after a refresh that wrote nothing", async () => {
+    const s = setup();
+    s.setTerrain(() => 5000);
+    // Without ramps the line has the same vertices on both bodies.
+    const points: [number, number][] = [
+      [0, 0],
+      [0.004, 0],
+      [0.008, 0],
+    ];
+    setRouteAnimationSettings({
+      flightPlan: { ...SAVED_PLAN, points, takeoffMeters: 0, landingMeters: 0 },
+    });
+    resumeFlightPlan(s.app);
+    await Promise.resolve();
+    mock.timers.enable({ apis: ["setTimeout"] });
+    // The terrain of the Moon is not there yet when the body changes.
+    s.setTerrain(() => 200);
+    s.setDemState("loading");
+    setBody("moon");
+    mock.timers.tick(1000);
+    await Promise.resolve();
+    assert.ok(Math.max(...zs(onlyLayer(s))) > 5000, "nothing written yet");
+    s.setDemState("loaded");
+    s.setDrawnWhere(([lng]) => lng < 0.006);
+    await refreshFlightPlanLayer(s.app, { select: false });
     assert.equal(Math.max(...zs(onlyLayer(s))), 350);
   });
 

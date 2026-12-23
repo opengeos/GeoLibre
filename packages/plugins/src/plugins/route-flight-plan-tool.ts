@@ -65,10 +65,11 @@ let groundMissing = false;
 let generation = 0;
 let detachClicks: (() => void) | null = null;
 /**
- * Set when a selecting refresh starts and cleared when a refresh completes, so
- * a passive refresh that supersedes a selecting one still selects the layer.
+ * The plan of a selecting refresh from its start until a refresh completes, so
+ * a passive refresh that supersedes it still selects the layer. Another
+ * project's plan does not match it.
  */
-let pendingSelect = false;
+let pendingSelect: FlightPlan | null = null;
 /** Drops the wait for the editor lock on the plan layer to end, if one is armed. */
 let stopRetryWatch: (() => void) | null = null;
 /** True from a write refused by an editor lock until a write succeeds. */
@@ -229,6 +230,9 @@ let coarseMemo: (number | null)[] | null = null;
 /** Radius of the body the samples above were taken on. */
 let sampledOnM: number | null = null;
 
+/** The plan whose line still has the heights of the body the project was on before. */
+let oldBodyPlan: FlightPlan | null = null;
+
 /** Z values closer than this to the layer's current ones are not written again. */
 const Z_CHANGE_TOLERANCE_M = 1;
 
@@ -278,21 +282,24 @@ export async function refreshFlightPlanLayer(
 ): Promise<void> {
   generation += 1;
   const mine = generation;
-  if (options.select) pendingSelect = true;
   const plan = getRouteAnimationSettings().flightPlan;
+  if (options.select) pendingSelect = plan;
   const radiusM = getActiveMeanRadiusMeters();
   const path = plan ? flightPlanPath(plan, radiusM) : [];
   if (!plan || path.length < 2) {
-    const existing = findPlanLayer(app);
+    // Only an edit removes the layer: a passive refresh may run after another
+    // project has opened, on a layer that is not ours.
+    const existing = options.select ? findPlanLayer(app) : null;
     if (existing) {
       deselectRoute(existing);
       app.removeLayer?.(existing);
     }
+    if (writePending) stopRetryWatching();
     layerId = null;
     lastWritten = null;
     groundMemo = null;
     coarseMemo = null;
-    pendingSelect = false;
+    pendingSelect = null;
     setMissing(false);
     return;
   }
@@ -300,11 +307,6 @@ export async function refreshFlightPlanLayer(
   // A newer call, or a project or body changed while a sample was pending, wins.
   const stale = (): boolean =>
     mine !== generation || !samePlan() || getActiveMeanRadiusMeters() !== radiusM;
-  // A newer call owns the pending selection and clears it itself; a plan
-  // replaced under this call (another project) must not inherit it.
-  const dropStale = (): void => {
-    if (mine === generation && !samePlan()) pendingSelect = false;
-  };
   // The terrain as drawn is the only ground a passive refresh trusts: elsewhere
   // MapLibre answers from a coarse parent tile. An edit also falls back to that
   // answer for the points that are not drawn, so a plan never starts blank.
@@ -324,7 +326,7 @@ export async function refreshFlightPlanLayer(
     const drawn = Array.isArray(drawnRaw) ? drawnRaw : await drawnRaw;
     const looseRaw = getStyleMap(app) ? sampleGround(app, path, false) : drawn;
     const loose = Array.isArray(looseRaw) ? looseRaw : await looseRaw;
-    if (stale()) return dropStale();
+    if (stale()) return;
     groundMemo = drawn;
     coarseMemo = drawn.map((g, i) => (g === null ? (loose[i] ?? null) : null));
     ground = drawn.map((g, i) => g ?? loose[i] ?? null);
@@ -339,7 +341,7 @@ export async function refreshFlightPlanLayer(
       true,
     );
     const fresh = Array.isArray(freshRaw) ? freshRaw : await freshRaw;
-    if (stale()) return dropStale();
+    if (stale()) return;
     const prev = memo && terrainOn ? memo : null;
     // After a terrain change every point starts unresolved, so the ones the new
     // terrain has not drawn yet stay watched. Their old samples only stand in
@@ -357,7 +359,7 @@ export async function refreshFlightPlanLayer(
     const coarse = prev && coarseMemo?.length === path.length ? coarseMemo : null;
     ground = merged.map((g, i) => g ?? coarse?.[i] ?? null);
   }
-  const select = options.select || pendingSelect;
+  const select = options.select || flightPlansEqual(pendingSelect, plan);
   syncDemWatch?.();
   const existing = findPlanLayer(app);
   // Only an edit of the plan replaces a layer the user has changed since.
@@ -369,7 +371,8 @@ export async function refreshFlightPlanLayer(
   // loading): heights built now would count from sea level and overwrite good
   // ones. Keep the layer as it is; the next DEM event tries again.
   if (!options.select && existing && terrainOn && ground.every((g) => g === null)) {
-    finishRefresh(existing, select);
+    // An edit still waiting for the editor stays pending until it is written.
+    if (!writePending) finishRefresh(existing, select);
     return;
   }
   const built = buildFlightPlanFeature(plan, ground, radiusM);
@@ -382,10 +385,17 @@ export async function refreshFlightPlanLayer(
 
   let id = existing;
   if (id) {
-    if (!options.select && terrainOn && !movedBody) {
+    // Attributes the user added to the line survive the rebuild.
+    const stored = useAppStore.getState().layers.find((l) => l.id === id);
+    built.feature.properties = {
+      ...stored?.geojson?.features?.[0]?.properties,
+      ...built.feature.properties,
+    };
+    if (!options.select && terrainOn && !flightPlansEqual(oldBodyPlan, plan)) {
       keepSavedHeights(currentCoordinates(id), built.feature.geometry.coordinates, ground);
     }
     if (!options.select && sameLine(currentCoordinates(id), built.feature.geometry.coordinates)) {
+      oldBodyPlan = null;
       finishRefresh(id, select);
       return;
     }
@@ -400,6 +410,7 @@ export async function refreshFlightPlanLayer(
     useAppStore.getState().setLayerStyle(id, { ...PLAN_LAYER_STYLE });
   }
   lastWritten = { id, coordinates: built.feature.geometry.coordinates };
+  oldBodyPlan = null;
   if (writePending) stopRetryWatching();
   finishRefresh(id, select);
 }
@@ -410,7 +421,7 @@ export async function refreshFlightPlanLayer(
  * flight in progress.
  */
 function finishRefresh(id: string, select: boolean): void {
-  pendingSelect = false;
+  pendingSelect = null;
   if (select && getRouteAnimationSettings().layerId !== id) {
     setRouteAnimationSettings({ layerId: id, progress: 0, playing: false });
   }
@@ -448,9 +459,7 @@ function retryWhenUnlocked(app: GeoLibreAppAPI): void {
   if (stopRetryWatch) return;
   const retry = (): void => {
     setTimeout(() => {
-      // Without a plan, another project is open: its layers are not ours to refresh.
-      if (!writePending || !getRouteAnimationSettings().flightPlan) return;
-      refreshQuietly(app, { select: false });
+      if (writePending) refreshQuietly(app, { select: false });
     }, 0);
   };
   const unsubscribes = [
@@ -565,6 +574,7 @@ function watchBody(app: GeoLibreAppAPI): void {
     if (next === radiusM) return;
     radiusM = next;
     const { flightPlan } = getRouteAnimationSettings();
+    oldBodyPlan = flightPlan;
     // Later, so that a project opened on another body has replaced the plan by
     // then: that plan comes with its own line.
     setTimeout(() => {
@@ -814,7 +824,7 @@ export function clearFlightPlan(app: GeoLibreAppAPI): void {
   lastWritten = null;
   groundMemo = null;
   coarseMemo = null;
-  pendingSelect = false;
+  pendingSelect = null;
   stopRetryWatching();
   setMissing(false);
 }
