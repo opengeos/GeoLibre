@@ -218,6 +218,13 @@ export interface GeoLensLabels {
   publishVisibilityPrivate: string;
   publishVisibilityInternal: string;
   publishVisibilityPublic: string;
+  publishGroups: string;
+  publishGroupsKeep: string;
+  publishGroupsChoose: string;
+  publishGroupsNone: string;
+  publishGroupsHint: string;
+  publishGroupsRequired: string;
+  publishGroupsTooMany: (limit: number) => string;
   publishLayersHeading: (published: number, total: number) => string;
   publishNoLayers: string;
   publishStatusPublishable: string;
@@ -380,6 +387,16 @@ export const DEFAULT_GEOLENS_LABELS: GeoLensLabels = {
   publishVisibilityPrivate: "Private (GeoLens admins may have access)",
   publishVisibilityInternal: "Internal (signed-in users)",
   publishVisibilityPublic: "Public (anyone)",
+  publishGroups: "Groups",
+  publishGroupsKeep: "Keep current (new items have none)",
+  publishGroupsChoose: "Only the groups I choose",
+  publishGroupsNone: "No groups",
+  publishGroupsHint:
+    "Every other group is removed from the map and the layers uploaded with it, even one not " +
+    "listed here. Only Private limits access to the chosen groups, the owner and admins: with " +
+    "Internal or Public, everyone at that level still has it.",
+  publishGroupsRequired: "Choose at least one group, or pick another Groups setting.",
+  publishGroupsTooMany: (limit) => `Choose at most ${limit} groups.`,
   publishLayersHeading: (published, total) => `Layers: ${published} of ${total} will be published`,
   publishNoLayers: "The project has no layers to publish.",
   publishStatusPublishable: "publishes",
@@ -1808,6 +1825,9 @@ interface PublishSection {
   dispose: () => void;
 }
 
+/** The most groups GeoLens accepts on one dataset or map. */
+const MAX_PUBLISH_GROUPS = 100;
+
 const PUBLISH_STATUS_COLORS: Record<GeoLensPublishStatus, string> = {
   publishable: "background:hsl(142 70% 40% / 0.18);color:hsl(var(--foreground));",
   lossy: "background:hsl(38 92% 50% / 0.22);color:hsl(var(--foreground));",
@@ -1882,6 +1902,97 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
   const hiddenPublic = el("div", CSS.error, "");
   hiddenPublic.setAttribute("role", "status");
   const choices = new Map<string, boolean>();
+  // The server doesn't say which groups an item has, so the choice is between
+  // leaving them alone and replacing them. It goes back to "keep" after a
+  // publish, or the next one would undo sharing changed in GeoLens meanwhile.
+  const groupsBox = el("div", "display:none;flex-direction:column;gap:4px;");
+  const groupsLabel = el("label", "font-size:11px;font-weight:600;", labels.publishGroups);
+  const groupsSelect = el(
+    "select",
+    `${CSS.input}display:block;margin-top:3px;`,
+  ) as HTMLSelectElement;
+  for (const [value, text] of [
+    ["", labels.publishGroupsKeep],
+    ["choose", labels.publishGroupsChoose],
+    ["none", labels.publishGroupsNone],
+  ] as const) {
+    const option = el("option", "", text);
+    option.value = value;
+    groupsSelect.append(option);
+  }
+  groupsLabel.append(groupsSelect);
+  const groupsList = el(
+    "fieldset",
+    "display:none;margin:0;padding:4px 6px;max-height:120px;overflow-y:auto;" +
+      "border:1px solid hsl(var(--border));border-radius:6px;",
+  );
+  groupsList.setAttribute("aria-label", labels.publishGroupsChoose);
+  const groupsHint = el("div", CSS.hint, labels.publishGroupsHint);
+  groupsBox.append(groupsLabel, groupsList, groupsHint);
+  const groupInputs = (): HTMLInputElement[] => [...groupsList.querySelectorAll("input")];
+  const showGroupList = (): void => {
+    groupsList.style.display = groupsSelect.value === "choose" ? "block" : "none";
+    groupsHint.style.display = groupsSelect.value ? "" : "none";
+  };
+  const keepGroups = (): void => {
+    groupsSelect.value = "";
+    for (const input of groupInputs()) input.checked = false;
+    showGroupList();
+    clearGroupsError();
+  };
+  const offerGroups = (groups: GeoLensPublishCapabilities["groups"]): void => {
+    const offered = new Map(groupInputs().map((input) => [input.value, input.checked]));
+    // Reconnecting to the same account keeps what was picked. A renamed group
+    // may also have moved in the list.
+    const sameGroups =
+      offered.size === groups.length && groups.every((group) => offered.has(group.id));
+    groupsList.replaceChildren(
+      ...groups.map((group) => {
+        const label = el("label", "display:flex;gap:6px;align-items:baseline;font-size:11px;");
+        const input = el("input", "") as HTMLInputElement;
+        input.type = "checkbox";
+        input.value = group.id;
+        input.checked = sameGroups && offered.get(group.id) === true;
+        label.append(input, el("span", "word-break:break-word;", group.name));
+        return label;
+      }),
+    );
+    groupsBox.style.display = groups.length ? "flex" : "none";
+    if (!sameGroups) keepGroups();
+  };
+  /** The groups to send: undefined keeps the current ones. */
+  const chosenGroups = (): string[] | undefined =>
+    groupsSelect.value === "choose"
+      ? groupInputs()
+          .filter((input) => input.checked)
+          .map((input) => input.value)
+      : groupsSelect.value === "none"
+        ? []
+        : undefined;
+  /** What is wrong with the choice, or "" when it can be sent. */
+  const groupsError = (): string => {
+    if (groupsSelect.value !== "choose") return "";
+    const count = chosenGroups()?.length ?? 0;
+    if (count === 0) return labels.publishGroupsRequired;
+    return count > MAX_PUBLISH_GROUPS ? labels.publishGroupsTooMany(MAX_PUBLISH_GROUPS) : "";
+  };
+  const clearGroupsError = (): void => {
+    const messages = [
+      labels.publishGroupsRequired,
+      labels.publishGroupsTooMany(MAX_PUBLISH_GROUPS),
+    ];
+    // Another error stays: changing the groups doesn't answer it.
+    if (!groupsError() && messages.includes(errorLine.textContent ?? "")) {
+      errorLine.textContent = "";
+    }
+  };
+  groupsSelect.addEventListener("change", showGroupList);
+  groupsBox.addEventListener("change", () => {
+    clearGroupsError();
+    renderPlan();
+  });
+  showGroupList();
+
   const layersHeading = el("div", CSS.editsHeading, "");
   const layerList = el("div", "display:flex;flex-direction:column;gap:4px;");
   const basemapLine = el("div", CSS.hint, "");
@@ -1906,6 +2017,7 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
     blocker,
     nameLabel,
     visibilityLabel,
+    groupsBox,
     layersHeading,
     layerList,
     basemapLine,
@@ -1966,6 +2078,8 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
   const listed = (plan: GeoLensPublishPlan | null): string =>
     JSON.stringify([
       visibilitySelect.value,
+      groupsSelect.value,
+      chosenGroups(),
       plan?.entries.map((entry) => {
         const builder = entry.mapLayer?.style_config?.builder as
           | Record<string, unknown>
@@ -2090,6 +2204,8 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
     if (controller && pressed) status.focus();
     nameInput.disabled = !!controller;
     visibilitySelect.disabled = !!controller;
+    groupsSelect.disabled = !!controller;
+    groupsList.disabled = !!controller;
     renderPlan();
     if (leaving) (started.disabled ? toggle : started).focus();
   };
@@ -2238,6 +2354,14 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
       nameInput.reportValidity();
       return;
     }
+    const groups = chosenGroups();
+    const groupsProblem = groupsError();
+    if (groupsProblem) {
+      status.textContent = "";
+      errorLine.textContent = groupsProblem;
+      groupInputs()[0]?.focus();
+      return;
+    }
     warnedList = drawn;
     let review: HTMLElement | null = null;
     const controller = new AbortController();
@@ -2287,6 +2411,7 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
       const result = await runGeoLensPublish(runClient, plan, {
         mapName: mapName || store.projectName,
         visibility: (visibilitySelect.value || undefined) as GeoLensPublishVisibility | undefined,
+        groups,
         intent: publicationIntent(
           capabilities?.statusOrder ?? [],
           capabilities?.requireMetadataForPublish ?? false,
@@ -2368,6 +2493,7 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
         (e) => e.datasetKey && changedKeys.has(e.datasetKey) && !unsettled.has(e.layerId),
       );
       const mapSaved = result.map !== null && result.map.action !== "error";
+      if (!dryRun && mapSaved && !result.error && unsettled.size === 0) keepGroups();
       status.textContent = dryRun
         ? labels.publishDryRunDone
         : mapSaved && (result.error !== null || unsettled.size > 0)
@@ -2448,6 +2574,7 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
       );
       choices.clear();
       visibilitySelect.value = "";
+      keepGroups();
       nameEdited = false;
       nameInput.value = "";
       if (!busy) {
@@ -2488,6 +2615,7 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
       client = nextClient;
       capabilities = nextCapabilities;
       capabilitiesError = nextError;
+      offerGroups(nextCapabilities?.groups ?? []);
       section.style.display = client ? "flex" : "none";
       if (open) renderPlan();
     },
