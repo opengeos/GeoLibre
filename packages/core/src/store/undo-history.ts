@@ -696,8 +696,13 @@ function finishHistoryStep(previousBasemapStyleUrl: string): void {
     s.ui.perFeatureExportLayerId && !layerIds.has(s.ui.perFeatureExportLayerId)
       ? null
       : s.ui.perFeatureExportLayerId;
+  const similarFeaturesReference =
+    s.ui.similarFeaturesReference && !layerIds.has(s.ui.similarFeaturesReference.layerId)
+      ? null
+      : s.ui.similarFeaturesReference;
   const uiChanged =
     attributeTableDrafts !== s.ui.attributeTableDrafts ||
+    similarFeaturesReference !== s.ui.similarFeaturesReference ||
     selectByExpressionLayerId !== s.ui.selectByExpressionLayerId ||
     selectByLocationLayerId !== s.ui.selectByLocationLayerId ||
     loadEditorFeaturesLayerId !== s.ui.loadEditorFeaturesLayerId ||
@@ -717,6 +722,7 @@ function finishHistoryStep(previousBasemapStyleUrl: string): void {
             selectByLocationLayerId,
             loadEditorFeaturesLayerId,
             perFeatureExportLayerId,
+            similarFeaturesReference,
           },
         }
       : {}),

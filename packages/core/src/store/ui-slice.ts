@@ -8,6 +8,13 @@ import type { Feature, Geometry } from "geojson";
 import type { ProcessingRerunRequest } from "../types";
 import type { SliceCreator } from "./types";
 
+/** The feature a Find similar features search starts from. */
+export interface SimilarFeaturesReference {
+  layerId: string;
+  /** The id the selection knows the feature by (see `featureSelectionId`). */
+  featureId: string;
+}
+
 export type ConversionToolKind =
   | "vector-to-vector"
   | "vector-to-geoparquet"
@@ -223,6 +230,14 @@ export interface UiSlice {
     selectByLocationOpen: boolean;
     /** Same contract as `selectByExpressionLayerId`, for Select by Location. */
     selectByLocationLayerId: string | null;
+    /** Find similar features panel visibility. */
+    similarFeaturesOpen: boolean;
+    /**
+     * The feature the Find similar features panel compares the rest of its
+     * layer with, or null while the panel waits for one. Named by id, so the
+     * panel reads the feature's attributes as they are now.
+     */
+    similarFeaturesReference: SimilarFeaturesReference | null;
     /**
      * Pending "re-run from History" request. Written by the History panel just
      * before it opens the target processing dialog; consumed and cleared by
@@ -296,6 +311,11 @@ export interface UiSlice {
   setSelectByExpressionOpen: (open: boolean, layerId?: string | null) => void;
   /** Open/close Select by Location, optionally preselecting a target layer. */
   setSelectByLocationOpen: (open: boolean, layerId?: string | null) => void;
+  /**
+   * Open/close Find similar features. Opening with a reference points the
+   * panel at that feature, also when it is open already; closing forgets it.
+   */
+  setSimilarFeaturesOpen: (open: boolean, reference?: SimilarFeaturesReference | null) => void;
   setProcessingRerun: (request: ProcessingRerunRequest | null) => void;
   setCollaborateDialogOpen: (open: boolean) => void;
   setZoomToSelectedFeature: (enabled: boolean) => void;
@@ -346,6 +366,8 @@ export const createUiSlice: SliceCreator<UiSlice> = (set) => ({
     selectByExpressionLayerId: null,
     selectByLocationOpen: false,
     selectByLocationLayerId: null,
+    similarFeaturesOpen: false,
+    similarFeaturesReference: null,
     processingRerun: null,
     zoomToSelectedFeature: false,
     showEdgeLengths: false,
@@ -518,6 +540,14 @@ export const createUiSlice: SliceCreator<UiSlice> = (set) => ({
         ...s.ui,
         selectByLocationOpen: open,
         selectByLocationLayerId: open ? (layerId ?? null) : null,
+      },
+    })),
+  setSimilarFeaturesOpen: (open, reference) =>
+    set((s) => ({
+      ui: {
+        ...s.ui,
+        similarFeaturesOpen: open,
+        similarFeaturesReference: open ? (reference ?? null) : null,
       },
     })),
   setCollaborateDialogOpen: (open) =>

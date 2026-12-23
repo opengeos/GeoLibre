@@ -186,6 +186,20 @@ export const SelectByExpressionDialog = lazy(() =>
     }),
 );
 
+export const SimilarFeaturesPanel = lazy(() =>
+  import("../selection/SimilarFeaturesPanel")
+    .then((module) => ({
+      default: module.SimilarFeaturesPanel,
+    }))
+    .catch((error) => {
+      // Same chunk-load fallback rationale as ProcessingDialog above.
+      console.error("Failed to load SimilarFeaturesPanel", error);
+      const Fallback = (() =>
+        null) as unknown as typeof import("../selection/SimilarFeaturesPanel").SimilarFeaturesPanel;
+      return { default: Fallback };
+    }),
+);
+
 export const SelectByLocationDialog = lazy(() =>
   import("../selection/SelectByLocationDialog")
     .then((module) => ({

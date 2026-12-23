@@ -76,6 +76,10 @@ function uiSetterCalls(layerId: string): Array<[string, () => void]> {
     ["setProcessingHistoryOpen", () => store().setProcessingHistoryOpen(true)],
     ["setSelectByExpressionOpen", () => store().setSelectByExpressionOpen(true, layerId)],
     ["setSelectByLocationOpen", () => store().setSelectByLocationOpen(true, layerId)],
+    [
+      "setSimilarFeaturesOpen",
+      () => store().setSimilarFeaturesOpen(true, { layerId, featureId: "0" }),
+    ],
     ["setProcessingRerun", () => store().setProcessingRerun(rerun)],
     ["setZoomToSelectedFeature", () => store().setZoomToSelectedFeature(true)],
     ["setShowEdgeLengths", () => store().setShowEdgeLengths(true)],
