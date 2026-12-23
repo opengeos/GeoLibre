@@ -27,6 +27,7 @@ afterEach(() => {
     progress: 0,
     loop: false,
   });
+  useAppStore.setState({ layers: [] });
 });
 
 function layer(id: string, name: string, geometry: unknown): GeoLibreLayer {
@@ -745,7 +746,6 @@ describe("RouteAnimationPanel", () => {
       assert.equal(after.progress, state.progress);
       assert.equal(after.playing, false, "a swap pauses, like opening a project");
       assert.deepEqual([...stub.layers.keys()], [id], "the plan line is not built twice");
-      act(() => useAppStore.setState({ layers: [] }));
     });
 
     it("stops collecting clicks when the panel unmounts", () => {
@@ -968,6 +968,27 @@ describe("RouteAnimationPanel", () => {
       });
       await settle();
       assert.ok(routeAnimation.getRouteAnimationDurationSeconds() > before * 2);
+    });
+
+    it("brings the route back when the same project is opened again", async () => {
+      const settle = () =>
+        act(async () => {
+          await new Promise((r) => setTimeout(r, 0));
+        });
+      act(() => useAppStore.setState({ layers: [trail] }));
+      act(() => routeAnimation.openRouteAnimationPanel(noMapApp));
+      renderPanel();
+      act(() => routeAnimation.setRouteAnimationSettings({ layerId: "trail" }));
+      await settle();
+      const seconds = routeAnimation.getRouteAnimationDurationSeconds();
+      assert.ok(seconds > 0);
+      act(() => {
+        useAppStore.setState((s) => ({ projectGeneration: s.projectGeneration + 1 }));
+        routeAnimation.restoreRouteAnimation(noMapApp, { open: true, layerId: "trail" });
+      });
+      assert.equal(routeAnimation.getRouteAnimationDurationSeconds(), 0, "cleared until resolved");
+      await settle();
+      assert.equal(routeAnimation.getRouteAnimationDurationSeconds(), seconds);
     });
 
     // V2: the flight plan layer is rebuilt in place once the terrain loads. The

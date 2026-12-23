@@ -8,6 +8,7 @@ import { updateGeoJsonSourceData } from "@geolibre/map/geojson-source-data";
 import type { GeoJSONSource, Map as MapLibreMap } from "maplibre-gl";
 import type { Feature, LineString, Point } from "geojson";
 import type { Layer } from "@deck.gl/core";
+import { useAppStore } from "@geolibre/core";
 import type { GeoLibreAppAPI, GeoLibreDeckGL, GeoLibrePlugin } from "../types";
 import { getStyleMap } from "./style-map";
 import { colorToRgba } from "./deck-style-utils";
@@ -1059,6 +1060,8 @@ let settings: RouteAnimationSettings = { ...DEFAULT_ROUTE_ANIMATION_SETTINGS };
 // re-derivable from `layerId`, so the panel re-resolves it rather than the
 // project embedding it. Re-applied whenever the engine (re)attaches to a map.
 let routeCoords: LngLat[] = [];
+/** The store's `projectGeneration` the route was resolved in. */
+let routeGeneration = 0;
 // Raw Z per vertex (aligned with routeCoords) plus how the layer is drawn, so
 // the engine can lift the marker/trail onto the elevated 3D line (#1210).
 let routeElevations: number[] = [];
@@ -1285,6 +1288,7 @@ export function setRouteAnimationRoute(coords: LngLat[], elevations: number[] = 
     elevations.every((z, i) => z === routeElevations[i]);
   routeCoords = coords;
   routeElevations = elevations;
+  routeGeneration = useAppStore.getState().projectGeneration;
   if (unchanged) return;
   engine?.setRoute(coords, elevations);
   // If the route can no longer be animated (e.g. the selected layer was deleted),
@@ -1350,10 +1354,13 @@ export function restoreRouteAnimation(app: GeoLibreAppAPI, state?: unknown): boo
   next.playing = false;
   // Drop the previous project's geometry so nothing draws a stale route while the
   // panel re-resolves it from `layerId`. A renderer swap restores the layer that
-  // is already selected: the panel then sees no change and resolves nothing, so
-  // the geometry has to stay for the engine on the new map.
-  const sameLayer = next.layerId !== null && next.layerId === settings.layerId;
-  if (!sameLayer) {
+  // is already selected, in the same project: the panel then sees no change and
+  // resolves nothing, so the geometry has to stay for the engine on the new map.
+  const keepRoute =
+    next.layerId !== null &&
+    next.layerId === settings.layerId &&
+    routeGeneration === useAppStore.getState().projectGeneration;
+  if (!keepRoute) {
     routeCoords = [];
     routeElevations = [];
     routeElevation = FLAT_ELEVATION;
@@ -1370,12 +1377,10 @@ export function restoreRouteAnimation(app: GeoLibreAppAPI, state?: unknown): boo
   const wasVisible = panelVisible;
   if (shouldOpen) openRouteAnimationPanel(app);
   else closeRouteAnimationPanel(app);
-  // An already-open panel on the same map keeps its engine (attachEngine only
-  // rebuilds on a map change), so without this it would keep the old route and
-  // the previous project's color/markerStyle/speed/playing until the user touches
-  // a control. Only after the attach above: until then a swap leaves the engine on
-  // the removed map, which must not be drawn on.
-  if (!sameLayer) {
+  // An already-open panel on the same map keeps its engine, so pass it the change.
+  // Only after the attach above: until then a swap leaves the engine on the
+  // removed map, which must not be drawn on.
+  if (!keepRoute) {
     engine?.setRoute([]);
     engine?.applyElevation(FLAT_ELEVATION);
   }

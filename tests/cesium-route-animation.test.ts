@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it, mock } from "node:test";
-import type { MapViewState } from "@geolibre/core";
+import { type MapViewState, useAppStore } from "@geolibre/core";
 import type { CesiumSceneHandle } from "@geolibre/map";
 import {
   CesiumRouteAnimationEngine,
@@ -1289,6 +1289,21 @@ describe("CesiumRouteAnimationEngine", () => {
       assert.equal(markerOf(globe.mock).show, true);
 
       restoreRouteAnimation(globe.app, { open: true, layerId: "other" });
+      assert.equal(markerOf(globe.mock).show, false);
+
+      closeRouteAnimationPanel();
+      restoreRouteAnimation(globe.app, undefined);
+    });
+
+    it("drops the route when another project uses the same layer id", () => {
+      const globe = createGlobeHost();
+      openRouteAnimationPanel(globe.app);
+      setRouteAnimationSettings({ ...DEFAULT_ROUTE_ANIMATION_SETTINGS, layerId: "track" });
+      setRouteAnimationRoute(ROUTE, ELEVATIONS);
+      assert.equal(markerOf(globe.mock).show, true);
+
+      useAppStore.setState((s) => ({ projectGeneration: s.projectGeneration + 1 }));
+      restoreRouteAnimation(globe.app, { open: true, layerId: "track" });
       assert.equal(markerOf(globe.mock).show, false);
 
       closeRouteAnimationPanel();
