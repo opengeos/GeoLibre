@@ -107,6 +107,19 @@ describe("GeoLens plugin project state", () => {
 describe("layer key mapping", () => {
   const base = { serverUrl: saved.serverUrl, mapKey: MAP_KEY };
 
+  it("keeps every left-out layer and drops malformed ids", () => {
+    const ids = [...Array.from({ length: 600 }, (_, i) => `layer-${i}`), "x".repeat(300)];
+    const restored = normalizeGeoLensProjectState({
+      ...saved,
+      uncheckedLayers: [...ids, "layer-0", "", 7, null, {}],
+    });
+    assert.deepEqual(restored.uncheckedLayers, ids);
+    for (const bad of ["layer-1", { 0: "layer-1" }, 3, null, []]) {
+      const state = normalizeGeoLensProjectState({ ...saved, uncheckedLayers: bad });
+      assert.ok(!("uncheckedLayers" in state));
+    }
+  });
+
   it("keeps a layer id named __proto__ as data", () => {
     const layerKeys = JSON.parse(`{"__proto__": "${DATASET_KEY}", "layer-1": "${DATASET_KEY}"}`);
     const state = normalizeGeoLensProjectState({ ...base, layerKeys });

@@ -2200,10 +2200,11 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
         ? labels.publishCancelled
         : labels.publishError(messageOf(error));
     } finally {
-      setBusy(null);
       // A project opened during the run goes back to "Keep current", under its own name;
-      // the store subscription left the controls alone while the run was busy.
+      // the store subscription left the controls alone while the run was busy. First, so
+      // the redraw below doesn't warn about the visibility chosen for the other project.
       if (useAppStore.getState().projectLoadCount !== projectLoad) resetForProject(false);
+      setBusy(null);
     }
   };
 

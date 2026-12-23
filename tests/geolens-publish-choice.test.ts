@@ -327,6 +327,15 @@ describe("choosing layers in the panel", () => {
     assert.equal(panel.checkbox("shown").checked, false, "a layer left out stays out");
   });
 
+  it("doesn't take a layer id such as constructor for a published one", async (t) => {
+    const ids = ["constructor", "__proto__"];
+    const panel = await openPanel(t, [
+      drawing("shown"),
+      ...ids.map((id) => drawing(id, { visible: false })),
+    ]);
+    for (const id of ids) assert.equal(panel.checkbox(id).checked, false, id);
+  });
+
   it("forgets the choices when another project opens", async (t) => {
     const panel = await openPanel(t, [drawing("shown"), drawing("off", { visible: false })]);
     panel.toggle("off");
@@ -336,6 +345,25 @@ describe("choosing layers in the panel", () => {
     }));
     await t.waitFor(() => assert.equal(panel.checkbox("next").checked, true));
     assert.equal(panel.checkbox("off").checked, false);
+  });
+
+  it("drops the public notice when another project opens during a publish", async (t) => {
+    const panel = await openPanel(t, [drawing("shown"), drawing("off", { visible: false })]);
+    panel.share("public");
+    panel.click(labels.publishRun);
+    setGeoLensProjectState({
+      serverUrl: SERVER,
+      mapKey: MAP_KEY,
+      layerKeys: { off: "geolibre-aaa" },
+    });
+    useAppStore.setState((store) => ({
+      projectLoadCount: store.projectLoadCount + 1,
+      layers: [drawing("next"), drawing("off", { visible: false })],
+    }));
+    await t.waitFor(() => assert.ok(panel.manifests.length > 0));
+    await t.waitFor(() => assert.equal(panel.checkbox("next").disabled, false));
+    assert.equal(panel.checkbox("off").checked, true);
+    assert.ok(!document.body.textContent!.includes(labels.publishHiddenPublic(1)));
   });
 
   it("remembers what was left out when the reply is lost", async (t) => {

@@ -1035,7 +1035,7 @@ export function planGeoLensPublish(input: GeoLensPublishInput): GeoLensPublishPl
       const publishedBefore =
         source.kind === "dataset"
           ? sameServer && input.state.mapKey !== null
-          : savedLayerKeys[layer.id] !== undefined;
+          : Object.hasOwn(savedLayerKeys, layer.id);
       entries.push({
         ...base,
         selected: chosen ?? publishesByDefault({ hidden, publishedBefore }),

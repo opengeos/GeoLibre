@@ -88,10 +88,14 @@ export function normalizeGeoLensProjectState(value: unknown): GeoLensProjectStat
   // to remember.
   const serverUrl = cleanServerUrl(value.serverUrl);
   if (!serverUrl) return emptyState();
+  // Not capped like the keys: a dropped id would check a layer the user left
+  // out again, and so publish it.
   const uncheckedLayers = Array.isArray(value.uncheckedLayers)
-    ? value.uncheckedLayers
-        .filter((id): id is string => typeof id === "string" && isLayerId(id))
-        .slice(0, MAX_LAYER_KEYS)
+    ? [
+        ...new Set(
+          value.uncheckedLayers.filter((id): id is string => typeof id === "string" && id !== ""),
+        ),
+      ]
     : [];
   return {
     serverUrl,
