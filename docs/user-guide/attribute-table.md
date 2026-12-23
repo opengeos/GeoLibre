@@ -71,10 +71,92 @@ layer's actions menu):
 | **Zoom to Selection**                      | Fit the map to the selected features.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | **Show edge lengths**                      | Label each side of the selected polygons with its length, in the units of the **Scale bar units** setting. A side runs from corner to corner, so a densified straight side or a curved frontage gets one label. Lengths are measured on the ellipsoid, like the measure tool. Labels too long for their side on screen appear as you zoom in. A selection with more than 2,000 sides or 50,000 polygon ring positions gets no labels at all, and zooming in does not bring them back: select fewer polygons or simplify dense geometry to see them. Available on the MapLibre and Mapbox maps. |
 | **Pin feature to compare** | With one feature selected, pin it, then hover other features on its layer: the tooltip lists the fields where the hovered feature differs, with the difference for numbers (`+42,000`) and the pinned value for text. It uses the fields, labels and number formats of the layer's popup, and never shows a hidden field. The pin is a snapshot of the feature's attributes when you pinned it. **Stop comparing** removes it. Available on the MapLibre, Mapbox and ArcGIS maps. |
+| **Find similar features...** | Pick one feature and list the features of its layer most like it by their attributes, selected on the map. In the **Edit** menu only. See [Finding similar features](#finding-similar-features). |
 | **Export Selected Features as Layer**      | Copy the selection into a new layer.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 
 The layer's actions menu also has **Select features**, which draws a selection
 on the map by click, rectangle, polygon, freehand, or radius.
+
+## Finding similar features
+
+**Edit → Find similar features...** takes one feature and lists the features of
+its layer most like it by their attributes: the parcels most like this one, the
+towns most like that one. It compares attribute values only, never geometry or
+location.
+
+1. Select one feature, on the map or in the table, and choose **Edit → Find
+   similar features...**. With no single feature selected the panel opens and
+   waits: select one, then choose **Use the selected feature**.
+2. Under **Compare by**, tick the fields that should count. The layer's number
+   fields are ticked to begin with, up to the first twelve, leaving out row
+   identifiers (`id`, `fid`, `gid`, `oid`, `objectid`, `ogc_fid`). Text and
+   yes/no fields can be ticked too. **Number fields** goes back to that
+   starting set and **None** clears it.
+3. The panel lists the closest features, closest first, and selects them
+   together with the picked one, so the map highlights them and **Zoom to
+   Selection**, **Export Selected Features as Layer** and the table's **Show
+   Selected** work on them. **Results to show** sets how many: 5, 10, 25 or 50.
+
+Each result carries a percentage and the reasons for it: the fields it is
+closest to the picked feature on and, where one stands out, the field it is
+furthest apart on. Click a result to zoom to it and see every compared field
+beside the picked feature's value. **Find features similar to this one**
+searches again from that result, so you can walk from match to match. The
+fields ticked are kept while you stay on the same layer.
+
+How the percentage is worked out:
+
+- A **number** field is compared by where each value stands among the layer's
+  values, not by its size: the lowest value stands at 0, the highest at 1, and
+  the rest by how many values lie below them, with equal values sharing a
+  place. Two features are as far apart on the field as their standings are.
+  That way a field does not count for more because of its units, and one
+  extreme value cannot flatten it. With a single city of 2,400,000 residents
+  among towns of a few hundred to a few thousand, comparing by size would make
+  every town look alike; by standing, they still differ.
+- A **text** or **yes/no** field either matches exactly or does not, and a
+  difference counts as much as the lowest against the highest value of a
+  number field. A field is compared as a number only when every value it holds
+  is a number, so numbers stored as text, dates, and fields that mix numbers
+  with text match exactly or do not, as text does.
+- The percentage is the average over the fields compared, rounded. 100% and 0%
+  are kept for the exact ends, so a near match of 99.6% reads 99%. A feature
+  with no value in a field is compared on the others, and its result says so
+  ("Compared on 3 of 4 fields"). Features with the same average are listed by
+  how many fields they were compared on, most first, then in the layer's own
+  order.
+
+What it works on, and where it stops:
+
+- The fields offered are those the layer shows: a hidden or excluded field is
+  not offered, and neither is one that cannot tell two features apart because
+  it holds a single value throughout. Pictures stored in the data are not
+  compared. A field's label and number format are the ones the layer's popup
+  gives it, and calculated fields and joined fields count like any other.
+- It searches the features GeoLibre holds for the layer: a GeoJSON-backed
+  layer, a SQL Workspace result added as a layer included, or a large layer
+  kept in its packed form. A vector tile layer and a DuckDB query layer hold
+  no features to compare: with a feature of one selected, the panel says so.
+- It compares every feature of the layer, including ones hidden on the map by
+  a filter, a quick filter, a floor choice, the Time Slider or rule-based
+  symbology, and notes that when one of them narrows the layer.
+- An OGC API Features, Iceberg or cloud warehouse layer whose download stopped
+  at its feature limit is searched with a note that the features not loaded
+  are left out. Other downloads that stop early, such as an ArcGIS layer added
+  with a feature limit, are not marked as partial, so they are searched
+  without the note.
+- An ArcGIS feature layer that loads by viewport, and a cloud warehouse layer
+  set to re-query when the map viewport changes, are not searched: they hold
+  only the features in view, and those change as the map moves.
+- On a large layer that GeoLibre keeps only in its packed form (a dropped file
+  of more than 50,000 features, for example), the results are listed and
+  selected and a click still zooms to one, but the map does not draw a
+  selection highlight on such a layer, for this or any other selection.
+- Nothing about a search is saved with the project. Closing the panel forgets
+  the picked feature and leaves the selection as it is.
+
+Features that carry foundation-model embeddings can also be searched by those,
+with **Processing → Embedding Similarity & Few-Shot**.
 
 ## Managing fields
 

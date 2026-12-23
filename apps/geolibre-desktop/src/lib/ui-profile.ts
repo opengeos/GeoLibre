@@ -520,6 +520,12 @@ export const MENU_ITEM_CATALOG: readonly MenuItemCatalogEntry[] = [
     tier: "intermediate",
   },
   {
+    id: "edit.findSimilar",
+    menuId: "edit",
+    labelKey: "toolbar.item.findSimilarEllipsis",
+    tier: "intermediate",
+  },
+  {
     id: "edit.exportSelection",
     menuId: "edit",
     labelKey: "toolbar.item.exportSelection",

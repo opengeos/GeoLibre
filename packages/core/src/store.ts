@@ -42,6 +42,7 @@ export type {
   ConversionToolKind,
   NetworkToolKind,
   RasterToolKind,
+  SimilarFeaturesReference,
   StatisticsToolKind,
   VectorToolKind,
 } from "./store/ui-slice";
