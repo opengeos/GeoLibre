@@ -78,6 +78,7 @@ import {
 } from "./geolens-api";
 import {
   getGeoLensProjectState,
+  normalizeGeoLensProjectState,
   setGeoLensProjectState,
   snapshotGeoLensProjectState,
 } from "./geolens-project-state";
@@ -362,7 +363,7 @@ export const DEFAULT_GEOLENS_LABELS: GeoLensLabels = {
   publishMapName: "Map name",
   publishVisibility: "Visibility",
   publishVisibilityKeep: "Keep current (new items start private)",
-  publishVisibilityPrivate: "Private (only you)",
+  publishVisibilityPrivate: "Private (GeoLens admins may have access)",
   publishVisibilityInternal: "Internal (signed-in users)",
   publishVisibilityPublic: "Public (anyone)",
   publishLayersHeading: (published, total) => `Layers: ${published} of ${total} will be published`,
@@ -1758,6 +1759,11 @@ function clientVersion(): string {
     : "dev";
 }
 
+const projectRestoreListeners = new Set<() => void>();
+// A null plugin snapshot asks the host to choose default activations. Keep the
+// published keys live for this project without inventing an activation list.
+let publishedWithoutSettings: number | null = null;
+
 interface PublishSection {
   element: HTMLElement;
   /** Show the section for a live connection, or hide it (null). */
@@ -1804,6 +1810,24 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
   const nameInput = el("input", `${CSS.input}display:block;margin-top:3px;`) as HTMLInputElement;
   nameInput.maxLength = 255;
   nameLabel.append(nameInput);
+
+  let nameServer = "";
+  let nameKey: string | null = null;
+  let nameEdited = false;
+  nameInput.addEventListener("input", () => {
+    nameEdited = true;
+  });
+  const syncName = (plan: GeoLensPublishPlan): void => {
+    // Unsaved plans get a new key on every redraw.
+    const savedKey = plan.previous?.mapKey ?? null;
+    if (nameServer !== plan.serverUrl || nameKey !== savedKey) nameEdited = false;
+    nameServer = plan.serverUrl;
+    nameKey = savedKey;
+    nameInput.required = savedKey !== null;
+    if (!nameEdited) {
+      nameInput.value = savedKey ? "" : useAppStore.getState().projectName;
+    }
+  };
 
   const visibilityLabel = el("label", "font-size:11px;font-weight:600;", labels.publishVisibility);
   const visibilitySelect = el(
@@ -1862,6 +1886,10 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
   );
   section.append(headerRow, body);
 
+  // The host applies plugin settings after the map is ready. While it loads,
+  // the open panel must already target the incoming project's keys.
+  let incomingState: ReturnType<typeof getGeoLensProjectState> | null = null;
+  const projectState = () => incomingState ?? getGeoLensProjectState();
   const currentPlan = (): GeoLensPublishPlan | null => {
     if (!client) return null;
     const store = useAppStore.getState();
@@ -1875,7 +1903,7 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
       basemapStyleUrl: store.basemapStyleUrl,
       basemapVisible: store.basemapVisible,
       serverBasemaps: capabilities?.basemaps ?? [],
-      state: getGeoLensProjectState(),
+      state: projectState(),
       choices,
       hasPendingEdits: (layer) => {
         editable ??= new Map(editableLayersForServer(client!.baseUrl).map((l) => [l.id, l]));
@@ -1936,6 +1964,7 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
     )?.value;
     layerList.replaceChildren();
     if (!plan) return;
+    syncName(plan);
     const published = publishedEntries(plan).length;
     layersHeading.textContent = plan.entries.length
       ? labels.publishLayersHeading(published, plan.entries.length)
@@ -2093,6 +2122,16 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
       return;
     }
     if (!plan || publishedEntries(plan).length === 0) return;
+    syncName(plan);
+    const mapName = nameInput.value.trim();
+    if (plan.previous?.mapKey && !mapName) {
+      // The outcome of an earlier run would read as this one's.
+      status.textContent = "";
+      errorLine.textContent = "";
+      nameInput.value = "";
+      nameInput.reportValidity();
+      return;
+    }
     const controller = new AbortController();
     setBusy(controller);
     errorLine.textContent = "";
@@ -2102,9 +2141,43 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
     // The keys belong to the project and connection that started the run.
     const runClient = client;
     const projectLoad = store.projectLoadCount;
+    const original = projectState();
+    const targetChanged = (): boolean => {
+      const current = projectState();
+      return (
+        useAppStore.getState().projectLoadCount !== projectLoad ||
+        current.serverUrl !== original.serverUrl ||
+        current.mapKey !== original.mapKey
+      );
+    };
+    const rememberKeys = (state: GeoLensPublishResult["state"]): void => {
+      incomingState = null;
+      setGeoLensProjectState(state);
+      const saved = getGeoLensProjectState();
+      const current = useAppStore.getState();
+      const plugins = current.projectPlugins;
+      const changed = JSON.stringify(original) !== JSON.stringify(saved);
+      publishedWithoutSettings = plugins ? null : projectLoad;
+      if (plugins) {
+        // Style reloads restore this snapshot again. Merge into the latest
+        // settings so other plugins' edits during the request survive.
+        current.setProjectPlugins(
+          { ...plugins, settings: { ...plugins.settings, [GEOLENS_PLUGIN_ID]: saved } },
+          changed,
+        );
+      } else if (changed) {
+        useAppStore.setState({ isDirty: true });
+      }
+    };
+    const keepFirstName = (key: string | null): void => {
+      if (client !== runClient || plan.previous?.mapKey || key !== plan.mapKey) return;
+      nameKey = key;
+      nameInput.value = mapName || store.projectName;
+      nameEdited = true;
+    };
     try {
       const result = await runGeoLensPublish(runClient, plan, {
-        mapName: nameInput.value.trim() || store.projectName,
+        mapName: mapName || store.projectName,
         visibility: (visibilitySelect.value || undefined) as GeoLensPublishVisibility | undefined,
         intent: publicationIntent(
           capabilities?.statusOrder ?? [],
@@ -2127,20 +2200,22 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
                   : labels.publishApplying;
         },
       });
-      const projectChanged = useAppStore.getState().projectLoadCount !== projectLoad;
+      const projectChanged = targetChanged();
+      const mapOutcomeUnknown =
+        result.error !== null && result.map === null && result.state.mapKey === plan.mapKey;
       if (!dryRun && !projectChanged) {
-        const current = getGeoLensProjectState();
         const hasIdentity =
           result.state.mapKey !== null || Object.keys(result.state.layerKeys).length > 0;
         // A run on another server that left nothing there must not wipe the
         // keys of the server this project was published to before.
-        if (result.state.serverUrl === current.serverUrl || hasIdentity) {
-          const before = JSON.stringify(current);
-          setGeoLensProjectState(result.state);
-          // The keys are project data: saving the project is what keeps the
-          // next publish from creating copies.
-          if (JSON.stringify(getGeoLensProjectState()) !== before) {
-            useAppStore.setState({ isDirty: true });
+        if (result.state.serverUrl === original.serverUrl || hasIdentity) {
+          rememberKeys(result.state);
+          if (
+            mapOutcomeUnknown ||
+            (result.map?.mapKey === plan.mapKey &&
+              (result.map.action === "create" || result.map.action === "update"))
+          ) {
+            keepFirstName(result.state.mapKey);
           }
         }
       }
@@ -2150,6 +2225,14 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
       }
       if (client !== runClient) {
         status.textContent = labels.publishConnectionChanged;
+        return;
+      }
+      if (mapOutcomeUnknown && result.error !== null) {
+        status.textContent = "";
+        errorLine.textContent = result.cancelled
+          ? labels.publishCancelledInFlight
+          : labels.publishUnknownOutcome(result.error);
+        showResult(plan, result);
         return;
       }
       // A dataset counts as published once confirmed: not failed, not pending.
@@ -2183,14 +2266,11 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
       showResult(plan, result);
     } catch (error) {
       status.textContent = "";
-      if (
-        error instanceof GeoLensPublishUnknownOutcomeError &&
-        useAppStore.getState().projectLoadCount === projectLoad
-      ) {
+      if (error instanceof GeoLensPublishUnknownOutcomeError && !targetChanged()) {
         // The server may have created what was sent; keep the planned keys so
         // the retry updates it.
-        setGeoLensProjectState(error.state);
-        useAppStore.setState({ isDirty: true });
+        rememberKeys(error.state);
+        keepFirstName(error.state.mapKey);
         errorLine.textContent = error.cancelled
           ? labels.publishCancelledInFlight
           : labels.publishUnknownOutcome(error.message);
@@ -2200,10 +2280,6 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
         ? labels.publishCancelled
         : labels.publishError(messageOf(error));
     } finally {
-      // A project opened during the run goes back to "Keep current", under its own name;
-      // the store subscription left the controls alone while the run was busy. First, so
-      // the redraw below doesn't warn about the visibility chosen for the other project.
-      if (useAppStore.getState().projectLoadCount !== projectLoad) resetForProject(false);
       setBusy(null);
     }
   };
@@ -2212,33 +2288,18 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
     open = !open;
     body.style.display = open ? "flex" : "none";
     toggle.setAttribute("aria-expanded", String(open));
-    if (open) {
-      if (!nameInput.value) nameInput.value = useAppStore.getState().projectName;
-      renderPlan();
-    }
+    if (open) renderPlan();
   });
   visibilitySelect.addEventListener("change", renderPlan);
   dryRunButton.addEventListener("click", () => void run(true));
   publishButton.addEventListener("click", () => void run(false));
   cancelButton.addEventListener("click", () => busy?.abort());
 
-  // Follow the project while the section is open: only the layer stack, the
-  // groups and the basemap change the plan (not every view change).
+  // Moving the view doesn't affect the layer list or the map name.
   let lastLayers: unknown = null;
   let lastGroups: unknown = null;
   let lastBasemap: unknown = null;
   let lastBasemapVisible: unknown = null;
-  let lastProjectLoad = useAppStore.getState().projectLoadCount;
-  /** Defaults for a newly opened project: "Keep current" visibility, under its own name. */
-  function resetForProject(clearMessages: boolean): void {
-    visibilitySelect.value = "";
-    nameInput.value = useAppStore.getState().projectName;
-    if (clearMessages) {
-      results.replaceChildren();
-      status.textContent = "";
-      errorLine.textContent = "";
-    }
-  }
   // A style slider changes `layers` on every tick, and a plan compiles every
   // layer's style, so repaint once the changes settle.
   let renderTimer: ReturnType<typeof setTimeout> | null = null;
@@ -2249,15 +2310,30 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
       if (open && client && busy === null) renderPlan();
     }, 250);
   };
-  const unsubscribe = useAppStore.subscribe((store) => {
-    if (store.projectLoadCount !== lastProjectLoad) {
-      // A newly opened project goes back to "Keep current", under its own name. During a
-      // run, the run's own cleanup does this when it ends.
-      lastProjectLoad = store.projectLoadCount;
+  const onProjectRestore = (): void => {
+    incomingState = null;
+    if (open && client) renderPlan();
+  };
+  projectRestoreListeners.add(onProjectRestore);
+  const unsubscribe = useAppStore.subscribe((store, previous) => {
+    if (store.projectLoadCount !== previous.projectLoadCount) {
+      incomingState = normalizeGeoLensProjectState(
+        store.projectPlugins?.settings?.[GEOLENS_PLUGIN_ID],
+      );
       choices.clear();
-      if (busy === null) resetForProject(true);
+      visibilitySelect.value = "";
+      nameEdited = false;
+      nameInput.value = "";
+      if (!busy) {
+        results.replaceChildren();
+        status.textContent = "";
+        errorLine.textContent = "";
+      }
+      if (open && client) renderPlan();
+      return;
     }
     if (
+      (nameEdited || store.projectName === previous.projectName) &&
       store.layers === lastLayers &&
       store.layerGroups === lastGroups &&
       store.basemapStyleUrl === lastBasemap &&
@@ -2293,6 +2369,7 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
     client: () => client,
     dispose: () => {
       unsubscribe();
+      projectRestoreListeners.delete(onProjectRestore);
       if (renderTimer) clearTimeout(renderTimer);
       busy?.abort();
     },
@@ -2888,13 +2965,13 @@ function buildPanel(
     // server the panel was connected to before. Reconnecting to the same
     // server with the same key leaves a publish in progress alone.
     const publishing = publish.client();
-    if (
-      publishing?.baseUrl !== baseUrl ||
-      publishing?.apiKey !== (apiKeyInput.value.trim() || undefined)
-    ) {
+    const apiKey = apiKeyInput.value.trim() || undefined;
+    if (publishing?.baseUrl === baseUrl && publishing.apiKey === apiKey) {
+      state.client = publishing;
+    } else {
       publish.setConnection(null, null);
+      state.client = { baseUrl, apiKey };
     }
-    state.client = { baseUrl, apiKey: apiKeyInput.value.trim() || undefined };
     // Drop the outgoing server's catalog before the new one is queried. Those
     // cards belong to a server this panel is no longer pointed at: their Add
     // buttons would build source paths for the old base URL, and if the new
@@ -3068,7 +3145,16 @@ function createGeoLensPlugin(config: GeoLensPluginConfig): GeoLibrePlugin {
     clearsStateOnProjectLoad: true,
     getProjectState: snapshotGeoLensProjectState,
     applyProjectState: (_app: GeoLibreAppAPI, value: unknown) => {
-      setGeoLensProjectState(value);
+      const store = useAppStore.getState();
+      if (
+        value !== undefined ||
+        store.projectPlugins !== null ||
+        publishedWithoutSettings !== store.projectLoadCount
+      ) {
+        publishedWithoutSettings = null;
+        setGeoLensProjectState(value);
+      }
+      for (const listener of projectRestoreListeners) listener();
     },
     activate: (app: GeoLibreAppAPI) => {
       appRef = app;

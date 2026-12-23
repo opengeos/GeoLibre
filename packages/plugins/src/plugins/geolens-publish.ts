@@ -1582,11 +1582,12 @@ function onlyWaitingOnJobs(messages: readonly GeoLensManifestMessage[]): boolean
   return errors.length > 0 && errors.every((m) => m.code === "A052");
 }
 
-/**
- * The first apply failed without a server answer (a dropped connection), so
- * the server may have taken it. `state` holds the planned keys: keeping them
- * makes a retry update whatever was created instead of copying it.
- */
+function applyOutcomeUnknown(error: unknown): boolean {
+  // A server or gateway can fail after the transaction has committed.
+  return !(error instanceof GeoLensHttpError) || error.status >= 500;
+}
+
+/** The first apply may have committed. Retry with these same publish keys. */
 export class GeoLensPublishUnknownOutcomeError extends Error {
   override readonly name = "GeoLensPublishUnknownOutcomeError";
   constructor(
@@ -1605,10 +1606,9 @@ export class GeoLensPublishUnknownOutcomeError extends Error {
  * each changed layer for validation, sends the manifest with `upload:` sources,
  * then cancels those uploads; nothing is claimed or published.
  *
- * Throws only when nothing reached the server's catalog (an upload-phase
- * cancel, a refused first apply). Once the manifest is accepted, a later
- * failure returns a partial result with `error` set, so the caller still
- * saves the keys of the datasets the server created.
+ * Throws on an upload-phase cancellation, a refused first apply or an
+ * uncertain first apply. Once the manifest is accepted, later failures
+ * return a partial result with `error` set and the keys to use for a retry.
  */
 export async function runGeoLensPublish(
   client: GeoLensClientOptions,
@@ -1724,31 +1724,35 @@ export async function runGeoLensPublish(
 
   onProgress?.({ phase: "apply" });
   let first: Awaited<ReturnType<typeof applyManifest>>;
+  let manifest: GeoLensManifestRequest | undefined;
   try {
-    first = await applyManifest(
-      client,
-      buildGeoLensManifest(plan, {
-        ...base,
-        dryRun: options.dryRun,
-        referenceKeys: existingKeys,
-        extraLosses: failedLosses(),
-      }),
-      fetchImpl,
-      signal,
-    );
+    manifest = buildGeoLensManifest(plan, {
+      ...base,
+      dryRun: options.dryRun,
+      referenceKeys: existingKeys,
+      extraLosses: failedLosses(),
+    });
+    first = await applyManifest(client, manifest, fetchImpl, signal);
   } catch (error) {
-    if (!options.dryRun && !(error instanceof GeoLensHttpError)) {
-      // No answer at all (a dropped connection, or a cancel while the request
-      // was out): the server may have applied it and claimed the uploads, so
-      // leave them and keep every planned key. Only an HTTP error is a refusal.
-      const layerKeys: Record<string, string> = { ...(plan.previous?.layerKeys ?? {}) };
+    if (
+      manifest &&
+      !manifest.dry_run &&
+      (manifest.maps?.length || manifest.datasets.length) &&
+      applyOutcomeUnknown(error)
+    ) {
+      // Failed uploads may have left the manifest empty. Only the keys sent
+      // to the server can identify new items on a retry.
+      const sent = new Set(manifest.datasets.map((dataset) => dataset.key));
+      const layerKeys = { ...previousKeys };
       for (const entry of entries) {
-        if (entry.datasetKey && sources[entry.datasetKey])
+        if (entry.datasetKey && sent.has(entry.datasetKey)) {
           layerKeys[entry.layerId] = entry.datasetKey;
+        }
       }
+      const mapKey = manifest.maps?.[0]?.key ?? plan.previous?.mapKey ?? null;
       throw new GeoLensPublishUnknownOutcomeError(
         messageOf(error),
-        { serverUrl: plan.serverUrl, mapKey: plan.mapKey, layerKeys, ...uncheckedLayers(plan) },
+        { serverUrl: plan.serverUrl, mapKey, layerKeys, ...uncheckedLayers(plan) },
         signal?.aborted === true,
       );
     }
@@ -1775,7 +1779,8 @@ export async function runGeoLensPublish(
       pageUrl: null,
     });
   }
-  let map = first.maps[0] ?? null;
+  let map: GeoLensManifestMapResult | null = first.maps[0] ?? null;
+  let uncertainMapKey: string | undefined;
   let runError: string | null = null;
   let cancelled = false;
 
@@ -1915,18 +1920,23 @@ export async function runGeoLensPublish(
         );
         if (layerIds.size > 0) {
           onProgress?.({ phase: "map" });
-          const second = await applyManifest(
-            client,
-            buildGeoLensManifest(plan, {
-              ...base,
-              dryRun: false,
-              mapOnly: true,
-              layerIds,
-              referenceKeys: settled,
-              extraLosses: failedLosses(),
-            }),
-            fetchImpl,
-            signal,
+          const mapOnly = buildGeoLensManifest(plan, {
+            ...base,
+            dryRun: false,
+            mapOnly: true,
+            layerIds,
+            referenceKeys: settled,
+            extraLosses: failedLosses(),
+          });
+          const second = await applyManifest(client, mapOnly, fetchImpl, signal).catch(
+            (error: unknown) => {
+              // The earlier wait message no longer describes the map's outcome.
+              if (applyOutcomeUnknown(error)) {
+                uncertainMapKey = mapOnly.maps?.[0]?.key;
+                map = null;
+              }
+              throw error;
+            },
           );
           map = second.maps[0] ?? map;
         }
@@ -1984,6 +1994,10 @@ export async function runGeoLensPublish(
     }
   }
 
+  const state = options.dryRun
+    ? (plan.previous ?? emptyState(plan.serverUrl))
+    : nextState(plan, datasets, map, failed);
+  if (uncertainMapKey) state.mapKey = uncertainMapKey;
   return {
     dryRun: options.dryRun,
     datasets,
@@ -1992,9 +2006,7 @@ export async function runGeoLensPublish(
     pending,
     error: runError,
     cancelled,
-    state: options.dryRun
-      ? (plan.previous ?? emptyState(plan.serverUrl))
-      : nextState(plan, datasets, map, failed),
+    state,
   };
 }
 
