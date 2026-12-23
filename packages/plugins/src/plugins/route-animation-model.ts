@@ -290,8 +290,9 @@ export const ROUTE_BUILTIN_MODEL_SCALE_MAX = 4;
 
 /**
  * Smallest on-screen length, in pixels, of the model marker, so an aircraft
- * stays visible when the map is zoomed out. Cesium's `minimumPixelSize` and the
- * built-in deck.gl mesh use this length directly.
+ * stays visible when the map is zoomed out. Cesium's `minimumPixelSize` uses
+ * it directly for a custom model; a built-in mesh multiplies it by the size
+ * setting (see {@link aircraftDrawScale}).
  */
 export const ROUTE_MODEL_MIN_PIXELS = 48;
 
@@ -360,6 +361,14 @@ export function resolveAircraftModel(
   return { kind: "custom", url };
 }
 
+/** The size setting of a built-in aircraft, held to the range its slider has. */
+function clampBuiltinScale(modelScale: number): number {
+  return Math.max(
+    ROUTE_BUILTIN_MODEL_SCALE_MIN,
+    Math.min(ROUTE_BUILTIN_MODEL_SCALE_MAX, modelScale),
+  );
+}
+
 /**
  * Meters per model unit to draw the model at. A built-in unit mesh is drawn at
  * its real length times `modelScale`, clamped to 0.25..4 so a size left over
@@ -372,11 +381,7 @@ export function resolveAircraftModel(
  */
 export function aircraftModelScale(kind: RouteAircraftChoice, modelScale: number): number {
   if (kind === "custom") return modelScale;
-  const clamped = Math.max(
-    ROUTE_BUILTIN_MODEL_SCALE_MIN,
-    Math.min(ROUTE_BUILTIN_MODEL_SCALE_MAX, modelScale),
-  );
-  return AIRCRAFT_BASE_LENGTH_M[kind] * clamped;
+  return AIRCRAFT_BASE_LENGTH_M[kind] * clampBuiltinScale(modelScale);
 }
 
 /**
@@ -431,7 +436,8 @@ function metersPerPixel(zoom: number, latitude: number): number {
 /**
  * Size scale for a built-in mesh on deck.gl's SimpleMeshLayer, which has no
  * minimum-pixel option: the real size, or a length of
- * {@link ROUTE_MODEL_MIN_PIXELS} pixels when that is larger (zoomed out).
+ * {@link ROUTE_MODEL_MIN_PIXELS} pixels times the size multiplier when that is
+ * larger (zoomed out), so a small size can shrink the aircraft below the floor.
  *
  * @param kind - Built-in aircraft kind
  * @param modelScale - The user's size multiplier
@@ -447,7 +453,8 @@ export function aircraftDrawScale(
 ): number {
   const real = aircraftModelScale(kind, modelScale);
   if (!Number.isFinite(zoom)) return real;
-  return Math.max(real, ROUTE_MODEL_MIN_PIXELS * metersPerPixel(zoom, latitude));
+  const sizeFactor = clampBuiltinScale(modelScale);
+  return Math.max(real, ROUTE_MODEL_MIN_PIXELS * sizeFactor * metersPerPixel(zoom, latitude));
 }
 
 /**

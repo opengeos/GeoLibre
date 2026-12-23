@@ -43,6 +43,8 @@ export interface FlightHeightOptions {
   segments?: FlightHeightSegment[];
   /** Length of the cosine ease between two segment heights. */
   transitionMeters: number;
+  /** Radius of the body the path lies on, in metres. Defaults to Earth. */
+  radiusM?: number;
 }
 
 const DEG = Math.PI / 180;
@@ -82,20 +84,20 @@ function fromVec([x, y, z]: [number, number, number]): LngLat {
 }
 
 /** Great-circle distance between two lng/lat points, in metres. */
-export function haversineMeters(a: LngLat, b: LngLat): number {
+export function haversineMeters(a: LngLat, b: LngLat, radiusM = EARTH_RADIUS_M): number {
   const dLat = (b[1] - a[1]) * DEG;
   const dLng = (b[0] - a[0]) * DEG;
   const h =
     Math.sin(dLat / 2) ** 2 + Math.cos(a[1] * DEG) * Math.cos(b[1] * DEG) * Math.sin(dLng / 2) ** 2;
-  return 2 * EARTH_RADIUS_M * Math.asin(Math.min(1, Math.sqrt(h)));
+  return 2 * radiusM * Math.asin(Math.min(1, Math.sqrt(h)));
 }
 
 /** Cumulative haversine length from the first point to each point. */
-export function cumulativeDistances(path: LngLat[]): number[] {
+export function cumulativeDistances(path: LngLat[], radiusM = EARTH_RADIUS_M): number[] {
   const out: number[] = new Array(path.length);
   let total = 0;
   for (let i = 0; i < path.length; i += 1) {
-    if (i > 0) total += haversineMeters(path[i - 1], path[i]);
+    if (i > 0) total += haversineMeters(path[i - 1], path[i], radiusM);
     out[i] = total;
   }
   return out;
@@ -108,7 +110,11 @@ export function cumulativeDistances(path: LngLat[]): number[] {
  * place), and every other input point is kept unchanged. A leg from 179E to
  * 179W takes the short way.
  */
-export function densifyGreatCircle(points: LngLat[], maxSegmentMeters = 1000): LngLat[] {
+export function densifyGreatCircle(
+  points: LngLat[],
+  maxSegmentMeters = 1000,
+  radiusM = EARTH_RADIUS_M,
+): LngLat[] {
   const maxSeg =
     Number.isFinite(maxSegmentMeters) && maxSegmentMeters > 0 ? maxSegmentMeters : 1000;
   const clean: LngLat[] = [];
@@ -116,14 +122,14 @@ export function densifyGreatCircle(points: LngLat[], maxSegmentMeters = 1000): L
     if (!Number.isFinite(p[0]) || !Number.isFinite(p[1])) continue;
     const q: LngLat = [wrapLng(p[0]), Math.max(-90, Math.min(90, p[1]))];
     const last = clean[clean.length - 1];
-    if (last && haversineMeters(last, q) < MIN_SEGMENT_METERS) continue;
+    if (last && haversineMeters(last, q, radiusM) < MIN_SEGMENT_METERS) continue;
     clean.push(q);
   }
   if (clean.length < 2) return clean;
 
   const out: LngLat[] = [clean[0]];
   for (let i = 1; i < clean.length; i += 1) {
-    appendLeg(out, clean[i - 1], clean[i], maxSeg);
+    appendLeg(out, clean[i - 1], clean[i], maxSeg, radiusM);
   }
   return out;
 }
@@ -135,7 +141,7 @@ export function densifyGreatCircle(points: LngLat[], maxSegmentMeters = 1000): L
  * perpendicular (cross(a, north); the x axis if `a` is at a pole). That makes
  * the choice deterministic and keeps every segment on a great circle.
  */
-function appendLeg(out: LngLat[], a: LngLat, b: LngLat, maxSeg: number): void {
+function appendLeg(out: LngLat[], a: LngLat, b: LngLat, maxSeg: number, radiusM: number): void {
   const va = toVec(a);
   const vb = toVec(b);
   const dot = va[0] * vb[0] + va[1] * vb[1] + va[2] * vb[2];
@@ -158,13 +164,13 @@ function appendLeg(out: LngLat[], a: LngLat, b: LngLat, maxSeg: number): void {
       len = Math.hypot(px, py, pz) || 1;
     }
     const via = fromVec([px / len, py / len, pz / len]);
-    appendLeg(out, a, via, maxSeg);
-    appendLeg(out, via, b, maxSeg);
+    appendLeg(out, a, via, maxSeg, radiusM);
+    appendLeg(out, via, b, maxSeg, radiusM);
     return;
   }
   const omega = Math.atan2(wLen, dot);
   // The epsilon stops float noise in omega from adding a step to an exact multiple.
-  const steps = Math.max(1, Math.ceil((omega * EARTH_RADIUS_M) / maxSeg - 1e-9));
+  const steps = Math.max(1, Math.ceil((omega * radiusM) / maxSeg - 1e-9));
   if (steps > 1 && wLen > 0) {
     // Tangent-basis form P(t) = cos(t*omega) A + sin(t*omega) w stays
     // well conditioned right up to the antipode (unlike the sin ratio slerp).
@@ -229,9 +235,13 @@ export function profileBreakDistances(
  * haversine length), placed on the great-circle segment it falls in. Distances
  * within 0.01 m of an existing vertex are skipped.
  */
-export function insertVerticesAtDistances(path: LngLat[], distances: number[]): LngLat[] {
+export function insertVerticesAtDistances(
+  path: LngLat[],
+  distances: number[],
+  radiusM = EARTH_RADIUS_M,
+): LngLat[] {
   if (path.length < 2 || distances.length === 0) return path;
-  const dist = cumulativeDistances(path);
+  const dist = cumulativeDistances(path, radiusM);
   const wanted = [...distances].sort((a, b) => a - b);
   const out: LngLat[] = [path[0]];
   let w = 0;
@@ -246,14 +256,14 @@ export function insertVerticesAtDistances(path: LngLat[], distances: number[]): 
     }
     out.push(path[i]);
   }
-  return dedupeConsecutive(out);
+  return dedupeConsecutive(out, radiusM);
 }
 
-function dedupeConsecutive(path: LngLat[]): LngLat[] {
+function dedupeConsecutive(path: LngLat[], radiusM: number): LngLat[] {
   const out: LngLat[] = [];
   for (const p of path) {
     const last = out[out.length - 1];
-    if (last && haversineMeters(last, p) < 0.01) continue;
+    if (last && haversineMeters(last, p, radiusM) < 0.01) continue;
     out.push(p);
   }
   return out;
@@ -395,7 +405,7 @@ export function planHeights(
   const filled = fillGround(ground);
   if (n === 1) return { heights: [filled[0]], groundMissing };
 
-  const dist = cumulativeDistances(path);
+  const dist = cumulativeDistances(path, opts.radiusM ?? EARTH_RADIUS_M);
   const total = dist[n - 1];
   if (!(total > 0)) {
     return { heights: filled.slice(), groundMissing };
