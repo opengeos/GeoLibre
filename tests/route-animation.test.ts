@@ -949,7 +949,11 @@ describe("camera views", () => {
       const handlers = new Map<string, Set<(e: unknown) => void>>();
       let ground: number | null = null;
       let loading = true;
+      let bearing = 0;
+      let lng = 0.05;
       const { lookups, jumps } = start({
+        getBearing: () => bearing,
+        getCenter: () => ({ lng, lat: 0 }),
         on: (type: string, fn: (e: unknown) => void) => {
           handlers.set(type, (handlers.get(type) ?? new Set()).add(fn));
         },
@@ -989,6 +993,14 @@ describe("camera views", () => {
       const placed = jumps.length;
       demLoaded();
       assert.equal(jumps.length, placed, "nothing moves while the height stays the same");
+      bearing = 40;
+      ground = 3200;
+      demLoaded();
+      assert.equal(jumps.length, placed, "a camera the user has turned stays where it is");
+      bearing = 0;
+      lng = 0.06;
+      demLoaded();
+      assert.equal(jumps.length, placed, "and so does one the user has dragged");
       // Loading is over and there is no terrain at this place: it is drawn at 0.
       setRouteAnimationSettings({ cameraView: "chase" });
       ground = null;

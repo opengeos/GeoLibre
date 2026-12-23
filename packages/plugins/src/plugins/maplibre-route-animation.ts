@@ -482,6 +482,8 @@ class RouteAnimationEngine {
   private readonly cameraEase = new RouteCameraEase();
   private viewSeconds = 0;
   private savedCenterClamp: boolean | null = null;
+  /** The map camera as the pilot view left it, to tell when something else moved it. */
+  private pilotCamera = "";
   /** Whether the last render put the camera in the aircraft. */
   private inPilot = false;
   /** Terrain heights the pilot camera was last placed by, or null before that. */
@@ -693,7 +695,9 @@ class RouteAnimationEngine {
     if (this.destroyed) return;
     if (this.pilotWanted() && !this.elevation.active) {
       const ground = this.readPilotGround();
-      if (ground && ground.some((height, i) => height !== this.pilotGround?.[i])) this.render();
+      // Never pull back a camera that the user or another tool has moved since.
+      const moved = this.inPilot && this.pilotCamera !== this.cameraKey();
+      if (!moved && ground?.some((height, i) => height !== this.pilotGround?.[i])) this.render();
     }
     if (this.settings.markerStyle === "model") this.draw();
   }
@@ -1183,6 +1187,7 @@ class RouteAnimationEngine {
       this.restoreCenterClamp();
       this.map.jumpTo(options);
     }
+    if (this.inPilot) this.pilotCamera = this.cameraKey();
     // Playback already renders every frame.
     if (!this.settings.playing) this.cameraEase.schedule(() => this.render());
   }
@@ -1250,6 +1255,12 @@ class RouteAnimationEngine {
       // engine-audit-allow: maplibre-only
       typeof this.map.calculateCameraOptionsFromTo === "function"
     );
+  }
+
+  /** Where the camera is and looks. MapLibre changes none of it when terrain loads. */
+  private cameraKey(): string {
+    const { lng, lat } = this.map.getCenter();
+    return [lng, lat, this.map.getZoom(), this.map.getPitch(), this.map.getBearing()].join();
   }
 
   /**

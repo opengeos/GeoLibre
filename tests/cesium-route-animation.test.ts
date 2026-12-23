@@ -28,6 +28,7 @@ import {
   getAircraftGltfUri,
   getAircraftHeightUnits,
 } from "../packages/plugins/src/plugins/route-aircraft-meshes";
+import { trackCameraPose } from "../packages/map/src/cesium-camera";
 import { ROUTE_CAMERA_VIEWS } from "../packages/plugins/src/plugins/route-camera";
 import {
   aircraftDrawScale,
@@ -132,11 +133,19 @@ function createMockGlobe(
   const removedDataSources: { ds: MockCustomDataSource; destroy: boolean }[] = [];
   const pendingAdds: Array<() => void> = [];
   const cameraViews: MapViewState[] = [];
+  /** Whether each of those views was to stay on the terrain as it loads. */
+  const keptOnTerrain: boolean[] = [];
+  let cameraReleases = 0;
   let renderCalls = 0;
   let destroyed = false;
 
   const canvas = { width: 800, height: 600 } as unknown as HTMLCanvasElement;
-  const camera = { heading: initialHeading };
+  const camera = {
+    heading: initialHeading,
+    positionCartographic: { longitude: 0, latitude: 0, height: 0 },
+    direction: { x: 0, y: 1, z: 0 },
+    up: { x: 0, y: 0, z: 1 },
+  };
   const viewer = {
     isDestroyed: () => destroyed,
     dataSources: {
@@ -249,9 +258,14 @@ function createMockGlobe(
         pitch: 0,
         bearing: (camera.heading * 180) / Math.PI,
       }),
-      setCameraView: (view: MapViewState) => {
+      setCameraView: (view: MapViewState, options?: { keepOnTerrain?: boolean }) => {
         cameraViews.push(view);
+        keptOnTerrain.push(options?.keepOnTerrain === true);
       },
+      releaseCameraView: () => {
+        cameraReleases += 1;
+      },
+      trackCamera: () => trackCameraPose(camera as never),
     }) as unknown as CesiumSceneHandle;
 
   return {
@@ -264,6 +278,10 @@ function createMockGlobe(
     removedDataSources,
     pendingAdds,
     cameraViews,
+    keptOnTerrain,
+    get cameraReleases() {
+      return cameraReleases;
+    },
     get renderCalls() {
       return renderCalls;
     },
@@ -1257,6 +1275,8 @@ describe("CesiumRouteAnimationEngine", () => {
         getLayer: readStyle,
         hasImage: () => false,
         getZoom: () => 10,
+        getCenter: () => ({ lng: 0, lat: 0 }),
+        getPitch: () => 0,
         getBearing: () => 0,
         getCenterClampedToGround: () => true,
         setCenterClampedToGround: () => {},
@@ -1544,6 +1564,96 @@ describe("CesiumRouteAnimationEngine camera views", () => {
     assert.equal(mock.cameraViews.at(-1)!.pitch, pilot.followPitch);
   });
 
+  it("has the globe keep the follow camera on the terrain, but not the one in the cockpit", () => {
+    const mock = createMockGlobe(0);
+    const setViews: unknown[] = [];
+    Object.assign(mock.camera, { setView: (view: unknown) => setViews.push(view) });
+    const engine = new CesiumRouteAnimationEngine(
+      mock.handle,
+      settings,
+      ROUTE,
+      ELEVATIONS,
+      ELEVATED,
+    );
+    assert.equal(mock.keptOnTerrain.at(-1), true);
+    engine.applySettings({ ...settings, cameraView: "pilot" });
+    assert.equal(setViews.length, 1);
+    // The terrain would pull the camera from the cockpit back to this view.
+    assert.equal(mock.keptOnTerrain.at(-1), false);
+    engine.applySettings({ ...settings, cameraView: "pilot", followCamera: false });
+    assert.equal(mock.keptOnTerrain.at(-1), false, "the camera is the user's after that");
+    engine.destroy();
+  });
+
+  it("asks for the terrain only while paused: playback places the camera in every frame", () => {
+    const mock = createMockGlobe(0);
+    const engine = new CesiumRouteAnimationEngine(
+      mock.handle,
+      { ...settings, playing: true },
+      ROUTE,
+      ELEVATIONS,
+      ELEVATED,
+    );
+    assert.equal(mock.keptOnTerrain.at(-1), false);
+    engine.applySettings({ ...settings, playing: false });
+    assert.equal(mock.keptOnTerrain.at(-1), true);
+    engine.destroy();
+  });
+
+  it("lets go of the follow camera when Follow is turned off and when it is destroyed", () => {
+    const mock = createMockGlobe(0);
+    const engine = new CesiumRouteAnimationEngine(
+      mock.handle,
+      settings,
+      ROUTE,
+      ELEVATIONS,
+      ELEVATED,
+    );
+    assert.equal(mock.cameraReleases, 0);
+    engine.applySettings({ ...settings, followCamera: false });
+    engine.applyProgress(0.4);
+    assert.equal(mock.cameraReleases, 1, "once, not in every frame");
+    engine.applySettings(settings);
+    engine.destroy();
+    assert.equal(mock.cameraReleases, 2);
+  });
+
+  it("puts the pilot camera on the sea floor, but only once the terrain has settled there", () => {
+    const mock = createMockGlobe(0);
+    const eyes: number[] = [];
+    Object.assign(mock.camera, {
+      setView: (view: { destination: MockCartesian3 }) => eyes.push(view.destination.height),
+    });
+    const globe = { getHeight: () => -130464, tilesLoaded: true };
+    let frameDrawn = () => {};
+    Object.assign(mock.handle.scene, {
+      globe,
+      postRender: {
+        addEventListener: (fn: () => void) => {
+          frameDrawn = fn;
+          return () => {};
+        },
+      },
+    });
+    Object.assign(mock.handle.Cesium, { Cartographic: { fromDegrees: () => ({}) } });
+    const pilot: RouteAnimationSettings = { ...settings, cameraView: "pilot" };
+    const engine = new CesiumRouteAnimationEngine(mock.handle, pilot, ROUTE, [], FLAT);
+    frameDrawn();
+    assert.equal(eyes.length, 0, "deeper than any sea: a coarse tile");
+    globe.getHeight = () => -5287;
+    globe.tilesLoaded = false;
+    frameDrawn();
+    assert.equal(eyes.length, 0, "may still be a coarse tile");
+    globe.tilesLoaded = true;
+    engine.applySettings({ ...pilot, followZoom: 3 });
+    frameDrawn();
+    assert.equal(eyes.length, 0, "from far away, a coarse tile is all that ever loads");
+    engine.applySettings(pilot);
+    frameDrawn();
+    assert.equal(eyes.at(-1), -5285);
+    engine.destroy();
+  });
+
   it("lifts the pilot camera onto the terrain when it loads while paused", () => {
     const mock = createMockGlobe(0);
     const eyes: number[] = [];
@@ -1578,17 +1688,39 @@ describe("CesiumRouteAnimationEngine camera views", () => {
     );
     assert.equal(mock.cameraViews.at(-1)!.pitch, pilot.followPitch);
     assert.equal(marker().show, true, "the aircraft is drawn meanwhile");
+    // The flat triangles of a coarse tile lie far below the globe.
+    ground = -52112;
+    frameDrawn();
+    assert.equal(eyes.length, 0, "a coarse tile's depth is not the ground");
     ground = 3500;
     frameDrawn();
     assert.equal(marker().show, false);
     assert.equal(eyes.at(-1), 3502);
-    const placed = eyes.length;
+    let placed = eyes.length;
     frameDrawn();
     assert.equal(eyes.length, placed, "nothing moves while the height stays the same");
+    const at = { longitude: 0.5, latitude: 0.5, height: 3502 };
+    Object.assign(mock.camera, { positionCartographic: at });
+    engine.applyProgress(0.2);
+    ground = 3550;
+    at.height = 3551;
+    // Read at another height, the heading differs a little, and due north may be a whole turn.
+    mock.camera.heading += 2 * Math.PI - 1e-6;
+    frameDrawn();
+    assert.equal(eyes.at(-1), 3552, "Cesium lifting the camera is not the user moving it");
+    placed = eyes.length;
+    mock.camera.up = { x: 0.2, y: 0, z: 0.98 };
+    ground = 3600;
+    frameDrawn();
+    assert.equal(eyes.length, placed, "a camera that something else has rolled stays as it is");
+    mock.camera.up = { x: 0, y: 0, z: 1 };
+    mock.camera.direction = { x: 1, y: 0, z: 0 };
+    frameDrawn();
+    assert.equal(eyes.length, placed, "and so does one the user has turned");
     // The tile under the next place is not there yet: keep the last height.
     ground = undefined;
     engine.applyProgress(0.3);
-    assert.equal(eyes.at(-1), 3502);
+    assert.equal(eyes.at(-1), 3552);
     assert.equal(added, 1, "one listener, not a new one for every frame");
     engine.applyElevation(ELEVATED);
     assert.equal(listeners.size, 0, "a route with its own heights does not need the terrain");

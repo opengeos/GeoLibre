@@ -316,6 +316,25 @@ export function applyMapViewToCamera(
 }
 
 /**
+ * Remember where a camera is and looks. The returned function tells whether
+ * something has moved it since, by over half a meter or a turn.
+ *
+ * A change of height alone does not count, because Cesium itself lifts a camera
+ * that loading terrain has buried. The lift keeps `direction` and `up`, but not
+ * quite `heading` and `pitch`, whose local frame leans a little with the height.
+ */
+export function trackCameraPose(camera: CesiumWidget["camera"]): () => boolean {
+  const read = () => {
+    const { positionCartographic: at, direction, up } = camera;
+    // A longitude wraps at the antimeridian.
+    const place = [Math.cos(at.longitude), Math.sin(at.longitude), at.latitude];
+    return [...place, direction.x, direction.y, direction.z, up.x, up.y, up.z];
+  };
+  const before = read();
+  return () => read().some((value, i) => Math.abs(value - before[i]) > 1e-7);
+}
+
+/**
  * Read a viewer's camera back into a `MapViewState`. The center is the ground
  * point under the screen center (so a tilted camera reports the map center, not
  * the camera's sub-point); when the horizon is in view (the globe's edge shows)

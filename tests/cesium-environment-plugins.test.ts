@@ -323,9 +323,12 @@ describe("Flight Simulator on the globe", () => {
         },
         isTerrainEnabled: () => terrain.enabled,
       });
+      let released = 0;
+      Object.assign(globe.handle, { releaseCameraView: () => (released += 1) });
       openFlightSimulatorPanel(app);
       assert.equal(startFlying(), true);
       assert.equal(isFlying(), true);
+      assert.equal(released, 1, "the globe stops keeping another tool's view on the terrain");
       assert.equal(globe.scene.screenSpaceCameraController.enableInputs, false);
       assert.equal(terrain.enabled, true, "flight enables terrain");
       const hud = getFlightHudSnapshot();
