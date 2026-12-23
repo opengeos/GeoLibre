@@ -1295,6 +1295,21 @@ describe("CesiumRouteAnimationEngine", () => {
       restoreRouteAnimation(globe.app, undefined);
     });
 
+    it("drops the route of the previous layer when the new one is still resolving", () => {
+      const map2d = createMock2dHost();
+      openRouteAnimationPanel(map2d.app);
+      setRouteAnimationSettings({ ...DEFAULT_ROUTE_ANIMATION_SETTINGS, layerId: "track" });
+      setRouteAnimationRoute(ROUTE, ELEVATIONS);
+      setRouteAnimationSettings({ layerId: "other" });
+
+      const globe = createGlobeHost();
+      swap(map2d, globe.app);
+      assert.equal(markerOf(globe.mock).show, false);
+
+      closeRouteAnimationPanel();
+      restoreRouteAnimation(globe.app, undefined);
+    });
+
     it("drops the route when another project uses the same layer id", () => {
       const globe = createGlobeHost();
       openRouteAnimationPanel(globe.app);

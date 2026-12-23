@@ -944,11 +944,51 @@ describe("RouteAnimationPanel", () => {
     });
   });
   describe("route data changes", () => {
+    const settle = () =>
+      act(async () => {
+        await new Promise((r) => setTimeout(r, 0));
+      });
+
+    it("keeps the route when the map is swapped while the layer is being read", async () => {
+      let failRead: (error: Error) => void = () => {};
+      const reads = [
+        Promise.resolve((trail as unknown as { geojson: FeatureCollection }).geojson),
+        new Promise<FeatureCollection>((_, reject) => (failRead = reject)),
+      ];
+      // The first read lists the line layers and the second resolves the route.
+      let next = 0;
+      const oldMap = { getSource: () => ({ getData: () => reads[next++] }) };
+      const mapControllerRef = { current: { getMap: () => oldMap as unknown } };
+      const sourceBacked = {
+        ...trail,
+        geojson: undefined,
+        metadata: {
+          sourceKind: "maplibre-gl-vector",
+          externalNativeLayer: true,
+          sourceIds: ["trail-source"],
+        },
+      } as unknown as GeoLibreLayer;
+      act(() => useAppStore.setState({ layers: [sourceBacked] }));
+      act(() => {
+        routeAnimation.openRouteAnimationPanel(noMapApp);
+        routeAnimation.setRouteAnimationSettings({ layerId: "trail" });
+        routeAnimation.setRouteAnimationRoute([
+          [0, 0],
+          [1, 1],
+        ]);
+      });
+      const seconds = routeAnimation.getRouteAnimationDurationSeconds();
+      render(createElement(RouteAnimationPanel, { mapControllerRef } as never));
+      await settle();
+      assert.equal(next, 2, "the panel is reading the layer from the old map");
+
+      mapControllerRef.current = { getMap: () => null };
+      failRead(new Error("The map was removed"));
+      await settle();
+      assert.equal(routeAnimation.getRouteAnimationDurationSeconds(), seconds);
+    });
+
     it("takes the new line when a project with the same layer id is opened", async () => {
-      const settle = () =>
-        act(async () => {
-          await new Promise((r) => setTimeout(r, 0));
-        });
       act(() => useAppStore.setState({ layers: [trail] }));
       act(() => routeAnimation.openRouteAnimationPanel(noMapApp));
       renderPanel();
@@ -971,10 +1011,6 @@ describe("RouteAnimationPanel", () => {
     });
 
     it("brings the route back when the same project is opened again", async () => {
-      const settle = () =>
-        act(async () => {
-          await new Promise((r) => setTimeout(r, 0));
-        });
       act(() => useAppStore.setState({ layers: [trail] }));
       act(() => routeAnimation.openRouteAnimationPanel(noMapApp));
       renderPanel();

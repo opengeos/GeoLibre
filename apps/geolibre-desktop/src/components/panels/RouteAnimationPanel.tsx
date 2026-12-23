@@ -371,6 +371,9 @@ function RouteAnimationCard({ mapControllerRef }: RouteAnimationPanelProps) {
     void (async () => {
       const fc = await resolveLayerGeojson(layer, map).catch(() => null);
       if (cancelled) return;
+      // A renderer swap during the read removes the map it read from. That failure
+      // says nothing about the layer, so it must not clear the route the swap kept.
+      if (!fc && (mapControllerRef.current?.getMap() ?? undefined) !== map) return;
       const { coords, elevations } = flattenToRoute(fc);
       setRouteAnimationRoute(coords, elevations);
       // Mirror the map-side gate: the layer only renders 3D when its data has

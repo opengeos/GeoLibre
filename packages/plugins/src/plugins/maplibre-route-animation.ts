@@ -1060,7 +1060,8 @@ let settings: RouteAnimationSettings = { ...DEFAULT_ROUTE_ANIMATION_SETTINGS };
 // re-derivable from `layerId`, so the panel re-resolves it rather than the
 // project embedding it. Re-applied whenever the engine (re)attaches to a map.
 let routeCoords: LngLat[] = [];
-/** The store's `projectGeneration` the route was resolved in. */
+/** The layer the route was resolved for, and the store's `projectGeneration` at the time. */
+let routeLayerId: string | null = null;
 let routeGeneration = 0;
 // Raw Z per vertex (aligned with routeCoords) plus how the layer is drawn, so
 // the engine can lift the marker/trail onto the elevated 3D line (#1210).
@@ -1288,6 +1289,7 @@ export function setRouteAnimationRoute(coords: LngLat[], elevations: number[] = 
     elevations.every((z, i) => z === routeElevations[i]);
   routeCoords = coords;
   routeElevations = elevations;
+  routeLayerId = settings.layerId;
   routeGeneration = useAppStore.getState().projectGeneration;
   if (unchanged) return;
   engine?.setRoute(coords, elevations);
@@ -1356,9 +1358,11 @@ export function restoreRouteAnimation(app: GeoLibreAppAPI, state?: unknown): boo
   // panel re-resolves it from `layerId`. A renderer swap restores the layer that
   // is already selected, in the same project: the panel then sees no change and
   // resolves nothing, so the geometry has to stay for the engine on the new map.
+  // A newly picked layer that is still resolving does not keep the previous one's.
   const keepRoute =
     next.layerId !== null &&
     next.layerId === settings.layerId &&
+    next.layerId === routeLayerId &&
     routeGeneration === useAppStore.getState().projectGeneration;
   if (!keepRoute) {
     routeCoords = [];
