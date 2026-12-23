@@ -191,7 +191,7 @@
     "shpjs": "^6.2.0",
     "three": "^0.187.0",
     "webdggrid": "^2.2.1",
-    "whitebox-wasm": "^0.8.0",
+    "whitebox-wasm": "^0.8.1",
     "zarrita": "^0.7.7"
   },
   "devDependencies": {
