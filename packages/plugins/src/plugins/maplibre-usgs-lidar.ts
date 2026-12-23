@@ -255,6 +255,8 @@ export function createMaplibreUsgsLidarPlugin(
           deactivatePluginOnClose: true,
           render: (container) => {
             let unmount: (() => void) | null = null;
+            let ownSync: (() => void) | null = null;
+            let ownControl: UsgsLidarControl | null = null;
             let disposed = false;
             // Defer the heavy deck.gl/loaders.gl dependency tree until the user
             // first enables the viewer, so it stays out of the startup bundle.
@@ -275,17 +277,15 @@ export function createMaplibreUsgsLidarPlugin(
                     return;
                   }
                   usgsLidarControl = control;
+                  ownControl = control;
                   unmount = mounted;
                   // List each loaded point cloud in the Layers panel.
                   // On the globe the rows are what draws: it decodes each row's
                   // COPC/EPT URL as a point cloud of its own.
-                  stopLayerSync = bindUsgsLidarLayerSync(
-                    control,
-                    new UsgsLidarLayerAdapter(control),
-                    {
-                      drawsRow,
-                    },
-                  );
+                  ownSync = bindUsgsLidarLayerSync(control, new UsgsLidarLayerAdapter(control), {
+                    drawsRow,
+                  });
+                  stopLayerSync = ownSync;
                   control.expand();
                 },
               )
@@ -302,11 +302,18 @@ export function createMaplibreUsgsLidarPlugin(
               });
             return () => {
               disposed = true;
-              stopLayerSync?.();
-              stopLayerSync = null;
+              // Touch only what this render created: a later activation may
+              // already own the shared references, and cleanup() may already
+              // have stopped this render's sync and cleared them.
+              if (ownSync && stopLayerSync === ownSync) {
+                stopLayerSync = null;
+                ownSync();
+              }
+              ownSync = null;
+              if (ownControl && usgsLidarControl === ownControl) usgsLidarControl = null;
+              ownControl = null;
               unmount?.();
               unmount = null;
-              usgsLidarControl = null;
             };
           },
         });
