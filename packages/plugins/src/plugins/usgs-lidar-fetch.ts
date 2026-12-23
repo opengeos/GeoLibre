@@ -15,12 +15,12 @@ export function createUsgsLidarServiceFetch(
     let hostname: string | null = null;
     try {
       const url = new URL(value, typeof location === "undefined" ? undefined : location.href);
-      if (url.protocol === "https:") hostname = url.hostname.toLowerCase();
+      if (url.protocol === "https:") hostname = url.hostname;
     } catch {
       // Let the original fetch report malformed inputs with its normal error.
     }
     const isUsgsLidarService =
-      hostname === "usalidar.io" || hostname?.endsWith(".usalidar.io") === true;
+      hostname !== null && (hostname === "usalidar.io" || hostname.endsWith(".usalidar.io"));
     return (isUsgsLidarService ? nativeFetch : browserFetch)(input, init);
   };
 }

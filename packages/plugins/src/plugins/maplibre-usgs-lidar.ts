@@ -272,10 +272,9 @@ export function createMaplibreUsgsLidarPlugin(
                   const mounted = mountMapControlInPanel(app, control, container, () =>
                     app.closeRightPanel?.(PANEL_ID),
                   );
-                  if (!mounted) {
-                    cleanup(app);
-                    return;
-                  }
+                  // Route a failed mount through .catch, which logs and cleans up.
+                  if (!mounted)
+                    throw new Error("USGS LiDAR control could not be mounted in the panel");
                   usgsLidarControl = control;
                   ownControl = control;
                   unmount = mounted;
