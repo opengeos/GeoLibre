@@ -318,6 +318,16 @@ label. To see whether upstream has fixed this, drop the extension and compare
 zoom 7 to 12 on the globe on a real graphics card: the software renderer the
 browser tests use only lost features above zoom 11.
 
+### `@deck.gl/mesh-layers` and `@luma.gl/webgl` — aircraft model hand-over
+
+`maplibre-route-animation.ts` keeps a simple mesh on the map until deck.gl can
+draw the detailed aircraft. It learns that from three things: `ScenegraphLayer`
+calls its `onFirstDraw` prop on the first draw after a model has loaded,
+`getModels()` returns the layer's `state.models`, which is emptied when the layer
+is dropped, and each model's `pipeline.linkStatus` ends at `success`. If one of
+them changes, the mesh stays drawn over the detailed model.
+`tests/upstream-contracts.test.ts` looks for them in the published packages.
+
 ### `@loaders.gl/tiles` (via `@deck.gl/geo-layers`) — tile cache cap
 
 `applyThreeDTilesTilesetMemoryLimit` (`packages/plugins/src/plugins/arcgis-i3s-tiles.ts`)

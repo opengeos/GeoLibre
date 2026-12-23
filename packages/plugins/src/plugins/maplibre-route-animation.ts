@@ -45,7 +45,7 @@ import {
   coverCropRect,
 } from "./canvas-video";
 import { CesiumRouteAnimationEngine } from "./cesium-route-animation";
-import { buildRouteModelDeckLayer } from "./route-animation-deck-model";
+import { buildRouteModelDeckLayer, type RouteModelDeckOptions } from "./route-animation-deck-model";
 import type { AircraftKind } from "./route-aircraft-meshes";
 import { aircraftModelUrl } from "./route-aircraft-models";
 import { AIRCRAFT_DEFAULT_SPEED_MPS } from "./route-flight-plan";
@@ -231,8 +231,8 @@ export interface RouteAnimationSettings {
   modelUrl: string;
   /**
    * Size multiplier for the model. A custom model's units are meters at 1; a
-   * built-in aircraft is drawn at its real length (drone 1.5 m, helicopter
-   * 12 m, plane 35 m) times this.
+   * built-in aircraft is drawn at its real length (drone 1 m, helicopter
+   * 12 m, plane 8.3 m) times this.
    */
   modelScale: number;
   /** When true, the model rolls into turns (up to `ROUTE_MODEL_MAX_BANK_DEG`). */
@@ -452,6 +452,11 @@ function deckDotIconUri(color: string): string {
 // Map engine: owns the marker/trail sources and layers and the animation loop.
 // ---------------------------------------------------------------------------
 
+/** Link status of a deck.gl model layer's shaders; empty once deck.gl has dropped the layer. */
+function shaderStatus(layer: Layer | null): string[] {
+  return layer?.getModels().map((model) => model.pipeline.linkStatus) ?? [];
+}
+
 class RouteAnimationEngine {
   private readonly map: MapLibreMap;
   private settings: RouteAnimationSettings;
@@ -482,10 +487,15 @@ class RouteAnimationEngine {
   private readonly cameraEase = new RouteCameraEase();
   private viewSeconds = 0;
   private savedCenterClamp: boolean | null = null;
+  /** The map camera as the pilot view left it, to tell when something else moved it. */
+  private pilotCamera = "";
   /** Whether the last render put the camera in the aircraft. */
   private inPilot = false;
   /** Terrain heights the pilot camera was last placed by, or null before that. */
   private pilotGround: [number, number] | null = null;
+  // A detailed aircraft layer that deck.gl has drawn. It shares its models with the
+  // layers built after it, which have none themselves until deck.gl next updates.
+  private drawnModelLayer: Layer | null = null;
 
   constructor(
     map: MapLibreMap,
@@ -681,6 +691,20 @@ class RouteAnimationEngine {
     this.draw();
   }
 
+  // deck.gl has loaded the detailed model. Its shaders may still be linking, and
+  // a paused marker is not redrawn, so redraw until the generated mesh can go.
+  private handleModelDrawn(layer: Layer): void {
+    this.drawnModelLayer = layer;
+    window.requestAnimationFrame(() => {
+      const linking = shaderStatus(layer).includes("pending");
+      this.draw();
+      // A newer layer runs its own redraws.
+      if (linking && !this.destroyed && this.drawnModelLayer === layer) {
+        this.handleModelDrawn(layer);
+      }
+    });
+  }
+
   // Redraw the model marker at the new zoom (its minimum pixel size changed)
   // without touching the follow camera, which would fight a manual zoom.
   private handleZoom(): void {
@@ -693,7 +717,9 @@ class RouteAnimationEngine {
     if (this.destroyed) return;
     if (this.pilotWanted() && !this.elevation.active) {
       const ground = this.readPilotGround();
-      if (ground && ground.some((height, i) => height !== this.pilotGround?.[i])) this.render();
+      // Never pull back a camera that the user or another tool has moved since.
+      const moved = this.inPilot && this.pilotCamera !== this.cameraKey();
+      if (!moved && ground?.some((height, i) => height !== this.pilotGround?.[i])) this.render();
     }
     if (this.settings.markerStyle === "model") this.draw();
   }
@@ -904,9 +930,9 @@ class RouteAnimationEngine {
       // Only a model marker needs deck.gl here; skip it for every other style.
       const hidden = this.inPilot;
       const deck = this.settings.markerStyle === "model" && !hidden ? this.getDeck() : null;
-      const model = deck ? this.deckModelLayer(deck, distance, point, () => 0, true) : null;
-      if (model) {
-        setSharedDeckLayers(ROUTE_ANIM_DECK_SOURCE, [model]);
+      const model = deck ? this.deckModelLayers(deck, distance, point, () => 0, true) : [];
+      if (model.length > 0) {
+        setSharedDeckLayers(ROUTE_ANIM_DECK_SOURCE, model);
         this.deckActive = true;
         updateGeoJsonSourceData(markerSource, {
           type: "FeatureCollection",
@@ -972,10 +998,9 @@ class RouteAnimationEngine {
       }
     }
 
-    const markerLayer = this.inPilot
-      ? null
-      : this.deckMarkerLayer(deck, distance, point, lift, color);
-    if (markerLayer) layers.push(markerLayer);
+    if (!this.inPilot) {
+      layers.push(...this.deckMarkerLayers(deck, distance, point, lift, color));
+    }
 
     setSharedDeckLayers(ROUTE_ANIM_DECK_SOURCE, layers);
     this.deckActive = true;
@@ -983,19 +1008,19 @@ class RouteAnimationEngine {
   }
 
   /**
-   * The deck marker (model/arrow/point) for the current position, or null for
+   * The deck marker (model/arrow/point) for the current position, or empty for
    * "none". A custom model with no URL draws the built-in drone.
    */
-  private deckMarkerLayer(
+  private deckMarkerLayers(
     deck: GeoLibreDeckGL,
     distance: number,
     point: { coord: LngLat; bearing: number; elevation: number },
     lift: (z: number) => number,
     color: string,
-  ): Layer | null {
+  ): Layer[] {
     const style = this.settings.markerStyle;
-    if (style === "none") return null;
-    if (style === "model") return this.deckModelLayer(deck, distance, point, lift);
+    if (style === "none") return [];
+    if (style === "model") return this.deckModelLayers(deck, distance, point, lift);
     const position: [number, number, number] = [
       point.coord[0],
       point.coord[1],
@@ -1007,7 +1032,7 @@ class RouteAnimationEngine {
     // counter-clockwise, so the map bearing minus the travel bearing keeps it
     // pointing along the route on screen (≈ up when the chase cam is rotating).
     const angle = isArrow ? this.map.getBearing() - point.bearing : 0;
-    return new deck.layers.IconLayer<{ position: [number, number, number] }>({
+    const marker = new deck.layers.IconLayer<{ position: [number, number, number] }>({
       id: `${ROUTE_ANIM_DECK_SOURCE}-marker`,
       data: [{ position }],
       getPosition: (d) => d.position,
@@ -1025,22 +1050,23 @@ class RouteAnimationEngine {
       billboard: true,
       parameters: { depthCompare: "always" },
     });
+    return [marker];
   }
 
   /**
    * The model marker at the current position, turned to the heading, pitched
-   * with the drawn climb and banked into turns; null when the marker is not a
+   * with the drawn climb and banked into turns; empty when the marker is not a
    * model. A custom model that fails to load is remembered and replaced by the
    * built-in drone, with one warning.
    */
-  private deckModelLayer(
+  private deckModelLayers(
     deck: GeoLibreDeckGL,
     distance: number,
     point: { coord: LngLat; elevation: number },
     lift: (z: number) => number,
     onGround = false,
-  ): Layer | null {
-    if (this.settings.markerStyle !== "model") return null;
+  ): Layer[] {
+    if (this.settings.markerStyle !== "model") return [];
     const model = resolveAircraftModel(this.settings, this.modelFallback.failedUrls);
     const zoom = this.map.getZoom();
     const latitude = point.coord[1];
@@ -1071,7 +1097,7 @@ class RouteAnimationEngine {
       }
       layerId = this.lastCustomLayerId;
     }
-    return buildRouteModelDeckLayer(deck, {
+    const options: RouteModelDeckOptions = {
       // Distinct id per layer type and custom URL so deck.gl never reuses an
       // earlier failed/in-flight custom ScenegraphLayer state for a newer URL.
       id: layerId,
@@ -1100,7 +1126,21 @@ class RouteAnimationEngine {
             return true;
           }
         : undefined,
-    });
+      onFirstDraw: () => this.handleModelDrawn(layer),
+    };
+    // deck.gl takes a few frames to load the detailed model and link its shaders
+    // and draws nothing until then, so the generated mesh stays that long, or for
+    // good where the shaders fail to link. Built-in aircraft share one layer id,
+    // so after a change of colour or kind deck.gl keeps drawing the old models
+    // until the new file has loaded.
+    const status = shaderStatus(this.drawnModelLayer);
+    const drawable = status.length > 0 && status.every((link) => link === "success");
+    const layers =
+      options.modelUrl && !drawable
+        ? [buildRouteModelDeckLayer(deck, { ...options, modelUrl: null })]
+        : [];
+    const layer = buildRouteModelDeckLayer(deck, options);
+    return [...layers, layer];
   }
 
   /**
@@ -1183,6 +1223,7 @@ class RouteAnimationEngine {
       this.restoreCenterClamp();
       this.map.jumpTo(options);
     }
+    if (this.inPilot) this.pilotCamera = this.cameraKey();
     // Playback already renders every frame.
     if (!this.settings.playing) this.cameraEase.schedule(() => this.render());
   }
@@ -1250,6 +1291,12 @@ class RouteAnimationEngine {
       // engine-audit-allow: maplibre-only
       typeof this.map.calculateCameraOptionsFromTo === "function"
     );
+  }
+
+  /** Where the camera is and looks. MapLibre changes none of it when terrain loads. */
+  private cameraKey(): string {
+    const { lng, lat } = this.map.getCenter();
+    return [lng, lat, this.map.getZoom(), this.map.getPitch(), this.map.getBearing()].join();
   }
 
   /**

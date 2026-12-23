@@ -30,17 +30,26 @@ import type { GeoLibreAppAPI, GeoLibreDeckGL } from "../packages/plugins/src/typ
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Props = Record<string, any>;
 
+interface FakeLayer {
+  /** luma.gl models: none until deck.gl has taken the layer into use and loaded its file. */
+  models: { pipeline: { linkStatus: string } }[];
+}
+
 /** A deck.gl stand-in whose layer classes just record the props they were built with. */
 function createFakeDeck() {
-  const built: { type: string; props: Props }[] = [];
+  const built: { type: string; props: Props; layer: FakeLayer }[] = [];
   const make = (type: string) =>
-    class {
+    class implements FakeLayer {
       readonly id: string;
       readonly props: Props;
+      readonly models: FakeLayer["models"] = [];
       constructor(props: Props) {
         this.id = props.id;
         this.props = props;
-        built.push({ type, props });
+        built.push({ type, props, layer: this });
+      }
+      getModels() {
+        return this.models;
       }
     };
   const deck = {
@@ -297,6 +306,61 @@ describe("route animation deck model wiring", () => {
     }
   });
 
+  it("keeps the generated mesh until deck.gl can draw the detailed model", async () => {
+    const warn = mock.method(console, "warn", () => {});
+    const frames: (() => void)[] = [];
+    const realWindow = globalThis.window;
+    globalThis.window = {
+      requestAnimationFrame: (fn: () => void) => frames.push(fn),
+      cancelAnimationFrame: () => {},
+    } as never;
+    try {
+      const fake = await openWithDeck(createMap(), { n: 0 });
+      const types = () => fake.built.splice(0).map((b) => b.type);
+      setRouteAnimationSettings({ markerStyle: "model", aircraft: "plane", progress: 0.25 });
+      types();
+      const file = "../packages/plugins/src/plugins/aircraft-models/plane.glb";
+      registerAircraftModel("plane", readFileSync(new URL(file, import.meta.url)));
+      const { layer, props } = fake.built.find((b) => b.type === "ScenegraphLayer")!;
+      assert.deepEqual(types(), ["SimpleMeshLayer", "ScenegraphLayer"], "the file is loading");
+
+      // The marker is paused, so nothing else redraws the map.
+      layer.models.push({ pipeline: { linkStatus: "pending" } });
+      props.onFirstDraw();
+      frames.shift()!();
+      assert.deepEqual(types(), ["SimpleMeshLayer", "ScenegraphLayer"], "the shaders are linking");
+      layer.models[0].pipeline.linkStatus = "error";
+      frames.shift()!();
+      assert.deepEqual(types(), ["SimpleMeshLayer", "ScenegraphLayer"], "the shaders failed");
+      layer.models[0].pipeline.linkStatus = "pending";
+      props.onFirstDraw();
+      layer.models[0].pipeline.linkStatus = "success";
+      frames.shift()!();
+      assert.deepEqual(types(), ["ScenegraphLayer"]);
+      assert.equal(frames.length, 0, "no more frames than needed");
+
+      // Two draws before deck.gl updates: the layer of the first has no models yet.
+      setRouteAnimationSettings({ progress: 0.3 });
+      setRouteAnimationSettings({ progress: 0.35 });
+      assert.deepEqual([...new Set(types())], ["ScenegraphLayer"], "the mesh does not come back");
+
+      // deck.gl keeps the old colour until the new one has loaded.
+      setRouteAnimationSettings({ color: "#00ff00" });
+      assert.deepEqual([...new Set(types())], ["ScenegraphLayer"]);
+
+      // Another aircraft whose file is not there yet: deck.gl drops the layer and its models.
+      setRouteAnimationSettings({ aircraft: "drone" });
+      assert.deepEqual([...new Set(types())], ["SimpleMeshLayer"]);
+      layer.models.length = 0;
+      setRouteAnimationSettings({ aircraft: "plane" });
+      assert.deepEqual(types().slice(0, 2), ["SimpleMeshLayer", "ScenegraphLayer"]);
+    } finally {
+      globalThis.window = realWindow;
+      forgetAircraftModels();
+      warn.mock.restore();
+    }
+  });
+
   it("does not ask for the deck bundle again per frame and skips it for non-model markers", async () => {
     const warn = mock.method(console, "warn", () => {});
     try {
@@ -363,7 +427,7 @@ describe("route animation deck model wiring", () => {
       setRouteAnimationSettings({ markerStyle: "model", aircraft: "plane", progress: 0.25 });
       const z = fake.built.filter((b) => b.type === "SimpleMeshLayer").at(-1)?.props.data[0]
         .position[2];
-      // Plane at zoom 20 is drawn at its real 35 m, so half its height is on top of the 500 m.
+      // Plane at zoom 20 is drawn at its real 8.3 m, so half its height is on top of the 500 m.
       const half = (getAircraftHeightUnits("plane") * AIRCRAFT_BASE_LENGTH_M.plane) / 2;
       assert.ok(Math.abs(z - (500 + half)) < 1e-6, `z ${z} expected ${500 + half}`);
 

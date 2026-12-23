@@ -217,6 +217,8 @@ function makeViewer(groundHeight = 0) {
       get pitch() {
         return state.pitch;
       },
+      direction: { x: 0, y: 1, z: 0 },
+      up: { x: 0, y: 0, z: 1 },
       frustum: { fovy: Math.PI / 3 },
       moveEnd,
       moveStart,
@@ -639,6 +641,8 @@ describe("CesiumEngine pane publishing", () => {
 });
 
 describe("CesiumEngine terrain correction", () => {
+  const FOLLOW = { keepOnTerrain: true };
+
   beforeEach(() => {
     useAppStore.setState({
       mapView: { center: [0, 0], zoom: 4, bearing: 0, pitch: 0 },
@@ -714,6 +718,92 @@ describe("CesiumEngine terrain correction", () => {
       assert.equal(fakes.placements, placements, "the flight's camera is authoritative");
       engine.destroy();
     }
+  });
+
+  it("corrects a follow camera once terrain under it settles, but not the store's view", () => {
+    // A follow camera that stands still is placed once, often before its terrain
+    // has loaded, and nothing else moves it up afterwards.
+    const fakes = makeViewer(0);
+    const engine = new CesiumEngine(makeCesium(), fakes.viewer);
+    engine.applyView(VIEW);
+    const stored = engine.getLastAppliedView();
+    const scene = engine.getCesiumScene()!;
+    scene.setCameraView!({ center: [10, 20], zoom: 6, bearing: 90, pitch: 0 }, FOLLOW);
+    const placements = fakes.placements;
+    fakes.tileLoadProgressEvent.emit(0);
+    assert.equal(fakes.placements, placements, "the ground is where it was");
+    fakes.setGroundHeight(1200);
+    fakes.tileLoadProgressEvent.emit(0);
+    assert.equal(fakes.placements, placements + 1, "the camera is placed again");
+    assert.ok(Math.abs(fakes.viewer.camera.heading - Math.PI / 2) < 1e-9, "at the followed view");
+    assert.deepEqual(engine.getLastAppliedView(), stored);
+    fakes.tileLoadProgressEvent.emit(0);
+    assert.equal(fakes.placements, placements + 1, "once is enough");
+    // The user takes the camera.
+    fakes.fireCanvas("wheel");
+    fakes.setGroundHeight(1500);
+    fakes.tileLoadProgressEvent.emit(0);
+    assert.equal(fakes.placements, placements + 1);
+    // The host takes it back: its own view is corrected again, not the followed one.
+    scene.setCameraView!({ center: [10, 20], zoom: 6, bearing: 90, pitch: 0 }, FOLLOW);
+    engine.applyView(VIEW);
+    fakes.setGroundHeight(1800);
+    fakes.tileLoadProgressEvent.emit(0);
+    assert.equal(fakes.viewer.camera.heading, 0);
+    engine.destroy();
+  });
+
+  it("lets go of a follow camera that was moved past the engine, but not one Cesium has lifted", () => {
+    // Cesium's home button and a plugin's `camera.setView` reach the camera directly.
+    const fakes = makeViewer(0);
+    const engine = new CesiumEngine(makeCesium(), fakes.viewer);
+    engine.applyView(VIEW);
+    const scene = engine.getCesiumScene()!;
+    const at = { longitude: 0.1, latitude: 0.2, height: 1000 };
+    Object.defineProperty(fakes.viewer.camera, "positionCartographic", { get: () => at });
+    scene.setCameraView!({ center: [10, 20], zoom: 6, bearing: 90, pitch: 0 }, FOLLOW);
+    let placements = fakes.placements;
+    at.height = 4000;
+    // The lift itself tilts the local frame that heading and pitch are read in.
+    Object.defineProperty(fakes.viewer.camera, "pitch", { get: () => 1e-5 - Math.PI / 2 });
+    fakes.setGroundHeight(1200);
+    fakes.tileLoadProgressEvent.emit(0);
+    assert.equal(fakes.placements, placements + 1, "a lifted camera is still the plugin's");
+    placements = fakes.placements;
+    at.longitude = -1.4;
+    fakes.setGroundHeight(1500);
+    fakes.tileLoadProgressEvent.emit(0);
+    at.longitude = 0.1;
+    fakes.setGroundHeight(1800);
+    fakes.tileLoadProgressEvent.emit(0);
+    assert.equal(fakes.placements, placements, "a moved one is not, also after it comes back");
+    engine.destroy();
+  });
+
+  it("leaves the camera alone once the plugin has let go of it", () => {
+    const fakes = makeViewer(0);
+    const engine = new CesiumEngine(makeCesium(), fakes.viewer);
+    engine.applyView(VIEW);
+    const scene = engine.getCesiumScene()!;
+    scene.setCameraView!({ center: [10, 20], zoom: 6, bearing: 90, pitch: 0 }, FOLLOW);
+    scene.releaseCameraView!();
+    const placements = fakes.placements;
+    fakes.setGroundHeight(1200);
+    fakes.tileLoadProgressEvent.emit(0);
+    assert.equal(fakes.placements, placements);
+    engine.destroy();
+  });
+
+  it("leaves a camera alone that a plugin placed without asking for the terrain", () => {
+    const fakes = makeViewer(0);
+    const engine = new CesiumEngine(makeCesium(), fakes.viewer);
+    engine.applyView(VIEW);
+    engine.getCesiumScene()!.setCameraView!({ center: [10, 20], zoom: 6, bearing: 0, pitch: 0 });
+    const placements = fakes.placements;
+    fakes.setGroundHeight(1200);
+    fakes.tileLoadProgressEvent.emit(0);
+    assert.equal(fakes.placements, placements);
+    engine.destroy();
   });
 
   it("corrects a landed flight once terrain under it settles", () => {
