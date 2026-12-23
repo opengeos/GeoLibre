@@ -189,6 +189,9 @@ export function aircraftModelUrl(
       failedAt.delete(kind);
       loading.delete(kind);
     }
+    // Not loading: start a fetch. Loading with callbacks waiting: join them. A
+    // failed fetch leaves `loading` set and `waiting` cleared, so nothing runs
+    // until the cooldown above clears `loading`.
     if (!loading.has(kind) || waiting.has(kind)) {
       const callbacks = waiting.get(kind) ?? new Set();
       waiting.set(kind, callbacks.add(ready));

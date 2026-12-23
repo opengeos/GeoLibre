@@ -84,14 +84,14 @@ export function buildRouteModelDeckLayer(
     getTransformMatrix: routeModelTransformMatrix(attitude, isCustom ? headingOffset : 0),
   };
   // Animations redraw the map continuously, so they stop with the marker.
-  const _animations = options.flying ? PLAY_ALL : undefined;
+  const animations = options.flying ? PLAY_ALL : undefined;
   if (isCustom && model.url) {
     return new deck.meshLayers.ScenegraphLayer<{ position: [number, number, number] }>({
       ...common,
       scenegraph: model.url,
       sizeScale: modelScale,
       _lighting: "pbr",
-      _animations,
+      _animations: animations,
       onError,
     });
   }
@@ -105,7 +105,7 @@ export function buildRouteModelDeckLayer(
       scenegraph: options.modelUrl,
       sizeScale,
       _lighting: "pbr",
-      _animations,
+      _animations: animations,
     });
   }
   return new deck.meshLayers.SimpleMeshLayer<{ position: [number, number, number] }>({

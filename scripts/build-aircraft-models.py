@@ -841,10 +841,10 @@ def join(objs, name):
 
 
 def spin(path, rotors):
-    """Give every rotor node a half turn in half a second, as a looping glTF animation.
+    """Give every rotor node one full turn in half a second, as a looping glTF animation.
 
-    The loop jumps from 180 degrees back to 0, which the blades' 180 degree
-    symmetry hides, so every rotor must have an even number of blades.
+    A rotation by angle a is the quaternion (axis * sin(a / 2), cos(a / 2)), so
+    the half angle h below runs to pi for one seamless full turn.
 
     Args:
         path: The exported .glb file, rewritten in place.
