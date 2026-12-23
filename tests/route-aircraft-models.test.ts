@@ -177,7 +177,10 @@ describe("aircraftModelUrl", () => {
 
   it("keeps the generated mesh for a transparent marker", () => {
     registerAircraftModel("drone", file("drone"));
-    assert.equal(aircraftModelUrl("drone", "transparent", () => {}), null);
+    assert.equal(
+      aircraftModelUrl("drone", "transparent", () => {}),
+      null,
+    );
   });
 
   it("runs every waiting redraw even if one throws", () => {
