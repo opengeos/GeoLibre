@@ -97,6 +97,16 @@ describe("buildVpc", () => {
     );
   });
 
+  it("splits a footprint that crosses the antimeridian", () => {
+    const [feature] = JSON.parse(
+      buildVpc([{ href: "https://data.test/a.copc.laz", bbox: [179, 0, -179, 1] }]),
+    ).features;
+    assert.equal(feature.geometry.type, "MultiPolygon");
+    assert.deepEqual(feature.geometry.coordinates[0][0][1], [180, 0]);
+    assert.deepEqual(feature.geometry.coordinates[1][0][0], [-180, 0]);
+    assert.deepEqual(feature.bbox, [179, 0, -179, 1]);
+  });
+
   it("refuses an empty list", () => {
     assert.throws(() => buildVpc([]), /at least one tile/);
   });
@@ -130,6 +140,8 @@ describe("hasCredential", () => {
       "https://storage.googleapis.com/b/a.copc.laz?X-Goog-Signature=abc",
       "https://api.test/a.copc.laz?api_key=abc",
       "https://api.test/a.copc.laz?Subscription-Key=abc",
+      "https://d1.cloudfront.net/a.copc.laz?Policy=p&Key-Pair-Id=k",
+      "https://storage.googleapis.com/b/a.copc.laz?GoogleAccessId=x",
       "https://user:pass@data.test/a.copc.laz",
       "not a url",
     ]) {

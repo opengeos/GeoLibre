@@ -29,6 +29,9 @@ const KEPT_PROPERTY = /^(?:pc|proj):/;
 const CREDENTIAL_PARAMETERS = new Set([
   "sig",
   "signature",
+  "policy",
+  "key-pair-id",
+  "googleaccessid",
   "token",
   "access_token",
   "key",
@@ -60,6 +63,17 @@ export function hasCredential(href: string): boolean {
       CREDENTIAL_PARAMETERS.has(lower) || lower.startsWith("x-amz-") || lower.startsWith("x-goog-")
     );
   });
+}
+
+/** A closed rectangle ring, counterclockwise. */
+function ring(west: number, south: number, east: number, north: number): number[][] {
+  return [
+    [west, south],
+    [east, south],
+    [east, north],
+    [west, north],
+    [west, south],
+  ];
 }
 
 /** The last part of an address, without its query, as a name for a tile. */
@@ -120,18 +134,14 @@ export function buildVpc(tiles: readonly VpcTileEntry[], writtenAt = new Date())
       stac_version: "1.0.0",
       ...(extensions.length ? { stac_extensions: extensions } : {}),
       id: uniqueId(tile.id ?? tileName(tile.href)),
-      geometry: {
-        type: "Polygon",
-        coordinates: [
-          [
-            [west, south],
-            [east, south],
-            [east, north],
-            [west, north],
-            [west, south],
-          ],
-        ],
-      },
+      // A box that crosses the antimeridian (west > east) is split there into two rings.
+      geometry:
+        west > east
+          ? {
+              type: "MultiPolygon",
+              coordinates: [[ring(west, south, 180, north)], [ring(-180, south, east, north)]],
+            }
+          : { type: "Polygon", coordinates: [ring(west, south, east, north)] },
       bbox: tile.bbox,
       properties: { ...when, ...kept },
       links: [],

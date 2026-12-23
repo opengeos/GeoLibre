@@ -247,7 +247,11 @@ export async function addLidarTileSetLayer(
     store.updateLayer(info.id, {
       metadata: {
         ...layer.metadata,
-        [LIDAR_TILES_METADATA_KEY]: tiles.map(({ href, bbox }) => ({ href, bbox })),
+        // As for a single cloud, a presigned address is saved as the object it signs.
+        [LIDAR_TILES_METADATA_KEY]: tiles.map(({ href, bbox }) => ({
+          href: unsignedSourceUrl(href),
+          bbox,
+        })),
       },
     });
     return info.id;
