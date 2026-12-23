@@ -276,7 +276,10 @@ const REMOTE_GROUND_MAX_POINTS = 1000;
 let remoteTimer: ReturnType<typeof setTimeout> | undefined;
 /** Cancels the requests of a previous ask, whose answer no longer matters. */
 let remoteAbort: AbortController | undefined;
-/** The plan the service was last asked for, so a failure is not retried on every DEM event. */
+/**
+ * The plan the service was last asked for, so a failure is not retried on every
+ * DEM event. Follows edits of the heights while the answer is on its way.
+ */
 let remoteAsked: FlightPlan | null = null;
 
 /** Drop a pending ask of the elevation service and cancel its requests in flight. */
@@ -303,18 +306,16 @@ function fetchUntil(cancel: AbortSignal): FetchLike {
  * Take the ground still missing under a plan from the public elevation service
  * the Measure tool uses too (Earth only). When it does not answer, the heights
  * still settle once the map is zoomed in on the path.
+ *
+ * The plan is read from {@link remoteAsked}, not passed in: the caller sets it
+ * first, and an edit of the heights replaces it while the answer is on its way.
  */
-function requestRemoteGround(
-  app: GeoLibreAppAPI,
-  plan: FlightPlan,
-  path: LngLat[],
-  ground: (number | null)[],
-): void {
+function requestRemoteGround(app: GeoLibreAppAPI, path: LngLat[], ground: (number | null)[]): void {
   cancelRemoteGround();
   const missing = path.map((_, i) => i).filter((i) => ground[i] === null);
   if (missing.length === 0 || path.length > REMOTE_GROUND_MAX_POINTS) return;
   const wanted = (): boolean =>
-    flightPlansEqual(getRouteAnimationSettings().flightPlan, plan) &&
+    flightPlansEqual(getRouteAnimationSettings().flightPlan, remoteAsked) &&
     getActiveEllipsoid().id === "earth" &&
     terrainEnabled(app);
   remoteTimer = setTimeout(async () => {
@@ -332,15 +333,35 @@ function requestRemoteGround(
       fetchUntil(abort.signal),
     );
     if (remoteAbort === abort) remoteAbort = undefined;
-    // Nothing answered (the service failed): keep the state as it is.
-    if (abort.signal.aborted || !wanted() || remote.every((g) => g === null)) return;
-    // The samples are gone when the panel closed meanwhile: go on from those of the request.
-    const merged = (groundMemo?.length === path.length ? groundMemo : ground).slice();
+    const plan = remoteAsked;
+    if (!plan || abort.signal.aborted || !wanted()) return;
+    const answered = new Map(path.map((p, i) => [p.join(), ground[i]]));
     missing.forEach((i, k) => {
-      merged[i] ??= remote[k];
+      // A path can pass a point twice, and only one of the two may be answered.
+      if (remote[k] !== null) answered.set(path[i].join(), remote[k]);
     });
-    groundMemo = merged;
-    knownGround = new Map(path.map((p, i) => [p.join(), merged[i]]));
+    // Heights edited meanwhile can move the corners of the path: ask for the new ones next.
+    const now = flightPlanPath(plan, getActiveMeanRadiusMeters());
+    const moved = now.some((p) => !answered.has(p.join()));
+    if (moved) remoteAsked = null;
+    if (remote.some((g) => g !== null)) {
+      // The samples are gone when the panel closed meanwhile: go on from those of the request.
+      const aligned = groundMemo !== null && sameOrder(now);
+      const samples = (aligned && groundMemo) || [];
+      const standIns = (aligned && coarseMemo) || [];
+      const merged = now.map((p, i) => samples[i] ?? answered.get(p.join()) ?? null);
+      // Zoomed in, the map has better ground to come for what it has not drawn
+      // yet, so there the answer only stands in.
+      const detailed = mapZoom(app) >= DETAILED_DEM_MIN_ZOOM;
+      groundMemo = detailed ? now.map((_, i) => samples[i] ?? null) : merged;
+      coarseMemo = groundMemo.map((g, i) =>
+        g === null ? (merged[i] ?? standIns[i] ?? null) : null,
+      );
+      knownGround = new Map(now.map((p, i) => [p.join(), merged[i]]));
+    } else if (!moved) {
+      // Nothing answered (the service failed): keep the state as it is.
+      return;
+    }
     refreshQuietly(app, { select: false });
   }, REMOTE_GROUND_DELAY_MS);
 }
@@ -525,13 +546,28 @@ export async function refreshFlightPlanLayer(
     if (writePending) stopRetryWatching();
     return;
   }
-  if (options.select || options.resampleAll || !existing || flightPlansEqual(oldBodyPlan, plan)) {
+  if (
+    options.select &&
+    remoteAbort &&
+    remoteAsked &&
+    terrainOn &&
+    !movedBody &&
+    flightPlansEqual({ ...plan, points: remoteAsked.points }, plan)
+  ) {
+    // Only the heights were edited: the answer on its way still fits the points.
+    remoteAsked = plan;
+  } else if (
+    options.select ||
+    options.resampleAll ||
+    !existing ||
+    flightPlansEqual(oldBodyPlan, plan)
+  ) {
     cancelRemoteGround();
     remoteAsked = null;
   }
   if (tooCoarse && !flightPlansEqual(remoteAsked, plan)) {
     remoteAsked = plan;
-    requestRemoteGround(app, plan, path, detailed);
+    requestRemoteGround(app, path, detailed);
   }
   // Terrain is on but nothing is drawn under the path yet (the DEM is still
   // loading): heights built now would count from sea level and overwrite good

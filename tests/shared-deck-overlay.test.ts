@@ -9,6 +9,7 @@ import {
   onSharedDeckDevice,
   setPluginDeckLayers,
   setSharedDeckLayers,
+  syncSharedDeckDrawingBuffer,
 } from "../packages/plugins/src/plugins/shared-deck-overlay";
 
 // A deck layer stand-in. Only identity/label matter for these assertions.
@@ -145,6 +146,22 @@ describe("shared-deck-overlay", () => {
 
     unsubscribe();
     unsubscribeLate();
+  });
+
+  it("passes a changed drawing buffer size on to the shared Deck", () => {
+    const sizes: number[][] = [];
+    const canvas = { width: 800, height: 600 };
+    const fakeDevice = {
+      getDefaultCanvasContext: () => ({
+        canvas,
+        setDrawingBufferSize: (width: number, height: number) => sizes.push([width, height]),
+      }),
+    };
+    FakeMapboxOverlay.instances.at(-1)?.onDeviceInitialized?.(fakeDevice);
+    canvas.width = 1920;
+    canvas.height = 1440;
+    syncSharedDeckDrawingBuffer();
+    assert.deepEqual(sizes, [[1920, 1440]]);
   });
 
   it("keeps failed subtiles distinct from a successfully loaded parent", (context) => {
