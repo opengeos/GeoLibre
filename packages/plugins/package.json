@@ -80,6 +80,7 @@
     "./time-slider-binding": "./src/time-slider-binding.ts",
     "./i3s-building": "./src/plugins/i3s-building.ts",
     "./stac-render": "./src/plugins/stac-render.ts",
+    "./stac-signing": "./src/plugins/stac-signing.ts",
     "./deckgl-viz/diagrams": "./src/plugins/deckgl-viz/diagrams.ts",
     "./arcgis-defaults": "./src/plugins/arcgis-defaults.ts",
     "./arcgis-edits": "./src/plugins/arcgis-edits.ts",
