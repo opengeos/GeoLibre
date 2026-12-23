@@ -292,6 +292,15 @@ const lateChanges: Record<string, { layers: GeoLibreLayer[]; layerGroups?: never
   "a layer is moved to a group": {
     layers: [drawing("shown"), drawing("other", { groupId: "g" })],
   },
+  "a layer is moved to a group of the same name": {
+    layers: [drawing("shown"), drawing("other", { groupId: "same" })],
+    layerGroups: ["g", "same"].map((id) => ({
+      id,
+      name: "folder-name",
+      visible: true,
+      opacity: 1,
+    })) as never,
+  },
   "a group is renamed": {
     layers: [drawing("shown", { groupId: "g" }), drawing("other")],
     layerGroups: folder("late folder"),
@@ -307,7 +316,7 @@ for (const action of ["publishDryRun", "publishRun"] as const) {
             visible: change !== "a layer is shown",
             ...(change === "a group is renamed" ? { groupId: "g" } : {}),
           }),
-          drawing("other"),
+          drawing("other", change.endsWith("of the same name") ? { groupId: "g" } : {}),
         ];
         const layerKeys = { other: "geolibre-aaa" };
         const panel = await openPanel(t, before, {

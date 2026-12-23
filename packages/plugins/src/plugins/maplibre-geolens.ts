@@ -1945,6 +1945,7 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
           entry.hidden,
           entry.losses,
           entry.source?.kind === "url" ? entry.source.url : null,
+          builder?.folder_group_id,
           builder?.folder_group_name,
         ];
       }),
