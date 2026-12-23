@@ -11,13 +11,16 @@ import {
   ROUTE_FOLLOW_ZOOM_MIN,
   ROUTE_VIDEO_MIME_CANDIDATES,
   advanceRouteProgress,
+  closeRouteAnimationPanel,
   getRouteAnimationDurationSeconds,
   getRouteAnimationSettings,
   isRouteAnimationPanelVisible,
   maplibreRouteAnimationPlugin,
   normalizeRouteAnimationSettings,
+  openRouteAnimationPanel,
   pickVideoMimeType,
   restoreRouteAnimation,
+  setRouteAnimationElevation,
   setRouteAnimationProgress,
   setRouteAnimationRoute,
   setRouteAnimationSettings,
@@ -713,5 +716,347 @@ describe("video export helpers", () => {
     setRouteAnimationSettings({ speedMps: 50 });
     assert.ok(Math.abs(getRouteAnimationDurationSeconds() - totalMeters / 50) < 1e-6);
     resetStore();
+  });
+});
+
+describe("camera views", () => {
+  const route: LngLat[] = [
+    [0, 0],
+    [0.1, 0],
+  ];
+  const elevated = { active: true, verticalScale: 1, offset: 0 };
+
+  type Call = Record<string, unknown>;
+
+  /** A map that records camera calls; its style never loads, so no layers are built. */
+  function fakeMap(extra: Record<string, unknown> = {}) {
+    const jumps: Call[] = [];
+    const lookups: unknown[][] = [];
+    const state = { clamped: true, terrainQueries: 0 };
+    const map = {
+      on: () => {},
+      off: () => {},
+      isStyleLoaded: () => false,
+      getSource: () => undefined,
+      getLayer: () => undefined,
+      hasImage: () => false,
+      getCenter: () => ({ lng: 0.05, lat: 0 }),
+      getZoom: () => 15,
+      getPitch: () => 60,
+      getBearing: () => 0,
+      getMaxPitch: () => 85,
+      getCenterElevation: () => 0,
+      queryTerrainElevation: () => {
+        state.terrainQueries += 1;
+        return 100;
+      },
+      getCenterClampedToGround: () => state.clamped,
+      setCenterClampedToGround: (value: boolean) => {
+        state.clamped = value;
+      },
+      calculateCameraOptionsFromTo: (...args: unknown[]) => {
+        lookups.push(args);
+        return { center: args[2], elevation: args[3], zoom: 18, pitch: 85, bearing: 90 };
+      },
+      jumpTo: (options: Call) => jumps.push(options),
+      ...extra,
+    };
+    return { map, jumps, lookups, state };
+  }
+
+  function start(extra?: Record<string, unknown>) {
+    const fake = fakeMap(extra);
+    resetStore();
+    openRouteAnimationPanel({ getMap: () => fake.map } as unknown as GeoLibreAppAPI);
+    setRouteAnimationRoute(route, [3000, 3000]);
+    setRouteAnimationElevation(elevated);
+    setRouteAnimationSettings({ progress: 0.4, followCamera: true });
+    return fake;
+  }
+
+  /** Run `body` with a controllable clock and animation frames. */
+  function withClock(reducedMotion: boolean, body: (advance: (ms: number) => number) => void) {
+    const frames: FrameRequestCallback[] = [];
+    let now = 1000;
+    const realNow = performance.now.bind(performance);
+    performance.now = () => now;
+    (globalThis as { window?: unknown }).window = {
+      requestAnimationFrame: (cb: FrameRequestCallback) => frames.push(cb),
+      cancelAnimationFrame: () => {
+        frames.length = 0;
+      },
+      matchMedia: () => ({ matches: reducedMotion }),
+    };
+    try {
+      body((ms) => {
+        now += ms;
+        const due = frames.splice(0);
+        for (const frame of due) frame(now);
+        return due.length;
+      });
+    } finally {
+      resetStore();
+      performance.now = realNow;
+      delete (globalThis as { window?: unknown }).window;
+    }
+  }
+
+  it("turns the camera through a bend instead of snapping at the vertex", () => {
+    const { jumps } = start();
+    const bend: LngLat[] = [
+      [0, 0],
+      [0.01, 0],
+      [0.01, 0.01],
+    ];
+    setRouteAnimationRoute(bend, [3000, 3000, 3000]);
+    setRouteAnimationSettings({ progress: 0.5 });
+    const bearing = jumps.at(-1)?.bearing as number;
+    assert.ok(Math.abs(bearing - 45) < 0.5, `bearing ${bearing} on the corner`);
+    resetStore();
+  });
+
+  it("loads settings saved before camera views, and junk, as chase", () => {
+    assert.equal(normalizeRouteAnimationSettings({ followCamera: true }).cameraView, "chase");
+    assert.equal(normalizeRouteAnimationSettings({ cameraView: "drone" }).cameraView, "chase");
+    assert.equal(normalizeRouteAnimationSettings({ cameraView: "orbit" }).cameraView, "orbit");
+    resetStore();
+    assert.equal(setRouteAnimationSettings({ cameraView: "left" }), true);
+    assert.equal(maplibreRouteAnimationPlugin.getProjectState?.()?.["cameraView" as never], "left");
+    resetStore();
+  });
+
+  it("keeps a high aircraft centered in the chase view", () => {
+    withClock(false, () => {
+      const { jumps, state } = start();
+      assert.equal(jumps.at(-1)!.elevation, 3000);
+      assert.equal(jumps.at(-1)!.pitch, 60);
+      assert.equal(state.clamped, false);
+    });
+  });
+
+  it("leaves the chase camera of a flat route as it was: center clamped, no elevation", () => {
+    withClock(false, () => {
+      const { jumps, state } = start();
+      setRouteAnimationElevation({ active: false, verticalScale: 1, offset: 0 });
+      setRouteAnimationSettings({ progress: 0.5 });
+      const last = jumps.at(-1)!;
+      assert.deepEqual(Object.keys(last).sort(), ["bearing", "center", "pitch", "zoom"]);
+      assert.equal(state.clamped, true);
+    });
+  });
+
+  it("aims at an elevated aircraft, and clamps again when follow is turned off", () => {
+    withClock(true, () => {
+      const { jumps, state } = start();
+      setRouteAnimationSettings({ cameraView: "birdseye" });
+      assert.equal(jumps.at(-1)!.pitch, 0);
+      assert.equal(jumps.at(-1)!.elevation, 3000);
+      assert.equal(state.clamped, false);
+      setRouteAnimationSettings({ cameraView: "left" });
+      assert.equal(state.clamped, false);
+      setRouteAnimationSettings({ followCamera: false });
+      assert.equal(state.clamped, true);
+      setRouteAnimationSettings({ followCamera: true });
+      closeRouteAnimationPanel();
+      assert.equal(state.clamped, true);
+    });
+  });
+
+  it("keeps the center on the ground for a view of a flat route", () => {
+    withClock(true, () => {
+      const { jumps, state } = start();
+      setRouteAnimationElevation({ active: false, verticalScale: 1, offset: 0 });
+      const asked = state.terrainQueries;
+      setRouteAnimationSettings({ cameraView: "front" });
+      assert.equal(state.terrainQueries, asked, "the height is not used, so it is not asked for");
+      assert.equal(jumps.at(-1)!.bearing, 270);
+      assert.equal(jumps.at(-1)!.elevation, undefined);
+      assert.equal(state.clamped, true);
+    });
+  });
+
+  it("eases into a new view while paused, and stops when follow is turned off", () => {
+    withClock(false, (advance) => {
+      const { jumps, state } = start();
+      setRouteAnimationSettings({ cameraView: "birdseye" });
+      assert.equal(jumps.at(-1)!.pitch, 60);
+      advance(300);
+      assert.equal(jumps.at(-1)!.pitch, 30);
+      advance(400);
+      assert.equal(jumps.at(-1)!.pitch, 0);
+      const settled = jumps.length;
+      advance(100);
+      assert.equal(jumps.length, settled);
+
+      setRouteAnimationSettings({ cameraView: "right" });
+      advance(100);
+      setRouteAnimationSettings({ followCamera: false });
+      const stopped = jumps.length;
+      advance(100);
+      // Only the clamp restore may touch the camera, never a view pose.
+      assert.equal(jumps.length, stopped);
+      assert.equal(state.clamped, true);
+    });
+  });
+
+  it("moves the camera once per frame while easing during playback", () => {
+    withClock(false, (advance) => {
+      const { jumps } = start();
+      setRouteAnimationSettings({ playing: true });
+      advance(20);
+      setRouteAnimationSettings({ cameraView: "birdseye" });
+      advance(20);
+      const before = jumps.length;
+      assert.equal(advance(20), 1, "only the playback asks for a frame");
+      assert.equal(jumps.length, before + 1);
+    });
+  });
+
+  it("looks from the aircraft 300 m ahead in pilot view", () => {
+    withClock(true, () => {
+      const { jumps, lookups, state } = start();
+      setRouteAnimationSettings({ cameraView: "pilot" });
+      const [from, fromAltitude, to, toAltitude] = lookups.at(-1) as [
+        LngLat,
+        number,
+        LngLat,
+        number,
+      ];
+      assert.equal(fromAltitude, 3002);
+      assert.ok(Math.abs(bearingBetween(from, to) - 90) < 1e-3);
+      // Looks down at least as far as the pitch limit of the map (85) needs.
+      assert.ok(Math.abs(toAltitude - (3002 - 300 * Math.tan((5 * Math.PI) / 180))) < 0.1);
+      assert.equal(jumps.at(-1)!.zoom, 18);
+      assert.equal(state.clamped, false);
+    });
+  });
+
+  it("keeps a paused pilot camera on the terrain of a flat route as its tiles load", () => {
+    withClock(true, () => {
+      const handlers = new Map<string, Set<(e: unknown) => void>>();
+      let ground: number | null = null;
+      let loading = true;
+      const { lookups, jumps } = start({
+        on: (type: string, fn: (e: unknown) => void) => {
+          handlers.set(type, (handlers.get(type) ?? new Set()).add(fn));
+        },
+        // The route's own sources are there, so only the terrain can move the camera.
+        getSource: () => ({ setData: () => {} }),
+        getTerrain: () => ({ source: "dem", exaggeration: 1 }),
+        isSourceLoaded: () => !loading,
+        // MapLibre answers 0 where the tile has not loaded.
+        queryTerrainElevation: () => ground ?? 0,
+        terrain: {
+          getElevationAndDEMStateForLngLat: () => ({
+            elevation: ground ?? 0,
+            demState: ground === null ? "loading" : "loaded",
+          }),
+        },
+      });
+      const eye = () => lookups.at(-1)![1];
+      const demLoaded = () => {
+        const event = { sourceId: "dem", isSourceLoaded: true };
+        for (const fn of handlers.get("sourcedata") ?? []) fn(event);
+      };
+      setRouteAnimationElevation({ active: false, verticalScale: 1, offset: 0 });
+      const asked = lookups.length;
+      setRouteAnimationSettings({ cameraView: "pilot", markerStyle: "arrow" });
+      assert.equal(lookups.length, asked, "it chases until a height is known");
+      assert.equal(jumps.at(-1)!.zoom, 15);
+      ground = 2500;
+      demLoaded();
+      assert.equal(eye(), 2502);
+      // The next place is not loaded yet: stay up here rather than drop to sea level.
+      ground = null;
+      setRouteAnimationSettings({ progress: 0.7 });
+      assert.equal(eye(), 2502);
+      ground = 3100;
+      demLoaded();
+      assert.equal(eye(), 3102, "the tile has loaded");
+      const placed = jumps.length;
+      demLoaded();
+      assert.equal(jumps.length, placed, "nothing moves while the height stays the same");
+      // Loading is over and there is no terrain at this place: it is drawn at 0.
+      setRouteAnimationSettings({ cameraView: "chase" });
+      ground = null;
+      loading = false;
+      setRouteAnimationSettings({ cameraView: "pilot" });
+      assert.equal(eye(), 2);
+    });
+  });
+
+  it("keeps the pilot looking the same way as the look-ahead passes a turnaround", () => {
+    withClock(true, () => {
+      const { lookups } = start();
+      const there: LngLat[] = [
+        [0, 0],
+        [0.1, 0],
+        [0, 0],
+      ];
+      setRouteAnimationRoute(there, [3000, 3000, 3000]);
+      const { totalMeters } = measureLine(there);
+      setRouteAnimationSettings({ cameraView: "pilot", speedMps: 15 });
+      // 150 m before the turnaround, the place 300 m further on is this one again.
+      for (const before of [160, 150, 140, 60]) {
+        setRouteAnimationSettings({ progress: 0.5 - before / totalMeters });
+        const [from, , to] = lookups.at(-1) as [LngLat, number, LngLat];
+        const bearing = bearingBetween(from, to);
+        assert.ok(Math.abs(bearing - 90) < 0.1, `bearing ${bearing} at ${before} m`);
+      }
+    });
+  });
+
+  it("moves the camera out of the aircraft when Follow is turned off in pilot view", () => {
+    withClock(true, () => {
+      const { jumps, state } = start({ getBearing: () => 40 });
+      setRouteAnimationSettings({ cameraView: "pilot" });
+      setRouteAnimationSettings({ followCamera: false });
+      assert.equal(state.clamped, true);
+      const { zoom, pitch, bearing } = jumps.at(-1)!;
+      assert.deepEqual({ zoom, pitch, bearing }, { zoom: 15, pitch: 60, bearing: 40 });
+      const left = jumps.length;
+      setRouteAnimationSettings({ progress: 0.6 });
+      assert.equal(jumps.length, left, "the camera is the user's after that");
+      setRouteAnimationSettings({ followCamera: true });
+      assert.equal(jumps.at(-1)!.zoom, 18, "in the aircraft again");
+      closeRouteAnimationPanel();
+      assert.equal(jumps.at(-1)!.zoom, 15, "closing the panel moves it out too");
+    });
+  });
+
+  it("moves the camera out of the aircraft when its route is removed", () => {
+    withClock(true, () => {
+      const { jumps } = start();
+      setRouteAnimationSettings({ cameraView: "pilot" });
+      const { center } = jumps.at(-2) ?? {};
+      setRouteAnimationRoute([]);
+      assert.equal(jumps.at(-1)!.zoom, 15);
+      assert.deepEqual(jumps.at(-1)!.center, center, "over the last place of the aircraft");
+    });
+  });
+
+  it("leaves the camera to a project opened in pilot view", () => {
+    for (const open of [false, true]) {
+      withClock(true, () => {
+        const { map, jumps } = start();
+        setRouteAnimationSettings({ cameraView: "pilot" });
+        const before = jumps.length;
+        const app = { getMap: () => map } as unknown as GeoLibreAppAPI;
+        restoreRouteAnimation(app, { open, layerId: "other" });
+        // An empty jump only puts the map center back on the ground.
+        const moved = jumps.slice(before).filter((jump) => Object.keys(jump).length > 0);
+        assert.deepEqual(moved, []);
+      });
+    }
+  });
+
+  it("falls back to chase when the map cannot place a pilot camera", () => {
+    withClock(true, () => {
+      const { jumps } = start({ calculateCameraOptionsFromTo: undefined });
+      setRouteAnimationSettings({ cameraView: "pilot" });
+      assert.equal(jumps.at(-1)!.pitch, 60);
+      assert.equal(jumps.at(-1)!.zoom, 15);
+      assert.equal(jumps.at(-1)!.elevation, 3000);
+    });
   });
 });

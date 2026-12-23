@@ -22,6 +22,15 @@ import {
   resolveAircraftModel,
   routeModelAttitudeForRoute,
 } from "./route-animation-model";
+import {
+  ROUTE_CAMERA_TURN_SEC,
+  ROUTE_PILOT_EYE_M,
+  RouteCameraEase,
+  type RouteCameraPose,
+  cameraHeading,
+  routeCameraPose,
+  shouldEaseRouteCamera,
+} from "./route-camera";
 
 const ROUTE_ANIM_DATASOURCE_NAME = "geolibre-route-animation";
 const ROUTE_ANIM_TRAIL_ID = "geolibre-route-anim-trail";
@@ -182,6 +191,9 @@ function cancelFrame(id: number): void {
   }
 }
 
+/** Cesium forgets the heading of a camera that looks exactly straight down. */
+const MIN_PITCH = 0.05;
+
 /**
  * Cesium globe engine for the Route Animation plugin (issue #3748).
  *
@@ -233,6 +245,15 @@ export class CesiumRouteAnimationEngine {
   private activeCustomModelToken: number | null = null;
   private removePrimitiveAddedListener: (() => void) | null = null;
   private removeModelErrorListener: (() => void) | null = null;
+
+  // Follow-camera view state: the ease after a view change, the playback time
+  // spent in the view (for the orbit), and whether the camera is in the cockpit.
+  private readonly cameraEase = new RouteCameraEase();
+  private viewSeconds = 0;
+  private inPilot = false;
+  /** Last terrain height the pilot camera stood on, for places not loaded yet; null before that. */
+  private pilotGroundM: number | null = null;
+  private stopTerrainWatch: (() => void) | null = null;
 
   private rafId: number | null = null;
   private lastFrame: number | null = null;
@@ -358,6 +379,8 @@ export class CesiumRouteAnimationEngine {
     const { cumulative, totalMeters } = measureLine(coords);
     this.cumulative = cumulative;
     this.totalMeters = totalMeters;
+    // The height was that of the previous route.
+    this.pilotGroundM = null;
     this.render();
     if (this.totalMeters <= 0) this.pause();
     else if (this.settings.playing && this.rafId === null) this.play();
@@ -379,7 +402,16 @@ export class CesiumRouteAnimationEngine {
       this.modelFallback.forget(previous);
       this.probeTokens.delete(previous);
     }
+    const viewChanged =
+      this.settings.followCamera &&
+      settings.followCamera &&
+      settings.cameraView !== this.settings.cameraView;
     this.settings = settings;
+    if (viewChanged) {
+      this.viewSeconds = 0;
+      if (shouldEaseRouteCamera()) this.cameraEase.start(this.readCamera(), performance.now());
+      else this.cameraEase.cancel();
+    }
     this.render();
     if (settings.playing && !wasPlaying && this.totalMeters > 0) this.play();
     else if (!settings.playing && wasPlaying) this.pause();
@@ -406,6 +438,7 @@ export class CesiumRouteAnimationEngine {
       this.trailEntity.show = false;
       this.markerEntity.show = false;
       if (this.modelEntity) this.modelEntity.show = false;
+      this.releaseCamera();
       this.globe.requestRender();
       return;
     }
@@ -468,7 +501,12 @@ export class CesiumRouteAnimationEngine {
     this.markerEntity.show = style === "arrow" || style === "point";
     this.syncModel(distance);
     this.syncEntityAppearance();
-    this.applyFollowCamera(coord, bearing);
+    this.applyFollowCamera(distance, point);
+    // Looking out from the aircraft, it is not drawn.
+    if (this.inPilot) {
+      this.markerEntity.show = false;
+      if (this.modelEntity) this.modelEntity.show = false;
+    }
     this.globe.requestRender();
   }
 
@@ -490,6 +528,7 @@ export class CesiumRouteAnimationEngine {
     if (this.destroyed) return;
     this.destroyed = true;
     this.pause();
+    this.cameraEase.cancel();
     this.removeModelErrorListener?.();
     this.removeModelErrorListener = null;
     this.removePrimitiveAddedListener?.();
@@ -499,12 +538,14 @@ export class CesiumRouteAnimationEngine {
     this.markerPosition = undefined;
     try {
       if (!this.globe.viewer.isDestroyed?.()) {
+        this.releaseCamera();
         this.globe.viewer.dataSources?.remove(this.dataSource, true);
         this.globe.requestRender();
       }
     } catch {
       // Viewer already destroyed.
     }
+    this.leavePilot();
   }
 
   private tick(now: number): void {
@@ -513,6 +554,7 @@ export class CesiumRouteAnimationEngine {
     if (this.lastFrame !== null) {
       const elapsedSec = Math.min(0.25, (now - this.lastFrame) / 1000);
       const advanced = (elapsedSec * this.settings.speedMps) / this.totalMeters;
+      this.viewSeconds += elapsedSec;
       this.onAdvance(advanced);
     }
     this.lastFrame = now;
@@ -811,23 +853,180 @@ export class CesiumRouteAnimationEngine {
     return Quaternion.multiply(base, turn, base);
   }
 
-  private applyFollowCamera(coord: LngLat, bearing: number): void {
-    if (!this.settings.followCamera || !this.globe.setCameraView) return;
-    let targetBearing = bearing;
+  /** Move the camera to the selected view of the marker, if following. */
+  private applyFollowCamera(
+    distance: number,
+    point: { coord: LngLat; bearing: number; elevation: number },
+  ): void {
+    if (!this.settings.followCamera || !this.globe.setCameraView) {
+      this.releaseCamera();
+      return;
+    }
+    const { coord } = point;
+    const heading = cameraHeading(
+      this.coords,
+      this.cumulative,
+      distance,
+      this.settings.speedMps * ROUTE_CAMERA_TURN_SEC,
+    );
+    let mapBearing = heading;
     if (!this.settings.followRotate) {
-      const heading = this.globe.camera?.heading;
-      if (typeof heading === "number" && Number.isFinite(heading)) {
-        targetBearing = ((((heading * 180) / Math.PI) % 360) + 360) % 360;
+      const turned = this.globe.camera?.heading;
+      if (typeof turned === "number" && Number.isFinite(turned)) {
+        mapBearing = ((((turned * 180) / Math.PI) % 360) + 360) % 360;
       } else {
-        targetBearing = this.globe.readView?.().bearing ?? 0;
+        mapBearing = this.globe.readView?.().bearing ?? 0;
       }
     }
-    this.globe.setCameraView({
-      center: [coord[0], coord[1]],
-      zoom: this.settings.followZoom,
-      pitch: this.settings.followPitch,
-      bearing: targetBearing,
+    const view = this.settings.cameraView;
+    // The globe places a camera by the ground under its center, so the pose's
+    // altitude is not used here.
+    const pose = routeCameraPose(view, {
+      coord: [coord[0], coord[1]],
+      headingDeg: heading,
+      altitudeM: 0,
+      followPitch: this.settings.followPitch,
+      followZoom: this.settings.followZoom,
+      followRotate: this.settings.followRotate,
+      mapBearing,
+      elapsedSec: this.viewSeconds,
     });
+    if (view === "pilot") {
+      if (this.applyPilotCamera(distance, point, pose)) return;
+    } else {
+      this.leavePilot();
+    }
+    const shown = this.cameraEase.apply(pose, performance.now());
+    this.globe.setCameraView({
+      center: shown.center,
+      zoom: shown.zoom,
+      pitch: Math.max(shown.pitch, MIN_PITCH),
+      bearing: shown.bearing,
+    });
+    // Playback already renders every frame.
+    if (!this.settings.playing) this.cameraEase.schedule(() => this.render());
+  }
+
+  /**
+   * Put the camera in the aircraft, looking along the heading with the route's
+   * climb. False where the camera cannot be placed freely (a 2D or Columbus
+   * view), or while no terrain height is known yet, which leaves the chase
+   * view. The switch is a jump: a free camera has no map pose to ease to.
+   */
+  private applyPilotCamera(
+    distance: number,
+    point: { coord: LngLat; bearing: number; elevation: number },
+    chasePose: RouteCameraPose,
+  ): boolean {
+    const { Cesium, scene } = this.globe;
+    const camera = this.globe.camera as
+      | {
+          setView?: (options: {
+            destination: unknown;
+            orientation: { heading: number; pitch: number; roll: number };
+          }) => void;
+        }
+      | undefined;
+    if (!camera?.setView || (Cesium.SceneMode && scene.mode !== Cesium.SceneMode.SCENE3D)) {
+      this.leavePilot();
+      return false;
+    }
+    const { active, verticalScale, offset } = this.elevation;
+    let altitude = point.elevation * verticalScale + offset;
+    if (active) {
+      this.stopTerrainWatch?.();
+      this.stopTerrainWatch = null;
+    } else {
+      // The terrain here may load, or sharpen, after a paused camera was placed.
+      this.stopTerrainWatch ??=
+        scene.postRender?.addEventListener(() => {
+          const ground = this.pilotGroundHeight();
+          if (ground !== undefined && ground !== this.pilotGroundM) this.render();
+        }) ?? null;
+      const ground = this.pilotGroundHeight() ?? this.pilotGroundM;
+      if (ground === null) {
+        this.inPilot = false;
+        return false;
+      }
+      this.pilotGroundM = altitude = ground;
+    }
+    this.cameraEase.cancel();
+    // The host puts its last placement back when more terrain loads. Setting a
+    // view through it ends that; the direct setView below does not.
+    if (!this.inPilot) this.globe.setCameraView?.(chasePose);
+    this.inPilot = true;
+    const [lng, lat] = point.coord;
+    const climb = routeModelAttitudeForRoute(
+      this.coords,
+      this.cumulative,
+      distance,
+      this.settings,
+      this.elevations,
+      this.elevation,
+    ).pitch;
+    camera.setView({
+      destination: Cesium.Cartesian3.fromDegrees(lng, lat, altitude + ROUTE_PILOT_EYE_M),
+      orientation: {
+        heading: (chasePose.bearing * Math.PI) / 180,
+        pitch: (climb * Math.PI) / 180,
+        roll: 0,
+      },
+    });
+    return true;
+  }
+
+  /** Height of the loaded terrain under the marker as drawn, 0 without a drawn globe, or undefined. */
+  private pilotGroundHeight(): number | undefined {
+    const { Cesium, scene } = this.globe;
+    const [lng, lat] = this.markerCoord;
+    if (!scene.globe || scene.globe.show === false) return 0;
+    // This is the drawn height, which has the terrain exaggeration in it.
+    return scene.globe.getHeight(Cesium.Cartographic.fromDegrees(lng, lat));
+  }
+
+  /** Stop any ease and move the camera out of the aircraft, back to a chase view of its place. */
+  private releaseCamera(): void {
+    this.cameraEase.cancel();
+    if (this.inPilot) {
+      this.globe.setCameraView?.({
+        center: this.markerCoord,
+        zoom: this.settings.followZoom,
+        pitch: this.settings.followPitch,
+        bearing: this.globe.readView?.().bearing ?? this.markerBearing,
+      });
+    }
+    this.leavePilot();
+  }
+
+  /** Forget the cockpit without moving the camera, which something else has placed. */
+  leavePilot(): void {
+    this.inPilot = false;
+    this.pilotGroundM = null;
+    this.stopTerrainWatch?.();
+    this.stopTerrainWatch = null;
+  }
+
+  /** The camera as it is, where an ease to another view starts. */
+  private readCamera(): RouteCameraPose {
+    // Out of the cockpit the view read back is far down the look direction, so
+    // start from a low chase behind the aircraft instead.
+    if (this.inPilot) {
+      return {
+        center: this.markerCoord,
+        zoom: this.settings.followZoom,
+        pitch: 85,
+        bearing: this.markerBearing,
+        altitudeM: 0,
+      };
+    }
+    const view = this.globe.readView?.();
+    return {
+      center: view?.center ?? this.markerCoord,
+      zoom: view?.zoom ?? this.settings.followZoom,
+      pitch: view?.pitch ?? this.settings.followPitch,
+      bearing: view?.bearing ?? this.markerBearing,
+      altitudeM: 0,
+    };
   }
 
   private markerHeightReference() {

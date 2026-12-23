@@ -26,6 +26,8 @@ afterEach(() => {
     playing: false,
     progress: 0,
     loop: false,
+    followCamera: false,
+    cameraView: "chase",
   });
   useAppStore.setState({ layers: [] });
 });
@@ -120,6 +122,28 @@ describe("RouteAnimationPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Collapse" }));
     assert.ok(screen.getByRole("button", { name: "Expand" }));
     assert.equal(screen.queryAllByRole("combobox").length, 0);
+  });
+
+  it("offers the camera views only while following, and writes the choice", () => {
+    act(() => routeAnimation.openRouteAnimationPanel(noMapApp));
+    renderPanel();
+    const view = () => screen.queryByRole("combobox", { name: "View" }) as HTMLSelectElement | null;
+    assert.equal(view(), null);
+    fireEvent.click(screen.getByRole("button", { name: "Follow" }));
+    assert.deepEqual(
+      Array.from(view()!.options).map((option) => option.textContent),
+      ["Chase", "Bird's eye", "Left side", "Right side", "Front", "Orbit", "Pilot"],
+    );
+    assert.equal(view()!.value, "chase");
+    fireEvent.change(view()!, { target: { value: "orbit" } });
+    assert.equal(routeAnimation.getRouteAnimationSnapshot().cameraView, "orbit");
+    // Only two views can keep the map from turning; the others turn with the route.
+    const rotate = () => screen.queryByRole("button", { name: "Rotate to heading" });
+    const withRotate = Array.from(view()!.options).flatMap((option) => {
+      fireEvent.change(view()!, { target: { value: option.value } });
+      return rotate() ? [option.value] : [];
+    });
+    assert.deepEqual(withRotate, ["chase", "birdseye"]);
   });
 
   describe("3D aircraft marker", () => {
