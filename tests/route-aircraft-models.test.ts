@@ -175,6 +175,27 @@ describe("aircraftModelUrl", () => {
     assert.equal(aircraftModelUrl("plane", "#ffffff", ready), null);
   });
 
+  it("keeps the generated mesh for a transparent marker", () => {
+    registerAircraftModel("drone", file("drone"));
+    assert.equal(aircraftModelUrl("drone", "transparent", () => {}), null);
+  });
+
+  it("runs every waiting redraw even if one throws", () => {
+    const error = mock.method(console, "error", () => {});
+    try {
+      let calls = 0;
+      aircraftModelUrl("helicopter", null, () => {
+        throw new Error("boom");
+      });
+      aircraftModelUrl("helicopter", null, () => (calls += 1));
+      registerAircraftModel("helicopter", file("helicopter"));
+      assert.equal(calls, 1);
+      assert.equal(error.mock.callCount(), 1);
+    } finally {
+      mock.restoreAll();
+    }
+  });
+
   it("gives the file as it is for no colour", async () => {
     registerAircraftModel("plane", file("plane"));
     const response = await fetch(aircraftModelUrl("plane", null, () => {})!);

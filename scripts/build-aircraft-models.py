@@ -9,6 +9,8 @@ which route-aircraft-models.ts loads. Run it with Blender's Python module
     python scripts/build-aircraft-models.py drone       # one of them
     python scripts/build-aircraft-models.py --preview   # also render .png views
 
+Needs Blender 4.2 or newer (`surface_render_method`, `set_sharp_from_angle`).
+
 The nose is along -Y and up is +Z here, which the glTF export turns into +Z and
 +Y. Every aircraft is centred on its bounds and one unit long on its longest
 side. The material named "Body" takes the marker colour.
@@ -839,7 +841,15 @@ def join(objs, name):
 
 
 def spin(path, rotors):
-    """Give every rotor node one full turn in half a second, as a looping glTF animation."""
+    """Give every rotor node a half turn in half a second, as a looping glTF animation.
+
+    The loop jumps from 180 degrees back to 0, which the blades' 180 degree
+    symmetry hides, so every rotor must have an even number of blades.
+
+    Args:
+        path: The exported .glb file, rewritten in place.
+        rotors: (node name, Blender axis, direction +1 or -1) per rotor.
+    """
     with open(path, "rb") as f:
         raw = f.read()
     n = struct.unpack("<I", raw[12:16])[0]
@@ -978,10 +988,16 @@ def preview(kind):
         bpy.ops.render.render(write_still=True)
 
 
-for kind in KINDS:
-    reset()
-    SPIN.clear()
-    globals()[kind]()
-    finish(kind)
-    if PREVIEW:
-        preview(kind)
+def main():
+    """Build every requested aircraft, and render previews with --preview."""
+    for kind in KINDS:
+        reset()
+        SPIN.clear()
+        globals()[kind]()
+        finish(kind)
+        if PREVIEW:
+            preview(kind)
+
+
+if __name__ == "__main__":
+    main()

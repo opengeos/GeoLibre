@@ -142,7 +142,14 @@ export function registerAircraftModel(kind: AircraftKind, bytes: Uint8Array): vo
   models.set(kind, { bytes, shape: readShape(bytes), painted: new Map() });
   const callbacks = waiting.get(kind);
   waiting.delete(kind);
-  callbacks?.forEach((ready) => ready());
+  // One failing redraw must not stop the others, nor read as a failed fetch.
+  callbacks?.forEach((ready) => {
+    try {
+      ready();
+    } catch (error) {
+      console.error(error);
+    }
+  });
 }
 
 async function load(kind: AircraftKind): Promise<void> {
@@ -190,6 +197,8 @@ export function aircraftModelUrl(
     return null;
   }
   const key = color?.trim().toLowerCase() ?? "";
+  // A transparent marker keeps the (invisible) generated mesh, not a black body.
+  if (key && colorToRgba(key, 1)[3] === 0) return null;
   let url = model.painted.get(key);
   if (url) {
     // Most recently used last, so eviction never frees a URL still being drawn.
