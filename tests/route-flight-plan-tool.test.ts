@@ -1041,6 +1041,28 @@ describe("a plan made zoomed out", () => {
     });
     return urls;
   }
+  /** Hold every elevation request until the test answers it with one height. */
+  function holdElevation() {
+    const asks: {
+      url: string;
+      signal: AbortSignal;
+      answer: (height: number) => void;
+      fail: () => void;
+    }[] = [];
+    mock.method(globalThis, "fetch", (url: string, init?: RequestInit) => {
+      const signal = init!.signal!;
+      return new Promise((resolve, reject) => {
+        const answer = (height: number) =>
+          resolve(
+            new Response(JSON.stringify({ elevation: Array(pointsAsked(url)).fill(height) })),
+          );
+        const fail = () => resolve(new Response("", { status: 503 }));
+        asks.push({ url, signal, answer, fail });
+        signal.addEventListener("abort", () => reject(signal.reason));
+      });
+    });
+    return asks;
+  }
   /** Let the timers of the tool run, then the promises behind them. */
   async function settle(ms: number): Promise<void> {
     for (let passed = 0; passed < ms; passed += 100) {
@@ -1166,10 +1188,178 @@ describe("a plan made zoomed out", () => {
     await settle(2000);
     assert.equal(answers.length, 1);
     const points = (onlyLayer(s).features[0].geometry as { coordinates: number[][] }).coordinates;
-    updateFlightPlanOptions(s.app, { height: 300 });
+    s.click(0.12, 0);
     answers[0](new Response(JSON.stringify({ elevation: points.map(() => REAL_M) })));
     await settle(1);
-    assert.equal(top(s), 3400 + 300);
+    assert.equal(top(s), 3400 + 150);
+  });
+
+  it("keeps the answer on its way when only the heights are edited", async () => {
+    const asks = holdElevation();
+    const s = planAt(5);
+    await settle(2000);
+    for (const edit of [
+      { height: 200 },
+      { mode: "msl" },
+      { mode: "agl" },
+      { height: 300 },
+    ] as const) {
+      updateFlightPlanOptions(s.app, edit);
+      await settle(1000);
+    }
+    s.fire("sourcedata", sourceLoaded);
+    await settle(2000);
+    assert.equal(asks[0].signal.aborted, false);
+    assert.equal(asks.length, 1);
+    asks[0].answer(REAL_M);
+    await settle(2000);
+    assert.equal(top(s), REAL_M + 300);
+    assert.equal(asks.length, 1);
+  });
+
+  it("asks only for the new corners when the stretches are edited before the answer", async () => {
+    const asks = holdElevation();
+    const s = planAt(5);
+    await settle(2000);
+    const segments = [3300, 5000].map((lengthMeters) => ({ lengthMeters, height: 150 }));
+    updateFlightPlanOptions(s.app, { segments });
+    updateFlightPlanOptions(s.app, { transitionMeters: 350 });
+    await settle(2000);
+    assert.equal(asks.length, 1);
+    asks[0].answer(REAL_M);
+    await settle(2000);
+    assert.equal(asks.length, 2);
+    const total = zs(onlyLayer(s)).length;
+    assert.ok(pointsAsked(asks[1].url) < total / 2, `${pointsAsked(asks[1].url)} of ${total}`);
+    asks[1].answer(REAL_M);
+    await settle(2000);
+    assert.equal(top(s), REAL_M + 150);
+    assert.equal(asks.length, 2);
+  });
+
+  it("asks for the moved corners when the request they were waiting for fails", async () => {
+    const asks = holdElevation();
+    const s = planAt(5);
+    await settle(2000);
+    updateFlightPlanOptions(s.app, { transitionMeters: 350, takeoffMeters: 700 });
+    await settle(2000);
+    assert.equal(asks.length, 1);
+    asks[0].fail();
+    await settle(2000);
+    assert.equal(asks.length, 2);
+    asks[1].answer(REAL_M);
+    await settle(2000);
+    assert.equal(top(s), REAL_M + 150);
+    // The same corners again: a service that is down is not asked on every event.
+    updateFlightPlanOptions(s.app, { takeoffMeters: 900 });
+    await settle(2000);
+    assert.equal(asks.length, 3);
+    asks[2].fail();
+    s.fire("sourcedata", sourceLoaded);
+    await settle(2000);
+    assert.equal(asks.length, 3);
+  });
+
+  it("takes the answer for the ground off screen when the height is edited zoomed in", async () => {
+    const asks = holdElevation();
+    const s = planAt(5);
+    await settle(2000);
+    s.zoom = 13;
+    s.setTerrain(() => 2300);
+    s.setDrawnWhere(([lng]) => lng < 0.05);
+    s.setCoarse(() => 3400);
+    updateFlightPlanOptions(s.app, { height: 300 });
+    asks[0].answer(REAL_M);
+    await settle(1);
+    const line = zs(onlyLayer(s));
+    assert.equal(line[0], 2300);
+    assert.equal(line[line.length - 1], REAL_M);
+    // The rest of the detailed terrain comes on screen: it is better than the answer.
+    s.setDrawnWhere(() => true);
+    s.fire("sourcedata", sourceLoaded);
+    await settle(1000);
+    assert.equal(zs(onlyLayer(s)).at(-1), 2300);
+  });
+
+  it("takes the answer when the panel closes after a height edit", async () => {
+    const asks = holdElevation();
+    const s = planAt(5);
+    await settle(2000);
+    updateFlightPlanOptions(s.app, { height: 300 });
+    clearFlightPlanMemos(s);
+    asks[0].answer(REAL_M);
+    await settle(1);
+    assert.equal(top(s), REAL_M + 300);
+  });
+
+  it("asks again when a point is moved or removed before the answer", async () => {
+    const asks = holdElevation();
+    const s = planAt(5);
+    s.click(0.2, 0);
+    await settle(2000);
+    const [a, b, c] = plan()!.points;
+    setRouteAnimationSettings({ flightPlan: { ...plan()!, points: [a, [b[0], 0.01], c] } });
+    await refreshFlightPlanLayer(s.app);
+    assert.equal(asks[0].signal.aborted, true);
+    await settle(2000);
+    assert.equal(asks.length, 2);
+    removeLastFlightPlanPoint(s.app);
+    assert.equal(asks[1].signal.aborted, true);
+    await settle(2000);
+    assert.equal(asks.length, 3);
+    asks[2].answer(REAL_M);
+    await settle(1);
+    assert.equal(top(s), REAL_M + 150);
+  });
+
+  it("still cancels when the body or the terrain changed before a height edit", async () => {
+    const asks = holdElevation();
+    const s = planAt(5);
+    await settle(2000);
+    s.setTerrain(null);
+    updateFlightPlanOptions(s.app, { height: 200 });
+    assert.equal(asks[0].signal.aborted, true, "terrain off");
+    s.setTerrain(() => 3400);
+    updateFlightPlanOptions(s.app, { height: 300 });
+    await settle(2000);
+    assert.equal(asks.length, 2);
+    setActiveEllipsoidId("moon");
+    updateFlightPlanOptions(s.app, { height: 400 });
+    assert.equal(asks[1].signal.aborted, true, "another body");
+    await settle(2000);
+    assert.equal(asks.length, 2);
+  });
+
+  it("does not write the answer when a project with the same points and other heights is opened", async () => {
+    const asks = holdElevation();
+    const s = planAt(5);
+    await settle(2000);
+    const [id, saved] = [...s.layers][0];
+    restoreRouteAnimation(s.app, {
+      open: true,
+      layerId: id,
+      flightPlan: { ...plan(), height: 90 },
+    });
+    resumeFlightPlan(s.app);
+    asks[0].answer(REAL_M);
+    await settle(400);
+    assert.equal(s.layers.get(id), saved, "not written");
+  });
+
+  it("keeps the answer for a point passed twice when only one of the two is answered", async () => {
+    const asks = holdElevation();
+    const s = planAt(5);
+    // Out and back: the start is in the first request and again in the last.
+    s.click(1, 0);
+    s.click(0, 0);
+    await settle(2000);
+    assert.ok(asks.length > 1, "more than one request");
+    asks[0].answer(REAL_M);
+    asks.slice(1).forEach((ask) => ask.fail());
+    await settle(400);
+    const line = zs(onlyLayer(s));
+    assert.equal(line[0], REAL_M);
+    assert.equal(line.at(-1), REAL_M);
   });
 
   it("cancels the requests of an ask an edit has made useless", async () => {
