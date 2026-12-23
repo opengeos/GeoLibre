@@ -142,7 +142,7 @@
     "@turf/boolean-intersects": "^7.5.1",
     "@turf/union": "^7.5.1",
     "a5-js": "^1.0.0",
-    "cog-tiler-wasm": "^0.6.2",
+    "cog-tiler-wasm": "^0.6.3",
     "dggal": "^0.0.7",
     "fflate": "^0.8.4",
     "geotiff": "^3.0.5",
@@ -190,7 +190,7 @@
     "shpjs": "^6.2.0",
     "three": "^0.187.0",
     "webdggrid": "^2.2.1",
-    "whitebox-wasm": "^0.7.4",
+    "whitebox-wasm": "^0.8.0",
     "zarrita": "^0.7.7"
   },
   "devDependencies": {
