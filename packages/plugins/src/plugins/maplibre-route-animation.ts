@@ -572,7 +572,10 @@ class RouteAnimationEngine {
       map.off("render", onFrame);
       if (!raised) return;
       try {
-        map.setPixelRatio(followedDisplay ? (null as unknown as number) : current);
+        // A ratio the app set meanwhile (the window moved to another display) stays.
+        if (map.getPixelRatio() === next) {
+          map.setPixelRatio(followedDisplay ? (null as unknown as number) : current);
+        }
         syncSharedDeckDrawingBuffer();
       } catch {
         // The map was removed mid-recording.
@@ -2071,7 +2074,8 @@ export async function recordRouteAnimation({
     let cancelled: boolean;
     const deadline = Date.now() + ROUTE_VIDEO_TILE_TIMEOUT_MS;
     do {
-      await new Promise((resolve) => window.requestAnimationFrame(resolve));
+      // A hidden tab draws no frames, so cancelling has to end the wait as well.
+      await Promise.race([new Promise((resolve) => window.requestAnimationFrame(resolve)), played]);
       cancelled = cancelledWhileWaiting();
     } while (!cancelled && !activeEngine.tilesLoaded() && Date.now() < deadline);
     // Cancelled before the first frame: an empty video, which callers do not save.
@@ -2091,8 +2095,11 @@ export async function recordRouteAnimation({
     if (recorder.state !== "inactive") recorder.stop();
     // recorder.stop() finalizes the file but does not stop the canvas capture.
     for (const track of stream.getTracks()) track.stop();
-    // Restore the user's original playback position and flags.
-    setRouteAnimationSettings(saved);
+    // Restore the user's original playback position and flags, but not into
+    // another project opened meanwhile.
+    if (useAppStore.getState().projectGeneration === projectGeneration) {
+      setRouteAnimationSettings(saved);
+    }
   }
 
   // Guard against a browser that never fires onstop leaving this await hung.

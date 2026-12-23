@@ -47,6 +47,7 @@ import {
   sliceRouteAtDistance,
   type LngLat,
 } from "../packages/plugins/src/plugins/route-animation-geometry";
+import { useAppStore } from "@geolibre/core";
 import type { GeoLibreAppAPI } from "../packages/plugins/src/types";
 import {
   createFakeMediaRecorder,
@@ -1219,6 +1220,44 @@ describe("recording the route animation", () => {
       finishPass();
       await recordRouteAnimation({ size: hd });
       assert.equal(map.map.getPixelRatio(), 1.5);
+    });
+  });
+
+  it("keeps a pixel ratio the app sets while recording", async () => {
+    await withRecorder(async ({ map }) => {
+      map.map.setPixelRatio(2);
+      setTimeout(() => map.map.setPixelRatio(1.5), 3);
+      setTimeout(() => advanceRouteProgress(1), 10);
+      await recordRouteAnimation({ size: hd });
+      assert.equal(map.map.getPixelRatio(), 1.5);
+    });
+  });
+
+  it("does not put the old playback state into a project opened meanwhile", async () => {
+    await withRecorder(async ({ map, recorders }) => {
+      setRouteAnimationSettings({ loop: true, progress: 0.5 });
+      map.tiles.loaded = false;
+      const recording = recordRouteAnimation({ size: hd });
+      const { projectGeneration } = useAppStore.getState();
+      useAppStore.setState({ projectGeneration: projectGeneration + 1 });
+      setRouteAnimationSettings({ loop: false, progress: 0.25 });
+      await recording;
+      assert.equal(recorders[0].started, false);
+      assert.equal(getRouteAnimationSettings().progress, 0.25);
+      assert.equal(getRouteAnimationSettings().loop, false);
+    });
+  });
+
+  it("can be stopped while a hidden tab draws no frames", async () => {
+    await withRecorder(async ({ map }) => {
+      map.tiles.loaded = false;
+      window.requestAnimationFrame = () => 0;
+      const controller = new AbortController();
+      const recording = recordRouteAnimation({ size: hd, signal: controller.signal });
+      controller.abort();
+      const { blob } = await recording;
+      assert.equal(blob.size, 0);
+      assert.equal(map.map.getPixelRatio(), 1);
     });
   });
 
