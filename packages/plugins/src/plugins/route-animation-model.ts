@@ -395,6 +395,8 @@ export function aircraftModelScale(kind: RouteAircraftChoice, modelScale: number
  * @returns The lift in meters
  */
 export function aircraftHalfHeightMeters(kind: AircraftKind, metersPerUnit: number): number {
+  // The detailed model's own extents once it has loaded, the generated mesh's
+  // before: the lift changes once, when the file arrives.
   const height = aircraftModelShape(kind)?.height ?? getAircraftHeightUnits(kind);
   return (height * metersPerUnit) / 2;
 }

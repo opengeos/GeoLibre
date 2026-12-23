@@ -634,9 +634,9 @@ export class CesiumRouteAnimationEngine {
         graphics.color = this.makeConstProp(Cesium.Color.fromCssColorString(tint)) as never;
         this.lastModelColorKey = tint;
       }
-      // The rotors are not meant to turn on the globe: Cesium advances model
-      // animations with the globe clock, which normally stands still. This only
-      // keeps them still while paused when a tool does run the clock.
+      // Cesium advances model animations with the globe clock, which normally
+      // stands still, so the rotors usually do not turn on the globe. When a tool
+      // runs the clock they turn during playback and stop when paused.
       const runAnimations = this.settings.playing;
       if (runAnimations !== this.lastModelRunAnimations) {
         graphics.runAnimations = this.makeConstProp(runAnimations) as never;

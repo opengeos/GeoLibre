@@ -338,7 +338,7 @@ def rotor(name, centre, radius, blades, phase, m, axis="Z", chord=0.10, smear=24
     )
 
 
-def wing(name, sections, mat, tip=None, n=14):
+def wing(name, sections, mat, n=14):
     """Aerofoil surface through sections: (x, y leading edge, z, chord, thickness, vertical?)."""
     bm = bmesh.new()
     prof = []  # upper side, from the trailing edge to the leading edge
