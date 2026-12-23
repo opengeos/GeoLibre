@@ -21,6 +21,8 @@ import {
   LIDAR_TILES_METADATA_KEY,
   type LidarTile,
   lidarTilesOf,
+  mapWithLimit,
+  TILE_SIGNING_CONCURRENCY,
   reportLidarTileFailure,
   watchLidarTileOpens,
 } from "../lidar-tiles";
@@ -205,12 +207,10 @@ function webTileAddress(href: string): string {
 function readableTiles(
   tiles: readonly (LidarTile & { readHref?: string })[],
 ): Promise<LidarTile[]> {
-  return Promise.all(
-    tiles.map(async ({ href, bbox, readHref }) => ({
-      href: webTileAddress(await resolveReadableUrl(readHref ?? href)),
-      bbox,
-    })),
-  );
+  return mapWithLimit(tiles, TILE_SIGNING_CONCURRENCY, async ({ href, bbox, readHref }) => ({
+    href: webTileAddress(await resolveReadableUrl(readHref ?? href)),
+    bbox,
+  }));
 }
 
 /**

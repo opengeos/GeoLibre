@@ -99,6 +99,7 @@ import {
 } from "./stac-render";
 import { planPointClouds, pointCloudOf, pointCloudsOf } from "./stac-pointclouds";
 import { buildVpc, hasCredential } from "./vpc-file";
+import { mapWithLimit, TILE_SIGNING_CONCURRENCY } from "./lidar-tiles";
 import { RASTER_MOSAIC_METADATA_KEY, rasterMosaicFile } from "./raster-mosaic-manifest";
 import {
   virtualMosaicKeys,
@@ -1528,13 +1529,12 @@ async function addPointCloudSet(
     signal?.throwIfAborted();
     try {
       // Signed for a private container; the unsigned address is what the project keeps.
-      const list = await Promise.all(
-        tiles.map(async (tile) => ({
-          href: tile.asset.href,
-          readHref: await readableHref(connection, tile.item, tile.asset.href, signal),
-          bbox: tile.bbox,
-        })),
-      );
+      // A few at a time: Planetary Computer signs each address in a request of its own.
+      const list = await mapWithLimit(tiles, TILE_SIGNING_CONCURRENCY, async (tile) => ({
+        href: tile.asset.href,
+        readHref: await readableHref(connection, tile.item, tile.asset.href, signal),
+        bbox: tile.bbox,
+      }));
       signal?.throwIfAborted();
       const id = await addLidarTileSetLayer(app, list, {
         name: labels.pointCloudsGroup(tiles.length),

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  mapWithLimit,
   onLidarTileFailure,
   reportLidarTileFailure,
   watchLidarTileOpens,
@@ -121,5 +122,31 @@ describe("onLidarTileFailure", () => {
     reportLidarTileFailure({ layerId: "a", layerName: "A", failed: 1 });
     stop();
     assert.deepEqual(seen, { layerId: "a", layerName: "A", failed: 1 });
+  });
+});
+
+describe("mapWithLimit", () => {
+  it("keeps the order and never runs more than the limit at once", async () => {
+    let running = 0;
+    let peak = 0;
+    const out = await mapWithLimit([5, 1, 4, 2, 3], 2, async (value) => {
+      running += 1;
+      peak = Math.max(peak, running);
+      await new Promise((resolve) => setTimeout(resolve, value));
+      running -= 1;
+      return value * 10;
+    });
+    assert.deepEqual(out, [50, 10, 40, 20, 30]);
+    assert.equal(peak, 2);
+  });
+
+  it("rejects with the first failure", async () => {
+    await assert.rejects(
+      mapWithLimit([1, 2], 2, async (value) => {
+        if (value === 2) throw new Error("two");
+        return value;
+      }),
+      /two/,
+    );
   });
 });

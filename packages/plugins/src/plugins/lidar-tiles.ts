@@ -39,6 +39,35 @@ export function lidarTilesOf(metadata: Record<string, unknown>): LidarTile[] | n
   return value.map(({ href, bbox }) => ({ href, bbox: [...bbox] as LidarTile["bbox"] }));
 }
 
+/** How many tile addresses are signed at once: a catalog signs each address in its own request. */
+export const TILE_SIGNING_CONCURRENCY = 8;
+
+/**
+ * Map each value through an async function, running at most `limit` at a time, and keep the
+ * order. The first rejection rejects the whole call, as `Promise.all` would.
+ *
+ * @param values - The values to map.
+ * @param limit - Most calls in flight at once.
+ * @param map - The async function.
+ * @returns The results, in the order of `values`.
+ */
+export async function mapWithLimit<T, R>(
+  values: readonly T[],
+  limit: number,
+  map: (value: T) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(values.length);
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    while (next < values.length) {
+      const index = next++;
+      results[index] = await map(values[index]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, values.length) }, worker));
+  return results;
+}
+
 /** The tiles of one tile set layer that could not be opened, so far. */
 export interface LidarTileFailure {
   layerId: string;
