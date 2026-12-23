@@ -619,9 +619,7 @@ export function PopupSection({ layer }: PopupSectionProps) {
                     id={`popup-rank-${layer.id}-${config.field}`}
                     value={popupRankOrder(config) ?? ""}
                     aria-describedby={
-                      popupRankOrder(config)
-                        ? `popup-rank-hint-${layer.id}-${index}`
-                        : undefined
+                      popupRankOrder(config) ? `popup-rank-hint-${layer.id}-${index}` : undefined
                     }
                     onChange={(event) =>
                       patchField(config.field, {
