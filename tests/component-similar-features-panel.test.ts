@@ -347,6 +347,21 @@ describe("Find similar features panel", () => {
     assert.equal(screen.queryAllByRole("table").length, 0);
   });
 
+  it("starts every match closed when an earlier feature is picked again", () => {
+    openOn(CEDAR);
+    fireEvent.click(within(matchItems()[1]).getByRole("button"));
+    assert.equal(screen.getAllByRole("table").length, 1);
+
+    const pick = (featureId: string) =>
+      act(() => {
+        useAppStore.getState().setSimilarFeaturesOpen(true, { layerId: "towns", featureId });
+      });
+    pick("1");
+    pick(CEDAR);
+    assert.equal(screen.getByTestId("similar-reference").textContent, "Cedar");
+    assert.equal(screen.queryAllByRole("table").length, 0);
+  });
+
   it("searches from the one feature selected since", () => {
     openOn(CEDAR);
     // The search's own selection is several features: nothing to switch to.

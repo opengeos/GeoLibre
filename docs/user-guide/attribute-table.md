@@ -71,7 +71,7 @@ layer's actions menu):
 | **Zoom to Selection**                      | Fit the map to the selected features.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | **Show edge lengths**                      | Label each side of the selected polygons with its length, in the units of the **Scale bar units** setting. A side runs from corner to corner, so a densified straight side or a curved frontage gets one label. Lengths are measured on the ellipsoid, like the measure tool. Labels too long for their side on screen appear as you zoom in. A selection with more than 2,000 sides or 50,000 polygon ring positions gets no labels at all, and zooming in does not bring them back: select fewer polygons or simplify dense geometry to see them. Available on the MapLibre and Mapbox maps. |
 | **Pin feature to compare** | With one feature selected, pin it, then hover other features on its layer: the tooltip lists the fields where the hovered feature differs, with the difference for numbers (`+42,000`) and the pinned value for text. It uses the fields, labels and number formats of the layer's popup, and never shows a hidden field. The pin is a snapshot of the feature's attributes when you pinned it. **Stop comparing** removes it. Available on the MapLibre, Mapbox and ArcGIS maps. |
-| **Find similar features...** | Pick one feature and list the features of its layer most like it by their attributes, selected on the map. See [Finding similar features](#finding-similar-features). |
+| **Find similar features...** | Pick one feature and list the features of its layer most like it by their attributes, selected on the map. In the **Edit** menu only. See [Finding similar features](#finding-similar-features). |
 | **Export Selected Features as Layer**      | Copy the selection into a new layer.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 
 The layer's actions menu also has **Select features**, which draws a selection
@@ -119,7 +119,8 @@ How the percentage is worked out:
   number field. A field is compared as a number only when every value it holds
   is a number, so numbers stored as text, dates, and fields that mix numbers
   with text match exactly or do not, as text does.
-- The percentage is the average over the fields compared, rounded. A feature
+- The percentage is the average over the fields compared, rounded. 100% and 0%
+  are kept for the exact ends, so a near match of 99.6% reads 99%. A feature
   with no value in a field is compared on the others, and its result says so
   ("Compared on 3 of 4 fields"). Features with the same average are listed by
   how many fields they were compared on, most first, then in the layer's own
@@ -137,8 +138,8 @@ What it works on, and where it stops:
   kept in its packed form. A vector tile layer and a DuckDB query layer hold
   no features to compare: with a feature of one selected, the panel says so.
 - It compares every feature of the layer, including ones hidden on the map by
-  a filter, a quick filter, a floor choice or the Time Slider, and notes that
-  when one of them narrows the layer.
+  a filter, a quick filter, a floor choice, the Time Slider or rule-based
+  symbology, and notes that when one of them narrows the layer.
 - An OGC API Features, Iceberg or cloud warehouse layer whose download stopped
   at its feature limit is searched with a note that the features not loaded
   are left out. Other downloads that stop early, such as an ArcGIS layer added

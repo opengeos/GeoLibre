@@ -528,13 +528,12 @@ export function defaultSimilarityFields(fields: readonly SimilarityField[]): str
     .map((field) => field.name);
 }
 
-/** The position of the feature the selection knows by `id`, or -1. */
+/**
+ * The position of the first feature the selection knows by `id`, or -1. The id
+ * is not tried as a position first: an earlier feature can carry the same
+ * number as its own id, and which one is picked must not depend on that.
+ */
 function indexOfId(table: LayerTable, id: string): number {
-  // A feature without an id of its own goes by its position.
-  const position = Number(id);
-  if (Number.isInteger(position) && position >= 0 && position < table.count) {
-    if (table.id(position) === id) return position;
-  }
   for (let index = 0; index < table.count; index++) {
     if (table.id(index) === id) return index;
   }

@@ -106,10 +106,13 @@ export function SimilarFeaturesPanel({
 
   const featureId = reference?.featureId ?? null;
   // The match whose details are open, by its place in the layer. It belongs to
-  // one search: another picked feature starts with every match closed.
-  const [opened, setOpened] = useState<{ search: string; index: number } | null>(null);
-  const search = JSON.stringify([layerId, featureId]);
-  const expanded = opened?.search === search ? opened.index : null;
+  // one search: the store holds a new object for each pick, so every pick, an
+  // earlier feature picked again included, starts with every match closed.
+  const [opened, setOpened] = useState<{
+    search: SimilarFeaturesReference | null;
+    index: number;
+  } | null>(null);
+  const expanded = opened?.search === reference ? opened.index : null;
   const result = useMemo(
     () =>
       source && featureId !== null ? findSimilarFeatures(source, featureId, chosen, limit) : null,
@@ -147,6 +150,15 @@ export function SimilarFeaturesPanel({
     return () => forgetSimilarFeatures(searched);
   }, [open, geojson, geoarrow, datasetId]);
 
+  const locale = i18n.language || undefined;
+  const { percent, whole } = useMemo(
+    () => ({
+      percent: new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 0 }),
+      whole: new Intl.NumberFormat(locale, { maximumFractionDigits: 0 }),
+    }),
+    [locale],
+  );
+
   if (!open) return null;
 
   const shownOnMap =
@@ -163,9 +175,6 @@ export function SimilarFeaturesPanel({
       ? { layerId: selectedLayerId, featureId: soleSelectedId }
       : null;
 
-  const locale = i18n.language || undefined;
-  const percent = new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 0 });
-  const whole = new Intl.NumberFormat(locale, { maximumFractionDigits: 0 });
   const nameOf = (properties: Record<string, unknown>, id: string): string =>
     (layer ? similarFeatureName(layer, properties) : null) ??
     t("similarFeatures.featureFallback", { id });
@@ -183,7 +192,7 @@ export function SimilarFeaturesPanel({
       setOpened(null);
       return;
     }
-    setOpened({ search, index: match.index });
+    setOpened({ search: reference, index: match.index });
     const extent = source ? similarFeatureExtent(source, match.index) : null;
     if (extent) mapControllerRef.current?.fitBounds(extent);
   };

@@ -15,6 +15,7 @@ import {
   popupFieldLabel,
   resolveConfiguredPopupTitle,
   resolveLayerGeoArrow,
+  ruleBasedVisibilityFilter,
   stringifyPopupValue,
   type GeoLibreLayer,
   type PopupFieldConfig,
@@ -72,15 +73,23 @@ export function isPartlyLoaded(layer: { metadata?: Record<string, unknown> }): b
 
 /**
  * Whether something hides part of a layer on the map: its filter expression,
- * a Quick Filter, a floor choice, the Time Slider's window, or a filter set
- * by the page that embeds the app. A search compares the hidden features too,
+ * a Quick Filter, a floor choice, the Time Slider's window, a filter set by
+ * the page that embeds the app, rule-based symbology that draws nothing for
+ * features matching no rule, or annotations switched off one by one. A search compares the hidden features too,
  * so its panel says when there are some.
  *
  * @param layer - The layer being searched.
  */
 export function isNarrowedOnMap(layer: GeoLibreLayer): boolean {
   const set = (filter: unknown): boolean => Array.isArray(filter) && filter.length > 0;
-  return compileLayerFilters(layer) !== null || set(layer.timeFilter) || set(layer.embedFilter);
+  return (
+    compileLayerFilters(layer) !== null ||
+    set(layer.timeFilter) ||
+    set(layer.embedFilter) ||
+    ruleBasedVisibilityFilter(layer.style) !== null ||
+    (layer.metadata?.sourceKind === "annotation" &&
+      layer.geojson?.features.some((feature) => feature.properties?.visible === false) === true)
+  );
 }
 
 /** Field names a feature is commonly called by, tried in this order. */

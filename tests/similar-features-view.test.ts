@@ -3,6 +3,7 @@ import { afterEach, describe, it } from "node:test";
 import type { FeatureCollection, Geometry } from "geojson";
 import {
   clearVectorDatasets,
+  DEFAULT_LAYER_STYLE,
   featureCollectionToGeoArrow,
   registerVectorDataset,
   type SimilarFieldScore,
@@ -167,6 +168,44 @@ describe("what the panel says about a layer", () => {
     // The Time Slider's window and a filter set by an embedding page.
     assert.equal(hides({ timeFilter: ["<", ["get", "year"], 1990] }), true);
     assert.equal(hides({ embedFilter: ["==", ["get", "kind"], "ferry"] }), true);
+
+    // Rule-based symbology draws nothing for features matching no rule only
+    // once its catch-all rule is switched off.
+    const ruled = (elseEnabled: boolean) => ({
+      style: {
+        ...DEFAULT_LAYER_STYLE,
+        vectorStyleMode: "rule-based" as const,
+        vectorRules: [
+          {
+            id: "big",
+            label: "Big",
+            filter: '[">", ["get", "residents"], 1000]',
+            color: "#ff0000",
+            isElse: false,
+          },
+          {
+            id: "else",
+            label: "Else",
+            filter: "",
+            color: "#cccccc",
+            isElse: true,
+            enabled: elseEnabled,
+          },
+        ],
+      },
+    });
+    assert.equal(hides(ruled(false)), true);
+    assert.equal(hides(ruled(true)), false);
+    // Annotations are switched off one feature at a time.
+    const notes = (visible: boolean) => ({
+      metadata: { sourceKind: "annotation" },
+      geojson: {
+        type: "FeatureCollection" as const,
+        features: [{ type: "Feature" as const, geometry: null, properties: { visible } }],
+      } as unknown as FeatureCollection,
+    });
+    assert.equal(hides(notes(false)), true);
+    assert.equal(hides(notes(true)), false);
 
     assert.equal(hides({}), false);
     assert.equal(hides({ filterExpression: [], timeFilter: [], embedFilter: [] }), false);

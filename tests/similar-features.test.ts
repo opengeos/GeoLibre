@@ -706,6 +706,12 @@ describe("the feature searched from", () => {
     );
   });
 
+  it("is the first of them when the id they share is also a place in the layer", () => {
+    // Birch stands at place 1 and has the id "1", but Alder comes first.
+    const layer = layerOf(TOWNS, ["1", "1", "c", "d", "e"]);
+    assert.equal(search(layer, "1", ["residents"]).reference.properties.name, "Alder");
+  });
+
   it("is not found once it has left the layer", () => {
     assert.equal(findSimilarFeatures(layerOf(TOWNS), "5", ["residents"]), null);
     assert.equal(findSimilarFeatures(layerOf(TOWNS), "-1", ["residents"]), null);
