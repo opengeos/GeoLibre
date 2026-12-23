@@ -269,9 +269,9 @@ export function createMaplibreUsgsLidarPlugin(
                 ]) => {
                   if (disposed || !pluginActive || generation !== activationGeneration) return;
                   const control = new UsgsLidarControlClass(USGS_LIDAR_OPTIONS);
-                  const mounted = mountMapControlInPanel(app, control, container, () =>
-                    app.closeRightPanel?.(PANEL_ID),
-                  );
+                  // No onMountFailure close: it would deactivate the plugin before
+                  // the throw below reaches .catch, which would then skip its log.
+                  const mounted = mountMapControlInPanel(app, control, container);
                   // Route a failed mount through .catch, which logs and cleans up.
                   if (!mounted)
                     throw new Error("USGS LiDAR control could not be mounted in the panel");
