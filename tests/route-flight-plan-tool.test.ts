@@ -1330,7 +1330,7 @@ describe("a plan made zoomed out", () => {
     assert.equal(asks.length, 2);
   });
 
-  it("drops the answer when a project with the same points and other heights is opened", async () => {
+  it("does not write the answer when a project with the same points and other heights is opened", async () => {
     const asks = holdElevation();
     const s = planAt(5);
     await settle(2000);
@@ -1344,6 +1344,22 @@ describe("a plan made zoomed out", () => {
     asks[0].answer(REAL_M);
     await settle(400);
     assert.equal(s.layers.get(id), saved, "not written");
+  });
+
+  it("keeps the answer for a point passed twice when only one of the two is answered", async () => {
+    const asks = holdElevation();
+    const s = planAt(5);
+    // Out and back: the start is in the first request and again in the last.
+    s.click(1, 0);
+    s.click(0, 0);
+    await settle(2000);
+    assert.ok(asks.length > 1, "more than one request");
+    asks[0].answer(REAL_M);
+    asks.slice(1).forEach((ask) => ask.fail());
+    await settle(400);
+    const line = zs(onlyLayer(s));
+    assert.equal(line[0], REAL_M);
+    assert.equal(line.at(-1), REAL_M);
   });
 
   it("cancels the requests of an ask an edit has made useless", async () => {

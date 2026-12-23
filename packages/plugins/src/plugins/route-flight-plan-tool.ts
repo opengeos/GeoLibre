@@ -306,6 +306,9 @@ function fetchUntil(cancel: AbortSignal): FetchLike {
  * Take the ground still missing under a plan from the public elevation service
  * the Measure tool uses too (Earth only). When it does not answer, the heights
  * still settle once the map is zoomed in on the path.
+ *
+ * The plan is read from {@link remoteAsked}, not passed in: the caller sets it
+ * first, and an edit of the heights replaces it while the answer is on its way.
  */
 function requestRemoteGround(app: GeoLibreAppAPI, path: LngLat[], ground: (number | null)[]): void {
   cancelRemoteGround();
@@ -333,7 +336,10 @@ function requestRemoteGround(app: GeoLibreAppAPI, path: LngLat[], ground: (numbe
     const plan = remoteAsked;
     if (!plan || abort.signal.aborted || !wanted()) return;
     const answered = new Map(path.map((p, i) => [p.join(), ground[i]]));
-    missing.forEach((i, k) => answered.set(path[i].join(), remote[k]));
+    missing.forEach((i, k) => {
+      // A path can pass a point twice, and only one of the two may be answered.
+      if (remote[k] !== null) answered.set(path[i].join(), remote[k]);
+    });
     // Heights edited meanwhile can move the corners of the path: ask for the new ones next.
     const now = flightPlanPath(plan, getActiveMeanRadiusMeters());
     const moved = now.some((p) => !answered.has(p.join()));
