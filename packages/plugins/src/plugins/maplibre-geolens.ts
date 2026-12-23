@@ -213,6 +213,10 @@ export interface GeoLensLabels {
   publishUnsupported: string;
   publishNoPermission: string;
   publishMapName: string;
+  publishDescription: string;
+  publishTags: string;
+  publishDetailsHint: string;
+  publishTagTooLong: (limit: number) => string;
   publishVisibility: string;
   publishVisibilityKeep: string;
   publishVisibilityPrivate: string;
@@ -268,6 +272,8 @@ export interface GeoLensLabels {
   publishLayerFailed: (name: string, reason: string) => string;
   publishLayerKeepsGroups: (name: string) => string;
   publishUnchangedKeepGroups: string;
+  publishLayerTagsNotAdded: (name: string) => string;
+  publishUnchangedKeepTags: string;
   publishLayerPending: (name: string) => string;
   publishNothing: string;
   publishPartial: (message: string) => string;
@@ -384,6 +390,12 @@ export const DEFAULT_GEOLENS_LABELS: GeoLensLabels = {
     "This GeoLens server is too old to accept published maps (it needs publish contract 2).",
   publishNoPermission: "This API key's account isn't allowed to upload datasets.",
   publishMapName: "Map name",
+  publishDescription: "Description (optional)",
+  publishTags: "Tags (optional, separated by commas)",
+  publishDetailsHint:
+    "The description goes on the map. The tags are added to the datasets this publish uploads. " +
+    "Leave a field empty to keep what GeoLens has.",
+  publishTagTooLong: (limit) => `A tag can have at most ${limit} characters.`,
   publishVisibility: "Visibility",
   publishVisibilityKeep: "Keep current (new items start private)",
   publishVisibilityPrivate: "Private (GeoLens admins may have access)",
@@ -479,6 +491,11 @@ export const DEFAULT_GEOLENS_LABELS: GeoLensLabels = {
   publishUnchangedKeepGroups:
     "The groups of unchanged layers stay as they are in GeoLens. They were last published with " +
     "the same Groups choice; if someone changed their sharing in GeoLens since, change it there.",
+  publishLayerTagsNotAdded: (name) =>
+    `${name}: if its dataset is in GeoLens, the tags weren't added to it`,
+  publishUnchangedKeepTags:
+    "The tags of unchanged layers stay as they are in GeoLens. They were last published with " +
+    "the same tags; if someone removed one in GeoLens since, add it there.",
   publishLayerPending: (name) =>
     `${name}: GeoLens is still processing it; publish again later to add it to the map`,
   publishNothing: "Nothing was published.",
@@ -1834,6 +1851,7 @@ interface PublishSection {
 
 /** The most groups GeoLens accepts on one dataset or map (`MAX_MANIFEST_GROUPS` on the server). */
 const MAX_PUBLISH_GROUPS = 100;
+const MAX_PUBLISH_TAG_LENGTH = 100;
 
 const PUBLISH_STATUS_COLORS: Record<GeoLensPublishStatus, string> = {
   publishable: "background:hsl(142 70% 40% / 0.18);color:hsl(var(--foreground));",
@@ -1866,6 +1884,46 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
   const nameInput = el("input", `${CSS.input}display:block;margin-top:3px;`) as HTMLInputElement;
   nameInput.maxLength = 255;
   nameLabel.append(nameInput);
+
+  // The project doesn't store these two, so they start empty, and empty fields aren't sent.
+  const descriptionLabel = el(
+    "label",
+    "font-size:11px;font-weight:600;",
+    labels.publishDescription,
+  );
+  const descriptionInput = el(
+    "textarea",
+    `${CSS.input}display:block;margin-top:3px;resize:vertical;`,
+  );
+  descriptionInput.rows = 3;
+  descriptionInput.maxLength = 2000;
+  descriptionLabel.append(descriptionInput);
+  const tagsLabel = el("label", "font-size:11px;font-weight:600;", labels.publishTags);
+  const tagsInput = el("input", `${CSS.input}display:block;margin-top:3px;`);
+  tagsLabel.append(tagsInput);
+  const detailsHint = el("div", CSS.hint, labels.publishDetailsHint);
+  const chosenTags = (): string[] => [
+    ...new Set(
+      tagsInput.value
+        .split(",")
+        .map((tag) => tag.trim())
+        .filter(Boolean),
+    ),
+  ];
+
+  /** What is wrong with the tags, or "" when they can be sent. */
+  const tagsError = (): string =>
+    chosenTags().some((tag) => tag.length > MAX_PUBLISH_TAG_LENGTH)
+      ? labels.publishTagTooLong(MAX_PUBLISH_TAG_LENGTH)
+      : "";
+  /** The tags error as it was shown: the labels may change language meanwhile. */
+  let shownTagsError = "";
+  tagsInput.addEventListener("input", () => {
+    if (!shownTagsError || tagsError()) return;
+    // Another error stays: changing the tags doesn't answer it.
+    if (errorLine.textContent === shownTagsError) errorLine.textContent = "";
+    shownTagsError = "";
+  });
 
   let nameServer = "";
   let nameKey: string | null = null;
@@ -2021,6 +2079,9 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
     againHint,
     blocker,
     nameLabel,
+    descriptionLabel,
+    tagsLabel,
+    detailsHint,
     visibilityLabel,
     groupsBox,
     layersHeading,
@@ -2208,6 +2269,8 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
     // Not Cancel: a second Enter would stop the run.
     if (controller && pressed) status.focus();
     nameInput.disabled = !!controller;
+    descriptionInput.disabled = !!controller;
+    tagsInput.disabled = !!controller;
     visibilitySelect.disabled = !!controller;
     groupsSelect.disabled = !!controller;
     groupsList.disabled = !!controller;
@@ -2245,7 +2308,7 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
     plan: GeoLensPublishPlan,
     result: GeoLensPublishResult,
     toAccept: readonly GeoLensPublishWarning[] = [],
-    groupsSent = false,
+    sent: { groups?: readonly string[]; tags?: readonly string[] } = {},
   ): void => {
     results.replaceChildren();
     if (toAccept.length) results.append(warningsToAccept(toAccept));
@@ -2297,15 +2360,18 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
       }
       if (planned) for (const error of dataset.errors) line(`${name}: ${error}`, true);
     }
-    // GeoLens skips an entry that repeats the last publish, groups included, without comparing
-    // them with the groups the dataset has now: one added there since still has access.
-    if (groupsSent && unchanged) line(labels.publishUnchangedKeepGroups);
+    // GeoLens skips an entry that repeats the last publish, groups and tags included, without
+    // comparing them with what the dataset has now: a group added there since still has access,
+    // and a tag removed there isn't added again.
+    if (sent.groups && unchanged) line(labels.publishUnchangedKeepGroups);
+    if (sent.tags?.length && unchanged) line(labels.publishUnchangedKeepTags);
     for (const failure of result.failed) {
       line(labels.publishLayerFailed(failure.name, failure.reason), true);
-      // GeoLens sets a dataset's groups when it imports the upload, so this one is shared as before.
-      if (groupsSent && !planned && plan.previous?.layerKeys[failure.layerId]) {
-        line(labels.publishLayerKeepsGroups(failure.name), true);
-      }
+      // GeoLens sets a dataset's groups and tags when it imports the upload, so this one has the
+      // ones it had before.
+      if (planned || !plan.previous?.layerKeys[failure.layerId]) continue;
+      if (sent.groups) line(labels.publishLayerKeepsGroups(failure.name), true);
+      if (sent.tags?.length) line(labels.publishLayerTagsNotAdded(failure.name), true);
     }
     for (const waiting of result.pending) {
       if (!result.datasets.some((d) => layerByDatasetKey.get(d.datasetKey) === waiting.layerId)) {
@@ -2369,6 +2435,16 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
       nameInput.reportValidity();
       return;
     }
+    const description = descriptionInput.value.trim();
+    const tags = chosenTags();
+    const tagsProblem = tagsError();
+    if (tagsProblem) {
+      status.textContent = "";
+      errorLine.textContent = tagsProblem;
+      shownTagsError = tagsProblem;
+      tagsInput.focus();
+      return;
+    }
     const groups = chosenGroups();
     const groupsProblem = groupsError();
     if (groupsProblem) {
@@ -2417,6 +2493,7 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
         useAppStore.setState({ isDirty: true });
       }
     };
+    const sent = { groups, tags };
     const keepFirstName = (key: string | null): void => {
       if (client !== runClient || plan.previous?.mapKey || key !== plan.mapKey) return;
       nameKey = key;
@@ -2427,7 +2504,8 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
       const result = await runGeoLensPublish(runClient, plan, {
         mapName: mapName || store.projectName,
         visibility: (visibilitySelect.value || undefined) as GeoLensPublishVisibility | undefined,
-        groups,
+        ...sent,
+        description,
         intent: publicationIntent(
           capabilities?.statusOrder ?? [],
           capabilities?.requireMetadataForPublish ?? false,
@@ -2482,7 +2560,7 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
         errorLine.textContent = result.cancelled
           ? labels.publishCancelledInFlight
           : labels.publishUnknownOutcome(result.error);
-        showResult(plan, result, [], !!groups);
+        showResult(plan, result, [], sent);
         return;
       }
       if (result.stopped) {
@@ -2490,7 +2568,7 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
           result.stopped === "before-map"
             ? labels.publishWarningsBeforeMap
             : labels.publishWarningsStopped;
-        showResult(plan, result, result.warnings, !!groups);
+        showResult(plan, result, result.warnings, sent);
         review = results.firstElementChild as HTMLElement;
         return;
       }
@@ -2527,7 +2605,7 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
             : labels.publishError(result.error);
       }
       // Warnings about a project that was closed meanwhile can't be accepted here.
-      showResult(plan, result, projectChanged ? [] : result.warnings, !!groups);
+      showResult(plan, result, projectChanged ? [] : result.warnings, sent);
     } catch (error) {
       status.textContent = "";
       if (error instanceof GeoLensPublishUnknownOutcomeError && !targetChanged()) {
@@ -2593,6 +2671,8 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
       keepGroups();
       nameEdited = false;
       nameInput.value = "";
+      descriptionInput.value = "";
+      tagsInput.value = "";
       if (!busy) {
         results.replaceChildren();
         status.textContent = "";

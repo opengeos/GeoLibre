@@ -2403,6 +2403,160 @@ describe("sharing with groups", () => {
   });
 });
 
+describe("the description and tags", () => {
+  beforeEach(() => resetGeoLensPublishCache());
+
+  const field = (label: string) =>
+    [...document.querySelectorAll("label")]
+      .find((element) => element.textContent === label)!
+      .querySelector<HTMLInputElement | HTMLTextAreaElement>("input, textarea")!;
+  const saved = (body: unknown) => {
+    const { maps, datasets } = body as GeoLensManifestRequest;
+    return {
+      accepted: true,
+      results: datasets.map((d) => ({ dataset_key: d.key, action: "skip" })),
+      maps: [{ map_key: maps![0].key, action: "update", map_id: "m", messages: [] }],
+    };
+  };
+  const open = async (t: TestContext, upload?: () => unknown) => {
+    const panel = await publishPanel(t, saved, upload);
+    useAppStore.setState({ layers: [layer()] });
+    const publish = async () => {
+      panel.publish();
+      // The panel hashes and uploads the layer before the apply.
+      await t.waitFor(() => assert.equal(panel.name.disabled, false));
+      return panel.calls.filter((c) => c.method === "POST" && c.path.endsWith("/apply")).at(-1)!
+        .body as GeoLensManifestRequest;
+    };
+    return { panel, publish };
+  };
+
+  it("sends no key for an empty field, which would clear it on the server", async (t) => {
+    const { publish } = await open(t);
+    field(labels.publishDescription).value = "  ";
+    field(labels.publishTags).value = " , ";
+    const { maps, datasets } = await publish();
+    assert.equal("description" in maps![0], false);
+    assert.equal(datasets.length, 1);
+    assert.equal("metadata" in datasets[0], false);
+  });
+
+  it("puts the description on the map and the tags on the uploaded datasets", async (t) => {
+    const { publish } = await open(t);
+    await publish();
+    field(labels.publishDescription).value = " Parks by district ";
+    field(labels.publishTags).value = "parks, open space,,parks";
+    const { maps, datasets } = await publish();
+    assert.equal(maps![0].description, "Parks by district");
+    assert.equal("metadata" in maps![0], false);
+    assert.equal(datasets.length, 1, "new tags send an unchanged layer again");
+    assert.deepEqual(datasets[0].metadata, { tags: ["parks", "open space"] });
+    assert.equal("description" in datasets[0], false);
+  });
+
+  it("tells one tag with a separator in it from two tags", async (t) => {
+    const { publish } = await open(t);
+    field(labels.publishTags).value = "parks|trails";
+    assert.equal((await publish()).datasets.length, 1);
+    field(labels.publishTags).value = "parks, trails";
+    const { datasets } = await publish();
+    assert.deepEqual(datasets[0]?.metadata, { tags: ["parks", "trails"] });
+  });
+
+  it("keeps the description in the request that saves the map after its datasets", () => {
+    const plan = planGeoLensPublish(input());
+    const { maps } = buildGeoLensManifest(plan, {
+      mapName: "Map",
+      description: "Parks by district",
+      tags: ["parks"],
+      intent: "published",
+      dryRun: false,
+      mapOnly: true,
+      sources: {},
+      referenceKeys: new Set([plan.entries[0].datasetKey!]),
+      clientVersion: "test",
+    });
+    assert.equal(maps![0].description, "Parks by district");
+  });
+
+  it("sends nothing when a tag is too long for the server", async (t) => {
+    const { panel } = await open(t);
+    const start = panel.calls.length;
+    field(labels.publishTags).value = `parks, ${"x".repeat(101)}`;
+    panel.publish();
+    assert.ok(document.body.textContent!.includes(labels.publishTagTooLong(100)));
+    assert.equal(document.activeElement === field(labels.publishTags), true);
+    assert.equal(panel.calls.length, start);
+
+    const type = (value: string) => {
+      field(labels.publishTags).value = value;
+      const { Event } = document.defaultView as unknown as typeof window;
+      field(labels.publishTags).dispatchEvent(new Event("input"));
+    };
+    type("x".repeat(101));
+    assert.ok(document.body.textContent!.includes(labels.publishTagTooLong(100)), "still too long");
+    type("parks");
+    assert.ok(!document.body.textContent!.includes(labels.publishTagTooLong(100)));
+  });
+
+  it("says that GeoLens leaves the tags of a layer it skips as unchanged", async (t) => {
+    let action = "skip";
+    const panel = await publishPanel(t, (body) => {
+      const answer = saved(body);
+      return { ...answer, results: answer.results.map((r) => ({ ...r, action, dataset_id: "d" })) };
+    });
+    useAppStore.setState({ layers: [layer()] });
+    const publish = async (tags: string) => {
+      field(labels.publishTags).value = tags;
+      panel.publish();
+      await t.waitFor(() => assert.equal(panel.name.disabled, false));
+      const page = document.body.textContent!;
+      assert.ok(!page.includes(labels.publishUnchangedKeepGroups), "no groups were sent");
+      return page.includes(labels.publishUnchangedKeepTags);
+    };
+    assert.equal(await publish("parks"), true);
+    assert.equal(await publish("parks"), true, "not even uploaded the second time");
+    assert.equal(await publish(""), false, "tags weren't sent");
+    action = "update";
+    assert.equal(await publish("parks, trails"), false, "the dataset took the tags");
+  });
+
+  it("says that a published layer got no tags when its upload fails", async (t) => {
+    let failing = false;
+    const { panel } = await open(t, () =>
+      failing ? new Response("Too large", { status: 413 }) : { job_id: "job" },
+    );
+    const publish = async (tags: string, name = "Trails") => {
+      field(labels.publishTags).value = tags;
+      useAppStore.setState({ layers: [layer({ name })] });
+      await t.waitFor(() => assert.ok(document.body.textContent!.includes(name)));
+      panel.publish();
+      // The panel hashes and uploads the layer before the apply.
+      await t.waitFor(() => assert.equal(panel.name.disabled, false));
+      return document.body.textContent!;
+    };
+    const missed = labels.publishLayerTagsNotAdded("Trails");
+    assert.ok(!(await publish("parks")).includes(missed));
+    failing = true;
+    const tagged = await publish("parks, trails");
+    assert.ok(tagged.includes("Trails: not published") && tagged.includes(missed), tagged);
+    assert.ok(!tagged.includes(labels.publishLayerKeepsGroups("Trails")), "no groups were sent");
+    const renamed = await publish("", "Paths");
+    assert.ok(renamed.includes("Paths: not published"));
+    assert.ok(!renamed.includes(labels.publishLayerTagsNotAdded("Paths")), "no tags were sent");
+  });
+
+  it("forgets both when another project opens", async (t) => {
+    await open(t);
+    field(labels.publishDescription).value = "Parks by district";
+    field(labels.publishTags).value = "parks";
+    reopenMap();
+    assert.equal(field(labels.publishDescription).value, "");
+    assert.equal(field(labels.publishTags).value, "");
+    assert.equal(field(labels.publishDescription).required, false);
+  });
+});
+
 describe("GeoLens publish API parsing", () => {
   it("reads the capabilities document", async () => {
     const fetchImpl: GeoLensFetch = async () => ({
