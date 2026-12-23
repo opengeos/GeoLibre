@@ -2017,6 +2017,13 @@ function patchRasterControlOnRemove(
 ): void {
   const originalOnRemove = control.onRemove.bind(control);
   control.onRemove = () => {
+    const fileUrls = new Map(
+      control
+        .getRasters()
+        .flatMap(({ id, source }) =>
+          source.kind === "file" ? [[id, source.objectUrl] as const] : [],
+        ),
+    );
     originalOnRemove();
     const crsGuardTarget = control as unknown as {
       _geolibreCustomCrsListenerDispose?: () => void;
@@ -2032,6 +2039,25 @@ function patchRasterControlOnRemove(
       restorePanelExpandTimeout = null;
     }
     unwireRasterStoreSync();
+    // The control revokes these URLs on removal. An embedded raster can be
+    // replayed by the next renderer from its attachment.
+    useAppStore.setState((state) => {
+      let changed = false;
+      const layers = state.layers.map((layer) => {
+        const url = fileUrls.get(layer.id);
+        if (
+          !url ||
+          layer.metadata.localBytesUrl !== url ||
+          typeof layer.metadata[EMBEDDED_RASTER_KEY] !== "string"
+        ) {
+          return layer;
+        }
+        const { localBytesUrl: _revoked, ...metadata } = layer.metadata;
+        changed = true;
+        return { ...layer, metadata };
+      });
+      return changed ? { layers } : state;
+    });
     disposeAllRasterClassification();
     disposeAllPaletteLegends();
     // A control torn down mid-restore must not leave its successor

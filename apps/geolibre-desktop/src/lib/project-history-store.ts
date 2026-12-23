@@ -1,4 +1,9 @@
 import { parseProject, type GeoLibreProject } from "@geolibre/core";
+import {
+  EMBEDDED_RASTER_KEY,
+  embeddedRasterSize,
+  MAX_EMBEDDED_RASTER_BYTES,
+} from "@geolibre/plugins/raster-layer-sync";
 
 const DB_NAME = "geolibre-project-history";
 const DB_VERSION = 2;
@@ -6,9 +11,10 @@ const STORE_NAME = "snapshots";
 const METADATA_STORE_NAME = "snapshot-metadata";
 const MAX_SNAPSHOTS = 20;
 const MAX_TOTAL_BYTES = 50 * 1024 * 1024;
+// Base64 expands 64 MiB to about 85.3 MiB. Allow for per-file padding.
+const MAX_RASTER_HISTORY_BYTES = 86 * 1024 * 1024;
 /**
- * Largest serialized project autosave keeps. Above it a snapshot is skipped
- * ("too-large") and the status bar shows autosave as paused.
+ * Largest serialized project autosave keeps before counting embedded GeoTIFFs.
  */
 export const MAX_SNAPSHOT_BYTES = 10 * 1024 * 1024;
 
@@ -23,6 +29,7 @@ export interface ProjectHistorySnapshot {
   camera: GeoLibreProject["mapView"];
   contentHash?: string;
   projectKey?: string;
+  rasterBytes?: number;
 }
 
 type ProjectHistoryMetadata = Omit<ProjectHistorySnapshot, "content">;
@@ -38,6 +45,7 @@ function snapshotMetadata(snapshot: ProjectHistorySnapshot): ProjectHistoryMetad
     camera: snapshot.camera,
     contentHash: snapshot.contentHash,
     projectKey: snapshot.projectKey,
+    rasterBytes: snapshot.rasterBytes,
   };
 }
 
@@ -198,13 +206,30 @@ export async function recordProjectSnapshot(
 ): Promise<RecordProjectSnapshotResult> {
   if (!available()) return { result: "duplicate" };
   const size = new Blob([content]).size;
-  if (size > MAX_SNAPSHOT_BYTES) {
+  // Keep the normal project budget and account separately for raster data
+  // already written by a file save. Reject oversized input before parsing.
+  const project =
+    size <= MAX_SNAPSHOT_BYTES + MAX_RASTER_HISTORY_BYTES ? parseProject(content) : null;
+  let rasterBytes = 0;
+  let rawRasterBytes = 0;
+  for (const layer of project?.layers ?? []) {
+    const attachment = layer.metadata[EMBEDDED_RASTER_KEY];
+    const rawSize = embeddedRasterSize(layer);
+    if (typeof attachment === "string" && rawSize > 0) {
+      rasterBytes += attachment.length;
+      rawRasterBytes += rawSize;
+    }
+  }
+  if (
+    !project ||
+    rawRasterBytes > MAX_EMBEDDED_RASTER_BYTES ||
+    size - rasterBytes > MAX_SNAPSHOT_BYTES
+  ) {
     console.warn(
-      `Project autosave skipped: snapshot is ${size} bytes, above the ${MAX_SNAPSHOT_BYTES}-byte limit.`,
+      `Project autosave skipped: snapshot of ${size} bytes exceeds the project or raster budget.`,
     );
     return { result: "too-large" };
   }
-  const project = parseProject(content);
   const contentHash = hashContent(content);
   const existing = await listProjectSnapshotMetadata();
   const latestForKey =
@@ -225,14 +250,24 @@ export async function recordProjectSnapshot(
     camera: project.mapView,
     contentHash,
     projectKey,
+    rasterBytes,
   };
   const retained = [snapshot, ...existing];
   let total = 0;
+  let totalRasterBytes = 0;
   const keepIds = new Set<string>();
   for (const entry of retained) {
-    if (keepIds.size >= MAX_SNAPSHOTS || total + entry.size > MAX_TOTAL_BYTES) break;
+    const entryRasterBytes = entry.rasterBytes ?? 0;
+    if (
+      keepIds.size >= MAX_SNAPSHOTS ||
+      total + entry.size - entryRasterBytes > MAX_TOTAL_BYTES ||
+      totalRasterBytes + entryRasterBytes > MAX_RASTER_HISTORY_BYTES
+    ) {
+      continue;
+    }
     keepIds.add(entry.id);
-    total += entry.size;
+    total += entry.size - entryRasterBytes;
+    totalRasterBytes += entryRasterBytes;
   }
   const db = await openDatabase();
   try {

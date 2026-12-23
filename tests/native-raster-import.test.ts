@@ -20,10 +20,15 @@ it("reopens an embedded TIFF without a file reader and retains it for local re-s
   const encoded = Buffer.from(bytes).toString("base64");
   const layer = {
     ...localLayer(),
-    metadata: { rasterSource: "file", [EMBEDDED_RASTER_KEY]: encoded },
+    metadata: {
+      rasterSource: "file",
+      localFilePath: "/data/dem.tif",
+      [EMBEDDED_RASTER_KEY]: encoded,
+    },
   };
   useAppStore.setState({ layers: [layer] });
-  assert.deepEqual(await restoreNativeRasterFiles(null), []);
+  const skipPaths = new Set([layer.metadata.localFilePath]);
+  assert.deepEqual(await restoreNativeRasterFiles(null, skipPaths), []);
   const restored = useAppStore.getState().layers[0];
   assert.equal(restored.metadata[EMBEDDED_RASTER_KEY], encoded);
   const url = String(restored.metadata.localBytesUrl);

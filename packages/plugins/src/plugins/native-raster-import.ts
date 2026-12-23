@@ -110,7 +110,6 @@ export async function restoreNativeRasterFiles(
       layer.metadata.localBytesUrl
     )
       continue;
-    if (skipPaths && typeof path === "string" && skipPaths.has(path)) continue;
     if (onlyPaths && (typeof path !== "string" || !onlyPaths.has(path))) continue;
     // An earlier iteration's read may have let the user replace the project.
     const current = () =>
@@ -126,6 +125,7 @@ export async function restoreNativeRasterFiles(
       remainingEmbeddedBytes -= embedded.size;
       continue;
     }
+    if (skipPaths && typeof path === "string" && skipPaths.has(path)) continue;
     if (!reader || typeof path !== "string" || !path) {
       if (current()) unrestorable.push(layer.name);
       continue;

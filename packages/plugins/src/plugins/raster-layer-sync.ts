@@ -19,6 +19,7 @@ import { stacAssetAccessFromLayer, STAC_ASSET_ACCESS_METADATA_KEY } from "./stac
 export {
   EMBEDDED_RASTER_KEY,
   embeddedRasterSize,
+  MAX_EMBEDDED_RASTER_BYTES,
   withoutEmbeddedProjectRaster,
 } from "./raster-project-data";
 
