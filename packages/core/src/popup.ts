@@ -28,6 +28,7 @@ import type {
   PopupFieldConfig,
   PopupFieldFormat,
   PopupFieldKind,
+  PopupRankOrder,
 } from "./types";
 
 /** Match an inline base64 raster image (excludes SVG, which can carry scripts). */
@@ -47,6 +48,12 @@ export interface PopupRow {
   kind: PopupFieldKind;
   /** Link text for a `"link"` row; falls back to the value. */
   linkLabel?: string;
+  /**
+   * The order the author ranks this field by, when they asked for one; see
+   * {@link popupRankOrder}. `rankPopupRows` turns it into the value's place
+   * among the layer's features.
+   */
+  rank?: PopupRankOrder;
 }
 
 /**
@@ -221,6 +228,47 @@ export function stringifyPopupValue(value: unknown): string {
 }
 
 /**
+ * The number a `"number"` field's value holds, or `null` when it holds none: a
+ * missing or blank value, or text that is not a number. A numeric string
+ * counts, since a column of them is what the author formats as numbers.
+ *
+ * {@link formatPopupValue} and the rank of a field both read a value through
+ * this, so a value is ranked exactly when the popup prints it as a number.
+ */
+export function popupNumericValue(value: unknown): number | null {
+  if (value == null || (typeof value === "string" && value.trim() === "")) return null;
+  const numeric = typeof value === "number" ? value : Number(stringifyPopupValue(value));
+  return Number.isFinite(numeric) ? numeric : null;
+}
+
+/**
+ * The order a field is ranked by, or `undefined` when it is not ranked.
+ *
+ * Only a `"number"` field ranks: any other kind holds text, dates or links,
+ * which have no place in an order of sizes. The value comes from untrusted
+ * JSON, so anything but the two known orders means no rank.
+ */
+export function popupRankOrder(
+  config: Pick<PopupFieldConfig, "kind" | "rank">,
+): PopupRankOrder | undefined {
+  if (config.kind !== "number") return undefined;
+  return config.rank === "highest" || config.rank === "lowest" ? config.rank : undefined;
+}
+
+/**
+ * Whether a popup design ranks any field at all.
+ *
+ * Most popups rank nothing, so a caller with work to do before it can rank
+ * (the grouped Identify popup resolves every result's rows first) asks this
+ * and skips that work for them. The config is untrusted JSON: a missing or
+ * malformed `fields` ranks nothing.
+ */
+export function popupRanksFields(popup: LayerPopupConfig | undefined): boolean {
+  if (!Array.isArray(popup?.fields)) return false;
+  return popup.fields.some((config) => Boolean(config) && popupRankOrder(config) !== undefined);
+}
+
+/**
  * Render one value as text under a field's kind and format. `"auto"` and
  * `"image"` values are returned verbatim (the renderer draws them itself);
  * every other kind is stringified, formatted, then wrapped in the configured
@@ -242,10 +290,9 @@ export function formatPopupValue(
 
   let body: string;
   if (kind === "number") {
-    const numeric = typeof value === "number" ? value : Number(stringifyPopupValue(value));
-    body = Number.isFinite(numeric)
-      ? formatNumber(numeric, format, options.locale)
-      : stringifyPopupValue(value);
+    const numeric = popupNumericValue(value);
+    body =
+      numeric !== null ? formatNumber(numeric, format, options.locale) : stringifyPopupValue(value);
   } else if (kind === "date") {
     const date = toDate(value);
     body = date
@@ -364,6 +411,7 @@ export function resolvePopupRows(
     // picture.
     if (hover && rendersAsImage(config.kind ?? "auto", value)) continue;
     seen.add(config.field);
+    const rank = popupRankOrder(config);
     rows.push({
       field: config.field,
       label: popupFieldLabel(config),
@@ -373,6 +421,7 @@ export function resolvePopupRows(
       ...(trimmedString(config.format?.linkLabel)
         ? { linkLabel: trimmedString(config.format?.linkLabel) }
         : {}),
+      ...(rank ? { rank } : {}),
     });
   }
   return rows;

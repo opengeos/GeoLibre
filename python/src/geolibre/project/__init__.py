@@ -189,6 +189,7 @@ from .popups import (
     POPUP_FIELD_KINDS,
     POPUP_IMAGE_HEIGHT_RANGE,
     POPUP_MAX_WIDTH_RANGE,
+    POPUP_RANK_ORDERS,
     _assert_tooltip_can_render,
     _coerce_popup_field,
     _normalize_key,

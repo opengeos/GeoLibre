@@ -108,6 +108,7 @@ const URL_FILE_EXTENSIONS = [
   ".czml",
   ".las",
   ".laz",
+  ".vpc",
   ".glb",
   ".gltf",
   ".vtpk",

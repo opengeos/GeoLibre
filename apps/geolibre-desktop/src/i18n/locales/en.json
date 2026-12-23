@@ -3379,6 +3379,20 @@
       "sameFields_one": "{{count}} field the same",
       "sameFields_other": "{{count}} fields the same"
     },
+    "rank": {
+      "firstHighest": "Highest of {{total}}",
+      "firstLowest": "Lowest of {{total}}",
+      "highest_ordinal_one": "{{count}}st highest of {{total}}",
+      "highest_ordinal_two": "{{count}}nd highest of {{total}}",
+      "highest_ordinal_few": "{{count}}rd highest of {{total}}",
+      "highest_ordinal_other": "{{count}}th highest of {{total}}",
+      "lowest_ordinal_one": "{{count}}st lowest of {{total}}",
+      "lowest_ordinal_two": "{{count}}nd lowest of {{total}}",
+      "lowest_ordinal_few": "{{count}}rd lowest of {{total}}",
+      "lowest_ordinal_other": "{{count}}th lowest of {{total}}",
+      "tied_one": "{{position}}, tied with {{count}} other",
+      "tied_other": "{{position}}, tied with {{count}} others"
+    },
     "identifyAll": {
       "title": "Identified results ({{count}})",
       "resultCount_one": "{{count}} result",
@@ -6897,6 +6911,11 @@
     "addError": "Could not add dataset.",
     "searchError": "Search failed."
   },
+  "lidarTileSet": {
+    "errors": {
+      "needsWebAddress": "A point cloud tile set can only read tiles at web (http or https) addresses, not {{address}}."
+    }
+  },
   "stacPlugin": {
     "title": "STAC catalogs",
     "footprintLayerName": "STAC search footprints",
@@ -6964,7 +6983,9 @@
     "mosaicLeftOut_other": "{{count}} results without these bands, a usable file, or a footprint were left out.",
     "mosaicFiles": "Files as they are",
     "pointClouds": "Load point clouds",
-    "pointCloudsHint": "Stream the point clouds of the selected results as one group",
+    "pointCloudsTileSet_one": "Added {{count}} point cloud tile as one layer. Zoom in to see the points.",
+    "pointCloudsTileSet_other": "Added {{count}} point cloud tiles as one layer. Zoom in to see the points.",
+    "pointCloudsHint": "Stream the point clouds of the selected results together",
     "pointCloudsNone": "None of the results has a point cloud that can be loaded.",
     "pointCloudsLoaded_one": "Loaded {{count}} point cloud.",
     "pointCloudsLoaded_other": "Loaded {{count}} point clouds.",
@@ -6972,6 +6993,12 @@
     "pointCloudsSkipped_one": "{{count}} more was left out to keep the set small.",
     "pointCloudsSkipped_other": "{{count}} more were left out to keep the set small.",
     "pointCloudsGroup": "STAC point clouds ({{count}})",
+    "pointCloudsVpc": "Save as .vpc",
+    "pointCloudsVpcHint": "Save the point clouds of the selected results as a virtual point cloud (.vpc), a list of tiles that GeoLibre opens as one layer",
+    "pointCloudsVpcSaved_one": "Saved a virtual point cloud of {{count}} tile.",
+    "pointCloudsVpcSaved_other": "Saved a virtual point cloud of {{count}} tiles.",
+    "pointCloudsVpcLeftOut_one": "{{count}} result could not be listed: it is not a COPC or EPT file, or has no footprint or shareable web address.",
+    "pointCloudsVpcLeftOut_other": "{{count}} results could not be listed: they are not COPC or EPT files, or have no footprint or shareable web address.",
     "mosaicTruncated_one": "Only the first scene was used.",
     "mosaicTruncated_other": "Only the first {{count}} scenes were used.",
     "selectAll": "Select all",
@@ -11989,6 +12016,8 @@
     "mode2d": "2D",
     "mode3dExtrusion": "3D extrusion",
     "noControls": "Style controls are not available for this layer type yet.",
+    "pointCloudControlsHint": "Set the colors, point size and filters of point clouds in the LiDAR panel.",
+    "openPointCloudControls": "Open LiDAR panel",
     "tilesetSymbology": "Colors and filters apply to this tileset on the 3D globe.",
     "tilesetHeightOffset": "Height offset (m)",
     "tilesetHeightOffsetHint": "Raises or lowers the tileset, for example to correct the height of a model converted from a national CRS to WGS84. Use a negative value to lower it.",
@@ -12234,6 +12263,13 @@
       },
       "decimals": "Decimals",
       "thousands": "Group thousands",
+      "rank": "Rank in layer",
+      "rankOrders": {
+        "off": "No rank",
+        "highest": "Highest is 1st",
+        "lowest": "Lowest is 1st"
+      },
+      "rankHint": "The click popup shows where the value stands among the layer's features, such as “12th highest of 67”.",
       "dateFormat": "Date format",
       "dateFormats": {
         "date": "Date",
@@ -13147,6 +13183,11 @@
     "liveMcpEnableRetry": "Live MCP access could not be enabled. Retrying automatically.",
     "liveMcpDisableRetry": "Live MCP access has not been revoked yet. This window is disconnected and GeoLibre is retrying.",
     "regionLabel": "Notifications",
+    "lidarTilesFailed_one": "{{count}} of {{total}} point cloud tiles in {{name}} could not be opened.",
+    "lidarTilesFailed_other": "{{count}} of {{total}} point cloud tiles in {{name}} could not be opened.",
+    "lidarTilesFailedNoTotal_one": "{{count}} point cloud tile in {{name}} could not be opened.",
+    "lidarTilesFailedNoTotal_other": "{{count}} point cloud tiles in {{name}} could not be opened.",
+    "lidarTilesFailedHint": "The other tiles still draw. Check that the files exist and that you can read them. Details are in Diagnostics.",
     "dismiss": "Dismiss notification",
     "reportIssue": "Report issue",
     "repeated": "×{{count}}",

@@ -96,7 +96,10 @@ class _MapLayersMixin:
                 mapping takes ``field`` plus any of ``label``, ``kind``
                 (``"auto"``, ``"text"``, ``"number"``, ``"date"``, ``"link"``,
                 ``"image"``), ``hover``, ``decimals``, ``thousands``,
-                ``date_format``, ``prefix``, ``suffix``, and ``link_label``.
+                ``date_format``, ``prefix``, ``suffix``, ``link_label``, and
+                ``rank`` (``"highest"`` or ``"lowest"`` on a ``"number"``
+                field: the click popup says where the value stands among the
+                layer's features, such as "12th highest of 67").
             click: ``False`` suppresses the click popup.
             hover: ``True`` shows a hover tooltip built from the ``hover`` fields.
             title: Property whose value titles the popup.

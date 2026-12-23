@@ -9,6 +9,7 @@ import {
   sliceRouteAtDistance,
 } from "./route-animation-geometry";
 import { type AircraftKind, getAircraftGltfUri } from "./route-aircraft-meshes";
+import { aircraftModelUrl } from "./route-aircraft-models";
 import {
   ROUTE_MODEL_MIN_PIXELS,
   type ResolvedAircraftModel,
@@ -231,6 +232,7 @@ export class CesiumRouteAnimationEngine {
   private lastModelMinPixelSize = -1;
   private lastModelHeightReference = -1;
   private lastModelColorKey = "";
+  private lastModelRunAnimations: boolean | null = null;
   private readonly probeModel: (url: string) => Promise<boolean>;
   private readonly hasCustomProbe: boolean;
   private readonly modelFallback = new RouteModelLoadFallback();
@@ -598,7 +600,7 @@ export class CesiumRouteAnimationEngine {
   /**
    * Show, update or hide the model marker. It rides the marker position, turned
    * to the heading, pitched with the drawn climb and banked into turns. A
-   * built-in aircraft is a cached runtime glTF in the marker colour; a custom
+   * built-in aircraft is a glTF tinted by the marker colour; a custom
    * link that fails to load is replaced by the drone.
    */
   private syncModel(distance: number): void {
@@ -641,7 +643,7 @@ export class CesiumRouteAnimationEngine {
     const heightReference = restOnGround
       ? Cesium.HeightReference.RELATIVE_TO_GROUND
       : this.markerHeightReference();
-    // Built-ins are one white glTF per kind, tinted by the marker colour, so a
+    // Built-ins are one glTF per kind, tinted by the marker colour, so a
     // colour change does not reload the model. A custom model keeps its own colours.
     const tint = isCustom ? "#ffffff" : this.settings.color;
 
@@ -668,6 +670,14 @@ export class CesiumRouteAnimationEngine {
       if (tint !== this.lastModelColorKey) {
         graphics.color = this.makeConstProp(Cesium.Color.fromCssColorString(tint)) as never;
         this.lastModelColorKey = tint;
+      }
+      // Cesium advances model animations with the globe clock, which normally
+      // stands still, so the rotors usually do not turn on the globe. When a tool
+      // runs the clock they turn during playback and stop when paused.
+      const runAnimations = this.settings.playing;
+      if (runAnimations !== this.lastModelRunAnimations) {
+        graphics.runAnimations = this.makeConstProp(runAnimations) as never;
+        this.lastModelRunAnimations = runAnimations;
       }
     }
     entity.show = true;
@@ -706,8 +716,14 @@ export class CesiumRouteAnimationEngine {
   private modelUri(model: ResolvedAircraftModel): string {
     if (model.kind === "custom" && model.url) return model.url;
     const kind = model.kind === "custom" ? "drone" : model.kind;
-    return getAircraftGltfUri(kind);
+    // Unpainted, because the tint colours it: Cesium would reload the file on every new colour.
+    return aircraftModelUrl(kind, null, this.handleModelReady) ?? getAircraftGltfUri(kind);
   }
+
+  /** The aircraft's own model has loaded: it takes over from the generated mesh. */
+  private readonly handleModelReady = (): void => {
+    if (!this.destroyed) this.render();
+  };
 
   /** Record a custom URL failure only if it still matches the active probe attempt. */
   private failCustomModel(url: string, token: number, error?: unknown): void {

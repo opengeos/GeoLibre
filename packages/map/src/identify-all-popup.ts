@@ -1,6 +1,12 @@
 import { resolveConfiguredPopupTitle, type GeoLibreLayer } from "@geolibre/core";
 import type { Feature } from "geojson";
-import { applyPopupWidth, createIdentifyPopupRows } from "./feature-popup";
+import {
+  applyPopupWidth,
+  createIdentifyPopupRows,
+  DEFAULT_POPUP_RANK_LABELS,
+  rankPopupHits,
+  type PopupRankLabels,
+} from "./feature-popup";
 import {
   createIdentifyEditActionsElement,
   type MapCanvasIdentifyEditActions,
@@ -43,6 +49,8 @@ export interface MapCanvasIdentifyAllLabels {
   photo: PhotoPopupLabels;
   /** The pin-and-compare hover tooltip's strings; see `createCompareTooltipElement`. */
   compare: CompareTooltipLabels;
+  /** A ranked popup field's standing; see `createIdentifyPopupRows`. */
+  rank: PopupRankLabels;
 }
 
 /** English fallbacks; the app passes translated labels. */
@@ -67,6 +75,7 @@ export const DEFAULT_IDENTIFY_ALL_LABELS: MapCanvasIdentifyAllLabels = {
   editAttributes: "Edit attributes",
   photo: DEFAULT_PHOTO_POPUP_LABELS,
   compare: DEFAULT_COMPARE_TOOLTIP_LABELS,
+  rank: DEFAULT_POPUP_RANK_LABELS,
 };
 
 /** One entry in the grouped, all-layer Identify popup. */
@@ -171,6 +180,11 @@ export function createGlobalIdentifyPopupElement(
     });
     section.appendChild(layerButton);
 
+    // Every result of the layer is ranked in one pass over its features. A
+    // click on a stack of points lists them all, and a pass per result would
+    // walk a large layer once for each of them.
+    const standings = rankPopupHits(groupHits, layer, zoom);
+
     for (const [index, hit] of groupHits.entries()) {
       const featureContainer = document.createElement("div");
       featureContainer.className = "mb-2 rounded border bg-background/60 p-2 last:mb-0";
@@ -209,6 +223,7 @@ export function createGlobalIdentifyPopupElement(
             fieldVisibility: layer.fieldVisibility,
             feature: hit.feature,
             zoom,
+            rank: { layer, labels: labels.rank, standings: standings?.[index] },
           },
           false,
         ),

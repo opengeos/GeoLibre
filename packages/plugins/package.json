@@ -26,6 +26,7 @@
     "./floating-panel-registry": "./src/floating-panel-registry.ts",
     "./geo-editor-geometry": "./src/plugins/geo-editor-geometry.ts",
     "./lidar": "./src/plugins/components/lidar.ts",
+    "./lidar-tiles": "./src/plugins/lidar-tiles.ts",
     "./local-netcdf": "./src/plugins/local-netcdf.ts",
     "./localized-error": "./src/localized-error.ts",
     "./maplibre-graticule": "./src/plugins/maplibre-graticule.ts",
@@ -166,7 +167,7 @@
     "maplibre-gl-fema-wms": "^0.1.2",
     "maplibre-gl-geo-editor": "^0.13.0",
     "maplibre-gl-geoagent": "^0.6.1",
-    "maplibre-gl-lidar": "^0.22.0",
+    "maplibre-gl-lidar": "^0.23.0",
     "maplibre-gl-nasa-earthdata": "^0.2.0",
     "maplibre-gl-national-map": "^0.1.1",
     "maplibre-gl-overture-maps": "^0.4.1",
@@ -190,7 +191,7 @@
     "shpjs": "^6.2.0",
     "three": "^0.187.0",
     "webdggrid": "^2.2.1",
-    "whitebox-wasm": "^0.8.0",
+    "whitebox-wasm": "^0.8.1",
     "zarrita": "^0.7.7"
   },
   "devDependencies": {

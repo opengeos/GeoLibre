@@ -1,7 +1,8 @@
 /**
- * Built-in low-poly aircraft for the Route Animation "3D aircraft" marker.
+ * Built-in low-poly aircraft for the Route Animation "3D aircraft" marker, drawn
+ * until the detailed models of route-aircraft-models.ts have loaded.
  *
- * The meshes are generated in code so no model files ship with the app. Axes
+ * The meshes are generated in code, so they need no download. Axes
  * follow the glTF convention the model marker uses: +Y is up, the nose points
  * along +Z and the wings or arms lie along X. Every mesh is unit-sized (its
  * largest extent is 1) and centred on the bounding box, so callers scale it to

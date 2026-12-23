@@ -18,10 +18,20 @@ import {
   releaseMercatorProjectionLock,
 } from "../map-projection-utils";
 import {
+  LIDAR_TILES_METADATA_KEY,
+  type LidarTile,
+  lidarTilesOf,
+  mapWithLimit,
+  TILE_SIGNING_CONCURRENCY,
+  reportLidarTileFailure,
+  watchLidarTileOpens,
+} from "../lidar-tiles";
+import {
   getComponentsConstructors,
   type LidarControlConstructor,
   type LidarLayerAdapterConstructor,
 } from "./constructors";
+import { LocalizedError } from "../../localized-error";
 import { refreshLidarMeasureMirror, setLidarControlReader } from "./lidar-measure-link";
 import { layerNameFromUrl, resolveDocumentTheme } from "./shared";
 
@@ -98,6 +108,8 @@ interface PendingLidarRestore {
   style: GeoLibreLayer["style"];
   groupId: string | undefined;
   beforeLayerId: string | null;
+  /** A tile set's list, to keep on the reloaded layer. */
+  tiles?: LidarTile[];
 }
 const pendingLidarRestores = new Map<string, PendingLidarRestore[]>();
 // The currently-running restoreLidarLayers() call, if any — a promise rather
@@ -171,6 +183,85 @@ export async function addLidarLayerFromUrl(
     // A bucket whose CORS rules block this origin fails as "Failed to fetch".
     throw await explainS3ReadError(url, error, app.translate);
   }
+}
+
+/**
+ * A tile address the control can read. A tile set reads web addresses only, so an address the
+ * desktop app signs natively (`geolibre-s3://`, for keyed S3 on macOS and Linux) would have every
+ * tile left out and the set fail as having none to use; say why instead.
+ */
+function webTileAddress(href: string): string {
+  if (/^https?:\/\//i.test(href)) return href;
+  throw new LocalizedError(
+    "lidarTileSet.errors.needsWebAddress",
+    "A point cloud tile set can only read tiles at web (http or https) addresses, not {{address}}.",
+    // The scheme alone, or a bare path without its query, so a signature never reaches the text.
+    {
+      address: /^[a-z][a-z0-9+.-]+:/i.test(href)
+        ? `${href.slice(0, href.indexOf(":"))}://`
+        : href.split(/[?#]/)[0],
+    },
+  );
+}
+
+/**
+ * The tiles with addresses the control can read: `s3://` and private buckets are signed. A tile
+ * whose catalog already gave a read address (`readHref`) is read from that, which is still passed
+ * through the S3 signer since a catalog returns an `s3://` or private bucket address unchanged.
+ */
+function readableTiles(
+  tiles: readonly (LidarTile & { readHref?: string })[],
+): Promise<LidarTile[]> {
+  return mapWithLimit(tiles, TILE_SIGNING_CONCURRENCY, async ({ href, bbox, readHref }) => ({
+    href: webTileAddress(await resolveReadableUrl(readHref ?? href)),
+    bbox,
+  }));
+}
+
+/**
+ * Load many COPC or EPT files into the shared LiDAR control as one layer. The control opens only
+ * the tiles in view, from a close enough zoom, and draws the footprints of the rest.
+ *
+ * @param app - The GeoLibre app API.
+ * @param tiles - Each tile's box, the address saved with the project (`href`), and, when reading it
+ *   needs a signature, the signed address (`readHref`), which is not saved.
+ * @param options - `name` is the layer's name, `fit: false` keeps the camera still, and `signal`
+ *   stops the load; a set that finished loading after the abort is removed again.
+ * @returns The store layer id, or null when the LiDAR control could not be mounted.
+ * @throws When the list has no usable tile, or with the signal's reason once it is aborted.
+ */
+export async function addLidarTileSetLayer(
+  app: GeoLibreAppAPI,
+  tiles: readonly (LidarTile & { readHref?: string })[],
+  options: { name: string; fit?: boolean; signal?: AbortSignal },
+): Promise<string | null> {
+  const { signal, name } = options;
+  const readable = await readableTiles(tiles);
+  const load = async () => {
+    const opened = await openStandaloneLidarControl(app, { reveal: false });
+    signal?.throwIfAborted();
+    if (!opened || !lidarControl) return null;
+    const info = await lidarControl.loadPointCloudTileSet(readable, { name });
+    const store = useAppStore.getState();
+    const layer = store.layers.find((item) => item.id === info.id);
+    if (signal?.aborted) {
+      if (layer) store.removeLayer(info.id);
+      signal.throwIfAborted();
+    }
+    if (!layer) throw new Error(`The LiDAR control did not create a layer for ${name}.`);
+    store.updateLayer(info.id, {
+      metadata: {
+        ...layer.metadata,
+        // As for a single cloud, a presigned address is saved as the object it signs.
+        [LIDAR_TILES_METADATA_KEY]: tiles.map(({ href, bbox }) => ({
+          href: unsignedSourceUrl(href),
+          bbox,
+        })),
+      },
+    });
+    return info.id;
+  };
+  return (options.fit ?? true) ? load() : withLidarAutoZoomSuppressed(app, load);
 }
 
 /**
@@ -483,7 +574,9 @@ export async function restoreLidarLayers(
     ensureMercatorProjection(app.getMap?.() ?? app.getMapboxMap?.());
 
     for (const layer of pending) {
-      const url = lidarLayerUrl(layer);
+      // A tile set is reloaded from its list, and the control reports its name as the source.
+      const tiles = lidarTilesOf(layer.metadata);
+      const url = tiles ? layer.name : lidarLayerUrl(layer);
       if (!url) continue;
       // Re-check against the live store: a layer may have been removed, already
       // loaded, or queued while the control was loading asynchronously.
@@ -500,16 +593,21 @@ export async function restoreLidarLayers(
         style: layer.style,
         groupId: layer.groupId,
         beforeLayerId: current[index + 1]?.id ?? null,
+        ...(tiles ? { tiles } : {}),
       };
       // A saved `s3://` (or private-bucket) URL is signed again; the queue is
       // keyed by the URL the control reports back, which is the signed one.
       const control: LidarControl | null = lidarControl;
       if (!control) return;
       let readableUrl = url;
+      let readable: LidarTile[] | null = tiles;
       try {
-        readableUrl = await resolveReadableUrl(url);
+        if (tiles) readable = await readableTiles(tiles);
+        else readableUrl = await resolveReadableUrl(url);
       } catch (error) {
         console.warn("[lidar] could not sign point cloud URL", url, error);
+        // A tile set handed its unsigned list would fail every tile, so it is skipped instead.
+        if (tiles) continue;
       }
       // Signing awaited: the control may have been torn down or replaced (a
       // renderer swap), and the layer removed, in the meantime.
@@ -518,7 +616,10 @@ export async function restoreLidarLayers(
       const queue = pendingLidarRestores.get(readableUrl);
       if (queue) queue.push(entry);
       else pendingLidarRestores.set(readableUrl, [entry]);
-      control.loadPointCloud(readableUrl).catch((error: unknown) => {
+      const loading = readable
+        ? control.loadPointCloudTileSet(readable, { name: url })
+        : control.loadPointCloud(readableUrl);
+      loading.catch((error: unknown) => {
         // Drop only this layer's entry so a sibling restore for the same URL is
         // not lost; clean up the map key once its queue empties.
         const remaining = pendingLidarRestores.get(readableUrl);
@@ -616,6 +717,17 @@ function createLidarControl(
     control.getTerrain = () => app.isTerrainEnabled?.() ?? false;
   }
   retainLocalPointCloudBytes(control);
+  watchLidarTileOpens(control, (setId, failed) => {
+    const layer = useAppStore.getState().layers.find((item) => item.id === setId);
+    if (!layer) return;
+    const total = control.getState().pointClouds.find((cloud) => cloud.id === setId)?.tileCount;
+    reportLidarTileFailure({
+      layerId: setId,
+      layerName: layer.name,
+      failed,
+      ...(total !== undefined ? { total } : {}),
+    });
+  });
   lidarLayerAdapter = new LidarLayerAdapterClass(control);
   const onUnload = createLidarUnloadHandler();
   const onLoad = createLidarLoadHandler();
@@ -776,6 +888,9 @@ function createLidarLoadHandler(): LidarControlEventHandler {
         opacity: restore.opacity,
         style: restore.style,
         ...(restore.groupId ? { groupId: restore.groupId } : {}),
+        ...(restore.tiles
+          ? { metadata: { ...layer.metadata, [LIDAR_TILES_METADATA_KEY]: restore.tiles } }
+          : {}),
       };
       if (
         restore.layerId !== restored.id &&
@@ -831,6 +946,11 @@ function createLidarStoreLayer(pointCloud: PointCloudInfo): GeoLibreLayer {
     typeof pointCloud.source === "string"
       ? unsignedSourceUrl(pointCloud.source)
       : pointCloud.source;
+  // A tile set given as a list or a local file has no address: its source is just its name.
+  const url =
+    pointCloud.tileCount !== undefined && pointCloud.source === pointCloud.name
+      ? undefined
+      : sourceUrl;
   return {
     id: pointCloud.id,
     name: pointCloud.name || layerNameFromUrl(sourceUrl, pointCloud.id),
@@ -844,7 +964,7 @@ function createLidarStoreLayer(pointCloud: PointCloudInfo): GeoLibreLayer {
       ],
       sourceId: pointCloud.id,
       type: "lidar",
-      url: sourceUrl,
+      ...(url ? { url } : {}),
     },
     visible: true,
     opacity: 1,
@@ -861,7 +981,7 @@ function createLidarStoreLayer(pointCloud: PointCloudInfo): GeoLibreLayer {
       sourceKind: LIDAR_SOURCE_KIND,
       wkt: pointCloud.wkt,
     },
-    sourcePath: sourceUrl,
+    ...(url ? { sourcePath: url } : {}),
   };
 }
 

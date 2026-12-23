@@ -1074,6 +1074,7 @@ export function MapboxCanvas({
               fieldVisibility: layer.fieldVisibility,
               feature,
               zoom: map.getZoom(),
+              rank: { layer, labels: identifyAllLabelsRef.current.rank },
             },
           );
           const editRow = createIdentifyEditActionsElement(

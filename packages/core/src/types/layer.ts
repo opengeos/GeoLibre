@@ -262,6 +262,12 @@ export interface PopupFieldFormat {
   linkLabel?: string;
 }
 
+/**
+ * Which end of a ranked popup field comes first: `"highest"` makes the largest
+ * value 1st, `"lowest"` the smallest.
+ */
+export type PopupRankOrder = "highest" | "lowest";
+
 /** One field's entry in a layer's popup configuration. */
 export interface PopupFieldConfig {
   /** Feature property key. */
@@ -273,6 +279,12 @@ export interface PopupFieldConfig {
   format?: PopupFieldFormat;
   /** Include this field in the hover tooltip's short subset. */
   hover?: boolean;
+  /**
+   * Show where the value stands among the layer's features under it in the
+   * click popup ("12th highest of 67"). Read for a `"number"` field of a layer
+   * whose features GeoLibre holds; absent means no rank.
+   */
+  rank?: PopupRankOrder;
 }
 
 /**

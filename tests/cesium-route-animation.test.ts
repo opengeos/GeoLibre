@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it, mock } from "node:test";
 import type { MapViewState } from "@geolibre/core";
 import type { CesiumSceneHandle } from "@geolibre/map";
@@ -30,6 +31,10 @@ import {
   aircraftDrawScale,
   aircraftGroundLiftMeters,
 } from "../packages/plugins/src/plugins/route-animation-model";
+import {
+  forgetAircraftModels,
+  registerAircraftModel,
+} from "../packages/plugins/src/plugins/route-aircraft-models";
 import type { LngLat } from "../packages/plugins/src/plugins/route-animation-geometry";
 import type { GeoLibreAppAPI } from "../packages/plugins/src/types";
 
@@ -581,6 +586,54 @@ describe("CesiumRouteAnimationEngine", () => {
     assert.equal(model.show, true);
     assert.equal(unwrap(model.model?.uri), getAircraftGltfUri("drone"));
     engine.destroy();
+  });
+
+  it("swaps the detailed model in once it has loaded, still tinted by the marker colour", () => {
+    const mock = createMockGlobe(0);
+    const settings: RouteAnimationSettings = {
+      ...DEFAULT_ROUTE_ANIMATION_SETTINGS,
+      progress: 0.25,
+      markerStyle: "model",
+      aircraft: "helicopter",
+      color: "#ff0000",
+    };
+    const engine = new CesiumRouteAnimationEngine(mock.handle, settings, ROUTE, [], FLAT);
+    try {
+      const model = mock.addedDataSources[0].entityList[2];
+      assert.equal(unwrap(model.model?.uri), getAircraftGltfUri("helicopter"));
+      const file = "../packages/plugins/src/plugins/aircraft-models/helicopter.glb";
+      registerAircraftModel("helicopter", readFileSync(new URL(file, import.meta.url)));
+      const url = unwrap<string>(model.model?.uri);
+      assert.match(url, /^blob:/);
+      engine.applySettings({ ...settings, color: "#00ff00" });
+      assert.equal(unwrap(model.model?.uri), url, "a new colour does not reload the model");
+      assert.equal(unwrap<{ css: string }>(model.model?.color).css, "#00ff00");
+    } finally {
+      engine.destroy();
+      forgetAircraftModels();
+    }
+  });
+
+  it("turns the model's rotors only while the route plays", () => {
+    const mock = createMockGlobe(0);
+    const settings: RouteAnimationSettings = {
+      ...DEFAULT_ROUTE_ANIMATION_SETTINGS,
+      progress: 0.25,
+      markerStyle: "model",
+      aircraft: "drone",
+      playing: false,
+    };
+    const engine = new CesiumRouteAnimationEngine(mock.handle, settings, ROUTE, [], FLAT);
+    try {
+      const model = mock.addedDataSources[0].entityList[2];
+      assert.equal(unwrap(model.model?.runAnimations), false);
+      engine.applySettings({ ...settings, playing: true });
+      assert.equal(unwrap(model.model?.runAnimations), true);
+      engine.applySettings({ ...settings, playing: false });
+      assert.equal(unwrap(model.model?.runAnimations), false);
+    } finally {
+      engine.destroy();
+    }
   });
 
   it("draws each built-in aircraft at its real size times the scale, in the marker colour", () => {

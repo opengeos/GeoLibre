@@ -549,10 +549,30 @@ A field's `kind` decides how the value renders:
 | --- | --- |
 | `auto` (default) | Text, except an inline base64 raster data URL, which becomes a thumbnail. |
 | `text` | Text, with `prefix`/`suffix` applied. |
-| `number` | A localized number; `decimals`, `thousands`, `prefix`, `suffix`. |
+| `number` | A localized number; `decimals`, `thousands`, `prefix`, `suffix`, `rank`. |
 | `date` | A localized date; `date_format` is `date`, `datetime`, `time`, `iso`, or `year`. |
 | `link` | An `http(s)` value becomes a link, labelled `link_label`. |
 | `image` | An `http(s)` value or inline base64 raster data URL becomes a thumbnail. |
+
+`rank` on a `number` field adds where the feature stands among the layer's
+features under the value in the click popup, such as "12th highest of 67".
+`"highest"` makes the largest value 1st and `"lowest"` the smallest:
+
+```python
+m.add_geojson(
+    counties,
+    popup=[
+        "name",
+        {"field": "pop", "kind": "number", "thousands": True, "rank": "highest"},
+    ],
+)
+```
+
+Features that share a value share a place, and a feature with no number in the
+field is left out of the ranking. The app works the rank out from the layer's
+own features, so it shows on a layer that carries them, such as one added with
+`add_geojson` or `add_markers`, and not on a tile layer or one that loads only
+the features in view (`add_arcgis_layer`).
 
 ### Sizing the popup and its pictures
 
