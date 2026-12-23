@@ -934,7 +934,8 @@ describe("camera views", () => {
   it("keeps a paused pilot camera on the terrain of a flat route as its tiles load", () => {
     withClock(true, () => {
       const handlers = new Map<string, Set<(e: unknown) => void>>();
-      let ground: number | null = 2500;
+      let ground: number | null = null;
+      let loading = true;
       const { lookups, jumps } = start({
         on: (type: string, fn: (e: unknown) => void) => {
           handlers.set(type, (handlers.get(type) ?? new Set()).add(fn));
@@ -942,6 +943,7 @@ describe("camera views", () => {
         // The route's own sources are there, so only the terrain can move the camera.
         getSource: () => ({ setData: () => {} }),
         getTerrain: () => ({ source: "dem", exaggeration: 1 }),
+        isSourceLoaded: () => !loading,
         // MapLibre answers 0 where the tile has not loaded.
         queryTerrainElevation: () => ground ?? 0,
         terrain: {
@@ -957,7 +959,12 @@ describe("camera views", () => {
         for (const fn of handlers.get("sourcedata") ?? []) fn(event);
       };
       setRouteAnimationElevation({ active: false, verticalScale: 1, offset: 0 });
+      const asked = lookups.length;
       setRouteAnimationSettings({ cameraView: "pilot", markerStyle: "arrow" });
+      assert.equal(lookups.length, asked, "it chases until a height is known");
+      assert.equal(jumps.at(-1)!.zoom, 15);
+      ground = 2500;
+      demLoaded();
       assert.equal(eye(), 2502);
       // The next place is not loaded yet: stay up here rather than drop to sea level.
       ground = null;
@@ -969,6 +976,33 @@ describe("camera views", () => {
       const placed = jumps.length;
       demLoaded();
       assert.equal(jumps.length, placed, "nothing moves while the height stays the same");
+      // Loading is over and there is no terrain at this place: it is drawn at 0.
+      setRouteAnimationSettings({ cameraView: "chase" });
+      ground = null;
+      loading = false;
+      setRouteAnimationSettings({ cameraView: "pilot" });
+      assert.equal(eye(), 2);
+    });
+  });
+
+  it("keeps the pilot looking the same way as the look-ahead passes a turnaround", () => {
+    withClock(true, () => {
+      const { lookups } = start();
+      const there: LngLat[] = [
+        [0, 0],
+        [0.1, 0],
+        [0, 0],
+      ];
+      setRouteAnimationRoute(there, [3000, 3000, 3000]);
+      const { totalMeters } = measureLine(there);
+      setRouteAnimationSettings({ cameraView: "pilot", speedMps: 15 });
+      // 150 m before the turnaround, the place 300 m further on is this one again.
+      for (const before of [160, 150, 140, 60]) {
+        setRouteAnimationSettings({ progress: 0.5 - before / totalMeters });
+        const [from, , to] = lookups.at(-1) as [LngLat, number, LngLat];
+        const bearing = bearingBetween(from, to);
+        assert.ok(Math.abs(bearing - 90) < 0.1, `bearing ${bearing} at ${before} m`);
+      }
     });
   });
 

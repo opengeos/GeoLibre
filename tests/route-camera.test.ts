@@ -207,49 +207,25 @@ describe("cameraHeading", () => {
 });
 
 describe("pilotLookAhead", () => {
-  const coords: LngLat[] = [
-    [0, 0],
-    [0.01, 0],
-  ];
-  const { cumulative, totalMeters } = measureLine(coords);
+  const between = (from: LngLat, to: LngLat) => measureLine([from, to]).totalMeters;
 
-  it("looks 300 m further along the route", () => {
-    const ahead = pilotLookAhead(coords, cumulative, 100);
-    assert.equal(ahead.distance, 400);
-    assert.ok(Math.abs(ahead.coord[0] - (400 / totalMeters) * 0.01) < 1e-9);
-  });
-
-  it("looks past the end when less than 300 m remains, without a jump", () => {
-    const from = (remaining: number) =>
-      pilotLookAhead(coords, cumulative, totalMeters - remaining).coord[0];
-    assert.ok(Math.abs(from(300) - 0.01) < 1e-9);
-    for (let remaining = 299; remaining >= 0; remaining -= 1) {
-      const step = from(remaining) - from(remaining + 1);
-      assert.ok(step > 0.000008 && step < 0.00001, `${step} at ${remaining} m`);
-    }
-  });
-
-  it("looks 300 m past the end on the Moon and beside a pole too", () => {
+  it("looks 300 m along the heading, also on the Moon and beside a pole", () => {
     const { preferences, setPreferences } = useAppStore.getState();
-    const past = (from: LngLat, to: LngLat) => {
-      const line = measureLine([from, to]);
-      const { coord } = pilotLookAhead([from, to], line.cumulative, line.totalMeters);
-      assert.ok(Math.abs(coord[1]) <= 90, `latitude ${coord[1]}`);
-      return measureLine([to, coord]).totalMeters;
-    };
-    assert.ok(Math.abs(past([10, 89.99], [10, 89.999]) - 300) < 1);
+    const east = pilotLookAhead([0, 0], 90);
+    assert.ok(east[0] > 0.0026 && east[0] < 0.0028, `${east[0]}`);
+    assert.ok(Math.abs(east[1]) < 1e-9);
+    const polar = pilotLookAhead([10, 89.999], 0);
+    assert.ok(Math.abs(polar[1]) <= 90, `latitude ${polar[1]}`);
+    assert.ok(Math.abs(between([10, 89.999], polar) - 300) < 1);
     try {
       setPreferences({ ...preferences, map: { ...preferences.map, ellipsoidId: "moon" } });
-      assert.ok(Math.abs(past([0, 0], [0.01, 0]) - 300) < 1);
+      assert.ok(Math.abs(between([0, 0], pilotLookAhead([0, 0], 90)) - 300) < 1);
     } finally {
       setPreferences(preferences);
     }
   });
 
-  it("looks along the last heading, at the height of the end, when the route is over", () => {
-    const ahead = pilotLookAhead(coords, cumulative, totalMeters);
-    assert.equal(ahead.distance, totalMeters);
-    assert.ok(ahead.coord[0] > 0.0126 && ahead.coord[0] < 0.0128, `${ahead.coord[0]}`);
-    assert.ok(Math.abs(ahead.coord[1]) < 1e-9);
+  it("does not wrap the longitude at the 180° line", () => {
+    assert.ok(pilotLookAhead([179.9999, 0], 90)[0] > 180);
   });
 });

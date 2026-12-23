@@ -23,7 +23,7 @@ export type RouteCameraView = (typeof ROUTE_CAMERA_VIEWS)[number];
 
 /** How long a change of view takes. */
 export const ROUTE_CAMERA_EASE_MS = 600;
-/** How far along the route the pilot looks. */
+/** How far ahead the pilot looks. */
 export const ROUTE_PILOT_LOOKAHEAD_M = 300;
 /** Height of the pilot's eye above the aircraft position. */
 export const ROUTE_PILOT_EYE_M = 2;
@@ -218,33 +218,21 @@ export function cameraHeading(
 }
 
 /**
- * The point the pilot looks at: 300 m further along the route. Where less
- * remains, the rest runs past the end on the last heading, so the look moves on
- * smoothly to the finish. `distance` is the place on the route whose height the
- * point has.
+ * The point the pilot looks at: 300 m from the aircraft along the camera's
+ * heading. A point on the route itself would pass under the aircraft where the
+ * route goes back the way it came, and turn the look round in one frame.
  */
-export function pilotLookAhead(
-  coords: LngLat[],
-  cumulative: number[],
-  distanceMeters: number,
-): { coord: LngLat; distance: number } {
-  const reach = distanceMeters + ROUTE_PILOT_LOOKAHEAD_M;
-  const distance = Math.min(reach, cumulative[cumulative.length - 1] ?? 0);
-  const { coord, bearing } = pointAlongLine(coords, cumulative, distance);
-  if (reach <= distance) return { coord, distance };
+export function pilotLookAhead(coord: LngLat, headingDeg: number): LngLat {
   // Along a great circle, on the body the route was measured on.
   const rad = Math.PI / 180;
-  const angle = (reach - distance) / getActiveMeanRadiusMeters();
+  const angle = ROUTE_PILOT_LOOKAHEAD_M / getActiveMeanRadiusMeters();
   const lat = coord[1] * rad;
-  const heading = bearing * rad;
+  const heading = headingDeg * rad;
   const sinLat =
     Math.sin(lat) * Math.cos(angle) + Math.cos(lat) * Math.sin(angle) * Math.cos(heading);
   const turned = Math.atan2(
     Math.sin(heading) * Math.sin(angle) * Math.cos(lat),
     Math.cos(angle) - Math.sin(lat) * sinLat,
   );
-  return {
-    coord: [coord[0] + turned / rad, Math.asin(Math.max(-1, Math.min(1, sinLat))) / rad],
-    distance,
-  };
+  return [coord[0] + turned / rad, Math.asin(Math.max(-1, Math.min(1, sinLat))) / rad];
 }

@@ -1220,7 +1220,10 @@ describe("CesiumRouteAnimationEngine camera views", () => {
     );
     assert.ok(Math.abs(mock.cameraViews.at(-1)!.bearing - 0) < 0.1);
     engine.applySettings({ ...settings, cameraView: "birdseye" });
-    assert.equal(mock.cameraViews.at(-1)!.pitch, 0);
+    // Not quite straight down, where Cesium's lookAt would drop the bearing.
+    const { pitch, bearing } = mock.cameraViews.at(-1)!;
+    assert.ok(pitch > 0 && pitch < 0.1, `pitch ${pitch}`);
+    assert.ok(Math.abs(bearing - 90) < 0.1, `bearing ${bearing}`);
     engine.destroy();
   });
 
@@ -1297,24 +1300,34 @@ describe("CesiumRouteAnimationEngine camera views", () => {
     Object.assign(mock.handle.scene, {
       globe: {
         getHeight: () => ground,
-        tileLoadProgressEvent: {
-          addEventListener: (fn: () => void) => {
-            added += 1;
-            listeners.add(fn);
-            return () => listeners.delete(fn);
-          },
+      },
+      postRender: {
+        addEventListener: (fn: () => void) => {
+          added += 1;
+          listeners.add(fn);
+          return () => listeners.delete(fn);
         },
       },
     });
     Object.assign(mock.handle.Cesium, { Cartographic: { fromDegrees: () => ({}) } });
-    const tilesLoaded = () => [...listeners].forEach((fn) => fn());
+    const frameDrawn = () => [...listeners].forEach((fn) => fn());
     const pilot: RouteAnimationSettings = { ...settings, cameraView: "pilot" };
     const engine = new CesiumRouteAnimationEngine(mock.handle, pilot, ROUTE, [], FLAT);
+    const marker = () => mock.addedDataSources[0].entityList.at(-1)!;
+    frameDrawn();
+    assert.equal(
+      eyes.length,
+      0,
+      "no height is known yet, so it chases rather than dive to sea level",
+    );
+    assert.equal(mock.cameraViews.at(-1)!.pitch, pilot.followPitch);
+    assert.equal(marker().show, true, "the aircraft is drawn meanwhile");
     ground = 3500;
-    tilesLoaded();
+    frameDrawn();
+    assert.equal(marker().show, false);
     assert.equal(eyes.at(-1), 3502);
     const placed = eyes.length;
-    tilesLoaded();
+    frameDrawn();
     assert.equal(eyes.length, placed, "nothing moves while the height stays the same");
     // The tile under the next place is not there yet: keep the last height.
     ground = undefined;

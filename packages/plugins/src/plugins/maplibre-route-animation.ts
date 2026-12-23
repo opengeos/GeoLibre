@@ -15,7 +15,6 @@ import { colorToRgba } from "./deck-style-utils";
 import { ensureSharedDeckOverlay, setSharedDeckLayers } from "./shared-deck-overlay";
 import {
   type LngLat,
-  haversineMeters,
   measureLine,
   pointAlongLine,
   sliceLineAtDistance,
@@ -26,6 +25,7 @@ import {
   ROUTE_CAMERA_TURN_SEC,
   ROUTE_CAMERA_VIEWS,
   ROUTE_PILOT_EYE_M,
+  ROUTE_PILOT_LOOKAHEAD_M,
   RouteCameraEase,
   type RouteCameraPose,
   type RouteCameraView,
@@ -445,8 +445,8 @@ class RouteAnimationEngine {
   private savedCenterClamp: boolean | null = null;
   /** Whether the last render put the camera in the aircraft. */
   private inPilot = false;
-  /** Terrain heights the pilot camera was last placed by (see `readPilotGround`). */
-  private pilotGround: [number, number] = [0, 0];
+  /** Terrain heights the pilot camera was last placed by, or null before that. */
+  private pilotGround: [number, number] | null = null;
 
   constructor(
     map: MapLibreMap,
@@ -507,6 +507,8 @@ class RouteAnimationEngine {
     const { cumulative, totalMeters } = measureLine(coords);
     this.cumulative = cumulative;
     this.totalMeters = totalMeters;
+    // The heights were those of the previous route.
+    this.pilotGround = null;
     this.ensureLayers();
     this.render();
     // A route with no length can't be animated; stop any running loop.
@@ -592,9 +594,9 @@ class RouteAnimationEngine {
   // Redraw the model at the new terrain height, again without moving the camera.
   private handleTerrain(): void {
     if (this.destroyed) return;
-    if (this.inPilot && !this.elevation.active) {
-      const [here, ahead] = this.readPilotGround();
-      if (here !== this.pilotGround[0] || ahead !== this.pilotGround[1]) this.render();
+    if (this.pilotWanted() && !this.elevation.active) {
+      const ground = this.readPilotGround();
+      if (ground && ground.some((height, i) => height !== this.pilotGround?.[i])) this.render();
     }
     if (this.settings.markerStyle === "model") this.draw();
   }
@@ -803,7 +805,7 @@ class RouteAnimationEngine {
       // A model marker on a flat route still draws through deck.gl, at ground
       // level, while the trail stays a MapLibre line.
       // Only a model marker needs deck.gl here; skip it for every other style.
-      const hidden = this.pilotActive();
+      const hidden = this.inPilot;
       const deck = this.settings.markerStyle === "model" && !hidden ? this.getDeck() : null;
       const model = deck ? this.deckModelLayer(deck, distance, point, () => 0, true) : null;
       if (model) {
@@ -873,7 +875,7 @@ class RouteAnimationEngine {
       }
     }
 
-    const markerLayer = this.pilotActive()
+    const markerLayer = this.inPilot
       ? null
       : this.deckMarkerLayer(deck, distance, point, lift, color);
     if (markerLayer) layers.push(markerLayer);
@@ -1046,21 +1048,24 @@ class RouteAnimationEngine {
         });
       }
       this.inPilot = false;
+      this.pilotGround = null;
       return;
     }
     const view = this.settings.cameraView;
-    const pilot = view === "pilot" ? this.pilotPose(distance, point) : null;
+    const headingDeg = cameraHeading(
+      this.coords,
+      this.cumulative,
+      distance,
+      this.settings.speedMps * ROUTE_CAMERA_TURN_SEC,
+    );
+    const pilot = this.pilotWanted() ? this.pilotPose(distance, point, headingDeg) : null;
+    if (view !== "pilot") this.pilotGround = null;
     this.inPilot = pilot !== null;
     const pose =
       pilot ??
       routeCameraPose(view, {
         coord: point.coord,
-        headingDeg: cameraHeading(
-          this.coords,
-          this.cumulative,
-          distance,
-          this.settings.speedMps * ROUTE_CAMERA_TURN_SEC,
-        ),
+        headingDeg,
         // Outside an ease, a flat route leaves the center to the map.
         altitudeM:
           this.elevation.active || this.cameraEase.active ? this.aircraftAltitude(point) : 0,
@@ -1142,59 +1147,79 @@ class RouteAnimationEngine {
     );
   }
 
-  /** Whether the camera sits in the aircraft, so the aircraft is not drawn. */
-  private pilotActive(): boolean {
-    return this.settings.followCamera && this.settings.cameraView === "pilot" && this.canPilot();
+  /**
+   * Whether the pilot view is on and the map can show it. The camera may still
+   * wait outside the aircraft for the terrain height (see `readPilotGround`).
+   */
+  private pilotWanted(): boolean {
+    return (
+      this.settings.followCamera &&
+      this.settings.cameraView === "pilot" &&
+      this.totalMeters > 0 &&
+      this.canPilot()
+    );
+  }
+
+  /** Where on the route the height of the point the pilot looks at is taken. */
+  private aheadDistance(distance: number): number {
+    return Math.min(distance + ROUTE_PILOT_LOOKAHEAD_M, this.totalMeters);
   }
 
   /**
    * Terrain heights on a flat route under the aircraft and under the place the
    * pilot looks at. Where the tile has not loaded, the first one stays as it was
-   * and the second one is the first: 0 would put the camera at sea level.
+   * and the second one is the first: 0 would put the camera at sea level. Null
+   * while no height is known yet and the terrain is still loading.
    */
-  private readPilotGround(): [number, number] {
+  private readPilotGround(): [number, number] | null {
     const map = this.map as unknown as TerrainMapLike;
-    if (!map.getTerrain?.()) return [0, 0];
-    const ground = (distance: number, known: number): number => {
+    const terrain = this.map.getTerrain?.();
+    if (!terrain) return [0, 0];
+    const ground = (distance: number): number | null => {
       const { coord } = pointAlongLine(this.coords, this.cumulative, distance);
-      return sampleMapTerrainPoint(map, coord) === null ? known : this.terrainElevation(coord);
+      return sampleMapTerrainPoint(map, coord) === null ? null : this.terrainElevation(coord);
     };
     const distance = this.settings.progress * this.totalMeters;
-    const here = ground(distance, this.pilotGround[0]);
-    return [here, ground(pilotLookAhead(this.coords, this.cumulative, distance).distance, here)];
+    let here = ground(distance) ?? this.pilotGround?.[0] ?? null;
+    if (here === null) {
+      // With loading over, there is no terrain here, and the map draws it at 0.
+      if (!this.map.isSourceLoaded(terrain.source)) return null;
+      here = 0;
+    }
+    return [here, ground(this.aheadDistance(distance)) ?? here];
   }
 
-  /** The camera looking from the aircraft along the route, or null when the map cannot. */
+  /** The camera looking from the aircraft along the heading, or null before its height is known. */
   private pilotPose(
     distance: number,
     point: { coord: LngLat; elevation: number },
+    headingDeg: number,
   ): RouteCameraPose | null {
-    if (!this.canPilot()) return null;
-    const ahead = pilotLookAhead(this.coords, this.cumulative, distance);
+    const ahead = pilotLookAhead(point.coord, headingDeg);
     let aircraft: number;
     let aheadAltitude: number;
     if (this.elevation.active) {
       aircraft = this.aircraftAltitude(point);
       aheadAltitude = this.aircraftAltitude(
-        pointAlongLine(this.coords, this.cumulative, ahead.distance, this.elevations),
+        pointAlongLine(this.coords, this.cumulative, this.aheadDistance(distance), this.elevations),
       );
     } else {
       this.pilotGround = this.readPilotGround();
+      if (!this.pilotGround) return null;
       [aircraft, aheadAltitude] = this.pilotGround;
     }
     const eye = aircraft + ROUTE_PILOT_EYE_M;
     // A target too close to level would need more pitch than the map allows,
     // and the clamped camera would leave the aircraft. Lower the target instead.
     const minDrop =
-      haversineMeters(point.coord, ahead.coord) *
-      Math.tan(((90 - this.map.getMaxPitch()) * Math.PI) / 180);
+      ROUTE_PILOT_LOOKAHEAD_M * Math.tan(((90 - this.map.getMaxPitch()) * Math.PI) / 180);
     const altitudeM = Math.min(aheadAltitude, eye - minDrop);
     // engine-audit-allow: maplibre-only
     const options = this.map.calculateCameraOptionsFromTo(
       // Typed as LngLat, but MapLibre converts any LngLatLike.
       point.coord as unknown as Parameters<MapLibreMap["calculateCameraOptionsFromTo"]>[0],
       eye,
-      ahead.coord as unknown as Parameters<MapLibreMap["calculateCameraOptionsFromTo"]>[2],
+      ahead as unknown as Parameters<MapLibreMap["calculateCameraOptionsFromTo"]>[2],
       altitudeM,
     );
     const center = options.center as LngLat | { lng: number; lat: number };

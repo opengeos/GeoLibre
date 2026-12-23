@@ -191,6 +191,9 @@ function cancelFrame(id: number): void {
   }
 }
 
+/** Cesium forgets the heading of a camera that looks exactly straight down. */
+const MIN_PITCH = 0.05;
+
 /**
  * Cesium globe engine for the Route Animation plugin (issue #3748).
  *
@@ -248,8 +251,8 @@ export class CesiumRouteAnimationEngine {
   private readonly cameraEase = new RouteCameraEase();
   private viewSeconds = 0;
   private inPilot = false;
-  /** Last terrain height the pilot camera stood on, for places not loaded yet. */
-  private pilotGroundM = 0;
+  /** Last terrain height the pilot camera stood on, for places not loaded yet; null before that. */
+  private pilotGroundM: number | null = null;
   private stopTerrainWatch: (() => void) | null = null;
 
   private rafId: number | null = null;
@@ -376,6 +379,8 @@ export class CesiumRouteAnimationEngine {
     const { cumulative, totalMeters } = measureLine(coords);
     this.cumulative = cumulative;
     this.totalMeters = totalMeters;
+    // The height was that of the previous route.
+    this.pilotGroundM = null;
     this.render();
     if (this.totalMeters <= 0) this.pause();
     else if (this.settings.playing && this.rafId === null) this.play();
@@ -896,13 +901,16 @@ export class CesiumRouteAnimationEngine {
       mapBearing,
       elapsedSec: this.viewSeconds,
     });
-    if (view === "pilot" && this.applyPilotCamera(distance, point, pose)) return;
-    this.leavePilot();
+    if (view === "pilot") {
+      if (this.applyPilotCamera(distance, point, pose)) return;
+    } else {
+      this.leavePilot();
+    }
     const shown = this.cameraEase.apply(pose, performance.now());
     this.globe.setCameraView({
       center: shown.center,
       zoom: shown.zoom,
-      pitch: shown.pitch,
+      pitch: Math.max(shown.pitch, MIN_PITCH),
       bearing: shown.bearing,
     });
     // Playback already renders every frame.
@@ -912,8 +920,8 @@ export class CesiumRouteAnimationEngine {
   /**
    * Put the camera in the aircraft, looking along the heading with the route's
    * climb. False where the camera cannot be placed freely (a 2D or Columbus
-   * view), which leaves the chase view. The switch is a jump: a free camera has
-   * no map pose to ease to.
+   * view), or while no terrain height is known yet, which leaves the chase
+   * view. The switch is a jump: a free camera has no map pose to ease to.
    */
   private applyPilotCamera(
     distance: number,
@@ -930,7 +938,27 @@ export class CesiumRouteAnimationEngine {
         }
       | undefined;
     if (!camera?.setView || (Cesium.SceneMode && scene.mode !== Cesium.SceneMode.SCENE3D)) {
+      this.leavePilot();
       return false;
+    }
+    const { active, verticalScale, offset } = this.elevation;
+    let altitude = point.elevation * verticalScale + offset;
+    if (active) {
+      this.stopTerrainWatch?.();
+      this.stopTerrainWatch = null;
+    } else {
+      // The terrain here may load, or sharpen, after a paused camera was placed.
+      this.stopTerrainWatch ??=
+        scene.postRender?.addEventListener(() => {
+          const ground = this.pilotGroundHeight();
+          if (ground !== undefined && ground !== this.pilotGroundM) this.render();
+        }) ?? null;
+      const ground = this.pilotGroundHeight() ?? this.pilotGroundM;
+      if (ground === null) {
+        this.inPilot = false;
+        return false;
+      }
+      this.pilotGroundM = altitude = ground;
     }
     this.cameraEase.cancel();
     // The host puts its last placement back when more terrain loads. Setting a
@@ -938,19 +966,6 @@ export class CesiumRouteAnimationEngine {
     if (!this.inPilot) this.globe.setCameraView?.(chasePose);
     this.inPilot = true;
     const [lng, lat] = point.coord;
-    const { active, verticalScale, offset } = this.elevation;
-    let altitude = point.elevation * verticalScale + offset;
-    if (active) {
-      this.stopTerrainWatch?.();
-      this.stopTerrainWatch = null;
-    } else {
-      this.pilotGroundM = altitude = this.pilotGroundHeight() ?? this.pilotGroundM;
-      // The terrain here may load, or sharpen, after a paused camera was placed.
-      this.stopTerrainWatch ??=
-        scene.globe?.tileLoadProgressEvent?.addEventListener(() => {
-          if ((this.pilotGroundHeight() ?? this.pilotGroundM) !== this.pilotGroundM) this.render();
-        }) ?? null;
-    }
     const climb = routeModelAttitudeForRoute(
       this.coords,
       this.cumulative,
@@ -970,15 +985,17 @@ export class CesiumRouteAnimationEngine {
     return true;
   }
 
-  /** Height of the loaded terrain under the marker, or undefined. */
+  /** Height of the loaded terrain under the marker, 0 without a drawn globe, or undefined. */
   private pilotGroundHeight(): number | undefined {
     const { Cesium, scene } = this.globe;
     const [lng, lat] = this.markerCoord;
-    return scene.globe?.getHeight(Cesium.Cartographic.fromDegrees(lng, lat));
+    if (!scene.globe || scene.globe.show === false) return 0;
+    return scene.globe.getHeight(Cesium.Cartographic.fromDegrees(lng, lat));
   }
 
   private leavePilot(): void {
     this.inPilot = false;
+    this.pilotGroundM = null;
     this.stopTerrainWatch?.();
     this.stopTerrainWatch = null;
   }
