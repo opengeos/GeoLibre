@@ -1291,11 +1291,13 @@ describe("CesiumRouteAnimationEngine camera views", () => {
     });
     let ground: number | undefined;
     const listeners = new Set<() => void>();
+    let added = 0;
     Object.assign(mock.handle.scene, {
       globe: {
         getHeight: () => ground,
         tileLoadProgressEvent: {
           addEventListener: (fn: () => void) => {
+            added += 1;
             listeners.add(fn);
             return () => listeners.delete(fn);
           },
@@ -1316,6 +1318,10 @@ describe("CesiumRouteAnimationEngine camera views", () => {
     ground = undefined;
     engine.applyProgress(0.3);
     assert.equal(eyes.at(-1), 3502);
+    assert.equal(added, 1, "one listener, not a new one for every frame");
+    engine.applyElevation(ELEVATED);
+    assert.equal(listeners.size, 0, "a route with its own heights does not need the terrain");
+    engine.applyElevation(FLAT);
     engine.applySettings({ ...pilot, cameraView: "chase" });
     assert.equal(listeners.size, 0);
     engine.applySettings(pilot);

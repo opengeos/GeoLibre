@@ -940,14 +940,15 @@ export class CesiumRouteAnimationEngine {
     const [lng, lat] = point.coord;
     const { active, verticalScale, offset } = this.elevation;
     let altitude = point.elevation * verticalScale + offset;
-    if (!active) {
-      const groundHeight = () => scene.globe?.getHeight(Cesium.Cartographic.fromDegrees(lng, lat));
-      this.pilotGroundM = altitude = groundHeight() ?? this.pilotGroundM;
-      // The terrain here may load, or sharpen, after a paused camera was placed.
+    if (active) {
       this.stopTerrainWatch?.();
-      this.stopTerrainWatch =
+      this.stopTerrainWatch = null;
+    } else {
+      this.pilotGroundM = altitude = this.pilotGroundHeight() ?? this.pilotGroundM;
+      // The terrain here may load, or sharpen, after a paused camera was placed.
+      this.stopTerrainWatch ??=
         scene.globe?.tileLoadProgressEvent?.addEventListener(() => {
-          if ((groundHeight() ?? this.pilotGroundM) !== this.pilotGroundM) this.render();
+          if ((this.pilotGroundHeight() ?? this.pilotGroundM) !== this.pilotGroundM) this.render();
         }) ?? null;
     }
     const climb = routeModelAttitudeForRoute(
@@ -967,6 +968,13 @@ export class CesiumRouteAnimationEngine {
       },
     });
     return true;
+  }
+
+  /** Height of the loaded terrain under the marker, or undefined. */
+  private pilotGroundHeight(): number | undefined {
+    const { Cesium, scene } = this.globe;
+    const [lng, lat] = this.markerCoord;
+    return scene.globe?.getHeight(Cesium.Cartographic.fromDegrees(lng, lat));
   }
 
   private leavePilot(): void {

@@ -11,6 +11,7 @@ import {
   type RouteCameraInput,
   type RouteCameraPose,
 } from "../packages/plugins/src/plugins/route-camera";
+import { useAppStore } from "@geolibre/core";
 import { measureLine, type LngLat } from "../packages/plugins/src/plugins/route-animation-geometry";
 
 const input: RouteCameraInput = {
@@ -225,6 +226,23 @@ describe("pilotLookAhead", () => {
     for (let remaining = 299; remaining >= 0; remaining -= 1) {
       const step = from(remaining) - from(remaining + 1);
       assert.ok(step > 0.000008 && step < 0.00001, `${step} at ${remaining} m`);
+    }
+  });
+
+  it("looks 300 m past the end on the Moon and beside a pole too", () => {
+    const { preferences, setPreferences } = useAppStore.getState();
+    const past = (from: LngLat, to: LngLat) => {
+      const line = measureLine([from, to]);
+      const { coord } = pilotLookAhead([from, to], line.cumulative, line.totalMeters);
+      assert.ok(Math.abs(coord[1]) <= 90, `latitude ${coord[1]}`);
+      return measureLine([to, coord]).totalMeters;
+    };
+    assert.ok(Math.abs(past([10, 89.99], [10, 89.999]) - 300) < 1);
+    try {
+      setPreferences({ ...preferences, map: { ...preferences.map, ellipsoidId: "moon" } });
+      assert.ok(Math.abs(past([0, 0], [0.01, 0]) - 300) < 1);
+    } finally {
+      setPreferences(preferences);
     }
   });
 

@@ -931,6 +931,47 @@ describe("camera views", () => {
     });
   });
 
+  it("keeps a paused pilot camera on the terrain of a flat route as its tiles load", () => {
+    withClock(true, () => {
+      const handlers = new Map<string, Set<(e: unknown) => void>>();
+      let ground: number | null = 2500;
+      const { lookups, jumps } = start({
+        on: (type: string, fn: (e: unknown) => void) => {
+          handlers.set(type, (handlers.get(type) ?? new Set()).add(fn));
+        },
+        // The route's own sources are there, so only the terrain can move the camera.
+        getSource: () => ({ setData: () => {} }),
+        getTerrain: () => ({ source: "dem", exaggeration: 1 }),
+        // MapLibre answers 0 where the tile has not loaded.
+        queryTerrainElevation: () => ground ?? 0,
+        terrain: {
+          getElevationAndDEMStateForLngLat: () => ({
+            elevation: ground ?? 0,
+            demState: ground === null ? "loading" : "loaded",
+          }),
+        },
+      });
+      const eye = () => lookups.at(-1)![1];
+      const demLoaded = () => {
+        const event = { sourceId: "dem", isSourceLoaded: true };
+        for (const fn of handlers.get("sourcedata") ?? []) fn(event);
+      };
+      setRouteAnimationElevation({ active: false, verticalScale: 1, offset: 0 });
+      setRouteAnimationSettings({ cameraView: "pilot", markerStyle: "arrow" });
+      assert.equal(eye(), 2502);
+      // The next place is not loaded yet: stay up here rather than drop to sea level.
+      ground = null;
+      setRouteAnimationSettings({ progress: 0.7 });
+      assert.equal(eye(), 2502);
+      ground = 3100;
+      demLoaded();
+      assert.equal(eye(), 3102, "the tile has loaded");
+      const placed = jumps.length;
+      demLoaded();
+      assert.equal(jumps.length, placed, "nothing moves while the height stays the same");
+    });
+  });
+
   it("moves the camera out of the aircraft when Follow is turned off in pilot view", () => {
     withClock(true, () => {
       const { jumps, state } = start();

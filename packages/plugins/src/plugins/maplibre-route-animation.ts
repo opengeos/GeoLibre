@@ -8,6 +8,7 @@ import { updateGeoJsonSourceData } from "@geolibre/map/geojson-source-data";
 import type { GeoJSONSource, Map as MapLibreMap } from "maplibre-gl";
 import type { Feature, LineString, Point } from "geojson";
 import type { Layer } from "@deck.gl/core";
+import { sampleMapTerrainPoint, type TerrainMapLike } from "@geolibre/core";
 import type { GeoLibreAppAPI, GeoLibreDeckGL, GeoLibrePlugin } from "../types";
 import { getStyleMap } from "./style-map";
 import { colorToRgba } from "./deck-style-utils";
@@ -444,6 +445,8 @@ class RouteAnimationEngine {
   private savedCenterClamp: boolean | null = null;
   /** Whether the last render put the camera in the aircraft. */
   private inPilot = false;
+  /** Terrain heights the pilot camera was last placed by (see `readPilotGround`). */
+  private pilotGround: [number, number] = [0, 0];
 
   constructor(
     map: MapLibreMap,
@@ -588,20 +591,22 @@ class RouteAnimationEngine {
 
   // Redraw the model at the new terrain height, again without moving the camera.
   private handleTerrain(): void {
-    if (this.destroyed || this.settings.markerStyle !== "model") return;
-    this.draw();
+    if (this.destroyed) return;
+    if (this.inPilot && !this.elevation.active) {
+      const [here, ahead] = this.readPilotGround();
+      if (here !== this.pilotGround[0] || ahead !== this.pilotGround[1]) this.render();
+    }
+    if (this.settings.markerStyle === "model") this.draw();
   }
 
   // Only the terrain DEM source finishing a load matters; tiles of every other
   // source are ignored so a busy map does no extra work.
   private handleTerrainSource(e: { sourceId?: string; isSourceLoaded?: boolean }): void {
-    if (this.destroyed || this.settings.markerStyle !== "model") return;
-    if (!e?.isSourceLoaded) return;
+    if (this.destroyed || !e?.isSourceLoaded) return;
     const source = (
       this.map as unknown as { getTerrain?: () => { source?: string } | null | undefined }
     ).getTerrain?.()?.source;
-    if (!source || e.sourceId !== source) return;
-    this.draw();
+    if (source && e.sourceId === source) this.handleTerrain();
   }
 
   // A basemap style swap wipes custom layers/images; re-add on next styledata.
@@ -1142,6 +1147,23 @@ class RouteAnimationEngine {
     return this.settings.followCamera && this.settings.cameraView === "pilot" && this.canPilot();
   }
 
+  /**
+   * Terrain heights on a flat route under the aircraft and under the place the
+   * pilot looks at. Where the tile has not loaded, the first one stays as it was
+   * and the second one is the first: 0 would put the camera at sea level.
+   */
+  private readPilotGround(): [number, number] {
+    const map = this.map as unknown as TerrainMapLike;
+    if (!map.getTerrain?.()) return [0, 0];
+    const ground = (distance: number, known: number): number => {
+      const { coord } = pointAlongLine(this.coords, this.cumulative, distance);
+      return sampleMapTerrainPoint(map, coord) === null ? known : this.terrainElevation(coord);
+    };
+    const distance = this.settings.progress * this.totalMeters;
+    const here = ground(distance, this.pilotGround[0]);
+    return [here, ground(pilotLookAhead(this.coords, this.cumulative, distance).distance, here)];
+  }
+
   /** The camera looking from the aircraft along the route, or null when the map cannot. */
   private pilotPose(
     distance: number,
@@ -1149,10 +1171,18 @@ class RouteAnimationEngine {
   ): RouteCameraPose | null {
     if (!this.canPilot()) return null;
     const ahead = pilotLookAhead(this.coords, this.cumulative, distance);
-    const eye = this.aircraftAltitude(point) + ROUTE_PILOT_EYE_M;
-    const aheadAltitude = this.aircraftAltitude(
-      pointAlongLine(this.coords, this.cumulative, ahead.distance, this.elevations),
-    );
+    let aircraft: number;
+    let aheadAltitude: number;
+    if (this.elevation.active) {
+      aircraft = this.aircraftAltitude(point);
+      aheadAltitude = this.aircraftAltitude(
+        pointAlongLine(this.coords, this.cumulative, ahead.distance, this.elevations),
+      );
+    } else {
+      this.pilotGround = this.readPilotGround();
+      [aircraft, aheadAltitude] = this.pilotGround;
+    }
+    const eye = aircraft + ROUTE_PILOT_EYE_M;
     // A target too close to level would need more pitch than the map allows,
     // and the clamped camera would leave the aircraft. Lower the target instead.
     const minDrop =
@@ -1161,6 +1191,7 @@ class RouteAnimationEngine {
     const altitudeM = Math.min(aheadAltitude, eye - minDrop);
     // engine-audit-allow: maplibre-only
     const options = this.map.calculateCameraOptionsFromTo(
+      // Typed as LngLat, but MapLibre converts any LngLatLike.
       point.coord as unknown as Parameters<MapLibreMap["calculateCameraOptionsFromTo"]>[0],
       eye,
       ahead.coord as unknown as Parameters<MapLibreMap["calculateCameraOptionsFromTo"]>[2],

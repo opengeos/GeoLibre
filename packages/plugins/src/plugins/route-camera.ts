@@ -5,6 +5,7 @@
  * be unit tested on its own.
  */
 
+import { getActiveMeanRadiusMeters } from "@geolibre/core";
 import { type LngLat, bearingBetween, pointAlongLine } from "./route-animation-geometry";
 
 /** The follow camera's views, in the order the panel lists them. */
@@ -32,7 +33,6 @@ const TURN_SAMPLES = 16;
 const ORBIT_DEG_PER_SEC = 12;
 const SIDE_MIN_PITCH = 60;
 const ORBIT_MIN_PITCH = 55;
-const METERS_PER_DEGREE = 111_320;
 
 export interface RouteCameraPose {
   center: LngLat;
@@ -232,14 +232,19 @@ export function pilotLookAhead(
   const distance = Math.min(reach, cumulative[cumulative.length - 1] ?? 0);
   const { coord, bearing } = pointAlongLine(coords, cumulative, distance);
   if (reach <= distance) return { coord, distance };
-  const [lng, lat] = coord;
-  const heading = (bearing * Math.PI) / 180;
-  const past = (reach - distance) / METERS_PER_DEGREE;
+  // Along a great circle, on the body the route was measured on.
+  const rad = Math.PI / 180;
+  const angle = (reach - distance) / getActiveMeanRadiusMeters();
+  const lat = coord[1] * rad;
+  const heading = bearing * rad;
+  const sinLat =
+    Math.sin(lat) * Math.cos(angle) + Math.cos(lat) * Math.sin(angle) * Math.cos(heading);
+  const turned = Math.atan2(
+    Math.sin(heading) * Math.sin(angle) * Math.cos(lat),
+    Math.cos(angle) - Math.sin(lat) * sinLat,
+  );
   return {
-    coord: [
-      lng + (past * Math.sin(heading)) / Math.cos((lat * Math.PI) / 180),
-      lat + past * Math.cos(heading),
-    ],
+    coord: [coord[0] + turned / rad, Math.asin(Math.max(-1, Math.min(1, sinLat))) / rad],
     distance,
   };
 }
