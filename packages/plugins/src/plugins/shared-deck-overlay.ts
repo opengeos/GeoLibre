@@ -1,5 +1,5 @@
 import type { ArcgisDeckOverlay } from "./arcgis-deck/overlay";
-import { getActiveMapCrsInfo, MAP_CRS_CHANGE_EVENT } from "@geolibre/core";
+import { getActiveMapCrsInfo, MAP_CRS_CHANGE_EVENT, MAP_DISPLAY_CRS_EVENT } from "@geolibre/core";
 import {
   setGeoArrowDeckOverlayHost,
   type GeoArrowDeckLayerDescriptor,
@@ -363,9 +363,28 @@ function detachOverlayForCustomProjection(): void {
   }
 }
 
+/**
+ * Has deck.gl draw for the projection the map is in now. Once on the map, an
+ * interleaved `MapboxOverlay` picks its globe or its flat view only in
+ * `setProps` and on `styledata`, and MapLibre's `setProjection` fires no
+ * `styledata`, so after a switch the layers would stay where the old projection
+ * puts them. Empty props pick the view again without touching the layers. Not
+ * needed once deck.gl follows `projectiontransition` itself
+ * (visgl/deck.gl#11549).
+ */
+function followMapProjection(): void {
+  if (!overlay || !overlayMounted || "mount" in overlay) return;
+  // deck.gl throws on any other projection. The app takes the overlay off the
+  // map before it enters a custom CRS, but a script can set one directly.
+  // engine-audit-allow: getMap-mapbox (only MapLibre maps have custom CRSs)
+  if (isCustomMapLibreProjection(appRef?.getMap?.())) return;
+  overlay.setProps({});
+}
+
 if (typeof window !== "undefined" && !customCrsDetachListenerAttached) {
   customCrsDetachListenerAttached = true;
   window.addEventListener(MAP_CRS_CHANGE_EVENT, detachOverlayForCustomProjection);
+  window.addEventListener(MAP_DISPLAY_CRS_EVENT, followMapProjection);
 }
 
 /**
