@@ -207,7 +207,7 @@
     "maplibre-gl-time-slider": null,
     "gods-eye-view": null,
     "geolibre-point-cloud-annotation": null,
-    "maplibre-gl-geolens": ["serverUrl", "mapKey", "layerKeys"],
+    "maplibre-gl-geolens": ["serverUrl", "mapKey", "layerKeys", "uncheckedLayers"],
     "maplibre-gl-graticule": [
       "gridType",
       "spacingMode",
