@@ -25,8 +25,10 @@ afterEach(() => {
 /**
  * @param options.imagePopup Give the identified layers a popup image field, so
  *   `place` takes its image-popup branch (resizable box, resize observer).
+ * @param options.ranked Give the identified layers three features of their own
+ *   and a ranked popup field, so a click has something to rank its hit among.
  */
-function setup(options: { imagePopup?: boolean } = {}) {
+function setup(options: { imagePopup?: boolean; ranked?: boolean } = {}) {
   const { window, document } = parseHTML("<html><body><div><canvas></canvas></div></body></html>");
   const host = document.querySelector("div")!;
   Object.defineProperties(host, {
@@ -82,12 +84,27 @@ function setup(options: { imagePopup?: boolean } = {}) {
       visible: true,
       opacity: 1,
       style: { ...DEFAULT_LAYER_STYLE },
+      ...(options.ranked
+        ? {
+            geojson: {
+              type: "FeatureCollection",
+              features: [15, 40, 90].map((visits) => ({
+                type: "Feature",
+                geometry: { type: "Point", coordinates: [-83.9, 35.9] },
+                properties: { visits },
+              })),
+            },
+          }
+        : {}),
       popup: {
         click,
         hover: true,
         titleField: "name",
         ...(options.imagePopup
           ? { fields: [{ field: "image", label: "Camera", kind: "image" as const }] }
+          : {}),
+        ...(options.ranked
+          ? { fields: [{ field: "visits", kind: "number" as const, rank: "highest" as const }] }
           : {}),
       },
     }),
@@ -126,6 +143,7 @@ function setup(options: { imagePopup?: boolean } = {}) {
           properties: {
             name: layer.name,
             ...(options.imagePopup ? { image: "https://cameras.example/cam-1.jpg" } : {}),
+            ...(options.ranked ? { visits: 40 } : {}),
           },
           geometry: null,
         }));
@@ -137,6 +155,10 @@ function setup(options: { imagePopup?: boolean } = {}) {
       readPointerAtScreen: () => pointer,
     } as never,
     () => "Fermer",
+    () => ({
+      position: (rank, total) => `${rank}e sur ${total}`,
+      tied: (position) => position,
+    }),
   );
   return {
     document,
@@ -206,6 +228,17 @@ it("clears the previous highlight when a later Identify click misses", () => {
   assert.equal(useAppStore.getState().selectedFeatureId, null);
   assert.deepEqual(useAppStore.getState().selectedFeatureIds, []);
   assert.equal(f.document.querySelector(".geolibre-identify-popup"), null);
+});
+
+it("ranks an identified feature among its layer's features, in the app's wording", () => {
+  const f = setup({ ranked: true });
+  f.click();
+  const ranks = [...f.document.querySelectorAll(".geolibre-popup-rank")].map(
+    (rank) => rank.firstElementChild?.textContent,
+  );
+  // Two layers answer the click, and each ranks its hit among its own three
+  // features, worded by the labels the app handed the globe.
+  assert.deepEqual(ranks, ["2e sur 3", "2e sur 3"]);
 });
 
 it("replaces the selection and popup on a second successful Identify click", () => {

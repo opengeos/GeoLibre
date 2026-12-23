@@ -14,6 +14,7 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { applyBasemapAppearance, applyBasemapImagery } from "./cesium-basemap";
 import { isSameReadoutView } from "./cesium-camera";
 import { installCesiumInteractions } from "./cesium-interactions";
+import { DEFAULT_POPUP_RANK_LABELS, type PopupRankLabels } from "./feature-popup";
 import { CesiumEngine } from "./cesium-engine";
 import { notifyMapDisplayCrsChange } from "./active-map-crs";
 import { consumePendingIdentifyRestore } from "./map-identify-lifecycle";
@@ -119,6 +120,8 @@ export interface CesiumCanvasProps {
   controlLabels?: CesiumWidgetControlLabels;
   /** Translated accessible label for the Identify popup close button. */
   popupCloseLabel?: string;
+  /** Translated text of a ranked popup field's standing ("12th highest of 67"). */
+  popupRankLabels?: PopupRankLabels;
   /**
    * Forwards a layer that failed to load to the app's Diagnostics panel, the
    * way `MapCanvas` and `MapboxCanvas` forward their renderer failures.
@@ -170,6 +173,7 @@ export const CesiumCanvas = memo(function CesiumCanvas({
   onEngineReady,
   controlLabels,
   popupCloseLabel,
+  popupRankLabels,
   onMapDiagnosticEvent,
 }: CesiumCanvasProps) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -203,6 +207,8 @@ export const CesiumCanvas = memo(function CesiumCanvas({
   onEngineReadyRef.current = onEngineReady;
   const popupCloseLabelRef = useRef(popupCloseLabel);
   popupCloseLabelRef.current = popupCloseLabel;
+  const popupRankLabelsRef = useRef(popupRankLabels);
+  popupRankLabelsRef.current = popupRankLabels;
   const controlLabelsRef = useRef(controlLabels);
   controlLabelsRef.current = controlLabels;
   const onMapDiagnosticEventRef = useRef(onMapDiagnosticEvent);
@@ -526,6 +532,7 @@ export const CesiumCanvas = memo(function CesiumCanvas({
             viewer,
             engine,
             () => popupCloseLabelRef.current ?? "Close",
+            () => popupRankLabelsRef.current ?? DEFAULT_POPUP_RANK_LABELS,
           );
 
         // Publish the engine only for the primary globe — see `engineRef`.

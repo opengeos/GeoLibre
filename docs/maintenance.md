@@ -608,6 +608,13 @@ it after a bump with
 
 ### `maplibre-gl-lidar` (`packages/plugins/package.json`) — half checked by the compiler
 
+`watchLidarTileOpens` (`packages/plugins/src/plugins/lidar-tiles.ts`) wraps the
+control's private `_openTile(setId, tileId, tile, pointBudget)` to report tiles
+of a tile set that fail to open, because the `loaderror` event names neither the
+set nor the tile. A rename or a new argument order costs the warning, silently.
+`tests/upstream-contracts.test.ts` checks the method still exists; check its
+arguments on a bump.
+
 The space-effects engine raises the MapLibre canvas to `z-index: 4` so its
 starfield canvases can sit underneath. That package renders point clouds into an
 **overlaid** deck.gl canvas which it parks in the canvas container, directly
@@ -666,8 +673,8 @@ maplibre-gl-lidar's `nodeRanges` index points within a node.
 The `?data=` LiDAR deep link leans on two more things the compiler cannot see.
 `isStreamedLidarUrl` (`apps/geolibre-desktop/src/lib/data-url.ts`) copies the
 package's exported `isStreamedPointCloudUrl` (0.22.0 and later), which
-`LidarControl.loadPointCloud` routes through (an `/ept.json` suffix or a
-`.copc.` in an http(s) URL streams; anything else downloads whole), so that only
+`LidarControl.loadPointCloud` routes through (an `/ept.json` suffix, a
+`.vpc` file or a `.copc.` in an http(s) URL streams; anything else downloads whole), so that only
 whole downloads get the size check. It stays a copy to keep the lidar chunk off
 the startup path. If upstream changes that routing, update the copy, or a
 streamed file gets a needless size check and a downloaded one skips it. Note

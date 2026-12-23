@@ -1285,6 +1285,7 @@ export const MapCanvas = memo(function MapCanvas({
             fieldVisibility: layer.fieldVisibility,
             feature: result.feature,
             zoom: map.getZoom(),
+            rank: { layer, labels: identifyAllLabels.rank },
           },
         );
         const editRow = createIdentifyEditActionsElement(
@@ -1326,6 +1327,7 @@ export const MapCanvas = memo(function MapCanvas({
           fieldVisibility: layer.fieldVisibility,
           feature,
           zoom: map.getZoom(),
+          rank: { layer, labels: identifyAllLabels.rank },
         },
       );
       const editRow = createIdentifyEditActionsElement(
