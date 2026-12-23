@@ -443,12 +443,12 @@ class RouteAnimationEngine {
   private readonly cameraEase = new RouteCameraEase();
   private viewSeconds = 0;
   private savedCenterClamp: boolean | null = null;
+  /** The map camera as the pilot view left it, to tell when something else moved it. */
+  private pilotCamera = "";
   /** Whether the last render put the camera in the aircraft. */
   private inPilot = false;
   /** Terrain heights the pilot camera was last placed by, or null before that. */
   private pilotGround: [number, number] | null = null;
-  /** The map camera as the pilot view left it, to tell when something else moved it. */
-  private pilotCamera = "";
 
   constructor(
     map: MapLibreMap,

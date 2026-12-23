@@ -134,6 +134,7 @@ function createMockGlobe(
   const cameraViews: MapViewState[] = [];
   /** Whether each of those views was to stay on the terrain as it loads. */
   const keptOnTerrain: boolean[] = [];
+  let cameraReleases = 0;
   let renderCalls = 0;
   let destroyed = false;
 
@@ -255,6 +256,9 @@ function createMockGlobe(
         cameraViews.push(view);
         keptOnTerrain.push(options?.keepOnTerrain === true);
       },
+      releaseCameraView: () => {
+        cameraReleases += 1;
+      },
     }) as unknown as CesiumSceneHandle;
 
   return {
@@ -268,6 +272,9 @@ function createMockGlobe(
     pendingAdds,
     cameraViews,
     keptOnTerrain,
+    get cameraReleases() {
+      return cameraReleases;
+    },
     get renderCalls() {
       return renderCalls;
     },
@@ -1512,8 +1519,41 @@ describe("CesiumRouteAnimationEngine camera views", () => {
     // The terrain would pull the camera from the cockpit back to this view.
     assert.equal(mock.keptOnTerrain.at(-1), false);
     engine.applySettings({ ...settings, cameraView: "pilot", followCamera: false });
-    assert.equal(mock.keptOnTerrain.at(-1), true, "out of the aircraft it is on the terrain again");
+    assert.equal(mock.keptOnTerrain.at(-1), false, "the camera is the user's after that");
     engine.destroy();
+  });
+
+  it("asks for the terrain only while paused: playback places the camera in every frame", () => {
+    const mock = createMockGlobe(0);
+    const engine = new CesiumRouteAnimationEngine(
+      mock.handle,
+      { ...settings, playing: true },
+      ROUTE,
+      ELEVATIONS,
+      ELEVATED,
+    );
+    assert.equal(mock.keptOnTerrain.at(-1), false);
+    engine.applySettings({ ...settings, playing: false });
+    assert.equal(mock.keptOnTerrain.at(-1), true);
+    engine.destroy();
+  });
+
+  it("lets go of the follow camera when Follow is turned off and when it is destroyed", () => {
+    const mock = createMockGlobe(0);
+    const engine = new CesiumRouteAnimationEngine(
+      mock.handle,
+      settings,
+      ROUTE,
+      ELEVATIONS,
+      ELEVATED,
+    );
+    assert.equal(mock.cameraReleases, 0);
+    engine.applySettings({ ...settings, followCamera: false });
+    engine.applyProgress(0.4);
+    assert.equal(mock.cameraReleases, 1, "once, not in every frame");
+    engine.applySettings(settings);
+    engine.destroy();
+    assert.equal(mock.cameraReleases, 2);
   });
 
   it("lifts the pilot camera onto the terrain when it loads while paused", () => {
@@ -1550,6 +1590,10 @@ describe("CesiumRouteAnimationEngine camera views", () => {
     );
     assert.equal(mock.cameraViews.at(-1)!.pitch, pilot.followPitch);
     assert.equal(marker().show, true, "the aircraft is drawn meanwhile");
+    // A coarse tile returns the depth of the skirt below its edge here.
+    ground = -130464;
+    frameDrawn();
+    assert.equal(eyes.length, 0, "a tile's skirt is not the ground");
     ground = 3500;
     frameDrawn();
     assert.equal(marker().show, false);

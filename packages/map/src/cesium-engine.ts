@@ -219,9 +219,12 @@ export interface CesiumSceneHandle {
    * Apply a MapView directly to the Cesium camera without writing the store (for
    * 60 fps follow). With `keepOnTerrain` the view is placed again when the
    * terrain under it settles at another height, until anything else moves the
-   * camera. Leave it out before moving the camera yourself.
+   * camera or `releaseCameraView` is called. Leave it out before moving the
+   * camera yourself.
    */
   setCameraView?(view: MapViewState, options?: { keepOnTerrain?: boolean }): void;
+  /** Stop placing the last `keepOnTerrain` view again. The camera stays where it is. */
+  releaseCameraView?(): void;
   /** Assign per-layer Cesium split directions for Layer Swipe (`null` resets all to NONE). */
   setLayerSplitDirections?(sides: ReadonlyMap<string, "left" | "right" | "none"> | null): void;
   /** Transiently hide/show a store layer on the globe without mutating store visibility. */
@@ -1928,6 +1931,9 @@ export class CesiumEngine implements MapEngine {
       readView: () => this.readView(),
       setCameraView: (view, options) =>
         this.placePluginView(viewer, view, options?.keepOnTerrain === true),
+      releaseCameraView: () => {
+        this.followedView = null;
+      },
       setLayerSplitDirections: (sides) => this.layerSync.setLayerSplitDirections(sides),
       setLayerSuppressed: (layerId, suppressed) =>
         this.layerSync.setLayerSuppressed(layerId, suppressed),

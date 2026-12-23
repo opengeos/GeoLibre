@@ -254,6 +254,8 @@ export class CesiumRouteAnimationEngine {
   /** Last terrain height the pilot camera stood on, for places not loaded yet; null before that. */
   private pilotGroundM: number | null = null;
   private stopTerrainWatch: (() => void) | null = null;
+  /** Whether the globe still keeps the last follow view on the terrain. */
+  private following = false;
   /** The globe camera as the pilot view left it, to tell when something else moved it. */
   private pilotCamera = "";
 
@@ -906,9 +908,11 @@ export class CesiumRouteAnimationEngine {
         pitch: Math.max(shown.pitch, MIN_PITCH),
         bearing: shown.bearing,
       },
-      // Once playback stops, nothing else moves the camera up when the terrain loads.
-      { keepOnTerrain: true },
+      // Playback places the camera in every frame. While paused, nothing else
+      // moves it up when the terrain loads.
+      { keepOnTerrain: !this.settings.playing },
     );
+    this.following = true;
     // Playback already renders every frame.
     if (!this.settings.playing) this.cameraEase.schedule(() => this.render());
   }
@@ -1001,23 +1005,28 @@ export class CesiumRouteAnimationEngine {
     const [lng, lat] = this.markerCoord;
     if (!scene.globe || scene.globe.show === false) return 0;
     // This is the drawn height, which has the terrain exaggeration in it.
-    return scene.globe.getHeight(Cesium.Cartographic.fromDegrees(lng, lat));
+    const height = scene.globe.getHeight(Cesium.Cartographic.fromDegrees(lng, lat));
+    // No land is below -500 m. From a coarse tile Cesium returns the depth of the
+    // skirt below its edge, and a camera put there would never see the terrain load.
+    const lowest = -500 * Math.max(scene.verticalExaggeration ?? 1, 1);
+    return height !== undefined && height < lowest ? undefined : height;
   }
 
   /** Stop any ease and move the camera out of the aircraft, back to a chase view of its place. */
   private releaseCamera(): void {
     this.cameraEase.cancel();
     if (this.inPilot) {
-      this.globe.setCameraView?.(
-        {
-          center: this.markerCoord,
-          zoom: this.settings.followZoom,
-          pitch: this.settings.followPitch,
-          bearing: this.globe.readView?.().bearing ?? this.markerBearing,
-        },
-        { keepOnTerrain: true },
-      );
+      this.globe.setCameraView?.({
+        center: this.markerCoord,
+        zoom: this.settings.followZoom,
+        pitch: this.settings.followPitch,
+        bearing: this.globe.readView?.().bearing ?? this.markerBearing,
+      });
+    } else if (this.following) {
+      // Another tool may move the camera from here, so the globe must not put it back.
+      this.globe.releaseCameraView?.();
     }
+    this.following = false;
     this.leavePilot();
   }
 

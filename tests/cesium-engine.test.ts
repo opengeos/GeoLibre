@@ -751,6 +751,20 @@ describe("CesiumEngine terrain correction", () => {
     engine.destroy();
   });
 
+  it("leaves the camera alone once the plugin has let go of it", () => {
+    const fakes = makeViewer(0);
+    const engine = new CesiumEngine(makeCesium(), fakes.viewer);
+    engine.applyView(VIEW);
+    const scene = engine.getCesiumScene()!;
+    scene.setCameraView!({ center: [10, 20], zoom: 6, bearing: 90, pitch: 0 }, FOLLOW);
+    scene.releaseCameraView!();
+    const placements = fakes.placements;
+    fakes.setGroundHeight(1200);
+    fakes.tileLoadProgressEvent.emit(0);
+    assert.equal(fakes.placements, placements);
+    engine.destroy();
+  });
+
   it("leaves a camera alone that a plugin placed without asking for the terrain", () => {
     const fakes = makeViewer(0);
     const engine = new CesiumEngine(makeCesium(), fakes.viewer);
