@@ -16,6 +16,20 @@ export interface StacAssetAccess {
   href: string;
 }
 
+/** Controls whether a failed signing request may fall back to the unsigned asset URL. */
+export interface ReadableStacAssetOptions {
+  /** Rendering can try public access; operations that require access should set this to false. */
+  fallbackOnSigningError?: boolean;
+}
+
+/** A Planetary Computer signing endpoint response that did not grant an asset URL. */
+export class StacAssetSigningError extends Error {
+  constructor(public readonly status: number) {
+    super(`Planetary Computer signing failed: ${status}`);
+    this.name = "StacAssetSigningError";
+  }
+}
+
 const signedHrefCache = new Map<string, { href: string; expiresAt: number }>();
 const pendingSignedHrefs = new Map<string, Promise<string>>();
 /** How many signed URLs are kept before the oldest ones are dropped. */
@@ -113,7 +127,7 @@ async function requestSignedHref(href: string): Promise<string> {
   const timer = setTimeout(() => expiry.abort(), SIGNING_REQUEST_TIMEOUT_MS);
   try {
     const response = await fetch(endpoint, { signal: expiry.signal });
-    if (!response.ok) throw new Error(`Planetary Computer signing failed: ${response.status}`);
+    if (!response.ok) throw new StacAssetSigningError(response.status);
     const data = (await response.json()) as Record<string, unknown>;
     if (typeof data.href !== "string" || typeof data["msft:expiry"] !== "string") {
       throw new Error("Planetary Computer returned an invalid signed URL");
@@ -207,6 +221,7 @@ export async function readableStacAssetHref(
   access: StacAssetAccess | null,
   fallbackHref: string,
   signal?: AbortSignal,
+  options: ReadableStacAssetOptions = {},
 ): Promise<string> {
   if (!access) return fallbackHref;
   const request = planetaryComputerSignedHref(access.href);
@@ -214,6 +229,7 @@ export async function readableStacAssetHref(
     return await (signal ? untilAborted(request, signal) : request);
   } catch (error) {
     if (signal?.aborted) throw error;
+    if (options.fallbackOnSigningError === false) throw error;
     return access.href;
   }
 }
@@ -223,6 +239,12 @@ export function readableStacLayerHref(
   layer: GeoLibreLayer,
   fallbackHref: string,
   signal?: AbortSignal,
+  options?: ReadableStacAssetOptions,
 ): Promise<string> {
-  return readableStacAssetHref(stacAssetAccessFromLayer(layer, fallbackHref), fallbackHref, signal);
+  return readableStacAssetHref(
+    stacAssetAccessFromLayer(layer, fallbackHref),
+    fallbackHref,
+    signal,
+    options,
+  );
 }

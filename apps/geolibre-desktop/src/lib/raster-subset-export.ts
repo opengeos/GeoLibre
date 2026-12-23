@@ -2,6 +2,7 @@ import type { GeoLibreLayer } from "@geolibre/core";
 import { extractCogSubset, extractWmsSubset, extractXyzTileSubset } from "@geolibre/processing";
 
 import { normalizeSubdomains, rasterSubsetKind, type RasterSubsetKind } from "./raster-subset-kind";
+import { rasterSubsetCogError, readableCogSubsetHref } from "./raster-subset-access";
 import { saveBinaryFileWithFallback } from "./tauri-io";
 import { fetchableUrl } from "./url-utils";
 
@@ -71,7 +72,11 @@ async function resolveCogSource(
   const localUrl = fetchableUrl(layer.metadata.localBytesUrl);
   const httpUrl = fetchableUrl(source.url);
   // Only the plain HTTP(S) path (no retained local bytes) uses byte-range reads.
-  if (!localUrl && httpUrl && /^https?:/i.test(httpUrl)) return httpUrl;
+  if (!localUrl && httpUrl && /^https?:/i.test(httpUrl)) {
+    return readableCogSubsetHref(layer, httpUrl, signal).catch((error: unknown) => {
+      throw rasterSubsetCogError(error);
+    });
+  }
   const url = localUrl ?? httpUrl;
   if (!url) {
     throw new Error("This raster has no readable source file.");
@@ -157,7 +162,11 @@ export async function extractRasterSubset(
 
   if (kind === "cog") {
     const cogSource = await resolveCogSource(layer, signal);
-    return extractCogSubset(cogSource, { ...common, fetchOptions });
+    try {
+      return await extractCogSubset(cogSource, { ...common, fetchOptions });
+    } catch (error) {
+      throw rasterSubsetCogError(error);
+    }
   }
   if (kind === "wms") {
     return extractWmsSubset(String(source.url), {
