@@ -188,7 +188,11 @@ describe("aircraftMeshToGltf", () => {
     assert.ok(uri.startsWith(prefix));
     const bytes = Buffer.from(uri.slice(prefix.length), "base64");
     assert.equal(gltf.buffers[0].byteLength, bytes.length);
-    const expected = mesh.positions.byteLength + mesh.normals.byteLength + mesh.indices.byteLength;
+    const expected =
+      mesh.positions.byteLength +
+      mesh.normals.byteLength +
+      mesh.indices.byteLength +
+      mesh.colors.byteLength;
     assert.equal(bytes.length, expected);
   });
 
@@ -240,5 +244,75 @@ describe("aircraft caches", () => {
     assert.notEqual(a, getAircraftGltfUri("drone", "#ff0000"));
     assert.notEqual(a, getAircraftGltfUri("plane", "#2563eb"));
     assert.equal(a, aircraftMeshToGltf(buildAircraftMesh("drone"), "#2563eb"));
+  });
+});
+
+describe("aircraft vertex shades", () => {
+  for (const kind of KINDS) {
+    it(`${kind} has one RGB colour per vertex and at least two shades`, () => {
+      const mesh = buildAircraftMesh(kind);
+      assert.equal(mesh.colors.length, mesh.positions.length);
+      const shades = new Set<number>();
+      for (let i = 0; i < mesh.colors.length; i += 3) {
+        assert.equal(mesh.colors[i], mesh.colors[i + 1]);
+        assert.equal(mesh.colors[i], mesh.colors[i + 2]);
+        shades.add(Math.round(mesh.colors[i] * 100));
+      }
+      assert.ok(shades.has(100), "body stays at full shade");
+      assert.ok(shades.size >= 2, `shades ${[...shades]}`);
+    });
+
+    it(`${kind} glTF carries a COLOR_0 accessor inside the buffer`, () => {
+      const mesh = getAircraftMesh(kind);
+      const gltf = decodeGltf(aircraftMeshToGltf(mesh, "#ff0000"));
+      const index = gltf.meshes[0].primitives[0].attributes.COLOR_0;
+      assert.equal(typeof index, "number");
+      const accessor = gltf.accessors[index];
+      assert.equal(accessor.count, mesh.positions.length / 3);
+      assert.equal(accessor.type, "VEC3");
+      assert.equal(accessor.componentType, 5126);
+      const view = gltf.bufferViews[accessor.bufferView];
+      assert.equal(view.byteOffset % 4, 0);
+      assert.equal(view.byteLength, mesh.colors.byteLength);
+      assert.ok(view.byteOffset + view.byteLength <= gltf.buffers[0].byteLength);
+      const raw = Buffer.from(gltf.buffers[0].uri.split(",")[1], "base64");
+      const colors = new Float32Array(
+        raw.buffer.slice(
+          raw.byteOffset + view.byteOffset,
+          raw.byteOffset + view.byteOffset + view.byteLength,
+        ),
+      );
+      assert.deepEqual([...colors], [...mesh.colors]);
+    });
+
+    it(`${kind} deck mesh exposes colors`, () => {
+      const deck = getAircraftDeckMesh(kind);
+      assert.equal(deck.attributes.colors.size, 3);
+      assert.equal(deck.attributes.colors.value, getAircraftMesh(kind).colors);
+    });
+  }
+
+  it("the plane's canopy sits in the fuselage, with no gap under its corners", () => {
+    const { positions, colors } = getAircraftMesh("plane");
+    const all: number[][] = [];
+    const canopy: number[][] = [];
+    for (let i = 0; i < positions.length; i += 3) {
+      const v = [positions[i], positions[i + 1], positions[i + 2]];
+      all.push(v);
+      if (Math.abs(colors[i] - 0.45) < 1e-3) canopy.push(v);
+    }
+    assert.ok(canopy.length > 0);
+    // The fuselage is a cone frustum along Z: read its two end rings back.
+    const { min, max } = bounds(positions);
+    const ring = (z: number) => all.filter((v) => Math.abs(v[2] - z) < 1e-6);
+    const radius = (z: number) => Math.max(...ring(z).map((v) => Math.abs(v[0])));
+    const noseY = ring(max[2]).map((v) => v[1]);
+    const axisY = (Math.min(...noseY) + Math.max(...noseY)) / 2;
+    const [tailR, noseR] = [radius(min[2]), radius(max[2])];
+    const bottom = Math.min(...canopy.map((v) => v[1]));
+    for (const [x, y, z] of canopy.filter((v) => v[1] - bottom < 1e-6)) {
+      const r = tailR + ((noseR - tailR) * (z - min[2])) / (max[2] - min[2]);
+      assert.ok(Math.hypot(x, y - axisY) < r, `corner at z ${z} is outside the fuselage`);
+    }
   });
 });

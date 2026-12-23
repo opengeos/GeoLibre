@@ -11,6 +11,9 @@
  * throw the plan away.
  */
 import {
+  ELLIPSOIDS,
+  getActiveMeanRadiusMeters,
+  meanRadiusMeters,
   normalizeLongitude,
   sampleMapTerrain,
   useAppStore,
@@ -36,6 +39,7 @@ import {
   buildFlightPlanFeature,
   flightPlanPath,
   flightPlansEqual,
+  unwrapLongitudes,
   type FlightPlan,
 } from "./route-flight-plan-feature";
 import { haversineMeters } from "./route-flight-plan";
@@ -61,10 +65,11 @@ let groundMissing = false;
 let generation = 0;
 let detachClicks: (() => void) | null = null;
 /**
- * Set when a selecting refresh starts and cleared when a refresh completes, so
- * a passive refresh that supersedes a selecting one still selects the layer.
+ * The plan of a selecting refresh from its start until a refresh completes, so
+ * a passive refresh that supersedes it still selects the layer. Another
+ * project's plan does not match it.
  */
-let pendingSelect = false;
+let pendingSelect: FlightPlan | null = null;
 /** Drops the wait for the editor lock on the plan layer to end, if one is armed. */
 let stopRetryWatch: (() => void) | null = null;
 /** True from a write refused by an editor lock until a write succeeds. */
@@ -222,6 +227,12 @@ let groundMemo: (number | null)[] | null = null;
  */
 let coarseMemo: (number | null)[] | null = null;
 
+/** Radius of the body the samples above were taken on. */
+let sampledOnM: number | null = null;
+
+/** The plan whose line still has the heights of the body the project was on before. */
+let oldBodyPlan: FlightPlan | null = null;
+
 /** Z values closer than this to the layer's current ones are not written again. */
 const Z_CHANGE_TOLERANCE_M = 1;
 
@@ -271,35 +282,59 @@ export async function refreshFlightPlanLayer(
 ): Promise<void> {
   generation += 1;
   const mine = generation;
-  if (options.select) pendingSelect = true;
   const plan = getRouteAnimationSettings().flightPlan;
-  const path = plan ? flightPlanPath(plan) : [];
+  if (options.select) pendingSelect = plan;
+  // A selection left by a refresh of another plan (superseded by another
+  // project) must not select this plan's layer later.
+  else if (!flightPlansEqual(pendingSelect, plan)) pendingSelect = null;
+  const radiusM = getActiveMeanRadiusMeters();
+  const path = plan ? flightPlanPath(plan, radiusM) : [];
   if (!plan || path.length < 2) {
-    const existing = findPlanLayer(app);
+    // Only an edit removes the layer: a passive refresh may run after another
+    // project has opened, on a layer that is not ours.
+    const existing = options.select ? findPlanLayer(app) : null;
     if (existing) {
       deselectRoute(existing);
       app.removeLayer?.(existing);
     }
+    if (writePending) stopRetryWatching();
     layerId = null;
     lastWritten = null;
     groundMemo = null;
     coarseMemo = null;
-    pendingSelect = false;
+    pendingSelect = null;
     setMissing(false);
     return;
   }
-  // A newer call, or a project opened while a sample was pending, wins.
+  const samePlan = (): boolean => flightPlansEqual(getRouteAnimationSettings().flightPlan, plan);
+  // A newer call, or a project or body changed while a sample was pending, wins.
   const stale = (): boolean =>
-    mine !== generation || !flightPlansEqual(getRouteAnimationSettings().flightPlan, plan);
-  // A newer call owns the pending selection and clears it itself; a plan
-  // replaced under this call (another project) must not inherit it.
+    mine !== generation || !samePlan() || getActiveMeanRadiusMeters() !== radiusM;
+  // A newer call owns the pending selection; a plan replaced under this call
+  // (another project) drops it. A body change keeps it for the rebuild.
   const dropStale = (): void => {
-    if (mine === generation) pendingSelect = false;
+    if (mine === generation && !samePlan()) pendingSelect = null;
   };
+  // A passive refresh of a line the user has changed ends before sampling the
+  // ground it would throw away. The same check runs again after the samples.
+  if (!options.select && !flightPlansEqual(pendingSelect, plan)) {
+    const changed = findPlanLayer(app);
+    if (changed && !isUntouched(changed, plan)) {
+      if (writePending) stopRetryWatching();
+      return;
+    }
+  }
   // The terrain as drawn is the only ground a passive refresh trusts: elsewhere
   // MapLibre answers from a coarse parent tile. An edit also falls back to that
   // answer for the points that are not drawn, so a plan never starts blank.
   const terrainOn = terrainEnabled(app);
+  // Nothing sampled on another body says anything about this one.
+  const movedBody = sampledOnM !== null && sampledOnM !== radiusM;
+  if (movedBody) {
+    groundMemo = null;
+    coarseMemo = null;
+  }
+  sampledOnM = radiusM;
   const memo = groundMemo && groundMemo.length === path.length ? groundMemo : null;
   let ground: (number | null)[];
   if (options.select) {
@@ -341,17 +376,23 @@ export async function refreshFlightPlanLayer(
     const coarse = prev && coarseMemo?.length === path.length ? coarseMemo : null;
     ground = merged.map((g, i) => g ?? coarse?.[i] ?? null);
   }
-  const select = options.select || pendingSelect;
+  const select = options.select || flightPlansEqual(pendingSelect, plan);
   syncDemWatch?.();
   const existing = findPlanLayer(app);
+  // Only an edit of the plan replaces a layer the user has changed since.
+  if (existing && !select && !isUntouched(existing, plan)) {
+    if (writePending) stopRetryWatching();
+    return;
+  }
   // Terrain is on but nothing is drawn under the path yet (the DEM is still
   // loading): heights built now would count from sea level and overwrite good
   // ones. Keep the layer as it is; the next DEM event tries again.
   if (!options.select && existing && terrainOn && ground.every((g) => g === null)) {
-    finishRefresh(existing, select);
+    // An edit still waiting for the editor stays pending until it is written.
+    if (!writePending) finishRefresh(existing, select);
     return;
   }
-  const built = buildFlightPlanFeature(plan, ground);
+  const built = buildFlightPlanFeature(plan, ground, radiusM);
   if (!built.feature) return;
   const fc: FeatureCollection = {
     type: "FeatureCollection",
@@ -361,10 +402,18 @@ export async function refreshFlightPlanLayer(
 
   let id = existing;
   if (id) {
-    if (!options.select && terrainOn) {
+    // Attributes the user added to the line survive the rebuild.
+    const stored = useAppStore.getState().layers.find((l) => l.id === id);
+    built.feature.properties = {
+      ...stored?.geojson?.features?.[0]?.properties,
+      ...built.feature.properties,
+    };
+    const bodyChanged = flightPlansEqual(oldBodyPlan, plan);
+    if (!options.select && terrainOn && !bodyChanged) {
       keepSavedHeights(currentCoordinates(id), built.feature.geometry.coordinates, ground);
     }
     if (!options.select && sameLine(currentCoordinates(id), built.feature.geometry.coordinates)) {
+      oldBodyPlan = null;
       finishRefresh(id, select);
       return;
     }
@@ -379,6 +428,7 @@ export async function refreshFlightPlanLayer(
     useAppStore.getState().setLayerStyle(id, { ...PLAN_LAYER_STYLE });
   }
   lastWritten = { id, coordinates: built.feature.geometry.coordinates };
+  oldBodyPlan = null;
   if (writePending) stopRetryWatching();
   finishRefresh(id, select);
 }
@@ -389,7 +439,7 @@ export async function refreshFlightPlanLayer(
  * flight in progress.
  */
 function finishRefresh(id: string, select: boolean): void {
-  pendingSelect = false;
+  pendingSelect = null;
   if (select && getRouteAnimationSettings().layerId !== id) {
     setRouteAnimationSettings({ layerId: id, progress: 0, playing: false });
   }
@@ -464,6 +514,7 @@ function setMissing(value: boolean): void {
 
 function savePlan(app: GeoLibreAppAPI, plan: FlightPlan | null): void {
   setRouteAnimationSettings({ flightPlan: plan });
+  watchBody(app);
   if (plan) watchTerrain(app);
   else stopWatchingTerrain();
   refreshQuietly(app, { select: true });
@@ -478,15 +529,43 @@ function refreshQuietly(app: GeoLibreAppAPI, options: FlightPlanRefreshOptions):
 /**
  * The panel opened with a plan in the project: keep the plan fresh without
  * touching the user's route choice. A layer that already exists is left alone
- * (its saved heights are right); a missing one is built, not selected. Either
- * way the tool starts following the terrain so heights catch up once the DEM
- * loads.
+ * (its saved heights are right) unless it was measured on another body; a
+ * missing one is built, not selected. Either way the tool starts following the
+ * terrain so heights catch up once the DEM loads.
  */
 export function resumeFlightPlan(app: GeoLibreAppAPI): void {
   const plan = getRouteAnimationSettings().flightPlan;
   if (!plan) return;
+  watchBody(app);
   watchTerrain(app);
-  if (!findPlanLayer(app)) refreshQuietly(app, { select: false });
+  const existing = findPlanLayer(app);
+  if (!existing || !isPlanLine(existing, plan, getActiveMeanRadiusMeters())) {
+    refreshQuietly(app, { select: false });
+  }
+}
+
+/**
+ * True when the layer still holds nothing but the plan's line, as measured on
+ * any body: the user neither reshaped it nor drew in the layer.
+ */
+function isUntouched(id: string, plan: FlightPlan): boolean {
+  const stored = useAppStore.getState().layers.find((l) => l.id === id);
+  if (stored?.type === "geojson" && (stored.geojson?.features?.length ?? 0) > 1) return false;
+  return (
+    isPlanLine(id, plan, getActiveMeanRadiusMeters()) ||
+    ELLIPSOIDS.some((body) => isPlanLine(id, plan, meanRadiusMeters(body)))
+  );
+}
+
+/** True when the layer holds the plan's line exactly as a body of this radius gives it. */
+function isPlanLine(id: string, plan: FlightPlan, radiusM: number): boolean {
+  const line = currentCoordinates(id);
+  if (!line) return false;
+  const path = unwrapLongitudes(flightPlanPath(plan, radiusM));
+  return (
+    path.length === line.length &&
+    path.every(([lng, lat], i) => Math.hypot(lng - line[i][0], lat - line[i][1]) < 1e-6)
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -495,6 +574,34 @@ export function resumeFlightPlan(app: GeoLibreAppAPI): void {
 
 /** Wait this long after the last terrain or DEM event before re-sampling. */
 const TERRAIN_REFRESH_DEBOUNCE_MS = 300;
+
+let bodyWatchApp: GeoLibreAppAPI | null = null;
+
+/**
+ * Build the plan again when the project moves to another body, whose radius
+ * changes every distance along the line. Lasts for the session and does nothing
+ * without a plan. Idempotent.
+ */
+function watchBody(app: GeoLibreAppAPI): void {
+  const watching = bodyWatchApp !== null;
+  bodyWatchApp = app;
+  if (watching) return;
+  let radiusM = getActiveMeanRadiusMeters();
+  useAppStore.subscribe(() => {
+    const next = getActiveMeanRadiusMeters();
+    if (next === radiusM) return;
+    radiusM = next;
+    const { flightPlan } = getRouteAnimationSettings();
+    oldBodyPlan = flightPlan;
+    // Later, so that a project opened on another body has replaced the plan by
+    // then: that plan comes with its own line.
+    setTimeout(() => {
+      if (!bodyWatchApp || !flightPlan) return;
+      if (!flightPlansEqual(getRouteAnimationSettings().flightPlan, flightPlan)) return;
+      refreshQuietly(bodyWatchApp, { select: false });
+    }, TERRAIN_REFRESH_DEBOUNCE_MS);
+  });
+}
 
 let stopWatch: (() => void) | null = null;
 /** Attaches or drops the DEM listener to match whether any point is still unresolved. */
@@ -609,7 +716,11 @@ export function addFlightPlanPoint(app: GeoLibreAppAPI, point: LngLat): void {
   // The plan keeps at most this many points, so a further click would vanish.
   if (base.points.length >= FLIGHT_PLAN_MAX_POINTS) return;
   const last = base.points[base.points.length - 1];
-  if (last && haversineMeters(last, point) < FLIGHT_PLAN_MIN_POINT_GAP_M) return;
+  if (
+    last &&
+    haversineMeters(last, point, getActiveMeanRadiusMeters()) < FLIGHT_PLAN_MIN_POINT_GAP_M
+  )
+    return;
   savePlan(app, { ...base, points: [...base.points, point] });
 }
 
@@ -731,7 +842,7 @@ export function clearFlightPlan(app: GeoLibreAppAPI): void {
   lastWritten = null;
   groundMemo = null;
   coarseMemo = null;
-  pendingSelect = false;
+  pendingSelect = null;
   stopRetryWatching();
   setMissing(false);
 }
