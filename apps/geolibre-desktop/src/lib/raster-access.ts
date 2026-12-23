@@ -1,10 +1,17 @@
+import { LocalizedError } from "@geolibre/plugins/localized-error";
+
 /** The server refused to let a raster be read, as opposed to the raster being unreadable. */
-export class RasterAccessDeniedError extends Error {
+export class RasterAccessDeniedError extends LocalizedError {
   constructor(
     readonly status: number,
     options?: ErrorOptions,
   ) {
-    super(`The server refused access to this raster (HTTP ${status}).`, options);
+    super(
+      "rasterSubset.errorAccessDenied",
+      "The server refused access to this raster (HTTP {{status}}). It may be private, or its access may have expired.",
+      { status },
+      options,
+    );
     this.name = "RasterAccessDeniedError";
   }
 }

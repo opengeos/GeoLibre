@@ -5,6 +5,8 @@ import { afterEach, describe, it } from "node:test";
 import { RasterAccessDeniedError } from "../apps/geolibre-desktop/src/lib/raster-access";
 import { exportRasterLayer } from "../apps/geolibre-desktop/src/lib/raster-export";
 import { extractRasterSubset } from "../apps/geolibre-desktop/src/lib/raster-subset-export";
+import en from "../apps/geolibre-desktop/src/i18n/locales/en.json";
+import { setLocalizedErrorTranslator } from "@geolibre/plugins/localized-error";
 
 const originalFetch = globalThis.fetch;
 afterEach(() => {
@@ -56,7 +58,7 @@ const denied = (status: number) => (error: unknown) =>
   error instanceof RasterAccessDeniedError && error.status === status;
 
 describe("reading a protected STAC raster for export", () => {
-  it("extracts a subset from the signed URL", async () => {
+  it("reads a subset from the signed URL and reports a refusal", async () => {
     const href = "https://example.blob.core.windows.net/dem/subset.tif";
     const reads = refuseReads(403, signed);
     // Uses the real extractor, so a change to its message fails here.
@@ -77,10 +79,21 @@ describe("reading a protected STAC raster for export", () => {
     await assert.rejects(extractRasterSubset(layer, { bbox }), /range requests/);
   });
 
-  it("downloads the whole file from the signed URL", async () => {
+  it("reads the whole file from the signed URL and reports a refusal", async () => {
     const href = "https://example.blob.core.windows.net/dem/whole.tif";
     const reads = refuseReads(403, signed);
     await assert.rejects(exportRasterLayer(stacLayer(href), "dem"), denied(403));
     assert.deepEqual(reads, [`${href}?sig=fresh`]);
+  });
+
+  it("translates the refusal from its catalog key", () => {
+    setLocalizedErrorTranslator((key, _english, params) => `${key} ${params?.status}`);
+    try {
+      assert.equal(new RasterAccessDeniedError(409).message, "rasterSubset.errorAccessDenied 409");
+    } finally {
+      setLocalizedErrorTranslator(null);
+    }
+    const { englishTemplate } = new RasterAccessDeniedError(409);
+    assert.equal(englishTemplate, en.rasterSubset.errorAccessDenied);
   });
 });

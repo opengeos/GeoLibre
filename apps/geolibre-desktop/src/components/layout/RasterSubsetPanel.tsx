@@ -24,7 +24,6 @@ import { useTranslation } from "react-i18next";
 import { CrsField } from "../crs/CrsField";
 import { screenOverlayCovers, useExtentScreenOverlay } from "../../hooks/useExtentScreenOverlay";
 import { clamp } from "../../lib/clamp";
-import { RasterAccessDeniedError } from "../../lib/raster-access";
 import {
   extractRasterSubset,
   rasterSubsetKind,
@@ -416,10 +415,6 @@ export function RasterSubsetPanel({
     } catch (err) {
       // A cancelled run (panel closed / superseded) is not an error to surface.
       if (controller.signal.aborted) return;
-      if (err instanceof RasterAccessDeniedError) {
-        setError(t("rasterSubset.errorAccessDenied", { status: err.status }));
-        return;
-      }
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       // Only clear the running state if this run is still the current one; a
