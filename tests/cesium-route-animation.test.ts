@@ -1554,18 +1554,25 @@ describe("CesiumRouteAnimationEngine camera views", () => {
     frameDrawn();
     assert.equal(marker().show, false);
     assert.equal(eyes.at(-1), 3502);
-    const placed = eyes.length;
+    let placed = eyes.length;
     frameDrawn();
     assert.equal(eyes.length, placed, "nothing moves while the height stays the same");
+    const at = { longitude: 0.5, latitude: 0.5, height: 3502 };
+    Object.assign(mock.camera, { positionCartographic: at });
+    engine.applyProgress(0.2);
+    ground = 3550;
+    at.height = 3551;
+    frameDrawn();
+    assert.equal(eyes.at(-1), 3552, "Cesium lifting the camera is not the user moving it");
+    placed = eyes.length;
     mock.camera.heading += 1;
     ground = 3600;
     frameDrawn();
     assert.equal(eyes.length, placed, "a camera the user has turned stays where it is");
-    ground = 3500;
     // The tile under the next place is not there yet: keep the last height.
     ground = undefined;
     engine.applyProgress(0.3);
-    assert.equal(eyes.at(-1), 3502);
+    assert.equal(eyes.at(-1), 3552);
     assert.equal(added, 1, "one listener, not a new one for every frame");
     engine.applyElevation(ELEVATED);
     assert.equal(listeners.size, 0, "a route with its own heights does not need the terrain");

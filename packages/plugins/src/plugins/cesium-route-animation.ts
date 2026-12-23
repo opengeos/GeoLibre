@@ -906,7 +906,7 @@ export class CesiumRouteAnimationEngine {
         pitch: Math.max(shown.pitch, MIN_PITCH),
         bearing: shown.bearing,
       },
-      // While paused, nothing else moves the camera up when the terrain loads.
+      // Once playback stops, nothing else moves the camera up when the terrain loads.
       { keepOnTerrain: true },
     );
     // Playback already renders every frame.
@@ -985,13 +985,14 @@ export class CesiumRouteAnimationEngine {
     return true;
   }
 
+  /**
+   * Where the camera is and looks, without its height: Cesium itself lifts a
+   * camera that loading terrain has buried. Rounded, because that recomputes the
+   * position.
+   */
   private cameraKey(): string {
-    const { position, heading, pitch } = this.globe.camera as {
-      position?: { x: number; y: number; z: number };
-      heading?: number;
-      pitch?: number;
-    };
-    return [position?.x, position?.y, position?.z, heading, pitch].join();
+    const { positionCartographic: at, heading, pitch } = this.globe.camera;
+    return [at?.longitude, at?.latitude, heading, pitch].map((v) => v?.toFixed(8)).join();
   }
 
   /** Height of the loaded terrain under the marker as drawn, 0 without a drawn globe, or undefined. */

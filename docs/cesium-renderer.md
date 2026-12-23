@@ -192,7 +192,8 @@ The remaining built-in plugins also run on the globe:
   left/right split for imagery and 3D Tiles; GeoJSON overlays remain full-globe).
 - **Route Animation**: renders animated 2D ground-clamped and 3D Z-elevated
   trails and heading-rotated markers via a dedicated Cesium `CustomDataSource`
-  with `CallbackProperty` updates, 60 fps camera follow via `setCameraView`,
+  with `CallbackProperty` updates, 60 fps camera follow via `setCameraView`
+  (with `keepOnTerrain`, so a paused camera is corrected as terrain loads),
   and canvas video recording.
 - **Deck.gl Layer**: `CesiumLayerSync` draws all 14 deck.gl layer kinds
   natively on the globe (including Marching Squares `contour` isolines,
