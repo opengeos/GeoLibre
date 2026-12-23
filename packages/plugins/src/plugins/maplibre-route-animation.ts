@@ -1349,14 +1349,15 @@ export function restoreRouteAnimation(app: GeoLibreAppAPI, state?: unknown): boo
   });
   next.playing = false;
   // Drop the previous project's geometry so nothing draws a stale route while the
-  // panel re-resolves it from `layerId`. Clear both the module cache and any live
-  // engine: an already-open panel keeps its engine (attachEngine only rebuilds on
-  // a map change), so without this it would keep rendering the old route.
-  routeCoords = [];
-  routeElevations = [];
-  routeElevation = FLAT_ELEVATION;
-  engine?.setRoute([]);
-  engine?.applyElevation(FLAT_ELEVATION);
+  // panel re-resolves it from `layerId`. A renderer swap restores the layer that
+  // is already selected: the panel then sees no change and resolves nothing, so
+  // the geometry has to stay for the engine on the new map.
+  const sameLayer = next.layerId !== null && next.layerId === settings.layerId;
+  if (!sameLayer) {
+    routeCoords = [];
+    routeElevations = [];
+    routeElevation = FLAT_ELEVATION;
+  }
   const shouldOpen = Boolean(
     state && typeof state === "object" && (state as { open?: unknown }).open,
   );
@@ -1366,14 +1367,19 @@ export function restoreRouteAnimation(app: GeoLibreAppAPI, state?: unknown): boo
     notifyState();
     changed = true;
   }
-  // Push the restored settings into an already-attached engine (panel open on
-  // the same map, so attachEngine below is a no-op): otherwise the marker/trail
-  // keep the previous project's color/markerStyle/speed/playing until the user
-  // touches a control. A fresh engine picks these up via its constructor.
-  engine?.applySettings(settings);
   const wasVisible = panelVisible;
   if (shouldOpen) openRouteAnimationPanel(app);
   else closeRouteAnimationPanel(app);
+  // An already-open panel on the same map keeps its engine (attachEngine only
+  // rebuilds on a map change), so without this it would keep the old route and
+  // the previous project's color/markerStyle/speed/playing until the user touches
+  // a control. Only after the attach above: until then a swap leaves the engine on
+  // the removed map, which must not be drawn on.
+  if (!sameLayer) {
+    engine?.setRoute([]);
+    engine?.applyElevation(FLAT_ELEVATION);
+  }
+  engine?.applySettings(settings);
   return changed || panelVisible !== wasVisible;
 }
 

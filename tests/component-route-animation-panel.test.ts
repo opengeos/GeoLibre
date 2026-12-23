@@ -717,6 +717,37 @@ describe("RouteAnimationPanel", () => {
       assert.equal(stub.layers.size, 1);
     });
 
+    it("keeps the planned route when the map is swapped while it plays", async () => {
+      openPanel(PLAN);
+      await settle();
+      const [[id, geojson]] = [...stub.layers];
+      const line = { ...trail, id, geojson } as GeoLibreLayer;
+      act(() => useAppStore.setState({ layers: [line] }));
+      act(() => routeAnimation.setRouteAnimationSettings({ layerId: id, progress: 0.4 }));
+      await settle();
+      const seconds = routeAnimation.getRouteAnimationDurationSeconds();
+      assert.ok(seconds > 0);
+      act(() => routeAnimation.setRouteAnimationSettings({ playing: true }));
+
+      // What the shell does on a swap. The panel stays mounted through it.
+      const plugin = routeAnimation.maplibreRouteAnimationPlugin;
+      const state = plugin.getProjectState?.() as { progress: number };
+      stub = makeFlightStub();
+      stub.layers.set(id, geojson);
+      act(() => {
+        plugin.applyProjectState?.(stub.app, state);
+        routeAnimation.reattachRouteAnimation(stub.app);
+      });
+      await settle();
+      assert.equal(routeAnimation.getRouteAnimationDurationSeconds(), seconds);
+      const after = routeAnimation.getRouteAnimationSnapshot();
+      assert.equal(after.layerId, id);
+      assert.equal(after.progress, state.progress);
+      assert.equal(after.playing, false, "a swap pauses, like opening a project");
+      assert.deepEqual([...stub.layers.keys()], [id], "the plan line is not built twice");
+      act(() => useAppStore.setState({ layers: [] }));
+    });
+
     it("stops collecting clicks when the panel unmounts", () => {
       const view = openPanel();
       fireEvent.click(btn("Plan flight"));
@@ -913,6 +944,32 @@ describe("RouteAnimationPanel", () => {
     });
   });
   describe("route data changes", () => {
+    it("takes the new line when a project with the same layer id is opened", async () => {
+      const settle = () =>
+        act(async () => {
+          await new Promise((r) => setTimeout(r, 0));
+        });
+      act(() => useAppStore.setState({ layers: [trail] }));
+      act(() => routeAnimation.openRouteAnimationPanel(noMapApp));
+      renderPanel();
+      act(() => routeAnimation.setRouteAnimationSettings({ layerId: "trail" }));
+      await settle();
+      const before = routeAnimation.getRouteAnimationDurationSeconds();
+      const longer = layer("trail", "Ridge trail", {
+        type: "LineString",
+        coordinates: [
+          [-83.5, 35.5],
+          [-82.5, 36.5],
+        ],
+      });
+      act(() => {
+        useAppStore.setState({ layers: [longer] });
+        routeAnimation.restoreRouteAnimation(noMapApp, { open: true, layerId: "trail" });
+      });
+      await settle();
+      assert.ok(routeAnimation.getRouteAnimationDurationSeconds() > before * 2);
+    });
+
     // V2: the flight plan layer is rebuilt in place once the terrain loads. The
     // panel used to resolve a layer's route only on selection or layer-set
     // changes, so the aircraft kept flying at the old Z.

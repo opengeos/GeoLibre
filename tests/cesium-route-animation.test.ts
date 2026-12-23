@@ -12,6 +12,8 @@ import {
 import {
   DEFAULT_ROUTE_ANIMATION_SETTINGS,
   closeRouteAnimationPanel,
+  getRouteAnimationSettings,
+  maplibreRouteAnimationPlugin,
   openRouteAnimationPanel,
   reattachRouteAnimation,
   restoreRouteAnimation,
@@ -1177,5 +1179,120 @@ describe("CesiumRouteAnimationEngine", () => {
     );
 
     restoreRouteAnimation(cesiumApp, undefined);
+  });
+
+  describe("swapping the map engine", () => {
+    /**
+     * A 2D map without a loaded style. After removal a MapLibre map answers
+     * style reads with undefined and a mapbox-gl map throws.
+     */
+    function createMock2dHost(library: "maplibre" | "mapbox" = "maplibre") {
+      const jumps: { center: LngLat }[] = [];
+      let removed = false;
+      const readStyle = (): undefined => {
+        if (removed && library === "mapbox") throw new TypeError("The map was removed");
+        return undefined;
+      };
+      const map = {
+        on: () => {},
+        off: () => {},
+        isStyleLoaded: () => false,
+        getSource: readStyle,
+        getLayer: readStyle,
+        hasImage: () => false,
+        getZoom: () => 10,
+        getBearing: () => 0,
+        jumpTo: (view: { center: LngLat }) => {
+          assert.ok(!removed, "the camera of a removed map is left alone");
+          jumps.push(view);
+        },
+      };
+      const app = {
+        getMap: () => (library === "maplibre" ? map : null),
+        getMapboxMap: () => (library === "mapbox" ? map : null),
+      } as unknown as GeoLibreAppAPI;
+      return { app, jumps, remove: () => (removed = true) };
+    }
+
+    function createGlobeHost() {
+      const mock = createMockGlobe(0);
+      const app = {
+        getMap: () => null,
+        getMapboxMap: () => null,
+        getCesiumScene: () => mock.makeHandle(),
+      } as unknown as GeoLibreAppAPI;
+      return { app, mock, remove: () => mock.setDestroyed(true) };
+    }
+
+    /** What the shell does on a swap: snapshot, remove the old map, restore, reattach. */
+    function swap(from: { remove: () => unknown }, app: GeoLibreAppAPI): void {
+      const state = maplibreRouteAnimationPlugin.getProjectState?.();
+      from.remove();
+      maplibreRouteAnimationPlugin.applyProjectState?.(app, state);
+      reattachRouteAnimation(app);
+    }
+
+    const markerOf = (mock: ReturnType<typeof createMockGlobe>) =>
+      mock.addedDataSources[0].entityList.find((e) => e.id === "geolibre-route-anim-marker")!;
+
+    for (const library of ["maplibre", "mapbox"] as const) {
+      it(`keeps the route, its height, the progress and the follow camera both ways (${library})`, () => {
+        const first2d = createMock2dHost(library);
+        openRouteAnimationPanel(first2d.app);
+        setRouteAnimationSettings({
+          ...DEFAULT_ROUTE_ANIMATION_SETTINGS,
+          layerId: "track",
+          progress: 0.25,
+          followCamera: true,
+        });
+        setRouteAnimationRoute(ROUTE, ELEVATIONS);
+        setRouteAnimationElevation(ELEVATED);
+        const { center } = first2d.jumps.at(-1)!;
+        assert.ok(center[0] > 0.4 && center[0] < 0.6, "the marker starts on the first leg");
+
+        const globe = createGlobeHost();
+        swap(first2d, globe.app);
+        const checkGlobe = ({ mock }: typeof globe) => {
+          const marker = markerOf(mock);
+          assert.equal(marker.show, true, "the globe draws the marker");
+          const position = unwrap<MockCartesian3>(marker.position);
+          assert.deepEqual([position.lng, position.lat], center);
+          // Half way up the first leg: about 50 m, times 2, plus 50.
+          assert.ok(Math.abs(position.height - 150) < 1, `height ${position.height}`);
+          assert.deepEqual(mock.cameraViews.at(-1)?.center, center);
+        };
+        checkGlobe(globe);
+
+        const second2d = createMock2dHost(library);
+        swap(globe, second2d.app);
+        assert.deepEqual(second2d.jumps.at(-1)?.center, center, "the 2D map follows the marker");
+
+        const secondGlobe = createGlobeHost();
+        swap(second2d, secondGlobe.app);
+        checkGlobe(secondGlobe);
+        assert.equal(getRouteAnimationSettings().progress, 0.25);
+
+        // With the panel closed a swap draws nothing.
+        closeRouteAnimationPanel();
+        const closedGlobe = createGlobeHost();
+        swap(secondGlobe, closedGlobe.app);
+        assert.equal(closedGlobe.mock.addedDataSources.length, 0);
+        restoreRouteAnimation(closedGlobe.app, undefined);
+      });
+    }
+
+    it("still drops the route when the restored state selects another layer", () => {
+      const globe = createGlobeHost();
+      openRouteAnimationPanel(globe.app);
+      setRouteAnimationSettings({ ...DEFAULT_ROUTE_ANIMATION_SETTINGS, layerId: "track" });
+      setRouteAnimationRoute(ROUTE, ELEVATIONS);
+      assert.equal(markerOf(globe.mock).show, true);
+
+      restoreRouteAnimation(globe.app, { open: true, layerId: "other" });
+      assert.equal(markerOf(globe.mock).show, false);
+
+      closeRouteAnimationPanel();
+      restoreRouteAnimation(globe.app, undefined);
+    });
   });
 });
