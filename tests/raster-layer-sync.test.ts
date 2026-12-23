@@ -350,6 +350,32 @@ describe("isUnsavableLocalRaster", () => {
 });
 
 describe("embedded project rasters", () => {
+  it("keeps an attachment during sync and clears it when the source bytes change", () => {
+    const info = rasterInfo({
+      source: { kind: "file", fileName: "local.tif", objectUrl: "blob:original" },
+    });
+    const layer = createRasterStoreLayer(info);
+    const encoded = "SUkqAA==";
+    useAppStore.setState({
+      layers: [{ ...layer, metadata: { ...layer.metadata, [EMBEDDED_RASTER_KEY]: encoded } }],
+    });
+    try {
+      syncRasterLayersToStore(fakeControl([info]).control);
+      assert.equal(useAppStore.getState().layers[0].metadata[EMBEDDED_RASTER_KEY], encoded);
+
+      const replacement = {
+        ...info,
+        source: { kind: "file" as const, fileName: "local.tif", objectUrl: "blob:replacement" },
+      };
+      syncRasterLayersToStore(fakeControl([replacement]).control);
+      const { metadata } = useAppStore.getState().layers[0];
+      assert.equal(metadata[EMBEDDED_RASTER_KEY], undefined);
+      assert.equal(metadata.localBytesUrl, "blob:replacement");
+    } finally {
+      useAppStore.setState({ layers: [] });
+    }
+  });
+
   it("round-trips local TIFF bytes and raster state without saving the session URL", async () => {
     // Cross a base64 chunk boundary and exercise padding in the final chunk.
     const bytes = new Uint8Array(24 * 1024 + 5);

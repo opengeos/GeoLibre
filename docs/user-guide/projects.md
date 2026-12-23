@@ -39,7 +39,7 @@ The collapsible **Examples** section lists a few curated starter projects from t
 
 Both capture the current map view, basemap, layers, styles, preferences, and plugin state at the moment you save. Projects that were opened from a URL have no writable local path, so both Save and Save As fall back to the save dialog. In the browser build, saving uses the browser's save dialog where it has one (Chromium-based browsers); elsewhere it asks for a file name and downloads the project to your downloads folder.
 
-When you save a project to a file in the browser, GeoLibre embeds up to 64 MiB of local GeoTIFFs in total. Open that project file to restore the rasters and their styles without picking the TIFFs again. GeoLibre warns if a raster could not be included. Remote COGs continue to load from their URLs.
+When you save a project to a file in the browser, GeoLibre embeds up to 64 MiB of local GeoTIFFs in total. Open that project file to restore the rasters and their styles without picking the TIFFs again. Subsequent local saves retain those embedded rasters, including in the desktop app. GeoLibre warns if a raster could not be included. Remote COGs continue to load from their URLs.
 
 **Project → Duplicate project** copies the open project into a new, unsaved one, so you can branch off an experiment without touching the original file.
 
@@ -140,7 +140,7 @@ The check runs in the browser, without your credentials attached, so it sees wha
 
 ### Sharing local data
 
-A project file holds references to data, not the data itself, and `share.geolibre.app` stores only that file. It never uploads files from your computer. So a layer you added from a local GeoTIFF, GeoPackage, Shapefile, or other file on disk opens fine for you and draws nothing for anyone else: recipients open the project in a browser, which cannot read your disk. The same goes for a query-backed layer (PostGIS, a DuckDB SQL layer, a sidecar result) that names no URL. A layer on a private network address (`localhost`, an intranet server) is different: it may load for colleagues on the same network, so it stays in the softer readiness list above rather than in this warning.
+GeoLibre leaves embedded GeoTIFF bytes out of projects uploaded to the share server. Recipients need a reachable URL for those rasters and for any other layers that still reference local files or query results. A layer on a private network address (`localhost`, an intranet server) may load for colleagues on the same network, so it stays in the softer readiness list above.
 
 When the Share dialog finds such layers it lists them under **N layers will be missing from the shared map**, and the Share button reads **Share anyway**. You can still share; the map will simply not include those layers. To include them:
 

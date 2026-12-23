@@ -3,6 +3,21 @@ import type { GeoLibreLayer } from "@geolibre/core";
 export const MAX_EMBEDDED_RASTER_BYTES = 64 * 1024 * 1024;
 export const EMBEDDED_RASTER_KEY = "embeddedGeoTiff";
 
+export function withoutEmbeddedProjectRaster(layer: GeoLibreLayer): GeoLibreLayer {
+  if (!(EMBEDDED_RASTER_KEY in layer.metadata)) return layer;
+  const { [EMBEDDED_RASTER_KEY]: _embedded, ...metadata } = layer.metadata;
+  return { ...layer, metadata };
+}
+
+export function embeddedRasterSize(layer: GeoLibreLayer): number {
+  const encoded = layer.metadata[EMBEDDED_RASTER_KEY];
+  if (typeof encoded !== "string" || encoded.length === 0 || encoded.length % 4 !== 0) {
+    return 0;
+  }
+  const padding = encoded.endsWith("==") ? 2 : encoded.endsWith("=") ? 1 : 0;
+  return (encoded.length / 4) * 3 - padding;
+}
+
 function isTiff(header: Uint8Array): boolean {
   const [a, b, c, d] = header;
   return (
@@ -25,16 +40,12 @@ export async function encodeProjectRaster(blob: Blob): Promise<string | null> {
 }
 
 export function embeddedRasterFile(layer: GeoLibreLayer, remainingBytes: number): File | null {
-  const encoded = layer.metadata[EMBEDDED_RASTER_KEY];
-  if (typeof encoded !== "string" || encoded.length === 0 || encoded.length % 4 !== 0) {
-    return null;
-  }
-  const padding = encoded.endsWith("==") ? 2 : encoded.endsWith("=") ? 1 : 0;
-  if ((encoded.length / 4) * 3 - padding > remainingBytes) return null;
+  const size = embeddedRasterSize(layer);
+  if (size === 0 || size > remainingBytes) return null;
 
   let binary: string;
   try {
-    binary = atob(encoded);
+    binary = atob(String(layer.metadata[EMBEDDED_RASTER_KEY]));
   } catch {
     return null;
   }

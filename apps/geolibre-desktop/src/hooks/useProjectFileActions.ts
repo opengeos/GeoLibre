@@ -11,12 +11,17 @@ import {
   serializeProject,
   splitProjectCredentials,
   useAppStore,
+  withoutHistory,
   type GeoLibreLayer,
   type GeoLibreProject,
 } from "@geolibre/core";
 import { getGeometryEditTargetLayerId } from "@geolibre/plugins/geo-editor-state";
 import { materializeEmbeddableVectorLayers } from "@geolibre/plugins/maplibre-vector";
-import { collectProjectRasters, EMBEDDED_RASTER_KEY } from "@geolibre/plugins/raster-layer-sync";
+import {
+  collectProjectRasters,
+  EMBEDDED_RASTER_KEY,
+  withoutEmbeddedProjectRaster,
+} from "@geolibre/plugins/raster-layer-sync";
 import type { FeatureCollection } from "geojson";
 import { type FormEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -1488,7 +1493,9 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
   const buildEmbeddedProject = async (nameOverride?: string) => {
     // Shared with the scripting API's `toLightweightHtml`, so a Python export
     // carries the same layers as the Project menu's.
-    const layers = await buildSelfContainedLayers(useAppStore.getState().layers);
+    const layers = await buildSelfContainedLayers(
+      useAppStore.getState().layers.map(withoutEmbeddedProjectRaster),
+    );
     return buildCurrentProject(nameOverride, layers);
   };
 
@@ -1873,13 +1880,13 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
     ) {
       return false;
     }
+    // Capture when this saved revision was read from the store so concurrent
+    // edits made during a slow disk write remain newer than the saved cutoff.
+    const saveCapturedAt = new Date().toISOString();
     const layersBeforeRasterRead = useAppStore.getState().layers;
     const rasters = isTauri() ? null : await collectProjectRasters(layersBeforeRasterRead);
     if (useAppStore.getState().projectGeneration !== saveProjectGeneration) return false;
     const windowLabelPromise = isTauri() ? getCurrentWindowLabel() : Promise.resolve(null);
-    // Capture when this saved revision was read from the store so concurrent
-    // edits made during a slow disk write remain newer than the saved cutoff.
-    const saveCapturedAt = new Date().toISOString();
     const {
       project: snapshot,
       defaultProjectName,
@@ -2038,6 +2045,41 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
     // never attach its path or saved state to the replacement project.
     if (useAppStore.getState().projectGeneration !== saveProjectGeneration) return false;
     layersForSave.onProjectSaved?.();
+    if (rasters?.size) {
+      // History uses the live layers. Carry the attachment forward only after
+      // the write succeeds and only for the same source that was saved.
+      const savedIds = new Set(
+        project.layers
+          .filter(
+            (layer) =>
+              rasters.has(layer.id) &&
+              layer.metadata[EMBEDDED_RASTER_KEY] === rasters.get(layer.id)?.encoded,
+          )
+          .map((layer) => layer.id),
+      );
+      withoutHistory(() => {
+        useAppStore.setState((state) => {
+          let changed = false;
+          const layers = state.layers.map((layer) => {
+            const raster = rasters.get(layer.id);
+            if (
+              !raster ||
+              !savedIds.has(layer.id) ||
+              layer.metadata.localBytesUrl !== raster.bytesUrl ||
+              layer.metadata[EMBEDDED_RASTER_KEY] === raster.encoded
+            ) {
+              return layer;
+            }
+            changed = true;
+            return {
+              ...layer,
+              metadata: { ...layer.metadata, [EMBEDDED_RASTER_KEY]: raster.encoded },
+            };
+          });
+          return changed ? { layers } : state;
+        });
+      });
+    }
     setProjectPath(path);
     rememberRecentProject({
       path,

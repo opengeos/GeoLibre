@@ -1,6 +1,7 @@
 import { rasterMosaicOf } from "./raster-mosaic-manifest";
 import {
   EMBEDDED_RASTER_KEY,
+  embeddedRasterSize,
   encodeProjectRaster,
   MAX_EMBEDDED_RASTER_BYTES,
 } from "./raster-project-data";
@@ -15,7 +16,11 @@ import {
 } from "@geolibre/core";
 import type { RasterLayerInfo, RasterLayerState, RenderEngine } from "maplibre-gl-raster";
 import { stacAssetAccessFromLayer, STAC_ASSET_ACCESS_METADATA_KEY } from "./stac-signing";
-export { EMBEDDED_RASTER_KEY } from "./raster-project-data";
+export {
+  EMBEDDED_RASTER_KEY,
+  embeddedRasterSize,
+  withoutEmbeddedProjectRaster,
+} from "./raster-project-data";
 
 export const RASTER_SOURCE_KIND = "maplibre-gl-raster";
 
@@ -278,10 +283,17 @@ export async function collectProjectRasters(
   layers: readonly GeoLibreLayer[],
 ): Promise<Map<string, { bytesUrl: string; encoded: string }>> {
   const rasters = new Map<string, { bytesUrl: string; encoded: string }>();
-  let remainingBytes = MAX_EMBEDDED_RASTER_BYTES;
+  // Give existing attachments priority so a newly added raster cannot crowd
+  // one out on the next save.
+  let remainingBytes = layers.reduce(
+    (remaining, layer) => remaining - embeddedRasterSize(layer),
+    MAX_EMBEDDED_RASTER_BYTES,
+  );
   for (const layer of layers) {
     const bytesUrl = layer.metadata.localBytesUrl;
     if (
+      remainingBytes <= 0 ||
+      embeddedRasterSize(layer) > 0 ||
       !isUnsavableLocalRaster(layer, false) ||
       typeof bytesUrl !== "string" ||
       !bytesUrl.startsWith("blob:")
@@ -542,7 +554,17 @@ export function syncRasterLayersToStoreWithOptions(
         if (CONTROL_METADATA_KEYS.has(key) || key === STAC_ASSET_ACCESS_METADATA_KEY) continue;
         if (value !== undefined) preserved[key] = value;
       }
+      const attachment = existing.metadata[EMBEDDED_RASTER_KEY];
+      const bytesUrl = layer.metadata.localBytesUrl;
+      if (
+        typeof attachment === "string" &&
+        typeof bytesUrl === "string" &&
+        (existing.metadata.localBytesUrl === bytesUrl || isRasterLayerRestorePending(layer.id))
+      ) {
+        preserved[EMBEDDED_RASTER_KEY] = attachment;
+      }
       for (const key of GEOLIBRE_OWNED_METADATA_KEYS) {
+        if (key === "localBytesUrl" && bytesUrl) continue;
         if (key === STAC_ASSET_ACCESS_METADATA_KEY) {
           const sourceUrl = typeof layer.source.url === "string" ? layer.source.url : undefined;
           const access = sourceUrl ? stacAssetAccessFromLayer(existing, sourceUrl) : null;
