@@ -572,11 +572,10 @@ class RouteAnimationEngine {
       // Already torn down with the map.
     }
     this.clearDeck();
-    try {
-      this.releaseCamera();
-    } catch {
-      // Already torn down with the map.
-    }
+    this.cameraEase.cancel();
+    // A removed map still answers a jump with `moveend`, on which the host would
+    // store a default camera and hand that to the engine it swaps to.
+    if (!this.map._removed) this.releaseCamera();
   }
 
   // The aircraft's own model has loaded: it takes over from the generated mesh.

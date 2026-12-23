@@ -1203,10 +1203,19 @@ describe("CesiumRouteAnimationEngine", () => {
         hasImage: () => false,
         getZoom: () => 10,
         getBearing: () => 0,
-        jumpTo: (view: { center: LngLat }) => {
-          assert.ok(!removed, "the camera of a removed map is left alone");
-          jumps.push(view);
+        getCenterClampedToGround: () => true,
+        setCenterClampedToGround: () => {},
+        getMaxPitch: () => 85,
+        calculateCameraOptionsFromTo: (from: LngLat) => ({
+          center: from,
+          zoom: 18,
+          pitch: 85,
+          bearing: 90,
+        }),
+        get _removed() {
+          return removed;
         },
+        jumpTo: (view: { center: LngLat }) => jumps.push(view),
       };
       const app = {
         getMap: () => (library === "maplibre" ? map : null),
@@ -1226,11 +1235,13 @@ describe("CesiumRouteAnimationEngine", () => {
     }
 
     /** What the shell does on a swap: snapshot, remove the old map, restore, reattach. */
-    function swap(from: { remove: () => unknown }, app: GeoLibreAppAPI): void {
+    function swap(from: { remove: () => unknown; jumps?: unknown[] }, app: GeoLibreAppAPI): void {
       const state = maplibreRouteAnimationPlugin.getProjectState?.();
       from.remove();
+      const moved = from.jumps?.length;
       maplibreRouteAnimationPlugin.applyProjectState?.(app, state);
       reattachRouteAnimation(app);
+      assert.equal(from.jumps?.length, moved, "the camera of a removed map is left alone");
     }
 
     const markerOf = (mock: ReturnType<typeof createMockGlobe>) =>
