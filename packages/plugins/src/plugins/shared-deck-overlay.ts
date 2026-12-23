@@ -608,8 +608,9 @@ const GLOBE_SURFACE_SHADERS = {
     out vec3 globe_position;
   `,
   "vs:DECKGL_FILTER_GL_POSITION": `
-    globe_eye = vec3(0.0);
-    globe_position = vec3(0.0);
+    // On the flat map, a place right below the eye: never on the far side.
+    globe_eye = vec3(0.0, 0.0, 2.0);
+    globe_position = vec3(0.0, 0.0, 1.0);
     if (project.projectionMode == PROJECTION_MODE_GLOBE) {
       globe_eye = project.cameraPosition / GLOBE_RADIUS;
       globe_position = geometry.position.xyz / GLOBE_RADIUS;
@@ -620,13 +621,16 @@ const GLOBE_SURFACE_SHADERS = {
     in vec3 globe_eye;
     in vec3 globe_position;
   `,
-  // Far side: the line of sight is past its closest point to the center of the
-  // globe, and that point is inside the globe.
+  // A long line or a wide polygon is drawn straight between its corners, below
+  // the surface, so this goes by the place on the surface above it. That is on
+  // the far side if the line of sight is past its closest point to the center of
+  // the globe, and that point is inside the globe.
   "fs:#main-start": `
-    vec3 globe_ray = globe_position - globe_eye;
+    vec3 globe_place = globe_position / min(length(globe_position), 1.0);
+    vec3 globe_ray = globe_place - globe_eye;
     if (
-      dot(globe_position, globe_ray) > 0.0 &&
-      length(cross(globe_position, globe_ray)) < length(globe_ray)
+      dot(globe_place, globe_ray) > 0.0 &&
+      length(cross(globe_place, globe_ray)) < length(globe_ray)
     ) {
       discard;
     }

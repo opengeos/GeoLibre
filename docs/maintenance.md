@@ -307,10 +307,11 @@ passes to `DECKGL_FILTER_GL_POSITION`. If one is renamed, the shader no longer
 compiles and these layers draw nothing.
 
 After bumping deck.gl, run `tests/upstream-contracts.test.ts`, which looks for
-those names, and `e2e/large-layer-globe.spec.ts`, which draws such layers. To see
-whether upstream has fixed this, drop the extension and compare zoom 7 to 12 on
-the globe on a real graphics card: the software renderer the browser tests use
-only lost features above zoom 11.
+those names, and `e2e/large-layer-globe.spec.ts`, which draws such layers. CI
+runs the second one every night, and on a pull request only with the `full-e2e`
+label. To see whether upstream has fixed this, drop the extension and compare
+zoom 7 to 12 on the globe on a real graphics card: the software renderer the
+browser tests use only lost features above zoom 11.
 
 ### `@loaders.gl/tiles` (via `@deck.gl/geo-layers`) — tile cache cap
 
