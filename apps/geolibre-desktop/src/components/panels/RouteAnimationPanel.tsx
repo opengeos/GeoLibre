@@ -1,7 +1,12 @@
-import { geojsonHasZCoordinates, styleValue, useAppStore } from "@geolibre/core";
+import {
+  geojsonHasZCoordinates,
+  getEllipsoid,
+  meanRadiusMeters,
+  styleValue,
+  useAppStore,
+} from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
 import {
-  DEFAULT_ROUTE_ANIMATION_SETTINGS,
   ROUTE_ANIM_SPEED_MAX,
   ROUTE_ANIM_SPEED_MIN,
   ROUTE_FOLLOW_PITCH_MAX,
@@ -162,14 +167,6 @@ function isSavableModelUrl(url: string): boolean {
 /** Whether a link has a scheme we can't load (so the panel should say so). */
 const HAS_SCHEME = /^\s*[a-z][a-z0-9+.-]*:/i;
 
-/** True for a speed the panel itself would set: the app default or an aircraft's default. */
-function isDefaultSpeed(speed: number): boolean {
-  return (
-    speed === DEFAULT_ROUTE_ANIMATION_SETTINGS.speedMps ||
-    Object.values(AIRCRAFT_DEFAULT_SPEED_MPS).includes(speed)
-  );
-}
-
 /** Recording lifecycle: idle, capturing the canvas, or writing the file. */
 type RecordStatus = "idle" | "recording" | "saving";
 
@@ -276,12 +273,6 @@ function RouteAnimationCard({ mapControllerRef }: RouteAnimationPanelProps) {
     if (busy) finishFlightPlan();
   }, [busy]);
 
-  // Picking an aircraft sets its default speed, unless the user has set the
-  // speed by hand. Starts as "set by hand" when the speed the panel opens with
-  // is not one of the defaults (a saved project's own speed); the speed slider
-  // sets it. Applying a default never clears it.
-  const speedByHand = useRef(!isDefaultSpeed(getRouteAnimationSnapshot().speedMps));
-
   // Whether the selected layer is drawn elevated ("3D (Z values)") and how, kept
   // in a store-derived key so tweaking the exaggeration/offset in the Style
   // panel re-pushes the transform without re-resolving the geometry. Empty when
@@ -309,6 +300,7 @@ function RouteAnimationCard({ mapControllerRef }: RouteAnimationPanelProps) {
     layerId,
     playing,
     speedMps,
+    speedManual,
     loop,
     progress,
     followCamera,
@@ -670,8 +662,7 @@ function RouteAnimationCard({ mapControllerRef }: RouteAnimationPanelProps) {
             disabled={busy}
             format={(v) => `${Math.round(v)} m/s`}
             onChange={(v) => {
-              speedByHand.current = true;
-              setRouteAnimationSettings({ speedMps: v });
+              setRouteAnimationSettings({ speedMps: v, speedManual: true });
             }}
           />
 
@@ -689,7 +680,7 @@ function RouteAnimationCard({ mapControllerRef }: RouteAnimationPanelProps) {
                   const patch: Partial<RouteAnimationSettings> = { markerStyle: next };
                   // The 3D aircraft flies at its own pace (the drone's, unless the
                   // user has set one); the other markers keep the speed.
-                  if (next === "model" && aircraft !== "custom" && !speedByHand.current) {
+                  if (next === "model" && aircraft !== "custom" && !speedManual) {
                     patch.speedMps = AIRCRAFT_DEFAULT_SPEED_MPS[aircraft];
                   }
                   setRouteAnimationSettings(patch);
@@ -713,7 +704,7 @@ function RouteAnimationCard({ mapControllerRef }: RouteAnimationPanelProps) {
               modelScale={modelScale}
               modelBank={modelBank}
               modelHeadingOffset={modelHeadingOffset}
-              speedByHand={speedByHand}
+              speedManual={speedManual}
               disabled={busy}
             />
           )}
@@ -937,11 +928,11 @@ function SliderRow({
 /** Largest height the sliders offer, by reference. Typed values may go further (the plan clamps them). */
 const PLAN_HEIGHT_SLIDER_MAX = { agl: 3000, msl: 9000 } as const;
 
-/** Length of a plan along its points, in metres. */
-function planLengthMeters(plan: FlightPlan): number {
+/** Length of a plan along its points on a body of this radius, in metres. */
+function planLengthMeters(plan: FlightPlan, radiusM: number): number {
   let total = 0;
   for (let i = 1; i < plan.points.length; i += 1) {
-    total += haversineMeters(plan.points[i - 1]!, plan.points[i]!);
+    total += haversineMeters(plan.points[i - 1]!, plan.points[i]!, radiusM);
   }
   return total;
 }
@@ -982,6 +973,7 @@ function FlightPlanSection({ plan, planning, groundMissing, disabled }: FlightPl
   const modeId = useId();
   const app = getRouteAnimationApp();
   const otherTool = useOtherMapTool(app, planning);
+  const radiusM = useAppStore((s) => meanRadiusMeters(getEllipsoid(s.preferences.map.ellipsoidId)));
 
   const update = (options: FlightPlanOptions) => {
     if (app) updateFlightPlanOptions(app, options);
@@ -1031,7 +1023,7 @@ function FlightPlanSection({ plan, planning, groundMissing, disabled }: FlightPl
               ? t("toolbar.routeAnimation.flightPlan.draftHint")
               : t("toolbar.routeAnimation.flightPlan.summary", {
                   count: plan.points.length,
-                  km: planLengthMeters(plan) / 1000,
+                  km: planLengthMeters(plan, radiusM) / 1000,
                 })}
           </p>
           <div className="flex flex-wrap items-center gap-1.5">
@@ -1225,9 +1217,9 @@ function FlightPlanSection({ plan, planning, groundMissing, disabled }: FlightPl
                   covered:
                     Math.min(
                       plan.segments.reduce((sum, s) => sum + s.lengthMeters, 0),
-                      planLengthMeters(plan),
+                      planLengthMeters(plan, radiusM),
                     ) / 1000,
-                  totalKm: planLengthMeters(plan) / 1000,
+                  totalKm: planLengthMeters(plan, radiusM) / 1000,
                 })}
               </p>
             )}
@@ -1324,7 +1316,7 @@ interface AircraftOptionsProps {
   modelBank: boolean;
   modelHeadingOffset: number;
   /** True once the user has set the speed themselves; the aircraft defaults then stay out of the way. */
-  speedByHand: RefObject<boolean>;
+  speedManual: boolean;
   disabled: boolean;
 }
 
@@ -1341,7 +1333,7 @@ function AircraftOptions({
   modelScale,
   modelBank,
   modelHeadingOffset,
-  speedByHand,
+  speedManual,
   disabled,
 }: AircraftOptionsProps) {
   const { t } = useTranslation();
@@ -1404,7 +1396,7 @@ function AircraftOptions({
                   ? { aircraft: value, modelScale: 1 }
                   : { aircraft: value };
               // A built-in aircraft brings its usual speed, unless the user chose one.
-              if (value !== "custom" && !speedByHand.current) {
+              if (value !== "custom" && !speedManual) {
                 patch.speedMps = AIRCRAFT_DEFAULT_SPEED_MPS[value];
               }
               setRouteAnimationSettings(patch);

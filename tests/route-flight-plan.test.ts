@@ -422,3 +422,42 @@ describe("planHeights", () => {
     assert.ok(heights.every((h) => h >= 0));
   });
 });
+
+describe("body radius", () => {
+  const MOON_RADIUS_M = 1737400;
+
+  it("scales haversine, cumulative and densified distances with the radius", () => {
+    const a: LngLat = [0, 0];
+    const b: LngLat = [0.1, 0];
+    const expected = (0.1 * Math.PI * MOON_RADIUS_M) / 180;
+    near(haversineMeters(a, b, MOON_RADIUS_M), expected, 1e-6, "haversine");
+    near(cumulativeDistances([a, b], MOON_RADIUS_M)[1], expected, 1e-6, "cumulative");
+    const path = densifyGreatCircle([a, b], 500, MOON_RADIUS_M);
+    assert.ok(path.length >= Math.ceil(expected / 500) + 1);
+    const steps = cumulativeDistances(path, MOON_RADIUS_M).map(
+      (d, i, all) => d - (all[i - 1] ?? 0),
+    );
+    assert.ok(Math.max(...steps) <= 500 + 1e-6);
+  });
+
+  it("measures the take-off ramp on the body's surface", () => {
+    const path = densifyGreatCircle(
+      [
+        [0, 0],
+        [0.2, 0],
+      ],
+      100,
+      MOON_RADIUS_M,
+    );
+    const dist = cumulativeDistances(path, MOON_RADIUS_M);
+    const { heights } = planHeights(path, zeros(path.length), {
+      ...baseOpts,
+      clearance: 0,
+      landingMeters: 0,
+      radiusM: MOON_RADIUS_M,
+    });
+    const i = dist.findIndex((x) => x >= 300);
+    near(heights[i], (100 * dist[i]) / 500, 1e-6, "on the 500 m ramp");
+    near(heights[dist.findIndex((x) => x >= 600)], 100, 1e-6, "full height past 500 m");
+  });
+});

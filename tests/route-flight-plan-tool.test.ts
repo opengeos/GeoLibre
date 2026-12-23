@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it, mock } from "node:test";
-import { createEmptyProject, parseProject, serializeProject, useAppStore } from "@geolibre/core";
+import {
+  createEmptyProject,
+  parseProject,
+  serializeProject,
+  setActiveEllipsoidId,
+  useAppStore,
+} from "@geolibre/core";
 import type { FeatureCollection } from "geojson";
 import {
   DEFAULT_ROUTE_ANIMATION_SETTINGS,
@@ -497,6 +503,92 @@ describe("flight plan click tool", () => {
     assert.ok(Math.max(...zs(onlyLayer(s))) > Math.max(...before) + 200, "written after");
   });
 
+  it("still writes a refused edit after a refresh that found no ground", async () => {
+    const s = setup();
+    s.setTerrain(() => 100);
+    startFlightPlan(s.app);
+    s.click(0, 0);
+    s.click(0.1, 0);
+    finishFlightPlan();
+    const id = [...s.layers.keys()][0];
+    s.locked.add(id);
+    // Moves the start of the ramp, so the layer no longer holds the plan's line.
+    updateFlightPlanOptions(s.app, { landingMeters: 2000 });
+    clearFlightPlanMemos(s);
+    s.setDemState("loading");
+    await refreshFlightPlanLayer(s.app, { select: false });
+    s.setDemState("loaded");
+    s.locked.delete(id);
+    s.endSession(id);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const lngs = (onlyLayer(s).features[0].geometry as { coordinates: number[][] }).coordinates.map(
+      (c) => c[0],
+    );
+    const rampStart = 0.1 * (1 - 2000 / ((0.1 * Math.PI * 6371008.8) / 180));
+    assert.ok(
+      lngs.some((lng) => Math.abs(lng - rampStart) < 1e-5),
+      "the longer landing was written",
+    );
+  });
+
+  it("does not select the route of another project for an edit refused in this one", async () => {
+    const s = setup();
+    startFlightPlan(s.app);
+    s.click(0, 0);
+    s.click(0.1, 0);
+    finishFlightPlan();
+    const id = [...s.layers.keys()][0];
+    s.locked.add(id);
+    updateFlightPlanOptions(s.app, { height: 400 });
+    s.locked.delete(id);
+    // Another project opens, with its own plan and no route chosen.
+    setRouteAnimationSettings({ flightPlan: { ...SAVED_PLAN, height: 900 }, layerId: null });
+    await refreshFlightPlanLayer(s.app, { select: false });
+    assert.equal(getRouteAnimationSettings().layerId, null);
+  });
+
+  it("stops waiting for the editor once no plan is left", async () => {
+    const s = setup();
+    startFlightPlan(s.app);
+    s.click(0, 0);
+    s.click(0.1, 0);
+    finishFlightPlan();
+    const id = [...s.layers.keys()][0];
+    s.locked.add(id);
+    updateFlightPlanOptions(s.app, { height: 400 });
+    s.locked.delete(id);
+    setRouteAnimationSettings({ flightPlan: null });
+    s.endSession(id);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    setRouteAnimationSettings({ flightPlan: { ...SAVED_PLAN, height: 900 } });
+    const updates = s.updates;
+    s.endSession(id);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(s.updates, updates, "a later edit session does not write the plan");
+  });
+
+  it("keeps attributes the user added to the plan line", async () => {
+    const s = setup();
+    startFlightPlan(s.app);
+    s.click(0, 0);
+    s.click(0.1, 0);
+    finishFlightPlan();
+    const data = onlyLayer(s);
+    const id = useAppStore.getState().addGeoJsonLayer("Flight plan", {
+      ...data,
+      features: [
+        { ...data.features[0], properties: { ...data.features[0].properties, pilot: "A" } },
+      ],
+    });
+    s.layers.clear();
+    s.layers.set(id, data);
+    s.setTerrain(() => 300);
+    await refreshFlightPlanLayer(s.app, { select: false, resampleAll: true });
+    useAppStore.getState().removeLayer(id);
+    assert.ok(Math.max(...zs(onlyLayer(s))) > 400, "the heights follow the terrain");
+    assert.equal(onlyLayer(s).features[0].properties?.pilot, "A");
+  });
+
   it("addFlightPlanPoint works without a click and does nothing when not planning", () => {
     const s = setup();
     addFlightPlanPoint(s.app, [5, 5]);
@@ -504,6 +596,427 @@ describe("flight plan click tool", () => {
     startFlightPlan(s.app);
     addFlightPlanPoint(s.app, [5, 5]);
     assert.equal(plan()?.points.length, 1);
+  });
+});
+
+describe("a plan line the user reshaped", () => {
+  it("stays when the terrain changes, until the plan is edited", async () => {
+    const s = setup();
+    s.setTerrain(() => 100);
+    startFlightPlan(s.app);
+    s.click(0, 0);
+    s.click(0.1, 0);
+    finishFlightPlan();
+    const line = onlyLayer(s).features[0].geometry as { coordinates: number[][] };
+    line.coordinates[1][1] = 0.02;
+    const before = structuredClone(line.coordinates);
+    s.setTerrain(() => 300);
+    await refreshFlightPlanLayer(s.app, { select: false, resampleAll: true });
+    assert.deepEqual((onlyLayer(s).features[0].geometry as typeof line).coordinates, before);
+    updateFlightPlanOptions(s.app, { height: 200 });
+    assert.equal(Math.round(Math.max(...zs(onlyLayer(s)))), 500);
+  });
+});
+
+describe("body radius", () => {
+  const setBody = (ellipsoidId: string) => {
+    const { preferences, setPreferences } = useAppStore.getState();
+    setPreferences({ ...preferences, map: { ...preferences.map, ellipsoidId } });
+  };
+  /** Longitude where the landing ramp starts, 500 m before the end of a 0.1 degree line. */
+  const rampStart = (radiusM: number) => 0.1 * (1 - 500 / ((0.1 * Math.PI * radiusM) / 180));
+  const hasVertexAt = (s: Stub, lng: number) =>
+    (onlyLayer(s).features[0].geometry as { coordinates: number[][] }).coordinates.some(
+      (c) => Math.abs(c[0] - lng) < 1e-5,
+    );
+  const MOON_M = 1737400;
+  const EARTH_M = 6371008.8;
+
+  afterEach(() => {
+    mock.timers.reset();
+    setBody("earth");
+    setActiveEllipsoidId("earth");
+  });
+
+  it("rebuilds a finished plan when the project moves to another body", async () => {
+    const s = setup();
+    startFlightPlan(s.app);
+    s.click(0, 0);
+    s.click(0.1, 0);
+    finishFlightPlan();
+    assert.ok(hasVertexAt(s, rampStart(EARTH_M)));
+    mock.timers.enable({ apis: ["setTimeout"] });
+    setBody("moon");
+    mock.timers.tick(1000);
+    await Promise.resolve();
+    assert.ok(hasVertexAt(s, rampStart(MOON_M)), "the ramp is 500 m long on the Moon");
+  });
+
+  it("rebuilds on reopening the panel a plan whose body changed while it was closed", async () => {
+    const s = setup();
+    setRouteAnimationSettings({ flightPlan: SAVED_PLAN });
+    await refreshFlightPlanLayer(s.app);
+    assert.ok(hasVertexAt(s, rampStart(EARTH_M)));
+    // Straight to the singleton: nothing in the store tells the tool about it.
+    setActiveEllipsoidId("moon");
+    resumeFlightPlan(s.app);
+    await Promise.resolve();
+    assert.ok(hasVertexAt(s, rampStart(MOON_M)));
+  });
+
+  it("leaves a plan line the user reshaped as it is on reopening the panel", async () => {
+    const s = setup();
+    setRouteAnimationSettings({ flightPlan: SAVED_PLAN });
+    await refreshFlightPlanLayer(s.app);
+    const line = onlyLayer(s).features[0].geometry as { coordinates: number[][] };
+    line.coordinates[1][1] = 0.02;
+    const before = structuredClone(line.coordinates);
+    setActiveEllipsoidId("moon");
+    resumeFlightPlan(s.app);
+    await Promise.resolve();
+    assert.deepEqual((onlyLayer(s).features[0].geometry as typeof line).coordinates, before);
+  });
+
+  it("rebuilds on reopening the panel a plan across the antimeridian", async () => {
+    const s = setup();
+    const points: [number, number][] = [
+      [179.95, 0],
+      [-179.95, 0],
+    ];
+    setRouteAnimationSettings({ flightPlan: { ...SAVED_PLAN, points } });
+    await refreshFlightPlanLayer(s.app);
+    setActiveEllipsoidId("moon");
+    resumeFlightPlan(s.app);
+    await Promise.resolve();
+    assert.ok(hasVertexAt(s, 179.95 + rampStart(MOON_M)));
+  });
+
+  it("leaves a plan line the user reshaped as it is when the body changes", async () => {
+    const s = setup();
+    setRouteAnimationSettings({ flightPlan: SAVED_PLAN });
+    resumeFlightPlan(s.app);
+    await Promise.resolve();
+    const line = onlyLayer(s).features[0].geometry as { coordinates: number[][] };
+    line.coordinates[1][1] = 0.02;
+    const before = structuredClone(line.coordinates);
+    mock.timers.enable({ apis: ["setTimeout"] });
+    setBody("moon");
+    mock.timers.tick(1000);
+    await Promise.resolve();
+    assert.deepEqual((onlyLayer(s).features[0].geometry as typeof line).coordinates, before);
+  });
+
+  it("leaves a line reshaped in the edit session that held the layer when the body changed", async () => {
+    const s = setup();
+    setRouteAnimationSettings({ flightPlan: SAVED_PLAN });
+    resumeFlightPlan(s.app);
+    await Promise.resolve();
+    const id = [...s.layers.keys()][0];
+    s.locked.add(id);
+    mock.timers.enable({ apis: ["setTimeout"] });
+    setBody("moon");
+    mock.timers.tick(1000);
+    await Promise.resolve();
+    const line = onlyLayer(s).features[0].geometry as { coordinates: number[][] };
+    line.coordinates[1][1] = 0.02;
+    const before = structuredClone(line.coordinates);
+    s.locked.delete(id);
+    s.endSession(id);
+    mock.timers.tick(1000);
+    await Promise.resolve();
+    assert.deepEqual((onlyLayer(s).features[0].geometry as typeof line).coordinates, before);
+  });
+
+  it("keeps the reshaped line too when the panel reopened during the edit session", async () => {
+    const s = setup();
+    setRouteAnimationSettings({ flightPlan: SAVED_PLAN });
+    await refreshFlightPlanLayer(s.app);
+    const id = [...s.layers.keys()][0];
+    s.locked.add(id);
+    setActiveEllipsoidId("moon");
+    mock.timers.enable({ apis: ["setTimeout"] });
+    resumeFlightPlan(s.app);
+    await Promise.resolve();
+    // More terrain arrives while the editor still holds the layer.
+    await refreshFlightPlanLayer(s.app, { select: false });
+    const line = onlyLayer(s).features[0].geometry as { coordinates: number[][] };
+    line.coordinates[1][1] = 0.02;
+    const before = structuredClone(line.coordinates);
+    s.locked.delete(id);
+    s.endSession(id);
+    mock.timers.tick(1000);
+    await Promise.resolve();
+    assert.deepEqual((onlyLayer(s).features[0].geometry as typeof line).coordinates, before);
+  });
+
+  it("leaves a plan layer with other features drawn in it as it is", async () => {
+    const s = setup();
+    setRouteAnimationSettings({ flightPlan: SAVED_PLAN });
+    resumeFlightPlan(s.app);
+    await Promise.resolve();
+    const [[own, built]] = [...s.layers];
+    const drawn = { ...built.features[0], properties: { name: "Landing site" } };
+    const edited = { ...built, features: [built.features[0], drawn] };
+    const id = useAppStore.getState().addGeoJsonLayer("Flight plan", edited);
+    s.layers.delete(own);
+    s.layers.set(id, edited);
+    mock.timers.enable({ apis: ["setTimeout"] });
+    const updates = s.updates;
+    setBody("moon");
+    mock.timers.tick(1000);
+    await Promise.resolve();
+    assert.equal(s.updates, updates);
+    useAppStore.getState().removeLayer(id);
+  });
+
+  it("ends on the last body when it changes again before the ground arrives", async () => {
+    const s = setup();
+    setRouteAnimationSettings({ flightPlan: SAVED_PLAN });
+    await refreshFlightPlanLayer(s.app);
+    const app = {
+      ...s.app,
+      getMap: () => null,
+      getCesiumScene: () => ({
+        Cesium: {
+          Cartographic: { fromDegrees: () => ({}) },
+          sampleTerrainMostDetailed: async () => [],
+        },
+        viewer: { terrainProvider: {} },
+      }),
+    } as unknown as GeoLibreAppAPI;
+    resumeFlightPlan(app);
+    mock.timers.enable({ apis: ["setTimeout"] });
+    setBody("moon");
+    mock.timers.tick(300);
+    setBody("mars");
+    mock.timers.tick(300);
+    for (let i = 0; i < 20; i += 1) await Promise.resolve();
+    assert.ok(hasVertexAt(s, rampStart(3389508)), "the ramp is 500 m long on Mars");
+  });
+
+  it("leaves a line reshaped while the ground of the new body was asked for", async () => {
+    const s = setup();
+    setRouteAnimationSettings({ flightPlan: SAVED_PLAN });
+    await refreshFlightPlanLayer(s.app);
+    let answer: ((heights: { height: number }[]) => void) | null = null;
+    const app = {
+      ...s.app,
+      getMap: () => null,
+      getCesiumScene: () => ({
+        Cesium: {
+          Cartographic: { fromDegrees: () => ({}) },
+          sampleTerrainMostDetailed: () =>
+            new Promise<{ height: number }[]>((resolve) => (answer = resolve)),
+        },
+        viewer: { terrainProvider: {} },
+      }),
+    } as unknown as GeoLibreAppAPI;
+    setActiveEllipsoidId("moon");
+    resumeFlightPlan(app);
+    const line = onlyLayer(s).features[0].geometry as { coordinates: number[][] };
+    line.coordinates[1][1] = 0.02;
+    const before = structuredClone(line.coordinates);
+    assert.ok(answer, "the ground was asked for before the line was reshaped");
+    (answer as (heights: { height: number }[]) => void)([]);
+    for (let i = 0; i < 20; i += 1) await Promise.resolve();
+    assert.deepEqual((onlyLayer(s).features[0].geometry as typeof line).coordinates, before);
+  });
+
+  it("leaves a reshaped line when the body changed while another write waited for the editor", async () => {
+    const s = setup();
+    s.setTerrain(() => 100);
+    setRouteAnimationSettings({ flightPlan: SAVED_PLAN });
+    resumeFlightPlan(s.app);
+    await Promise.resolve();
+    const id = [...s.layers.keys()][0];
+    s.locked.add(id);
+    s.setTerrain(() => 300);
+    await refreshFlightPlanLayer(s.app, { select: false, resampleAll: true });
+    mock.timers.enable({ apis: ["setTimeout"] });
+    setBody("moon");
+    mock.timers.tick(1000);
+    await Promise.resolve();
+    const line = onlyLayer(s).features[0].geometry as { coordinates: number[][] };
+    line.coordinates[1][1] = 0.02;
+    const before = structuredClone(line.coordinates);
+    s.locked.delete(id);
+    s.endSession(id);
+    mock.timers.tick(1000);
+    await Promise.resolve();
+    assert.deepEqual((onlyLayer(s).features[0].geometry as typeof line).coordinates, before);
+  });
+
+  it("does not remove a layer of a project opened with a one-point plan either", async () => {
+    const s = setup();
+    setRouteAnimationSettings({ flightPlan: SAVED_PLAN });
+    resumeFlightPlan(s.app);
+    await Promise.resolve();
+    const id = [...s.layers.keys()][0];
+    s.locked.add(id);
+    mock.timers.enable({ apis: ["setTimeout"] });
+    setBody("moon");
+    mock.timers.tick(1000);
+    await Promise.resolve();
+    setRouteAnimationSettings({ flightPlan: { ...SAVED_PLAN, points: [[5, 5]] } });
+    s.locked.delete(id);
+    s.endSession(id);
+    mock.timers.tick(1000);
+    await Promise.resolve();
+    assert.ok(s.layers.has(id));
+  });
+
+  it("does not remove a layer of the project opened while a write waited for the editor", async () => {
+    const s = setup();
+    setRouteAnimationSettings({ flightPlan: SAVED_PLAN });
+    resumeFlightPlan(s.app);
+    await Promise.resolve();
+    const id = [...s.layers.keys()][0];
+    s.locked.add(id);
+    mock.timers.enable({ apis: ["setTimeout"] });
+    setBody("moon");
+    mock.timers.tick(1000);
+    await Promise.resolve();
+    // A copy of the project has a layer of the same id, and no plan.
+    setRouteAnimationSettings({ flightPlan: null });
+    s.locked.delete(id);
+    s.endSession(id);
+    mock.timers.tick(1000);
+    await Promise.resolve();
+    assert.ok(s.layers.has(id));
+  });
+
+  it("does not carry ground samples of one body over to another", async () => {
+    const s = setup();
+    s.setTerrain(() => 5000);
+    // Short enough to have the same number of vertices on both bodies.
+    const points: [number, number][] = [
+      [0, 0],
+      [0.008, 0],
+    ];
+    setRouteAnimationSettings({
+      flightPlan: { ...SAVED_PLAN, points, takeoffMeters: 100, landingMeters: 100 },
+    });
+    resumeFlightPlan(s.app);
+    await Promise.resolve();
+    assert.ok(Math.max(...zs(onlyLayer(s))) > 5000);
+    mock.timers.enable({ apis: ["setTimeout"] });
+    s.setTerrain(() => 200);
+    s.setDrawnWhere(([lng]) => lng < 0.004);
+    setBody("moon");
+    mock.timers.tick(1000);
+    await Promise.resolve();
+    assert.equal(Math.max(...zs(onlyLayer(s))), 350);
+  });
+
+  it("does not bring back heights of the old body after a refresh that wrote nothing", async () => {
+    const s = setup();
+    s.setTerrain(() => 5000);
+    // Without ramps the line has the same vertices on both bodies.
+    const points: [number, number][] = [
+      [0, 0],
+      [0.004, 0],
+      [0.008, 0],
+    ];
+    setRouteAnimationSettings({
+      flightPlan: { ...SAVED_PLAN, points, takeoffMeters: 0, landingMeters: 0 },
+    });
+    resumeFlightPlan(s.app);
+    await Promise.resolve();
+    mock.timers.enable({ apis: ["setTimeout"] });
+    // The terrain of the Moon is not there yet when the body changes.
+    s.setTerrain(() => 200);
+    s.setDemState("loading");
+    setBody("moon");
+    mock.timers.tick(1000);
+    await Promise.resolve();
+    assert.ok(Math.max(...zs(onlyLayer(s))) > 5000, "nothing written yet");
+    s.setDemState("loaded");
+    s.setDrawnWhere(([lng]) => lng < 0.006);
+    await refreshFlightPlanLayer(s.app, { select: false });
+    assert.equal(Math.max(...zs(onlyLayer(s))), 350);
+  });
+
+  it("leaves the plan of a project opened on another body alone", async () => {
+    const s = setup();
+    setRouteAnimationSettings({ flightPlan: SAVED_PLAN });
+    resumeFlightPlan(s.app);
+    await Promise.resolve();
+    mock.timers.enable({ apis: ["setTimeout"] });
+    setBody("moon");
+    setRouteAnimationSettings({ flightPlan: { ...SAVED_PLAN, height: 900 } });
+    const updates = s.updates;
+    mock.timers.tick(1000);
+    await Promise.resolve();
+    assert.equal(s.updates, updates);
+  });
+
+  it("does not write a line measured on the old body after a late ground sample", async () => {
+    const s = setup();
+    mock.timers.enable({ apis: ["setTimeout"] });
+    let answer: ((heights: { height: number }[]) => void) | null = null;
+    const app = {
+      ...s.app,
+      getMap: () => null,
+      getCesiumScene: () => ({
+        Cesium: {
+          Cartographic: { fromDegrees: () => ({}) },
+          sampleTerrainMostDetailed: () =>
+            new Promise<{ height: number }[]>((resolve) => (answer = resolve)),
+        },
+        viewer: { terrainProvider: {} },
+      }),
+    } as unknown as GeoLibreAppAPI;
+    setRouteAnimationSettings({ flightPlan: SAVED_PLAN });
+    const pending = refreshFlightPlanLayer(app);
+    setBody("moon");
+    assert.ok(answer, "the ground was asked for before the body changed");
+    (answer as (heights: { height: number }[]) => void)([]);
+    await pending;
+    assert.equal(s.layers.size, 0);
+  });
+
+  it("does not select a plan reopened after its edit was superseded by another project", async () => {
+    const s = setup();
+    let answer: ((heights: { height: number }[]) => void) | null = null;
+    const app = {
+      ...s.app,
+      getMap: () => null,
+      getCesiumScene: () => ({
+        Cesium: {
+          Cartographic: { fromDegrees: () => ({}) },
+          sampleTerrainMostDetailed: () =>
+            new Promise<{ height: number }[]>((resolve) => (answer = resolve)),
+        },
+        viewer: { terrainProvider: {} },
+      }),
+    } as unknown as GeoLibreAppAPI;
+    setRouteAnimationSettings({ flightPlan: SAVED_PLAN, layerId: null });
+    const pending = refreshFlightPlanLayer(app);
+    // Another project opens while the edit's ground sample is pending.
+    setRouteAnimationSettings({ flightPlan: { ...SAVED_PLAN, height: 900 } });
+    assert.ok(answer, "the ground was asked for before the project changed");
+    (answer as (heights: { height: number }[]) => void)([]);
+    await pending;
+    // The first project opens again: its line is built, not chosen as the route.
+    setRouteAnimationSettings({ flightPlan: SAVED_PLAN, layerId: null });
+    await refreshFlightPlanLayer(s.app, { select: false });
+    assert.equal(s.layers.size, 1);
+    assert.equal(getRouteAnimationSettings().layerId, null);
+  });
+
+  it("builds the line on the active body's surface", () => {
+    setActiveEllipsoidId("moon");
+    const s = setup();
+    startFlightPlan(s.app);
+    s.click(0, 0);
+    s.click(0.1, 0);
+    const coords = (onlyLayer(s).features[0].geometry as { coordinates: number[][] }).coordinates;
+    const moonLength = (0.1 * Math.PI * 1737400) / 180;
+    // The landing ramp starts 500 m from the end on the Moon, which is a vertex of the line.
+    const rampStart = 0.1 * (1 - 500 / moonLength);
+    const vertex = coords.find((c) => Math.abs(c[0] - rampStart) < 1e-4);
+    assert.ok(vertex, "a vertex where the landing ramp starts");
+    assert.ok(vertex[2] >= 140, `ramp starts at ${vertex[2]}`);
   });
 });
 

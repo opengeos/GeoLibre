@@ -7,6 +7,7 @@
  */
 import type { Feature, LineString } from "geojson";
 import {
+  EARTH_RADIUS_M,
   cumulativeDistances,
   densifyGreatCircle,
   haversineMeters,
@@ -171,18 +172,18 @@ export function flightPlansEqual(a: FlightPlan | null, b: FlightPlan | null): bo
  * The densified great-circle path of a plan. The engine samples the ground at
  * exactly these points and hands the values to {@link buildFlightPlanFeature}.
  */
-export function flightPlanPath(plan: FlightPlan): LngLat[] {
+export function flightPlanPath(plan: FlightPlan, radiusM = EARTH_RADIUS_M): LngLat[] {
   let total = 0;
   for (let i = 1; i < plan.points.length; i += 1) {
-    total += haversineMeters(plan.points[i - 1], plan.points[i]);
+    total += haversineMeters(plan.points[i - 1], plan.points[i], radiusM);
   }
   // Long legs get wider spacing so the path stays within about 5000 points.
   const spacing = Math.max(FLIGHT_PLAN_MAX_SEGMENT_M, total / (FLIGHT_PLAN_MAX_PATH_POINTS - 1));
-  const base = densifyGreatCircle(plan.points, spacing);
+  const base = densifyGreatCircle(plan.points, spacing, radiusM);
   if (base.length < 2) return base;
   // Add vertices where the height profile has corners, so a ramp or stretch
   // shorter than the spacing is not averaged away between two vertices.
-  const length = cumulativeDistances(base)[base.length - 1];
+  const length = cumulativeDistances(base, radiusM)[base.length - 1];
   return insertVerticesAtDistances(
     base,
     profileBreakDistances(length, {
@@ -191,6 +192,7 @@ export function flightPlanPath(plan: FlightPlan): LngLat[] {
       segments: plan.segments,
       transitionMeters: plan.transitionMeters,
     }),
+    radiusM,
   );
 }
 
@@ -201,7 +203,7 @@ export function flightPlanPath(plan: FlightPlan): LngLat[] {
  * jumping to -179.9, so MapLibre draws it the short way and the aircraft's
  * linear interpolation stays on the seam. The plan's own points stay in -180..180.
  */
-function unwrapLongitudes(path: LngLat[]): LngLat[] {
+export function unwrapLongitudes(path: LngLat[]): LngLat[] {
   const out: LngLat[] = [];
   for (let i = 0; i < path.length; i += 1) {
     let lng = path[i][0];
@@ -222,14 +224,16 @@ function unwrapLongitudes(path: LngLat[]): LngLat[] {
  * @param plan - The flight plan
  * @param ground - Ground elevation for each point of {@link flightPlanPath},
  *   null where unknown
+ * @param radiusM - Radius of the body the plan lies on, in metres (default Earth)
  * @returns The feature, and whether no ground value at all was known (heights
  *   then count from sea level)
  */
 export function buildFlightPlanFeature(
   plan: FlightPlan,
   ground: (number | null)[],
+  radiusM = EARTH_RADIUS_M,
 ): { feature: Feature<LineString> | null; groundMissing: boolean } {
-  const path = flightPlanPath(plan);
+  const path = flightPlanPath(plan, radiusM);
   if (path.length < 2) return { feature: null, groundMissing: false };
   const { heights, groundMissing } = planHeights(path, ground, {
     mode: plan.mode,
@@ -240,6 +244,7 @@ export function buildFlightPlanFeature(
     smoothingMeters: FLIGHT_PLAN_SMOOTHING_M,
     segments: plan.segments,
     transitionMeters: plan.transitionMeters,
+    radiusM,
   });
   return {
     feature: {
