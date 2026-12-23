@@ -15,7 +15,6 @@ import { usePaletteSearch } from "../../../hooks/toolbar/usePaletteSearch";
 import type { ToolbarDialogs } from "../../../hooks/toolbar/useToolbarDialogs";
 import { IS_MAS_BUILD } from "../../../lib/build-flags";
 import { FieldCollectionDialog } from "../FieldCollectionDialog";
-import { PrintLayoutDialog } from "../PrintLayoutDialog";
 import type { AppApi } from "./constants";
 import { ConsentNoticeDialogs } from "./ConsentNoticeDialogs";
 import {
@@ -32,6 +31,7 @@ import {
   MountWhenOpened,
   NewProjectDialog,
   PerFeatureExportDialog,
+  PrintLayoutDialog,
   ProjectGalleryDialog,
   RecordTourDialog,
   RecordVideoDialog,
@@ -126,13 +126,16 @@ export function ToolbarDialogsHost({
       )}
       {/* Remount on every project load so the composer starts from the opened
           project's saved layout instead of keeping the previous project's
-          settings and captured map (GeoLibre discussion #1992). */}
-      <PrintLayoutDialog
-        key={`print-layout-${projectGeneration}`}
-        open={dialogs.printLayoutOpen}
-        onOpenChange={dialogs.setPrintLayoutOpen}
-        mapControllerRef={mapControllerRef}
-      />
+          settings and captured map (GeoLibre discussion #1992). It mounts on
+          first open, then stays mounted so a closed composer keeps its state. */}
+      <MountWhenOpened open={dialogs.printLayoutOpen}>
+        <PrintLayoutDialog
+          key={`print-layout-${projectGeneration}`}
+          open={dialogs.printLayoutOpen}
+          onOpenChange={dialogs.setPrintLayoutOpen}
+          mapControllerRef={mapControllerRef}
+        />
+      </MountWhenOpened>
       {/* Field Collection and GPS Tracking add features and layers to the
           project, so they follow the Controls menu entries that open them out
           of the read-only viewer preset. Record Tour and Record Video below
