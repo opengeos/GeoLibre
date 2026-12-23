@@ -5,7 +5,7 @@ import {
   type GeoArrowDeckLayerDescriptor,
   type GeoArrowDeckOverlayHost,
 } from "@geolibre/map/geoarrow-deck-layer";
-import type { Layer, LayerExtension } from "@deck.gl/core";
+import type { Layer, LayerContext, LayerExtension } from "@deck.gl/core";
 import type { MapboxOverlay } from "@deck.gl/mapbox";
 import type { Device } from "@luma.gl/core";
 import type { GeoLibreAppAPI, GeoLibreDeckGL } from "../types";
@@ -596,11 +596,10 @@ type GeoArrowDeckCore = Pick<GeoLibreDeckGL["core"], "LayerExtension">;
  * ground ties with it, so rounding decides which features are drawn. Between
  * zoom 11 and 12 MapLibre flattens the globe while deck.gl keeps a sphere, and
  * the whole layer can end up below the surface. So the layer takes the front
- * half of the depth range, which keeps its own features in order, and the far
- * side is worked out here instead. That is done per pixel because a long line or
- * a wide polygon can be in view while its vertices are past the horizon. It also
- * keeps clicks off the far side: deck.gl picks with the same shader, but without
- * the globe's surface.
+ * half of the depth range, and the far side is worked out here instead. That is
+ * done per pixel because a long line or a wide polygon can be in view while its
+ * vertices are past the horizon. It also keeps clicks off the far side: deck.gl
+ * picks with the same shader, but without the globe's surface.
  */
 const GLOBE_SURFACE_SHADERS = {
   "vs:#decl": `
@@ -647,6 +646,22 @@ function getGlobeSurfaceExtension(core: GeoArrowDeckCore): LayerExtension {
       static override extensionName = "GlobeSurfaceExtension";
       override getShaders() {
         return { inject: GLOBE_SURFACE_SHADERS };
+      }
+      /**
+       * Keeps the layer's depth on the globe out of the depth buffer, also when
+       * its features have heights. It is not the true depth, so it would hide the
+       * 3D blocks and deck.gl layers drawn above this layer. deck.gl sets the
+       * parameters of the models right before it calls this. Of its map views,
+       * only the globe has a `resolution`.
+       */
+      override draw(
+        this: Layer,
+        { context, parameters }: { context: LayerContext; parameters: object },
+      ) {
+        if (context.viewport.resolution === undefined) return;
+        for (const model of this.getModels()) {
+          model.setParameters({ ...parameters, depthWriteEnabled: false });
+        }
       }
     }
     globeSurfaceExtension = new GlobeSurfaceExtension();
