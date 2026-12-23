@@ -1,4 +1,5 @@
 import {
+  hasLayerVectorData,
   isStyleLibraryTargetLayer,
   styleValue,
   supportsServerSavedViews,
@@ -558,11 +559,14 @@ export function VectorStylePanel({
               <AttributeFormSection key={`af-${layer.id}`} layer={layer} />
             </>
           ) : null}
-          {/* The Popup designer reads the layer's field profile to offer the
-              fields, so like the sections above it needs the features in the
-              store. Keyed by layer so a half-edited expression never carries
-              over to the next layer. */}
-          {layer.geojson ? (
+          {/* The Popup designer offers the layer's attribute fields and ranks a
+              value among its features, so it needs the layer to hold its own
+              features. It only reads them, so unlike the sections around it
+              they need not be in the store: a large import, which keeps them
+              out of it as a GeoArrow batch, is designed here too. Keyed by
+              layer so a half-edited expression never carries over to the
+              next layer. */}
+          {hasLayerVectorData(layer) ? (
             <>
               <Separator />
               <PopupSection key={`popup-${layer.id}`} layer={layer} />

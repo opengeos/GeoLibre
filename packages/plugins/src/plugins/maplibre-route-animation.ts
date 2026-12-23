@@ -8,7 +8,7 @@ import { updateGeoJsonSourceData } from "@geolibre/map/geojson-source-data";
 import type { GeoJSONSource, Map as MapLibreMap } from "maplibre-gl";
 import type { Feature, LineString, Point } from "geojson";
 import type { Layer } from "@deck.gl/core";
-import { sampleMapTerrainPoint, type TerrainMapLike } from "@geolibre/core";
+import { sampleMapTerrainPoint, type TerrainMapLike, useAppStore } from "@geolibre/core";
 import type { GeoLibreAppAPI, GeoLibreDeckGL, GeoLibrePlugin } from "../types";
 import { getStyleMap } from "./style-map";
 import { colorToRgba } from "./deck-style-utils";
@@ -1038,16 +1038,6 @@ class RouteAnimationEngine {
     const point = pointAlongLine(this.coords, this.cumulative, distance, this.elevations);
     if (!this.settings.followCamera || this.totalMeters <= 0) {
       this.releaseCamera();
-      // Left in the aircraft, the camera would be inside the model shown again.
-      if (this.inPilot && this.totalMeters > 0) {
-        this.map.jumpTo({
-          center: point.coord,
-          zoom: this.settings.followZoom,
-          pitch: this.settings.followPitch,
-          bearing: this.map.getBearing(),
-        });
-      }
-      this.inPilot = false;
       this.pilotGround = null;
       return;
     }
@@ -1114,11 +1104,24 @@ class RouteAnimationEngine {
     return true;
   }
 
-  /** Stop any ease and hand the map center back to the ground. */
+  /**
+   * Stop any ease, hand the map center back to the ground, and move the camera
+   * out of the aircraft: left there, it would stay a few meters above the ground.
+   */
   private releaseCamera(): void {
     this.cameraEase.cancel();
+    const inPilot = this.inPilot;
+    this.inPilot = false;
     // An empty jump makes the map put the center back on the ground now.
     if (this.restoreCenterClamp()) this.map.jumpTo({});
+    if (!inPilot || this.totalMeters <= 0) return;
+    const distance = this.settings.progress * this.totalMeters;
+    this.map.jumpTo({
+      center: pointAlongLine(this.coords, this.cumulative, distance).coord,
+      zoom: this.settings.followZoom,
+      pitch: this.settings.followPitch,
+      bearing: this.map.getBearing(),
+    });
   }
 
   /** The camera as it is, where an ease to another view starts. */
@@ -1310,6 +1313,9 @@ let settings: RouteAnimationSettings = { ...DEFAULT_ROUTE_ANIMATION_SETTINGS };
 // re-derivable from `layerId`, so the panel re-resolves it rather than the
 // project embedding it. Re-applied whenever the engine (re)attaches to a map.
 let routeCoords: LngLat[] = [];
+/** The layer the route was resolved for, and the store's `projectGeneration` at the time. */
+let routeLayerId: string | null = null;
+let routeGeneration = 0;
 // Raw Z per vertex (aligned with routeCoords) plus how the layer is drawn, so
 // the engine can lift the marker/trail onto the elevated 3D line (#1210).
 let routeElevations: number[] = [];
@@ -1536,6 +1542,8 @@ export function setRouteAnimationRoute(coords: LngLat[], elevations: number[] = 
     elevations.every((z, i) => z === routeElevations[i]);
   routeCoords = coords;
   routeElevations = elevations;
+  routeLayerId = settings.layerId;
+  routeGeneration = useAppStore.getState().projectGeneration;
   if (unchanged) return;
   engine?.setRoute(coords, elevations);
   // If the route can no longer be animated (e.g. the selected layer was deleted),
@@ -1600,14 +1608,20 @@ export function restoreRouteAnimation(app: GeoLibreAppAPI, state?: unknown): boo
   });
   next.playing = false;
   // Drop the previous project's geometry so nothing draws a stale route while the
-  // panel re-resolves it from `layerId`. Clear both the module cache and any live
-  // engine: an already-open panel keeps its engine (attachEngine only rebuilds on
-  // a map change), so without this it would keep rendering the old route.
-  routeCoords = [];
-  routeElevations = [];
-  routeElevation = FLAT_ELEVATION;
-  engine?.setRoute([]);
-  engine?.applyElevation(FLAT_ELEVATION);
+  // panel re-resolves it from `layerId`. A renderer swap restores the layer that
+  // is already selected, in the same project: the panel then sees no change and
+  // resolves nothing, so the geometry has to stay for the engine on the new map.
+  // A newly picked layer that is still resolving does not keep the previous one's.
+  const keepRoute =
+    next.layerId !== null &&
+    next.layerId === settings.layerId &&
+    next.layerId === routeLayerId &&
+    routeGeneration === useAppStore.getState().projectGeneration;
+  if (!keepRoute) {
+    routeCoords = [];
+    routeElevations = [];
+    routeElevation = FLAT_ELEVATION;
+  }
   const shouldOpen = Boolean(
     state && typeof state === "object" && (state as { open?: unknown }).open,
   );
@@ -1617,14 +1631,17 @@ export function restoreRouteAnimation(app: GeoLibreAppAPI, state?: unknown): boo
     notifyState();
     changed = true;
   }
-  // Push the restored settings into an already-attached engine (panel open on
-  // the same map, so attachEngine below is a no-op): otherwise the marker/trail
-  // keep the previous project's color/markerStyle/speed/playing until the user
-  // touches a control. A fresh engine picks these up via its constructor.
-  engine?.applySettings(settings);
   const wasVisible = panelVisible;
   if (shouldOpen) openRouteAnimationPanel(app);
   else closeRouteAnimationPanel(app);
+  // An already-open panel on the same map keeps its engine, so pass it the change.
+  // Only after the attach above: until then a swap leaves the engine on the
+  // removed map, which must not be drawn on.
+  if (!keepRoute) {
+    engine?.setRoute([]);
+    engine?.applyElevation(FLAT_ELEVATION);
+  }
+  engine?.applySettings(settings);
   return changed || panelVisible !== wasVisible;
 }
 

@@ -29,6 +29,7 @@ afterEach(() => {
     followCamera: false,
     cameraView: "chase",
   });
+  useAppStore.setState({ layers: [] });
 });
 
 function layer(id: string, name: string, geometry: unknown): GeoLibreLayer {
@@ -741,6 +742,36 @@ describe("RouteAnimationPanel", () => {
       assert.equal(stub.layers.size, 1);
     });
 
+    it("keeps the planned route when the map is swapped while it plays", async () => {
+      openPanel(PLAN);
+      await settle();
+      const [[id, geojson]] = [...stub.layers];
+      const line = { ...trail, id, geojson } as GeoLibreLayer;
+      act(() => useAppStore.setState({ layers: [line] }));
+      act(() => routeAnimation.setRouteAnimationSettings({ layerId: id, progress: 0.4 }));
+      await settle();
+      const seconds = routeAnimation.getRouteAnimationDurationSeconds();
+      assert.ok(seconds > 0);
+      act(() => routeAnimation.setRouteAnimationSettings({ playing: true }));
+
+      // What the shell does on a swap. The panel stays mounted through it.
+      const plugin = routeAnimation.maplibreRouteAnimationPlugin;
+      const state = plugin.getProjectState?.() as { progress: number };
+      stub = makeFlightStub();
+      stub.layers.set(id, geojson);
+      act(() => {
+        plugin.applyProjectState?.(stub.app, state);
+        routeAnimation.reattachRouteAnimation(stub.app);
+      });
+      await settle();
+      assert.equal(routeAnimation.getRouteAnimationDurationSeconds(), seconds);
+      const after = routeAnimation.getRouteAnimationSnapshot();
+      assert.equal(after.layerId, id);
+      assert.equal(after.progress, state.progress);
+      assert.equal(after.playing, false, "a swap pauses, like opening a project");
+      assert.deepEqual([...stub.layers.keys()], [id], "the plan line is not built twice");
+    });
+
     it("stops collecting clicks when the panel unmounts", () => {
       const view = openPanel();
       fireEvent.click(btn("Plan flight"));
@@ -937,6 +968,89 @@ describe("RouteAnimationPanel", () => {
     });
   });
   describe("route data changes", () => {
+    const settle = () =>
+      act(async () => {
+        await new Promise((r) => setTimeout(r, 0));
+      });
+
+    it("keeps the route when the map is swapped while the layer is being read", async () => {
+      let failRead: (error: Error) => void = () => {};
+      const reads = [
+        Promise.resolve((trail as unknown as { geojson: FeatureCollection }).geojson),
+        new Promise<FeatureCollection>((_, reject) => (failRead = reject)),
+      ];
+      // The first read lists the line layers and the second resolves the route.
+      let next = 0;
+      const oldMap = { getSource: () => ({ getData: () => reads[next++] }) };
+      const mapControllerRef = { current: { getMap: () => oldMap as unknown } };
+      const sourceBacked = {
+        ...trail,
+        geojson: undefined,
+        metadata: {
+          sourceKind: "maplibre-gl-vector",
+          externalNativeLayer: true,
+          sourceIds: ["trail-source"],
+        },
+      } as unknown as GeoLibreLayer;
+      act(() => useAppStore.setState({ layers: [sourceBacked] }));
+      act(() => {
+        routeAnimation.openRouteAnimationPanel(noMapApp);
+        routeAnimation.setRouteAnimationSettings({ layerId: "trail" });
+        routeAnimation.setRouteAnimationRoute([
+          [0, 0],
+          [1, 1],
+        ]);
+      });
+      const seconds = routeAnimation.getRouteAnimationDurationSeconds();
+      render(createElement(RouteAnimationPanel, { mapControllerRef } as never));
+      await settle();
+      assert.equal(next, 2, "the panel is reading the layer from the old map");
+
+      mapControllerRef.current = { getMap: () => null };
+      failRead(new Error("The map was removed"));
+      await settle();
+      assert.equal(routeAnimation.getRouteAnimationDurationSeconds(), seconds);
+    });
+
+    it("takes the new line when a project with the same layer id is opened", async () => {
+      act(() => useAppStore.setState({ layers: [trail] }));
+      act(() => routeAnimation.openRouteAnimationPanel(noMapApp));
+      renderPanel();
+      act(() => routeAnimation.setRouteAnimationSettings({ layerId: "trail" }));
+      await settle();
+      const before = routeAnimation.getRouteAnimationDurationSeconds();
+      const longer = layer("trail", "Ridge trail", {
+        type: "LineString",
+        coordinates: [
+          [-83.5, 35.5],
+          [-82.5, 36.5],
+        ],
+      });
+      act(() => {
+        useAppStore.setState({ layers: [longer] });
+        routeAnimation.restoreRouteAnimation(noMapApp, { open: true, layerId: "trail" });
+      });
+      await settle();
+      assert.ok(routeAnimation.getRouteAnimationDurationSeconds() > before * 2);
+    });
+
+    it("brings the route back when the same project is opened again", async () => {
+      act(() => useAppStore.setState({ layers: [trail] }));
+      act(() => routeAnimation.openRouteAnimationPanel(noMapApp));
+      renderPanel();
+      act(() => routeAnimation.setRouteAnimationSettings({ layerId: "trail" }));
+      await settle();
+      const seconds = routeAnimation.getRouteAnimationDurationSeconds();
+      assert.ok(seconds > 0);
+      act(() => {
+        useAppStore.setState((s) => ({ projectGeneration: s.projectGeneration + 1 }));
+        routeAnimation.restoreRouteAnimation(noMapApp, { open: true, layerId: "trail" });
+      });
+      assert.equal(routeAnimation.getRouteAnimationDurationSeconds(), 0, "cleared until resolved");
+      await settle();
+      assert.equal(routeAnimation.getRouteAnimationDurationSeconds(), seconds);
+    });
+
     // V2: the flight plan layer is rebuilt in place once the terrain loads. The
     // panel used to resolve a layer's route only on selection or layer-set
     // changes, so the aircraft kept flying at the old Z.

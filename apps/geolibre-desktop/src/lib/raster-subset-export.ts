@@ -1,6 +1,8 @@
 import type { GeoLibreLayer } from "@geolibre/core";
+import { readableStacLayerHref } from "@geolibre/plugins/stac-signing";
 import { extractCogSubset, extractWmsSubset, extractXyzTileSubset } from "@geolibre/processing";
 
+import { describeCogReadError } from "./raster-access";
 import { normalizeSubdomains, rasterSubsetKind, type RasterSubsetKind } from "./raster-subset-kind";
 import { saveBinaryFileWithFallback } from "./tauri-io";
 import { fetchableUrl } from "./url-utils";
@@ -28,6 +30,8 @@ export interface RasterSubsetRequest {
    * COG's native resolution and lets WMS/XYZ default their sizing.
    */
   resolution?: number;
+  /** 1-based bands to write, in output order (COG only). Omitted writes every band. */
+  bands?: number[];
   /** XYZ tile zoom level. Required for the `xyz` kind. */
   zoom?: number;
   /** Optional output EPSG code. Omitted keeps the box's CRS (WGS84). */
@@ -61,7 +65,8 @@ const MAX_LOCAL_COG_BYTES = 2 * 1024 * 1024 * 1024;
  * an edited layer extracts from its current bytes, matching `rasterExportUrl`'s
  * precedence; it is fetched in full because range requests aren't reliably
  * served for blob URLs. Otherwise a plain HTTP(S) source is passed through so
- * the extractor can byte-range only the tiles it needs.
+ * the extractor can byte-range only the tiles it needs, signed first when it is
+ * a protected STAC asset (the layer stores the unsigned URL).
  */
 async function resolveCogSource(
   layer: GeoLibreLayer,
@@ -71,7 +76,9 @@ async function resolveCogSource(
   const localUrl = fetchableUrl(layer.metadata.localBytesUrl);
   const httpUrl = fetchableUrl(source.url);
   // Only the plain HTTP(S) path (no retained local bytes) uses byte-range reads.
-  if (!localUrl && httpUrl && /^https?:/i.test(httpUrl)) return httpUrl;
+  if (!localUrl && httpUrl && /^https?:/i.test(httpUrl)) {
+    return readableStacLayerHref(layer, httpUrl, signal);
+  }
   const url = localUrl ?? httpUrl;
   if (!url) {
     throw new Error("This raster has no readable source file.");
@@ -157,7 +164,11 @@ export async function extractRasterSubset(
 
   if (kind === "cog") {
     const cogSource = await resolveCogSource(layer, signal);
-    return extractCogSubset(cogSource, { ...common, fetchOptions });
+    try {
+      return await extractCogSubset(cogSource, { ...common, bands: request.bands, fetchOptions });
+    } catch (error) {
+      throw describeCogReadError(error);
+    }
   }
   if (kind === "wms") {
     return extractWmsSubset(String(source.url), {

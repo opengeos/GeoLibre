@@ -530,7 +530,6 @@ export class CesiumRouteAnimationEngine {
     this.destroyed = true;
     this.pause();
     this.cameraEase.cancel();
-    this.leavePilot();
     this.removeModelErrorListener?.();
     this.removeModelErrorListener = null;
     this.removePrimitiveAddedListener?.();
@@ -540,12 +539,14 @@ export class CesiumRouteAnimationEngine {
     this.markerPosition = undefined;
     try {
       if (!this.globe.viewer.isDestroyed?.()) {
+        this.releaseCamera();
         this.globe.viewer.dataSources?.remove(this.dataSource, true);
         this.globe.requestRender();
       }
     } catch {
       // Viewer already destroyed.
     }
+    this.leavePilot();
   }
 
   private tick(now: number): void {
@@ -859,17 +860,7 @@ export class CesiumRouteAnimationEngine {
     point: { coord: LngLat; bearing: number; elevation: number },
   ): void {
     if (!this.settings.followCamera || !this.globe.setCameraView) {
-      this.cameraEase.cancel();
-      // Left in the aircraft, the camera would be inside the model shown again.
-      if (this.inPilot) {
-        this.globe.setCameraView?.({
-          center: this.markerCoord,
-          zoom: this.settings.followZoom,
-          pitch: this.settings.followPitch,
-          bearing: this.globe.readView?.().bearing ?? this.markerBearing,
-        });
-      }
-      this.leavePilot();
+      this.releaseCamera();
       return;
     }
     const { coord } = point;
@@ -991,6 +982,20 @@ export class CesiumRouteAnimationEngine {
     const [lng, lat] = this.markerCoord;
     if (!scene.globe || scene.globe.show === false) return 0;
     return scene.globe.getHeight(Cesium.Cartographic.fromDegrees(lng, lat));
+  }
+
+  /** Stop any ease and move the camera out of the aircraft, back to a chase view of its place. */
+  private releaseCamera(): void {
+    this.cameraEase.cancel();
+    if (this.inPilot) {
+      this.globe.setCameraView?.({
+        center: this.markerCoord,
+        zoom: this.settings.followZoom,
+        pitch: this.settings.followPitch,
+        bearing: this.globe.readView?.().bearing ?? this.markerBearing,
+      });
+    }
+    this.leavePilot();
   }
 
   private leavePilot(): void {

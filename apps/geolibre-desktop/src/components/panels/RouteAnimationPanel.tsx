@@ -219,6 +219,7 @@ function RouteAnimationCard({ mapControllerRef }: RouteAnimationPanelProps) {
     getRouteAnimationSnapshot,
     getRouteAnimationSnapshot,
   );
+  const projectGeneration = useAppStore((s) => s.projectGeneration);
   // A stable key that only changes when geojson layers are added/removed/reordered
   // — NOT on unrelated per-layer edits (opacity/visibility/style rebuild the whole
   // `layers` array). Keying the effects below on this instead of the array avoids
@@ -358,8 +359,9 @@ function RouteAnimationCard({ mapControllerRef }: RouteAnimationPanelProps) {
   }, [geojsonLayerKey, mapControllerRef]);
 
   // Resolve the selected layer's geometry and hand it to the engine. Re-runs on
-  // selection change, when the set of geojson layers changes, or when the
-  // selected layer's data is replaced (not on unrelated per-layer edits).
+  // selection change, when the set of geojson layers changes, when the selected
+  // layer's data is replaced (not on unrelated per-layer edits), or when a project
+  // is loaded, which clears the route even if its layers have the same ids.
   // `setRouteAnimationRoute` no-ops when the geometry is unchanged, so playback
   // is never reset by this.
   useEffect(() => {
@@ -383,6 +385,9 @@ function RouteAnimationCard({ mapControllerRef }: RouteAnimationPanelProps) {
     void (async () => {
       const fc = await resolveLayerGeojson(layer, map).catch(() => null);
       if (cancelled) return;
+      // A renderer swap during the read removes the map it read from. That failure
+      // says nothing about the layer, so it must not clear the route the swap kept.
+      if (!fc && (mapControllerRef.current?.getMap() ?? undefined) !== map) return;
       const { coords, elevations } = flattenToRoute(fc);
       setRouteAnimationRoute(coords, elevations);
       // Mirror the map-side gate: the layer only renders 3D when its data has
@@ -393,7 +398,7 @@ function RouteAnimationCard({ mapControllerRef }: RouteAnimationPanelProps) {
     return () => {
       cancelled = true;
     };
-  }, [layerId, geojsonLayerKey, selectedGeojson, mapControllerRef]);
+  }, [layerId, geojsonLayerKey, selectedGeojson, projectGeneration, mapControllerRef]);
 
   // Tell the engine how the selected layer is drawn (flat vs elevated), so the
   // marker/trail ride the visualized 3D line. Re-runs when the layer's 3D style

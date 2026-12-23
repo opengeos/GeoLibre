@@ -1017,6 +1017,10 @@ describe("camera views", () => {
       const left = jumps.length;
       setRouteAnimationSettings({ progress: 0.6 });
       assert.equal(jumps.length, left, "the camera is the user's after that");
+      setRouteAnimationSettings({ followCamera: true });
+      assert.equal(jumps.at(-1)!.zoom, 18, "in the aircraft again");
+      closeRouteAnimationPanel();
+      assert.equal(jumps.at(-1)!.zoom, 15, "closing the panel moves it out too");
     });
   });
 

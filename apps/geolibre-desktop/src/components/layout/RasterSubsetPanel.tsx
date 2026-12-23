@@ -1,5 +1,6 @@
 import { type GeoLibreLayer, useAppStore } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
+import { parseBandList } from "@geolibre/plugins/time-slider-symbology";
 import { Button, Input, Label, Textarea } from "@geolibre/ui";
 import {
   ChevronDown,
@@ -179,6 +180,7 @@ export function RasterSubsetPanel({
   const [coords, setCoords] = useState<CoordFields>(EMPTY_COORDS);
   const [drawing, setDrawing] = useState(false);
   const [resolution, setResolution] = useState("");
+  const [bands, setBands] = useState("");
   const [zoom, setZoom] = useState("");
   const [outputCrs, setOutputCrs] = useState("");
   const [nodata, setNodata] = useState("");
@@ -252,6 +254,7 @@ export function RasterSubsetPanel({
     setCoords(EMPTY_COORDS);
     setDrawing(false);
     setResolution("");
+    setBands("");
     setOutputCrs("");
     setNodata("");
     setExtraArgs("");
@@ -387,6 +390,10 @@ export function RasterSubsetPanel({
       if (res !== undefined && (!Number.isFinite(res) || res <= 0)) {
         throw new Error(t("rasterSubset.errorResolution"));
       }
+      const bandList = kind === "cog" ? parseBandList(bands) : [];
+      if (bandList === null) {
+        throw new Error(t("rasterSubset.errorBands"));
+      }
       const crs = outputCrs.trim() === "" ? undefined : Number(outputCrs);
       if (crs !== undefined && (!Number.isInteger(crs) || crs <= 0)) {
         throw new Error(t("rasterSubset.errorOutputCrs"));
@@ -402,6 +409,8 @@ export function RasterSubsetPanel({
       const bytes = await extractRasterSubset(liveLayer, {
         bbox,
         resolution: res,
+        // An empty list means every band.
+        bands: bandList.length > 0 ? bandList : undefined,
         zoom: kind === "xyz" ? Number(zoom) : undefined,
         outputCrs: crs,
         nodata: nd,
@@ -424,7 +433,7 @@ export function RasterSubsetPanel({
         setRunning(false);
       }
     }
-  }, [layer, bbox, resolution, zoom, outputCrs, nodata, extraArgs, kind, t]);
+  }, [layer, bbox, resolution, bands, zoom, outputCrs, nodata, extraArgs, kind, t]);
 
   if (!layer || !kind) return null;
 
@@ -574,6 +583,27 @@ export function RasterSubsetPanel({
               <p className="text-xs text-muted-foreground">{t("rasterSubset.resolutionHint")}</p>
             </div>
           )}
+
+          {kind === "cog" ? (
+            <div className="space-y-1">
+              <Label htmlFor="subset-bands" className="text-xs">
+                {t("rasterSubset.bands")}
+              </Label>
+              <Input
+                id="subset-bands"
+                placeholder={t("rasterSubset.bandsPlaceholder")}
+                aria-describedby="subset-bands-hint"
+                value={bands}
+                onChange={(e) => {
+                  setBands(e.target.value);
+                  clearStatus();
+                }}
+              />
+              <p id="subset-bands-hint" className="text-xs text-muted-foreground">
+                {t("rasterSubset.bandsHint")}
+              </p>
+            </div>
+          ) : null}
 
           <div className="space-y-3">
             <button
