@@ -43,12 +43,25 @@ const data = (id: string) => ({
   },
 });
 const url = (address: string) => ({ source: { url: `https://files.example.org/${address}` } });
+/** A layer that shows a dataset of the server as it is. */
+const reference = (id: string, patch: object = {}) =>
+  make(id, {
+    type: "vector-tiles",
+    metadata: {
+      sourceKind: "geolens-vector-tiles",
+      geolensBaseUrl: SERVER,
+      geolensDatasetId: `${id}-dataset`,
+      geometryType: "point",
+    },
+    ...patch,
+  });
 const drawing = (id: string, patch: object = {}) => make(id, { ...data(id), ...patch });
 
 interface Manifest {
   dry_run: boolean;
   datasets: { key: string }[];
   maps: {
+    key: string;
     layers: { display_name?: string }[];
     loss_report?: {
       items: { path: string; kind: string; detail: string }[];
@@ -61,7 +74,7 @@ interface Manifest {
 async function openPanel(
   t: TestContext,
   layers: GeoLibreLayer[],
-  options: { saved?: GeoLensProjectState; hiddenGroup?: string; loseReply?: boolean } = {},
+  options: { saved?: GeoLensProjectState; hiddenGroup?: string; loseReply?: "first" | "map" } = {},
 ) {
   const previousStore = useAppStore.getState();
   const previousState = getGeoLensProjectState();
@@ -81,14 +94,26 @@ async function openPanel(
       }
       requests.push(`${decodeURIComponent(target)} ${text}`);
       const path = new URL(target).pathname;
+      let maps: unknown[] = [];
+      let results: unknown[] = [];
       if (path.endsWith("/apply")) {
         const manifest = JSON.parse(text) as Manifest;
         manifests.push(manifest);
-        if (options.loseReply && !manifest.dry_run) throw new TypeError("Failed to fetch");
+        const lost = manifest.datasets.length ? "first" : "map";
+        if (options.loseReply === lost && !manifest.dry_run) throw new TypeError("Failed to fetch");
+        if (options.loseReply === "map" && !manifest.dry_run) {
+          const messages = [{ code: "A052", severity: "error", message: "still ingesting" }];
+          maps = [{ map_key: manifest.maps[0].key, action: "error", messages }];
+          results = manifest.datasets.map(({ key }) => ({
+            dataset_key: key,
+            action: "skip",
+            dataset_id: "d",
+          }));
+        }
       }
       const answer = path.endsWith("/capabilities")
         ? { publish_contract: 2, me: { permissions: ["upload"] } }
-        : { features: [], job_id: `job-${++jobs}`, accepted: true, results: [], maps: [] };
+        : { features: [], job_id: `job-${++jobs}`, accepted: true, results, maps };
       return { ok: true, status: 200, json: async () => answer };
     },
   });
@@ -267,6 +292,15 @@ const lateChanges: Record<string, { layers: GeoLibreLayer[]; layerGroups?: never
   "a layer is moved to a group": {
     layers: [drawing("shown"), drawing("other", { groupId: "g" })],
   },
+  "a layer is moved to a group of the same name": {
+    layers: [drawing("shown"), drawing("other", { groupId: "same" })],
+    layerGroups: ["g", "same"].map((id) => ({
+      id,
+      name: "folder-name",
+      visible: true,
+      opacity: 1,
+    })) as never,
+  },
   "a group is renamed": {
     layers: [drawing("shown", { groupId: "g" }), drawing("other")],
     layerGroups: folder("late folder"),
@@ -282,7 +316,7 @@ for (const action of ["publishDryRun", "publishRun"] as const) {
             visible: change !== "a layer is shown",
             ...(change === "a group is renamed" ? { groupId: "g" } : {}),
           }),
-          drawing("other"),
+          drawing("other", change.endsWith("of the same name") ? { groupId: "g" } : {}),
         ];
         const layerKeys = { other: "geolibre-aaa" };
         const panel = await openPanel(t, before, {
@@ -358,6 +392,7 @@ describe("choosing layers in the panel", () => {
     });
     useAppStore.setState((store) => ({
       projectLoadCount: store.projectLoadCount + 1,
+      projectPlugins: { settings: { [GEOLENS_PLUGIN_ID]: getGeoLensProjectState() } } as never,
       layers: [drawing("next"), drawing("off", { visible: false })],
     }));
     await t.waitFor(() => assert.ok(panel.manifests.length > 0));
@@ -367,7 +402,7 @@ describe("choosing layers in the panel", () => {
   });
 
   it("remembers what was left out when the reply is lost", async (t) => {
-    const panel = await openPanel(t, [drawing("shown"), drawing("gone")], { loseReply: true });
+    const panel = await openPanel(t, [drawing("shown"), drawing("gone")], { loseReply: "first" });
     panel.toggle("gone");
     await panel.run("publishRun");
     assert.deepEqual(getGeoLensProjectState().uncheckedLayers, ["gone"]);
@@ -399,6 +434,35 @@ describe("choosing layers in the panel", () => {
     panel.share("private");
     assert.equal(panel.checkbox("ref").checked, true);
   });
+
+  for (const loseReply of ["first", "map"] as const) {
+    for (const mapKey of [null, MAP_KEY]) {
+      const when = `${loseReply} reply, ${mapKey ? "earlier map" : "no earlier map"}`;
+      it(`keeps hidden layers sent in a publish whose reply was lost checked (${when})`, async (t) => {
+        const off = { visible: false };
+        const layers = [drawing("shown"), drawing("off", off), reference("ref", off)];
+        const saved = { serverUrl: SERVER, mapKey, layerKeys: {} };
+        const panel = await openPanel(t, layers, { loseReply, saved });
+        for (const id of ["off", "ref"]) {
+          if (!panel.checkbox(id).checked) panel.toggle(id);
+        }
+        await panel.run("publishRun");
+        const sent = panel.manifests.at(-1)!.maps[0];
+        assert.equal(sent.layers.length, 3);
+        const state = getGeoLensProjectState();
+        useAppStore.setState((store) => ({
+          projectLoadCount: store.projectLoadCount + 1,
+          projectPlugins: { settings: { [GEOLENS_PLUGIN_ID]: state } } as never,
+          layers: [...layers],
+        }));
+        await t.waitFor(() => assert.equal(panel.checkbox("shown").disabled, false));
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        assert.equal(panel.checkbox("off").checked, true, "uploaded layer");
+        assert.equal(panel.checkbox("ref").checked, true, "referenced dataset");
+        assert.equal(state.mapKey, sent.key);
+      });
+    }
+  }
 
   it("labels hidden layers and counts those Public sharing would show", async (t) => {
     const panel = await openPanel(

@@ -1,12 +1,29 @@
 import assert from "node:assert/strict";
-import { beforeEach, describe, it } from "node:test";
-import { DEFAULT_LAYER_STYLE, type GeoLibreLayer, type LayerStyle } from "@geolibre/core";
+import { beforeEach, describe, it, type TestContext } from "node:test";
+import { setImmediate as nextTurn } from "node:timers/promises";
+import {
+  DEFAULT_LAYER_STYLE,
+  createEmptyProject,
+  parseProject,
+  serializeProject,
+  useAppStore,
+  type GeoLibreLayer,
+  type LayerStyle,
+} from "@geolibre/core";
 import type { FeatureCollection } from "geojson";
+import { Window } from "happy-dom";
+import type { GeoLibreAppAPI, GeoLibreRightPanelRegistration } from "../packages/plugins/src/types";
+import {
+  createGeoLensPlugin,
+  DEFAULT_GEOLENS_LABELS as labels,
+  GEOLENS_PLUGIN_ID,
+} from "../packages/plugins/src/plugins/maplibre-geolens";
 import {
   fetchPublishCapabilities,
   parseManifestResponse,
   type GeoLensFetch,
   type GeoLensHttpResponse,
+  type GeoLensManifestRequest,
 } from "../packages/plugins/src/plugins/geolens-api";
 import type { GeoLensProjectState } from "../packages/plugins/src/plugins/geolens-project-state";
 import {
@@ -538,10 +555,386 @@ function fakeServer(handlers: Record<string, (body: unknown, url: string) => unk
       })?.[1];
     if (!handler) return { ok: false, status: 404, json: async () => ({}) };
     const out = handler(body, url);
+    if (out instanceof Response) return out;
     return { ok: true, status: 200, json: async () => out } as GeoLensHttpResponse;
   };
   return { fetchImpl, calls };
 }
+
+async function publishPanel(
+  t: TestContext,
+  apply: (body: unknown) => unknown,
+  upload: () => unknown = () => ({ job_id: "job" }),
+) {
+  const { fetchImpl, calls } = fakeServer({
+    "GET /api/search/datasets/": () => ({ features: [] }),
+    "GET /api/settings/feature-flags/": () => ({}),
+    "GET /api/capabilities": () => ({ publish_contract: 2, me: { permissions: ["upload"] } }),
+    "POST /api/ingest/upload": upload,
+    "GET /api/jobs/job": () => ({ status: "complete", dataset_id: "cities" }),
+    "POST /api/ingest/manifest/apply": apply,
+  });
+  const plugin = createGeoLensPlugin({ id: GEOLENS_PLUGIN_ID, name: "GeoLens", fetchImpl });
+  const win = new Window();
+  const previousDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+  const previousStore = useAppStore.getState();
+  const previousState = plugin.getProjectState?.();
+  const app = {
+    registerRightPanel(panel: GeoLibreRightPanelRegistration) {
+      const dispose = panel.render(document.body);
+      return () => dispose?.();
+    },
+  } as GeoLibreAppAPI;
+  Object.defineProperty(globalThis, "document", { configurable: true, value: win.document });
+  t.after(async () => {
+    plugin.deactivate(app);
+    plugin.applyProjectState?.(app, previousState);
+    useAppStore.setState(previousStore);
+    if (previousDocument) Object.defineProperty(globalThis, "document", previousDocument);
+    else Reflect.deleteProperty(globalThis, "document");
+    await win.happyDOM.close();
+  });
+  const cities = layer({
+    type: "vector-tiles",
+    geojson: undefined,
+    metadata: {
+      sourceKind: "geolens-vector-tiles",
+      geolensBaseUrl: SERVER,
+      geolensDatasetId: "cities",
+      geometryType: "point",
+    },
+  });
+  useAppStore.setState({ projectName: "Local", layers: [cities] });
+  await plugin.activate(app);
+  const click = (text: string) =>
+    [...document.querySelectorAll("button")].find((button) => button.textContent === text)!.click();
+  const inputs = [...document.querySelectorAll("input")];
+  const url = inputs.find((input) => input.placeholder === labels.baseUrlPlaceholder)!;
+  const key = inputs.find((input) => input.type === "password")!;
+  const connect = async (server = SERVER) => {
+    if (url.value !== server || !key.value) key.value = crypto.randomUUID();
+    url.value = server;
+    click(labels.connect);
+    // Let the injected catalog and capabilities responses settle.
+    await nextTurn();
+  };
+  await connect();
+  click(labels.publishOpen);
+  const name = [...document.querySelectorAll("label")]
+    .find((label) => label.textContent === labels.publishMapName)!
+    .querySelector("input")!;
+  const type = (value: string) => {
+    name.value = value;
+    name.dispatchEvent(new win.Event("input") as unknown as Event);
+  };
+  const publish = () => click(labels.publishRun);
+  const maps = () =>
+    calls
+      .filter((call) => call.path === "/api/ingest/manifest/apply")
+      .map((call) => (call.body as GeoLensManifestRequest).maps![0]);
+  return { plugin, app, name, type, publish, maps, calls, connect };
+}
+
+function reopenMap(mapKey: string | null = "saved-map", layerKeys: Record<string, string> = {}) {
+  const project = createEmptyProject();
+  const link = { serverUrl: SERVER, mapKey, layerKeys };
+  project.plugins = {
+    activePluginIds: [GEOLENS_PLUGIN_ID],
+    manifestUrls: [],
+    mapControlPositions: {},
+    settings: { [GEOLENS_PLUGIN_ID]: link },
+  };
+  const reopened = parseProject(serializeProject(project));
+  useAppStore.setState((store) => ({
+    projectLoadCount: store.projectLoadCount + 1,
+    projectName: reopened.name,
+    projectPlugins: reopened.plugins ?? null,
+  }));
+  return link;
+}
+
+it("says that GeoLens administrators may see a private item", async (t) => {
+  await publishPanel(t, () => ({ accepted: true, maps: [], results: [] }));
+  const option = [...document.querySelectorAll("option")].find((o) => o.value === "private")!;
+  assert.match(option.textContent!, /admins may have access/);
+  assert.doesNotMatch(option.textContent!, /only you/i);
+});
+
+it("clears the earlier outcome when a publish is refused for a blank name", async (t) => {
+  const panel = await publishPanel(t, (body) => ({
+    accepted: true,
+    results: [],
+    maps: [
+      {
+        map_key: (body as GeoLensManifestRequest).maps![0].key,
+        action: "create",
+        map_id: "m",
+        messages: [],
+      },
+    ],
+  }));
+  panel.plugin.applyProjectState?.(panel.app, reopenMap());
+  panel.type("City parks");
+  panel.publish();
+  const statuses = () => [...document.querySelectorAll("[role=status]")].map((e) => e.textContent);
+  await t.waitFor(() => assert.ok(statuses().includes(labels.publishDone)));
+  panel.type(" ");
+  panel.publish();
+  assert.equal(panel.maps().length, 1);
+  assert.ok(!statuses().includes(labels.publishDone));
+});
+
+it("requires a name for a reopened map and keeps immediate typing during restore", async (t) => {
+  const panel = await publishPanel(t, () => ({ accepted: true, maps: [], results: [] }));
+  assert.equal(panel.name.value, "Local");
+  const link = reopenMap();
+  assert.equal(panel.name.value, "");
+  panel.type("   ");
+  panel.publish();
+  assert.equal(panel.name.validity.valueMissing, true);
+  assert.equal(panel.maps().length, 0);
+  panel.type("City parks");
+  panel.plugin.applyProjectState?.(panel.app, link);
+  assert.equal(panel.name.value, "City parks");
+  panel.publish();
+  // Drain the publish handler before checking the captured manifest.
+  await nextTurn();
+  assert.equal(panel.maps()[0].key, link.mapKey);
+  assert.equal(panel.maps()[0].name, "City parks");
+  panel.plugin.applyProjectState?.(panel.app, { ...link, mapKey: "another" });
+  assert.equal(panel.name.value, "");
+});
+
+it("retries a lost first response with the attempted name and key", async (t) => {
+  const panel = await publishPanel(t, () => {
+    throw new TypeError("Response lost");
+  });
+  panel.type("City parks");
+  panel.publish();
+  // The failed apply must finish before retrying.
+  await nextTurn();
+  assert.equal(panel.name.value, "City parks");
+  const [first] = panel.maps();
+  assert.ok(first.key);
+  assert.deepEqual(panel.plugin.getProjectState?.(), {
+    serverUrl: SERVER,
+    mapKey: first.key,
+    layerKeys: {},
+  });
+  panel.publish();
+  // Let the second apply settle before tearing down the panel.
+  await nextTurn();
+  const [, retry] = panel.maps();
+  assert.equal(retry.key, first.key);
+  assert.equal(retry.name, "City parks");
+});
+
+for (const outcome of ["accepted", "lost"]) {
+  it(`keeps the name after reconnecting before the first ${outcome} response`, async (t) => {
+    const pending = Promise.withResolvers<void>();
+    let applies = 0;
+    const panel = await publishPanel(t, async (body) => {
+      if (++applies === 1) await pending.promise;
+      const { key } = (body as GeoLensManifestRequest).maps![0];
+      return { accepted: true, maps: [{ map_key: key, action: "update", map_id: "m" }] };
+    });
+    reopenMap(null);
+    panel.type("City parks");
+    panel.publish();
+    try {
+      await panel.connect();
+      assert.equal(panel.name.disabled, true);
+      assert.equal(panel.calls.filter((call) => call.path === "/api/capabilities").length, 2);
+      if (outcome === "lost") pending.reject(new TypeError("Response lost"));
+    } finally {
+      pending.resolve();
+      // Settle the original publish after the reconnect.
+      await nextTurn();
+    }
+    assert.equal(panel.name.value, "City parks");
+    panel.publish();
+    // Capture the next manifest after the panel is re-enabled.
+    await nextTurn();
+    const [first, retry] = panel.maps();
+    assert.ok(first.key);
+    assert.equal(retry.key, first.key);
+    assert.equal(retry.name, "City parks");
+  });
+
+  it(`keeps the first map key when the ${outcome} response precedes restore`, async (t) => {
+    const panel = await publishPanel(t, (body) => {
+      if (outcome === "lost") throw new TypeError("Response lost");
+      const { key } = (body as { maps: { key: string }[] }).maps[0];
+      return {
+        accepted: true,
+        maps: [{ map_key: key, action: "create", map_id: "m" }],
+        results: [],
+      };
+    });
+    reopenMap(null);
+    panel.type("City parks");
+    panel.publish();
+    // Restore runs only after the first apply has settled.
+    await nextTurn();
+    const [first] = panel.maps();
+    assert.ok(first.key);
+    for (const style of ["terrain", "streets"]) {
+      useAppStore.setState({ basemapStyleUrl: `https://styles.invalid/${style}` });
+      const settings = useAppStore.getState().projectPlugins?.settings;
+      panel.plugin.applyProjectState?.(panel.app, settings?.[GEOLENS_PLUGIN_ID]);
+      assert.equal(panel.name.value, "City parks");
+      assert.deepEqual(settings?.[GEOLENS_PLUGIN_ID], {
+        serverUrl: SERVER,
+        mapKey: first.key,
+        layerKeys: {},
+      });
+    }
+    panel.publish();
+    // Check the retry request after the fake response.
+    await nextTurn();
+    assert.equal(panel.maps()[1].key, first.key);
+    assert.equal(panel.maps()[1].name, "City parks");
+    panel.plugin.applyProjectState?.(panel.app, undefined);
+    assert.equal(panel.plugin.getProjectState?.(), undefined);
+    assert.equal(panel.name.value, useAppStore.getState().projectName);
+  });
+}
+
+for (const step of ["first", "map-only"]) {
+  for (const status of [504, 422]) {
+    it(`retries a ${step} apply after HTTP ${status} without duplicating the map`, async (t) => {
+      const saved = new Map<string, string>();
+      let attempts = 0;
+      const panel = await publishPanel(t, (body) => {
+        const { maps, datasets } = body as GeoLensManifestRequest;
+        const { key, name } = maps![0];
+        if (step === "map-only" && attempts === 0 && datasets.length) {
+          return {
+            accepted: true,
+            results: [{ dataset_key: datasets[0].key, action: "create", job_id: "job" }],
+            maps: [
+              {
+                map_key: key,
+                action: "error",
+                messages: [{ code: "A052", severity: "error", message: "wait" }],
+              },
+            ],
+          };
+        }
+        if (++attempts === 1 && status === 422) {
+          return Response.json({ detail: "Invalid map" }, { status });
+        }
+        saved.set(key, name);
+        if (attempts === 1) return new Response("<html>Gateway Timeout</html>", { status });
+        return {
+          accepted: true,
+          results: [],
+          maps: [{ map_key: key, action: "update", map_id: "parks" }],
+        };
+      });
+      reopenMap(null);
+      useAppStore.setState({ layers: [layer()] });
+      panel.type("City parks");
+      panel.publish();
+      // The panel finishes hashing and uploading before the apply.
+      await t.waitFor(() => assert.equal(panel.name.disabled, false));
+      const sent = panel.maps();
+      assert.equal(sent.length, step === "first" ? 1 : 2);
+      const key = sent[0].key;
+      assert.equal(saved.size, status === 504 ? 1 : 0);
+      assert.equal(
+        panel.calls.some((call) => call.path.endsWith("/cancel")),
+        step === "first" && status === 422,
+      );
+      assert.equal(panel.name.value, "City parks");
+      panel.publish();
+      // Inspect the saved map only after the retry completes.
+      await t.waitFor(() => assert.equal(panel.name.disabled, false));
+      const retry = panel.maps()[sent.length];
+      assert.equal(retry.name, "City parks");
+      if (status === 504) assert.equal(retry.key, key);
+      else assert.notEqual(retry.key, key);
+      assert.deepEqual([...saved], [[retry.key, "City parks"]]);
+    });
+  }
+}
+
+it("keeps the original keys after an empty apply fails on another server", async (t) => {
+  const sent: GeoLensManifestRequest[] = [];
+  const failure = () => new Response("Bad gateway", { status: 502 });
+  const panel = await publishPanel(
+    t,
+    (body) => {
+      sent.push(body as GeoLensManifestRequest);
+      return failure();
+    },
+    () => (sent.length ? { job_id: "job" } : failure()),
+  );
+  const original = reopenMap("saved-map", { "layer-1": "saved-layer" });
+  panel.plugin.applyProjectState?.(panel.app, original);
+  useAppStore.setState({ layers: [layer()] });
+  await panel.connect("https://other.invalid");
+  panel.type("New map");
+  panel.publish();
+  // Both the upload and the empty apply must fail before reconnecting.
+  await t.waitFor(() => assert.equal(panel.name.disabled, false));
+  assert.equal(sent[0].maps, undefined);
+  assert.deepEqual(sent[0].datasets, []);
+  assert.deepEqual(panel.plugin.getProjectState?.(), original);
+  const settings = useAppStore.getState().projectPlugins?.settings;
+  assert.deepEqual(settings?.[GEOLENS_PLUGIN_ID], original);
+  await panel.connect();
+  assert.equal(panel.name.value, "");
+  panel.type("City parks");
+  panel.publish();
+  // Inspect the original server's manifest after the upload.
+  await t.waitFor(() => assert.equal(panel.name.disabled, false));
+  assert.equal(sent[1].maps![0].key, original.mapKey);
+  assert.equal(sent[1].datasets[0].key, original.layerKeys["layer-1"]);
+});
+
+it("a different map restored during publication keeps its own key", async (t) => {
+  const pending = Promise.withResolvers<unknown>();
+  const panel = await publishPanel(t, () => pending.promise);
+  reopenMap(null);
+  panel.type("City parks");
+  panel.publish();
+  const other = { serverUrl: SERVER, mapKey: "other", layerKeys: {} };
+  try {
+    // Apply a different setting while the server is still processing the request.
+    await nextTurn();
+    panel.plugin.applyProjectState?.(panel.app, other);
+    assert.equal(panel.name.value, "");
+  } finally {
+    pending.reject(new TypeError("Response lost"));
+    // Let the lost response reach the panel.
+    await nextTurn();
+  }
+  assert.deepEqual(panel.plugin.getProjectState?.(), other);
+  assert.equal(panel.name.value, "");
+});
+
+it("clears an outgoing name immediately when a project opens during publication", async (t) => {
+  const pending = Promise.withResolvers<unknown>();
+  const panel = await publishPanel(t, () => pending.promise);
+  panel.type("Outgoing draft");
+  panel.publish();
+  try {
+    // Wait for the manifest request to reach the fake server.
+    await nextTurn();
+    assert.equal(panel.name.disabled, true);
+    const link = reopenMap();
+    assert.equal(panel.name.value, "");
+    panel.plugin.applyProjectState?.(panel.app, link);
+  } finally {
+    pending.resolve({ accepted: true, maps: [], results: [] });
+    // Drain the outgoing request before checking the new project.
+    await nextTurn();
+  }
+  assert.equal(panel.name.disabled, false);
+  assert.equal(panel.name.value, "");
+  assert.equal(panel.name.required, true);
+});
 
 describe("runGeoLensPublish", () => {
   beforeEach(() => resetGeoLensPublishCache());
@@ -953,14 +1346,13 @@ describe("review fixes", () => {
     assert.equal(kinds.length, 2);
   });
 
-  it("returns the keys it already created when a later step fails", async () => {
+  it("retains the map and dataset keys when the map-only response is lost", async () => {
     const plan = planGeoLensPublish(input());
     const key = plan.entries[0].datasetKey!;
     let applies = 0;
     const { fetchImpl } = fakeServer({
       "POST /api/ingest/upload": () => ({ job_id: "job-1" }),
       "POST /api/ingest/manifest/apply": () => {
-        // The map resend, after the dataset exists, fails outright.
         if (++applies === 2) throw new Error("network down");
         return {
           accepted: true,
@@ -982,6 +1374,8 @@ describe("review fixes", () => {
       runOptions(fetchImpl, [layer()]),
     );
     assert.equal(result.error, "network down");
+    assert.equal(result.map, null);
+    assert.equal(result.state.mapKey, plan.mapKey);
     assert.deepEqual(result.state.layerKeys, { "layer-1": key });
   });
 
@@ -1013,6 +1407,7 @@ describe("review fixes", () => {
       runOptions(fetchImpl, [layer()], { timeoutMs: 20 }),
     );
     assert.equal(applies, 1);
+    assert.equal(result.state.mapKey, null);
     assert.deepEqual(
       result.pending.map((p) => p.layerId),
       ["layer-1"],
@@ -1063,6 +1458,48 @@ describe("review fixes", () => {
     assert.equal(lastManifest!.maps![0].layers[0].dataset_key, "geolibre-x");
     assert.equal(second.datasets[0].action, "skip");
   });
+
+  for (const reply of ["lost", "504"]) {
+    it(`sends a dataset again as private after a public publish ended unknown (${reply})`, async () => {
+      const state: GeoLensProjectState = {
+        serverUrl: SERVER,
+        mapKey: "geolibre-map-x",
+        layerKeys: { "layer-1": "geolibre-x" },
+      };
+      const plan = planGeoLensPublish(input({ state }));
+      // What the server holds: it commits the public publish, then its reply fails.
+      let visibility: string | undefined;
+      let applies = 0;
+      const { fetchImpl } = fakeServer({
+        "POST /api/ingest/upload": () => ({ job_id: "job-1" }),
+        "POST /api/ingest/manifest/apply": (body) => {
+          const { datasets } = body as GeoLensManifestRequest;
+          if (datasets.length) visibility = datasets[0].visibility;
+          if (++applies === 2) {
+            if (reply === "lost") throw new TypeError("Failed to fetch");
+            return new Response("Gateway Timeout", { status: 504 });
+          }
+          return {
+            accepted: true,
+            results: datasets.map(({ key }) => ({ dataset_key: key, action: "skip" })),
+            maps: [{ map_key: "geolibre-map-x", action: "update", map_id: "m", messages: [] }],
+          };
+        },
+        "POST /api/jobs/job-1/cancel": () => ({}),
+      });
+      const publish = (chosen: "private" | "public") =>
+        runGeoLensPublish(
+          { baseUrl: SERVER, apiKey: "k" },
+          plan,
+          runOptions(fetchImpl, [layer()], { visibility: chosen }),
+        );
+      await publish("private");
+      await assert.rejects(publish("public"), GeoLensPublishUnknownOutcomeError);
+      assert.equal(visibility, "public");
+      await publish("private");
+      assert.equal(visibility, "private");
+    });
+  }
 
   it("dry-runs an unchanged layer by reference without uploading it again", async () => {
     const state: GeoLensProjectState = {
