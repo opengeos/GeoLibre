@@ -696,7 +696,10 @@ class RouteAnimationEngine {
     window.requestAnimationFrame(() => {
       const linking = shaderStatus(layer).includes("pending");
       this.draw();
-      if (linking && !this.destroyed) this.handleModelDrawn(layer);
+      // A newer layer runs its own redraws.
+      if (linking && !this.destroyed && this.drawnModelLayer === layer) {
+        this.handleModelDrawn(layer);
+      }
     });
   }
 

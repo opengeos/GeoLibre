@@ -306,7 +306,7 @@ describe("aircraft sizes", () => {
     assert.equal(close, 1, "close up it is the real size");
     const far = aircraftDrawScale("plane", 1, 5, 40);
     near(far / metersPerPixel(5, 40), ROUTE_MODEL_MIN_PIXELS, 1e-6, "far pixel length");
-    assert.ok(far > 35);
+    assert.ok(far > AIRCRAFT_BASE_LENGTH_M.plane);
     assert.ok(Number.isFinite(aircraftDrawScale("plane", 1, 5, 90)), "pole stays finite");
   });
 
