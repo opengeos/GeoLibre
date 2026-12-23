@@ -1043,7 +1043,12 @@ describe("a plan made zoomed out", () => {
   }
   /** Hold every elevation request until the test answers it with one height. */
   function holdElevation() {
-    const asks: { url: string; signal: AbortSignal; answer: (height: number) => void }[] = [];
+    const asks: {
+      url: string;
+      signal: AbortSignal;
+      answer: (height: number) => void;
+      fail: () => void;
+    }[] = [];
     mock.method(globalThis, "fetch", (url: string, init?: RequestInit) => {
       const signal = init!.signal!;
       return new Promise((resolve, reject) => {
@@ -1051,7 +1056,8 @@ describe("a plan made zoomed out", () => {
           resolve(
             new Response(JSON.stringify({ elevation: Array(pointsAsked(url)).fill(height) })),
           );
-        asks.push({ url, signal, answer });
+        const fail = () => resolve(new Response("", { status: 503 }));
+        asks.push({ url, signal, answer, fail });
         signal.addEventListener("abort", () => reject(signal.reason));
       });
     });
@@ -1231,6 +1237,29 @@ describe("a plan made zoomed out", () => {
     assert.equal(asks.length, 2);
   });
 
+  it("asks for the moved corners when the request they were waiting for fails", async () => {
+    const asks = holdElevation();
+    const s = planAt(5);
+    await settle(2000);
+    updateFlightPlanOptions(s.app, { transitionMeters: 350, takeoffMeters: 700 });
+    await settle(2000);
+    assert.equal(asks.length, 1);
+    asks[0].fail();
+    await settle(2000);
+    assert.equal(asks.length, 2);
+    asks[1].answer(REAL_M);
+    await settle(2000);
+    assert.equal(top(s), REAL_M + 150);
+    // The same corners again: a service that is down is not asked on every event.
+    updateFlightPlanOptions(s.app, { takeoffMeters: 900 });
+    await settle(2000);
+    assert.equal(asks.length, 3);
+    asks[2].fail();
+    s.fire("sourcedata", sourceLoaded);
+    await settle(2000);
+    assert.equal(asks.length, 3);
+  });
+
   it("takes the answer for the ground off screen when the height is edited zoomed in", async () => {
     const asks = holdElevation();
     const s = planAt(5);
@@ -1245,6 +1274,11 @@ describe("a plan made zoomed out", () => {
     const line = zs(onlyLayer(s));
     assert.equal(line[0], 2300);
     assert.equal(line[line.length - 1], REAL_M);
+    // The rest of the detailed terrain comes on screen: it is better than the answer.
+    s.setDrawnWhere(() => true);
+    s.fire("sourcedata", sourceLoaded);
+    await settle(1000);
+    assert.equal(zs(onlyLayer(s)).at(-1), 2300);
   });
 
   it("takes the answer when the panel closes after a height edit", async () => {

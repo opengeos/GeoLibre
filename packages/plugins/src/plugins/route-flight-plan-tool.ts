@@ -331,18 +331,31 @@ function requestRemoteGround(app: GeoLibreAppAPI, path: LngLat[], ground: (numbe
     );
     if (remoteAbort === abort) remoteAbort = undefined;
     const plan = remoteAsked;
-    // Nothing answered (the service failed): keep the state as it is.
-    if (!plan || abort.signal.aborted || !wanted() || remote.every((g) => g === null)) return;
+    if (!plan || abort.signal.aborted || !wanted()) return;
     const answered = new Map(path.map((p, i) => [p.join(), ground[i]]));
     missing.forEach((i, k) => answered.set(path[i].join(), remote[k]));
     // Heights edited meanwhile can move the corners of the path: ask for the new ones next.
     const now = flightPlanPath(plan, getActiveMeanRadiusMeters());
-    if (now.some((p) => !answered.has(p.join()))) remoteAsked = null;
-    // The samples are gone when the panel closed meanwhile: go on from those of the request.
-    const samples = groundMemo?.length === now.length ? groundMemo : [];
-    const merged = now.map((p, i) => samples[i] ?? answered.get(p.join()) ?? null);
-    groundMemo = merged;
-    knownGround = new Map(now.map((p, i) => [p.join(), merged[i]]));
+    const moved = now.some((p) => !answered.has(p.join()));
+    if (moved) remoteAsked = null;
+    if (remote.some((g) => g !== null)) {
+      // The samples are gone when the panel closed meanwhile: go on from those of the request.
+      const aligned = groundMemo !== null && sameOrder(now);
+      const samples = (aligned && groundMemo) || [];
+      const standIns = (aligned && coarseMemo) || [];
+      const merged = now.map((p, i) => samples[i] ?? answered.get(p.join()) ?? null);
+      // Zoomed in, the map has better ground to come for what it has not drawn
+      // yet, so there the answer only stands in.
+      const detailed = mapZoom(app) >= DETAILED_DEM_MIN_ZOOM;
+      groundMemo = detailed ? now.map((_, i) => samples[i] ?? null) : merged;
+      coarseMemo = groundMemo.map((g, i) =>
+        g === null ? (merged[i] ?? standIns[i] ?? null) : null,
+      );
+      knownGround = new Map(now.map((p, i) => [p.join(), merged[i]]));
+    } else if (!moved) {
+      // Nothing answered (the service failed): keep the state as it is.
+      return;
+    }
     refreshQuietly(app, { select: false });
   }, REMOTE_GROUND_DELAY_MS);
 }
