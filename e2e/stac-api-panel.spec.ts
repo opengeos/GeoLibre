@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { expect, test, type Page } from "./test";
 import { bindMapLibreMap, waitForMap, waitForMapLoaded } from "./helpers";
 
@@ -521,7 +522,11 @@ test("Load point clouds is offered for results with a cloud, and reports the one
   await expect(load).toBeEnabled();
 });
 
-test("COPC results load as one tile set layer", async ({ page }) => {
+test("COPC results load as one tile set layer, or save as a .vpc", async ({ page }) => {
+  // Without the save picker the app downloads the file, which the test can read.
+  await page.addInitScript(() => {
+    delete (window as unknown as Record<string, unknown>).showSaveFilePicker;
+  });
   const cloud = (id: string) => ({
     copc: {
       href: `https://data.test/${id}.copc.laz`,
@@ -575,6 +580,19 @@ test("COPC results load as one tile set layer", async ({ page }) => {
 
   await page.getByRole("checkbox", { name: "Select cloud-a" }).check();
   await page.getByRole("checkbox", { name: "Select cloud-c" }).check();
+
+  // The same two results can be kept as a virtual point cloud file instead.
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Save as .vpc" }).click();
+  const saved = await download;
+  expect(saved.suggestedFilename()).toBe("stac-point-clouds.vpc");
+  const vpc = JSON.parse(await readFile((await saved.path()) ?? "", "utf8"));
+  expect(vpc.type).toBe("FeatureCollection");
+  expect(
+    vpc.features.map((feature: { assets: { data: { href: string } } }) => feature.assets.data.href),
+  ).toEqual(["https://data.test/a.copc.laz", "https://data.test/c.copc.laz"]);
+  await expect(page.getByText("Saved a virtual point cloud of 2 tiles.")).toBeVisible();
+
   await load.click();
   await expect(page.getByText(/Added 2 point cloud tiles as one layer/)).toBeVisible();
   const layers = page.getByRole("complementary", { name: "Layers" });

@@ -98,6 +98,7 @@ import {
   type StacRenderSpec,
 } from "./stac-render";
 import { planPointClouds, pointCloudsOf } from "./stac-pointclouds";
+import { buildVpc } from "./vpc-file";
 import { RASTER_MOSAIC_METADATA_KEY, rasterMosaicFile } from "./raster-mosaic-manifest";
 import {
   virtualMosaicKeys,
@@ -115,7 +116,7 @@ import {
   planDownloads,
   runDownloads,
 } from "./stac-downloads";
-import { el, setDisabled } from "../panel-dom";
+import { el, saveBinaryFileWithHost, setDisabled } from "../panel-dom";
 import { addVectorLayersFromUrl } from "./maplibre-vector";
 import { addLidarLayerFromUrl, addLidarTileSetLayer } from "./components/lidar";
 import { addZarrRasterLayer } from "./components/zarr";
@@ -304,6 +305,10 @@ export interface StacLabels {
   pointCloudsSkipped: (count: number) => string;
   pointCloudsGroup: (count: number) => string;
   pointCloudsTileSet: (count: number) => string;
+  pointCloudsVpc: string;
+  pointCloudsVpcHint: string;
+  pointCloudsVpcSaved: (count: number) => string;
+  pointCloudsVpcLeftOut: (count: number) => string;
   selectAll: string;
   selectResult: (title: string) => string;
   selectedCount: (count: number) => string;
@@ -483,6 +488,13 @@ let labels: StacLabels = {
   pointCloudsGroup: (count) => `STAC point clouds (${count})`,
   pointCloudsTileSet: (count) =>
     `Added ${count} point cloud tiles as one layer. Zoom in to see the points.`,
+  pointCloudsVpc: "Save as .vpc",
+  pointCloudsVpcHint:
+    "Save the point clouds of the selected results as a virtual point cloud (.vpc) that GeoLibre, PDAL and QGIS can open",
+  pointCloudsVpcSaved: (count) =>
+    `Saved a virtual point cloud of ${count} ${count === 1 ? "tile" : "tiles"}.`,
+  pointCloudsVpcLeftOut: (count) =>
+    `${count} ${count === 1 ? "tile" : "tiles"} without a web address ${count === 1 ? "was" : "were"} left out.`,
   selectAll: "Select all",
   selectResult: (title) => `Select ${title}`,
   selectedCount: (count) => `${count} selected`,
@@ -1925,6 +1937,11 @@ function buildPanel(container: HTMLElement): () => void {
   pointCloudButton.style.cssText = style.button;
   pointCloudButton.title = labels.pointCloudsHint;
   pointCloudButton.hidden = true;
+  const vpcButton = el("button", labels.pointCloudsVpc);
+  vpcButton.type = "button";
+  vpcButton.style.cssText = style.button;
+  vpcButton.title = labels.pointCloudsVpcHint;
+  vpcButton.hidden = true;
   searchSection.append(
     catalogInfo,
     collectionSelect,
@@ -2238,7 +2255,7 @@ function buildPanel(container: HTMLElement): () => void {
   const combineRow = el("div");
   combineRow.style.cssText = `${style.row}flex-wrap:wrap;`;
   mosaicSelect.style.cssText += "flex:1 1 0;min-width:0;width:auto;";
-  combineRow.append(mosaicSelect, pointCloudButton);
+  combineRow.append(mosaicSelect, pointCloudButton, vpcButton);
   selectionBar.append(selectAllRow, addRow, combineRow, downloadRow, progressRow);
 
   /** The ticked results, in the order the list shows them. */
@@ -2475,6 +2492,7 @@ function buildPanel(container: HTMLElement): () => void {
   const updateMosaicMenu = (): void => {
     const items = checkedItems();
     pointCloudButton.hidden = pointCloudsOf(items).clouds.length < 2;
+    vpcButton.hidden = planPointClouds(items, itemBbox).tiles.length < 2;
     mosaicSelect.innerHTML = "";
     // A choice is offered when two ticked results can really be combined with it: the bands, a
     // footprint and files the renderer can read.
@@ -2504,7 +2522,8 @@ function buildPanel(container: HTMLElement): () => void {
     }
     mosaicSelect.hidden =
       items.length < 2 || (!combinations.size && !indices.size && !files.length);
-    combineRow.style.display = mosaicSelect.hidden && pointCloudButton.hidden ? "none" : "flex";
+    combineRow.style.display =
+      mosaicSelect.hidden && pointCloudButton.hidden && vpcButton.hidden ? "none" : "flex";
     if (mosaicSelect.hidden) return;
     const placeholder = el("option", labels.mosaic);
     placeholder.value = "";
@@ -3003,6 +3022,42 @@ function buildPanel(container: HTMLElement): () => void {
       setStatus(error instanceof Error ? error.message : labels.addFailed, true);
     } finally {
       setDisabled(pointCloudButton, false);
+    }
+  });
+  vpcButton.addEventListener("click", async () => {
+    if (vpcButton.disabled) return;
+    setDisabled(vpcButton, true);
+    try {
+      // The unsigned address is what the file keeps; a signature would expire. The viewer reads
+      // web addresses only, so a tile at `s3://` is left out.
+      const { tiles } = planPointClouds(checkedItems(), itemBbox);
+      const listed = tiles.filter((tile) => /^https?:\/\//i.test(tile.asset.href));
+      if (!listed.length) throw new Error(labels.pointCloudsNone);
+      const text = buildVpc(
+        listed.map((tile) => ({
+          href: tile.asset.href,
+          bbox: tile.bbox,
+          id: tile.item.id,
+          properties: tile.item.properties,
+        })),
+      );
+      const saved = await saveBinaryFileWithHost(
+        appRef,
+        "stac-point-clouds.vpc",
+        new Blob([text], { type: "application/json" }),
+        { description: "Virtual point cloud", extensions: ["vpc"], mimeType: "application/json" },
+      );
+      if (!saved) return;
+      const left = tiles.length - listed.length;
+      setStatus(
+        [labels.pointCloudsVpcSaved(listed.length), left ? labels.pointCloudsVpcLeftOut(left) : ""]
+          .filter(Boolean)
+          .join(" "),
+      );
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : labels.addFailed, true);
+    } finally {
+      setDisabled(vpcButton, false);
     }
   });
   mosaicSelect.addEventListener("change", async () => {
