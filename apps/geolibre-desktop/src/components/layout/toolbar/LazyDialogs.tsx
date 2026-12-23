@@ -127,6 +127,11 @@ export const ShareProjectDialog = lazy(() =>
     import("../ShareProjectDialog").then((m) => m.ShareProjectDialog),
   ),
 );
+export const StoryMapPanel = lazy(() =>
+  loadLazyDialog("StoryMapPanel", () =>
+    import("../../storymap/StoryMapPanel").then((m) => m.StoryMapPanel),
+  ),
+);
 
 /**
  * Mounts a lazily loaded dialog the first time it opens and keeps it mounted
