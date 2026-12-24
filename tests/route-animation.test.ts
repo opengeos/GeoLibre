@@ -921,7 +921,7 @@ describe("camera views", () => {
       setRouteAnimationSettings({ followCamera: true });
       assert.equal(jumps.at(-1)!.bearing, 90);
       advance(250);
-      assert.ok(jumps.at(-1)!.bearing! < 90, "and then looks to the left");
+      assert.ok((jumps.at(-1)!.bearing as number) < 90, "and then looks to the left");
     });
   });
 
