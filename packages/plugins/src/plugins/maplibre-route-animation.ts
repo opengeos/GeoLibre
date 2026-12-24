@@ -486,6 +486,8 @@ class RouteAnimationEngine {
   // before a view lifted the center off the ground (null while untouched).
   private readonly cameraEase = new RouteCameraEase();
   private viewSeconds = 0;
+  /** Playback time before the current view: a model's animations run on when the view changes. */
+  private earlierSeconds = 0;
   private savedCenterClamp: boolean | null = null;
   /** The map camera as the pilot view left it, to tell when something else moved it. */
   private pilotCamera = "";
@@ -642,10 +644,10 @@ class RouteAnimationEngine {
       settings.followCamera &&
       settings.cameraView !== this.settings.cameraView;
     // The time played without Follow was not spent in the view.
-    if (settings.followCamera && !this.settings.followCamera) this.viewSeconds = 0;
+    if (settings.followCamera && !this.settings.followCamera) this.restartViewTime();
     this.settings = settings;
     if (viewChanged) {
-      this.viewSeconds = 0;
+      this.restartViewTime();
       if (shouldEaseRouteCamera()) this.cameraEase.start(this.readCamera(), performance.now());
       else this.cameraEase.cancel();
     }
@@ -653,6 +655,16 @@ class RouteAnimationEngine {
     this.render();
     if (settings.playing && !wasPlaying && this.totalMeters > 0) this.play();
     else if (!settings.playing && wasPlaying) this.pause();
+  }
+
+  private restartViewTime(): void {
+    this.earlierSeconds += this.viewSeconds;
+    this.viewSeconds = 0;
+  }
+
+  /** Seconds played so far, which place a model's animations (its rotors). */
+  private playedSeconds(): number {
+    return this.earlierSeconds + this.viewSeconds;
   }
 
   /**
@@ -1115,7 +1127,7 @@ class RouteAnimationEngine {
               this.settings.color,
               this.handleModelReady,
             ),
-      flying: this.settings.playing,
+      animationSeconds: this.settings.playing ? this.playedSeconds() : undefined,
       headingOffset: this.settings.modelHeadingOffset,
       model,
       color: this.settings.color,
