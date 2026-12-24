@@ -28,7 +28,7 @@ import {
   writeMssqlTable,
   writePostgisTable,
   writeVectorToSource,
-} from "@geolibre/processing";
+} from "@geolibre/processing/sidecar-client";
 import type { FeatureCollection } from "geojson";
 import type { TFunction } from "i18next";
 import type { Map as MapLibreMap } from "maplibre-gl";

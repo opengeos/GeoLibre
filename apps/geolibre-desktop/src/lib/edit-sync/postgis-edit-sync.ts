@@ -36,7 +36,7 @@ import {
   readPostgisTable,
   writePostgisTable,
   type ReadPostgisTableResult,
-} from "@geolibre/processing";
+} from "@geolibre/processing/sidecar-client";
 import type { Feature, FeatureCollection } from "geojson";
 import { databaseBaselineKeys, databaseFeatureKeys } from "../database-tables";
 import { resolvePostgisConnection } from "../postgis-connections";

@@ -4,7 +4,7 @@ import {
   MssqlSessionExpiredError,
   type ConnectMssqlRequest,
   type MssqlAuthMethod,
-} from "@geolibre/processing";
+} from "@geolibre/processing/sidecar-client";
 import { ignoreSidecarStartError, startGeoLibreSidecar } from "./sidecar";
 import {
   readSavedMssqlConnections,

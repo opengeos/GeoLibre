@@ -54,6 +54,15 @@ function staticRelativeImports(file: string): string[] {
   });
 }
 
+/** Every app file reachable from `entry` through runtime imports. */
+function staticImportGraph(entry: string): string[] {
+  const files = new Set([path.join(root, entry)]);
+  for (const file of files) {
+    for (const dependency of staticRelativeImports(file)) files.add(dependency);
+  }
+  return [...files];
+}
+
 function findStaticImportPath(entry: string, target: string): string[] | null {
   const absoluteEntry = path.join(root, entry);
   const absoluteTarget = path.join(root, target);
@@ -133,6 +142,32 @@ describe("first-view feature import graph", () => {
     const handlers = read("apps/geolibre-desktop/src/hooks/desktop-shell/useRasterFileHandlers.ts");
     assert.doesNotMatch(handlers, /from ["']@geolibre\/processing["']/);
     assert.match(handlers, /await import\(["']@geolibre\/processing["']\)/);
+  });
+
+  it("keeps the processing tool library out of the default shell graph", () => {
+    const entry = "apps/geolibre-desktop/src/App.tsx";
+    const barrel =
+      /(?:^|\n)\s*(?:import|export)\s+([^;]*?)\s+from\s+["']@geolibre\/processing["']/g;
+    const sideEffect = /^\s*import\s+["']@geolibre\/processing["']/m;
+    const importers = staticImportGraph(entry).filter((file) => {
+      const source = readFileSync(file, "utf8");
+      return (
+        sideEffect.test(source) ||
+        [...source.matchAll(barrel)].some((match) => !isTypeOnlyClause(match[1]))
+      );
+    });
+    // One value import of the package root loads every tool. Import what the
+    // first view needs from a subpath, such as `@geolibre/processing/parameters`.
+    assert.deepEqual(
+      importers.map((file) => path.relative(root, file)),
+      [],
+    );
+    for (const implementation of [
+      "apps/geolibre-desktop/src/lib/reactive-executor.ts",
+      "apps/geolibre-desktop/src/lib/scripting/scriptingApi.ts",
+    ]) {
+      assert.equal(findStaticImportPath(entry, implementation), null);
+    }
   });
 
   it("keeps Print Layout behind its toolbar-opened deferred import", () => {

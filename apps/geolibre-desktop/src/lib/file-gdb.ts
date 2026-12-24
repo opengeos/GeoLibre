@@ -5,7 +5,7 @@ import {
   runVectorToVector,
   type ConversionJob,
   type VectorDatasetLayer,
-} from "@geolibre/processing";
+} from "@geolibre/processing/sidecar-client";
 import { join, tempDir } from "@tauri-apps/api/path";
 import { remove } from "@tauri-apps/plugin-fs";
 import type { FeatureCollection } from "geojson";

@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { beforeEach, describe, it } from "node:test";
-import { DEFAULT_LAYER_STYLE, useAppStore, type GeoLibreLayer } from "@geolibre/core";
+import {
+  clearVectorDatasets,
+  DEFAULT_LAYER_STYLE,
+  featureCollectionToGeoArrow,
+  registerVectorDataset,
+  useAppStore,
+  type GeoLibreLayer,
+} from "@geolibre/core";
 import {
   addClickedPointLayer,
   bufferPresetsFor,
@@ -88,17 +95,17 @@ describe("clickedPointLayer", () => {
 });
 
 describe("resolveQuickTool", () => {
-  it("resolves tools from the vector registry", () => {
-    assert.equal(resolveQuickTool("buffer")?.id, "buffer");
-    assert.equal(resolveQuickTool("centroids")?.id, "centroids");
+  it("resolves tools from the vector registry", async () => {
+    assert.equal((await resolveQuickTool("buffer"))?.id, "buffer");
+    assert.equal((await resolveQuickTool("centroids"))?.id, "centroids");
   });
 
-  it("resolves tools from the network registry", () => {
-    assert.equal(resolveQuickTool("isochrone")?.id, "isochrone");
+  it("resolves tools from the network registry", async () => {
+    assert.equal((await resolveQuickTool("isochrone"))?.id, "isochrone");
   });
 
-  it("returns undefined for an unknown id", () => {
-    assert.equal(resolveQuickTool("not-a-tool"), undefined);
+  it("returns undefined for an unknown id", async () => {
+    assert.equal(await resolveQuickTool("not-a-tool"), undefined);
   });
 });
 
@@ -170,6 +177,62 @@ describe("runQuickAnalysis", () => {
     assert.equal(layerId, null);
     assert.equal(useAppStore.getState().layers.length, 0);
     assert.equal(getQuickAnalysisStatus().phase, "error");
+  });
+
+  it("shows progress and records the run when the tools cannot load, then tries again", async () => {
+    const point = clickedPointLayer(0, 0);
+    const run = (load?: () => Promise<never>) =>
+      runQuickAnalysis(
+        {
+          toolId: "buffer",
+          parameters: { layer: point.id, distance: 1, units: "kilometers" },
+          extraLayers: [point],
+          resultName: "Buffer 1 km",
+          mapControllerRef: controllerRef() as never,
+        },
+        load,
+      );
+
+    const failing = run(() => Promise.reject(new Error("chunk fetch failed")));
+    assert.deepEqual(getQuickAnalysisStatus(), { phase: "running", toolName: "buffer" });
+    assert.equal(await failing, null);
+    assert.deepEqual(getQuickAnalysisStatus(), {
+      phase: "error",
+      toolName: "buffer",
+      message: "chunk fetch failed",
+    });
+    const recorded = useAppStore.getState().processingHistory.at(-1);
+    assert.equal(recorded?.status, "error");
+    assert.equal(recorded?.error, "chunk fetch failed");
+
+    assert.ok(await run());
+    assert.deepEqual(getQuickAnalysisStatus(), { phase: "idle" });
+  });
+
+  it("uses the layers of the request when the project changes while the tools load", async () => {
+    useAppStore.setState({ layers: [pointsLayer("picked", [[0, 0]])] });
+    const running = runQuickAnalysis({
+      toolId: "centroids",
+      parameters: { layer: "picked" },
+      resultName: "Centroids",
+      mapControllerRef: controllerRef() as never,
+    });
+    useAppStore.setState({ layers: [pointsLayer("picked", [])] });
+    assert.ok(await running);
+  });
+
+  it("keeps the features of a layer whose dataset is dropped while the tools load", async () => {
+    const { geojson, ...layer } = pointsLayer("picked", [[0, 0]]);
+    const datasetId = registerVectorDataset(featureCollectionToGeoArrow(geojson!)!);
+    useAppStore.setState({ layers: [{ ...layer, datasetId }] });
+    const running = runQuickAnalysis({
+      toolId: "centroids",
+      parameters: { layer: "picked" },
+      resultName: "Centroids",
+      mapControllerRef: controllerRef() as never,
+    });
+    clearVectorDatasets();
+    assert.ok(await running);
   });
 
   it("surfaces a tool's soft failure as an error and records it as failed", async () => {

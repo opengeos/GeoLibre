@@ -7,8 +7,17 @@
   "types": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts",
-    "./parameters": "./src/parameters.ts",
+    "./cog-convert": "./src/cog-convert.ts",
+    "./earth-curvature": "./src/earth-curvature.ts",
+    "./line-of-sight": "./src/line-of-sight.ts",
     "./output-format": "./src/output-format.ts",
+    "./parameters": "./src/parameters.ts",
+    "./pmtiles-extract": "./src/pmtiles-extract.ts",
+    "./raster-client": "./src/raster-client.ts",
+    "./raster-subset": "./src/raster-subset.ts",
+    "./sidecar-client": "./src/sidecar-client.ts",
+    "./terrain-source": "./src/terrain-source.ts",
+    "./terrain-viewshed": "./src/terrain-viewshed.ts",
     "./wasm-input-limits": "./src/wasm-input-limits.ts"
   },
   "dependencies": {

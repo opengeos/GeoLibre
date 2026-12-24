@@ -31,7 +31,7 @@ import {
   type RefObject,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { getReactiveStatusSnapshot, subscribeReactiveStatus } from "../../lib/reactive-executor";
+import { getReactiveStatusSnapshot, subscribeReactiveStatus } from "../../lib/reactive-layers";
 
 interface AppControlsPanelProps {
   mapControllerRef: RefObject<MapEngine | null>;

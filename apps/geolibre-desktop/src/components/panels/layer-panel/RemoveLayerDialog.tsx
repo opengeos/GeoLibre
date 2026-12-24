@@ -11,7 +11,7 @@ import {
   DialogDescription,
 } from "@geolibre/ui";
 import { unregisterPostgisConnection } from "../../../lib/postgis-connections";
-import { findReactiveDependentLayers } from "../../../lib/reactive-executor";
+import { findReactiveDependentLayers } from "../../../lib/reactive-layers";
 
 interface RemoveLayerDialogProps {
   /** The layer awaiting confirmation, or null when the dialog is closed. */

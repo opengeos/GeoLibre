@@ -12,7 +12,7 @@ import {
   registerPMTilesArchive,
   type MapEngine,
 } from "@geolibre/map";
-import { extractPmtiles, type PmtilesExtractProgress } from "@geolibre/processing";
+import { extractPmtiles, type PmtilesExtractProgress } from "@geolibre/processing/pmtiles-extract";
 import { Button, Input, Label, Select } from "@geolibre/ui";
 import {
   Check,

@@ -1,6 +1,10 @@
 import type { GeoLibreLayer } from "@geolibre/core";
 import { readableStacLayerHref } from "@geolibre/plugins/stac-signing";
-import { extractCogSubset, extractWmsSubset, extractXyzTileSubset } from "@geolibre/processing";
+import {
+  extractCogSubset,
+  extractWmsSubset,
+  extractXyzTileSubset,
+} from "@geolibre/processing/raster-subset";
 
 import { describeCogReadError } from "./raster-access";
 import { normalizeSubdomains, rasterSubsetKind, type RasterSubsetKind } from "./raster-subset-kind";
