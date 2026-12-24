@@ -576,17 +576,26 @@ function fakeServer(handlers: Record<string, (body: unknown, url: string) => unk
   return { fetchImpl, calls };
 }
 
+const serverGroups = [
+  { id: "g-parks", name: "Parks" },
+  { id: "g-roads", name: "Roads" },
+];
+
 async function publishPanel(
   t: TestContext,
   apply: (body: unknown) => unknown,
   upload: () => unknown = () => ({ job_id: "job" }),
   dry: (body: unknown) => unknown = () => ({ accepted: true, dry_run: true }),
   earlierJob: () => unknown = () => ({ status: "complete", dataset_id: "cities" }),
+  groups: () => unknown[] = () => serverGroups,
 ) {
   const { fetchImpl, calls } = fakeServer({
     "GET /api/search/datasets/": () => ({ features: [] }),
     "GET /api/settings/feature-flags/": () => ({}),
-    "GET /api/capabilities": () => ({ publish_contract: 2, me: { permissions: ["upload"] } }),
+    "GET /api/capabilities": () => ({
+      publish_contract: 2,
+      me: { permissions: ["upload"], groups: groups() },
+    }),
     "POST /api/ingest/upload": upload,
     "GET /api/jobs/job": () => ({ status: "complete", dataset_id: "cities" }),
     "GET /api/jobs/earlier": earlierJob,
@@ -2044,6 +2053,356 @@ describe("warnings before a publish", () => {
   });
 });
 
+describe("sharing with groups", () => {
+  beforeEach(() => resetGeoLensPublishCache());
+
+  const groupsSelect = () =>
+    [...document.querySelectorAll("label")]
+      .find((label) => label.textContent!.startsWith(labels.publishGroups))!
+      .querySelector("select")!;
+  const choose = (value: string) => {
+    const select = groupsSelect();
+    select.value = value;
+    changed(select);
+  };
+  const changed = (control: HTMLElement) =>
+    control.dispatchEvent(
+      new (document.defaultView as unknown as typeof window).Event("change", { bubbles: true }),
+    );
+  const box = (name: string) =>
+    [...document.querySelectorAll("label")]
+      .find((label) => label.textContent === name)!
+      .querySelector("input")!;
+  const check = (name: string, checked = true) => {
+    box(name).checked = checked;
+    changed(box(name));
+  };
+  const alerts = () =>
+    [...document.querySelectorAll('[role="alert"]')].map((e) => e.textContent).join("");
+  const saved = (body: unknown) => {
+    const { maps, datasets } = body as GeoLensManifestRequest;
+    return {
+      accepted: true,
+      results: datasets.map((d) => ({ dataset_key: d.key, action: "skip" })),
+      maps: [{ map_key: maps![0].key, action: "update", map_id: "m", messages: [] }],
+    };
+  };
+
+  it("leaves groups out unless the user changes them, then goes back to that", async (t) => {
+    const panel = await publishPanel(t, saved);
+    useAppStore.setState({ layers: [layer()] });
+    const publish = async () => {
+      panel.publish();
+      // The panel hashes and uploads the layer before the apply.
+      await t.waitFor(() => assert.equal(panel.name.disabled, false));
+      return panel.calls.filter((c) => c.method === "POST" && c.path.endsWith("/apply")).at(-1)!
+        .body as GeoLensManifestRequest;
+    };
+    const first = await publish();
+    assert.equal("groups" in first.maps![0], false);
+    assert.equal("groups" in first.datasets[0], false);
+
+    choose("choose");
+    check("Roads");
+    const chosen = await publish();
+    assert.deepEqual(chosen.maps![0].groups, ["g-roads"]);
+    assert.deepEqual(chosen.datasets[0].groups, ["g-roads"], "an unchanged layer is sent again");
+
+    assert.equal(groupsSelect().value, "");
+    assert.equal(box("Roads").checked, false);
+    const later = await publish();
+    assert.equal("groups" in later.maps![0], false);
+
+    choose("none");
+    assert.deepEqual((await publish()).maps![0].groups, []);
+  });
+
+  it("says what groups change, and what they don't, before they are replaced", async (t) => {
+    await publishPanel(t, saved);
+    const hint = () =>
+      [...document.querySelectorAll("div")].find((e) => e.textContent === labels.publishGroupsHint)!
+        .style.display;
+    assert.match(labels.publishGroupsHint, /every other group is removed/i);
+    assert.match(labels.publishGroupsHint, /not listed/);
+    assert.match(labels.publishGroupsHint, /Only Private limits access/);
+    assert.equal(hint(), "none");
+    for (const setting of ["choose", "none"]) {
+      choose(setting);
+      assert.equal(hint(), "");
+    }
+  });
+
+  for (const failure of ["upload", "item", "import"] as const) {
+    it(`says that a published layer keeps its groups when its ${failure} fails`, async (t) => {
+      let failing = false;
+      const refused = (body: unknown) => {
+        const { maps = [], datasets } = body as GeoLensManifestRequest;
+        const refusal = { action: "error", errors: ["Refused."], messages: [] };
+        return {
+          accepted: true,
+          results: datasets.map((d) => ({
+            dataset_key: d.key,
+            job_id: "earlier",
+            action: "update",
+            ...(failing && failure === "item" ? refusal : {}),
+          })),
+          maps: maps.map((m) => ({ map_key: m.key, action: "update", map_id: "m", messages: [] })),
+        };
+      };
+      const panel = await publishPanel(
+        t,
+        refused,
+        () =>
+          failing && failure === "upload"
+            ? new Response("Too large", { status: 413 })
+            : { job_id: "job" },
+        undefined,
+        () =>
+          failing && failure === "import"
+            ? { status: "failed", error_message: "Bad data." }
+            : { status: "complete", dataset_id: "d" },
+      );
+      useAppStore.setState({ layers: [layer({ name: "Trails" })] });
+      const publish = async (groups: string) => {
+        choose(groups);
+        panel.publish();
+        await t.waitFor(() => assert.equal(panel.name.disabled, false));
+        return document.body.textContent!;
+      };
+      const failed = "Trails: not published";
+      const kept = labels.publishLayerKeepsGroups("Trails");
+      failing = true;
+      const unpublished = await publish("none");
+      assert.ok(unpublished.includes(failed) && !unpublished.includes(kept), "no dataset yet");
+      failing = false;
+      assert.ok(!(await publish("none")).includes(kept));
+      failing = true;
+      const geojson = { ...points, features: [...points.features, ...points.features] };
+      useAppStore.setState({ layers: [layer({ name: "Trails", geojson })] });
+      const current = await publish("");
+      assert.ok(current.includes(failed) && !current.includes(kept), "groups weren't sent");
+      const regrouped = await publish("none");
+      assert.ok(regrouped.includes(failed) && regrouped.includes(kept), regrouped);
+    });
+  }
+
+  it("says that GeoLens leaves the groups of a layer it skips as unchanged", async (t) => {
+    let action = "skip";
+    const panel = await publishPanel(t, (body) => {
+      const answer = saved(body);
+      return { ...answer, results: answer.results.map((r) => ({ ...r, action, dataset_id: "d" })) };
+    });
+    useAppStore.setState({ layers: [layer()] });
+    const publish = async (groups: string) => {
+      choose(groups);
+      panel.publish();
+      await t.waitFor(() => assert.equal(panel.name.disabled, false));
+      return document.body.textContent!.includes(labels.publishUnchangedKeepGroups);
+    };
+    assert.equal(await publish("none"), true);
+    assert.equal(await publish(""), false, "groups weren't sent");
+    action = "update";
+    assert.equal(await publish("none"), false, "the dataset took the groups");
+  });
+
+  it("shares a map saved after its datasets with the chosen groups", async (t) => {
+    const panel = await publishPanel(t, (body) => {
+      const { datasets, maps } = body as GeoLensManifestRequest;
+      if (!datasets.length) return saved(body);
+      const wait = { code: "A052", severity: "error", message: "wait" };
+      return {
+        accepted: true,
+        results: datasets.map((d) => ({ dataset_key: d.key, action: "create", job_id: "job" })),
+        maps: [{ map_key: maps![0].key, action: "error", messages: [wait] }],
+      };
+    });
+    useAppStore.setState({ layers: [layer()] });
+    choose("choose");
+    check("Parks");
+    panel.publish();
+    await t.waitFor(() => assert.equal(panel.name.disabled, false));
+    const sent = panel.calls.filter((call) => call.path === "/api/ingest/manifest/apply");
+    assert.deepEqual(
+      sent.map((call) => {
+        const { datasets, maps } = call.body as GeoLensManifestRequest;
+        return [call.method, datasets.length, maps![0].groups];
+      }),
+      [
+        ["DRY", 1, ["g-parks"]],
+        ["POST", 1, ["g-parks"]],
+        ["DRY", 0, ["g-parks"]],
+        ["POST", 0, ["g-parks"]],
+      ],
+    );
+  });
+
+  it("shows a group's new name after a reconnect and keeps it checked", async (t) => {
+    let offered: unknown[] = serverGroups;
+    const panel = await publishPanel(t, saved, undefined, undefined, undefined, () => offered);
+    choose("choose");
+    check("Parks");
+    // The server lists groups by name, so the renamed one moves.
+    offered = [serverGroups[1], { id: "g-parks", name: "Trails" }];
+    await panel.connect();
+    assert.equal(groupsSelect().value, "choose");
+    assert.equal(box("Trails").checked, true);
+    assert.equal(box("Roads").checked, false);
+    panel.publish();
+    await t.waitFor(() => assert.equal(panel.maps().length, 1));
+    assert.deepEqual(panel.maps()[0].groups, ["g-parks"]);
+  });
+
+  it("keeps the choice through a dry run and a reconnect", async (t) => {
+    const panel = await publishPanel(t, saved, undefined, saved);
+    choose("choose");
+    check("Parks");
+    panel.click(labels.publishDryRun);
+    await t.waitFor(() => assert.equal(panel.name.disabled, false));
+    assert.equal(groupsSelect().value, "choose");
+    await panel.connect();
+    assert.equal(groupsSelect().value, "choose");
+    assert.equal(box("Parks").checked, true);
+    panel.publish();
+    await t.waitFor(() => assert.equal(panel.maps().length, 1));
+    assert.deepEqual(panel.maps()[0].groups, ["g-parks"]);
+  });
+
+  it("forgets the choice on another server or key that offers the same group ids", async (t) => {
+    const panel = await publishPanel(t, saved);
+    const pick = () => {
+      choose("choose");
+      check("Parks");
+    };
+    pick();
+    await panel.connect("https://other.example.com");
+    assert.equal(groupsSelect().value, "");
+    assert.equal(box("Parks").checked, false);
+    pick();
+    document.querySelector<HTMLInputElement>('input[type="password"]')!.value = "another-key";
+    await panel.connect("https://other.example.com");
+    assert.equal(groupsSelect().value, "");
+    assert.equal(box("Parks").checked, false);
+  });
+
+  it("asks for a group instead of removing them all when none is checked", async (t) => {
+    const panel = await publishPanel(t, saved);
+    panel.plugin.applyProjectState?.(panel.app, reopenMap());
+    panel.type("City parks");
+    panel.publish();
+    const page = () => document.body.textContent!;
+    await t.waitFor(() => assert.ok(page().includes(labels.publishDone)));
+    choose("choose");
+    panel.publish();
+    assert.equal(panel.name.disabled, false);
+    assert.ok(!page().includes(labels.publishDone), "the earlier outcome is cleared");
+    const alert = [...document.querySelectorAll('[role="alert"]')].map((e) => e.textContent);
+    assert.ok(alert.includes(labels.publishGroupsRequired));
+    assert.equal(document.activeElement === box("Parks"), true);
+    assert.equal(panel.maps().length, 1);
+  });
+
+  it("clears the message about the groups once the choice can be sent", async (t) => {
+    let offered: unknown[] = serverGroups;
+    const panel = await publishPanel(t, saved, undefined, undefined, undefined, () => offered);
+    const refuse = () => {
+      choose("choose");
+      panel.publish();
+      assert.equal(alerts(), labels.publishGroupsRequired);
+    };
+    refuse();
+    check("Parks");
+    assert.equal(alerts(), "");
+
+    check("Parks", false);
+    refuse();
+    choose("none");
+    assert.equal(alerts(), "");
+
+    refuse();
+    // The groups offered to another account start from Keep current.
+    offered = serverGroups.slice(0, 1);
+    panel.click(labels.connect);
+    await t.waitFor(() => assert.equal(groupsSelect().value, ""));
+    assert.equal(alerts(), "");
+  });
+
+  it("clears the message about too many groups at the limit", async (t) => {
+    const many = Array.from({ length: 102 }, (_, i) => ({ id: `g-${i}`, name: `Group ${i}` }));
+    const panel = await publishPanel(t, saved, undefined, undefined, undefined, () => many);
+    choose("choose");
+    for (const { name } of many) check(name);
+    panel.publish();
+    const tooMany = labels.publishGroupsTooMany(100);
+    assert.equal(alerts(), tooMany);
+    check("Group 0", false);
+    assert.equal(alerts(), tooMany, "still one too many");
+    check("Group 1", false);
+    assert.equal(alerts(), "");
+  });
+
+  it("keeps another error when the groups change", async (t) => {
+    const refuse = () => new Response("Bad gateway", { status: 502 });
+    const panel = await publishPanel(t, refuse, undefined, refuse);
+    panel.publish();
+    await t.waitFor(() => assert.ok(alerts().includes("502")));
+    choose("choose");
+    check("Parks");
+    assert.ok(alerts().includes("502"));
+  });
+
+  it("keeps the choice for the accept button after a warning", async (t) => {
+    const panel = await publishPanel(
+      t,
+      saved,
+      undefined,
+      mapAnswer(() => [wider]),
+    );
+    choose("choose");
+    check("Parks");
+    panel.publish();
+    // Let the check answer.
+    await nextTurn();
+    assert.equal(panel.maps().length, 0);
+    acceptButton()!.click();
+    // Let the second check and the apply answer.
+    await nextTurn();
+    assert.deepEqual(panel.maps()[0].groups, ["g-parks"]);
+  });
+
+  it("asks to check the settings when the groups changed after the warnings", async (t) => {
+    const warn = mapAnswer(() => [wider]);
+    const panel = await publishPanel(t, saved, undefined, warn);
+    check("Parks");
+    for (const change of [() => choose("choose"), () => check("Roads"), () => choose("none")]) {
+      panel.publish();
+      await t.waitFor(() => assert.ok(acceptButton()));
+      change();
+      const sent = panel.calls.length;
+      acceptButton()!.click();
+      assert.equal(panel.name.disabled, false, "no run started");
+      assert.equal(panel.calls.length, sent);
+      assert.ok(document.body.textContent!.includes(labels.publishListChanged));
+    }
+    acceptButton()!.click();
+    await t.waitFor(() => assert.equal(panel.maps().length, 1));
+    assert.deepEqual(panel.maps()[0].groups, []);
+  });
+
+  it("forgets the choice when another project opens", async (t) => {
+    const panel = await publishPanel(t, saved);
+    choose("choose");
+    check("Parks");
+    const link = reopenMap();
+    panel.plugin.applyProjectState?.(panel.app, link);
+    panel.type("City parks");
+    panel.publish();
+    // Let the check and the apply answer.
+    await nextTurn();
+    assert.equal(panel.maps()[0].key, link.mapKey);
+    assert.equal("groups" in panel.maps()[0], false);
+  });
+});
+
 describe("GeoLens publish API parsing", () => {
   it("reads the capabilities document", async () => {
     const fetchImpl: GeoLensFetch = async () => ({
@@ -2055,7 +2414,7 @@ describe("GeoLens publish API parsing", () => {
         basemaps: [{ id: "openfreemap-dark", name: "Dark" }, { name: "no id" }],
         flags: { require_metadata_for_publish: false },
         status_order: ["draft", "published"],
-        me: { permissions: ["upload"] },
+        me: { permissions: ["upload"], groups: [...serverGroups, { name: "no id" }, null] },
       }),
     });
     const caps = await fetchPublishCapabilities({ baseUrl: SERVER }, fetchImpl);
@@ -2063,6 +2422,7 @@ describe("GeoLens publish API parsing", () => {
     assert.equal(caps.maxFileSizeBytes, 1000);
     assert.deepEqual(caps.basemaps, [{ id: "openfreemap-dark", name: "Dark" }]);
     assert.equal(caps.canUpload, true);
+    assert.deepEqual(caps.groups, serverGroups);
   });
 
   it("normalizes an apply answer without trusting its shape", () => {

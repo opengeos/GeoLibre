@@ -1285,6 +1285,11 @@ export interface GeoLensManifestOptions {
    * current level of what exists and creates new ones private.
    */
   visibility?: GeoLensPublishVisibility;
+  /**
+   * Ids of the only groups to share the datasets and the map with. Omitted,
+   * GeoLens keeps the current groups of what exists and gives new items none.
+   */
+  groups?: readonly string[];
   /** Publication intent, from the server's `status_order`. */
   intent: string;
   dryRun: boolean;
@@ -1331,6 +1336,7 @@ export function buildGeoLensManifest(
                 sources: [options.sources[entry.datasetKey]] as [GeoLensManifestSource],
                 publication: { intent: options.intent },
                 ...(options.visibility ? { visibility: options.visibility } : {}),
+                ...(options.groups ? { groups: [...options.groups] } : {}),
               },
             ]
           : [],
@@ -1361,6 +1367,7 @@ export function buildGeoLensManifest(
               view: plan.view,
               ...(plan.basemapStyle ? { basemap_style: plan.basemapStyle } : {}),
               ...(options.visibility ? { visibility: options.visibility } : {}),
+              ...(options.groups ? { groups: [...options.groups] } : {}),
               loss_report: lossReport(plan, options.extraLosses),
               layers,
             },
@@ -1442,6 +1449,8 @@ export interface GeoLensPublishRunOptions {
   mapName: string;
   /** Omitted to keep the current level on the server (new items start private). */
   visibility?: GeoLensPublishVisibility;
+  /** Omitted to keep the current groups on the server (new items get none). */
+  groups?: readonly string[];
   intent: string;
   dryRun: boolean;
   clientVersion: string;
@@ -1746,7 +1755,9 @@ export async function runGeoLensPublish(
         "|",
       );
       fingerprints.set(entry.datasetKey, fingerprint);
+      // Only a dataset sent with its upload can change groups.
       if (
+        !options.groups &&
         existingKeys.has(entry.datasetKey) &&
         publishedFingerprints.get(cacheKey(entry.datasetKey)) === fingerprint
       ) {
@@ -1790,6 +1801,7 @@ export async function runGeoLensPublish(
   const base = {
     mapName: options.mapName,
     visibility: options.visibility,
+    groups: options.groups,
     intent: options.intent,
     clientVersion: options.clientVersion,
     sources,
