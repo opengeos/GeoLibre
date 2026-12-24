@@ -44,6 +44,7 @@ import {
   captureRenderScale,
   coverCropRect,
 } from "./canvas-video";
+import type { RouteFrameEncoder } from "./route-video-encoder";
 import { CesiumRouteAnimationEngine } from "./cesium-route-animation";
 import { buildRouteModelDeckLayer, type RouteModelDeckOptions } from "./route-animation-deck-model";
 import type { AircraftKind } from "./route-aircraft-meshes";
@@ -467,6 +468,8 @@ class RouteAnimationEngine {
   private totalMeters = 0;
   private rafId: number | null = null;
   private lastFrame: number | null = null;
+  /** Whether a video export plays the route with {@link step} instead of the clock. */
+  private stepped = false;
   private destroyed = false;
   // Color the arrow icon was last drawn with, so we only redraw on change.
   private iconColor = "";
@@ -552,6 +555,13 @@ class RouteAnimationEngine {
   /** Whether every tile in view has loaded (or failed to). */
   tilesLoaded(): boolean {
     return this.map.areTilesLoaded();
+  }
+
+  /** Whether the marker and trail are on the map as last set: a worker prepares them. */
+  routeDrawn(): boolean {
+    return [TRAIL_SOURCE_ID, MARKER_SOURCE_ID].every(
+      (id) => !this.map.getSource(id) || this.map.isSourceLoaded(id),
+    );
   }
 
   /**
@@ -1385,7 +1395,7 @@ class RouteAnimationEngine {
   }
 
   play(): void {
-    if (this.destroyed || this.rafId !== null || this.totalMeters <= 0) return;
+    if (this.destroyed || this.stepped || this.rafId !== null || this.totalMeters <= 0) return;
     this.lastFrame = null;
     this.rafId = window.requestAnimationFrame(this.tick);
   }
@@ -1398,16 +1408,26 @@ class RouteAnimationEngine {
     this.lastFrame = null;
   }
 
+  /** Let {@link step} play the route instead of the clock, or give it back to the clock. */
+  setStepped(stepped: boolean): void {
+    this.stepped = stepped;
+    if (stepped) this.pause();
+    else if (this.settings.playing) this.play();
+  }
+
+  /** Play the route on by `seconds`. */
+  step(seconds: number): void {
+    this.viewSeconds += seconds;
+    advanceRouteProgress((seconds * this.settings.speedMps) / this.totalMeters);
+  }
+
   private tick(now: number): void {
     this.rafId = null;
     if (this.destroyed || !this.settings.playing || this.totalMeters <= 0) return;
     if (this.lastFrame !== null) {
       // Cap the delta so a long stall (backgrounded/minimized tab pauses rAF)
       // resumes smoothly instead of making the marker jump far ahead.
-      const elapsedSec = Math.min(0.25, (now - this.lastFrame) / 1000);
-      const advanced = (elapsedSec * this.settings.speedMps) / this.totalMeters;
-      this.viewSeconds += elapsedSec;
-      advanceRouteProgress(advanced);
+      this.step(Math.min(0.25, (now - this.lastFrame) / 1000));
     }
     this.lastFrame = now;
     // advanceRouteProgress may have paused playback at the end of the route.
@@ -1446,6 +1466,7 @@ interface RouteAnimationEngineLike {
   getCanvas(): HTMLCanvasElement;
   triggerRepaint(): void;
   tilesLoaded(): boolean;
+  routeDrawn(): boolean;
   captureFrames(size: VideoSize, onFrame: () => void): () => void;
   setRoute(coords: LngLat[], elevations?: number[]): void;
   applyElevation(elevation: RouteElevationConfig): void;
@@ -1455,6 +1476,8 @@ interface RouteAnimationEngineLike {
   render(): void;
   play(): void;
   pause(): void;
+  setStepped(stepped: boolean): void;
+  step(seconds: number): void;
   destroy(): void;
 }
 
@@ -1830,6 +1853,9 @@ const ROUTE_VIDEO_STOP_TIMEOUT_MS = 10_000;
 /** How long to wait for the tiles at the start of the route before recording anyway (ms). */
 const ROUTE_VIDEO_TILE_TIMEOUT_MS = 10_000;
 
+/** How long a frame of the video waits for its tiles before it is taken anyway (ms). */
+const ROUTE_VIDEO_FRAME_TIMEOUT_MS = 2_000;
+
 /**
  * Recording container/codecs tried in order; the first the browser's
  * MediaRecorder supports is used. MP4/H.264 is preferred, with WebM as a
@@ -1936,11 +1962,115 @@ export interface RecordRouteAnimationOptions {
 }
 
 /**
+ * An encoder that takes the canvas frame by frame, or null where the browser has
+ * none for its size. Its code is only loaded here, for the first export.
+ */
+async function loadFrameEncoder(
+  ...args: Parameters<typeof import("./route-video-encoder").createRouteFrameEncoder>
+): Promise<RouteFrameEncoder | null> {
+  if (typeof VideoEncoder === "undefined") return null;
+  try {
+    const { createRouteFrameEncoder } = await import("./route-video-encoder");
+    return await createRouteFrameEncoder(...args);
+  } catch (error) {
+    // The code could not be loaded, or the browser refused the format after all.
+    console.warn("Recording the route live instead of frame by frame", error);
+    return null;
+  }
+}
+
+/** A live recording of a canvas. */
+interface CanvasRecorder {
+  start(): void;
+  /** Finalizes the file and releases the canvas. */
+  stop(): void;
+  /** The video once stopped; rejects as soon as the recorder fails. */
+  finished: Promise<Blob>;
+}
+
+/** Record whatever `canvas` shows with a `MediaRecorder`. */
+function createCanvasRecorder(
+  canvas: HTMLCanvasElement,
+  mimeType: string,
+  fps: number,
+  bitsPerSecond: number,
+): CanvasRecorder {
+  const stream = canvas.captureStream(fps);
+  let recorder: MediaRecorder;
+  try {
+    recorder = new MediaRecorder(stream, {
+      mimeType,
+      videoBitsPerSecond: bitsPerSecond,
+    });
+  } catch {
+    // The constructor can still reject a codec that isTypeSupported accepted;
+    // release the capture and report it as unsupported.
+    for (const track of stream.getTracks()) track.stop();
+    throw new RouteVideoUnsupportedError();
+  }
+
+  // Label the output blob with the plain container type (e.g. `video/mp4`), not
+  // the full codec string `mimeType` carries — a Blob's own `.type` is what the
+  // save/download path keys off, and the codec suffix is irrelevant there.
+  const containerType = `video/${videoExtensionForMime(mimeType)}`;
+
+  const chunks: Blob[] = [];
+  recorder.ondataavailable = (event) => {
+    if (event.data && event.data.size > 0) chunks.push(event.data);
+  };
+  const finished = new Promise<Blob>((resolve, reject) => {
+    recorder.onstop = () => resolve(new Blob(chunks, { type: containerType }));
+    recorder.onerror = (event) => {
+      // Surface the browser's own diagnosis (e.g. SecurityError) so a field
+      // failure is debuggable rather than a generic message.
+      const cause = (event as Event & { error?: DOMException }).error;
+      reject(
+        new Error(`Recording failed: ${cause?.message ?? "unknown error"}`, {
+          cause,
+        }),
+      );
+    };
+  });
+  return {
+    start: () => recorder.start(1000),
+    stop() {
+      if (recorder.state !== "inactive") recorder.stop();
+      // recorder.stop() finalizes the file but does not stop the canvas capture.
+      for (const track of stream.getTracks()) track.stop();
+    },
+    finished,
+  };
+}
+
+/** Guard against a browser that never fires onstop leaving the export hung. */
+function withStopTimeout(finished: Promise<Blob>): Promise<Blob> {
+  const timeout = new Promise<never>((_, reject) => {
+    const timer = window.setTimeout(
+      () =>
+        reject(
+          new LocalizedError(
+            "toolbar.routeAnimation.errors.encoderTimeout",
+            "Recording timed out waiting for the encoder.",
+          ),
+        ),
+      ROUTE_VIDEO_STOP_TIMEOUT_MS,
+    );
+    void finished.then(
+      () => window.clearTimeout(timer),
+      () => window.clearTimeout(timer),
+    );
+  });
+  return Promise.race([finished, timeout]);
+}
+
+/**
  * Record one full, non-looping pass of the current route animation to a video
  * file and resolve with the encoded blob.
  *
- * Plays the marker from the start of the route to the end at the current speed
- * while capturing copies of the live map canvas with a `MediaRecorder`. The user's
+ * Plays the marker from the start of the route to the end at the current speed.
+ * With WebCodecs the route is played one video frame at a time and each frame is
+ * encoded once the map has drawn it, so none is dropped however slow the computer
+ * is. Without it the live map canvas is recorded with a `MediaRecorder`. The user's
  * current progress, playback, and loop settings are saved and restored
  * afterward, so recording never disturbs the on-screen animation state.
  *
@@ -1970,6 +2100,7 @@ export async function recordRouteAnimation({
   }
   const mimeType = pickRouteVideoMimeType();
   if (!mimeType) throw new RouteVideoUnsupportedError();
+  const extension = videoExtensionForMime(mimeType);
 
   const mapCanvas = engine.getCanvas();
 
@@ -1999,20 +2130,6 @@ export async function recordRouteAnimation({
     context.drawImage(mapCanvas, crop.x, crop.y, crop.width, crop.height, 0, 0, width, height);
   };
 
-  const stream = canvas.captureStream(fps);
-  let recorder: MediaRecorder;
-  try {
-    recorder = new MediaRecorder(stream, {
-      mimeType,
-      videoBitsPerSecond: bitsPerSecond,
-    });
-  } catch {
-    // The constructor can still reject a codec that isTypeSupported accepted;
-    // release the capture and report it as unsupported.
-    for (const track of stream.getTracks()) track.stop();
-    throw new RouteVideoUnsupportedError();
-  }
-
   // Save the user's playback state so recording is non-destructive: it plays a
   // pass from the start, then restores exactly where they were.
   const saved = {
@@ -2021,40 +2138,6 @@ export async function recordRouteAnimation({
     loop: settings.loop,
   };
 
-  // Label the output blob with the plain container type (e.g. `video/mp4`), not
-  // the full codec string `mimeType` carries — a Blob's own `.type` is what the
-  // save/download path keys off, and the codec suffix is irrelevant there.
-  const extension = videoExtensionForMime(mimeType);
-  const containerType = extension === "mp4" ? "video/mp4" : "video/webm";
-
-  const chunks: Blob[] = [];
-  recorder.ondataavailable = (event) => {
-    if (event.data && event.data.size > 0) chunks.push(event.data);
-  };
-
-  // Tears down the route/abort listeners set up by the `played` promise below.
-  // Hoisted so every exit path — normal end, abort, and a recorder error (which
-  // rejects `finished` without resolving `played`) — can run it via `finally`,
-  // rather than leaking a stale subscription after a failed recording.
-  let cleanUpPlayed = () => {};
-
-  let recorderFailed = false;
-  const finished = new Promise<Blob>((resolve, reject) => {
-    recorder.onstop = () => resolve(new Blob(chunks, { type: containerType }));
-    recorder.onerror = (event) => {
-      // Surface the browser's own diagnosis (e.g. SecurityError) so a field
-      // failure is debuggable rather than a generic message.
-      const cause = (event as Event & { error?: DOMException }).error;
-      recorderFailed = true;
-      cleanUpPlayed();
-      reject(
-        new Error(`Recording failed: ${cause?.message ?? "unknown error"}`, {
-          cause,
-        }),
-      );
-    };
-  });
-
   // `started` gates the completion check until the real pass begins: the setup
   // below briefly sets `playing: false` (at progress 0), which must not count as
   // "finished". Once true, ANY transition to `!playing` ends the wait — that
@@ -2062,9 +2145,13 @@ export async function recordRouteAnimation({
   // unanimatable mid-pass (e.g. its layer deleted elsewhere sets `playing:false`
   // at progress < 1), which would otherwise hang the recording forever.
   let started = false;
+  // Tears down the route/abort listeners set up by the `played` promise below.
+  // Hoisted so every exit path can run it via `finally`, rather than leaking a
+  // stale subscription after a failed recording.
+  let cleanUpPlayed = () => {};
   // Resolve when the pass reaches the end, the route stops being animatable, the
-  // recording is aborted, the map is replaced, or the encoder errors. Subscribed
-  // before playback starts so no completion is missed.
+  // recording is aborted, or the map is replaced. Subscribed before
+  // playback starts so no completion is missed.
   let settled = false;
   const played = new Promise<void>((resolve) => {
     const finish = () => {
@@ -2078,9 +2165,7 @@ export async function recordRouteAnimation({
     cleanUpPlayed = finish;
     const unsubscribe = subscribeRouteAnimation(() => {
       onProgress?.(settings.progress);
-      if (recorderFailed || (started && !settings.playing)) {
-        finish();
-      }
+      if (started && !settings.playing) finish();
     });
     const unsubscribeDetach = subscribeRouteAnimationEngineDetach(finish);
     if (signal?.aborted) {
@@ -2108,13 +2193,55 @@ export async function recordRouteAnimation({
     activeEngine.triggerRepaint();
     rafId = window.requestAnimationFrame(pump);
   };
+  let frameDrawn = () => {};
+  const nextFrame = () => new Promise<void>((resolve) => (frameDrawn = resolve));
+  // `played`, but for a pass that ends before the end of the route.
+  const interrupted = played.then(() =>
+    settings.progress < 1 ? undefined : new Promise<void>(() => {}),
+  );
 
+  // Play the route one video frame at a time, encoding each once it is drawn.
+  const encodePass = async (frames: RouteFrameEncoder) => {
+    activeEngine.setStepped(true);
+    setRouteAnimationSettings({ playing: true });
+    let waitForTiles = true;
+    for (;;) {
+      const deadline = Date.now() + ROUTE_VIDEO_FRAME_TIMEOUT_MS;
+      let ready: boolean;
+      do {
+        await Promise.race([nextFrame(), interrupted]);
+        // Stopped, or the route or the map is gone: this frame is not part of the video.
+        if (settled && settings.progress < 1) return;
+        const loaded = activeEngine.tilesLoaded();
+        // Tiles that are late once are not waited for again until they are all there.
+        if (loaded) waitForTiles = true;
+        else if (Date.now() >= deadline) waitForTiles = false;
+        ready = (loaded || !waitForTiles) && (activeEngine.routeDrawn() || Date.now() >= deadline);
+      } while (!ready);
+      await frames.addFrame();
+      if (settled) return;
+      activeEngine.step(1 / fps);
+    }
+  };
+
+  let encoder: RouteFrameEncoder | null = null;
+  let recorder: CanvasRecorder | null = null;
+  let passed = false;
+  // An empty video, which callers do not save.
+  const nothing = { blob: new Blob([]), mimeType, extension };
   try {
+    encoder = await loadFrameEncoder(canvas, extension, fps, bitsPerSecond);
+    // Loading the encoder leaves time to cancel.
+    if (cancelledWhileWaiting()) return nothing;
+    if (!encoder) recorder = createCanvasRecorder(canvas, mimeType, fps, bitsPerSecond);
     // Park at the start (loop off so the pass stops at the end); this renders the
     // opening frame. Then start capturing and begin the pass.
     setRouteAnimationSettings({ progress: 0, loop: false, playing: false });
     onProgress?.(0);
-    stopFrames = activeEngine.captureFrames(output, copyFrame);
+    stopFrames = activeEngine.captureFrames(output, () => {
+      copyFrame();
+      frameDrawn();
+    });
     rafId = window.requestAnimationFrame(pump);
     // The camera may just have jumped to the start of the route. Its tiles are
     // requested on the next frame, so look after that one.
@@ -2125,23 +2252,27 @@ export async function recordRouteAnimation({
       await Promise.race([new Promise((resolve) => window.requestAnimationFrame(resolve)), played]);
       cancelled = cancelledWhileWaiting();
     } while (!cancelled && !activeEngine.tilesLoaded() && Date.now() < deadline);
-    // Cancelled before the first frame: an empty video, which callers do not save.
-    if (cancelled) return { blob: new Blob([], { type: containerType }), mimeType, extension };
-    recorder.start(1000);
+    if (cancelled) return nothing;
     started = true;
-    setRouteAnimationSettings({ playing: true });
-    // `finished` only settles on stop (below) or a recorder error; racing it
-    // here means an encoder failure breaks out promptly instead of hanging.
-    await Promise.race([played, finished]);
+    if (encoder) {
+      await encodePass(encoder);
+    } else if (recorder) {
+      recorder.start();
+      setRouteAnimationSettings({ playing: true });
+      // `finished` only settles on stop (below) or a recorder error; racing it
+      // here means an encoder failure breaks out promptly instead of hanging.
+      await Promise.race([played, recorder.finished]);
+    }
+    passed = true;
   } finally {
     window.cancelAnimationFrame(rafId);
     stopFrames();
     // A recorder error rejects `finished` without resolving `played`, so its
-    // listeners are still attached here — release them on every exit path.
+    // listeners are still attached here: release them on every exit path.
     cleanUpPlayed();
-    if (recorder.state !== "inactive") recorder.stop();
-    // recorder.stop() finalizes the file but does not stop the canvas capture.
-    for (const track of stream.getTracks()) track.stop();
+    recorder?.stop();
+    if (!passed) void encoder?.cancel();
+    activeEngine.setStepped(false);
     // Restore the user's original playback position and flags, but not into
     // another project opened meanwhile.
     if (useAppStore.getState().projectGeneration === projectGeneration) {
@@ -2149,24 +2280,7 @@ export async function recordRouteAnimation({
     }
   }
 
-  // Guard against a browser that never fires onstop leaving this await hung.
-  const timeout = new Promise<never>((_, reject) => {
-    const timer = window.setTimeout(
-      () =>
-        reject(
-          new LocalizedError(
-            "toolbar.routeAnimation.errors.encoderTimeout",
-            "Recording timed out waiting for the encoder.",
-          ),
-        ),
-      ROUTE_VIDEO_STOP_TIMEOUT_MS,
-    );
-    void finished.then(
-      () => window.clearTimeout(timer),
-      () => window.clearTimeout(timer),
-    );
-  });
-  const blob = await Promise.race([finished, timeout]);
+  const blob = await (encoder ? encoder.finish() : withStopTimeout(recorder!.finished));
   return { blob, mimeType, extension };
 }
 

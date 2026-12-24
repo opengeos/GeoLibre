@@ -272,6 +272,8 @@ export class CesiumRouteAnimationEngine {
 
   private rafId: number | null = null;
   private lastFrame: number | null = null;
+  /** Whether a video export plays the route with {@link step} instead of the clock. */
+  private stepped = false;
   private destroyed = false;
 
   constructor(
@@ -390,6 +392,11 @@ export class CesiumRouteAnimationEngine {
   /** Whether every globe tile in view has loaded. */
   tilesLoaded(): boolean {
     return this.globe.viewer.scene.globe?.tilesLoaded ?? true;
+  }
+
+  /** Whether the marker and trail are on the globe as last set, which is at once. */
+  routeDrawn(): boolean {
+    return true;
   }
 
   /**
@@ -566,7 +573,7 @@ export class CesiumRouteAnimationEngine {
   }
 
   play(): void {
-    if (this.destroyed || this.rafId !== null || this.totalMeters <= 0) return;
+    if (this.destroyed || this.stepped || this.rafId !== null || this.totalMeters <= 0) return;
     this.lastFrame = null;
     this.rafId = requestFrame(this.tick);
   }
@@ -603,14 +610,24 @@ export class CesiumRouteAnimationEngine {
     this.leavePilot();
   }
 
+  /** Let {@link step} play the route instead of the clock, or give it back to the clock. */
+  setStepped(stepped: boolean): void {
+    this.stepped = stepped;
+    if (stepped) this.pause();
+    else if (this.settings.playing) this.play();
+  }
+
+  /** Play the route on by `seconds`. */
+  step(seconds: number): void {
+    this.viewSeconds += seconds;
+    this.onAdvance((seconds * this.settings.speedMps) / this.totalMeters);
+  }
+
   private tick(now: number): void {
     this.rafId = null;
     if (this.destroyed || !this.settings.playing || this.totalMeters <= 0) return;
     if (this.lastFrame !== null) {
-      const elapsedSec = Math.min(0.25, (now - this.lastFrame) / 1000);
-      const advanced = (elapsedSec * this.settings.speedMps) / this.totalMeters;
-      this.viewSeconds += elapsedSec;
-      this.onAdvance(advanced);
+      this.step(Math.min(0.25, (now - this.lastFrame) / 1000));
     }
     this.lastFrame = now;
     if (this.settings.playing && !this.destroyed) {

@@ -13,6 +13,8 @@ export function createFakeVideoMap(cssWidth = 800, cssHeight = 600, maxTextureSi
   const listeners = new Set<() => void>();
   const ratios: (number | null)[] = [];
   const tiles = { loaded: true };
+  // The marker and trail, which a real map prepares in a worker.
+  const route = { drawn: true };
   const canvas = {
     width: cssWidth,
     height: cssHeight,
@@ -29,7 +31,8 @@ export function createFakeVideoMap(cssWidth = 800, cssHeight = 600, maxTextureSi
       if (type === "render") listeners.delete(listener);
     },
     isStyleLoaded: () => false,
-    getSource: () => undefined,
+    getSource: () => (route.drawn ? undefined : { setData: () => undefined }),
+    isSourceLoaded: () => route.drawn,
     getLayer: () => undefined,
     hasImage: () => false,
     removeSource: () => undefined,
@@ -54,7 +57,7 @@ export function createFakeVideoMap(cssWidth = 800, cssHeight = 600, maxTextureSi
       canvas.height = Math.round(cssHeight * (override ?? dpr()));
     },
   };
-  return { map, canvas, ratios, tiles, renderListeners: listeners };
+  return { map, canvas, ratios, tiles, route, renderListeners: listeners };
 }
 
 function fakeStream(fps: number, width: number, height: number) {
@@ -102,4 +105,78 @@ export function createFakeMediaRecorder(log: FakeRecorder[], failStart = () => f
       this.onstop?.();
     }
   };
+}
+
+/**
+ * WebCodecs globals whose encoder makes a tiny chunk of every frame, so the real
+ * muxer writes a file with one packet per frame. Assign them to `globalThis`.
+ */
+export function createFakeWebCodecs(supported: () => boolean) {
+  class VideoFrame {
+    readonly codedWidth: number;
+    readonly codedHeight: number;
+    readonly displayWidth: number;
+    readonly displayHeight: number;
+    readonly timestamp: number;
+    readonly duration: number;
+    readonly format = "RGBA";
+    readonly colorSpace = { toJSON: () => ({}) };
+    constructor(
+      canvas: { width: number; height: number },
+      init: { timestamp: number; duration: number },
+    ) {
+      this.codedWidth = this.displayWidth = canvas.width;
+      this.codedHeight = this.displayHeight = canvas.height;
+      this.timestamp = init.timestamp;
+      this.duration = init.duration;
+    }
+    clone() {
+      return this;
+    }
+    close() {}
+  }
+  class EncodedVideoChunk {
+    readonly byteLength = 5;
+    constructor(
+      readonly type: "key" | "delta",
+      readonly timestamp: number,
+      readonly duration: number,
+    ) {}
+    copyTo(target: Uint8Array) {
+      target.set([0, 0, 0, 1, this.type === "key" ? 0x65 : 0x41]);
+    }
+  }
+  class VideoEncoder {
+    static isConfigSupported = async (config: unknown) => ({ supported: supported(), config });
+    state = "unconfigured";
+    encodeQueueSize = 0;
+    private config: { codec: string; width: number; height: number } | null = null;
+    constructor(private readonly init: { output: (chunk: unknown, meta: unknown) => void }) {}
+    addEventListener() {}
+    removeEventListener() {}
+    configure(config: { codec: string; width: number; height: number }) {
+      this.config = config;
+      this.state = "configured";
+    }
+    encode(frame: VideoFrame, options?: { keyFrame?: boolean }) {
+      const { codec, width, height } = this.config!;
+      this.init.output(
+        new EncodedVideoChunk(options?.keyFrame ? "key" : "delta", frame.timestamp, frame.duration),
+        {
+          decoderConfig: {
+            codec,
+            codedWidth: width,
+            codedHeight: height,
+            // An H.264 configuration record without parameter sets.
+            description: new Uint8Array([1, 0x42, 0, 0x1e, 0xff, 0xe0, 0]),
+          },
+        },
+      );
+    }
+    async flush() {}
+    close() {
+      this.state = "closed";
+    }
+  }
+  return { VideoFrame, EncodedVideoChunk, VideoEncoder };
 }

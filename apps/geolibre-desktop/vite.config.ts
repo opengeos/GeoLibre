@@ -943,6 +943,8 @@ function pwaPlugin(): Plugin[] {
     // `crs-registry-<hash>` module holds the code CrsField imports statically, so it must
     // stay precached.
     "**/crs-registry-data-*.js",
+    // The video encoder of Route Animation (~65 KB gzip), imported by the first export.
+    "**/route-video-encoder-*.js",
   ];
   // Note: the 4 KB public/pyodide/pyodide-worker.js shim is intentionally left
   // in the precache (revisioned, so no stale-after-deploy risk). The heavy
