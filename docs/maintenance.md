@@ -998,6 +998,21 @@ in `raster-symbology.ts` stays a hand-kept copy.
 pipeline, a changed curve or a retuned log strength fails
 `npm run test:frontend`. Run `tests/raster-symbology.test.ts` too.
 
+### `maplibre-gl-raster`: split-view pane engine switches
+
+`mountPaneRasterControl` (`packages/plugins/src/plugins/maplibre-raster.ts`)
+uses private fields of the control's `_layerManager`. Each is an optional call,
+so a rename fails silently. On a bump, check that these still exist:
+
+- `_cogEngine.sync([])` and `_titilerEngine.sync([])` empty the layer list of the
+  engine a pane leaves. Upstream's `setEngine` calls their `clear()`, which keeps
+  that list, so the next style change would draw the old raster again. Drop the
+  calls once `clear()` empties it.
+- `_rebuild()` sets the deck.gl layers again when the pane's projection changes.
+
+To check by hand, classify a raster in a split view, switch the map CRS to
+EPSG:4326 and back, and confirm the second map shows the classes again.
+
 ### `maplibre-gl-raster`: pixel inspector click filter
 
 `packages/plugins/src/plugins/maplibre-raster.ts` passes
