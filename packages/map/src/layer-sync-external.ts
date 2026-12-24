@@ -72,6 +72,24 @@ export function setExternalDeckLayerOrderHandler(
   externalDeckLayerOrderHandler = handler;
 }
 
+const mapDeckLayerOrderHandlers = new WeakMap<
+  maplibregl.Map,
+  (layerId: string, beforeId: string | undefined) => void
+>();
+
+/**
+ * Register (or clear with `null`) the deck-layer order handler of one map. A
+ * split-view pane draws its rasters with a control of its own, so its order
+ * must never reach the global handler, which drives the primary map's.
+ */
+export function setMapDeckLayerOrderHandler(
+  map: maplibregl.Map,
+  handler: ((layerId: string, beforeId: string | undefined) => void) | null,
+): void {
+  if (handler) mapDeckLayerOrderHandlers.set(map, handler);
+  else mapDeckLayerOrderHandlers.delete(map);
+}
+
 export function isExternalNativeLayer(layer: GeoLibreLayer): boolean {
   return getExternalNativeLayerIds(layer).length > 0;
 }
@@ -270,8 +288,11 @@ function syncExternalCustomLayer(
   // A deck.gl raster has no real MapLibre style layer to move (it renders in a
   // `deck-layer-group-*` keyed by its beforeId prop), so forward the computed
   // beforeId to the control that owns it.
-  if (allowExternalBridge && layer.metadata.externalDeckLayer === true) {
-    externalDeckLayerOrderHandler?.(layer.id, beforeId);
+  if (layer.metadata.externalDeckLayer === true) {
+    const handler =
+      mapDeckLayerOrderHandlers.get(map) ??
+      (allowExternalBridge ? externalDeckLayerOrderHandler : null);
+    handler?.(layer.id, beforeId);
   }
 }
 

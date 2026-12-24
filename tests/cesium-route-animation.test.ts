@@ -1495,6 +1495,36 @@ describe("CesiumRouteAnimationEngine camera views", () => {
     engine.destroy();
   });
 
+  it("starts Sweep behind the aircraft when Follow is turned on during playback", () => {
+    const { requestAnimationFrame } = globalThis;
+    let frame: FrameRequestCallback = () => {};
+    globalThis.requestAnimationFrame = (callback) => {
+      frame = callback;
+      return 1;
+    };
+    const mock = createMockGlobe(0);
+    const sweep: RouteAnimationSettings = { ...settings, cameraView: "sweep", playing: true };
+    const engine = new CesiumRouteAnimationEngine(
+      mock.handle,
+      { ...sweep, followCamera: false },
+      ROUTE,
+      [],
+      FLAT,
+    );
+    try {
+      let now = 0;
+      for (; now <= 5000; now += 250) frame(now);
+      engine.applySettings(sweep);
+      assert.ok(Math.abs(mock.cameraViews.at(-1)!.bearing - 90) < 0.1);
+      frame(now);
+      engine.applyProgress(settings.progress);
+      assert.ok(mock.cameraViews.at(-1)!.bearing < 89, "and then looks to the left");
+    } finally {
+      engine.destroy();
+      globalThis.requestAnimationFrame = requestAnimationFrame;
+    }
+  });
+
   it("turns the follow and pilot cameras through a bend instead of snapping at the vertex", () => {
     const bend: LngLat[] = [
       [0, 0],

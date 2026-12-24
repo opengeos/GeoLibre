@@ -4,6 +4,7 @@ import { type GeoLibreLayer, type LayerStyle, useAppStore } from "@geolibre/core
 import {
   RASTER_SOURCE_KIND,
   activateRasterClassification,
+  attachPaneRasterClassification,
   disposeAllRasterClassification,
 } from "../packages/plugins/src/plugins/raster-symbology-texture";
 
@@ -345,5 +346,79 @@ describe("raster symbology render injection", () => {
     activateRasterClassification(control);
 
     assert.equal(control.getEngine(), "cog-tiler-wasm");
+  });
+
+  describe("split-view panes", () => {
+    const CLASSIFIED = {
+      classified: true,
+      ramp: "viridis",
+      customColors: ["#ff0000", "#0000ff"],
+      method: "equal-interval",
+      classCount: 2,
+      breaks: [0, 1, 2],
+    };
+
+    function countingControl() {
+      const counts = { created: 0, destroyed: 0, rebuilds: 0 };
+      const control = fakeControl();
+      control._layerManager._device = {
+        createTexture: () => {
+          counts.created += 1;
+          return { destroy: () => (counts.destroyed += 1) };
+        },
+      };
+      control._layerManager._rebuild = () => (counts.rebuilds += 1);
+      return { control, counts };
+    }
+
+    it("builds a texture per map and releases only the closed pane's", () => {
+      useAppStore.getState().addLayer(rasterLayer("r1", { rasterSymbology: CLASSIFIED }));
+      const main = countingControl();
+      const pane = countingControl();
+      activateRasterClassification(main.control);
+      const detach = attachPaneRasterClassification(pane.control);
+
+      const mainTexture = renderColormapProps(main.control, "r1")?.colormapTexture;
+      const paneTexture = renderColormapProps(pane.control, "r1")?.colormapTexture;
+      assert.notEqual(mainTexture, paneTexture);
+      assert.deepEqual([main.counts.created, pane.counts.created], [1, 1]);
+
+      detach();
+      assert.deepEqual([main.counts.destroyed, pane.counts.destroyed], [0, 1]);
+    });
+
+    it("keeps a pane classified after the main map drops its raster control", () => {
+      useAppStore.getState().addLayer(rasterLayer("r1", { rasterSymbology: CLASSIFIED }));
+      const main = countingControl();
+      const pane = countingControl();
+      activateRasterClassification(main.control);
+      const detach = attachPaneRasterClassification(pane.control);
+      renderColormapProps(main.control, "r1");
+      const texture = renderColormapProps(pane.control, "r1")?.colormapTexture;
+
+      disposeAllRasterClassification();
+      assert.deepEqual([main.counts.destroyed, pane.counts.destroyed], [1, 0]);
+      assert.equal(renderColormapProps(pane.control, "r1")?.colormapTexture, texture);
+
+      // Symbology edits still reach the pane.
+      const layer = useAppStore.getState().layers[0];
+      const rebuilds = pane.counts.rebuilds;
+      useAppStore.getState().updateLayer("r1", {
+        metadata: { ...layer.metadata, rasterSymbology: { ...CLASSIFIED, breaks: [0, 1, 5] } },
+      });
+      assert.equal(pane.counts.rebuilds, rebuilds + 1);
+
+      detach();
+      assert.equal(pane.counts.destroyed, 1);
+    });
+
+    it("classifies a pane whose main map never had a raster control", () => {
+      useAppStore.getState().addLayer(rasterLayer("r1", { rasterSymbology: CLASSIFIED }));
+      const pane = countingControl();
+      const detach = attachPaneRasterClassification(pane.control);
+      assert.equal(renderColormapProps(pane.control, "r1")?.colormapIndex, 0);
+      detach();
+      assert.deepEqual([pane.counts.created, pane.counts.destroyed], [1, 1]);
+    });
   });
 });

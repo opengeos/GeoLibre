@@ -5,15 +5,30 @@ import {
   type GeoLibreLayer,
   type MapViewState,
 } from "@geolibre/core";
+import type { Map as MapLibreMap } from "maplibre-gl";
 import { memo, useEffect, useMemo, useRef } from "react";
+import { setMapDeckLayerOrderHandler } from "./layer-sync";
 import { createMapController, type MapController } from "./map-controller";
 import { createMapResizeScheduler } from "./map-resize";
 import { useBasemapLabelLanguage } from "./use-basemap-label-language";
 import "maplibre-gl/dist/maplibre-gl.css";
 
+/** Draws the layers a plugin control renders, which layer sync cannot, on a pane. */
+export interface PaneLayerMirror {
+  /** The layers for the pane's layer sync, with what it needs to order the mirrored ones. */
+  paneLayers: (layers: GeoLibreLayer[]) => GeoLibreLayer[];
+  /** Follow the pane's layers, with its overrides and group effects applied. */
+  sync: (layers: GeoLibreLayer[]) => unknown;
+  /** Draw a mirrored layer beneath a style layer, or on top without one. */
+  setBeforeId: (layerId: string, beforeId: string | undefined) => void;
+  destroy: () => void;
+}
+
 export interface SecondaryMapCanvasProps {
   /** Id of the `secondaryMapViews` entry this pane renders. */
   viewId: string;
+  /** Creates the pane's {@link PaneLayerMirror}. Read once, when the map is created. */
+  createLayerMirror?: (map: MapLibreMap) => PaneLayerMirror;
 }
 
 /**
@@ -35,6 +50,7 @@ export interface SecondaryMapCanvasProps {
  */
 export const SecondaryMapCanvas = memo(function SecondaryMapCanvas({
   viewId,
+  createLayerMirror,
 }: SecondaryMapCanvasProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const controller = useRef<MapController | null>(null);
@@ -42,6 +58,8 @@ export const SecondaryMapCanvas = memo(function SecondaryMapCanvas({
   // dependency-free (recreating the map on every render would lose its camera).
   const viewIdRef = useRef(viewId);
   viewIdRef.current = viewId;
+  const createLayerMirrorRef = useRef(createLayerMirror);
+  const layerMirror = useRef<PaneLayerMirror | null>(null);
 
   const entry = useAppStore((s) => s.secondaryMapViews.find((pane) => pane.id === viewId));
   const syncView = useAppStore((s) => s.mapLayout.syncView);
@@ -97,6 +115,11 @@ export const SecondaryMapCanvas = memo(function SecondaryMapCanvas({
       allowExternalBridge: false,
     });
     controller.current = mc;
+    const mirror = createLayerMirrorRef.current?.(map) ?? null;
+    layerMirror.current = mirror;
+    if (mirror) {
+      setMapDeckLayerOrderHandler(map, (id, beforeId) => mirror.setBeforeId(id, beforeId));
+    }
 
     const sameCamera = (a: MapViewState, b: MapViewState) =>
       a.center[0] === b.center[0] &&
@@ -143,6 +166,9 @@ export const SecondaryMapCanvas = memo(function SecondaryMapCanvas({
 
     return () => {
       disposeResizeScheduler();
+      setMapDeckLayerOrderHandler(map, null);
+      mirror?.destroy();
+      layerMirror.current = null;
       mc.destroy();
       controller.current = null;
     };
@@ -151,7 +177,11 @@ export const SecondaryMapCanvas = memo(function SecondaryMapCanvas({
   // Reconcile the shared layers (with this pane's overrides) whenever they or
   // the overrides change.
   useEffect(() => {
-    controller.current?.waitAndSyncLayers(applyGroupEffects(paneLayers, layerGroups));
+    const effectiveLayers = applyGroupEffects(paneLayers, layerGroups);
+    controller.current?.waitAndSyncLayers(
+      layerMirror.current?.paneLayers(effectiveLayers) ?? effectiveLayers,
+    );
+    layerMirror.current?.sync(effectiveLayers);
   }, [paneLayers, layerGroups]);
 
   // Basemap is shared with the primary map; follow the global store fields.

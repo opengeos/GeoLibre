@@ -8,6 +8,8 @@ import {
   type RasterSymbology,
   buildContinuousColormapRgba,
   buildSteppedColormapRgba,
+  hasCustomColors,
+  needsGpuColormap,
   savedRasterSymbology,
 } from "./raster-symbology";
 import {
@@ -57,19 +59,19 @@ type ClassificationEntry = {
   /** Whether the ramp is reversed (from `rasterState.reversed`); baked into
    * the injected texture. */
   reversed: boolean;
-  /** Cache key for the built texture (breaks + ramp + colors + opacity + reverse). */
+  /** Cache key for the built textures (breaks + ramp + colors + opacity + reverse). */
   key: string;
-  texture?: GpuTexture;
+  /**
+   * The built texture per map. Each split-view pane renders on its own GPU
+   * device, which cannot sample a texture another device created.
+   */
+  textures: Map<RasterLayerManager, { key: string; texture: GpuTexture }>;
 };
 
-/** Whether a symbology carries a usable custom color ramp. */
-function hasCustomColors(symbology: RasterSymbology): boolean {
-  return (symbology.customColors?.length ?? 0) >= RASTER_MIN_CUSTOM_COLORS;
-}
-
-/** Whether classification, custom colors or value opacity needs a GPU texture. */
-function needsTexture(symbology: RasterSymbology): boolean {
-  return symbology.classified || hasCustomColors(symbology) || !!symbology.classOpacities;
+function destroyTextures(entry: ClassificationEntry | undefined): void {
+  if (!entry) return;
+  for (const { texture } of entry.textures.values()) texture.destroy?.();
+  entry.textures.clear();
 }
 
 /** Reads `rasterState.reversed` from a store layer's metadata. */
@@ -158,7 +160,7 @@ export function installRasterClassification(control: unknown): void {
       if (
         layer.state?.mode !== "single" ||
         !entry ||
-        !needsTexture(entry.symbology) ||
+        !needsGpuColormap(entry.symbology) ||
         !manager._device
       ) {
         return renderTile;
@@ -199,8 +201,10 @@ export function installRasterClassification(control: unknown): void {
 
 function ensureTexture(manager: RasterLayerManager, entry: ClassificationEntry): GpuTexture | null {
   const key = symbologyKey(entry.symbology, entry.reversed, entry.state);
-  if (entry.texture && entry.key === key) return entry.texture;
-  entry.texture?.destroy?.();
+  const built = entry.textures.get(manager);
+  if (built?.key === key) return built.texture;
+  built?.texture.destroy?.();
+  entry.textures.delete(manager);
   try {
     const { classified, breaks, ramp, customColors, classOpacities } = entry.symbology;
     const reversed = entry.reversed;
@@ -235,12 +239,11 @@ function ensureTexture(manager: RasterLayerManager, entry: ClassificationEntry):
       COLORMAP_TEXTURE_WIDTH,
       1,
     );
-    entry.texture = createColormapTexture(manager._device as never, imageData) as GpuTexture;
-    entry.key = key;
-    return entry.texture;
+    const texture = createColormapTexture(manager._device as never, imageData) as GpuTexture;
+    entry.textures.set(manager, { key, texture });
+    return texture;
   } catch (error) {
     console.error("[GeoLibre] Failed to build raster classification texture", error);
-    entry.texture = undefined;
     return null;
   }
 }
@@ -249,13 +252,12 @@ function ensureTexture(manager: RasterLayerManager, entry: ClassificationEntry):
  * Reconciles the classification registry with the current store layers and
  * triggers a re-render when a classified layer's symbology changes. Driven by
  * the store subscription so the UI only has to write `metadata.rasterSymbology`.
- *
- * @param control - The mounted raster control (for `_rebuild`).
+ * Split-view panes need it even without a main control, which the main map
+ * lacks while another engine (Cesium, ArcGIS) draws it.
  */
-function reconcile(control: unknown): void {
-  const rasterControl = control as ControlWithManager;
-  const manager = rasterControl._layerManager;
-  if (!manager) return;
+function reconcile(): void {
+  const rasterControl = currentControl as ControlWithManager | null;
+  if (!rasterControl?._layerManager && paneManagers.size === 0) return;
 
   const layers = useAppStore.getState().layers;
   const seen = new Set<string>();
@@ -268,9 +270,9 @@ function reconcile(control: unknown): void {
     const existing = entries.get(layer.id);
 
     // Drop stale textures when the layer returns to a plain named ramp.
-    if (!symbology || !needsTexture(symbology)) {
+    if (!symbology || !needsGpuColormap(symbology)) {
       if (existing) {
-        existing.texture?.destroy?.();
+        destroyTextures(existing);
         entries.delete(layer.id);
         changed = true;
       }
@@ -284,8 +286,8 @@ function reconcile(control: unknown): void {
     // the requested symbology; the control's engine picker updates with it.
     if (
       readRasterMode(layer) === "single" &&
-      rasterControl.getEngine?.() !== "maplibre-gl-raster" &&
-      typeof rasterControl.setEngine === "function"
+      typeof rasterControl?.setEngine === "function" &&
+      rasterControl.getEngine?.() !== "maplibre-gl-raster"
     ) {
       rasterControl.setEngine("maplibre-gl-raster");
     }
@@ -296,12 +298,13 @@ function reconcile(control: unknown): void {
     const state = savedRasterState(layer);
     const key = symbologyKey(symbology, reversed, state);
     if (!existing) {
-      entries.set(layer.id, { symbology, reversed, state, key });
+      entries.set(layer.id, { symbology, reversed, state, key, textures: new Map() });
       changed = true;
     } else if (existing.key !== key) {
       existing.symbology = symbology;
       existing.state = state;
       existing.reversed = reversed;
+      existing.key = key;
       // Texture rebuilt lazily on next render via ensureTexture's key check.
       changed = true;
     }
@@ -317,9 +320,8 @@ function reconcile(control: unknown): void {
         if (!colors) return;
         const current = entries.get(id);
         if (!current || current.symbology.ramp !== ramp) return;
-        current.texture?.destroy?.();
-        current.texture = undefined;
-        manager._rebuild?.();
+        destroyTextures(current);
+        rebuildMaps();
       });
     }
   }
@@ -327,13 +329,13 @@ function reconcile(control: unknown): void {
   // Drop entries for rasters that left the store.
   for (const id of [...entries.keys()]) {
     if (!seen.has(id)) {
-      entries.get(id)?.texture?.destroy?.();
+      destroyTextures(entries.get(id));
       entries.delete(id);
       changed = true;
     }
   }
 
-  if (changed) manager._rebuild?.();
+  if (changed) rebuildMaps();
 }
 
 function subscribeToStore(): void {
@@ -350,12 +352,46 @@ function subscribeToStore(): void {
     ) {
       return;
     }
-    reconcile(currentControl);
+    reconcile();
   });
 }
 
-// The single mounted control, set by installRasterClassification's caller.
+// The main map's control, set by installRasterClassification's caller.
 let currentControl: unknown = null;
+
+// The split-view panes' raster managers. They draw the entries the main
+// control reconciles, so they only have to redraw when those change.
+const paneManagers = new Set<RasterLayerManager>();
+
+/** Redraw the main map and every split-view pane. */
+function rebuildMaps(): void {
+  (currentControl as ControlWithManager | null)?._layerManager?._rebuild?.();
+  for (const pane of paneManagers) pane._rebuild?.();
+}
+
+/**
+ * Give a split-view pane's raster control the same classified and custom
+ * colormaps as the main map.
+ *
+ * @param control - The pane's mounted raster control.
+ * @returns Releases the pane's textures; call it before removing the control.
+ */
+export function attachPaneRasterClassification(control: unknown): () => void {
+  installRasterClassification(control);
+  const manager = (control as ControlWithManager)._layerManager;
+  if (!manager) return () => {};
+  paneManagers.add(manager);
+  // Without a main control nothing has read the store's symbology yet.
+  if (!currentControl) reconcile();
+  return () => {
+    paneManagers.delete(manager);
+    for (const entry of entries.values()) {
+      entry.textures.get(manager)?.texture.destroy?.();
+      entry.textures.delete(manager);
+    }
+    if (!currentControl && paneManagers.size === 0) disposeAllRasterClassification();
+  };
+}
 
 /**
  * Points the classification manager at the active control and performs an
@@ -366,7 +402,7 @@ let currentControl: unknown = null;
 export function activateRasterClassification(control: unknown): void {
   currentControl = control;
   installRasterClassification(control);
-  reconcile(control);
+  reconcile();
 }
 
 /**
@@ -375,8 +411,7 @@ export function activateRasterClassification(control: unknown): void {
  * @param layerId - The layer id.
  */
 export function disposeRasterClassification(layerId: string): void {
-  const entry = entries.get(layerId);
-  entry?.texture?.destroy?.();
+  destroyTextures(entries.get(layerId));
   entries.delete(layerId);
   statsCache.delete(layerId);
   statsInflight.get(layerId)?.abort();
@@ -385,17 +420,28 @@ export function disposeRasterClassification(layerId: string): void {
 
 /**
  * Disposes all classification textures and detaches the store subscription
- * (on control teardown).
+ * (on control teardown). While split-view panes still draw classified rasters,
+ * only the main map's textures go; the last pane to close releases the rest.
  */
 export function disposeAllRasterClassification(): void {
-  for (const entry of entries.values()) entry.texture?.destroy?.();
+  currentControl = null;
+  if (paneManagers.size > 0) {
+    for (const entry of entries.values()) {
+      for (const [manager, { texture }] of entry.textures) {
+        if (paneManagers.has(manager)) continue;
+        texture.destroy?.();
+        entry.textures.delete(manager);
+      }
+    }
+    return;
+  }
+  for (const entry of entries.values()) destroyTextures(entry);
   entries.clear();
   for (const controller of statsInflight.values()) controller.abort();
   statsInflight.clear();
   statsCache.clear();
   storeUnsubscribe?.();
   storeUnsubscribe = null;
-  currentControl = null;
 }
 
 function sourceUrl(info: RasterInfoLike | undefined): string | null {

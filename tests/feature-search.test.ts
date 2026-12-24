@@ -623,3 +623,221 @@ describe("searchLayerFeatures: spatial extent filter", () => {
     );
   });
 });
+
+describe("searchLayerFeatures — multi-layer literal priority and columnar GeoArrow", () => {
+  it("scans all layers literally before fuzzy fallback so earlier layers cannot starve later parcels", () => {
+    const layers = Array.from({ length: 40 }, (_, l) =>
+      layer(
+        `region-${l}`,
+        `Region ${l}`,
+        Array.from({ length: 200 }, (_, f) =>
+          point(
+            {
+              apn:
+                l === 39 && f === 199
+                  ? "139-31-000"
+                  : `${100 + l}-${String(Math.floor(f / 10)).padStart(2, "0")}-${String(
+                      f % 10,
+                    ).padStart(3, "0")}`,
+              owner: `OWNER ${l}-${f} SMITH`,
+              city: l % 2 === 0 ? "SIERRA VISTA" : "BISBEE",
+              acres: 1.25 + f * 0.1,
+            },
+            `${l}_${f}`,
+          ),
+        ),
+      ),
+    );
+
+    const groups = searchLayerFeatures(layers, "139-31-000", {
+      layerBudgetMs: 40,
+      totalBudgetMs: 120,
+    });
+    assert.equal(groups.length, 1);
+    assert.equal(groups[0].layerId, "region-39");
+    assert.equal(groups[0].matches[0].featureId, "39_199");
+    assert.equal(groups[0].matches[0].kind, "exact");
+  });
+
+  it("does not let fuzzy matches in earlier layers consume maxLayers ahead of a later exact match", () => {
+    const fuzzyEarly = Array.from({ length: 6 }, (_, i) =>
+      layer(`early-${i}`, `Early ${i}`, [point({ name: "Missisippi Basin" }, `e-${i}`)]),
+    );
+    const exactLate = layer("late-exact", "Late Exact", [
+      point({ name: "Mississippi" }, "exact-1"),
+    ]);
+
+    const groups = searchLayerFeatures([...fuzzyEarly, exactLate], "Mississippi", {
+      maxLayers: 4,
+    });
+    assert.equal(groups.length, 4);
+    assert.equal(groups[0].layerId, "late-exact");
+    assert.equal(groups[0].matches[0].kind, "exact");
+    assert.equal(groups[0].matches[0].featureId, "exact-1");
+  });
+
+  it("searches columnar GeoArrow batches across string, dict-string, numeric, bool, and json columns", () => {
+    const fc: FeatureCollection = {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          id: "p1",
+          properties: {
+            apn: "104-23-005",
+            city: "Bisbee",
+            assessed: 250000,
+            acres: -0.5,
+            active: true,
+            sci: 1e-7,
+            mixed: { nested: true },
+            hidden_col: "104-23-005",
+            photo: "data:image/png;base64,MTA0LTIzLTAwNQ==",
+            __geolibre_id: "104-23-005",
+          },
+          geometry: { type: "Point", coordinates: [-109.92, 31.44] },
+        },
+        {
+          type: "Feature",
+          id: "p2",
+          properties: {
+            apn: "104-23-006",
+            city: "São Paulo",
+            assessed: null,
+            acres: 2.5,
+            active: false,
+            sci: 1e21,
+            mixed: "json-string-hit",
+            hidden_col: "secret-only",
+            photo: "data:image/png;base64,AAAA",
+            __geolibre_id: "internal-only",
+          },
+          geometry: { type: "Point", coordinates: [-46.63, -23.55] },
+        },
+        {
+          type: "Feature",
+          id: "p3",
+          properties: {
+            apn: "104-23-007",
+            city: "Bisbee",
+            assessed: 310000,
+            acres: 1.75,
+            active: true,
+            sci: 0,
+            mixed: 42,
+            hidden_col: "other",
+            photo: "data:image/png;base64,BBBB",
+            __geolibre_id: "other-internal",
+          },
+          geometry: { type: "Point", coordinates: [-109.93, 31.45] },
+        },
+      ],
+    };
+    const batch = featureCollectionToGeoArrow(fc, { columnar: true })!;
+    assert.ok(batch.columns, "expected columnar GeoArrow attributes");
+    const colLayer = layer("col-parcels", "Columnar Parcels", [], {
+      geojson: undefined,
+      fieldVisibility: { hidden_col: "hidden" },
+      geoarrow: batch,
+    });
+
+    // String exact match + hidden/internal fields excluded
+    const byApn = searchLayerFeatures([colLayer], "104-23-005");
+    assert.equal(byApn[0]?.matches[0]?.featureId, "p1");
+    assert.equal(byApn[0]?.matches[0]?.field, "apn");
+    assert.deepEqual(searchLayerFeatures([colLayer], "secret-only"), []);
+    assert.deepEqual(searchLayerFeatures([colLayer], "internal-only"), []);
+
+    // Dictionary-encoded string (literal + diacritic-folded fuzzy pass)
+    const byCity = searchLayerFeatures([colLayer], "bisbee");
+    assert.equal(byCity[0]?.matches.length, 2);
+    const byDiacriticCity = searchLayerFeatures([colLayer], "sao");
+    assert.equal(byDiacriticCity[0]?.matches[0]?.featureId, "p2");
+    assert.equal(byDiacriticCity[0]?.matches[0]?.kind, "prefix");
+
+    // Numeric (int32, negative float64, scientific notation) and bool and json columns
+    assert.equal(searchLayerFeatures([colLayer], "250000")[0]?.matches[0]?.field, "assessed");
+    assert.equal(searchLayerFeatures([colLayer], "-0.5")[0]?.matches[0]?.field, "acres");
+    assert.equal(searchLayerFeatures([colLayer], "e-7")[0]?.matches[0]?.field, "sci");
+    assert.equal(searchLayerFeatures([colLayer], "+21")[0]?.matches[0]?.field, "sci");
+    assert.equal(searchLayerFeatures([colLayer], "false")[0]?.matches[0]?.featureId, "p2");
+    assert.equal(searchLayerFeatures([colLayer], "json-string-hit")[0]?.matches[0]?.field, "mixed");
+  });
+
+  it("does not let early fuzzy-only layers block a later diacritic-folded exact match", () => {
+    const fuzzyEarly = Array.from({ length: 4 }, (_, i) =>
+      layer(`fuzzy-${i}`, `Fuzzy ${i}`, [point({ name: "Malaca" }, `f-${i}`)]),
+    );
+    const foldedLate = layer("folded-exact", "Folded Exact", [
+      point({ name: "Málaga" }, "malaga-1"),
+    ]);
+
+    const groups = searchLayerFeatures([...fuzzyEarly, foldedLate], "Malaga", {
+      maxLayers: 4,
+    });
+    assert.equal(groups.length, 4);
+    assert.equal(groups[0].layerId, "folded-exact");
+    assert.equal(groups[0].matches[0].kind, "exact");
+    assert.equal(groups[0].matches[0].featureId, "malaga-1");
+  });
+
+  it("classifies dict-string columnar entries lazily within maxFeaturesPerLayer", () => {
+    // 2,500 features with 1,101 unique dictionary entries (< 50% -> dict-string,
+    // and > DICT_ARRAY_CACHE_LIMIT so the sparse map cache path is exercised).
+    const features: Feature[] = Array.from({ length: 2500 }, (_, i) => ({
+      type: "Feature",
+      id: `d-${i}`,
+      properties: {
+        tag: i === 0 ? "TargetTag" : `Category-${i % 1100}`,
+      },
+      geometry: { type: "Point", coordinates: [0, 0] },
+    }));
+    const batch = featureCollectionToGeoArrow(
+      { type: "FeatureCollection", features },
+      { columnar: true },
+    )!;
+    const col = batch.columns?.columns[0];
+    assert.ok(col && col.kind === "dict-string", "expected dict-string column");
+
+    // Track which dictionary indices are actually touched during the scan.
+    const touched = new Set<number>();
+    const trackedBatch = {
+      ...batch,
+      columns: {
+        names: batch.columns!.names,
+        columns: [
+          {
+            ...col,
+            dictionary: new Proxy(col.dictionary, {
+              get(target, prop, receiver) {
+                if (typeof prop === "string" && /^\d+$/.test(prop)) {
+                  touched.add(Number(prop));
+                }
+                return Reflect.get(target, prop, receiver);
+              },
+            }),
+          },
+        ],
+      },
+    };
+    const dictLayer = layer("dict-large", "Dict Large", [], {
+      geojson: undefined,
+      geoarrow: trackedBatch,
+    });
+
+    // maxFeaturesPerLayer: 1 must only inspect row 0's dictionary code, not all 1,101 entries.
+    const hitFirst = searchLayerFeatures([dictLayer], "TargetTag", {
+      maxFeaturesPerLayer: 1,
+    });
+    assert.equal(hitFirst[0]?.matches[0]?.featureId, "d-0");
+    assert.equal(hitFirst[0]?.truncated, true);
+    assert.equal(touched.size, 1);
+
+    touched.clear();
+    const missLater = searchLayerFeatures([dictLayer], "Category-500", {
+      maxFeaturesPerLayer: 1,
+    });
+    assert.deepEqual(missLater, []);
+    assert.equal(touched.size, 1);
+  });
+});

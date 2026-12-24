@@ -16,6 +16,7 @@ export const ROUTE_CAMERA_VIEWS = [
   "right",
   "front",
   "orbit",
+  "sweep",
   "pilot",
 ] as const;
 
@@ -33,6 +34,9 @@ const TURN_SAMPLES = 16;
 const ORBIT_DEG_PER_SEC = 12;
 const SIDE_MIN_PITCH = 60;
 const ORBIT_MIN_PITCH = 55;
+/** How far the sweep looks to each side, and how long left, right and back to the middle takes. */
+const SWEEP_DEG = 60;
+const SWEEP_PERIOD_SEC = 30;
 
 export interface RouteCameraPose {
   center: LngLat;
@@ -51,7 +55,7 @@ export interface RouteCameraInput {
   followZoom: number;
   followRotate: boolean;
   mapBearing: number;
-  /** Playback time spent in the view; only the orbit uses it. */
+  /** Playback time spent in the view; only the orbit and the sweep use it. */
   elapsedSec: number;
 }
 
@@ -76,6 +80,10 @@ export function routeCameraPose(view: RouteCameraView, input: RouteCameraInput):
     orbit: [
       Math.max(followPitch, ORBIT_MIN_PITCH),
       headingDeg + ORBIT_DEG_PER_SEC * input.elapsedSec,
+    ],
+    sweep: [
+      sidePitch,
+      headingDeg - SWEEP_DEG * Math.sin((2 * Math.PI * input.elapsedSec) / SWEEP_PERIOD_SEC),
     ],
   }[view];
   return {

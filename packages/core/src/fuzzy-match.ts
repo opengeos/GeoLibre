@@ -68,6 +68,14 @@ function hasNonAscii(text: string): boolean {
   return false;
 }
 
+function hasAsciiDigit(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code >= 0x30 && code <= 0x39) return true;
+  }
+  return false;
+}
+
 // Common BMP Unicode decimal digit block zeros folded to ASCII for cross-script
 // digit matching (Arabic-Indic, Extended Arabic-Indic, NKo, Devanagari, Bengali,
 // Gurmukhi, Gujarati, Odia, Tamil, Telugu, Kannada, Malayalam, Sinhala, Thai,
@@ -180,6 +188,11 @@ export function passesFuzzyPrefilter(candidate: string, query: PreparedFuzzyQuer
   if (candidate.length === 0 || queryLength === 0) return false;
 
   const candidateIsAscii = !hasNonAscii(candidate);
+  // A query carrying digits can never match an ASCII candidate with no digits
+  // (neither direct exact/prefix/contains nor numeric-guarded fuzzy edits).
+  if (candidateIsAscii && query.numericTokens.length > 0 && !hasAsciiDigit(candidate)) {
+    return false;
+  }
   const maxFuzzyLen = Math.max(160, queryLength * 8);
   if (candidate.length > maxFuzzyLen) {
     // Plain-ASCII candidate with a plain-ASCII query already failed literal

@@ -14,8 +14,8 @@ import {
   featureSelectionId,
   geocodeBboxesIntersect,
   getGeoArrowFeature,
-  getGeoArrowFeatureProperties,
   getLayerFeatureCount,
+  isColumnValueValid,
   isInternalPopupField,
   normalizeSearchBounds,
   passesFuzzyPrefilter,
@@ -24,6 +24,7 @@ import {
   resolveLayerGeoArrow,
   scorePreparedFuzzyText,
   type GeoArrowBatch,
+  type GeoArrowColumn,
   type GeocodeBbox,
   type GeoLibreLayer,
   type LayerGroup,
@@ -122,7 +123,13 @@ const DEFAULT_MAX_PER_LAYER = 5;
 const DEFAULT_MAX_LAYERS = 4;
 const DEFAULT_MAX_FEATURES_PER_LAYER = 50_000;
 const DEFAULT_LAYER_BUDGET_MS = 40;
-const DEFAULT_TOTAL_BUDGET_MS = 120;
+const DEFAULT_TOTAL_BUDGET_MS = 250;
+/**
+ * Default wall-clock cap for the cross-layer fuzzy fallback pass when the
+ * caller does not pass an explicit `totalBudgetMs`, keeping unmatched queries
+ * responsive even on large multi-layer projects.
+ */
+const DEFAULT_FUZZY_TOTAL_BUDGET_MS = 60;
 /**
  * Features scanned between two clock reads: `now()` is not free either. The
  * budgets are therefore best-effort to within this many features, not hard
@@ -130,6 +137,55 @@ const DEFAULT_TOTAL_BUDGET_MS = 120;
  * overrun a budget by much, and still one clock read per hundred-odd features.
  */
 const BUDGET_CHECK_INTERVAL = 128;
+
+/** Allocation-free case-insensitive check for a leading `data:` scheme. */
+function startsWithDataScheme(value: string): boolean {
+  return (
+    value.length >= 5 &&
+    value.charCodeAt(4) === 0x3a &&
+    (value.charCodeAt(0) | 0x20) === 0x64 &&
+    (value.charCodeAt(1) | 0x20) === 0x61 &&
+    (value.charCodeAt(2) | 0x20) === 0x74 &&
+    (value.charCodeAt(3) | 0x20) === 0x61
+  );
+}
+
+function isAscii(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    if (text.charCodeAt(i) > 0x7f) return false;
+  }
+  return true;
+}
+
+/**
+ * Whether `needle` (already lowercased) can appear as a substring of
+ * `String(finiteNumber)` or `String(bigint)`. Lets literal scans skip numeric
+ * fields in O(1) for non-numeric queries and hyphenated parcel/station codes.
+ */
+function canLiteralMatchNumber(needle: string): boolean {
+  let seenDot = false;
+  let seenExp = false;
+  for (let i = 0; i < needle.length; i += 1) {
+    const ch = needle.charCodeAt(i);
+    if (ch >= 0x30 && ch <= 0x39) continue;
+    if (ch === 0x2e) {
+      if (seenDot || seenExp) return false;
+      seenDot = true;
+      continue;
+    }
+    if (ch === 0x65) {
+      if (seenExp) return false;
+      seenExp = true;
+      continue;
+    }
+    if (ch === 0x2d || ch === 0x2b) {
+      if (i !== 0 && needle.charCodeAt(i - 1) !== 0x65) return false;
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
 
 /**
  * Render a property value as the string the query is matched against.
@@ -147,7 +203,7 @@ export function searchableText(value: unknown): string | null {
     // megabytes of base64, and a base64 alphabet makes a two-character query
     // hit almost every one of them, which would put the whole blob in a row.
     // The scheme is case-insensitive, so `DATA:` is the same blob.
-    return value.slice(0, 5).toLowerCase() === "data:" ? null : value;
+    return startsWithDataScheme(value) ? null : value;
   }
   if (typeof value === "number") return Number.isFinite(value) ? String(value) : null;
   if (typeof value === "boolean" || typeof value === "bigint") return String(value);
@@ -162,9 +218,35 @@ export function searchableText(value: unknown): string | null {
  * @returns The match kind, or null when the value does not contain the query.
  */
 function classify(haystack: string, needle: string): FeatureMatchKind | null {
-  if (haystack === needle) return "exact";
-  if (haystack.startsWith(needle)) return "prefix";
-  return haystack.includes(needle) ? "contains" : null;
+  const pos = haystack.indexOf(needle);
+  if (pos === -1) return null;
+  if (pos === 0) return haystack.length === needle.length ? "exact" : "prefix";
+  return "contains";
+}
+
+interface ScoredMatch {
+  kind: FeatureMatchKind;
+  score: number;
+}
+
+function classifyLiteralText(text: string, needle: string): FeatureMatchKind | null {
+  // ASCII strings shorter than `needle` cannot expand on `.toLowerCase()`, so
+  // skip the allocation altogether.
+  if (text.length < needle.length && isAscii(text)) return null;
+  return classify(text.toLowerCase(), needle);
+}
+
+function classifyFuzzyText(text: string, preparedQuery: PreparedFuzzyQuery): ScoredMatch | null {
+  if (!passesFuzzyPrefilter(text, preparedQuery)) return null;
+  const scored = scorePreparedFuzzyText(preparedQuery, text);
+  if (scored.kind === "none" || scored.score < FUZZY_MIN_SCORE) return null;
+  // Preserve exact/prefix/contains classification for diacritic-folded matches
+  // (e.g. "sao" matching "São Paulo" as a prefix) instead of demoting to "fuzzy".
+  const kind: FeatureMatchKind =
+    scored.kind === "exact" || scored.kind === "prefix" || scored.kind === "contains"
+      ? scored.kind
+      : "fuzzy";
+  return { kind, score: scored.score };
 }
 
 /**
@@ -232,185 +314,592 @@ function featureIntersectsBounds(
   return geometryIntersectsBounds(geometry, bounds);
 }
 
+/** Pre-filtered columnar attribute matcher for a columnar GeoArrow batch. */
+type ActiveGeoArrowColumn =
+  | {
+      readonly kind: "int32";
+      readonly field: string;
+      readonly values: Int32Array;
+      readonly nulls?: Uint8Array;
+    }
+  | {
+      readonly kind: "float64";
+      readonly field: string;
+      readonly values: Float64Array;
+      readonly nulls?: Uint8Array;
+    }
+  | {
+      readonly kind: "bool";
+      readonly field: string;
+      readonly values: Uint8Array;
+      readonly nulls?: Uint8Array;
+      readonly trueMatch: ScoredMatch | null;
+      readonly falseMatch: ScoredMatch | null;
+    }
+  | {
+      readonly kind: "dict-string";
+      readonly field: string;
+      readonly dictionary: readonly string[];
+      readonly codes: Uint32Array;
+      readonly nulls?: Uint8Array;
+      readonly dictArrayCache?: Array<ScoredMatch | null | undefined>;
+      readonly dictMapCache?: Map<number, ScoredMatch | null>;
+    }
+  | {
+      readonly kind: "string";
+      readonly field: string;
+      readonly values: ReadonlyArray<string | null | undefined>;
+    }
+  | {
+      readonly kind: "json";
+      readonly field: string;
+      readonly values: ReadonlyArray<unknown>;
+    };
+
+const DICT_ARRAY_CACHE_LIMIT = 1024;
+
 /**
- * Search one layer's features for `needle` (already trimmed and lowercased).
+ * Extract searchable text from an arbitrary property value while applying the
+ * same numeric/boolean gates across both row-object and columnar `json` paths.
+ */
+function extractSearchableValue(
+  raw: unknown,
+  fuzzyPass: boolean,
+  allowNumeric: boolean,
+  canMatchBool: boolean,
+): string | null {
+  if (typeof raw === "string") return startsWithDataScheme(raw) ? null : raw;
+  if (typeof raw === "number") return allowNumeric && Number.isFinite(raw) ? String(raw) : null;
+  if (typeof raw === "boolean") {
+    return !fuzzyPass && !canMatchBool ? null : raw ? "true" : "false";
+  }
+  if (typeof raw === "bigint") return allowNumeric ? String(raw) : null;
+  return null;
+}
+
+/**
+ * Pre-filter columns of a columnar GeoArrow batch once per pass so non-matching
+ * numeric and boolean columns are eliminated before the per-feature loop runs.
+ * Dictionary-encoded string entries are classified lazily and cached on first
+ * referenced row so high-cardinality dictionaries stay strictly within
+ * `maxFeaturesPerLayer` and `layerBudgetMs`.
+ */
+function prepareActiveGeoArrowColumns(
+  names: readonly string[],
+  columns: readonly GeoArrowColumn[],
+  skip: ReadonlySet<string>,
+  fuzzyPass: boolean,
+  needle: string,
+  canMatchNumber: boolean,
+  preparedQuery: PreparedFuzzyQuery,
+): ActiveGeoArrowColumn[] {
+  const active: ActiveGeoArrowColumn[] = [];
+  const allowNumeric = fuzzyPass ? preparedQuery.numericTokens.length > 0 : canMatchNumber;
+  const scoreValue = (text: string): ScoredMatch | null => {
+    if (!fuzzyPass) {
+      const kind = classifyLiteralText(text, needle);
+      return kind ? { kind, score: 0 } : null;
+    }
+    return classifyFuzzyText(text, preparedQuery);
+  };
+
+  for (let c = 0; c < names.length; c += 1) {
+    const field = names[c];
+    if (skip.has(field) || field === PHOTO_PROPERTY || isInternalPopupField(field)) continue;
+    const col = columns[c];
+    switch (col.kind) {
+      case "int32":
+        if (!allowNumeric) continue;
+        active.push({ kind: "int32", field, values: col.values, nulls: col.nulls });
+        break;
+      case "float64":
+        if (!allowNumeric) continue;
+        active.push({ kind: "float64", field, values: col.values, nulls: col.nulls });
+        break;
+      case "bool": {
+        const trueMatch = scoreValue("true");
+        const falseMatch = scoreValue("false");
+        if (!trueMatch && !falseMatch) continue;
+        active.push({
+          kind: "bool",
+          field,
+          values: col.values,
+          nulls: col.nulls,
+          trueMatch,
+          falseMatch,
+        });
+        break;
+      }
+      case "dict-string":
+        active.push({
+          kind: "dict-string",
+          field,
+          dictionary: col.dictionary,
+          codes: col.codes,
+          nulls: col.nulls,
+          ...(col.dictionary.length <= DICT_ARRAY_CACHE_LIMIT
+            ? {
+                dictArrayCache: new Array<ScoredMatch | null | undefined>(col.dictionary.length),
+              }
+            : { dictMapCache: new Map<number, ScoredMatch | null>() }),
+        });
+        break;
+      case "string":
+        active.push({ kind: "string", field, values: col.values });
+        break;
+      case "json":
+        active.push({ kind: "json", field, values: col.values });
+        break;
+    }
+  }
+  return active;
+}
+
+/** Per-layer mutable state carried across the literal and fuzzy scan phases. */
+interface LayerScanState {
+  readonly layer: GeoLibreLayer;
+  readonly inlineFeatures: readonly Feature[] | undefined;
+  readonly geoArrowBatch: GeoArrowBatch | undefined;
+  readonly featureCount: number;
+  readonly skip: ReadonlySet<string>;
+  readonly best: Map<string, FeatureSearchMatch>;
+  readonly fuzzyScores: Map<string, number>;
+  exactCount: number;
+  inViewExactCount: number;
+  truncated: boolean;
+  budgetExhausted: boolean;
+  hadLiteralMatch: boolean;
+  hasNonFuzzyMatch: boolean;
+  spentMs: number;
+}
+
+function createLayerScanState(layer: GeoLibreLayer): LayerScanState | null {
+  const inlineFeatures = layer.geojson?.features;
+  const geoArrowBatch = inlineFeatures ? undefined : resolveLayerGeoArrow(layer);
+  const featureCount = inlineFeatures ? inlineFeatures.length : (geoArrowBatch?.featureCount ?? 0);
+  if (featureCount === 0) return null;
+  return {
+    layer,
+    inlineFeatures,
+    geoArrowBatch,
+    featureCount,
+    skip: skippedFields(layer),
+    best: new Map<string, FeatureSearchMatch>(),
+    fuzzyScores: new Map<string, number>(),
+    exactCount: 0,
+    inViewExactCount: 0,
+    truncated: false,
+    budgetExhausted: false,
+    hadLiteralMatch: false,
+    hasNonFuzzyMatch: false,
+    spentMs: 0,
+  };
+}
+
+interface PassOptions {
+  needle: string;
+  canMatchNumber: boolean;
+  canMatchBool: boolean;
+  preparedQuery: PreparedFuzzyQuery;
+  maxPerLayer: number;
+  maxFeaturesPerLayer: number;
+  layerBudgetMs: number;
+  layerStarted: number;
+  bounds?: GeocodeBbox;
+  viewBbox?: GeocodeBbox;
+  restrictToView?: boolean;
+  now: () => number;
+}
+
+interface FeatureBoundsCache {
+  inBounds: boolean | null;
+  inView: boolean | null;
+}
+
+/**
+ * Record one matched field on a feature, lazily checking `bounds` and `viewBbox`
+ * on the first matching field of that feature. Returns `false` when the feature
+ * is excluded by `bounds` or `restrictToView` so the caller can stop inspecting
+ * the feature's remaining fields.
+ */
+function recordFeatureMatch(
+  state: LayerScanState,
+  featureId: string,
+  inlineFeature: Feature | undefined,
+  index: number,
+  field: string,
+  text: string,
+  kind: FeatureMatchKind,
+  fuzzyScore: number,
+  boundsCache: FeatureBoundsCache,
+  bounds: GeocodeBbox | undefined,
+  viewBbox: GeocodeBbox | undefined,
+  restrictToView: boolean | undefined,
+): boolean {
+  if (boundsCache.inBounds === null) {
+    boundsCache.inBounds = featureIntersectsBounds(
+      inlineFeature,
+      state.geoArrowBatch,
+      index,
+      bounds!,
+    );
+  }
+  if (!boundsCache.inBounds) return false;
+  if (viewBbox && boundsCache.inView === null) {
+    boundsCache.inView = featureIntersectsBounds(
+      inlineFeature,
+      state.geoArrowBatch,
+      index,
+      viewBbox,
+    );
+  }
+  if (restrictToView && viewBbox && !boundsCache.inView) return false;
+
+  const previous = state.best.get(featureId);
+  if (previous) {
+    const prevRank = KIND_RANK[previous.kind];
+    const nextRank = KIND_RANK[kind];
+    if (prevRank < nextRank) return true;
+    if (prevRank === nextRank) {
+      if (kind !== "fuzzy") return true;
+      if ((state.fuzzyScores.get(featureId) ?? 0) >= fuzzyScore) return true;
+    }
+  }
+  if (kind === "exact") {
+    state.exactCount += 1;
+    if (boundsCache.inView) state.inViewExactCount += 1;
+  }
+  if (kind === "fuzzy") {
+    state.fuzzyScores.set(featureId, fuzzyScore);
+  } else {
+    state.fuzzyScores.delete(featureId);
+    state.hasNonFuzzyMatch = true;
+  }
+  state.best.set(featureId, {
+    layerId: state.layer.id,
+    layerName: state.layer.name,
+    featureId,
+    field,
+    value: text,
+    kind,
+    ...(boundsCache.inView !== null ? { inView: boundsCache.inView } : {}),
+  });
+  return true;
+}
+
+/**
+ * Run one pass (literal or fuzzy) over a single layer's features.
  *
  * A feature is reported once, on its best-ranked field, so one row never
  * repeats because two of its columns carry the same text. The scan stops early
  * once it holds `maxPerLayer` exact matches (nothing found later could rank
  * higher), and is called off as truncated when it exhausts the feature ceiling
- * or the time budget.
- *
- * @param layer The layer to scan.
- * @param needle The lowercased query.
- * @param preparedQuery Query pre-prepared with `prepareFuzzyQuery`.
- * @param options Cost caps and limits.
- * @returns The layer's group, or null when nothing matched.
+ * or the per-layer time budget.
  */
-function searchLayer(
-  layer: GeoLibreLayer,
-  needle: string,
-  preparedQuery: PreparedFuzzyQuery,
-  options: {
-    maxPerLayer: number;
-    maxFeaturesPerLayer: number;
-    layerBudgetMs: number;
-    bounds?: GeocodeBbox;
-    viewBbox?: GeocodeBbox;
-    restrictToView?: boolean;
-    now: () => number;
-  },
-): FeatureSearchGroup | null {
-  const { maxPerLayer, maxFeaturesPerLayer, layerBudgetMs, bounds, viewBbox, restrictToView, now } =
-    options;
-  const inlineFeatures = layer.geojson?.features;
-  const geoArrowBatch = inlineFeatures ? undefined : resolveLayerGeoArrow(layer);
-  const featureCount = inlineFeatures ? inlineFeatures.length : (geoArrowBatch?.featureCount ?? 0);
-  const skip = skippedFields(layer);
-  const best = new Map<string, FeatureSearchMatch>();
-  const fuzzyScores = new Map<string, number>();
-  const allowFuzzy = preparedQuery.normalized.length >= FUZZY_MIN_QUERY_LENGTH;
-  const started = now();
-  let exactCount = 0;
-  let inViewExactCount = 0;
-  let truncated = false;
-  let budgetExhausted = false;
-  const runPass = (fuzzyPass: boolean): void => {
-    let passScanned = 0;
-    for (let index = 0; index < featureCount; index += 1) {
-      if (passScanned >= maxFeaturesPerLayer) {
-        truncated = true;
-        break;
-      }
-      // Check after the first feature as well as every interval: a layer smaller
-      // than one interval would otherwise never have its budget enforced at all,
-      // however expensive its property sets are.
-      if (
-        passScanned > 0 &&
-        (passScanned === 1 || passScanned % BUDGET_CHECK_INTERVAL === 0) &&
-        now() - started > layerBudgetMs
-      ) {
-        truncated = true;
-        budgetExhausted = true;
-        break;
-      }
-      passScanned += 1;
+function runLayerPass(state: LayerScanState, fuzzyPass: boolean, options: PassOptions): void {
+  const {
+    needle,
+    canMatchNumber,
+    canMatchBool,
+    preparedQuery,
+    maxPerLayer,
+    maxFeaturesPerLayer,
+    layerBudgetMs,
+    layerStarted,
+    bounds,
+    viewBbox,
+    restrictToView,
+    now,
+  } = options;
+  const { inlineFeatures, geoArrowBatch, featureCount, skip, best } = state;
+  const allowNumeric = fuzzyPass ? preparedQuery.numericTokens.length > 0 : canMatchNumber;
+  const hasSkip = skip.size > 0;
+  const checkExistingBest = fuzzyPass && best.size > 0;
+  const geoArrowColumns = !inlineFeatures ? geoArrowBatch?.columns : undefined;
+  const activeColumns = geoArrowColumns
+    ? prepareActiveGeoArrowColumns(
+        geoArrowColumns.names,
+        geoArrowColumns.columns,
+        skip,
+        fuzzyPass,
+        needle,
+        canMatchNumber,
+        preparedQuery,
+      )
+    : undefined;
+  if (activeColumns && activeColumns.length === 0) return;
 
-      let properties: Record<string, unknown> | null | undefined;
-      let featureId: string;
-      let inlineFeature: Feature | undefined;
-      if (inlineFeatures) {
-        inlineFeature = inlineFeatures[index];
-        if (!inlineFeature) continue;
-        properties = inlineFeature.properties;
-        if (!properties) continue;
+  const geoArrowRows = !inlineFeatures && !geoArrowColumns ? geoArrowBatch?.properties : undefined;
+  const geoArrowFeatureIds = geoArrowBatch?.featureIds;
+  const boundsCache: FeatureBoundsCache = { inBounds: null, inView: null };
+
+  let passScanned = 0;
+  for (let index = 0; index < featureCount; index += 1) {
+    if (passScanned >= maxFeaturesPerLayer) {
+      state.truncated = true;
+      break;
+    }
+    // Check after the first feature as well as every interval: a layer smaller
+    // than one interval would otherwise never have its budget enforced at all,
+    // however expensive its property sets are.
+    if (
+      passScanned > 0 &&
+      (passScanned === 1 || passScanned % BUDGET_CHECK_INTERVAL === 0) &&
+      now() - layerStarted > layerBudgetMs
+    ) {
+      state.truncated = true;
+      state.budgetExhausted = true;
+      break;
+    }
+    passScanned += 1;
+
+    let featureId: string | undefined;
+    let inlineFeature: Feature | undefined;
+    let properties: Record<string, unknown> | null | undefined;
+    if (inlineFeatures) {
+      inlineFeature = inlineFeatures[index];
+      if (!inlineFeature) continue;
+      properties = inlineFeature.properties;
+      if (!properties) continue;
+      if (checkExistingBest) {
         featureId = featureSelectionId(inlineFeature, index);
-      } else if (geoArrowBatch) {
-        properties = getGeoArrowFeatureProperties(geoArrowBatch, index);
-        const rawId = geoArrowBatch.featureIds ? geoArrowBatch.featureIds[index] : undefined;
-        featureId = String(rawId ?? index);
-      } else {
-        continue;
+        if (best.has(featureId)) continue;
       }
+    } else if (activeColumns) {
+      if (checkExistingBest) {
+        const rawId = geoArrowFeatureIds ? geoArrowFeatureIds[index] : undefined;
+        featureId = String(rawId ?? index);
+        if (best.has(featureId)) continue;
+      }
+    } else if (geoArrowRows) {
+      properties = geoArrowRows[index];
+      if (!properties) continue;
+      if (checkExistingBest) {
+        const rawId = geoArrowFeatureIds ? geoArrowFeatureIds[index] : undefined;
+        featureId = String(rawId ?? index);
+        if (best.has(featureId)) continue;
+      }
+    } else {
+      continue;
+    }
 
-      if (fuzzyPass && best.has(featureId)) continue;
+    // Checked lazily on the first matching text field so non-matching rows pay
+    // no geometry cost.
+    boundsCache.inBounds = bounds ? null : true;
+    boundsCache.inView = null;
 
-      // Checked lazily on the first matching text field so non-matching rows pay
-      // no geometry cost.
-      let inBounds: boolean | null = bounds ? null : true;
-      let inView: boolean | null = null;
+    if (activeColumns) {
+      for (let c = 0; c < activeColumns.length; c += 1) {
+        const col = activeColumns[c];
+        let text: string;
+        let kind: FeatureMatchKind | null = null;
+        let fuzzyScore = 0;
 
-      for (const [field, raw] of Object.entries(properties)) {
-        // `isInternalPopupField` is the codebase's existing answer to "not a field
-        // the user authored" (`photo_full`, `__geolibre_*`); `photo` is a real
-        // field but holds a thumbnail data URL, so it is no more searchable.
-        if (skip.has(field) || field === PHOTO_PROPERTY || isInternalPopupField(field)) continue;
-        const text = searchableText(raw);
+        switch (col.kind) {
+          case "dict-string": {
+            if (!isColumnValueValid(col.nulls, index)) continue;
+            const code = col.codes[index];
+            let hit: ScoredMatch | null | undefined = col.dictArrayCache
+              ? col.dictArrayCache[code]
+              : col.dictMapCache!.get(code);
+            if (hit === undefined) {
+              const entry = col.dictionary[code];
+              if (typeof entry !== "string" || startsWithDataScheme(entry)) {
+                hit = null;
+              } else if (!fuzzyPass) {
+                const literalKind = classifyLiteralText(entry, needle);
+                hit = literalKind ? { kind: literalKind, score: 0 } : null;
+              } else {
+                hit = classifyFuzzyText(entry, preparedQuery);
+              }
+              if (col.dictArrayCache) col.dictArrayCache[code] = hit;
+              else col.dictMapCache!.set(code, hit);
+            }
+            if (!hit) continue;
+            text = col.dictionary[code];
+            kind = hit.kind;
+            fuzzyScore = hit.score;
+            break;
+          }
+          case "bool": {
+            if (!isColumnValueValid(col.nulls, index)) continue;
+            const isTrue = col.values[index] !== 0;
+            const hit = isTrue ? col.trueMatch : col.falseMatch;
+            if (!hit) continue;
+            text = isTrue ? "true" : "false";
+            kind = hit.kind;
+            fuzzyScore = hit.score;
+            break;
+          }
+          case "int32": {
+            if (!isColumnValueValid(col.nulls, index)) continue;
+            text = String(col.values[index]);
+            if (!fuzzyPass) {
+              kind = classifyLiteralText(text, needle);
+            } else {
+              const hit = classifyFuzzyText(text, preparedQuery);
+              if (hit) {
+                kind = hit.kind;
+                fuzzyScore = hit.score;
+              }
+            }
+            break;
+          }
+          case "float64": {
+            if (!isColumnValueValid(col.nulls, index)) continue;
+            const num = col.values[index];
+            if (!Number.isFinite(num)) continue;
+            text = String(num);
+            if (!fuzzyPass) {
+              kind = classifyLiteralText(text, needle);
+            } else {
+              const hit = classifyFuzzyText(text, preparedQuery);
+              if (hit) {
+                kind = hit.kind;
+                fuzzyScore = hit.score;
+              }
+            }
+            break;
+          }
+          case "string": {
+            const raw = col.values[index];
+            if (typeof raw !== "string" || startsWithDataScheme(raw)) continue;
+            text = raw;
+            if (!fuzzyPass) {
+              kind = classifyLiteralText(text, needle);
+            } else {
+              const hit = classifyFuzzyText(text, preparedQuery);
+              if (hit) {
+                kind = hit.kind;
+                fuzzyScore = hit.score;
+              }
+            }
+            break;
+          }
+          case "json": {
+            const raw = col.values[index];
+            const str = extractSearchableValue(raw, fuzzyPass, allowNumeric, canMatchBool);
+            if (str === null) continue;
+            text = str;
+            if (!fuzzyPass) {
+              kind = classifyLiteralText(text, needle);
+            } else {
+              const hit = classifyFuzzyText(text, preparedQuery);
+              if (hit) {
+                kind = hit.kind;
+                fuzzyScore = hit.score;
+              }
+            }
+            break;
+          }
+        }
+
+        if (!kind) continue;
+        if (featureId === undefined) {
+          const rawId = geoArrowFeatureIds ? geoArrowFeatureIds[index] : undefined;
+          featureId = String(rawId ?? index);
+        }
+        if (
+          !recordFeatureMatch(
+            state,
+            featureId,
+            inlineFeature,
+            index,
+            col.field,
+            text,
+            kind,
+            fuzzyScore,
+            boundsCache,
+            bounds,
+            viewBbox,
+            restrictToView,
+          )
+        ) {
+          break;
+        }
+      }
+    } else if (properties) {
+      const keys = Object.keys(properties);
+      for (let k = 0; k < keys.length; k += 1) {
+        const field = keys[k];
+        if (hasSkip && skip.has(field)) continue;
+        const text = extractSearchableValue(
+          properties[field],
+          fuzzyPass,
+          allowNumeric,
+          canMatchBool,
+        );
         if (text === null) continue;
+
         let kind: FeatureMatchKind | null = null;
         let fuzzyScore = 0;
         if (!fuzzyPass) {
-          kind = classify(text.toLowerCase(), needle);
+          kind = classifyLiteralText(text, needle);
         } else {
-          if (!passesFuzzyPrefilter(text, preparedQuery)) continue;
-          const scored = scorePreparedFuzzyText(preparedQuery, text);
-          if (scored.kind !== "none" && scored.score >= FUZZY_MIN_SCORE) {
-            // Preserve exact/prefix/contains classification for diacritic-folded
-            // matches (e.g. "sao" matching "São Paulo" as a prefix) instead of
-            // demoting them to "fuzzy".
-            kind =
-              scored.kind === "exact" || scored.kind === "prefix" || scored.kind === "contains"
-                ? scored.kind
-                : "fuzzy";
-            fuzzyScore = scored.score;
+          const hit = classifyFuzzyText(text, preparedQuery);
+          if (hit) {
+            kind = hit.kind;
+            fuzzyScore = hit.score;
           }
         }
         if (!kind) continue;
-        if (inBounds === null) {
-          inBounds = featureIntersectsBounds(inlineFeature, geoArrowBatch, index, bounds!);
+        // `isInternalPopupField` is the codebase's existing answer to "not a field
+        // the user authored" (`photo_full`, `__geolibre_*`); `photo` is a real
+        // field but holds a thumbnail data URL, so it is no more searchable.
+        if (field === PHOTO_PROPERTY || isInternalPopupField(field)) continue;
+        if (featureId === undefined) {
+          featureId = inlineFeature
+            ? featureSelectionId(inlineFeature, index)
+            : String((geoArrowFeatureIds ? geoArrowFeatureIds[index] : undefined) ?? index);
         }
-        if (!inBounds) break;
-        if (viewBbox && inView === null) {
-          inView = featureIntersectsBounds(inlineFeature, geoArrowBatch, index, viewBbox);
+        if (
+          !recordFeatureMatch(
+            state,
+            featureId,
+            inlineFeature,
+            index,
+            field,
+            text,
+            kind,
+            fuzzyScore,
+            boundsCache,
+            bounds,
+            viewBbox,
+            restrictToView,
+          )
+        ) {
+          break;
         }
-        if (restrictToView && viewBbox && !inView) break;
-        const previous = best.get(featureId);
-        if (previous) {
-          const prevRank = KIND_RANK[previous.kind];
-          const nextRank = KIND_RANK[kind];
-          if (prevRank < nextRank) continue;
-          if (prevRank === nextRank) {
-            if (kind !== "fuzzy") continue;
-            if ((fuzzyScores.get(featureId) ?? 0) >= fuzzyScore) continue;
-          }
-        }
-        if (kind === "exact") {
-          exactCount += 1;
-          if (inView) inViewExactCount += 1;
-        }
-        if (kind === "fuzzy") fuzzyScores.set(featureId, fuzzyScore);
-        else fuzzyScores.delete(featureId);
-        best.set(featureId, {
-          layerId: layer.id,
-          layerName: layer.name,
-          featureId,
-          field,
-          value: text,
-          kind,
-          ...(inView !== null ? { inView } : {}),
-        });
-      }
-      // Enough exact matches to fill the group: no later feature can outrank them.
-      if (viewBbox ? inViewExactCount >= maxPerLayer : exactCount >= maxPerLayer) {
-        truncated = index < featureCount - 1;
-        break;
       }
     }
-  };
 
-  // Run literal exact/prefix/contains first so fuzzy scoring can never starve
-  // exact matches out of the layer time budget; then run fuzzy fallback over
-  // the same scanned prefix while time budget remains and exact matches have
-  // not already filled the group.
-  runPass(false);
-  const exactFull = viewBbox ? inViewExactCount >= maxPerLayer : exactCount >= maxPerLayer;
-  if (allowFuzzy && !budgetExhausted && !exactFull && now() - started <= layerBudgetMs) {
-    runPass(true);
+    // Enough exact matches to fill the group: no later feature can outrank them.
+    if (viewBbox ? state.inViewExactCount >= maxPerLayer : state.exactCount >= maxPerLayer) {
+      state.truncated = index < featureCount - 1;
+      break;
+    }
   }
+}
 
-  if (best.size === 0) return null;
+function finalizeLayerGroup(
+  state: LayerScanState,
+  maxPerLayer: number,
+  viewBbox: GeocodeBbox | undefined,
+): FeatureSearchGroup | null {
+  if (state.best.size === 0) return null;
   // Rows dropped by the row cap make the group partial just as surely as a scan
   // that ran out of budget: the layer holds matches this group does not show.
-  if (best.size > maxPerLayer) truncated = true;
+  const truncated = state.truncated || state.best.size > maxPerLayer;
   // Within a rank, higher fuzzy score wins (for fuzzy matches), then in-view
   // features when `viewBbox` is provided, then shorter value. Ties keep the
   // layer's own order: Map preserves insertion (feature) order and sort is stable.
-  const matches = Array.from(best.values())
+  const matches = Array.from(state.best.values())
     .sort((a, b) => {
       const rankDiff = KIND_RANK[a.kind] - KIND_RANK[b.kind];
       if (rankDiff !== 0) return rankDiff;
       if (a.kind === "fuzzy") {
-        const scoreDiff = (fuzzyScores.get(b.featureId) ?? 0) - (fuzzyScores.get(a.featureId) ?? 0);
+        const scoreDiff =
+          (state.fuzzyScores.get(b.featureId) ?? 0) - (state.fuzzyScores.get(a.featureId) ?? 0);
         if (scoreDiff !== 0) return scoreDiff;
       }
       if (viewBbox) {
@@ -420,7 +909,7 @@ function searchLayer(
       return a.value.length - b.value.length;
     })
     .slice(0, maxPerLayer);
-  return { layerId: layer.id, layerName: layer.name, matches, truncated };
+  return { layerId: state.layer.id, layerName: state.layer.name, matches, truncated };
 }
 
 /** A feature a search row selected: enough to recognize it again later. */
@@ -456,16 +945,21 @@ export function holdsOwnedSelection(
  *
  * Runs entirely on data already in the store, so it is independent of the
  * geocoder's network call and its results can be shown before the geocoder
- * answers. Layers are scanned in the order given (the layer panel's order, top
- * layer first), each capped on its own so one huge layer cannot starve the
- * rest, and the whole call is capped again by `totalBudgetMs` so the cost does
- * not grow with the number of loaded layers — a layer that matches nothing
- * still costs its scan, and a project can hold many of them.
+ * answers.
+ *
+ * Scanning runs in two cross-layer phases:
+ * 1. **Literal pass** across all searchable layers in layer order (exact,
+ *    prefix, contains). Because a non-matching layer only pays a cheap literal
+ *    scan here, fuzzy matching on earlier layers can never exhaust
+ *    `totalBudgetMs` or `maxLayers` before later layers are checked.
+ * 2. **Fuzzy / diacritic-folded fallback pass** across the scanned layers while
+ *    budget remains, ranking literal/diacritic-exact/prefix/contains groups
+ *    ahead of fuzzy-only groups.
  *
  * @param layers The store's layers.
  * @param query The raw typed query.
  * @param options Cost caps and limits.
- * @returns One group per matching layer, in layer order.
+ * @returns One group per matching layer, non-fuzzy groups before fuzzy-only groups.
  */
 export function searchLayerFeatures(
   layers: readonly GeoLibreLayer[],
@@ -476,10 +970,15 @@ export function searchLayerFeatures(
   const needle = rawQuery.toLowerCase();
   if (needle.length < MIN_FEATURE_QUERY_LENGTH) return [];
   const preparedQuery = prepareFuzzyQuery(rawQuery);
+  const maxPerLayer = options.maxPerLayer ?? DEFAULT_MAX_PER_LAYER;
   const maxLayers = options.maxLayers ?? DEFAULT_MAX_LAYERS;
+  const maxFeaturesPerLayer = options.maxFeaturesPerLayer ?? DEFAULT_MAX_FEATURES_PER_LAYER;
   const layerBudgetMs = options.layerBudgetMs ?? DEFAULT_LAYER_BUDGET_MS;
   const totalBudgetMs = options.totalBudgetMs ?? DEFAULT_TOTAL_BUDGET_MS;
   const now = options.now ?? (() => performance.now());
+  const canMatchNumber = canLiteralMatchNumber(needle);
+  const canMatchBool = "true".includes(needle) || "false".includes(needle);
+  const allowFuzzy = preparedQuery.normalized.length >= FUZZY_MIN_QUERY_LENGTH;
   // Build the group map once: folding it per layer would rebuild it per layer.
   const groupById = new Map((options.groups ?? []).map((group) => [group.id, group]));
   const normalizedBounds = options.bounds ? normalizeSearchBounds(options.bounds) : null;
@@ -492,23 +991,103 @@ export function searchLayerFeatures(
       : undefined;
   const started = now();
 
-  const groups: FeatureSearchGroup[] = [];
+  // Phase 1: Literal exact/prefix/contains scan across all searchable layers.
+  const states: LayerScanState[] = [];
+  let literalMatchedLayers = 0;
+  let totalBudgetExhausted = false;
   for (const layer of layers) {
-    if (groups.length >= maxLayers) break;
-    const remaining = totalBudgetMs - (now() - started);
-    if (remaining <= 0) break;
+    if (literalMatchedLayers >= maxLayers) break;
+    const layerStarted = now();
+    const remaining = totalBudgetMs - (layerStarted - started);
+    if (remaining <= 0) {
+      totalBudgetExhausted = true;
+      break;
+    }
     if (!isSearchableLayer(layer, groupById)) continue;
-    const group = searchLayer(layer, needle, preparedQuery, {
-      maxPerLayer: options.maxPerLayer ?? DEFAULT_MAX_PER_LAYER,
-      maxFeaturesPerLayer: options.maxFeaturesPerLayer ?? DEFAULT_MAX_FEATURES_PER_LAYER,
+    const state = createLayerScanState(layer);
+    if (!state) continue;
+    runLayerPass(state, false, {
+      needle,
+      canMatchNumber,
+      canMatchBool,
+      preparedQuery,
+      maxPerLayer,
+      maxFeaturesPerLayer,
       // Never let one layer spend more than the call has left.
       layerBudgetMs: Math.min(layerBudgetMs, remaining),
+      layerStarted,
       bounds: searchBounds,
       viewBbox,
       restrictToView: options.restrictToView,
       now,
     });
-    if (group) groups.push(group);
+    if (allowFuzzy && !state.budgetExhausted) {
+      state.spentMs = Math.max(0, now() - layerStarted);
+    }
+    if (state.best.size > 0) {
+      state.hadLiteralMatch = true;
+      literalMatchedLayers += 1;
+    }
+    states.push(state);
   }
-  return groups;
+
+  // Phase 2: Fuzzy / diacritic-folded fallback over scanned layers while budget
+  // remains. Keep scanning non-literal layers until `maxLayers` non-fuzzy
+  // groups are found (so early fuzzy-only hits cannot block a later
+  // diacritic-folded exact/prefix/contains match), bounded by `fuzzyBudgetCap`.
+  if (allowFuzzy && !totalBudgetExhausted && states.length > 0) {
+    const fuzzyPhaseStarted = now();
+    const totalRemaining = totalBudgetMs - (fuzzyPhaseStarted - started);
+    const fuzzyBudgetCap =
+      options.totalBudgetMs === undefined
+        ? Math.min(totalRemaining, DEFAULT_FUZZY_TOTAL_BUDGET_MS)
+        : totalRemaining;
+    if (fuzzyBudgetCap > 0) {
+      let nonFuzzyMatchedLayers = literalMatchedLayers;
+      for (const state of states) {
+        if (state.budgetExhausted) continue;
+        const exactFull = viewBbox
+          ? state.inViewExactCount >= maxPerLayer
+          : state.exactCount >= maxPerLayer;
+        if (exactFull) continue;
+        if (!state.hadLiteralMatch && nonFuzzyMatchedLayers >= maxLayers) continue;
+        const layerRemaining = layerBudgetMs - state.spentMs;
+        if (layerRemaining <= 0) continue;
+        const passStarted = now();
+        const fuzzyRemaining = fuzzyBudgetCap - (passStarted - fuzzyPhaseStarted);
+        if (fuzzyRemaining <= 0) break;
+        const hadNonFuzzyBefore = state.hasNonFuzzyMatch;
+        runLayerPass(state, true, {
+          needle,
+          canMatchNumber,
+          canMatchBool,
+          preparedQuery,
+          maxPerLayer,
+          maxFeaturesPerLayer,
+          layerBudgetMs: Math.min(layerRemaining, fuzzyRemaining),
+          layerStarted: passStarted,
+          bounds: searchBounds,
+          viewBbox,
+          restrictToView: options.restrictToView,
+          now,
+        });
+        if (!hadNonFuzzyBefore && state.hasNonFuzzyMatch) {
+          nonFuzzyMatchedLayers += 1;
+        }
+      }
+    }
+  }
+
+  const nonFuzzyGroups: FeatureSearchGroup[] = [];
+  const fuzzyOnlyGroups: FeatureSearchGroup[] = [];
+  for (const state of states) {
+    const group = finalizeLayerGroup(state, maxPerLayer, viewBbox);
+    if (!group) continue;
+    if (group.matches[0]?.kind === "fuzzy") {
+      fuzzyOnlyGroups.push(group);
+    } else {
+      nonFuzzyGroups.push(group);
+    }
+  }
+  return [...nonFuzzyGroups, ...fuzzyOnlyGroups].slice(0, maxLayers);
 }
