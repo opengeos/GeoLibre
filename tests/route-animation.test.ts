@@ -1445,7 +1445,11 @@ describe("recording the route animation", () => {
 
   describe("frame by frame", () => {
     /** `withRecorder` in a browser with WebCodecs, for a route of 24 steps at 24 fps. */
-    const withEncoder = (body: Parameters<typeof withRecorder>[0], supported = true) =>
+    const withEncoder = (
+      body: Parameters<typeof withRecorder>[0],
+      supported = true,
+      stuck = () => false,
+    ) =>
       withRecorder(
         async (fake) => {
           Object.setPrototypeOf(fake.offscreen.canvas, HTMLCanvasElement.prototype);
@@ -1459,7 +1463,7 @@ describe("recording the route animation", () => {
         },
         {
           HTMLCanvasElement: class {},
-          ...createFakeWebCodecs(() => supported),
+          ...createFakeWebCodecs(() => supported, stuck),
         },
       );
 
@@ -1560,6 +1564,29 @@ describe("recording the route animation", () => {
         assert.equal(getRouteAnimationSettings().progress, 0);
         assert.equal(getRouteAnimationSettings().playing, false);
       });
+    });
+
+    it("can be stopped while the encoder is stuck, and then gives up on the file", async () => {
+      let stuck = false;
+      await withEncoder(
+        async () => {
+          const controller = new AbortController();
+          const recording = recordRouteAnimation({ size: hd, signal: controller.signal });
+          const failed = assert.rejects(recording, /timed out/);
+          while (getRouteAnimationSettings().progress <= 0.5) await wait(1);
+          stuck = true;
+          await wait(20);
+          assert.equal(getRouteAnimationSettings().playing, true);
+          // The wait for the file is 10 seconds, too long for a test.
+          window.setTimeout = ((done: () => void) => setTimeout(done, 1)) as typeof setTimeout;
+          controller.abort();
+          await wait(20);
+          assert.equal(getRouteAnimationSettings().playing, false);
+          await failed;
+        },
+        true,
+        () => stuck,
+      );
     });
 
     it("leaves out the frame after the route or the map is gone", async () => {

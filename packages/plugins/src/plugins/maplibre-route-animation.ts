@@ -2042,7 +2042,7 @@ function createCanvasRecorder(
   };
 }
 
-/** Guard against a browser that never fires onstop leaving the export hung. */
+/** Guard against an encoder that never finishes the file leaving the export hung. */
 function withStopTimeout(finished: Promise<Blob>): Promise<Blob> {
   const timeout = new Promise<never>((_, reject) => {
     const timer = window.setTimeout(
@@ -2218,7 +2218,8 @@ export async function recordRouteAnimation({
         else if (Date.now() >= deadline) waitForTiles = false;
         ready = (loaded || !waitForTiles) && (activeEngine.routeDrawn() || Date.now() >= deadline);
       } while (!ready);
-      await frames.addFrame();
+      // Stop ends the wait for a busy encoder too.
+      await Promise.race([frames.addFrame(), interrupted]);
       if (settled) return;
       activeEngine.step(1 / fps);
     }
@@ -2280,7 +2281,7 @@ export async function recordRouteAnimation({
     }
   }
 
-  const blob = await (encoder ? encoder.finish() : withStopTimeout(recorder!.finished));
+  const blob = await withStopTimeout(encoder ? encoder.finish() : recorder!.finished);
   return { blob, mimeType, extension };
 }
 
