@@ -54,6 +54,7 @@ import {
   type GeoLensManifestMapResult,
   type GeoLensManifestMessage,
   type GeoLensManifestRequest,
+  type GeoLensManifestResponse,
   type GeoLensManifestSource,
 } from "./geolens-api";
 import type { GeoLensProjectState } from "./geolens-project-state";
@@ -1389,8 +1390,37 @@ export type GeoLensPublishProgress =
   | { phase: "process"; done: number; total: number }
   | { phase: "map" };
 
+/** A warning the server gave about one layer, or about the map (`layerId` null). */
+export interface GeoLensPublishWarning {
+  code: string;
+  layerId: string | null;
+  /** The layer's name, or null for the map. */
+  name: string | null;
+  message: string;
+  fix: string | null;
+}
+
+/**
+ * Identifies a warning when it is accepted. The text is part of it because one
+ * code covers several cases, such as which people can't see a layer. Publish
+ * keys are left out: a project that was never published gets new ones on every
+ * attempt.
+ */
+export function publishWarningId(
+  warning: Pick<GeoLensPublishWarning, "code" | "layerId" | "message">,
+): string {
+  return JSON.stringify([warning.code, warning.layerId, warning.message]);
+}
+
 export interface GeoLensPublishResult {
   dryRun: boolean;
+  /**
+   * Where a publish stopped for warnings nobody accepted: before anything was
+   * published, or after the datasets but before the map. Null when it ran on.
+   */
+  stopped: "before-publish" | "before-map" | null;
+  /** The warnings that stopped a publish, or a dry run's unless it refused everything. */
+  warnings: GeoLensPublishWarning[];
   datasets: GeoLensManifestDatasetResult[];
   map: GeoLensManifestMapResult | null;
   /** Layers that failed to upload or ingest, by layer id, with the reason. */
@@ -1426,6 +1456,11 @@ export interface GeoLensPublishRunOptions {
   timeoutMs?: number;
   /** Longest a single job-status request may take. */
   requestTimeoutMs?: number;
+  /**
+   * Warnings the user accepted for this publish, as `publishWarningId` values.
+   * Any other warning stops it.
+   */
+  acceptedWarnings?: ReadonlySet<string>;
   /** Set on the one automatic retry after a reused dataset turned out deleted. */
   retriedMissing?: boolean;
   /** Layer features by id, for the uploads (the planned layers' current data). */
@@ -1582,6 +1617,38 @@ function onlyWaitingOnJobs(messages: readonly GeoLensManifestMessage[]): boolean
   return errors.length > 0 && errors.every((m) => m.code === "A052");
 }
 
+/** The warnings in an apply answer, without repeats. */
+function publishWarnings(
+  plan: GeoLensPublishPlan,
+  answer: Pick<GeoLensManifestResponse, "datasets" | "maps">,
+): GeoLensPublishWarning[] {
+  const found = new Map<string, GeoLensPublishWarning>();
+  const add = (message: GeoLensManifestMessage, entry: GeoLensPublishEntry | undefined): void => {
+    if (message.severity !== "warning") return;
+    const warning: GeoLensPublishWarning = {
+      code: message.code,
+      layerId: entry?.layerId ?? null,
+      name: entry?.name ?? null,
+      message: message.message,
+      fix: message.fix ?? null,
+    };
+    found.set(publishWarningId(warning), warning);
+  };
+  for (const dataset of answer.datasets) {
+    const entry = plan.entries.find((e) => e.datasetKey === dataset.datasetKey);
+    for (const message of dataset.messages) add(message, entry);
+  }
+  for (const map of answer.maps) {
+    for (const message of map.messages) {
+      add(
+        message,
+        message.layer ? plan.entries.find((e) => e.mapLayer?.key === message.layer) : undefined,
+      );
+    }
+  }
+  return [...found.values()];
+}
+
 function applyOutcomeUnknown(error: unknown): boolean {
   // A server or gateway can fail after the transaction has committed.
   return !(error instanceof GeoLensHttpError) || error.status >= 500;
@@ -1605,6 +1672,12 @@ export class GeoLensPublishUnknownOutcomeError extends Error {
  * ingest jobs and send the map again once its datasets exist. A dry run uploads
  * each changed layer for validation, sends the manifest with `upload:` sources,
  * then cancels those uploads; nothing is claimed or published.
+ *
+ * A publish asks for a dry run before each apply. It stops when the answer
+ * holds a warning that `acceptedWarnings` doesn't name, and returns with
+ * `stopped` set. A check that refuses everything is returned as the publish's
+ * answer instead. The second check judges the map only. Warnings about datasets
+ * that come with the apply itself are returned in `datasets`.
  *
  * Throws on an upload-phase cancellation, a refused first apply or an
  * uncertain first apply. Once the manifest is accepted, later failures
@@ -1722,9 +1795,21 @@ export async function runGeoLensPublish(
     sources,
   };
 
+  /**
+   * The warnings to ask about: none when all were accepted, otherwise all of
+   * them. An acceptance names every warning it covers, so leaving out the ones
+   * accepted earlier would have the next run ask for those again.
+   */
+  const unaccepted = (warnings: GeoLensPublishWarning[]): GeoLensPublishWarning[] =>
+    warnings.every((warning) => options.acceptedWarnings?.has(publishWarningId(warning)))
+      ? []
+      : warnings;
+
   onProgress?.({ phase: "apply" });
-  let first: Awaited<ReturnType<typeof applyManifest>>;
+  let first: GeoLensManifestResponse | undefined;
   let manifest: GeoLensManifestRequest | undefined;
+  // Until then a failure can't have changed anything on the server.
+  let applying = false;
   try {
     manifest = buildGeoLensManifest(plan, {
       ...base,
@@ -1732,11 +1817,36 @@ export async function runGeoLensPublish(
       referenceKeys: existingKeys,
       extraLosses: failedLosses(),
     });
-    first = await applyManifest(client, manifest, fetchImpl, signal);
+    if (!options.dryRun && (manifest.maps?.length || manifest.datasets.length)) {
+      const check = await applyManifest(client, { ...manifest, dry_run: true }, fetchImpl, signal);
+      const warnings = unaccepted(publishWarnings(plan, check));
+      if (warnings.length > 0 && !check.accepted) {
+        // Every item was refused, so accepting the warnings would change nothing.
+        first = check;
+      } else if (warnings.length > 0) {
+        for (const jobId of uploadJobs.values()) void cancelJob(client, jobId, fetchImpl);
+        return {
+          dryRun: false,
+          stopped: "before-publish",
+          warnings,
+          datasets: check.datasets,
+          map: check.maps[0] ?? null,
+          failed,
+          pending,
+          error: null,
+          cancelled: false,
+          state: plan.previous ?? emptyState(plan.serverUrl),
+        };
+      }
+    }
+    if (!first) {
+      applying = !options.dryRun;
+      first = await applyManifest(client, manifest, fetchImpl, signal);
+    }
   } catch (error) {
     if (
       manifest &&
-      !manifest.dry_run &&
+      applying &&
       (manifest.maps?.length || manifest.datasets.length) &&
       applyOutcomeUnknown(error)
     ) {
@@ -1786,8 +1896,21 @@ export async function runGeoLensPublish(
   let uncertainMapKey: string | undefined;
   let runError: string | null = null;
   let cancelled = false;
+  let stopped: GeoLensPublishResult["stopped"] = null;
+  let warnings = options.dryRun && first.accepted ? publishWarnings(plan, first) : [];
 
   const byKey = new Map(entries.filter((e) => e.datasetKey).map((e) => [e.datasetKey!, e]));
+  // A skip also answers for a job an earlier publish queued. Its data isn't
+  // there yet, and may never be: the map then waits for that dataset, or a
+  // warning says that the job will be refused.
+  const notReady = new Set(
+    (map?.messages ?? []).filter((m) => m.code === "A052" && m.layer).map((m) => m.layer!),
+  );
+  const onEarlierJob = (result: GeoLensManifestDatasetResult): boolean =>
+    result.action === "skip" &&
+    result.jobId !== null &&
+    (notReady.has(byKey.get(result.datasetKey)?.mapLayer?.key ?? "") ||
+      result.messages.some((m) => m.severity === "warning"));
   const markFailed = (key: string, reason: string): void => {
     const entry = byKey.get(key);
     if (entry && !failed.some((f) => f.layerId === entry.layerId)) {
@@ -1820,6 +1943,8 @@ export async function runGeoLensPublish(
             result.messages.find((m) => m.severity === "error")?.message ??
             result.message,
         );
+      } else if (onEarlierJob(result)) {
+        // Settled by its job below.
       } else if (result.action === "skip") {
         settled.add(result.datasetKey);
         confirmed.add(result.datasetKey);
@@ -1833,9 +1958,9 @@ export async function runGeoLensPublish(
     }
 
     try {
-      // Wait for the datasets the apply created or replaced.
+      // Wait for the datasets the apply created or replaced, or found in a job.
       const waiting = datasets.filter(
-        (r) => (r.action === "create" || r.action === "update") && r.jobId,
+        (r) => ((r.action === "create" || r.action === "update") && r.jobId) || onEarlierJob(r),
       );
       const deadline = Date.now() + (options.timeoutMs ?? 15 * 60_000);
       let finished = 0;
@@ -1905,8 +2030,9 @@ export async function runGeoLensPublish(
       // The first send wrote no map while its datasets were still ingesting.
       // With a job still running the map can't be written yet (and leaving its
       // layer out would remove it from an existing map), so wait for the next
-      // publish instead.
+      // publish instead. A check that refused everything queued no jobs.
       if (
+        !first.dryRun &&
         map &&
         map.action === "error" &&
         onlyWaitingOnJobs(map.messages) &&
@@ -1931,17 +2057,36 @@ export async function runGeoLensPublish(
             referenceKeys: settled,
             extraLosses: failedLosses(),
           });
-          const second = await applyManifest(client, mapOnly, fetchImpl, signal).catch(
-            (error: unknown) => {
-              // The earlier wait message no longer describes the map's outcome.
-              if (applyOutcomeUnknown(error)) {
-                uncertainMapKey = mapOnly.maps?.[0]?.key;
-                map = null;
-              }
-              throw error;
-            },
+          // The first check couldn't judge the map while its datasets were missing,
+          // and the datasets may have changed since it ran. What the apply said
+          // about the datasets is already decided, so it doesn't stop the map.
+          const check = await applyManifest(
+            client,
+            { ...mapOnly, dry_run: true },
+            fetchImpl,
+            signal,
           );
-          map = second.maps[0] ?? map;
+          warnings = unaccepted(publishWarnings(plan, { datasets: [], maps: check.maps }));
+          if (warnings.length > 0 && !check.accepted) {
+            // The map was refused, so accepting the warnings wouldn't save it.
+            warnings = [];
+            map = check.maps[0] ?? map;
+          } else if (warnings.length > 0) {
+            stopped = "before-map";
+            map = null;
+          } else {
+            const second = await applyManifest(client, mapOnly, fetchImpl, signal).catch(
+              (error: unknown) => {
+                // The earlier wait message no longer describes the map's outcome.
+                if (applyOutcomeUnknown(error)) {
+                  uncertainMapKey = mapOnly.maps?.[0]?.key;
+                  map = null;
+                }
+                throw error;
+              },
+            );
+            map = second.maps[0] ?? map;
+          }
         }
       }
     } catch (error) {
@@ -1959,13 +2104,13 @@ export async function runGeoLensPublish(
         .filter((m) => m.severity === "error" && m.layer)
         .map((m) => m.layer!),
     );
-    let reusedMissing = false;
+    const lost: string[] = [];
     for (const entry of entries) {
       const key = entry.datasetKey;
       if (!key) continue;
       const fingerprint = fingerprints.get(key);
       if (reused.has(key) && entry.mapLayer && missing.has(entry.mapLayer.key)) {
-        reusedMissing = true;
+        lost.push(key);
         publishedFingerprints.delete(cacheKey(key));
       } else if (
         fingerprint &&
@@ -1982,18 +2127,62 @@ export async function runGeoLensPublish(
     // A dataset this session skipped as unchanged is gone from the server
     // (deleted since): its cache entry is cleared above, so publish once more
     // now, uploading it again, rather than leaving the map broken.
-    if (reusedMissing && !runError && pending.length === 0 && !options.retriedMissing) {
+    if (lost.length > 0 && !runError && pending.length === 0 && !options.retriedMissing) {
       // Start from what this pass already got the server to accept, so a
       // dataset it created keeps its key even if the retry's upload fails.
       const accepted = nextState(plan, datasets, map, failed);
-      return runGeoLensPublish(
-        client,
-        {
-          ...plan,
-          previous: { ...accepted, mapKey: accepted.mapKey ?? plan.previous?.mapKey ?? null },
-        },
-        { ...options, retriedMissing: true },
+      let retry: GeoLensPublishResult | null = null;
+      try {
+        retry = await runGeoLensPublish(
+          client,
+          {
+            ...plan,
+            previous: { ...accepted, mapKey: accepted.mapKey ?? plan.previous?.mapKey ?? null },
+          },
+          { ...options, retriedMissing: true },
+        );
+      } catch (error) {
+        if (error instanceof GeoLensPublishUnknownOutcomeError) throw error;
+        // The retry published nothing, but this pass may have: return its keys.
+        cancelled = signal?.aborted === true;
+        runError = cancelled ? "cancelled" : messageOf(error);
+      }
+      const publishedSome = datasets.some(
+        (r) =>
+          r.action !== "skip" &&
+          !failed.some((f) => f.layerId === byKey.get(r.datasetKey)?.layerId),
       );
+      if (retry && !(retry.stopped === "before-publish" && publishedSome)) {
+        // The retry doesn't send a dataset again that this pass published, so
+        // carry over what the server said about it.
+        for (const earlier of first.datasets) {
+          const messages = earlier.messages.filter((m) => m.severity === "warning");
+          const result = retry.datasets.find((d) => d.datasetKey === earlier.datasetKey);
+          if (result) {
+            const said = new Set(result.messages.map((m) => m.message));
+            result.messages.push(...messages.filter((m) => !said.has(m.message)));
+            // Unchanged since this pass, which did change it.
+            if (
+              result.action === "skip" &&
+              (earlier.action === "create" || earlier.action === "update")
+            ) {
+              result.action = earlier.action;
+            }
+          } else if (messages.length > 0) {
+            retry.datasets.push({ ...earlier, messages });
+          }
+        }
+        return retry;
+      }
+      if (retry) {
+        // Stopped before the retry published anything, but after this pass did.
+        stopped = "before-map";
+        warnings = retry.warnings;
+        map = null;
+      }
+      for (const key of lost) {
+        markFailed(key, "the server's copy can't be used, so it has to be uploaded again");
+      }
     }
   }
 
@@ -2003,6 +2192,8 @@ export async function runGeoLensPublish(
   if (uncertainMapKey) state.mapKey = uncertainMapKey;
   return {
     dryRun: options.dryRun,
+    stopped,
+    warnings,
     datasets,
     map,
     failed,
