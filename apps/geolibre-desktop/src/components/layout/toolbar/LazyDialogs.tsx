@@ -7,6 +7,8 @@ import { notify } from "../../../lib/notify";
 // closed stay static imports in TopToolbar: Field Collection restores its
 // session pill from a device preference on mount. Settings and Processing
 // render their own toolbar button, so they load through useDeferredMenu instead.
+// StoryMapPanel is mounted by DesktopShellDialogs, not the toolbar; it lives here
+// to share loadLazyDialog's chunk-failure handling.
 
 /**
  * Resolves a dialog chunk to the module shape `React.lazy` expects, falling

@@ -20,11 +20,11 @@ import { DiagnosticsDialog } from "../DiagnosticsDialog";
 import { FileDropOverlay } from "../FileDropOverlay";
 import { FileNamePromptDialog } from "../FileNamePromptDialog";
 import { GpsTrackRecoveryDialog } from "../GpsTrackRecoveryDialog";
+import { MountWhenOpened } from "../MountWhenOpened";
 import { ProjectHistoryDialog } from "../ProjectHistoryDialog";
 import { ProjectPluginTrustDialog } from "../ProjectPluginTrustDialog";
 import { ProjectRecoveryDialog } from "../ProjectRecoveryDialog";
 import { RegistryPluginTrustDialog } from "../RegistryPluginTrustDialog";
-import { MountWhenOpened } from "../MountWhenOpened";
 import { StoryMapPanel } from "../toolbar/LazyDialogs";
 
 export interface DesktopShellDialogsProps {
