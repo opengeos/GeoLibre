@@ -108,6 +108,27 @@ describe("first-view feature import graph", () => {
     }
   });
 
+  it("keeps the Story Map editor out of the boot import graph", () => {
+    const dialogs = read(
+      "apps/geolibre-desktop/src/components/layout/desktop-shell/DesktopShellDialogs.tsx",
+    );
+    const lazyDialogs = read("apps/geolibre-desktop/src/components/layout/toolbar/LazyDialogs.tsx");
+    const implementation = "apps/geolibre-desktop/src/components/storymap/StoryMapPanel.tsx";
+
+    assert.doesNotMatch(dialogs, /from ["']\.\.\/\.\.\/storymap\/StoryMapPanel["']/);
+    assert.match(lazyDialogs, /import\(["']\.\.\/\.\.\/storymap\/StoryMapPanel["']\)/);
+    for (const entry of [
+      "apps/geolibre-desktop/src/App.tsx",
+      "apps/geolibre-desktop/src/components/layout/DesktopShell.tsx",
+    ]) {
+      assert.equal(
+        findStaticImportPath(entry, implementation),
+        null,
+        `${implementation} is reachable through runtime imports from ${entry}`,
+      );
+    }
+  });
+
   it("loads raster conversion only from a raster conversion callback", () => {
     const handlers = read("apps/geolibre-desktop/src/hooks/desktop-shell/useRasterFileHandlers.ts");
     assert.doesNotMatch(handlers, /from ["']@geolibre\/processing["']/);
