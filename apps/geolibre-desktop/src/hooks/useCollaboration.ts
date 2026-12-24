@@ -413,7 +413,13 @@ export function useCollaboration(
     // snapshot (see docs/deployment-policy.md#regional-basemaps).
     if (initial) {
       setLastPeerDiff(null);
-      useAppStore.getState().loadProject(merged, null, {
+      // A reconnect also starts from the session's project, which never carries
+      // this participant's embedded rasters.
+      const joined = {
+        ...merged,
+        layers: preserveLocalCollaborationRasters(merged.layers, state.layers, false),
+      };
+      useAppStore.getState().loadProject(joined, null, {
         rememberRecent: false,
         presenting: false,
         trustBasemap: true,

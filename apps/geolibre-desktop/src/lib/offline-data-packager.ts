@@ -878,6 +878,7 @@ function sanitizePackagedMetadata(
   delete next.arcgisEditInfo;
   delete next.localFileReloadable;
   delete next.embeddedGeoJSON;
+  delete next.embeddedGeoTiff;
   delete next.service;
   delete next.originalUrl;
   delete next.resolvedUrl;

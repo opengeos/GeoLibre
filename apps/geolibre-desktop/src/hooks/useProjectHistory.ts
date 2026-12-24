@@ -1,5 +1,6 @@
 import {
   createProjectLayerSerializationCache,
+  type GeoLibreProject,
   parseProject,
   registerProjectRestoreHistory,
   serializeProjectWithLayerCache,
@@ -16,6 +17,7 @@ import {
   createAutosaveStatusTracker,
   type AutosaveOutcome,
 } from "../lib/autosave-status";
+import { detachProjectRasters } from "@geolibre/plugins/raster-layer-sync";
 import { buildProjectSnapshot } from "../lib/build-project-snapshot";
 import { isEmbedded } from "./embedHost";
 import { isTauri } from "../lib/is-tauri";
@@ -25,6 +27,7 @@ import { projectChanged } from "../lib/project-broadcast-changed";
 import {
   deleteProjectSnapshot,
   listProjectSnapshots,
+  loadProjectSnapshot,
   probeProjectHistoryStorage,
   recordProjectSnapshot,
   type ProjectHistorySnapshot,
@@ -79,6 +82,34 @@ async function getOtherLiveWindowLabels(currentLabel: string | null): Promise<Se
   } catch {
     return null;
   }
+}
+
+/**
+ * Run a restore with a snapshot's project. A snapshot with embedded GeoTIFFs
+ * reads them from storage first; any other restores in the same turn.
+ *
+ * @param snapshot - The snapshot to read.
+ * @param apply - Restores from the project. `readProject` throws for a snapshot
+ *   that cannot be parsed, so `apply` reports that failure in one place.
+ * @returns Whether the restore was applied.
+ */
+function withSnapshotProject(
+  snapshot: ProjectHistorySnapshot,
+  apply: (readProject: () => GeoLibreProject) => boolean,
+): boolean | Promise<boolean> {
+  if (!snapshot.rasterLayers) return apply(() => parseProject(snapshot.content));
+  const generation = useAppStore.getState().projectGeneration;
+  // Skip when another project was opened, or a second click already restored
+  // this one, while the rasters were read.
+  const applyIfCurrent = (readProject: () => GeoLibreProject) =>
+    useAppStore.getState().projectGeneration === generation && apply(readProject);
+  return loadProjectSnapshot(snapshot).then(
+    (project) => applyIfCurrent(() => project),
+    (error) =>
+      applyIfCurrent(() => {
+        throw error;
+      }),
+  );
 }
 
 export function useProjectHistory(
@@ -490,8 +521,11 @@ export function useProjectHistory(
         // Read in the same synchronous turn as the snapshot build, so each
         // entry is the record `snapshot.layers` at the same index came from.
         const layerSources = useAppStore.getState().layers;
+        // Embedded GeoTIFFs are handed over apart from the project text, so an
+        // edit never re-serializes, re-parses or re-hashes tens of megabytes.
+        const { layers, attachments } = detachProjectRasters(layerSources);
         try {
-          snapshot = buildProjectSnapshot(mapControllerRef);
+          snapshot = buildProjectSnapshot(mapControllerRef, { layers });
         } catch (error) {
           console.error("Could not autosave the project.", error);
           settle("failed");
@@ -509,7 +543,7 @@ export function useProjectHistory(
           projectKeyPromise,
         ]).then(
           ([content, projectKey]) =>
-            recordProjectSnapshot(content, projectKey, createdAt).then(
+            recordProjectSnapshot(content, projectKey, createdAt, attachments).then(
               ({ result, snapshotId }) => settle(result, snapshotId),
               (error) => {
                 console.error("Could not autosave the project.", error);
@@ -543,8 +577,11 @@ export function useProjectHistory(
   const applySnapshotRestore = useCallback(
     (
       snapshot: ProjectHistorySnapshot,
-      restoreOptions?: { useSnapshotProjectPath?: boolean; confirmDirtyWorkspace?: boolean },
-    ) => {
+      restoreOptions:
+        | { useSnapshotProjectPath?: boolean; confirmDirtyWorkspace?: boolean }
+        | undefined,
+      readProject: () => GeoLibreProject,
+    ): boolean => {
       setRestoreError(null);
       if (restoreOptions?.confirmDirtyWorkspace && useAppStore.getState().isDirty) {
         const currentName = useAppStore.getState().projectName;
@@ -562,7 +599,7 @@ export function useProjectHistory(
         const targetPath = restoreOptions?.useSnapshotProjectPath
           ? projectPathFromHistoryKey(snapshot.projectKey)
           : beforePath;
-        const restored = parseProject(snapshot.content);
+        const restored = readProject();
         useAppStore.getState().loadProject(restored, targetPath, {
           rememberRecent: false,
           presenting: false,
@@ -592,16 +629,22 @@ export function useProjectHistory(
   );
 
   const restore = useCallback(
-    (snapshot: ProjectHistorySnapshot) => applySnapshotRestore(snapshot),
+    (snapshot: ProjectHistorySnapshot) =>
+      withSnapshotProject(snapshot, (readProject) =>
+        applySnapshotRestore(snapshot, undefined, readProject),
+      ),
     [applySnapshotRestore],
   );
 
   const restoreRecovery = useCallback(
     (snapshot: ProjectHistorySnapshot) =>
-      applySnapshotRestore(snapshot, {
-        useSnapshotProjectPath: true,
-        confirmDirtyWorkspace: true,
-      }),
+      withSnapshotProject(snapshot, (readProject) =>
+        applySnapshotRestore(
+          snapshot,
+          { useSnapshotProjectPath: true, confirmDirtyWorkspace: true },
+          readProject,
+        ),
+      ),
     [applySnapshotRestore],
   );
 
@@ -610,11 +653,12 @@ export function useProjectHistory(
    * it with a snapshot (after both are parsed the same way, in the compare
    * worker) reports real edits rather than in-memory versus on-disk shape
    * differences. Reuses the autosave layer cache, so unchanged layers are not
-   * re-serialized.
+   * re-serialized. Leaves embedded GeoTIFF bytes out, as snapshots do.
    */
   const currentProjectContent = useCallback((): string => {
     const layerSources = useAppStore.getState().layers;
-    const snapshot = buildProjectSnapshot(mapControllerRef);
+    const { layers } = detachProjectRasters(layerSources);
+    const snapshot = buildProjectSnapshot(mapControllerRef, { layers });
     return serializeProjectWithLayerCache(snapshot, layerSources, layerCacheRef.current);
   }, [mapControllerRef]);
 
@@ -622,11 +666,11 @@ export function useProjectHistory(
    * Restore one layer from a snapshot as a single undoable step, leaving the
    * rest of the project untouched.
    */
-  const restoreLayer = useCallback(
-    (snapshot: ProjectHistorySnapshot, layerId: string) => {
+  const applyLayerRestore = useCallback(
+    (layerId: string, readProject: () => GeoLibreProject): boolean => {
       setRestoreError(null);
       try {
-        const project = parseProject(snapshot.content);
+        const project = readProject();
         // A control-painted layer (or an adopted Add Vector Layer layer, which
         // the snapshot saved by URL without its features) only draws once its
         // plugin's restore pass runs, as a project load or a My Data re-add
@@ -644,6 +688,12 @@ export function useProjectHistory(
       }
     },
     [mapControllerRef, t],
+  );
+
+  const restoreLayer = useCallback(
+    (snapshot: ProjectHistorySnapshot, layerId: string) =>
+      withSnapshotProject(snapshot, (readProject) => applyLayerRestore(layerId, readProject)),
+    [applyLayerRestore],
   );
 
   const discardRecovery = useCallback(() => {

@@ -288,6 +288,8 @@ describe("EmbedVectorDataDialog", () => {
           exportableEditedCount: 2,
           editedExportableLayerIds: ["a", "b"],
           bytes: 2048,
+          rasterCount: 0,
+          rasterBytes: 0,
           desktop: true,
           allowFileReferences: true,
           allowExportData: true,
@@ -315,6 +317,8 @@ describe("EmbedVectorDataDialog", () => {
           exportableEditedCount: 1,
           editedExportableLayerIds: ["a"],
           bytes: 512,
+          rasterCount: 0,
+          rasterBytes: 0,
           desktop: false,
           allowFileReferences: false,
           allowExportData: true,
@@ -338,6 +342,8 @@ describe("EmbedVectorDataDialog", () => {
           exportableEditedCount: 1,
           editedExportableLayerIds: ["a"],
           bytes: 512,
+          rasterCount: 0,
+          rasterBytes: 0,
           desktop: false,
           allowFileReferences: false,
           allowExportData: false,
@@ -350,5 +356,40 @@ describe("EmbedVectorDataDialog", () => {
       }),
     );
     assert.equal(screen.queryByRole("button", { name: "Export copies (ZIP)…" }), null);
+  });
+
+  it("asks about local rasters with their size, and lets the user decline", () => {
+    const choices: string[] = [];
+    const show = (count: number) =>
+      createElement(EmbedVectorDataDialog, {
+        prompt: {
+          hasGeometryEdits: false,
+          count,
+          writableEditedCount: 0,
+          exportableEditedCount: 0,
+          editedExportableLayerIds: [],
+          bytes: 1024,
+          rasterCount: 1,
+          rasterBytes: 80 * 1024 * 1024,
+          desktop: false,
+          allowFileReferences: false,
+          allowExportData: true,
+          projectGeneration: 1,
+          resolve: () => {},
+        },
+        exportingEditedCopiesZip: false,
+        onResolve: (choice) => choices.push(choice),
+        onExportEditedCopiesZip: async () => true,
+      });
+    const { rerender } = render(show(0));
+    assert.ok(screen.getByText("Embed local raster data?"));
+    assert.ok(screen.getByText(/1 GeoTIFF layer .* about 80\.0 MB/));
+    fireEvent.click(screen.getByRole("button", { name: "Save without data" }));
+    assert.deepEqual(choices, ["noembed"]);
+
+    rerender(show(2));
+    assert.ok(screen.getByText("Embed local vector and raster data?"));
+    assert.ok(screen.getByText(/2 local vector layer/));
+    assert.ok(screen.getByText(/1 GeoTIFF layer/));
   });
 });

@@ -39,7 +39,12 @@ The collapsible **Examples** section lists a few curated starter projects from t
 
 Both capture the current map view, basemap, layers, styles, preferences, and plugin state at the moment you save. Projects that were opened from a URL have no writable local path, so both Save and Save As fall back to the save dialog. In the browser build, saving uses the browser's save dialog where it has one (Chromium-based browsers); elsewhere it asks for a file name and downloads the project to your downloads folder.
 
-When you save a project to a file in the browser, GeoLibre embeds up to 64 MiB of local GeoTIFFs in total. Open that project file to restore the rasters and their styles without picking the TIFFs again. Subsequent local saves retain those embedded rasters, including in the desktop app. GeoLibre warns if a raster could not be included. Remote COGs continue to load from their URLs.
+When you save a project to a file in the browser and it has GeoTIFFs loaded from your computer, GeoLibre asks whether to embed them and shows how much they add to the file. A local vector layer and a local GeoTIFF share one question:
+
+- **Embed data** stores the raster bytes in the project file, up to 64 MiB of GeoTIFFs in total. Opening the file restores the rasters and their styles without picking the TIFFs again. The data goes to anyone you send the file to.
+- **Save without data** leaves the rasters out, including any that an earlier save embedded. You have to add them again after reopening the project.
+
+GeoLibre remembers the answer while the project is open and asks again if the rasters grow past the size you accepted. It also warns if a raster could not be included. The desktop app reopens local GeoTIFFs from disk, so it only asks when the project you opened already has embedded rasters. Remote COGs continue to load from their URLs.
 
 **Project → Duplicate project** copies the open project into a new, unsaved one, so you can branch off an experiment without touching the original file.
 
@@ -51,7 +56,7 @@ GeoLibre autosaves the project as you work. Three seconds after a change settles
 
 **Compare** shows what changed between a snapshot and the current project, or between two snapshots (pick one under **Compare with**). Changes are grouped into collapsible sections: layers added, removed, renamed, reordered or restyled (each changed style, label, filter and source setting with its before and after value, plus counts of embedded features added, removed and modified), the camera, basemap and projection, plugins, and the project title, details and preferences. When comparing against the current project, **Restore this layer** brings back the snapshot's version of a single layer — or re-adds one you deleted — without touching the rest of the project; **Undo** reverts it. Re-adding a deleted layer also brings back what deleting it removed: its dashboard widgets, comments on its features, its legend order and overrides, its story-map chapter opacity steps, its visibility in other map panes, and Print Layout table, chart or atlas blocks that used it. Anything you changed since the snapshot keeps your change, for example a Print Layout block you pointed at another layer.
 
-History keeps up to 20 snapshots, with 10 MiB per snapshot and 50 MiB total for project state. Embedded GeoTIFFs share a separate 86 MiB allowance, and snapshots reuse the stored bytes. If keeping a new raster would exceed that allowance and displace another project's latest snapshot, GeoLibre pauses the new autosave. Older snapshots age out as storage fills.
+History keeps up to 20 snapshots, with 10 MiB per snapshot and 50 MiB total for project state. Embedded GeoTIFFs share a separate 86 MiB allowance, and snapshots reuse the stored bytes. If a project's rasters do not fit next to the latest snapshots of your other projects, GeoLibre still autosaves its edits but leaves the rasters out. Older snapshots age out as storage fills.
 
 !!! note "Crash recovery is a standalone-browser feature"
     In the browser build, and outside an embedded (iframe) session, GeoLibre marks the session open while you work. If the tab or browser goes away without closing cleanly and a newer autosave exists than your last explicit save, the next launch offers **Recover unsaved work?** with the option to restore or discard it. The desktop app and embedded deployments keep the history list but do not show this prompt.

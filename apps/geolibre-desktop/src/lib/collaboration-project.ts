@@ -10,10 +10,18 @@ import {
   withoutEmbeddedProjectRaster,
 } from "@geolibre/plugins/raster-layer-sync";
 
-/** Reattach private raster data to unchanged local sources after project normalization. */
+/**
+ * Reattach private raster data to unchanged local sources after project normalization.
+ *
+ * @param incoming - The session's layers.
+ * @param local - This participant's layers before the update.
+ * @param keepUrls - Whether to carry the session blob URL too. False when the
+ *   whole project is reloaded, which revokes it and decodes the bytes again.
+ */
 export function preserveLocalCollaborationRasters(
   incoming: GeoLibreLayer[],
   local: readonly GeoLibreLayer[],
+  keepUrls = true,
 ): GeoLibreLayer[] {
   const localById = new Map(local.map((layer) => [layer.id, layer]));
   return incoming.map((received) => {
@@ -34,7 +42,7 @@ export function preserveLocalCollaborationRasters(
       metadata: {
         ...layer.metadata,
         [EMBEDDED_RASTER_KEY]: previous.metadata[EMBEDDED_RASTER_KEY],
-        localBytesUrl: previous.metadata.localBytesUrl,
+        ...(keepUrls ? { localBytesUrl: previous.metadata.localBytesUrl } : {}),
       },
     };
   });

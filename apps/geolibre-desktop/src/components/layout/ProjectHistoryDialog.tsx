@@ -19,9 +19,12 @@ interface ProjectHistoryDialogProps {
   autosavePaused?: boolean;
   snapshots: ProjectHistorySnapshot[];
   restoreError: string | null;
-  onRestore: (snapshot: ProjectHistorySnapshot) => boolean;
+  onRestore: (snapshot: ProjectHistorySnapshot) => boolean | Promise<boolean>;
   /** Restores one layer from a snapshot; enables "Restore this layer". */
-  onRestoreLayer?: (snapshot: ProjectHistorySnapshot, layerId: string) => boolean;
+  onRestoreLayer?: (
+    snapshot: ProjectHistorySnapshot,
+    layerId: string,
+  ) => boolean | Promise<boolean>;
   /** Serializes the live project for "Compare"; without it, Compare is hidden. */
   getCurrentProjectContent?: () => string;
 }
@@ -138,8 +141,8 @@ export function ProjectHistoryDialog({
                     ) : null}
                     <Button
                       size="sm"
-                      onClick={() => {
-                        if (onRestore(snapshot)) onOpenChange(false);
+                      onClick={async () => {
+                        if (await onRestore(snapshot)) onOpenChange(false);
                       }}
                     >
                       {t("projectHistory.restore")}

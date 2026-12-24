@@ -481,6 +481,22 @@ shared with a reachable URL and re-fetches the same data when the project is
 opened. For that class of layer the flag hides the copy in the file, not the
 data itself.
 
+A raster opened from a local GeoTIFF has no URL to reload from. When the user
+chooses to embed it, a file save stores the whole file, unchanged, as a base64
+string in the layer's `metadata.embeddedGeoTiff`. `metadata.rasterSource` is
+`"file"` for these layers, and `sourcePath` holds the original file name. On
+open the app decodes the string and restores the raster with its saved settings.
+
+- The embedded GeoTIFFs of one project may total 64 MiB before encoding. They
+  count in layer order, and a layer past the limit opens without its data.
+- A value that is not valid base64, or does not start with a TIFF or BigTIFF
+  header, is ignored and reported like any local raster that cannot be reopened.
+- The key is optional. Older versions of the app and other readers can ignore
+  it: the layer then behaves as a local raster whose file is missing.
+- Shared projects, collaboration sessions, HTML exports, offline packages and
+  Layer Library entries never carry it. A project file sent directly does, so
+  opening one hands its bytes to the same decoder that reads remote COGs.
+
 `capabilities` describes the layer, and the app enforces it in the UI; it is not
 an access-control mechanism on its own. For PostGIS tables served through the
 sidecar, `capabilities.view` can reference a server-stored **saved view

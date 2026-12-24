@@ -31,6 +31,10 @@ describe("inbound collaboration project", () => {
     assert.equal(retained.opacity, 0.4);
     assert.equal(retained.metadata.embeddedGeoTiff, "SUkqAA==");
     assert.equal(retained.metadata.localBytesUrl, "blob:local");
+    // A reload revokes the session URL, so a rejoin keeps only the bytes.
+    const [rejoined] = preserveLocalCollaborationRasters([styled], [local], false);
+    assert.equal(rejoined.metadata.embeddedGeoTiff, "SUkqAA==");
+    assert.equal("localBytesUrl" in rejoined.metadata, false);
     const [replaced] = preserveLocalCollaborationRasters(
       [{ ...layer, source: { type: "raster", url: "https://example.test/other.tif" } }],
       [local],

@@ -7,6 +7,7 @@
 import { isFetchedGeoJson, type GeoLibreLayer } from "@geolibre/core";
 import type { FeatureCollection } from "geojson";
 import { materializeEmbeddableVectorLayers } from "@geolibre/plugins/maplibre-vector";
+import { withoutEmbeddedProjectRaster } from "@geolibre/plugins/raster-layer-sync";
 import { prepareCollaborationLayers } from "./collaboration-layers";
 
 /**
@@ -57,11 +58,12 @@ export async function buildPortableLayers(
 
 /**
  * Build the layers of a self-contained export: the portable layers, plus the
- * features a URL-referenced GeoJSON layer downloaded.
+ * features a URL-referenced GeoJSON layer downloaded. GeoTIFFs embedded in a
+ * local project file are left out: only an explicit file save carries them.
  *
  * @param layers - Store layers.
  * @returns The layers to pass to the project snapshot.
  */
 export async function buildSelfContainedLayers(layers: GeoLibreLayer[]): Promise<GeoLibreLayer[]> {
-  return keepFetchedGeoJson(await buildPortableLayers(layers));
+  return keepFetchedGeoJson(await buildPortableLayers(layers.map(withoutEmbeddedProjectRaster)));
 }

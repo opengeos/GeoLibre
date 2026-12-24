@@ -3,7 +3,11 @@
  */
 
 import type { GeoLibreLayer } from "@geolibre/core";
-import { EMBEDDED_RASTER_KEY, isUnsavableLocalRaster } from "@geolibre/plugins/raster-layer-sync";
+import {
+  EMBEDDED_RASTER_KEY,
+  isUnsavableLocalRaster,
+  withoutEmbeddedProjectRaster,
+} from "@geolibre/plugins/raster-layer-sync";
 import i18next from "i18next";
 import { notify } from "./notify";
 import { isTauri } from "./is-tauri";
@@ -26,14 +30,25 @@ function formatLayerNames(names: string[]): string {
 }
 
 /**
+ * Warns, after a save to the share server, about local rasters the shared copy
+ * cannot show. Embedded GeoTIFFs count too: they are left out of the upload.
+ *
+ * @param layers - The layers that were shared.
+ */
+export function notifyUnsharedLocalRasters(layers: readonly GeoLibreLayer[]): void {
+  notifyUnsavedLocalRasters(layers.map(withoutEmbeddedProjectRaster));
+}
+
+/**
  * Warns, after a save, about local rasters the saved file cannot reload.
  *
  * @param layers - The layers that were saved.
- * @param browserFileSave - Whether local GeoTIFFs were eligible for embedding.
+ * @param embeddingRasters - Whether the save tried to embed local GeoTIFFs, so a
+ *   missing one did not fit or could not be read.
  */
 export function notifyUnsavedLocalRasters(
   layers: readonly GeoLibreLayer[],
-  browserFileSave = false,
+  embeddingRasters = false,
 ): void {
   const desktop = isTauri();
   const names = layers
@@ -46,7 +61,7 @@ export function notifyUnsavedLocalRasters(
   if (names.length === 0) return;
   notify.warning(i18next.t("raster.localRasterNotSaved", { count: names.length }), {
     description: i18next.t(
-      browserFileSave
+      embeddingRasters
         ? "raster.localRasterNotEmbeddedDesc"
         : desktop
           ? "raster.localRasterNotSavedDescDesktop"

@@ -14,7 +14,7 @@ import type { ProjectRecoveryState, UnavailableProjectRecovery } from "../../lib
 export interface ProjectRecoveryDialogProps {
   recovery: ProjectRecoveryState | null;
   restoreError: string | null;
-  onRestore: (snapshot: ProjectHistorySnapshot) => boolean;
+  onRestore: (snapshot: ProjectHistorySnapshot) => boolean | Promise<boolean>;
   onDiscard: () => void;
   onDismiss: () => void;
 }
@@ -160,7 +160,7 @@ export function ProjectRecoveryDialog({
               <Button variant="outline" onClick={onDiscard}>
                 {t("projectHistory.discard")}
               </Button>
-              <Button onClick={() => onRestore(recoverable.snapshot)}>
+              <Button onClick={() => void onRestore(recoverable.snapshot)}>
                 {t("projectHistory.restore")}
               </Button>
             </div>

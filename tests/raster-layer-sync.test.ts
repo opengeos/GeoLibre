@@ -10,9 +10,11 @@ import {
 } from "@geolibre/core";
 import type { RasterLayerInfo, RasterLayerState } from "maplibre-gl-raster";
 import {
-  collectProjectRasters,
   createRasterStoreLayer,
+  detachProjectRasters,
   EMBEDDED_RASTER_KEY,
+  encodeProjectRaster,
+  findEmbeddableRasters,
   isRasterControlStoreLayer,
   isUnsavableLocalRaster,
   localRasterPath,
@@ -377,8 +379,8 @@ describe("embedded project rasters", () => {
   });
 
   it("round-trips local TIFF bytes and raster state without saving the session URL", async () => {
-    // Cross a base64 chunk boundary and exercise padding in the final chunk.
-    const bytes = new Uint8Array(24 * 1024 + 5);
+    // Cross a read slice and exercise padding in the final base64 chunk.
+    const bytes = new Uint8Array(64 * 24 * 1024 + 5);
     bytes.set([0x49, 0x49, 42, 0]);
     bytes.set([1, 2, 3, 4], bytes.length - 4);
     const bytesUrl = URL.createObjectURL(new Blob([bytes]));
@@ -389,14 +391,16 @@ describe("embedded project rasters", () => {
           state: rasterState({ opacity: 0.4 }),
         }),
       );
-      const rasters = await collectProjectRasters([live, createRasterStoreLayer(rasterInfo())]);
+      const rasters = await findEmbeddableRasters([live, createRasterStoreLayer(rasterInfo())]);
       assert.equal(rasters.size, 1);
       const entry = rasters.get(live.id);
       assert.ok(entry);
       assert.equal(entry.bytesUrl, bytesUrl);
+      const encoded = await encodeProjectRaster(entry.blob);
+      assert.equal(encoded, Buffer.from(bytes).toString("base64"));
       const project = projectFromStore({
         ...useAppStore.getState(),
-        layers: [{ ...live, metadata: { ...live.metadata, [EMBEDDED_RASTER_KEY]: entry.encoded } }],
+        layers: [{ ...live, metadata: { ...live.metadata, [EMBEDDED_RASTER_KEY]: encoded } }],
       });
       const [saved] = parseProject(serializeProject(project)).layers;
       assert.equal(saved.metadata.localBytesUrl, undefined);
@@ -408,6 +412,62 @@ describe("embedded project rasters", () => {
       assert.equal(embeddedRasterFile(saved, bytes.length - 1), null);
     } finally {
       URL.revokeObjectURL(bytesUrl);
+    }
+  });
+
+  it("offers only readable GeoTIFFs that fit next to existing attachments", async () => {
+    const tiff = new Uint8Array(3 * 1024 * 1024);
+    tiff.set([0x49, 0x49, 42, 0]);
+    const urls = [
+      URL.createObjectURL(new Blob([tiff])),
+      URL.createObjectURL(new Blob(["not a TIFF"])),
+    ];
+    const local = (id: string, objectUrl: string) =>
+      createRasterStoreLayer(
+        rasterInfo({ id, source: { kind: "file", fileName: `${id}.tif`, objectUrl } }),
+      );
+    try {
+      const layers = [local("tiff", urls[0]), local("text", urls[1])];
+      assert.deepEqual([...(await findEmbeddableRasters(layers)).keys()], ["tiff"]);
+
+      const attached = local("attached", "blob:attached");
+      const encoded = "A".repeat((62 * 1024 * 1024 * 4) / 3 - (((62 * 1024 * 1024 * 4) / 3) % 4));
+      attached.metadata[EMBEDDED_RASTER_KEY] = encoded;
+      assert.equal((await findEmbeddableRasters([...layers, attached])).size, 0);
+    } finally {
+      urls.forEach((url) => URL.revokeObjectURL(url));
+    }
+  });
+
+  it("detaches the bytes from the layers history serializes", () => {
+    const layer = createRasterStoreLayer(rasterInfo());
+    const remote = createRasterStoreLayer(rasterInfo({ id: "remote" }));
+    const embedded = {
+      ...layer,
+      metadata: { ...layer.metadata, [EMBEDDED_RASTER_KEY]: "SUkqAA==" },
+    };
+    const { layers, attachments } = detachProjectRasters([embedded, remote]);
+    assert.equal(JSON.stringify(layers).includes("SUkqAA=="), false);
+    assert.equal(layers[1], remote);
+    assert.deepEqual(attachments, [{ layerId: layer.id, data: "SUkqAA==" }]);
+  });
+
+  it("follows the control's URL for a plain local raster", () => {
+    const info = rasterInfo({
+      source: { kind: "file", fileName: "local.tif", objectUrl: "blob:live" },
+    });
+    const layer = createRasterStoreLayer(info);
+    useAppStore.setState({
+      layers: [{ ...layer, metadata: { ...layer.metadata, localBytesUrl: "blob:revoked" } }],
+    });
+    try {
+      syncRasterLayersToStore(fakeControl([info]).control);
+      const synced = useAppStore.getState().layers;
+      assert.equal(synced[0].metadata.localBytesUrl, "blob:live");
+      syncRasterLayersToStore(fakeControl([info]).control);
+      assert.equal(useAppStore.getState().layers, synced);
+    } finally {
+      useAppStore.setState({ layers: [] });
     }
   });
 

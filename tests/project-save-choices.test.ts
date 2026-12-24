@@ -52,6 +52,37 @@ describe("project save choices", () => {
     assert.deepEqual(saveChoicesForProject(secondProject, 4), { projectGeneration: 4 });
   });
 
+  it("asks again when local rasters outgrow the acknowledged size", () => {
+    const risk = (rasterBytes: number) => ({
+      embedBytes: 0,
+      warningBytes: 50_000_000,
+      discardedLayerIds: [],
+      rasterBytes,
+      rasterLayerIds: ["dem"],
+    });
+    const vectorsOnly = rememberProjectSaveChoices(null, 1, { vectorData: "embed" });
+    assert.equal(reusableVectorDataChoice(vectorsOnly, risk(100)), undefined);
+    const accepted = { ...vectorsOnly, acknowledgedRasterBytes: 100 };
+    assert.equal(reusableVectorDataChoice(accepted, risk(100)), "embed");
+    assert.equal(reusableVectorDataChoice(accepted, risk(101)), undefined);
+  });
+
+  it("reuses Save without data only for rasters the user agreed to leave out", () => {
+    const risk = (...rasterLayerIds: string[]) => ({
+      embedBytes: 0,
+      warningBytes: 50_000_000,
+      discardedLayerIds: [],
+      rasterBytes: 100,
+      rasterLayerIds,
+    });
+    const declined = rememberProjectSaveChoices(null, 1, {
+      vectorData: "noembed",
+      discardedRasterLayerIds: ["dem"],
+    });
+    assert.equal(reusableVectorDataChoice(declined, risk("dem")), "noembed");
+    assert.equal(reusableVectorDataChoice(declined, risk("dem", "ortho")), undefined);
+  });
+
   it("retains a large-embed warning acknowledgement with the project choices", () => {
     const warning = 50_000_000;
     const risk = (embedBytes: number) => ({

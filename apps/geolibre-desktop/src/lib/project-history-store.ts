@@ -1,9 +1,7 @@
-import { parseProject, serializeProject, type GeoLibreProject } from "@geolibre/core";
+import { parseProject, type GeoLibreProject } from "@geolibre/core";
 import {
   EMBEDDED_RASTER_KEY,
-  embeddedRasterSize,
-  MAX_EMBEDDED_RASTER_BYTES,
-  withoutEmbeddedProjectRaster,
+  type ProjectRasterAttachment,
 } from "@geolibre/plugins/raster-layer-sync";
 
 const DB_NAME = "geolibre-project-history";
@@ -16,7 +14,9 @@ const MAX_TOTAL_BYTES = 50 * 1024 * 1024;
 // Base64 expands 64 MiB to about 85.3 MiB. Allow for per-file padding.
 const MAX_RASTER_HISTORY_BYTES = 86 * 1024 * 1024;
 /**
- * Largest serialized project autosave keeps before counting embedded GeoTIFFs.
+ * Largest serialized project autosave keeps, not counting embedded GeoTIFFs.
+ * Above it a snapshot is skipped ("too-large") and the status bar shows
+ * autosave as paused.
  */
 export const MAX_SNAPSHOT_BYTES = 10 * 1024 * 1024;
 
@@ -31,10 +31,17 @@ export interface ProjectHistorySnapshot {
   camera: GeoLibreProject["mapView"];
   contentHash?: string;
   projectKey?: string;
+  /**
+   * Embedded GeoTIFFs by layer id. `content` never holds their bytes; use
+   * {@link loadProjectSnapshot} to get the project with its rasters attached.
+   */
+  rasterLayers?: Record<string, RasterReference>;
 }
 
+/** A GeoTIFF kept once in the raster store, however many snapshots use it. */
 interface RasterReference {
   id: string;
+  /** Length of the base64 text. */
   size: number;
 }
 
@@ -42,12 +49,9 @@ interface StoredRaster extends RasterReference {
   data: string;
 }
 
-type StoredSnapshot = ProjectHistorySnapshot & {
-  rasterLayers?: Record<string, RasterReference>;
-};
-type ProjectHistoryMetadata = Omit<StoredSnapshot, "content">;
+type ProjectHistoryMetadata = Omit<ProjectHistorySnapshot, "content">;
 
-function snapshotMetadata(snapshot: StoredSnapshot): ProjectHistoryMetadata {
+function snapshotMetadata(snapshot: ProjectHistorySnapshot): ProjectHistoryMetadata {
   return {
     id: snapshot.id,
     createdAt: snapshot.createdAt,
@@ -94,7 +98,7 @@ function openDatabase(): Promise<IDBDatabase> {
           cursorRequest.onsuccess = () => {
             const cursor = cursorRequest.result;
             if (!cursor) return;
-            metadataStore.put(snapshotMetadata(cursor.value as StoredSnapshot));
+            metadataStore.put(snapshotMetadata(cursor.value as ProjectHistorySnapshot));
             cursor.continue();
           };
         }
@@ -165,43 +169,58 @@ export async function listProjectSnapshots(projectKey?: string): Promise<Project
   if (!available()) return [];
   const db = await openDatabase();
   try {
-    const transaction = db.transaction([STORE_NAME, RASTER_STORE_NAME], "readonly");
+    const transaction = db.transaction(STORE_NAME, "readonly");
     const snapshots = await requestResult(
-      transaction.objectStore(STORE_NAME).getAll() as IDBRequest<StoredSnapshot[]>,
+      transaction.objectStore(STORE_NAME).getAll() as IDBRequest<ProjectHistorySnapshot[]>,
     );
-    const selected = snapshots
+    return snapshots
       .filter((snapshot) => projectKey === undefined || snapshot.projectKey === projectKey)
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-    const ids = referencedRasterIds(selected);
-    const store = transaction.objectStore(RASTER_STORE_NAME);
-    const rasters = new Map(
-      await Promise.all(
-        [...ids].map(async (id) => {
-          const raster = (await requestResult(store.get(id))) as StoredRaster | undefined;
-          if (!raster) throw new Error("Project history raster is missing.");
-          return [id, raster.data] as const;
-        }),
-      ),
-    );
-    return selected.map(({ rasterLayers, ...snapshot }) => {
-      if (!rasterLayers) return snapshot;
-      return {
-        ...snapshot,
-        // History lists use metadata. Reassemble the full project only when
-        // a caller opens or compares this particular snapshot.
-        get content() {
-          const project = parseProject(snapshot.content);
-          for (const layer of project.layers) {
-            const ref = Object.hasOwn(rasterLayers, layer.id) ? rasterLayers[layer.id] : undefined;
-            if (ref) layer.metadata[EMBEDDED_RASTER_KEY] = rasters.get(ref.id);
-          }
-          return serializeProject(project);
-        },
-      };
-    });
   } finally {
     db.close();
   }
+}
+
+/**
+ * Parse a snapshot and attach the GeoTIFFs history stored for it.
+ *
+ * A raster that is missing or unreadable is left out rather than failing the
+ * whole snapshot; its layer then reports that it could not be restored.
+ *
+ * @param snapshot - A listed snapshot.
+ * @returns The project, ready to load.
+ */
+export async function loadProjectSnapshot(
+  snapshot: ProjectHistorySnapshot,
+): Promise<GeoLibreProject> {
+  const project = parseProject(snapshot.content);
+  const refs = new Map(Object.entries(snapshot.rasterLayers ?? {}));
+  if (refs.size === 0 || !available()) return project;
+  try {
+    const db = await openDatabase();
+    try {
+      const store = db.transaction(RASTER_STORE_NAME, "readonly").objectStore(RASTER_STORE_NAME);
+      const rasters = new Map(
+        await Promise.all(
+          [...new Set([...refs.values()].map(({ id }) => id))].map(
+            async (id) =>
+              [id, (await requestResult(store.get(id))) as StoredRaster | undefined] as const,
+          ),
+        ),
+      );
+      project.layers = project.layers.map((layer) => {
+        const data = rasters.get(refs.get(layer.id)?.id ?? "")?.data;
+        return data === undefined
+          ? layer
+          : { ...layer, metadata: { ...layer.metadata, [EMBEDDED_RASTER_KEY]: data } };
+      });
+    } finally {
+      db.close();
+    }
+  } catch (error) {
+    console.warn("Could not read the rasters of a project snapshot.", error);
+  }
+  return project;
 }
 
 function referencedRasterIds(entries: readonly ProjectHistoryMetadata[]): Set<string> {
@@ -234,74 +253,117 @@ function createSnapshotId(): string {
   );
 }
 
+/** The last reference made for each layer, so unchanged bytes are digested once. */
+const rasterReferences = new Map<string, { data: string; ref: RasterReference }>();
+
+/** Digest each attachment into a content-addressed reference, reusing earlier digests. */
+async function referenceRasters(
+  attachments: readonly ProjectRasterAttachment[],
+): Promise<Record<string, RasterReference>> {
+  const refs = await Promise.all(
+    attachments.map(async ({ layerId, data }) => {
+      const known = rasterReferences.get(layerId);
+      if (known?.data === data) return [layerId, known.ref] as const;
+      let id: string;
+      // Web Crypto is missing on plain-http hosts. A random id only costs
+      // deduplication across sessions there.
+      if (globalThis.crypto?.subtle) {
+        const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(data));
+        id = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join(
+          "",
+        );
+      } else {
+        id = createSnapshotId();
+      }
+      return [layerId, { id, size: data.length }] as const;
+    }),
+  );
+  // Rebuilt each time so a removed raster's text is not kept alive here.
+  rasterReferences.clear();
+  refs.forEach(([layerId, ref], index) =>
+    rasterReferences.set(layerId, { data: attachments[index].data, ref }),
+  );
+  return Object.fromEntries(refs);
+}
+
+/** Sum the stored size of a set of references, counting each raster once. */
+function rasterBytes(refs: Iterable<RasterReference>): number {
+  let total = 0;
+  for (const size of new Map([...refs].map((ref) => [ref.id, ref.size])).values()) total += size;
+  return total;
+}
+
+const rasterRefs = (entry: ProjectHistoryMetadata) => Object.values(entry.rasterLayers ?? {});
+
+/** Pick the newest entry of a project (or of all projects without a key). */
+function latestEntry(
+  entries: readonly ProjectHistoryMetadata[],
+  projectKey: string | undefined,
+): ProjectHistoryMetadata | undefined {
+  return entries.find((entry) => projectKey === undefined || entry.projectKey === projectKey);
+}
+
+/** Read every snapshot's metadata, newest first. */
+async function readMetadata(transaction: IDBTransaction): Promise<ProjectHistoryMetadata[]> {
+  const entries = await requestResult(
+    transaction.objectStore(METADATA_STORE_NAME).getAll() as IDBRequest<ProjectHistoryMetadata[]>,
+  );
+  return entries.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+/**
+ * Store an autosave, then prune history back to its limits.
+ *
+ * @param content - Serialized project, without embedded GeoTIFF bytes.
+ * @param projectKey - Identity of the project the snapshot belongs to.
+ * @param createdAt - When the snapshot was captured, which may be earlier than
+ *   a snapshot that finished serializing first.
+ * @param attachments - The project's embedded GeoTIFFs.
+ * @returns Whether the snapshot was stored, and the id that now represents it.
+ */
 export async function recordProjectSnapshot(
   content: string,
   projectKey?: string,
   createdAt = new Date().toISOString(),
+  attachments: readonly ProjectRasterAttachment[] = [],
 ): Promise<RecordProjectSnapshotResult> {
   if (!available()) return { result: "duplicate" };
   const size = new Blob([content]).size;
-  if (size > MAX_SNAPSHOT_BYTES + MAX_RASTER_HISTORY_BYTES) return { result: "too-large" };
+  if (size > MAX_SNAPSHOT_BYTES) {
+    console.warn(
+      `Project autosave skipped: snapshot is ${size} bytes, above the ${MAX_SNAPSHOT_BYTES}-byte limit.`,
+    );
+    return { result: "too-large" };
+  }
+  const project = parseProject(content);
+  const rasterLayers = await referenceRasters(attachments);
+  const contentHash = hashContent(
+    attachments.length > 0 ? content + JSON.stringify(rasterLayers) : content,
+  );
   const db = await openDatabase();
   try {
-    const contentHash = hashContent(content);
-    const readMetadata = (transaction: IDBTransaction) =>
-      requestResult(
-        transaction.objectStore(METADATA_STORE_NAME).getAll() as IDBRequest<
-          ProjectHistoryMetadata[]
-        >,
-      );
-    const matchingSnapshot = (entries: ProjectHistoryMetadata[]) =>
-      entries
-        .filter((entry) => projectKey === undefined || entry.projectKey === projectKey)
-        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
-
-    const latest = matchingSnapshot(await readMetadata(db.transaction(METADATA_STORE_NAME)));
+    // Read retention metadata and commit its changes in one transaction so
+    // tabs never prune a raster another tab just linked to a snapshot.
+    const transaction = db.transaction(
+      [STORE_NAME, METADATA_STORE_NAME, RASTER_STORE_NAME],
+      "readwrite",
+    );
+    const done = transactionDone(transaction);
+    // Observed below on success. Without this, a failed read would also leave
+    // `done` rejecting with nobody listening.
+    done.catch(() => {});
+    const existing = await readMetadata(transaction);
+    const latest = latestEntry(existing, projectKey);
     if (latest?.contentHash === contentHash) {
+      await done;
       return { result: "duplicate", snapshotId: latest.id };
     }
 
-    const project = parseProject(content);
-    const attachments = project.layers.flatMap((layer) => {
-      const data = layer.metadata[EMBEDDED_RASTER_KEY];
-      const size = embeddedRasterSize(layer);
-      return typeof data === "string" && size > 0 ? [{ layerId: layer.id, data, size }] : [];
-    });
-    const rawRasterBytes = attachments.reduce((total, attachment) => total + attachment.size, 0);
-    const rasterTextBytes = attachments.reduce(
-      (total, attachment) => total + attachment.data.length,
-      0,
-    );
-    if (rawRasterBytes > MAX_EMBEDDED_RASTER_BYTES || size - rasterTextBytes > MAX_SNAPSHOT_BYTES) {
-      console.warn("Project autosave skipped: snapshot exceeds the project or raster budget.");
-      return { result: "too-large" };
-    }
-    const rasters = new Map<string, StoredRaster>();
-    const rasterLayers = Object.fromEntries(
-      await Promise.all(
-        attachments.map(async ({ layerId, data }) => {
-          const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(data));
-          const id = Array.from(new Uint8Array(digest), (byte) =>
-            byte.toString(16).padStart(2, "0"),
-          ).join("");
-          const ref = { id, size: data.length };
-          rasters.set(id, { ...ref, data });
-          return [layerId, ref] as const;
-        }),
-      ),
-    );
-    const compactContent =
-      attachments.length > 0
-        ? serializeProject({ ...project, layers: project.layers.map(withoutEmbeddedProjectRaster) })
-        : content;
-    const compactSize = new Blob([compactContent]).size;
-    if (compactSize > MAX_SNAPSHOT_BYTES) return { result: "too-large" };
-
-    const snapshot: StoredSnapshot = {
+    const snapshot: ProjectHistorySnapshot = {
       id: createSnapshotId(),
       createdAt,
-      content: compactContent,
-      size: compactSize,
+      content,
+      size,
       name: project.name,
       layerCount: project.layers.length,
       basemap: project.basemapStyleUrl,
@@ -310,72 +372,72 @@ export async function recordProjectSnapshot(
       projectKey,
       ...(attachments.length > 0 ? { rasterLayers } : {}),
     };
-    // Read retention metadata and commit its changes in one transaction so
-    // tabs never prune a raster another tab just linked to a snapshot.
-    const transaction = db.transaction(
-      [STORE_NAME, METADATA_STORE_NAME, RASTER_STORE_NAME],
-      "readwrite",
+    // The newest entry of each project is its recovery point, so those are kept
+    // before any older entry.
+    const newestPerProject = (entries: readonly ProjectHistoryMetadata[]) => {
+      const newest = new Map<string | undefined, ProjectHistoryMetadata>();
+      for (const entry of entries) {
+        if (!newest.has(entry.projectKey)) newest.set(entry.projectKey, entry);
+      }
+      return newest;
+    };
+    const others = [...newestPerProject(existing).values()].filter(
+      (entry) => entry.projectKey !== projectKey,
     );
-    const done = transactionDone(transaction);
-    const existing = (await readMetadata(transaction)).sort((a, b) =>
+    if (
+      attachments.length > 0 &&
+      rasterBytes([...rasterRefs(snapshot), ...others.flatMap(rasterRefs)]) >
+        MAX_RASTER_HISTORY_BYTES
+    ) {
+      // Other projects' recovery points use the space. Keep them, and still
+      // protect this project's other edits.
+      console.warn("Project autosave left out local rasters: the raster allowance is used up.");
+      delete snapshot.rasterLayers;
+    }
+
+    const ordered = [snapshotMetadata(snapshot), ...existing].sort((a, b) =>
       b.createdAt.localeCompare(a.createdAt),
     );
-    const currentLatest = matchingSnapshot(existing);
-    if (currentLatest?.contentHash === contentHash) {
-      await done;
-      return { result: "duplicate", snapshotId: currentLatest.id };
-    }
-    const newest = new Map<string | undefined, ProjectHistoryMetadata>();
-    const older: ProjectHistoryMetadata[] = [];
-    for (const entry of [snapshot, ...existing]) {
-      if (newest.has(entry.projectKey)) older.push(entry);
-      else newest.set(entry.projectKey, entry);
-    }
+    const newest = new Set(newestPerProject(ordered).values());
     const keepIds = new Set<string>();
-    const keepRasters = new Set<string>();
+    const kept = new Map<string, RasterReference>();
     let total = 0;
-    let totalRasterBytes = 0;
-    for (const entry of [...newest.values(), ...older]) {
-      const newRasters = new Map(
-        Object.values(entry.rasterLayers ?? {})
-          .filter(({ id }) => !keepRasters.has(id))
-          .map((ref) => [ref.id, ref.size]),
-      );
-      const rasterBytes = [...newRasters.values()].reduce((sum, bytes) => sum + bytes, 0);
+    for (const entry of [...newest, ...ordered.filter((candidate) => !newest.has(candidate))]) {
       if (keepIds.size >= MAX_SNAPSHOTS || total + entry.size > MAX_TOTAL_BYTES) break;
-      if (totalRasterBytes + rasterBytes > MAX_RASTER_HISTORY_BYTES) {
-        // Decline a new autosave if keeping it would erase the latest recovery
-        // point of another project solely due to the raster storage budget.
-        if (newest.get(entry.projectKey)?.id === entry.id) {
-          await done;
-          return { result: "too-large" };
-        }
-        continue;
-      }
+      const refs = rasterRefs(entry);
+      if (rasterBytes([...kept.values(), ...refs]) > MAX_RASTER_HISTORY_BYTES) continue;
       keepIds.add(entry.id);
-      for (const id of newRasters.keys()) keepRasters.add(id);
+      for (const ref of refs) kept.set(ref.id, ref);
       total += entry.size;
-      totalRasterBytes += rasterBytes;
     }
+
     const store = transaction.objectStore(STORE_NAME);
     const metadataStore = transaction.objectStore(METADATA_STORE_NAME);
     const rasterStore = transaction.objectStore(RASTER_STORE_NAME);
-    const existingRasters = referencedRasterIds(existing);
-    for (const [id, raster] of rasters) {
-      if (!existingRasters.has(id)) rasterStore.put(raster);
+    const storedRasters = referencedRasterIds(existing);
+    if (keepIds.has(snapshot.id)) {
+      for (const { layerId, data } of attachments) {
+        const ref = snapshot.rasterLayers?.[layerId];
+        if (!ref || storedRasters.has(ref.id)) continue;
+        rasterStore.put({ ...ref, data } satisfies StoredRaster);
+      }
+      store.put(snapshot);
+      metadataStore.put(snapshotMetadata(snapshot));
     }
-    store.put(snapshot);
-    metadataStore.put(snapshotMetadata(snapshot));
     for (const entry of existing) {
       if (keepIds.has(entry.id)) continue;
       store.delete(entry.id);
       metadataStore.delete(entry.id);
     }
-    for (const id of existingRasters) {
-      if (!keepRasters.has(id)) rasterStore.delete(id);
+    for (const id of storedRasters) {
+      if (!kept.has(id)) rasterStore.delete(id);
     }
     await done;
-    return { result: "added", snapshotId: snapshot.id };
+    // A late autosave can be older than everything history has room for. The
+    // newer snapshot already covers it.
+    return keepIds.has(snapshot.id)
+      ? { result: "added", snapshotId: snapshot.id }
+      : { result: "duplicate", snapshotId: latest?.id };
   } finally {
     db.close();
   }
