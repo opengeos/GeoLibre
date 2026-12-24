@@ -12,7 +12,7 @@ import {
 export interface RouteFrameEncoder {
   /** Add the canvas as the next frame. Resolves when the encoder can take another. */
   addFrame(): Promise<void>;
-  /** The finished video, empty when no frame was added. */
+  /** The finished video, empty when no frame was added. Its type names the codec. */
   finish(): Promise<Blob>;
   cancel(): Promise<void>;
 }
@@ -22,7 +22,7 @@ const CODECS = { mp4: ["avc", "vp9"], webm: ["vp9"] } as const;
 
 /**
  * A WebCodecs encoder for `canvas`, whose size may not change. Null where the
- * browser has none for that size: the caller then records the canvas live.
+ * browser has none for that size and frame rate: the caller then records the canvas live.
  */
 export async function createRouteFrameEncoder(
   canvas: HTMLCanvasElement,
@@ -36,6 +36,7 @@ export async function createRouteFrameEncoder(
     width,
     height,
     quality,
+    frameRate: fps,
   });
   if (!codec) return null;
   const target = new BufferTarget();
@@ -46,17 +47,16 @@ export async function createRouteFrameEncoder(
   const source = new CanvasSource(canvas, { codec, quality });
   output.addVideoTrack(source, { frameRate: fps });
   await output.start();
-  const type = `video/${extension}`;
   let frames = 0;
   return {
     addFrame: () => source.add(frames++ / fps, 1 / fps),
     async finish() {
       if (frames === 0) {
         await output.cancel();
-        return new Blob([], { type });
+        return new Blob([], { type: `video/${extension}` });
       }
       await output.finalize();
-      return new Blob([target.buffer!], { type });
+      return new Blob([target.buffer!], { type: await output.getMimeType() });
     },
     cancel: () => output.cancel(),
   };

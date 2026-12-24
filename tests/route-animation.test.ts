@@ -1447,7 +1447,7 @@ describe("recording the route animation", () => {
     /** `withRecorder` in a browser with WebCodecs, for a route of 24 steps at 24 fps. */
     const withEncoder = (
       body: Parameters<typeof withRecorder>[0],
-      supported = true,
+      supported: Parameters<typeof createFakeWebCodecs>[0] = () => true,
       stuck = () => false,
     ) =>
       withRecorder(
@@ -1463,7 +1463,7 @@ describe("recording the route animation", () => {
         },
         {
           HTMLCanvasElement: class {},
-          ...createFakeWebCodecs(() => supported, stuck),
+          ...createFakeWebCodecs(supported, stuck),
         },
       );
 
@@ -1482,12 +1482,13 @@ describe("recording the route animation", () => {
     it("puts one frame in the video for every step of the route", async () => {
       await withEncoder(async ({ recorders }) => {
         const seen: number[] = [];
-        const { blob, extension } = await recordRouteAnimation({
+        const { blob, mimeType, extension } = await recordRouteAnimation({
           size: hd,
           fps: 24,
           onProgress: (progress) => seen.push(progress),
         });
-        assert.deepEqual([extension, blob.type], ["mp4", "video/mp4"]);
+        assert.equal(extension, "mp4");
+        assert.match(mimeType, /^video\/mp4; codecs="avc1\./);
         const times = await frameTimes(blob);
         assert.equal(times.length, 25);
         times.forEach((time, i) => assert.ok(Math.abs(time - i / 24) < 1e-3));
@@ -1584,7 +1585,7 @@ describe("recording the route animation", () => {
           assert.equal(getRouteAnimationSettings().playing, false);
           await failed;
         },
-        true,
+        undefined,
         () => stuck,
       );
     });
@@ -1608,6 +1609,31 @@ describe("recording the route animation", () => {
       }
     });
 
+    it("ends when it is stopped or the map is gone before the last frame is drawn", async () => {
+      const next = createFakeVideoMap();
+      const app = { getMap: () => next.map } as unknown as GeoLibreAppAPI;
+      for (const by of ["Stop", "the map"]) {
+        await withEncoder(async ({ map }) => {
+          const controller = new AbortController();
+          const end = () => (by === "Stop" ? controller.abort() : reattachRouteAnimation(app));
+          const unsubscribe = subscribeRouteAnimation(() => {
+            if (getRouteAnimationSettings().progress < 1) return;
+            unsubscribe();
+            map.map.redraw = () => undefined;
+            setTimeout(end, 20);
+          });
+          const recording = recordRouteAnimation({
+            size: hd,
+            fps: 24,
+            signal: controller.signal,
+          });
+          const ended = await Promise.race([recording, wait(1000).then(() => null)]);
+          assert.ok(ended, `it is ended by ${by}`);
+          assert.equal((await frameTimes(ended.blob)).length, 24);
+        });
+      }
+    });
+
     it("saves nothing when it is stopped before the first frame", async () => {
       await withEncoder(async ({ recorders }) => {
         const controller = new AbortController();
@@ -1619,12 +1645,36 @@ describe("recording the route animation", () => {
     });
 
     it("records the map live when the browser cannot encode the size", async () => {
-      await withEncoder(async ({ recorders }) => {
-        finishPass();
-        // Another size than above: the answer for a size is remembered.
-        await recordRouteAnimation({ size: { width: 640, height: 360 } });
-        assert.equal(recorders[0].started, true);
-      }, false);
+      await withEncoder(
+        async ({ recorders }) => {
+          finishPass();
+          // Another size than above: the answer for a size is remembered.
+          await recordRouteAnimation({ size: { width: 640, height: 360 } });
+          assert.equal(recorders[0].started, true);
+        },
+        () => false,
+      );
+    });
+
+    it("records the map live when the browser cannot encode the frame rate", async () => {
+      await withEncoder(
+        async ({ recorders }) => {
+          finishPass();
+          await recordRouteAnimation({ size: { width: 854, height: 480 }, fps: 60 });
+          assert.equal(recorders[0]?.started, true);
+        },
+        ({ framerate }) => framerate !== 60,
+      );
+    });
+
+    it("names the codec in the file, also when it is not the first choice", async () => {
+      await withEncoder(
+        async () => {
+          const { mimeType } = await recordRouteAnimation({ size: { width: 256, height: 144 } });
+          assert.match(mimeType, /^video\/mp4; codecs="vp09\./);
+        },
+        ({ codec }) => codec.startsWith("vp09"),
+      );
     });
   });
 });

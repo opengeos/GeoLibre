@@ -112,7 +112,10 @@ export function createFakeMediaRecorder(log: FakeRecorder[], failStart = () => f
  * muxer writes a file with one packet per frame. While `stuck` it takes no more
  * frames and never finishes. Assign them to `globalThis`.
  */
-export function createFakeWebCodecs(supported: () => boolean, stuck = () => false) {
+export function createFakeWebCodecs(
+  supported: (config: VideoEncoderConfig) => boolean,
+  stuck = () => false,
+) {
   class VideoFrame {
     readonly codedWidth: number;
     readonly codedHeight: number;
@@ -148,7 +151,10 @@ export function createFakeWebCodecs(supported: () => boolean, stuck = () => fals
     }
   }
   class VideoEncoder {
-    static isConfigSupported = async (config: unknown) => ({ supported: supported(), config });
+    static isConfigSupported = async (config: VideoEncoderConfig) => ({
+      supported: supported(config),
+      config,
+    });
     state = "unconfigured";
     get encodeQueueSize() {
       return stuck() ? 100 : 0;

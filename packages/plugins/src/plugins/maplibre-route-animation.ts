@@ -2153,25 +2153,39 @@ export async function recordRouteAnimation({
   // recording is aborted, or the map is replaced. Subscribed before
   // playback starts so no completion is missed.
   let settled = false;
+  // Whether the pass was ended by anything but reaching the end of the route.
+  let stopped = false;
+  let interrupt = () => {};
+  const interrupted = new Promise<void>((resolve) => (interrupt = resolve));
   const played = new Promise<void>((resolve) => {
     const finish = () => {
       if (settled) return;
       settled = true;
       unsubscribe();
-      unsubscribeDetach();
-      signal?.removeEventListener("abort", finish);
       resolve();
     };
-    cleanUpPlayed = finish;
+    // Also after the end of the route, while its last frame is still to be drawn.
+    const stop = () => {
+      stopped = true;
+      interrupt();
+      finish();
+    };
+    cleanUpPlayed = () => {
+      finish();
+      unsubscribeDetach();
+      signal?.removeEventListener("abort", stop);
+    };
     const unsubscribe = subscribeRouteAnimation(() => {
       onProgress?.(settings.progress);
-      if (started && !settings.playing) finish();
+      if (!started || settings.playing) return;
+      if (settings.progress < 1) stop();
+      else finish();
     });
-    const unsubscribeDetach = subscribeRouteAnimationEngineDetach(finish);
+    const unsubscribeDetach = subscribeRouteAnimationEngineDetach(stop);
     if (signal?.aborted) {
-      finish();
+      stop();
     } else {
-      signal?.addEventListener("abort", finish, { once: true });
+      signal?.addEventListener("abort", stop, { once: true });
     }
   });
 
@@ -2195,10 +2209,6 @@ export async function recordRouteAnimation({
   };
   let frameDrawn = () => {};
   const nextFrame = () => new Promise<void>((resolve) => (frameDrawn = resolve));
-  // `played`, but for a pass that ends before the end of the route.
-  const interrupted = played.then(() =>
-    settings.progress < 1 ? undefined : new Promise<void>(() => {}),
-  );
 
   // Play the route one video frame at a time, encoding each once it is drawn.
   const encodePass = async (frames: RouteFrameEncoder) => {
@@ -2211,7 +2221,7 @@ export async function recordRouteAnimation({
       do {
         await Promise.race([nextFrame(), interrupted]);
         // Stopped, or the route or the map is gone: this frame is not part of the video.
-        if (settled && settings.progress < 1) return;
+        if (stopped) return;
         const loaded = activeEngine.tilesLoaded();
         // Tiles that are late once are not waited for again until they are all there.
         if (loaded) waitForTiles = true;
@@ -2282,7 +2292,7 @@ export async function recordRouteAnimation({
   }
 
   const blob = await withStopTimeout(encoder ? encoder.finish() : recorder!.finished);
-  return { blob, mimeType, extension };
+  return { blob, mimeType: encoder ? blob.type : mimeType, extension };
 }
 
 export const maplibreRouteAnimationPlugin: GeoLibrePlugin = {
