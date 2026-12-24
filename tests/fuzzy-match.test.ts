@@ -4,6 +4,8 @@ import {
   damerauLevenshtein,
   haversineKm,
   normalizeSearchText,
+  passesFuzzyPrefilter,
+  prepareFuzzyQuery,
   rankFuzzyItems,
   scoreFuzzyText,
   scoreSpatialFuzzy,
@@ -115,6 +117,15 @@ describe("normalizeSearchText & Unicode fuzzy matching", () => {
       score: 0,
       kind: "none",
     });
+
+    // Numeric-query prefilter rejects digit-free ASCII candidates while keeping non-ASCII digits.
+    const numericQuery = prepareFuzzyQuery("139-31-000");
+    assert.equal(passesFuzzyPrefilter("SIERRA VISTA", numericQuery), false);
+    assert.equal(passesFuzzyPrefilter("SINGLE FAMILY RESIDENTIAL", numericQuery), false);
+    assert.equal(passesFuzzyPrefilter("139 31 000", numericQuery), true);
+    const wardQuery = prepareFuzzyQuery("Ward 1");
+    assert.equal(passesFuzzyPrefilter("District North", wardQuery), false);
+    assert.equal(passesFuzzyPrefilter("वार्ड १", wardQuery), true);
   });
 
   it("supports optional spatial proximity ranking", () => {
