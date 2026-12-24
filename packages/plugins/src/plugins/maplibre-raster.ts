@@ -189,6 +189,8 @@ type MapControlHost = {
 type MapboxOverlayConstructor = new (props: Record<string, unknown>) => OverlayLike;
 type RasterLayerManagerInternals = {
   _rebuild?: () => void;
+  _cogEngine?: { sync: (layers: []) => void } | null;
+  _titilerEngine?: { sync: (layers: []) => void } | null;
   // Comparison-mirror readiness reads the real MapboxOverlay. The main-map
   // shared-overlay proxy need not expose these fields. Verified with 0.14.11.
   _overlay?: {
@@ -1390,6 +1392,14 @@ async function ensureRasterControl(app: GeoLibreAppAPI): Promise<RasterControl |
   return rasterControl;
 }
 
+// What each split-view pane's engine depends on besides its layers: the main
+// control's engine and TiTiler server. Run when that control changes or goes.
+const paneEngineUpdates = new Set<() => void>();
+
+function updatePaneEngines(): void {
+  for (const update of paneEngineUpdates) update();
+}
+
 /**
  * Mount a hidden raster control on a secondary split-view pane. It gets the
  * decoding, reprojection and symbology patches of the main control but none of
@@ -1420,15 +1430,39 @@ export async function mountPaneRasterControl(map: MapLibreMap): Promise<MountedP
   // The inspector would open a second pixel popup on the pane's clicks.
   control.setInspectorClickFilter(() => false);
   const detachClassification = attachPaneRasterClassification(control);
+  let requestedEngine: RenderEngine = "cog-tiler-wasm";
+  const updateEngine = () => {
+    const engine = paneRenderEngine(
+      requestedEngine,
+      rasterControl?.getEngine(),
+      Boolean(getActiveMapCrsInfo(map)) || isCustomMapLibreProjection(map),
+    );
+    // Before the switch, so no raster is sent to the default server first.
+    if (engine === "titiler" && rasterControl) {
+      control.setTitilerEndpoint(rasterControl.getTitilerEndpoint());
+    }
+    if (control.getEngine() === engine) return;
+    control.setEngine(engine);
+    // Upstream clears the engine it leaves but not that engine's layer list, so
+    // the next style change would draw the old raster over the new one.
+    const manager = (control as unknown as RasterControlInternals)._layerManager;
+    if (engine !== "cog-tiler-wasm") manager?._cogEngine?.sync([]);
+    if (engine !== "titiler") manager?._titilerEngine?.sync([]);
+  };
   // The deck.gl overlay picks its globe or flat view when its layers are set.
   // The switch to mercator above can land later, once the pane's style settles,
   // so set them again or the raster stays blank.
   const onProjectionChange = () => {
+    updateEngine();
     if (rendersNativeMapLibreLayer(control.getEngine())) return;
     (control as unknown as RasterControlInternals)._layerManager?._rebuild?.();
   };
   map.on("projectiontransition", onProjectionChange);
+  window.addEventListener(MAP_CRS_CHANGE_EVENT, updateEngine);
+  paneEngineUpdates.add(updateEngine);
   const remove = () => {
+    paneEngineUpdates.delete(updateEngine);
+    window.removeEventListener(MAP_CRS_CHANGE_EVENT, updateEngine);
     map.off("projectiontransition", onProjectionChange);
     detachClassification();
     (
@@ -1449,17 +1483,9 @@ export async function mountPaneRasterControl(map: MapLibreMap): Promise<MountedP
   }
   patchCogTilerJpegTables(control);
   guardCustomProjectionEngineSwitch(control);
-  const setEngine = (requested: RenderEngine) => {
-    const engine = paneRenderEngine(
-      requested,
-      rasterControl?.getEngine(),
-      Boolean(getActiveMapCrsInfo(map)) || isCustomMapLibreProjection(map),
-    );
-    // Before the switch, so no raster is sent to the default server first.
-    if (engine === "titiler" && rasterControl) {
-      control.setTitilerEndpoint(rasterControl.getTitilerEndpoint());
-    }
-    if (control.getEngine() !== engine) control.setEngine(engine);
+  const setEngine = (engine: RenderEngine) => {
+    requestedEngine = engine;
+    updateEngine();
   };
   return { control, setEngine, remove };
 }
@@ -1870,6 +1896,8 @@ function createRasterControl(
   };
   control.on("expand", panelStateSyncHandler);
   control.on("collapse", panelStateSyncHandler);
+  // Emitted for an engine or TiTiler server change, among others.
+  control.on("rasterchange", updatePaneEngines);
   wireRasterStoreSync(control);
   patchRasterControlOnRemove(control, panelStateSyncHandler);
 
@@ -2101,6 +2129,7 @@ function patchRasterControlOnRemove(
     rasterControl = null;
     rasterControlMounted = false;
     rasterHostApp = null;
+    updatePaneEngines();
   };
 }
 

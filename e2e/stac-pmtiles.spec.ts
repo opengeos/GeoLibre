@@ -123,7 +123,10 @@ test("a PMTiles asset from a STAC item reaches the map", async ({ page }) => {
   await assets.selectOption({ label: "PMTiles vector tiles — PMTiles" });
 
   // Named for the item and its asset, and rendering rather than standing in as a placeholder.
-  await expect(page.getByText("topo-1 — PMTiles vector tiles")).toBeVisible();
+  // The Layers panel row: the on-map layer control lists the same name a moment later.
+  await expect(
+    page.locator('[data-testid="layer-row"][data-layer-name="topo-1 — PMTiles vector tiles"]'),
+  ).toBeVisible();
   await expect(page.getByText("could not be displayed")).toBeHidden();
   // The header was read out of the archive over ranges, not downloaded whole.
   expect(reads.length).toBeGreaterThan(0);

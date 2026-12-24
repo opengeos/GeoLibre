@@ -21,7 +21,7 @@ function buildCog(): Buffer {
  */
 async function flatShare(page: Page): Promise<number> {
   const box = await page.getByTestId("secondary-map-canvas").boundingBox();
-  if (!box) return 1;
+  if (!box) throw new Error("The second pane has no bounding box");
   const png = await page.screenshot({
     clip: { x: box.x + box.width / 2 - 40, y: box.y + box.height / 2 - 40, width: 80, height: 80 },
   });

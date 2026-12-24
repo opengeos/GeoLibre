@@ -347,6 +347,8 @@ export class PaneRasterMirror {
           added.failed = true;
           if (this.destroyed) return;
           console.error(`[GeoLibre] Failed to draw raster "${layer.name}" on a pane`, error);
+          // It may have been hidden while it was loading.
+          if (this.applied.get(layer.id) === added) this.schedule();
         });
     }
 

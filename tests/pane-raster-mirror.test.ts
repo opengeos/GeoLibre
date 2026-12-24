@@ -180,6 +180,25 @@ describe("PaneRasterMirror (#4286)", () => {
     assert.deepEqual(calls, ["state:a:true:0.5", "remove:a", "add:a:blob:a:top"]);
   });
 
+  it("retries a raster that was hidden before it failed to draw", async (t) => {
+    t.mock.method(console, "error", () => {});
+    const { mirror, control, calls } = setup();
+    const add = control.addRaster;
+    let fail = () => {};
+    control.addRaster = async (source, options) => {
+      await add(source, options);
+      return new Promise<string>((_, reject) => (fail = () => reject(new Error("offline"))));
+    };
+    await mirror.sync([raster("a")]);
+    await mirror.sync([raster("a", { visible: false })]);
+    control.addRaster = add;
+    fail();
+    await new Promise((resolve) => setImmediate(resolve));
+    calls.length = 0;
+    await mirror.sync([raster("a")]);
+    assert.deepEqual(calls, ["add:a:blob:a:top"]);
+  });
+
   it("uses TiTiler only while the main map does, and no GPU on a custom projection", () => {
     assert.equal(paneRenderEngine("titiler", undefined, false), "cog-tiler-wasm");
     assert.equal(paneRenderEngine("titiler", "cog-tiler-wasm", false), "cog-tiler-wasm");
