@@ -832,6 +832,7 @@ describe("camera views", () => {
     assert.equal(normalizeRouteAnimationSettings({ followCamera: true }).cameraView, "chase");
     assert.equal(normalizeRouteAnimationSettings({ cameraView: "drone" }).cameraView, "chase");
     assert.equal(normalizeRouteAnimationSettings({ cameraView: "orbit" }).cameraView, "orbit");
+    assert.equal(normalizeRouteAnimationSettings({ cameraView: "sweep" }).cameraView, "sweep");
     resetStore();
     assert.equal(setRouteAnimationSettings({ cameraView: "left" }), true);
     assert.equal(maplibreRouteAnimationPlugin.getProjectState?.()?.["cameraView" as never], "left");
@@ -909,6 +910,18 @@ describe("camera views", () => {
       // Only the clamp restore may touch the camera, never a view pose.
       assert.equal(jumps.length, stopped);
       assert.equal(state.clamped, true);
+    });
+  });
+
+  it("starts Sweep behind the aircraft when Follow is turned on during playback", () => {
+    withClock(true, (advance) => {
+      const { jumps } = start();
+      setRouteAnimationSettings({ followCamera: false, cameraView: "sweep", playing: true });
+      for (let i = 0; i < 20; i++) advance(250);
+      setRouteAnimationSettings({ followCamera: true });
+      assert.equal(jumps.at(-1)!.bearing, 90);
+      advance(250);
+      assert.ok((jumps.at(-1)!.bearing as number) < 90, "and then looks to the left");
     });
   });
 

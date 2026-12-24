@@ -153,6 +153,7 @@ const CAMERA_VIEW_LABEL_KEYS = {
   right: "toolbar.routeAnimation.viewRight",
   front: "toolbar.routeAnimation.viewFront",
   orbit: "toolbar.routeAnimation.viewOrbit",
+  sweep: "toolbar.routeAnimation.viewSweep",
   pilot: "toolbar.routeAnimation.viewPilot",
 } as const satisfies Record<RouteCameraView, string>;
 

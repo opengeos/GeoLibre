@@ -143,7 +143,7 @@ describe("RouteAnimationPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Follow" }));
     assert.deepEqual(
       Array.from(view()!.options).map((option) => option.textContent),
-      ["Chase", "Bird's eye", "Left side", "Right side", "Front", "Orbit", "Pilot"],
+      ["Chase", "Bird's eye", "Left side", "Right side", "Front", "Orbit", "Sweep", "Pilot"],
     );
     assert.equal(view()!.value, "chase");
     fireEvent.change(view()!, { target: { value: "orbit" } });
