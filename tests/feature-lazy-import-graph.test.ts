@@ -112,11 +112,8 @@ describe("first-view feature import graph", () => {
     const dialogs = read(
       "apps/geolibre-desktop/src/components/layout/desktop-shell/DesktopShellDialogs.tsx",
     );
-    const lazyDialogs = read(
-      "apps/geolibre-desktop/src/components/layout/toolbar/LazyDialogs.tsx",
-    );
-    const implementation =
-      "apps/geolibre-desktop/src/components/storymap/StoryMapPanel.tsx";
+    const lazyDialogs = read("apps/geolibre-desktop/src/components/layout/toolbar/LazyDialogs.tsx");
+    const implementation = "apps/geolibre-desktop/src/components/storymap/StoryMapPanel.tsx";
 
     assert.doesNotMatch(dialogs, /from ["']\.\.\/\.\.\/storymap\/StoryMapPanel["']/);
     assert.match(lazyDialogs, /import\(["']\.\.\/\.\.\/storymap\/StoryMapPanel["']\)/);
