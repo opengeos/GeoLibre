@@ -34,7 +34,7 @@ const TURN_SAMPLES = 16;
 const ORBIT_DEG_PER_SEC = 12;
 const SIDE_MIN_PITCH = 60;
 const ORBIT_MIN_PITCH = 55;
-/** How far the sweep looks to each side, and how long there and back takes. */
+/** How far the sweep looks to each side, and how long left, right and back to the middle takes. */
 const SWEEP_DEG = 60;
 const SWEEP_PERIOD_SEC = 30;
 
