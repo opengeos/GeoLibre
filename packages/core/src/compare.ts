@@ -74,6 +74,16 @@ export interface CompareOptions extends PopupFormatOptions {
  */
 const IDENTIFIER_FIELD = /^(id|fid|gid|oid|objectid|ogc_fid)$/i;
 
+/**
+ * Whether a field is a row identifier by its name (`id`, `fid`, `objectid`,
+ * …): a number that orders and measures nothing about the feature.
+ *
+ * @param field - The field's name.
+ */
+export function isIdentifierField(field: string): boolean {
+  return IDENTIFIER_FIELD.test(field);
+}
+
 /** The minus sign, not a hyphen, so a negative delta reads as one. */
 const MINUS = "−";
 
@@ -163,8 +173,8 @@ export function compareFeatureProperties(
       return;
     }
     const config = configs.get(field);
-    const a = IDENTIFIER_FIELD.test(field) ? null : numericValue(mine?.value, config);
-    const b = IDENTIFIER_FIELD.test(field) ? null : numericValue(theirs?.value, config);
+    const a = isIdentifierField(field) ? null : numericValue(mine?.value, config);
+    const b = isIdentifierField(field) ? null : numericValue(theirs?.value, config);
     differing.push({
       field,
       label,

@@ -87,7 +87,10 @@ export {
   vectorTileStyleLayerIds,
 } from "./layer-sync-tiles";
 export { hasLineGapLabels } from "./layer-sync-labels";
-export { setExternalDeckLayerOrderHandler } from "./layer-sync-external";
+export {
+  setExternalDeckLayerOrderHandler,
+  setMapDeckLayerOrderHandler,
+} from "./layer-sync-external";
 export { externalExtrusionLayerId } from "./layer-sync-external-paint";
 export { hasPendingExternalNativeFilters } from "./layer-sync-native-filters";
 export {

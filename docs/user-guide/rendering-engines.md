@@ -32,6 +32,12 @@ the primary camera or keep independent views, which makes it possible to compare
 2D and 3D renderings, basemaps, or engine behavior side by side. Each pane's
 engine choice and view state are saved with the project.
 
+A pane's **Layers** menu picks which project layers it shows, including COG and
+other GeoTIFF layers, so two rasters (a surface model and a terrain model, for
+example) can be compared side by side. A few layer types that a plugin control
+draws, such as Zarr, 3D Tiles and COGs added from the STAC catalogs panel, are
+marked **Main map only** in MapLibre panes.
+
 ## Credentials
 
 Open **Settings → Environment Variables** to enter a Mapbox access token, a

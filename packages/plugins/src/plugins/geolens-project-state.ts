@@ -16,10 +16,17 @@ export interface GeoLensProjectState {
   mapKey: string | null;
   /** Layer id to the key of the dataset published from it. */
   layerKeys: Record<string, string>;
+  /** Ids of the layers left out of the last publish. Absent when there were none. */
+  uncheckedLayers?: string[];
 }
 
 /** Sub-keys of the saved blob, as listed in `PUBLISHABLE_PLUGIN_SETTINGS`. */
-export const GEOLENS_PROJECT_STATE_KEYS = ["serverUrl", "mapKey", "layerKeys"] as const;
+export const GEOLENS_PROJECT_STATE_KEYS = [
+  "serverUrl",
+  "mapKey",
+  "layerKeys",
+  "uncheckedLayers",
+] as const;
 
 // The shape the manifest schema accepts for a key.
 const PUBLISH_KEY_RE = /^[a-z0-9][a-z0-9._-]{0,127}$/;
@@ -81,15 +88,25 @@ export function normalizeGeoLensProjectState(value: unknown): GeoLensProjectStat
   // to remember.
   const serverUrl = cleanServerUrl(value.serverUrl);
   if (!serverUrl) return emptyState();
+  // Not capped like the keys: a dropped id would check a layer the user left
+  // out again, and so publish it.
+  const uncheckedLayers = Array.isArray(value.uncheckedLayers)
+    ? [
+        ...new Set(
+          value.uncheckedLayers.filter((id): id is string => typeof id === "string" && id !== ""),
+        ),
+      ]
+    : [];
   return {
     serverUrl,
     mapKey: isPublishKey(value.mapKey) ? value.mapKey : null,
     layerKeys,
+    ...(uncheckedLayers.length ? { uncheckedLayers } : {}),
   };
 }
 
 export function getGeoLensProjectState(): GeoLensProjectState {
-  return { ...state, layerKeys: { ...state.layerKeys } };
+  return structuredClone(state);
 }
 
 export function setGeoLensProjectState(next: unknown): void {

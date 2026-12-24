@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { afterEach, describe, it, mock } from "node:test";
-import type { AircraftKind } from "../packages/plugins/src/plugins/route-aircraft-meshes";
+import {
+  type AircraftKind,
+  getAircraftMesh,
+} from "../packages/plugins/src/plugins/route-aircraft-meshes";
 import {
   aircraftModelShape,
   aircraftModelUrl,
@@ -79,18 +82,24 @@ describe("built-in aircraft model files", () => {
       }
     });
 
-    it(`${kind}: centred, with its longest side one unit`, () => {
+    it(`${kind}: centred, and one unit from front to back like the generated mesh`, () => {
       registerAircraftModel(kind, file(kind));
       const { positions, height } = aircraftModelShape(kind)!;
-      const [x, y, z] = [0, 1, 2].map((axis) => {
-        const values = positions.filter((_, i) => i % 3 === axis);
-        const [min, max] = [Math.min(...values), Math.max(...values)];
-        assert.ok(Math.abs(min + max) < 1e-3, `axis ${axis} runs from ${min} to ${max}`);
-        return max - min;
-      });
-      assert.ok(Math.abs(Math.max(x, y, z) - 1) < 1e-3, `${[x, y, z]}`);
+      const extents = (values: Float32Array) =>
+        [0, 1, 2].map((axis) => {
+          const side = values.filter((_, i) => i % 3 === axis);
+          const [min, max] = [Math.min(...side), Math.max(...side)];
+          assert.ok(Math.abs(min + max) < 1e-3, `axis ${axis} runs from ${min} to ${max}`);
+          return max - min;
+        });
+      const [, y, z] = extents(positions);
+      // The nose is on +Z. Both are drawn at the same scale, so neither may be longer.
+      const generated = extents(getAircraftMesh(kind).positions)[2];
+      assert.ok(Math.abs(generated - 1) < 1e-3, `generated mesh is ${generated} long`);
+      assert.ok(Math.abs(z - 1) < 1e-3, `model is ${z} long`);
       assert.ok(Math.abs(y - height) < 1e-6);
-      assert.ok(height < 0.4, "lies flat: Y is up");
+      // The plane is the tallest, at 0.41 of its length.
+      assert.ok(height < 0.5, "lies flat: Y is up");
       forgetAircraftModels();
     });
 

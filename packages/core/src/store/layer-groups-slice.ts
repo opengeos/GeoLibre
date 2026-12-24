@@ -191,6 +191,11 @@ export const createLayerGroupsSlice: SliceCreator<LayerGroupsSlice> = (set, get)
                 removedIds.has(s.ui.perFeatureExportLayerId)
                   ? null
                   : s.ui.perFeatureExportLayerId,
+              similarFeaturesReference:
+                s.ui.similarFeaturesReference !== null &&
+                removedIds.has(s.ui.similarFeaturesReference.layerId)
+                  ? null
+                  : s.ui.similarFeaturesReference,
             }
           : s.ui,
         isDirty: true,

@@ -6,6 +6,17 @@ import { DEFAULT_LAYER_STYLE, type GeoLibreLayer } from "@geolibre/core";
 import type { GeoLibreAppAPI } from "@geolibre/plugins";
 import type { FeatureCollection } from "geojson";
 import type { FlightPlan } from "../packages/plugins/src/plugins/route-flight-plan-feature";
+import {
+  createFakeMediaRecorder,
+  createFakeOffscreenCanvas,
+  createFakeVideoMap,
+  type FakeRecorder,
+} from "./helpers/fake-video";
+
+// The panel probes for video support when it loads, so the fakes go in first.
+const recorders: FakeRecorder[] = [];
+Object.assign(globalThis, { MediaRecorder: createFakeMediaRecorder(recorders) });
+Object.assign(HTMLCanvasElement.prototype, { captureStream: () => undefined });
 
 // Loaded after the harness so the panel's CSS imports and Vite globals resolve.
 const { RouteAnimationPanel } =
@@ -26,6 +37,8 @@ afterEach(() => {
     playing: false,
     progress: 0,
     loop: false,
+    followCamera: false,
+    cameraView: "chase",
   });
   useAppStore.setState({ layers: [] });
 });
@@ -120,6 +133,28 @@ describe("RouteAnimationPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Collapse" }));
     assert.ok(screen.getByRole("button", { name: "Expand" }));
     assert.equal(screen.queryAllByRole("combobox").length, 0);
+  });
+
+  it("offers the camera views only while following, and writes the choice", () => {
+    act(() => routeAnimation.openRouteAnimationPanel(noMapApp));
+    renderPanel();
+    const view = () => screen.queryByRole("combobox", { name: "View" }) as HTMLSelectElement | null;
+    assert.equal(view(), null);
+    fireEvent.click(screen.getByRole("button", { name: "Follow" }));
+    assert.deepEqual(
+      Array.from(view()!.options).map((option) => option.textContent),
+      ["Chase", "Bird's eye", "Left side", "Right side", "Front", "Orbit", "Pilot"],
+    );
+    assert.equal(view()!.value, "chase");
+    fireEvent.change(view()!, { target: { value: "orbit" } });
+    assert.equal(routeAnimation.getRouteAnimationSnapshot().cameraView, "orbit");
+    // Only two views can keep the map from turning; the others turn with the route.
+    const rotate = () => screen.queryByRole("button", { name: "Rotate to heading" });
+    const withRotate = Array.from(view()!.options).flatMap((option) => {
+      fireEvent.change(view()!, { target: { value: option.value } });
+      return rotate() ? [option.value] : [];
+    });
+    assert.deepEqual(withRotate, ["chase", "birdseye"]);
   });
 
   describe("3D aircraft marker", () => {
@@ -1130,5 +1165,80 @@ describe("RouteAnimationPanel", () => {
         console.warn = warn;
       }
     });
+  });
+});
+
+describe("RouteAnimationPanel video export", () => {
+  const resolution = () => screen.getByLabelText("Resolution") as HTMLSelectElement;
+  const frameRate = () => screen.getByLabelText("Frame rate") as HTMLSelectElement;
+
+  it("offers the presets and keeps the choice in the settings", () => {
+    act(() => routeAnimation.openRouteAnimationPanel(noMapApp));
+    renderPanel();
+    assert.deepEqual(
+      Array.from(resolution().options).map((option) => option.textContent),
+      ["Screen", "1080p", "720p", "480p", "360p", "180p"],
+    );
+    assert.deepEqual(
+      Array.from(frameRate().options).map((option) => option.textContent),
+      ["24 fps", "30 fps", "60 fps"],
+    );
+    fireEvent.change(resolution(), { target: { value: "1080p" } });
+    fireEvent.change(frameRate(), { target: { value: "24" } });
+    assert.equal(routeAnimation.getRouteAnimationSnapshot().videoPreset, "1080p");
+    assert.equal(routeAnimation.getRouteAnimationSnapshot().videoFps, 24);
+  });
+
+  it("records at the chosen size and frame rate and names the file after them", async () => {
+    const map = createFakeVideoMap();
+    const offscreen = createFakeOffscreenCanvas();
+    const suggested: string[] = [];
+    const createElementOriginal = document.createElement.bind(document);
+    document.createElement = ((tag: string, options?: ElementCreationOptions) =>
+      tag === "canvas"
+        ? offscreen.canvas
+        : createElementOriginal(tag, options)) as typeof document.createElement;
+    Object.assign(window, {
+      showSaveFilePicker: async ({ suggestedName }: { suggestedName: string }) => {
+        suggested.push(suggestedName);
+        return {
+          name: suggestedName,
+          createWritable: async () => ({ write: async () => {}, close: async () => {} }),
+        };
+      },
+    });
+    try {
+      act(() => useAppStore.setState({ layers: [trail] }));
+      act(() =>
+        routeAnimation.openRouteAnimationPanel({
+          getMap: () => map.map,
+        } as unknown as GeoLibreAppAPI),
+      );
+      renderPanel();
+      await waitFor(() => assert.equal(layerSelect().options.length, 2));
+      fireEvent.change(layerSelect(), { target: { value: "trail" } });
+      fireEvent.change(resolution(), { target: { value: "720p" } });
+      fireEvent.change(frameRate(), { target: { value: "60" } });
+      // The length estimate appears once the layer's line has been resolved.
+      await waitFor(() => assert.ok(screen.queryByText(/≈/)));
+      recorders.length = 0;
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: /Save as MP4/ }));
+      });
+      await waitFor(() => assert.equal(recorders[0]?.started, true));
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+      });
+      await waitFor(() => assert.deepEqual(suggested, ["route-720p-60fps.mp4"]));
+      assert.equal(recorders.length, 1);
+      const { stream, bitsPerSecond } = recorders[0];
+      assert.deepEqual([stream.width, stream.height, stream.fps], [1280, 720, 60]);
+      assert.equal(bitsPerSecond, 8_000_000);
+      assert.equal(map.map.getPixelRatio(), window.devicePixelRatio);
+    } finally {
+      document.createElement = createElementOriginal as typeof document.createElement;
+      delete (window as { showSaveFilePicker?: unknown }).showSaveFilePicker;
+      act(() => useAppStore.setState({ layers: [] }));
+    }
   });
 });

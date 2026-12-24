@@ -71,3 +71,54 @@ export function isCanvasVideoSupported(): boolean {
     pickSupportedCanvasVideoMimeType() !== null
   );
 }
+
+/** Pixel size of an exported video. */
+export interface VideoSize {
+  width: number;
+  height: number;
+}
+
+/**
+ * The largest centred part of a source canvas that has the aspect ratio of the
+ * destination, so drawing it to the destination fills it without stretching.
+ * A source at most a pixel larger loses that pixel instead of being rescaled,
+ * which would blur it.
+ */
+export function coverCropRect(
+  srcWidth: number,
+  srcHeight: number,
+  dstWidth: number,
+  dstHeight: number,
+): { x: number; y: number; width: number; height: number } {
+  const fits = (src: number, dst: number) => src === dst || src === dst + 1;
+  if (fits(srcWidth, dstWidth) && fits(srcHeight, dstHeight)) {
+    return { x: 0, y: 0, width: dstWidth, height: dstHeight };
+  }
+  const width = Math.min(srcWidth, (srcHeight * dstWidth) / dstHeight);
+  const height = Math.min(srcHeight, (srcWidth * dstHeight) / dstWidth);
+  return { x: (srcWidth - width) / 2, y: (srcHeight - height) / 2, width, height };
+}
+
+/**
+ * Drawing-buffer pixels per CSS pixel needed for the cover crop of a canvas to
+ * be at least `size`. Never below `current`; raised to at most 3, and no further
+ * than the GPU's largest texture.
+ */
+export function captureRenderScale(
+  cssWidth: number,
+  cssHeight: number,
+  size: VideoSize,
+  current: number,
+  maxTextureSize: number,
+): number {
+  if (cssWidth <= 0 || cssHeight <= 0) return current;
+  const wanted = Math.max(size.width / cssWidth, size.height / cssHeight);
+  const cap = Math.min(3, maxTextureSize / Math.max(cssWidth, cssHeight));
+  return Math.max(current, Math.min(wanted, cap));
+}
+
+/** Largest texture the GPU behind a WebGL canvas supports (4096 if unknown). */
+export function canvasMaxTextureSize(canvas: HTMLCanvasElement): number {
+  const gl = canvas.getContext("webgl2") ?? canvas.getContext("webgl");
+  return gl?.getParameter(gl.MAX_TEXTURE_SIZE) ?? 4096;
+}

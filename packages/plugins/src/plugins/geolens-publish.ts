@@ -109,6 +109,12 @@ export type GeoLensPublishSource =
 export interface GeoLensPublishEntry {
   layerId: string;
   name: string;
+  /** Whether the layer goes into the publish. Nothing about it is sent otherwise. */
+  selected: boolean;
+  /** The layer, or a group it is in, is turned off in the project. */
+  hidden: boolean;
+  /** An earlier publish to this server left a dataset or a map layer for it. */
+  publishedBefore: boolean;
   status: GeoLensPublishStatus;
   losses: GeoLensPublishLoss[];
   source: GeoLensPublishSource | null;
@@ -158,6 +164,18 @@ export interface GeoLensPublishInput {
    * edits would not show on the map.
    */
   hasPendingEdits?: (layer: GeoLibreLayer) => boolean;
+  /** Layers the user checked (true) or unchecked (false) since the project was opened. */
+  choices?: ReadonlyMap<string, boolean>;
+}
+
+/**
+ * Whether a layer the user made no choice about is published. A hidden layer
+ * is left out unless an earlier publish already sent it.
+ */
+export function publishesByDefault(
+  layer: Pick<GeoLensPublishEntry, "hidden" | "publishedBefore">,
+): boolean {
+  return !layer.hidden || layer.publishedBefore;
 }
 
 // Layer types that hold data GeoLens has no dataset kind for.
@@ -985,6 +1003,8 @@ export function planGeoLensPublish(input: GeoLensPublishInput): GeoLensPublishPl
   const mapKey = (sameServer && input.state.mapKey) || newKey("geolibre-map");
   const groups = new Map(input.layerGroups.map((g) => [g.id, g]));
   const takenLayerKeys = new Set<string>();
+  // A layer left out once stays out, whichever server comes next.
+  const unchecked = new Set(input.state.uncheckedLayers);
   const usedDatasetKeys = new Set<string>();
 
   const entries: GeoLensPublishEntry[] = [];
@@ -992,6 +1012,9 @@ export function planGeoLensPublish(input: GeoLensPublishInput): GeoLensPublishPl
   for (const layer of [...input.layers].reverse()) {
     const losses: GeoLensPublishLoss[] = [];
     const base = { layerId: layer.id, name: layer.name };
+    const chosen = input.choices?.get(layer.id) ?? (unchecked.has(layer.id) ? false : undefined);
+    const chain = groupChain(layer.groupId, groups);
+    const hidden = !layer.visible || chain.some((group) => !group.visible);
     const datasetKeyFor = (): string => {
       const saved = savedLayerKeys[layer.id];
       const key =
@@ -1006,9 +1029,18 @@ export function planGeoLensPublish(input: GeoLensPublishInput): GeoLensPublishPl
     ): void => {
       const mapLayer = { key: mapLayerKey(layer.id, takenLayerKeys), ...converted.mapLayer };
       losses.push(...converted.losses);
-      applyGroups(mapLayer, groupChain(layer.groupId, groups), losses);
+      applyGroups(mapLayer, chain, losses);
+      // The saved keys cover uploads only. A layer that references a dataset on
+      // this server has none, so any earlier map may already show it.
+      const publishedBefore =
+        source.kind === "dataset"
+          ? sameServer && input.state.mapKey !== null
+          : Object.hasOwn(savedLayerKeys, layer.id);
       entries.push({
         ...base,
+        selected: chosen ?? publishesByDefault({ hidden, publishedBefore }),
+        hidden,
+        publishedBefore,
         status: losses.length ? "lossy" : "publishable",
         losses,
         source,
@@ -1019,6 +1051,9 @@ export function planGeoLensPublish(input: GeoLensPublishInput): GeoLensPublishPl
     const skip = (status: "unsupported" | "external", loss: GeoLensPublishLoss): void => {
       entries.push({
         ...base,
+        selected: chosen ?? true,
+        hidden,
+        publishedBefore: false,
         status,
         losses: [loss],
         source: null,
@@ -1187,17 +1222,44 @@ export function planGeoLensPublish(input: GeoLensPublishInput): GeoLensPublishPl
 
 /** Entries that publish a layer. */
 export function publishedEntries(plan: GeoLensPublishPlan): GeoLensPublishEntry[] {
-  return plan.entries.filter((entry) => entry.mapLayer !== null);
+  return plan.entries.filter((entry) => entry.selected && entry.mapLayer !== null);
 }
 
-/** The loss report written at the top of the map's notes. */
+/** Layers left out of the publish by choice or by default, as saved in the project. */
+function uncheckedLayers(plan: GeoLensPublishPlan): Pick<GeoLensProjectState, "uncheckedLayers"> {
+  const ids = plan.entries.filter((entry) => !entry.selected).map((entry) => entry.layerId);
+  return ids.length ? { uncheckedLayers: ids } : {};
+}
+
+const SKIPPED_REASONS: Partial<Record<GeoLensLossKind, string>> = {
+  external_layer: "drawn from tiles or a service GeoLens doesn't host",
+  unsupported_layer: "a type or an address GeoLens can't use",
+  local_raster: "a raster file on this computer",
+  no_features: "no features loaded in the project",
+};
+
+/**
+ * The loss report written at the top of the map's notes. Layers GeoLens can't
+ * hold are counted by reason, without their names. Layers the user left out
+ * aren't mentioned.
+ */
 export function lossReport(
   plan: GeoLensPublishPlan,
   extra: GeoLensLossItem[] = [],
 ): { items: GeoLensLossItem[]; summary: Record<string, number> } {
+  const skipped = new Map<GeoLensLossKind, number>();
+  for (const entry of plan.entries) {
+    if (!entry.selected || entry.mapLayer) continue;
+    for (const { kind } of entry.losses) skipped.set(kind, (skipped.get(kind) ?? 0) + 1);
+  }
   const items: GeoLensLossItem[] = [
     ...plan.mapLosses.map((loss) => ({ path: "map", kind: loss.kind, detail: loss.detail })),
-    ...plan.entries.flatMap((entry) =>
+    ...[...skipped].map(([kind, count]) => ({
+      path: "layers",
+      kind,
+      detail: `${count} not published: ${SKIPPED_REASONS[kind] ?? "not supported"}`,
+    })),
+    ...publishedEntries(plan).flatMap((entry) =>
       entry.losses.map((loss) => ({
         path: `layers/${entry.name}`,
         kind: loss.kind,
@@ -1208,6 +1270,7 @@ export function lossReport(
   ];
   const summary: Record<string, number> = {};
   for (const item of items) summary[item.kind] = (summary[item.kind] ?? 0) + 1;
+  for (const [kind, count] of skipped) summary[kind] += count - 1;
   return { items, summary };
 }
 
@@ -1519,11 +1582,12 @@ function onlyWaitingOnJobs(messages: readonly GeoLensManifestMessage[]): boolean
   return errors.length > 0 && errors.every((m) => m.code === "A052");
 }
 
-/**
- * The first apply failed without a server answer (a dropped connection), so
- * the server may have taken it. `state` holds the planned keys: keeping them
- * makes a retry update whatever was created instead of copying it.
- */
+function applyOutcomeUnknown(error: unknown): boolean {
+  // A server or gateway can fail after the transaction has committed.
+  return !(error instanceof GeoLensHttpError) || error.status >= 500;
+}
+
+/** The first apply may have committed. Retry with these same publish keys. */
 export class GeoLensPublishUnknownOutcomeError extends Error {
   override readonly name = "GeoLensPublishUnknownOutcomeError";
   constructor(
@@ -1542,10 +1606,9 @@ export class GeoLensPublishUnknownOutcomeError extends Error {
  * each changed layer for validation, sends the manifest with `upload:` sources,
  * then cancels those uploads; nothing is claimed or published.
  *
- * Throws only when nothing reached the server's catalog (an upload-phase
- * cancel, a refused first apply). Once the manifest is accepted, a later
- * failure returns a partial result with `error` set, so the caller still
- * saves the keys of the datasets the server created.
+ * Throws on an upload-phase cancellation, a refused first apply or an
+ * uncertain first apply. Once the manifest is accepted, later failures
+ * return a partial result with `error` set and the keys to use for a retry.
  */
 export async function runGeoLensPublish(
   client: GeoLensClientOptions,
@@ -1661,31 +1724,38 @@ export async function runGeoLensPublish(
 
   onProgress?.({ phase: "apply" });
   let first: Awaited<ReturnType<typeof applyManifest>>;
+  let manifest: GeoLensManifestRequest | undefined;
   try {
-    first = await applyManifest(
-      client,
-      buildGeoLensManifest(plan, {
-        ...base,
-        dryRun: options.dryRun,
-        referenceKeys: existingKeys,
-        extraLosses: failedLosses(),
-      }),
-      fetchImpl,
-      signal,
-    );
+    manifest = buildGeoLensManifest(plan, {
+      ...base,
+      dryRun: options.dryRun,
+      referenceKeys: existingKeys,
+      extraLosses: failedLosses(),
+    });
+    first = await applyManifest(client, manifest, fetchImpl, signal);
   } catch (error) {
-    if (!options.dryRun && !(error instanceof GeoLensHttpError)) {
-      // No answer at all (a dropped connection, or a cancel while the request
-      // was out): the server may have applied it and claimed the uploads, so
-      // leave them and keep every planned key. Only an HTTP error is a refusal.
-      const layerKeys: Record<string, string> = { ...(plan.previous?.layerKeys ?? {}) };
+    if (
+      manifest &&
+      !manifest.dry_run &&
+      (manifest.maps?.length || manifest.datasets.length) &&
+      applyOutcomeUnknown(error)
+    ) {
+      // Failed uploads may have left the manifest empty. Only the keys sent
+      // to the server can identify new items on a retry.
+      const sent = new Set(manifest.datasets.map((dataset) => dataset.key));
+      const layerKeys = { ...previousKeys };
       for (const entry of entries) {
-        if (entry.datasetKey && sources[entry.datasetKey])
+        if (entry.datasetKey && sent.has(entry.datasetKey)) {
           layerKeys[entry.layerId] = entry.datasetKey;
+        }
       }
+      // The server's copy may now hold this data and visibility, so it no
+      // longer matches what an earlier publish cached: send it again next time.
+      for (const key of sent) publishedFingerprints.delete(cacheKey(key));
+      const mapKey = manifest.maps?.[0]?.key ?? plan.previous?.mapKey ?? null;
       throw new GeoLensPublishUnknownOutcomeError(
         messageOf(error),
-        { serverUrl: plan.serverUrl, mapKey: plan.mapKey, layerKeys },
+        { serverUrl: plan.serverUrl, mapKey, layerKeys, ...uncheckedLayers(plan) },
         signal?.aborted === true,
       );
     }
@@ -1712,7 +1782,8 @@ export async function runGeoLensPublish(
       pageUrl: null,
     });
   }
-  let map = first.maps[0] ?? null;
+  let map: GeoLensManifestMapResult | null = first.maps[0] ?? null;
+  let uncertainMapKey: string | undefined;
   let runError: string | null = null;
   let cancelled = false;
 
@@ -1852,18 +1923,23 @@ export async function runGeoLensPublish(
         );
         if (layerIds.size > 0) {
           onProgress?.({ phase: "map" });
-          const second = await applyManifest(
-            client,
-            buildGeoLensManifest(plan, {
-              ...base,
-              dryRun: false,
-              mapOnly: true,
-              layerIds,
-              referenceKeys: settled,
-              extraLosses: failedLosses(),
-            }),
-            fetchImpl,
-            signal,
+          const mapOnly = buildGeoLensManifest(plan, {
+            ...base,
+            dryRun: false,
+            mapOnly: true,
+            layerIds,
+            referenceKeys: settled,
+            extraLosses: failedLosses(),
+          });
+          const second = await applyManifest(client, mapOnly, fetchImpl, signal).catch(
+            (error: unknown) => {
+              // The earlier wait message no longer describes the map's outcome.
+              if (applyOutcomeUnknown(error)) {
+                uncertainMapKey = mapOnly.maps?.[0]?.key;
+                map = null;
+              }
+              throw error;
+            },
           );
           map = second.maps[0] ?? map;
         }
@@ -1921,6 +1997,10 @@ export async function runGeoLensPublish(
     }
   }
 
+  const state = options.dryRun
+    ? (plan.previous ?? emptyState(plan.serverUrl))
+    : nextState(plan, datasets, map, failed);
+  if (uncertainMapKey) state.mapKey = uncertainMapKey;
   return {
     dryRun: options.dryRun,
     datasets,
@@ -1929,9 +2009,7 @@ export async function runGeoLensPublish(
     pending,
     error: runError,
     cancelled,
-    state: options.dryRun
-      ? (plan.previous ?? emptyState(plan.serverUrl))
-      : nextState(plan, datasets, map, failed),
+    state,
   };
 }
 
@@ -1975,6 +2053,7 @@ function nextState(
     serverUrl: plan.serverUrl,
     mapKey: mapWritten || plan.previous?.mapKey === plan.mapKey ? plan.mapKey : null,
     layerKeys,
+    ...uncheckedLayers(plan),
   };
 }
 

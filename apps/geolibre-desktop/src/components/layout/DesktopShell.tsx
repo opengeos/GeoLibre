@@ -134,6 +134,7 @@ import {
   SegmentEverythingPanel,
   SelectByExpressionDialog,
   SelectByLocationDialog,
+  SimilarFeaturesPanel,
   StyleManagerPanel,
 } from "./desktopShellLazyPanels";
 import { useCollabShareLinkAutoOpen } from "../../hooks/desktop-shell/useCollabShareLinkAutoOpen";
@@ -1085,6 +1086,11 @@ export function DesktopShell({
               <MountWhenOpened isOpen={(ui) => ui.selectByLocationOpen}>
                 <Suspense fallback={null}>
                   <SelectByLocationDialog />
+                </Suspense>
+              </MountWhenOpened>
+              <MountWhenOpened isOpen={(ui) => ui.similarFeaturesOpen}>
+                <Suspense fallback={null}>
+                  <SimilarFeaturesPanel mapControllerRef={mapControllerRef} />
                 </Suspense>
               </MountWhenOpened>
             </SectionErrorBoundary>

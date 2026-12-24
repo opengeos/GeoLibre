@@ -138,6 +138,42 @@ export function pinSelectedFeature(): boolean {
   return true;
 }
 
+/**
+ * Open Find similar features. With exactly one feature selected the panel
+ * starts from it. With any other selection it opens as it is: asking for a
+ * feature, or, when it is open already, on the search it shows (whose matches
+ * are the selection, so the command must not throw that search away).
+ *
+ * @returns Whether the panel was pointed at the selected feature.
+ */
+export function findSimilarToSelection(): boolean {
+  const store = useAppStore.getState();
+  const selection = selectedFeatures();
+  if (selection?.features.length === 1) {
+    const [feature] = selection.features;
+    // The id of the matched feature itself, as for the compare pin above.
+    const index = selection.indices[0] ?? -1;
+    store.setSimilarFeaturesOpen(true, {
+      layerId: selection.layer.id,
+      featureId: featureSelectionId(feature, index),
+    });
+    return true;
+  }
+  // A layer whose features GeoLibre does not hold (vector tiles, a DuckDB
+  // query layer) can still have a feature selected by a click. Point the
+  // panel at it, and the panel says why it cannot search there.
+  const { selectedLayerId, selectedFeatureIds } = store;
+  if (!selection && selectedLayerId !== null && selectedFeatureIds.length === 1) {
+    store.setSimilarFeaturesOpen(true, {
+      layerId: selectedLayerId,
+      featureId: selectedFeatureIds[0],
+    });
+    return true;
+  }
+  store.setSimilarFeaturesOpen(true, store.ui.similarFeaturesReference);
+  return false;
+}
+
 /** Clear the selection (keeps the layer active). */
 export function clearFeatureSelection(): void {
   useAppStore.getState().selectFeature(null);

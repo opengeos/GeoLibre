@@ -4,7 +4,7 @@
  *
  * Each is a small glTF file modelled in Blender by
  * `scripts/build-aircraft-models.py`: centred on the origin, nose along +Z, up
- * along +Y and one unit long on its longest side, like the generated meshes in
+ * along +Y and one unit long from front to back, like the generated meshes in
  * route-aircraft-meshes.ts. Those meshes stay as the stand-in while a file loads
  * and where it cannot be fetched. The material named "Body" takes the marker
  * colour; the rotors turn in the file's own animation.

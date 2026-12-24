@@ -36,6 +36,7 @@ export const DEFAULT_ROUTE_ANIMATION_SETTINGS: RouteAnimationSettings = {
   followPitch: 60,
   followZoom: 15,
   followRotate: true,
+  cameraView: "chase",
   markerStyle: "arrow",
   showTrail: true,
   color: "#2563eb",
@@ -45,6 +46,8 @@ export const DEFAULT_ROUTE_ANIMATION_SETTINGS: RouteAnimationSettings = {
   modelBank: true,
   modelHeadingOffset: 0,
   flightPlan: null,
+  videoPreset: "screen",
+  videoFps: 30,
 };
 
 export const DEFAULT_FLIGHT_SIMULATOR_SETTINGS: FlightSimulatorSettings = {
