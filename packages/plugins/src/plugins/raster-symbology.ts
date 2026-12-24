@@ -463,3 +463,16 @@ export function defaultRasterSymbology(
     breaks: computeRasterBreaks("equal-interval", stats, classCount),
   };
 }
+
+/** Whether a symbology carries a usable custom color ramp. */
+export function hasCustomColors(symbology: RasterSymbology): boolean {
+  return (symbology.customColors?.length ?? 0) >= RASTER_MIN_CUSTOM_COLORS;
+}
+
+/**
+ * Whether classification, custom colors or value opacity needs a colormap
+ * texture, which only the `maplibre-gl-raster` GPU engine can sample.
+ */
+export function needsGpuColormap(symbology: RasterSymbology): boolean {
+  return symbology.classified || hasCustomColors(symbology) || !!symbology.classOpacities;
+}
