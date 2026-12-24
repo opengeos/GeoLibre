@@ -4,6 +4,7 @@ import { DEFAULT_LAYER_STYLE, type GeoLibreLayer } from "@geolibre/core";
 import type { Map as MapLibreMap } from "maplibre-gl";
 import {
   PaneRasterMirror,
+  paneRenderEngine,
   type PaneRasterControl,
   type PaneRasterMirrorDeps,
 } from "../packages/plugins/src/plugins/pane-raster-mirror";
@@ -35,11 +36,6 @@ function setup(overrides: Partial<PaneRasterMirrorDeps> = {}) {
   const counts = { mounted: 0, removed: 0 };
   let engine = "cog-tiler-wasm";
   const control = {
-    getEngine: () => engine,
-    setEngine: (next: string) => {
-      engine = next;
-      calls.push(`engine:${next}`);
-    },
     getRasters: () => order.map((id) => ({ id })),
     addRaster: async (source: string, options: { id: string; beforeId?: string }) => {
       order.push(options.id);
@@ -62,12 +58,20 @@ function setup(overrides: Partial<PaneRasterMirrorDeps> = {}) {
   const mirror = new PaneRasterMirror({} as MapLibreMap, {
     mountControl: async () => {
       counts.mounted += 1;
-      return { control, remove: () => (counts.removed += 1) };
+      return {
+        control,
+        setEngine: (next: string) => {
+          if (next === engine) return;
+          engine = next;
+          calls.push(`engine:${next}`);
+        },
+        remove: () => (counts.removed += 1),
+      };
     },
     resolveSource: async (layer) => String(layer.metadata.localBytesUrl),
     ...overrides,
   });
-  return { mirror, calls, order, counts };
+  return { mirror, control, calls, order, counts };
 }
 
 describe("PaneRasterMirror (#4286)", () => {
@@ -156,6 +160,35 @@ describe("PaneRasterMirror (#4286)", () => {
     const layer = raster("a");
     await mirror.sync([{ ...layer, metadata: { ...layer.metadata, localBytesUrl: "blob:new" } }]);
     assert.equal(attempts, 3);
+  });
+
+  it("reloads a raster that failed to draw once it is hidden and shown", async (t) => {
+    t.mock.method(console, "error", () => {});
+    const { mirror, control, calls } = setup();
+    const add = control.addRaster;
+    control.addRaster = async (source, options) => {
+      await add(source, options);
+      throw new Error("offline");
+    };
+    await mirror.sync([raster("a")]);
+    await new Promise((resolve) => setImmediate(resolve));
+    control.addRaster = add;
+    calls.length = 0;
+    await mirror.sync([raster("a", { opacity: 0.5 })]);
+    await mirror.sync([raster("a", { visible: false })]);
+    await mirror.sync([raster("a")]);
+    assert.deepEqual(calls, ["state:a:true:0.5", "remove:a", "add:a:blob:a:top"]);
+  });
+
+  it("uses TiTiler only while the main map does, and no GPU on a custom projection", () => {
+    assert.equal(paneRenderEngine("titiler", undefined, false), "cog-tiler-wasm");
+    assert.equal(paneRenderEngine("titiler", "cog-tiler-wasm", false), "cog-tiler-wasm");
+    assert.equal(paneRenderEngine("titiler", "titiler", false), "titiler");
+    assert.equal(paneRenderEngine("maplibre-gl-raster", undefined, false), "maplibre-gl-raster");
+    assert.equal(
+      paneRenderEngine("maplibre-gl-raster", "maplibre-gl-raster", true),
+      "cog-tiler-wasm",
+    );
   });
 
   it("keeps updating drawn rasters while another source resolves", async () => {

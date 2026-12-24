@@ -13,11 +13,9 @@ import { needsGpuColormap, savedRasterSymbology } from "./raster-symbology";
 export type PaneRasterControl = Pick<
   RasterControl,
   | "addRaster"
-  | "getEngine"
   | "getRasters"
   | "removeRaster"
   | "reorderRaster"
-  | "setEngine"
   | "setRasterBeforeId"
   | "setRasterState"
 >;
@@ -25,12 +23,14 @@ export type PaneRasterControl = Pick<
 /** A mounted pane control and the function that takes it off the map again. */
 export interface MountedPaneRasterControl {
   control: PaneRasterControl;
+  /** Ask for an engine; see {@link paneRenderEngine} for the one it gets. */
+  setEngine: (engine: RenderEngine) => void;
   remove: () => void;
 }
 
 /** Injectable so tests can run the diffing without a map or a GPU. */
 export interface PaneRasterMirrorDeps {
-  mountControl: (map: MapLibreMap, engine: RenderEngine) => Promise<MountedPaneRasterControl>;
+  mountControl: (map: MapLibreMap) => Promise<MountedPaneRasterControl>;
   resolveSource: (layer: GeoLibreLayer) => Promise<string | File | null>;
 }
 
@@ -46,6 +46,8 @@ interface MirroredRaster {
   /** Serialized state last pushed to the control. */
   state: string;
   beforeId: string | null;
+  /** Its data did not load. Hiding the raster drops it, so showing it retries. */
+  failed?: boolean;
 }
 
 /**
@@ -84,6 +86,28 @@ function rasterEngine(layers: GeoLibreLayer[]): RenderEngine {
   return engine === "maplibre-gl-raster" || engine === "titiler" ? engine : "cog-tiler-wasm";
 }
 
+/**
+ * The engine a pane may use for the one its rasters ask for.
+ *
+ * TiTiler sends each raster's address, signature included, to a server, and
+ * the recorded engine comes from the project file. So it is used only while the
+ * main control runs it, which takes a choice made in this session. The GPU
+ * engine cannot draw on a custom projection.
+ *
+ * @param requested - The engine the pane's rasters ask for.
+ * @param mainEngine - The main control's engine, if there is a main control.
+ * @param customProjection - Whether the pane's map uses a custom projection.
+ */
+export function paneRenderEngine(
+  requested: RenderEngine,
+  mainEngine: RenderEngine | undefined,
+  customProjection: boolean,
+): RenderEngine {
+  if (requested === "titiler" && mainEngine !== "titiler") return "cog-tiler-wasm";
+  if (requested === "maplibre-gl-raster" && customProjection) return "cog-tiler-wasm";
+  return requested;
+}
+
 /** Resolve what the control should read, the way a project restore does. */
 async function resolvePaneRasterSource(layer: GeoLibreLayer): Promise<string | File | null> {
   const url = layer.source.url;
@@ -107,8 +131,7 @@ async function resolvePaneRasterSource(layer: GeoLibreLayer): Promise<string | F
 const DEFAULT_DEPS: PaneRasterMirrorDeps = {
   // Imported on first use: the raster stack is large, and most split views
   // never show a raster.
-  mountControl: async (map, engine) =>
-    (await import("./maplibre-raster")).mountPaneRasterControl(map, engine),
+  mountControl: async (map) => (await import("./maplibre-raster")).mountPaneRasterControl(map),
   resolveSource: resolvePaneRasterSource,
 };
 
@@ -263,7 +286,7 @@ export class PaneRasterMirror {
     const wanted = layers.filter((layer) => layer.visible || this.applied.has(layer.id));
     if (!this.mounted) {
       if (wanted.length === 0) return;
-      const mounted = await this.deps.mountControl(this.map, rasterEngine(wanted));
+      const mounted = await this.deps.mountControl(this.map);
       if (this.destroyed) {
         mounted.remove();
         return;
@@ -275,15 +298,15 @@ export class PaneRasterMirror {
     const wantedById = new Map(wanted.map((layer) => [layer.id, layer]));
     for (const [id, entry] of this.applied) {
       const layer = wantedById.get(id);
-      if (layer && rasterSourceKey(layer) === entry.sourceKey) continue;
+      const retry = entry.failed && !layer?.visible;
+      if (layer && !retry && rasterSourceKey(layer) === entry.sourceKey) continue;
       control.removeRaster(id);
       this.applied.delete(id);
     }
     if (wanted.length === 0) return;
 
     // One control has one engine, as on the main map.
-    const engine = rasterEngine(wanted);
-    if (control.getEngine() !== engine) control.setEngine(engine);
+    this.mounted.setEngine(rasterEngine(wanted));
 
     for (const layer of wanted) {
       const state = paneRasterState(layer);
@@ -303,11 +326,12 @@ export class PaneRasterMirror {
       if (!source) continue;
       this.sources.delete(layer.id);
       const beforeId = this.beforeIds.get(layer.id) ?? null;
-      this.applied.set(layer.id, {
+      const added: MirroredRaster = {
         sourceKey: rasterSourceKey(layer),
         state: serialized,
         beforeId,
-      });
+      };
+      this.applied.set(layer.id, added);
       // Not awaited: the raster is listed at once, and one slow header must not
       // hold up the others. A failed one stays listed, so it is not retried on
       // every layer change.
@@ -320,6 +344,7 @@ export class PaneRasterMirror {
           ...(beforeId ? { beforeId } : {}),
         })
         .catch((error: unknown) => {
+          added.failed = true;
           if (this.destroyed) return;
           console.error(`[GeoLibre] Failed to draw raster "${layer.name}" on a pane`, error);
         });

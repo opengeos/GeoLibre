@@ -68,6 +68,7 @@ import {
   disposeRasterClassification,
 } from "./raster-symbology-texture";
 import { disposeAllPaletteLegends, disposePaletteLegend } from "./raster-palette";
+import { paneRenderEngine, type MountedPaneRasterControl } from "./pane-raster-mirror";
 import { isNonTiledRasterError } from "./non-tiled-raster-error";
 import { needsOverviewsToDrawZoomedOut, readRasterPyramidShape } from "./overviewless-raster";
 import { readableStacLayerHref } from "./stac-signing";
@@ -1394,20 +1395,15 @@ async function ensureRasterControl(app: GeoLibreAppAPI): Promise<RasterControl |
  * its store sync, so a pane can only follow the project, never edit it.
  *
  * @param map - The pane's map.
- * @param engine - The rendering engine the main map draws rasters with.
- * @returns The control, and the function that removes it from the pane.
+ * @returns The control, and the functions that switch its engine and remove it.
  */
-export async function mountPaneRasterControl(
-  map: MapLibreMap,
-  engine: RenderEngine,
-): Promise<{ control: RasterControl; remove: () => void }> {
+export async function mountPaneRasterControl(map: MapLibreMap): Promise<MountedPaneRasterControl> {
   const RasterControlClass = await getRasterControlClass();
-  const titilerEndpoint = rasterControl?.getTitilerEndpoint();
   const control = new RasterControlClass({
     ...(defaultEpsgResolver ? { epsgResolver: datumShiftEpsgResolver(defaultEpsgResolver()) } : {}),
-    ...(titilerEndpoint ? { titilerEndpoint } : {}),
     collapsed: true,
-    engine,
+    // Local, and drawable on any projection. Others go through setEngine below.
+    engine: "cog-tiler-wasm",
     interleaved: !isTauriRuntime(),
   });
   // As on the main map: deck.gl's COG tiles cannot draw on MapLibre's globe.
@@ -1443,7 +1439,19 @@ export async function mountPaneRasterControl(
   }
   patchCogTilerJpegTables(control);
   guardCustomProjectionEngineSwitch(control);
-  return { control, remove };
+  const setEngine = (requested: RenderEngine) => {
+    const engine = paneRenderEngine(
+      requested,
+      rasterControl?.getEngine(),
+      Boolean(getActiveMapCrsInfo(map)) || isCustomMapLibreProjection(map),
+    );
+    // Before the switch, so no raster is sent to the default server first.
+    if (engine === "titiler" && rasterControl) {
+      control.setTitilerEndpoint(rasterControl.getTitilerEndpoint());
+    }
+    if (control.getEngine() !== engine) control.setEngine(engine);
+  };
+  return { control, setEngine, remove };
 }
 
 /**
