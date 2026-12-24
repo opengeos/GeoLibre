@@ -94,7 +94,6 @@ import {
 import { registerSentinel2CompositeProtocol } from "@geolibre/plugins/sentinel2-composite";
 import { registerStacRenderProtocol } from "@geolibre/plugins/stac-render";
 import { registerJaxaEarthProtocol } from "@geolibre/plugins/jaxa-earth-api";
-import { queryOvertureFeatures } from "@geolibre/plugins/overture-query";
 import {
   getGeometryEditTargetLayerId,
   getLastGeometryEditEnd,
@@ -165,6 +164,14 @@ import { isPluginVisible } from "../lib/ui-profile";
 import type { ActivatablePlugin } from "../lib/assistant/plugin-activation";
 import { createSettleGate } from "../lib/settle-gate";
 import { ensurePluginStylesLoaded } from "../lib/lazy-plugin-styles";
+
+/** Loads Overture's PMTiles query stack only when a caller requests features. */
+export const queryOvertureFeaturesDeferred: NonNullable<
+  GeoLibreAppAPI["queryOvertureFeatures"]
+> = async (query) => {
+  const { queryOvertureFeatures } = await import("@geolibre/plugins/overture-query");
+  return queryOvertureFeatures(query);
+};
 
 /** Records a plugin failure in the diagnostics panel without crashing the app. */
 export function reportPluginError(pluginId: string, action: string, error: unknown): void {
@@ -1434,7 +1441,7 @@ const appApiHost: AppApiHost = {
   clearTimelineRange,
   setTimelineGranularity,
   setPluginDeckLayers,
-  queryOvertureFeatures,
+  queryOvertureFeatures: queryOvertureFeaturesDeferred,
   registerRightPanel,
   unregisterRightPanel,
   openRightPanel,
