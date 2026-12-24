@@ -172,6 +172,48 @@ describe("runQuickAnalysis", () => {
     assert.equal(getQuickAnalysisStatus().phase, "error");
   });
 
+  it("shows progress and records the run when the tools cannot load, then tries again", async () => {
+    const point = clickedPointLayer(0, 0);
+    const run = (load?: () => Promise<never>) =>
+      runQuickAnalysis(
+        {
+          toolId: "buffer",
+          parameters: { layer: point.id, distance: 1, units: "kilometers" },
+          extraLayers: [point],
+          resultName: "Buffer 1 km",
+          mapControllerRef: controllerRef() as never,
+        },
+        load,
+      );
+
+    const failing = run(() => Promise.reject(new Error("chunk fetch failed")));
+    assert.deepEqual(getQuickAnalysisStatus(), { phase: "running", toolName: "buffer" });
+    assert.equal(await failing, null);
+    assert.deepEqual(getQuickAnalysisStatus(), {
+      phase: "error",
+      toolName: "buffer",
+      message: "chunk fetch failed",
+    });
+    const recorded = useAppStore.getState().processingHistory.at(-1);
+    assert.equal(recorded?.status, "error");
+    assert.equal(recorded?.error, "chunk fetch failed");
+
+    assert.ok(await run());
+    assert.deepEqual(getQuickAnalysisStatus(), { phase: "idle" });
+  });
+
+  it("uses the layers of the request when the project changes while the tools load", async () => {
+    useAppStore.setState({ layers: [pointsLayer("picked", [[0, 0]])] });
+    const running = runQuickAnalysis({
+      toolId: "centroids",
+      parameters: { layer: "picked" },
+      resultName: "Centroids",
+      mapControllerRef: controllerRef() as never,
+    });
+    useAppStore.setState({ layers: [pointsLayer("picked", [])] });
+    assert.ok(await running);
+  });
+
   it("surfaces a tool's soft failure as an error and records it as failed", async () => {
     // The client tools log "Error: ..." instead of throwing; an empty input
     // layer takes that path rather than silently adding nothing.

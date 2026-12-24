@@ -8,6 +8,7 @@ import {
 import type { MapEngine } from "@geolibre/map";
 import type { ProcessingAlgorithm } from "@geolibre/processing";
 import type { Feature, FeatureCollection } from "geojson";
+import { lazyChunk } from "./lazy-chunk";
 import { beginProcessingRun } from "./processing-history";
 import { markLayerAsProcessingOutput } from "./processing-output";
 import { uniqueLayerName } from "./unique-layer-name";
@@ -26,6 +27,16 @@ import { uniqueLayerName } from "./unique-layer-name";
  * The menus import this module at startup, so the registries load with the
  * first run (issue #4110). Do not import `@geolibre/processing` statically here.
  */
+
+type ProcessingTools = Pick<
+  typeof import("@geolibre/processing"),
+  "getNetworkTool" | "getVectorTool" | "runAlgorithmCapture"
+>;
+
+const loadProcessingTools = lazyChunk<ProcessingTools>(
+  "The processing tools",
+  () => import("@geolibre/processing"),
+);
 
 /** Synthetic layer id for the clicked point fed to a point-input tool. */
 const CLICKED_POINT_LAYER_ID = "__geolibre_quick_analysis_point";
@@ -297,8 +308,11 @@ export interface QuickAnalysisRequest {
 }
 
 /** Load the registries Quick analysis draws from and resolve a tool id against them. */
-export async function resolveQuickTool(toolId: string): Promise<ProcessingAlgorithm | undefined> {
-  const { getNetworkTool, getVectorTool } = await import("@geolibre/processing");
+export async function resolveQuickTool(
+  toolId: string,
+  loadTools: () => Promise<ProcessingTools> = loadProcessingTools,
+): Promise<ProcessingAlgorithm | undefined> {
+  const { getNetworkTool, getVectorTool } = await loadTools();
   return getVectorTool(toolId) ?? getNetworkTool(toolId);
 }
 
@@ -311,37 +325,33 @@ export async function resolveQuickTool(toolId: string): Promise<ProcessingAlgori
  * Quick analysis banner, whose "View details" opens that panel.
  *
  * @param request - The tool, its parameters, and where to put the result.
+ * @param loadTools - Loads the processing tools; replaced in tests.
  * @returns The new layer's id, or `null` when the run produced nothing.
  */
-export async function runQuickAnalysis(request: QuickAnalysisRequest): Promise<string | null> {
+export async function runQuickAnalysis(
+  request: QuickAnalysisRequest,
+  loadTools: () => Promise<ProcessingTools> = loadProcessingTools,
+): Promise<string | null> {
   const { toolId, parameters, resultName, extraLayers = [], mapControllerRef } = request;
-  // Claimed before the tools load, so runs keep the order they were started in.
   const run = ++latestRun;
   const setRunStatus = (next: QuickAnalysisStatus): void => {
     if (run === latestRun) setStatus(next);
   };
 
-  let tool: ProcessingAlgorithm | undefined;
-  let unavailable = `Unknown tool "${toolId}"`;
-  try {
-    tool = await resolveQuickTool(toolId);
-  } catch (error) {
-    // The chunk with the tools did not load; the next run asks for it again.
-    unavailable = error instanceof Error ? error.message : String(error);
-  }
-  if (!tool) {
-    setRunStatus({ phase: "error", toolName: toolId, message: unavailable });
-    return null;
-  }
+  // Everything below is claimed before the tools load, so the run uses the
+  // layers the user picked even if the project changes during the download.
+  const layers = [...useAppStore.getState().layers, ...extraLayers];
+  // The tool's display name is only known once the tools have loaded. The
+  // tracker reads it when the run finishes.
+  const entry = { kind: "vector" as const, toolId, toolName: toolId, engine: "client", parameters };
+  const tracker = beginProcessingRun(entry);
+  setRunStatus({ phase: "running", toolName: toolId });
 
-  setRunStatus({ phase: "running", toolName: tool.name });
-  const tracker = beginProcessingRun({
-    kind: "vector",
-    toolId: tool.id,
-    toolName: tool.name,
-    engine: "client",
-    parameters,
-  });
+  const fail = (message: string): null => {
+    tracker.finish("error", message);
+    setRunStatus({ phase: "error", toolName: entry.toolName, message });
+    return null;
+  };
 
   // The client tools report failure by logging an "Error: ..." line rather than
   // throwing, so the log is the only signal that an apparently empty result was
@@ -354,25 +364,20 @@ export async function runQuickAnalysis(request: QuickAnalysisRequest): Promise<s
   };
 
   try {
-    const { runAlgorithmCapture } = await import("@geolibre/processing");
+    const tool = await resolveQuickTool(toolId, loadTools);
+    if (!tool) return fail(`Unknown tool "${toolId}"`);
+    entry.toolName = tool.name;
+    setRunStatus({ phase: "running", toolName: tool.name });
+    const { runAlgorithmCapture } = await loadTools();
     const captured = await runAlgorithmCapture(tool, parameters, {
-      layers: [...useAppStore.getState().layers, ...extraLayers],
+      layers,
       log,
       viewportBounds: () => mapControllerRef.current?.getViewBounds() ?? null,
     });
 
-    if (softError) {
-      tracker.finish("error", softError);
-      setRunStatus({ phase: "error", toolName: tool.name, message: softError });
-      return null;
-    }
+    if (softError) return fail(softError);
     const features = (captured as FeatureCollection | null)?.features ?? [];
-    if (!features.length) {
-      const message = logLines.at(-1) ?? "The tool produced no features";
-      tracker.finish("error", message);
-      setRunStatus({ phase: "error", toolName: tool.name, message });
-      return null;
-    }
+    if (!features.length) return fail(logLines.at(-1) ?? "The tool produced no features");
 
     const layerId = useAppStore
       .getState()
@@ -385,9 +390,7 @@ export async function runQuickAnalysis(request: QuickAnalysisRequest): Promise<s
     setRunStatus({ phase: "idle" });
     return layerId;
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    tracker.finish("error", message);
-    setRunStatus({ phase: "error", toolName: tool.name, message });
-    return null;
+    // This includes a failed download of the tools; the next run tries again.
+    return fail(error instanceof Error ? error.message : String(error));
   }
 }

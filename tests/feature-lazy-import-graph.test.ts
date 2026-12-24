@@ -148,9 +148,14 @@ describe("first-view feature import graph", () => {
     const entry = "apps/geolibre-desktop/src/App.tsx";
     const barrel =
       /(?:^|\n)\s*(?:import|export)\s+([^;]*?)\s+from\s+["']@geolibre\/processing["']/g;
-    const importers = staticImportGraph(entry).filter((file) =>
-      [...readFileSync(file, "utf8").matchAll(barrel)].some((match) => !isTypeOnlyClause(match[1])),
-    );
+    const sideEffect = /^\s*import\s+["']@geolibre\/processing["']/m;
+    const importers = staticImportGraph(entry).filter((file) => {
+      const source = readFileSync(file, "utf8");
+      return (
+        sideEffect.test(source) ||
+        [...source.matchAll(barrel)].some((match) => !isTypeOnlyClause(match[1]))
+      );
+    });
     // One value import of the package root loads every tool. Import what the
     // first view needs from a subpath, such as `@geolibre/processing/parameters`.
     assert.deepEqual(

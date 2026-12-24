@@ -70,4 +70,33 @@ describe("command bridge", () => {
       },
     ]);
   });
+
+  it("runs a waiting command on the engine that replaced the one it was sent to", async () => {
+    const engine = (name: string) =>
+      ({
+        readView: () => ({ center: name }),
+        onMapClick: () => () => {},
+        onCameraIdle: () => () => {},
+      }) as never;
+    const ref = { current: engine("old") };
+    const { rerender, unmount } = renderHook(
+      ({ generation }) => useCommandBridge(ref, generation),
+      { initialProps: { generation: 0 } },
+    );
+    command("1", "getCenter");
+    ref.current = engine("new");
+    rerender({ generation: 1 });
+    await waitFor(() => assert.equal(results().length, 1), { timeout: 20_000 });
+    assert.deepEqual(results()[0], {
+      type: "geolibre:result",
+      requestId: "1",
+      ok: true,
+      value: "new",
+    });
+
+    command("2", "getCenter");
+    unmount();
+    await waitFor(() => assert.equal(results().length, 2));
+    assert.equal(results()[1].ok, false);
+  });
 });

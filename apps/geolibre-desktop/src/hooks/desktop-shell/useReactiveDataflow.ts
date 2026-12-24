@@ -15,6 +15,7 @@ import {
 } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
 import { createDuckDbCapability } from "../../lib/duckdb-processing";
+import { lazyChunk } from "../../lib/lazy-chunk";
 import {
   clearReactiveStatuses,
   deleteReactiveLayerStatus,
@@ -24,6 +25,11 @@ import {
 import { confirmCrsTransformPlacement } from "../useCrsTransformWarning";
 
 const REACTIVE_DEBOUNCE_MS = 120;
+
+const loadReactiveExecutor = lazyChunk(
+  "The live layer executor",
+  () => import("../../lib/reactive-executor"),
+);
 
 interface ActiveRunState {
   seq: number;
@@ -474,7 +480,7 @@ export function useReactiveDataflow(mapControllerRef: RefObject<MapEngine | null
 
       // The executor brings the processing tools, which the first view does
       // not need (issue #4110).
-      void import("../../lib/reactive-executor")
+      void loadReactiveExecutor()
         .then(({ executeReactivePlan }) =>
           executeReactivePlan(currentPlan, {
             layers: state.layers,
@@ -605,6 +611,9 @@ export function useReactiveDataflow(mapControllerRef: RefObject<MapEngine | null
           const message = err instanceof Error ? err.message : String(err);
           for (const id of plannedIds) {
             pendingDirtyRef.current.delete(id);
+            // Marked as failed, so inputs that go back to what the stored
+            // output was made from clear the error.
+            failedLayerIdsRef.current.add(id);
             setReactiveLayerStatus(id, {
               status: "error",
               error: message,

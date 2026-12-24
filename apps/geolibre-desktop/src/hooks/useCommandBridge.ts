@@ -1,9 +1,12 @@
 import { useAppStore } from "@geolibre/core";
-import { type RefObject, useEffect } from "react";
+import { type RefObject, useEffect, useRef } from "react";
 import type { MapEngine } from "@geolibre/map";
 import { getEmbedHost, isEmbedded } from "./embedHost";
 import { attachEngineListeners } from "./commandBridgeEvents";
+import { loadScriptingApi } from "../lib/scripting/load-scripting-api";
 import type { ScriptingHandlers } from "../lib/scripting/scriptingApi";
+
+type ScriptingApi = Awaited<ReturnType<typeof loadScriptingApi>>;
 
 // Request/reply + event channel that backs the Python scripting API. Where
 // useEmbedBridge syncs the whole project, this handles the things the project
@@ -46,6 +49,11 @@ export function useCommandBridge(
    */
   mapReadyGeneration: number,
 ): void {
+  // Builds the handlers of the effect that is mounted now. A command that waits
+  // for the commands to load can outlive the effect that received it, and must
+  // then run on the one that replaced it, whose cleanup owns its map focus.
+  const activeHandlers = useRef<((api: ScriptingApi) => ScriptingHandlers) | null>(null);
+
   useEffect(() => {
     if (!isEmbedded()) return;
     const hostChannel = getEmbedHost();
@@ -56,13 +64,12 @@ export function useCommandBridge(
     // Command implementations are shared with the in-app Python console. They
     // bring the processing tools, so only an embedded app loads them (issue
     // #4110). A failed load or a thrown handler is turned into an `ok:false`
-    // reply by the caller below.
+    // reply by the caller below, and the next command tries the load again.
     let handlers: ScriptingHandlers | null = null;
-    const loading = import("../lib/scripting/scriptingApi").then(({ createScriptingHandlers }) => {
-      handlers = createScriptingHandlers({ getController: controller });
-      return handlers;
-    });
-    loading.catch((error: unknown) => {
+    const getHandlers = (api: ScriptingApi): ScriptingHandlers =>
+      (handlers ??= api.createScriptingHandlers({ getController: controller }));
+    activeHandlers.current = getHandlers;
+    loadScriptingApi().catch((error: unknown) => {
       console.error("Could not load the scripting commands", error);
     });
 
@@ -75,7 +82,9 @@ export function useCommandBridge(
 
     const handleCommand = async (message: CommandMessage) => {
       try {
-        const commands = await loading;
+        const api = await loadScriptingApi();
+        const commands = activeHandlers.current?.(api);
+        if (!commands) throw new Error("The map closed before the command could run");
         // Own-property only, so an inherited member ("constructor", "toString", …)
         // can never be invoked as a command.
         const handler = Object.hasOwn(commands, message.method)
@@ -162,6 +171,7 @@ export function useCommandBridge(
     rafId = requestAnimationFrame(attachEngine);
 
     return () => {
+      if (activeHandlers.current === getHandlers) activeHandlers.current = null;
       void handlers?.focusLocation?.({ clear: true });
       window.removeEventListener("message", handleMessage);
       unsubscribe();

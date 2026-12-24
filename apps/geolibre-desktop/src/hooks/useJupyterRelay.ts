@@ -21,6 +21,7 @@ import {
   getPluginManager,
   listAssistantActivatablePlugins,
 } from "./usePlugins";
+import { loadScriptingApi } from "../lib/scripting/load-scripting-api";
 import type { ScriptingHandlers } from "../lib/scripting/scriptingApi";
 
 // The app side of the desktop map-command relays. This is the SIBLING of
@@ -157,30 +158,41 @@ export function useJupyterRelay(mapControllerRef: RefObject<MapEngine | null>): 
     if (!isDesktopRuntime()) return;
     let stopped = false;
     let stop: (() => void) | null = null;
-    import("../lib/scripting/scriptingApi")
-      .then(({ createScriptingHandlers }) => {
-        if (stopped) return;
-        const handlers = createScriptingHandlers({
-          getController: () => mapControllerRef.current,
-        });
-        const stopJupyter = connectRelay(
-          subscribeJupyterServer,
-          relaySocketUrl,
-          handlers,
-          "Jupyter relay",
-        );
-        const stopDesktop = connectDesktopRelay(handlers, mapControllerRef);
-        stop = () => {
-          void handlers.focusLocation?.({ clear: true });
-          stopJupyter();
-          stopDesktop();
-        };
-      })
-      .catch((error: unknown) => {
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    const start = async (attempt: number) => {
+      let api: Awaited<ReturnType<typeof loadScriptingApi>>;
+      try {
+        api = await loadScriptingApi();
+      } catch (error) {
         console.error("Could not start the map command relays", error);
+        // Nothing else would connect them: a Jupyter server or a Live MCP
+        // consent that starts later only reaches relays that are subscribed.
+        if (!stopped) {
+          retryTimer = setTimeout(() => void start(attempt + 1), relayReconnectDelay(attempt));
+        }
+        return;
+      }
+      if (stopped) return;
+      const handlers = api.createScriptingHandlers({
+        getController: () => mapControllerRef.current,
       });
+      const stopJupyter = connectRelay(
+        subscribeJupyterServer,
+        relaySocketUrl,
+        handlers,
+        "Jupyter relay",
+      );
+      const stopDesktop = connectDesktopRelay(handlers, mapControllerRef);
+      stop = () => {
+        void handlers.focusLocation?.({ clear: true });
+        stopJupyter();
+        stopDesktop();
+      };
+    };
+    void start(0);
     return () => {
       stopped = true;
+      if (retryTimer !== null) clearTimeout(retryTimer);
       stop?.();
     };
     // Mount-only: the ref is stable and read lazily inside the handlers.
