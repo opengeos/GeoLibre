@@ -7,6 +7,7 @@ import {
   rasterMosaicFile,
   rasterMosaicOf,
 } from "./raster-mosaic-manifest";
+import { needsGpuColormap, savedRasterSymbology } from "./raster-symbology";
 
 /** The raster control operations {@link PaneRasterMirror} uses. */
 export type PaneRasterControl = Pick<
@@ -31,6 +32,12 @@ export interface MountedPaneRasterControl {
 export interface PaneRasterMirrorDeps {
   mountControl: (map: MapLibreMap, engine: RenderEngine) => Promise<MountedPaneRasterControl>;
   resolveSource: (layer: GeoLibreLayer) => Promise<string | File | null>;
+}
+
+interface PaneRasterSource {
+  key: unknown;
+  /** Undefined while resolving, null once it could not be read. */
+  source?: string | File | null;
 }
 
 interface MirroredRaster {
@@ -62,8 +69,18 @@ function paneRasterState(layer: GeoLibreLayer): Partial<RasterLayerState> {
   };
 }
 
-function rasterEngine(layer: GeoLibreLayer): RenderEngine {
-  const engine = layer.metadata.rasterRenderEngine;
+/**
+ * The one engine a pane draws its rasters with. It is the main control's, which
+ * every raster it manages records. A raster added while Cesium or ArcGIS draws
+ * the main map records none, so classes there still ask for the GPU engine.
+ */
+function rasterEngine(layers: GeoLibreLayer[]): RenderEngine {
+  const classified = layers.some((layer) => {
+    const symbology = savedRasterSymbology(layer);
+    return !!symbology && needsGpuColormap(symbology) && savedRasterState(layer).mode === "single";
+  });
+  if (classified) return "maplibre-gl-raster";
+  const engine = layers[0]?.metadata.rasterRenderEngine;
   return engine === "maplibre-gl-raster" || engine === "titiler" ? engine : "cog-tiler-wasm";
 }
 
@@ -107,6 +124,10 @@ const DEFAULT_DEPS: PaneRasterMirrorDeps = {
 export class PaneRasterMirror {
   private mounted: MountedPaneRasterControl | null = null;
   private readonly applied = new Map<string, MirroredRaster>();
+  /** Sources of visible rasters not on the pane yet. An unreadable one stays
+   * here, so it is reported and tried once. */
+  private readonly sources = new Map<string, PaneRasterSource>();
+  private readonly resolving = new Set<Promise<void>>();
   private readonly beforeIds = new Map<string, string | null>();
   private desired: GeoLibreLayer[] = [];
   private running: Promise<void> | null = null;
@@ -124,15 +145,31 @@ export class PaneRasterMirror {
    *
    * @param layers - The pane's layers, bottom to top, with its own overrides
    *   and the group visibility and opacity folded in.
+   * @returns Settles once the pane's sources are resolved and applied.
    */
   sync(layers: GeoLibreLayer[]): Promise<void> {
     if (this.destroyed) return Promise.resolve();
     this.desired = layers.filter(isRasterControlStoreLayer);
-    this.dirty = true;
-    this.running ??= this.run().finally(() => {
-      this.running = null;
-    });
-    return this.running;
+    this.schedule();
+    return this.settled();
+  }
+
+  /**
+   * The layers to hand the pane's layer sync. A raster added while Cesium or
+   * ArcGIS draws the main map carries none of the bookkeeping layer sync orders
+   * a raster by, so fill in what the main MapLibre control would have written.
+   *
+   * @param layers - The pane's layers.
+   */
+  paneLayers(layers: GeoLibreLayer[]): GeoLibreLayer[] {
+    return layers.map((layer) =>
+      isRasterControlStoreLayer(layer) && layer.metadata.externalDeckLayer !== true
+        ? {
+            ...layer,
+            metadata: { ...layer.metadata, externalDeckLayer: true, nativeLayerIds: [layer.id] },
+          }
+        : layer,
+    );
   }
 
   /**
@@ -149,6 +186,7 @@ export class PaneRasterMirror {
   destroy(): void {
     this.destroyed = true;
     this.applied.clear();
+    this.sources.clear();
     this.beforeIds.clear();
     const mounted = this.mounted;
     this.mounted = null;
@@ -163,6 +201,39 @@ export class PaneRasterMirror {
     this.mounted.control.setRasterBeforeId(layerId, beforeId);
   }
 
+  private schedule(): void {
+    this.dirty = true;
+    this.running ??= this.run();
+  }
+
+  private async settled(): Promise<void> {
+    while (this.running || this.resolving.size > 0) {
+      await this.running;
+      await Promise.all(this.resolving);
+    }
+  }
+
+  /**
+   * Resolve a raster's source, then apply it in a pass of its own: a slow
+   * signature must not hold up changes to the rasters already drawn.
+   */
+  private resolve(layer: GeoLibreLayer): void {
+    const entry: PaneRasterSource = { key: rasterSourceKey(layer) };
+    this.sources.set(layer.id, entry);
+    const task = this.deps
+      .resolveSource(layer)
+      .catch((error: unknown) => {
+        console.error(`[GeoLibre] Could not read raster "${layer.name}" for a pane`, error);
+        return null;
+      })
+      .then((source) => {
+        this.resolving.delete(task);
+        entry.source = source;
+        if (!this.destroyed && this.sources.get(layer.id) === entry) this.schedule();
+      });
+    this.resolving.add(task);
+  }
+
   private async run(): Promise<void> {
     while (this.dirty && !this.destroyed) {
       this.dirty = false;
@@ -172,14 +243,27 @@ export class PaneRasterMirror {
         console.error("[GeoLibre] Failed to draw rasters on a split-view pane", error);
       }
     }
+    // Cleared in the same tick as the last check of `dirty`, so a change that
+    // lands right after it starts a new run instead of being lost.
+    this.running = null;
   }
 
   private async reconcile(layers: GeoLibreLayer[]): Promise<void> {
+    // Layer sync also orders layers this mirror never draws (Zarr, 3D Tiles).
+    const ids = new Set(layers.map((layer) => layer.id));
+    for (const id of this.beforeIds.keys()) if (!ids.has(id)) this.beforeIds.delete(id);
+    // Hiding an unreadable raster, or giving it new data, allows another try.
+    const visibleKeys = new Map(
+      layers.filter((layer) => layer.visible).map((layer) => [layer.id, rasterSourceKey(layer)]),
+    );
+    for (const [id, { key }] of this.sources) {
+      if (!visibleKeys.has(id) || visibleKeys.get(id) !== key) this.sources.delete(id);
+    }
     // A raster hidden in this pane is not loaded until it is first shown.
     const wanted = layers.filter((layer) => layer.visible || this.applied.has(layer.id));
     if (!this.mounted) {
       if (wanted.length === 0) return;
-      const mounted = await this.deps.mountControl(this.map, rasterEngine(wanted[0]));
+      const mounted = await this.deps.mountControl(this.map, rasterEngine(wanted));
       if (this.destroyed) {
         mounted.remove();
         return;
@@ -194,28 +278,12 @@ export class PaneRasterMirror {
       if (layer && rasterSourceKey(layer) === entry.sourceKey) continue;
       control.removeRaster(id);
       this.applied.delete(id);
-      if (!layer) this.beforeIds.delete(id);
     }
     if (wanted.length === 0) return;
 
     // One control has one engine, as on the main map.
-    const engine = rasterEngine(wanted[0]);
+    const engine = rasterEngine(wanted);
     if (control.getEngine() !== engine) control.setEngine(engine);
-
-    const sources = new Map(
-      await Promise.all(
-        wanted
-          .filter((layer) => layer.visible && !this.applied.has(layer.id))
-          .map(async (layer) => {
-            const source = await this.deps.resolveSource(layer).catch((error: unknown) => {
-              console.error(`[GeoLibre] Could not read raster "${layer.name}" for a pane`, error);
-              return null;
-            });
-            return [layer.id, source] as const;
-          }),
-      ),
-    );
-    if (this.destroyed) return;
 
     for (const layer of wanted) {
       const state = paneRasterState(layer);
@@ -228,8 +296,12 @@ export class PaneRasterMirror {
         }
         continue;
       }
-      const source = sources.get(layer.id);
+      if (!layer.visible) continue;
+      const pending = this.sources.get(layer.id);
+      if (!pending) this.resolve(layer);
+      const source = pending?.source;
       if (!source) continue;
+      this.sources.delete(layer.id);
       const beforeId = this.beforeIds.get(layer.id) ?? null;
       this.applied.set(layer.id, {
         sourceKey: rasterSourceKey(layer),

@@ -137,6 +137,75 @@ describe("PaneRasterMirror (#4286)", () => {
     assert.deepEqual(order, ["good"]);
   });
 
+  it("tries an unreadable source once until the raster is hidden or its data changes", async (t) => {
+    const errors = t.mock.method(console, "error", () => {});
+    let attempts = 0;
+    const { mirror } = setup({
+      resolveSource: async () => {
+        attempts += 1;
+        throw new Error("denied");
+      },
+    });
+    await mirror.sync([raster("a")]);
+    await mirror.sync([raster("a", { opacity: 0.5 })]);
+    assert.equal(attempts, 1);
+    assert.equal(errors.mock.callCount(), 1);
+    await mirror.sync([raster("a", { visible: false })]);
+    await mirror.sync([raster("a")]);
+    assert.equal(attempts, 2);
+    const layer = raster("a");
+    await mirror.sync([{ ...layer, metadata: { ...layer.metadata, localBytesUrl: "blob:new" } }]);
+    assert.equal(attempts, 3);
+  });
+
+  it("keeps updating drawn rasters while another source resolves", async () => {
+    let release = (_source: string) => {};
+    const { mirror, calls } = setup({
+      resolveSource: (layer) =>
+        layer.id === "slow"
+          ? new Promise<string>((resolve) => (release = resolve))
+          : Promise.resolve("blob:a"),
+    });
+    await mirror.sync([raster("a")]);
+    calls.length = 0;
+    const settled = mirror.sync([raster("a"), raster("slow")]);
+    void mirror.sync([raster("a", { visible: false }), raster("slow", { opacity: 0.2 })]);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(calls, ["state:a:false:1"]);
+    release("blob:slow");
+    await settled;
+    assert.deepEqual(calls, ["state:a:false:1", "add:slow:blob:slow:top"]);
+  });
+
+  it("gives a raster added under Cesium or ArcGIS the metadata that orders it", () => {
+    const { mirror } = setup();
+    const vector = raster("v", { metadata: {} });
+    const managed = raster("m");
+    managed.metadata.externalDeckLayer = true;
+    const [native, same, plain] = mirror.paneLayers([raster("n"), managed, vector]);
+    assert.equal(native.metadata.externalDeckLayer, true);
+    assert.deepEqual(native.metadata.nativeLayerIds, ["n"]);
+    assert.equal(same, managed);
+    assert.equal(plain, vector);
+  });
+
+  it("draws classes on the GPU engine when no engine was recorded", async () => {
+    const { mirror, calls } = setup();
+    const layer = raster("a");
+    delete layer.metadata.rasterRenderEngine;
+    await mirror.sync([layer]);
+    calls.length = 0;
+    layer.metadata.rasterSymbology = {
+      classified: true,
+      ramp: "viridis",
+      method: "equal-interval",
+      classCount: 2,
+      breaks: [0, 1, 2],
+    };
+    await mirror.sync([{ ...layer, metadata: { ...layer.metadata } }]);
+    assert.deepEqual(calls, ["engine:maplibre-gl-raster"]);
+  });
+
   it("applies the latest layers when synced while a pass is running", async () => {
     const { mirror, order } = setup();
     void mirror.sync([raster("a")]);

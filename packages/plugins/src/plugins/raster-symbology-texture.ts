@@ -8,6 +8,8 @@ import {
   type RasterSymbology,
   buildContinuousColormapRgba,
   buildSteppedColormapRgba,
+  hasCustomColors,
+  needsGpuColormap,
   savedRasterSymbology,
 } from "./raster-symbology";
 import {
@@ -70,16 +72,6 @@ function destroyTextures(entry: ClassificationEntry | undefined): void {
   if (!entry) return;
   for (const { texture } of entry.textures.values()) texture.destroy?.();
   entry.textures.clear();
-}
-
-/** Whether a symbology carries a usable custom color ramp. */
-function hasCustomColors(symbology: RasterSymbology): boolean {
-  return (symbology.customColors?.length ?? 0) >= RASTER_MIN_CUSTOM_COLORS;
-}
-
-/** Whether classification, custom colors or value opacity needs a GPU texture. */
-function needsTexture(symbology: RasterSymbology): boolean {
-  return symbology.classified || hasCustomColors(symbology) || !!symbology.classOpacities;
 }
 
 /** Reads `rasterState.reversed` from a store layer's metadata. */
@@ -168,7 +160,7 @@ export function installRasterClassification(control: unknown): void {
       if (
         layer.state?.mode !== "single" ||
         !entry ||
-        !needsTexture(entry.symbology) ||
+        !needsGpuColormap(entry.symbology) ||
         !manager._device
       ) {
         return renderTile;
@@ -260,13 +252,12 @@ function ensureTexture(manager: RasterLayerManager, entry: ClassificationEntry):
  * Reconciles the classification registry with the current store layers and
  * triggers a re-render when a classified layer's symbology changes. Driven by
  * the store subscription so the UI only has to write `metadata.rasterSymbology`.
- *
- * @param control - The mounted raster control (for `_rebuild`).
+ * Split-view panes need it even without a main control, which the main map
+ * lacks while another engine (Cesium, ArcGIS) draws it.
  */
-function reconcile(control: unknown): void {
-  const rasterControl = control as ControlWithManager;
-  const manager = rasterControl._layerManager;
-  if (!manager) return;
+function reconcile(): void {
+  const rasterControl = currentControl as ControlWithManager | null;
+  if (!rasterControl?._layerManager && paneManagers.size === 0) return;
 
   const layers = useAppStore.getState().layers;
   const seen = new Set<string>();
@@ -279,7 +270,7 @@ function reconcile(control: unknown): void {
     const existing = entries.get(layer.id);
 
     // Drop stale textures when the layer returns to a plain named ramp.
-    if (!symbology || !needsTexture(symbology)) {
+    if (!symbology || !needsGpuColormap(symbology)) {
       if (existing) {
         destroyTextures(existing);
         entries.delete(layer.id);
@@ -295,8 +286,8 @@ function reconcile(control: unknown): void {
     // the requested symbology; the control's engine picker updates with it.
     if (
       readRasterMode(layer) === "single" &&
-      rasterControl.getEngine?.() !== "maplibre-gl-raster" &&
-      typeof rasterControl.setEngine === "function"
+      typeof rasterControl?.setEngine === "function" &&
+      rasterControl.getEngine?.() !== "maplibre-gl-raster"
     ) {
       rasterControl.setEngine("maplibre-gl-raster");
     }
@@ -330,7 +321,7 @@ function reconcile(control: unknown): void {
         const current = entries.get(id);
         if (!current || current.symbology.ramp !== ramp) return;
         destroyTextures(current);
-        rebuildMaps(manager);
+        rebuildMaps();
       });
     }
   }
@@ -344,7 +335,7 @@ function reconcile(control: unknown): void {
     }
   }
 
-  if (changed) rebuildMaps(manager);
+  if (changed) rebuildMaps();
 }
 
 function subscribeToStore(): void {
@@ -361,7 +352,7 @@ function subscribeToStore(): void {
     ) {
       return;
     }
-    reconcile(currentControl);
+    reconcile();
   });
 }
 
@@ -373,8 +364,8 @@ let currentControl: unknown = null;
 const paneManagers = new Set<RasterLayerManager>();
 
 /** Redraw the main map and every split-view pane. */
-function rebuildMaps(manager: RasterLayerManager): void {
-  manager._rebuild?.();
+function rebuildMaps(): void {
+  (currentControl as ControlWithManager | null)?._layerManager?._rebuild?.();
   for (const pane of paneManagers) pane._rebuild?.();
 }
 
@@ -390,12 +381,15 @@ export function attachPaneRasterClassification(control: unknown): () => void {
   const manager = (control as ControlWithManager)._layerManager;
   if (!manager) return () => {};
   paneManagers.add(manager);
+  // Without a main control nothing has read the store's symbology yet.
+  if (!currentControl) reconcile();
   return () => {
     paneManagers.delete(manager);
     for (const entry of entries.values()) {
       entry.textures.get(manager)?.texture.destroy?.();
       entry.textures.delete(manager);
     }
+    if (!currentControl && paneManagers.size === 0) disposeAllRasterClassification();
   };
 }
 
@@ -408,7 +402,7 @@ export function attachPaneRasterClassification(control: unknown): () => void {
 export function activateRasterClassification(control: unknown): void {
   currentControl = control;
   installRasterClassification(control);
-  reconcile(control);
+  reconcile();
 }
 
 /**
@@ -426,9 +420,21 @@ export function disposeRasterClassification(layerId: string): void {
 
 /**
  * Disposes all classification textures and detaches the store subscription
- * (on control teardown).
+ * (on control teardown). While split-view panes still draw classified rasters,
+ * only the main map's textures go; the last pane to close releases the rest.
  */
 export function disposeAllRasterClassification(): void {
+  currentControl = null;
+  if (paneManagers.size > 0) {
+    for (const entry of entries.values()) {
+      for (const [manager, { texture }] of entry.textures) {
+        if (paneManagers.has(manager)) continue;
+        texture.destroy?.();
+        entry.textures.delete(manager);
+      }
+    }
+    return;
+  }
   for (const entry of entries.values()) destroyTextures(entry);
   entries.clear();
   for (const controller of statsInflight.values()) controller.abort();
@@ -436,7 +442,6 @@ export function disposeAllRasterClassification(): void {
   statsCache.clear();
   storeUnsubscribe?.();
   storeUnsubscribe = null;
-  currentControl = null;
 }
 
 function sourceUrl(info: RasterInfoLike | undefined): string | null {

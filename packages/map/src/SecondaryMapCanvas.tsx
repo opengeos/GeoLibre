@@ -15,6 +15,8 @@ import "maplibre-gl/dist/maplibre-gl.css";
 
 /** Draws the layers a plugin control renders, which layer sync cannot, on a pane. */
 export interface PaneLayerMirror {
+  /** The layers for the pane's layer sync, with what it needs to order the mirrored ones. */
+  paneLayers: (layers: GeoLibreLayer[]) => GeoLibreLayer[];
   /** Follow the pane's layers, with its overrides and group effects applied. */
   sync: (layers: GeoLibreLayer[]) => unknown;
   /** Draw a mirrored layer beneath a style layer, or on top without one. */
@@ -176,7 +178,9 @@ export const SecondaryMapCanvas = memo(function SecondaryMapCanvas({
   // the overrides change.
   useEffect(() => {
     const effectiveLayers = applyGroupEffects(paneLayers, layerGroups);
-    controller.current?.waitAndSyncLayers(effectiveLayers);
+    controller.current?.waitAndSyncLayers(
+      layerMirror.current?.paneLayers(effectiveLayers) ?? effectiveLayers,
+    );
     layerMirror.current?.sync(effectiveLayers);
   }, [paneLayers, layerGroups]);
 
