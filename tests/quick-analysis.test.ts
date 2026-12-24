@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { beforeEach, describe, it } from "node:test";
-import { DEFAULT_LAYER_STYLE, useAppStore, type GeoLibreLayer } from "@geolibre/core";
+import {
+  clearVectorDatasets,
+  DEFAULT_LAYER_STYLE,
+  featureCollectionToGeoArrow,
+  registerVectorDataset,
+  useAppStore,
+  type GeoLibreLayer,
+} from "@geolibre/core";
 import {
   addClickedPointLayer,
   bufferPresetsFor,
@@ -211,6 +218,20 @@ describe("runQuickAnalysis", () => {
       mapControllerRef: controllerRef() as never,
     });
     useAppStore.setState({ layers: [pointsLayer("picked", [])] });
+    assert.ok(await running);
+  });
+
+  it("keeps the features of a layer whose dataset is dropped while the tools load", async () => {
+    const { geojson, ...layer } = pointsLayer("picked", [[0, 0]]);
+    const datasetId = registerVectorDataset(featureCollectionToGeoArrow(geojson!)!);
+    useAppStore.setState({ layers: [{ ...layer, datasetId }] });
+    const running = runQuickAnalysis({
+      toolId: "centroids",
+      parameters: { layer: "picked" },
+      resultName: "Centroids",
+      mapControllerRef: controllerRef() as never,
+    });
+    clearVectorDatasets();
     assert.ok(await running);
   });
 

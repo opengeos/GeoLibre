@@ -1,4 +1,5 @@
 import {
+  resolveLayerGeoArrow,
   shouldZoomToNewLayers,
   DEFAULT_LAYER_STYLE,
   useAppStore,
@@ -340,7 +341,12 @@ export async function runQuickAnalysis(
 
   // Everything below is claimed before the tools load, so the run uses the
   // layers the user picked even if the project changes during the download.
-  const layers = [...useAppStore.getState().layers, ...extraLayers];
+  // A layer can hold its features only by `datasetId`, and a project change
+  // drops those datasets, so the features themselves are kept with the layer.
+  const layers = [...useAppStore.getState().layers, ...extraLayers].map((layer) => {
+    const geoarrow = resolveLayerGeoArrow(layer);
+    return geoarrow ? { ...layer, geoarrow } : layer;
+  });
   // The tool's display name is only known once the tools have loaded. The
   // tracker reads it when the run finishes.
   const entry = { kind: "vector" as const, toolId, toolName: toolId, engine: "client", parameters };
