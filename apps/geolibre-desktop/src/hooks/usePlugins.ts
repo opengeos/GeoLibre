@@ -164,17 +164,7 @@ import { isPluginVisible } from "../lib/ui-profile";
 import type { ActivatablePlugin } from "../lib/assistant/plugin-activation";
 import { createSettleGate } from "../lib/settle-gate";
 import { ensurePluginStylesLoaded } from "../lib/lazy-plugin-styles";
-
-/**
- * Loads Overture's PMTiles query stack only when a caller requests features.
- * Exported so tests/overture-query-defer.test.ts can call it.
- */
-export const queryOvertureFeaturesDeferred: NonNullable<
-  GeoLibreAppAPI["queryOvertureFeatures"]
-> = async (query) => {
-  const { queryOvertureFeatures } = await import("@geolibre/plugins/overture-query");
-  return queryOvertureFeatures(query);
-};
+import { queryOvertureFeaturesDeferred } from "../lib/overture-query-deferred";
 
 /** Records a plugin failure in the diagnostics panel without crashing the app. */
 export function reportPluginError(pluginId: string, action: string, error: unknown): void {
