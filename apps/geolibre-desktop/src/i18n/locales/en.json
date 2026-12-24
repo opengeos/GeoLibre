@@ -5079,6 +5079,7 @@
       "viewRight": "Right side",
       "viewFront": "Front",
       "viewOrbit": "Orbit",
+      "viewSweep": "Sweep",
       "viewPilot": "Pilot",
       "color": "Track color",
       "marker": "Marker",

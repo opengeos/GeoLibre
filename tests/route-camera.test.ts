@@ -29,10 +29,10 @@ const pose = (view: (typeof ROUTE_CAMERA_VIEWS)[number], patch: Partial<RouteCam
   routeCameraPose(view, { ...input, ...patch });
 
 describe("routeCameraPose", () => {
-  it("lists the seven views", () => {
+  it("lists the eight views", () => {
     assert.deepEqual(
       [...ROUTE_CAMERA_VIEWS],
-      ["chase", "birdseye", "left", "right", "front", "orbit", "pilot"],
+      ["chase", "birdseye", "left", "right", "front", "orbit", "sweep", "pilot"],
     );
   });
 
@@ -71,6 +71,19 @@ describe("routeCameraPose", () => {
     assert.equal(pose("orbit", { elapsedSec: 10 }).bearing, 160);
     assert.equal(pose("orbit", { elapsedSec: 30 }).bearing, 40);
     assert.equal(pose("orbit").pitch, 55);
+  });
+
+  it("sweeps 60 degrees to the left, then to the right, and back in 30 seconds", () => {
+    const bearing = (elapsedSec: number) => Math.round(pose("sweep", { elapsedSec }).bearing);
+    assert.equal(bearing(0), 40);
+    assert.equal(bearing(7.5), 340);
+    assert.equal(bearing(15), 40);
+    assert.equal(bearing(22.5), 100);
+    assert.equal(bearing(30), 40);
+    assert.equal(pose("sweep").pitch, 60);
+    assert.equal(pose("sweep", { followPitch: 75 }).pitch, 75);
+    // It swings about the route, so it turns with it like the side views.
+    assert.equal(pose("sweep", { followRotate: false }).bearing, 40);
   });
 
   it("normalizes every bearing to [0, 360)", () => {
