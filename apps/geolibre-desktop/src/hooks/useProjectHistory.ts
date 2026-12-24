@@ -17,7 +17,7 @@ import {
   createAutosaveStatusTracker,
   type AutosaveOutcome,
 } from "../lib/autosave-status";
-import { detachProjectRasters } from "@geolibre/plugins/raster-layer-sync";
+import { detachProjectRasters, EMBEDDED_RASTER_KEY } from "@geolibre/plugins/raster-layer-sync";
 import { buildProjectSnapshot } from "../lib/build-project-snapshot";
 import { isEmbedded } from "./embedHost";
 import { isTauri } from "../lib/is-tauri";
@@ -91,18 +91,20 @@ async function getOtherLiveWindowLabels(currentLabel: string | null): Promise<Se
  * @param snapshot - The snapshot to read.
  * @param apply - Restores from the project. `readProject` throws for a snapshot
  *   that cannot be parsed, so `apply` reports that failure in one place.
+ * @param isCurrent - Whether this restore is still wanted once the rasters are read.
  * @returns Whether the restore was applied.
  */
 function withSnapshotProject(
   snapshot: ProjectHistorySnapshot,
   apply: (readProject: () => GeoLibreProject) => boolean,
+  isCurrent: () => boolean,
 ): boolean | Promise<boolean> {
   if (!snapshot.rasterLayers) return apply(() => parseProject(snapshot.content));
   const generation = useAppStore.getState().projectGeneration;
   // Skip when another project was opened, or a second click already restored
   // this one, while the rasters were read.
   const applyIfCurrent = (readProject: () => GeoLibreProject) =>
-    useAppStore.getState().projectGeneration === generation && apply(readProject);
+    isCurrent() && useAppStore.getState().projectGeneration === generation && apply(readProject);
   return loadProjectSnapshot(snapshot).then(
     (project) => applyIfCurrent(() => project),
     (error) =>
@@ -574,6 +576,21 @@ export function useProjectHistory(
     };
   }, [currentProjectKeyPromise, mapControllerRef, syncDesktopSession]);
 
+  // Reading a snapshot's rasters takes a moment. A later restore, or turning the
+  // recovery offer down, supersedes one that is still waiting; restores of
+  // different layers do not affect each other.
+  const restoreRequestsRef = useRef({ workspace: 0, layers: new Map<string, number>() });
+  const beginRestore = useCallback((layerId?: string): (() => boolean) => {
+    const requests = restoreRequestsRef.current;
+    if (layerId === undefined) requests.workspace += 1;
+    else requests.layers.set(layerId, (requests.layers.get(layerId) ?? 0) + 1);
+    const workspace = requests.workspace;
+    const layer = layerId === undefined ? undefined : requests.layers.get(layerId);
+    return () =>
+      requests.workspace === workspace &&
+      (layerId === undefined || requests.layers.get(layerId) === layer);
+  }, []);
+
   const applySnapshotRestore = useCallback(
     (
       snapshot: ProjectHistorySnapshot,
@@ -630,22 +647,27 @@ export function useProjectHistory(
 
   const restore = useCallback(
     (snapshot: ProjectHistorySnapshot) =>
-      withSnapshotProject(snapshot, (readProject) =>
-        applySnapshotRestore(snapshot, undefined, readProject),
+      withSnapshotProject(
+        snapshot,
+        (readProject) => applySnapshotRestore(snapshot, undefined, readProject),
+        beginRestore(),
       ),
-    [applySnapshotRestore],
+    [applySnapshotRestore, beginRestore],
   );
 
   const restoreRecovery = useCallback(
     (snapshot: ProjectHistorySnapshot) =>
-      withSnapshotProject(snapshot, (readProject) =>
-        applySnapshotRestore(
-          snapshot,
-          { useSnapshotProjectPath: true, confirmDirtyWorkspace: true },
-          readProject,
-        ),
+      withSnapshotProject(
+        snapshot,
+        (readProject) =>
+          applySnapshotRestore(
+            snapshot,
+            { useSnapshotProjectPath: true, confirmDirtyWorkspace: true },
+            readProject,
+          ),
+        beginRestore(),
       ),
-    [applySnapshotRestore],
+    [applySnapshotRestore, beginRestore],
   );
 
   /**
@@ -671,6 +693,21 @@ export function useProjectHistory(
       setRestoreError(null);
       try {
         const project = readProject();
+        // The raster control keeps drawing a layer it already holds. Carry its
+        // session URL when the bytes are the same, so the sync that follows
+        // still recognizes the source and keeps the embedded copy.
+        const live = useAppStore.getState().layers.find((layer) => layer.id === layerId);
+        const embedded = live?.metadata[EMBEDDED_RASTER_KEY];
+        if (live && typeof embedded === "string") {
+          project.layers = project.layers.map((layer) =>
+            layer.id === layerId && layer.metadata[EMBEDDED_RASTER_KEY] === embedded
+              ? {
+                  ...layer,
+                  metadata: { ...layer.metadata, localBytesUrl: live.metadata.localBytesUrl },
+                }
+              : layer,
+          );
+        }
         // A control-painted layer (or an adopted Add Vector Layer layer, which
         // the snapshot saved by URL without its features) only draws once its
         // plugin's restore pass runs, as a project load or a My Data re-add
@@ -692,11 +729,16 @@ export function useProjectHistory(
 
   const restoreLayer = useCallback(
     (snapshot: ProjectHistorySnapshot, layerId: string) =>
-      withSnapshotProject(snapshot, (readProject) => applyLayerRestore(layerId, readProject)),
-    [applyLayerRestore],
+      withSnapshotProject(
+        snapshot,
+        (readProject) => applyLayerRestore(layerId, readProject),
+        beginRestore(layerId),
+      ),
+    [applyLayerRestore, beginRestore],
   );
 
   const discardRecovery = useCallback(() => {
+    beginRestore();
     const snapshotIdToDelete =
       recovery?.kind === "recoverable"
         ? recovery.snapshot.id
@@ -712,11 +754,12 @@ export function useProjectHistory(
       advanceNext: true,
       deletedSnapshotId: snapshotIdToDelete,
     });
-  }, [recovery, refresh, settleDesktopRecoverySession]);
+  }, [beginRestore, recovery, refresh, settleDesktopRecoverySession]);
 
   const dismissRecovery = useCallback(() => {
+    beginRestore();
     settleDesktopRecoverySession(recovery?.sessionId, { advanceNext: true });
-  }, [recovery, settleDesktopRecoverySession]);
+  }, [beginRestore, recovery, settleDesktopRecoverySession]);
   const clearRestoreError = useCallback(() => setRestoreError(null), []);
 
   const recoverySnapshot = recovery?.kind === "recoverable" ? recovery.snapshot : null;

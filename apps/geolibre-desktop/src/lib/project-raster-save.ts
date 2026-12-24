@@ -1,4 +1,4 @@
-import type { GeoLibreLayer } from "@geolibre/core";
+import { type GeoLibreLayer, withoutProcessingOutputMetadata } from "@geolibre/core";
 import {
   EMBEDDED_RASTER_KEY,
   limitEmbeddedProjectRasters,
@@ -11,7 +11,10 @@ export interface EncodedRaster {
   encoded: string;
 }
 
-/** Attach newly encoded GeoTIFFs to the layers that still show the same source. */
+/**
+ * Attach newly encoded GeoTIFFs to the layers that still show the same source.
+ * A tool output stops being marked as temporary, since the file now holds it.
+ */
 export function attachProjectRasters(
   layers: readonly GeoLibreLayer[],
   liveLayers: readonly GeoLibreLayer[],
@@ -27,7 +30,8 @@ export function attachProjectRasters(
     ) {
       return layer;
     }
-    return { ...layer, metadata: { ...layer.metadata, [EMBEDDED_RASTER_KEY]: raster.encoded } };
+    const metadata = withoutProcessingOutputMetadata(layer.metadata);
+    return { ...layer, metadata: { ...metadata, [EMBEDDED_RASTER_KEY]: raster.encoded } };
   });
 }
 

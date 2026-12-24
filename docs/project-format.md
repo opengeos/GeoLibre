@@ -493,8 +493,12 @@ open the app decodes the string and restores the raster with its saved settings.
   header, is ignored and reported like any local raster that cannot be reopened.
 - The key is optional. Older versions of the app and other readers can ignore
   it: the layer then behaves as a local raster whose file is missing.
-- Shared projects, collaboration sessions, HTML exports, offline packages and
-  Layer Library entries never carry it. A project file sent directly does, so
+- A project opened from a URL may be at most 25 MiB, so one with larger embedded
+  rasters has to be opened as a file.
+- Shared projects, collaboration sessions, HTML exports made in the app,
+  templates, offline packages and Layer Library entries never carry it. An
+  embedding page (including the Jupyter widget) gets back only the embedded
+  rasters that it supplied itself. A project file sent directly does, so
   opening one hands its bytes to the same decoder that reads remote COGs.
 
 `capabilities` describes the layer, and the app enforces it in the UI; it is not

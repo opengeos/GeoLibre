@@ -1,3 +1,4 @@
+import { withoutEmbeddedProjectRaster } from "@geolibre/plugins/raster-layer-sync";
 import { useAppStore } from "@geolibre/core";
 import {
   Button,
@@ -397,7 +398,10 @@ export function ProjectFileDialogs({ projectFiles }: ProjectFileDialogsProps) {
         getProject={() => {
           const { project } = projectFiles.buildCurrentProject();
           const currentName = useAppStore.getState().projectName;
-          return { project, defaultProjectName: currentName };
+          // Templates live in browser storage as a whole, so leave out the
+          // raster bytes an earlier file save embedded.
+          const layers = project.layers.map(withoutEmbeddedProjectRaster);
+          return { project: { ...project, layers }, defaultProjectName: currentName };
         }}
       />
     </>

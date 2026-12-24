@@ -84,8 +84,8 @@ export async function addNativeRaster(
 }
 
 /**
- * Restore embedded GeoTIFFs and desktop file references without mounting the MapLibre raster control
- * (see {@link addNativeRaster}).
+ * Restore embedded GeoTIFFs and desktop file references without mounting the
+ * MapLibre raster control (see {@link addNativeRaster}).
  *
  * @param reader - The host's local-path reader; `null` in the browser.
  * @returns The names of local rasters whose data could not be reloaded: no

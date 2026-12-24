@@ -6,6 +6,7 @@
  * managed local IndexedDB storage without storing credentials.
  */
 
+import { EMBEDDED_RASTER_KEY } from "@geolibre/plugins/raster-layer-sync";
 import {
   asTileScheme,
   describeWmsTileFailure,
@@ -878,7 +879,7 @@ function sanitizePackagedMetadata(
   delete next.arcgisEditInfo;
   delete next.localFileReloadable;
   delete next.embeddedGeoJSON;
-  delete next.embeddedGeoTiff;
+  delete next[EMBEDDED_RASTER_KEY];
   delete next.service;
   delete next.originalUrl;
   delete next.resolvedUrl;

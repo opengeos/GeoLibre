@@ -1151,7 +1151,7 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
   // answer covers both. GeoTIFFs are embedded or left out: on the web any the
   // app can read, on desktop only those the opened project already embedded.
   //
-  // For vector layers: On the web they can only
+  // For vector layers: on the web they can only
   // be embedded (no filesystem path), so the prompt offers Embed or Save
   // without data. On desktop they can also be saved as file references that
   // reload from disk on reopen, so the prompt offers Embed or Save file

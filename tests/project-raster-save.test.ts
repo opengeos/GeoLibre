@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
-import type { GeoLibreLayer } from "@geolibre/core";
+import {
+  type GeoLibreLayer,
+  processingOutputStatus,
+  withProcessingOutputMetadata,
+} from "@geolibre/core";
 import { notifyUnsharedLocalRasters } from "../apps/geolibre-desktop/src/lib/local-raster-notices";
 import { useNotificationStore } from "../apps/geolibre-desktop/src/lib/notify";
 import {
@@ -51,6 +55,13 @@ describe("local rasters in a saved project", () => {
       false,
     );
     assert.equal(embedded.metadata[EMBEDDED_RASTER_KEY], TIFF);
+  });
+
+  it("stops marking an embedded tool output as temporary", () => {
+    const output = localRaster("added", withProcessingOutputMetadata());
+    assert.equal(processingOutputStatus(output), "unsaved-not-in-project");
+    const [saved] = attachProjectRasters([output], [output], rasters);
+    assert.equal(processingOutputStatus(saved), null);
   });
 
   it("does not attach bytes to a layer whose source changed during the save", () => {

@@ -94,6 +94,20 @@ export async function encodeProjectRaster(blob: Blob): Promise<string> {
   return chunks.join("");
 }
 
+/** Decode base64, with the browser's native decoder where it has one. */
+function decodeBase64(encoded: string): Uint8Array<ArrayBuffer> {
+  const native = (
+    Uint8Array as unknown as { fromBase64?: (text: string) => Uint8Array<ArrayBuffer> }
+  ).fromBase64;
+  if (native) return native.call(Uint8Array, encoded);
+  const binary = atob(encoded);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) {
+    bytes[index] = binary.charCodeAt(index);
+  }
+  return bytes;
+}
+
 /**
  * Rebuild the GeoTIFF embedded in a layer, or null when it has none, exceeds
  * `remainingBytes`, or does not decode to a TIFF.
@@ -102,15 +116,11 @@ export function embeddedRasterFile(layer: GeoLibreLayer, remainingBytes: number)
   const size = embeddedRasterSize(layer);
   if (size === 0 || size > remainingBytes) return null;
 
-  let binary: string;
+  let bytes: Uint8Array<ArrayBuffer>;
   try {
-    binary = atob(String(layer.metadata[EMBEDDED_RASTER_KEY]));
+    bytes = decodeBase64(String(layer.metadata[EMBEDDED_RASTER_KEY]));
   } catch {
     return null;
-  }
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index += 1) {
-    bytes[index] = binary.charCodeAt(index);
   }
   if (!isTiff(bytes.subarray(0, 4))) return null;
   const originalName = layer.sourcePath?.split(/[\\/]/).pop();

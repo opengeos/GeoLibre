@@ -42,7 +42,9 @@ export function preserveLocalCollaborationRasters(
       metadata: {
         ...layer.metadata,
         [EMBEDDED_RASTER_KEY]: previous.metadata[EMBEDDED_RASTER_KEY],
-        ...(keepUrls ? { localBytesUrl: previous.metadata.localBytesUrl } : {}),
+        ...(keepUrls && previous.metadata.localBytesUrl
+          ? { localBytesUrl: previous.metadata.localBytesUrl }
+          : {}),
       },
     };
   });
