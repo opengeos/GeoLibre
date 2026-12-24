@@ -360,10 +360,10 @@ describe("EmbedVectorDataDialog", () => {
 
   it("asks about local rasters with their size, and lets the user decline", () => {
     const choices: string[] = [];
-    const show = (count: number) =>
+    const show = (count: number, hasGeometryEdits = false) =>
       createElement(EmbedVectorDataDialog, {
         prompt: {
-          hasGeometryEdits: false,
+          hasGeometryEdits,
           count,
           writableEditedCount: 0,
           exportableEditedCount: 0,
@@ -390,6 +390,11 @@ describe("EmbedVectorDataDialog", () => {
     rerender(show(2));
     assert.ok(screen.getByText("Embed local vector and raster data?"));
     assert.ok(screen.getByText(/2 local vector layer/));
+    assert.ok(screen.getByText(/1 GeoTIFF layer/));
+
+    // Declining also drops the edits of a service layer, which is not counted.
+    rerender(show(0, true));
+    assert.equal(screen.queryByText("Embed local raster data?"), null);
     assert.ok(screen.getByText(/1 GeoTIFF layer/));
   });
 });

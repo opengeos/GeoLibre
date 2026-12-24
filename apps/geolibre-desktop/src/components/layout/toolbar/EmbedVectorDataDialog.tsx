@@ -53,7 +53,9 @@ export function EmbedVectorDataDialog({
 }: EmbedVectorDataDialogProps) {
   const { t } = useTranslation();
   const hasRasters = (prompt?.rasterCount ?? 0) > 0;
-  const rastersOnly = hasRasters && prompt?.count === 0;
+  // An edited service layer is not counted, but declining still drops its edits,
+  // so the wording about edits has to stay.
+  const rastersOnly = hasRasters && prompt?.count === 0 && !prompt.hasGeometryEdits;
   const rasterDescription = hasRasters
     ? t("toolbar.item.embedRasterDesc", {
         count: prompt?.rasterCount ?? 0,
