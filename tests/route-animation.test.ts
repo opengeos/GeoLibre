@@ -1634,6 +1634,36 @@ describe("recording the route animation", () => {
       }
     });
 
+    it("leaves out the last frame when the route or the project is gone before it", async () => {
+      const newProject = () =>
+        useAppStore.setState(({ projectGeneration }) => ({
+          projectGeneration: projectGeneration + 1,
+        }));
+      for (const lose of [() => setRouteAnimationRoute([]), newProject]) {
+        await withEncoder(async () => {
+          const unsubscribe = subscribeRouteAnimation(() => {
+            if (getRouteAnimationSettings().progress < 1) return;
+            unsubscribe();
+            lose();
+          });
+          const { blob } = await recordRouteAnimation({ size: hd, fps: 24 });
+          assert.equal((await frameTimes(blob)).length, 24);
+        });
+      }
+    });
+
+    it("leaves the playback alone when it is stopped while the encoder loads", async () => {
+      await withEncoder(async () => {
+        setRouteAnimationSettings({ progress: 0.2 });
+        const controller = new AbortController();
+        const recording = recordRouteAnimation({ size: hd, signal: controller.signal });
+        setRouteAnimationSettings({ progress: 0.6 });
+        controller.abort();
+        await recording;
+        assert.equal(getRouteAnimationSettings().progress, 0.6);
+      });
+    });
+
     it("saves nothing when it is stopped before the first frame", async () => {
       await withEncoder(async ({ recorders }) => {
         const controller = new AbortController();

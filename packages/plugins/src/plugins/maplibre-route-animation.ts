@@ -2130,14 +2130,6 @@ export async function recordRouteAnimation({
     context.drawImage(mapCanvas, crop.x, crop.y, crop.width, crop.height, 0, 0, width, height);
   };
 
-  // Save the user's playback state so recording is non-destructive: it plays a
-  // pass from the start, then restores exactly where they were.
-  const saved = {
-    progress: settings.progress,
-    playing: settings.playing,
-    loop: settings.loop,
-  };
-
   // `started` gates the completion check until the real pass begins: the setup
   // below briefly sets `playing: false` (at progress 0), which must not count as
   // "finished". Once true, ANY transition to `!playing` ends the wait — that
@@ -2196,11 +2188,11 @@ export async function recordRouteAnimation({
   // deleted, another project opened) does not end the pass by itself.
   const { layerId } = settings;
   const { projectGeneration } = useAppStore.getState();
-  const cancelledWhileWaiting = () =>
-    settled ||
+  const routeGone = () =>
     settings.layerId !== layerId ||
     useAppStore.getState().projectGeneration !== projectGeneration ||
     measureLine(routeCoords).totalMeters <= 0;
+  const cancelledWhileWaiting = () => settled || routeGone();
   let rafId = 0;
   let stopFrames = () => {};
   const pump = () => {
@@ -2221,7 +2213,7 @@ export async function recordRouteAnimation({
       do {
         await Promise.race([nextFrame(), interrupted]);
         // Stopped, or the route or the map is gone: this frame is not part of the video.
-        if (stopped) return;
+        if (stopped || routeGone()) return;
         const loaded = activeEngine.tilesLoaded();
         // Tiles that are late once are not waited for again until they are all there.
         if (loaded) waitForTiles = true;
@@ -2238,6 +2230,7 @@ export async function recordRouteAnimation({
   let encoder: RouteFrameEncoder | null = null;
   let recorder: CanvasRecorder | null = null;
   let passed = false;
+  let saved: Partial<RouteAnimationSettings> | null = null;
   // An empty video, which callers do not save.
   const nothing = { blob: new Blob([]), mimeType, extension };
   try {
@@ -2245,6 +2238,13 @@ export async function recordRouteAnimation({
     // Loading the encoder leaves time to cancel.
     if (cancelledWhileWaiting()) return nothing;
     if (!encoder) recorder = createCanvasRecorder(canvas, mimeType, fps, bitsPerSecond);
+    // Save the user's playback state so recording is non-destructive: it plays a
+    // pass from the start, then restores exactly where they were.
+    saved = {
+      progress: settings.progress,
+      playing: settings.playing,
+      loop: settings.loop,
+    };
     // Park at the start (loop off so the pass stops at the end); this renders the
     // opening frame. Then start capturing and begin the pass.
     setRouteAnimationSettings({ progress: 0, loop: false, playing: false });
@@ -2286,7 +2286,7 @@ export async function recordRouteAnimation({
     activeEngine.setStepped(false);
     // Restore the user's original playback position and flags, but not into
     // another project opened meanwhile.
-    if (useAppStore.getState().projectGeneration === projectGeneration) {
+    if (saved && useAppStore.getState().projectGeneration === projectGeneration) {
       setRouteAnimationSettings(saved);
     }
   }
