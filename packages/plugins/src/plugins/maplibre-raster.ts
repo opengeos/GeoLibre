@@ -188,6 +188,7 @@ type MapControlHost = {
 };
 type MapboxOverlayConstructor = new (props: Record<string, unknown>) => OverlayLike;
 type RasterLayerManagerInternals = {
+  _rebuild?: () => void;
   // Comparison-mirror readiness reads the real MapboxOverlay. The main-map
   // shared-overlay proxy need not expose these fields. Verified with 0.14.11.
   _overlay?: {
@@ -1419,7 +1420,16 @@ export async function mountPaneRasterControl(map: MapLibreMap): Promise<MountedP
   // The inspector would open a second pixel popup on the pane's clicks.
   control.setInspectorClickFilter(() => false);
   const detachClassification = attachPaneRasterClassification(control);
+  // The deck.gl overlay picks its globe or flat view when its layers are set.
+  // The switch to mercator above can land later, once the pane's style settles,
+  // so set them again or the raster stays blank.
+  const onProjectionChange = () => {
+    if (rendersNativeMapLibreLayer(control.getEngine())) return;
+    (control as unknown as RasterControlInternals)._layerManager?._rebuild?.();
+  };
+  map.on("projectiontransition", onProjectionChange);
   const remove = () => {
+    map.off("projectiontransition", onProjectionChange);
     detachClassification();
     (
       control as unknown as { _geolibreCustomCrsListenerDispose?: () => void }
