@@ -2293,8 +2293,11 @@ export async function recordRouteAnimation({
     }
   }
 
-  const blob = await withStopTimeout(encoder ? encoder.finish() : recorder!.finished);
-  return { blob, mimeType: encoder ? blob.type : mimeType, extension };
+  const file = await withStopTimeout(encoder ? encoder.finish() : recorder!.finished);
+  // The encoder's file names its codec. Saving and sharing go by the plain
+  // container type, as in a live recording, so the codec goes in `mimeType` only.
+  const blob = encoder ? file.slice(0, file.size, `video/${extension}`) : file;
+  return { blob, mimeType: encoder ? file.type : mimeType, extension };
 }
 
 export const maplibreRouteAnimationPlugin: GeoLibrePlugin = {

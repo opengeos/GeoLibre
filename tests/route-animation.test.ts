@@ -1502,6 +1502,7 @@ describe("recording the route animation", () => {
         });
         assert.equal(extension, "mp4");
         assert.match(mimeType, /^video\/mp4; codecs="avc1\./);
+        assert.equal(blob.type, "video/mp4", "the file itself has the plain type, for sharing");
         const times = await frameTimes(blob);
         assert.equal(times.length, 25);
         times.forEach((time, i) => assert.ok(Math.abs(time - i / 24) < 1e-3));
