@@ -476,7 +476,7 @@ interface LayerScanState {
 function createLayerScanState(layer: GeoLibreLayer): LayerScanState | null {
   const inlineFeatures = layer.geojson?.features;
   const geoArrowBatch = inlineFeatures ? undefined : resolveLayerGeoArrow(layer);
-  const featureCount = inlineFeatures ? inlineFeatures.length : geoArrowBatch?.featureCount ?? 0;
+  const featureCount = inlineFeatures ? inlineFeatures.length : (geoArrowBatch?.featureCount ?? 0);
   if (featureCount === 0) return null;
   return {
     layer,
