@@ -1838,12 +1838,12 @@ render when a deployment configures one.
 | --------------------- | ------------------------- | ----------------- |
 | `rawBytes`            | 3 MiB, minified           | ~2.2 MB           |
 | `gzipBytes`           | 900 KiB, gzip level 9     | ~680 kB           |
-| `firstView.rawBytes`  | 10.75 MiB, minified       | ~10.63 MiB        |
-| `firstView.gzipBytes` | 3.5 MiB, gzip level 9     | ~3.32 MiB         |
+| `firstView.rawBytes`  | 10.5 MiB, minified        | ~10.43 MiB        |
+| `firstView.gzipBytes` | 3.25 MiB, gzip level 9    | ~3.23 MiB         |
 
 The first-view budgets are the measured size rounded up to the next quarter
-MiB, so they act as a tight ratchet: about 1% raw and 5% gzip headroom on the
-report's figures when set. The Tauri, embed, store and no-CDN builds measured
+MiB, so they act as a tight ratchet: about 0.6% raw and 0.5% gzip headroom on
+the report's figures when set. The Tauri, embed, store and no-CDN builds measured
 the same or smaller. When a change makes the first view smaller, lower them in
 the same PR.
 
