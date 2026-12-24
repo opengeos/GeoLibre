@@ -267,6 +267,7 @@ export interface GeoLensLabels {
   publishAcceptWarningsTitle: string;
   publishLayerFailed: (name: string, reason: string) => string;
   publishLayerKeepsGroups: (name: string) => string;
+  publishUnchangedKeepGroups: string;
   publishLayerPending: (name: string) => string;
   publishNothing: string;
   publishPartial: (message: string) => string;
@@ -474,6 +475,9 @@ export const DEFAULT_GEOLENS_LABELS: GeoLensLabels = {
     "Publish with the warnings listed here. Any other warning stops the publish again.",
   publishLayerFailed: (name, reason) => `${name}: not published (${reason})`,
   publishLayerKeepsGroups: (name) => `${name}: its dataset in GeoLens keeps the groups it had`,
+  publishUnchangedKeepGroups:
+    "The groups of unchanged layers stay as they are in GeoLens. They were last published with " +
+    "the same Groups choice; if someone changed their sharing in GeoLens since, change it there.",
   publishLayerPending: (name) =>
     `${name}: GeoLens is still processing it; publish again later to add it to the map`,
   publishNothing: "Nothing was published.",
@@ -2266,12 +2270,14 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
     const failedIds = new Set(result.failed.map((f) => f.layerId));
     const pendingIds = new Set(result.pending.map((p) => p.layerId));
     let late = 0;
+    let unchanged = false;
     for (const dataset of result.datasets) {
       const name = nameByDatasetKey.get(dataset.datasetKey) ?? dataset.datasetKey;
       const layerId = layerByDatasetKey.get(dataset.datasetKey);
       // A failed layer is listed below with its reason, so only its warnings go here.
       const failed = !planned && !!layerId && failedIds.has(layerId);
       const waiting = !planned && !!layerId && pendingIds.has(layerId);
+      if (dataset.action === "skip" && !failed && !waiting) unchanged = true;
       if (waiting) line(labels.publishDatasetPending(name));
       else if (!failed) {
         line(
@@ -2292,6 +2298,9 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
       }
       if (planned) for (const error of dataset.errors) line(`${name}: ${error}`, true);
     }
+    // GeoLens skips an entry that repeats the last publish, groups included, without comparing
+    // them with the groups the dataset has now: one added there since still has access.
+    if (groupsSent && unchanged) line(labels.publishUnchangedKeepGroups);
     for (const failure of result.failed) {
       line(labels.publishLayerFailed(failure.name, failure.reason), true);
       // GeoLens sets a dataset's groups when it imports the upload, so this one is shared as before.

@@ -2186,6 +2186,25 @@ describe("sharing with groups", () => {
     });
   }
 
+  it("says that GeoLens leaves the groups of a layer it skips as unchanged", async (t) => {
+    let action = "skip";
+    const panel = await publishPanel(t, (body) => {
+      const answer = saved(body);
+      return { ...answer, results: answer.results.map((r) => ({ ...r, action, dataset_id: "d" })) };
+    });
+    useAppStore.setState({ layers: [layer()] });
+    const publish = async (groups: string) => {
+      choose(groups);
+      panel.publish();
+      await t.waitFor(() => assert.equal(panel.name.disabled, false));
+      return document.body.textContent!.includes(labels.publishUnchangedKeepGroups);
+    };
+    assert.equal(await publish("none"), true);
+    assert.equal(await publish(""), false, "groups weren't sent");
+    action = "update";
+    assert.equal(await publish("none"), false, "the dataset took the groups");
+  });
+
   it("shares a map saved after its datasets with the chosen groups", async (t) => {
     const panel = await publishPanel(t, (body) => {
       const { datasets, maps } = body as GeoLensManifestRequest;
