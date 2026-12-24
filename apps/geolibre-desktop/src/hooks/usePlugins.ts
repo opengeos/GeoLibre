@@ -165,7 +165,10 @@ import type { ActivatablePlugin } from "../lib/assistant/plugin-activation";
 import { createSettleGate } from "../lib/settle-gate";
 import { ensurePluginStylesLoaded } from "../lib/lazy-plugin-styles";
 
-/** Loads Overture's PMTiles query stack only when a caller requests features. */
+/**
+ * Loads Overture's PMTiles query stack only when a caller requests features.
+ * Exported so tests/overture-query-defer.test.ts can call it.
+ */
 export const queryOvertureFeaturesDeferred: NonNullable<
   GeoLibreAppAPI["queryOvertureFeatures"]
 > = async (query) => {

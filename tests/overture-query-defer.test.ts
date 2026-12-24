@@ -12,10 +12,7 @@ const usePluginsSource = readFileSync(
 );
 
 it("keeps Overture query support behind the host API call", async () => {
-  assert.doesNotMatch(
-    usePluginsSource,
-    /import\s+\{\s*queryOvertureFeatures\s*\}\s+from\s+["']@geolibre\/plugins\/overture-query["']/,
-  );
+  assert.doesNotMatch(usePluginsSource, /from\s+["']@geolibre\/plugins\/overture-query["']/);
   assert.match(usePluginsSource, /await import\(["']@geolibre\/plugins\/overture-query["']\)/);
 
   const { queryOvertureFeaturesDeferred } =
