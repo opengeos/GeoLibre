@@ -1968,12 +1968,15 @@ export interface RecordRouteAnimationOptions {
  * none for its size. Its code is only loaded here, for the first export.
  */
 async function loadFrameEncoder(
-  ...args: Parameters<typeof import("./route-video-encoder").createRouteFrameEncoder>
+  canvas: HTMLCanvasElement,
+  extension: "mp4" | "webm",
+  fps: number,
+  bitsPerSecond: number,
 ): Promise<RouteFrameEncoder | null> {
   if (typeof VideoEncoder === "undefined") return null;
   try {
     const { createRouteFrameEncoder } = await import("./route-video-encoder");
-    return await createRouteFrameEncoder(...args);
+    return await createRouteFrameEncoder(canvas, extension, fps, bitsPerSecond);
   } catch (error) {
     // The code could not be loaded, or the browser refused the format after all.
     console.warn("Recording the route live instead of frame by frame", error);
@@ -2236,9 +2239,14 @@ export async function recordRouteAnimation({
   // An empty video, which callers do not save.
   const nothing = { blob: new Blob([]), mimeType, extension };
   try {
-    encoder = await loadFrameEncoder(canvas, extension, fps, bitsPerSecond);
-    // Loading the encoder leaves time to cancel.
-    if (cancelledWhileWaiting()) return nothing;
+    // Loading the encoder leaves time to cancel. Stop does not wait for a slow
+    // load: an encoder that still arrives after it is released.
+    const loading = loadFrameEncoder(canvas, extension, fps, bitsPerSecond);
+    encoder = await Promise.race([loading, interrupted.then(() => null)]);
+    if (cancelledWhileWaiting()) {
+      void loading.then((late) => late?.cancel());
+      return nothing;
+    }
     if (!encoder) recorder = createCanvasRecorder(canvas, mimeType, fps, bitsPerSecond);
     // Save the user's playback state so recording is non-destructive: it plays a
     // pass from the start, then restores exactly where they were.

@@ -1678,6 +1678,24 @@ describe("recording the route animation", () => {
       });
     });
 
+    it("can be stopped while the encoder is slow to load", async () => {
+      await withEncoder(async ({ recorders }) => {
+        Object.assign(VideoEncoder, { isConfigSupported: () => new Promise(() => {}) });
+        const controller = new AbortController();
+        // Another size than elsewhere: the answer for a size is remembered.
+        const recording = recordRouteAnimation({
+          size: { width: 320, height: 180 },
+          signal: controller.signal,
+        });
+        await wait(20);
+        controller.abort();
+        const ended = await Promise.race([recording, wait(1000).then(() => null)]);
+        assert.ok(ended, "Stop does not wait for the encoder");
+        assert.equal(ended.blob.size, 0);
+        assert.equal(recorders.length, 0);
+      });
+    });
+
     it("saves nothing when it is stopped before the first frame", async () => {
       await withEncoder(async ({ recorders }) => {
         const controller = new AbortController();
