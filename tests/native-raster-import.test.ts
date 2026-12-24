@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, it } from "node:test";
 import { useAppStore } from "@geolibre/core";
 import { restoreNativeRasterFiles } from "../packages/plugins/src/plugins/native-raster-import";
+import { EMBEDDED_RASTER_KEY } from "../packages/plugins/src/plugins/raster-project-data";
 import { geojsonLayer } from "./helpers/layer-fixtures";
 
 afterEach(() => useAppStore.setState({ layers: [] }));
@@ -13,6 +14,28 @@ const localLayer = () =>
     source: { type: "raster" },
     metadata: { rasterSource: "file", localFilePath: "/data/dem.tif" },
   });
+
+it("reopens an embedded TIFF without a file reader and retains it for local re-saves", async () => {
+  const bytes = Uint8Array.of(0x49, 0x49, 42, 0, 1, 2, 3);
+  const encoded = Buffer.from(bytes).toString("base64");
+  const layer = {
+    ...localLayer(),
+    metadata: {
+      rasterSource: "file",
+      localFilePath: "/data/dem.tif",
+      [EMBEDDED_RASTER_KEY]: encoded,
+    },
+  };
+  useAppStore.setState({ layers: [layer] });
+  const skipPaths = new Set([layer.metadata.localFilePath]);
+  assert.deepEqual(await restoreNativeRasterFiles(null, skipPaths), []);
+  const restored = useAppStore.getState().layers[0];
+  assert.equal(restored.metadata[EMBEDDED_RASTER_KEY], encoded);
+  const url = String(restored.metadata.localBytesUrl);
+  assert.deepEqual(new Uint8Array(await (await fetch(url)).arrayBuffer()), bytes);
+  useAppStore.getState().removeLayer(layer.id);
+  await assert.rejects(fetch(url), /fetch failed/);
+});
 
 it("retains restored file bytes until the layer is removed and skips already-restored sources", async () => {
   const layer = localLayer();

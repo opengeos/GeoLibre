@@ -509,9 +509,15 @@ describe("useProjectHistory desktop crash recovery", () => {
     await waitFor(() => assert.equal(result.current.recovery?.kind, "recoverable"));
     assert.equal("crashed-tab" in readStoredProjectSessions(), true);
 
+    // A restore that is still reading its rasters must not land after Discard.
+    const pending = result.current.restoreRecovery({
+      ...snap,
+      rasterLayers: { roads: { id: "raster", size: 8 } },
+    });
     act(() => result.current.discardRecovery());
     assert.equal(result.current.recovery, null);
     assert.equal("crashed-tab" in readStoredProjectSessions(), false);
+    assert.equal(await pending, false);
     await waitFor(() => assert.equal(db.snapshots.has("snap-discard"), false));
     assert.equal(useAppStore.getState().layers.length, 0);
     unmount();

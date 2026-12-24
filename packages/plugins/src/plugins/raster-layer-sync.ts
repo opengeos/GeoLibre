@@ -1,5 +1,11 @@
 import { rasterMosaicOf } from "./raster-mosaic-manifest";
 import {
+  EMBEDDED_RASTER_KEY,
+  embeddedRasterSize,
+  isTiff,
+  MAX_EMBEDDED_RASTER_BYTES,
+} from "./raster-project-data";
+import {
   applyGroupEffects,
   DEFAULT_LAYER_STYLE,
   type GeoLibreLayer,
@@ -10,6 +16,16 @@ import {
 } from "@geolibre/core";
 import type { RasterLayerInfo, RasterLayerState, RenderEngine } from "maplibre-gl-raster";
 import { stacAssetAccessFromLayer, STAC_ASSET_ACCESS_METADATA_KEY } from "./stac-signing";
+export {
+  detachProjectRasters,
+  EMBEDDED_RASTER_KEY,
+  embeddedRasterSize,
+  encodedRasterLength,
+  encodeProjectRaster,
+  limitEmbeddedProjectRasters,
+  type ProjectRasterAttachment,
+  withoutEmbeddedProjectRaster,
+} from "./raster-project-data";
 
 export const RASTER_SOURCE_KIND = "maplibre-gl-raster";
 
@@ -252,14 +268,12 @@ export function isRasterControlStoreLayer(layer: GeoLibreLayer): boolean {
 /**
  * Detects a raster read from a local file that a saved project cannot reload:
  * its bytes live only behind a session blob URL (stripped on save) and it has
- * no remote URL, nor a recorded file path the host can reopen. The browser
- * build can never reopen a path, so every local raster qualifies there; on
- * desktop only one added without a path (a tool output, a conversion) does.
- * Such a layer is dropped when the project is reopened (GeoLibre#3120).
+ * no remote URL, nor a recorded file path the host can reopen. An explicit
+ * browser file save can embed the bytes of these layers.
  *
  * @param layer - A store layer.
  * @param canReloadPaths - Whether the host can reopen a recorded local path.
- * @returns True when the layer's data will not survive a save and reopen.
+ * @returns True when the layer needs its bytes embedded to survive a reopen.
  */
 export function isUnsavableLocalRaster(layer: GeoLibreLayer, canReloadPaths: boolean): boolean {
   if (!isRasterControlStoreLayer(layer) || layer.metadata.rasterSource !== "file") return false;
@@ -268,6 +282,54 @@ export function isUnsavableLocalRaster(layer: GeoLibreLayer, canReloadPaths: boo
   if (rasterMosaicOf(layer.metadata)) return false;
   const path = layer.metadata.localFilePath;
   return !(canReloadPaths && typeof path === "string" && path.length > 0);
+}
+
+/**
+ * Find the local GeoTIFFs a browser save could embed, without encoding them, so
+ * the save can ask about their size first.
+ *
+ * @param layers - Store layers.
+ * @returns Each raster's session URL and bytes by layer id, within the budget
+ *   that existing attachments leave.
+ */
+export async function findEmbeddableRasters(
+  layers: readonly GeoLibreLayer[],
+): Promise<Map<string, { bytesUrl: string; blob: Blob }>> {
+  const rasters = new Map<string, { bytesUrl: string; blob: Blob }>();
+  // Give existing attachments priority so a newly added raster cannot crowd
+  // one out on the next save.
+  let remainingBytes = layers.reduce(
+    (remaining, layer) => remaining - embeddedRasterSize(layer),
+    MAX_EMBEDDED_RASTER_BYTES,
+  );
+  for (const layer of layers) {
+    const bytesUrl = layer.metadata.localBytesUrl;
+    if (
+      remainingBytes <= 0 ||
+      embeddedRasterSize(layer) > 0 ||
+      !isUnsavableLocalRaster(layer, false) ||
+      typeof bytesUrl !== "string" ||
+      !bytesUrl.startsWith("blob:")
+    ) {
+      continue;
+    }
+    try {
+      const response = await fetch(bytesUrl);
+      if (!response.ok) continue;
+      if (Number(response.headers.get("content-length")) > remainingBytes) {
+        await response.body?.cancel();
+        continue;
+      }
+      const blob = await response.blob();
+      if (blob.size > remainingBytes) continue;
+      if (!isTiff(new Uint8Array(await blob.slice(0, 4).arrayBuffer()))) continue;
+      rasters.set(layer.id, { bytesUrl, blob });
+      remainingBytes -= blob.size;
+    } catch (error) {
+      console.warn(`[GeoLibre] Could not read raster layer "${layer.name}".`, error);
+    }
+  }
+  return rasters;
 }
 
 /**
@@ -436,6 +498,9 @@ const CONTROL_METADATA_KEYS: ReadonlySet<string> = new Set([
   "bandNames",
   "sourceIds",
   "sourceKind",
+  // Never written by the control. Listed so the bytes are dropped when a raster
+  // is swapped under the same id; the sync re-adds them for an unchanged source.
+  EMBEDDED_RASTER_KEY,
   "localBytesUrl",
   "localFilePath",
   "bounds",
@@ -503,7 +568,19 @@ export function syncRasterLayersToStoreWithOptions(
         if (CONTROL_METADATA_KEYS.has(key) || key === STAC_ASSET_ACCESS_METADATA_KEY) continue;
         if (value !== undefined) preserved[key] = value;
       }
+      const attachment = existing.metadata[EMBEDDED_RASTER_KEY];
+      const bytesUrl = layer.metadata.localBytesUrl;
+      if (
+        typeof attachment === "string" &&
+        typeof bytesUrl === "string" &&
+        (existing.metadata.localBytesUrl === bytesUrl || isRasterLayerRestorePending(layer.id))
+      ) {
+        preserved[EMBEDDED_RASTER_KEY] = attachment;
+      }
       for (const key of GEOLIBRE_OWNED_METADATA_KEYS) {
+        // The URL the control holds is the live one. A stored URL may belong to
+        // an earlier control, which revoked it on removal.
+        if (key === "localBytesUrl" && bytesUrl) continue;
         if (key === STAC_ASSET_ACCESS_METADATA_KEY) {
           const sourceUrl = typeof layer.source.url === "string" ? layer.source.url : undefined;
           const access = sourceUrl ? stacAssetAccessFromLayer(existing, sourceUrl) : null;

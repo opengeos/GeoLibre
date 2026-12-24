@@ -12,6 +12,7 @@ import {
   redactCredentials,
   serializeProject,
 } from "@geolibre/core";
+import { withoutEmbeddedProjectRaster } from "@geolibre/plugins/raster-layer-sync";
 import { readDeploymentEnvValue, type EnvRecord } from "./deployment-env";
 import { EXPECTED_STATUS_HEADER } from "./diagnostics";
 import { isSerializationTooLargeError } from "./project-serialization-limits";
@@ -174,7 +175,10 @@ export function isShareableTitle(title: string): boolean {
 
 /** Canonicalize and redact project content exactly as the share write path does. */
 export function sanitizeSharedProjectContent(content: string): string {
-  return serializeProject(redactCredentials(parseProject(content)));
+  const project = parseProject(content);
+  return serializeProject(
+    redactCredentials({ ...project, layers: project.layers.map(withoutEmbeddedProjectRaster) }),
+  );
 }
 
 /** True only when the live project still equals the exact content sent remotely. */

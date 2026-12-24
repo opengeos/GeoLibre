@@ -11,11 +11,20 @@ import {
   serializeProject,
   splitProjectCredentials,
   useAppStore,
+  withoutHistory,
   type GeoLibreLayer,
   type GeoLibreProject,
 } from "@geolibre/core";
 import { getGeometryEditTargetLayerId } from "@geolibre/plugins/geo-editor-state";
 import { materializeEmbeddableVectorLayers } from "@geolibre/plugins/maplibre-vector";
+import {
+  EMBEDDED_RASTER_KEY,
+  embeddedRasterSize,
+  encodedRasterLength,
+  encodeProjectRaster,
+  findEmbeddableRasters,
+  limitEmbeddedProjectRasters,
+} from "@geolibre/plugins/raster-layer-sync";
 import type { FeatureCollection } from "geojson";
 import { type FormEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -58,7 +67,12 @@ import {
 import { fileBaseName } from "../lib/file-io/paths";
 import { isExportDataAllowed, isExportableGeojsonLayer } from "../lib/geojson-zip-export";
 import { dismissNotification, notify } from "../lib/notify";
-import { notifyUnsavedLocalRasters } from "../lib/local-raster-notices";
+import { notifyUnsavedLocalRasters, notifyUnsharedLocalRasters } from "../lib/local-raster-notices";
+import {
+  attachProjectRasters,
+  type EncodedRaster,
+  projectRasterLayersForSave,
+} from "../lib/project-raster-save";
 import { mergeStringLists } from "../lib/string-lists";
 import { fetchProjectFromUrl } from "../lib/project-url";
 import { getShareFetch } from "../lib/share-fetch";
@@ -1079,6 +1093,7 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
       exportableEditedCount: number;
       editedExportableLayerIds: string[];
     },
+    rasters: { count: number; bytes: number },
   ) =>
     new Promise<EmbedVectorDataPromptChoice>((resolve) => {
       setEmbedVectorDataPrompt({
@@ -1088,6 +1103,8 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
         exportableEditedCount: editedCounts.exportableEditedCount,
         editedExportableLayerIds: editedCounts.editedExportableLayerIds,
         bytes,
+        rasterCount: rasters.count,
+        rasterBytes: rasters.bytes,
         desktop,
         allowFileReferences: canSaveVectorFileReferences(desktop, IS_MAS_BUILD),
         allowExportData: isExportDataAllowed(),
@@ -1130,7 +1147,11 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
     return bytes;
   };
 
-  // Decides how a save serializes local vector layers. On the web they can only
+  // Decides how a save serializes local vector layers and local GeoTIFFs. One
+  // answer covers both. GeoTIFFs are embedded or left out: on the web any the
+  // app can read, on desktop only those the opened project already embedded.
+  //
+  // For vector layers: on the web they can only
   // be embedded (no filesystem path), so the prompt offers Embed or Save
   // without data. On desktop they can also be saved as file references that
   // reload from disk on reopen, so the prompt offers Embed or Save file
@@ -1140,8 +1161,16 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
   // the layers override to serialize (plus an optional `onProjectSaved` commit
   // callback that runs only after the project file write succeeds), an empty
   // result to use the live layers as-is, or "cancel" to abort the save.
-  const resolveLayersForSave = async (): Promise<
-    { layers?: GeoLibreLayer[]; onProjectSaved?: () => void } | "cancel"
+  const resolveVectorLayersForSave = async (
+    rasters: Awaited<ReturnType<typeof findEmbeddableRasters>>,
+  ): Promise<
+    | {
+        layers?: GeoLibreLayer[];
+        onProjectSaved?: () => void;
+        /** Whether the user chose to leave local GeoTIFFs out of the file. */
+        withoutRasters?: boolean;
+      }
+    | "cancel"
   > => {
     const state = useAppStore.getState();
     const embeddable = await materializeEmbeddableVectorLayers(state.layers);
@@ -1156,9 +1185,20 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
           (layer) => isReloadableLocalFileLayer(layer) && !embeddable.has(layer.id),
         )
       : [];
-    if (embeddable.size === 0 && localFileLayers.length === 0) return {};
-
+    const attachedRasters = limitEmbeddedProjectRasters(state.layers).filter(
+      (layer) => embeddedRasterSize(layer) > 0,
+    );
+    const rasterLayerIds = [...attachedRasters.map((layer) => layer.id), ...rasters.keys()];
     const count = embeddable.size + localFileLayers.length;
+    if (count === 0 && rasterLayerIds.length === 0) return {};
+    const rasterBytes = [
+      ...attachedRasters.map(embeddedRasterSize),
+      ...[...rasters.values()].map(({ blob }) => blob.size),
+    ].reduce((total, bytes) => total + encodedRasterLength(bytes), 0);
+    // The sandbox guard below is about vector file references, so it does not
+    // apply to a project that only has rasters to ask about.
+    const mustEmbed = IS_MAS_BUILD && count > 0;
+
     const bytes = estimateEmbedBytes(state.layers, embeddable);
     const remembered = saveChoicesForProject(saveChoicesRef.current, state.projectGeneration);
     saveChoicesRef.current = remembered;
@@ -1177,6 +1217,8 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
       warningBytes: LARGE_EMBED_WARNING_BYTES,
       discardedLayerIds,
       editedLayerIds: editedLayers.map((layer) => layer.id),
+      rasterBytes,
+      rasterLayerIds,
     });
     // A remembered choice the durability guard below would have to override is
     // not reusable: silently upgrading it to Embed would skip the prompt, and
@@ -1184,7 +1226,7 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
     // that a silent reuse deliberately leaves alone.
     const rememberedVectorChoice =
       reusableChoice !== undefined &&
-      durableVectorDataChoice(reusableChoice, IS_MAS_BUILD) !== reusableChoice
+      durableVectorDataChoice(reusableChoice, mustEmbed) !== reusableChoice
         ? undefined
         : reusableChoice;
     const writableEditedCandidates = listWritableLayerCandidates(editedLayers, {
@@ -1209,6 +1251,7 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
           exportableEditedCount: editedExportableLayerIds.length,
           editedExportableLayerIds,
         },
+        { count: rasterLayerIds.length, bytes: rasterBytes },
       ));
     // A project can be opened while a prompt is visible. Do not apply that
     // prompt's answer to the replacement project or continue saving stale data.
@@ -1407,7 +1450,7 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
     // project cannot restore its local vectors after the next launch. Embed is
     // the only durable save mode there. Keep this guard behind the dialog as
     // well, so an old remembered "reference" choice cannot bypass it.
-    const choice = durableVectorDataChoice(requestedChoice, IS_MAS_BUILD);
+    const choice = durableVectorDataChoice(requestedChoice, mustEmbed);
     if (choice === "cancel") return "cancel";
     saveChoicesRef.current = rememberProjectSaveChoices(
       saveChoicesRef.current,
@@ -1428,6 +1471,14 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
           rememberedVectorChoice === undefined && choice === "noembed"
             ? discardedLayerIds
             : remembered.discardedVectorLayerIds,
+        acknowledgedRasterBytes:
+          rememberedVectorChoice === undefined && choice === "embed"
+            ? rasterBytes
+            : remembered.acknowledgedRasterBytes,
+        discardedRasterLayerIds:
+          rememberedVectorChoice === undefined && choice === "noembed"
+            ? rasterLayerIds
+            : remembered.discardedRasterLayerIds,
       },
     );
 
@@ -1449,7 +1500,7 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
         if (savedLayer !== layer) changed = true;
         return savedLayer;
       });
-      return changed ? { layers } : {};
+      return { ...(changed ? { layers } : {}), withoutRasters: true };
     }
     const layers = useAppStore.getState().layers.map((layer) => {
       if (hasEditedGeometry(layer) && !isReloadableLocalFileLayer(layer)) {
@@ -1477,7 +1528,18 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
       }
       return layer;
     });
-    return changed ? { layers } : {};
+    return { ...(changed ? { layers } : {}), withoutRasters: true };
+  };
+
+  // Settles the data questions of a save: which local GeoTIFFs can be embedded,
+  // then the one prompt for them and the local vector layers.
+  const resolveLayersForSave = async () => {
+    const { layers, projectGeneration } = useAppStore.getState();
+    const rasters = isTauri() ? new Map<string, never>() : await findEmbeddableRasters(layers);
+    if (useAppStore.getState().projectGeneration !== projectGeneration) return "cancel";
+    const resolved = await resolveVectorLayersForSave(rasters);
+    if (resolved === "cancel") return "cancel";
+    return { ...resolved, rasters: resolved.withoutRasters ? null : rasters };
   };
 
   // Builds the current project with all local vector data embedded, for sharing.
@@ -1624,7 +1686,7 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
       }
       setRemoteSaveWarning(updated.warning ? updatedRemoteProject : null);
       // The shared copy cannot carry local raster data either.
-      notifyUnsavedLocalRasters(project.layers);
+      notifyUnsharedLocalRasters(project.layers);
       return true;
     } catch (error) {
       console.error("Failed to update shared project", error);
@@ -1793,7 +1855,7 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
           expectedDataByLayerId: snapshotPersistedProcessingOutputs(builtLayers),
         });
       }
-      notifyUnsavedLocalRasters(builtLayers);
+      notifyUnsharedLocalRasters(builtLayers);
       return true;
     } catch (error) {
       console.error("Failed to create project on share server", error);
@@ -1872,14 +1934,34 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
     ) {
       return false;
     }
-    const windowLabelPromise = isTauri() ? getCurrentWindowLabel() : Promise.resolve(null);
     // Capture when this saved revision was read from the store so concurrent
     // edits made during a slow disk write remain newer than the saved cutoff.
     const saveCapturedAt = new Date().toISOString();
-    const { project, defaultProjectName, projectPath } = buildCurrentProject(
-      undefined,
-      layersForSave.layers,
-    );
+    const layersBeforeRasterRead = useAppStore.getState().layers;
+    const rasters = new Map<string, EncodedRaster>();
+    for (const [id, { bytesUrl, blob }] of layersForSave.rasters ?? []) {
+      try {
+        rasters.set(id, { bytesUrl, encoded: await encodeProjectRaster(blob) });
+      } catch (error) {
+        console.warn("[GeoLibre] Could not embed a local raster layer.", error);
+      }
+    }
+    if (useAppStore.getState().projectGeneration !== saveProjectGeneration) return false;
+    const windowLabelPromise = isTauri() ? getCurrentWindowLabel() : Promise.resolve(null);
+    const {
+      project: snapshot,
+      defaultProjectName,
+      projectPath,
+    } = buildCurrentProject(undefined, layersForSave.layers);
+    const project = {
+      ...snapshot,
+      layers: projectRasterLayersForSave(
+        snapshot.layers,
+        useAppStore.getState().layers,
+        rasters,
+        layersForSave.withoutRasters,
+      ),
+    };
     // Move geocoding keys and uniquely named secret environment variables to
     // local credential storage (OS keychain on Tauri, localStorage on the web).
     // Ambiguous rows and failed writes fall through to the keep/strip prompt
@@ -1946,7 +2028,7 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
 
     // Track whether any project-mutating edit lands while prompts or disk writes
     // are in flight, so we never clear `isDirty` over unsaved concurrent edits.
-    let mutatedDuringWrite = false;
+    let mutatedDuringWrite = useAppStore.getState().layers !== layersBeforeRasterRead;
     const unsubscribeWriteWatch = useAppStore.subscribe((next, prev) => {
       if (
         next.layers !== prev.layers ||
@@ -2016,6 +2098,23 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
     // never attach its path or saved state to the replacement project.
     if (useAppStore.getState().projectGeneration !== saveProjectGeneration) return false;
     layersForSave.onProjectSaved?.();
+    if (rasters.size > 0) {
+      // Later saves and history read the live layers. Carry the attachment
+      // forward only after the write succeeds and only for what was saved.
+      const saved = new Map(
+        project.layers.flatMap((layer) => {
+          const raster = rasters.get(layer.id);
+          return raster && layer.metadata[EMBEDDED_RASTER_KEY] === raster.encoded
+            ? [[layer.id, raster] as const]
+            : [];
+        }),
+      );
+      withoutHistory(() => {
+        useAppStore.setState(({ layers }) => ({
+          layers: attachProjectRasters(layers, layers, saved),
+        }));
+      });
+    }
     setProjectPath(path);
     rememberRecentProject({
       path,
@@ -2052,8 +2151,7 @@ export function useProjectFileActions(mapControllerRef: MapControllerRef) {
     clearPersistedProcessingOutputFlags({
       expectedDataByLayerId: snapshotPersistedProcessingOutputs(projectToEgress.layers),
     });
-    // A local raster's data cannot go in the file, so it would vanish on reopen.
-    notifyUnsavedLocalRasters(project.layers);
+    notifyUnsavedLocalRasters(project.layers, !isTauri() && !layersForSave.withoutRasters);
     return true;
   };
 

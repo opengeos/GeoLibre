@@ -1,13 +1,13 @@
 /**
- * In-app notices for local rasters a project file cannot carry (GeoLibre#3120).
- * A raster read from a local file lives behind a session blob URL, which is
- * never saved, so a project reopens it only from a recorded desktop path. These
- * tell the user when a save leaves one out and when a reopen drops one, instead
- * of the layer silently disappearing.
+ * In-app notices when saving or reopening a project leaves out a local raster.
  */
 
 import type { GeoLibreLayer } from "@geolibre/core";
-import { isUnsavableLocalRaster } from "@geolibre/plugins/raster-layer-sync";
+import {
+  EMBEDDED_RASTER_KEY,
+  isUnsavableLocalRaster,
+  withoutEmbeddedProjectRaster,
+} from "@geolibre/plugins/raster-layer-sync";
 import i18next from "i18next";
 import { notify } from "./notify";
 import { isTauri } from "./is-tauri";
@@ -30,20 +30,42 @@ function formatLayerNames(names: string[]): string {
 }
 
 /**
- * Warns, after a save, about local rasters the saved file cannot reload. On the
- * web that is every local raster; on desktop only those without a file path.
+ * Warns, after a save to the share server, about local rasters the shared copy
+ * cannot show. Embedded GeoTIFFs count too: they are left out of the upload.
+ *
+ * @param layers - The layers that were shared.
+ */
+export function notifyUnsharedLocalRasters(layers: readonly GeoLibreLayer[]): void {
+  notifyUnsavedLocalRasters(layers.map(withoutEmbeddedProjectRaster));
+}
+
+/**
+ * Warns, after a save, about local rasters the saved file cannot reload.
  *
  * @param layers - The layers that were saved.
+ * @param embeddingRasters - Whether the save tried to embed local GeoTIFFs, so a
+ *   missing one did not fit or could not be read.
  */
-export function notifyUnsavedLocalRasters(layers: readonly GeoLibreLayer[]): void {
+export function notifyUnsavedLocalRasters(
+  layers: readonly GeoLibreLayer[],
+  embeddingRasters = false,
+): void {
   const desktop = isTauri();
   const names = layers
-    .filter((layer) => isUnsavableLocalRaster(layer, desktop))
+    .filter(
+      (layer) =>
+        isUnsavableLocalRaster(layer, desktop) &&
+        typeof layer.metadata[EMBEDDED_RASTER_KEY] !== "string",
+    )
     .map((layer) => layer.name);
   if (names.length === 0) return;
   notify.warning(i18next.t("raster.localRasterNotSaved", { count: names.length }), {
     description: i18next.t(
-      desktop ? "raster.localRasterNotSavedDescDesktop" : "raster.localRasterNotSavedDesc",
+      embeddingRasters
+        ? "raster.localRasterNotEmbeddedDesc"
+        : desktop
+          ? "raster.localRasterNotSavedDescDesktop"
+          : "raster.localRasterNotSavedDesc",
       { names: formatLayerNames(names) },
     ),
     durationMs: null,

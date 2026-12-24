@@ -36,6 +36,10 @@ export interface ProjectSaveChoices {
   acknowledgedEmbedBytes?: number;
   /** Layers whose data the user accepted discarding with an explicit Save without data. */
   discardedVectorLayerIds?: readonly string[];
+  /** Size of the embedded GeoTIFFs the user accepted, in bytes. */
+  acknowledgedRasterBytes?: number;
+  /** Local GeoTIFF layers the user accepted leaving out of the file. */
+  discardedRasterLayerIds?: readonly string[];
 }
 
 /** What the current save would write, measured against a remembered choice. */
@@ -51,6 +55,10 @@ export interface VectorDataSaveRisk {
    * Desktop references also lose geometry edits made since reading the file.
    */
   discardedLayerIds: readonly string[];
+  /** Size the local GeoTIFFs would add to the file, in bytes. */
+  rasterBytes?: number;
+  /** Local GeoTIFF layers this save would embed or leave out. */
+  rasterLayerIds?: readonly string[];
 }
 
 /**
@@ -103,6 +111,10 @@ export function rememberProjectSaveChoices(
  * Dismissing the prompt for one throwaway layer must not silently discard a
  * layer added afterwards, which is the one branch here that destroys data.
  *
+ * Local GeoTIFFs share the choice but have a stricter allowance: they are large
+ * and never grow through editing, so any increase past the acknowledged size is
+ * a raster the user was not asked about.
+ *
  * @param remembered - Choices scoped to the current project.
  * @param risk - What the current save would embed or discard.
  * @returns The reusable choice, or undefined when the user must confirm again.
@@ -111,7 +123,9 @@ export function reusableVectorDataChoice(
   remembered: ProjectSaveChoices,
   risk: VectorDataSaveRisk,
 ): VectorDataSaveChoice | undefined {
+  const rasterLayerIds = risk.rasterLayerIds ?? [];
   if (remembered.vectorData === "embed") {
+    if ((risk.rasterBytes ?? 0) > (remembered.acknowledgedRasterBytes ?? 0)) return undefined;
     if (risk.embedBytes < risk.warningBytes) return remembered.vectorData;
     const acknowledged = remembered.acknowledgedEmbedBytes;
     return acknowledged != null &&
@@ -121,6 +135,8 @@ export function reusableVectorDataChoice(
   }
   if (remembered.vectorData === "noembed") {
     if (risk.editedLayerIds?.length) return undefined;
+    const discardedRasters = new Set(remembered.discardedRasterLayerIds ?? []);
+    if (!rasterLayerIds.every((id) => discardedRasters.has(id))) return undefined;
     if (risk.discardedLayerIds.length === 0) return remembered.vectorData;
     const acknowledged = new Set(remembered.discardedVectorLayerIds ?? []);
     return risk.discardedLayerIds.every((id) => acknowledged.has(id))

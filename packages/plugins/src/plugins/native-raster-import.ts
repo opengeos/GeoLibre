@@ -11,6 +11,7 @@ import {
   markRasterLayersDeferred,
   RASTER_SOURCE_KIND,
 } from "./raster-layer-sync";
+import { embeddedRasterFile, MAX_EMBEDDED_RASTER_BYTES } from "./raster-project-data";
 
 /** Keep a browser file readable until its store layer is removed or replaced. */
 function retainFile(id: string, url: string): void {
@@ -83,8 +84,8 @@ export async function addNativeRaster(
 }
 
 /**
- * Restore desktop file references without mounting the MapLibre raster control
- * (see {@link addNativeRaster}).
+ * Restore embedded GeoTIFFs and desktop file references without mounting the
+ * MapLibre raster control (see {@link addNativeRaster}).
  *
  * @param reader - The host's local-path reader; `null` in the browser.
  * @returns The names of local rasters whose data could not be reloaded: no
@@ -99,6 +100,7 @@ export async function restoreNativeRasterFiles(
   const unrestorable: string[] = [];
   const scopeDeniedEntries: Array<{ layerId: string; path: string }> = [];
   const generation = useAppStore.getState().projectGeneration;
+  let remainingEmbeddedBytes = MAX_EMBEDDED_RASTER_BYTES;
   for (const layer of useAppStore.getState().layers) {
     const path = layer.metadata.localFilePath;
     if (
@@ -108,11 +110,22 @@ export async function restoreNativeRasterFiles(
       layer.metadata.localBytesUrl
     )
       continue;
-    if (skipPaths && typeof path === "string" && skipPaths.has(path)) continue;
     if (onlyPaths && (typeof path !== "string" || !onlyPaths.has(path))) continue;
     // An earlier iteration's read may have let the user replace the project.
     const current = () =>
       useAppStore.getState().layers.find((candidate) => candidate.id === layer.id) === layer;
+    if (!current()) continue;
+    const embedded = embeddedRasterFile(layer, remainingEmbeddedBytes);
+    if (embedded) {
+      const url = URL.createObjectURL(embedded);
+      useAppStore.getState().updateLayer(layer.id, {
+        metadata: { ...layer.metadata, localBytesUrl: url },
+      });
+      retainFile(layer.id, url);
+      remainingEmbeddedBytes -= embedded.size;
+      continue;
+    }
+    if (skipPaths && typeof path === "string" && skipPaths.has(path)) continue;
     if (!reader || typeof path !== "string" || !path) {
       if (current()) unrestorable.push(layer.name);
       continue;

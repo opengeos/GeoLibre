@@ -39,7 +39,10 @@ interface ProjectSnapshotDiffProps {
    * Restores one layer from `base`; returns true on success. Offered only
    * when comparing against the current project.
    */
-  onRestoreLayer?: (snapshot: ProjectHistorySnapshot, layerId: string) => boolean;
+  onRestoreLayer?: (
+    snapshot: ProjectHistorySnapshot,
+    layerId: string,
+  ) => boolean | Promise<boolean>;
 }
 
 type DiffResult =
@@ -236,8 +239,8 @@ export function ProjectSnapshotDiff({
   // date, and a restore must act on what the user is looking at.
   const restoreLayer =
     !computing && result?.ok && result.againstCurrent && onRestoreLayer
-      ? (layer: LayerDiff) => {
-          if (onRestoreLayer(base, layer.id)) {
+      ? async (layer: LayerDiff) => {
+          if (await onRestoreLayer(base, layer.id)) {
             setRestoredName(layer.name);
             setRevision((value) => value + 1);
           }

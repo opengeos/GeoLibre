@@ -315,6 +315,8 @@ export function captureLayerLibraryEntry(
   // capture below re-embeds current data (or drops the copy when the source can
   // re-fetch it), so never carry the old blob through.
   delete metadata.embeddedGeoJSON;
+  // A GeoTIFF embedded in the project file can be tens of megabytes.
+  delete metadata.embeddedGeoTiff;
 
   const controlPainted = isExternalNativeLayerRecord(layer);
   // Embed features only when the source cannot re-fetch them; a layer with a
