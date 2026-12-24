@@ -2132,6 +2132,60 @@ describe("sharing with groups", () => {
     }
   });
 
+  for (const failure of ["upload", "item", "import"] as const) {
+    it(`says that a published layer keeps its groups when its ${failure} fails`, async (t) => {
+      let failing = false;
+      const refused = (body: unknown) => {
+        const { maps = [], datasets } = body as GeoLensManifestRequest;
+        const refusal = { action: "error", errors: ["Refused."], messages: [] };
+        return {
+          accepted: true,
+          results: datasets.map((d) => ({
+            dataset_key: d.key,
+            job_id: "earlier",
+            action: "update",
+            ...(failing && failure === "item" ? refusal : {}),
+          })),
+          maps: maps.map((m) => ({ map_key: m.key, action: "update", map_id: "m", messages: [] })),
+        };
+      };
+      const panel = await publishPanel(
+        t,
+        refused,
+        () =>
+          failing && failure === "upload"
+            ? new Response("Too large", { status: 413 })
+            : { job_id: "job" },
+        undefined,
+        () =>
+          failing && failure === "import"
+            ? { status: "failed", error_message: "Bad data." }
+            : { status: "complete", dataset_id: "d" },
+      );
+      useAppStore.setState({ layers: [layer({ name: "Trails" })] });
+      const publish = async (groups: string) => {
+        choose(groups);
+        panel.publish();
+        await t.waitFor(() => assert.equal(panel.name.disabled, false));
+        return document.body.textContent!;
+      };
+      const failed = "Trails: not published";
+      const kept = labels.publishLayerKeepsGroups("Trails");
+      failing = true;
+      const unpublished = await publish("none");
+      assert.ok(unpublished.includes(failed) && !unpublished.includes(kept), "no dataset yet");
+      failing = false;
+      assert.ok(!(await publish("none")).includes(kept));
+      failing = true;
+      const geojson = { ...points, features: [...points.features, ...points.features] };
+      useAppStore.setState({ layers: [layer({ name: "Trails", geojson })] });
+      const current = await publish("");
+      assert.ok(current.includes(failed) && !current.includes(kept), "groups weren't sent");
+      const regrouped = await publish("none");
+      assert.ok(regrouped.includes(failed) && regrouped.includes(kept), regrouped);
+    });
+  }
+
   it("shares a map saved after its datasets with the chosen groups", async (t) => {
     const panel = await publishPanel(t, (body) => {
       const { datasets, maps } = body as GeoLensManifestRequest;

@@ -266,6 +266,7 @@ export interface GeoLensLabels {
   publishAcceptWarnings: string;
   publishAcceptWarningsTitle: string;
   publishLayerFailed: (name: string, reason: string) => string;
+  publishLayerKeepsGroups: (name: string) => string;
   publishLayerPending: (name: string) => string;
   publishNothing: string;
   publishPartial: (message: string) => string;
@@ -472,6 +473,7 @@ export const DEFAULT_GEOLENS_LABELS: GeoLensLabels = {
   publishAcceptWarningsTitle:
     "Publish with the warnings listed here. Any other warning stops the publish again.",
   publishLayerFailed: (name, reason) => `${name}: not published (${reason})`,
+  publishLayerKeepsGroups: (name) => `${name}: its dataset in GeoLens keeps the groups it had`,
   publishLayerPending: (name) =>
     `${name}: GeoLens is still processing it; publish again later to add it to the map`,
   publishNothing: "Nothing was published.",
@@ -2240,6 +2242,7 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
     plan: GeoLensPublishPlan,
     result: GeoLensPublishResult,
     toAccept: readonly GeoLensPublishWarning[] = [],
+    groupsSent = false,
   ): void => {
     results.replaceChildren();
     if (toAccept.length) results.append(warningsToAccept(toAccept));
@@ -2291,6 +2294,10 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
     }
     for (const failure of result.failed) {
       line(labels.publishLayerFailed(failure.name, failure.reason), true);
+      // GeoLens sets a dataset's groups when it imports the upload, so this one is shared as before.
+      if (groupsSent && !planned && plan.previous?.layerKeys[failure.layerId]) {
+        line(labels.publishLayerKeepsGroups(failure.name), true);
+      }
     }
     for (const waiting of result.pending) {
       if (!result.datasets.some((d) => layerByDatasetKey.get(d.datasetKey) === waiting.layerId)) {
@@ -2466,7 +2473,7 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
         errorLine.textContent = result.cancelled
           ? labels.publishCancelledInFlight
           : labels.publishUnknownOutcome(result.error);
-        showResult(plan, result);
+        showResult(plan, result, [], !!groups);
         return;
       }
       if (result.stopped) {
@@ -2474,7 +2481,7 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
           result.stopped === "before-map"
             ? labels.publishWarningsBeforeMap
             : labels.publishWarningsStopped;
-        showResult(plan, result, result.warnings);
+        showResult(plan, result, result.warnings, !!groups);
         review = results.firstElementChild as HTMLElement;
         return;
       }
@@ -2511,7 +2518,7 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
             : labels.publishError(result.error);
       }
       // Warnings about a project that was closed meanwhile can't be accepted here.
-      showResult(plan, result, projectChanged ? [] : result.warnings);
+      showResult(plan, result, projectChanged ? [] : result.warnings, !!groups);
     } catch (error) {
       status.textContent = "";
       if (error instanceof GeoLensPublishUnknownOutcomeError && !targetChanged()) {
