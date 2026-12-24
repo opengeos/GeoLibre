@@ -403,6 +403,22 @@ describe("accepting warnings for the layers they were given for", () => {
     assert.ok(panel.requests.length > before);
   });
 
+  it("asks to check the list when a checkbox is clicked before a new layer shows", async (t) => {
+    const layers = [drawing("shown"), drawing("other")];
+    const panel = await openPanel(t, layers, { mapMessages });
+    await panel.run("publishRun");
+    useAppStore.setState({ layers: [...layers, drawing("late")] });
+    // The list redraws a moment later, so the new layer isn't in it yet.
+    assert.ok(!document.body.textContent!.includes("late-name"));
+    panel.toggle("other");
+    const before = panel.requests.length;
+    panel.click(labels.publishAcceptWarnings);
+    // A run that went ahead hashes the layers before its first request.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(panel.requests.length, before);
+    assert.ok(document.body.textContent!.includes(labels.publishListChanged));
+  });
+
   it("still asks when the user unchecked another layer after one was added", async (t) => {
     const layers = [drawing("shown"), drawing("other")];
     const panel = await openPanel(t, layers, { mapMessages });

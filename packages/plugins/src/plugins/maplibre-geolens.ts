@@ -450,7 +450,7 @@ export const DEFAULT_GEOLENS_LABELS: GeoLensLabels = {
   publishWarningsBeforeMap:
     "The datasets were published, but the map wasn't saved yet. Review the warnings below.",
   publishLateWarnings: (count) =>
-    `GeoLens sent ${count} warning${count === 1 ? "" : "s"} about the published layers; see below.`,
+    `GeoLens sent ${count} warning${count === 1 ? "" : "s"} about the layers; see below.`,
   publishAcceptWarnings: "Accept warnings and publish",
   publishAcceptWarningsTitle:
     "Publish with the warnings listed here. Any other warning stops the publish again.",
@@ -2021,12 +2021,13 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
         checkbox.checked = entry.selected;
         checkbox.disabled = busy !== null;
         checkbox.addEventListener("change", () => {
-          choices.set(entry.layerId, checkbox.checked);
           // Changing a checkbox doesn't call for another look at the list, unless
-          // it already differed from the one the warnings were given for.
-          const same = warnedList === drawn;
+          // it already differed from the one the warnings were given for. A layer
+          // added since the last redraw hasn't been seen yet.
+          const seen = warnedList === drawn && listed(currentPlan()) === drawn;
+          choices.set(entry.layerId, checkbox.checked);
           renderPlan();
-          if (same) warnedList = drawn;
+          if (seen) warnedList = drawn;
         });
         titleRow.append(checkbox);
       }

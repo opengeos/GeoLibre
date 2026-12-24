@@ -1885,6 +1885,60 @@ describe("warnings before a publish", () => {
     assert.ok(page.includes("Cities: not published"));
   });
 
+  for (const refused of ["everything", "the map"] as const) {
+    it(`reports a check that refuses ${refused} instead of asking about its warning`, async (t) => {
+      const error = { code: "A099", severity: "error", message: "Refused." };
+      const panel = await publishPanel(
+        t,
+        (body) => datasetsFirst(() => ({ action: "update", job_id: "job" }), body),
+        undefined,
+        (body) => {
+          const { datasets, maps } = body as GeoLensManifestRequest;
+          if (datasets.length && refused === "the map") return { accepted: true, dry_run: true };
+          const [{ key, layers }] = maps!;
+          // The map waits for a dataset that was refused, as for one being ingested.
+          const wait = { code: "A052", severity: "error", message: "wait", layer: layers[0].key };
+          return {
+            accepted: false,
+            dry_run: true,
+            results: datasets.map((d) => ({
+              dataset_key: d.key,
+              action: "error",
+              errors: [error.message],
+              messages: [error, edited],
+            })),
+            maps: [
+              {
+                map_key: key,
+                action: "error",
+                messages: [datasets.length ? wait : error, wider],
+              },
+            ],
+          };
+        },
+      );
+      const run = await publishedBefore(panel, t);
+      await run(panel.publish);
+      assert.ok(!acceptButton(), "nothing to accept");
+      assert.equal(panel.maps().length, refused === "the map" ? 1 : 0);
+      const page = document.body.textContent!;
+      assert.ok(page.includes(`A057: ${wider.message}`));
+      if (refused === "the map") {
+        assert.ok(page.includes(`A099: ${error.message}`));
+        assert.ok(statusText().includes(labels.publishMapFailed));
+      } else {
+        assert.equal(panel.calls.filter((call) => call.path.endsWith("/apply")).length, 1);
+        assert.ok(statusText().includes(labels.publishNothing));
+        assert.ok(page.includes(labels.publishLayerFailed("Cities", error.message)));
+        assert.ok(panel.calls.some((call) => call.path === "/api/jobs/job/cancel"));
+
+        await run(() => panel.click(labels.publishDryRun));
+        assert.ok(statusText().includes(labels.publishDryRunDone));
+        assert.ok(!acceptButton(), "nothing to accept after a dry run");
+      }
+    });
+  }
+
   it("announces an error as an alert", async (t) => {
     const refuse = () => new Response("Bad gateway", { status: 502 });
     const panel = await publishPanel(t, refuse, undefined, refuse);

@@ -1419,7 +1419,7 @@ export interface GeoLensPublishResult {
    * published, or after the datasets but before the map. Null when it ran on.
    */
   stopped: "before-publish" | "before-map" | null;
-  /** The warnings that stopped a publish, or every warning a dry run gave. */
+  /** The warnings that stopped a publish, or a dry run's unless it refused everything. */
   warnings: GeoLensPublishWarning[];
   datasets: GeoLensManifestDatasetResult[];
   map: GeoLensManifestMapResult | null;
@@ -1675,7 +1675,8 @@ export class GeoLensPublishUnknownOutcomeError extends Error {
  *
  * A publish asks for a dry run before each apply. It stops when the answer
  * holds a warning that `acceptedWarnings` doesn't name, and returns with
- * `stopped` set. The second check judges the map only. Warnings about datasets
+ * `stopped` set. A check that refuses everything is returned as the publish's
+ * answer instead. The second check judges the map only. Warnings about datasets
  * that come with the apply itself are returned in `datasets`.
  *
  * Throws on an upload-phase cancellation, a refused first apply or an
@@ -1805,7 +1806,7 @@ export async function runGeoLensPublish(
       : warnings;
 
   onProgress?.({ phase: "apply" });
-  let first: GeoLensManifestResponse;
+  let first: GeoLensManifestResponse | undefined;
   let manifest: GeoLensManifestRequest | undefined;
   // Until then a failure can't have changed anything on the server.
   let applying = false;
@@ -1819,7 +1820,10 @@ export async function runGeoLensPublish(
     if (!options.dryRun && (manifest.maps?.length || manifest.datasets.length)) {
       const check = await applyManifest(client, { ...manifest, dry_run: true }, fetchImpl, signal);
       const warnings = unaccepted(publishWarnings(plan, check));
-      if (warnings.length > 0) {
+      if (warnings.length > 0 && !check.accepted) {
+        // Every item was refused, so accepting the warnings would change nothing.
+        first = check;
+      } else if (warnings.length > 0) {
         for (const jobId of uploadJobs.values()) void cancelJob(client, jobId, fetchImpl);
         return {
           dryRun: false,
@@ -1835,8 +1839,10 @@ export async function runGeoLensPublish(
         };
       }
     }
-    applying = !options.dryRun;
-    first = await applyManifest(client, manifest, fetchImpl, signal);
+    if (!first) {
+      applying = !options.dryRun;
+      first = await applyManifest(client, manifest, fetchImpl, signal);
+    }
   } catch (error) {
     if (
       manifest &&
@@ -1891,7 +1897,7 @@ export async function runGeoLensPublish(
   let runError: string | null = null;
   let cancelled = false;
   let stopped: GeoLensPublishResult["stopped"] = null;
-  let warnings = options.dryRun ? publishWarnings(plan, first) : [];
+  let warnings = options.dryRun && first.accepted ? publishWarnings(plan, first) : [];
 
   const byKey = new Map(entries.filter((e) => e.datasetKey).map((e) => [e.datasetKey!, e]));
   // A skip also answers for a job an earlier publish queued. Its data isn't
@@ -2024,8 +2030,9 @@ export async function runGeoLensPublish(
       // The first send wrote no map while its datasets were still ingesting.
       // With a job still running the map can't be written yet (and leaving its
       // layer out would remove it from an existing map), so wait for the next
-      // publish instead.
+      // publish instead. A check that refused everything queued no jobs.
       if (
+        !first.dryRun &&
         map &&
         map.action === "error" &&
         onlyWaitingOnJobs(map.messages) &&
@@ -2060,7 +2067,11 @@ export async function runGeoLensPublish(
             signal,
           );
           warnings = unaccepted(publishWarnings(plan, { datasets: [], maps: check.maps }));
-          if (warnings.length > 0) {
+          if (warnings.length > 0 && !check.accepted) {
+            // The map was refused, so accepting the warnings wouldn't save it.
+            warnings = [];
+            map = check.maps[0] ?? map;
+          } else if (warnings.length > 0) {
             stopped = "before-map";
             map = null;
           } else {
