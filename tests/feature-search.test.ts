@@ -735,18 +735,11 @@ describe("searchLayerFeatures — multi-layer literal priority and columnar GeoA
     };
     const batch = featureCollectionToGeoArrow(fc, { columnar: true })!;
     assert.ok(batch.columns, "expected columnar GeoArrow attributes");
-    const colLayer: GeoLibreLayer = {
-      id: "col-parcels",
-      name: "Columnar Parcels",
-      type: "geojson",
-      source: {},
-      visible: true,
-      opacity: 1,
-      style: {},
-      metadata: {},
-      fieldVisibility: { hidden_col: "hidden" as const },
+    const colLayer = layer("col-parcels", "Columnar Parcels", [], {
+      geojson: undefined,
+      fieldVisibility: { hidden_col: "hidden" },
       geoarrow: batch,
-    } as GeoLibreLayer;
+    });
 
     // String exact match + hidden/internal fields excluded
     const byApn = searchLayerFeatures([colLayer], "104-23-005");
@@ -769,5 +762,82 @@ describe("searchLayerFeatures — multi-layer literal priority and columnar GeoA
     assert.equal(searchLayerFeatures([colLayer], "+21")[0]?.matches[0]?.field, "sci");
     assert.equal(searchLayerFeatures([colLayer], "false")[0]?.matches[0]?.featureId, "p2");
     assert.equal(searchLayerFeatures([colLayer], "json-string-hit")[0]?.matches[0]?.field, "mixed");
+  });
+
+  it("does not let early fuzzy-only layers block a later diacritic-folded exact match", () => {
+    const fuzzyEarly = Array.from({ length: 4 }, (_, i) =>
+      layer(`fuzzy-${i}`, `Fuzzy ${i}`, [point({ name: "Malaca" }, `f-${i}`)]),
+    );
+    const foldedLate = layer("folded-exact", "Folded Exact", [
+      point({ name: "Málaga" }, "malaga-1"),
+    ]);
+
+    const groups = searchLayerFeatures([...fuzzyEarly, foldedLate], "Malaga", {
+      maxLayers: 4,
+    });
+    assert.equal(groups.length, 4);
+    assert.equal(groups[0].layerId, "folded-exact");
+    assert.equal(groups[0].matches[0].kind, "exact");
+    assert.equal(groups[0].matches[0].featureId, "malaga-1");
+  });
+
+  it("classifies dict-string columnar entries lazily within maxFeaturesPerLayer", () => {
+    // 2,500 features with 1,101 unique dictionary entries (< 50% -> dict-string,
+    // and > DICT_ARRAY_CACHE_LIMIT so the sparse map cache path is exercised).
+    const features: Feature[] = Array.from({ length: 2500 }, (_, i) => ({
+      type: "Feature",
+      id: `d-${i}`,
+      properties: {
+        tag: i === 0 ? "TargetTag" : `Category-${i % 1100}`,
+      },
+      geometry: { type: "Point", coordinates: [0, 0] },
+    }));
+    const batch = featureCollectionToGeoArrow(
+      { type: "FeatureCollection", features },
+      { columnar: true },
+    )!;
+    const col = batch.columns?.columns[0];
+    assert.ok(col && col.kind === "dict-string", "expected dict-string column");
+
+    // Track which dictionary indices are actually touched during the scan.
+    const touched = new Set<number>();
+    const trackedBatch = {
+      ...batch,
+      columns: {
+        names: batch.columns!.names,
+        columns: [
+          {
+            ...col,
+            dictionary: new Proxy(col.dictionary, {
+              get(target, prop, receiver) {
+                if (typeof prop === "string" && /^\d+$/.test(prop)) {
+                  touched.add(Number(prop));
+                }
+                return Reflect.get(target, prop, receiver);
+              },
+            }),
+          },
+        ],
+      },
+    };
+    const dictLayer = layer("dict-large", "Dict Large", [], {
+      geojson: undefined,
+      geoarrow: trackedBatch,
+    });
+
+    // maxFeaturesPerLayer: 1 must only inspect row 0's dictionary code, not all 1,101 entries.
+    const hitFirst = searchLayerFeatures([dictLayer], "TargetTag", {
+      maxFeaturesPerLayer: 1,
+    });
+    assert.equal(hitFirst[0]?.matches[0]?.featureId, "d-0");
+    assert.equal(hitFirst[0]?.truncated, true);
+    assert.equal(touched.size, 1);
+
+    touched.clear();
+    const missLater = searchLayerFeatures([dictLayer], "Category-500", {
+      maxFeaturesPerLayer: 1,
+    });
+    assert.deepEqual(missLater, []);
+    assert.equal(touched.size, 1);
   });
 });

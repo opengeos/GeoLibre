@@ -342,7 +342,8 @@ type ActiveGeoArrowColumn =
       readonly dictionary: readonly string[];
       readonly codes: Uint32Array;
       readonly nulls?: Uint8Array;
-      readonly dictMatches: ReadonlyArray<ScoredMatch | null>;
+      readonly dictArrayCache?: Array<ScoredMatch | null | undefined>;
+      readonly dictMapCache?: Map<number, ScoredMatch | null>;
     }
   | {
       readonly kind: "string";
@@ -355,10 +356,33 @@ type ActiveGeoArrowColumn =
       readonly values: ReadonlyArray<unknown>;
     };
 
+const DICT_ARRAY_CACHE_LIMIT = 1024;
+
 /**
- * Pre-filter and pre-classify columns of a columnar GeoArrow batch once per
- * pass so non-matching numeric, boolean, and dictionary-encoded columns are
- * eliminated before the per-feature loop runs.
+ * Extract searchable text from an arbitrary property value while applying the
+ * same numeric/boolean gates across both row-object and columnar `json` paths.
+ */
+function extractSearchableValue(
+  raw: unknown,
+  fuzzyPass: boolean,
+  allowNumeric: boolean,
+  canMatchBool: boolean,
+): string | null {
+  if (typeof raw === "string") return startsWithDataScheme(raw) ? null : raw;
+  if (typeof raw === "number") return allowNumeric && Number.isFinite(raw) ? String(raw) : null;
+  if (typeof raw === "boolean") {
+    return !fuzzyPass && !canMatchBool ? null : raw ? "true" : "false";
+  }
+  if (typeof raw === "bigint") return allowNumeric ? String(raw) : null;
+  return null;
+}
+
+/**
+ * Pre-filter columns of a columnar GeoArrow batch once per pass so non-matching
+ * numeric and boolean columns are eliminated before the per-feature loop runs.
+ * Dictionary-encoded string entries are classified lazily and cached on first
+ * referenced row so high-cardinality dictionaries stay strictly within
+ * `maxFeaturesPerLayer` and `layerBudgetMs`.
  */
 function prepareActiveGeoArrowColumns(
   names: readonly string[],
@@ -406,30 +430,20 @@ function prepareActiveGeoArrowColumns(
         });
         break;
       }
-      case "dict-string": {
-        let anyHit = false;
-        const dictMatches = new Array<ScoredMatch | null>(col.dictionary.length);
-        for (let d = 0; d < col.dictionary.length; d += 1) {
-          const entry = col.dictionary[d];
-          if (typeof entry !== "string" || startsWithDataScheme(entry)) {
-            dictMatches[d] = null;
-            continue;
-          }
-          const match = scoreValue(entry);
-          dictMatches[d] = match;
-          if (match) anyHit = true;
-        }
-        if (!anyHit) continue;
+      case "dict-string":
         active.push({
           kind: "dict-string",
           field,
           dictionary: col.dictionary,
           codes: col.codes,
           nulls: col.nulls,
-          dictMatches,
+          ...(col.dictionary.length <= DICT_ARRAY_CACHE_LIMIT
+            ? {
+                dictArrayCache: new Array<ScoredMatch | null | undefined>(col.dictionary.length),
+              }
+            : { dictMapCache: new Map<number, ScoredMatch | null>() }),
         });
         break;
-      }
       case "string":
         active.push({ kind: "string", field, values: col.values });
         break;
@@ -455,13 +469,14 @@ interface LayerScanState {
   truncated: boolean;
   budgetExhausted: boolean;
   hadLiteralMatch: boolean;
+  hasNonFuzzyMatch: boolean;
   spentMs: number;
 }
 
 function createLayerScanState(layer: GeoLibreLayer): LayerScanState | null {
   const inlineFeatures = layer.geojson?.features;
   const geoArrowBatch = inlineFeatures ? undefined : resolveLayerGeoArrow(layer);
-  const featureCount = inlineFeatures ? inlineFeatures.length : (geoArrowBatch?.featureCount ?? 0);
+  const featureCount = inlineFeatures ? inlineFeatures.length : geoArrowBatch?.featureCount ?? 0;
   if (featureCount === 0) return null;
   return {
     layer,
@@ -476,6 +491,7 @@ function createLayerScanState(layer: GeoLibreLayer): LayerScanState | null {
     truncated: false,
     budgetExhausted: false,
     hadLiteralMatch: false,
+    hasNonFuzzyMatch: false,
     spentMs: 0,
   };
 }
@@ -553,8 +569,12 @@ function recordFeatureMatch(
     state.exactCount += 1;
     if (boundsCache.inView) state.inViewExactCount += 1;
   }
-  if (kind === "fuzzy") state.fuzzyScores.set(featureId, fuzzyScore);
-  else state.fuzzyScores.delete(featureId);
+  if (kind === "fuzzy") {
+    state.fuzzyScores.set(featureId, fuzzyScore);
+  } else {
+    state.fuzzyScores.delete(featureId);
+    state.hasNonFuzzyMatch = true;
+  }
   state.best.set(featureId, {
     layerId: state.layer.id,
     layerName: state.layer.name,
@@ -679,7 +699,22 @@ function runLayerPass(state: LayerScanState, fuzzyPass: boolean, options: PassOp
           case "dict-string": {
             if (!isColumnValueValid(col.nulls, index)) continue;
             const code = col.codes[index];
-            const hit = col.dictMatches[code];
+            let hit: ScoredMatch | null | undefined = col.dictArrayCache
+              ? col.dictArrayCache[code]
+              : col.dictMapCache!.get(code);
+            if (hit === undefined) {
+              const entry = col.dictionary[code];
+              if (typeof entry !== "string" || startsWithDataScheme(entry)) {
+                hit = null;
+              } else if (!fuzzyPass) {
+                const literalKind = classifyLiteralText(entry, needle);
+                hit = literalKind ? { kind: literalKind, score: 0 } : null;
+              } else {
+                hit = classifyFuzzyText(entry, preparedQuery);
+              }
+              if (col.dictArrayCache) col.dictArrayCache[code] = hit;
+              else col.dictMapCache!.set(code, hit);
+            }
             if (!hit) continue;
             text = col.dictionary[code];
             kind = hit.kind;
@@ -743,7 +778,7 @@ function runLayerPass(state: LayerScanState, fuzzyPass: boolean, options: PassOp
           }
           case "json": {
             const raw = col.values[index];
-            const str = searchableText(raw);
+            const str = extractSearchableValue(raw, fuzzyPass, allowNumeric, canMatchBool);
             if (str === null) continue;
             text = str;
             if (!fuzzyPass) {
@@ -788,23 +823,13 @@ function runLayerPass(state: LayerScanState, fuzzyPass: boolean, options: PassOp
       for (let k = 0; k < keys.length; k += 1) {
         const field = keys[k];
         if (hasSkip && skip.has(field)) continue;
-        const raw = properties[field];
-        let text: string;
-        if (typeof raw === "string") {
-          if (startsWithDataScheme(raw)) continue;
-          text = raw;
-        } else if (typeof raw === "number") {
-          if (!allowNumeric || !Number.isFinite(raw)) continue;
-          text = String(raw);
-        } else if (typeof raw === "boolean") {
-          if (!fuzzyPass && !canMatchBool) continue;
-          text = raw ? "true" : "false";
-        } else if (typeof raw === "bigint") {
-          if (!allowNumeric) continue;
-          text = String(raw);
-        } else {
-          continue;
-        }
+        const text = extractSearchableValue(
+          properties[field],
+          fuzzyPass,
+          allowNumeric,
+          canMatchBool,
+        );
+        if (text === null) continue;
 
         let kind: FeatureMatchKind | null = null;
         let fuzzyScore = 0;
@@ -1007,8 +1032,9 @@ export function searchLayerFeatures(
   }
 
   // Phase 2: Fuzzy / diacritic-folded fallback over scanned layers while budget
-  // remains. Never starts fuzzy-only scans on new layers once `maxLayers` is
-  // already satisfied.
+  // remains. Keep scanning non-literal layers until `maxLayers` non-fuzzy
+  // groups are found (so early fuzzy-only hits cannot block a later
+  // diacritic-folded exact/prefix/contains match), bounded by `fuzzyBudgetCap`.
   if (allowFuzzy && !totalBudgetExhausted && states.length > 0) {
     const fuzzyPhaseStarted = now();
     const totalRemaining = totalBudgetMs - (fuzzyPhaseStarted - started);
@@ -1017,20 +1043,20 @@ export function searchLayerFeatures(
         ? Math.min(totalRemaining, DEFAULT_FUZZY_TOTAL_BUDGET_MS)
         : totalRemaining;
     if (fuzzyBudgetCap > 0) {
-      let matchedLayers = literalMatchedLayers;
+      let nonFuzzyMatchedLayers = literalMatchedLayers;
       for (const state of states) {
         if (state.budgetExhausted) continue;
         const exactFull = viewBbox
           ? state.inViewExactCount >= maxPerLayer
           : state.exactCount >= maxPerLayer;
         if (exactFull) continue;
-        if (!state.hadLiteralMatch && matchedLayers >= maxLayers) continue;
+        if (!state.hadLiteralMatch && nonFuzzyMatchedLayers >= maxLayers) continue;
         const layerRemaining = layerBudgetMs - state.spentMs;
         if (layerRemaining <= 0) continue;
         const passStarted = now();
         const fuzzyRemaining = fuzzyBudgetCap - (passStarted - fuzzyPhaseStarted);
         if (fuzzyRemaining <= 0) break;
-        const hadMatchesBefore = state.best.size > 0;
+        const hadNonFuzzyBefore = state.hasNonFuzzyMatch;
         runLayerPass(state, true, {
           needle,
           canMatchNumber,
@@ -1045,8 +1071,8 @@ export function searchLayerFeatures(
           restrictToView: options.restrictToView,
           now,
         });
-        if (!hadMatchesBefore && state.best.size > 0) {
-          matchedLayers += 1;
+        if (!hadNonFuzzyBefore && state.hasNonFuzzyMatch) {
+          nonFuzzyMatchedLayers += 1;
         }
       }
     }
