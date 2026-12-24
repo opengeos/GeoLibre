@@ -1,7 +1,7 @@
 import { type GeoLibreLayer, useAppStore, useLayer } from "@geolibre/core";
 import { getPaletteLegend } from "@geolibre/plugins/raster-palette";
 import { savedRasterSymbology } from "@geolibre/plugins/raster-symbology";
-import { type RasterData, readRasterData } from "@geolibre/processing";
+import { readRasterData, type RasterData } from "@geolibre/processing/raster-client";
 import { Button, Input, Select } from "@geolibre/ui";
 import { FileDown, ListChecks, Paintbrush, RefreshCw, Table2, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";

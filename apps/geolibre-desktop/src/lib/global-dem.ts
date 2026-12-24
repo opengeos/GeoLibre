@@ -1,9 +1,6 @@
-import {
-  convertRasterDataToCog,
-  readRasterData,
-  type RasterData,
-  type WhiteboxTool,
-} from "@geolibre/processing";
+import type { WhiteboxTool } from "@geolibre/processing";
+import { convertRasterDataToCog } from "@geolibre/processing/cog-convert";
+import { readRasterData, type RasterData } from "@geolibre/processing/raster-client";
 
 import { DOWNLOAD_GLOBAL_DEM_TOOL_ID } from "./global-dem-id";
 export { DOWNLOAD_GLOBAL_DEM_TOOL_ID } from "./global-dem-id";

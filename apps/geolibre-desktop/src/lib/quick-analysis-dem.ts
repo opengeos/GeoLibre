@@ -13,10 +13,10 @@ import type { CogDemSourceRegistration, registerCogDemSource } from "@geolibre/m
 import {
   createTileTerrainProvider,
   createWmtsLayerTerrainProvider,
-  TERRARIUM_TILE_URL,
   type TerrainElevationProvider,
   type TerrainTileBytesFetcher,
-} from "@geolibre/processing";
+} from "@geolibre/processing/terrain-source";
+import { TERRARIUM_TILE_URL } from "@geolibre/processing/terrain-viewshed";
 import { fileBaseName } from "./file-io/paths";
 import { isTauri } from "./is-tauri";
 import { fetchableUrl } from "./url-utils";

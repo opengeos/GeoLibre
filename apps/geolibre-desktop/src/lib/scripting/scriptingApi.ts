@@ -52,17 +52,8 @@ import { buildProjectSnapshot } from "../build-project-snapshot";
 import { withIdentifyTarget } from "../lightweight-html-export";
 import { buildProjectLightweightHtml } from "../lightweight-html-project";
 import { buildSelfContainedLayers } from "../self-contained-layers";
-import {
-  SCRIPT_MAP_CONTROL_EVENT,
-  SCRIPTABLE_MAP_CONTROLS,
-  SCRIPTABLE_PANELS,
-  getScriptIdentify,
-  isScriptableMapControl,
-  isScriptablePanel,
-  recordScriptMapControl,
-  setScriptIdentify,
-  type ScriptMapControlDetail,
-} from "./ui-controls";
+import { setControlVisible } from "./set-control-visible";
+import { getScriptIdentify, setScriptIdentify } from "./ui-controls";
 
 // The scripting command surface, shared by every programmatic entry point: the
 // Jupyter widget's postMessage bridge (useCommandBridge) and the in-app Python
@@ -546,65 +537,7 @@ export function createScriptingHandlers(deps: ScriptingDeps): ScriptingHandlers 
     // -- UI state (not saved in the project) ---------------------------------
     setIdentify: (params) => setScriptIdentify(params.layerId),
     getIdentify: () => getScriptIdentify(),
-    setControlVisible: (params) => {
-      const control = params.control;
-      const visible = Boolean(params.visible);
-      const options = params.options;
-      if (
-        options !== undefined &&
-        (options === null || typeof options !== "object" || Array.isArray(options))
-      ) {
-        throw new Error("setControlVisible: options must be an object");
-      }
-      if (isScriptablePanel(control)) {
-        // The shared helpers make opens idempotent. Always forward a close
-        // so it can cancel initialization before a panel becomes visible.
-        // Options (Measure's collapsed state and units, Minimap's size) are
-        // validated by the panel itself (GeoLibre#3241).
-        const app = createAppAPI(controllerRefFrom(getController));
-        if (!visible) app.closeControlPanel(control);
-        else if (options === undefined) app.openControlPanel(control);
-        else app.openControlPanel(control, options);
-        return visible;
-      }
-      if (options !== undefined) {
-        throw new Error("setControlVisible: options are only supported for measure and minimap");
-      }
-      if (isScriptableMapControl(control)) {
-        // Record before applying. The controller is created asynchronously, so a
-        // command flushed right after `geolibre:ready` can find none, and a
-        // renderer swap or project load drops what the old one had mounted.
-        // `useScriptControlRestore` replays this record onto each new
-        // controller, which is also what makes this work in `?maponly` embeds
-        // where no toolbar is mounted to re-apply anything.
-        recordScriptMapControl(control, visible);
-        // The boolean this returns is deliberately not gated on. It is not a
-        // clean success flag: on the MapLibre engine `addNavigationControl` and
-        // friends return false when the control is *already* mounted, so an
-        // idempotent `show_control` on a shown control -- normal for an API that
-        // sets absolute state rather than toggling -- would report failure.
-        // `toggleMapControl` can check it only because it always flips, so it
-        // never asks for a state that already holds. Telling a real refusal
-        // (Mapbox declines to hide attribution) from that benign case needs a
-        // visibility getter on MapEngine, which does not exist yet.
-        getController()?.setBuiltInControlVisible(control, visible);
-        // The toolbar, when mounted, owns the checkmark state and re-applies it
-        // on a renderer swap, so it has to hear about the change or it would
-        // undo it.
-        window.dispatchEvent(
-          new CustomEvent<ScriptMapControlDetail>(SCRIPT_MAP_CONTROL_EVENT, {
-            detail: { control, visible },
-          }),
-        );
-        return visible;
-      }
-      throw new Error(
-        `setControlVisible: unknown control ${JSON.stringify(control)}; expected one of ${[
-          ...SCRIPTABLE_PANELS,
-          ...SCRIPTABLE_MAP_CONTROLS,
-        ].join(", ")}`,
-      );
-    },
+    setControlVisible: (params) => setControlVisible(controllerRefFrom(getController), params),
     zoomToLayer: (params) => {
       const layerId = requireLayerId(params);
       const layer = useAppStore.getState().layers.find((item) => item.id === layerId);

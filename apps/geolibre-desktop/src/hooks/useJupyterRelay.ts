@@ -21,7 +21,7 @@ import {
   getPluginManager,
   listAssistantActivatablePlugins,
 } from "./usePlugins";
-import { type ScriptingHandlers, createScriptingHandlers } from "../lib/scripting/scriptingApi";
+import type { ScriptingHandlers } from "../lib/scripting/scriptingApi";
 
 // The app side of the desktop map-command relays. This is the SIBLING of
 // useNotebookBridge: that one receives commands over postMessage from the
@@ -146,27 +146,42 @@ function connectRelay<T>(
  *
  * Connects to the Jupyter relay whenever a Jupyter server is running, and
  * reconnects with backoff if its socket drops. Subscribes to the desktop shell's
- * Live MCP relay whenever the user has allowed it. Inert on web.
+ * Live MCP relay whenever the user has allowed it. Inert on web, where neither
+ * relay exists and the command surface is not loaded (issue #4110).
  *
  * @param mapControllerRef - Ref to the live map controller, read lazily by the
  *   command handlers.
  */
 export function useJupyterRelay(mapControllerRef: RefObject<MapEngine | null>): void {
   useEffect(() => {
-    const handlers = createScriptingHandlers({
-      getController: () => mapControllerRef.current,
-    });
-    const stopJupyter = connectRelay(
-      subscribeJupyterServer,
-      relaySocketUrl,
-      handlers,
-      "Jupyter relay",
-    );
-    const stopDesktop = isDesktopRuntime() ? connectDesktopRelay(handlers, mapControllerRef) : null;
+    if (!isDesktopRuntime()) return;
+    let stopped = false;
+    let stop: (() => void) | null = null;
+    import("../lib/scripting/scriptingApi")
+      .then(({ createScriptingHandlers }) => {
+        if (stopped) return;
+        const handlers = createScriptingHandlers({
+          getController: () => mapControllerRef.current,
+        });
+        const stopJupyter = connectRelay(
+          subscribeJupyterServer,
+          relaySocketUrl,
+          handlers,
+          "Jupyter relay",
+        );
+        const stopDesktop = connectDesktopRelay(handlers, mapControllerRef);
+        stop = () => {
+          void handlers.focusLocation?.({ clear: true });
+          stopJupyter();
+          stopDesktop();
+        };
+      })
+      .catch((error: unknown) => {
+        console.error("Could not start the map command relays", error);
+      });
     return () => {
-      void handlers.focusLocation?.({ clear: true });
-      stopJupyter();
-      stopDesktop?.();
+      stopped = true;
+      stop?.();
     };
     // Mount-only: the ref is stable and read lazily inside the handlers.
   }, [mapControllerRef]);

@@ -88,17 +88,17 @@ describe("clickedPointLayer", () => {
 });
 
 describe("resolveQuickTool", () => {
-  it("resolves tools from the vector registry", () => {
-    assert.equal(resolveQuickTool("buffer")?.id, "buffer");
-    assert.equal(resolveQuickTool("centroids")?.id, "centroids");
+  it("resolves tools from the vector registry", async () => {
+    assert.equal((await resolveQuickTool("buffer"))?.id, "buffer");
+    assert.equal((await resolveQuickTool("centroids"))?.id, "centroids");
   });
 
-  it("resolves tools from the network registry", () => {
-    assert.equal(resolveQuickTool("isochrone")?.id, "isochrone");
+  it("resolves tools from the network registry", async () => {
+    assert.equal((await resolveQuickTool("isochrone"))?.id, "isochrone");
   });
 
-  it("returns undefined for an unknown id", () => {
-    assert.equal(resolveQuickTool("not-a-tool"), undefined);
+  it("returns undefined for an unknown id", async () => {
+    assert.equal(await resolveQuickTool("not-a-tool"), undefined);
   });
 });
 

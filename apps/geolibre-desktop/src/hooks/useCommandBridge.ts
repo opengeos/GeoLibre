@@ -3,7 +3,7 @@ import { type RefObject, useEffect } from "react";
 import type { MapEngine } from "@geolibre/map";
 import { getEmbedHost, isEmbedded } from "./embedHost";
 import { attachEngineListeners } from "./commandBridgeEvents";
-import { createScriptingHandlers } from "../lib/scripting/scriptingApi";
+import type { ScriptingHandlers } from "../lib/scripting/scriptingApi";
 
 // Request/reply + event channel that backs the Python scripting API. Where
 // useEmbedBridge syncs the whole project, this handles the things the project
@@ -53,9 +53,18 @@ export function useCommandBridge(
 
     const controller = () => mapControllerRef.current;
 
-    // Command implementations are shared with the in-app Python console. A thrown
-    // handler is turned into an `ok:false` reply by the caller below.
-    const handlers = createScriptingHandlers({ getController: controller });
+    // Command implementations are shared with the in-app Python console. They
+    // bring the processing tools, so only an embedded app loads them (issue
+    // #4110). A failed load or a thrown handler is turned into an `ok:false`
+    // reply by the caller below.
+    let handlers: ScriptingHandlers | null = null;
+    const loading = import("../lib/scripting/scriptingApi").then(({ createScriptingHandlers }) => {
+      handlers = createScriptingHandlers({ getController: controller });
+      return handlers;
+    });
+    loading.catch((error: unknown) => {
+      console.error("Could not load the scripting commands", error);
+    });
 
     const reply = (requestId: string, ok: boolean, extra: object) => {
       host.postMessage(
@@ -65,18 +74,19 @@ export function useCommandBridge(
     };
 
     const handleCommand = async (message: CommandMessage) => {
-      // Own-property only, so an inherited member ("constructor", "toString", …)
-      // can never be invoked as a command.
-      const handler = Object.hasOwn(handlers, message.method)
-        ? handlers[message.method]
-        : undefined;
-      if (!handler) {
-        reply(message.requestId, false, {
-          error: `Unknown command "${message.method}"`,
-        });
-        return;
-      }
       try {
+        const commands = await loading;
+        // Own-property only, so an inherited member ("constructor", "toString", …)
+        // can never be invoked as a command.
+        const handler = Object.hasOwn(commands, message.method)
+          ? commands[message.method]
+          : undefined;
+        if (!handler) {
+          reply(message.requestId, false, {
+            error: `Unknown command "${message.method}"`,
+          });
+          return;
+        }
         const value = await handler(message.params ?? {});
         reply(message.requestId, true, { value });
       } catch (error) {
@@ -152,7 +162,7 @@ export function useCommandBridge(
     rafId = requestAnimationFrame(attachEngine);
 
     return () => {
-      void handlers.focusLocation?.({ clear: true });
+      void handlers?.focusLocation?.({ clear: true });
       window.removeEventListener("message", handleMessage);
       unsubscribe();
       if (rafId !== null) cancelAnimationFrame(rafId);

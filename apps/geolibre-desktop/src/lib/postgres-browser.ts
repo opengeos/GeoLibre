@@ -1,4 +1,4 @@
-import { fetchPostgisStatus, listPostgisTables } from "@geolibre/processing";
+import { fetchPostgisStatus, listPostgisTables } from "@geolibre/processing/sidecar-client";
 import type { TFunction } from "i18next";
 import { errorMessage } from "../components/layout/add-data/helpers";
 import { uniqueDatabaseTables } from "./database-tables";

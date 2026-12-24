@@ -6,16 +6,18 @@ import {
   DEFAULT_LOS_TARGET_HEIGHT_METERS,
   fetchLineOfSightProfile,
   greatCircleDistance,
-  MAX_EARTH_RADIUS_METERS,
   MAX_LINE_OF_SIGHT_METERS,
-  MAX_REFRACTION_COEFFICIENT,
-  MIN_EARTH_RADIUS_METERS,
   MIN_LINE_OF_SIGHT_METERS,
-  MIN_REFRACTION_COEFFICIENT,
-  type LineOfSightPoint,
+  type LngLat as LineOfSightPoint,
   type LineOfSightProfile,
   type LineOfSightResult,
-} from "@geolibre/processing";
+} from "@geolibre/processing/line-of-sight";
+import {
+  MAX_EARTH_RADIUS_METERS,
+  MAX_REFRACTION_COEFFICIENT,
+  MIN_EARTH_RADIUS_METERS,
+  MIN_REFRACTION_COEFFICIENT,
+} from "@geolibre/processing/earth-curvature";
 import { Button, Input, Label } from "@geolibre/ui";
 import { Eye, Layers, Loader2, RotateCcw, Settings2, X } from "lucide-react";
 import {

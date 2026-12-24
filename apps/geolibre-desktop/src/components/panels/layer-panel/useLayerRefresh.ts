@@ -49,7 +49,7 @@ import {
   type LayerRefreshStatus,
   type LayerRefreshTimer,
 } from "./layer-panel-utils";
-import { readMssqlTable } from "@geolibre/processing";
+import { readMssqlTable } from "@geolibre/processing/sidecar-client";
 import { MssqlReconnectRequiredError, withMssqlSession } from "../../../lib/mssql-sessions";
 import {
   reconcileMssqlWritebackMetadata,

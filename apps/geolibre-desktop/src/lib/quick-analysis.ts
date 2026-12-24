@@ -1,5 +1,4 @@
 import {
-  getRoutingConfig,
   shouldZoomToNewLayers,
   DEFAULT_LAYER_STYLE,
   useAppStore,
@@ -7,16 +6,10 @@ import {
   type MapScaleUnit,
 } from "@geolibre/core";
 import type { MapEngine } from "@geolibre/map";
-import {
-  getNetworkTool,
-  getVectorTool,
-  runAlgorithmCapture,
-  type ProcessingAlgorithm,
-} from "@geolibre/processing";
+import type { ProcessingAlgorithm } from "@geolibre/processing";
 import type { Feature, FeatureCollection } from "geojson";
 import { beginProcessingRun } from "./processing-history";
 import { markLayerAsProcessingOutput } from "./processing-output";
-import { buildToolDefaultParameters } from "./processing-tool-defaults";
 import { uniqueLayerName } from "./unique-layer-name";
 
 /**
@@ -29,6 +22,9 @@ import { uniqueLayerName } from "./unique-layer-name";
  * so the result is identical to running the same tool from the Processing
  * dialog — and it lands in the Processing History panel like any other run,
  * re-runnable and copyable as Python.
+ *
+ * The menus import this module at startup, so the registries load with the
+ * first run (issue #4110). Do not import `@geolibre/processing` statically here.
  */
 
 /** Synthetic layer id for the clicked point fed to a point-input tool. */
@@ -159,8 +155,8 @@ export function openQuickBufferInProcessing(
 ): string {
   const layerId = addClickedPointLayer(lng, lat, options.pointLayerName);
   const preset = bufferPresetsFor(options.scaleUnit)[0];
+  // The dialog fills in the tool's other defaults.
   const parameters: Record<string, unknown> = {
-    ...buildToolDefaultParameters(getVectorTool("buffer")),
     layer: layerId,
     distance: preset.distance,
     units: preset.units,
@@ -189,10 +185,8 @@ export function openQuickTravelTimeInProcessing(
   options: { mode?: "auto" | "pedestrian"; pointLayerName?: string } = {},
 ): string {
   const layerId = addClickedPointLayer(lng, lat, options.pointLayerName);
+  // The dialog fills in the tool's other defaults and the routing endpoint.
   const parameters: Record<string, unknown> = {
-    ...buildToolDefaultParameters(getNetworkTool("isochrone"), {
-      endpoint: getRoutingConfig().endpoint,
-    }),
     layer: layerId,
     mode: options.mode ?? "auto",
     metric: "time",
@@ -302,8 +296,9 @@ export interface QuickAnalysisRequest {
   mapControllerRef: { current: MapEngine | null };
 }
 
-/** Resolve a tool id against the registries Quick analysis draws from. */
-export function resolveQuickTool(toolId: string): ProcessingAlgorithm | undefined {
+/** Load the registries Quick analysis draws from and resolve a tool id against them. */
+export async function resolveQuickTool(toolId: string): Promise<ProcessingAlgorithm | undefined> {
+  const { getNetworkTool, getVectorTool } = await import("@geolibre/processing");
   return getVectorTool(toolId) ?? getNetworkTool(toolId);
 }
 
@@ -320,20 +315,24 @@ export function resolveQuickTool(toolId: string): ProcessingAlgorithm | undefine
  */
 export async function runQuickAnalysis(request: QuickAnalysisRequest): Promise<string | null> {
   const { toolId, parameters, resultName, extraLayers = [], mapControllerRef } = request;
-  const tool = resolveQuickTool(toolId);
-  if (!tool) {
-    setStatus({
-      phase: "error",
-      toolName: toolId,
-      message: `Unknown tool "${toolId}"`,
-    });
-    return null;
-  }
-
+  // Claimed before the tools load, so runs keep the order they were started in.
   const run = ++latestRun;
   const setRunStatus = (next: QuickAnalysisStatus): void => {
     if (run === latestRun) setStatus(next);
   };
+
+  let tool: ProcessingAlgorithm | undefined;
+  let unavailable = `Unknown tool "${toolId}"`;
+  try {
+    tool = await resolveQuickTool(toolId);
+  } catch (error) {
+    // The chunk with the tools did not load; the next run asks for it again.
+    unavailable = error instanceof Error ? error.message : String(error);
+  }
+  if (!tool) {
+    setRunStatus({ phase: "error", toolName: toolId, message: unavailable });
+    return null;
+  }
 
   setRunStatus({ phase: "running", toolName: tool.name });
   const tracker = beginProcessingRun({
@@ -355,6 +354,7 @@ export async function runQuickAnalysis(request: QuickAnalysisRequest): Promise<s
   };
 
   try {
+    const { runAlgorithmCapture } = await import("@geolibre/processing");
     const captured = await runAlgorithmCapture(tool, parameters, {
       layers: [...useAppStore.getState().layers, ...extraLayers],
       log,

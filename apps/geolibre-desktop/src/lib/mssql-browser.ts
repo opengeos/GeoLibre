@@ -1,4 +1,4 @@
-import { fetchMssqlStatus, listMssqlTables } from "@geolibre/processing";
+import { fetchMssqlStatus, listMssqlTables } from "@geolibre/processing/sidecar-client";
 import type { TFunction } from "i18next";
 import { isDesktopRuntime } from "./is-mobile";
 import { ignoreSidecarStartError, startGeoLibreSidecar } from "./sidecar";
