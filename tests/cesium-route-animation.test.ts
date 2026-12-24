@@ -212,6 +212,7 @@ function createMockGlobe(
       },
     },
     ColorBlendMode: { HIGHLIGHT: 0, REPLACE: 1, MIX: 2 },
+    ModelAnimationLoop: { NONE: 0, REPEAT: 1, MIRRORED_REPEAT: 2 },
     HeightReference: {
       NONE: 0,
       CLAMP_TO_GROUND: 1,
@@ -689,8 +690,16 @@ describe("CesiumRouteAnimationEngine", () => {
     }
   });
 
-  it("turns the model's rotors only while the route plays", () => {
+  it("turns the model's rotors with the route, not with the globe's clock", () => {
     const mock = createMockGlobe(0);
+    const primitiveAdded: ((primitive: unknown) => void)[] = [];
+    (mock.handle.scene as unknown as Record<string, unknown>).primitives = {
+      primitiveAdded: {
+        addEventListener: (cb: (primitive: unknown) => void) => {
+          primitiveAdded.push(cb);
+        },
+      },
+    };
     const settings: RouteAnimationSettings = {
       ...DEFAULT_ROUTE_ANIMATION_SETTINGS,
       progress: 0.25,
@@ -698,16 +707,45 @@ describe("CesiumRouteAnimationEngine", () => {
       aircraft: "drone",
       playing: false,
     };
+    const frames: ((now: number) => void)[] = [];
+    const realWindow = globalThis.window;
+    globalThis.window = {
+      requestAnimationFrame: (fn: (now: number) => void) => frames.push(fn),
+      cancelAnimationFrame: () => {},
+    } as never;
     const engine = new CesiumRouteAnimationEngine(mock.handle, settings, ROUTE, [], FLAT);
     try {
-      const model = mock.addedDataSources[0].entityList[2];
-      assert.equal(unwrap(model.model?.runAnimations), false);
+      const entity = mock.addedDataSources[0].entityList[2];
+      assert.equal(unwrap(entity.model?.runAnimations), false, "Cesium does not start them itself");
+
+      const ready: (() => void)[] = [];
+      const added: { loop: number; animationTime: (duration: number) => number }[] = [];
+      const activeAnimations = {
+        animateWhilePaused: false,
+        addAll: (options: (typeof added)[number]) => added.push(options),
+      };
+      const readyEvent = { addEventListener: (cb: () => void) => ready.push(cb) };
+      for (const cb of primitiveAdded) cb({ id: {}, readyEvent, activeAnimations });
+      assert.equal(ready.length, 0, "another model is left alone");
+      for (const cb of primitiveAdded) cb({ id: entity, readyEvent, activeAnimations });
+      ready[0]();
+      assert.equal(added.length, 1);
+      assert.equal(added[0].loop, 1);
+      assert.equal(activeAnimations.animateWhilePaused, true);
+      assert.equal(added[0].animationTime(0.5), 0);
+
       engine.applySettings({ ...settings, playing: true });
-      assert.equal(unwrap(model.model?.runAnimations), true);
+      frames.shift()!(1000);
+      frames.shift()!(1200);
+      assert.ok(Math.abs(added[0].animationTime(0.5) - 0.4) < 1e-9, "0.2 s of a 0.5 s turn");
+      // A new view starts its own time, the rotors go on.
+      engine.applySettings({ ...settings, playing: true, followCamera: true });
+      assert.ok(Math.abs(added[0].animationTime(0.5) - 0.4) < 1e-9);
       engine.applySettings({ ...settings, playing: false });
-      assert.equal(unwrap(model.model?.runAnimations), false);
+      assert.ok(Math.abs(added[0].animationTime(0.5) - 0.4) < 1e-9, "paused");
     } finally {
       engine.destroy();
+      globalThis.window = realWindow;
     }
   });
 
