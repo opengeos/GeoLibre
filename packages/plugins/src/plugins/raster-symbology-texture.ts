@@ -57,10 +57,20 @@ type ClassificationEntry = {
   /** Whether the ramp is reversed (from `rasterState.reversed`); baked into
    * the injected texture. */
   reversed: boolean;
-  /** Cache key for the built texture (breaks + ramp + colors + opacity + reverse). */
+  /** Cache key for the built textures (breaks + ramp + colors + opacity + reverse). */
   key: string;
-  texture?: GpuTexture;
+  /**
+   * The built texture per map. Each split-view pane renders on its own GPU
+   * device, which cannot sample a texture another device created.
+   */
+  textures: Map<RasterLayerManager, { key: string; texture: GpuTexture }>;
 };
+
+function destroyTextures(entry: ClassificationEntry | undefined): void {
+  if (!entry) return;
+  for (const { texture } of entry.textures.values()) texture.destroy?.();
+  entry.textures.clear();
+}
 
 /** Whether a symbology carries a usable custom color ramp. */
 function hasCustomColors(symbology: RasterSymbology): boolean {
@@ -199,8 +209,10 @@ export function installRasterClassification(control: unknown): void {
 
 function ensureTexture(manager: RasterLayerManager, entry: ClassificationEntry): GpuTexture | null {
   const key = symbologyKey(entry.symbology, entry.reversed, entry.state);
-  if (entry.texture && entry.key === key) return entry.texture;
-  entry.texture?.destroy?.();
+  const built = entry.textures.get(manager);
+  if (built?.key === key) return built.texture;
+  built?.texture.destroy?.();
+  entry.textures.delete(manager);
   try {
     const { classified, breaks, ramp, customColors, classOpacities } = entry.symbology;
     const reversed = entry.reversed;
@@ -235,12 +247,11 @@ function ensureTexture(manager: RasterLayerManager, entry: ClassificationEntry):
       COLORMAP_TEXTURE_WIDTH,
       1,
     );
-    entry.texture = createColormapTexture(manager._device as never, imageData) as GpuTexture;
-    entry.key = key;
-    return entry.texture;
+    const texture = createColormapTexture(manager._device as never, imageData) as GpuTexture;
+    entry.textures.set(manager, { key, texture });
+    return texture;
   } catch (error) {
     console.error("[GeoLibre] Failed to build raster classification texture", error);
-    entry.texture = undefined;
     return null;
   }
 }
@@ -270,7 +281,7 @@ function reconcile(control: unknown): void {
     // Drop stale textures when the layer returns to a plain named ramp.
     if (!symbology || !needsTexture(symbology)) {
       if (existing) {
-        existing.texture?.destroy?.();
+        destroyTextures(existing);
         entries.delete(layer.id);
         changed = true;
       }
@@ -296,12 +307,13 @@ function reconcile(control: unknown): void {
     const state = savedRasterState(layer);
     const key = symbologyKey(symbology, reversed, state);
     if (!existing) {
-      entries.set(layer.id, { symbology, reversed, state, key });
+      entries.set(layer.id, { symbology, reversed, state, key, textures: new Map() });
       changed = true;
     } else if (existing.key !== key) {
       existing.symbology = symbology;
       existing.state = state;
       existing.reversed = reversed;
+      existing.key = key;
       // Texture rebuilt lazily on next render via ensureTexture's key check.
       changed = true;
     }
@@ -317,9 +329,8 @@ function reconcile(control: unknown): void {
         if (!colors) return;
         const current = entries.get(id);
         if (!current || current.symbology.ramp !== ramp) return;
-        current.texture?.destroy?.();
-        current.texture = undefined;
-        manager._rebuild?.();
+        destroyTextures(current);
+        rebuildMaps(manager);
       });
     }
   }
@@ -327,13 +338,13 @@ function reconcile(control: unknown): void {
   // Drop entries for rasters that left the store.
   for (const id of [...entries.keys()]) {
     if (!seen.has(id)) {
-      entries.get(id)?.texture?.destroy?.();
+      destroyTextures(entries.get(id));
       entries.delete(id);
       changed = true;
     }
   }
 
-  if (changed) manager._rebuild?.();
+  if (changed) rebuildMaps(manager);
 }
 
 function subscribeToStore(): void {
@@ -354,8 +365,39 @@ function subscribeToStore(): void {
   });
 }
 
-// The single mounted control, set by installRasterClassification's caller.
+// The main map's control, set by installRasterClassification's caller.
 let currentControl: unknown = null;
+
+// The split-view panes' raster managers. They draw the entries the main
+// control reconciles, so they only have to redraw when those change.
+const paneManagers = new Set<RasterLayerManager>();
+
+/** Redraw the main map and every split-view pane. */
+function rebuildMaps(manager: RasterLayerManager): void {
+  manager._rebuild?.();
+  for (const pane of paneManagers) pane._rebuild?.();
+}
+
+/**
+ * Give a split-view pane's raster control the same classified and custom
+ * colormaps as the main map.
+ *
+ * @param control - The pane's mounted raster control.
+ * @returns Releases the pane's textures; call it before removing the control.
+ */
+export function attachPaneRasterClassification(control: unknown): () => void {
+  installRasterClassification(control);
+  const manager = (control as ControlWithManager)._layerManager;
+  if (!manager) return () => {};
+  paneManagers.add(manager);
+  return () => {
+    paneManagers.delete(manager);
+    for (const entry of entries.values()) {
+      entry.textures.get(manager)?.texture.destroy?.();
+      entry.textures.delete(manager);
+    }
+  };
+}
 
 /**
  * Points the classification manager at the active control and performs an
@@ -375,8 +417,7 @@ export function activateRasterClassification(control: unknown): void {
  * @param layerId - The layer id.
  */
 export function disposeRasterClassification(layerId: string): void {
-  const entry = entries.get(layerId);
-  entry?.texture?.destroy?.();
+  destroyTextures(entries.get(layerId));
   entries.delete(layerId);
   statsCache.delete(layerId);
   statsInflight.get(layerId)?.abort();
@@ -388,7 +429,7 @@ export function disposeRasterClassification(layerId: string): void {
  * (on control teardown).
  */
 export function disposeAllRasterClassification(): void {
-  for (const entry of entries.values()) entry.texture?.destroy?.();
+  for (const entry of entries.values()) destroyTextures(entry);
   entries.clear();
   for (const controller of statsInflight.values()) controller.abort();
   statsInflight.clear();

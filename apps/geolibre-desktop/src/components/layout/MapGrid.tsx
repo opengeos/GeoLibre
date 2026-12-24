@@ -18,6 +18,8 @@ import {
   isMapboxSupportedLayer,
   SecondaryMapCanvas,
 } from "@geolibre/map";
+import { PaneRasterMirror } from "@geolibre/plugins/pane-raster-mirror";
+import { isRasterControlStoreLayer } from "@geolibre/plugins/raster-layer-sync";
 import {
   Button,
   ColorField,
@@ -95,8 +97,11 @@ interface MapGridProps {
 /**
  * Lays out the workspace's map panes.
  *
- * With a single pane (the default) it renders the primary map untouched, so the
- * normal single-map DOM and behavior are unchanged. With a larger grid it tiles
+ * With a single pane (the default) the wrappers are `display: contents`, so the
+ * primary map is laid out as if they were absent. They stay in the tree because
+ * dropping them would remount the primary map on every layout change, which
+ * revokes the session URLs of rasters opened from local files (issue #4286).
+ * With a larger grid it tiles
  * the primary map plus one {@link SecondaryMapCanvas} per `secondaryMapViews`
  * entry into a CSS grid. Every pane shares the primary's basemap and layers;
  * each secondary pane carries a layer-visibility toggle so it can show a
@@ -113,33 +118,51 @@ export function MapGrid({ children }: MapGridProps) {
   const setPrimaryMapLabel = useAppStore((s) => s.setPrimaryMapLabel);
   const cesiumToken = useCesiumIonToken();
 
-  if (rows * cols <= 1) {
-    return <>{children}</>;
-  }
+  const split = rows * cols > 1;
 
   return (
     <div
-      className="grid h-full w-full gap-0.5 bg-border"
-      style={{
-        gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))`,
-        gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
-      }}
-      data-testid="map-grid"
+      className={split ? "grid h-full w-full gap-0.5 bg-border" : "contents"}
+      style={
+        split
+          ? {
+              gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))`,
+              gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
+            }
+          : undefined
+      }
+      data-testid={split ? "map-grid" : undefined}
     >
-      <div className="relative isolate min-h-0 min-w-0 overflow-hidden bg-background">
+      <div
+        className={
+          split ? "relative isolate min-h-0 min-w-0 overflow-hidden bg-background" : "contents"
+        }
+      >
         {children}
-        <PaneLabel
-          value={primaryMapLabel}
-          onChange={setPrimaryMapLabel}
-          ariaLabel={t("mapGrid.labelLabel", { number: 1 })}
-        />
+        {split ? (
+          <PaneLabel
+            value={primaryMapLabel}
+            onChange={setPrimaryMapLabel}
+            ariaLabel={t("mapGrid.labelLabel", { number: 1 })}
+          />
+        ) : null}
       </div>
-      {secondaryMapViews.map((pane, index) => (
-        <SecondaryMapPane key={pane.id} viewId={pane.id} index={index} cesiumToken={cesiumToken} />
-      ))}
+      {split
+        ? secondaryMapViews.map((pane, index) => (
+            <SecondaryMapPane
+              key={pane.id}
+              viewId={pane.id}
+              index={index}
+              cesiumToken={cesiumToken}
+            />
+          ))
+        : null}
     </div>
   );
 }
+
+const createPaneRasterMirror = (map: ConstructorParameters<typeof PaneRasterMirror>[0]) =>
+  new PaneRasterMirror(map);
 
 interface SecondaryMapPaneProps {
   viewId: string;
@@ -193,7 +216,7 @@ function SecondaryMapPane({ viewId, index, cesiumToken }: SecondaryMapPaneProps)
           // never take effect on an already-mounted pane.
           <CesiumCanvas key={cesiumToken} viewId={viewId} ionToken={cesiumToken} />
         ) : (
-          <SecondaryMapCanvas viewId={viewId} />
+          <SecondaryMapCanvas viewId={viewId} createLayerMirror={createPaneRasterMirror} />
         )}
       </SectionErrorBoundary>
       {is3d && !cesiumToken ? <CesiumTokenHint /> : null}
@@ -487,10 +510,14 @@ function PaneLayerToggle({ viewId, index, renderer }: PaneLayerToggleProps) {
               // Secondary MapLibre panes skip the global plugin paint/deck
               // bridge (`allowExternalBridge: false`) so unlocked per-pane
               // overrides cannot mutate primary-map plugin controls (Zarr,
-              // COG, 3D Tiles). Disable unlocked overrides for those layers.
+              // 3D Tiles). Disable unlocked overrides for those layers. Rasters
+              // are the exception: each pane draws them with its own control.
               const mainMapOnlyControl =
                 // eslint-disable-next-line local/no-renderer-kind-checks -- MapLibre secondary panes omit primary plugin bridges
-                renderer === "maplibre" && !syncLayers && controlRendersLayer(layer);
+                renderer === "maplibre" &&
+                !syncLayers &&
+                controlRendersLayer(layer) &&
+                !isRasterControlStoreLayer(layer);
 
               return (
                 <div

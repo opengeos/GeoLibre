@@ -1,0 +1,155 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { DEFAULT_LAYER_STYLE, type GeoLibreLayer } from "@geolibre/core";
+import type { Map as MapLibreMap } from "maplibre-gl";
+import {
+  PaneRasterMirror,
+  type PaneRasterControl,
+  type PaneRasterMirrorDeps,
+} from "../packages/plugins/src/plugins/pane-raster-mirror";
+
+function raster(id: string, overrides: Partial<GeoLibreLayer> = {}): GeoLibreLayer {
+  return {
+    id,
+    name: `${id}.tif`,
+    type: "cog",
+    source: { type: "raster" },
+    visible: true,
+    opacity: 1,
+    style: { ...DEFAULT_LAYER_STYLE },
+    metadata: {
+      sourceKind: "maplibre-gl-raster",
+      externalNativeLayer: true,
+      customLayerType: "raster",
+      rasterRenderEngine: "cog-tiler-wasm",
+      rasterState: { mode: "single", bands: [1], colormap: "viridis" },
+      localBytesUrl: `blob:${id}`,
+    },
+    ...overrides,
+  };
+}
+
+function setup(overrides: Partial<PaneRasterMirrorDeps> = {}) {
+  const calls: string[] = [];
+  const order: string[] = [];
+  const counts = { mounted: 0, removed: 0 };
+  let engine = "cog-tiler-wasm";
+  const control = {
+    getEngine: () => engine,
+    setEngine: (next: string) => {
+      engine = next;
+      calls.push(`engine:${next}`);
+    },
+    getRasters: () => order.map((id) => ({ id })),
+    addRaster: async (source: string, options: { id: string; beforeId?: string }) => {
+      order.push(options.id);
+      calls.push(`add:${options.id}:${source}:${options.beforeId ?? "top"}`);
+      return options.id;
+    },
+    removeRaster: (id: string) => {
+      order.splice(order.indexOf(id), 1);
+      calls.push(`remove:${id}`);
+    },
+    reorderRaster: (id: string, index: number) => {
+      order.splice(order.indexOf(id), 1);
+      order.splice(index, 0, id);
+    },
+    setRasterState: (id: string, state: { visible?: boolean; opacity?: number }) =>
+      calls.push(`state:${id}:${state.visible}:${state.opacity}`),
+    setRasterBeforeId: (id: string, beforeId: string | null) =>
+      calls.push(`before:${id}:${beforeId}`),
+  } as unknown as PaneRasterControl;
+  const mirror = new PaneRasterMirror({} as MapLibreMap, {
+    mountControl: async () => {
+      counts.mounted += 1;
+      return { control, remove: () => (counts.removed += 1) };
+    },
+    resolveSource: async (layer) => String(layer.metadata.localBytesUrl),
+    ...overrides,
+  });
+  return { mirror, calls, order, counts };
+}
+
+describe("PaneRasterMirror (#4286)", () => {
+  it("mounts no control until the pane shows a raster", async () => {
+    const { mirror, calls, counts } = setup();
+    await mirror.sync([raster("a", { visible: false }), raster("v", { metadata: {} })]);
+    assert.equal(counts.mounted, 0);
+    await mirror.sync([raster("a")]);
+    assert.equal(counts.mounted, 1);
+    assert.deepEqual(calls, ["add:a:blob:a:top"]);
+  });
+
+  it("patches visibility, opacity and symbology without reloading", async () => {
+    const { mirror, calls } = setup();
+    await mirror.sync([raster("a")]);
+    calls.length = 0;
+    await mirror.sync([raster("a")]);
+    assert.deepEqual(calls, []);
+    await mirror.sync([raster("a", { opacity: 0.4 })]);
+    await mirror.sync([raster("a", { visible: false, opacity: 0.4 })]);
+    assert.deepEqual(calls, ["state:a:true:0.4", "state:a:false:0.4"]);
+  });
+
+  it("reloads a raster whose data changed and drops one that left the project", async () => {
+    const { mirror, calls } = setup();
+    const layer = raster("a");
+    await mirror.sync([layer]);
+    calls.length = 0;
+    await mirror.sync([{ ...layer, metadata: { ...layer.metadata, localBytesUrl: "blob:new" } }]);
+    await mirror.sync([]);
+    assert.deepEqual(calls, ["remove:a", "add:a:blob:new:top", "remove:a"]);
+  });
+
+  it("keeps the project's raster order and the pane's beforeId", async () => {
+    const { mirror, calls, order } = setup();
+    mirror.setBeforeId("a", "roads");
+    await mirror.sync([raster("a"), raster("b")]);
+    assert.equal(calls[0], "add:a:blob:a:roads");
+    await mirror.sync([raster("b"), raster("a")]);
+    assert.deepEqual(order, ["b", "a"]);
+    calls.length = 0;
+    mirror.setBeforeId("a", "roads");
+    mirror.setBeforeId("a", undefined);
+    assert.deepEqual(calls, ["before:a:null"]);
+  });
+
+  it("follows the main map's rendering engine", async () => {
+    const { mirror, calls } = setup();
+    const layer = raster("a");
+    await mirror.sync([layer]);
+    calls.length = 0;
+    await mirror.sync([
+      { ...layer, metadata: { ...layer.metadata, rasterRenderEngine: "maplibre-gl-raster" } },
+    ]);
+    assert.deepEqual(calls, ["engine:maplibre-gl-raster"]);
+  });
+
+  it("draws the other rasters when one source cannot be read", async (t) => {
+    t.mock.method(console, "error", () => {});
+    const { mirror, order } = setup({
+      resolveSource: async (layer) => {
+        if (layer.id === "bad") throw new Error("denied");
+        return "blob:ok";
+      },
+    });
+    await mirror.sync([raster("bad"), raster("good")]);
+    assert.deepEqual(order, ["good"]);
+  });
+
+  it("applies the latest layers when synced while a pass is running", async () => {
+    const { mirror, order } = setup();
+    void mirror.sync([raster("a")]);
+    await mirror.sync([raster("b")]);
+    assert.deepEqual(order, ["b"]);
+  });
+
+  it("removes a control that finished mounting after the pane closed", async () => {
+    const { mirror, counts, calls } = setup();
+    const pending = mirror.sync([raster("a")]);
+    mirror.destroy();
+    await pending;
+    assert.equal(counts.removed, 1);
+    assert.deepEqual(calls, []);
+  });
+});

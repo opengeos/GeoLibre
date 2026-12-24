@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import { DEFAULT_LAYER_STYLE, type GeoLibreLayer } from "@geolibre/core";
-import { setExternalDeckLayerOrderHandler, syncLayer } from "../packages/map/src/layer-sync";
+import {
+  setExternalDeckLayerOrderHandler,
+  setMapDeckLayerOrderHandler,
+  syncLayer,
+} from "../packages/map/src/layer-sync";
 
 // A deck.gl raster (maplibre-gl-raster COG) registers as an external custom
 // layer but has no real MapLibre style layer to move, so layer-sync forwards
@@ -99,5 +103,21 @@ describe("external deck-layer order handler", () => {
     syncLayer(makeMapStub() as never, layer, "vector-line");
 
     assert.deepEqual(calls, []);
+  });
+
+  it("keeps a split-view pane's order away from the main map's control", () => {
+    const main: unknown[] = [];
+    const pane: unknown[] = [];
+    setExternalDeckLayerOrderHandler((id, beforeId) => main.push([id, beforeId]));
+    const paneMap = makeMapStub() as never;
+    setMapDeckLayerOrderHandler(paneMap, (id, beforeId) => pane.push([id, beforeId]));
+
+    syncLayer(paneMap, rasterDeckLayer(), "vector-line", false);
+    assert.deepEqual(pane, [["raster-1", "vector-line"]]);
+
+    setMapDeckLayerOrderHandler(paneMap, null);
+    syncLayer(paneMap, rasterDeckLayer(), "vector-line", false);
+    assert.equal(pane.length, 1);
+    assert.deepEqual(main, []);
   });
 });

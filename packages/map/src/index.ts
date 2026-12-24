@@ -84,7 +84,11 @@ export {
   type IdentifyScreenPoint,
 } from "./touch-identify";
 export { PANEL_RESIZE_END_EVENT, PANEL_RESIZE_START_EVENT } from "./map-resize";
-export { SecondaryMapCanvas, type SecondaryMapCanvasProps } from "./SecondaryMapCanvas";
+export {
+  SecondaryMapCanvas,
+  type PaneLayerMirror,
+  type SecondaryMapCanvasProps,
+} from "./SecondaryMapCanvas";
 export { CesiumCanvas, type CesiumCanvasProps } from "./CesiumCanvas";
 export { getPrimaryCesiumControlHost } from "./cesium-control-host";
 // Type-only: `cesium-widget-controls` statically imports `@cesium/widgets`, so

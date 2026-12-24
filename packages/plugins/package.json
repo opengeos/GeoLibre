@@ -99,6 +99,7 @@
     "./maplibre-geolens": "./src/plugins/maplibre-geolens.ts",
     "./deckgl-viz/registry": "./src/plugins/deckgl-viz/registry.ts",
     "./deckgl-viz/store-layer": "./src/plugins/deckgl-viz/store-layer.ts",
+    "./pane-raster-mirror": "./src/plugins/pane-raster-mirror.ts",
     "./raster-layer-sync": "./src/plugins/raster-layer-sync.ts",
     "./control-panels": "./src/control-panels.ts",
     "./graticule-coordinates": "./src/graticule-coordinates.ts",
