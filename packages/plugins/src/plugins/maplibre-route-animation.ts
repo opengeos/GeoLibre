@@ -641,6 +641,8 @@ class RouteAnimationEngine {
       this.settings.followCamera &&
       settings.followCamera &&
       settings.cameraView !== this.settings.cameraView;
+    // The time played without Follow was not spent in the view.
+    if (settings.followCamera && !this.settings.followCamera) this.viewSeconds = 0;
     this.settings = settings;
     if (viewChanged) {
       this.viewSeconds = 0;

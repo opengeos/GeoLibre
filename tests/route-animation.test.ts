@@ -913,6 +913,18 @@ describe("camera views", () => {
     });
   });
 
+  it("starts Sweep behind the aircraft when Follow is turned on during playback", () => {
+    withClock(true, (advance) => {
+      const { jumps } = start();
+      setRouteAnimationSettings({ followCamera: false, cameraView: "sweep", playing: true });
+      for (let i = 0; i < 20; i++) advance(250);
+      setRouteAnimationSettings({ followCamera: true });
+      assert.equal(jumps.at(-1)!.bearing, 90);
+      advance(250);
+      assert.ok(jumps.at(-1)!.bearing! < 90, "and then looks to the left");
+    });
+  });
+
   it("moves the camera once per frame while easing during playback", () => {
     withClock(false, (advance) => {
       const { jumps } = start();
