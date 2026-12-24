@@ -474,7 +474,8 @@ export const DEFAULT_GEOLENS_LABELS: GeoLensLabels = {
   publishAcceptWarningsTitle:
     "Publish with the warnings listed here. Any other warning stops the publish again.",
   publishLayerFailed: (name, reason) => `${name}: not published (${reason})`,
-  publishLayerKeepsGroups: (name) => `${name}: its dataset in GeoLens keeps the groups it had`,
+  publishLayerKeepsGroups: (name) =>
+    `${name}: if its dataset is in GeoLens, it keeps the groups it had`,
   publishUnchangedKeepGroups:
     "The groups of unchanged layers stay as they are in GeoLens. They were last published with " +
     "the same Groups choice; if someone changed their sharing in GeoLens since, change it there.",
@@ -1831,7 +1832,7 @@ interface PublishSection {
   dispose: () => void;
 }
 
-/** The most groups GeoLens accepts on one dataset or map. */
+/** The most groups GeoLens accepts on one dataset or map (`MAX_MANIFEST_GROUPS` on the server). */
 const MAX_PUBLISH_GROUPS = 100;
 
 const PUBLISH_STATUS_COLORS: Record<GeoLensPublishStatus, string> = {
@@ -1982,15 +1983,13 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
     if (count === 0) return labels.publishGroupsRequired;
     return count > MAX_PUBLISH_GROUPS ? labels.publishGroupsTooMany(MAX_PUBLISH_GROUPS) : "";
   };
+  /** The groups error as it was shown: the labels may change language meanwhile. */
+  let shownGroupsError = "";
   const clearGroupsError = (): void => {
-    const messages = [
-      labels.publishGroupsRequired,
-      labels.publishGroupsTooMany(MAX_PUBLISH_GROUPS),
-    ];
+    if (!shownGroupsError || groupsError()) return;
     // Another error stays: changing the groups doesn't answer it.
-    if (!groupsError() && messages.includes(errorLine.textContent ?? "")) {
-      errorLine.textContent = "";
-    }
+    if (errorLine.textContent === shownGroupsError) errorLine.textContent = "";
+    shownGroupsError = "";
   };
   groupsSelect.addEventListener("change", showGroupList);
   groupsBox.addEventListener("change", () => {
@@ -2375,6 +2374,7 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
     if (groupsProblem) {
       status.textContent = "";
       errorLine.textContent = groupsProblem;
+      shownGroupsError = groupsProblem;
       groupInputs()[0]?.focus();
       return;
     }

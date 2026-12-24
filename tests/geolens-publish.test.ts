@@ -2267,6 +2267,23 @@ describe("sharing with groups", () => {
     assert.deepEqual(panel.maps()[0].groups, ["g-parks"]);
   });
 
+  it("forgets the choice on another server or key that offers the same group ids", async (t) => {
+    const panel = await publishPanel(t, saved);
+    const pick = () => {
+      choose("choose");
+      check("Parks");
+    };
+    pick();
+    await panel.connect("https://other.example.com");
+    assert.equal(groupsSelect().value, "");
+    assert.equal(box("Parks").checked, false);
+    pick();
+    document.querySelector<HTMLInputElement>('input[type="password"]')!.value = "another-key";
+    await panel.connect("https://other.example.com");
+    assert.equal(groupsSelect().value, "");
+    assert.equal(box("Parks").checked, false);
+  });
+
   it("asks for a group instead of removing them all when none is checked", async (t) => {
     const panel = await publishPanel(t, saved);
     panel.plugin.applyProjectState?.(panel.app, reopenMap());
