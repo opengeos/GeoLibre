@@ -68,6 +68,7 @@ describe("deferred Overture query", () => {
     assert.match(usePlugins, /queryOvertureFeatures: queryOvertureFeaturesDeferred/);
     for (const source of [usePlugins, deferred]) {
       assert.doesNotMatch(source, /from\s+["']@geolibre\/plugins\/overture-query["']/);
+      assert.doesNotMatch(source, /^\s*import\s+["']@geolibre\/plugins\/overture-query["']/m);
       assert.doesNotMatch(source, /import\s+\*\s+as\s+\w+\s+from\s+["']@geolibre\/plugins["']/);
       assert.doesNotMatch(
         source,
