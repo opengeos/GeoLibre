@@ -482,7 +482,7 @@ class RouteAnimationEngine {
   private lastCustomLayerUrl = "";
   private lastCustomLayerId = "";
   // Follow-camera view state: the ease after a view change, the playback time
-  // spent in the view (for the orbit), and the map's center clamp as it was
+  // spent in the view (for the orbit and the sweep), and the map's center clamp as it was
   // before a view lifted the center off the ground (null while untouched).
   private readonly cameraEase = new RouteCameraEase();
   private viewSeconds = 0;

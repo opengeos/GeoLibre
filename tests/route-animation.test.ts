@@ -832,6 +832,7 @@ describe("camera views", () => {
     assert.equal(normalizeRouteAnimationSettings({ followCamera: true }).cameraView, "chase");
     assert.equal(normalizeRouteAnimationSettings({ cameraView: "drone" }).cameraView, "chase");
     assert.equal(normalizeRouteAnimationSettings({ cameraView: "orbit" }).cameraView, "orbit");
+    assert.equal(normalizeRouteAnimationSettings({ cameraView: "sweep" }).cameraView, "sweep");
     resetStore();
     assert.equal(setRouteAnimationSettings({ cameraView: "left" }), true);
     assert.equal(maplibreRouteAnimationPlugin.getProjectState?.()?.["cameraView" as never], "left");
