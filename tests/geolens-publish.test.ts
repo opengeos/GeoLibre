@@ -1688,6 +1688,51 @@ describe("warnings before a publish", () => {
     );
   });
 
+  it("keeps a dataset's warning when the second pass can't upload it again", async () => {
+    const saved = { serverUrl: SERVER, mapKey: "map-x", layerKeys: { a: "data-a", b: "data-b" } };
+    const [a, b] = [layer({ id: "a" }), layer({ id: "b" })];
+    const publish = (layers: GeoLibreLayer[], fetchImpl: GeoLensFetch) =>
+      runGeoLensPublish(connection, planGeoLensPublish(input({ layers, state: saved })), {
+        ...options(fetchImpl),
+        layers: new Map(layers.map((l) => [l.id, l])),
+      });
+    let uploads = 0;
+    const { fetchImpl } = fakeServer({
+      // First "a", then "b", then "b" and "a" again in the second pass.
+      "POST /api/ingest/upload": () =>
+        ++uploads === 3 ? new Response("Too large", { status: 413 }) : { job_id: "job" },
+      "GET /api/jobs/job": () => ({ status: "complete", dataset_id: "d" }),
+      "POST /api/ingest/manifest/apply": (body) => {
+        const { datasets, maps } = body as GeoLensManifestRequest;
+        if (datasets[0]?.key === "data-a") {
+          return datasetsFirst(() => ({ action: "create", job_id: "job" }), body);
+        }
+        if (!datasets.length) return mapAnswer(() => [])(body);
+        // "b" gets no job, so its data isn't confirmed; "a" was deleted.
+        const gone = maps![0].layers.find((l) => l.dataset_key === "data-a")!.key;
+        const message = { code: "A099", severity: "error", message: "gone", layer: gone };
+        return {
+          accepted: true,
+          results: [
+            { dataset_key: "data-b", action: "update", dataset_id: "d", messages: [queued] },
+          ],
+          maps: [{ map_key: "map-x", action: "error", messages: [message] }],
+        };
+      },
+    });
+    await publish([a], fetchImpl);
+    const result = await publish([a, b], fetchImpl);
+    assert.deepEqual(
+      result.failed.map((f) => f.layerId),
+      ["b"],
+    );
+    const said = result.datasets.find((d) => d.datasetKey === "data-b")?.messages;
+    assert.deepEqual(
+      said?.map((m) => m.message),
+      [queued.message],
+    );
+  });
+
   for (const [outcome, answer] of [
     ["fails", () => new Response("Bad gateway", { status: 502 })],
     ["finds a warning", mapAnswer(() => [wider])],
@@ -1754,7 +1799,7 @@ describe("warnings before a publish", () => {
     ["fails", () => new Response("Bad gateway", { status: 502 })],
     ["finds a warning", mapAnswer(() => [wider])],
   ] as const) {
-    it(`says nothing was published when the second check of a lost layer alone ${outcome}`, async (t) => {
+    it(`says nothing was published when only a lost layer is sent again and its check ${outcome}`, async (t) => {
       let lost = false;
       const gone = { code: "A099", severity: "error", message: "gone", layer: "" };
       const panel = await publishPanel(
@@ -1762,10 +1807,11 @@ describe("warnings before a publish", () => {
         (body) => {
           const { datasets, maps } = body as GeoLensManifestRequest;
           if (datasets.length) {
-            return datasetsFirst(() => ({ action: "update", job_id: "job" }), body);
+            return datasetsFirst(() => ({ action: "skip" }), body);
           }
           if (!lost) return mapAnswer(() => [])(body);
-          const messages = [{ ...gone, layer: maps![0].layers[0].key }];
+          const { key } = maps![0].layers.find((l) => l.dataset_key === "data-x")!;
+          const messages = [{ ...gone, layer: key }];
           return {
             accepted: true,
             maps: [{ map_key: maps![0].key, action: "error", messages }],
@@ -1778,7 +1824,10 @@ describe("warnings before a publish", () => {
             : { accepted: true, dry_run: true },
       );
       const run = await publishedBefore(panel, t);
+      useAppStore.setState({ layers: [layer(), layer({ id: "layer-2", name: "Unchanged" })] });
+      await t.waitFor(() => assert.ok(document.body.textContent!.includes("Unchanged")));
       await run(panel.publish);
+      assert.ok(statusText().includes(labels.publishDone));
       lost = true;
       await run(panel.publish);
       const page = document.body.textContent!;
@@ -1795,6 +1844,46 @@ describe("warnings before a publish", () => {
       }
     });
   }
+
+  it("says a dataset was published when the second pass only fails for a lost layer", async (t) => {
+    let lost = false;
+    let uploads = 0;
+    const panel = await publishPanel(
+      t,
+      (body) => {
+        const { datasets, maps } = body as GeoLensManifestRequest;
+        if (datasets.length) {
+          const result = lost ? { action: "update", job_id: "job" } : { action: "skip" };
+          return datasetsFirst(() => result, body);
+        }
+        if (!lost) return mapAnswer(() => [])(body);
+        const { key } = maps![0].layers.find((l) => l.dataset_key === "data-x")!;
+        const gone = { code: "A099", severity: "error", message: "gone", layer: key };
+        return {
+          accepted: true,
+          maps: [{ map_key: maps![0].key, action: "error", messages: [gone] }],
+        };
+      },
+      // Both layers, then the edited one, then the lost one in the second pass.
+      () => (++uploads === 4 ? new Response("Too large", { status: 413 }) : { job_id: "job" }),
+    );
+    const run = await publishedBefore(panel, t);
+    const show = async (name: string) => {
+      useAppStore.setState({ layers: [layer(), layer({ id: "layer-2", name })] });
+      await t.waitFor(() => assert.ok(document.body.textContent!.includes(name)));
+    };
+    await show("Before");
+    await run(panel.publish);
+    assert.ok(statusText().includes(labels.publishDone));
+    lost = true;
+    await show("Edited");
+    await run(panel.publish);
+    assert.equal(uploads, 4);
+    assert.ok(statusText().includes(labels.publishMapFailed));
+    const page = document.body.textContent!;
+    assert.ok(page.includes(labels.publishDatasetAction("Edited", "update", false)));
+    assert.ok(page.includes("Cities: not published"));
+  });
 
   it("announces an error as an alert", async (t) => {
     const refuse = () => new Response("Bad gateway", { status: 502 });

@@ -394,7 +394,8 @@ export const DEFAULT_GEOLENS_LABELS: GeoLensLabels = {
       : `${count} hidden layers will become public. Uncheck them to leave them out.`,
   publishUncheckedKept:
     "Publishing takes this layer off the map. Its dataset and sharing in GeoLens stay as they are.",
-  publishListChanged: "The layers changed, so nothing was sent. Check the list, then try again.",
+  publishListChanged:
+    "The layers or settings changed, so nothing was sent. Check them, then try again.",
   publishBasemap: (detail) => `Basemap: ${detail}`,
   publishDryRun: "Dry run",
   publishDryRunTitle: "Ask the server what publishing would do, without changing anything",
@@ -1961,9 +1962,10 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
       external: labels.publishStatusExternal,
     })[value];
 
-  /** The layers of a plan as the user judges them, with their folders, to compare two plans. */
+  /** What the user judges before publishing: the settings and the layers with their folders. */
   const listed = (plan: GeoLensPublishPlan | null): string =>
-    JSON.stringify(
+    JSON.stringify([
+      visibilitySelect.value,
       plan?.entries.map((entry) => {
         const builder = entry.mapLayer?.style_config?.builder as
           | Record<string, unknown>
@@ -1979,7 +1981,7 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
           builder?.folder_group_name,
         ];
       }),
-    ) ?? "";
+    ]);
   let drawn = "";
   /** The list as it was for the run whose warnings are shown, or as the user changed it since. */
   let warnedList = "";
@@ -2020,7 +2022,8 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
         checkbox.disabled = busy !== null;
         checkbox.addEventListener("change", () => {
           choices.set(entry.layerId, checkbox.checked);
-          // A layer added since the warnings still has to be pointed out.
+          // Changing a checkbox doesn't call for another look at the list, unless
+          // it already differed from the one the warnings were given for.
           const same = warnedList === drawn;
           renderPlan();
           if (same) warnedList = drawn;
@@ -2215,7 +2218,7 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
     const plan = currentPlan();
     // The list redraws a moment after a change, and later while changes keep
     // coming. A layer added, shown or renamed since must be seen before it is sent.
-    // Warnings are accepted for the layers they were given for.
+    // Warnings are accepted for the layers and settings they were given for.
     if (listed(plan) !== drawn || (acceptedWarnings && drawn !== warnedList)) {
       renderPlan();
       warnedList = drawn;
@@ -2349,18 +2352,19 @@ function buildPublishSection(app: GeoLibreAppAPI | null, fetchImpl: GeoLensFetch
         review = results.firstElementChild as HTMLElement;
         return;
       }
-      // A dataset counts as published once confirmed: not failed, not pending.
+      // A dataset counts as published once this run changed it: not when it was
+      // unchanged, failed or still pending.
       const unsettled = new Set([
         ...result.failed.map((f) => f.layerId),
         ...result.pending.map((p) => p.layerId),
       ]);
-      const settledKeys = new Set(
+      const changedKeys = new Set(
         result.datasets
-          .filter((d) => d.action !== "error" && d.action !== "blocked")
+          .filter((d) => !["skip", "error", "blocked"].includes(d.action))
           .map((d) => d.datasetKey),
       );
       const anyDataset = plan.entries.some(
-        (e) => e.datasetKey && settledKeys.has(e.datasetKey) && !unsettled.has(e.layerId),
+        (e) => e.datasetKey && changedKeys.has(e.datasetKey) && !unsettled.has(e.layerId),
       );
       const mapSaved = result.map !== null && result.map.action !== "error";
       status.textContent = dryRun

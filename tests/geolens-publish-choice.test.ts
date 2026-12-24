@@ -387,6 +387,22 @@ describe("accepting warnings for the layers they were given for", () => {
     assert.ok(sent.includes("late-data"), "the list was shown, so the next press goes ahead");
   });
 
+  it("asks to check the settings when Visibility changed after the warnings", async (t) => {
+    const panel = await openPanel(t, [drawing("shown")], { mapMessages });
+    panel.nameMap();
+    panel.share("internal");
+    await panel.run("publishRun");
+    panel.share("public");
+    const before = panel.requests.length;
+    panel.click(labels.publishAcceptWarnings);
+    // A run that went ahead hashes the layers before its first request.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(panel.requests.length, before);
+    assert.ok(document.body.textContent!.includes(labels.publishListChanged));
+    await panel.run("publishAcceptWarnings");
+    assert.ok(panel.requests.length > before);
+  });
+
   it("still asks when the user unchecked another layer after one was added", async (t) => {
     const layers = [drawing("shown"), drawing("other")];
     const panel = await openPanel(t, layers, { mapMessages });

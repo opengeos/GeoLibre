@@ -1799,7 +1799,7 @@ export async function runGeoLensPublish(
    * them. An acceptance names every warning it covers, so leaving out the ones
    * accepted earlier would have the next run ask for those again.
    */
-  const toAccept = (warnings: GeoLensPublishWarning[]): GeoLensPublishWarning[] =>
+  const unaccepted = (warnings: GeoLensPublishWarning[]): GeoLensPublishWarning[] =>
     warnings.every((warning) => options.acceptedWarnings?.has(publishWarningId(warning)))
       ? []
       : warnings;
@@ -1818,7 +1818,7 @@ export async function runGeoLensPublish(
     });
     if (!options.dryRun && (manifest.maps?.length || manifest.datasets.length)) {
       const check = await applyManifest(client, { ...manifest, dry_run: true }, fetchImpl, signal);
-      const warnings = toAccept(publishWarnings(plan, check));
+      const warnings = unaccepted(publishWarnings(plan, check));
       if (warnings.length > 0) {
         for (const jobId of uploadJobs.values()) void cancelJob(client, jobId, fetchImpl);
         return {
@@ -2059,7 +2059,7 @@ export async function runGeoLensPublish(
             fetchImpl,
             signal,
           );
-          warnings = toAccept(publishWarnings(plan, { datasets: [], maps: check.maps }));
+          warnings = unaccepted(publishWarnings(plan, { datasets: [], maps: check.maps }));
           if (warnings.length > 0) {
             stopped = "before-map";
             map = null;
@@ -2144,14 +2144,22 @@ export async function runGeoLensPublish(
       if (retry && !(retry.stopped === "before-publish" && publishedSome)) {
         // The retry doesn't send a dataset again that this pass published, so
         // carry over what the server said about it.
-        for (const result of retry.datasets) {
-          const earlier = first.datasets.find((d) => d.datasetKey === result.datasetKey);
-          const said = new Set(result.messages.map((m) => m.message));
-          result.messages.push(
-            ...(earlier?.messages ?? []).filter(
-              (m) => m.severity === "warning" && !said.has(m.message),
-            ),
-          );
+        for (const earlier of first.datasets) {
+          const messages = earlier.messages.filter((m) => m.severity === "warning");
+          const result = retry.datasets.find((d) => d.datasetKey === earlier.datasetKey);
+          if (result) {
+            const said = new Set(result.messages.map((m) => m.message));
+            result.messages.push(...messages.filter((m) => !said.has(m.message)));
+            // Unchanged since this pass, which did change it.
+            if (
+              result.action === "skip" &&
+              (earlier.action === "create" || earlier.action === "update")
+            ) {
+              result.action = earlier.action;
+            }
+          } else if (messages.length > 0) {
+            retry.datasets.push({ ...earlier, messages });
+          }
         }
         return retry;
       }
