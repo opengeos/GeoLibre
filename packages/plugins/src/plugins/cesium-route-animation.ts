@@ -258,8 +258,7 @@ export class CesiumRouteAnimationEngine {
   private removeModelErrorListener: (() => void) | null = null;
 
   // Follow-camera view state: the ease after a view change, the playback time
-  // spent in the view (for the orbit
-  // and the sweep), and whether the camera is in the cockpit.
+  // spent in the view (for the orbit and the sweep), and whether the camera is in the cockpit.
   private readonly cameraEase = new RouteCameraEase();
   private viewSeconds = 0;
   private inPilot = false;
