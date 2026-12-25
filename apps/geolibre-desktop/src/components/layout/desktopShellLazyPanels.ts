@@ -22,10 +22,13 @@ export const PrimaryCesiumCanvas = deferredComponent(() =>
   import("./PrimaryCesiumCanvas").then((module) => module.PrimaryCesiumCanvas),
 );
 
-/** The globe of a grid pane, which has none of the primary map's controls. */
-export const PaneCesiumCanvas = deferredComponent(() =>
+/** The globe canvas itself, shared between the primary host and grid panes. */
+export const DeferredCesiumCanvas = deferredComponent(() =>
   loadCesiumCanvas().then((module) => module.CesiumCanvas),
 );
+
+/** The globe of a grid pane, which has none of the primary map's controls. */
+export const PaneCesiumCanvas = DeferredCesiumCanvas;
 
 export const OgcProcessesDialog = lazy(() =>
   import("../processing/OgcProcessesDialog")

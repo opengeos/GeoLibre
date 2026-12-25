@@ -202,7 +202,7 @@ describe("first-view feature import graph", () => {
   });
 
   it("keeps the Mapbox, ArcGIS and Cesium engines out of the first-view static import graph", () => {
-    const graph = firstViewGraph().map((file) => path.relative(root, file));
+    const graph = new Set(firstViewGraph());
     const engines = [
       "mapbox-engine",
       "arcgis-engine",
@@ -214,10 +214,10 @@ describe("first-view feature import graph", () => {
     ].map((engine) => `packages/map/src/${engine}.ts`);
     for (const engine of engines) assert.ok(existsSync(path.join(root, engine)), engine);
     assert.deepEqual(
-      engines.filter((engine) => graph.includes(engine)),
+      engines.filter((engine) => graph.has(path.join(root, engine))),
       [],
     );
-    assert.ok(graph.includes("packages/map/src/map-controller.ts"));
+    assert.ok(graph.has(path.join(root, "packages/map/src/map-controller.ts")));
   });
 
   for (const library of ["h3-js", "geotiff", "maplibre-gl-time-slider", "@cesium/engine"]) {

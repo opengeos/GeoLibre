@@ -1416,9 +1416,13 @@ const appApiHost: AppApiHost = {
   buildProjectSnapshot: buildProjectEgressSnapshot,
   credentials: pluginCredentialHost,
   i18n,
-  // Only the Cesium engine has a scene, and its class must not be loaded here to check for it.
   getCesiumScene: (engine) =>
-    engine && "getCesiumScene" in engine ? (engine as CesiumEngine).getCesiumScene() : null,
+    // eslint-disable-next-line local/no-renderer-kind-checks -- reaches that engine's own handle
+    engine?.kind === "cesium" &&
+    "getCesiumScene" in engine &&
+    typeof engine.getCesiumScene === "function"
+      ? (engine as CesiumEngine).getCesiumScene()
+      : null,
   getPrimaryCesiumControlHost,
   addRasterToMap,
   readRasterWindow,
