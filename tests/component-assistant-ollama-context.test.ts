@@ -18,8 +18,7 @@ function sseReply(text: string): Response {
       model: "qwen2.5:7b-instruct",
       choices: [{ index: 0, delta, finish_reason: finishReason }],
     })}\n\n`;
-  const body =
-    chunk({ role: "assistant", content: text }) + chunk({}, "stop") + "data: [DONE]\n\n";
+  const body = chunk({ role: "assistant", content: text }) + chunk({}, "stop") + "data: [DONE]\n\n";
   return new Response(body, { headers: { "content-type": "text/event-stream" } });
 }
 
