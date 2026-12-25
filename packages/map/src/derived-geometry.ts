@@ -2,59 +2,132 @@ import bboxPolygon from "@turf/bbox-polygon";
 import bbox from "@turf/bbox";
 import centroid from "@turf/centroid";
 import convex from "@turf/convex";
-import { featureCollection, polygon as turfPolygon } from "@turf/helpers";
-import intersect from "@turf/intersect";
 import mask from "@turf/mask";
+import type { Feature, FeatureCollection, Geometry, MultiPolygon, Polygon } from "geojson";
 import type {
-  Feature,
-  FeatureCollection,
-  Geometry,
-  MultiPolygon,
-  Polygon,
-  Position,
-} from "geojson";
-import type {
-  Ellipsoid,
+  GeoLibreLayer,
   GeometryGeneratorType,
   LayerStyle,
   ValueArrowSettings,
 } from "@geolibre/core";
 import {
   VALUE_ARROW_MAX_VALUE,
-  contiguousCenterLongitude,
   getActiveEllipsoid,
   horizontalBbox,
   popupNumericValue,
-  splitPolygonalAtAntimeridian,
   styleValue,
   valueArrowSettings,
 } from "@geolibre/core";
-import { bufferGeometryEllipsoidalRaw } from "./ellipsoidal-buffer";
 
-function turfIntersectPolygons(
-  subject: Position[][],
-  clipBox: Position[][],
-): Polygon | MultiPolygon | null | undefined {
-  return intersect(featureCollection([turfPolygon(subject), turfPolygon(clipBox)]))?.geometry;
+let bufferGeometry: typeof import("./ellipsoidal-buffer").bufferGeometryEllipsoidal | undefined;
+let bufferLoad: Promise<void> | undefined;
+
+/**
+ * Load the code behind the `"buffer"` geometry generator. It holds JSTS, which
+ * is large and which no other generator needs, so it is fetched for the first
+ * layer that draws buffers. {@link buildGeneratedGeometry} derives no buffer
+ * before this resolves. A failed load can be tried again.
+ */
+export function loadGeometryBuffer(): Promise<void> {
+  return (bufferLoad ??= import("./ellipsoidal-buffer").then(
+    (module) => {
+      bufferGeometry = module.bufferGeometryEllipsoidal;
+    },
+    (error: unknown) => {
+      bufferLoad = undefined;
+      throw error;
+    },
+  ));
+}
+
+/** Whether these settings can give any buffer: a distance, or a field that supplies it. */
+function drawsBuffers(distance: number, property: string): boolean {
+  return (Number.isFinite(distance) && distance !== 0) || property.trim() !== "";
+}
+
+/** Whether any feature gets a buffer from `style`, which draws them. */
+function hasFeatureToBuffer(style: LayerStyle, collection: FeatureCollection): boolean {
+  const flat = styleValue(style, "geometryGeneratorBufferDistance");
+  const distance = Number.isFinite(flat) ? flat : 0;
+  const property = styleValue(style, "geometryGeneratorBufferProperty").trim();
+  return collection.features.some(
+    (feature) =>
+      feature.geometry &&
+      (property ? featureBufferDistance(feature, property, distance) : distance) !== 0,
+  );
 }
 
 /**
- * Buffer `geometry` by `distanceMeters` on `ellipsoid` (defaulting to the
- * active celestial body), splitting rings that cross ±180° into RFC 7946 parts
- * while leaving non-crossing outputs unchanged. Shared by derived geometry
- * symbology and plugins.
+ * Whether `style` draws buffers and {@link loadGeometryBuffer} has not resolved
+ * yet. With the layer's `collection`, only when it has features to buffer.
  */
-export function bufferGeometryEllipsoidal(
-  geometry: Geometry,
-  distanceMeters: number,
-  options?: { steps?: number; ellipsoid?: Ellipsoid },
-): Polygon | MultiPolygon | null {
-  const raw = bufferGeometryEllipsoidalRaw(geometry, distanceMeters, options);
-  if (!raw) return null;
-  const referenceLon = contiguousCenterLongitude(geometry) ?? 0;
-  const split = splitPolygonalAtAntimeridian(raw, referenceLon, turfIntersectPolygons);
-  if (split.type === "MultiPolygon" && split.coordinates.length === 0) return null;
-  return split;
+export function awaitsGeometryBuffer(style: LayerStyle, collection?: FeatureCollection): boolean {
+  return (
+    !bufferGeometry &&
+    styleValue(style, "geometryGenerator") === "buffer" &&
+    drawsBuffers(
+      styleValue(style, "geometryGeneratorBufferDistance"),
+      styleValue(style, "geometryGeneratorBufferProperty"),
+    ) &&
+    (!collection ||
+      (collection.features.length <= MAX_DERIVED_FEATURES && hasFeatureToBuffer(style, collection)))
+  );
+}
+
+/** Gives a layer sync its buffers once their code is loaded. */
+export class BufferResync {
+  private loading: Promise<void> | undefined;
+  private wanted = false;
+  private warned = false;
+
+  /**
+   * @param resync - Syncs the layers again, with the buffers.
+   * @param load - Loads the code. Tests pass one that fails.
+   */
+  constructor(
+    private readonly resync: () => void,
+    private readonly load = loadGeometryBuffer,
+  ) {}
+
+  /** Whether buffers are still to be drawn: a map capture waits for them. */
+  get pending(): boolean {
+    return this.wanted && this.loading !== undefined;
+  }
+
+  /** Called with the layers just synced. Loads the code if one of them waits for it. */
+  afterSync(layers: readonly GeoLibreLayer[]): Promise<void> {
+    // A vector layer waits without `geojson` too: its features can be elsewhere. The feature
+    // limit is left to the derivation, which can be given fewer after a filter.
+    this.wanted = layers.some(
+      (layer) =>
+        (layer.geojson || layer.type === "geojson") &&
+        awaitsGeometryBuffer(layer.style) &&
+        (!layer.geojson || hasFeatureToBuffer(layer.style, layer.geojson)),
+    );
+    if (this.wanted) this.loading ??= this.loadAndResync();
+    return this.loading ?? Promise.resolve();
+  }
+
+  private async loadAndResync(): Promise<void> {
+    try {
+      await this.load();
+    } catch (error) {
+      this.loading = undefined;
+      // The next sync tries again, and syncs are frequent: say it once.
+      if (!this.warned) {
+        this.warned = true;
+        console.warn("[GeoLibre] The buffer geometry generator failed to load", error);
+      }
+      return;
+    }
+    try {
+      this.resync();
+    } catch (error) {
+      console.error("[GeoLibre] The layers could not be synced with their buffers", error);
+    } finally {
+      this.loading = undefined;
+    }
+  }
 }
 
 /**
@@ -277,7 +350,8 @@ export function buildValueArrowPoints(
  * - `"bounding-box"`: the feature's axis-aligned bbox polygon.
  * - `"convex-hull"`: the feature's convex hull (needs ≥3 distinct vertices).
  * - `"buffer"`: a polygon buffer of `bufferDistance` meters, or of each
- *   feature's own `bufferProperty` value when that field is set.
+ *   feature's own `bufferProperty` value when that field is set. Empty until
+ *   {@link loadGeometryBuffer} has resolved.
  *
  * Features whose derived geometry cannot be computed (e.g. the hull of a
  * single point, a negative buffer that consumes the polygon) are skipped
@@ -304,7 +378,9 @@ export function buildGeneratedGeometry(
   const property = type === "buffer" ? bufferProperty.trim() : "";
   // A zero flat distance buffers nothing — unless a field supplies the real
   // distances, in which case it is only the fallback for unreadable values.
-  if (type === "buffer" && distance === 0 && !property) return EMPTY;
+  if (type === "buffer" && !drawsBuffers(distance, property)) return EMPTY;
+  // Not cached, so the sync after the load derives it.
+  if (type === "buffer" && !bufferGeometry) return EMPTY;
   // The active ellipsoid is part of the buffer's identity: switching bodies
   // changes the ground distance those metres cover, so it must not hit a cache
   // entry computed for the previous body.
@@ -408,8 +484,8 @@ function deriveFeature(
         // In data-defined mode the collection-wide zero guard no longer
         // applies, and a zero buffer would draw the untouched feature as if it
         // were its own buffer.
-        if (bufferDistance === 0 || !feature.geometry) return null;
-        const geometry = bufferGeometryEllipsoidal(feature.geometry, bufferDistance);
+        if (bufferDistance === 0 || !feature.geometry || !bufferGeometry) return null;
+        const geometry = bufferGeometry(feature.geometry, bufferDistance);
         return geometry
           ? { type: "Feature", properties: feature.properties ?? {}, geometry }
           : null;

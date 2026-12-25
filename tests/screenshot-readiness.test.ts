@@ -64,6 +64,23 @@ test("a loaded COG header cannot mask unfinished deck tiles or tile failures", (
   );
 });
 
+test("engine pending work such as lazy buffer geometry keeps readiness pending", () => {
+  assert.deepEqual(
+    inspectScreenshotLayers(map, [layer], [], {
+      ...probe,
+      enginePending: () => ["Buffer geometry"],
+    }),
+    { pending: ["Buffer geometry"], errors: [] },
+  );
+  assert.deepEqual(
+    inspectScreenshotLayers(map, [layer], [], {
+      ...probe,
+      enginePending: () => [],
+    }),
+    { pending: [], errors: [] },
+  );
+});
+
 test("a deck-rendered raster waits for the shared overlay only when interleaved", () => {
   // Interleaved (web): the shared deck overlay is the load signal, so a raster
   // it has not registered yet is still pending.

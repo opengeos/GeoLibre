@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { DEFAULT_LAYER_STYLE, type GeoLibreLayer, type LayerStyle } from "@geolibre/core";
+import { loadGeometryBuffer } from "../packages/map/src/derived-geometry";
 import { removeLayerFromMap, syncLayer } from "../packages/map/src/layer-sync";
 import {
   createPMTilesStoreLayer,
@@ -116,6 +117,10 @@ function lineLayer(style: Partial<LayerStyle> = {}): GeoLibreLayer {
     },
   };
 }
+
+// The buffers drawn below are built in the sync itself only once their code is loaded. What a sync
+// does before that is in derived-geometry, headless-layer-sync and map-controller.
+await loadGeometryBuffer();
 
 describe("inverted fill sync", () => {
   it("swaps the fill layer for a mask fill on its own source", () => {
