@@ -905,7 +905,11 @@ async function addZarrLayerExclusively(
   const patch: Partial<GeoLibreLayer> = {};
   const name = options.name?.trim();
   if (name) patch.name = name;
-  if (options.beforeLayerId) patch.beforeId = options.beforeLayerId;
+  // The control has put the layer on top. A layer of the project gives it its place in the list;
+  // any other id is a layer of the basemap's style, which the map looks up.
+  const { beforeLayerId } = options;
+  const hasPlace = store.layers.some((entry) => entry.id === beforeLayerId);
+  if (beforeLayerId && !hasPlace) patch.beforeId = beforeLayerId;
   if (options.minZoom !== undefined) {
     const layer = store.layers.find((entry) => entry.id === addedLayerId);
     if (layer) patch.source = { ...layer.source, minZoom: options.minZoom };
@@ -913,6 +917,7 @@ async function addZarrLayerExclusively(
   if (Object.keys(patch).length > 0) {
     store.updateLayer(addedLayerId, patch);
   }
+  if (hasPlace) store.moveLayerToGroup(addedLayerId, null, beforeLayerId);
 
   return addedLayerId;
 }

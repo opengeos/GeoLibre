@@ -291,6 +291,35 @@ describe("addZarrRasterLayer", () => {
     assert.ok(getExternalNativePaintBridge(id)?.setOpacity);
   });
 
+  it("goes beneath the layer it is given, or names a layer of the basemap for the map", async () => {
+    installStubModule();
+    const { addGeoJsonLayer } = useAppStore.getState();
+    const empty = { type: "FeatureCollection" as const, features: [] };
+    const roads = addGeoJsonLayer("Roads", empty);
+    const towns = addGeoJsonLayer("Towns", empty);
+
+    const colors = await addZarrRasterLayer(app, {
+      url: "https://example.org/climate.zarr",
+      variable: "tmax",
+      beforeLayerId: towns,
+    });
+    const { layers } = useAppStore.getState();
+    assert.deepEqual(
+      layers.map((layer) => layer.id),
+      [roads, colors, towns],
+    );
+    assert.equal(layers[1].beforeId, undefined, "its place in the list says it all");
+
+    const below = await addZarrRasterLayer(app, {
+      url: "https://example.org/climate.zarr",
+      variable: "tmin",
+      beforeLayerId: "basemap-labels",
+    });
+    const top = useAppStore.getState().layers.at(-1);
+    assert.equal(top?.id, below);
+    assert.equal(top?.beforeId, "basemap-labels");
+  });
+
   it("records a spatial reference the control resolved without being asked", async () => {
     // The panel's CRS fields and the store's own metadata both reach the layer
     // this way, so a caller that passes no CRS still gets the placement recorded.
