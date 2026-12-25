@@ -2,6 +2,11 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { parseHTML } from "linkedom";
 import { useAppStore } from "../packages/core/src/index";
+import { teardownZarrControl } from "../packages/plugins/src/plugins/components/zarr";
+import {
+  __setComponentsModuleLoaderForTests,
+  type ComponentsModules,
+} from "../packages/plugins/src/plugins/maplibre-components";
 import { maplibreDynamicalPlugin } from "../packages/plugins/src/plugins/maplibre-dynamical";
 import {
   __resetIcechunkRepositoriesForTests,
@@ -19,6 +24,7 @@ function fakeMap() {
   const layers = new Set<string>();
   const canvas = { style: { cursor: "" } };
   return {
+    getContainer: () => ({ clientWidth: 1024, clientHeight: 512 }),
     clicks,
     sources,
     layers,
@@ -48,8 +54,6 @@ function fakeMap() {
     removeLayer: (id: string) => void layers.delete(id),
   };
 }
-
-const REPOSITORY = "https://example.org/weather.icechunk";
 
 /** A small dataset whose winds sit in a group with their pressure levels, as the GFS ones do. */
 const collection = {
@@ -81,8 +85,23 @@ const collection = {
       long_name: "U component of wind",
     },
   },
-  assets: { "icechunk-https": { href: REPOSITORY, type: "application/x-icechunk" } },
+  assets: {
+    "icechunk-https": {
+      href: "https://example.org/weather.icechunk",
+      type: "application/x-icechunk",
+    },
+  },
 };
+
+/** The same on Google WeatherNext's grid: degrees from 0 right round the world, named x and y. */
+const world = JSON.parse(
+  JSON.stringify(collection)
+    .replace('"id":"weather"', '"id":"world"')
+    .replace("weather.icechunk", "world.icechunk")
+    .replace('"size":2,"extent":[0,1]', '"size":4,"extent":[0,270]')
+    .replaceAll('"latitude"', '"y"')
+    .replaceAll('"longitude"', '"x"'),
+) as typeof collection;
 
 /** An archive in memory, each array uncompressed in one chunk. */
 function archive() {
@@ -121,7 +140,7 @@ function archive() {
   };
   return {
     get: async (key: string) => files.get(key),
-    group: (path: string) => document(path, { node_type: "group" }),
+    group: (path: string, attributes = {}) => document(path, { node_type: "group", attributes }),
     coordinate: (path: string, steps: number[] | string[], units: string) =>
       array(path, [steps.length], units, steps),
     /** A variable, given what it holds at an index along each axis. */
@@ -179,6 +198,8 @@ describe("Dynamical panel", () => {
         return () => {};
       },
       openRightPanel: () => {},
+      addMapControl: () => true,
+      removeMapControl: () => {},
       closeRightPanel: () => {},
       getMap: () => maps.current,
       exportTextFile: async (name: string, text: string) => void exported.push({ name, text }),
@@ -190,6 +211,8 @@ describe("Dynamical panel", () => {
       useAppStore.getState().setPrimaryRenderer(originalRenderer);
       globalThis.fetch = originalFetch;
       __resetIcechunkRepositoriesForTests();
+      teardownZarrControl(app);
+      __setComponentsModuleLoaderForTests(null);
       if (selectValue) Object.defineProperty(selectProto, "value", selectValue);
       else delete (selectProto as { value?: unknown }).value;
       Object.assign(globalThis, { document: originalDocument, window: originalWindow });
@@ -243,9 +266,11 @@ describe("Dynamical panel", () => {
     assert.equal(pickButton().textContent, "Pick a point on the map");
   });
 
-  /** Open the panel on the small dataset, with a variable chosen. */
-  const openDataset = async (variable: string) => {
+  /** Open the panel on one of the small datasets, with a variable chosen. */
+  const openDataset = async (variable: string, dataset = collection) => {
     const files = archive();
+    const longitudes = dataset === world ? [0, 90, 180, 270] : [0, 1];
+    const columns = longitudes.length;
     files.coordinate("init_time", [0, 21600], "seconds since 1970-01-01");
     files.coordinate("lead_time", [0, 21600], "seconds");
     files.coordinate("statistic", ["mean", "standard_deviation"], "1");
@@ -253,29 +278,34 @@ describe("Dynamical panel", () => {
     files.group("pressure_level");
     files.coordinate("pressure_level/lead_time", [0, 10800], "seconds");
     files.coordinate("pressure_level/pressure_level", [1000, 500], "hPa");
-    files.coordinate("latitude", [1, 0], "degree_north");
-    files.coordinate("longitude", [0, 1], "degree_east");
+    files.coordinate(dataset === world ? "y" : "latitude", [1, 0], "degree_north");
+    files.coordinate(dataset === world ? "x" : "longitude", longitudes, "degree_east");
     // Three times as strong at 500 hPa, and one stronger in the second step.
-    files.variable("pressure_level/wind_u", [2, 2, 2, 2, 2], "m s-1", (at) => {
+    files.variable("pressure_level/wind_u", [2, 2, 2, columns, 2], "m s-1", (at) => {
       return (3 + at[1]) * (at[4] ? 3 : 1);
     });
+    files.variable("temperature_2m", [2, 2, 2, 2, columns], "degree_Celsius", (at) => {
+      return at[3] + at[4];
+    });
     __resetIcechunkRepositoriesForTests();
-    await shareRepositoryOpen(repositoryKey(REPOSITORY, "main"), async () => files);
+    const { href } = dataset.assets["icechunk-https"];
+    await shareRepositoryOpen(repositoryKey(href, "main"), async () => files);
+    // The catalog is read once for all the tests, so it always lists both.
+    const links = [collection, world].map(({ id }) => ({ rel: "child", href: `./${id}.json` }));
     globalThis.fetch = (async (url: string) =>
       Response.json(
-        url.endsWith("collection.json")
-          ? collection
-          : { links: [{ rel: "child", href: "./weather/collection.json" }] },
+        [collection, world].find(({ id }) => url.endsWith(`/${id}.json`)) ?? { links },
       )) as typeof fetch;
     maplibreDynamicalPlugin.deactivate?.(app);
     maplibreDynamicalPlugin.activate(app);
-    for (const value of ["weather", variable]) {
+    for (const value of [dataset.id, variable]) {
       const option = await found(() => container.querySelector(`option[value="${value}"]`));
       option.setAttribute("selected", "");
       const select = option.closest("select");
       assert.ok(select);
       select.dispatchEvent(new window.Event("change"));
     }
+    return files;
   };
 
   /** Wait for something the panel shows once its reads are done. */
@@ -320,17 +350,62 @@ describe("Dynamical panel", () => {
     assert.equal(await sliderText("Ensemble member"), "0");
   });
 
+  /** The lines of the CSV file the chart is saved to. */
+  const exportedLines = (): string[] => {
+    const buttons = Array.from(container.querySelectorAll("button"));
+    buttons.find((button) => button.textContent === "Download CSV")?.click();
+    return exported[0].text.trim().split("\n");
+  };
+
   it("exports the series of a variable in a group to a file name without its slash", async () => {
     await openDataset("pressure_level/wind_u");
     await sliderText("Pressure level", true);
     await chartAt(1, 0);
-    const buttons = Array.from(container.querySelectorAll("button"));
-    buttons.find((button) => button.textContent === "Download CSV")?.click();
+    const lines = exportedLines();
     assert.equal(exported[0]?.name, "weather-pressure_level-wind_u-0.000_1.000.csv");
-    assert.deepEqual(exported[0].text.trim().split("\n"), [
+    assert.deepEqual(lines, [
       "time_utc,pressure_level/wind_u (m s-1)",
       "1970-01-01T06:00:00.000Z,9",
       "1970-01-01T09:00:00.000Z,12",
     ]);
+  });
+
+  it("charts a point west of Greenwich on a grid of degrees from 0 to 360", async () => {
+    await openDataset("temperature_2m", world);
+    // Nearest to 270 degrees east, the last column.
+    await chartAt(-100, 0);
+    const [, first] = exportedLines();
+    assert.equal(first, "1970-01-01T00:00:00.000Z,4,4,4", "its mean, lowest and highest");
+  });
+
+  it("draws the colors of a grid of degrees without its CRS", async () => {
+    const files = await openDataset("temperature_2m", world);
+    // WeatherNext 2 has one, which says no more than that; WeatherNext 3 has none.
+    files.group("spatial_ref", {
+      crs_wkt:
+        'GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],' +
+        'PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]]',
+    });
+    /** What the renderer is asked to draw. */
+    const drawn: { proj4?: string; spatialDimensions?: object }[] = [];
+    const control = class {
+      on() {}
+      off() {}
+      hide() {}
+      async addLayer(_url: string, _variable: string, options: (typeof drawn)[number]) {
+        drawn.push(options);
+      }
+    };
+    __setComponentsModuleLoaderForTests(
+      async () => [{ ZarrLayerControl: control }, null] as unknown as ComponentsModules,
+    );
+    // The button waits for the sliders.
+    await sliderText("Statistic");
+    const buttons = Array.from(container.querySelectorAll("button"));
+    buttons.find((button) => button.textContent === "Add to map")?.click();
+    await found(() => (drawn.length > 0 ? container : null));
+    // With a projection, longitudes would no longer wrap at Greenwich.
+    assert.equal(drawn[0].proj4, undefined);
+    assert.deepEqual(drawn[0].spatialDimensions, { lat: "y", lon: "x" });
   });
 });

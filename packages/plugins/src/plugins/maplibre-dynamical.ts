@@ -27,6 +27,7 @@ import {
   bboxCenter,
   bboxContains,
   isLeadTimeDimension,
+  isProjectedGrid,
   isTemporalDimension,
   memberDimension,
   nearestIndex,
@@ -527,7 +528,7 @@ function readGridCoordinates(
         spatial.find((dim) => dim.axis === "x" || dim.name === "longitude")?.name ?? "longitude";
       const yName =
         spatial.find((dim) => dim.axis === "y" || dim.name === "latitude")?.name ?? "latitude";
-      const projected = projectedDimensions(dataset);
+      const projected = isProjectedGrid(dataset);
       const [x, y, projection] = await Promise.all([
         readCoordinate(store, xName),
         readCoordinate(store, yName),
@@ -1411,7 +1412,9 @@ function buildPanel(container: HTMLElement): () => void {
         }
       }
       const projected = projectedDimensions(dataset);
-      const storeProj4 = projected ? await readProjection(store) : null;
+      // Given a projection, even one of plain degrees, the renderer no longer wraps longitudes: of
+      // a grid from 0 to 360 it would draw nothing west of Greenwich.
+      const storeProj4 = isProjectedGrid(dataset) ? await readProjection(store) : null;
       // The renderer can change during the reads above; the globe may refuse this dataset now.
       if (globeBlock(dataset)) {
         setStatus(null);

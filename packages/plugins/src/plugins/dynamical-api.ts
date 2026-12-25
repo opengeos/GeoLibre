@@ -489,6 +489,14 @@ export function projectedDimensions(
 }
 
 /**
+ * Whether a dataset's cells are placed by its CRS. The names of its axes alone do not say so:
+ * WeatherNext calls its longitudes and latitudes x and y.
+ */
+export function isProjectedGrid(dataset: DynamicalDataset): boolean {
+  return projectedDimensions(dataset) !== null && !isGeographicGrid(dataset);
+}
+
+/**
  * The outer edges of a projected grid, from the cell-centre extents the collection lists.
  *
  * Returns:
