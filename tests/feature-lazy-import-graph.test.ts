@@ -3,6 +3,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+import { CODE_SPLITTING_GROUPS } from "../apps/geolibre-desktop/vite-chunking";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (file: string) => readFileSync(path.join(root, file), "utf8");
@@ -187,7 +188,7 @@ describe("first-view feature import graph", () => {
     assert.match(handlers, /await import\(["']@geolibre\/processing["']\)/);
   });
 
-  for (const library of ["h3-js", "geotiff"]) {
+  for (const library of ["h3-js", "geotiff", "maplibre-gl-time-slider"]) {
     it(`keeps ${library} out of the first-view static import graph`, () => {
       const importers = firstViewGraph().filter((file) => packageImports(file).includes(library));
       assert.deepEqual(
@@ -196,6 +197,18 @@ describe("first-view feature import graph", () => {
       );
     });
   }
+
+  it("keeps the vector control out of the chunk with its error helpers", () => {
+    const chunkName = (file: string) => {
+      const { name } = CODE_SPLITTING_GROUPS.at(-1)!;
+      assert.ok(typeof name === "function");
+      return name(`/repo/node_modules/maplibre-gl-vector/dist/${file}`);
+    };
+    // The first view imports the helpers, so they can't share a named chunk.
+    assert.equal(chunkName("errors.mjs"), null);
+    assert.equal(chunkName("errors-CcNBuU6B.js"), null);
+    assert.equal(chunkName("index.mjs"), "maplibre-gl-vector");
+  });
 
   it("keeps the processing tool library out of the default shell graph", () => {
     const entry = "apps/geolibre-desktop/src/App.tsx";

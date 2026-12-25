@@ -1,4 +1,4 @@
-import { type CogSourceSpec, type MosaicSourceSpec, resolveUrl } from "maplibre-gl-time-slider";
+import type { CogSourceSpec, MosaicSourceSpec } from "maplibre-gl-time-slider";
 import type { BandReading } from "maplibre-gl-raster";
 import { getActiveTimeSliderControl } from "../time-slider-state";
 import { usesMosaicManifest } from "./time-slider-source-url";
@@ -181,6 +181,7 @@ export async function identifyTimeSliderPixel(
   }
 
   const date = control.getCurrentDate();
+  const { resolveUrl } = await import("maplibre-gl-time-slider");
   const resolved = await resolveUrl(spec.url, date);
   if (signal?.aborted) return null;
 
