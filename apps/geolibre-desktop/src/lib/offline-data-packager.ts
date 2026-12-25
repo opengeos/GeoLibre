@@ -875,6 +875,7 @@ function sanitizePackagedMetadata(
 ): Record<string, unknown> {
   const next: Record<string, unknown> = { ...metadata };
   delete next.viewportLoading;
+  delete next.dynamicalArrows;
   delete next.arcgisEditBaseline;
   delete next.arcgisEditInfo;
   delete next.localFileReloadable;

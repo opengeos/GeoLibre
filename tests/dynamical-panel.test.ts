@@ -7,7 +7,10 @@ import {
   __setComponentsModuleLoaderForTests,
   type ComponentsModules,
 } from "../packages/plugins/src/plugins/maplibre-components";
-import { maplibreDynamicalPlugin } from "../packages/plugins/src/plugins/maplibre-dynamical";
+import {
+  followDynamicalArrows,
+  maplibreDynamicalPlugin,
+} from "../packages/plugins/src/plugins/maplibre-dynamical";
 import {
   __resetIcechunkRepositoriesForTests,
   repositoryKey,
@@ -17,14 +20,25 @@ import type { GeoLibreAppAPI } from "../packages/plugins/src/types";
 
 type ClickListener = (event: { lngLat: { lng: number; lat: number } }) => void;
 
-/** A map stub with what the pick and the point marker touch, recording both. */
+/** A map stub with what the pick, the point marker and a zoom to a layer touch. */
 function fakeMap() {
   const clicks = new Set<ClickListener>();
   const sources = new Map<string, { data: unknown }>();
   const layers = new Set<string>();
   const canvas = { style: { cursor: "" } };
+  let camera = { center: { lng: 0.5, lat: 0.5 }, zoom: 8 };
   return {
     getContainer: () => ({ clientWidth: 1024, clientHeight: 512 }),
+    getCenter: () => camera.center,
+    getZoom: () => camera.zoom,
+    jumpTo(to: { center: { lng: number; lat: number } | [number, number]; zoom: number }) {
+      const [lng, lat] = Array.isArray(to.center) ? to.center : [to.center.lng, to.center.lat];
+      camera = { center: { lng, lat }, zoom: to.zoom };
+      // The app writes where a map goes to the store.
+      const [x, y] = [360, 180].map((pixels) => pixels / 2 ** to.zoom);
+      const bbox: [number, number, number, number] = [lng - x, lat - y, lng + x, lat + y];
+      useAppStore.getState().setMapView({ center: [lng, lat], zoom: to.zoom, bbox });
+    },
     clicks,
     sources,
     layers,
@@ -60,6 +74,8 @@ const collection = {
   type: "Collection",
   id: "weather",
   title: "Weather",
+  attribution: "Example weather service",
+  extent: { spatial: { bbox: [[0, 0, 1, 1]] } },
   "cube:dimensions": {
     init_time: { type: "temporal", unit: "seconds since 1970-01-01" },
     lead_time: { type: "other", unit: "seconds", size: 2 },
@@ -84,6 +100,27 @@ const collection = {
       unit: "m s-1",
       long_name: "U component of wind",
     },
+    "pressure_level/wind_v": {
+      type: "data",
+      dimensions: ["init_time", "lead_time", "latitude", "longitude", "pressure_level"],
+      chunks: [1, 1, 2, 2, 1],
+      unit: "m s-1",
+      long_name: "V component of wind",
+    },
+    wind_u_10m: {
+      type: "data",
+      dimensions: ["init_time", "lead_time", "statistic", "latitude", "longitude"],
+      chunks: [1, 2, 1, 2, 2],
+      unit: "m s-1",
+      long_name: "10 metre U wind component",
+    },
+    wind_v_10m: {
+      type: "data",
+      dimensions: ["init_time", "lead_time", "statistic", "latitude", "longitude"],
+      chunks: [1, 2, 1, 2, 2],
+      unit: "m s-1",
+      long_name: "10 metre V wind component",
+    },
   },
   assets: {
     "icechunk-https": {
@@ -98,14 +135,24 @@ const world = JSON.parse(
   JSON.stringify(collection)
     .replace('"id":"weather"', '"id":"world"')
     .replace("weather.icechunk", "world.icechunk")
+    .replace('"bbox":[[0,0,1,1]]', '"bbox":[[-180,0,180,1]]')
     .replace('"size":2,"extent":[0,1]', '"size":4,"extent":[0,270]')
     .replaceAll('"latitude"', '"y"')
     .replaceAll('"longitude"', '"x"'),
 ) as typeof collection;
 
+/** Of a grid of plain degrees, which it says no more about: WeatherNext 2 has one, 3 has none. */
+const degrees = {
+  crs_wkt:
+    'GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],' +
+    'PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]]',
+};
+
 /** An archive in memory, each array uncompressed in one chunk. */
 function archive() {
   const files = new Map<string, Uint8Array>();
+  /** Every key asked for. */
+  const reads: string[] = [];
   const document = (path: string, body: object) =>
     files.set(
       `/${path}/zarr.json`,
@@ -139,7 +186,11 @@ function archive() {
     );
   };
   return {
-    get: async (key: string) => files.get(key),
+    reads,
+    get: async (key: string) => {
+      reads.push(key);
+      return files.get(key);
+    },
     group: (path: string, attributes = {}) => document(path, { node_type: "group", attributes }),
     coordinate: (path: string, steps: number[] | string[], units: string) =>
       array(path, [steps.length], units, steps),
@@ -188,6 +239,7 @@ describe("Dynamical panel", () => {
     const originalRenderer = useAppStore.getState().primaryRenderer;
     otherRenderer = originalRenderer === "cesium" ? "maplibre" : "cesium";
 
+    useAppStore.getState().newProject();
     container = document.createElement("div");
     document.body.append(container);
     maps = { current: fakeMap() };
@@ -202,12 +254,14 @@ describe("Dynamical panel", () => {
       removeMapControl: () => {},
       closeRightPanel: () => {},
       getMap: () => maps.current,
+      getMapRenderer: () => useAppStore.getState().primaryRenderer,
       exportTextFile: async (name: string, text: string) => void exported.push({ name, text }),
     } as unknown as GeoLibreAppAPI;
     maplibreDynamicalPlugin.activate(app);
 
     restore = () => {
       maplibreDynamicalPlugin.deactivate?.(app);
+      useAppStore.getState().newProject();
       useAppStore.getState().setPrimaryRenderer(originalRenderer);
       globalThis.fetch = originalFetch;
       __resetIcechunkRepositoriesForTests();
@@ -266,6 +320,16 @@ describe("Dynamical panel", () => {
     assert.equal(pickButton().textContent, "Pick a point on the map");
   });
 
+  /** Choose an entry of one of the panel's lists. */
+  const choose = async (value: string) => {
+    const option = await found(() => container.querySelector(`option[value="${value}"]`));
+    const select = option.closest("select");
+    assert.ok(select);
+    for (const other of select.querySelectorAll("option")) other.removeAttribute("selected");
+    option.setAttribute("selected", "");
+    select.dispatchEvent(new window.Event("change"));
+  };
+
   /** Open the panel on one of the small datasets, with a variable chosen. */
   const openDataset = async (variable: string, dataset = collection) => {
     const files = archive();
@@ -285,9 +349,17 @@ describe("Dynamical panel", () => {
     files.variable("pressure_level/wind_u", [2, 2, 2, columns, 2], "m s-1", (at) => {
       return (2 + at[1] + at[2]) * (at[4] ? 3 : 1);
     });
+    files.variable("pressure_level/wind_v", [2, 2, 2, columns, 2], "m s-1", () => 0);
     files.variable("temperature_2m", [2, 2, 2, 2, columns], "degree_Celsius", (at) => {
       return at[3] + at[4];
     });
+    // From the south-west at 5 m/s, then at 10; the older run has nothing yet at its last step.
+    const wind = (component: number) => (at: number[]) => {
+      if (at[2] === 1) return 100;
+      return at[0] === 0 && at[1] === 1 ? Number.NaN : component * (1 + at[1]);
+    };
+    files.variable("wind_u_10m", [2, 2, 2, 2, columns], "m s-1", wind(3));
+    files.variable("wind_v_10m", [2, 2, 2, 2, columns], "m s-1", wind(4));
     __resetIcechunkRepositoriesForTests();
     const { href } = dataset.assets["icechunk-https"];
     await shareRepositoryOpen(repositoryKey(href, "main"), async () => files);
@@ -299,13 +371,8 @@ describe("Dynamical panel", () => {
       )) as typeof fetch;
     maplibreDynamicalPlugin.deactivate?.(app);
     maplibreDynamicalPlugin.activate(app);
-    for (const value of [dataset.id, variable]) {
-      const option = await found(() => container.querySelector(`option[value="${value}"]`));
-      option.setAttribute("selected", "");
-      const select = option.closest("select");
-      assert.ok(select);
-      select.dispatchEvent(new window.Event("change"));
-    }
+    await choose(dataset.id);
+    await choose(variable);
     return files;
   };
 
@@ -319,16 +386,63 @@ describe("Dynamical panel", () => {
     assert.fail(`the panel never got there: ${container.textContent?.slice(-200)}`);
   };
 
-  /** What a slider says, after a step to the right when asked for. */
-  const sliderText = async (axis: string, next = false): Promise<string | null | undefined> => {
+  /** What a slider says, after a step to the right (or left) when asked for. */
+  const sliderText = async (
+    axis: string,
+    step: boolean | "back" = false,
+  ): Promise<string | null | undefined> => {
     await found(() => container.querySelector(`input[aria-label="${axis}"]`));
-    if (next) {
-      const nextButton = container.querySelector(`button[aria-label="Next ${axis}"]`);
-      assert.ok(nextButton instanceof window.HTMLButtonElement, `missing Next ${axis} button`);
-      nextButton.click();
+    if (step) {
+      const label = `${step === "back" ? "Previous" : "Next"} ${axis}`;
+      const stepButton = container.querySelector(`button[aria-label="${label}"]`);
+      assert.ok(stepButton instanceof window.HTMLButtonElement, `missing ${label} button`);
+      stepButton.click();
     }
     return container.querySelector(`[data-axis-value="${axis}"]`)?.textContent;
   };
+
+  const layers = () => useAppStore.getState().layers;
+  const button = (text: string) => {
+    const buttons = Array.from(container.querySelectorAll("button"));
+    const match = buttons.find((candidate) => candidate.textContent === text);
+    assert.ok(match, `a button named ${text}`);
+    return match;
+  };
+
+  /** Wait until something holds. */
+  const until = async (holds: () => unknown, what: string) => {
+    for (let tries = 0; tries < 200; tries += 1) {
+      if (holds()) return;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    assert.fail(`${what}: ${container.textContent?.slice(-300)}`);
+  };
+
+  /** Add the chosen variable to the map, and wait for its layer. */
+  const add = async () => {
+    const before = new Set(layers().map(({ id }) => id));
+    // The button waits for the sliders.
+    await until(() => !button("Add to map").disabled, "never ready to add");
+    button("Add to map").click();
+    await until(() => layers().some(({ id }) => !before.has(id)), "nothing was added");
+    await until(() => !button("Add to map").disabled, "never done adding");
+    const added = layers().find(({ id }) => !before.has(id));
+    assert.ok(added);
+    return added.id;
+  };
+  const layer = (id: string) => {
+    const match = layers().find((entry) => entry.id === id);
+    assert.ok(match);
+    return match;
+  };
+  /** The step an arrow layer is at, in hours since 1970 and since the run. */
+  const arrowStep = (id: string) => {
+    const { slice } = layer(id).metadata.dynamicalArrows as { slice: Record<string, number> };
+    return [slice.init_time / 3.6e6, slice.lead_time / 3600];
+  };
+  const speeds = (id: string) => [
+    ...new Set(layer(id).geojson?.features.map((arrow) => arrow.properties?.["speed (m/s)"])),
+  ];
 
   /** Pick a point on the map, and wait for its chart. */
   const chartAt = async (lng: number, lat: number) => {
@@ -387,12 +501,7 @@ describe("Dynamical panel", () => {
 
   it("draws the colors of a grid of degrees without its CRS", async () => {
     const files = await openDataset("temperature_2m", world);
-    // WeatherNext 2 has one, which says no more than that; WeatherNext 3 has none.
-    files.group("spatial_ref", {
-      crs_wkt:
-        'GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],' +
-        'PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]]',
-    });
+    files.group("spatial_ref", degrees);
     /** What the renderer is asked to draw. */
     const drawn: { proj4?: string; spatialDimensions?: object }[] = [];
     const control = class {
@@ -407,10 +516,9 @@ describe("Dynamical panel", () => {
       async () => [{ ZarrLayerControl: control }, null] as unknown as ComponentsModules,
     );
     // The button waits for the sliders.
-    await sliderText("Statistic");
-    const buttons = Array.from(container.querySelectorAll("button"));
-    buttons.find((button) => button.textContent === "Add to map")?.click();
-    await found(() => (drawn.length > 0 ? container : null));
+    await until(() => !button("Add to map").disabled, "never ready to add");
+    button("Add to map").click();
+    await until(() => drawn.length > 0, "nothing was added");
     // With a projection, longitudes would no longer wrap at Greenwich.
     assert.equal(drawn[0].proj4, undefined);
     assert.deepEqual(drawn[0].spatialDimensions, { lat: "y", lon: "x" });
@@ -498,5 +606,258 @@ describe("Dynamical panel", () => {
     addButton().click();
     await found(() => (drawn.length === 6 && !addButton().disabled ? container : null));
     assert.deepEqual(drawn[5].clim, [-5, 5]);
+  });
+
+  describe("with a wind as arrows", () => {
+    beforeEach(() => maps.current.jumpTo({ center: [0.5, 0.5], zoom: 8 }));
+
+    it("lists winds as arrows above the variables, without what only colors need", async () => {
+      await openDataset("temperature_2m");
+      const groups = Array.from(container.querySelectorAll("optgroup"), (group) => [
+        group.label,
+        ...Array.from(group.children, (option) => option.textContent),
+      ]);
+      assert.deepEqual(groups.slice(-2), [
+        ["As arrows", "10 metre wind", "Wind (pressure level)"],
+        [
+          "As colors",
+          "2 metre temperature (degree_Celsius)",
+          "U component of wind (m s-1)",
+          "V component of wind (m s-1)",
+          "10 metre U wind component (m s-1)",
+          "10 metre V wind component (m s-1)",
+        ],
+      ]);
+      const colormap = () => {
+        const labels = Array.from(container.querySelectorAll("label"));
+        const label = labels.find(({ textContent }) => textContent?.startsWith("Colormap"));
+        return label?.parentElement?.style.display;
+      };
+      assert.equal(await sliderText("Statistic"), "mean");
+      assert.equal(colormap(), "flex");
+      await choose("arrows:wind_u_10m");
+      // Only the mean of an ensemble has a direction.
+      assert.equal(await sliderText("Lead time"), "+0 h");
+      assert.ok(!container.querySelector('input[aria-label="Statistic"]'));
+      assert.equal(colormap(), "none");
+    });
+
+    it("adds the arrows of the view, with the wind they come from", async () => {
+      await openDataset("arrows:wind_u_10m");
+      const added = layer(await add());
+      assert.equal(added.name, "Weather · 10 metre wind · init 1970-01-01 06:00 UTC +0 h mean");
+      const arrows = added.geojson?.features ?? [];
+      assert.ok(arrows.length > 20);
+      for (const { properties } of arrows) {
+        // 3 to the east and 4 to the north, so from the south-west.
+        assert.deepEqual(properties, { "speed (m/s)": 5, direction: 217 });
+      }
+      assert.equal(added.style.geometryGenerator, "arrow");
+      assert.equal(added.style.geometryGeneratorArrowMaxValue, 5);
+      assert.equal(added.style.minZoom, 0);
+      assert.deepEqual(added.capabilities, { create: false, update: false, delete: false });
+      assert.deepEqual(added.popup, { showFeatureId: false });
+      const { dynamicalArrows, ...metadata } = added.metadata;
+      const slice = { init_time: 21600000, lead_time: 0 };
+      const { drawn, ...wind } = dynamicalArrows as { drawn: { slice: object } };
+      assert.deepEqual(wind, { dataset: "weather", variable: "wind_u_10m", slice });
+      assert.deepEqual(drawn.slice, slice);
+      assert.deepEqual(metadata, {
+        viewportLoading: true,
+        bounds: [0, 0, 1, 1],
+        dynamicalDatasetId: "weather",
+        attribution: "Example weather service",
+      });
+      useAppStore.temporal.getState().undo();
+      assert.equal(layers().length, 0, "one step to undo");
+    });
+
+    it("draws a wind west of Greenwich on a grid of degrees from 0 to 360", async () => {
+      const files = await openDataset("arrows:wind_u_10m", world);
+      files.group("spatial_ref", degrees);
+      // Between the last column and the first.
+      maps.current.jumpTo({ center: [-50, 0.5], zoom: 8 });
+      const id = await add();
+      assert.deepEqual(maps.current.getCenter(), { lng: -50, lat: 0.5 });
+      const arrows = layer(id).geojson?.features ?? [];
+      assert.ok(arrows.length > 20);
+      for (const { geometry } of arrows) {
+        assert.ok(geometry.type === "Point" && Math.abs(geometry.coordinates[0] + 50) < 3);
+      }
+      assert.deepEqual(speeds(id), [5]);
+    });
+
+    it("reads the level of a wind in a group", async () => {
+      await openDataset("arrows:pressure_level/wind_u");
+      assert.equal(await sliderText("Pressure level", true), "500 hPa");
+      const id = await add();
+      assert.equal(
+        layer(id).name,
+        "Weather · Wind (pressure level) · init 1970-01-01 06:00 UTC +0 h 500 hPa",
+      );
+      // Three times the wind at 1000 hPa, which is 2 m/s in the north of the grid and 3 in the south.
+      const winds = speeds(id);
+      assert.deepEqual([Math.min(...winds), Math.max(...winds)], [6, 9]);
+    });
+
+    it("moves the arrows with the sliders, and keeps a name the user typed", async () => {
+      const files = await openDataset("arrows:wind_u_10m");
+      const id = await add();
+      const stop = followDynamicalArrows();
+      try {
+        await sliderText("Lead time", true);
+        await until(() => speeds(id).join() === "10", "the arrows never got to the next step");
+        assert.match(layer(id).name, / \+6 h mean$/);
+        assert.deepEqual(arrowStep(id), [6, 6]);
+        useAppStore.getState().updateLayer(id, { name: "Wind today" });
+        await sliderText("Lead time", "back");
+        await until(() => speeds(id).join() === "5", "the arrows never got back");
+        assert.equal(layer(id).name, "Wind today");
+        // Both steps are in one chunk, which was read once.
+        assert.equal(files.reads.filter((key) => key.startsWith("/wind_u_10m/c/")).length, 1);
+      } finally {
+        stop();
+      }
+    });
+
+    it("leaves nothing to undo or save when a slider ends where it started", async () => {
+      await openDataset("arrows:wind_u_10m");
+      const added = layer(await add());
+      useAppStore.setState({ isDirty: false });
+      await sliderText("Lead time", true);
+      await sliderText("Lead time", "back");
+      // Longer than a slider waits before its layer follows.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      assert.equal(layer(added.id), added);
+      assert.equal(useAppStore.getState().isDirty, false);
+    });
+
+    /** Add a wind as arrows and a variable as colors, the latter at the next lead time if `apart`. */
+    const addBoth = async (variable: string, apart = false) => {
+      // This renderer draws color layers from the store alone.
+      useAppStore.getState().setPrimaryRenderer("arcgis");
+      await openDataset("arrows:wind_u_10m");
+      const arrows = await add();
+      await choose(variable);
+      if (apart) await sliderText("Lead time", true);
+      const colors = await add();
+      return { arrows, colors };
+    };
+    const run = (id: string) =>
+      (layer(id).source.selector as Record<string, { selected: number }>).init_time.selected;
+
+    it("steps arrows and the colors below them together, whichever is chosen", async () => {
+      const { arrows, colors } = await addBoth("temperature_2m");
+      assert.deepEqual(
+        layers().map(({ id }) => id),
+        [colors, arrows],
+        "the colors, added last, go below the arrows",
+      );
+      await sliderText("Forecast run", "back");
+      await until(() => run(colors) === 0, "the chosen colors never moved");
+      await until(() => arrowStep(arrows)[0] === 0, "the arrows did not come along");
+      assert.match(layer(arrows).name, /init 1970-01-01 00:00 UTC \+0 h mean$/);
+
+      await choose("arrows:wind_u_10m");
+      await sliderText("Forecast run", true);
+      await until(() => arrowStep(arrows)[0] === 6, "the chosen arrows never moved");
+      await until(() => run(colors) === 1, "the colors did not come along");
+      assert.match(layer(colors).name, /init 1970-01-01 06:00 UTC/);
+    });
+
+    it("moves only the chosen layer when the two show different steps", async () => {
+      const { arrows, colors } = await addBoth("wind_u_10m", true);
+      await sliderText("Forecast run", "back");
+      await until(() => run(colors) === 0, "the chosen colors never moved");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      assert.deepEqual(arrowStep(arrows), [6, 0]);
+      // Brought to the arrows' own steps, the two go together from there on.
+      await sliderText("Lead time", "back");
+      await sliderText("Forecast run", true);
+      await until(() => run(colors) === 1, "the chosen colors never moved back");
+      await sliderText("Lead time", true);
+      await until(() => arrowStep(arrows)[1] === 6, "the arrows did not come along");
+      assert.deepEqual(arrowStep(arrows), [6, 6]);
+    });
+
+    it("charts the speed of a wind", async () => {
+      await openDataset("arrows:wind_u_10m");
+      await chartAt(1, 0);
+      assert.match(container.textContent ?? "", /10 metre wind speed at 0\.000, 1\.000/);
+      const lines = exportedLines();
+      assert.equal(exported[0]?.name, "weather-wind_speed_10m-0.000_1.000.csv");
+      assert.deepEqual(lines, [
+        "time_utc,wind_speed_10m (m s-1)",
+        "1970-01-01T06:00:00.000Z,5",
+        "1970-01-01T12:00:00.000Z,10",
+      ]);
+    });
+
+    it("adds no arrows on the 3D globe, which draws none", async () => {
+      await openDataset("arrows:wind_u_10m");
+      await sliderText("Lead time");
+      assert.equal(button("Add to map").disabled, false);
+      useAppStore.getState().setPrimaryRenderer("cesium");
+      assert.equal(button("Add to map").disabled, true);
+      assert.match(container.textContent ?? "", /The 3D globe cannot draw arrows/);
+      await choose("temperature_2m");
+      await sliderText("Statistic");
+      assert.equal(button("Add to map").disabled, false);
+    });
+
+    it("takes a map that is elsewhere to the data", async () => {
+      await openDataset("arrows:wind_u_10m");
+      maps.current.jumpTo({ center: [100, 10], zoom: 6 });
+      const id = await add();
+      assert.deepEqual(maps.current.getCenter(), { lng: 0.5, lat: 0.5 });
+      assert.deepEqual(speeds(id), [5]);
+    });
+
+    it("says so when the view has no wind, and leaves the map where it was", async () => {
+      await openDataset("arrows:wind_u_10m");
+      maps.current.jumpTo({ center: [100, 10], zoom: 6 });
+      await sliderText("Forecast run", "back");
+      await sliderText("Lead time", true);
+      button("Add to map").click();
+      await until(
+        () => /The dataset has no data in this view/.test(container.textContent ?? ""),
+        "no message",
+      );
+      assert.equal(layers().length, 0);
+      assert.deepEqual(maps.current.getCenter(), { lng: 100, lat: 10 });
+    });
+
+    it("goes on for a saved layer without the panel, and says when its wind is gone", async () => {
+      await openDataset("temperature_2m");
+      maplibreDynamicalPlugin.deactivate?.(app);
+      const empty = { type: "FeatureCollection" as const, features: [] };
+      const slice = { init_time: 21600000, lead_time: 0 };
+      const wind = { dataset: "weather", variable: "wind_u_10m", slice };
+      const ids = [
+        wind,
+        { ...wind, slice: { ...slice, lead_time: 7200 } },
+        { ...wind, variable: "wind_u_100m" },
+        { ...wind, dataset: "closed" },
+      ].map((dynamicalArrows) =>
+        useAppStore.getState().addGeoJsonLayer("Saved", empty, undefined, null, {
+          metadata: { dynamicalArrows },
+        }),
+      );
+      const stop = followDynamicalArrows();
+      try {
+        await until(() => speeds(ids[0]).join() === "5", "the saved layer got no arrows");
+        const errors = () => ids.map((id) => layer(id).connection?.lastError ?? null);
+        await until(() => errors().filter(Boolean).length === 3, "not every error was shown");
+        const gone = "dynamical.org no longer lists the data for these arrows.";
+        assert.deepEqual(errors(), [
+          null,
+          "The archive no longer has the step this layer shows. Add the layer again from the Dynamical panel.",
+          gone,
+          gone,
+        ]);
+      } finally {
+        stop();
+      }
+    });
   });
 });

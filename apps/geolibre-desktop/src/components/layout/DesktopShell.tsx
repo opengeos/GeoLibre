@@ -181,6 +181,7 @@ import { useTileProtocols } from "../../hooks/desktop-shell/useTileProtocols";
 import { useTranslatedPluginLabels } from "../../hooks/desktop-shell/useTranslatedPluginLabels";
 import { useViewerPluginGuard } from "../../hooks/desktop-shell/useViewerPluginGuard";
 import { useReactiveDataflow } from "../../hooks/desktop-shell/useReactiveDataflow";
+import { useDynamicalArrows } from "../../hooks/desktop-shell/useDynamicalArrows";
 import { useWarehousePushdown } from "../../hooks/desktop-shell/useWarehousePushdown";
 
 interface DesktopShellProps {
@@ -226,6 +227,7 @@ export function DesktopShell({
 
   useDataUrlFit(dataUrlLoadState, mapControllerRef);
   useReactiveDataflow(mapControllerRef);
+  useDynamicalArrows();
 
   const projectHistory = useProjectHistory(mapControllerRef, {
     suppressRecoveryPrompt: layoutOptions.viewer,

@@ -31,6 +31,7 @@ export const MAPBOX_CAPABILITIES: MapEngineCapabilities = Object.freeze({
   measureTool: true,
   edgeLengthLabels: true,
   featureCompare: true,
+  geometryGenerators: true,
   controlLayerPanels: true,
   supportedLayerKinds: MAPBOX_SUPPORTED_LAYER_KINDS,
 });
@@ -78,6 +79,7 @@ export const CESIUM_CAPABILITIES: MapEngineCapabilities = Object.freeze({
   edgeLengthLabels: false,
   // The globe's hover tip does not take part in pin and compare yet.
   featureCompare: false,
+  geometryGenerators: false,
   controlLayerPanels: true,
   supportedLayerKinds: CESIUM_SUPPORTED_LAYER_KINDS,
 });
@@ -134,6 +136,7 @@ export const ARCGIS_CAPABILITIES: MapEngineCapabilities = Object.freeze({
   // Side labels are a MapLibre/Mapbox symbol layer; the SDK has no analogue yet.
   edgeLengthLabels: false,
   featureCompare: true,
+  geometryGenerators: true,
   controlLayerPanels: false,
   supportedLayerKinds: ARCGIS_SUPPORTED_LAYER_KINDS,
   maxValueArrowLength: ARCGIS_VALUE_ARROW_MAX_LENGTH,

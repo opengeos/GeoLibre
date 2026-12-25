@@ -1,6 +1,6 @@
-import { act, i18n, mockFetch, useAppStore } from "./helpers/dom";
+import { act, i18n, mockFetch, useAppStore, waitFor } from "./helpers/dom";
 import assert from "node:assert/strict";
-import { afterEach, describe, it } from "node:test";
+import { afterEach, describe, it, mock } from "node:test";
 import { renderHook } from "@testing-library/react";
 import type { GeoLibreLayer } from "@geolibre/core";
 import {
@@ -24,6 +24,8 @@ const { useKnowledgeLineOfSightExclusivity } =
   await import("../apps/geolibre-desktop/src/hooks/desktop-shell/useKnowledgeLineOfSightExclusivity");
 const { useProjectUrlSettled } =
   await import("../apps/geolibre-desktop/src/hooks/desktop-shell/useProjectUrlSettled");
+const { useDynamicalArrows } =
+  await import("../apps/geolibre-desktop/src/hooks/desktop-shell/useDynamicalArrows");
 
 const t = i18n.t.bind(i18n);
 
@@ -244,6 +246,56 @@ describe("plugin registry prefetch", () => {
     } finally {
       process.off("unhandledRejection", onUnhandled);
     }
+  });
+});
+
+describe("wind arrows", () => {
+  it("reads them while the project has such a layer and the map draws arrows", async () => {
+    // Every read starts at the catalog, which fails here: the layer then says so.
+    let reads = 0;
+    mockFetch(async () => {
+      reads += 1;
+      return new Response("", { status: 503 });
+    });
+    const logged = mock.method(console, "error", () => {});
+    const settled = () => new Promise((resolve) => setTimeout(resolve, 20));
+    const moveTo = async (lng: number) => {
+      const { setMapView } = useAppStore.getState();
+      act(() => setMapView({ center: [lng, 0], zoom: 5, bbox: [lng - 9, -5, lng + 9, 5] }));
+      await settled();
+    };
+    const store = useAppStore.getState();
+    const { unmount } = renderHook(() => useDynamicalArrows());
+    await moveTo(0);
+    assert.equal(reads, 0);
+
+    let layerId = "";
+    act(() => {
+      const slice = { init_time: 0, lead_time: 0 };
+      const dynamicalArrows = { dataset: "gfs", variable: "wind_u_10m", slice };
+      const none = { type: "FeatureCollection" as const, features: [] };
+      layerId = store.addGeoJsonLayer("Wind", none, undefined, null, {
+        metadata: { dynamicalArrows },
+      });
+    });
+    const failure = () =>
+      useAppStore.getState().layers.find(({ id }) => id === layerId)?.connection?.lastError;
+    await waitFor(() => assert.match(failure() ?? "", /Could not read the arrows/));
+    assert.equal(reads, 1);
+    await moveTo(40);
+    assert.equal(reads, 2);
+
+    act(() => store.setPrimaryRenderer("cesium"));
+    await moveTo(80);
+    assert.equal(reads, 2, "the 3D globe draws no arrows");
+    act(() => store.setPrimaryRenderer("mapbox"));
+    await settled();
+    assert.equal(reads, 3);
+
+    unmount();
+    await moveTo(120);
+    assert.equal(reads, 3);
+    logged.mock.restore();
   });
 });
 

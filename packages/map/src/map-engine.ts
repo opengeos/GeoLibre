@@ -453,6 +453,12 @@ export interface MapEngineCapabilities {
    */
   readonly featureCompare: boolean;
   /**
+   * The engine draws the shapes a style derives from a layer's geometry
+   * (`style.geometryGenerator`), arrows sized by a value among them. Without it
+   * no new wind is read for a layer of wind arrows as the map moves.
+   */
+  readonly geometryGenerators: boolean;
+  /**
    * The raster and PMTiles add-layer panels (`IControl`s the plugins mount on
    * the map) work here. Without it those formats, and Zarr, are added through
    * the Add Data dialog's forms instead.
@@ -511,6 +517,7 @@ export const MAPLIBRE_CAPABILITIES: MapEngineCapabilities = Object.freeze({
   measureTool: true,
   edgeLengthLabels: true,
   featureCompare: true,
+  geometryGenerators: true,
   controlLayerPanels: true,
   supportedLayerKinds: MAPLIBRE_SUPPORTED_LAYER_KINDS,
 });
