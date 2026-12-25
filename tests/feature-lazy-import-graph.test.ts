@@ -91,16 +91,14 @@ function packageImports(file: string): string[] {
 }
 
 /**
- * Like {@link staticImportGraph}, through the workspace packages' subpath
- * exports too. The package roots are left out: they re-export every plugin and
- * tool, which the bundler drops from the first view when nothing uses them.
+ * Like {@link staticImportGraph}, through the workspace packages too, roots
+ * included: a value import of `@geolibre/plugins` reaches every plugin.
  */
 function firstViewGraph(): string[] {
   const files = new Set([path.join(root, "apps/geolibre-desktop/src/App.tsx")]);
   for (const file of files) {
     for (const dependency of staticRelativeImports(file)) files.add(dependency);
     for (const specifier of packageImports(file)) {
-      if (specifier.split("/").length < 3) continue;
       const source = workspaceModule(specifier);
       if (source) files.add(source);
     }

@@ -263,7 +263,10 @@ async function openImage(url: string, fetchBytes?: CogByteLoader): Promise<Image
   }
   const opened = (async () => {
     // The identify hook is mounted at startup, so geotiff.js waits for a click.
-    const geotiff = await import("geotiff").catch(() => null);
+    const geotiff = await import("geotiff").catch((error: unknown) => {
+      console.warn("[GeoLibre] Failed to load geotiff.js", error);
+      return null;
+    });
     if (!geotiff) return null;
     try {
       const tiff = await geotiff.fromUrl(url);
