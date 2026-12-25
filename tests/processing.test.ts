@@ -1520,7 +1520,9 @@ describe("processing registry", () => {
       });
       return out.features.map((f) => (f.geometry as Polygon).coordinates[0]);
     };
-    // (10.3 - 10) / 0.1 is 3.000000000000007 in floating point.
+    // (10.3 - 10) / 0.1 is 3.000000000000007 (above whole); 0.3 / 0.1 is
+    // 2.9999999999999996 (just below whole, kept to cover the other side of the
+    // snap tolerance).
     for (const [west, east, size, cells] of [
       [10, 10.3, 0.1, 3],
       [-120, -119.8, 0.1, 2],
@@ -1533,6 +1535,31 @@ describe("processing registry", () => {
       assert.equal(rings.at(-1)![1][0], east);
       // Neighbours share their edge exactly.
       for (let i = 1; i < rings.length; i += 1) assert.equal(rings[i][0][0], rings[i - 1][1][0]);
+    }
+    // Exercise the row-direction path (rows and edgeY) with a snapped height.
+    let rowOut: FeatureCollection = { type: "FeatureCollection", features: [] };
+    tool.run({
+      layers: [],
+      parameters: {
+        source: "bbox",
+        west: 0,
+        east: 0.1,
+        south: 10,
+        north: 10.3,
+        cell_width: 0.1,
+        cell_height: 0.1,
+      },
+      log: () => {},
+      addResultLayer: (_n, g) => {
+        rowOut = g;
+      },
+    });
+    const rowRings = rowOut.features.map((f) => (f.geometry as Polygon).coordinates[0]);
+    assert.equal(rowRings.length, 3);
+    assert.equal(rowRings[0][0][1], 10);
+    assert.equal(rowRings.at(-1)![2][1], 10.3);
+    for (let i = 1; i < rowRings.length; i += 1) {
+      assert.equal(rowRings[i][0][1], rowRings[i - 1][2][1]);
     }
     // Any other extent still ends with a narrower cell.
     const partial = run(0, 2.5, 1);
