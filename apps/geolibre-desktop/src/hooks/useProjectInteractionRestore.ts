@@ -5,7 +5,6 @@ import { useEffect, useRef } from "react";
 
 import { notify } from "../lib/notify";
 
-import { setControlVisible } from "../lib/scripting/set-control-visible";
 import { isScriptableMapControl, isScriptablePanel } from "../lib/scripting/ui-controls";
 
 /**
@@ -43,22 +42,30 @@ export function useProjectInteractionRestore(
         dedupeKey: `project-control:${control}`,
       });
     };
-    for (const [control, setting] of Object.entries(controls)) {
-      if (!isScriptablePanel(control) && !isScriptableMapControl(control)) continue;
-      // `{ visible, ...options }` carries the control's options (issue #3241).
-      // Only Measure and Minimap take any; other controls ignore them, so a
-      // stray option cannot stop the control itself from being applied.
-      const visible = typeof setting === "boolean" ? setting : setting.visible;
-      const params: Record<string, unknown> = { control, visible };
-      if (typeof setting !== "boolean" && (control === "measure" || control === "minimap")) {
-        const { visible: _visible, ...options } = setting;
-        if (Object.keys(options).length > 0) params.options = options;
-      }
-      try {
-        setControlVisible(mapControllerRef, params);
-      } catch (error) {
-        report(control, error);
-      }
-    }
+    // Loaded only for a project that has the block (issue #4110). A project opened
+    // meanwhile has its own controls, so this one's are dropped.
+    void import("../lib/scripting/set-control-visible").then(
+      ({ setControlVisible }) => {
+        if (appliedGeneration.current !== projectGeneration) return;
+        for (const [control, setting] of Object.entries(controls)) {
+          if (!isScriptablePanel(control) && !isScriptableMapControl(control)) continue;
+          // `{ visible, ...options }` carries the control's options (issue #3241).
+          // Only Measure and Minimap take any; other controls ignore them, so a
+          // stray option cannot stop the control itself from being applied.
+          const visible = typeof setting === "boolean" ? setting : setting.visible;
+          const params: Record<string, unknown> = { control, visible };
+          if (typeof setting !== "boolean" && (control === "measure" || control === "minimap")) {
+            const { visible: _visible, ...options } = setting;
+            if (Object.keys(options).length > 0) params.options = options;
+          }
+          try {
+            setControlVisible(mapControllerRef, params);
+          } catch (error) {
+            report(control, error);
+          }
+        }
+      },
+      (error) => report(Object.keys(controls).join(", "), error),
+    );
   }, [mapControllerRef, mapReadyGeneration, projectGeneration]);
 }

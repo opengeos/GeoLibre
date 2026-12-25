@@ -1,4 +1,5 @@
-import { Tool, tool, type JSONValue, type ToolContext } from "@strands-agents/sdk";
+// Types only: the SDK loads with the first call of a spec tool, not with the app (issue #4110).
+import type { JSONValue, Tool, ToolContext } from "@strands-agents/sdk";
 import type { AssistantToolSpec } from "./types";
 
 interface Entry {
@@ -36,6 +37,15 @@ export function getAssistantToolOwnerScope(owner: string): { readonly active: bo
  * Re-registration replaces the same name. Stale disposers are harmless.
  */
 export function registerAssistantTool(original: Tool, ownerPluginId?: string): () => void {
+  return registerScopedTool(original, () => original, ownerPluginId);
+}
+
+/** Register a tool by what it says of itself; `load` gives the SDK tool to run when it is called. */
+function registerScopedTool(
+  original: Pick<Tool, "name" | "description" | "toolSpec">,
+  load: () => Tool | Promise<Tool>,
+  ownerPluginId?: string,
+): () => void {
   const owner = ownerPluginId ?? "";
   if (!OWNER_PATTERN.test(original.name) || (owner && !OWNER_PATTERN.test(owner))) {
     throw new Error(
@@ -56,20 +66,21 @@ export function registerAssistantTool(original: Tool, ownerPluginId?: string): (
   }
   // Delegate the complete SDK streaming protocol, including zod validation.
   // An old agent cannot execute a removed or replaced registration.
-  class ScopedTool extends Tool {
-    name = name;
-    description = original.description;
-    toolSpec = { ...original.toolSpec, name };
+  const scopedTool: Tool = {
+    name,
+    description: original.description,
+    toolSpec: { ...original.toolSpec, name },
     async *stream(context: ToolContext) {
+      const loaded = await load();
       if (registry.get(name) !== entry)
         throw new Error(`Assistant tool ${name} is no longer registered.`);
-      return yield* original.stream({
+      return yield* loaded.stream({
         ...context,
         toolUse: { ...context.toolUse, name: original.name },
       });
-    }
-  }
-  const entry: Entry = { tool: new ScopedTool(), ownerPluginId };
+    },
+  };
+  const entry: Entry = { tool: scopedTool, ownerPluginId };
   registry.set(name, entry);
   version++;
   return () => {
@@ -86,23 +97,42 @@ export function registerAssistantToolSpec(
   spec: AssistantToolSpec,
   ownerPluginId?: string,
 ): () => void {
-  return registerAssistantTool(
-    tool({
-      name: spec.name,
-      description: spec.description,
-      inputSchema: spec.inputSchema,
-      callback: async (input, toolContext): Promise<JSONValue> => {
-        // Without the signal, a running tool outlives Stop (Agent.cancel only
-        // stops at the next safe point), blocking the next message. Direct
-        // invocations (the fast path) build a context without one, so fall
-        // back to a signal that never aborts rather than hand plugins undefined.
-        const signal = toolContext?.cancelSignal ?? new AbortController().signal;
-        const result = await spec.callback(input, { signal });
-        // The SDK wraps and copies callback results. Avoid serializing twice;
-        // plugins are responsible for the documented JSON return contract.
-        return (result === undefined ? null : result) as JSONValue;
+  // The SDK's own default for a tool without a schema, so listing tools needs no SDK.
+  const inputSchema = spec.inputSchema ?? {
+    type: "object",
+    properties: {},
+    additionalProperties: false,
+  };
+  const { name, description } = spec;
+  let sdkTool: Promise<Tool> | undefined;
+  const loadTool = () =>
+    (sdkTool ??= import("@strands-agents/sdk").then(
+      ({ tool }) =>
+        tool({
+          name,
+          description,
+          inputSchema,
+          callback: async (input, toolContext): Promise<JSONValue> => {
+            // Without the signal, a running tool outlives Stop (Agent.cancel only
+            // stops at the next safe point), blocking the next message. Direct
+            // invocations (the fast path) build a context without one, so fall
+            // back to a signal that never aborts rather than hand plugins undefined.
+            const signal = toolContext?.cancelSignal ?? new AbortController().signal;
+            const result = await spec.callback(input, { signal });
+            // The SDK wraps and copies callback results. Avoid serializing twice;
+            // plugins are responsible for the documented JSON return contract.
+            return (result === undefined ? null : result) as JSONValue;
+          },
+        }),
+      (error) => {
+        // A failed load must not stay the answer of every later call.
+        sdkTool = undefined;
+        throw error;
       },
-    }),
+    ));
+  return registerScopedTool(
+    { name, description, toolSpec: { name, description, inputSchema } },
+    loadTool,
     ownerPluginId,
   );
 }

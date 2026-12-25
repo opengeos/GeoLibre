@@ -61,7 +61,6 @@ import {
   withGeoPackageLocalIds,
 } from "./edit-sync/geopackage-edit-sync";
 import { saveThroughOutbox } from "./edit-sync/outbox-save";
-import { ensureEditSyncBackends } from "./edit-sync/register-backends";
 import {
   buildPostgisChangeSet,
   EDIT_SYNC_BASELINE_KEY,
@@ -350,8 +349,13 @@ export function clearLayerGeometryEditedFlag(
 }
 
 /** Queue-and-sync with the built-in backends registered (they load lazily elsewhere). */
-const defaultSaveOutbox: typeof saveThroughOutbox = (input, t, outboxDeps) => {
-  ensureEditSyncBackends();
+const defaultSaveOutbox: typeof saveThroughOutbox = async (input, t, outboxDeps) => {
+  try {
+    (await import("./edit-sync/register-backends")).ensureEditSyncBackends();
+  } catch (error) {
+    // The edits are queued all the same, and sync once the backends load.
+    console.warn("[GeoLibre] could not load the edit sync backends", error);
+  }
   return saveThroughOutbox(input, t, outboxDeps);
 };
 

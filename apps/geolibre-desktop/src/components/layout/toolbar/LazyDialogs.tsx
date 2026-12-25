@@ -63,6 +63,11 @@ export const AddSpaceborneLidarDialog = lazy(() =>
     import("../AddSpaceborneLidarDialog").then((m) => m.AddSpaceborneLidarDialog),
   ),
 );
+export const AlongTrackProfileWindow = lazy(() =>
+  loadLazyDialog("AlongTrackProfileWindow", () =>
+    import("../AlongTrackProfileWindow").then((m) => m.AlongTrackProfileWindow),
+  ),
+);
 export const ArcgisImportReportDialog = lazy(() =>
   loadLazyDialog("ArcgisImportReportDialog", () =>
     import("./ArcgisImportReportDialog").then((m) => m.ArcgisImportReportDialog),
@@ -82,6 +87,9 @@ export const BasemapPickerDialog = lazy(() =>
   loadLazyDialog("BasemapPickerDialog", () =>
     import("../../panels/BasemapPickerDialog").then((m) => m.BasemapPickerDialog),
   ),
+);
+export const CogoTracePanel = lazy(() =>
+  loadLazyDialog("CogoTracePanel", () => import("../CogoTracePanel").then((m) => m.CogoTracePanel)),
 );
 export const CollaborateDialog = lazy(() =>
   loadLazyDialog("CollaborateDialog", () =>
@@ -118,6 +126,11 @@ export const KeyboardShortcutsDialog = lazy(() =>
     import("../../command/KeyboardShortcutsDialog").then((m) => m.KeyboardShortcutsDialog),
   ),
 );
+export const LineOfSightPanel = lazy(() =>
+  loadLazyDialog("LineOfSightPanel", () =>
+    import("../LineOfSightPanel").then((m) => m.LineOfSightPanel),
+  ),
+);
 export const LoadFeaturesIntoEditorDialog = lazy(() =>
   loadLazyDialog("LoadFeaturesIntoEditorDialog", () =>
     import("../LoadFeaturesIntoEditorDialog").then((m) => m.LoadFeaturesIntoEditorDialog),
@@ -126,6 +139,11 @@ export const LoadFeaturesIntoEditorDialog = lazy(() =>
 export const ManagePluginsDialog = lazy(() =>
   loadLazyDialog("ManagePluginsDialog", () =>
     import("../ManagePluginsDialog").then((m) => m.ManagePluginsDialog),
+  ),
+);
+export const NetcdfCubeWindow = lazy(() =>
+  loadLazyDialog("NetcdfCubeWindow", () =>
+    import("../NetcdfCubeWindow").then((m) => m.NetcdfCubeWindow),
   ),
 );
 export const NewProjectDialog = lazy(() =>

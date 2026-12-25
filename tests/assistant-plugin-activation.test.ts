@@ -13,10 +13,10 @@ import {
   activatablePluginsKey,
   activateAssistantPlugin,
   createActivatePluginTool,
-  waitForPluginTools,
   type ActivatablePlugin,
   type AssistantPluginHost,
 } from "../apps/geolibre-desktop/src/lib/assistant/plugin-activation";
+import { waitForPluginTools } from "../apps/geolibre-desktop/src/lib/assistant/plugin-tools-wait";
 import {
   isExternalPluginManifest,
   isPluginAssistantInfo,

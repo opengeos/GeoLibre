@@ -91,6 +91,27 @@ test("replacement, stale disposers, ownership and stale execution", async () => 
   assert.ok(getAssistantToolsVersion() > before);
 });
 
+test("a spec tool without a schema is listed with the SDK's default one", () => {
+  registerAssistantToolSpec({ ...spec(), inputSchema: undefined }, "test");
+  const [listed] = listAssistantTools();
+  assert.deepEqual(
+    listed.toolSpec.inputSchema,
+    tool({ name: "sum", description: "Add", callback: () => null }).toolSpec.inputSchema,
+  );
+});
+
+test("a tool removed while the SDK loads does not run", async () => {
+  let ran = false;
+  registerAssistantToolSpec(
+    spec(() => (ran = true)),
+    "test",
+  );
+  const running = run(listAssistantTools()[0], {});
+  unregisterAssistantToolsByOwner("test");
+  await assert.rejects(running, /no longer registered/);
+  assert.equal(ran, false);
+});
+
 test("scoped names cannot collide across ambiguous owner/name joins", () => {
   registerAssistantToolSpec({ ...spec(), name: "c" }, "a_b");
   registerAssistantToolSpec({ ...spec(), name: "b_c" }, "a");

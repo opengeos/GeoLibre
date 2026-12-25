@@ -1,10 +1,10 @@
 import {
   listAssistantGuidance,
   listAssistantToolEntries,
-  type AssistantToolEntry,
 } from "@geolibre/plugins/assistant-tool-registry";
 import { tool, type JSONValue, type Tool } from "@strands-agents/sdk";
 import { z } from "zod";
+import { waitForPluginTools } from "./plugin-tools-wait";
 
 /** The host tool that turns on an installed plugin so its tools can be used. */
 export const ACTIVATE_PLUGIN_NAME = "activate_plugin";
@@ -41,12 +41,6 @@ export interface PluginActivationResult {
   guidance: string[];
 }
 
-/** How long to wait for a plugin that registers its tools after a deferred mount. */
-const TOOL_REGISTRATION_TIMEOUT_MS = 3000;
-/** How long registrations must stay quiet before a plugin counts as done registering. */
-const TOOL_REGISTRATION_SETTLE_MS = 250;
-const TOOL_REGISTRATION_POLL_MS = 50;
-
 /**
  * A key that changes whenever the set of activatable plugins does, so the agent
  * recomposes its tools (and this tool's description) before the next prompt.
@@ -56,40 +50,6 @@ const TOOL_REGISTRATION_POLL_MS = 50;
  */
 export function activatablePluginsKey(plugins: readonly ActivatablePlugin[]): string {
   return JSON.stringify(plugins.map(({ id, description }) => [id, description]));
-}
-
-/**
- * Wait until a just-activated plugin has finished registering its tools. A
- * plugin may register from a deferred mount, after `activate` has already
- * resolved, and in more than one step, so the wait ends once its tool list has
- * stopped changing for a short settle period (or at the timeout).
- *
- * @param pluginId The plugin that was turned on.
- * @param listEntries Reads the registered plugin tools.
- * @param timeoutMs The longest time to wait.
- * @param settleMs How long the plugin's tool list must stay unchanged.
- * @returns The plugin's registered tools, possibly empty after the timeout.
- */
-export async function waitForPluginTools(
-  pluginId: string,
-  listEntries: () => AssistantToolEntry[],
-  timeoutMs: number = TOOL_REGISTRATION_TIMEOUT_MS,
-  settleMs: number = TOOL_REGISTRATION_SETTLE_MS,
-): Promise<AssistantToolEntry[]> {
-  const deadline = Date.now() + timeoutMs;
-  let previous = "";
-  let stableSince = 0;
-  for (;;) {
-    const owned = listEntries().filter((entry) => entry.ownerPluginId === pluginId);
-    const now = Date.now();
-    const names = owned.map((entry) => entry.tool.name).join("\n");
-    if (names !== previous) {
-      previous = names;
-      stableSince = now;
-    }
-    if (now >= deadline || (owned.length > 0 && now - stableSince >= settleMs)) return owned;
-    await new Promise((resolve) => setTimeout(resolve, TOOL_REGISTRATION_POLL_MS));
-  }
 }
 
 /**

@@ -184,9 +184,21 @@ describe("first-view feature import graph", () => {
 
   for (const { implementation, host, component, wrapper } of [
     {
+      implementation: "layout/AlongTrackProfileWindow.tsx",
+      host: "layout/DesktopShell.tsx",
+      component: "AlongTrackProfileWindow",
+      wrapper: "LazyDialogMount",
+    },
+    {
       implementation: "layout/BasemapExtractPanel.tsx",
       host: "layout/DesktopShell.tsx",
       component: "BasemapExtractPanel",
+      wrapper: "LazyDialogMount",
+    },
+    {
+      implementation: "layout/CogoTracePanel.tsx",
+      host: "layout/DesktopShell.tsx",
+      component: "CogoTracePanel",
       wrapper: "LazyDialogMount",
     },
     {
@@ -205,6 +217,18 @@ describe("first-view feature import graph", () => {
       implementation: "layout/EditOutboxDialog.tsx",
       host: "layout/EditOutboxStatus.tsx",
       component: "EditOutboxDialog",
+      wrapper: "LazyDialogMount",
+    },
+    {
+      implementation: "layout/LineOfSightPanel.tsx",
+      host: "layout/DesktopShell.tsx",
+      component: "LineOfSightPanel",
+      wrapper: "LazyDialogMount",
+    },
+    {
+      implementation: "layout/NetcdfCubeWindow.tsx",
+      host: "layout/DesktopShell.tsx",
+      component: "NetcdfCubeWindow",
       wrapper: "LazyDialogMount",
     },
     {
@@ -302,7 +326,14 @@ describe("first-view feature import graph", () => {
     assert.ok(graph.has(path.join(root, "packages/map/src/map-controller.ts")));
   });
 
-  for (const library of ["h3-js", "geotiff", "maplibre-gl-time-slider", "@cesium/engine"]) {
+  for (const library of [
+    "h3-js",
+    "geotiff",
+    "maplibre-gl-time-slider",
+    "@cesium/engine",
+    "@strands-agents/sdk",
+    "zod",
+  ]) {
     it(`keeps ${library} out of the first-view static import graph`, () => {
       const importers = firstViewGraph().filter((file) => packageImports(file).includes(library));
       assert.deepEqual(
@@ -317,6 +348,14 @@ describe("first-view feature import graph", () => {
     assert.ok(existsSync(catalog));
     assert.equal(firstViewGraph().includes(catalog), false);
   });
+
+  for (const file of ["edit-sync/register-backends.ts", "scripting/set-control-visible.ts"]) {
+    it(`keeps ${file} out of the first-view static import graph`, () => {
+      const module = path.join(root, "apps/geolibre-desktop/src/lib", file);
+      assert.ok(existsSync(module));
+      assert.equal(firstViewGraph().includes(module), false);
+    });
+  }
 
   it("keeps the QGIS and ArcGIS project importers out of the first-view static import graph", () => {
     const graph = firstViewGraph();
