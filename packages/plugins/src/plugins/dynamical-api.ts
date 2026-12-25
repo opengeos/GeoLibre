@@ -649,6 +649,18 @@ export interface DynamicalVariableStyle {
  * runs and models; elsewhere the panel samples the data.
  */
 export function defaultVariableStyle(variable: DynamicalVariable): DynamicalVariableStyle {
+  const style = surfaceStyle(variable);
+  // A variable in a group has levels, from the ground up to the stratosphere: only a percentage
+  // keeps to one range on all of them.
+  const hasLevels = variable.name.includes("/");
+  return hasLevels && !isPercentage(variable) ? { ...style, clim: undefined } : style;
+}
+
+function isPercentage({ unit }: DynamicalVariable): boolean {
+  return unit === "percent" || unit === "%";
+}
+
+function surfaceStyle(variable: DynamicalVariable): DynamicalVariableStyle {
   const name = variable.name.toLowerCase();
   const unit = variable.unit;
   if (unit === "degree_Celsius" || unit === "K") {
@@ -657,7 +669,7 @@ export function defaultVariableStyle(variable: DynamicalVariable): DynamicalVari
     }
     return { colormap: "coolwarm" };
   }
-  if (unit === "percent" || unit === "%") {
+  if (isPercentage(variable)) {
     if (name.includes("cloud")) return { colormap: "gray", clim: [0, 100] };
     if (name.includes("frozen")) return { colormap: "blues", clim: [0, 100] };
     return { colormap: "viridis", clim: [0, 100] };
