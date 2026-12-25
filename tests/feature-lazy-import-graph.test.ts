@@ -7,6 +7,18 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (file: string) => readFileSync(path.join(root, file), "utf8");
 
+/** The source file behind a workspace import such as `@geolibre/plugins/zarr`. */
+function workspaceModule(specifier: string): string | undefined {
+  const match = /^@geolibre\/([^/]+)(\/.+)?$/.exec(specifier);
+  const manifest = match && path.join(root, "packages", match[1], "package.json");
+  if (!manifest || !existsSync(manifest)) return undefined;
+  const { exports } = JSON.parse(readFileSync(manifest, "utf8")) as {
+    exports?: Record<string, unknown>;
+  };
+  const target = exports?.[`.${match[2] ?? ""}`];
+  return typeof target === "string" ? path.join(path.dirname(manifest), target) : undefined;
+}
+
 const moduleCandidates = (importer: string, specifier: string) => {
   const base = path.resolve(path.dirname(importer), specifier);
   return [
@@ -59,6 +71,37 @@ function staticImportGraph(entry: string): string[] {
   const files = new Set([path.join(root, entry)]);
   for (const file of files) {
     for (const dependency of staticRelativeImports(file)) files.add(dependency);
+  }
+  return [...files];
+}
+
+/** The runtime imports of `file` that name a package. */
+function packageImports(file: string): string[] {
+  const source = readFileSync(file, "utf8");
+  return [
+    ...[
+      ...source.matchAll(
+        /(?:^|\n)\s*(?:import|export)\s+([^;]*?)\s+from\s+["']([^"'.][^"']*)["']/g,
+      ),
+    ]
+      .filter((match) => !isTypeOnlyClause(match[1]))
+      .map((match) => match[2]),
+    ...[...source.matchAll(/^\s*import\s+["']([^"'.][^"']*)["']/gm)].map((match) => match[1]),
+  ];
+}
+
+/**
+ * Like {@link staticImportGraph}, through the workspace packages too, roots
+ * included: a value import of `@geolibre/plugins` reaches every plugin.
+ */
+function firstViewGraph(): string[] {
+  const files = new Set([path.join(root, "apps/geolibre-desktop/src/App.tsx")]);
+  for (const file of files) {
+    for (const dependency of staticRelativeImports(file)) files.add(dependency);
+    for (const specifier of packageImports(file)) {
+      const source = workspaceModule(specifier);
+      if (source) files.add(source);
+    }
   }
   return [...files];
 }
@@ -144,21 +187,15 @@ describe("first-view feature import graph", () => {
     assert.match(handlers, /await import\(["']@geolibre\/processing["']\)/);
   });
 
-  it("keeps h3-js out of the first-view static import graph", () => {
-    const valueImport = /(?:^|\n)\s*(?:import|export)\s+([^;]*?)\s+from\s+["']h3-js["']/g;
-    const sideEffect = /^\s*import\s+["']h3-js["']/m;
-    const importers = staticImportGraph("apps/geolibre-desktop/src/App.tsx").filter((file) => {
-      const source = readFileSync(file, "utf8");
-      return (
-        sideEffect.test(source) ||
-        [...source.matchAll(valueImport)].some((match) => !isTypeOnlyClause(match[1]))
+  for (const library of ["h3-js", "geotiff"]) {
+    it(`keeps ${library} out of the first-view static import graph`, () => {
+      const importers = firstViewGraph().filter((file) => packageImports(file).includes(library));
+      assert.deepEqual(
+        importers.map((file) => path.relative(root, file)),
+        [],
       );
     });
-    assert.deepEqual(
-      importers.map((file) => path.relative(root, file)),
-      [],
-    );
-  });
+  }
 
   it("keeps the processing tool library out of the default shell graph", () => {
     const entry = "apps/geolibre-desktop/src/App.tsx";
