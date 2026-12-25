@@ -74,6 +74,10 @@ const resync = new BufferResync(() => {
   resyncs += 1;
   throw new Error("the sync failed");
 });
+const noFeatures = { id: "b", type: "geojson", style: bufferStyle, geojson: collection() };
+const tiles = { id: "c", type: "xyz", style: bufferStyle };
+void resync.afterSync([noFeatures, tiles] as GeoLibreLayer[]);
+const pendingWithoutFeatures = resync.pending;
 // A layer whose data is not in `geojson`, such as a GeoArrow one.
 const layersWaiting = [{ id: "a", type: "geojson", style: bufferStyle } as GeoLibreLayer];
 const resynced = [resync.afterSync(layersWaiting), resync.afterSync(layersWaiting)];
@@ -97,6 +101,7 @@ describe("loadGeometryBuffer", () => {
 
 describe("BufferResync", () => {
   it("syncs once after the load, and is not left pending when that fails", async () => {
+    assert.equal(pendingWithoutFeatures, false, "nothing to buffer");
     assert.equal(pendingBefore, true);
     await Promise.all(resynced);
     assert.equal(resyncs, 1);
