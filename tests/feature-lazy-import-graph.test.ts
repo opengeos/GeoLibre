@@ -217,4 +217,16 @@ describe("first-view feature import graph", () => {
       }
     }
   });
+
+  it("keeps the Sentinel-2 Parquet reader out of the composite protocol", () => {
+    // usePlugins registers the protocol at startup, so whatever the composite
+    // module imports is in the first view. The reader belongs to the explorer.
+    assert.equal(
+      findStaticImportPath(
+        "packages/plugins/src/plugins/sentinel2-composite.ts",
+        "packages/plugins/src/plugins/sentinel2-explorer-data.ts",
+      ),
+      null,
+    );
+  });
 });

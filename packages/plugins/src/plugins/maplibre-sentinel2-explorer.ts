@@ -31,8 +31,6 @@ import {
   type S2SceneSort,
   type S2TileStats,
   aggregateMonths,
-  bandRescale,
-  baselineOffset,
   cellsInView,
   filterScenes,
   loadMgrsGrid,
@@ -44,6 +42,7 @@ import {
   timeSeriesIndex,
   timeSeriesScenes,
 } from "./sentinel2-explorer-data";
+import { bandRescale, baselineOffset } from "./sentinel2-scene";
 import { getRasterLoadState } from "./maplibre-raster";
 import { getSharedDeckLoadState } from "./shared-deck-overlay";
 import { getControlMap, getStyleMap } from "./style-map";
