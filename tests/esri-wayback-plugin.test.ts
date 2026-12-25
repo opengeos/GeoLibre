@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
-import { beforeEach, describe, it } from "node:test";
-import { useAppStore } from "@geolibre/core";
+import { afterEach, beforeEach, describe, it } from "node:test";
+import { getHistoryCoalesceMs, setHistoryCoalesceMs, undo, useAppStore } from "@geolibre/core";
 import type { EsriWaybackControl } from "maplibre-gl-esri-wayback";
-import { attachStoreSync } from "../packages/plugins/src/plugins/maplibre-esri-wayback";
+import {
+  attachStoreSync,
+  detachStoreSync,
+} from "../packages/plugins/src/plugins/maplibre-esri-wayback";
 
 const CURRENT_ID = "esri-wayback-layer";
 const PERSISTENT_ID = "esri-wayback-release-2026-12-17";
@@ -10,20 +13,27 @@ const release = { releaseNum: 12718, releaseDateLabel: "2026-12-17", itemURL: "h
 const older = { releaseNum: 63116, releaseDateLabel: "2026-09-24", itemURL: "https://x/older" };
 const october = Date.UTC(2025, 9, 24);
 
+let attached: EsriWaybackControl | null = null;
+
 /** A stand-in for the upstream control: its state, its events, and a style with the given layers. */
 function fakeControl(layerIds: string[]) {
   const handlers = new Map<string, () => void>();
   const state = {
     releases: [release, older],
     selectedRelease: release,
+    localChangesOnly: true,
     localChangesLoading: false,
+    localChangesPoint: { longitude: -83.92, latitude: 35.96 },
     acquisitionDates: {} as Record<number, number>,
     acquisitionDatesLoading: false,
   };
+  const center = { lng: -83.92, lat: 35.96 };
   const control = {
+    off: () => {},
     on: (event: string, handler: () => void) => handlers.set(event, handler),
     getState: () => state,
     getMap: () => ({
+      getCenter: () => ({ ...center }),
       getLayer: (id: string) => layerIds.includes(id) || undefined,
       getSource: () => undefined,
       getStyle: () => ({
@@ -31,9 +41,10 @@ function fakeControl(layerIds: string[]) {
       }),
     }),
   };
-  attachStoreSync(control as unknown as EsriWaybackControl);
+  attached = control as unknown as EsriWaybackControl;
+  attachStoreSync(attached);
   return {
-    layerIds,
+    moveTo: (lng: number, lat: number) => Object.assign(center, { lng, lat }),
     emit: (event: string, patch: Partial<typeof state> = {}) => {
       Object.assign(state, patch);
       handlers.get(event)?.();
@@ -46,6 +57,10 @@ const undoSteps = () => useAppStore.temporal.getState().pastStates.length;
 
 describe("Esri Wayback acquisition dates in layer names", () => {
   beforeEach(() => useAppStore.setState({ layers: [] }));
+  afterEach(() => {
+    if (attached) detachStoreSync(attached);
+    attached = null;
+  });
 
   it("adds the date to the current layer when it arrives, outside undo history", () => {
     const control = fakeControl([CURRENT_ID]);
@@ -85,5 +100,54 @@ describe("Esri Wayback acquisition dates in layer names", () => {
     useAppStore.getState().updateLayer(PERSISTENT_ID, { name: "Mine" });
     control.emit("statechange");
     assert.equal(layer(PERSISTENT_ID)?.name, "Mine");
+  });
+
+  it("dates a persistent layer added before its date loaded, outside undo history", () => {
+    const control = fakeControl([PERSISTENT_ID]);
+    control.emit("statechange", { acquisitionDatesLoading: true });
+    assert.equal(layer(PERSISTENT_ID)?.name, "Esri Wayback 2026-12-17");
+
+    const steps = undoSteps();
+    control.emit("statechange", { acquisitionDates: { 12718: october } });
+    assert.equal(layer(PERSISTENT_ID)?.name, "Esri Wayback 2026-12-17 (acquired 2025-10-24)");
+    assert.equal(undoSteps(), steps);
+  });
+
+  it("does not date a persistent layer from a place the map moved to", () => {
+    const control = fakeControl([PERSISTENT_ID]);
+    control.emit("statechange", { acquisitionDatesLoading: true });
+    control.moveTo(36.82, -1.29);
+    control.emit("statechange", {
+      acquisitionDates: { 12718: october },
+      localChangesPoint: { longitude: 36.82, latitude: -1.29 },
+    });
+    assert.equal(layer(PERSISTENT_ID)?.name, "Esri Wayback 2026-12-17");
+  });
+
+  it("does not give a release picked mid-move the previous place's date", () => {
+    const control = fakeControl([CURRENT_ID]);
+    control.emit("releasechange", { acquisitionDates: { 12718: october, 63116: october } });
+    control.moveTo(-83.9, 35.9);
+    // The name holds during the move, but a new release starts without a date.
+    control.emit("statechange");
+    assert.equal(layer(CURRENT_ID)?.name, "Esri Wayback 2026-12-17 (acquired 2025-10-24)");
+    control.emit("releasechange", { selectedRelease: older });
+    control.emit("statechange");
+    assert.equal(layer(CURRENT_ID)?.name, "Esri Wayback 2026-09-24");
+  });
+
+  it("brings the date back up to date after an undo", async (t) => {
+    const coalesceMs = getHistoryCoalesceMs();
+    setHistoryCoalesceMs(0);
+    t.after(() => setHistoryCoalesceMs(coalesceMs));
+    const control = fakeControl([CURRENT_ID]);
+    control.emit("releasechange");
+    useAppStore.getState().setLayerVisibility(CURRENT_ID, false);
+    control.emit("statechange", { acquisitionDates: { 12718: october } });
+    undo();
+    await Promise.resolve();
+    assert.equal(layer(CURRENT_ID)?.visible, true);
+    assert.equal(layer(CURRENT_ID)?.name, "Esri Wayback 2026-12-17 (acquired 2025-10-24)");
+    assert.equal(useAppStore.temporal.getState().futureStates.length, 1);
   });
 });

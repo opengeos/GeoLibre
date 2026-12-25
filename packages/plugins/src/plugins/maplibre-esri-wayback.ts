@@ -40,6 +40,12 @@ let esriWaybackControl: EsriWaybackControl | null = null;
 let releaseChangeHandler: EsriWaybackControlEventHandler | null = null;
 let stateChangeHandler: EsriWaybackControlEventHandler | null = null;
 let unregisterPanel: (() => void) | null = null;
+let unsubscribeHistory: (() => void) | null = null;
+/**
+ * Map center each persistent layer was added at, for layers added before their
+ * acquisition date had loaded.
+ */
+const undatedLayerCenters = new Map<string, { lng: number; lat: number }>();
 
 export const maplibreEsriWaybackPlugin: GeoLibrePlugin = {
   ...builtInPluginProperties("maplibre-gl-esri-wayback"),
@@ -113,9 +119,21 @@ export function attachStoreSync(control: EsriWaybackControl): void {
   };
   control.on("releasechange", releaseChangeHandler);
   control.on("statechange", stateChangeHandler);
+
+  // Date updates stay out of the undo history, so an undo or redo restores the
+  // date the layer had back then. Wait for the whole history step to finish.
+  unsubscribeHistory = useAppStore.temporal.subscribe(() => {
+    queueMicrotask(() => {
+      if (stateChangeHandler) syncCurrentWaybackAcquisitionDate(control);
+    });
+  });
 }
 
-function detachStoreSync(control: EsriWaybackControl): void {
+/** Undo {@link attachStoreSync}. Exported for tests. */
+export function detachStoreSync(control: EsriWaybackControl): void {
+  unsubscribeHistory?.();
+  unsubscribeHistory = null;
+  undatedLayerCenters.clear();
   if (releaseChangeHandler) {
     control.off("releasechange", releaseChangeHandler);
     releaseChangeHandler = null;
@@ -155,7 +173,7 @@ function syncCurrentWaybackLayer(control: EsriWaybackControl | null): void {
   if (!map?.getLayer(DEFAULT_LAYER_ID) || !state || !release) return;
   applyWaybackAttribution(map, DEFAULT_SOURCE_ID);
   addOrUpdateWaybackStoreLayer(
-    createCurrentWaybackStoreLayer(release, acquisitionDateLabel(state, release)),
+    createCurrentWaybackStoreLayer(release, acquisitionDateLabel(map, state, release)),
   );
 }
 
@@ -167,24 +185,45 @@ function syncCurrentWaybackLayer(control: EsriWaybackControl | null): void {
 function syncCurrentWaybackAcquisitionDate(control: EsriWaybackControl): void {
   const state = control.getState();
   const release = state.selectedRelease;
+  const map = control.getMap();
   const layer = useAppStore.getState().layers.find((item) => item.id === DEFAULT_LAYER_ID);
-  if (!release || layer?.metadata.waybackReleaseNumber !== release.releaseNum) return;
+  if (!map || !release || layer?.metadata.waybackReleaseNumber !== release.releaseNum) return;
 
-  const acquisitionDate = acquisitionDateLabel(state, release);
+  const acquisitionDate = acquisitionDateLabel(map, state, release);
   // Keep the last known date until the new lookup settles, so the name does not flicker.
-  if (!acquisitionDate && (state.localChangesLoading || state.acquisitionDatesLoading)) return;
+  const pending =
+    state.localChangesLoading ||
+    state.acquisitionDatesLoading ||
+    (state.localChangesOnly && !isDatedPoint(state, map.getCenter()));
+  if (!acquisitionDate && pending) return;
   if (layer.metadata.waybackAcquisitionDate === acquisitionDate) return;
   withoutHistory(() =>
     addOrUpdateWaybackStoreLayer(createCurrentWaybackStoreLayer(release, acquisitionDate)),
   );
 }
 
-/** The `YYYY-MM-DD` acquisition date of a release at the map center, if known. */
+/** Whether the control's acquisition dates describe this place, to about a meter. */
+function isDatedPoint(state: EsriWaybackState, center: { lng: number; lat: number }): boolean {
+  const point = state.localChangesPoint;
+  return (
+    point !== null &&
+    Math.abs(point.longitude - center.lng) < 1e-5 &&
+    Math.abs(point.latitude - center.lat) < 1e-5
+  );
+}
+
+/**
+ * The `YYYY-MM-DD` acquisition date of a release at the map center, if known.
+ * While the map moves, the control still holds the dates of the previous center.
+ */
 function acquisitionDateLabel(
+  map: WaybackMap,
   state: EsriWaybackState,
   release: EsriWaybackRelease,
 ): string | undefined {
-  const date = state.acquisitionDates[release.releaseNum];
+  const date = isDatedPoint(state, map.getCenter())
+    ? state.acquisitionDates[release.releaseNum]
+    : undefined;
   return date ? formatAcquisitionDate(date) : undefined;
 }
 
@@ -214,15 +253,27 @@ function syncPersistentWaybackLayers(control: EsriWaybackControl | null): void {
     const release = state.releases.find(
       (item) => getPersistentWaybackLayerId(item) === styleLayer.id,
     );
-    // Record the date the layer was added with: later ones describe wherever the
-    // map has moved to since.
+    // A persistent layer keeps the date of the place it was added at: later ones
+    // describe wherever the map has moved to since.
     const existing = useAppStore.getState().layers.find((item) => item.id === styleLayer.id);
-    const acquisitionDate = existing
-      ? (existing.metadata.waybackAcquisitionDate as string | undefined)
-      : release && acquisitionDateLabel(state, release);
-    addOrUpdateWaybackStoreLayer(
-      createPersistentWaybackStoreLayer(styleLayer, release, acquisitionDate),
-    );
+    const date = release && acquisitionDateLabel(map, state, release);
+    if (!existing) {
+      if (date) undatedLayerCenters.delete(styleLayer.id);
+      else undatedLayerCenters.set(styleLayer.id, map.getCenter());
+      addOrUpdateWaybackStoreLayer(createPersistentWaybackStoreLayer(styleLayer, release, date));
+      continue;
+    }
+
+    const center = undatedLayerCenters.get(styleLayer.id);
+    if (date && center && isDatedPoint(state, center)) {
+      undatedLayerCenters.delete(styleLayer.id);
+      withoutHistory(() =>
+        addOrUpdateWaybackStoreLayer(createPersistentWaybackStoreLayer(styleLayer, release, date)),
+      );
+      continue;
+    }
+    const keptDate = existing.metadata.waybackAcquisitionDate as string | undefined;
+    addOrUpdateWaybackStoreLayer(createPersistentWaybackStoreLayer(styleLayer, release, keptDate));
   }
 
   const store = useAppStore.getState();
