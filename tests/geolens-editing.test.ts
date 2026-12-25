@@ -49,14 +49,17 @@ function serverItems(): FeatureCollection {
  * A transport that serves the items request from `serverItems` and answers each
  * subsequent write from `writes`, recording the method/url of every call.
  */
-function stubServer(writes: Array<{ ok?: boolean; status?: number; body?: unknown }>) {
-  const calls: Array<{ url: string; method: string }> = [];
+function stubServer(
+  writes: Array<{ ok?: boolean; status?: number; body?: unknown }>,
+  items: () => FeatureCollection = serverItems,
+) {
+  const calls: Array<{ url: string; method: string; body?: unknown }> = [];
   let writeIndex = 0;
   const fetchImpl: GeoLensFetch = (url, init) => {
     const method = init?.method ?? "GET";
-    calls.push({ url, method });
+    calls.push({ url, method, ...(init?.body ? { body: JSON.parse(String(init.body)) } : {}) });
     if (method === "GET") {
-      const res: GeoLensHttpResponse = { ok: true, status: 200, json: async () => serverItems() };
+      const res: GeoLensHttpResponse = { ok: true, status: 200, json: async () => items() };
       return Promise.resolve(res);
     }
     const scripted = writes[writeIndex++] ?? {};
@@ -125,6 +128,45 @@ describe("saveLayerEdits", () => {
       ["GET"],
     );
     assert.match(calls[0].url, /\/api\/collections\/ds-1\/items/);
+  });
+
+  /** The dataset after somebody added and filled a `status` column on the server. */
+  function itemsWithNewColumn(): FeatureCollection {
+    const items = serverItems();
+    for (const feature of items.features) feature.properties!.status = "checked";
+    return items;
+  }
+
+  it("plans nothing for a column the reopened layer has never seen", async () => {
+    const layer = addEditedLayer(serverItems().features);
+    const { fetchImpl, calls } = stubServer([], itemsWithNewColumn);
+
+    const outcome = await saveLayerEdits(CLIENT, layer, 10_000, fetchImpl, () => {});
+
+    assert.deepEqual(outcome, { written: 0, errors: [] });
+    assert.deepEqual(
+      calls.map((c) => c.method),
+      ["GET"],
+    );
+  });
+
+  it("sends a reopened layer's own edits without the column it has never seen", async () => {
+    const layer = addEditedLayer([
+      { type: "Feature", id: 1, geometry: point(0, 0), properties: { name: "A" } },
+      { type: "Feature", id: 2, geometry: point(1, 1), properties: { name: null } },
+    ]);
+    const { fetchImpl, calls } = stubServer([], itemsWithNewColumn);
+
+    const outcome = await saveLayerEdits(CLIENT, layer, 10_000, fetchImpl, () => {});
+
+    assert.equal(outcome.written, 2);
+    assert.deepEqual(
+      calls.slice(1).map((c) => [c.method, c.body]),
+      [
+        ["PATCH", { properties: { name: "A" } }],
+        ["PATCH", { properties: { name: null } }],
+      ],
+    );
   });
 
   it("writes a move, an insert and a delete, then stamps the new row id back", async () => {

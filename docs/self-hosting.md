@@ -416,6 +416,9 @@ time from `/api/settings/feature-flags/`). When it is off, the plugin shows
 saving as unavailable rather than offering a write that would fail halfway
 through.
 
+A save sends only the attributes and geometry that changed. A column added to
+the dataset after the layer was loaded keeps its values.
+
 ### How credentials are handled
 
 This is the part that matters for data sovereignty:

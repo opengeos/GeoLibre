@@ -7,7 +7,9 @@
  * from the OGC API Features item endpoint, holds features changed on both
  * sides as conflicts, and writes the rest one request per feature (GeoLens has
  * no bulk or transactional endpoint), so a feature the server refuses stays
- * queued with its message while the others land.
+ * queued with its message while the others land. An update sends only what
+ * differs from the version just read, and a column the layer never had is
+ * neither a conflict nor touched.
  *
  * GeoLens offers no optimistic-concurrency token, so the check is "read, then
  * write" per feature: a change made in the instant between the two is not
@@ -17,15 +19,18 @@
 
 import type { GeoLibreLayer } from "@geolibre/core";
 import {
+  changedProperties,
   createFeature,
   deleteFeature,
   featureGid,
   fetchDatasetFeature,
   fetchDatasetFeatures,
   GeoLensHttpError,
+  pickColumns,
   updateFeature,
   type GeoLensClientOptions,
   type GeoLensFeatureBaseline,
+  type GeoLensFeatureUpdate,
   type GeoLensFetch,
 } from "@geolibre/plugins/geolens-api";
 import type { Feature, FeatureCollection } from "geojson";
@@ -138,7 +143,35 @@ export function buildGeoLensChangeSet(
     stripKey: (feature) => ({ ...feature, id: `geolens-new-${crypto.randomUUID()}` }),
     fingerprint: geolensFingerprint,
     newId: () => crypto.randomUUID(),
-  });
+  }).map((op) =>
+    op.kind === "update"
+      ? { ...op, columns: Object.keys(baseline.get(op.key as string)!.properties) }
+      : op,
+  );
+}
+
+/**
+ * The part of a queued update that differs from the server's version.
+ *
+ * @param op The queued update.
+ * @param theirs The server's version, as {@link EditSyncAdapter.fetchRemote} read it.
+ * @returns The changes to send; without geometry and properties when there are none.
+ */
+function updateFor(op: OutboxOp, theirs: Feature): GeoLensFeatureUpdate {
+  const mine = op.feature as Feature;
+  const properties = cleanProperties(mine.properties);
+  const update: GeoLensFeatureUpdate = { gid: Number(op.key) };
+  const shape = (feature: Feature) =>
+    geolensFingerprint({ geometry: feature.geometry, properties: {} });
+  if (mine.geometry && shape(mine) !== shape(theirs)) update.geometry = mine.geometry;
+  // An update queued before `columns` was recorded cannot tell a cleared
+  // attribute from a new column, so one it lacks is left as the server has it.
+  const known = op.columns
+    ? theirs.properties
+    : pickColumns(theirs.properties, Object.keys(properties));
+  const changed = changedProperties(known ?? {}, properties);
+  if (changed) update.properties = changed;
+  return update;
 }
 
 /**
@@ -209,15 +242,28 @@ export function createGeoLensSyncAdapter(
 
   return {
     fingerprint: geolensFingerprint,
-    async fetchRemote(_entry, keys, maybeApplied): Promise<RemoteState> {
+    async fetchRemote(queued, keys, maybeApplied): Promise<RemoteState> {
+      const updates = new Map(
+        queued.ops.filter((op) => op.kind === "update").map((op) => [op.key, op]),
+      );
       const byKey = new Map<string, Feature | null>();
       const insertMatches = new Map<string, string>();
       try {
         for (const key of keys) {
-          byKey.set(
-            key,
-            await fetchDatasetFeature(client, target.datasetId, Number(key), fetchImpl),
+          const theirs = await fetchDatasetFeature(
+            client,
+            target.datasetId,
+            Number(key),
+            fetchImpl,
           );
+          const op = updates.get(key);
+          if (theirs && op?.columns) {
+            theirs.properties = pickColumns(theirs.properties, [
+              ...op.columns,
+              ...Object.keys(op.feature?.properties ?? {}),
+            ]);
+          }
+          byKey.set(key, theirs);
         }
         if (maybeApplied.length) {
           // Room for rows added since the download, which follow the old ones.
@@ -287,20 +333,12 @@ export function createGeoLensSyncAdapter(
       };
       try {
         for (const op of plan.updates) {
-          const feature = op.feature as Feature;
-          await run(op, () =>
-            updateFeature(
-              client,
-              target.datasetId,
-              {
-                gid: Number(op.key),
-                mode: feature.geometry ? "replace" : "patch",
-                geometry: feature.geometry ?? null,
-                properties: cleanProperties(feature.properties),
-              },
-              fetchImpl,
-            ),
-          );
+          const update = updateFor(op, plan.remote.byKey.get(op.key as string) as Feature);
+          await run(op, async () => {
+            // GeoLens refuses an empty update; the server already has this one.
+            if (!update.geometry && !update.properties) return;
+            await updateFeature(client, target.datasetId, update, fetchImpl);
+          });
         }
         for (const op of plan.inserts) {
           const feature = op.feature as Feature;
