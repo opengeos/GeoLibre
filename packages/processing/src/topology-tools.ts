@@ -30,7 +30,7 @@ import type {
   Position,
 } from "geojson";
 import type { GeoLibreLayer } from "@geolibre/core";
-import { geodesicDistance, geodesicRingArea } from "@geolibre/core/geodesic";
+import { geodesicDistance, geodesicRingArea, isLonLat } from "@geolibre/core/geodesic";
 import type { DuckDbCapability, ProcessingAlgorithm, ProcessingContext } from "./types";
 
 // Mirrors the same helper in vector-tools.ts, h3-tools.ts and registry.ts;
@@ -659,6 +659,7 @@ type BBox = [number, number, number, number];
  *
  * @param geometry - A Polygon or MultiPolygon in longitude/latitude.
  * @returns The area in square metres, or NaN when a vertex lies beyond a pole.
+ *   A ring that encloses more than half the body yields its smaller side.
  */
 export function polygonGeodesicArea(geometry: Polygon | MultiPolygon): number {
   const polygons = geometry.type === "Polygon" ? [geometry.coordinates] : geometry.coordinates;
@@ -1005,7 +1006,9 @@ export function fillPolygonGaps(fc: FeatureCollection, maxArea: number): FillGap
         // length to the polygon whose boundary its midpoint lies on.
         // The union merges collinear edges, so first split each gap edge at
         // every neighbour vertex lying on it.
-        const neighbourVertices = neighbours.flatMap((n) => polygonVertices(n.feature.geometry));
+        const neighbourVertices = neighbours
+          .flatMap((n) => polygonVertices(n.feature.geometry))
+          .filter(isLonLat);
         const shared = new Map<number, number>();
         let unassigned = false;
         // Interior islands occupy the gap but cannot claim its enclosing shell.
@@ -1030,7 +1033,12 @@ export function fillPolygonGaps(fc: FeatureCollection, maxArea: number): FillGap
                 unassigned = true;
                 continue;
               }
-              shared.set(owner, (shared.get(owner) ?? 0) + geodesicDistance(a, b));
+              const length = geodesicDistance(a, b);
+              if (!Number.isFinite(length)) {
+                unassigned = true;
+                continue;
+              }
+              shared.set(owner, (shared.get(owner) ?? 0) + length);
             }
           }
         }
@@ -1051,6 +1059,10 @@ export function fillPolygonGaps(fc: FeatureCollection, maxArea: number): FillGap
             winner = index;
             longest = Math.max(length, longest);
           }
+        }
+        if (winner < 0) {
+          skippedUnassigned++;
+          continue;
         }
         const list = additions.get(winner) ?? [];
         list.push(gap);

@@ -294,6 +294,34 @@ describe("fillPolygonGaps", () => {
     }
   });
 
+  it("ignores beyond-pole neighbour vertices when splitting a polar gap edge", () => {
+    const south = rect(0, 87, 3, 88, { name: "south" });
+    const left = rect(0, 88, 1, 90, { name: "left" });
+    const right = rect(2, 88, 3, 90, { name: "right" });
+    // North neighbour shares the gap's edge at lat 90 and also has a vertex
+    // just beyond 90 within SHARED_EDGE_TOLERANCE that must not enter the split.
+    const north: Feature<Polygon> = {
+      type: "Feature",
+      properties: { name: "north" },
+      geometry: {
+        type: "Polygon",
+        coordinates: [
+          [
+            [0, 90],
+            [3, 90],
+            [3, 90.000000005],
+            [1.5, 90.000000005],
+            [0, 90.000000005],
+            [0, 90],
+          ],
+        ],
+      },
+    };
+    const result = fillPolygonGaps(fcOf(south, left, right, north), 0);
+    assert.equal(result.filled, 1);
+    assert.equal(result.skippedUnassigned, 0);
+  });
+
   it("does not fill a hole inside a single polygon", () => {
     const donut: Feature<Polygon> = {
       type: "Feature",

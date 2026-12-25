@@ -164,7 +164,7 @@ export function locatePointOnRoute(route: Geometry | null, point: Position): Rou
 
 /** Locate a position without rescanning or remeasuring a cached route. */
 function locatePointInParts(parts: Position[][] | null, point: Position): RouteLocation | null {
-  if (!parts) return null;
+  if (!parts || !isLonLat(point)) return null;
   const kx = Math.cos((point[1] * Math.PI) / 180);
   // The central angle is cheap and bounds the distance on the ellipsoid, so only
   // the few candidates that can be the nearest are measured there.

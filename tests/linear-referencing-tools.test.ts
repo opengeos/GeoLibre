@@ -214,6 +214,10 @@ describe("locatePointOnRoute", () => {
     const hit = locatePointOnRoute(EQUATOR_LINE, [0.5, 0])!;
     close(hit.measure, DEG_M / 2, 1e-6);
   });
+
+  it("returns null for a point beyond the poles", () => {
+    assert.equal(locatePointOnRoute(route, [0, 91]), null);
+  });
 });
 
 describe("dynamic segmentation geometry", () => {
