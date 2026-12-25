@@ -42,10 +42,14 @@ let stateChangeHandler: EsriWaybackControlEventHandler | null = null;
 let unregisterPanel: (() => void) | null = null;
 let unsubscribeHistory: (() => void) | null = null;
 /**
- * Map center each persistent layer was added at, for layers added before their
- * acquisition date had loaded.
+ * Persistent layers added before their acquisition date had loaded: the map
+ * center they were added at, and the date once it is known. The date is kept
+ * so it can be put back when an undo restores the undated layer.
  */
-const undatedLayerCenters = new Map<string, { lng: number; lat: number }>();
+const lateDatedLayers = new Map<
+  string,
+  { center: { lng: number; lat: number }; acquisitionDate?: string }
+>();
 
 export const maplibreEsriWaybackPlugin: GeoLibrePlugin = {
   ...builtInPluginProperties("maplibre-gl-esri-wayback"),
@@ -109,7 +113,7 @@ function releaseControl(): void {
   esriWaybackControl = null;
 }
 
-/** Mirror the control's Wayback layers into the store. Exported for tests. */
+/** Mirror the control's Wayback layers into the store. @internal Exported for tests. */
 export function attachStoreSync(control: EsriWaybackControl): void {
   releaseChangeHandler = () => syncCurrentWaybackLayer(control);
   stateChangeHandler = () => {
@@ -121,19 +125,22 @@ export function attachStoreSync(control: EsriWaybackControl): void {
   control.on("statechange", stateChangeHandler);
 
   // Date updates stay out of the undo history, so an undo or redo restores the
-  // date the layer had back then. Wait for the whole history step to finish.
+  // date a layer had back then. Wait for the whole history step to finish.
+  const attachedHandler = stateChangeHandler;
   unsubscribeHistory = useAppStore.temporal.subscribe(() => {
     queueMicrotask(() => {
-      if (stateChangeHandler) syncCurrentWaybackAcquisitionDate(control);
+      if (stateChangeHandler !== attachedHandler) return;
+      syncCurrentWaybackAcquisitionDate(control);
+      restoreLateDates();
     });
   });
 }
 
-/** Undo {@link attachStoreSync}. Exported for tests. */
+/** Undo {@link attachStoreSync}. @internal Exported for tests. */
 export function detachStoreSync(control: EsriWaybackControl): void {
   unsubscribeHistory?.();
   unsubscribeHistory = null;
-  undatedLayerCenters.clear();
+  lateDatedLayers.clear();
   if (releaseChangeHandler) {
     control.off("releasechange", releaseChangeHandler);
     releaseChangeHandler = null;
@@ -194,7 +201,7 @@ function syncCurrentWaybackAcquisitionDate(control: EsriWaybackControl): void {
   const pending =
     state.localChangesLoading ||
     state.acquisitionDatesLoading ||
-    (state.localChangesOnly && !isDatedPoint(state, map.getCenter()));
+    (state.localChangesOnly && !state.error && !isDatedPoint(state, map.getCenter()));
   if (!acquisitionDate && pending) return;
   if (layer.metadata.waybackAcquisitionDate === acquisitionDate) return;
   withoutHistory(() =>
@@ -258,18 +265,16 @@ function syncPersistentWaybackLayers(control: EsriWaybackControl | null): void {
     const existing = useAppStore.getState().layers.find((item) => item.id === styleLayer.id);
     const date = release && acquisitionDateLabel(map, state, release);
     if (!existing) {
-      if (date) undatedLayerCenters.delete(styleLayer.id);
-      else undatedLayerCenters.set(styleLayer.id, map.getCenter());
+      if (date) lateDatedLayers.delete(styleLayer.id);
+      else lateDatedLayers.set(styleLayer.id, { center: map.getCenter() });
       addOrUpdateWaybackStoreLayer(createPersistentWaybackStoreLayer(styleLayer, release, date));
       continue;
     }
 
-    const center = undatedLayerCenters.get(styleLayer.id);
-    if (date && center && isDatedPoint(state, center)) {
-      undatedLayerCenters.delete(styleLayer.id);
-      withoutHistory(() =>
-        addOrUpdateWaybackStoreLayer(createPersistentWaybackStoreLayer(styleLayer, release, date)),
-      );
+    const late = lateDatedLayers.get(styleLayer.id);
+    if (late && !late.acquisitionDate && date && isDatedPoint(state, late.center)) {
+      late.acquisitionDate = date;
+      restoreLateDates();
       continue;
     }
     const keptDate = existing.metadata.waybackAcquisitionDate as string | undefined;
@@ -286,6 +291,17 @@ function syncPersistentWaybackLayers(control: EsriWaybackControl | null): void {
     .map((layer) => layer.id);
   for (const id of stalePersistentIds) {
     store.removeLayer(id);
+  }
+}
+
+/** Give persistent layers the date that loaded after they were added, outside undo history. */
+function restoreLateDates(): void {
+  for (const [id, { acquisitionDate }] of lateDatedLayers) {
+    const layer = useAppStore.getState().layers.find((item) => item.id === id);
+    if (!layer || !acquisitionDate || layer.metadata.waybackAcquisitionDate) continue;
+    const metadata = { ...layer.metadata, waybackAcquisitionDate: acquisitionDate };
+    const name = waybackLayerName(layer.metadata.waybackReleaseDate, acquisitionDate);
+    withoutHistory(() => addOrUpdateWaybackStoreLayer({ ...layer, name, metadata }));
   }
 }
 

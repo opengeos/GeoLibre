@@ -22,6 +22,7 @@ function fakeControl(layerIds: string[]) {
     releases: [release, older],
     selectedRelease: release,
     localChangesOnly: true,
+    error: null as string | null,
     localChangesLoading: false,
     localChangesPoint: { longitude: -83.92, latitude: 35.96 },
     acquisitionDates: {} as Record<number, number>,
@@ -149,5 +150,34 @@ describe("Esri Wayback acquisition dates in layer names", () => {
     assert.equal(layer(CURRENT_ID)?.visible, true);
     assert.equal(layer(CURRENT_ID)?.name, "Esri Wayback 2026-12-17 (acquired 2025-10-24)");
     assert.equal(useAppStore.temporal.getState().futureStates.length, 1);
+  });
+
+  it("drops the previous place's date when the lookup for a new place fails", () => {
+    const control = fakeControl([CURRENT_ID]);
+    control.emit("releasechange", { acquisitionDates: { 12718: october } });
+    control.moveTo(-83.9, 35.9);
+    control.emit("statechange", { acquisitionDates: {}, localChangesLoading: true });
+    assert.match(layer(CURRENT_ID)!.name, /acquired 2025-10-24/);
+    control.emit("statechange", { localChangesLoading: false, error: "unavailable" });
+    assert.equal(layer(CURRENT_ID)?.name, "Esri Wayback 2026-12-17");
+  });
+
+  it("keeps a late date on a persistent layer after an undo", async (t) => {
+    const coalesceMs = getHistoryCoalesceMs();
+    setHistoryCoalesceMs(0);
+    t.after(() => setHistoryCoalesceMs(coalesceMs));
+    const control = fakeControl([PERSISTENT_ID]);
+    control.emit("statechange", { acquisitionDatesLoading: true });
+    useAppStore.getState().setLayerVisibility(PERSISTENT_ID, false);
+    control.emit("statechange", { acquisitionDates: { 12718: october } });
+    undo();
+    await Promise.resolve();
+    assert.equal(layer(PERSISTENT_ID)?.visible, true);
+    assert.equal(layer(PERSISTENT_ID)?.name, "Esri Wayback 2026-12-17 (acquired 2025-10-24)");
+
+    // Undoing the add itself still removes the layer.
+    undo();
+    await Promise.resolve();
+    assert.equal(layer(PERSISTENT_ID), undefined);
   });
 });
