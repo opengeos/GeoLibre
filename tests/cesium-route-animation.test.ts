@@ -1653,6 +1653,40 @@ describe("CesiumRouteAnimationEngine camera views", () => {
     engine.destroy();
   });
 
+  it("is played by steps instead of the clock during a video export", () => {
+    const frames: number[] = [];
+    const before = Object.getOwnPropertyDescriptor(globalThis, "requestAnimationFrame");
+    Object.defineProperty(globalThis, "requestAnimationFrame", {
+      value: () => frames.push(1),
+      configurable: true,
+      writable: true,
+    });
+    try {
+      const advances: number[] = [];
+      const engine = new CesiumRouteAnimationEngine(
+        createMockGlobe(0).handle,
+        settings,
+        ROUTE,
+        ELEVATIONS,
+        ELEVATED,
+        (delta) => advances.push(delta),
+      );
+      engine.setStepped(true);
+      engine.applySettings({ ...settings, playing: true });
+      assert.equal(frames.length, 0, "the clock does not run");
+      engine.step(0.5);
+      engine.step(1);
+      assert.ok(advances[0] > 0);
+      assert.ok(Math.abs(advances[1] / advances[0] - 2) < 1e-9);
+      engine.setStepped(false);
+      assert.equal(frames.length, 1, "it plays on by the clock");
+      engine.destroy();
+    } finally {
+      if (before) Object.defineProperty(globalThis, "requestAnimationFrame", before);
+      else delete (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame;
+    }
+  });
+
   it("asks for the terrain only while paused: playback places the camera in every frame", () => {
     const mock = createMockGlobe(0);
     const engine = new CesiumRouteAnimationEngine(
